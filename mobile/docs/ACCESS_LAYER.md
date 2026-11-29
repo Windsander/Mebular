@@ -67,7 +67,7 @@ See `MOBILE_CONTRACT.md` §8. MAS steps:
 1. verify device request signature/TTL/networkHint;
 2. verify phone grant/approval;
 3. idempotency by requestId;
-4. high tier: create+approve security approval;
+4. high tier: create `security_approval(op:join)` with `initiator = joining device`, then approve it with the local daemon's device identity; the phone's ControllerGrant authorizes this action. The approval event author and cosign approver are the local daemon; the joining device's subscription uses the returned initiator/nonce/cosign. This is the single-MAS high-tier path, not a second-device requirement;
 5. invite with approvalId;
 6. redeem locally for the device public key;
 7. publish access.granted to the device topic;

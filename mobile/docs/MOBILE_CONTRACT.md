@@ -104,7 +104,7 @@ interface PartyRef {
   role: 'controller' | 'mas' | 'device';
   id: string;
   signPublicKey: string;      // base64url P-256 or hex Ed25519, depending on role
-  encPublicKey: string;       // base64url P-256 or X25519, depending on role
+  encPublicKey: string;       // base64url P-256 ECDH for every role
 }
 ```
 
@@ -114,7 +114,7 @@ interface PartyRef {
 2. `shared = ECDH(esk, recipientEncPublicKey)`.
 3. `salt = sha256("mebular-mobile-envelope-v1" || networkId)`.
 4. `key = HKDF-SHA256(shared, salt, info = "mebular-mobile-envelope-v1" || kind || "|" || from.id || "|" || to.id, 32)`.
-5. `aad = canonicalJson(envelope without ciphertext, auth, sigAlg, sig)`.
+5. `aad = canonicalJson(envelope header: v,id,kind,from,to,seq,ts,nonce and enc.alg/epk/iv; without ciphertext, auth, sigAlg, sig, enc.tag)`.
 6. `(ciphertext, tag) = AES-256-GCM(key, iv, plaintext, aad)`.
 7. Set `enc`, `ciphertext`; sign `canonicalJson(envelope without sig)` with the sender's sign key; set `sigAlg`, `sig`.
 
@@ -311,7 +311,7 @@ interface AccessRequestPayload {
     platform?: string;
   };
   response: {
-    publicKey: string;          // base64url X25519
+    publicKey: string;          // base64url P-256 ECDH
     relayUrl: string;
     topicId: string;
   };
@@ -344,6 +344,7 @@ The phone:
 ```ts
 interface AccessApproval {
   grantId: string;
+  requestHash: string;
   decision: 'approve' | 'deny';
   tier: 'low' | 'medium' | 'high';
   namespace: string;

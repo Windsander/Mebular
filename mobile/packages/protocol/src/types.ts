@@ -7,7 +7,7 @@ export interface PartyRef {
   id: string;
   /** P-256 base64url for controller/MAS; Ed25519 hex for device. */
   signPublicKey: string;
-  /** P-256 base64url or X25519 base64url for the recipient. */
+  /** P-256 base64url ECDH public key for the recipient. */
   encPublicKey: string;
 }
 

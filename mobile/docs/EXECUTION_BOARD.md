@@ -27,8 +27,8 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | running |
 | M1 | execution | daemon controller grant (main) | `feat/mobile-controller-grant` | running |
 | M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | running |
-| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | running |
-| M4 | execution | desktop pairing/join UI (main) | pending | pending |
+| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | PR #341, checks running |
+| M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | running |
 | R1 | review | security: grant/approval/crypto/threat model | read-only | pending |
 | R2 | review | protocol/compatibility/schema/vectors | read-only | pending |
 | R3 | review | app/UX: no device concepts, a11y, i18n, offline | read-only | pending |
@@ -47,6 +47,10 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 - E3: `ses_dd8688719ffeHBwsLhre6zQ3pX`
 - E4: `ses_dd8689d95ffe6AaHTru0KA9tQE`
 - E5: `ses_dd8671ef7ffeUrcFBzxvwTgWwZ`
+- M4: `ses_dd863e092ffePhkP96DkvcEi95`
+- R1: `ses_dd866c096ffd4hvniGv7eMq3Kw`
+- R2: `ses_dd866c096ffePPOq1qAshB2686`
+- M3 PR: https://github.com/Windsander/Mebular/pull/341
 
 Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 

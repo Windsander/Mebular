@@ -7,7 +7,7 @@ export interface PartyRef {
   id: string;
   /** P-256 base64url for controller/MAS; Ed25519 hex for device. */
   signPublicKey: string;
-  /** P-256 base64url or X25519 base64url for the recipient. */
+  /** P-256 base64url ECDH public key for the recipient. */
   encPublicKey: string;
 }
 
@@ -205,6 +205,13 @@ export interface AccessGranted {
     certificate: DeviceCertificate;
     certificateChain: DeviceCertificate[];
   };
+  /** High-tier join proof returned by requestJoin; the device must declare its subscription with it. */
+  securityApproval?: {
+    approvalId: string;
+    nonce: string;
+    initiator?: string;
+    cosign?: unknown;
+  };
   inviter: {
     deviceId: string;
     multiaddrs: string[];
@@ -223,6 +230,16 @@ export interface AccessStatus {
   reason?: string;
   updatedAt: number;
 }
+
+export interface AccessListRequest {
+  state?: AccessStatus['state'];
+  limit?: number;
+}
+
+export interface AccessListResponse {
+  requests: AccessStatus[];
+}
+
 
 export type TaskState =
   | 'submitted'
@@ -268,6 +285,33 @@ export interface TaskListItem {
   intent: string;
   updatedAt: number;
 }
+
+export interface TaskListRequest {
+  state?: TaskState;
+  since?: number;
+  limit?: number;
+}
+
+export interface TaskListResponse {
+  tasks: TaskListItem[];
+}
+
+export interface SessionAck {
+  ackId: string;
+}
+
+export interface MasAnnouncement {
+  mas: {
+    id: string;
+    signPublicKey: string;
+    encPublicKey: string;
+    relayUrls: string[];
+    topicId: string;
+  };
+  issuedAt: number;
+  signature: string;
+}
+
 
 export interface SessionHello {
   protocolVersion: 1;

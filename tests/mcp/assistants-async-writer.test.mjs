@@ -57,8 +57,8 @@ describe('F-FIX-B 写者异步化：慢 CLI 不阻塞请求路径', () => {
     const connect = connectClient('hermes', {
       ...opts({ mcpUrl: url }),
       ...(runner === 'sync'
-        ? { run: (cmd) => { busyWait(300); return slowOut(cmd); } }
-        : { runAsync: async (cmd) => { await new Promise((r) => setTimeout(r, 300)); return slowOut(cmd); } }),
+        ? { run: (cmd) => { busyWait(700); return slowOut(cmd); } }
+        : { runAsync: async (cmd) => { await new Promise((r) => setTimeout(r, 700)); return slowOut(cmd); } }),
     });    const res = await connect;
     await new Promise((r) => setTimeout(r, 100)); // 让排队中的探针回调有机会执行（否则被 clearInterval 清掉）
     clearInterval(tick);
@@ -69,14 +69,14 @@ describe('F-FIX-B 写者异步化：慢 CLI 不阻塞请求路径', () => {
     const blocked = await measure('sync');
     expect(blocked.ok).toBe(true);
     // 同步版：慢 CLI 期间探针被拖住（真机：/healthz 1200ms 超时 → 向导①瞬退）
-    expect(blocked.probeMs).toBeGreaterThan(200);
+    expect(blocked.probeMs).toBeGreaterThan(500);
 
     clearAssistantsCache();
     const free = await measure('async');
     expect(free.ok).toBe(true);
-    // 异步版：同样慢 CLI，探针几乎准时触发。CI coverage/GC 下允许 250ms
-    // （同步阻塞固定 300ms，仍能区分；150ms 在共享 runner 上会误报）。
-    expect(free.probeMs).toBeLessThan(250);
+    // 异步版：同样慢 CLI，探针几乎准时触发。CI coverage/GC 下允许 400ms
+    // （同步阻塞固定 700ms，仍能区分；250ms 在共享 runner 上会误报）。
+    expect(free.probeMs).toBeLessThan(400);
   });
 
   it('b) 请求路径源码无 spawnSync；默认 runner 为 exec（异步）', async () => {

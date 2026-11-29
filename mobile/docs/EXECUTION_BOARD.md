@@ -24,13 +24,13 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | running |
 | E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | running |
 | E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | running |
-| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | running |
-| M1 | execution | daemon controller grant (main) | `feat/mobile-controller-grant` | running |
-| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | PR #342, checks running |
-| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | PR #341, checks running |
+| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | completed `14b7b9cd`; pending merge |
+| M1 | execution | daemon controller grant + mobile access/privacy hardening (main) | `feat/mobile-controller-grant` | running |
+| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | PR #342, checks rerunning |
+| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | PR #341, checks rerunning |
 | M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | running |
-| R1 | review | security: grant/approval/crypto/threat model | read-only | pending |
-| R2 | review | protocol/compatibility/schema/vectors | read-only | pending |
+| R1 | review | security: grant/approval/crypto/threat model | read-only | initial No-Go; rev 2 re-review running |
+| R2 | review | protocol/compatibility/schema/vectors | read-only | initial No-Go; rev 2 re-review running |
 | R3 | review | app/UX: no device concepts, a11y, i18n, offline | read-only | pending |
 | R4 | review | release/CI/signing/store/version | read-only | pending |
 | R5 | review | final acceptance, no-mock audit | read-only | pending |

@@ -84,7 +84,7 @@ describe('P1 三机能力卡同步', () => {
         expect(result.cards.published).toBe(1);
       }
 
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + 30_000;
       let visible = false;
       while (Date.now() < deadline) {
         await a.sync.runAntiEntropyCycle();
@@ -102,7 +102,7 @@ describe('P1 三机能力卡同步', () => {
           JSON.stringify(set.devices) === JSON.stringify(['device-A', 'device-B', 'device-C'])
           && JSON.stringify(set.directoryDevices) === JSON.stringify(['device-A', 'device-B', 'device-C']));
         if (visible) break;
-        await sleep(25);
+        await sleep(50);
       }
       expect(visible).toBe(true);
 

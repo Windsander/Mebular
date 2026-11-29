@@ -297,7 +297,8 @@ describe('outcome binding over HTTP', () => {
     let now = NOW;
     const harness = await setup({ now: () => now });
     const a = await context(harness);
-    const tampered = `${a.bindingToken.slice(0, -2)}AA`;
+    const tail = a.bindingToken.slice(-2);
+    const tampered = `${a.bindingToken.slice(0, -2)}${tail === 'AA' ? 'BB' : 'AA'}`;
     const bad = await post(`${harness.server.url}/recall/${a.traceId}/outcome`, {
       kind: 'accepted', source: 'host', host: 'opencode', bindingToken: tampered,
     });

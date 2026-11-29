@@ -227,7 +227,7 @@ The phone verifies:
 - `grant.network.masterPublicKey` equals the QR value and `network.id` matches;
 - issuer certificate chain roots at the master public key;
 - grant signature by the issuer device key;
-- `grant.subject.publicKey` equals the controller key;
+- `grant.subject.signPublicKey` equals the controller signing key and `grant.subject.encPublicKey` equals its ECDH key;
 - scope and expiry are present.
 
 The phone stores the grant and network profile. The pairing session is consumed even if the phone never receives the response.

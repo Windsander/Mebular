@@ -19,6 +19,12 @@
 | D-015 | 2026-11-29 | Mobile code stays under `mobile/**`; root workspaces unchanged; no whole-branch merge to main. | locked |
 | D-016 | 2026-11-29 | Git refs: `mobile/release` (protected) + `mobile/v1` (integration); no `mobile` leaf because it conflicts with `mobile/v1`. | locked |
 | D-017 | 2026-11-29 | High-tier single-MAS join: `security_approval(op:join)` uses `initiator = joining device` and is cosigned by the local daemon; phone ControllerGrant authorizes the daemon. This avoids a hidden second-device requirement; network trust remains device-level. | locked |
+| D-018 | 2026-11-29 | Contract rev 2: envelope AAD excludes the GCM tag; KDF uses `label|networkId` and `label|kind|from|to`; signature/base64 rules are field-specific; P-256 signatures are raw r||s. | locked |
+| D-019 | 2026-11-29 | Access request carries a device-generated UUIDv4 `requestId`; mobile-joined `device.id = hex(sha256(devicePublicKey))`; requestHash excludes the request signature. | locked |
+| D-020 | 2026-11-29 | Pairing requires a controller P-256 proof over `{sessionId,networkId,masId,controller}`; the daemon verifies it before issuing a grant. High-tier mobile join requires a phone approval proof re-verified by the daemon, not just MAS admin. | locked |
+| D-021 | 2026-11-29 | All mobile response/transport keys are P-256 ECDH; X25519 is not used in v1. | locked |
+| D-022 | 2026-11-29 | Additional MAS instances are pinned in `PairingPayload.additionalMas`; v1 does not trust `mas.announce` from arbitrary transport keys. | locked |
+| D-023 | 2026-11-29 | M0 contract is version 1 rev 2 after R1/R2 review; new fields/kinds require a CR and a version bump. | locked |
 
 ## Change request template
 

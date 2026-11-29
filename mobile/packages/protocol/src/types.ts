@@ -327,6 +327,7 @@ export interface TaskListResponse {
 
 export interface SessionAck {
   ackId: string;
+  inReplyTo: string;
 }
 
 export interface MasAnnouncement {
@@ -349,17 +350,21 @@ export interface SessionHello {
   capabilities: string[];
   networkId: string;
   sentAt: number;
+  serverTime?: number;
 }
 
 export type ErrorCode =
   | 'BAD_REQUEST'
   | 'VERSION_UNSUPPORTED'
+  | 'CAPABILITY_MISSING'
   | 'AUTH_INVALID'
+  | 'GRANT_INVALID'
   | 'GRANT_EXPIRED'
   | 'GRANT_REVOKED'
   | 'SCOPE_DENIED'
   | 'TIER_DENIED'
   | 'REPLAY'
+  | 'CLOCK_SKEW'
   | 'PAIRING_EXPIRED'
   | 'PAIRING_CONSUMED'
   | 'PAIRING_SECRET_INVALID'

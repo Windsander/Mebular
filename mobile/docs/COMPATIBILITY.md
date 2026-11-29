@@ -8,8 +8,8 @@ Status: frozen for v1.0.0 (M0)
 |---|---|---|
 | Mobile marketing version | `0.4.0` if ready at core 0.4.0 release; otherwise next core major | follows mainline major |
 | MAS version | same major as core (e.g. `0.4.0`) | follows mainline major |
-| Protocol version | `1` | independent major; additive minors |
-| Core compatibility | `>=0.4.0 <0.5.0` for the 0.4.0 mobile release | declared in app manifest |
+| Protocol version | `1` | exact for v1; a wire change requires protocol 2 |
+| Core compatibility | declared range `>=X <X+1 major` (e.g. `>=0.4.0 <0.5.0`) | authoritative in app manifest |
 | Build number | independent monotonically increasing integer | CI-owned |
 
 If core 0.4.0 ships before mobile is ready, the first mobile release is the next core major (for example 0.5.0); do not backfill a 0.4.0 mobile release. If mobile is in store review while mainline is still 0.4.x, it may still release as 0.4.0. If 0.5.0 has shipped, it releases as 0.5.0.
@@ -30,10 +30,10 @@ Other member devices may run older 0.4.x cores; they only need the normal sync/t
 
 `session.hello` carries `protocolVersion`, `appVersion`, `platform`, `capabilities`, `networkId`.
 
-- Different protocol major → `VERSION_UNSUPPORTED`; app blocks with update instructions.
-- Same major, unknown optional capability → ignore; do not fail.
-- Same major, missing required capability (e.g. `access.request.v1`) → fail with a clear message.
-- MAS/app marketing version mismatch within the same protocol major → warn, allow if capabilities suffice.
+- Different protocol version → `VERSION_UNSUPPORTED`; app blocks with update instructions.
+- Unknown required capability → `CAPABILITY_MISSING`; unknown optional capability is ignored.
+- Protocol `1` is exact; there are no 1.x wire minors. Marketing version mismatch within protocol 1 is a warning, not a block, if the declared core range and capabilities match.
+- MAS/app core range mismatch is a block with the declared ranges.
 
 ## 4. Release manifest
 

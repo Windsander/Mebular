@@ -509,6 +509,8 @@ interface AccessGranted {
 
 The device verifies the certificate chain against the master public key (shown to the user for fingerprint comparison), checks `requestId`, `tier`, `identity.deviceId = request.device.id`, and leaf `devicePublicKey = request.device.publicKey`. When `tier = high`, it MUST require `securityApproval` with `initiator = identity.deviceId`, a non-empty `nonce`, and a non-empty `cosign`; a high-tier grant without that proof is rejected. Low/medium tiers may omit `securityApproval`. It writes identity/config via the join helper and starts the daemon. The device ignores duplicate responses after a successful install.
 
+TOTP is a **phone-local user-presence control**: the wire `AccessApproval` carries `tier` and a P-256 signature, not a TOTP proof. The MAS/daemon cannot independently verify that a TOTP code was typed, and a compromised app can sign a high-tier approval. This is inside the app-compromise boundary and is why the network still requires the daemon cosign (device-level trust) rather than treating the phone as a trust root.
+
 ### 8.4 Deny / expiry
 
 `access.denied` has `{ requestId, reason: 'user-denied' | 'expired' | 'policy' }`. The device stops waiting and may generate a new request with a new nonce.

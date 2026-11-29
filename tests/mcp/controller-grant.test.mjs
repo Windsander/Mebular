@@ -156,7 +156,7 @@ describe('Mobile v1 ControllerGrant admin 端点', () => {
     expect(result.securityRead.grantPresent).toBe(true);
     expect(result.securityRead.revokesIsArray).toBe(true);
     expect(result.securityRead.revokesCount).toBeGreaterThan(0);
-    expect(result.securityRead.revokeGrantId).toBe(result.wrongSecret.retryGrantId);
+    expect(result.securityRead.revokedGrantRecordId).toBe(result.wrongSecret.retryGrantId);
     expect(result.securityRead.revokeSubject).toMatch(/^[0-9a-f]{64}$/);
     expect(result.securityRead.revokedReason).toBe('revoked');
     expect(result.securityRead.includesSecret).toBe(false);

@@ -533,7 +533,7 @@ try {
     grantPresent: (readGrants ?? []).some((grant) => grant.grantId === retry.body.grant.grantId),
     revokesIsArray: readRevokes !== null,
     revokesCount: readRevokes?.length ?? 0,
-    revokeGrantId: readRevokes?.[0]?.grantId,
+    revokedGrantRecordId: readRevokes?.[0]?.grantId,
     revokeSubject: readRevokes?.[0]?.subject,
     revokedReason: readVerify.ok ? null : readVerify.reason,
     includesSecret: JSON.stringify(securityRead.body).includes(pairing.body.secret),

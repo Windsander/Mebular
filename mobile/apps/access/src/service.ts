@@ -1,4 +1,5 @@
 import {
+  MOBILE_REQUIRED_CAPABILITIES,
   MobileError,
   isMobileError,
   type Envelope,
@@ -300,11 +301,18 @@ export class MobileAccessService {
         if (hello.networkId !== this.options.network.id) {
           throw new MobileError('BAD_REQUEST', 'session hello network does not match this MAS');
         }
+        const capabilities = Array.isArray(hello.capabilities) ? hello.capabilities : [];
+        const missing = MOBILE_REQUIRED_CAPABILITIES.filter((capability) => !capabilities.includes(capability));
+        if (missing.length > 0) {
+          throw new MobileError('CAPABILITY_MISSING', 'controller session hello is missing required capabilities', {
+            details: { missing },
+          });
+        }
         const response: SessionHello = {
           protocolVersion: 1,
           appVersion: this.options.config.mas.appVersion,
           platform: 'mas',
-          capabilities: ['pair.v1', 'access.request.v1', 'task.submit.v1', 'task.list.v1', 'controller.revoke.v1'],
+          capabilities: [...MOBILE_REQUIRED_CAPABILITIES],
           networkId: this.options.network.id,
           sentAt: this.now(),
         };

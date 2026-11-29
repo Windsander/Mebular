@@ -103,6 +103,7 @@ export class LocalDaemonFixture {
   cards: unknown[];
   controllerRevokes: ControllerRevokeRecord[] = [];
   controllerGrants: string[] = [];
+  deviceRevokes: Array<Record<string, unknown>> = [];
   readonly requests: FixtureRequestRecord[] = [];
   readonly mcpCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
   readonly tasks = new Map<string, FixtureTask>();
@@ -292,6 +293,7 @@ export class LocalDaemonFixture {
         admitted: this.admitted,
         controllerGrants: this.controllerGrants,
         controllerRevokes: this.controllerRevokes,
+        deviceRevokes: this.deviceRevokes,
       });
     }
     if (req.method === 'GET' && path === '/admin/api/config') {
@@ -358,7 +360,8 @@ export class LocalDaemonFixture {
     if (request.expiresAt <= Date.now()) return this.sendJson(res, 409, { error: 'access_expired' });
     if (this.options.denyMobileAccess === true) return this.sendJson(res, 403, { error: 'access_denied' });
 
-    const cached = this.mobileAccessResults.get(request.requestId);
+    const accessKey = `${request.requestId}\u0000${request.device.id}`;
+    const cached = this.mobileAccessResults.get(accessKey);
     if (cached !== undefined) return this.sendJson(res, 200, cached);
     this.mobileAccessCount += 1;
 
@@ -419,7 +422,7 @@ export class LocalDaemonFixture {
       },
       ...(securityApproval !== undefined ? { securityApproval } : {}),
     };
-    this.mobileAccessResults.set(request.requestId, result);
+    this.mobileAccessResults.set(accessKey, result);
     return this.sendJson(res, 200, result);
   }
 

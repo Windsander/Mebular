@@ -10,6 +10,7 @@ import {
   sha256Hex,
   verifyDeviceCertificateChain,
   type DeviceCertificate,
+  type SecurityTier,
 } from '@mebular/mobile-protocol';
 import type {
   AccessGrantedWithApproval,
@@ -33,9 +34,22 @@ function sameCertificate(actual: DeviceCertificate, expected: DeviceCertificate)
     && JSON.stringify(actual.issuer ?? null) === JSON.stringify(expected.issuer ?? null);
 }
 
-function assertSecurityApproval(value: unknown): asserts value is SecurityApproval | undefined {
-  if (value === undefined) return;
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function assertSecurityApproval(
+  value: unknown,
+  pending: PendingAccessRequest,
+  tier: SecurityTier,
+): asserts value is SecurityApproval | undefined {
+  if (value === undefined) {
+    if (tier === 'high') {
+      throw new AccessClientError('GRANT_INVALID', 'high-tier grant requires securityApproval');
+    }
+    return;
+  }
+  if (!isRecord(value)) {
     throw new AccessClientError('GRANT_INVALID', 'securityApproval shape is invalid');
   }
   const record = value as Record<string, unknown>;
@@ -48,8 +62,16 @@ function assertSecurityApproval(value: unknown): asserts value is SecurityApprov
   if (record.initiator !== undefined && typeof record.initiator !== 'string') {
     throw new AccessClientError('GRANT_INVALID', 'securityApproval.initiator must be a string');
   }
-  if (record.cosign !== undefined && (record.cosign === null || typeof record.cosign !== 'object')) {
+  if (record.cosign !== undefined && !isRecord(record.cosign)) {
     throw new AccessClientError('GRANT_INVALID', 'securityApproval.cosign must be an object');
+  }
+  if (tier === 'high') {
+    if (record.initiator !== pending.deviceId) {
+      throw new AccessClientError('GRANT_INVALID', 'high-tier securityApproval.initiator does not match this device');
+    }
+    if (!isRecord(record.cosign) || Object.keys(record.cosign).length === 0) {
+      throw new AccessClientError('GRANT_INVALID', 'high-tier securityApproval.cosign is required');
+    }
   }
 }
 
@@ -68,11 +90,25 @@ export async function verifyAccessGranted(
   networkId: string,
   options: VerifyAccessGrantedOptions = {},
 ): Promise<{ masterPublicKeyHex: string; fingerprint: string }> {
-  if (granted === null || typeof granted !== 'object') {
+  if (granted === null || typeof granted !== 'object' || Array.isArray(granted)) {
     throw new AccessClientError('GRANT_INVALID', 'grant payload is invalid');
   }
   const now = options.now ?? Date.now();
   const skew = options.maxSkewMs ?? 5 * 60_000;
+  if (granted.tier !== 'low' && granted.tier !== 'medium' && granted.tier !== 'high') {
+    throw new AccessClientError('GRANT_INVALID', 'grant tier is invalid');
+  }
+  if (!isRecord(granted.network)) {
+    throw new AccessClientError('GRANT_INVALID', 'grant network is missing');
+  }
+  if (
+    typeof granted.network.name !== 'string'
+    || granted.network.name.trim().length === 0
+    || granted.network.name.length > 128
+    || /[\u0000-\u001f]/.test(granted.network.name)
+  ) {
+    throw new AccessClientError('GRANT_INVALID', 'grant network name is invalid');
+  }
   if (granted.network.id !== networkId) {
     throw new AccessClientError('GRANT_INVALID', 'grant network id does not match the response channel');
   }
@@ -96,7 +132,7 @@ export async function verifyAccessGranted(
   if (typeof granted.namespace !== 'string' || granted.namespace.trim().length === 0) {
     throw new AccessClientError('GRANT_INVALID', 'grant namespace is required');
   }
-  if (granted.namespace.length > 128 || /[\u0000-\u001f]/.test(granted.namespace)) {
+  if (granted.namespace.length > 128 || /[\u0000-\u001f/\\]/.test(granted.namespace)) {
     throw new AccessClientError('GRANT_INVALID', 'grant namespace is invalid');
   }
   if (typeof granted.requestId !== 'string' || granted.requestId.length === 0) {
@@ -139,7 +175,11 @@ export async function verifyAccessGranted(
       throw new AccessClientError('GRANT_INVALID', 'grant inviter multiaddr is invalid');
     }
   }
-  assertSecurityApproval((granted as { securityApproval?: unknown }).securityApproval);
+  assertSecurityApproval(
+    (granted as { securityApproval?: unknown }).securityApproval,
+    pending,
+    granted.tier,
+  );
   const fingerprint = networkFingerprint(granted.network.id);
   return { masterPublicKeyHex: masterHex, fingerprint };
 }

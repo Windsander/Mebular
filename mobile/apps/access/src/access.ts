@@ -66,13 +66,17 @@ class AccessStore {
     await this.store.load();
   }
 
-  get(requestId: string): AccessRecord | null {
-    return this.store.current.requests[requestId] ?? null;
+  private static key(controllerId: string, requestId: string): string {
+    return `${controllerId}\u0000${requestId}`;
+  }
+
+  get(controllerId: string, requestId: string): AccessRecord | null {
+    return this.store.current.requests[AccessStore.key(controllerId, requestId)] ?? null;
   }
 
   async put(record: AccessRecord): Promise<void> {
     await this.store.update((state) => {
-      state.requests[record.requestId] = record;
+      state.requests[AccessStore.key(record.controllerId, record.requestId)] = record;
     });
   }
 
@@ -182,22 +186,25 @@ export class AccessService {
 
     const requestHash = await accessRequestHash(request);
     if (approval.decision === 'approve') {
-      await verifyAccessApproval(approval, request, verifiedGrant, { now });
+      await verifyAccessApproval(approval, request, verifiedGrant, {
+        now,
+        requiredTier: context.policy.level,
+        allowedNamespace: (namespace) => namespace === this.deps.config.access.namespace,
+      });
     } else {
       await this.verifyDenyApproval(approval, requestHash, verifiedGrant, now);
     }
 
     const requestId = request.requestId;
+    const controllerId = verifiedGrant.subject.id;
+    const requestKey = `${controllerId}\u0000${requestId}`;
     await this.deps.replay.checkApprovalNonce(verifiedGrant.grantId, approval.nonce, requestId);
-    const existing = this.store.get(requestId);
+    const existing = this.store.get(controllerId, requestId);
     if (existing !== null && (existing.requestHash !== requestHash || existing.devicePublicKey !== request.device.publicKey)) {
       throw new MobileError('ACCESS_DENIED', 'access request id collision');
     }
-    if (existing !== null && existing.controllerId !== verifiedGrant.subject.id) {
-      throw new MobileError('ACCESS_DENIED', 'access request id collision');
-    }
 
-    const prior = this.inflight.get(requestId);
+    const prior = this.inflight.get(requestKey);
     if (prior !== undefined) return prior;
     const operation = this.process({
       context,
@@ -210,9 +217,9 @@ export class AccessService {
       requestExpired,
       now,
     }).finally(() => {
-      this.inflight.delete(requestId);
+      this.inflight.delete(requestKey);
     });
-    this.inflight.set(requestId, operation);
+    this.inflight.set(requestKey, operation);
     return operation;
   }
 
@@ -289,11 +296,18 @@ export class AccessService {
             return [];
           }
         });
-    if (configuredOrigins.length > 0 && !configuredOrigins.includes(relayUrl.origin)) {
-      throw new MobileError('ACCESS_DENIED', 'access response relay is not in the configured allowlist');
+    if (configuredOrigins.length > 0) {
+      if (!configuredOrigins.includes(relayUrl.origin)) {
+        throw new MobileError('ACCESS_DENIED', 'access response relay is not in the configured allowlist');
+      }
+      return relayUrl.origin;
     }
-    if (this.deps.config.relay.token !== undefined && configuredOrigins.length === 0) {
+    if (this.deps.config.relay.token !== undefined) {
       throw new MobileError('ACCESS_DENIED', 'access response relay requires an explicit allowlist when a relay token is configured');
+    }
+    const hostname = relayUrl.hostname.toLowerCase();
+    if (hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '[::1]' && hostname !== '::1') {
+      throw new MobileError('ACCESS_DENIED', 'access response relay must be loopback when no allowlist is configured');
     }
     return relayUrl.origin;
   }
@@ -311,7 +325,7 @@ export class AccessService {
   }): Promise<OutboundMessage[]> {
     const { context, request, approval, grant, requestId, requestHash, relayUrl, requestExpired, now } = input;
     const deviceRoute: TransportRoute = { relayUrl, topicId: request.response.topicId };
-    const existing = this.store.get(requestId);
+    const existing = this.store.get(grant.subject.id, requestId);
     if (existing !== null) {
       if (existing.state === 'denied') return this.deniedOutbound(existing, context, deviceRoute);
       if (existing.state === 'issued' && existing.granted !== undefined) {
@@ -394,10 +408,14 @@ export class AccessService {
         if (
           securityApproval === undefined
           || typeof securityApproval.approvalId !== 'string'
+          || securityApproval.approvalId.length === 0
           || typeof securityApproval.nonce !== 'string'
           || securityApproval.nonce.length === 0
           || securityApproval.initiator !== request.device.id
-          || securityApproval.cosign === undefined
+          || securityApproval.cosign === null
+          || typeof securityApproval.cosign !== 'object'
+          || Array.isArray(securityApproval.cosign)
+          || Object.keys(securityApproval.cosign).length === 0
         ) {
           throw new MobileError(
             'ACCESS_DENIED',
@@ -413,6 +431,7 @@ export class AccessService {
           masterPublicKey: this.deps.network.masterPublicKey,
         },
         namespace: result.namespace,
+        tier: approval.tier,
         identity: {
           deviceId: result.identity.deviceId,
           certificate: result.identity.certificate,
@@ -483,7 +502,7 @@ export class AccessService {
     state: AccessState,
     reason?: AccessRecord['reason'],
   ): AccessRecord {
-    const existing = this.store.get(input.requestId);
+    const existing = this.store.get(input.grant.subject.id, input.requestId);
     return {
       requestId: input.requestId,
       controllerId: input.grant.subject.id,

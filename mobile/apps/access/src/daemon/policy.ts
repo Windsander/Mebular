@@ -10,6 +10,8 @@ export interface PolicySnapshot {
   admitted: ReadonlySet<string>;
   revokedGrantIds: ReadonlySet<string>;
   revokedSubjects: ReadonlySet<string>;
+  /** Device ids revoked by the network policy; applies to grant issuers (leaf and chain). */
+  revokedIssuerDeviceIds: ReadonlySet<string>;
   /** Public grant ids advertised by PR1's controllerGrants field (informational). */
   controllerGrantIds: ReadonlySet<string>;
   fetchedAt: number;
@@ -65,6 +67,27 @@ function collectRevocations(records: unknown, grantIds: Set<string>, subjects: S
   }
 }
 
+/** Device revocations are issuer revocations; they must not be treated as subject revocations. */
+function collectDeviceRevocations(records: unknown, deviceIds: Set<string>): void {
+  if (!Array.isArray(records)) return;
+  for (const entry of records) {
+    if (typeof entry === 'string' && entry.length > 0) {
+      deviceIds.add(entry);
+      continue;
+    }
+    if (entry === null || typeof entry !== 'object') continue;
+    const nested = (entry as Record<string, unknown>).deviceRevoke ?? entry;
+    if (typeof nested === 'string' && nested.length > 0) {
+      deviceIds.add(nested);
+      continue;
+    }
+    if (nested === null || typeof nested !== 'object') continue;
+    const record = nested as Record<string, unknown>;
+    const deviceId = record.subject ?? record.deviceId;
+    if (typeof deviceId === 'string' && deviceId.length > 0) deviceIds.add(deviceId);
+  }
+}
+
 function collectControllerGrants(records: unknown): Set<string> {
   const ids = new Set<string>();
   if (!Array.isArray(records)) return ids;
@@ -88,10 +111,11 @@ function snapshotFromSecurity(
 ): Omit<PolicySnapshot, 'fetchedAt' | 'source'> {
   const grantIds = new Set<string>();
   const subjects = new Set<string>();
+  const issuerDeviceIds = new Set<string>();
   collectRevocations(security.controllerRevokes, grantIds, subjects);
   collectRevocations(security.revokedControllers, grantIds, subjects);
   collectRevocations(security.revokedGrants, grantIds, subjects);
-  collectRevocations(security.deviceRevokes, new Set(), subjects);
+  collectDeviceRevocations(security.deviceRevokes, issuerDeviceIds);
   for (const id of recordStrings(security.revokedGrantIds, 'grantId')) grantIds.add(id);
   for (const subject of recordStrings(security.revokedSubjects, 'subject')) subjects.add(subject);
   const controllerGrantIds = collectControllerGrants(security.controllerGrants);
@@ -105,16 +129,14 @@ function snapshotFromSecurity(
     if (entry === null || typeof entry !== 'object') continue;
     const event = entry as Record<string, unknown>;
     if (event.type === 'controller_revoke') collectRevocations([event], grantIds, subjects);
-    if (event.type === 'device_revoke') {
-      const record = (event.deviceRevoke ?? event) as Record<string, unknown>;
-      if (typeof record.subject === 'string' && record.subject.length > 0) subjects.add(record.subject);
-    }
+    if (event.type === 'device_revoke') collectDeviceRevocations([event], issuerDeviceIds);
   }
   return {
     level: asLevel(security.level),
     admitted: new Set(asStrings(security.admitted)),
     revokedGrantIds: grantIds,
     revokedSubjects: subjects,
+    revokedIssuerDeviceIds: issuerDeviceIds,
     controllerGrantIds,
   };
 }
@@ -154,7 +176,7 @@ export class HttpPolicyReader implements PolicyReader {
 /**
  * Read-only policy file reader. Used for local deployments and exercised by tests
  * with a real file. Shape:
- * { level, admitted[], controllerRevokes[{grantId,subject}], deviceRevokes[{subject}] }
+ * { level, admitted[], controllerRevokes[{grantId,subject}], deviceRevokes[{subject}], revokedSubjects[] }
  */
 export class FilePolicyReader implements PolicyReader {
   constructor(
@@ -170,8 +192,9 @@ export class FilePolicyReader implements PolicyReader {
     if (file === null) throw networkUnreachable('policy file is unavailable');
     const grantIds = new Set<string>();
     const subjects = new Set<string>();
+    const issuerDeviceIds = new Set<string>();
     collectRevocations(file.controllerRevokes, grantIds, subjects);
-    collectRevocations(file.deviceRevokes, grantIds, subjects);
+    collectDeviceRevocations(file.deviceRevokes, issuerDeviceIds);
     for (const id of recordStrings(file.revokedGrantIds, 'grantId')) grantIds.add(id);
     for (const subject of recordStrings(file.revokedSubjects, 'subject')) subjects.add(subject);
     return {
@@ -179,6 +202,7 @@ export class FilePolicyReader implements PolicyReader {
       admitted: new Set(asStrings(file.admitted)),
       revokedGrantIds: grantIds,
       revokedSubjects: subjects,
+      revokedIssuerDeviceIds: issuerDeviceIds,
       controllerGrantIds: collectControllerGrants((file as Record<string, unknown>).controllerGrants),
       fetchedAt: this.now(),
       source: 'file',

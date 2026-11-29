@@ -202,7 +202,10 @@ export function validateEnvelopeShape(envelope: Envelope): void {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(envelope.id)) {
     throw new AppError('BAD_REQUEST', 'Envelope id is not a UUID v4');
   }
-  if (typeof envelope.kind !== 'string' || !(envelope.kind in DIRECTIONS)) {
+  if (
+    typeof envelope.kind !== 'string'
+    || !Object.prototype.hasOwnProperty.call(DIRECTIONS, envelope.kind)
+  ) {
     throw new AppError('VERSION_UNSUPPORTED', 'Unknown envelope kind');
   }
   if (!Number.isSafeInteger(envelope.seq) || envelope.seq <= 0) {

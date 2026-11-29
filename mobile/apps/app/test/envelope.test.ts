@@ -113,6 +113,15 @@ test('tampered ciphertext, unknown field, wrong recipient and bad direction fail
   const unknown = { ...envelope, extra: true } as Envelope;
   assert.throws(() => validateEnvelopeShape(unknown), (error: unknown) => error instanceof AppError && error.code === 'BAD_REQUEST');
 
+  for (const kind of ['toString', '__proto__', 'constructor']) {
+    const unknownKind = { ...envelope, kind } as unknown as Envelope;
+    assert.throws(
+      () => validateEnvelopeShape(unknownKind),
+      (error: unknown) => error instanceof AppError && error.code === 'VERSION_UNSUPPORTED',
+      `prototype key ${kind} must not be accepted as an envelope kind`,
+    );
+  }
+
   const wrongRecipient: PartyRef = { ...masParty(mas), signPublicKey: controller.identity.signPublicKey };
   await assert.rejects(
     () => openEnvelope(envelope, {

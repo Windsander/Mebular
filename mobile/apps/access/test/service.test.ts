@@ -23,7 +23,7 @@ test('session.hello negotiates protocol and network', async () => {
       protocolVersion: 1,
       appVersion: '0.4.0',
       platform: 'ios',
-      capabilities: [],
+      capabilities: [...protocol.MOBILE_REQUIRED_CAPABILITIES],
       networkId: ctx.fixture.networkId,
       sentAt: Date.now(),
     };
@@ -32,12 +32,32 @@ test('session.hello negotiates protocol and network', async () => {
     assert.equal(body.protocolVersion, 1);
     assert.equal(body.platform, 'mas');
     assert.equal(body.networkId, ctx.fixture.networkId);
-    assert.ok(body.capabilities.includes('access.request.v1'));
+    assert.deepEqual(body.capabilities, [...protocol.MOBILE_REQUIRED_CAPABILITIES]);
 
     const wrongNetwork = { ...hello, networkId: 'f'.repeat(64) };
     const errors = await ctx.send({ kind: 'session.hello', payload: wrongNetwork, seq: 2 });
     const error = await openForController<protocol.MobileErrorPayload>(errors[0]!, ctx);
     assert.equal(error.code, 'BAD_REQUEST');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('session.hello fails closed when the controller omits a required capability', async () => {
+  const ctx = await createContext();
+  try {
+    const missing = protocol.MOBILE_REQUIRED_CAPABILITIES[0];
+    const hello: protocol.SessionHello = {
+      protocolVersion: 1,
+      appVersion: '0.4.0',
+      platform: 'ios',
+      capabilities: protocol.MOBILE_REQUIRED_CAPABILITIES.filter((capability) => capability !== missing),
+      networkId: ctx.fixture.networkId,
+      sentAt: Date.now(),
+    };
+    const responses = await ctx.send({ kind: 'session.hello', payload: hello, seq: 1 });
+    const error = await openForController<protocol.MobileErrorPayload>(responses[0]!, ctx);
+    assert.equal(error.code, 'CAPABILITY_MISSING');
   } finally {
     await ctx.close();
   }
@@ -50,7 +70,7 @@ test('duplicate envelope ids are dropped without a second response', async () =>
       protocolVersion: 1,
       appVersion: '0.4.0',
       platform: 'android',
-      capabilities: [],
+      capabilities: [...protocol.MOBILE_REQUIRED_CAPABILITIES],
       networkId: ctx.fixture.networkId,
       sentAt: Date.now(),
     };
@@ -74,7 +94,7 @@ test('per-controller rate limit fails with a retryable INTERNAL error', async ()
       protocolVersion: 1,
       appVersion: '0.4.0',
       platform: 'ios',
-      capabilities: [],
+      capabilities: [...protocol.MOBILE_REQUIRED_CAPABILITIES],
       networkId: ctx.fixture.networkId,
       sentAt: Date.now(),
     };

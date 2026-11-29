@@ -49,7 +49,7 @@ mobile/docs/quality/<version>/
 ## Gate sign-off
 
 - G0: R1 + R2 sign M0 contract.
-- G1: 4 main PRs merged + main CI + mobile branch merged main.
+- G1: 4 additive main PRs plus the security follow-up (#346) merged; main CI green; mobile branch merged main.
 - G2: protocol vectors + MAS/access client E2E with real daemon + 2-node MAN; relay capture clean.
 - G3: real iOS/Android pairing/access/task/push.
 - G4: failover/offline/revocation/24h.

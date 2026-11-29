@@ -25,6 +25,11 @@
 | D-021 | 2026-11-29 | All mobile response/transport keys are P-256 ECDH; X25519 is not used in v1. | locked |
 | D-022 | 2026-11-29 | Additional MAS instances are pinned in `PairingPayload.additionalMas`; v1 does not trust `mas.announce` from arbitrary transport keys. | locked |
 | D-023 | 2026-11-29 | M0 contract is version 1 rev 2 after R1/R2 review; new fields/kinds require a CR and a version bump. | locked |
+| D-024 | 2026-11-29 | CR to D-014: one security follow-up main PR (#346) is allowed outside the four additive feature PRs, limited to signed pairing payload, controller-policy `deviceRevokes`, `GET /admin/api/controllers`, and empty-admitted fail-closed. No new user-facing feature. | locked |
+| D-025 | 2026-11-29 | Pairing QR is signed by the issuing device over the canonical unsigned payload (network, MAS list, relay URLs, topic, session, issuer chain). A QR that keeps the real network fingerprint but swaps MAS/relay/topic is rejected; missing MAS context fails closed. | locked |
+| D-026 | 2026-11-29 | `AccessGranted.tier` is required; the device enforces high-tier `securityApproval` (initiator = identity.deviceId, non-empty nonce and cosign). Missing tier or high-tier proof is a grant failure, not a warning. | locked |
+| D-027 | 2026-11-29 | G0 contract follow-up: `TaskState`/`TaskListItem` are normative; old 0.3.x members may sync/task but only 0.4+ hosts a compatible MAS; five capabilities are required on both sides. | locked |
+| D-028 | 2026-11-29 | R1/R2 final findings are blocking until closed: app/MAS capability parity, unknown-kind prototype bug, NFC, grant shape, replay commit, base64, task UUID case, unknown nested fields, per-kind schema, policy fail-closed/issuer revoke, relay allowlist, request-id collision, fixed vectors, and high-tier proof. Tracked on `mobile/v1-g2-*`. | locked |
 
 ## Change request template
 

@@ -1,6 +1,6 @@
 # Mobile Compatibility Matrix v1
 
-Status: M0 rev 2 (2026-11-29), pending R1/R2 re-review
+Status: M0 rev 2 (2026-11-29), R1/R2 findings closed; G2 evidence tracked in `docs/quality/`
 
 ## 1. Version axes
 
@@ -22,9 +22,10 @@ The MAS host must run a core with:
 - controller pairing/grant/revoke endpoints (additive PR 1);
 - `joinWithIssuedCertificate` helper (additive PR 2);
 - `task_submit` optional reserved `taskId` (`mob-...`) + optional `clientRequestId` metadata + dedupe (additive PR 3);
-- desktop mobile pairing/join UI (additive PR 4, for the desktop build).
+- desktop mobile pairing/join UI (additive PR 4, for the desktop build);
+- signed pairing payload + `GET /admin/api/controllers` + policy `deviceRevokes` (security follow-up PR #346; required for QR-substitution defense and issuer revocation).
 
-Other member devices may run older 0.4.x cores; they only need the normal sync/task/policy behavior. The mobile app talks only to a compatible MAS.
+Other member devices may run older 0.4.x or 0.3.x cores; they only need the normal sync/task/policy behavior. Only a 0.4+ device can host a compatible MAS. The mobile app talks only to a compatible MAS.
 
 ## 3. Protocol negotiation
 

@@ -60,11 +60,11 @@ Controls: envelope signature, AEAD AAD, nonce cache, seq high-water mark, timest
 
 ### T8 Pairing QR theft
 
-Controls: one-time secret, short TTL, consumption, network fingerprint display, user confirmation. Residual: someone who photographs the QR before pairing can race the user; TTL/consumption limit; desktop can revoke the resulting grant.
+Controls: signed pairing payload (Ed25519 over the canonical payload, issuer device certificate chain to the network master), one-time secret, short TTL, consumption, network fingerprint display, user confirmation. A QR that keeps the real network fingerprint but swaps the MAS/relay/topic fails signature verification. Residual: someone who photographs the QR before pairing can race the user; TTL/consumption limit; desktop can revoke the resulting grant.
 
-### T9 Access QR substitution
+### T9 Access QR substitution / malicious MAS pin
 
-Controls: device signature, phone displays fingerprint and name, user compares with device screen, TTL. Residual: user ignores mismatch; UI warning required.
+Controls: signed pairing payload binds network, MAS list, relay URLs, topic and session; device signature on the access request; phone displays fingerprint and name, user compares with device screen, TTL; MAS re-verifies grant/approval. Residual: user ignores a fingerprint mismatch; an attacker who can replace both the QR and the screen the user compares against is outside the QR trust boundary.
 
 ### T10 Task result leakage / device topology leakage
 

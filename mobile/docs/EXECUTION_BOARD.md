@@ -1,6 +1,6 @@
 # Mobile v1 Execution Board
 
-Status: E0 in progress
+Status: G2 hardening in progress (R1/R2 final review closed with findings; all blocking items tracked below)
 Chief: current session
 Integration branch: `mobile/v1`
 Release branch: `mobile/release`
@@ -25,15 +25,19 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | merged `f4e772d7`; 41 app tests + Expo export/prebuild |
 | E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | merged `5ae1a6de`; 84 tests |
 | E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | merged `aea01f38`/`306dc008`; harness tests pass |
-| M1 | execution | daemon controller grant + mobile access/privacy hardening (main) | `feat/mobile-controller-grant` | PR #343, checks running |
+| M1 | execution | daemon controller grant + mobile access/privacy hardening (main) | `feat/mobile-controller-grant` | merged #343 (`ec6757fd`) |
 | M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | merged #342 |
 | M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | merged #341 |
-| M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | PR #344, checks running |
-| R1 | review | security: grant/approval/crypto/threat model | read-only | initial No-Go; rev 2 re-review running |
-| R2 | review | protocol/compatibility/schema/vectors | read-only | initial No-Go; rev 2 re-review running |
-| U1 | design review | end-to-end mobile flow audit, step counts, friction | read-only | running |
-| U2 | design review | copy/information architecture | read-only | running |
-| U3 | design review | visual hierarchy/touch/a11y | read-only | running |
+| M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | merged #344 (`75119885`) |
+| M5 | execution | signed pairing payload + controller policy fail-closed (main) | `fix/mobile-pairing-signing` | PR #346, checks running |
+| G2P | execution | protocol hardening: unknown kind, NFC, grant shape, replay, base64, per-kind schema | `mobile/v1-g2-protocol` | in progress |
+| G2A | execution | MAS/access-client hardening: capabilities, policy, relay, tier proof | `mobile/v1-g2-access` | in progress |
+| G2V | execution | fixed vectors + protocol report classification | `mobile/v1-g2-vectors` | pending |
+| R1 | review | security: grant/approval/crypto/threat model | read-only | final G0 conditional, G2 No-Go; findings tracked |
+| R2 | review | protocol/compatibility/schema/vectors | read-only | final G0 fail, G2 No-Go; findings tracked |
+| U1 | design review | end-to-end mobile flow audit, step counts, friction | read-only | completed; P0/P1 implemented |
+| U2 | design review | copy/information architecture | read-only | completed; copy fixes implemented |
+| U3 | design review | visual hierarchy/touch/a11y | read-only | completed; P0/P1 partially implemented |
 | R3 | review | app/UX: no device concepts, a11y, i18n, offline | read-only | pending |
 | R4 | review | release/CI/signing/store/version | read-only | pending |
 | R5 | review | final acceptance, no-mock audit | read-only | pending |
@@ -56,8 +60,15 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 - U1: `ses_dd7e2d779ffemVKbj6m4oqsHUy`
 - U2: `ses_dd7e2a09cffdAVmnkptXoizVKK`
 - U3: `ses_dd7e2a09cffeqITs9Msqacf623`
+- UX build: `ses_dd7da6899ffeBhBSsWFwnRG2RE` (commit `ab6f2141`, merged into `mobile/v1`)
+- G2 protocol: `ses_dd7d225cfffec9xoIDZIohxGfh`
+- G2 access: `ses_dd7d225ceffegQ5uTYGmEfND92`
 - M3 PR: https://github.com/Windsander/Mebular/pull/341 (merged)
 - M2 PR: https://github.com/Windsander/Mebular/pull/342 (merged)
+- M1 PR: https://github.com/Windsander/Mebular/pull/343 (merged)
+- M4 PR: https://github.com/Windsander/Mebular/pull/344 (merged)
+- CI flake fix: https://github.com/Windsander/Mebular/pull/345
+- M5 PR: https://github.com/Windsander/Mebular/pull/346
 
 Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 
@@ -66,7 +77,7 @@ Do not poll these sessions; their final reports arrive in the Chief session. The
 | Gate | Required evidence | Owner |
 |---|---|---|
 | G0 contract | M0 docs frozen; R1/R2 sign-off; no open CR | Chief + R1 + R2 |
-| G1 main | 4 main PRs merged; main CI green; mobile branch merged main | E2/E4 + R1/R2/R4 |
+| G1 main | 4 additive main PRs + security follow-up #346 merged; main CI green; mobile branch merged main | E2/E4 + R1/R2/R4 |
 | G2 access | protocol vectors; MAS + access client E2E with real daemon and 2-node MAN; relay capture clean | E1/E2/E4 + R1/R2 |
 | G3 app | real iOS/Android pairing, access approval low/medium/high, task submit/result; push killed app | E3 + R3 |
 | G4 hardening | relay failover, LAN fallback, MAS failover, revocation, offline, 24h soak | E5 + R1/R5 |

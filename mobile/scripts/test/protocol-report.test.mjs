@@ -82,7 +82,7 @@ test('protocol report runs the real vectors and covers every required category',
 
   assert.equal(report.ok, true);
   assert.equal(report.summary.status, 'pass');
-  assert.equal(report.summary.tests, 27);
+  assert.equal(report.summary.tests, 28);
   assert.equal(report.summary.fail, 0);
   assert.equal(report.missingCategories.length, 0);
   for (const category of REQUIRED_CATEGORIES) {
@@ -107,7 +107,7 @@ test('CLI writes an evidence JSON report even when run outside a release tag', (
     const report = JSON.parse(readFileSync(out, 'utf8'));
     assert.equal(report.kind, 'mobile-protocol-consistency');
     assert.equal(report.ok, true);
-    assert.equal(report.summary.tests, 27);
+    assert.equal(report.summary.tests, 28);
     assert.deepEqual(report.requiredCategories, REQUIRED_CATEGORIES);
   } finally {
     rmSync(root, { recursive: true, force: true });

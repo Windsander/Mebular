@@ -91,6 +91,8 @@ export interface VerifyControllerGrantOptions {
   revokedGrantIds?: ReadonlySet<string>;
   revokedSubjects?: ReadonlySet<string>;
   isIssuerAdmitted?: (deviceId: string) => boolean | Promise<boolean>;
+  /** Bind the grant subject to the envelope sender's signing key. */
+  expectedSubjectSignPublicKey?: string;
 }
 
 export type GrantFailure =
@@ -138,6 +140,10 @@ export async function verifyControllerGrant(
   if (!signatureOk) return { ok: false, reason: 'signature' };
   const expectedSubjectId = await sha256Hex(base64UrlToBytes(grant.subject.signPublicKey));
   if (grant.subject.id !== expectedSubjectId) return { ok: false, reason: 'subject' };
+  if (options.expectedSubjectSignPublicKey !== undefined
+    && grant.subject.signPublicKey !== options.expectedSubjectSignPublicKey) {
+    return { ok: false, reason: 'subject' };
+  }
   if (options.requiredScope !== undefined && !grantHasScope(grant, options.requiredScope)) {
     return { ok: false, reason: 'scope' };
   }
@@ -182,8 +188,16 @@ export function grantFailureToError(reason: GrantFailure): MobileError {
       return new MobileError('TIER_DENIED', 'requested security tier exceeds grant');
     case 'not-admitted':
       return new MobileError('AUTH_INVALID', 'grant issuer is not an admitted device');
+    case 'version':
+      return new MobileError('VERSION_UNSUPPORTED', 'controller grant version is unsupported');
+    case 'network':
+    case 'chain':
+    case 'issuer':
+    case 'signature':
+    case 'subject':
+      return new MobileError('GRANT_INVALID', `controller grant invalid: ${reason}`);
     default:
-      return new MobileError('AUTH_INVALID', `controller grant invalid: ${reason}`);
+      return new MobileError('GRANT_INVALID', `controller grant invalid: ${reason}`);
   }
 }
 

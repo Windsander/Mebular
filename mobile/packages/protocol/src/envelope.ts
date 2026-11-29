@@ -16,6 +16,7 @@ import {
 import { MobileError } from './errors.js';
 import { base64UrlToBytes, bytesToBase64Url, randomBytes, sha256, utf8, uuidv4, assertUuid } from './encoding.js';
 import type { Envelope, EnvelopeEncryption, EnvelopeKind, PartyRef, PartyRole } from './types.js';
+import type { EnvelopeReplayGuard } from './replay.js';
 import {
   assertEd25519PublicKeyHex,
   assertP256PublicKey,
@@ -53,6 +54,8 @@ export interface OpenEnvelopeOptions {
   now?: number;
   maxSkewMs?: number;
   seenNonces?: Set<string>;
+  /** Sender-scoped atomic nonce/seq guard; preferred over seenNonces in production. */
+  replayGuard?: EnvelopeReplayGuard;
   verifySender?: (envelope: Envelope) => boolean | Promise<boolean>;
 }
 
@@ -258,21 +261,29 @@ export async function openEnvelope<T = unknown>(
     throw new MobileError('AUTH_INVALID', 'envelope sender rejected');
   }
 
-  const shared = await deriveP256(options.recipientEncPrivateKey, envelope.enc.epk);
-  const salt = await sha256(envelopeSalt(options.networkId));
-  const info = utf8(`${ENVELOPE_KDF_LABEL}|${envelope.kind}|${envelope.from.id}|${envelope.to.id}`);
-  const key = await hkdf(shared, salt, info, 32);
-  const aad = canonicalBytes(envelopeHeader(envelope));
-  const plaintext = await aesGcmDecrypt(
-    key,
-    base64UrlToBytes(envelope.enc.iv),
-    base64UrlToBytes(envelope.ciphertext),
-    base64UrlToBytes(envelope.enc.tag),
-    aad,
-  );
-  const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as T;
-  if (options.seenNonces !== undefined) options.seenNonces.add(envelope.nonce);
-  return { envelope, payload: parsed };
+  const reservation = options.replayGuard?.reserve(envelope.from.id, envelope.nonce, envelope.seq, envelope.ts);
+  try {
+    const shared = await deriveP256(options.recipientEncPrivateKey, envelope.enc.epk);
+    const salt = await sha256(envelopeSalt(options.networkId));
+    const info = utf8(`${ENVELOPE_KDF_LABEL}|${envelope.kind}|${envelope.from.id}|${envelope.to.id}`);
+    const key = await hkdf(shared, salt, info, 32);
+    const aad = canonicalBytes(envelopeHeader(envelope));
+    const plaintext = await aesGcmDecrypt(
+      key,
+      base64UrlToBytes(envelope.enc.iv),
+      base64UrlToBytes(envelope.ciphertext),
+      base64UrlToBytes(envelope.enc.tag),
+      aad,
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as T;
+    if (options.seenNonces !== undefined) options.seenNonces.add(envelope.nonce);
+    reservation?.commit(envelope.id);
+    return { envelope, payload: parsed };
+  } catch (error) {
+    reservation?.release();
+    if (error instanceof MobileError) throw error;
+    throw new MobileError('AUTH_INVALID', 'envelope authentication failed');
+  }
 }
 
 export function envelopeAad(envelope: Envelope): string {

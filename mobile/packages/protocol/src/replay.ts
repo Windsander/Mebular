@@ -1,4 +1,7 @@
-// Replay/duplicate cache for envelopes. See docs/MOBILE_CONTRACT.md §5.2.
+// Replay/duplicate cache and sender-scoped sequence guard.
+// See docs/MOBILE_CONTRACT.md §5.2.
+
+import { MobileError } from './errors.js';
 
 export interface ReplayCacheOptions {
   ttlMs?: number;
@@ -8,8 +11,8 @@ export interface ReplayCacheOptions {
 
 /**
  * Tracks nonces and envelope ids with a TTL. Multi-relay delivery can duplicate
- * the same envelope; callers should `checkAndAdd('id:' + envelope.id)` first and
- * drop duplicates. Nonces are checked after a successful open.
+ * the same envelope; callers should authenticate before treating an id as a
+ * duplicate. Nonces are checked after a successful open.
  */
 export class ReplayCache {
   private readonly entries = new Map<string, number>();
@@ -29,8 +32,8 @@ export class ReplayCache {
     const at = this.now();
     const existing = this.entries.get(key);
     if (existing !== undefined && at - existing <= this.ttlMs) return false;
+    if (this.entries.size >= this.maxEntries) throw new MobileError('REPLAY', 'replay cache is full');
     this.entries.set(key, at);
-    if (this.entries.size > this.maxEntries) this.prune(true);
     return true;
   }
 
@@ -48,15 +51,88 @@ export class ReplayCache {
     return this.entries.size;
   }
 
-  private prune(force = false): void {
+  private prune(): void {
     const at = this.now();
     for (const [key, recordedAt] of this.entries) {
       if (at - recordedAt > this.ttlMs) this.entries.delete(key);
     }
-    if (!force || this.entries.size <= this.maxEntries) return;
-    const sorted = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
-    const remove = sorted.length - this.maxEntries;
-    for (let i = 0; i < remove; i += 1) this.entries.delete(sorted[i]![0]);
+  }
+}
+
+export interface ReplayReservation {
+  /** Release a reservation when authentication/decryption fails. */
+  release(): void;
+  /** Commit a successfully authenticated envelope. */
+  commit(envelopeId: string): void;
+}
+
+export interface EnvelopeReplayGuard {
+  reserve(fromId: string, nonce: string, seq: number, ts: number): ReplayReservation;
+}
+
+interface SenderState {
+  lastSeq: number;
+  nonces: Map<string, number>;
+  pendingSeqs: Set<number>;
+  ids: Map<string, number>;
+}
+
+/**
+ * Sender-scoped, synchronous atomic sequence/nonce guard for a process.
+ * Production MAS should back this with its durable replay store; this class is
+ * the reference implementation and app/test double.
+ */
+export class SequenceReplayGuard implements EnvelopeReplayGuard {
+  private readonly senders = new Map<string, SenderState>();
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+
+  constructor(options: { ttlMs?: number; now?: () => number } = {}) {
+    this.ttlMs = options.ttlMs ?? 10 * 60_000;
+    this.now = options.now ?? Date.now;
+  }
+
+  reserve(fromId: string, nonce: string, seq: number, ts: number): ReplayReservation {
+    const at = this.now();
+    if (Math.abs(at - ts) > this.ttlMs) throw new MobileError('CLOCK_SKEW', 'envelope timestamp outside replay window');
+    const state = this.stateFor(fromId);
+    this.prune(state, at);
+    if (state.nonces.has(nonce)) throw new MobileError('REPLAY', 'envelope nonce already seen');
+    if (seq <= state.lastSeq || state.pendingSeqs.has(seq)) {
+      throw new MobileError('REPLAY', 'envelope seq is not above the high-water mark');
+    }
+    state.nonces.set(nonce, at);
+    state.pendingSeqs.add(seq);
+    let done = false;
+    return {
+      release: () => {
+        if (done) return;
+        done = true;
+        state.nonces.delete(nonce);
+        state.pendingSeqs.delete(seq);
+      },
+      commit: (envelopeId: string) => {
+        if (done) return;
+        done = true;
+        state.pendingSeqs.delete(seq);
+        state.lastSeq = Math.max(state.lastSeq, seq);
+        if (state.ids.has(envelopeId)) throw new MobileError('REPLAY', 'envelope id already seen');
+        state.ids.set(envelopeId, at);
+      },
+    };
+  }
+
+  private stateFor(fromId: string): SenderState {
+    const existing = this.senders.get(fromId);
+    if (existing !== undefined) return existing;
+    const created: SenderState = { lastSeq: 0, nonces: new Map(), pendingSeqs: new Set(), ids: new Map() };
+    this.senders.set(fromId, created);
+    return created;
+  }
+
+  private prune(state: SenderState, now: number): void {
+    for (const [nonce, at] of state.nonces) if (now - at > this.ttlMs) state.nonces.delete(nonce);
+    for (const [id, at] of state.ids) if (now - at > this.ttlMs) state.ids.delete(id);
   }
 }
 

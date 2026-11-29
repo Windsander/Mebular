@@ -65,7 +65,7 @@ test('grant verification enforces signature, subject, scope, tier, expiry and re
 
     await assert.rejects(
       () => verifier.verify(grant, { ...ctx.controller.party, signPublicKey: 'wrong' }, snapshot),
-      (error: unknown) => errorCode(error) === 'AUTH_INVALID',
+      (error: unknown) => errorCode(error) === 'GRANT_INVALID',
     );
 
     ctx.fixture.controllerRevokes = [{ grantId: grant.grantId, subject: ctx.controller.id, issuedAt: Date.now() }];

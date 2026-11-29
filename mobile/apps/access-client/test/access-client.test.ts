@@ -18,6 +18,7 @@ import {
   sha256Hex,
   signEd25519,
   signP256,
+  signPairingPayload,
   utf8,
   uuidv4,
   verifyAccessRequestSignature,
@@ -726,38 +727,56 @@ test('access client parses PairingPayload additionalMas/topicToken for network h
   const extraSign = await generateP256SignKeyPair();
   const extraEnc = await generateP256EcdhKeyPair();
   const now = Date.now();
-  const payload = {
-    v: 1 as const,
-    type: 'pair' as const,
-    network: {
-      id: networkId,
-      name: 'Home Network',
-      masterPublicKey: bytesToBase64Url(hexToBytes(master.publicKey)),
-      fingerprint: networkId.slice(0, 32).match(/.{4}/g)!.join('-'),
-    },
-    mas: {
-      id: await partyIdFromP256SignKey(masSign.publicKey),
-      signPublicKey: masSign.publicKey,
-      encPublicKey: masEnc.publicKey,
-      relayUrls: ['https://ntfy.example'],
-      topicId: 'abcdefghijklmnopqrstuvwx',
-      topicToken: 'main-topic-token',
-    },
-    additionalMas: [{
-      id: await partyIdFromP256SignKey(extraSign.publicKey),
-      signPublicKey: extraSign.publicKey,
-      encPublicKey: extraEnc.publicKey,
-      relayUrls: ['https://relay2.example'],
-      topicId: 'zyxwvutsrqponmlkjihgfedc',
-      topicToken: 'extra-topic-token',
-    }],
-    session: {
-      id: uuidv4(),
-      secret: bytesToBase64Url(hexToBytes('a'.repeat(64))),
-      expiresAt: now + 60_000,
-    },
-    issuedAt: now,
+  const issuer = await generateEd25519KeyPair();
+  const unsignedCert: DeviceCertificate = {
+    deviceId: 'issuer-device',
+    devicePublicKey: issuer.publicKey,
+    createdAt: 1,
+    metadata: {},
+    signature: '',
   };
+  const certificate: DeviceCertificate = {
+    ...unsignedCert,
+    signature: bytesToBase64(await signEd25519(
+      master.privateKey,
+      utf8(canonicalDeviceCertificateData(unsignedCert)),
+    )),
+  };
+  const payload = await signPairingPayload({
+    payload: {
+      v: 1 as const,
+      type: 'pair' as const,
+      network: {
+        id: networkId,
+        name: 'Home Network',
+        masterPublicKey: bytesToBase64Url(hexToBytes(master.publicKey)),
+        fingerprint: networkId.slice(0, 32).match(/.{4}/g)!.join('-'),
+      },
+      mas: {
+        id: await partyIdFromP256SignKey(masSign.publicKey),
+        signPublicKey: masSign.publicKey,
+        encPublicKey: masEnc.publicKey,
+        relayUrls: ['https://ntfy.example'],
+        topicId: 'abcdefghijklmnopqrstuvwx',
+        topicToken: 'main-topic-token',
+      },
+      additionalMas: [{
+        id: await partyIdFromP256SignKey(extraSign.publicKey),
+        signPublicKey: extraSign.publicKey,
+        encPublicKey: extraEnc.publicKey,
+        relayUrls: ['https://relay2.example'],
+        topicId: 'zyxwvutsrqponmlkjihgfedc',
+        topicToken: 'extra-topic-token',
+      }],
+      session: {
+        id: uuidv4(),
+        secret: bytesToBase64Url(hexToBytes('a'.repeat(64))),
+        expiresAt: now + 60_000,
+      },
+      issuedAt: now,
+    },
+    issuer: { deviceId: 'issuer-device', privateKey: issuer.privateKey, certificateChain: [certificate] },
+  });
   const uri = encodePairingPayload(payload);
   const context = await readPairingContext(uri, now);
   assert.deepEqual(context.networkHint, { id: networkId, name: 'Home Network' });

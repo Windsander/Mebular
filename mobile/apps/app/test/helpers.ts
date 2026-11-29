@@ -12,6 +12,7 @@ import {
   networkFingerprint,
   signControllerGrant,
   signEd25519,
+  signPairingPayload,
   sha256Hex,
   uuidv4,
   type ControllerGrant,
@@ -239,9 +240,9 @@ export async function createPairingFixture(input: {
     networkName: input.networkName,
     now,
   });
-  const payload: PairingPayload = {
-    v: 1,
-    type: 'pair',
+  const unsignedPayload = {
+    v: 1 as const,
+    type: 'pair' as const,
     network: {
       id: grant.networkId,
       name: input.networkName ?? 'Home',
@@ -259,6 +260,14 @@ export async function createPairingFixture(input: {
     },
     issuedAt: now,
   };
+  const payload: PairingPayload = await signPairingPayload({
+    payload: unsignedPayload,
+    issuer: {
+      deviceId: grant.grant.issuer.deviceId,
+      privateKey: grant.issuerPrivateKey,
+      certificateChain: grant.grant.issuer.certificateChain,
+    },
+  });
   return { payload, uri: encodePairingPayload(payload), mas, grant };
 }
 

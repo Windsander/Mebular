@@ -2,14 +2,22 @@
 // All decoders are strict: a payload that cannot be reproduced/verified is rejected.
 
 import { canonicalBytes, canonicalJson, withoutSignature } from './canonical.js';
-import { signP256, verifyEd25519, verifyP256 } from './crypto.js';
+import {
+  base64ToBytes,
+  bytesToBase64,
+  signEd25519,
+  signP256,
+  verifyEd25519,
+  verifyP256,
+} from './crypto.js';
 import { MobileError } from './errors.js';
 import { assertUuid, base64UrlToBytes, bytesToBase64Url, sha256Hex, utf8 } from './encoding.js';
-import { tierAtMost } from './grant.js';
+import { tierAtMost, verifyDeviceCertificateChain } from './grant.js';
 import type {
   AccessApproval,
   AccessRequestPayload,
   ControllerGrant,
+  DeviceCertificate,
   PairingMasRef,
   PairingPayload,
   PairRequest,
@@ -57,6 +65,97 @@ function assertName(value: unknown, label: string): string {
     throw new MobileError('BAD_REQUEST', `${label} must be an NFC string of 1-64 chars`);
   }
   return value;
+}
+
+const PAIRING_FIELDS = new Set(['v', 'type', 'network', 'mas', 'additionalMas', 'session', 'issuedAt', 'issuer', 'signature']);
+const PAIRING_NETWORK_FIELDS = new Set(['id', 'name', 'masterPublicKey', 'fingerprint']);
+const PAIRING_SESSION_FIELDS = new Set(['id', 'secret', 'expiresAt']);
+const PAIRING_ISSUER_FIELDS = new Set(['deviceId', 'certificateChain']);
+const PAIRING_MAS_FIELDS = new Set(['id', 'signPublicKey', 'encPublicKey', 'relayUrls', 'topicId', 'topicToken']);
+
+function assertOnlyKeys(value: unknown, allowed: Set<string>, label: string): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new MobileError('BAD_REQUEST', `${label} must be an object`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new MobileError('BAD_REQUEST', `${label} has unknown field: ${key}`);
+  }
+}
+
+export interface SignPairingPayloadInput {
+  payload: Omit<PairingPayload, 'issuer' | 'signature'>;
+  issuer: {
+    deviceId: string;
+    privateKey: CryptoKey;
+    certificateChain: DeviceCertificate[];
+  };
+}
+
+/** Sign the one-time pairing QR with the issuing device key. */
+export async function signPairingPayload(input: SignPairingPayloadInput): Promise<PairingPayload> {
+  if (!Array.isArray(input.issuer.certificateChain) || input.issuer.certificateChain.length === 0) {
+    throw new MobileError('BAD_REQUEST', 'pairing issuer certificate chain is required');
+  }
+  if (input.issuer.certificateChain[0]?.deviceId !== input.issuer.deviceId) {
+    throw new MobileError('BAD_REQUEST', 'pairing issuer leaf does not match deviceId');
+  }
+  const unsigned = {
+    ...input.payload,
+    issuer: {
+      deviceId: input.issuer.deviceId,
+      certificateChain: input.issuer.certificateChain.map((certificate) => ({ ...certificate })),
+    },
+  };
+  const signature = await signEd25519(
+    input.issuer.privateKey,
+    canonicalBytes(unsigned),
+  );
+  return { ...unsigned, signature: bytesToBase64(signature) };
+}
+
+/** Verify the issuer chain to the network master and the Ed25519 payload signature. */
+export async function verifyPairingPayloadSignature(payload: PairingPayload): Promise<void> {
+  if (payload === null || typeof payload !== 'object') {
+    throw new MobileError('BAD_REQUEST', 'pairing payload is required');
+  }
+  assertOnlyKeys(payload, PAIRING_FIELDS, 'pairing payload');
+  assertOnlyKeys(payload.network, PAIRING_NETWORK_FIELDS, 'pairing network');
+  assertOnlyKeys(payload.session, PAIRING_SESSION_FIELDS, 'pairing session');
+  assertOnlyKeys(payload.mas, PAIRING_MAS_FIELDS, 'pairing mas');
+  if (payload.additionalMas !== undefined) {
+    for (const [index, entry] of payload.additionalMas.entries()) {
+      assertOnlyKeys(entry, PAIRING_MAS_FIELDS, `pairing additionalMas[${index}]`);
+    }
+  }
+  const issuer = payload.issuer;
+  assertOnlyKeys(issuer, PAIRING_ISSUER_FIELDS, 'pairing issuer');
+  if (typeof issuer.deviceId !== 'string' || issuer.deviceId.length === 0) {
+    throw new MobileError('BAD_REQUEST', 'pairing issuer.deviceId is required');
+  }
+  if (!Array.isArray(issuer.certificateChain) || issuer.certificateChain.length === 0) {
+    throw new MobileError('BAD_REQUEST', 'pairing issuer certificate chain is required');
+  }
+  if (issuer.certificateChain[0]?.deviceId !== issuer.deviceId) {
+    throw new MobileError('AUTH_INVALID', 'pairing issuer leaf does not match deviceId');
+  }
+  if (!(await verifyDeviceCertificateChain(issuer.certificateChain, payload.network.masterPublicKey))) {
+    throw new MobileError('AUTH_INVALID', 'pairing issuer certificate chain is invalid');
+  }
+  if (typeof payload.signature !== 'string' || payload.signature.length === 0) {
+    throw new MobileError('BAD_REQUEST', 'pairing signature is required');
+  }
+  let signature: Uint8Array;
+  try {
+    signature = base64ToBytes(payload.signature);
+  } catch {
+    throw new MobileError('BAD_REQUEST', 'pairing signature is invalid');
+  }
+  const ok = await verifyEd25519(
+    issuer.certificateChain[0]!.devicePublicKey,
+    signature,
+    canonicalBytes(withoutSignature(payload)),
+  );
+  if (!ok) throw new MobileError('AUTH_INVALID', 'pairing payload signature is invalid');
 }
 
 function assertNonce(value: unknown, label: string): string {
@@ -141,6 +240,7 @@ export async function validatePairingPayload(payload: PairingPayload, now = Date
   if (payload.issuedAt > now + MAX_CLOCK_SKEW_MS || session.expiresAt <= now) {
     throw new MobileError('PAIRING_EXPIRED', 'pairing session is expired or issued in the future');
   }
+  await verifyPairingPayloadSignature(payload);
   return payload;
 }
 

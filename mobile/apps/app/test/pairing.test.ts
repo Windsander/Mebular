@@ -80,6 +80,30 @@ test('pairing URI rejects tampered fingerprint, MAS id and duplicate additional 
   );
 });
 
+test('pairing QR rejects a swapped relay/MAS even when the network fingerprint matches', async () => {
+  const controller = await softwareController();
+  const now = 1_700_000_000_000;
+  const fixture = await createPairingFixture({ controller, now });
+  const swapped = encodePairingPayload({
+    ...fixture.payload,
+    mas: {
+      ...fixture.payload.mas,
+      relayUrls: ['https://attacker.example'],
+    },
+  });
+  await assert.rejects(
+    () => validatePairingUri(swapped, now),
+    (error: unknown) => error instanceof AppError && error.code === 'AUTH_INVALID',
+  );
+
+  const unsigned = { ...fixture.payload } as Partial<typeof fixture.payload>;
+  delete unsigned.signature;
+  await assert.rejects(
+    () => validatePairingUri(encodePairingPayload(unsigned), now),
+    (error: unknown) => error instanceof AppError && error.code === 'INVALID_LINK',
+  );
+});
+
 test('access URI binds requestId, device id, P-256 response key and Ed25519 signature', async () => {
   const device = await generateEd25519KeyPair();
   const response = await generateP256EcdhKeyPair();

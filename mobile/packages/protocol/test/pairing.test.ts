@@ -5,7 +5,9 @@ import {
   accessRequestHash,
   assertAccessFresh,
   base64UrlToBytes,
+  bytesToBase64,
   bytesToBase64Url,
+  canonicalDeviceCertificateData,
   canonicalJson,
   decodeAccessRequestPayload,
   decodePairingPayload,
@@ -20,6 +22,7 @@ import {
   sha256Hex,
   signAccessApproval,
   signEd25519,
+  signPairingPayload,
   uuidv4,
   verifyAccessApproval,
   verifyAccessRequestSignature,
@@ -28,6 +31,39 @@ import {
   type ControllerGrant,
   type PairingPayload,
 } from '../src/index.js';
+
+async function pairingNetwork() {
+  const master = await generateEd25519KeyPair();
+  const issuer = await generateEd25519KeyPair();
+  const masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
+  const networkId = await sha256Hex(hexToBytes(master.publicKey));
+  const unsignedCert = {
+    deviceId: 'issuer-device',
+    devicePublicKey: issuer.publicKey,
+    createdAt: 1,
+    metadata: {},
+    signature: '',
+  };
+  const certificate = {
+    ...unsignedCert,
+    signature: bytesToBase64(
+      await signEd25519(
+        master.privateKey,
+        new TextEncoder().encode(canonicalDeviceCertificateData(unsignedCert)),
+      ),
+    ),
+  };
+  const sign = async (payload: Omit<PairingPayload, 'issuer' | 'signature'>): Promise<PairingPayload> =>
+    signPairingPayload({
+      payload,
+      issuer: {
+        deviceId: 'issuer-device',
+        privateKey: issuer.privateKey,
+        certificateChain: [certificate],
+      },
+    });
+  return { master, masterPublicKey, networkId, certificate, sign };
+}
 
 async function masRef() {
   const sign = await generateP256SignKeyPair();
@@ -42,19 +78,17 @@ async function masRef() {
   };
 }
 
-test('pairing QR round trip validates network and MAS bindings', async () => {
-  const master = await generateEd25519KeyPair();
-  const masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
-  const networkId = await sha256Hex(hexToBytes(master.publicKey));
+test('pairing QR round trip validates network/MAS bindings and issuer signature', async () => {
+  const network = await pairingNetwork();
   const mas = await masRef();
-  const payload: PairingPayload = {
+  const payload = await network.sign({
     v: 1,
     type: 'pair',
     network: {
-      id: networkId,
+      id: network.networkId,
       name: 'Home',
-      masterPublicKey,
-      fingerprint: networkFingerprint(networkId),
+      masterPublicKey: network.masterPublicKey,
+      fingerprint: networkFingerprint(network.networkId),
     },
     mas,
     session: {
@@ -63,13 +97,28 @@ test('pairing QR round trip validates network and MAS bindings', async () => {
       expiresAt: Date.now() + 60_000,
     },
     issuedAt: Date.now(),
-  };
+  });
   const uri = encodePairingPayload(payload);
   assert.deepEqual(await decodePairingPayload(uri), payload);
 
   const bad = { ...payload, network: { ...payload.network, fingerprint: '0000-0000' } };
   await assert.rejects(
     () => decodePairingPayload(encodePairingPayload(bad)),
+    (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
+  );
+
+  // A QR that keeps the real network fingerprint but swaps the MAS/relay must
+  // fail the issuer signature, not just the self-consistency checks.
+  const swapped = { ...payload, mas: { ...payload.mas, relayUrls: ['https://attacker.example'] } };
+  await assert.rejects(
+    () => decodePairingPayload(encodePairingPayload(swapped)),
+    (error: unknown) => error instanceof MobileError && error.code === 'AUTH_INVALID',
+  );
+
+  const unsigned = { ...payload } as Partial<PairingPayload>;
+  delete unsigned.signature;
+  await assert.rejects(
+    () => decodePairingPayload(encodePairingPayload(unsigned)),
     (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
   );
 });
@@ -186,17 +235,15 @@ test('access approval binds grant, request, tier and signature', async () => {
 });
 
 test('pairing network names must already be NFC', async () => {
-  const master = await generateEd25519KeyPair();
-  const masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
-  const networkId = await sha256Hex(hexToBytes(master.publicKey));
-  const payload: PairingPayload = {
+  const network = await pairingNetwork();
+  const payload = await network.sign({
     v: 1,
     type: 'pair',
     network: {
-      id: networkId,
+      id: network.networkId,
       name: 'e\u0301',
-      masterPublicKey,
-      fingerprint: networkFingerprint(networkId),
+      masterPublicKey: network.masterPublicKey,
+      fingerprint: networkFingerprint(network.networkId),
     },
     mas: await masRef(),
     session: {
@@ -205,7 +252,7 @@ test('pairing network names must already be NFC', async () => {
       expiresAt: Date.now() + 60_000,
     },
     issuedAt: Date.now(),
-  };
+  });
   await assert.rejects(
     () => decodePairingPayload(encodePairingPayload(payload)),
     (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',

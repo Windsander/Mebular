@@ -30,9 +30,10 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | merged #341 |
 | M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | merged #344 (`75119885`) |
 | M5 | execution | signed pairing payload + controller policy fail-closed (main) | `fix/mobile-pairing-signing` | PR #346, checks running |
-| G2P | execution | protocol hardening: unknown kind, NFC, grant shape, replay, base64, per-kind schema | `mobile/v1-g2-protocol` | in progress |
-| G2A | execution | MAS/access-client hardening: capabilities, policy, relay, tier proof | `mobile/v1-g2-access` | in progress |
-| G2V | execution | fixed vectors + protocol report classification | `mobile/v1-g2-vectors` | pending |
+| G2P | execution | protocol hardening: unknown kind, NFC, grant shape, replay, base64, per-kind schema | `mobile/v1-g2-protocol` | merged `cc961a61` |
+| G2A | execution | MAS/access-client hardening: capabilities, policy, relay, tier proof | `mobile/v1-g2-access` | merged `8e53607c` |
+| G2V | execution | fixed vectors + protocol report classification | `mobile/v1-g2-vectors` | merged `a3baed86`; 56/56 protocol tests |
+| G2S | execution | signed pairing payload verification in the app | `mobile/v1-pairing-sign` | merged `666104e8` |
 | R1 | review | security: grant/approval/crypto/threat model | read-only | final G0 conditional, G2 No-Go; findings tracked |
 | R2 | review | protocol/compatibility/schema/vectors | read-only | final G0 fail, G2 No-Go; findings tracked |
 | U1 | design review | end-to-end mobile flow audit, step counts, friction | read-only | completed; P0/P1 implemented |

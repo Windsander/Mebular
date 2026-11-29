@@ -38,7 +38,7 @@ Controls: generic payload only (opaque message ID); content fetched via E2E enve
 
 ### T3 Phone loss/theft
 
-Controls: P-256 key in Secure Enclave/Keystore with biometric access; grant expiry; remote `controller_revoke`; topic rotation; app wipe. Impact bounded to control plane; memory/master keys/tasks unaffected. Residual: an unlocked, unlocked-biometric phone can approve until revocation propagates.
+Controls: P-256 key in Secure Enclave/Keystore (hardware-backed; default signing does not require per-signature biometrics), explicit biometric authentication for medium/high approvals, TOTP for high, grant expiry, remote `controller_revoke`, app wipe. Low-tier approvals are one tap by design. Impact bounded to control plane; memory/master keys/tasks unaffected. Residual: an unlocked phone can approve low-tier requests until revocation propagates; a phone whose key was created with per-signature biometric protection requires re-pairing to use the one-tap low-tier path.
 
 ### T4 Malicious access requester
 

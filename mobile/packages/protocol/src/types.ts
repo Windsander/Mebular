@@ -153,6 +153,12 @@ export interface PairingPayload {
     expiresAt: number;
   };
   issuedAt: number;
+  issuer: {
+    deviceId: string;
+    certificateChain: DeviceCertificate[]; // leaf -> root
+  };
+  /** standard base64 Ed25519 over canonical unsigned payload */
+  signature: string;
 }
 
 export interface PairRequest {

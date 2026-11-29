@@ -12,6 +12,7 @@ import {
   networkFingerprint,
   validateRelayUrl,
   validateTopicId,
+  verifyPairingPayloadSignature,
   type AccessRequestPayload,
   type PairingMasRef,
   type PairingPayload,
@@ -124,6 +125,12 @@ export async function validatePairingPayloadLocal(
   }
   if (payload.session.expiresAt <= now) {
     throw new AppError('PAIRING_EXPIRED', 'Pairing session expired');
+  }
+  try {
+    await verifyPairingPayloadSignature(payload);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    throw new AppError(code === 'AUTH_INVALID' ? 'AUTH_INVALID' : 'INVALID_LINK', 'Pairing payload signature is invalid');
   }
   return payload;
 }

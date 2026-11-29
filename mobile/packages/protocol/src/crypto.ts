@@ -199,12 +199,13 @@ export function base64ToBytes(value: string): Uint8Array {
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  return bytesToBase64Url(bytes).replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (bytes.length % 4)) % 4);
+  const encoded = bytesToBase64Url(bytes).replace(/-/g, '+').replace(/_/g, '/');
+  return encoded + '='.repeat((4 - (encoded.length % 4)) % 4);
 }
 
 export const ENVELOPE_KDF_LABEL = 'mebular-mobile-envelope-v1';
 
+/** Salt input for the envelope KDF: sha256(label || '|' || networkId). */
 export function envelopeSalt(networkId: string): Uint8Array {
-  // Hash is applied by the caller with sha256; this keeps the label centralized.
   return utf8(`${ENVELOPE_KDF_LABEL}|${networkId}`);
 }

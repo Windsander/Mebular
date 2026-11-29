@@ -15,49 +15,80 @@ import {
   generateP256EcdhKeyPair,
   generateP256SignKeyPair,
   hexToBytes,
+  networkFingerprint,
+  randomBytes,
   sha256Hex,
   signAccessApproval,
   signEd25519,
-  verifyAccessApprovalSignature,
+  uuidv4,
+  verifyAccessApproval,
   verifyAccessRequestSignature,
   type AccessApproval,
   type AccessRequestPayload,
+  type ControllerGrant,
   type PairingPayload,
 } from '../src/index.js';
 
-test('pairing QR round trip', () => {
+async function masRef() {
+  const sign = await generateP256SignKeyPair();
+  const enc = await generateP256EcdhKeyPair();
+  return {
+    id: await sha256Hex(base64UrlToBytes(sign.publicKey)),
+    signPublicKey: sign.publicKey,
+    encPublicKey: enc.publicKey,
+    relayUrls: ['https://ntfy.example'],
+    topicId: 'mebular-topic-0123456789',
+    topicToken: 'topic-token-0123456789',
+  };
+}
+
+test('pairing QR round trip validates network and MAS bindings', async () => {
+  const master = await generateEd25519KeyPair();
+  const masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
+  const networkId = await sha256Hex(hexToBytes(master.publicKey));
+  const mas = await masRef();
   const payload: PairingPayload = {
     v: 1,
     type: 'pair',
     network: {
-      id: 'n1',
+      id: networkId,
       name: 'Home',
-      masterPublicKey: 'master',
-      fingerprint: 'abcd-ef01',
+      masterPublicKey,
+      fingerprint: networkFingerprint(networkId),
     },
-    mas: {
-      id: 'mas-1',
-      signPublicKey: 'sign',
-      encPublicKey: 'enc',
-      relayUrls: ['https://ntfy.example'],
-      topicId: 'topic-1',
+    mas,
+    session: {
+      id: uuidv4(),
+      secret: bytesToBase64Url(randomBytes(32)),
+      expiresAt: Date.now() + 60_000,
     },
-    session: { id: 's1', secret: 'secret', expiresAt: Date.now() + 60_000 },
     issuedAt: Date.now(),
   };
   const uri = encodePairingPayload(payload);
-  assert.deepEqual(decodePairingPayload(uri), payload);
+  assert.deepEqual(await decodePairingPayload(uri), payload);
+
+  const bad = { ...payload, network: { ...payload.network, fingerprint: '0000-0000' } };
+  await assert.rejects(
+    () => decodePairingPayload(encodePairingPayload(bad)),
+    (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
+  );
 });
 
-test('access request QR round trip and signature', async () => {
+test('access request QR round trip, device id binding and signature', async () => {
   const device = await generateEd25519KeyPair();
   const response = await generateP256EcdhKeyPair();
+  const deviceId = await sha256Hex(hexToBytes(device.publicKey));
   const unsigned: Omit<AccessRequestPayload, 'signature'> = {
     v: 1,
     type: 'access',
-    device: { id: 'device-1', publicKey: device.publicKey, name: 'Studio Mac' },
-    response: { publicKey: response.publicKey, relayUrl: 'https://ntfy.example', topicId: 'topic-2' },
-    nonce: 'nonce',
+    requestId: uuidv4(),
+    device: { id: deviceId, publicKey: device.publicKey, name: 'Studio Mac' },
+    response: {
+      publicKey: response.publicKey,
+      relayUrl: 'https://ntfy.example',
+      topicId: 'mebular-device-0123456789',
+    },
+    nonce: bytesToBase64Url(randomBytes(16)),
     issuedAt: Date.now(),
     expiresAt: Date.now() + 60_000,
     sigAlg: 'Ed25519',
@@ -66,59 +97,99 @@ test('access request QR round trip and signature', async () => {
   const payload: AccessRequestPayload = { ...unsigned, signature: bytesToBase64Url(signature) };
   assert.equal(await verifyAccessRequestSignature(payload), true);
   const uri = encodeAccessRequestPayload(payload);
-  const decoded = decodeAccessRequestPayload(uri);
+  const decoded = await decodeAccessRequestPayload(uri);
   assert.equal(decoded.device.name, 'Studio Mac');
-  assert.equal(await verifyAccessRequestSignature(decoded), true);
   assert.equal((await accessRequestHash(decoded)).length, 64);
-  assert.doesNotThrow(() => assertAccessFresh(decoded));
+
+  const impostor = { ...payload, device: { ...payload.device, id: '0'.repeat(64) } };
+  await assert.rejects(
+    () => decodeAccessRequestPayload(encodeAccessRequestPayload(impostor)),
+    (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
+  );
 });
 
-test('access approval signature verifies against controller grant key', async () => {
+test('access approval binds grant, request, tier and signature', async () => {
   const controllerSign = await generateP256SignKeyPair();
   const controllerEnc = await generateP256EcdhKeyPair();
   const master = await generateEd25519KeyPair();
   const masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
-  const grant = {
-    v: 1 as const,
-    grantId: 'g1',
-    network: { id: await sha256Hex(hexToBytes(master.publicKey)), name: 'Home', masterPublicKey },
+  const networkId = await sha256Hex(hexToBytes(master.publicKey));
+  const device = await generateEd25519KeyPair();
+  const response = await generateP256EcdhKeyPair();
+  const deviceId = await sha256Hex(hexToBytes(device.publicKey));
+  const unsigned: Omit<AccessRequestPayload, 'signature'> = {
+    v: 1,
+    type: 'access',
+    requestId: uuidv4(),
+    device: { id: deviceId, publicKey: device.publicKey, name: 'Device' },
+    response: {
+      publicKey: response.publicKey,
+      relayUrl: 'https://ntfy.example',
+      topicId: 'mebular-device-approval-test',
+    },
+    nonce: bytesToBase64Url(randomBytes(16)),
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + 60_000,
+    sigAlg: 'Ed25519',
+  };
+  const request: AccessRequestPayload = {
+    ...unsigned,
+    signature: bytesToBase64Url(
+      await signEd25519(device.privateKey, new TextEncoder().encode(canonicalJson(unsigned))),
+    ),
+  };
+  const grant: ControllerGrant = {
+    v: 1,
+    grantId: uuidv4(),
+    network: { id: networkId, name: 'Home', masterPublicKey },
     subject: {
       id: await sha256Hex(base64UrlToBytes(controllerSign.publicKey)),
       signPublicKey: controllerSign.publicKey,
       encPublicKey: controllerEnc.publicKey,
-      platform: 'ios' as const,
+      platform: 'ios',
       name: 'Phone',
     },
     issuer: { deviceId: 'issuer', certificateChain: [] },
-    scope: ['access.approve' as const],
-    maxSecurityTier: 'high' as const,
+    scope: ['access.approve'],
+    maxSecurityTier: 'high',
     issuedAt: Date.now() - 1000,
     expiresAt: Date.now() + 60_000,
-    nonce: 'n',
-    sigAlg: 'Ed25519' as const,
+    nonce: 'nonce',
+    sigAlg: 'Ed25519',
     signature: 'not-checked',
   };
   const approval = await signAccessApproval(
     {
-      grantId: 'g1',
-      requestHash: 'abc',
+      grantId: grant.grantId,
+      requestHash: await accessRequestHash(request),
       decision: 'approve',
       tier: 'high',
       namespace: 'default',
-      nonce: 'n2',
+      nonce: bytesToBase64Url(randomBytes(16)),
       ts: Date.now(),
     },
     controllerSign.privateKey,
   );
-  assert.equal(await verifyAccessApprovalSignature(approval, grant), true);
-  const tampered: AccessApproval = { ...approval, tier: 'low' };
-  assert.equal(await verifyAccessApprovalSignature(tampered, grant), false);
+  await verifyAccessApproval(approval, request, grant, { requiredTier: 'medium' });
+
+  const wrongHash: AccessApproval = { ...approval, requestHash: '0'.repeat(64) };
+  await assert.rejects(
+    () => verifyAccessApproval(wrongHash, request, grant),
+    (error: unknown) => error instanceof MobileError && error.code === 'AUTH_INVALID',
+  );
+
+  const wrongGrant: ControllerGrant = { ...grant, grantId: uuidv4() };
+  await assert.rejects(
+    () => verifyAccessApproval(approval, request, wrongGrant),
+    (error: unknown) => error instanceof MobileError && error.code === 'AUTH_INVALID',
+  );
 });
 
 test('expired access request is rejected', () => {
   const payload = {
     v: 1 as const,
     type: 'access' as const,
+    requestId: uuidv4(),
     device: { id: 'd', publicKey: 'p', name: 'n' },
     response: { publicKey: 'r', relayUrl: 'u', topicId: 't' },
     nonce: 'n',

@@ -1,6 +1,6 @@
 // Mobile v1 · ControllerGrant（main PR 1）：canonical/sign/verify、pairing 一次性/过期、revoke 事件。
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,9 +16,13 @@ import {
   controllerAccessApprovalSigningBytes,
   controllerAccessRequestHash,
   controllerGrantSigningBytes,
+  controllerNetworkFingerprint,
   controllerPairingPath,
   controllerPairRequestProofSigningBytes,
   controllerRevocationSets,
+  controllerRevokedIssuerDeviceIds,
+  signControllerPairingPayload,
+  verifyControllerPairingPayload,
   createControllerPairingSession,
   findControllerGrant,
   issueControllerGrant,
@@ -72,6 +76,47 @@ async function controllerKeys(): Promise<{
     signPublicKey: bytesToBase64url(new Uint8Array(await crypto.subtle.exportKey('raw', sign.publicKey))),
     encPublicKey: bytesToBase64url(new Uint8Array(await crypto.subtle.exportKey('raw', enc.publicKey))),
   };
+}
+
+async function masRefFixture() {
+  const keys = await controllerKeys();
+  return {
+    id: createHash('sha256').update(base64urlToBytes(keys.signPublicKey)).digest('hex'),
+    signPublicKey: keys.signPublicKey,
+    encPublicKey: keys.encPublicKey,
+    relayUrls: ['https://relay.example'],
+    topicId: 'topic_0123456789abcdef',
+    topicToken: 'topic-token-0123456789',
+  };
+}
+
+async function pairingFixture() {
+  const { device, masterPublicKey, masterPublicKeyRaw } = await fixture();
+  const mas = await masRefFixture();
+  const networkId = createHash('sha256').update(masterPublicKeyRaw).digest('hex');
+  const now = Date.now();
+  const session = {
+    id: randomUUID(),
+    secret: bytesToBase64url(new Uint8Array(32).fill(9)),
+    expiresAt: now + 5 * 60_000,
+  };
+  const payload = await signControllerPairingPayload({
+    network: {
+      id: networkId,
+      name: 'Test Cloud',
+      masterPublicKey,
+      fingerprint: controllerNetworkFingerprint(networkId),
+    },
+    mas,
+    session,
+    issuedAt: now,
+    issuer: {
+      deviceId: 'device-A',
+      privateKey: device.privateKey,
+      certificateChain: device.certificateChain ?? [device.certificate!],
+    },
+  });
+  return { payload, device, masterPublicKey, masterPublicKeyRaw, networkId, mas, now };
 }
 
 async function pairProofFixture(
@@ -339,6 +384,109 @@ describe('ControllerGrant canonical/sign/verify', () => {
     const parsed = JSON.parse(new TextDecoder().decode(controllerGrantSigningBytes(grant))) as Record<string, unknown>;
     expect(parsed.signature).toBeUndefined();
     expect(parsed.sigAlg).toBe('Ed25519');
+  });
+});
+
+describe('Controller pairing payload signing (C-03)', () => {
+  test('signed pairing payload binds network/MAS/relay/topic/session and verifies', async () => {
+    const { payload, masterPublicKey, networkId, mas, now } = await pairingFixture();
+    expect(payload.network.id).toBe(networkId);
+    expect(payload.network.fingerprint).toBe(controllerNetworkFingerprint(networkId));
+    expect(payload.mas.id).toBe(mas.id);
+    expect(payload.issuer.deviceId).toBe('device-A');
+    expect(payload.signature.length).toBeGreaterThan(0);
+    expect(await verifyControllerPairingPayload(payload, masterPublicKey, now + 1)).toEqual({ ok: true, payload });
+  });
+
+  test('tampered MAS/relay/topic/session fails signature verification', async () => {
+    const { payload, masterPublicKey, now } = await pairingFixture();
+    const tampered = structuredClone(payload);
+    tampered.mas.relayUrls = ['https://attacker.example'];
+    const result = await verifyControllerPairingPayload(tampered, masterPublicKey, now + 1);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('signature');
+
+    const sessionTampered = structuredClone(payload);
+    sessionTampered.session.secret = bytesToBase64url(new Uint8Array(32).fill(8));
+    const sessionResult = await verifyControllerPairingPayload(sessionTampered, masterPublicKey, now + 1);
+    expect(sessionResult.ok).toBe(false);
+    if (!sessionResult.ok) expect(sessionResult.reason).toBe('signature');
+  });
+
+  test('network/issuer/session/signature failures are fail-closed', async () => {
+    const { payload, masterPublicKey, now } = await pairingFixture();
+    expect((await verifyControllerPairingPayload(null as never, masterPublicKey, now)).ok).toBe(false);
+    expect((await verifyControllerPairingPayload({ ...payload, v: 2 } as never, masterPublicKey, now)).ok).toBe(false);
+
+    const wrongNetwork = structuredClone(payload);
+    wrongNetwork.network.id = 'f'.repeat(64);
+    const networkResult = await verifyControllerPairingPayload(wrongNetwork, masterPublicKey, now + 1);
+    expect(networkResult.ok).toBe(false);
+    if (!networkResult.ok) expect(networkResult.reason).toBe('network');
+
+    const wrongFingerprint = structuredClone(payload);
+    wrongFingerprint.network.fingerprint = '0000-0000-0000-0000-0000-0000-0000-0000';
+    const fingerprintResult = await verifyControllerPairingPayload(wrongFingerprint, masterPublicKey, now + 1);
+    expect(fingerprintResult.ok).toBe(false);
+    if (!fingerprintResult.ok) expect(fingerprintResult.reason).toBe('network');
+
+    const expired = structuredClone(payload);
+    expired.issuedAt = now - 10 * 60_000;
+    expired.session.expiresAt = now - 1;
+    const expiredResult = await verifyControllerPairingPayload(expired, masterPublicKey, now);
+    expect(expiredResult.ok).toBe(false);
+    if (!expiredResult.ok) expect(expiredResult.reason).toBe('expired');
+
+    const badSignature = structuredClone(payload);
+    badSignature.signature = Buffer.from(new Uint8Array(64).fill(1)).toString('base64');
+    const signatureResult = await verifyControllerPairingPayload(badSignature, masterPublicKey, now + 1);
+    expect(signatureResult.ok).toBe(false);
+    if (!signatureResult.ok) expect(signatureResult.reason).toBe('signature');
+
+    const badChain = structuredClone(payload);
+    badChain.issuer.certificateChain = [{ ...badChain.issuer.certificateChain[0]!, signature: 'AAAA' }];
+    const chainResult = await verifyControllerPairingPayload(badChain, masterPublicKey, now + 1);
+    expect(chainResult.ok).toBe(false);
+    if (!chainResult.ok) expect(chainResult.reason).toBe('issuer');
+  });
+
+  test('signing rejects invalid network/MAS/session inputs', async () => {
+    const { payload, masterPublicKey, device } = await pairingFixture();
+    const issuer = {
+      deviceId: 'device-A',
+      privateKey: device.privateKey,
+      certificateChain: device.certificateChain ?? [device.certificate!],
+    };
+    const base = {
+      network: payload.network,
+      mas: payload.mas,
+      session: payload.session,
+      issuedAt: payload.issuedAt,
+      issuer,
+    };
+    await expect(signControllerPairingPayload({ ...base, network: { ...base.network, id: 'f'.repeat(64) } }))
+      .rejects.toThrow(/network.id/);
+    await expect(signControllerPairingPayload({ ...base, network: { ...base.network, fingerprint: '0000' } }))
+      .rejects.toThrow(/fingerprint/);
+    await expect(signControllerPairingPayload({ ...base, session: { ...base.session, secret: 'short' } }))
+      .rejects.toThrow(/session.secret|base64url/);
+    await expect(signControllerPairingPayload({ ...base, session: { ...base.session, expiresAt: base.issuedAt + 11 * 60_000 } }))
+      .rejects.toThrow(/pairing window/);
+    await expect(signControllerPairingPayload({ ...base, mas: { ...base.mas, id: 'f'.repeat(64) } }))
+      .rejects.toThrow(/sha256/);
+    await expect(signControllerPairingPayload({ ...base, mas: { ...base.mas, relayUrls: ['http://attacker.example'] } }))
+      .rejects.toThrow(/https\/wss/);
+    await expect(signControllerPairingPayload({ ...base, mas: { ...base.mas, topicToken: 'bad token!' } }))
+      .rejects.toThrow(/topicToken/);
+    expect(masterPublicKey).toBe(payload.network.masterPublicKey);
+  });
+
+  test('issuer device revocations are collected separately from controller revokes', () => {
+    const events = [
+      { type: 'device_revoke', data: { deviceRevoke: { subject: 'device-B' } } },
+      { type: 'controller_revoke', data: { controllerRevoke: { subject: 'controller-subject' } } },
+    ];
+    expect([...controllerRevokedIssuerDeviceIds(events as never)]).toEqual(['device-B']);
   });
 });
 

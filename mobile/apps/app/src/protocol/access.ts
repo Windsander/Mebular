@@ -11,7 +11,6 @@ import {
 } from '@mebular/mobile-protocol';
 
 import { AppError } from '../core/errors';
-import { sha256Hex, utf8 } from '../core/hash';
 import {
   accessRequestHash,
   assertAccessAuthorization,
@@ -66,7 +65,7 @@ export async function buildAccessApproval(input: BuildApprovalInput): Promise<Ac
     // A denial can reuse an approval ticket, but must not claim biometric work
     // that was not performed. This is a sanity check, not an authority check.
   }
-  const unsigned = {
+  const signingValue = {
     grantId: input.grantId,
     requestHash: input.authorization.requestHash,
     decision: input.decision,
@@ -74,11 +73,14 @@ export async function buildAccessApproval(input: BuildApprovalInput): Promise<Ac
     namespace: input.namespace.trim(),
     nonce: input.authorization.nonce,
     ts: input.now,
-    sigAlg: 'P256-SHA256' as const,
   };
-  const signature = await input.sign(canonicalBytes(unsigned));
+  const signature = await input.sign(canonicalBytes(approvalSigningValue({
+    ...signingValue,
+    sigAlg: 'P256-SHA256',
+    signature: '',
+  })));
   if (signature.length !== 64) throw new AppError('AUTH_INVALID', 'Approval signature is invalid');
-  return { ...unsigned, signature: bytesToBase64Url(signature) };
+  return { ...signingValue, sigAlg: 'P256-SHA256', signature: bytesToBase64Url(signature) };
 }
 
 export function approvalSigningValue(approval: AccessApproval): Record<string, unknown> {
@@ -106,8 +108,4 @@ export function verifyAccessApproval(approval: AccessApproval, controllerSignPub
   } catch {
     return false;
   }
-}
-
-export function accessRequestId(payload: AccessRequestPayload): string {
-  return sha256Hex(utf8(`${payload.nonce}:${payload.device.publicKey}`));
 }

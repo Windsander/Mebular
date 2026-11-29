@@ -2,6 +2,7 @@ import type {
   AccessApproval,
   AccessRequestPayload,
   ControllerGrant,
+  PairingMasRef,
   TaskState,
   TaskSubmit,
 } from '@mebular/mobile-protocol';
@@ -11,15 +12,10 @@ export interface PairedNetwork {
   name: string;
   fingerprint: string;
   masterPublicKey: string;
-  mas: {
-    id: string;
-    signPublicKey: string;
-    encPublicKey: string;
-  };
   /** Internal transport details; never rendered. */
-  relayUrls: string[];
-  /** Internal transport details; never rendered. */
-  topicId: string;
+  mas: PairingMasRef;
+  /** Pinned failover entries from the pairing QR; never rendered. */
+  additionalMas: PairingMasRef[];
   grant: ControllerGrant;
   pairedAt: number;
   lastSyncAt?: number;

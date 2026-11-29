@@ -1,4 +1,4 @@
-import { forwardRef, type ReactNode } from 'react';
+import { forwardRef, type ComponentRef, type ReactNode } from 'react';
 import {
   StyleSheet,
   TextInput,
@@ -19,7 +19,7 @@ export interface FieldProps extends Omit<TextInputProps, 'style'> {
   right?: ReactNode;
 }
 
-export const Field = forwardRef<TextInput, FieldProps>(function Field(
+export const Field = forwardRef<ComponentRef<typeof TextInput>, FieldProps>(function Field(
   { label, hint, error, containerStyle, right, ...inputProps },
   ref,
 ) {

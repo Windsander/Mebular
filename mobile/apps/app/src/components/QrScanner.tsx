@@ -49,15 +49,15 @@ export function QrScanner({
       >
         <Ionicons name="camera-outline" size={28} color={theme.colors.primary} />
         <AppText variant="heading" center>
-          {t(locale, 'pairing.cameraDeniedTitle')}
+          {t(locale, 'camera.deniedTitle')}
         </AppText>
         <AppText variant="body" color={theme.colors.textMuted} center>
-          {t(locale, 'pairing.cameraDeniedBody')}
+          {t(locale, 'camera.deniedBody')}
         </AppText>
         {permission.canAskAgain ? (
-          <Button title={t(locale, 'pairing.cameraPermission')} onPress={() => void requestPermission()} />
+          <Button title={t(locale, 'camera.permission')} onPress={() => void requestPermission()} />
         ) : (
-          <Button title={t(locale, 'pairing.cameraPermission')} onPress={() => void Linking.openSettings()} />
+          <Button title={t(locale, 'camera.permission')} onPress={() => void Linking.openSettings()} />
         )}
       </View>
     );
@@ -92,7 +92,7 @@ export function QrScanner({
       <Pressable
         onPress={() => setTorch((value) => !value)}
         accessibilityRole="button"
-        accessibilityLabel="Torch"
+        accessibilityLabel={t(locale, 'a11y.torch')}
         accessibilityState={{ selected: torch }}
         style={[styles.torch, { backgroundColor: 'rgba(0,0,0,0.55)' }]}
       >
@@ -120,7 +120,16 @@ const styles = StyleSheet.create({
     padding: 20,
     gap: 10,
   },
-  overlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', gap: 16 },
+  overlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 16,
+  },
   frame: { width: '62%', aspectRatio: 1, borderWidth: 2, borderRadius: 18 },
   instruction: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, maxWidth: '82%' },
   torch: {

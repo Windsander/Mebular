@@ -105,15 +105,17 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
 
 function LoadingScreen() {
   const theme = useTheme();
+  const locale = resolveLocale('system', getLocales()[0]?.languageCode ?? undefined);
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
-      <AppText variant="title">{t('en', 'common.loading')}</AppText>
+      <AppText variant="title">{t(locale, 'common.loading')}</AppText>
     </View>
   );
 }
 
 function FatalScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
   const theme = useTheme();
+  const locale = resolveLocale('system', getLocales()[0]?.languageCode ?? undefined);
   return (
     <View
       style={{
@@ -126,12 +128,15 @@ function FatalScreen({ message, onRetry }: { message: string; onRetry: () => voi
       }}
     >
       <AppText variant="title" center>
-        {t('en', 'app.name')}
+        {t(locale, 'fatal.title')}
       </AppText>
       <AppText variant="body" center color={theme.colors.textMuted}>
+        {t(locale, 'fatal.body')}
+      </AppText>
+      <AppText variant="caption" center color={theme.colors.textMuted}>
         {message}
       </AppText>
-      <Button title={t('en', 'common.retry')} onPress={onRetry} />
+      <Button title={t(locale, 'common.retry')} onPress={onRetry} />
     </View>
   );
 }

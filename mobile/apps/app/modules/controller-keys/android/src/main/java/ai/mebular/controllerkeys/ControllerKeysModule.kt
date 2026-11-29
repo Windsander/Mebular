@@ -9,6 +9,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import expo.modules.kotlin.exception.CodedException
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.math.BigInteger
@@ -54,15 +55,19 @@ class ControllerKeysModule : Module() {
       } catch (_: Throwable) {
         false
       }
+      val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
       mapOf(
-        "available" to true,
-        "hardwareBacked" to true,
+        "available" to supported,
+        "hardwareBacked" to supported,
         "biometricAvailable" to biometricAvailable,
-        "reason" to ""
+        "reason" to if (supported) "" else "Android 12 or newer is required for Keystore ECDH"
       )
     }
 
     AsyncFunction("generate") { keyId: String, requireBiometric: Boolean ->
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        throw CodedException("KEY_UNAVAILABLE", "Android 12 or newer is required", null)
+      }
       if (requireBiometric && !biometricAvailable()) {
         throw CodedException("BIOMETRIC_UNAVAILABLE", "Biometric authentication is not available", null)
       }
@@ -77,7 +82,7 @@ class ControllerKeysModule : Module() {
       keyInfo(keyId, preferences.getBoolean(marker(keyId), false))
     }
 
-    AsyncFunction("sign") { keyId: String, dataBase64Url: String, reason: String ->
+    AsyncFunction("sign") Coroutine { keyId: String, dataBase64Url: String, reason: String ->
       val data = Base64Url.decode(dataBase64Url)
       val privateKey = privateKey(signAlias(keyId))
       val signature = Signature.getInstance("SHA256withECDSA")
@@ -112,7 +117,7 @@ class ControllerKeysModule : Module() {
       Base64Url.encode(shared)
     }
 
-    AsyncFunction("authenticate") { reason: String ->
+    AsyncFunction("authenticate") Coroutine { reason: String ->
       authenticateWithBiometric(reason)
       true
     }
@@ -301,17 +306,7 @@ class ControllerKeysModule : Module() {
   private fun encAlias(keyId: String) = "ai.mebular.controller.$keyId.enc"
   private fun marker(keyId: String) = "$keyId.biometric"
 
-  /** Android Keystore reports usage restrictions on the private key. */
-  @Suppress("DEPRECATION")
-  private fun isHardwareBacked(privateKey: PrivateKey): Boolean {
-    return try {
-      val factory = KeyFactory.getInstance(privateKey.algorithm, "AndroidKeyStore")
-      val info = factory.getKeySpec(privateKey, KeyInfo::class.java) as KeyInfo
-      info.isInsideSecureHardware
-    } catch (_: Throwable) {
-      true
-    }
-  }
+
 }
 
 internal object Base64Url {

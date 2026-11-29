@@ -6,10 +6,6 @@
     "noImplicitOverride": true,
     "allowUnreachableCode": false,
     "jsx": "react-jsx",
-    "baseUrl": ".",
-    "paths": {
-      "@/*": ["src/*"]
-    },
     "types": ["react", "node"]
   },
   "include": [

@@ -1,38 +1,38 @@
 import {
-  base64UrlToBytes,
   grantHasScope,
   tierAtMost,
   validateTaskSubmit,
-  type AccessDenied,
-  type AccessGranted,
+  type AccessListResponse,
   type AccessRequestPayload,
   type AccessStatus,
   type ControllerGrant,
   type ControllerScope,
   type Envelope,
-  type PairResponse,
+  type EnvelopeKind,
+  type PairingMasRef,
+  type PairingPayload,
+  type PairRequest,
   type PartyRef,
   type SecurityTier,
   type SessionHello,
   type TaskAccepted,
+  type TaskListResponse,
   type TaskListItem,
   type TaskResult,
   type TaskSubmit,
   type TaskUpdate,
 } from '@mebular/mobile-protocol';
 
-import { buildAccessApproval } from './access';
-import { accessRequestId, verifyAccessRequestSignature } from './access';
-import { commandKey, commandKind, commandPayload, type Command } from './commands';
-import { buildControllerProof, type PairRequestWithControllerProof } from './controllerProof';
+import { buildAccessApproval, verifyAccessRequestSignature } from './access';
 import type { AccessAuthorization } from './accessAuthorization';
-import { openEnvelope, sealEnvelope } from './envelope';
+import { commandKey, commandKind, commandPayload, type Command } from './commands';
+import { buildControllerProof } from './controllerProof';
+import { openEnvelope, sealEnvelope, validateEnvelopeShape } from './envelope';
 import { grantFailureCode, grantFailureMessage, verifyGrant } from './grant';
 import {
-  parseAccessDenied,
+  parseAccessList,
   parseAccessStatus,
   parseErrorPayload,
-  parseMasAnnounce,
   parsePairResponse,
   parseSessionHello,
   parseTaskAccepted,
@@ -41,21 +41,21 @@ import {
   parseTaskUpdate,
 } from './schemas';
 import { AppError, asAppError, mapWireError } from '../core/errors';
-import { reduceConnection, initialConnection } from '../core/connection';
-import { networkFingerprint, normalizeFingerprint, sha256Hex } from '../core/hash';
-import type { PairingPayload } from '@mebular/mobile-protocol';
+import { initialConnection, reduceConnection } from '../core/connection';
+import { networkFingerprint, normalizeFingerprint } from '../core/hash';
+import { validatePairingPayloadLocal } from '../core/links';
+import { uuidv4 } from '../core/ids';
 import type {
   ConnectionSnapshot,
   ControllerCrypto,
   Clock,
   RandomSource,
   Transport,
-  TransportState,
+  TransportNetworkConfig,
 } from '../core/types';
 import type { PairedNetwork } from '../core/models';
 import type { Outbox } from '../core/outbox';
 import type { ReplayGuard } from '../core/replay';
-import { uuidv4 } from '../core/ids';
 
 export interface SequenceAllocator {
   next(networkId: string): Promise<number>;
@@ -72,11 +72,10 @@ export type ProtocolEvent =
   | { type: 'task.result'; result: TaskResult }
   | { type: 'task.list'; items: TaskListItem[] }
   | { type: 'access.status'; status: AccessStatus }
-  | { type: 'access.denied'; denied: AccessDenied }
-  | { type: 'access.granted'; granted: AccessGranted }
+  | { type: 'access.list'; statuses: AccessStatus[] }
   | { type: 'error'; error: AppError; envelope?: Envelope }
   | { type: 'session'; hello: SessionHello }
-  | { type: 'network.announce'; id: string; signPublicKey: string; encPublicKey: string }
+  | { type: 'network.announce'; id: string }
   | { type: 'queued'; command: Command }
   | { type: 'sent'; command: Command }
   | { type: 'failed'; command: Command; error: AppError }
@@ -97,34 +96,34 @@ export interface PairOptions {
   timeoutMs?: number;
 }
 
-export interface SubmitTaskResult {
-  clientRequestId: string;
-}
-
 export interface AccessDecisionResult {
   requestId: string;
   approvalSignature: string;
 }
 
 const REQUIRED_SERVER_CAPABILITIES = ['access.request.v1', 'task.submit.v1', 'task.read.v1'];
+// Approval.ts is checked within ±60s by the MAS. Do not carry a signed approval
+// past that window in the offline queue.
+const APPROVAL_QUEUE_TTL_MS = 45_000;
+
+interface ActiveBinding {
+  network: PairedNetwork;
+  transport: Transport;
+  masPool: PairingMasRef[];
+  unsubscribes: Array<() => void>;
+}
 
 /**
- * The app-side protocol client. It owns envelopes, queueing, replay handling,
- * and the connection state machine. Concrete transports are injected by E4;
- * no transport detail is ever exposed to the UI.
+ * App-side protocol client. It owns envelope construction, strict validation,
+ * queueing, replay handling, and the connection state machine. Concrete
+ * transports implement the shared protocol ClientTransport contract and are
+ * injected by E4; no transport detail reaches the UI.
  */
 export class ProtocolClient {
   private readonly listeners = new Set<(event: ProtocolEvent) => void>();
   private readonly connectionListeners = new Set<(snapshot: ConnectionSnapshot) => void>();
-  private activeNetwork: PairedNetwork | null = null;
-  private transport: Transport | null = null;
-  private unsubscribeEnvelope: (() => void) | null = null;
-  private unsubscribeState: (() => void) | null = null;
+  private binding: ActiveBinding | null = null;
   private connection: ConnectionSnapshot = initialConnection();
-  private readonly announcedMas = new Map<
-    string,
-    { signPublicKey: string; encPublicKey: string }
-  >();
   private pairingSequence = 0;
   private flushing = false;
 
@@ -135,7 +134,7 @@ export class ProtocolClient {
   }
 
   get network(): PairedNetwork | null {
-    return this.activeNetwork;
+    return this.binding?.network ?? null;
   }
 
   get connectionSnapshot(): ConnectionSnapshot {
@@ -177,159 +176,69 @@ export class ProtocolClient {
     this.emitConnection(reduceConnection(this.connection, event));
   }
 
+  private masPool(payload: PairingPayload): PairingMasRef[] {
+    return [payload.mas, ...(payload.additionalMas ?? [])];
+  }
+
   async pair(
     payload: PairingPayload,
     transport: Transport,
     options: PairOptions = {},
   ): Promise<PairingResult> {
+    await validatePairingPayloadLocal(payload, this.deps.clock.now());
     const identity = this.deps.crypto.identity;
     const timeoutMs = options.timeoutMs ?? 30_000;
-    const now = this.deps.clock.now();
-    if (payload.session.expiresAt <= now) {
-      throw new AppError('PAIRING_EXPIRED', 'Pairing session expired');
-    }
-    const derivedNetworkId = sha256Hex(base64UrlToBytes(payload.network.masterPublicKey));
-    if (derivedNetworkId !== payload.network.id.toLowerCase()) {
-      throw new AppError('INVALID_LINK', 'Network id does not match its master key');
-    }
-    if (normalizeFingerprint(payload.network.fingerprint) !== normalizeFingerprint(networkFingerprint(derivedNetworkId))) {
-      throw new AppError('INVALID_LINK', 'Network fingerprint does not match its master key');
-    }
-    if (sha256Hex(base64UrlToBytes(payload.mas.signPublicKey)) !== payload.mas.id.toLowerCase()) {
-      throw new AppError('INVALID_LINK', 'Network service id does not match its signing key');
-    }
-
-    const config = {
-      networkId: payload.network.id,
-      controllerId: identity.controllerId,
-      mas: {
-        id: payload.mas.id,
-        signPublicKey: payload.mas.signPublicKey,
-        encPublicKey: payload.mas.encPublicKey,
-      },
-      relayUrls: payload.mas.relayUrls,
-      topicId: payload.mas.topicId,
+    const controller = {
+      id: identity.controllerId,
+      signPublicKey: identity.signPublicKey,
+      encPublicKey: identity.encPublicKey,
     };
+    const requestBase: Omit<PairRequest, 'controllerProof'> = {
+      sessionId: payload.session.id,
+      secret: payload.session.secret,
+      networkId: payload.network.id,
+      masId: payload.mas.id,
+      controller: {
+        ...controller,
+        platform: identity.platform,
+        name: (options.controllerName?.trim() || identity.name).slice(0, 64),
+        appVersion: this.deps.appVersion,
+        protocolVersion: 1,
+      },
+    };
+    const controllerProof = await buildControllerProof(requestBase, (data) =>
+      this.deps.crypto.sign(data, 'Pair this network'),
+    );
+    const request: PairRequest = { ...requestBase, controllerProof };
 
-    let connectionError: AppError | null = null;
-    const offState = transport.onState((state) => {
-      if (state === 'unreachable') {
-        connectionError = new AppError('NETWORK_UNREACHABLE', 'Network unreachable');
-      }
+    let unsubscribe: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    let resolveResponse: (value: { envelope: Envelope; payload: unknown }) => void;
+    let rejectResponse: (error: unknown) => void;
+    const response = new Promise<{ envelope: Envelope; payload: unknown }>((resolve, reject) => {
+      resolveResponse = resolve;
+      rejectResponse = reject;
     });
+    const finish = (error: unknown, value?: { envelope: Envelope; payload: unknown }) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      unsubscribe?.();
+      if (error !== null) rejectResponse(error);
+      else if (value !== undefined) resolveResponse(value);
+      else rejectResponse(new AppError('UNKNOWN', 'Pairing failed'));
+    };
+    const seen = new Set<string>();
 
     try {
-      await transport.connect(config);
-      this.pairingSequence += 1;
-      const controller = {
-        id: identity.controllerId,
-        signPublicKey: identity.signPublicKey,
-        encPublicKey: identity.encPublicKey,
-      };
-      const controllerProof = await buildControllerProof({
-        sessionId: payload.session.id,
-        networkId: payload.network.id,
-        masId: payload.mas.id,
-        controller,
-        issuedAt: this.deps.clock.now(),
-        sign: (data) => this.deps.crypto.sign(data, 'Pair this network'),
-      });
-      const request = await sealEnvelope({
-        kind: 'pair.request',
-        from: this.controllerParty(),
-        to: this.masParty(payload),
-        payload: {
-          sessionId: payload.session.id,
-          secret: payload.session.secret,
-          controller: {
-            ...controller,
-            platform: identity.platform,
-            name: options.controllerName?.trim() || identity.name,
-            appVersion: this.deps.appVersion,
-            protocolVersion: 1 as const,
-          },
-          controllerProof,
-        } satisfies PairRequestWithControllerProof,
-        networkId: payload.network.id,
-        signer: { publicKey: identity.signPublicKey, sign: (data) => this.deps.crypto.sign(data, 'Pair this network') },
-        clock: this.deps.clock,
-        random: this.deps.random,
-        seq: this.pairingSequence,
-      });
-      await transport.publish(request);
-
-      const response = await this.waitForPairResponse(
-        transport,
-        payload,
-        () => connectionError,
-        timeoutMs,
-      );
-      const parsed = parsePairResponse(response.payload);
-      await this.verifyPairGrant(parsed.grant, payload);
-
-      const network: PairedNetwork = {
-        id: payload.network.id,
-        name: payload.network.name,
-        fingerprint: payload.network.fingerprint,
-        masterPublicKey: payload.network.masterPublicKey,
-        mas: config.mas,
-        relayUrls: payload.mas.relayUrls,
-        topicId: payload.mas.topicId,
-        grant: parsed.grant,
-        pairedAt: this.deps.clock.now(),
-        outboundSeq: Math.max(2, this.pairingSequence + 1),
-      };
-      return { network, transport };
-    } catch (error) {
-      try {
-        await transport.disconnect();
-      } catch {
-        // best effort
-      }
-      throw asAppError(error);
-    } finally {
-      offState();
-    }
-  }
-
-  private async waitForPairResponse(
-    transport: Transport,
-    payload: PairingPayload,
-    connectionError: () => AppError | null,
-    timeoutMs: number,
-  ): Promise<{ envelope: Envelope; payload: unknown }> {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let unsubscribe: () => void = () => {};
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let poll: ReturnType<typeof setInterval> | undefined;
-      const seen = new Set<string>();
-
-      const finish = (
-        error: AppError | null,
-        value?: { envelope: Envelope; payload: unknown },
-      ) => {
+      unsubscribe = await transport.subscribe(payload.mas.topicId, async (envelope) => {
         if (settled) return;
-        settled = true;
-        if (timer !== undefined) clearTimeout(timer);
-        if (poll !== undefined) clearInterval(poll);
-        unsubscribe();
-        if (error !== null) reject(error);
-        else if (value !== undefined) resolve(value);
-        else reject(new AppError('UNKNOWN', 'Pairing failed'));
-      };
-
-      timer = setTimeout(() => {
-        finish(new AppError('TIMEOUT', 'Pairing response timed out', { retryable: true }));
-      }, timeoutMs);
-
-      unsubscribe = transport.onEnvelope(async (envelope) => {
-        if (settled) return;
-        if (envelope.from.id !== payload.mas.id) return;
+        if (envelope?.from?.id !== payload.mas.id) return;
         if (envelope.kind !== 'pair.response' && envelope.kind !== 'error') return;
         try {
           const opened = await openEnvelope(envelope, {
-            recipient: this.controllerParty(),
+            recipientParty: this.controllerParty(),
             networkId: payload.network.id,
             ecdh: { ecdh: (peer) => this.deps.crypto.ecdh(peer, 'Pair this network') },
             clock: this.deps.clock,
@@ -346,17 +255,67 @@ export class ProtocolClient {
           finish(null, opened);
         } catch (error) {
           const appError = asAppError(error);
-          if (appError.code === 'AUTH_INVALID' || appError.code === 'REPLAY') {
+          if (appError.code === 'AUTH_INVALID' || appError.code === 'REPLAY' || appError.code === 'CLOCK_SKEW') {
             finish(appError);
           }
         }
       });
 
-      poll = setInterval(() => {
-        const error = connectionError();
-        if (error !== null) finish(error);
-      }, 500);
-    });
+      timer = setTimeout(() => {
+        finish(new AppError('TIMEOUT', 'Pairing response timed out', { retryable: true }));
+      }, timeoutMs);
+
+      this.pairingSequence += 1;
+      const envelope = await sealEnvelope({
+        kind: 'pair.request',
+        from: this.controllerParty(),
+        to: this.masParty(payload.mas),
+        payload: request,
+        networkId: payload.network.id,
+        signer: {
+          publicKey: identity.signPublicKey,
+          sign: (data) => this.deps.crypto.sign(data, 'Pair this network'),
+        },
+        clock: this.deps.clock,
+        random: this.deps.random,
+        seq: this.pairingSequence,
+      });
+      await transport.publish(payload.mas.topicId, envelope);
+
+      const opened = await response;
+      const parsed = parsePairResponse(opened.payload);
+      if (parsed.sessionId !== payload.session.id) {
+        throw new AppError('GRANT_INVALID', 'Pairing response session does not match');
+      }
+      await this.verifyPairGrant(parsed.grant, payload);
+      if (
+        normalizeFingerprint(payload.network.fingerprint) !==
+        normalizeFingerprint(networkFingerprint(payload.network.id))
+      ) {
+        throw new AppError('INVALID_LINK', 'Network fingerprint does not match the network id');
+      }
+
+      return {
+        network: {
+          id: payload.network.id,
+          name: payload.network.name,
+          fingerprint: payload.network.fingerprint,
+          masterPublicKey: payload.network.masterPublicKey,
+          mas: payload.mas,
+          additionalMas: payload.additionalMas ?? [],
+          grant: parsed.grant,
+          pairedAt: this.deps.clock.now(),
+          outboundSeq: Math.max(2, this.pairingSequence + 1),
+        },
+        transport,
+      };
+    } catch (error) {
+      finish(error);
+      throw asAppError(error);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      unsubscribe?.();
+    }
   }
 
   private async verifyPairGrant(grant: ControllerGrant, payload: PairingPayload): Promise<void> {
@@ -383,65 +342,82 @@ export class ProtocolClient {
     if (!Array.isArray(grant.scope) || grant.scope.length === 0) {
       throw new AppError('GRANT_INVALID', 'Grant has no capabilities');
     }
-    if (!Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= this.deps.clock.now()) {
-      throw new AppError('GRANT_EXPIRED', 'Controller grant already expired');
+  }
+
+  transportConfig(network: PairedNetwork): TransportNetworkConfig {
+    const pool = this.bindingMasPool(network);
+    const relayUrls = [...new Set(pool.flatMap((mas) => mas.relayUrls))];
+    const topicTokens: Record<string, string> = {};
+    for (const mas of pool) {
+      if (mas.topicToken !== undefined) topicTokens[mas.topicId] = mas.topicToken;
     }
+    return {
+      networkId: network.id,
+      controllerId: this.identity.controllerId,
+      mas: pool,
+      relayUrls,
+      topicTokens,
+    };
+  }
+
+  bindingMasPool(network: PairedNetwork): PairingMasRef[] {
+    return [network.mas, ...network.additionalMas];
   }
 
   async attach(network: PairedNetwork, transport: Transport): Promise<void> {
     this.detach();
-    this.activeNetwork = network;
-    this.transport = transport;
-    this.announcedMas.clear();
+    const masPool = this.bindingMasPool(network);
+    const binding: ActiveBinding = { network, transport, masPool, unsubscribes: [] };
+    this.binding = binding;
     this.updateConnection({ type: 'connect' });
 
-    this.unsubscribeEnvelope = transport.onEnvelope((envelope) => this.receive(envelope));
-    this.unsubscribeState = transport.onState((state) => this.onTransportState(state));
+    for (const mas of masPool) {
+      try {
+        const off = await transport.subscribe(mas.topicId, (envelope) => this.receive(envelope));
+        binding.unsubscribes.push(off);
+      } catch {
+        // Try the next pinned service.
+      }
+    }
+    if (binding.unsubscribes.length === 0) {
+      this.updateConnection({ type: 'unreachable', code: 'TRANSPORT_UNAVAILABLE' });
+      throw new AppError('TRANSPORT_UNAVAILABLE', 'Could not subscribe to the network');
+    }
 
     try {
-      await transport.connect({
-        networkId: network.id,
-        controllerId: this.identity.controllerId,
-        mas: network.mas,
-        relayUrls: network.relayUrls,
-        topicId: network.topicId,
-      });
-    } catch (error) {
-      this.updateConnection({ type: 'unreachable', code: asAppError(error).code });
-      throw asAppError(error);
+      const health = await transport.health();
+      if (health === 'healthy') {
+        this.updateConnection({ type: 'connected', at: this.deps.clock.now() });
+      } else if (health === 'degraded') {
+        this.updateConnection({ type: 'degraded' });
+      } else {
+        this.updateConnection({ type: 'unreachable' });
+      }
+    } catch {
+      this.updateConnection({ type: 'degraded' });
     }
 
     try {
       await this.sendHello(network);
-      this.updateConnection({ type: 'connected', at: this.deps.clock.now() });
+      this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
     } catch (error) {
       this.updateConnection({ type: 'degraded', code: asAppError(error).code });
     }
-
     void this.flush().catch(() => undefined);
   }
 
   detach(): void {
-    this.unsubscribeEnvelope?.();
-    this.unsubscribeState?.();
-    this.unsubscribeEnvelope = null;
-    this.unsubscribeState = null;
-    const transport = this.transport;
-    this.transport = null;
-    this.activeNetwork = null;
-    if (transport !== null) {
-      void transport.disconnect().catch(() => undefined);
-    }
-  }
-
-  private onTransportState(state: TransportState): void {
-    if (state === 'healthy') {
-      this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
-      void this.flush().catch(() => undefined);
-    } else if (state === 'degraded') {
-      this.updateConnection({ type: 'degraded' });
-    } else {
-      this.updateConnection({ type: 'unreachable' });
+    const binding = this.binding;
+    this.binding = null;
+    if (binding !== null) {
+      for (const unsubscribe of binding.unsubscribes) {
+        try {
+          unsubscribe();
+        } catch {
+          // best effort
+        }
+      }
+      void binding.transport.close().catch(() => undefined);
     }
   }
 
@@ -455,53 +431,61 @@ export class ProtocolClient {
     };
   }
 
-  private masParty(payload: PairingPayload): PartyRef {
+  private masParty(mas: PairingMasRef): PartyRef {
     return {
       role: 'mas',
-      id: payload.mas.id,
-      signPublicKey: payload.mas.signPublicKey,
-      encPublicKey: payload.mas.encPublicKey,
+      id: mas.id,
+      signPublicKey: mas.signPublicKey,
+      encPublicKey: mas.encPublicKey,
     };
   }
 
-  private activeMasParty(network: PairedNetwork): PartyRef {
-    return {
-      role: 'mas',
-      id: network.mas.id,
-      signPublicKey: network.mas.signPublicKey,
-      encPublicKey: network.mas.encPublicKey,
-    };
-  }
-
-  private async publish(
-    network: PairedNetwork,
-    transport: Transport,
-    kind: Parameters<typeof sealEnvelope>[0]['kind'],
+  private async publishToPool(
+    binding: ActiveBinding,
+    kind: EnvelopeKind,
     payload: unknown,
-    options: { withGrant: boolean; seq: number },
+    options: { withGrant: boolean },
   ): Promise<Envelope> {
-    const envelope = await sealEnvelope({
-      kind,
-      from: this.controllerParty(),
-      to: this.activeMasParty(network),
-      payload,
-      networkId: network.id,
-      signer: {
-        publicKey: this.identity.signPublicKey,
-        sign: (data) => this.deps.crypto.sign(data, 'Authorize a network action'),
-      },
-      clock: this.deps.clock,
-      random: this.deps.random,
-      seq: options.seq,
-      ...(options.withGrant ? { auth: { grant: network.grant } } : {}),
-    });
-    await transport.publish(envelope);
-    return envelope;
+    let lastError: AppError | null = null;
+    for (const mas of binding.masPool) {
+      let seq: number;
+      try {
+        seq = await this.deps.sequence.next(binding.network.id);
+      } catch (error) {
+        throw new AppError('NETWORK_UNREACHABLE', 'Could not allocate an outbound sequence', {
+          retryable: true,
+          cause: error,
+        });
+      }
+      try {
+        const envelope = await sealEnvelope({
+          kind,
+          from: this.controllerParty(),
+          to: this.masParty(mas),
+          payload,
+          networkId: binding.network.id,
+          signer: {
+            publicKey: this.identity.signPublicKey,
+            sign: (data) => this.deps.crypto.sign(data, 'Authorize a network action'),
+          },
+          clock: this.deps.clock,
+          random: this.deps.random,
+          seq,
+          ...(options.withGrant ? { auth: { grant: binding.network.grant } } : {}),
+        });
+        await binding.transport.publish(mas.topicId, envelope);
+        this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
+        return envelope;
+      } catch (error) {
+        lastError = asAppError(error);
+      }
+    }
+    this.updateConnection({ type: 'unreachable', code: lastError?.code ?? 'NETWORK_UNREACHABLE' });
+    throw lastError ?? new AppError('NETWORK_UNREACHABLE', 'Network unreachable');
   }
 
   private async sendHello(network: PairedNetwork): Promise<void> {
-    const transport = this.requireTransport();
-    const seq = await this.deps.sequence.next(network.id);
+    const binding = this.requireBinding();
     const payload: SessionHello = {
       protocolVersion: 1,
       appVersion: this.deps.appVersion,
@@ -510,35 +494,36 @@ export class ProtocolClient {
       networkId: network.id,
       sentAt: this.deps.clock.now(),
     };
-    await this.publish(network, transport, 'session.hello', payload, { withGrant: true, seq });
+    await this.publishToPool(binding, 'session.hello', payload, { withGrant: true });
   }
 
   async refresh(): Promise<void> {
-    const network = this.requireNetwork();
-    const transport = this.requireTransport();
+    const binding = this.requireBinding();
+    const network = binding.network;
     this.ensureGrant(network);
     if (grantHasScope(network.grant, 'task.read')) {
-      const seq = await this.deps.sequence.next(network.id);
-      await this.publish(network, transport, 'task.list', {}, { withGrant: true, seq });
+      await this.publishToPool(binding, 'task.list', {}, { withGrant: true });
     }
     if (grantHasScope(network.grant, 'access.approve')) {
-      const seq = await this.deps.sequence.next(network.id);
-      await this.publish(network, transport, 'access.list', {}, { withGrant: true, seq });
+      await this.publishToPool(binding, 'access.list', {}, { withGrant: true });
     }
     this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
   }
 
   async pull(): Promise<number> {
-    const transport = this.requireTransport();
-    const envelopes = await transport.pull();
-    for (const envelope of envelopes) {
-      await this.receive(envelope);
+    const binding = this.requireBinding();
+    let count = 0;
+    for (const mas of binding.masPool) {
+      if (binding.transport.pull === undefined) break;
+      const envelopes = await binding.transport.pull(mas.topicId);
+      for (const envelope of envelopes) {
+        await this.receive(envelope);
+        count += 1;
+      }
     }
-    this.emit({ type: 'pulled', count: envelopes.length });
-    if (envelopes.length > 0) {
-      this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
-    }
-    return envelopes.length;
+    this.emit({ type: 'pulled', count });
+    if (count > 0) this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
+    return count;
   }
 
   async enqueueAccessDecision(
@@ -564,29 +549,33 @@ export class ProtocolClient {
       namespace,
       now: this.deps.clock.now(),
       authorization,
-      sign: (data) => this.deps.crypto.sign(data, decision === 'approve' ? 'Approve access' : 'Deny access'),
+      sign: (data) =>
+        this.deps.crypto.sign(data, decision === 'approve' ? 'Approve access' : 'Deny access'),
     });
-    const requestId = accessRequestId(request);
+    if (request.expiresAt <= this.deps.clock.now()) {
+      throw new AppError('ACCESS_EXPIRED', 'Access request expired before approval was signed');
+    }
     const command: Command = {
       type: 'access.request',
       request,
       approval,
-      requestId,
+      requestId: request.requestId,
       expiresAt: request.expiresAt,
     };
+    const queuedAt = this.deps.clock.now();
     await this.deps.outbox.add({
       key: commandKey(command),
       networkId: network.id,
       payload: command,
-      createdAt: this.deps.clock.now(),
-      expiresAt: request.expiresAt,
+      createdAt: queuedAt,
+      expiresAt: Math.min(request.expiresAt, queuedAt + APPROVAL_QUEUE_TTL_MS),
     });
     this.emit({ type: 'queued', command });
     void this.flush().catch(() => undefined);
-    return { requestId, approvalSignature: approval.signature };
+    return { requestId: request.requestId, approvalSignature: approval.signature };
   }
 
-  async enqueueTask(network: PairedNetwork, submit: TaskSubmit): Promise<SubmitTaskResult> {
+  async enqueueTask(network: PairedNetwork, submit: TaskSubmit): Promise<{ clientRequestId: string }> {
     validateTaskSubmit(submit);
     this.ensureGrant(network, 'task.submit');
     const command: Command = { type: 'task.submit', submit };
@@ -635,9 +624,8 @@ export class ProtocolClient {
 
   async flush(): Promise<void> {
     if (this.flushing) return;
-    const network = this.activeNetwork;
-    const transport = this.transport;
-    if (network === null || transport === null) return;
+    const binding = this.binding;
+    if (binding === null) return;
     this.flushing = true;
     try {
       const expired = await this.deps.outbox.pruneExpired();
@@ -649,18 +637,15 @@ export class ProtocolClient {
         });
       }
 
-      const due = await this.deps.outbox.due(network.id);
+      const due = await this.deps.outbox.due(binding.network.id);
       for (const entry of due) {
         const command = entry.payload;
         try {
-          this.ensureCommandAllowed(network, command);
-          const seq = await this.deps.sequence.next(network.id);
-          await this.publish(network, transport, commandKind(command), commandPayload(command), {
+          this.ensureCommandAllowed(binding.network, command);
+          await this.publishToPool(binding, commandKind(command), commandPayload(command), {
             withGrant: true,
-            seq,
           });
           await this.deps.outbox.remove(entry.key);
-          this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
           this.emit({ type: 'sent', command });
         } catch (error) {
           const appError = asAppError(error);
@@ -693,7 +678,7 @@ export class ProtocolClient {
   }
 
   async registerPushToken(token: Parameters<NonNullable<Transport['registerPushToken']>>[0]): Promise<void> {
-    const transport = this.transport;
+    const transport = this.binding?.transport;
     if (transport?.registerPushToken === undefined) {
       throw new AppError('TRANSPORT_UNAVAILABLE', 'Push registration is not available');
     }
@@ -735,11 +720,15 @@ export class ProtocolClient {
   }
 
   private async receive(envelope: Envelope): Promise<void> {
-    const network = this.activeNetwork;
-    if (network === null) return;
-    const now = this.deps.clock.now();
+    const binding = this.binding;
+    if (binding === null) return;
+    try {
+      validateEnvelopeShape(envelope);
+    } catch (error) {
+      this.emit({ type: 'error', error: asAppError(error), envelope });
+      return;
+    }
     if (envelope.to.id !== this.identity.controllerId) return;
-    if (envelope.from.role !== 'mas') return;
 
     let fresh = false;
     try {
@@ -753,14 +742,15 @@ export class ProtocolClient {
     let opened: { envelope: Envelope; payload: unknown };
     try {
       opened = await openEnvelope(envelope, {
-        recipient: this.controllerParty(),
-        networkId: network.id,
+        recipientParty: this.controllerParty(),
+        networkId: binding.network.id,
         ecdh: { ecdh: (peer) => this.deps.crypto.ecdh(peer, 'Read network response') },
         clock: this.deps.clock,
-        verifySender: (candidate) => this.isKnownSender(network, candidate),
+        verifySender: (candidate) => this.isKnownSender(binding, candidate),
       });
       await this.deps.replay.complete(envelope);
     } catch (error) {
+      this.deps.replay.release(envelope.id);
       const appError = asAppError(error);
       this.emit({ type: 'error', error: appError, envelope });
       if (appError.code === 'AUTH_INVALID' || appError.code === 'REPLAY') {
@@ -769,7 +759,7 @@ export class ProtocolClient {
       return;
     }
 
-    this.updateConnection({ type: 'synced', at: now });
+    this.updateConnection({ type: 'synced', at: this.deps.clock.now() });
     try {
       await this.dispatch(opened.envelope, opened.payload);
     } catch (error) {
@@ -777,33 +767,20 @@ export class ProtocolClient {
     }
   }
 
-  private isKnownSender(network: PairedNetwork, envelope: Envelope): boolean {
+  private isKnownSender(binding: ActiveBinding, envelope: Envelope): boolean {
     if (envelope.from.role !== 'mas') return false;
-    if (envelope.from.id === network.mas.id) {
-      return (
-        envelope.from.signPublicKey === network.mas.signPublicKey &&
-        envelope.from.encPublicKey === network.mas.encPublicKey
-      );
-    }
-    const announced = this.announcedMas.get(envelope.from.id);
-    return (
-      announced !== undefined &&
-      announced.signPublicKey === envelope.from.signPublicKey &&
-      announced.encPublicKey === envelope.from.encPublicKey
+    return binding.masPool.some(
+      (mas) =>
+        mas.id === envelope.from.id &&
+        mas.signPublicKey === envelope.from.signPublicKey &&
+        mas.encPublicKey === envelope.from.encPublicKey,
     );
   }
 
   private async dispatch(envelope: Envelope, payload: unknown): Promise<void> {
-    // §8.3 names `access.status` but the frozen EnvelopeKind union omits it.
-    // Accept it when a MAS sends it; no UI or authority depends on the hint.
-    if ((envelope.kind as string) === 'access.status') {
-      this.emit({ type: 'access.status', status: parseAccessStatus(payload) });
-      return;
-    }
     switch (envelope.kind) {
       case 'error': {
-        const wire = parseErrorPayload(payload);
-        const error = mapWireError(wire);
+        const error = mapWireError(parseErrorPayload(payload));
         this.emit({ type: 'error', error, envelope });
         if (error.retryable) this.updateConnection({ type: 'degraded', code: error.code });
         return;
@@ -817,66 +794,50 @@ export class ProtocolClient {
       case 'task.result':
         this.emit({ type: 'task.result', result: parseTaskResult(payload) });
         return;
-      case 'task.list':
-        this.emit({ type: 'task.list', items: parseTaskList(payload) });
+      case 'task.list.response': {
+        const response = payload as TaskListResponse;
+        this.emit({ type: 'task.list', items: parseTaskList(response) });
         return;
-      case 'access.denied':
-        this.emit({ type: 'access.denied', denied: parseAccessDenied(payload) });
+      }
+      case 'access.status':
+        this.emit({ type: 'access.status', status: parseAccessStatus(payload) });
         return;
-      case 'access.granted':
-        this.emit({ type: 'access.granted', granted: payload as AccessGranted });
+      case 'access.list.response': {
+        const response = payload as AccessListResponse;
+        this.emit({ type: 'access.list', statuses: parseAccessList(response) });
         return;
+      }
       case 'session.hello': {
         const hello = parseSessionHello(payload);
-        if (hello.networkId !== this.activeNetwork?.id) {
+        if (hello.networkId !== this.binding?.network.id) {
           throw new AppError('AUTH_INVALID', 'Session hello is for a different network');
         }
         const missing = REQUIRED_SERVER_CAPABILITIES.filter(
           (capability) => !hello.capabilities.includes(capability),
         );
-        if (missing.length > 0) {
-          this.updateConnection({ type: 'compatibility', value: 'unsupported' });
-        } else {
-          this.updateConnection({ type: 'compatibility', value: 'ok' });
-        }
+        this.updateConnection({ type: 'compatibility', value: missing.length === 0 ? 'ok' : 'unsupported' });
         this.emit({ type: 'session', hello });
         return;
       }
       case 'mas.announce': {
-        const announced = parseMasAnnounce(payload);
-        this.announcedMas.set(announced.id, {
-          signPublicKey: announced.signPublicKey,
-          encPublicKey: announced.encPublicKey,
-        });
-        this.emit({
-          type: 'network.announce',
-          id: announced.id,
-          signPublicKey: announced.signPublicKey,
-          encPublicKey: announced.encPublicKey,
-        });
+        // v1 does not use announcements for trust; pinned additionalMas only.
+        const announced = payload as { mas?: { id?: unknown } };
+        if (typeof announced.mas?.id === 'string') {
+          this.emit({ type: 'network.announce', id: announced.mas.id });
+        }
         return;
       }
       case 'session.ack':
       case 'pair.response':
-      case 'pair.request':
         return;
-      default: {
-        // Future additive kind: ignore after successful authentication.
-        return;
-      }
+      default:
+        throw new AppError('VERSION_UNSUPPORTED', 'Unknown envelope kind');
     }
   }
 
-  private requireNetwork(): PairedNetwork {
-    if (this.activeNetwork === null) throw new AppError('NOT_PAIRED', 'No active network');
-    return this.activeNetwork;
-  }
-
-  private requireTransport(): Transport {
-    if (this.transport === null) {
-      throw new AppError('TRANSPORT_UNAVAILABLE', 'No transport is available');
-    }
-    return this.transport;
+  private requireBinding(): ActiveBinding {
+    if (this.binding === null) throw new AppError('NOT_PAIRED', 'No active network');
+    return this.binding;
   }
 }
 

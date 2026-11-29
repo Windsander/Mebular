@@ -1,10 +1,16 @@
-import { canonicalBytes, type AccessRequestPayload, type SecurityTier } from '@mebular/mobile-protocol';
+import {
+  canonicalBytes,
+  withoutSignature,
+  type AccessRequestPayload,
+  type SecurityTier,
+} from '@mebular/mobile-protocol';
 
 import { AppError } from '../core/errors';
 import { sha256Hex } from '../core/hash';
 
+/** Contract rev 2: hash excludes the request signature. */
 export function accessRequestHash(request: AccessRequestPayload): string {
-  return sha256Hex(canonicalBytes(request));
+  return sha256Hex(canonicalBytes(withoutSignature(request)));
 }
 
 /**

@@ -31,7 +31,7 @@ export function normalizeSettings(stored: Partial<AppSettings> | null): AppSetti
     language: stored.language === 'en' || stored.language === 'zh' ? stored.language : 'system',
     theme: stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : 'system',
     controllerName:
-      typeof stored.controllerName === 'string' ? stored.controllerName.slice(0, 80) : '',
+      typeof stored.controllerName === 'string' ? stored.controllerName.slice(0, 64) : '',
     notificationsEnabled: stored.notificationsEnabled === true,
     biometricApprovals: stored.biometricApprovals !== false,
     biometricKeyProtection: stored.biometricKeyProtection !== false,
@@ -130,6 +130,7 @@ function isPairedNetwork(value: unknown): value is PairedNetwork {
   if (typeof value !== 'object' || value === null) return false;
   const network = value as Record<string, unknown>;
   const mas = network.mas as Record<string, unknown> | undefined;
+  const additional = network.additionalMas;
   return (
     typeof network.id === 'string' &&
     typeof network.name === 'string' &&
@@ -140,6 +141,11 @@ function isPairedNetwork(value: unknown): value is PairedNetwork {
     typeof mas === 'object' &&
     mas !== null &&
     typeof mas.id === 'string' &&
+    typeof mas.signPublicKey === 'string' &&
+    typeof mas.encPublicKey === 'string' &&
+    typeof mas.topicId === 'string' &&
+    Array.isArray(mas.relayUrls) &&
+    Array.isArray(additional) &&
     typeof network.outboundSeq === 'number'
   );
 }

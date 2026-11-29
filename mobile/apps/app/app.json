@@ -6,7 +6,6 @@
     "orientation": "portrait",
     "scheme": "mebular",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "platforms": ["ios", "android"],
     "assetBundlePatterns": ["**/*"],
     "ios": {

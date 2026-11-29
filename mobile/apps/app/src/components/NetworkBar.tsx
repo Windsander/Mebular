@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import type { NetworkView } from '../core/models';
 import type { ConnectionSnapshot } from '../core/types';
-import { formatRelativeTime, t, type Locale } from '../i18n';
+import { formatRelativeTime, t, type Locale, type MessageKey } from '../i18n';
 import { useTheme } from '../theme';
 import { AppText } from './Text';
 import { ConnectionPill } from './StatusPill';
@@ -43,7 +43,7 @@ export function NetworkBar({
       accessibilityRole="button"
       accessibilityLabel={t(locale, 'a11y.networkCard', {
         name: network.name,
-        state: t(locale, `connection.${connection.state}` as 'connection.healthy'),
+        state: t(locale, `connection.${connection.state}` as MessageKey),
         fingerprint: network.fingerprint,
       })}
       style={[styles.bar, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: theme.radius.md }]}

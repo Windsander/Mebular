@@ -46,8 +46,16 @@ public final class ControllerKeysModule: Module {
 
       let signTag = self.applicationTag(keyId: keyId, purpose: "sign")
       let encTag = self.applicationTag(keyId: keyId, purpose: "enc")
-      let signKey = try self.createKey(tag: signTag, requireBiometric: requireBiometric)
-      let encKey = try self.createKey(tag: encTag, requireBiometric: false)
+      let signKey = try self.createKey(
+        tag: signTag,
+        requireBiometric: requireBiometric,
+        accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      )
+      let encKey = try self.createKey(
+        tag: encTag,
+        requireBiometric: false,
+        accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      )
       UserDefaults.standard.set(requireBiometric, forKey: self.biometricMarker(keyId: keyId))
 
       return try self.keyInfo(
@@ -78,15 +86,15 @@ public final class ControllerKeysModule: Module {
       }
       let message = try self.decodeBase64Url(dataBase64Url)
       var error: Unmanaged<CFError>?
-      guard let signature = SecKeyCreateSignature(
+      guard let signatureData = SecKeyCreateSignature(
         key,
         .ecdsaSignatureMessageX962SHA256,
         message as CFData,
         &error
-      ) as Data? else {
+      ) else {
         self.throwSecurityError(error, fallback: "Signing failed")
       }
-      let raw = try self.derSignatureToRaw(signature)
+      let raw = try self.derSignatureToRaw(signatureData as Data)
       return self.encodeBase64Url(raw)
     }
 
@@ -110,15 +118,16 @@ public final class ControllerKeysModule: Module {
       let params: [String: Any] = [
         SecKeyKeyExchangeParameter.requestedSize.rawValue: 32,
       ]
-      guard let shared = SecKeyCopyKeyExchangeResult(
+      guard let sharedData = SecKeyCopyKeyExchangeResult(
         privateKey,
         .ecdhKeyExchangeStandard,
         peerKey,
         params as CFDictionary,
         &error
-      ) as Data? else {
+      ) else {
         self.throwSecurityError(error, fallback: "Key agreement failed")
       }
+      let shared = sharedData as Data
       guard shared.count == 32 else {
         throw Exception(name: "ECDH_FAILED", description: "Unexpected shared secret length")
       }
@@ -157,7 +166,11 @@ public final class ControllerKeysModule: Module {
     "\(keychainService).\(keyId).biometric"
   }
 
-  private func createKey(tag: Data, requireBiometric: Bool) throws -> SecKey {
+  private func createKey(
+    tag: Data,
+    requireBiometric: Bool,
+    accessible: CFString
+  ) throws -> SecKey {
     var privateAttributes: [String: Any] = [
       kSecAttrIsPermanent as String: true,
       kSecAttrApplicationTag as String: tag,
@@ -175,7 +188,7 @@ public final class ControllerKeysModule: Module {
       }
       privateAttributes[kSecAttrAccessControl as String] = access
     } else {
-      privateAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      privateAttributes[kSecAttrAccessible as String] = accessible
     }
 
     let attributes: [String: Any] = [
@@ -205,7 +218,7 @@ public final class ControllerKeysModule: Module {
     if status == errSecItemNotFound {
       return nil
     }
-    guard status == errSecSuccess, let key = item as! SecKey? else {
+    guard status == errSecSuccess, let key = item as? SecKey else {
       throw Exception(name: "KEYCHAIN_ERROR", description: "Could not read controller key (\(status))")
     }
     return key
@@ -237,16 +250,16 @@ public final class ControllerKeysModule: Module {
       throw Exception(name: "KEY_CREATE_FAILED", description: "Could not export public keys")
     }
     var error: Unmanaged<CFError>?
-    guard let signData = SecKeyCopyExternalRepresentation(signPublic, &error) as Data? else {
+    guard let signData = SecKeyCopyExternalRepresentation(signPublic, &error) else {
       throwSecurityError(error, fallback: "Could not export signing public key")
     }
-    guard let encData = SecKeyCopyExternalRepresentation(encPublic, &error) as Data? else {
+    guard let encData = SecKeyCopyExternalRepresentation(encPublic, &error) else {
       throwSecurityError(error, fallback: "Could not export encryption public key")
     }
     return [
       "keyId": keyId,
-      "signPublicKey": encodeBase64Url(signData),
-      "encPublicKey": encodeBase64Url(encData),
+      "signPublicKey": encodeBase64Url(signData as Data),
+      "encPublicKey": encodeBase64Url(encData as Data),
       "signBiometricProtected": biometricProtected,
       "hardwareBacked": SecureEnclave.isAvailable,
     ]

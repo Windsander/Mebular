@@ -1,5 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
+  MAX_CERTIFICATE_CHAIN_HOPS,
+  MAX_CONTROLLER_GRANT_TTL_MS,
   base64ToBytes,
   base64UrlToBytes,
   bytesToHex,
@@ -67,6 +69,7 @@ export async function verifyDeviceCertificateChain(
   masterPublicKey: string,
 ): Promise<boolean> {
   if (!Array.isArray(chain) || chain.length === 0) return false;
+  if (chain.length - 1 > MAX_CERTIFICATE_CHAIN_HOPS) return false;
   const masterHex = bytesToHex(base64UrlToBytes(masterPublicKey));
   for (let i = 0; i < chain.length; i += 1) {
     const certificate = chain[i]!;
@@ -100,7 +103,7 @@ export async function verifyGrant(
   grant: ControllerGrant,
   options: VerifyGrantOptions,
 ): Promise<VerifyGrantResult> {
-  if (grant.v !== 1) return { ok: false, reason: 'version' };
+  if (grant.v !== 1 || grant.sigAlg !== 'Ed25519') return { ok: false, reason: 'version' };
   if (grant.network.masterPublicKey !== options.masterPublicKey) return { ok: false, reason: 'network' };
   const expectedNetworkId = sha256Hex(base64UrlToBytes(options.masterPublicKey));
   if (grant.network.id !== expectedNetworkId) return { ok: false, reason: 'network' };
@@ -127,7 +130,14 @@ export async function verifyGrant(
     return { ok: false, reason: 'tier' };
   }
   const now = options.now ?? Date.now();
-  if (!Number.isFinite(grant.issuedAt) || grant.issuedAt > now + 60_000 || now >= grant.expiresAt) {
+  if (
+    !Number.isSafeInteger(grant.issuedAt) ||
+    !Number.isSafeInteger(grant.expiresAt) ||
+    grant.issuedAt > now + 60_000 ||
+    grant.expiresAt <= grant.issuedAt ||
+    grant.expiresAt - grant.issuedAt > MAX_CONTROLLER_GRANT_TTL_MS ||
+    now >= grant.expiresAt
+  ) {
     return { ok: false, reason: 'expired' };
   }
   if (

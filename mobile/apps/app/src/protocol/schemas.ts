@@ -60,7 +60,10 @@ function taskState(value: unknown): TaskState {
 
 export function parsePairResponse(payload: unknown): PairResponse {
   const value = record(payload, 'Pair response');
-  return { grant: parseControllerGrant(value.grant) };
+  return {
+    sessionId: string(value.sessionId, 'sessionId'),
+    grant: parseControllerGrant(value.grant),
+  };
 }
 
 export function parseControllerGrant(value: unknown): ControllerGrant {
@@ -127,6 +130,7 @@ export function parseTaskAccepted(payload: unknown): TaskAccepted {
   return {
     clientRequestId: string(value.clientRequestId, 'clientRequestId'),
     taskId: string(value.taskId, 'taskId'),
+    ...(typeof value.deduped === 'boolean' ? { deduped: value.deduped } : {}),
   };
 }
 
@@ -156,8 +160,8 @@ export function parseTaskResult(payload: unknown): TaskResult {
 
 export function parseTaskList(payload: unknown): TaskListItem[] {
   const value = record(payload, 'Task list');
-  if (!Array.isArray(value.items)) throw new AppError('BAD_REQUEST', 'Task list items are missing');
-  return value.items.map((entry) => {
+  if (!Array.isArray(value.tasks)) throw new AppError('BAD_REQUEST', 'Task list items are missing');
+  return value.tasks.map((entry) => {
     const item = record(entry, 'Task list item');
     return {
       taskId: string(item.taskId, 'taskId'),
@@ -167,6 +171,14 @@ export function parseTaskList(payload: unknown): TaskListItem[] {
       updatedAt: integer(item.updatedAt, 'updatedAt'),
     };
   });
+}
+
+export function parseAccessList(payload: unknown): AccessStatus[] {
+  const value = record(payload, 'Access list');
+  if (!Array.isArray(value.requests)) {
+    throw new AppError('BAD_REQUEST', 'Access list requests are missing');
+  }
+  return value.requests.map((entry) => parseAccessStatus(entry));
 }
 
 export function parseAccessStatus(payload: unknown): AccessStatus {
@@ -214,20 +226,37 @@ export function parseSessionHello(payload: unknown): SessionHello {
     capabilities: value.capabilities as string[],
     networkId: string(value.networkId, 'networkId'),
     sentAt: integer(value.sentAt, 'sentAt'),
+    ...(value.serverTime !== undefined ? { serverTime: integer(value.serverTime, 'serverTime') } : {}),
   };
 }
 
-export function parseSessionAck(payload: unknown): { id?: string } {
+export function parseSessionAck(payload: unknown): { ackId: string; inReplyTo: string } {
   const value = record(payload, 'Session ack');
-  return { id: optionalString(value.id, 'ack id') };
+  return {
+    ackId: string(value.ackId, 'ackId'),
+    inReplyTo: string(value.inReplyTo, 'inReplyTo'),
+  };
 }
 
-export function parseMasAnnounce(payload: unknown): { id: string; signPublicKey: string; encPublicKey: string } {
+export function parseMasAnnounce(payload: unknown): {
+  mas: { id: string; signPublicKey: string; encPublicKey: string; relayUrls: string[]; topicId: string };
+  issuedAt: number;
+  signature: string;
+} {
   const value = record(payload, 'Network announcement');
   const mas = record(value.mas, 'Announced network service');
+  if (!Array.isArray(mas.relayUrls) || mas.relayUrls.some((entry) => typeof entry !== 'string')) {
+    throw new AppError('BAD_REQUEST', 'Announced relay list is invalid');
+  }
   return {
-    id: string(mas.id, 'Announced id'),
-    signPublicKey: string(mas.signPublicKey, 'Announced signing key'),
-    encPublicKey: string(mas.encPublicKey, 'Announced encryption key'),
+    mas: {
+      id: string(mas.id, 'Announced id'),
+      signPublicKey: string(mas.signPublicKey, 'Announced signing key'),
+      encPublicKey: string(mas.encPublicKey, 'Announced encryption key'),
+      relayUrls: mas.relayUrls as string[],
+      topicId: string(mas.topicId, 'Announced topic'),
+    },
+    issuedAt: integer(value.issuedAt, 'issuedAt'),
+    signature: string(value.signature, 'signature'),
   };
 }

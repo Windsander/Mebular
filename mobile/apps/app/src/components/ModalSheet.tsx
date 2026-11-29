@@ -11,6 +11,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { getLocales } from 'expo-localization';
+
+import { resolveLocale, t } from '../i18n';
 import { useTheme } from '../theme';
 import { AppText } from './Text';
 
@@ -30,6 +33,7 @@ export function ModalSheet({
   accessibilityLabel?: string;
 }) {
   const theme = useTheme();
+  const locale = resolveLocale('system', getLocales()[0]?.languageCode ?? undefined);
   return (
     <Modal
       visible={visible}
@@ -39,7 +43,7 @@ export function ModalSheet({
       accessibilityViewIsModal
     >
       <View style={[styles.root, { backgroundColor: theme.colors.overlay }]}>
-        <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close" />
+        <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel={t(locale, 'a11y.close')} />
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.keyboard}
@@ -65,7 +69,7 @@ export function ModalSheet({
               <Pressable
                 onPress={onClose}
                 accessibilityRole="button"
-                accessibilityLabel="Close"
+                accessibilityLabel={t(locale, 'a11y.close')}
                 hitSlop={10}
                 style={[styles.close, { backgroundColor: theme.colors.surfaceAlt }]}
               >
@@ -96,7 +100,7 @@ export function ModalSheet({
 
 const styles = StyleSheet.create({
   root: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { ...StyleSheet.absoluteFillObject },
+  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   keyboard: { maxHeight: '92%' },
   sheet: { borderWidth: 1, borderBottomWidth: 0, maxHeight: '100%' },
   handle: { width: 38, height: 4, borderRadius: 2, alignSelf: 'center', marginTop: 8 },

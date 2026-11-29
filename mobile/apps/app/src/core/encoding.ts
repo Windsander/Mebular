@@ -49,10 +49,6 @@ export function controllerIdFromSignKey(signPublicKey: string): string {
   return sha256Hex(base64UrlToBytes(signPublicKey));
 }
 
-export function requestIdForDevice(nonce: string, devicePublicKey: string): string {
-  return sha256Hex(new TextEncoder().encode(`${nonce}:${devicePublicKey}`));
-}
-
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 export function base32Encode(bytes: Uint8Array): string {

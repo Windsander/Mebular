@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, hexToBytes } from '@mebular/mobile-protocol';
+import { bytesToHex, hexToBytes, networkFingerprint as protocolNetworkFingerprint } from '@mebular/mobile-protocol';
 
 export function sha256Bytes(data: Uint8Array): Uint8Array {
   return sha256(data);
@@ -20,11 +20,11 @@ export function formatFingerprint(hex: string): string {
   for (let i = 0; i < clean.length && groups.length < 8; i += 4) {
     groups.push(clean.slice(i, i + 4));
   }
-  return groups.join(' ');
+  return groups.join('-');
 }
 
 export function networkFingerprint(networkId: string): string {
-  return formatFingerprint(networkId);
+  return protocolNetworkFingerprint(networkId);
 }
 
 /** Requester fingerprint is SHA-256 over the Ed25519 public key bytes. */

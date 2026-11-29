@@ -1,4 +1,11 @@
-import type { ControllerGrant, Envelope, EnvelopeKind, PartyRef } from '@mebular/mobile-protocol';
+import type {
+  ClientTransport,
+  ControllerGrant,
+  Envelope,
+  EnvelopeKind,
+  PairingMasRef,
+  PartyRef,
+} from '@mebular/mobile-protocol';
 
 export type ConnectionState = 'unreachable' | 'connecting' | 'healthy' | 'degraded';
 
@@ -51,15 +58,11 @@ export interface ControllerCrypto {
 export interface TransportNetworkConfig {
   networkId: string;
   controllerId: string;
-  mas: {
-    id: string;
-    signPublicKey: string;
-    encPublicKey: string;
-  };
-  /** Internal transport detail. Never rendered in the app UI. */
+  /** Primary plus pinned additional service entries. Never rendered. */
+  mas: PairingMasRef[];
+  /** Union of relay origins; tokens are topic-scoped. Never rendered. */
   relayUrls: string[];
-  /** Internal transport detail. Never rendered in the app UI. */
-  topicId: string;
+  topicTokens: Record<string, string>;
 }
 
 export interface PushToken {
@@ -71,21 +74,18 @@ export interface PushToken {
 export type TransportState = Exclude<ConnectionState, 'connecting'>;
 
 /**
- * E4 owns the concrete adapters. The app depends only on this interface and
- * must remain fully usable (queued/offline) when no adapter is registered.
+ * E4 owns the concrete adapters. This extends the shared protocol
+ * `ClientTransport` (publish/subscribe per topic, health, close) with two app
+ * conveniences: pull-after-push and opaque push-token registration. The app
+ * remains fully usable (queued/offline) when no adapter is registered.
  */
-export interface Transport {
-  connect(config: TransportNetworkConfig): Promise<void>;
-  disconnect(): Promise<void>;
-  publish(envelope: Envelope): Promise<void>;
-  /** Pull ciphertext envelopes after a generic push wake. */
-  pull(): Promise<Envelope[]>;
-  onEnvelope(listener: (envelope: Envelope) => void | Promise<void>): () => void;
-  onState(listener: (state: TransportState) => void): () => void;
+export interface Transport extends ClientTransport {
+  /** Pull ciphertext envelopes after a generic push wake, when supported. */
+  pull?(topicId: string): Promise<Envelope[]>;
   registerPushToken?(token: PushToken): Promise<void>;
 }
 
-export type TransportFactory = () => Transport;
+export type TransportFactory = (config: TransportNetworkConfig) => Transport;
 
 export interface ControllerGrantSummary {
   grant: ControllerGrant;

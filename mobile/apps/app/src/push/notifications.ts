@@ -3,6 +3,7 @@ import * as TaskManager from 'expo-task-manager';
 import { getLocales } from 'expo-localization';
 
 import { AppError, asAppError } from '../core/errors';
+import { extractMessageId } from './payload';
 import type { PushToken } from '../core/types';
 
 export const PUSH_WAKE_TASK = 'mebular-push-wake';
@@ -87,7 +88,9 @@ export async function consumeInitialNotification(): Promise<string | null> {
   try {
     const response = await Notifications.getLastNotificationResponseAsync();
     if (response === null) return null;
-    return extractMessageId(response.notification.request.content.data);
+    const messageId = extractMessageId(response.notification.request.content.data);
+    await Notifications.clearLastNotificationResponseAsync().catch(() => undefined);
+    return messageId;
   } catch {
     return null;
   }
@@ -101,14 +104,6 @@ async function registerWakeTask(): Promise<void> {
     // Background delivery is an enhancement. Foreground notification taps and
     // manual refresh still pull ciphertext; registration failure is not fatal.
   }
-}
-
-export function extractMessageId(data: unknown): string | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const value = (data as Record<string, unknown>).messageId;
-  if (typeof value !== 'string') return null;
-  if (!/^[A-Za-z0-9_-]{8,128}$/.test(value)) return null;
-  return value;
 }
 
 function NotificationChannelModuleAvailable(): boolean {
@@ -128,8 +123,13 @@ const genericBody =
 TaskManager.defineTask(PUSH_WAKE_TASK, async ({ data, error }) => {
   if (error) return;
   const messageId = extractMessageId((data as { data?: unknown } | undefined)?.data ?? data);
-  if (messageId === null || wakeHandler === null) return;
+  if (messageId === null) return;
   try {
+    if (wakeHandler === null) {
+      const { ensureBackgroundRuntime } = await import('./backgroundRuntime');
+      const runtime = await ensureBackgroundRuntime();
+      wakeHandler = (id) => runtime.handlePushWake(id);
+    }
     await wakeHandler(messageId);
   } catch {
     // The next app foreground or OS retry will pull again.

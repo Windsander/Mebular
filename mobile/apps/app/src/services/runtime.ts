@@ -1,18 +1,19 @@
 import Constants from 'expo-constants';
 import { base64UrlToBytes, bytesToBase64Url, validateTaskSubmit, type AccessRequestPayload, type SecurityTier, type TaskSubmit } from '@mebular/mobile-protocol';
 
-import {
-  accessRequestId,
-  DEFAULT_ACCESS_NAMESPACE,
-  verifyAccessRequestSignature,
-} from '../protocol/access';
+import { verifyAccessRequestSignature } from '../protocol/access';
 import {
   createAccessAuthorization,
   type AccessAuthorization,
 } from '../protocol/accessAuthorization';
 import { ProtocolClient, type ProtocolEvent } from '../protocol/client';
 import type { Command } from '../protocol/commands';
-import { parseMebularLink, validateAccessUri, validatePairingUri } from '../core/links';
+import {
+  parseMebularLink,
+  validateAccessUri,
+  validatePairingPayloadLocal,
+  validatePairingUri,
+} from '../core/links';
 import {
   accessRequestView,
   type AccessRequestView,
@@ -29,7 +30,6 @@ import type {
   PushStatus,
   TaskRecord,
 } from '../core/models';
-import { DEFAULT_SETTINGS } from '../core/models';
 import { uuidv4 } from '../core/ids';
 import { EncryptedCache } from '../core/encryptedCache';
 import { Outbox } from '../core/outbox';
@@ -41,8 +41,6 @@ import {
   type TotpEnrollment,
 } from '../core/totp';
 import {
-  applyTaskAccepted,
-  applyTaskResult,
   applyTaskUpdate,
   isTerminal,
   markTaskCancelledLocally,
@@ -102,7 +100,7 @@ export class MobileRuntime {
   private pushStatus: PushStatus = { state: 'idle' };
   private lastError: AppError | undefined;
   private pendingTotpSecret: string | undefined;
-  private lastSyncWrite = 0;
+  private readonly lastSyncWrites: Record<string, number> = {};
   private eventChain: Promise<void> = Promise.resolve();
 
   private constructor(
@@ -128,11 +126,11 @@ export class MobileRuntime {
     const secureStore = new SecureKeyValueStore();
     const plainJson = new JsonKeyValueStore(asyncStore);
     const settingsRepo = new SettingsRepository(plainJson);
-    const networksRepo = new NetworkRepository(plainJson);
     const settings = await settingsRepo.load();
     const settingsRef = { current: settings };
     const cacheKey = await loadOrCreateCacheKey(secureStore);
     const cache = new EncryptedCache(secureStore, cacheKey, expoRandomSource, { now: () => Date.now() });
+    const networksRepo = new NetworkRepository(cache.asJsonStore());
     const taskRepo = new TaskRepository(cache, () => settingsRef.current.cacheTtlHours);
     const accessRepo = new AccessRepository(cache);
     const hardware = await probeControllerHardware();
@@ -248,8 +246,8 @@ export class MobileRuntime {
     const network = this.client?.network;
     if (network === null || network === undefined) return;
     this.connections[network.id] = snapshot;
-    if (snapshot.lastSyncAt !== undefined && snapshot.lastSyncAt > this.lastSyncWrite) {
-      this.lastSyncWrite = snapshot.lastSyncAt;
+    if (snapshot.lastSyncAt !== undefined && snapshot.lastSyncAt > (this.lastSyncWrites[network.id] ?? 0)) {
+      this.lastSyncWrites[network.id] = snapshot.lastSyncAt;
       const current = this.networkList.find((item) => item.id === network.id);
       if (current !== undefined) {
         current.lastSyncAt = snapshot.lastSyncAt;
@@ -294,8 +292,8 @@ export class MobileRuntime {
       ...patch,
       activeNetworkId: patch.activeNetworkId ?? this.settings.activeNetworkId,
     };
-    if (this.settings.controllerName.length > 80) {
-      this.settings = { ...this.settings, controllerName: this.settings.controllerName.slice(0, 80) };
+    if (this.settings.controllerName.length > 64) {
+      this.settings = { ...this.settings, controllerName: this.settings.controllerName.slice(0, 64) };
     }
     this.settingsRef.current = this.settings;
     await this.settingsRepo.save(this.settings);
@@ -306,6 +304,10 @@ export class MobileRuntime {
   async selectNetwork(networkId: string): Promise<void> {
     const network = this.networkList.find((candidate) => candidate.id === networkId);
     if (network === undefined) throw new AppError('NOT_PAIRED', 'Network is not paired');
+    if (this.settings.activeNetworkId === networkId) {
+      await this.reconnect();
+      return;
+    }
     this.settings = { ...this.settings, activeNetworkId: networkId };
     this.settingsRef.current = this.settings;
     await this.settingsRepo.save(this.settings);
@@ -322,8 +324,16 @@ export class MobileRuntime {
     }
   }
 
+  async reconnect(): Promise<void> {
+    const network = this.activeNetwork();
+    if (network === undefined) throw new AppError('NOT_PAIRED', 'Pair a network first');
+    await this.attach(network);
+    await this.reload();
+    this.emit();
+  }
+
   async pairWithLink(uri: string): Promise<PairedNetwork> {
-    const payload = validatePairingUri(uri);
+    const payload = await validatePairingUri(uri);
     return this.pairWithPayload(payload);
   }
 
@@ -331,10 +341,17 @@ export class MobileRuntime {
     if (this.client === null) {
       throw new AppError('KEY_UNAVAILABLE', this.hardwareError ?? 'Hardware-backed keys are unavailable');
     }
-    const transport = createTransport();
-    const result = await this.client.pair(payload, transport, {
-      controllerName: this.settings.controllerName,
-    });
+    await validatePairingPayloadLocal(payload, Date.now());
+    const transport = createTransport(this.transportConfigForPairing(payload));
+    let result: Awaited<ReturnType<ProtocolClient['pair']>>;
+    try {
+      result = await this.client.pair(payload, transport, {
+        controllerName: this.settings.controllerName,
+      });
+    } catch (error) {
+      await transport.close().catch(() => undefined);
+      throw error;
+    }
     await this.networksRepo.upsert(result.network);
     this.settings = { ...this.settings, activeNetworkId: result.network.id };
     this.settingsRef.current = this.settings;
@@ -342,7 +359,7 @@ export class MobileRuntime {
     await this.reload();
     this.connections[result.network.id] = initialConnection();
     this.emit();
-    await this.attach(result.network).catch((error) => {
+    await this.attach(result.network, result.transport).catch((error) => {
       this.connections[result.network.id] = reduceConnection(
         this.connections[result.network.id] ?? initialConnection(),
         { type: 'unreachable', code: asAppError(error).code },
@@ -353,9 +370,26 @@ export class MobileRuntime {
     return result.network;
   }
 
-  private async attach(network: PairedNetwork): Promise<void> {
+  private transportConfigForPairing(
+    payload: import('@mebular/mobile-protocol').PairingPayload,
+  ): import('../core/types').TransportNetworkConfig {
+    const pool = [payload.mas, ...(payload.additionalMas ?? [])];
+    const topicTokens: Record<string, string> = {};
+    for (const mas of pool) {
+      if (mas.topicToken !== undefined) topicTokens[mas.topicId] = mas.topicToken;
+    }
+    return {
+      networkId: payload.network.id,
+      controllerId: this.requireClient().identity.controllerId,
+      mas: pool,
+      relayUrls: [...new Set(pool.flatMap((mas) => mas.relayUrls))],
+      topicTokens,
+    };
+  }
+
+  private async attach(network: PairedNetwork, existingTransport?: import('../core/types').Transport): Promise<void> {
     if (this.client === null) return;
-    const transport = createTransport();
+    const transport = existingTransport ?? createTransport(this.client.transportConfig(network));
     try {
       await this.client.attach(network, transport);
       this.connections[network.id] = this.client.connectionSnapshot;
@@ -374,6 +408,7 @@ export class MobileRuntime {
   async refresh(): Promise<void> {
     if (this.client === null) throw new AppError('KEY_UNAVAILABLE', 'Controller keys are unavailable');
     await this.client.refresh();
+    await this.client.flush();
     await this.client.pull().catch(() => 0);
     await this.reload();
     this.emit();
@@ -524,7 +559,7 @@ export class MobileRuntime {
 
   async denyAccess(review: AccessRequestView, namespace: string): Promise<AccessRecord> {
     const network = await this.resolveNetwork(review.payload);
-    const requestId = accessRequestId(review.payload);
+    const requestId = review.payload.requestId;
     const now = Date.now();
     const record: AccessRecord = {
       requestId,
@@ -584,7 +619,7 @@ export class MobileRuntime {
     namespace: string,
     authorization: AccessAuthorization,
   ): Promise<AccessRecord> {
-    const requestId = accessRequestId(request);
+    const requestId = request.requestId;
     const review = accessRequestView(request);
     const now = Date.now();
     const record: AccessRecord = {
@@ -691,7 +726,7 @@ export class MobileRuntime {
   }
 
   async reviewAccessLink(uri: string): Promise<AccessRequestView> {
-    const payload = validateAccessUri(uri);
+    const payload = await validateAccessUri(uri);
     return accessRequestView(payload);
   }
 
@@ -699,7 +734,7 @@ export class MobileRuntime {
     return validatePairingUri(uri);
   }
 
-  reviewAnyLink(uri: string) {
+  async reviewAnyLink(uri: string) {
     return parseMebularLink(uri);
   }
 
@@ -752,7 +787,16 @@ export class MobileRuntime {
     this.settingsRef.current = this.settings;
     await this.settingsRepo.save(this.settings);
     if (enabled) {
-      await this.ensurePushRegistration();
+      try {
+        await this.ensurePushRegistration();
+      } catch (error) {
+        this.settings = { ...this.settings, notificationsEnabled: false };
+        this.settingsRef.current = this.settings;
+        await this.settingsRepo.save(this.settings);
+        await this.secrets.remove('mebular.push.token');
+        this.emit();
+        throw error;
+      }
     } else {
       this.pushStatus = { state: 'idle' };
       await this.secrets.remove('mebular.push.token');
@@ -834,9 +878,16 @@ export class MobileRuntime {
     this.settings = {
       ...this.settings,
       activeNetworkId: remaining[0]?.id,
+      ...(remaining.length === 0
+        ? { notificationsEnabled: false }
+        : {}),
     };
     this.settingsRef.current = this.settings;
     await this.settingsRepo.save(this.settings);
+    if (remaining.length === 0) {
+      await this.secrets.remove('mebular.push.token');
+      this.pushStatus = { state: 'idle' };
+    }
     await this.reload();
     this.emit();
     if (remaining.length > 0) {
@@ -895,27 +946,14 @@ export class MobileRuntime {
       case 'access.status':
         await this.accessRepo.applyStatus(network.id, event.status);
         break;
-      case 'access.denied':
-        await this.accessRepo.patch(network.id, event.denied.requestId, {
-          state:
-            event.denied.reason === 'expired'
-              ? 'expired'
-              : event.denied.reason === 'policy'
-                ? 'policy'
-                : 'denied',
-          pendingSync: false,
-          updatedAt: Date.now(),
-        });
-        break;
-      case 'access.granted':
-        await this.accessRepo.patch(network.id, event.granted.requestId, {
-          state: 'issued',
-          pendingSync: false,
-          updatedAt: Date.now(),
-        });
+      case 'access.list':
+        for (const status of event.statuses) {
+          await this.accessRepo.applyStatus(network.id, status);
+        }
         break;
       case 'error':
         this.lastError = event.error;
+        await this.applyErrorDetails(network.id, event.error);
         break;
       case 'queued':
         await this.applyQueued(network.id, event.command);
@@ -936,6 +974,29 @@ export class MobileRuntime {
     }
     this.taskList = await this.taskRepo.list(network.id);
     this.accessList = await this.accessRepo.list(network.id);
+  }
+
+  private async applyErrorDetails(networkId: string, error: AppError): Promise<void> {
+    const details = error.details;
+    if (details === undefined) return;
+    const clientRequestId = details.clientRequestId;
+    if (typeof clientRequestId === 'string') {
+      const tasks = await this.taskRepo.list(networkId);
+      const task = tasks.find((item) => item.clientRequestId === clientRequestId);
+      if (task !== undefined) {
+        await this.taskRepo.upsert(networkId, markTaskRejected(task, error.code, Date.now()));
+        return;
+      }
+    }
+    const requestId = details.requestId;
+    if (typeof requestId === 'string') {
+      await this.accessRepo.patch(networkId, requestId, {
+        state: 'failed',
+        pendingSync: false,
+        errorCode: error.code,
+        updatedAt: Date.now(),
+      });
+    }
   }
 
   private async mergeTaskList(networkId: string, items: import('@mebular/mobile-protocol').TaskListItem[]): Promise<void> {
@@ -1090,8 +1151,12 @@ function withNetworkView(network: PairedNetwork): NetworkView {
 async function loadOrCreateCacheKey(secrets: SecureKeyValueStore): Promise<Uint8Array> {
   const existing = await secrets.get('mebular.cache.key');
   if (existing !== null) {
-    const bytes = base64UrlToBytes(existing);
-    if (bytes.length === 32) return bytes;
+    try {
+      const bytes = base64UrlToBytes(existing);
+      if (bytes.length === 32) return bytes;
+    } catch {
+      // Regenerate below; the old cache is unreadable.
+    }
   }
   const key = expoRandomSource.bytes(32);
   await secrets.set('mebular.cache.key', bytesToBase64Url(key));
@@ -1101,5 +1166,3 @@ async function loadOrCreateCacheKey(secrets: SecureKeyValueStore): Promise<Uint8
 function appVersion(): string {
   return Constants.expoConfig?.version ?? '0.4.0';
 }
-
-export const DEFAULT_NAMESPACE = DEFAULT_ACCESS_NAMESPACE;

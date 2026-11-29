@@ -4,6 +4,7 @@ export * from './encoding.js';
 export * from './canonical.js';
 export * from './crypto.js';
 export * from './envelope.js';
+export * from './payload.js';
 export * from './grant.js';
 export * from './pairing.js';
 export * from './authorize.js';

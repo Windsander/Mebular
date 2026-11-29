@@ -2,15 +2,15 @@
 // checks; production callers should use these functions so a grant cannot be
 // detached from the envelope or the approval/request it authorizes.
 
-import { grantFailureToError, tierAtMost, verifyControllerGrant } from './grant.js';
+import { grantFailureToError, tierAtMost, validateControllerGrantShape, verifyControllerGrant } from './grant.js';
 import { MobileError } from './errors.js';
 import { verifyAccessApproval, type VerifyAccessApprovalOptions } from './pairing.js';
+import type { OpenedEnvelope } from './envelope.js';
 import type {
   AccessApproval,
   AccessRequestPayload,
   ControllerGrant,
   ControllerScope,
-  Envelope,
   SecurityTier,
 } from './types.js';
 
@@ -23,23 +23,29 @@ export interface ControllerPolicy {
 }
 
 /**
- * Bind an envelope to its ControllerGrant and policy. Requires auth.grant on
- * the envelope, controller→MAS direction, subject key equality, grant
- * signature/chain/scope/tier/expiry/revocation/admission.
+ * Bind an opened (signature/decryption-verified) envelope to its ControllerGrant
+ * and policy. Requires auth.grant on the envelope, controller→MAS direction,
+ * subject key equality, grant signature/chain/scope/tier/expiry/revocation/
+ * admission. The OpenedEnvelope parameter is deliberate: callers cannot pass a
+ * raw, unopened envelope to the fail-closed authorizer.
  */
 export async function authorizeControllerRequest(
-  envelope: Envelope,
+  opened: OpenedEnvelope,
   masterPublicKey: string,
   policy: ControllerPolicy,
   requiredScope: ControllerScope,
   requiredTier: SecurityTier,
   now = Date.now(),
 ): Promise<ControllerGrant> {
-  if (envelope.auth?.grant === undefined) throw new MobileError('AUTH_INVALID', 'envelope is missing auth.grant');
+  const envelope = opened.envelope;
+  const grant = envelope.auth?.grant;
+  if (grant === undefined) throw new MobileError('AUTH_INVALID', 'envelope is missing auth.grant');
   if (envelope.from.role !== 'controller' || envelope.to.role !== 'mas') {
     throw new MobileError('AUTH_INVALID', 'controller authorization requires controller→MAS direction');
   }
-  const grant = envelope.auth.grant;
+  // Validate the untrusted grant before reading nested fields, so a malformed
+  // grant yields GRANT_INVALID rather than a TypeError.
+  if (!validateControllerGrantShape(grant)) throw grantFailureToError('shape');
   if (grant.subject.id !== envelope.from.id) throw new MobileError('AUTH_INVALID', 'grant subject id does not match sender');
   if (grant.subject.signPublicKey !== envelope.from.signPublicKey) {
     throw new MobileError('AUTH_INVALID', 'grant subject signing key does not match sender');
@@ -55,6 +61,9 @@ export async function authorizeControllerRequest(
     requiredTier,
     revokedGrantIds: policy.revokedGrantIds,
     revokedSubjects: policy.revokedSubjects,
+    ...(policy.revokedIssuerDeviceIds !== undefined
+      ? { revokedIssuerDeviceIds: policy.revokedIssuerDeviceIds }
+      : {}),
     isIssuerAdmitted: policy.isIssuerAdmitted,
     expectedSubjectSignPublicKey: envelope.from.signPublicKey,
   });
@@ -68,7 +77,7 @@ export interface AuthorizeAccessOptions extends VerifyAccessApprovalOptions {
 
 /** Authorize a device access request + phone approval in one fail-closed step. */
 export async function authorizeAccessApproval(
-  envelope: Envelope,
+  opened: OpenedEnvelope,
   request: AccessRequestPayload,
   approval: AccessApproval,
   masterPublicKey: string,
@@ -76,7 +85,7 @@ export async function authorizeAccessApproval(
   options: AuthorizeAccessOptions = {},
 ): Promise<ControllerGrant> {
   const grant = await authorizeControllerRequest(
-    envelope,
+    opened,
     masterPublicKey,
     policy,
     'access.approve',

@@ -70,6 +70,24 @@ export function assertSecret(value: unknown, label = 'secret'): Uint8Array {
   return bytes;
 }
 
+/**
+ * Signed display names must already be NFC. Verifiers must reject a name the
+ * signer did not normalize, not silently rewrite it after signing (contract §4).
+ */
+export function isNfcName(value: unknown, max = 64): value is string {
+  return typeof value === 'string'
+    && value === value.normalize('NFC')
+    && value.trim().length > 0
+    && value.length <= max;
+}
+
+export function assertNfcName(value: unknown, label: string, max = 64): string {
+  if (!isNfcName(value, max)) {
+    throw new Error(`${label} must be an NFC string of 1-${max} chars`);
+  }
+  return value;
+}
+
 export function assertSafeTimestamp(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
     throw new Error(`${label} must be a positive safe integer timestamp`);

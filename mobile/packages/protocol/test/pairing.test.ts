@@ -185,6 +185,60 @@ test('access approval binds grant, request, tier and signature', async () => {
   );
 });
 
+test('pairing network names must already be NFC', async () => {
+  const master = await generateEd25519KeyPair();
+  const masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
+  const networkId = await sha256Hex(hexToBytes(master.publicKey));
+  const payload: PairingPayload = {
+    v: 1,
+    type: 'pair',
+    network: {
+      id: networkId,
+      name: 'e\u0301',
+      masterPublicKey,
+      fingerprint: networkFingerprint(networkId),
+    },
+    mas: await masRef(),
+    session: {
+      id: uuidv4(),
+      secret: bytesToBase64Url(randomBytes(32)),
+      expiresAt: Date.now() + 60_000,
+    },
+    issuedAt: Date.now(),
+  };
+  await assert.rejects(
+    () => decodePairingPayload(encodePairingPayload(payload)),
+    (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
+  );
+});
+
+test('access request device names must already be NFC', async () => {
+  const device = await generateEd25519KeyPair();
+  const response = await generateP256EcdhKeyPair();
+  const deviceId = await sha256Hex(hexToBytes(device.publicKey));
+  const unsigned: Omit<AccessRequestPayload, 'signature'> = {
+    v: 1,
+    type: 'access',
+    requestId: uuidv4(),
+    device: { id: deviceId, publicKey: device.publicKey, name: 'e\u0301' },
+    response: {
+      publicKey: response.publicKey,
+      relayUrl: 'https://ntfy.example',
+      topicId: 'mebular-device-0123456789',
+    },
+    nonce: bytesToBase64Url(randomBytes(16)),
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + 60_000,
+    sigAlg: 'Ed25519',
+  };
+  const signature = await signEd25519(device.privateKey, new TextEncoder().encode(canonicalJson(unsigned)));
+  const payload: AccessRequestPayload = { ...unsigned, signature: bytesToBase64Url(signature) };
+  await assert.rejects(
+    () => decodeAccessRequestPayload(encodeAccessRequestPayload(payload)),
+    (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
+  );
+});
+
 test('expired access request is rejected', () => {
   const payload = {
     v: 1 as const,

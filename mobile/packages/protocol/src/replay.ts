@@ -86,10 +86,21 @@ export class SequenceReplayGuard implements EnvelopeReplayGuard {
   private readonly senders = new Map<string, SenderState>();
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private readonly maxSenders: number;
+  private readonly maxEntriesPerSender: number;
 
-  constructor(options: { ttlMs?: number; now?: () => number } = {}) {
+  constructor(options: {
+    ttlMs?: number;
+    now?: () => number;
+    /** Bounded sender table; new senders fail closed when full. */
+    maxSenders?: number;
+    /** Bounded per-sender nonce/id table; new entries fail closed when full. */
+    maxEntriesPerSender?: number;
+  } = {}) {
     this.ttlMs = options.ttlMs ?? 10 * 60_000;
     this.now = options.now ?? Date.now;
+    this.maxSenders = options.maxSenders ?? 10_000;
+    this.maxEntriesPerSender = options.maxEntriesPerSender ?? 20_000;
   }
 
   reserve(fromId: string, nonce: string, seq: number, ts: number): ReplayReservation {
@@ -100,6 +111,9 @@ export class SequenceReplayGuard implements EnvelopeReplayGuard {
     if (state.nonces.has(nonce)) throw new MobileError('REPLAY', 'envelope nonce already seen');
     if (seq <= state.lastSeq || state.pendingSeqs.has(seq)) {
       throw new MobileError('REPLAY', 'envelope seq is not above the high-water mark');
+    }
+    if (state.nonces.size >= this.maxEntriesPerSender) {
+      throw new MobileError('REPLAY', 'replay guard entry table is full');
     }
     state.nonces.set(nonce, at);
     state.pendingSeqs.add(seq);
@@ -113,10 +127,15 @@ export class SequenceReplayGuard implements EnvelopeReplayGuard {
       },
       commit: (envelopeId: string) => {
         if (done) return;
+        // Duplicate ids must fail before any state mutation so the caller can
+        // release and retry without the sequence high-water mark advancing.
+        if (state.ids.has(envelopeId)) throw new MobileError('REPLAY', 'envelope id already seen');
+        if (state.ids.size >= this.maxEntriesPerSender) {
+          throw new MobileError('REPLAY', 'replay guard id table is full');
+        }
         done = true;
         state.pendingSeqs.delete(seq);
         state.lastSeq = Math.max(state.lastSeq, seq);
-        if (state.ids.has(envelopeId)) throw new MobileError('REPLAY', 'envelope id already seen');
         state.ids.set(envelopeId, at);
       },
     };
@@ -125,6 +144,9 @@ export class SequenceReplayGuard implements EnvelopeReplayGuard {
   private stateFor(fromId: string): SenderState {
     const existing = this.senders.get(fromId);
     if (existing !== undefined) return existing;
+    if (this.senders.size >= this.maxSenders) {
+      throw new MobileError('REPLAY', 'replay guard sender table is full');
+    }
     const created: SenderState = { lastSeq: 0, nonces: new Map(), pendingSeqs: new Set(), ids: new Map() };
     this.senders.set(fromId, created);
     return created;

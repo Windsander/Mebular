@@ -57,3 +57,42 @@ test('sequence guard reserves atomically per sender and releases failures', () =
   now += 20_000;
   assert.doesNotThrow(() => guard.reserve('sender', 'nonce-3', 4, now));
 });
+
+test('duplicate envelope id fails before mutating sequence state', () => {
+  let now = 1000;
+  const guard = new SequenceReplayGuard({ ttlMs: 10_000, now: () => now });
+  const first = guard.reserve('sender', 'nonce-1', 1, now);
+  first.commit('envelope-1');
+
+  const duplicate = guard.reserve('sender', 'nonce-2', 2, now);
+  assert.throws(
+    () => duplicate.commit('envelope-1'),
+    (error: unknown) => error instanceof MobileError && error.code === 'REPLAY',
+  );
+  // The failed commit must not advance the high-water mark or consume seq 2.
+  duplicate.release();
+  const retry = guard.reserve('sender', 'nonce-2', 2, now);
+  retry.commit('envelope-2');
+  assert.throws(
+    () => guard.reserve('sender', 'nonce-3', 2, now),
+    (error: unknown) => error instanceof MobileError && error.code === 'REPLAY',
+  );
+});
+
+test('sequence guard bounds senders and per-sender entries fail closed', () => {
+  let now = 1000;
+  const senders = new SequenceReplayGuard({ ttlMs: 10_000, now: () => now, maxSenders: 1 });
+  senders.reserve('sender-a', 'nonce-a', 1, now).commit('envelope-a');
+  assert.throws(
+    () => senders.reserve('sender-b', 'nonce-b', 1, now),
+    (error: unknown) => error instanceof MobileError && error.code === 'REPLAY',
+  );
+
+  const entries = new SequenceReplayGuard({ ttlMs: 10_000, now: () => now, maxEntriesPerSender: 2 });
+  entries.reserve('sender', 'nonce-1', 1, now).commit('envelope-1');
+  entries.reserve('sender', 'nonce-2', 2, now).commit('envelope-2');
+  assert.throws(
+    () => entries.reserve('sender', 'nonce-3', 3, now),
+    (error: unknown) => error instanceof MobileError && error.code === 'REPLAY',
+  );
+});

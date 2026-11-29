@@ -100,3 +100,57 @@ test('revoked grant is rejected', async () => {
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.reason, 'revoked');
 });
+
+test('revoked issuer device is rejected', async () => {
+  const { grant, masterPublicKey, now } = await fixture();
+  const result = await verifyControllerGrant(grant, {
+    masterPublicKey,
+    now,
+    revokedIssuerDeviceIds: new Set(['issuer-device']),
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'revoked');
+});
+
+test('malformed grants return a failure instead of throwing', async () => {
+  const { grant, masterPublicKey, now } = await fixture();
+  const { network: _network, ...withoutNetwork } = grant;
+  const { subject: _subject, ...withoutSubject } = grant;
+  const { issuer: _issuer, ...withoutIssuer } = grant;
+  const malformed: unknown[] = [
+    null,
+    undefined,
+    {},
+    { v: 1 },
+    withoutNetwork,
+    withoutSubject,
+    withoutIssuer,
+    { ...grant, network: null },
+    { ...grant, subject: 'phone' },
+    { ...grant, issuer: { deviceId: 'issuer-device', certificateChain: [null] } },
+    { ...grant, scope: 'access.approve' },
+    { ...grant, maxSecurityTier: 'extreme' },
+    { ...grant, issuedAt: 'yesterday' },
+    { ...grant, signature: 42 },
+    { ...grant, extra: true },
+  ];
+  for (const value of malformed) {
+    const result = await verifyControllerGrant(value, { masterPublicKey, now });
+    assert.equal(result.ok, false);
+  }
+});
+
+test('grant network and subject names must already be NFC', async () => {
+  const { grant, masterPublicKey, now } = await fixture();
+  const nfd = 'e\u0301';
+  const badNetwork = await verifyControllerGrant(
+    { ...grant, network: { ...grant.network, name: nfd } },
+    { masterPublicKey, now },
+  );
+  assert.deepEqual(badNetwork, { ok: false, reason: 'shape' });
+  const badSubject = await verifyControllerGrant(
+    { ...grant, subject: { ...grant.subject, name: nfd } },
+    { masterPublicKey, now },
+  );
+  assert.deepEqual(badSubject, { ok: false, reason: 'shape' });
+});

@@ -46,9 +46,9 @@ Controls: device signature over request; phone human approval; fingerprint compa
 
 ### T5 Malicious/compromised MAS
 
-Controls: MAS is already a member device under device-level trust; ControllerGrant limits mobile actions; scope/tier checks; audit; device revocation. Residual: a compromised member device can act as that device; mobile cannot extend trust beyond the device model. Detect via audit/health; revoke device.
+Controls: MAS is already a member device under device-level trust; ControllerGrant limits mobile actions; scope/tier checks; audit; device revocation. The MAS holds only `mobile.access` + task scopes, not `memory.admin`/`memory.read`; grant issuance and high-tier join approval are performed by the daemon only after verifying the phone's controller proof/approval. Residual: a compromised member device can act as that device; mobile cannot extend trust beyond the device model. Detect via audit/health; revoke device.
 
-High-tier single-MAS note: the daemon is both the approval event author and the cosign approver, while `initiator` is the joining device. This is intentional: the phone's ControllerGrant authorizes the daemon to cosign, and the network verifies the daemon's device signature. It does not create a new network trust root, but a compromised daemon can self-approve joins; this is within the existing device-compromise boundary.
+High-tier single-MAS note: the daemon is both the approval event author and the cosign approver, while `initiator` is the joining device. This is intentional: the phone's ControllerGrant + AccessApproval authorize the daemon to cosign, and the network verifies the daemon's device signature. It does not create a new network trust root, but a compromised daemon can self-approve joins; this is within the existing device-compromise boundary.
 
 ### T6 ControllerGrant forgery/privilege escalation
 

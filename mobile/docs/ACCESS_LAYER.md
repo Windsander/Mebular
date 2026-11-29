@@ -33,16 +33,14 @@ Multiple MAS instances may run on member devices. The app sees one logical netwo
 
 | Need | Interface | Notes |
 |---|---|---|
-| Pairing session + grant | daemon `POST /admin/api/controllers/pairing`, `POST /admin/api/controllers/grant` | new additive main PR; loopback admin only |
-| Revoke grant | daemon `POST /admin/api/controllers/revoke` | writes `controller_revoke` |
-| Security approvals | `POST /admin/api/security/approvals`, `POST /admin/api/security/approvals/:id/approve` | existing; daemon signs cosign |
-| Invite | `POST /admin/api/invite` | existing; endpoint override, approvalId |
-| Join redeem | local `startJoinService` + `requestJoin` | existing; loopback |
+| Pairing session + grant | daemon `POST /admin/api/controllers/pairing` (desktop admin), `POST /admin/api/controllers/grant` (`mobile.access`, controllerProof) | new additive main PR; MAS cannot create sessions |
+| Mobile access approval | daemon `POST /admin/api/controllers/mobile-access` (`mobile.access`) | daemon re-verifies phone approval, high-tier cosign, invite/join, returns identity/securityApproval |
+| Policy snapshot | daemon `GET /admin/api/controllers/policy` (`mobile.access`) | level/admitted/controllerGrants/controllerRevokes; no memory read |
+| Revoke grant | daemon `POST /admin/api/controllers/revoke` (desktop admin) | writes `controller_revoke` |
 | Task tools | MCP `/mcp` with scoped bearer (`task.write`, `task.read`) | existing 29 tools |
-| Policy/roster | local daemon admin/MCP | read-only for member/agent routing |
 | Health/version | `/healthz`, `/app/embed/info` | existing |
 
-The MAS holds a local admin credential and a scoped MCP token. Neither is ever sent to the phone.
+The MAS holds only a `mobile.access` token plus task MCP scopes. It does **not** hold `memory.admin` or `memory.read`, and cannot call the generic security-approval or invite admin endpoints. The daemon mobile endpoint performs the privileged approval/invite/join only after verifying the phone's ControllerGrant and AccessApproval proof. Neither the MAS admin nor the relay can mint a grant or self-approve a mobile join.
 
 ## 5. Runtime
 
@@ -64,14 +62,13 @@ The MAS holds a local admin credential and a scoped MCP token. Neither is ever s
 
 See `MOBILE_CONTRACT.md` §8. MAS steps:
 
-1. verify device request signature/TTL/networkHint;
-2. verify phone grant/approval;
-3. idempotency by requestId;
-4. high tier: create `security_approval(op:join)` with `initiator = joining device`, then approve it with the local daemon's device identity; the phone's ControllerGrant authorizes this action. The approval event author and cosign approver are the local daemon; the joining device's subscription uses the returned initiator/nonce/cosign. This is the single-MAS high-tier path, not a second-device requirement;
-5. invite with approvalId;
-6. redeem locally for the device public key;
-7. publish access.granted to the device topic;
-8. audit outcome.
+1. verify device request signature/TTL/networkHint and the fail-closed phone approval (grant/requestHash/tier/namespace);
+2. idempotency by requestId;
+3. call the daemon `POST /admin/api/controllers/mobile-access` with the grant, request, approval, namespace and tier. The daemon re-verifies the phone proof; for high tier it creates `security_approval(op:join)` with `initiator = joining device` and cosigns; it generates/redeems the invite and returns identity/certificate/securityApproval;
+4. publish `access.granted` to the device topic using an allowlisted relay and the MAS's own credential;
+5. audit outcome (IDs/type/decision only).
+
+The MAS does not call `/admin/api/security/approvals` or `/admin/api/invite` directly and does not hold `memory.admin`/`memory.read`. A compromised MAS cannot self-approve a high-tier join or mint a grant; the daemon verifies the phone's signatures.
 
 If any step fails after the invite is generated but before delivery, the invite is consumed/expired; the phone retries with a new request. No certificate is left unaccounted.
 
@@ -83,7 +80,7 @@ See `MOBILE_CONTRACT.md` §9. MAS steps:
 2. `task_targets` → candidates;
 3. filter by capability, permissions, online/capacity;
 4. rank by role/status;
-5. `task_submit` with clientRequestId (daemon derives mobile task ID);
+5. `task_submit` with derived reserved `taskId` + `clientRequestId` metadata (daemon dedupes by taskId);
 6. return accepted or NO_TARGET;
 7. poll/subscribe status; push updates;
 8. redact device/agent/topology;

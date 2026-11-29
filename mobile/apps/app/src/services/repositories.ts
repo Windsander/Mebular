@@ -33,8 +33,8 @@ export function normalizeSettings(stored: Partial<AppSettings> | null): AppSetti
     controllerName:
       typeof stored.controllerName === 'string' ? stored.controllerName.slice(0, 64) : '',
     notificationsEnabled: stored.notificationsEnabled === true,
-    biometricApprovals: stored.biometricApprovals !== false,
-    biometricKeyProtection: stored.biometricKeyProtection !== false,
+    biometricApprovals: stored.biometricApprovals === true,
+    biometricKeyProtection: stored.biometricKeyProtection === true,
     activeNetworkId:
       typeof stored.activeNetworkId === 'string' ? stored.activeNetworkId : undefined,
     totpConfigured: stored.totpConfigured === true,

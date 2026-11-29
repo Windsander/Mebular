@@ -48,6 +48,7 @@ export function SettingsScreen({ onOpenPairing }: ScreenNavigation) {
     setNotice(null);
     try {
       await action();
+      runtime.dismissError();
     } catch (cause) {
       setError(asAppError(cause));
     } finally {
@@ -97,6 +98,9 @@ export function SettingsScreen({ onOpenPairing }: ScreenNavigation) {
       ) : null}
       {snapshot.hardwareError !== undefined ? (
         <Banner tone="danger" body={t(locale, 'networks.securityUnavailable')} />
+      ) : null}
+      {snapshot.biometricKeyProtected ? (
+        <Banner tone="warning" body={t(locale, 'settings.legacyBiometricBody')} />
       ) : null}
 
       <SectionCard title={t(locale, 'settings.appearance')}>
@@ -268,9 +272,9 @@ export function SettingsScreen({ onOpenPairing }: ScreenNavigation) {
           label={t(locale, 'settings.diagTotp')}
           value={diagnostics.totpConfigured ? t(locale, 'settings.totpConfiguredShort') : t(locale, 'settings.totpNotConfigured')}
         />
-        {diagnostics.hardwareKeyMessage !== undefined ? (
+        {!diagnostics.hardwareKeyAvailable ? (
           <AppText variant="caption" color={theme.colors.danger}>
-            {diagnostics.hardwareKeyMessage}
+            {t(locale, 'settings.hardwareUnavailable')}
           </AppText>
         ) : null}
       </SectionCard>
@@ -392,7 +396,7 @@ export function SettingsScreen({ onOpenPairing }: ScreenNavigation) {
       />
       <ConfirmDialog
         visible={confirmRevoke}
-        title={t(locale, 'settings.revokeTitle')}
+        title={t(locale, 'settings.revokeTitle', { name: activeNetwork?.name ?? '' })}
         body={t(locale, 'settings.revokeBody')}
         confirmLabel={t(locale, 'settings.revokeAction')}
         cancelLabel={t(locale, 'common.cancel')}
@@ -508,7 +512,7 @@ function pushLabel(locale: 'en' | 'zh', push: PushStatus): string {
 }
 
 const styles = StyleSheet.create({
-  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
   diagRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 24 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { borderRadius: 7, paddingHorizontal: 8, paddingVertical: 3 },

@@ -44,6 +44,7 @@ export const Field = forwardRef<ComponentRef<typeof TextInput>, FieldProps>(func
         <TextInput
           ref={ref}
           {...inputProps}
+          accessibilityLabel={inputProps.accessibilityLabel ?? label}
           allowFontScaling
           maxFontSizeMultiplier={2}
           placeholderTextColor={theme.colors.textMuted}

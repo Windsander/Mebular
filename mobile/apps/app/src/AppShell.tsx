@@ -4,12 +4,14 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { actionableAccess } from './core/labels';
 import { activeTasks } from './core/taskState';
 import { t } from './i18n';
 import { useApp } from './state/RuntimeProvider';
 import type { TabKey } from './state/navigation';
 import { useTheme } from './theme';
 import { AppText } from './components/Text';
+import { NetworkPicker } from './components/NetworkPicker';
 import { PairingModal } from './screens/PairingModal';
 import { HomeScreen } from './screens/HomeScreen';
 import { NetworksScreen } from './screens/NetworksScreen';
@@ -31,31 +33,59 @@ const TABS: Array<{
 ];
 
 export function AppShell() {
-  const { snapshot, locale } = useApp();
+  const { runtime, snapshot, locale } = useApp();
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<TabKey>('home');
   const [pairingVisible, setPairingVisible] = useState(false);
-  const pendingCount = snapshot.access.filter(
-    (record) => record.decision === 'approve' && record.state === 'submitted',
-  ).length;
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [accessScanRequest, setAccessScanRequest] = useState(0);
+  const [taskToOpen, setTaskToOpen] = useState<string | undefined>(undefined);
+  const pendingCount = actionableAccess(snapshot.access).length;
   const taskCount = activeTasks(snapshot.tasks).length;
 
   const navigation = {
     onNavigate: (next: TabKey) => setTab(next),
     onOpenPairing: () => setPairingVisible(true),
     onOpenNetworks: () => setTab('networks'),
+    onOpenNetworkPicker: () => setPickerVisible(true),
+    onScanAccess: () => {
+      setTab('access');
+      setAccessScanRequest((value) => value + 1);
+    },
+    onOpenTask: (localId: string) => {
+      setTaskToOpen(localId);
+      setTab('tasks');
+    },
   };
 
   return (
     <View style={[styles.root, { backgroundColor: theme.colors.background }]}>
       <StatusBar style={theme.mode === 'dark' ? 'light' : 'dark'} />
       <View style={styles.content}>
-        {tab === 'networks' ? <NetworksScreen {...navigation} /> : null}
-        {tab === 'home' ? <HomeScreen {...navigation} /> : null}
-        {tab === 'access' ? <AccessScreen {...navigation} /> : null}
-        {tab === 'tasks' ? <TasksScreen {...navigation} /> : null}
-        {tab === 'settings' ? <SettingsScreen {...navigation} /> : null}
+        <View style={[styles.screen, tab === 'networks' ? null : styles.hidden]}>
+          <NetworksScreen {...navigation} />
+        </View>
+        <View style={[styles.screen, tab === 'home' ? null : styles.hidden]}>
+          <HomeScreen {...navigation} />
+        </View>
+        <View style={[styles.screen, tab === 'access' ? null : styles.hidden]}>
+          <AccessScreen
+            {...navigation}
+            scanRequest={accessScanRequest}
+            onScanRequestHandled={() => undefined}
+          />
+        </View>
+        <View style={[styles.screen, tab === 'tasks' ? null : styles.hidden]}>
+          <TasksScreen
+            {...navigation}
+            openTaskId={taskToOpen}
+            onOpenTaskHandled={() => setTaskToOpen(undefined)}
+          />
+        </View>
+        <View style={[styles.screen, tab === 'settings' ? null : styles.hidden]}>
+          <SettingsScreen {...navigation} />
+        </View>
       </View>
       <View
         style={[
@@ -79,7 +109,11 @@ export function AppShell() {
               onPress={() => setTab(item.key)}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
-              accessibilityLabel={t(locale, item.labelKey)}
+              accessibilityLabel={
+                badge > 0
+                  ? `${t(locale, item.labelKey)} · ${t(locale, item.key === 'tasks' ? 'a11y.taskBadge' : 'a11y.pendingBadge', { count: badge })}`
+                  : t(locale, item.labelKey)
+              }
               style={styles.tab}
             >
               <View>
@@ -89,8 +123,13 @@ export function AppShell() {
                   color={selected ? theme.colors.primary : theme.colors.textMuted}
                 />
                 {badge > 0 ? (
-                  <View style={[styles.badge, { backgroundColor: theme.colors.accent }]}>
-                    <AppText variant="caption" color="#1B0E00" style={styles.badgeText} maxFontSizeMultiplier={1.2}>
+                  <View style={[styles.badge, { backgroundColor: theme.colors.primary }]}>
+                    <AppText
+                      variant="caption"
+                      color={theme.colors.onPrimary}
+                      style={styles.badgeText}
+                      maxFontSizeMultiplier={2}
+                    >
                       {badge > 9 ? '9+' : String(badge)}
                     </AppText>
                   </View>
@@ -99,7 +138,7 @@ export function AppShell() {
               <AppText
                 variant="caption"
                 color={selected ? theme.colors.primary : theme.colors.textMuted}
-                maxFontSizeMultiplier={1.5}
+                maxFontSizeMultiplier={2}
                 numberOfLines={1}
                 style={styles.tabLabel}
               >
@@ -110,10 +149,30 @@ export function AppShell() {
         })}
       </View>
 
+      <NetworkPicker
+        visible={pickerVisible}
+        networks={snapshot.networks}
+        activeNetworkId={snapshot.activeNetworkId}
+        connections={snapshot.connections}
+        locale={locale}
+        onSelect={(networkId) => {
+          setPickerVisible(false);
+          void runtime.selectNetwork(networkId).catch(() => undefined);
+        }}
+        onPair={() => {
+          setPickerVisible(false);
+          setPairingVisible(true);
+        }}
+        onClose={() => setPickerVisible(false)}
+      />
+
       <PairingModal
         visible={pairingVisible}
         onClose={() => setPairingVisible(false)}
-        onPaired={() => setTab('networks')}
+        onPaired={() => {
+          setTab('home');
+          setPairingVisible(false);
+        }}
       />
     </View>
   );
@@ -122,6 +181,8 @@ export function AppShell() {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   content: { flex: 1 },
+  screen: { flex: 1 },
+  hidden: { display: 'none' },
   tabBar: {
     flexDirection: 'row',
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -129,7 +190,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   tab: { flex: 1, alignItems: 'center', gap: 3, minHeight: 48, justifyContent: 'center' },
-  tabLabel: { fontSize: 10, lineHeight: 13 },
+  tabLabel: { fontSize: 11, lineHeight: 14 },
   badge: {
     position: 'absolute',
     top: -4,

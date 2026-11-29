@@ -66,16 +66,16 @@ export function Button({
         style,
       ]}
     >
-      {loading ? (
-        <ActivityIndicator color={palette.text} />
-      ) : (
-        <View style={styles.content}>
-          {icon !== undefined ? <Ionicons name={icon} size={18} color={palette.text} /> : null}
-          <AppText variant="label" color={palette.text} style={styles.label}>
-            {title}
-          </AppText>
-        </View>
-      )}
+      <View style={styles.content}>
+        {loading ? (
+          <ActivityIndicator color={palette.text} />
+        ) : icon !== undefined ? (
+          <Ionicons name={icon} size={18} color={palette.text} />
+        ) : null}
+        <AppText variant="label" color={palette.text} style={styles.label}>
+          {title}
+        </AppText>
+      </View>
     </Pressable>
   );
 }

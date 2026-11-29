@@ -17,6 +17,9 @@ export type AppErrorCode =
   | 'PUSH_DENIED'
   | 'PENDING_ACCEPTANCE'
   | 'CANCELLED'
+  | 'ACCESS_LINK'
+  | 'PAIRING_LINK'
+  | 'APPROVAL_OFFLINE'
   | 'UNKNOWN';
 
 export interface AppErrorOptions {

@@ -51,9 +51,6 @@ export function NetworkPicker({
                 <AppText variant="heading" numberOfLines={1}>
                   {network.name}
                 </AppText>
-                <AppText variant="caption" color={theme.colors.textMuted} mono numberOfLines={1}>
-                  {network.fingerprint}
-                </AppText>
               </View>
               <ConnectionPill locale={locale} connection={connections[network.id] ?? { state: 'unreachable', compatibility: 'unknown' }} />
               {active ? (

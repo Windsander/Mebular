@@ -2,7 +2,11 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { AppState, View } from 'react-native';
 import { getLocales } from 'expo-localization';
 
-import { installNotificationHandler, consumeInitialNotification } from '../push/notifications';
+import {
+  installNotificationHandler,
+  consumeInitialNotification,
+  setNotificationLocale,
+} from '../push/notifications';
 import { MobileRuntime, type RuntimeSnapshot } from '../services/runtime';
 import { ThemeProvider, useTheme } from '../theme';
 import { AppText } from '../components/Text';
@@ -72,6 +76,10 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     const systemLanguage = getLocales()[0]?.languageCode ?? undefined;
     return resolveLocale(snapshot?.settings.language ?? 'system', systemLanguage);
   }, [snapshot?.settings.language]);
+
+  useEffect(() => {
+    setNotificationLocale(locale);
+  }, [locale]);
 
   if (error !== null) {
     return (

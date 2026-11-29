@@ -23,6 +23,15 @@ export function Card({
       borderRadius: theme.radius.lg,
       padding: theme.spacing(4),
     },
+    theme.mode === 'light'
+      ? {
+          shadowColor: '#0B1F1B',
+          shadowOpacity: 0.06,
+          shadowRadius: 12,
+          shadowOffset: { width: 0, height: 4 },
+          elevation: 2,
+        }
+      : null,
     style,
   ];
   if (onPress === undefined) return <View style={base}>{children}</View>;

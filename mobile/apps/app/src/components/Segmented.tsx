@@ -36,6 +36,7 @@ export function Segmented<T extends string>({
         },
       ]}
       accessibilityLabel={accessibilityLabel}
+      accessibilityRole="radiogroup"
     >
       {options.map((option) => {
         const selected = option.value === value;
@@ -44,8 +45,9 @@ export function Segmented<T extends string>({
             key={option.value}
             onPress={() => onChange(option.value)}
             disabled={option.disabled}
-            accessibilityRole="button"
-            accessibilityState={{ selected, disabled: option.disabled === true }}
+            accessibilityRole="radio"
+            accessibilityLabel={option.label}
+            accessibilityState={{ selected, disabled: option.disabled === true, checked: selected }}
             style={[
               styles.segment,
               compact ? styles.compact : null,
@@ -59,7 +61,7 @@ export function Segmented<T extends string>({
             <AppText
               variant="label"
               color={selected ? theme.colors.text : theme.colors.textMuted}
-              maxFontSizeMultiplier={1.8}
+              maxFontSizeMultiplier={2}
             >
               {option.label}
             </AppText>
@@ -72,6 +74,6 @@ export function Segmented<T extends string>({
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignSelf: 'flex-start', gap: 2 },
-  segment: { minHeight: 38, justifyContent: 'center', paddingHorizontal: 14 },
-  compact: { minHeight: 32, paddingHorizontal: 11 },
+  segment: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
+  compact: { minHeight: 44, paddingHorizontal: 11 },
 });

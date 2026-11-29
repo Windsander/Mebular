@@ -3,6 +3,7 @@ import * as TaskManager from 'expo-task-manager';
 import { getLocales } from 'expo-localization';
 
 import { AppError, asAppError } from '../core/errors';
+import { catalogs, resolveLocale, type Locale } from '../i18n';
 import { extractMessageId } from './payload';
 import type { PushToken } from '../core/types';
 
@@ -13,6 +14,16 @@ type WakeHandler = (messageId: string) => Promise<void>;
 
 let wakeHandler: WakeHandler | null = null;
 let responseSubscription: { remove(): void } | null = null;
+let notificationLocale: Locale = resolveLocale(
+  'system',
+  getLocales()[0]?.languageCode ?? undefined,
+);
+
+export function setNotificationLocale(locale: Locale): void {
+  if (notificationLocale === locale) return;
+  notificationLocale = locale;
+  void configureAndroidChannel().catch(() => undefined);
+}
 
 /**
  * Every notification is generic. Content, requester names, network names, task
@@ -46,7 +57,7 @@ export function installNotificationHandler(): void {
 export async function configureAndroidChannel(): Promise<void> {
   if (NotificationChannelModuleAvailable()) {
     await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-      name: 'Network activity',
+      name: catalogs[notificationLocale]['notification.channelName'],
       importance: Notifications.AndroidImportance.DEFAULT,
       vibrationPattern: [0, 120],
       lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
@@ -110,11 +121,16 @@ function NotificationChannelModuleAvailable(): boolean {
   return typeof Notifications.setNotificationChannelAsync === 'function';
 }
 
-const language = getLocales()[0]?.languageCode;
-const genericBody =
-  language === 'zh'
-    ? '打开应用查看网络活动。'
-    : 'Open Mebular to review network activity.';
+/**
+ * Notification copy follows the app language and reuses the shared catalog.
+ * It never names a person, network, or request.
+ */
+export function genericNotification(): { title: string; body: string } {
+  return {
+    title: catalogs[notificationLocale]['notification.genericTitle'],
+    body: catalogs[notificationLocale]['notification.genericBody'],
+  };
+}
 
 /**
  * The task must be defined in global scope. It runs in foreground, background,
@@ -135,8 +151,3 @@ TaskManager.defineTask(PUSH_WAKE_TASK, async ({ data, error }) => {
     // The next app foreground or OS retry will pull again.
   }
 });
-
-export const GENERIC_NOTIFICATION = {
-  title: 'Mebular',
-  body: genericBody,
-};

@@ -72,6 +72,8 @@ export interface RuntimeSnapshot {
   hardwareError?: string;
   push: PushStatus;
   totpConfigured: boolean;
+  /** True when the stored key still asks for biometrics on every signature. */
+  biometricKeyProtected: boolean;
   lastError?: AppError;
   ready: boolean;
 }
@@ -141,6 +143,8 @@ export class MobileRuntime {
       crypto = await HardwareControllerCrypto.create(settings, secureStore);
     } catch (error) {
       hardwareError = asAppError(error).message;
+      // The raw native reason stays in logs; screens show localized copy.
+      console.warn('[mebular] controller key unavailable:', hardwareError);
     }
 
     const outbox = new Outbox<Command>(cache.asJsonStore(), 'outbox.commands', { now: () => Date.now() });
@@ -213,6 +217,7 @@ export class MobileRuntime {
       hardwareError: this.hardwareError,
       push: { ...this.pushStatus },
       totpConfigured: this.settings.totpConfigured,
+      biometricKeyProtected: this.crypto?.identity.biometricProtected === true,
       lastError: this.lastError,
       ready: true,
     };
@@ -491,6 +496,9 @@ export class MobileRuntime {
     }
     const clientRequestId = uuidv4(this.random);
     const now = Date.now();
+    // A retry is a new task. Never carry an expired deadline into it.
+    const retryDeadline =
+      old.deadline !== undefined && old.deadline > now ? old.deadline : undefined;
     const record: TaskRecord = {
       ...old,
       localId: clientRequestId,
@@ -501,6 +509,7 @@ export class MobileRuntime {
       result: undefined,
       artifacts: undefined,
       completedAt: undefined,
+      deadline: retryDeadline,
       createdAt: now,
       updatedAt: now,
       pendingSync: true,
@@ -511,7 +520,7 @@ export class MobileRuntime {
     this.taskList = await this.taskRepo.list(network.id);
     this.emit();
     try {
-      if (old.taskId !== undefined) {
+      if (old.taskId !== undefined && old.deadline === retryDeadline) {
         await client.enqueueRetry(network, old.taskId, clientRequestId);
       } else {
         await client.enqueueTask(network, {
@@ -519,7 +528,7 @@ export class MobileRuntime {
           intent: old.intent,
           ...(old.capability !== undefined ? { capability: old.capability } : {}),
           ...(old.priority !== undefined ? { priority: old.priority } : {}),
-          ...(old.deadline !== undefined ? { deadline: old.deadline } : {}),
+          ...(retryDeadline !== undefined ? { deadline: retryDeadline } : {}),
         });
       }
     } catch (error) {
@@ -576,6 +585,7 @@ export class MobileRuntime {
       updatedAt: now,
       expiresAt: review.expiresAt,
       pendingSync: true,
+      request: review.payload,
     };
     await this.accessRepo.upsert(network.id, record);
     this.accessList = await this.accessRepo.list(network.id);
@@ -637,6 +647,7 @@ export class MobileRuntime {
       updatedAt: now,
       expiresAt: request.expiresAt,
       pendingSync: true,
+      request,
     };
     await this.accessRepo.upsert(network.id, record);
     this.accessList = await this.accessRepo.list(network.id);

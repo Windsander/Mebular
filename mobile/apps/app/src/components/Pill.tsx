@@ -26,7 +26,7 @@ export function Pill({
     >
       {icon !== undefined ? <Ionicons name={icon} size={12} color={colors.text} /> : null}
       <View style={[styles.dot, { backgroundColor: colors.dot }]} />
-      <AppText variant="caption" color={colors.text} style={styles.label} maxFontSizeMultiplier={1.6}>
+      <AppText variant="caption" color={colors.text} style={styles.label} maxFontSizeMultiplier={2}>
         {label}
       </AppText>
     </View>

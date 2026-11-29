@@ -1,0 +1,48 @@
+{
+  "$comment": "Fixed access request/approval generated once; tests only hash and verify.",
+  "approval": {
+    "decision": "approve",
+    "grantId": "grant-vector-valid",
+    "namespace": "default",
+    "nonce": "MDEyMzQ1Njc4OTo7PD0-Pw",
+    "requestHash": "182ac90f665a4d9ad6c8fdd508d53c955ab6c9f86bfb40d84ad01baaeca45508",
+    "sigAlg": "P256-SHA256",
+    "signature": "Qe5SJh_PGhJl1lJP33e7N5OeWHGYhG7p_NictroE-5AKfOoxcDFsDiOygpBWlqg1KOYy2u3digGJmZ0-yValgg",
+    "tier": "high",
+    "ts": 1767225570000
+  },
+  "expected": {
+    "approvalSignature": true,
+    "requestHash": "182ac90f665a4d9ad6c8fdd508d53c955ab6c9f86bfb40d84ad01baaeca45508",
+    "requestSignature": true
+  },
+  "grant": "valid",
+  "now": 1767225600000,
+  "request": {
+    "device": {
+      "id": "d9906c13b6f7ce8338d91545276ad87c46752bdc099b089d813d2e86c33f0fdd",
+      "name": "Vector Device",
+      "platform": "macos",
+      "publicKey": "9bf9d1e86e65a648cf0f381c8b00bdf066d8f2197bda091dcb3567f3f76aa0bd"
+    },
+    "expiresAt": 1767225900000,
+    "issuedAt": 1767225540000,
+    "networkHint": {
+      "id": "9bcd435797dc2489220822b6da22328c697b73e104ea17582988d261eefd19e6",
+      "name": "Vector Test Network"
+    },
+    "nonce": "ICEiIyQlJicoKSorLC0uLw",
+    "requestId": "00000000-0000-4000-8000-000000000102",
+    "response": {
+      "publicKey": "BOgivjj_qulRsp7T76LJtNA7vqMG0RvFZGV_E60Emrl27X_8Wu6EFk3Wiq6hin6r4Hl0gljlH04ylqroauPfhBk",
+      "relayUrl": "https://relay.example",
+      "topicId": "device-response-topic",
+      "topicToken": "topic-token-0123456789"
+    },
+    "sigAlg": "Ed25519",
+    "signature": "MDJhCoV7RC_6qkq_ClOJWMkxQJ3myAfgSOVqySqqGUybqLvVYuYTnOwBUS6jwwCeQZj_YSxbTqVbcGGhaNyFAw",
+    "type": "access",
+    "v": 1
+  },
+  "testOnly": true
+}

@@ -3,9 +3,12 @@
  * Run the mobile protocol test vectors and emit an evidence JSON report.
  *
  * The report groups top-level node:test cases into the consistency areas the
- * release gate needs: canonical, envelope, grant, access, task and replay.
- * Access vectors currently live in pairing.test.ts (the QR/approval flows);
- * the remaining pairing tests are reported as an additional category.
+ * release gate needs: canonical, envelope, grant, access, task, replay and
+ * fixed vectors. Access vectors currently live in pairing.test.ts (the
+ * QR/approval flows); the remaining pairing tests are reported as an
+ * additional category. The fixed vectors category is required evidence: the
+ * report fails when vectors.test.ts or the JSON vector data is absent, or when
+ * the file reports no tests.
  *
  * Usage:
  *   node scripts/protocol-report.mjs [--out artifacts/protocol-report.json]
@@ -19,13 +22,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MOBILE_ROOT = resolve(SCRIPT_DIR, '..');
 
-export const REQUIRED_CATEGORIES = ['canonical', 'envelope', 'grant', 'access', 'task', 'replay'];
+export const VECTOR_TEST_FILE = 'packages/protocol/test/vectors.test.ts';
+export const VECTOR_DATA_DIR = 'packages/protocol/test/vectors';
+export const REQUIRED_CATEGORIES = ['canonical', 'envelope', 'grant', 'access', 'task', 'replay', 'vectors'];
 export const CATEGORY_ORDER = [...REQUIRED_CATEGORIES, 'pairing', 'other'];
 
 export function classifyTest({ file, name }) {
   const base = basename(file);
   const testName = String(name ?? '');
 
+  if (base === 'vectors.test.ts') return 'vectors';
   if (base === 'canonical.test.ts') return 'canonical';
   if (base === 'envelope.test.ts') return 'envelope';
   if (base === 'grant.test.ts') return 'grant';
@@ -80,6 +86,15 @@ export function discoverTestFiles(mobileRoot) {
     .filter((name) => name.endsWith('.test.ts'))
     .sort()
     .map((name) => `packages/protocol/test/${name}`);
+}
+
+export function discoverVectorDataFiles(mobileRoot) {
+  const vectorDir = resolve(mobileRoot, 'packages', 'protocol', 'test', 'vectors');
+  if (!existsSync(vectorDir)) return [];
+  return readdirSync(vectorDir)
+    .filter((name) => name.endsWith('.json'))
+    .sort()
+    .map((name) => `${VECTOR_DATA_DIR}/${name}`);
 }
 
 export function runProtocolFile({ mobileRoot, file, timeoutMs = 120_000 }) {
@@ -172,6 +187,33 @@ export function buildReport({ mobileRoot, fileResults, generatedAt, testFiles })
   const missingCategories = REQUIRED_CATEGORIES.filter(
     (category) => categories[category].status !== 'pass',
   );
+
+  const vectorDataFiles = discoverVectorDataFiles(mobileRoot);
+  const vectorTestResult = fileResults.find((result) => result.file === VECTOR_TEST_FILE);
+  const vectorTestFilePresent = testFiles.includes(VECTOR_TEST_FILE);
+  const vectorTestCount = vectorTestResult?.tests.length ?? 0;
+  const vectorEvidence = {
+    testFile: VECTOR_TEST_FILE,
+    present: vectorTestFilePresent && vectorTestResult !== undefined,
+    tests: vectorTestCount,
+    dataFiles: vectorDataFiles,
+    status:
+      vectorTestFilePresent && vectorTestResult !== undefined && vectorTestCount > 0 && vectorDataFiles.length > 0
+        ? 'pass'
+        : 'missing',
+  };
+  const evidenceErrors = [];
+  if (!vectorTestFilePresent) {
+    evidenceErrors.push(`${VECTOR_TEST_FILE}: fixed vector test file is missing from the run`);
+  } else if (vectorTestResult === undefined) {
+    evidenceErrors.push(`${VECTOR_TEST_FILE}: fixed vector test file was not executed`);
+  } else if (vectorTestCount === 0) {
+    evidenceErrors.push(`${VECTOR_TEST_FILE}: no fixed vector tests were reported`);
+  }
+  if (vectorDataFiles.length === 0) {
+    evidenceErrors.push(`${VECTOR_DATA_DIR}: no fixed vector JSON files found`);
+  }
+
   const summary = {
     files: fileResults.length,
     tests: tests.length,
@@ -181,6 +223,7 @@ export function buildReport({ mobileRoot, fileResults, generatedAt, testFiles })
   };
   const ok =
     runnerErrors.length === 0 &&
+    evidenceErrors.length === 0 &&
     missingCategories.length === 0 &&
     summary.fail === 0 &&
     summary.skipped === 0;
@@ -216,6 +259,8 @@ export function buildReport({ mobileRoot, fileResults, generatedAt, testFiles })
     requiredCategories: REQUIRED_CATEGORIES,
     missingCategories,
     categories,
+    fixedVectors: vectorEvidence,
+    evidenceErrors,
     summary: {
       ...summary,
       status: ok ? 'pass' : 'fail',
@@ -310,6 +355,7 @@ function printSummary(report, out) {
     );
   }
   for (const error of report.runnerErrors) console.error(`  [runner] ${error}`);
+  for (const error of report.evidenceErrors ?? []) console.error(`  [evidence] ${error}`);
   if (report.missingCategories.length > 0) {
     console.error(`  missing/failed required categories: ${report.missingCategories.join(', ')}`);
   }

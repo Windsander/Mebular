@@ -63,3 +63,29 @@ export function errorText(locale: Locale, code: string): string {
   const template = catalogs[locale][key] ?? catalogs.en[key];
   return template ?? t(locale, 'errors.UNKNOWN');
 }
+
+/**
+ * Pairing codes fail for a handful of specific reasons. Keep those messages
+ * local to the pairing flow, and never tell someone a pairing attempt was
+ * "queued": pairing is only possible online.
+ */
+export function pairingErrorText(locale: Locale, code: string): string {
+  switch (code) {
+    case 'PAIRING_EXPIRED':
+      return t(locale, 'errors.PAIRING_EXPIRED');
+    case 'PAIRING_CONSUMED':
+      return t(locale, 'errors.PAIRING_CONSUMED');
+    case 'PAIRING_SECRET_INVALID':
+      return t(locale, 'errors.PAIRING_SECRET_INVALID');
+    case 'GRANT_INVALID':
+      return t(locale, 'errors.GRANT_INVALID');
+    case 'ACCESS_LINK':
+      return t(locale, 'pairing.accessLink');
+    case 'NETWORK_UNREACHABLE':
+    case 'OFFLINE':
+    case 'TRANSPORT_UNAVAILABLE':
+      return t(locale, 'pairing.offlineError');
+    default:
+      return errorText(locale, code);
+  }
+}

@@ -44,7 +44,6 @@ export function NetworkBar({
       accessibilityLabel={t(locale, 'a11y.networkCard', {
         name: network.name,
         state: t(locale, `connection.${connection.state}` as MessageKey),
-        fingerprint: network.fingerprint,
       })}
       style={[styles.bar, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: theme.radius.md }]}
     >

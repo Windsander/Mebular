@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   View,
+  useWindowDimensions,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -31,6 +32,8 @@ export function Screen({
   contentStyle?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
+  const { fontScale } = useWindowDimensions();
+  const stackedHeader = right !== undefined && fontScale > 1.3;
   const content = (
     <View style={{ gap: theme.spacing(4) }}>
       {headerExtra}
@@ -43,7 +46,13 @@ export function Screen({
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={[styles.header, { paddingHorizontal: theme.spacing(5) }]}>
+        <View
+          style={[
+            styles.header,
+            stackedHeader ? styles.headerStacked : null,
+            { paddingHorizontal: theme.spacing(5) },
+          ]}
+        >
           <View style={styles.headerText}>
             <AppText variant="display" accessibilityRole="header">
               {title}
@@ -90,6 +99,7 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 18,
   },
+  headerStacked: { flexDirection: 'column', alignItems: 'stretch' },
   headerText: { flex: 1, gap: 4 },
   content: { gap: 16 },
 });

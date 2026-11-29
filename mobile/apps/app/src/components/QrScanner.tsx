@@ -14,11 +14,13 @@ export function QrScanner({
   onScanned,
   locale,
   hint,
+  resetKey = 0,
 }: {
   active: boolean;
   onScanned: (value: string) => void;
   locale: Locale;
   hint: string;
+  resetKey?: number;
 }) {
   const theme = useTheme();
   const [permission, requestPermission] = useCameraPermissions();
@@ -27,7 +29,7 @@ export function QrScanner({
 
   useEffect(() => {
     if (active) setLocked(false);
-  }, [active]);
+  }, [active, resetKey]);
 
   if (permission === null) {
     return (
@@ -83,7 +85,7 @@ export function QrScanner({
       />
       <View pointerEvents="none" style={styles.overlay}>
         <View style={[styles.frame, { borderColor: theme.colors.primary }]} />
-        <View style={[styles.instruction, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
+        <View style={[styles.instruction, { backgroundColor: 'rgba(0,0,0,0.72)' }]}>
           <AppText variant="caption" color="#FFFFFF" center>
             {hint}
           </AppText>
@@ -94,7 +96,7 @@ export function QrScanner({
         accessibilityRole="button"
         accessibilityLabel={t(locale, 'a11y.torch')}
         accessibilityState={{ selected: torch }}
-        style={[styles.torch, { backgroundColor: 'rgba(0,0,0,0.55)' }]}
+        style={[styles.torch, { backgroundColor: 'rgba(0,0,0,0.72)' }]}
       >
         <Ionicons name={torch ? 'flash' : 'flash-off'} size={18} color="#FFFFFF" />
       </Pressable>
@@ -136,9 +138,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 12,
     bottom: 12,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },

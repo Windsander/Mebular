@@ -82,6 +82,8 @@ export interface AccessRecord {
   expiresAt: number;
   pendingSync: boolean;
   approval?: AccessApproval;
+  /** Kept encrypted so a MAS tier rejection can retry without a re-scan. */
+  request?: import('@mebular/mobile-protocol').AccessRequestPayload;
   errorCode?: string;
 }
 
@@ -105,8 +107,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   controllerName: '',
   notificationsEnabled: false,
-  biometricApprovals: true,
-  biometricKeyProtection: true,
+  biometricApprovals: false,
+  biometricKeyProtection: false,
   totpConfigured: false,
   cacheTtlHours: 24,
 };

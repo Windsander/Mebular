@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { useApp } from '../state/RuntimeProvider';
+import { t } from '../i18n';
 import { useTheme } from '../theme';
 import { AppText } from './Text';
 
@@ -22,6 +24,7 @@ export function Banner({
   onDismiss?: () => void;
 }) {
   const theme = useTheme();
+  const { locale } = useApp();
   const color =
     tone === 'danger'
       ? theme.colors.danger
@@ -32,7 +35,7 @@ export function Banner({
           : theme.colors.info;
   return (
     <View
-      accessibilityLiveRegion="polite"
+      accessibilityLiveRegion={tone === 'danger' ? 'assertive' : 'polite'}
       style={[styles.root, { backgroundColor: `${color}18`, borderColor: `${color}55`, borderRadius: theme.radius.md }]}
     >
       <Ionicons
@@ -59,7 +62,13 @@ export function Banner({
         ) : null}
       </View>
       {onDismiss !== undefined ? (
-        <Pressable onPress={onDismiss} accessibilityRole="button" accessibilityLabel="Dismiss" hitSlop={8}>
+        <Pressable
+          onPress={onDismiss}
+          accessibilityRole="button"
+          accessibilityLabel={t(locale, 'common.dismissError')}
+          hitSlop={8}
+          style={styles.dismiss}
+        >
           <Ionicons name="close" size={16} color={theme.colors.textMuted} />
         </Pressable>
       ) : null}
@@ -71,5 +80,6 @@ const styles = StyleSheet.create({
   root: { flexDirection: 'row', gap: 10, borderWidth: 1, padding: 12 },
   icon: { marginTop: 1 },
   content: { flex: 1, gap: 4 },
-  action: { paddingTop: 4 },
+  action: { minHeight: 44, justifyContent: 'center' },
+  dismiss: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginTop: -8, marginRight: -8 },
 });

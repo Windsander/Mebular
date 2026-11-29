@@ -14,16 +14,18 @@ import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
 import { Card, Divider, Row } from '../components/Card';
 import { EmptyState } from '../components/EmptyState';
-import { Fingerprint } from '../components/Fingerprint';
+import { ModalSheet } from '../components/ModalSheet';
 import { Screen } from '../components/Screen';
 import { ConnectionPill } from '../components/StatusPill';
 import { AppText } from '../components/Text';
+import { Fingerprint } from '../components/Fingerprint';
 
 export function NetworksScreen({ onOpenPairing }: ScreenNavigation) {
   const { runtime, snapshot, locale } = useApp();
   const theme = useTheme();
   const [error, setError] = useState<AppError | null>(null);
   const [switching, setSwitching] = useState<string | null>(null);
+  const [details, setDetails] = useState<NetworkView | null>(null);
   const transportInstalled = hasTransportFactory();
 
   const select = async (network: NetworkView) => {
@@ -40,19 +42,7 @@ export function NetworksScreen({ onOpenPairing }: ScreenNavigation) {
   };
 
   return (
-    <Screen
-      title={t(locale, 'networks.title')}
-      subtitle={t(locale, 'networks.subtitle')}
-      right={
-        <Button
-          title={t(locale, 'networks.pair')}
-          icon="add"
-          variant="secondary"
-          onPress={onOpenPairing}
-          style={styles.headerAction}
-        />
-      }
-    >
+    <Screen title={t(locale, 'networks.title')}>
       {!transportInstalled ? <Banner tone="warning" body={t(locale, 'networks.transportOffline')} /> : null}
       {snapshot.hardwareError !== undefined ? (
         <Banner tone="danger" body={t(locale, 'networks.securityUnavailable')} />
@@ -66,7 +56,13 @@ export function NetworksScreen({ onOpenPairing }: ScreenNavigation) {
           icon="globe-outline"
           title={t(locale, 'networks.emptyTitle')}
           body={t(locale, 'networks.emptyBody')}
-          action={<Button title={t(locale, 'networks.pair')} icon="qr-code-outline" onPress={onOpenPairing} />}
+          action={
+            <Button
+              title={t(locale, 'networks.scanPairing')}
+              icon="qr-code-outline"
+              onPress={onOpenPairing}
+            />
+          }
         />
       ) : (
         <View style={{ gap: theme.spacing(3) }}>
@@ -80,6 +76,7 @@ export function NetworksScreen({ onOpenPairing }: ScreenNavigation) {
                 connection={snapshot.connections[network.id] ?? { state: 'unreachable', compatibility: 'unknown' }}
                 switching={switching === network.id}
                 onSelect={() => void select(network)}
+                onDetails={() => setDetails(network)}
               />
             );
           })}
@@ -91,6 +88,48 @@ export function NetworksScreen({ onOpenPairing }: ScreenNavigation) {
           />
         </View>
       )}
+
+      <ModalSheet
+        visible={details !== null}
+        title={t(locale, 'networks.details')}
+        onClose={() => setDetails(null)}
+      >
+        {details !== null ? (
+          <>
+            <AppText variant="title">{details.name}</AppText>
+            <View style={{ gap: 4 }}>
+              <AppText variant="label" color={theme.colors.textMuted}>
+                {t(locale, 'networks.fingerprint')}
+              </AppText>
+              <Fingerprint value={details.fingerprint} size="caption" />
+            </View>
+            <Divider />
+            <Row>
+              <View style={{ gap: 2 }}>
+                <AppText variant="caption" color={theme.colors.textMuted}>
+                  {t(locale, 'networks.pairedAt')}
+                </AppText>
+                <AppText variant="body">{formatDateTime(locale, details.pairedAt)}</AppText>
+              </View>
+              <View style={{ gap: 2, alignItems: 'flex-end' }}>
+                <AppText variant="caption" color={theme.colors.textMuted}>
+                  {t(locale, 'networks.grantExpires')}
+                </AppText>
+                <AppText variant="body">{formatExpiry(locale, details.grant.expiresAt)}</AppText>
+              </View>
+            </Row>
+            <View style={styles.scopes}>
+              {details.grant.scope.map((scope) => (
+                <View key={scope} style={[styles.scope, { backgroundColor: theme.colors.surfaceAlt }]}>
+                  <AppText variant="caption" color={theme.colors.textMuted}>
+                    {t(locale, `scopes.${scope}` as 'scopes.access.approve')}
+                  </AppText>
+                </View>
+              ))}
+            </View>
+          </>
+        ) : null}
+      </ModalSheet>
     </Screen>
   );
 }
@@ -101,12 +140,14 @@ function NetworkCard({
   connection,
   switching,
   onSelect,
+  onDetails,
 }: {
   network: NetworkView;
   active: boolean;
   connection: import('../core/types').ConnectionSnapshot;
   switching: boolean;
   onSelect: () => void;
+  onDetails: () => void;
 }) {
   const { locale } = useApp();
   const theme = useTheme();
@@ -116,11 +157,10 @@ function NetworkCard({
       accessibilityLabel={t(locale, 'a11y.networkCard', {
         name: network.name,
         state: t(locale, `connection.${connection.state}` as 'connection.healthy'),
-        fingerprint: network.fingerprint,
       })}
       style={{
         borderColor: active ? theme.colors.primary : theme.colors.border,
-        borderWidth: active ? 2 : 1,
+        borderWidth: 2,
         gap: theme.spacing(3),
       }}
     >
@@ -130,7 +170,7 @@ function NetworkCard({
             {network.name}
           </AppText>
           <AppText variant="caption" color={theme.colors.textMuted}>
-            {t(locale, 'networks.pairedAt')} {formatDateTime(locale, network.pairedAt)}
+            {t(locale, 'networks.lastSync')} {formatRelativeTime(locale, network.lastSyncAt)}
           </AppText>
         </View>
         <View style={styles.pills}>
@@ -146,53 +186,24 @@ function NetworkCard({
             <AppText variant="caption" color={theme.colors.textMuted}>
               {t(locale, 'common.loading')}
             </AppText>
-          ) : (
-            <Ionicons name="chevron-forward" size={18} color={theme.colors.textMuted} />
-          )}
+          ) : null}
         </View>
       </Row>
-
-      <View style={{ gap: 4 }}>
-        <AppText variant="label" color={theme.colors.textMuted}>
-          {t(locale, 'networks.fingerprint')}
-        </AppText>
-        <Fingerprint value={network.fingerprint} size="caption" />
-      </View>
-
-      <Divider />
-      <Row>
-        <View style={{ gap: 2 }}>
-          <AppText variant="caption" color={theme.colors.textMuted}>
-            {t(locale, 'networks.grantExpires')}
-          </AppText>
-          <AppText variant="body">{formatExpiry(locale, network.grant.expiresAt)}</AppText>
-        </View>
-        <View style={{ gap: 2, alignItems: 'flex-end' }}>
-          <AppText variant="caption" color={theme.colors.textMuted}>
-            {t(locale, 'networks.lastSync')}
-          </AppText>
-          <AppText variant="body">{formatRelativeTime(locale, network.lastSyncAt)}</AppText>
-        </View>
-      </Row>
-
-      <View style={styles.scopes}>
-        {network.grant.scope.map((scope) => (
-          <View key={scope} style={[styles.scope, { backgroundColor: theme.colors.surfaceAlt }]}>
-            <AppText variant="caption" color={theme.colors.textMuted}>
-              {t(locale, `scopes.${scope}` as 'scopes.access.approve')}
-            </AppText>
-          </View>
-        ))}
-      </View>
+      <Button
+        title={t(locale, 'networks.details')}
+        variant="ghost"
+        onPress={onDetails}
+        style={styles.detailsAction}
+      />
     </Card>
   );
 }
 
 const styles = StyleSheet.create({
-  headerAction: { alignSelf: 'flex-start' },
   titleBlock: { flex: 1, gap: 2 },
   pills: { alignItems: 'flex-end', gap: 4 },
   activeBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2 },
+  detailsAction: { alignSelf: 'flex-start', minHeight: 44 },
   scopes: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   scope: { borderRadius: 7, paddingHorizontal: 8, paddingVertical: 3 },
 });

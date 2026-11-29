@@ -1,5 +1,6 @@
 import type { TaskState } from '@mebular/mobile-protocol';
 
+import { accessStateLabel, taskStateLabel } from '../core/labels';
 import type { AccessUiState } from '../core/models';
 import type { ConnectionSnapshot } from '../core/types';
 import type { Locale, MessageKey } from '../i18n';
@@ -34,10 +35,11 @@ export function TaskStatePill({ locale, state }: { locale: Locale; state: TaskSt
           ? 'neutral'
           : state === 'blocked'
             ? 'warning'
-            : state === 'running'
+            : state === 'running' || state === 'submitted'
               ? 'info'
               : 'neutral';
-  return <Pill label={t(locale, `taskState.${state}` as MessageKey)} tone={tone} />;
+  const label = taskStateLabel(locale, state);
+  return <Pill label={label} tone={tone} accessibilityLabel={t(locale, 'a11y.status', { status: label })} />;
 }
 
 export function AccessStatePill({ locale, state }: { locale: Locale; state: AccessUiState }) {
@@ -51,5 +53,6 @@ export function AccessStatePill({ locale, state }: { locale: Locale; state: Acce
           : state === 'submitted'
             ? 'info'
             : 'accent';
-  return <Pill label={t(locale, `accessState.${state}` as MessageKey)} tone={tone} />;
+  const label = accessStateLabel(locale, state);
+  return <Pill label={label} tone={tone} accessibilityLabel={t(locale, 'a11y.status', { status: label })} />;
 }

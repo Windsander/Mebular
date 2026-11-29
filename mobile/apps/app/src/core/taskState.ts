@@ -20,10 +20,6 @@ export function isActive(state: TaskState): boolean {
   return !isTerminal(state);
 }
 
-export function taskStateLabelKey(state: TaskState): string {
-  return `taskState.${state}`;
-}
-
 export function applyTaskAccepted(record: TaskRecord, accepted: TaskAccepted, at: number): TaskRecord {
   if (record.clientRequestId !== accepted.clientRequestId) return record;
   return {

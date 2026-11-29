@@ -1,24 +1,25 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import type { PairingPayload } from '@mebular/mobile-protocol';
 
 import { AppError, asAppError } from '../core/errors';
-import { formatExpiry, errorText, t } from '../i18n';
+import { isAccessLink } from '../core/links';
+import { formatExpiry, pairingErrorText, t } from '../i18n';
 import { useApp } from '../state/RuntimeProvider';
 import { useTheme } from '../theme';
 import { announce } from '../components/announce';
 import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
-import { Fingerprint } from '../components/Fingerprint';
 import { Field } from '../components/Field';
 import { ModalSheet } from '../components/ModalSheet';
 import { QrScanner } from '../components/QrScanner';
+import { SafetyCode } from '../components/SafetyCode';
 import { AppText } from '../components/Text';
 
-type Stage = 'scan' | 'review' | 'pairing' | 'success' | 'error';
+type Stage = 'scan' | 'review' | 'pairing' | 'error';
 
 export function PairingModal({
   visible,
@@ -35,8 +36,10 @@ export function PairingModal({
   const [uri, setUri] = useState('');
   const [payload, setPayload] = useState<PairingPayload | null>(null);
   const [paste, setPaste] = useState('');
+  const [pasteOpen, setPasteOpen] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scanKey, setScanKey] = useState(0);
 
   useEffect(() => {
     if (visible) {
@@ -44,8 +47,10 @@ export function PairingModal({
       setUri('');
       setPayload(null);
       setPaste('');
+      setPasteOpen(false);
       setError(null);
       setBusy(false);
+      setScanKey((value) => value + 1);
     }
   }, [visible]);
 
@@ -54,21 +59,17 @@ export function PairingModal({
     setBusy(true);
     setError(null);
     try {
-      if (value.trim().startsWith('mebular://access')) {
-        throw new AppError('INVALID_LINK', 'That is an access code');
+      if (isAccessLink(value)) {
+        throw new AppError('ACCESS_LINK', 'That is an access code');
       }
       const next = await runtime.reviewPairingLink(value.trim());
       setPayload(next);
       setUri(value.trim());
       setStage('review');
     } catch (cause) {
-      const appError = asAppError(cause);
-      setError(
-        appError.code === 'INVALID_LINK' && value.includes('mebular://access')
-          ? new AppError('INVALID_LINK', t(locale, 'pairing.accessLink'))
-          : appError,
-      );
+      setError(asAppError(cause));
       setStage('error');
+      setScanKey((value) => value + 1);
     } finally {
       setBusy(false);
     }
@@ -80,11 +81,14 @@ export function PairingModal({
     setError(null);
     try {
       const network = await runtime.pairWithLink(uri);
+      runtime.dismissError();
       announce(t(locale, 'pairing.successBody', { name: network.name }));
-      setStage('success');
+      onPaired();
+      onClose();
     } catch (cause) {
       setError(asAppError(cause));
       setStage('error');
+      setScanKey((value) => value + 1);
       announce(t(locale, 'pairing.failedTitle'));
     }
   };
@@ -97,37 +101,50 @@ export function PairingModal({
     }
   };
 
+  const title =
+    stage === 'scan'
+      ? t(locale, 'pairing.scanTitle')
+      : stage === 'review'
+        ? t(locale, 'pairing.reviewTitle')
+        : stage === 'error'
+          ? t(locale, 'pairing.failedTitle')
+          : t(locale, 'pairing.title');
+
   return (
     <ModalSheet
       visible={visible}
-      title={t(locale, stage === 'review' ? 'pairing.reviewTitle' : 'pairing.title')}
+      title={title}
       onClose={onClose}
+      dismissible={stage !== 'pairing'}
       footer={
         stage === 'review' ? (
           <View style={{ gap: theme.spacing(2) }}>
             <Button
               title={t(locale, 'pairing.action')}
               icon="link-outline"
+              size="lg"
               onPress={() => void pair()}
-              loading={busy}
             />
             <Button title={t(locale, 'common.back')} variant="ghost" onPress={() => setStage('scan')} />
           </View>
-        ) : stage === 'success' ? (
+        ) : stage === 'error' ? (
           <Button
-            title={t(locale, 'common.done')}
+            title={t(locale, 'common.retry')}
+            size="lg"
             onPress={() => {
-              onPaired();
-              onClose();
+              setError(null);
+              setStage('scan');
+              setScanKey((value) => value + 1);
             }}
           />
-        ) : stage === 'error' ? (
-          <Button title={t(locale, 'common.retry')} onPress={() => setStage('scan')} />
         ) : undefined
       }
     >
       {snapshot.hardwareError !== undefined ? (
         <Banner tone="danger" body={t(locale, 'networks.securityUnavailable')} />
+      ) : null}
+      {snapshot.biometricKeyProtected ? (
+        <Banner tone="warning" body={t(locale, 'settings.legacyBiometricBody')} />
       ) : null}
 
       {stage === 'scan' ? (
@@ -136,34 +153,52 @@ export function PairingModal({
             active={visible}
             locale={locale}
             hint={t(locale, 'pairing.scanHint')}
+            resetKey={scanKey}
             onScanned={(value) => void reviewLink(value)}
           />
-          <View style={{ gap: theme.spacing(2) }}>
-            <AppText variant="heading">{t(locale, 'pairing.pasteTitle')}</AppText>
-            <Field
-              value={paste}
-              onChangeText={setPaste}
-              placeholder={t(locale, 'common.pastePlaceholder')}
-              autoCapitalize="none"
-              autoCorrect={false}
-              accessibilityLabel={t(locale, 'common.paste')}
-              right={
-                <Button
-                  title={t(locale, 'common.paste')}
-                  variant="ghost"
-                  onPress={() => void pasteFromClipboard()}
-                />
-              }
+          <Pressable
+            onPress={() => setPasteOpen((value) => !value)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: pasteOpen }}
+            style={styles.pasteToggle}
+          >
+            <AppText variant="label" color={theme.colors.primary}>
+              {t(locale, pasteOpen ? 'common.showLess' : 'pairing.cantScan')}
+            </AppText>
+            <Ionicons
+              name={pasteOpen ? 'chevron-up' : 'chevron-down'}
+              size={16}
+              color={theme.colors.primary}
             />
-            <Button
-              title={t(locale, 'pairing.pasteButton')}
-              variant="secondary"
-              onPress={() => void reviewLink(paste)}
-              disabled={paste.trim().length === 0}
-              loading={busy}
-            />
-          </View>
-          {error !== null ? <Banner tone="danger" body={errorText(locale, error.code)} /> : null}
+          </Pressable>
+          {pasteOpen ? (
+            <View style={{ gap: theme.spacing(2) }}>
+              <AppText variant="heading">{t(locale, 'pairing.pasteTitle')}</AppText>
+              <Field
+                value={paste}
+                onChangeText={setPaste}
+                placeholder={t(locale, 'common.pastePlaceholder')}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel={t(locale, 'common.paste')}
+                right={
+                  <Button
+                    title={t(locale, 'common.paste')}
+                    variant="ghost"
+                    onPress={() => void pasteFromClipboard()}
+                  />
+                }
+              />
+              <Button
+                title={t(locale, 'pairing.pasteButton')}
+                variant="secondary"
+                onPress={() => void reviewLink(paste)}
+                disabled={paste.trim().length === 0}
+                loading={busy}
+              />
+            </View>
+          ) : null}
+          {error !== null ? <Banner tone="danger" body={pairingErrorText(locale, error.code)} /> : null}
           <AppText variant="caption" color={theme.colors.textMuted}>
             {t(locale, 'pairing.securityNote')}
           </AppText>
@@ -175,11 +210,8 @@ export function PairingModal({
           <Banner tone="info" body={t(locale, 'pairing.reviewBody')} />
           <View style={{ gap: theme.spacing(3) }}>
             <AppText variant="title">{payload.network.name}</AppText>
-            <LabelValue label={t(locale, 'networks.fingerprint')}>
-              <Fingerprint value={payload.network.fingerprint} />
-            </LabelValue>
-            <LabelValue label={t(locale, 'pairing.serviceId')}>
-              <Fingerprint value={payload.mas.id} size="caption" color={theme.colors.textMuted} />
+            <LabelValue label={t(locale, 'access.safetyCode')}>
+              <SafetyCode value={payload.network.fingerprint} locale={locale} />
             </LabelValue>
             <LabelValue label={t(locale, 'pairing.expires')}>
               <AppText variant="body">{formatExpiry(locale, payload.session.expiresAt)}</AppText>
@@ -190,47 +222,25 @@ export function PairingModal({
 
       {stage === 'pairing' ? (
         <View style={styles.center}>
-          <ActivityIndicator color={theme.colors.primary} />
+          <Ionicons name="sync-outline" size={32} color={theme.colors.primary} />
           <AppText variant="heading" center>
             {t(locale, 'pairing.pairing')}
           </AppText>
         </View>
       ) : null}
 
-      {stage === 'success' ? (
-        <View style={styles.center}>
-          <Ionicons name="checkmark-circle" size={48} color={theme.colors.success} />
-          <AppText variant="title" center>
-            {t(locale, 'pairing.successTitle')}
-          </AppText>
-          <AppText variant="body" center color={theme.colors.textMuted}>
-            {t(locale, 'pairing.successBody', { name: payload?.network.name ?? '' })}
-          </AppText>
-        </View>
-      ) : null}
-
       {stage === 'error' ? (
-        <>
-          <Banner
-            tone="danger"
-            title={t(locale, 'pairing.failedTitle')}
-            body={error === null ? t(locale, 'errors.UNKNOWN') : errorText(locale, error.code)}
-          />
-          <Button
-            title={t(locale, 'pairing.scanAgain')}
-            variant="secondary"
-            onPress={() => {
-              setError(null);
-              setStage('scan');
-            }}
-          />
-        </>
+        <Banner
+          tone="danger"
+          title={t(locale, 'pairing.failedTitle')}
+          body={error === null ? t(locale, 'errors.UNKNOWN') : pairingErrorText(locale, error.code)}
+        />
       ) : null}
     </ModalSheet>
   );
 }
 
-function LabelValue({ label, children }: { label: string; children: ReactNode }) {
+function LabelValue({ label, children }: { label: string; children: React.ReactNode }) {
   const theme = useTheme();
   return (
     <View style={{ gap: 4 }}>
@@ -244,4 +254,5 @@ function LabelValue({ label, children }: { label: string; children: ReactNode })
 
 const styles = StyleSheet.create({
   center: { alignItems: 'center', gap: 12, paddingVertical: 24 },
+  pasteToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44 },
 });

@@ -2510,7 +2510,7 @@ try {
       headers: writeHeaders,
       body: '{}',
     });
-    check('S3 自拒同样 403（批准侧只处理他机请求）', selfDeny.status === 403, `status=${selfDeny.status}`);
+    check('S3 自拒允许（发起方可撤回）→ 200', selfDeny.status === 200, `status=${selfDeny.status}`);
 
     const toMedium = await fetch(`http://127.0.0.1:${port}/admin/api/security/tier`, {
       method: 'POST',

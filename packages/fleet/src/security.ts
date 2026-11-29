@@ -111,6 +111,24 @@ export interface SecurityTierRecord {
   breakGlass?: BreakGlassProof;
 }
 
+/** Mobile v1 high-tier join：手机 AccessApproval + ControllerGrant 的服务端预检摘要。 */
+export interface SecurityApprovalMobileProof {
+  v: 1;
+  grantId: string;
+  controllerId: string;
+  requestHash: string;
+  requestId: string;
+  deviceId: string;
+  devicePublicKey: string;
+  tier: SecurityLevel;
+  namespace: string;
+  approvalNonce: string;
+  approvalTs: number;
+  approvalSignature: string;
+  /** 绑定 requestHash/devicePublicKey/tier/namespace/approvalNonce 的摘要。 */
+  digest: string;
+}
+
 export interface SecurityApprovalRecord {
   approvalId: string;
   op: SecurityAction;
@@ -126,6 +144,8 @@ export interface SecurityApprovalRecord {
   expiresAt: number;
   issuedAt: number;
   note?: string;
+  /** 仅 mobile high-tier join：证明本记录由手机 AccessApproval 授权。 */
+  mobile?: SecurityApprovalMobileProof;
 }
 
 export interface SecurityRecoveryRecord {
@@ -1281,8 +1301,16 @@ export async function evaluateSecurityGate(
           : input.action === 'restore'
             ? 'restore'
             : 'tier';
-      if (approval.op !== expectedOp || approval.initiator !== (app.deviceId ?? '')) {
+      const localDeviceId = app.deviceId ?? '';
+      // mobile 单 MAS 路径：join 的 initiator 是新设备，由本机 daemon cosign，且必须带手机证明。
+      const mobileJoin = approval.op === 'join' && approval.mobile !== undefined;
+      if (approval.op !== expectedOp || (approval.initiator !== localDeviceId && !mobileJoin)) {
         return { ok: false, status: 403, error: 'approval_invalid', message: '批准记录与本次动作不匹配（op/发起设备）' };
+      }
+      if (mobileJoin && (approval.mobile!.namespace !== approval.namespace
+        || typeof approval.cosign?.approver !== 'string'
+        || approval.cosign.approver !== localDeviceId)) {
+        return { ok: false, status: 403, error: 'approval_invalid', message: 'mobile join 批准必须由本机 daemon 会签且分区一致' };
       }
       if ((input.action === 'revoke' || input.action === 'restore') && approval.target !== input.subject) {
         return { ok: false, status: 403, error: 'approval_invalid', message: '批准记录的对象与实际设备不一致' };

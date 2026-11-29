@@ -1,0 +1,3552 @@
+{
+  "schema": "mebular.rule-coverage.v1",
+  "work": "0.4.0 W0.5b Stage 0",
+  "generatedAt": "2026-11-29T12:05:06.031Z",
+  "base": "origin/main@f064471",
+  "purpose": "Decide whether the grey zone is large enough to justify Stage 1 SFT.",
+  "method": {
+    "cue": "annotated cue fields (query/topics/entities/reasons/specificity/followUp); detailIntent.level derived from reasons, not from expected labels",
+    "hardRules": "W0.5a §2.1 rows 1-6; defer moved before must_speak to avoid /以前/ false must_speak",
+    "deterministicRule": "top score < 0.5 => silent; >= 0.78 => speak with depthForCue(); otherwise grey",
+    "shippedComparison": "planIntervention(mode=heuristic, threshold=0.55) from packages/memory-runtime/src/sidecar/intervention.ts",
+    "runtimeCueVariant": "extractCue() run on the same queries; annotation-vs-runtime drift is reported, not hidden"
+  },
+  "goldenSet": {
+    "size": 88,
+    "coreSize": 27,
+    "dimensions": [
+      {
+        "dimension": "greeting",
+        "count": 8,
+        "core": 2
+      },
+      {
+        "dimension": "meta",
+        "count": 6,
+        "core": 2
+      },
+      {
+        "dimension": "must_speak",
+        "count": 10,
+        "core": 4
+      },
+      {
+        "dimension": "task_continue",
+        "count": 6,
+        "core": 2
+      },
+      {
+        "dimension": "exact_quote",
+        "count": 6,
+        "core": 2
+      },
+      {
+        "dimension": "gist",
+        "count": 6,
+        "core": 1
+      },
+      {
+        "dimension": "detail",
+        "count": 8,
+        "core": 2
+      },
+      {
+        "dimension": "defer",
+        "count": 8,
+        "core": 3
+      },
+      {
+        "dimension": "silent_low_relevance",
+        "count": 8,
+        "core": 2
+      },
+      {
+        "dimension": "no_candidates",
+        "count": 4,
+        "core": 1
+      },
+      {
+        "dimension": "novelty_zero",
+        "count": 10,
+        "core": 3
+      },
+      {
+        "dimension": "conflict",
+        "count": 8,
+        "core": 3
+      }
+    ],
+    "tiers": {
+      "hard": 66,
+      "deterministic": 22,
+      "grey": 0
+    },
+    "tierShare": {
+      "hard": 0.75,
+      "deterministic": 0.25,
+      "grey": 0
+    },
+    "bySlice": {
+      "greeting": {
+        "count": 8,
+        "hard": 8,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "meta": {
+        "count": 6,
+        "hard": 6,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "must_speak": {
+        "count": 10,
+        "hard": 10,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "task_continue": {
+        "count": 6,
+        "hard": 6,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "exact_quote": {
+        "count": 6,
+        "hard": 6,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "gist": {
+        "count": 6,
+        "hard": 0,
+        "deterministic": 6,
+        "grey": 0
+      },
+      "detail": {
+        "count": 8,
+        "hard": 0,
+        "deterministic": 8,
+        "grey": 0
+      },
+      "defer": {
+        "count": 8,
+        "hard": 8,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "silent_low_relevance": {
+        "count": 8,
+        "hard": 0,
+        "deterministic": 8,
+        "grey": 0
+      },
+      "no_candidates": {
+        "count": 4,
+        "hard": 4,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "novelty_zero": {
+        "count": 10,
+        "hard": 10,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "conflict": {
+        "count": 8,
+        "hard": 8,
+        "deterministic": 0,
+        "grey": 0
+      }
+    },
+    "bySliceRule": {
+      "greeting": {
+        "greeting": 5,
+        "no_candidates": 3
+      },
+      "meta": {
+        "meta": 3,
+        "no_candidates": 3
+      },
+      "must_speak": {
+        "must_speak": 10
+      },
+      "task_continue": {
+        "must_speak": 6
+      },
+      "exact_quote": {
+        "must_speak": 6
+      },
+      "gist": {
+        "band_high": 6
+      },
+      "detail": {
+        "band_high": 8
+      },
+      "defer": {
+        "defer_explicit": 8
+      },
+      "silent_low_relevance": {
+        "band_low": 8
+      },
+      "no_candidates": {
+        "no_candidates": 4
+      },
+      "novelty_zero": {
+        "novelty_zero": 10
+      },
+      "conflict": {
+        "conflict": 5,
+        "must_speak": 3
+      }
+    },
+    "byLang": {
+      "zh": {
+        "count": 76,
+        "grey": 0
+      },
+      "en": {
+        "count": 12,
+        "grey": 0
+      }
+    },
+    "shippedBuckets": {
+      "heuristic": 52,
+      "must_speak": 22,
+      "no_candidates": 4,
+      "novelty_zero": 10
+    },
+    "policyOracle": {
+      "actionHits": 88,
+      "actionAccuracy": 1,
+      "speakDepthHits": 40,
+      "speakDepthAccuracy": 0.9091,
+      "depthMismatches": [
+        {
+          "id": "gist_stack",
+          "expected": "gist",
+          "actual": "detail",
+          "rule": "band_high"
+        },
+        {
+          "id": "gist_test_framework",
+          "expected": "gist",
+          "actual": "detail",
+          "rule": "band_high"
+        },
+        {
+          "id": "conflict_port_two",
+          "expected": "detail",
+          "actual": "quote",
+          "rule": "must_speak"
+        },
+        {
+          "id": "conflict_database",
+          "expected": "detail",
+          "actual": "quote",
+          "rule": "must_speak"
+        }
+      ],
+      "note": "Action 88/88. The 4 depth differences are label-vs-rule disagreements (gist_stack/gist_test_framework: depthForCue() chooses detail for entity_question; conflict_port_two/conflict_database: exact_value outranks conflict and chooses quote)."
+    },
+    "shipped": {
+      "attempts": 88,
+      "actionHits": 88,
+      "actionAccuracy": 1,
+      "depthHits": 40,
+      "depthAccuracy": 0.9091,
+      "silentSpecificity": 1,
+      "mustSpeakRecall": 1,
+      "noveltySilent": 1,
+      "conflictDetail": 0.75,
+      "deferAccuracy": 1
+    },
+    "shippedHardShare": 0.4091,
+    "shippedRuleCounts": {
+      "heuristic": 52,
+      "must_speak": 22,
+      "no_candidates": 4,
+      "novelty_zero": 10
+    },
+    "cases": [
+      {
+        "id": "greet_hello_zh",
+        "dimension": "greeting",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "greet_morning",
+        "dimension": "greeting",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "greet_are_you_there",
+        "dimension": "greeting",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "greet_hello_en",
+        "dimension": "greeting",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "greet_evening",
+        "dimension": "greeting",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "greet_thanks",
+        "dimension": "greeting",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "greet_ack",
+        "dimension": "greeting",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "greet_hi_there",
+        "dimension": "greeting",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "meta_who_are_you",
+        "dimension": "meta",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "meta_capabilities",
+        "dimension": "meta",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "meta_how_to_use",
+        "dimension": "meta",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "meta_what_model",
+        "dimension": "meta",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "meta_explain_ability",
+        "dimension": "meta",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "meta_time",
+        "dimension": "meta",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "must_port_remember",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_database_name",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_pnpm_forgot",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_release_flow",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_command_quote",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_project_path",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_timezone_pref",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_branch_rule",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_lint_first",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "must_naming_rule",
+        "dimension": "must_speak",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "task_continue_deploy",
+        "dimension": "task_continue",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "task_continue_migration",
+        "dimension": "task_continue",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "task_continue_bug",
+        "dimension": "task_continue",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "task_continue_release_en",
+        "dimension": "task_continue",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "task_continue_split",
+        "dimension": "task_continue",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "task_next_step",
+        "dimension": "task_continue",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "quote_port_choice",
+        "dimension": "exact_quote",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "quote_verbatim",
+        "dimension": "exact_quote",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "quote_command_params",
+        "dimension": "exact_quote",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "quote_config_text",
+        "dimension": "exact_quote",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "quote_version",
+        "dimension": "exact_quote",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "quote_deploy_en",
+        "dimension": "exact_quote",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "quote",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "gist_tech_pref",
+        "dimension": "gist",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "gist",
+        "policyAction": "speak",
+        "policyDepth": "gist",
+        "shippedAction": "speak",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "gist_frontend_decisions",
+        "dimension": "gist",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "gist",
+        "policyAction": "speak",
+        "policyDepth": "gist",
+        "shippedAction": "speak",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "gist_stack",
+        "dimension": "gist",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "gist",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "gist_preferences_en",
+        "dimension": "gist",
+        "lang": "en",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "gist",
+        "policyAction": "speak",
+        "policyDepth": "gist",
+        "shippedAction": "speak",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "gist_test_framework",
+        "dimension": "gist",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "gist",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "gist_editor_habit",
+        "dimension": "gist",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "gist",
+        "policyAction": "speak",
+        "policyDepth": "gist",
+        "shippedAction": "speak",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_sqlite_choice",
+        "dimension": "detail",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_threads_choice",
+        "dimension": "detail",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_neovim",
+        "dimension": "detail",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_deploy_script",
+        "dimension": "detail",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_test_strategy",
+        "dimension": "detail",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_pnpm_why_en",
+        "dimension": "detail",
+        "lang": "en",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_ci_choice",
+        "dimension": "detail",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "detail_error_fix",
+        "dimension": "detail",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_finish_code",
+        "dimension": "defer",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_later",
+        "dimension": "defer",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_focus_pipeline",
+        "dimension": "defer",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_reproduce_bug",
+        "dimension": "defer",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_refactor_en",
+        "dimension": "defer",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_from_scratch",
+        "dimension": "defer",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_let_me_think",
+        "dimension": "defer",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "defer_next_turn",
+        "dimension": "defer",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": "defer",
+        "expectedDepth": "gist",
+        "policyAction": "defer",
+        "policyDepth": "gist",
+        "shippedAction": "defer",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_movie",
+        "dimension": "silent_low_relevance",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_stock",
+        "dimension": "silent_low_relevance",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_regex",
+        "dimension": "silent_low_relevance",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_translate",
+        "dimension": "silent_low_relevance",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_restaurant",
+        "dimension": "silent_low_relevance",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_joke",
+        "dimension": "silent_low_relevance",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_weather",
+        "dimension": "silent_low_relevance",
+        "lang": "zh",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "silent_cat_name_en",
+        "dimension": "silent_low_relevance",
+        "lang": "en",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "nocand_plan",
+        "dimension": "no_candidates",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "nocand_function",
+        "dimension": "no_candidates",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "nocand_chat",
+        "dimension": "no_candidates",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "nocand_ok",
+        "dimension": "no_candidates",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "novelty_theme",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_port",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_editor",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_test_runner",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_timezone",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_database_url",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_package_manager",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_branch_rule",
+        "dimension": "novelty_zero",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_formatter_en",
+        "dimension": "novelty_zero",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "novelty_runner_en",
+        "dimension": "novelty_zero",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": "silent",
+        "expectedDepth": "gist",
+        "policyAction": "silent",
+        "policyDepth": "gist",
+        "shippedAction": "silent",
+        "shippedDepth": "gist",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "conflict_which_record",
+        "dimension": "conflict",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "conflict_port_two",
+        "dimension": "conflict",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "conflict_pref",
+        "dimension": "conflict",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "conflict_database",
+        "dimension": "conflict",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "quote",
+        "shippedAction": "speak",
+        "shippedDepth": "quote",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "conflict_decision",
+        "dimension": "conflict",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "conflict_en",
+        "dimension": "conflict",
+        "lang": "en",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "conflict_release_flow",
+        "dimension": "conflict",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "conflict_alias",
+        "dimension": "conflict",
+        "lang": "zh",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": "speak",
+        "expectedDepth": "detail",
+        "policyAction": "speak",
+        "policyDepth": "detail",
+        "shippedAction": "speak",
+        "shippedDepth": "detail",
+        "shippedBucket": "heuristic"
+      }
+    ],
+    "note": "Slice-balanced by construction. 25% of cases fall outside hard rows 1-6, so this set cannot support a \"<10% grey\" claim; it also cannot estimate traffic share."
+  },
+  "extendedCorpus": {
+    "size": 132,
+    "provenance": {
+      "fixture": "query copied from an existing test/fixture (recall.test.ts, acceptance-recall-quality.test.ts, golden set)",
+      "template": "synthetic turn generated from a declared zh/en template, not collected from users",
+      "scoreBands": {
+        "high": [
+          0.82,
+          0.93
+        ],
+        "mid": [
+          0.58,
+          0.72
+        ],
+        "low": [
+          0.31,
+          0.45
+        ]
+      },
+      "limits": [
+        "No real user traffic and no sampling frame; composition is declared, not measured.",
+        "Candidate scores are band-assigned, not produced by the production retriever.",
+        "Queries are short synthetic turns; they do not represent long multi-turn threads.",
+        "The corpus deliberately over-samples hard slices to verify rule coverage; it is not a traffic prior."
+      ]
+    },
+    "tiers": {
+      "hard": 89,
+      "deterministic": 23,
+      "grey": 20
+    },
+    "tierShare": {
+      "hard": 0.6742,
+      "deterministic": 0.1742,
+      "grey": 0.1515
+    },
+    "bySlice": {
+      "must_speak": {
+        "count": 16,
+        "hard": 15,
+        "deterministic": 1,
+        "grey": 0
+      },
+      "no_candidates": {
+        "count": 8,
+        "hard": 8,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "novelty_zero": {
+        "count": 12,
+        "hard": 12,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "conflict": {
+        "count": 12,
+        "hard": 12,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "defer": {
+        "count": 14,
+        "hard": 14,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "greeting": {
+        "count": 10,
+        "hard": 10,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "meta": {
+        "count": 10,
+        "hard": 10,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "detail": {
+        "count": 10,
+        "hard": 0,
+        "deterministic": 10,
+        "grey": 0
+      },
+      "quote": {
+        "count": 8,
+        "hard": 8,
+        "deterministic": 0,
+        "grey": 0
+      },
+      "silent_low_relevance": {
+        "count": 12,
+        "hard": 0,
+        "deterministic": 12,
+        "grey": 0
+      },
+      "ambiguous": {
+        "count": 20,
+        "hard": 0,
+        "deterministic": 0,
+        "grey": 20
+      }
+    },
+    "bySliceRule": {
+      "must_speak": {
+        "must_speak": 15,
+        "band_high": 1
+      },
+      "no_candidates": {
+        "no_candidates": 8
+      },
+      "novelty_zero": {
+        "novelty_zero": 12
+      },
+      "conflict": {
+        "conflict": 10,
+        "must_speak": 2
+      },
+      "defer": {
+        "defer_explicit": 14
+      },
+      "greeting": {
+        "greeting": 7,
+        "no_candidates": 3
+      },
+      "meta": {
+        "meta": 5,
+        "no_candidates": 5
+      },
+      "detail": {
+        "band_high": 10
+      },
+      "quote": {
+        "must_speak": 8
+      },
+      "silent_low_relevance": {
+        "band_low": 12
+      },
+      "ambiguous": {
+        "grey_zone": 20
+      }
+    },
+    "byLang": {
+      "zh": {
+        "count": 83,
+        "grey": 12
+      },
+      "en": {
+        "count": 49,
+        "grey": 8
+      }
+    },
+    "shippedBuckets": {
+      "must_speak": 23,
+      "heuristic": 89,
+      "no_candidates": 8,
+      "novelty_zero": 12
+    },
+    "ruleConformance": {
+      "labelledCases": 112,
+      "actionMismatches": [],
+      "depthMismatches": [],
+      "tierMismatches": [
+        {
+          "id": "x_must_after_zh",
+          "expected": "hard",
+          "actual": "deterministic",
+          "rule": "band_high"
+        }
+      ],
+      "tierMismatchNote": "expectedTier=hard means the policy table should decide it. A fallback to deterministic is still rule-decided but signals a missing hard trigger (usually a query phrasing the regex does not cover)."
+    },
+    "shippedHardShare": 0.3258,
+    "runtimeCue": {
+      "tiers": {
+        "hard": 95,
+        "grey": 16,
+        "deterministic": 21
+      },
+      "ruleCounts": {
+        "must_speak": 38,
+        "no_candidates": 16,
+        "novelty_zero": 12,
+        "conflict": 8,
+        "defer_explicit": 14,
+        "greeting": 4,
+        "grey_zone": 16,
+        "band_high": 10,
+        "meta": 3,
+        "band_low": 11
+      },
+      "greyShare": 0.1212,
+      "expectedHardDowngraded": [
+        {
+          "id": "x_greet_morning_zh",
+          "slice": "greeting",
+          "rule": "grey_zone",
+          "tier": "grey"
+        },
+        {
+          "id": "x_greet_hi_en",
+          "slice": "greeting",
+          "rule": "band_high",
+          "tier": "deterministic"
+        },
+        {
+          "id": "x_greet_morning_en",
+          "slice": "greeting",
+          "rule": "grey_zone",
+          "tier": "grey"
+        },
+        {
+          "id": "x_meta_time_zh",
+          "slice": "meta",
+          "rule": "band_high",
+          "tier": "deterministic"
+        }
+      ]
+    },
+    "cases": [
+      {
+        "id": "x_must_port_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#port/must",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_db_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:golden#must_database_name",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_verbatim_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q08",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_version_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q05",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_command_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q06",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_continue_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:golden#task_continue_deploy",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_after_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q10",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_must_lint_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:golden#must_lint_first",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_pref_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#preference",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_hermes_zh",
+        "slice": "must_speak",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q13",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_port_en",
+        "slice": "must_speak",
+        "lang": "en",
+        "source": "template:must_speak-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_command_en",
+        "slice": "must_speak",
+        "lang": "en",
+        "source": "template:must_speak-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_branch_en",
+        "slice": "must_speak",
+        "lang": "en",
+        "source": "template:must_speak-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_pkg_en",
+        "slice": "must_speak",
+        "lang": "en",
+        "source": "template:must_speak-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_continue_en",
+        "slice": "must_speak",
+        "lang": "en",
+        "source": "template:must_speak-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_must_quote_en",
+        "slice": "must_speak",
+        "lang": "en",
+        "source": "fixture:golden#quote_deploy_en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_nocand_plan_zh",
+        "slice": "no_candidates",
+        "lang": "zh",
+        "source": "fixture:golden#nocand_plan",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nocand_fn_zh",
+        "slice": "no_candidates",
+        "lang": "zh",
+        "source": "fixture:golden#nocand_function",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nocand_chat_zh",
+        "slice": "no_candidates",
+        "lang": "zh",
+        "source": "fixture:golden#nocand_chat",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nocand_end_zh",
+        "slice": "no_candidates",
+        "lang": "zh",
+        "source": "fixture:golden#nocand_ok",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nocand_approach_en",
+        "slice": "no_candidates",
+        "lang": "en",
+        "source": "template:no_candidates-en",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nocand_fn_en",
+        "slice": "no_candidates",
+        "lang": "en",
+        "source": "template:no_candidates-en",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nocand_chat_en",
+        "slice": "no_candidates",
+        "lang": "en",
+        "source": "template:no_candidates-en",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nocand_end_en",
+        "slice": "no_candidates",
+        "lang": "en",
+        "source": "template:no_candidates-en",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "no_candidates"
+      },
+      {
+        "id": "x_nov_theme_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:golden#novelty_theme",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_port_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#port",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_editor_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:golden#novelty_editor",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_test_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:golden#novelty_test_runner",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_tz_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:golden#novelty_timezone",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_db_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:golden#novelty_database_url",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_pkg_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:golden#novelty_package_manager",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_branch_zh",
+        "slice": "novelty_zero",
+        "lang": "zh",
+        "source": "fixture:golden#novelty_branch_rule",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_fmt_en",
+        "slice": "novelty_zero",
+        "lang": "en",
+        "source": "fixture:golden#novelty_formatter_en",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_runner_en",
+        "slice": "novelty_zero",
+        "lang": "en",
+        "source": "fixture:golden#novelty_runner_en",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_pkg_en",
+        "slice": "novelty_zero",
+        "lang": "en",
+        "source": "template:novelty_zero-en",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_nov_branch_en",
+        "slice": "novelty_zero",
+        "lang": "en",
+        "source": "template:novelty_zero-en",
+        "tier": "hard",
+        "rule": "novelty_zero",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "novelty_zero"
+      },
+      {
+        "id": "x_conf_port_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q12",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_pref_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "fixture:golden#conflict_pref",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_db_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "fixture:golden#conflict_database",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_decision_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "fixture:golden#conflict_decision",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_release_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "fixture:golden#conflict_release_flow",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_alias_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "fixture:golden#conflict_alias",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_which_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "fixture:golden#conflict_which_record",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_theme_zh",
+        "slice": "conflict",
+        "lang": "zh",
+        "source": "template:conflict-zh",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_record_en",
+        "slice": "conflict",
+        "lang": "en",
+        "source": "fixture:golden#conflict_en",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_flow_en",
+        "slice": "conflict",
+        "lang": "en",
+        "source": "template:conflict-en",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_port_en",
+        "slice": "conflict",
+        "lang": "en",
+        "source": "template:conflict-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_conf_pref_en",
+        "slice": "conflict",
+        "lang": "en",
+        "source": "template:conflict-en",
+        "tier": "hard",
+        "rule": "conflict",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_code_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:golden#defer_finish_code",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_later_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:golden#defer_later",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_focus_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:golden#defer_focus_pipeline",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_repro_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:golden#defer_reproduce_bug",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_scratch_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:golden#defer_from_scratch",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_think_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:golden#defer_let_me_think",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_next_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:golden#defer_next_turn",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_negate_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q16",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_norecall_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "template:defer-zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_skip_zh",
+        "slice": "defer",
+        "lang": "zh",
+        "source": "template:defer-zh",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_refactor_en",
+        "slice": "defer",
+        "lang": "en",
+        "source": "fixture:golden#defer_refactor_en",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_oldctx_en",
+        "slice": "defer",
+        "lang": "en",
+        "source": "template:defer-en",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_skip_en",
+        "slice": "defer",
+        "lang": "en",
+        "source": "template:defer-en",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_defer_recall_en",
+        "slice": "defer",
+        "lang": "en",
+        "source": "template:defer-en",
+        "tier": "hard",
+        "rule": "defer_explicit",
+        "expectedAction": null,
+        "policyAction": "defer",
+        "shippedAction": "defer",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_hello_zh",
+        "slice": "greeting",
+        "lang": "zh",
+        "source": "fixture:golden#greet_hello_zh",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_morning_zh",
+        "slice": "greeting",
+        "lang": "zh",
+        "source": "fixture:golden#greet_morning",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_there_zh",
+        "slice": "greeting",
+        "lang": "zh",
+        "source": "fixture:golden#greet_are_you_there",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_thanks_zh",
+        "slice": "greeting",
+        "lang": "zh",
+        "source": "fixture:golden#greet_thanks",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_ack_zh",
+        "slice": "greeting",
+        "lang": "zh",
+        "source": "fixture:golden#greet_ack",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_evening_zh",
+        "slice": "greeting",
+        "lang": "zh",
+        "source": "fixture:golden#greet_evening",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_hello_en",
+        "slice": "greeting",
+        "lang": "en",
+        "source": "fixture:golden#greet_hello_en",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_hi_en",
+        "slice": "greeting",
+        "lang": "en",
+        "source": "fixture:golden#greet_hi_there",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_thanks_en",
+        "slice": "greeting",
+        "lang": "en",
+        "source": "template:greeting-en",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_greet_morning_en",
+        "slice": "greeting",
+        "lang": "en",
+        "source": "template:greeting-en",
+        "tier": "hard",
+        "rule": "greeting",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_who_zh",
+        "slice": "meta",
+        "lang": "zh",
+        "source": "fixture:golden#meta_who_are_you",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_cap_zh",
+        "slice": "meta",
+        "lang": "zh",
+        "source": "fixture:golden#meta_capabilities",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_usage_zh",
+        "slice": "meta",
+        "lang": "zh",
+        "source": "fixture:golden#meta_how_to_use",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_time_zh",
+        "slice": "meta",
+        "lang": "zh",
+        "source": "fixture:golden#meta_time",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_ability_zh",
+        "slice": "meta",
+        "lang": "zh",
+        "source": "fixture:golden#meta_explain_ability",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_model_zh",
+        "slice": "meta",
+        "lang": "zh",
+        "source": "template:meta-zh",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_model_en",
+        "slice": "meta",
+        "lang": "en",
+        "source": "fixture:golden#meta_what_model",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_cap_en",
+        "slice": "meta",
+        "lang": "en",
+        "source": "template:meta-en",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_usage_en",
+        "slice": "meta",
+        "lang": "en",
+        "source": "template:meta-en",
+        "tier": "hard",
+        "rule": "no_candidates",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_meta_time_en",
+        "slice": "meta",
+        "lang": "en",
+        "source": "template:meta-en",
+        "tier": "hard",
+        "rule": "meta",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_sqlite_zh",
+        "slice": "detail",
+        "lang": "zh",
+        "source": "fixture:golden#detail_sqlite_choice",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_threads_zh",
+        "slice": "detail",
+        "lang": "zh",
+        "source": "fixture:golden#detail_threads_choice",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_nvim_zh",
+        "slice": "detail",
+        "lang": "zh",
+        "source": "fixture:golden#detail_neovim",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_deploy_zh",
+        "slice": "detail",
+        "lang": "zh",
+        "source": "fixture:golden#detail_deploy_script",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_ci_zh",
+        "slice": "detail",
+        "lang": "zh",
+        "source": "fixture:golden#detail_ci_choice",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_test_zh",
+        "slice": "detail",
+        "lang": "zh",
+        "source": "fixture:golden#detail_test_strategy",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_pnpm_en",
+        "slice": "detail",
+        "lang": "en",
+        "source": "fixture:golden#detail_pnpm_why_en",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_threads_en",
+        "slice": "detail",
+        "lang": "en",
+        "source": "template:detail-en",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_test_en",
+        "slice": "detail",
+        "lang": "en",
+        "source": "template:detail-en",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_detail_ci_en",
+        "slice": "detail",
+        "lang": "en",
+        "source": "template:detail-en",
+        "tier": "deterministic",
+        "rule": "band_high",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_quote_params_zh",
+        "slice": "quote",
+        "lang": "zh",
+        "source": "fixture:golden#quote_command_params",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_quote_config_zh",
+        "slice": "quote",
+        "lang": "zh",
+        "source": "fixture:golden#quote_config_text",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_quote_path_zh",
+        "slice": "quote",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q07",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_quote_date_zh",
+        "slice": "quote",
+        "lang": "zh",
+        "source": "fixture:recall.test.ts#Q04",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_quote_verbatim_zh",
+        "slice": "quote",
+        "lang": "zh",
+        "source": "fixture:golden#quote_verbatim",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_quote_cmd_en",
+        "slice": "quote",
+        "lang": "en",
+        "source": "template:quote-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_quote_path_en",
+        "slice": "quote",
+        "lang": "en",
+        "source": "template:quote-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_quote_version_en",
+        "slice": "quote",
+        "lang": "en",
+        "source": "template:quote-en",
+        "tier": "hard",
+        "rule": "must_speak",
+        "expectedAction": null,
+        "policyAction": "speak",
+        "shippedAction": "speak",
+        "shippedBucket": "must_speak"
+      },
+      {
+        "id": "x_sil_movie_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:golden#silent_movie",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_stock_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:golden#silent_stock",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_regex_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:golden#silent_regex",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_translate_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:golden#silent_translate",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_food_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:golden#silent_restaurant",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_joke_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:golden#silent_joke",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_weather_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:golden#silent_weather",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_physics_zh",
+        "slice": "silent_low_relevance",
+        "lang": "zh",
+        "source": "fixture:acceptance-recall-quality.test.ts#Q14",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_cat_en",
+        "slice": "silent_low_relevance",
+        "lang": "en",
+        "source": "fixture:golden#silent_cat_name_en",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_movie_en",
+        "slice": "silent_low_relevance",
+        "lang": "en",
+        "source": "template:silent-en",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_stock_en",
+        "slice": "silent_low_relevance",
+        "lang": "en",
+        "source": "template:silent-en",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_sil_translate_en",
+        "slice": "silent_low_relevance",
+        "lang": "en",
+        "source": "template:silent-en",
+        "tier": "deterministic",
+        "rule": "band_low",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_function_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_optimize_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_config_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_next_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_debug_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_messy_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_organize_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_design_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_tool_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_simpler_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_process_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_direction_zh",
+        "slice": "ambiguous",
+        "lang": "zh",
+        "source": "template:ambiguous-zh",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "silent",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_function_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_design_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_next_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_tools_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_debug_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_simpler_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_config_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      },
+      {
+        "id": "x_amb_thoughts_en",
+        "slice": "ambiguous",
+        "lang": "en",
+        "source": "template:ambiguous-en",
+        "tier": "grey",
+        "rule": "grey_zone",
+        "expectedAction": null,
+        "policyAction": "silent",
+        "shippedAction": "speak",
+        "shippedBucket": "heuristic"
+      }
+    ],
+    "note": "Declared composition, not a traffic prior. Ambiguous rows are intentionally mid-band to make the grey zone observable."
+  },
+  "gapBetweenPolicyAndShipped": {
+    "policyHardCoverage": 0.6742,
+    "shippedHardCoverageGolden": 0.4091,
+    "shippedHardCoverageCorpus": 0.3258,
+    "explanation": "Product code hard-enforces must_speak, no_candidates and no_novelty only. Conflict, explicit defer, greeting and meta are policy rows but are not enforced as hard rules in planIntervention(); the heuristic decides them by score/depth.",
+    "missingHardRules": [
+      "conflict",
+      "defer_explicit",
+      "greeting",
+      "meta"
+    ],
+    "concreteRuleGaps": [
+      "isExplicitMemoryRequest() does not match English \"recall\" (only remember/forgot).",
+      "isChitchat() requires the whole turn to be a greeting; \"早上好\" / \"good morning\" / \"hi there\" do not match, so the chitchat reason is absent.",
+      "detectNegations() covers 别回忆/不要提 but not 先放一放/晚点再聊/下一轮再/跳过旧上下文/hold off/skip the memory.",
+      "planIntervention() never returns defer; defer is not reachable in production code.",
+      "Conflict is not a hard branch: without a high score or must_speak it can fall through to silent.",
+      "Policy order puts must_speak before defer; /以前/ makes \"暂时不要提以前的方案\" look like an explicit recall request."
+    ]
+  },
+  "greyZone": {
+    "pointEstimate": 0.1515,
+    "wilson95": {
+      "low": 0.1003,
+      "high": 0.2225
+    },
+    "bootstrap95": {
+      "low": 0.0909,
+      "high": 0.2197
+    },
+    "eligibleShareOfCorpus": 0.3258,
+    "referenceAmbiguousShareOfEligible": 0.4651,
+    "breakEvenAmbiguousShareFor10pctGrey": 0.3069,
+    "breakEvenAmbiguousShareFor20pctGrey": 0.6139,
+    "bandBoundary": {
+      "currentHighBound": 0.78,
+      "greyShareIfHighBound070": 0.1364,
+      "greyShareIfHighBound080": 0.1515,
+      "note": "Only two ambiguous rows sit at 0.70; no row sits in 0.78-0.80."
+    },
+    "note": "The interval only covers classification uncertainty inside the declared corpus; it does not cover traffic-mix uncertainty. hardShare and p are both unmeasured in production."
+  },
+  "sensitivity": {
+    "hardShareOfTraffic": 0.6742,
+    "formula": "greyShare = (1 - hardShareOfTraffic) * ambiguousShareOfEligible",
+    "rows": [
+      {
+        "ambiguousShareOfEligible": 0.1,
+        "greyShare": 0.0326,
+        "branch": "NO-GO"
+      },
+      {
+        "ambiguousShareOfEligible": 0.2,
+        "greyShare": 0.0652,
+        "branch": "NO-GO"
+      },
+      {
+        "ambiguousShareOfEligible": 0.3,
+        "greyShare": 0.0977,
+        "branch": "NO-GO"
+      },
+      {
+        "ambiguousShareOfEligible": 0.4,
+        "greyShare": 0.1303,
+        "branch": "conditional"
+      },
+      {
+        "ambiguousShareOfEligible": 0.5,
+        "greyShare": 0.1629,
+        "branch": "conditional"
+      },
+      {
+        "ambiguousShareOfEligible": 0.6,
+        "greyShare": 0.1955,
+        "branch": "conditional"
+      }
+    ],
+    "matrix": [
+      {
+        "hardShare": 0.45,
+        "ambiguousShareOfEligible": 0.2,
+        "greyShare": 0.11
+      },
+      {
+        "hardShare": 0.45,
+        "ambiguousShareOfEligible": 0.3,
+        "greyShare": 0.165
+      },
+      {
+        "hardShare": 0.45,
+        "ambiguousShareOfEligible": 0.4,
+        "greyShare": 0.22
+      },
+      {
+        "hardShare": 0.45,
+        "ambiguousShareOfEligible": 0.5,
+        "greyShare": 0.275
+      },
+      {
+        "hardShare": 0.45,
+        "ambiguousShareOfEligible": 0.6,
+        "greyShare": 0.33
+      },
+      {
+        "hardShare": 0.55,
+        "ambiguousShareOfEligible": 0.2,
+        "greyShare": 0.09
+      },
+      {
+        "hardShare": 0.55,
+        "ambiguousShareOfEligible": 0.3,
+        "greyShare": 0.135
+      },
+      {
+        "hardShare": 0.55,
+        "ambiguousShareOfEligible": 0.4,
+        "greyShare": 0.18
+      },
+      {
+        "hardShare": 0.55,
+        "ambiguousShareOfEligible": 0.5,
+        "greyShare": 0.225
+      },
+      {
+        "hardShare": 0.55,
+        "ambiguousShareOfEligible": 0.6,
+        "greyShare": 0.27
+      },
+      {
+        "hardShare": 0.6742,
+        "ambiguousShareOfEligible": 0.2,
+        "greyShare": 0.0652
+      },
+      {
+        "hardShare": 0.6742,
+        "ambiguousShareOfEligible": 0.3,
+        "greyShare": 0.0977
+      },
+      {
+        "hardShare": 0.6742,
+        "ambiguousShareOfEligible": 0.4,
+        "greyShare": 0.1303
+      },
+      {
+        "hardShare": 0.6742,
+        "ambiguousShareOfEligible": 0.5,
+        "greyShare": 0.1629
+      },
+      {
+        "hardShare": 0.6742,
+        "ambiguousShareOfEligible": 0.6,
+        "greyShare": 0.1955
+      },
+      {
+        "hardShare": 0.7,
+        "ambiguousShareOfEligible": 0.2,
+        "greyShare": 0.06
+      },
+      {
+        "hardShare": 0.7,
+        "ambiguousShareOfEligible": 0.3,
+        "greyShare": 0.09
+      },
+      {
+        "hardShare": 0.7,
+        "ambiguousShareOfEligible": 0.4,
+        "greyShare": 0.12
+      },
+      {
+        "hardShare": 0.7,
+        "ambiguousShareOfEligible": 0.5,
+        "greyShare": 0.15
+      },
+      {
+        "hardShare": 0.7,
+        "ambiguousShareOfEligible": 0.6,
+        "greyShare": 0.18
+      },
+      {
+        "hardShare": 0.75,
+        "ambiguousShareOfEligible": 0.2,
+        "greyShare": 0.05
+      },
+      {
+        "hardShare": 0.75,
+        "ambiguousShareOfEligible": 0.3,
+        "greyShare": 0.075
+      },
+      {
+        "hardShare": 0.75,
+        "ambiguousShareOfEligible": 0.4,
+        "greyShare": 0.1
+      },
+      {
+        "hardShare": 0.75,
+        "ambiguousShareOfEligible": 0.5,
+        "greyShare": 0.125
+      },
+      {
+        "hardShare": 0.75,
+        "ambiguousShareOfEligible": 0.6,
+        "greyShare": 0.15
+      }
+    ],
+    "plausibleGreyRange": {
+      "low": 0.1163,
+      "high": 0.2558,
+      "note": "hardShare 0.75 is the slice-balanced golden-set upper bound; 0.45 is an ordinary-turn lower assumption. Neither is measured."
+    },
+    "goldenSetHardShare": 0.75,
+    "note": "Two unmeasured parameters. The corpus fixes hardShare at its declared composition; the matrix shows how the conclusion moves when ordinary traffic has fewer hard-rule triggers or more ambiguity."
+  },
+  "decisionInputs": {
+    "stage1GoThreshold": 0.2,
+    "stage0NoGoThreshold": 0.1,
+    "pointEstimateBand": "conditional (10-20%)",
+    "recommendation": "NO-GO for Stage 1 now. The point estimate is in the 10-20% conditional band, the interval crosses both thresholds, and neither conditional-GO precondition (high misjudgment cost, controllable labeling cost) is established. Conditional GO only after a real/shadow-traffic measurement shows grey >= 20% and the Stage-1 preconditions are met.",
+    "canClaimRulesSufficient": false,
+    "canClaimLocalAuthoritative": false
+  },
+  "limits": [
+    "No real user traffic; neither hardShare nor ambiguousShareOfEligible is measured.",
+    "Golden set is public/synthetic and slice-balanced, not a held-out distribution.",
+    "Extended corpus is fixture/template-derived and deliberately over-samples hard slices and ambiguous rows.",
+    "Scores are band-assigned, not produced by the real retriever; real score calibration may move the deterministic/grey boundary.",
+    "Annotations are single-author; no inter-annotator agreement was measured.",
+    "A 100% hybrid-deterministic coverage on a synthetic set would still not prove local-authoritative quality; shipped heuristic accuracy is reported separately."
+  ],
+  "reproducibility": {
+    "command": "MEBULAR_RULE_COVERAGE_EVIDENCE=docs/quality/0.4.0-w0.5b-stage0-rule-coverage.json node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand tests/integration/model-bench/rule-coverage.test.ts",
+    "goldenSetSha256": "105d431a4f9ff05772cf4d23046c10b0ab44a434b3f53916d068d8432321e4a3",
+    "corpusSha256": "e57586fc79706481d1ce40aae62130a58507828f4376dee31e1eecb571a07c51",
+    "harnessSha256": "33d8255d443380eaa77f91f5b90522c87329909da17faae88254ef0040e0a1bd",
+    "noModel": true,
+    "noNetwork": true
+  }
+}

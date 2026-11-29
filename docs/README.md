@@ -65,6 +65,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 - [Adapter provisioning](design/adapter-provisioning.md) — host matrix, install/configure/activate/rollback, `adapters.json`, health/repair, security boundaries
 - [Memory Intervention Policy design](design/0.4.0-intervention-policy.md) — historical design name (shipped as 0.3.7): when × how deep, decision/outcome, shadow/canary and boundaries
 - [0.4.0 W0.5 small-model candidate inventory](design/0.4.0-w0.5-candidate-inventory.md) — license/GGUF/hardware screen, recommended shortlist and blocked candidates
+- [0.4.0 W0.5a 0.5B SFT feasibility](design/0.4.0-w0.5a-sft-feasibility.md) — Stage 0 rule-coverage gate, hybrid split, data/training/eval plan and explicit NO-GO conditions
 - [Memory Runtime 0.3.2 stability contract](design/0.3.2-stability-contract.md) · [中文](design/0.3.2-stability-contract_CN.md) — data, failure, lifecycle and acceptance target
 - [Memory Runtime 0.3.0 contract](design/0.3.0-memory-runtime-contract-v2.md) — historical sidecar and capability contract (Chinese)
 - [Memory Runtime sidecar lifecycle](design/0.3.0-memory-runtime-sidecar.md) — historical process, discovery, token and local-data design (Chinese)
@@ -77,6 +78,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 - [Adapter provisioning verification](quality/adapter-provisioning/adapter-provisioning-verification.md) — real OpenCode v2.4.1 adapter E2E, DSH/Hermes boundaries and no-UI-diff evidence
 - [Intervention implementation verification](quality/0.4.0-intervention/0.4.0-verification.md) — real sidecar + real OpenCode plugin outcome E2E, privacy and Console evidence; W7 matrix at 6/20 (evidence files keep the historical 0.4.0 design name)
 - [v0.3.7 release readiness](quality/0.4.0-intervention/0.3.7-release-readiness.md) — version/docs prep for 0.3.7, full gate results, deferred API validation and the explicit `blocked_external` gates
+- [W0.5b Stage 0 rule coverage](quality/0.4.0-w0.5b-stage0-rule-coverage.json) · [W0.5c retest](quality/0.4.0-w0.5c-rule-coverage.json) — test-only hard-rule/grey-zone measurement; Stage 1 SFT is NO-GO until real/shadow traffic proves a ≥20% grey zone
 - [v0.3.4 verification](quality/0.3.4-verification.md) — Console settings redesign scope, SSOT/build/lint/docs checks and release dry-run
 - [v0.3.2 verification matrix](quality/0.3.2-verification.md) — final test counts, host boundaries, scale/model evidence and explicit pending items
 - [v0.3.2 scale benchmark](quality/0.3.2-scale-benchmark.md) — 1k/2k/10k count audits, performance, resources, failure injection and preserved 10k failure history

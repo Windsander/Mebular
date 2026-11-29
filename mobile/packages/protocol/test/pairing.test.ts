@@ -115,8 +115,8 @@ test('pairing QR round trip validates network/MAS bindings and issuer signature'
     (error: unknown) => error instanceof MobileError && error.code === 'AUTH_INVALID',
   );
 
-  const unsigned = { ...payload } as Partial<PairingPayload>;
-  delete unsigned.signature;
+  const unsigned = { ...payload } as PairingPayload;
+  delete (unsigned as Partial<PairingPayload>).signature;
   await assert.rejects(
     () => decodePairingPayload(encodePairingPayload(unsigned)),
     (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',

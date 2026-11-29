@@ -14,6 +14,7 @@ import {
   uuidv4,
   verifyPairRequestProof,
   type AccessRequestPayload,
+  type PairingPayload,
   type PairRequest,
 } from '@mebular/mobile-protocol';
 
@@ -96,8 +97,8 @@ test('pairing QR rejects a swapped relay/MAS even when the network fingerprint m
     (error: unknown) => error instanceof AppError && error.code === 'AUTH_INVALID',
   );
 
-  const unsigned = { ...fixture.payload } as Partial<typeof fixture.payload>;
-  delete unsigned.signature;
+  const unsigned = { ...fixture.payload } as PairingPayload;
+  delete (unsigned as Partial<PairingPayload>).signature;
   await assert.rejects(
     () => validatePairingUri(encodePairingPayload(unsigned), now),
     (error: unknown) => error instanceof AppError && error.code === 'INVALID_LINK',

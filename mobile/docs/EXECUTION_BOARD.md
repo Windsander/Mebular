@@ -83,6 +83,7 @@ See `mobile/docs/workstreams/`.
 
 These are cross-session contracts the Chief must verify before G1/G2. They are not optional polish.
 
+- **PR1 / least privilege**: MAS holds only `mobile.access` + `task.write/task.read`, not `memory.admin`/`memory.read`; daemon `POST /admin/api/controllers/mobile-access` re-verifies the phone grant/approval and performs high-tier cosign + invite/join. MAS must not call generic security-approval or invite admin endpoints. `GET /admin/api/controllers/policy` provides level/admitted/controllerGrants/controllerRevokes.
 - **PR1 / security approvals**: `op: join` accepts optional `initiator = joining device`; the approval event author and cosign approver are the local daemon. `deny` is allowed even when the initiator equals the local device. `/admin/api/security` must expose `controllerGrants`/`controllerRevokes` (or a real controller read endpoint); MAS must not call the non-existent `/admin/api/policy`.
 - **PR1 / keys**: controller P-256 sign/enc keys are 65-byte uncompressed (0x04); validate before grant issuance; do not consume the pairing session when local identity/master key/chain preflight fails.
 - **PR2 / access client**: use `joinWithIssuedCertificate` from `@mebular/fleet`; do not ship a second install implementation. Convert `AccessGranted.network.masterPublicKey` base64url → hex for the helper; forward `devicePrivateKeyPkcs8` and `securityApproval`.

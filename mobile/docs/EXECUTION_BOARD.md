@@ -20,19 +20,35 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | ID | Role | Scope | Branch | Status |
 |---|---|---|---|---|
 | Chief | chief | contract, architecture, scope, gates, merges, final MR | `mobile/v1` | active |
-| E1 | execution | protocol, crypto, schemas, vectors | `mobile/v1-protocol` | pending |
-| E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | pending |
-| E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | pending |
-| E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | pending |
-| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | pending |
+| E1 | execution | protocol, crypto, schemas, vectors | `mobile/v1-protocol` | foundation committed |
+| E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | running |
+| E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | running |
+| E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | running |
+| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | running |
+| M1 | execution | daemon controller grant (main) | `feat/mobile-controller-grant` | running |
+| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | running |
+| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | running |
+| M4 | execution | desktop pairing/join UI (main) | pending | pending |
 | R1 | review | security: grant/approval/crypto/threat model | read-only | pending |
 | R2 | review | protocol/compatibility/schema/vectors | read-only | pending |
 | R3 | review | app/UX: no device concepts, a11y, i18n, offline | read-only | pending |
 | R4 | review | release/CI/signing/store/version | read-only | pending |
 | R5 | review | final acceptance, no-mock audit | read-only | pending |
 | A1 | assistant | contract/docs/decision log/board | docs only | pending |
-| A2 | assistant | test vectors/harness/evidence | tests/docs | pending |
+| A2 | assistant | test vectors/harness/evidence | tests/docs | running (E5) |
 | A3 | assistant | store metadata/privacy/runbooks | docs only | pending |
+
+### Live session ids
+
+- M1: `ses_dd868edd4ffeKemMCkIDqD8HnO`
+- M2: `ses_dd867f423ffew7oPL58yixJcfX`
+- M3: `ses_dd86836f4ffevlhgwL9Xxn6hzP`
+- E2: `ses_dd868b1fdffefJ9XIuzqC7fVfB`
+- E3: `ses_dd8688719ffeHBwsLhre6zQ3pX`
+- E4: `ses_dd8689d95ffe6AaHTru0KA9tQE`
+- E5: `ses_dd8671ef7ffeUrcFBzxvwTgWwZ`
+
+Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 
 ## Gates
 

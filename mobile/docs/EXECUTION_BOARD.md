@@ -29,7 +29,7 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | merged #342 |
 | M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | merged #341 |
 | M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | merged #344 (`75119885`) |
-| M5 | execution | signed pairing payload + controller policy fail-closed (main) | `fix/mobile-pairing-signing` | PR #346, checks running |
+| M5 | execution | signed pairing payload + controller policy fail-closed (main) | `fix/mobile-pairing-signing` | merged #346 (`5e50eff5`) |
 | G2P | execution | protocol hardening: unknown kind, NFC, grant shape, replay, base64, per-kind schema | `mobile/v1-g2-protocol` | merged `cc961a61` |
 | G2A | execution | MAS/access-client hardening: capabilities, policy, relay, tier proof | `mobile/v1-g2-access` | merged `8e53607c` |
 | G2V | execution | fixed vectors + protocol report classification | `mobile/v1-g2-vectors` | merged `a3baed86`; 56/56 protocol tests |
@@ -69,7 +69,8 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 - M1 PR: https://github.com/Windsander/Mebular/pull/343 (merged)
 - M4 PR: https://github.com/Windsander/Mebular/pull/344 (merged)
 - CI flake fix: https://github.com/Windsander/Mebular/pull/345
-- M5 PR: https://github.com/Windsander/Mebular/pull/346
+- M5 PR: https://github.com/Windsander/Mebular/pull/346 (merged)
+- CI flake follow-up: https://github.com/Windsander/Mebular/pull/347
 
 Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 

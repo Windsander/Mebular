@@ -224,6 +224,16 @@ export interface AccessStatus {
   updatedAt: number;
 }
 
+export interface AccessListRequest {
+  state?: AccessStatus['state'];
+  limit?: number;
+}
+
+export interface AccessListResponse {
+  requests: AccessStatus[];
+}
+
+
 export type TaskState =
   | 'submitted'
   | 'accepted'
@@ -268,6 +278,33 @@ export interface TaskListItem {
   intent: string;
   updatedAt: number;
 }
+
+export interface TaskListRequest {
+  state?: TaskState;
+  since?: number;
+  limit?: number;
+}
+
+export interface TaskListResponse {
+  tasks: TaskListItem[];
+}
+
+export interface SessionAck {
+  ackId: string;
+}
+
+export interface MasAnnouncement {
+  mas: {
+    id: string;
+    signPublicKey: string;
+    encPublicKey: string;
+    relayUrls: string[];
+    topicId: string;
+  };
+  issuedAt: number;
+  signature: string;
+}
+
 
 export interface SessionHello {
   protocolVersion: 1;

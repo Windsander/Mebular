@@ -363,7 +363,7 @@ interface AccessApproval {
 2. Verify the phone envelope signature and ControllerGrant (`access.approve`, tier).
 3. Verify the approval signature and replay cache.
 4. Create a pending access record keyed by `requestId` (derived from the device nonce + device public key) for audit and the app list.
-5. For `high`: create `security_approval` with `op: join`, `namespace`, and approve it with the daemon's device identity (existing `/admin/api/security/approvals`).
+5. For `high`: create `security_approval` with `op: join`, `namespace`, and `initiator = request.device.id`; approve it with the daemon's device identity. The approval event author and cosign approver are the local daemon; the initiator is the joining device. This is the phone-authorized single-MAS high-tier path: the phone's ControllerGrant authorizes the local daemon to cosign, and the network still verifies the daemon's cosign. Do not use a second device as a hidden requirement.
 6. Generate a one-time invite via `/admin/api/invite` with `namespace`, short TTL, and `approvalId` when high.
 7. Redeem the invite locally with `requestJoin` against the loopback join service using the device's public key.
 8. Publish `access.granted` encrypted to `response.publicKey` on the device topic.

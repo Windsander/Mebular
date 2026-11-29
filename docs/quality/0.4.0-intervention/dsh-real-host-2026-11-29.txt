@@ -1,0 +1,355 @@
+DSH 真实 E2E（P0 失败/恢复 + P1 managed/Agent）
+========================================
+场景：happy-path, managed-lifecycle, managed-reuse, managed-cli-missing, daemon-down-recovery, panel-false, custom-port, uninstall, security-headers
+DSH 版本：0.2.1-rc.2
+  ✓ repo build present（dist/index.js）（dist/index.js）
+  ✓ Mebular CLI present
+  ✓ Console assets present
+  ✓ pnpm available（dsh plugin add 需要）（12.15.0）
+  ✓ Chrome/Chromium available（/Applications/Google Chrome.app/Contents/MacOS/Google Chrome）
+临时根目录：<tmp>
+
+→ 打包 @mebular/dsh-plugin 与 probe（一次，供所有场景使用）
+  ✓ npm pack @mebular/dsh-plugin（mebular-dsh-plugin-0.3.7.tgz (333652B)）
+  ✓ npm pack probe（测试专用）（mebular-dsh-e2e-probe-0.0.0.tgz (5115B)）
+
+→ 安装真实 @deepseek-ai/dsh@0.2.1-rc.2 到临时 prefix（一次）
+  ✓ npm install @deepseek-ai/dsh@0.2.1-rc.2（14s）
+  ✓ dsh binary present（<tmp>
+
+────────────────────────────────────────
+▶ happy-path：Happy path（Phase 1 回归）
+────────────────────────────────────────
+  ✓ daemon SERVE_READY（port=51830）
+  ✓ GET /healthz 200 + status ok（status=200）
+  ✓ runtime.json 指向同一个 daemon 端口（{"host":"127.0.0.1","port":51830}）
+  ✓ profile bundles 包含插件与 probe（["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@mebular/dsh-plugin","@mebular/dsh-e2e-probe"]）
+  ✓ 只有一条 mebular host row
+  ✓ mebular host 只出现一次
+  ✓ probe row 只出现一次
+  ✓ 没有静态 MCP client row
+  ✓ 没有静态 serverName: mebular
+  ✓ DSH Web 打印 loopback URL（http://127.0.0.1:51838/?token=<redacted>）
+  ✓ DSH Web 页面已加载（DeepSeek Harness）
+  ✓ 侧边栏存在唯一的 Mebular 入口
+  ✓ 侧边栏状态为 connected（connected）
+  ✓ 点击侧边栏打开面板
+  ✓ Mebular 面板 iframe 已挂载
+  ✓ iframe src 指向 /console/?embed=dsh（http://127.0.0.1:51830/console/?embed=dsh）
+  ✓ iframe 内 documentElement.dataset.embed === "dsh"（dsh）
+  ✓ Console 文档已就绪并渲染主容器
+  ✓ probe 完成工具读取与调用（phase=done mcpTools=29 schemas=33 agent=true done=true）
+  ✓ probe 通过 ctx.tools.schemas() 看到工具（count=33）
+  ✓ 关键 Mebular 工具已注册（missing=[]）
+  ✓ 不硬编码工具总数（只要求 > 0）（mebular=29）
+  ✓ probe 通过 ctx.tools.execute() 调用只读工具（mcp__mebular__memory_query）
+  ✓ 工具调用不是错误结果
+  ✓ 调用返回临时 home 的真实记忆（含本次 token）
+  ✓ 调用返回本次 seed 的记忆 id（01M8KKPHZ1V8ZMBPH05REXN7YJ）
+  ✓ daemon up：Agent 状态来自 ctx.systemPrompt.assemble()（supported=true section=true textLength=0 error=none）
+  ✓ daemon up：daemon up 时 mebular:status 不贡献 prompt 文本（textLength=0 text=(empty)）
+  ✓ 页面没有未捕获异常（[]）
+
+  证据
+    侧边栏：button[aria-label="Mebular"] × 1；状态=connected
+    iframe：http://127.0.0.1:51830/console/?embed=dsh
+    Console：dataset.embed=dsh
+    工具：schemas=33，mebular=29
+    Agent：supported=true section=true textLength=0 error=none（up 时文本为空）
+    真实调用：mcp__mebular__memory_query -> …f44b18c1","metadata":{"createdAt":1795954526177,"createdBy":"device-dsh-e2e","tags":["dsh-e2e"],"validFrom":1795954526177,"namespace":"dsh-e2e"}}],"queryTimeMs":0,"totalMatches":1}
+    seed：memoryId=01M8KKPHZ1V8ZMBPH05REXN7YJ token=<redacted>（已命中）
+
+────────────────────────────────────────
+▶ managed-lifecycle：Managed 生命周期（插件自启 child，DSH 退出只回收自己的 child）
+────────────────────────────────────────
+  ✓ managed profile 包含插件与 probe（["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@mebular/dsh-plugin","@mebular/dsh-e2e-probe"]）
+  ✓ dump-config 只有一条 mebular row
+  ✓ dump-config mebular lifecycle: managed
+  ✓ dump-config cliPath 指向仓库 Mebular CLI（…: managed
+    cliPath: >-
+      <repo>/packages/mcp/bin/mebular.mjs
+    panel: true
+# == @mebular/dsh-e2e-probe
+- id: mebular-e2e-probe
+  name: '@mebular/dsh-e2e-probe'
+  config:
+    timeoutMs: 120000
+
+）
+  ✓ DSH Web 页面已加载
+  ✓ managed daemon 启动后状态 connected（connected）
+  ✓ 点击侧边栏打开面板
+  ✓ managed daemon 的 iframe 已挂载
+  ✓ iframe 指向 managed 端口（http://127.0.0.1:51899/console/?embed=dsh）
+  ✓ embed-info status=up + ok（{"ok":true,"status":"up","state":"up","mode":"managed","runtimeMode":"child","managed":true,"panel":true,"daemonUrl":"http://127.0.0.1:51899","version":"0.3.7","pluginVersion":"0.3.7","profile":{"id":"default","name":"DSH E2E 忆云"},"provider":{"kind":"cli","source":"self","version":"0.3.7"},"service":{"registered":false,"running":false,"foreign":false,"version":null,"provider":null,"owner":null,"label":"com.mebular.mebular-serve.e2c6fc978523"},"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"checking","reason":null,"failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:51899/console","embedUrl":"http://127.0.0.1:51899/console/?embed=dsh","mcpUrl":"http://127.0.0.1:51899/mcp","loopback":true,"reason":null}）
+  ✓ embed-info mode=managed（managed）
+  ✓ embed-info managed=true（true）
+  ✓ embed-info reason=null（null）
+  ✓ embed-info consoleUrl 指向 managed 端口（http://127.0.0.1:51899/console）
+  ✓ runtime.json 记录 managed child pid（pid=18364）
+  ✓ managed child 不是 DSH 进程（child=18364 dsh=18320）
+  ✓ managed child 存活（pid=18364）
+  ✓ managed child 与 embed-info 使用同一端口（port=51899）
+  ✓ managed daemon 下工具注册并可调用（phase=done mcpTools=29 schemas=33 agent=true done=true）
+  ✓ managed 时工具数 > 0（mebular=29）
+  ✓ managed 时关键工具存在
+  ✓ managed 时真实调用成功
+  ✓ managed 时调用返回本次 seed token
+  ✓ managed up：Agent 状态来自 ctx.systemPrompt.assemble()（supported=true section=true textLength=0 error=none）
+  ✓ managed up：daemon up 时 mebular:status 不贡献 prompt 文本（textLength=0 text=(empty)）
+  ✓ 页面没有未捕获异常（[]）
+  ✓ stopDsh 结束 DSH 进程（pid=18320）
+  ✓ 停止 DSH 后 managed child 退出（pid=18364）
+  ✓ 停止 DSH 后 managed 端口不再监听（port=51899）
+
+  证据
+    profile：lifecycle=managed cliPath=<repo>/packages/mcp/bin/mebular.mjs
+    embed-info：{"ok":true,"status":"up","state":"up","mode":"managed","runtimeMode":"child","managed":true,"panel":true,"daemonUrl":"http://127.0.0.1:51899","version":"0.3.7","pluginVersion":"0.3.7","profile":{"id":"default","name":"DSH E2E 忆云"},"provider":{"kind":"cli","source":"self","version":"0.3.7"},"service":{"registered":false,"running":false,"foreign":false,"version":null,"provider":null,"owner":null,"label":"com.mebular.mebular-serve.e2c6fc978523"},"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"checking","reason":null,"failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:51899/console","embedUrl":"http://127.0.0.1:51899/console/?embed=dsh","mcpUrl":"http://127.0.0.1:51899/mcp","loopback":true,"reason":null}
+    managed child：pid=18364（DSH pid=18320）exit=true
+    工具：mebular=29；真实调用=mcp__mebular__memory_query ok
+    Agent：supported=true section=true textLength=0 error=none（up 时文本为空）
+    停止 DSH 后端口 51899 已关闭
+
+────────────────────────────────────────
+▶ managed-reuse：Managed 复用外部 daemon（DSH 退出不停止外部 daemon）
+────────────────────────────────────────
+  ✓ 外部 daemon 已写入 runtime.json（pid=18504）
+  ✓ managed reuse profile 已安装插件（["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@mebular/dsh-plugin","@mebular/dsh-e2e-probe"]）
+  ✓ DSH Web 页面已加载
+  ✓ 复用外部 daemon 后状态 connected（connected）
+  ✓ embed-info status=up + ok（{"ok":true,"status":"up","state":"up","mode":"managed","runtimeMode":null,"managed":false,"panel":true,"daemonUrl":"http://127.0.0.1:51975","version":"0.3.7","pluginVersion":"0.3.7","profile":{"id":"default","name":"DSH E2E 忆云"},"provider":{"kind":"cli","source":"self","version":"0.3.7"},"service":{"registered":false,"running":false,"foreign":false,"version":null,"provider":null,"owner":null,"label":"com.mebular.mebular-serve.33aee54151fd"},"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"idle","reason":"current_missing","failureReason":null,"currentVersion":null,"latestVersion":"0.3.7","promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":"2026-11-29T12:15:37.021Z","promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:51975/console","embedUrl":"http://127.0.0.1:51975/console/?embed=dsh","mcpUrl":"http://127.0.0.1:51975/mcp","loopback":true,"reason":null}）
+  ✓ embed-info mode=managed（managed）
+  ✓ 复用外部 daemon 时 managed=false（false）
+  ✓ embed-info reason=null（null）
+  ✓ embed-info consoleUrl 指向外部 daemon（http://127.0.0.1:51975/console）
+  ✓ 复用外部 daemon 时工具可调用（phase=done mcpTools=29 schemas=33 agent=true done=true）
+  ✓ 复用外部 daemon 时工具数 > 0（mebular=29）
+  ✓ 复用外部 daemon 时真实调用成功
+  ✓ 复用外部 daemon 时调用返回 seed token
+  ✓ managed reuse up：Agent 状态来自 ctx.systemPrompt.assemble()（supported=true section=true textLength=0 error=none）
+  ✓ managed reuse up：daemon up 时 mebular:status 不贡献 prompt 文本（textLength=0 text=(empty)）
+  ✓ 页面没有未捕获异常（[]）
+  ✓ stopDsh 结束 DSH 进程（pid=18530）
+  ✓ 停止 DSH 后外部 daemon 仍存活（pid=18504）
+  ✓ 停止 DSH 后外部 daemon /healthz 仍 200（status=200）
+  ✓ 停止 DSH 后外部 daemon /console/ 仍 200（status=200）
+  ✓ 外部 daemon runtime.json 未被改动（{"host":"127.0.0.1","port":51975}）
+
+  证据
+    embed-info：{"ok":true,"status":"up","state":"up","mode":"managed","runtimeMode":null,"managed":false,"panel":true,"daemonUrl":"http://127.0.0.1:51975","version":"0.3.7","pluginVersion":"0.3.7","profile":{"id":"default","name":"DSH E2E 忆云"},"provider":{"kind":"cli","source":"self","version":"0.3.7"},"service":{"registered":false,"running":false,"foreign":false,"version":null,"provider":null,"owner":null,"label":"com.mebular.mebular-serve.33aee54151fd"},"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"idle","reason":"current_missing","failureReason":null,"currentVersion":null,"latestVersion":"0.3.7","promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":"2026-11-29T12:15:37.021Z","promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:51975/console","embedUrl":"http://127.0.0.1:51975/console/?embed=dsh","mcpUrl":"http://127.0.0.1:51975/mcp","loopback":true,"reason":null}
+    外部 daemon：pid=18504 port=51975 alive=true
+    DSH pid=18530 stopped=true
+    工具：mebular=29；真实调用=mcp__mebular__memory_query ok
+    Agent：supported=true section=true textLength=0 error=none（up 时文本为空）
+
+────────────────────────────────────────
+▶ managed-cli-missing：Managed runtime 缺失（down + download_required + Agent 安装提示）
+────────────────────────────────────────
+  ✓ managed cli-missing profile 已安装插件（["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@mebular/dsh-plugin","@mebular/dsh-e2e-probe"]）
+  ✓ DSH Web 页面已加载
+  ✓ CLI 缺失时状态为 offline（offline）
+  ✓ CLI 缺失时点击侧边栏打开面板
+  ✓ CLI 缺失时面板显示安装引导
+  ✓ CLI 缺失时占位标题为安装引导（安装 Mebular Runtime）
+  ✓ CLI 缺失时没有 iframe
+  ✓ embed-info status=down（{"ok":false,"status":"down","state":"download_required","mode":"managed","runtimeMode":null,"managed":false,"panel":true,"daemonUrl":"http://127.0.0.1:52034","version":null,"pluginVersion":"0.3.7","profile":null,"provider":null,"service":null,"downloadRequired":true,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"disabled","reason":"no_provider","failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":null,"consoleUrl":"http://127.0.0.1:52034/console","embedUrl":null,"mcpUrl":"http://127.0.0.1:52034/mcp","loopback":false,"reason":"download_required"}）
+  ✓ embed-info reason=download_required（download_required）
+  ✓ embed-info state=download_required（download_required）
+  ✓ embed-info downloadRequired=true（true）
+  ✓ embed-info install 引导可用（{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true}）
+  ✓ embed-info managed=false（false）
+  ✓ embed-info ok=false（false）
+  ✓ CLI 缺失时 probe 完成观察（phase=done mcpTools=0 schemas=1 agent=true done=true）
+  ✓ CLI 缺失时没有 mcp__mebular__* 工具（mebular=0）
+  ✓ CLI 缺失时关键工具均未注册
+  ✓ download_required：Agent 状态来自 ctx.systemPrompt.assemble()（supported=true section=true textLength=224 error=none）
+  ✓ download_required：daemon down 时 mebular:status 非空（…lar memory is unavailable because no Mebular runtime was found. Tell the user to open the Mebular app or install the Mebular CLI, then restart DSH; the plugin never downloads it. Do not claim Mebular memory is available.）
+  ✓ download_required：说明 CLI/runtime 缺失（Mebular memory is unavailable because no Mebular runtime was found. Tell the user to open the Mebular app or install the Mebular CLI, then restart DSH; the plugin never downloads it. Do not claim Mebular memory is available.）
+  ✓ download_required：给出安装 / 配置恢复动作（Mebular memory is unavailable because no Mebular runtime was found. Tell the user to open the Mebular app or install the Mebular CLI, then restart DSH; the plugin never downloads it. Do not claim Mebular memory is available.）
+  ✓ 页面没有未捕获异常（[]）
+
+  证据
+    embed-info：{"ok":false,"status":"down","state":"download_required","mode":"managed","runtimeMode":null,"managed":false,"panel":true,"daemonUrl":"http://127.0.0.1:52034","version":null,"pluginVersion":"0.3.7","profile":null,"provider":null,"service":null,"downloadRequired":true,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"disabled","reason":"no_provider","failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":null,"consoleUrl":"http://127.0.0.1:52034/console","embedUrl":null,"mcpUrl":"http://127.0.0.1:52034/mcp","loopback":false,"reason":"download_required"}
+    工具：mebular=0；required={"mcp__mebular__memory_write":false,"mcp__mebular__memory_query":false}
+    Agent：supported=true section=true textLength=224 error=none
+    Agent 文本：Mebular memory is unavailable because no Mebular runtime was found. Tell the user to open the Mebular app or install the Mebular CLI, then restart DSH; the plugin never downloads it. Do not claim Mebular memory is available.
+
+────────────────────────────────────────
+▶ daemon-down-recovery：Daemon down 启动 → 恢复 → 掉线 → 再恢复
+────────────────────────────────────────
+  ✓ DSH Web 页面已加载
+  ✓ down 时侧边栏仍存在
+  ✓ down 时状态为 offline（offline）
+  ✓ down 时点击侧边栏打开面板
+  ✓ down 时侧边栏面板已渲染
+  ✓ down 时没有 iframe
+  ✓ down 时面板显示 offline 占位
+  ✓ down 时占位标题为 Mebular 未运行（Mebular 未运行）
+  ✓ down 时说明 daemon 未响应及恢复动作（…r serve"，就绪后面板与工具会自动恢复。
+
+在浏览器打开 Console
+预览版说明
+
+DeepSeek Harness 目前的 0.2 版本仍处于预览阶段，还有许多地方需要持续改进和打磨，希望听取广大开发者和用户的反馈建议。现在，新的桌面端面向广泛用户，开发者相关的进阶功能可在配置中开启使用。预计 DeepSeek Harness 的产品功能以及插件 API 都会继续快速迭代、持续演化，并逐渐趋于稳定。
+
+我们期待与全球用户和开发者一起，在开源、可复用、可组合的基础设施之上，共同探索智能上限。欢迎大家用 DeepSeek Harness 将想法变成现实，与社区一起丰富插件生态。
+
+继续）
+  ✓ down 时没有 mcp__mebular__* 工具（phase=awaiting-tools mcpTools=0 schemas=1 agent=true done=false）
+  ✓ down 时关键工具均未注册（{"mcp__mebular__memory_write":false,"mcp__mebular__memory_query":false}）
+  ✓ 运行中启动 daemon 成功（port=52087）
+  ✓ daemon 启动后工具自动重挂（phase=awaiting-down mcpTools=29 schemas=33 agent=true done=false）
+  ✓ 恢复后状态 connected（connected）
+  ✓ 恢复后 iframe 自动出现
+  ✓ 恢复后 iframe 指向同一 daemon（http://127.0.0.1:52087/console/?embed=dsh）
+  ✓ 运行中停止 daemon（pid=18704）
+  ✓ daemon 掉线后工具自动注销（phase=awaiting-recovery mcpTools=0 schemas=1 agent=true done=false）
+  ✓ 掉线后工具数为 0（mebular=0）
+  ✓ 掉线后 Agent 状态文本非空（supported=true section=true textLength=183 error=none）
+  ✓ 掉线后状态 offline（offline）
+  ✓ 掉线后 iframe 消失
+  ✓ 同一端口重启 daemon（port=52087）
+  ✓ daemon 重启后工具再次挂载并完成真实调用（phase=done mcpTools=29 schemas=33 agent=true done=true）
+  ✓ 再次恢复后状态 connected（connected）
+  ✓ 再次恢复后 iframe 重新出现
+  ✓ 恢复后的真实调用成功
+  ✓ 恢复后的调用仍返回本次 seed token
+  ✓ 恢复后的调用仍返回 memory id
+  ✓ 全程未重启 DSH（pid=18646）
+  ✓ daemon down：daemon down 时记录了非空的 mebular:status（textLength=183 toolCount=0 phase=awaiting-tools）
+  ✓ daemon down：明确说 Mebular 记忆不可用（Mebular memory is unavailable because the local Mebular daemon is not running. Tell the user to start the Mebular app or run `mebular serve`; do not claim Mebular memory is available.）
+  ✓ daemon down：给出启动 App / mebular serve 的恢复动作（Mebular memory is unavailable because the local Mebular daemon is not running. Tell the user to start the Mebular app or run `mebular serve`; do not claim Mebular memory is available.）
+  ✓ daemon down：不诱导模型声称记忆可用（Mebular memory is unavailable because the local Mebular daemon is not running. Tell the user to start the Mebular app or run `mebular serve`; do not claim Mebular memory is available.）
+  ✓ daemon down：恢复后 section 文本重新为空（text=(empty)）
+  ✓ daemon recovered：Agent 状态来自 ctx.systemPrompt.assemble()（supported=true section=true textLength=0 error=none）
+  ✓ daemon recovered：daemon up 时 mebular:status 不贡献 prompt 文本（textLength=0 text=(empty)）
+  ✓ 页面没有未捕获异常（[]）
+
+  证据
+    启动：无 daemon，状态=offline，工具=0
+    第一次恢复：状态=connected，工具=29，iframe 已加载
+    掉线：状态=offline，工具=0，iframe 已移除
+    掉线 Agent 文本：Mebular memory is unavailable because the local Mebular daemon is not running. Tell the user to start the Mebular app or run `mebular serve`; do not claim Mebular memory is available.
+    第二次恢复：状态=connected，工具=29，真实调用=mcp__mebular__memory_query ok
+    恢复后 Agent：supported=true section=true textLength=0 error=none（up 时文本为空）
+    DSH pid 全程=18646
+
+────────────────────────────────────────
+▶ panel-false：panel:false（独立 profile，仅关面板）
+────────────────────────────────────────
+  ✓ panel:false profile 已安装插件（["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@mebular/dsh-plugin","@mebular/dsh-e2e-probe"]）
+  ✓ dump-config 中只有一条 mebular row
+  ✓ dump-config 中 mebular row 为 panel: false
+  ✓ DSH Web 页面已加载
+  ✓ host 注入 window.__MEBULAR_DSH__ = { panel: false }（{"panel":false}）
+  ✓ DSH 侧边栏基础 UI 已渲染
+  ✓ 没有 Mebular 侧边栏
+  ✓ 没有 Mebular iframe
+  ✓ DSH 页面主体已渲染
+  ✓ /mebular/embed-info 200（status=200）
+  ✓ embed-info 报告 panel=false + up（{"ok":true,"status":"up","state":"up","mode":"attach","runtimeMode":null,"managed":false,"panel":false,"daemonUrl":"http://127.0.0.1:52207","version":"0.3.7","pluginVersion":"0.3.7","profile":null,"provider":null,"service":null,"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"disabled","reason":"no_provider","failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:52207/console","embedUrl":"http://127.0.0.1:52207/console/?embed=dsh","mcpUrl":"http://127.0.0.1:52207/mcp","loopback":true,"reason":null}）
+  ✓ embed-info 与 daemon 同源（http://127.0.0.1:52207/console）
+  ✓ panel:false 时工具仍注册并可调用（phase=done mcpTools=29 schemas=33 agent=true done=true）
+  ✓ panel:false 时工具数 > 0（mebular=29）
+  ✓ panel:false 时关键工具存在
+  ✓ panel:false 时真实调用成功
+  ✓ panel:false 时调用返回 seed token
+  ✓ panel:false up：Agent 状态来自 ctx.systemPrompt.assemble()（supported=true section=true textLength=0 error=none）
+  ✓ panel:false up：daemon up 时 mebular:status 不贡献 prompt 文本（textLength=0 text=(empty)）
+  ✓ 页面没有未捕获异常（[]）
+
+  证据
+    panel global：{"panel":false}
+    sidebar=0 iframe=0
+    工具：mebular=29；真实调用=mcp__mebular__memory_query ok
+    embed-info：{"ok":true,"status":"up","state":"up","mode":"attach","runtimeMode":null,"managed":false,"panel":false,"daemonUrl":"http://127.0.0.1:52207","version":"0.3.7","pluginVersion":"0.3.7","profile":null,"provider":null,"service":null,"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"disabled","reason":"no_provider","failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:52207/console","embedUrl":"http://127.0.0.1:52207/console/?embed=dsh","mcpUrl":"http://127.0.0.1:52207/mcp","loopback":true,"reason":null}
+
+────────────────────────────────────────
+▶ custom-port：自定义端口/发现（env 覆盖冲突的 runtime.json）
+────────────────────────────────────────
+  ✓ DSH Web 页面已加载
+  ✓ 显式端口下状态 connected（connected）
+  ✓ 点击侧边栏打开面板
+  ✓ 显式端口下 iframe 已挂载
+  ✓ iframe 使用 MEBULAR_HTTP_PORT 的 origin（http://127.0.0.1:52268/console/?embed=dsh）
+  ✓ /mebular/embed-info 200（status=200）
+  ✓ /mebular/embed-info 与 daemon 同源（http://127.0.0.1:52268/console）
+  ✓ /mebular/embed-info mcpUrl 同源（http://127.0.0.1:52268/mcp）
+  ✓ /mebular/embed-info embedUrl 同源（http://127.0.0.1:52268/console/?embed=dsh）
+  ✓ daemon /app/embed/info 200（status=200）
+  ✓ daemon embed-info 三处同源（{"ok":true,"name":"mebular","version":"0.3.7","embedProtocol":1,"consoleUrl":"http://127.0.0.1:52268/console","embedUrl":"http://127.0.0.1:52268/console/?embed=dsh","mcpUrl":"http://127.0.0.1:52268/mcp","loopback":true,"capabilities":{"embedConsole":true}}）
+  ✓ 显式端口下工具可用（phase=done mcpTools=29 schemas=33 agent=true done=true）
+  ✓ MCP 工具来自同一 daemon
+  ✓ 未误用冲突 runtime.json 的端口（conflictPort=52270）
+  ✓ custom-port up：Agent 状态来自 ctx.systemPrompt.assemble()（supported=true section=true textLength=0 error=none）
+  ✓ custom-port up：daemon up 时 mebular:status 不贡献 prompt 文本（textLength=0 text=(empty)）
+  ✓ 页面没有未捕获异常（[]）
+
+  证据
+    daemon 端口=52268；runtime.json 冲突端口=52270（无监听）
+    iframe：http://127.0.0.1:52268/console/?embed=dsh
+    /mebular/embed-info：console=http://127.0.0.1:52268/console embed=http://127.0.0.1:52268/console/?embed=dsh mcp=http://127.0.0.1:52268/mcp
+    daemon /app/embed/info：console=http://127.0.0.1:52268/console mcp=http://127.0.0.1:52268/mcp
+    MCP 调用：mcp__mebular__memory_query ok；token 命中=true
+
+────────────────────────────────────────
+▶ uninstall：卸载隔离（plugin remove 不误停外部 daemon）
+────────────────────────────────────────
+  ✓ 卸载前状态 connected（connected）
+  ✓ profile bundles 不再包含插件（["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]）
+  ✓ dump-config 不再包含 mebular row
+  ✓ daemon 进程仍存活（pid=18945）
+  ✓ daemon /healthz 仍 200（status=200）
+  ✓ daemon /console/ 仍 200（status=200）
+  ✓ DSH 进程未退出（pid=18958）
+  ✓ DSH 页面仍可用
+  ✓ 页面没有未捕获异常（[]）
+
+  证据
+    plugin remove 后 bundles=["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]
+    dump-config 无 mebular row=true
+    daemon pid=18945 alive=true；/healthz=200；/console/=200
+    DSH pid=18958 alive=true
+
+────────────────────────────────────────
+▶ security-headers：安全头与发现文档脱敏
+────────────────────────────────────────
+  ✓ 安全头场景状态 connected（connected）
+  ✓ 普通 /console/ 200（status=200）
+  ✓ 普通 /console/ X-Frame-Options: DENY（DENY）
+  ✓ 普通 /console/ frame-ancestors 'none'
+  ✓ ?embed=dsh /console/ 200（status=200）
+  ✓ ?embed=dsh 不发送 X-Frame-Options（(absent)）
+  ✓ ?embed=dsh 的 frame-ancestors 只放开 loopback 与 DSH Desktop（default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors http://127.0.0.1:* http://localhost:* dsh-app://app）
+  ✓ daemon /app/embed/info 200（status=200）
+  ✓ daemon /app/embed/info 不含 token/密钥/home/CLI 路径
+  ✓ /mebular/embed-info 200（status=200）
+  ✓ /mebular/embed-info 字段白名单（["consoleUrl","daemonUrl","downloadRequired","embedProtocol","embedUrl","install","loopback","managed","mcpUrl","mode","ok","panel","pluginVersion","profile","provider","reason","runtimeMode","service","state","status","update","upgrade","version"]）
+  ✓ /mebular/embed-info 包含契约字段（["ok","status","panel","consoleUrl","embedUrl","mcpUrl","loopback"]）
+  ✓ /mebular/embed-info 不含 token/密钥/home/CLI 路径
+  ✓ /mebular/embed-info 同源（{"ok":true,"status":"up","state":"up","mode":"attach","runtimeMode":null,"managed":false,"panel":true,"daemonUrl":"http://127.0.0.1:52380","version":"0.3.7","pluginVersion":"0.3.7","profile":null,"provider":null,"service":null,"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"disabled","reason":"no_provider","failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:52380/console","embedUrl":"http://127.0.0.1:52380/console/?embed=dsh","mcpUrl":"http://127.0.0.1:52380/mcp","loopback":true,"reason":null}）
+  ✓ 未携带会话直达 /mebular/embed-info 返回 401/403（status=401）
+  ✓ 未认证响应不包含状态文档
+  ✓ 页面没有未捕获异常（[]）
+
+  证据
+    普通 /console/：status=200 X-Frame-Options=DENY
+    普通 CSP：default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'
+    ?embed=dsh：status=200 X-Frame-Options=(absent)
+    embed CSP：default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors http://127.0.0.1:* http://localhost:* dsh-app://app
+    /mebular/embed-info：{"ok":true,"status":"up","state":"up","mode":"attach","runtimeMode":null,"managed":false,"panel":true,"daemonUrl":"http://127.0.0.1:52380","version":"0.3.7","pluginVersion":"0.3.7","profile":null,"provider":null,"service":null,"downloadRequired":false,"install":{"state":"idle","reason":null,"detail":null,"manualCommand":"npm install -g @mebular/core@0.3.7","targetVersion":"0.3.7","action":null,"startedAt":null,"finishedAt":null,"reused":false,"installed":false,"started":false,"allowed":true},"update":{"state":"disabled","reason":"no_provider","failureReason":null,"currentVersion":null,"latestVersion":null,"promptedVersion":null,"available":false,"skipped":false,"prompted":false,"checkedAt":null,"promptedAt":null,"show":false,"auto":false,"manual":false},"upgrade":{"state":"idle","reason":null,"detail":null,"action":null,"fromVersion":null,"toVersion":null,"startedAt":null,"finishedAt":null,"busy":false,"allowed":true},"embedProtocol":1,"consoleUrl":"http://127.0.0.1:52380/console","embedUrl":"http://127.0.0.1:52380/console/?embed=dsh","mcpUrl":"http://127.0.0.1:52380/mcp","loopback":true,"reason":null}
+    daemon /app/embed/info keys=ok,name,version,embedProtocol,consoleUrl,embedUrl,mcpUrl,loopback,capabilities
+
+========================================
+场景汇总：
+  ✓ happy-path: 29 passed, 0 failed
+  ✓ managed-lifecycle: 29 passed, 0 failed
+  ✓ managed-reuse: 21 passed, 0 failed
+  ✓ managed-cli-missing: 23 passed, 0 failed
+  ✓ daemon-down-recovery: 38 passed, 0 failed
+  ✓ panel-false: 20 passed, 0 failed
+  ✓ custom-port: 17 passed, 0 failed
+  ✓ uninstall: 9 passed, 0 failed
+  ✓ security-headers: 17 passed, 0 failed
+✓ DSH E2E：212 passed, 0 failed；场景 9/9 通过
+临时根目录已清理：<tmp>

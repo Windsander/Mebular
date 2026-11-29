@@ -126,6 +126,17 @@ contextBridge.exposeInMainWorld('mebularDesktop', {
   createInvite: () => ipcRenderer.invoke('invite:create'),
   deepAssistants: () => ipcRenderer.invoke('deep:assistants'),
   deepDevice: () => ipcRenderer.invoke('deep:device'),
+  // Mobile v1：控制器 / 配对 / 撤销（固定方法，主进程用本机回环 admin + CSRF）
+  mobileControllers: () => ipcRenderer.invoke('mobile:controllers'),
+  mobilePair: () => ipcRenderer.invoke('mobile:pair'),
+  mobileRevoke: (grantId, subject) => ipcRenderer.invoke('mobile:revoke', String(grantId ?? ''), String(subject ?? '')),
+  // Join via phone：打开向导 join 面板 / access-client 状态 / 粘贴链接预览（不安装证书）
+  openMobileJoin: () => ipcRenderer.invoke('mobile:join-open'),
+  mobileJoinStart: () => ipcRenderer.invoke('mobile:join-start'),
+  mobileJoinState: () => ipcRenderer.invoke('mobile:join-state'),
+  mobileJoinCancel: () => ipcRenderer.invoke('mobile:join-cancel'),
+  mobileJoinRestart: () => ipcRenderer.invoke('mobile:join-restart'),
+  mobileJoinPreview: (uri) => ipcRenderer.invoke('mobile:join-preview', String(uri ?? '')),
   // E2-B：忆云（列表只读 / 切换由主进程停旧起新 / 管理深链到设置·忆云卡）
   cloudList: () => ipcRenderer.invoke('cloud:list'),
   cloudSwitch: (id) => ipcRenderer.invoke('cloud:switch', String(id ?? '')),

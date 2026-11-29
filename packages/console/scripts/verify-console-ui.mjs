@@ -2195,9 +2195,9 @@ async function main() {
 
     // 设置弹窗（E1 IA：常用/安全/记忆/集成/MCP 接入/高级 + 关于本机）
     await evalJs('document.querySelector("#open-settings").click()');
-    check('E1 设置弹窗打开（6 页签：常用 / 安全 / 记忆 / 集成 / MCP 接入 / 高级）', await waitFor(`(() => {
+    check('E1 设置弹窗打开（7 页签：常用 / 安全 / 记忆 / 集成 / 移动 / MCP 接入 / 高级）', await waitFor(`(() => {
       const tabs = [...document.querySelectorAll('#settings-body .settings-tab:not(.settings-tab-extra)')].map((el) => el.textContent.trim());
-      return tabs.join(',') === '常用,安全,记忆,集成,MCP 接入,高级' && document.querySelector('#settings')?.hidden === false;
+      return tabs.join(',') === '常用,安全,记忆,集成,移动,MCP 接入,高级' && document.querySelector('#settings')?.hidden === false;
     })()`));
     await evalJs('document.querySelector("[data-settings-tab=common]").click()');
     await evalJs('document.querySelector("[data-settings-tab=common]")?.click()');
@@ -2585,7 +2585,8 @@ async function main() {
     check('U-1 设置无退役配置项/引导签发者/授权·签发·参与',
       await evalJs(`(() => {
         const body = document.querySelector('#settings-body');
-        const t = body?.textContent ?? '';
+        const mobilePanel = document.querySelector('#settings-panel-mobile');
+        const t = (body?.textContent ?? '').replace(mobilePanel?.textContent ?? '', '');
         const paths = ['sync.peer' + 'Whitelist', 'sync.' + ['policy', 'Issuers'].join(''), 'sync.' + 'auto' + 'Grant', 'status.invite.' + 'grant' + 'Ttl'];
         const words = ['peer' + 'Whitelist', ['policy', 'Issuers'].join(''), 'auto' + 'Grant', 'grant' + 'Ttl', '引导签发者', '授权', '签发', '参与'];
         return Boolean(body)
@@ -2860,8 +2861,8 @@ async function main() {
       JSON.stringify(mcpDropdown));
 
     // E1 · 设置分层：5 tab；诊断并入高级；订阅域移出；反熵细节不出屏；无「保存」按钮
-    check('E1 设置 6 页签（常用/安全/记忆/集成/MCP 接入/高级）且无诊断页签/保存按钮',
-      await evalJs('document.querySelectorAll("#settings-body .settings-tab:not(.settings-tab-extra)").length === 6 && !document.querySelector("#settings-panel-diagnostics") && !document.querySelector("[data-cfg-action=save]")'));
+    check('E1 设置 7 页签（常用/安全/记忆/集成/移动/MCP 接入/高级）且无诊断页签/保存按钮',
+      await evalJs('document.querySelectorAll("#settings-body .settings-tab:not(.settings-tab-extra)").length === 7 && !document.querySelector("#settings-panel-diagnostics") && !document.querySelector("[data-cfg-action=save]")'));
     check('简化轮：订阅域与反熵细节不出设置页（grep 断言面）',
       await evalJs(`(() => { const body = document.querySelector("#settings-body"); return !body.querySelector('[data-cfg-path="sync.namespaces"]') && !body.querySelector('[data-cfg-path="sync.antiEntropy.intervalMs"]') && !body.querySelector('[data-cfg-path="sync.antiEntropy.jitterRatio"]') && !body.querySelector('[data-cfg-path="sync.snapshotThreshold"]') && !body.querySelector('[data-cfg-path="semantic.minScore"]') && Boolean(body.querySelector('[data-cfg-path="sync.antiEntropy.enabled"]')); })()`));
     check('简化轮：诊断并入高级底部折叠（cfg-copy-all 就位）',
@@ -4113,7 +4114,7 @@ async function main() {
           && document.documentElement.scrollWidth <= window.innerWidth + 1,
         box: b, card: c, tabs: t, kids, docW: document.documentElement.scrollWidth, vw: innerWidth };
     })()`);
-    check('S3/E1 窄屏：安全卡与 6 页签不横向溢出（390px）', Boolean(narrow390?.ok), JSON.stringify(narrow390));
+    check('S3/E1 窄屏：安全卡与 7 页签不横向溢出（390px）', Boolean(narrow390?.ok), JSON.stringify(narrow390));
     check('C 窄屏 390：三张安全卡状态点/大数值/动作不横向溢出',
       await evalJs(`(() => {
         const cards = [...document.querySelectorAll('#settings-security-slot > .settings-section')];
@@ -4587,9 +4588,9 @@ async function main() {
       return out;
     })()`;
     const settingsPanels = await evalJs(settingsPanelsProbe);
-    check('i18n 设置深度页英文：六个页签 + 通用/安全/记忆/集成/MCP/高级 段落文案全英文',
+    check('i18n 设置深度页英文：七个页签 + 通用/安全/记忆/集成/移动/MCP/高级 段落文案全英文',
       settingsPanels.lang === 'en-US'
-        && settingsPanels.tabs.join(',') === 'General,Security,Memory,Integrations,MCP,Advanced'
+        && settingsPanels.tabs.join(',') === 'General,Security,Memory,Integrations,Mobile,MCP,Advanced'
         && settingsPanels.extra === 'About device'
         && Object.values(settingsPanels.has).every(Boolean)
         && settingsPanels.cjk.security === false,
@@ -4641,11 +4642,11 @@ async function main() {
         tabsLayout.ok
           && tabsLayout.orientation === (vertical ? 'vertical' : 'horizontal')
           && tabsLayout.vertical === vertical
-          && tabsLayout.labels.length === 6
+          && tabsLayout.labels.length === 7
           && tabsLayout.labels.every((item) => item.wrapped === false && item.outside === false)
           && tabsLayout.listOverflow === false && tabsLayout.pageOverflow === false
           && (vertical
-            ? tabsLayout.railWidth === 160 && tabsLayout.columns === 1 && tabsLayout.rows === 6
+            ? tabsLayout.railWidth === 160 && tabsLayout.columns === 1 && tabsLayout.rows === 7
             : tabsLayout.rows <= 2),
         JSON.stringify(tabsLayout));
       await captureNow(`i18n-en-settings-tabs-${label}.jpg`);

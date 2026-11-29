@@ -30,6 +30,16 @@ export const IPC_CHANNELS = Object.freeze([
   'invite:create',
   'deep:assistants',
   'deep:device',
+  // Mobile v1：控制器列表 / 配对 / 撤销（本机回环 admin）与 Join via phone（access-client）
+  'mobile:controllers',
+  'mobile:pair',
+  'mobile:revoke',
+  'mobile:join-open',
+  'mobile:join-start',
+  'mobile:join-state',
+  'mobile:join-cancel',
+  'mobile:join-restart',
+  'mobile:join-preview',
   // E2-B：忆云列表 / 切换（A2 控制台经 window.mebularDesktop.cloudSwitch 调用）/ 管理深链
   'cloud:list',
   'cloud:switch',
@@ -45,7 +55,13 @@ export function isAllowedChannel(channel) {
  * UX-2 段②行级接入的 clients:action 例外——至多 2 个参数且一律强转字符串
  * （服务端再按 /^[\w-]+$/ 白名单校验 id/action，双重防线）。
  */
-const ARG_ALLOWLIST = Object.freeze({ 'clients:action': 2, 'cloud:switch': 1, 'locale:set': 1 });
+const ARG_ALLOWLIST = Object.freeze({
+  'clients:action': 2,
+  'cloud:switch': 1,
+  'locale:set': 1,
+  'mobile:revoke': 2,
+  'mobile:join-preview': 1,
+});
 
 export function sanitizeArgs(args, channel = null) {
   const max = ARG_ALLOWLIST[channel] ?? 0;

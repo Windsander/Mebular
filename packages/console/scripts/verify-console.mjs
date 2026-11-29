@@ -298,7 +298,7 @@ try {
   }
   check('/console 下发 CSRF cookie 与响应头', (index.headers.get('set-cookie') ?? '').includes('mebular_csrf=') && Boolean(index.headers.get('x-mebular-csrf')));
 
-  for (const [file, mime] of [['console.css', 'text/css'], ['console.js', 'text/javascript'], ['dropdown.mjs', 'text/javascript'], ['assistants.js', 'text/javascript'], ['settings-ia.js', 'text/javascript'], ['i18n.mjs', 'text/javascript'], ['starfield.js', 'text/javascript'], ['wizard.js', 'text/javascript'], ['nebula.js', 'text/javascript'], ['stars.js', 'text/javascript']]) {
+  for (const [file, mime] of [['console.css', 'text/css'], ['console.js', 'text/javascript'], ['dropdown.mjs', 'text/javascript'], ['assistants.js', 'text/javascript'], ['settings-ia.js', 'text/javascript'], ['mobile.js', 'text/javascript'], ['qrcode.js', 'text/javascript'], ['i18n.mjs', 'text/javascript'], ['starfield.js', 'text/javascript'], ['wizard.js', 'text/javascript'], ['nebula.js', 'text/javascript'], ['stars.js', 'text/javascript']]) {
     const res = await fetch(`http://127.0.0.1:${port}/console/${file}`);
     check(`静态资源 /console/${file} 200`, res.status === 200 && (res.headers.get('content-type') ?? '').includes(mime), `status=${res.status}`);
   }
@@ -1630,8 +1630,8 @@ try {
       '草稿机制已退场');
     const tabIds = ia.IA_TABS.map((tab) => tab.id).join(',');
     const tabLabels = ia.IA_TABS.map((tab) => tab.label).join(',');
-    check('E1 IA Tab 结构（常用/安全/记忆/集成/MCP 接入/高级；诊断并入高级）与「关于本机」入口齐备',
-      tabIds === 'common,security,runtime,assistants,mcp,advanced' && tabLabels === '常用,安全,记忆,集成,MCP 接入,高级'
+    check('E1 IA Tab 结构（常用/安全/记忆/集成/移动/MCP 接入/高级；诊断并入高级）与「关于本机」入口齐备',
+      tabIds === 'common,security,runtime,assistants,mobile,mcp,advanced' && tabLabels === '常用,安全,记忆,集成,移动,MCP 接入,高级'
         && (ia.IA_SETTINGS_EXTRA ?? []).some((item) => item.id === 'about' && item.opens === 'about-modal')
         && htmlSrc.includes('id="self-badge"') && htmlSrc.includes('id="about"') && htmlSrc.includes('关于本机')
         && consoleSrc2.includes('data-settings-tab') && consoleSrc2.includes('IA_ADVANCED_SECTIONS') && consoleSrc2.includes('IA_MCP_SECTIONS')

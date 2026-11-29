@@ -17,6 +17,8 @@
     "host.js",
     "dropdown.mjs",
     "i18n.mjs",
+    "mobile.js",
+    "qrcode.js",
     "starfield.js",
     "wizard.js"
   ],

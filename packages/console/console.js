@@ -15,6 +15,15 @@ import { reconcileAssistantUi } from './assistant-status.js';
 import { createConsoleHost, markEmbeddedDocument } from './host.js';
 import { t, getLocale, setLocale, onLocaleChange, applyStaticI18n, languageSettingsRowHtml, initI18n, reconcileDesktopLocale, LOCALE_STORAGE_KEY, formatDate as formatLocaleDate, formatDateTime as formatLocaleDateTime, formatExpiry } from './i18n.mjs';
 import { enhanceSelect, enhanceSelects } from './dropdown.mjs';
+import qrcode from './qrcode.js';
+import {
+  buildPairingPayload,
+  controllerLists,
+  controllerErrorKey,
+  pairingCountdown,
+  revokeRequestBody,
+  summarizeAccessUri,
+} from './mobile.js';
 import {
   bindFirstRunCoachActions,
   confirmFirstRunDisclosure,
@@ -119,6 +128,16 @@ const state = {
   // H-1：常驻运行 + AI 助手接入
   service: null,
   clients: null,
+  // Mobile v1：控制器列表 / 一次性配对 / Join via phone 引导（端点缺席时明确不可用，不造数）
+  mobile: {
+    loading: false,
+    loadedAt: 0,
+    data: null,
+    error: null,
+    pairing: null,
+    pairingError: null,
+    revoking: null,
+  },
   serviceMsg: '',
   clientMsg: {},
   clientDiff: {},
@@ -1562,7 +1581,292 @@ function renderMcpSections() {
   }).join('');
 }
 
-// ---------- 0.3 · 设置 · 记忆 · 记忆模式 / 模型来源 ----------
+// ---------- Mobile v1 · 控制器 / 配对 / Join via phone ----------
+
+function mobileErrorFromResult(result, fallback = 'controllers_failed') {
+  const error = new Error(result?.message ?? fallback);
+  error.status = result?.status ?? 0;
+  error.code = result?.code ?? fallback;
+  error.payload = { error: error.code, message: error.message };
+  return error;
+}
+
+async function requestMobileControllers() {
+  if (host.capabilities.mobileControllers) {
+    const result = await host.mobileControllers();
+    if (!result?.ok) throw mobileErrorFromResult(result);
+    return result.data ?? {};
+  }
+  return api('/admin/api/controllers');
+}
+
+async function requestMobilePairing() {
+  if (host.capabilities.mobileControllers) {
+    const result = await host.mobilePair();
+    if (!result?.ok) throw mobileErrorFromResult(result, 'pairing_failed');
+    return result.data ?? {};
+  }
+  return api('/admin/api/controllers/pairing', { method: 'POST', body: {} });
+}
+
+async function requestMobileRevoke(grantId, subject) {
+  if (host.capabilities.mobileControllers) {
+    const result = await host.mobileRevoke(grantId, subject);
+    if (!result?.ok) throw mobileErrorFromResult(result, 'revoke_failed');
+    return result.data ?? {};
+  }
+  const body = revokeRequestBody({ grantId, subject }) ?? { grantId };
+  return api('/admin/api/controllers/revoke', { method: 'POST', body });
+}
+
+function mobileQrDataUrl(text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const svg = qr.createSvgTag({ cellSize: 4, margin: 1 });
+  return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+}
+
+let mobilePairingTimer = null;
+
+function stopMobilePairingTimer() {
+  if (mobilePairingTimer !== null) {
+    clearInterval(mobilePairingTimer);
+    mobilePairingTimer = null;
+  }
+}
+
+function clearMobilePairing() {
+  stopMobilePairingTimer();
+  state.mobile.pairing = null;
+  state.mobile.pairingError = null;
+}
+
+function startMobilePairingTimer() {
+  stopMobilePairingTimer();
+  mobilePairingTimer = setInterval(() => {
+    const pairing = state.mobile?.pairing;
+    if (!pairing) { stopMobilePairingTimer(); return; }
+    const countdown = pairingCountdown(pairing.expiresAt);
+    const el = document.querySelector('[data-mobile-countdown]');
+    if (el) el.textContent = countdown.text;
+    if (countdown.expired && !pairing.expired) {
+      pairing.expired = true;
+      stopMobilePairingTimer();
+      lastSettingsSignature = null;
+      if (!$('#settings').hidden && state.settingsTab === 'mobile') renderSettings('mobile');
+    }
+  }, 1000);
+}
+
+async function loadMobileControllers({ force = false } = {}) {
+  if (state.mobile.loading) return;
+  if (!force && state.mobile.loadedAt > 0) return;
+  state.mobile.loading = true;
+  state.mobile.error = null;
+  lastSettingsSignature = null;
+  if (state.settingsTab === 'mobile' && !$('#settings').hidden) renderSettings('mobile');
+  try {
+    const data = await requestMobileControllers();
+    state.mobile.data = data;
+    state.mobile.error = null;
+    state.mobile.loadedAt = Date.now();
+  } catch (error) {
+    state.mobile.data = null;
+    state.mobile.error = error;
+    state.mobile.loadedAt = Date.now();
+  } finally {
+    state.mobile.loading = false;
+    lastSettingsSignature = null;
+    if (state.settingsTab === 'mobile' && !$('#settings').hidden) renderSettings('mobile');
+  }
+}
+
+function ensureMobileControllers() {
+  if (!state.mobile.loading && state.mobile.loadedAt === 0) void loadMobileControllers();
+}
+
+async function startMobilePairing() {
+  state.mobile.pairingError = null;
+  state.mobile.pairing = null;
+  lastSettingsSignature = null;
+  renderSettings('mobile');
+  try {
+    const data = await requestMobilePairing();
+    const built = buildPairingPayload(data);
+    if (!built.ok) {
+      const error = new Error(t('settings.mobile.pair.incomplete'));
+      error.payload = { error: built.code, missing: built.missing };
+      throw error;
+    }
+    state.mobile.pairing = {
+      uri: built.uri,
+      qrDataUrl: mobileQrDataUrl(built.uri),
+      expiresAt: built.payload.session.expiresAt,
+      expired: false,
+      payload: built.payload,
+    };
+    state.mobile.loadedAt = 0; // 配对成功后刷新列表，grant 出现在下一次读取里
+    startMobilePairingTimer();
+  } catch (error) {
+    state.mobile.pairingError = error;
+  } finally {
+    lastSettingsSignature = null;
+    if (state.settingsTab === 'mobile' && !$('#settings').hidden) renderSettings('mobile');
+  }
+}
+
+async function revokeMobileController(grantId, subject, name) {
+  const ok = await confirmModal({
+    title: t('settings.mobile.revoke.confirmTitle'),
+    body: t('settings.mobile.revoke.confirmBody', { name: name || t('settings.mobile.unknownName') }),
+    confirmLabel: t('settings.mobile.revoke.confirm'),
+  });
+  if (!ok) return;
+  state.mobile.revoking = grantId;
+  lastSettingsSignature = null;
+  if (state.settingsTab === 'mobile' && !$('#settings').hidden) renderSettings('mobile');
+  try {
+    await requestMobileRevoke(grantId, subject);
+    showToast(t('settings.mobile.revoke.success'));
+    await loadMobileControllers({ force: true });
+  } catch (error) {
+    state.mobile.pairingError = error;
+    showToast(t('settings.mobile.revoke.failed', { message: localizeError(error, 'settings.mobile.error.generic') }));
+  } finally {
+    state.mobile.revoking = null;
+    lastSettingsSignature = null;
+    if (state.settingsTab === 'mobile' && !$('#settings').hidden) renderSettings('mobile');
+  }
+}
+
+function mobileRowMeta(row) {
+  const parts = [];
+  if (row.issuedAt !== null) parts.push(t('settings.mobile.issued', { time: formatLocaleDateTime(row.issuedAt) }));
+  if (row.expiresAt !== null) parts.push(t('settings.mobile.expiresAt', { time: formatLocaleDateTime(row.expiresAt) }));
+  if (row.lastSeen !== null) parts.push(t('settings.mobile.lastSeen', { time: formatLocaleDateTime(row.lastSeen) }));
+  return parts.join(' · ');
+}
+
+function mobileControllerRowHtml(row, { revoked = false } = {}) {
+  const statusKey = `settings.mobile.status.${row.status}`;
+  const statusTag = row.status === 'active' ? 'crt-tag-ok' : row.status === 'revoked' ? 'crt-tag-error' : 'crt-tag';
+  const platform = row.platform === 'android' ? 'Android' : 'iOS';
+  const busy = state.mobile.revoking === row.grantId;
+  return `<li class="mobile-controller${revoked ? ' is-revoked' : ''}" data-mobile-controller="${escapeHtml(row.grantId)}">
+    <div class="mobile-controller-head">
+      <strong>${escapeHtml(row.name || t('settings.mobile.unknownName'))}</strong>
+      <span class="crt-tag">${escapeHtml(platform)}</span>
+      <span class="crt-tag ${statusTag}">${escapeHtml(t(statusKey))}</span>
+    </div>
+    <div class="mobile-controller-meta muted"><code>${escapeHtml(row.grantId.slice(0, 8))}…</code> · ${escapeHtml(mobileRowMeta(row) || '—')}</div>
+    <div class="chip-wrap mobile-controller-scopes">
+      ${row.scope.map((scope) => `<span class="crt-tag">${escapeHtml(scope)}</span>`).join('')}
+      <span class="crt-tag">${escapeHtml(t('settings.mobile.tier', { tier: row.maxSecurityTier }))}</span>
+    </div>
+    ${revoked ? '' : `<div class="domain-actions">
+      <button class="btn btn-small btn-crt" type="button" data-mobile-revoke="${escapeHtml(row.grantId)}" data-mobile-subject="${escapeHtml(row.subject)}" data-mobile-name="${escapeHtml(row.name)}" ${busy ? 'disabled' : ''}>${escapeHtml(busy ? t('settings.mobile.revoking') : t('settings.mobile.revoke'))}</button>
+    </div>`}
+  </li>`;
+}
+
+function renderMobilePairing() {
+  const pairing = state.mobile.pairing;
+  const error = state.mobile.pairingError;
+  const errorText = error ? localizeError(error, controllerErrorKey(error)) : '';
+  const missing = Array.isArray(error?.payload?.missing) ? error.payload.missing : [];
+  const unavailable = state.mobile.error && (state.mobile.error.status === 404 || state.mobile.error.status === 405
+    || state.mobile.error.code === 'controllers_unavailable');
+  if (unavailable) {
+    return `<div class="mobile-pair is-unavailable">
+      <h4>${escapeHtml(t('settings.mobile.pair.title'))}</h4>
+      <p class="muted">${escapeHtml(t('settings.mobile.pair.unavailable'))}</p>
+    </div>`;
+  }
+  if (pairing) {
+    const countdown = pairingCountdown(pairing.expiresAt);
+    return `<div class="mobile-pair" data-mobile-pairing>
+      <h4>${escapeHtml(t('settings.mobile.pair.title'))}</h4>
+      <p class="muted">${escapeHtml(t('settings.mobile.pair.scan'))}</p>
+      ${pairing.expired
+        ? `<p class="crt-warn" role="alert">${escapeHtml(t('settings.mobile.pair.expired'))}</p>`
+        : `<div class="mobile-pair-grid">
+            <img class="qr-img mobile-pair-qr" alt="${escapeHtml(t('settings.mobile.pair.qrAlt'))}" src="${pairing.qrDataUrl}" />
+            <div class="mobile-pair-copy">
+              <p class="muted">${escapeHtml(t('settings.mobile.pair.expires'))}
+                <span data-mobile-countdown class="mobile-countdown">${escapeHtml(countdown.text)}</span></p>
+              <label class="mobile-link-label" for="mobile-pair-link">${escapeHtml(t('settings.mobile.pair.linkLabel'))}</label>
+              <textarea id="mobile-pair-link" class="crt-input mobile-pair-link" rows="3" readonly spellcheck="false">${escapeHtml(pairing.uri)}</textarea>
+              <div class="domain-actions">
+                <button class="btn btn-small btn-crt" type="button" data-mobile-copy-pairing>${escapeHtml(t('settings.mobile.pair.copy'))}</button>
+                <button class="btn btn-small" type="button" data-mobile-pair>${escapeHtml(t('settings.mobile.pair.new'))}</button>
+              </div>
+            </div>
+          </div>`}
+      ${pairing.expired ? `<div class="domain-actions"><button class="btn btn-small btn-crt" type="button" data-mobile-pair>${escapeHtml(t('settings.mobile.pair.new'))}</button></div>` : ''}
+      <p class="mobile-note">${escapeHtml(t('settings.mobile.pair.securityNote'))}</p>
+    </div>`;
+  }
+  return `<div class="mobile-pair">
+    <h4>${escapeHtml(t('settings.mobile.pair.title'))}</h4>
+    <p class="muted">${escapeHtml(t('settings.mobile.pair.desc'))}</p>
+    <div class="domain-actions"><button class="btn btn-small btn-crt" type="button" data-mobile-pair ${state.mobile.loading ? 'disabled' : ''}>${escapeHtml(t('settings.mobile.pair.action'))}</button></div>
+    ${errorText ? `<p class="crt-warn mobile-inline-error" role="alert">${escapeHtml(errorText)}${missing.length > 0 ? ` (${escapeHtml(missing.join(', '))})` : ''}</p>` : ''}
+  </div>`;
+}
+
+function renderMobileJoinCard() {
+  const canOpen = host.capabilities.mobileJoin;
+  return `<div class="mobile-join">
+    <h4>${escapeHtml(t('settings.mobile.join.title'))}</h4>
+    <p class="muted">${escapeHtml(t('settings.mobile.join.desc'))}</p>
+    <p class="muted">${escapeHtml(t('settings.mobile.join.steps'))}</p>
+    <pre class="snippet mobile-join-command"><code>${escapeHtml('access-client request --json')}</code></pre>
+    <div class="domain-actions">
+      ${canOpen ? `<button class="btn btn-small btn-crt" type="button" data-mobile-join-open>${escapeHtml(t('settings.mobile.join.openDesktop'))}</button>` : ''}
+      <button class="btn btn-small" type="button" data-mobile-preview-access>${escapeHtml(t('settings.mobile.join.preview'))}</button>
+    </div>
+    <div class="mobile-access-preview" data-mobile-access-preview hidden>
+      <label class="mobile-link-label" for="mobile-access-link">${escapeHtml(t('settings.mobile.join.linkLabel'))}</label>
+      <textarea id="mobile-access-link" class="crt-input mobile-pair-link" rows="2" spellcheck="false" placeholder="mebular://access?d=…"></textarea>
+      <p class="muted" data-mobile-access-summary></p>
+    </div>
+    <p class="mobile-note">${escapeHtml(t('settings.mobile.join.noFake'))}</p>
+  </div>`;
+}
+
+function renderMobileControllers() {
+  const mobile = state.mobile;
+  const lists = controllerLists(mobile.data, Date.now());
+  const unavailable = mobile.error && (mobile.error.status === 404 || mobile.error.status === 405
+    || mobile.error.code === 'controllers_unavailable');
+  const errorText = mobile.error && !unavailable ? localizeError(mobile.error, controllerErrorKey(mobile.error)) : '';
+  return `<section class="settings-group" data-settings-section="mobile-controllers">
+    <div class="settings-group-head">
+      <h3>${escapeHtml(t('settings.mobile.title'))}</h3>
+      <span class="settings-group-suffix">· ${escapeHtml(t('settings.mobile.readonly'))}</span>
+      <button class="btn btn-small" type="button" data-mobile-refresh ${mobile.loading ? 'disabled' : ''}>${escapeHtml(mobile.loading ? t('settings.mobile.loading') : t('settings.mobile.refresh'))}</button>
+    </div>
+    <div class="settings-group-body">
+      <p class="muted">${escapeHtml(t('settings.mobile.desc'))}</p>
+      ${unavailable ? `<div class="mobile-unavailable" role="status">
+        <strong>${escapeHtml(t('settings.mobile.unavailable.title'))}</strong>
+        <p class="muted">${escapeHtml(t('settings.mobile.unavailable.body'))}</p>
+        <p class="muted"><code>GET /admin/api/controllers</code> · <code>POST /admin/api/controllers/pairing</code> · <code>POST /admin/api/controllers/revoke</code></p>
+      </div>` : ''}
+      ${errorText ? `<p class="crt-warn" role="alert">${escapeHtml(errorText)}</p>` : ''}
+      ${mobile.loading && !mobile.data ? `<p class="muted">${escapeHtml(t('settings.mobile.loading'))}</p>` : ''}
+      ${!mobile.loading && !mobile.error && lists.active.length === 0 && lists.revoked.length === 0 && lists.expired.length === 0
+        ? `<p class="muted">${escapeHtml(t('settings.mobile.empty'))}</p>` : ''}
+      ${lists.active.length > 0 ? `<h4 class="mobile-list-title">${escapeHtml(t('settings.mobile.active'))}</h4><ul class="mobile-controller-list">${lists.active.map((row) => mobileControllerRowHtml(row)).join('')}</ul>` : ''}
+      ${(lists.revoked.length > 0 || lists.expired.length > 0) ? `<h4 class="mobile-list-title">${escapeHtml(t('settings.mobile.revoked'))}</h4><ul class="mobile-controller-list">${[...lists.revoked, ...lists.expired].map((row) => mobileControllerRowHtml(row, { revoked: true })).join('')}</ul>` : ''}
+      ${renderMobilePairing()}
+      ${renderMobileJoinCard()}
+    </div>
+  </section>`;
+}
+
+
 
 function runtimeStatusStateLabel(status) {
   if (!status) return t('runtime.loadingShort');
@@ -2140,6 +2444,19 @@ function settingsSignature(activeTab) {
     state.addForm ?? null,
     // 诊断 · 状态指纹（来自记忆域的 stateHash；轮询内变化时重建）
     (state.namespaces ?? []).map((n) => [n.namespace, n.stateHash ?? null]),
+    // Mobile v1：只在该 tab 打开时纳入签名，避免后台轮询重建其他设置面板。
+    activeTab === 'mobile' ? [
+      state.mobile?.loading ?? null,
+      state.mobile?.loadedAt ?? null,
+      state.mobile?.error?.status ?? null,
+      state.mobile?.error?.message ?? null,
+      state.mobile?.data ?? null,
+      state.mobile?.pairing?.uri ?? null,
+      state.mobile?.pairing?.expiresAt ?? null,
+      state.mobile?.pairing?.expired ?? null,
+      state.mobile?.pairingError?.message ?? null,
+      state.mobile?.revoking ?? null,
+    ] : null,
   ]);
 }
 
@@ -2199,6 +2516,7 @@ function renderSettings(activeTab = state.settingsTab ?? 'common') {
     renderLockedSettings(body);
     return;
   }
+  if (activeTab === 'mobile') ensureMobileControllers();
   if (['runtime', 'advanced'].includes(activeTab) && !state.runtime.loading && Date.now() - state.runtime.loadedAt > RUNTIME_REFRESH_MS) {
     void ensureRuntimeData({ force: true }).then(() => {
       lastSettingsSignature = null;
@@ -2245,6 +2563,7 @@ function renderSettings(activeTab = state.settingsTab ?? 'common') {
         ${panel('common', `<section class="settings-section" data-settings-common-status><h3>${escapeHtml(t('settings.mock.commonTitle'))} <span class="badge badge-muted">${escapeHtml(t('settings.common.readonly'))}</span></h3><p class="muted">${escapeHtml(t('settings.mock.commonNote'))}</p></section>`)}
         ${panel('security', `<section id="settings-security-slot" class="settings-slot" data-settings-slot="security" data-security-level="${escapeHtml(state.security?.level ?? 'low')}" tabindex="-1">${securityCardHtml()}</section>`)}
         ${panel('assistants', `<p class="muted">${escapeHtml(t('settings.mock.assistants'))}</p>`)}
+        ${panel('mobile', `<p class="muted">${escapeHtml(t('settings.mobile.mockUnavailable'))}</p>`)}
         ${panel('runtime', renderRuntimeSettings())}
         ${panel('mcp', `<p class="muted">${escapeHtml(t('settings.mock.config'))}</p>`)}
         ${panel('advanced', `<p class="muted">${escapeHtml(t('settings.mock.config'))}</p>`)}
@@ -2287,6 +2606,7 @@ function renderSettings(activeTab = state.settingsTab ?? 'common') {
       <div class="settings-group-head"><h3>${escapeHtml(t('settings.assistants.group'))}</h3></div>
       <div class="settings-group-body"><div id="assistants-panel">${assistantsPanelHtml({ clients: state.clients, ui: { ...state, addForm: state.addForm ? assistantAddFormHtml(state.addForm) : '' } })}</div></div>
     </section>`)}
+    ${panel('mobile', renderMobileControllers())}
     ${panel('runtime', renderRuntimeSettings())}
     ${panel('mcp', `
       ${renderMcpSections()}
@@ -6141,7 +6461,7 @@ function dismissModal(el) {
   if (el.id === 'wizard') { closeWizard(); return true; }
   if (el.id === 'security-action') { closeSecurityAction(); return true; }
   if (el.id === 'auth-token') { settleAuthToken(null); return true; }
-  if (el.id === 'settings') stopRuntimeModelPolling();
+  if (el.id === 'settings') { stopRuntimeModelPolling(); clearMobilePairing(); }
   el.hidden = true;
   if (el.id === 'handoff') {
     handoffNs = null;
@@ -6280,6 +6600,7 @@ $('#cloud-join-close')?.addEventListener('click', () => closeCloudJoin());
 $('#cloud-switch-close')?.addEventListener('click', () => { $('#cloud-switch').hidden = true; });
 $('#settings-close').addEventListener('click', () => {
   stopRuntimeModelPolling();
+  clearMobilePairing();
   $('#settings').hidden = true;
 });
 // 记忆模式 / 模型来源：change/click 即保存（服务端热生效）；不再有 runtime.* 草稿字段。
@@ -6310,6 +6631,49 @@ $('#settings-body').addEventListener('click', (event) => {
         lastSettingsSignature = null;
         if (!$('#settings').hidden && (state.settingsTab ?? 'common') === next) renderSettings(next);
       });
+    }
+    return;
+  }
+  if (event.target.closest('[data-mobile-refresh]')) { void loadMobileControllers({ force: true }); return; }
+  if (event.target.closest('[data-mobile-pair]')) { void startMobilePairing(); return; }
+  if (event.target.closest('[data-mobile-copy-pairing]')) {
+    const link = document.querySelector('#mobile-pair-link');
+    if (link) void copyText(link.value, event.target.closest('button'));
+    return;
+  }
+  const revoke = event.target.closest('[data-mobile-revoke]');
+  if (revoke) {
+    void revokeMobileController(
+      revoke.dataset.mobileRevoke,
+      revoke.dataset.mobileSubject,
+      revoke.dataset.mobileName,
+    );
+    return;
+  }
+  if (event.target.closest('[data-mobile-join-open]')) {
+    if (host.capabilities.mobileJoin) void host.openMobileJoin();
+    return;
+  }
+  if (event.target.closest('[data-mobile-preview-access]')) {
+    const box = document.querySelector('[data-mobile-access-preview]');
+    if (!box) return;
+    box.hidden = false;
+    const input = document.querySelector('#mobile-access-link');
+    const summary = document.querySelector('[data-mobile-access-summary]');
+    const value = String(input?.value ?? '').trim();
+    if (!value) {
+      if (summary) summary.textContent = t('settings.mobile.join.previewHint');
+    } else {
+      const info = summarizeAccessUri(value);
+      if (summary) {
+        summary.textContent = info.ok
+          ? t(info.expired ? 'settings.mobile.join.previewExpired' : 'settings.mobile.join.previewOk', {
+            name: info.device.name || t('settings.mobile.unknownName'),
+            platform: info.device.platform || '—',
+            time: info.expiresAt !== null ? formatLocaleDateTime(info.expiresAt) : '—',
+          })
+          : t('settings.mobile.join.previewBad');
+      }
     }
     return;
   }

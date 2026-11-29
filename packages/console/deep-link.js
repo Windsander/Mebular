@@ -27,7 +27,7 @@ export function initialViewFromSearch(search) {
     // ?view=connect → 设置 · AI 助手；带 step=device 则直达「邀请设备」单动作弹层（不开设置）
     // ?view=settings → 设置（默认常用；focus=security 直达「安全」tab / focus=clouds 滚到忆云卡）
     openSettings: settingsView
-      ? (focusSecurity ? 'security' : (tab === 'assistants' || tab === 'advanced' || tab === 'mcp' || tab === 'runtime' ? tab : 'common'))
+      ? (focusSecurity ? 'security' : (tab === 'assistants' || tab === 'advanced' || tab === 'mcp' || tab === 'runtime' || tab === 'mobile' ? tab : 'common'))
       : view === 'connect' && !stepDevice ? 'assistants' : null,
     openInvite: stepDevice,
     focusSecurity,

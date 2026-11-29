@@ -32,6 +32,10 @@ extraResources:
     to: adapters/dsh-plugin
   - from: build/adapters/hermes
     to: adapters/hermes
+  # Mobile v1：access-client / MAS 构建产物由 prepare-build staging 到 build/mobile，
+  # 这里总是存在（至少 manifest/README）；缺失的 bundle 不会被伪造。
+  - from: build/mobile
+    to: mobile
 asar: true
 mac:
   target: [dmg]

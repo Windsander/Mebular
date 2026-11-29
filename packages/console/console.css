@@ -3581,3 +3581,50 @@ html[lang="en-US"] .modal-settings .cfg-label { line-height: 19px; }
   .modal-settings .settings-kv .kv-value.has-meta { flex-wrap: wrap; row-gap: 0; }
   .modal-settings .settings-kv .kv-meta { max-width: 100%; }
 }
+
+/* ===== Mobile v1 · 设置 · 移动（控制器 / 配对 / Join via phone） ===== */
+[data-settings-section="mobile-controllers"] .settings-group-head { gap: 8px; }
+[data-settings-section="mobile-controllers"] .settings-group-head .btn { margin-left: auto; flex: 0 0 auto; }
+.mobile-unavailable {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 196, 120, 0.35);
+  border-radius: 6px;
+  background: rgba(80, 50, 10, 0.18);
+}
+.mobile-unavailable strong { color: #ffd479; font-size: 12px; }
+.mobile-unavailable p { margin: 4px 0 0; }
+.mobile-list-title { margin: 12px 0 4px; font-size: 12px; letter-spacing: 1px; color: var(--crt-dim); }
+.mobile-controller-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.mobile-controller {
+  border: 1px solid var(--crt-border-soft);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: rgba(8, 20, 18, 0.35);
+}
+.mobile-controller.is-revoked { opacity: 0.72; }
+.mobile-controller-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mobile-controller-head strong { font-size: 13px; color: var(--crt-bright); }
+.mobile-controller-meta { margin-top: 3px; font-size: 11px; word-break: break-all; }
+.mobile-controller-scopes { margin-top: 6px; }
+.mobile-pair, .mobile-join {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--crt-border-soft);
+}
+.mobile-pair h4, .mobile-join h4 { margin: 0 0 4px; font-size: 12px; letter-spacing: 1px; color: var(--crt-bright); }
+.mobile-pair p, .mobile-join p { margin: 4px 0; }
+.mobile-pair-grid { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 8px; }
+.mobile-pair-qr { width: 148px; height: 148px; image-rendering: pixelated; }
+.mobile-pair-copy { min-width: 0; }
+.mobile-link-label { display: block; margin: 6px 0 3px; font-size: 11px; color: var(--crt-dim); }
+.mobile-pair-link { width: 100%; box-sizing: border-box; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; resize: vertical; }
+.mobile-countdown { margin-left: 6px; color: var(--crt-bright); font-variant-numeric: tabular-nums; }
+.mobile-inline-error { margin: 6px 0 0; }
+.mobile-note { margin: 8px 0 0; font-size: 11px; line-height: 16px; color: var(--crt-dim); }
+.mobile-join-command { margin: 6px 0; }
+.mobile-access-preview { margin-top: 8px; }
+@media (max-width: 560px) {
+  .mobile-pair-grid { grid-template-columns: 1fr; }
+  .mobile-pair-qr { margin: 0 auto; }
+}

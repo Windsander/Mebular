@@ -29,6 +29,7 @@ export const IA_TABS = [
   { id: 'security', label: '安全', labelKey: 'settings.tab.security' },
   { id: 'runtime', label: '记忆', labelKey: 'settings.tab.runtime' },
   { id: 'assistants', label: '集成', labelKey: 'settings.tab.assistants' },
+  { id: 'mobile', label: '移动', labelKey: 'settings.tab.mobile' },
   { id: 'mcp', label: 'MCP 接入', labelKey: 'settings.tab.mcp' },
   { id: 'advanced', label: '高级', labelKey: 'settings.tab.advanced' },
 ];

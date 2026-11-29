@@ -79,6 +79,8 @@ function createDesktopHost(win) {
       notifications: has('notify'),
       cloudSwitch: has('cloudSwitch'),
       consoleNavigate: has('onConsoleNavigate'),
+      mobileControllers: has('mobileControllers') && has('mobilePair') && has('mobileRevoke'),
+      mobileJoin: has('openMobileJoin') && has('mobileJoinStart') && has('mobileJoinState') && has('mobileJoinCancel') && has('mobileJoinPreview'),
     },
     openExternal(url) {
       const safe = safeExternalUrl(url);
@@ -104,6 +106,30 @@ function createDesktopHost(win) {
     },
     cloudSwitch(id) {
       return call('cloudSwitch', String(id));
+    },
+    mobileControllers() {
+      return call('mobileControllers');
+    },
+    mobilePair() {
+      return call('mobilePair');
+    },
+    mobileRevoke(grantId, subject) {
+      return call('mobileRevoke', String(grantId ?? ''), String(subject ?? ''));
+    },
+    openMobileJoin() {
+      return call('openMobileJoin');
+    },
+    mobileJoinStart() {
+      return call('mobileJoinStart');
+    },
+    mobileJoinState() {
+      return call('mobileJoinState');
+    },
+    mobileJoinCancel() {
+      return call('mobileJoinCancel');
+    },
+    mobileJoinPreview(uri) {
+      return call('mobileJoinPreview', String(uri ?? ''));
     },
     onConsoleNavigate(handler) {
       if (typeof handler !== 'function' || !has('onConsoleNavigate')) return noop;
@@ -188,6 +214,8 @@ function createDshHost(win) {
       notifications: false,
       cloudSwitch: false,
       consoleNavigate: false,
+      mobileControllers: false,
+      mobileJoin: false,
     },
     bridgeAvailable: bridgeEnabled,
     openExternal(url) {
@@ -234,6 +262,8 @@ function createBrowserHost(win) {
       notifications: false,
       cloudSwitch: false,
       consoleNavigate: false,
+      mobileControllers: false,
+      mobileJoin: false,
     },
     openExternal(url) {
       browserOpenExternal(win, url);

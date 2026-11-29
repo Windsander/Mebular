@@ -1,6 +1,6 @@
 # Network Access Layer (MAS) v1
 
-Status: frozen for v1.0.0 (M0)
+Status: M0 rev 2 (2026-11-29), pending R1/R2 re-review
 
 ## 1. Purpose
 

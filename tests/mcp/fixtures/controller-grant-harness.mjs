@@ -5,7 +5,7 @@
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hashToken, startHttpServer } from '../../../packages/mcp/src/serve.mjs';
@@ -16,7 +16,7 @@ const b64url = (bytes) => Buffer.from(bytes).toString('base64').replace(/\+/g, '
 const hex = (bytes) => Buffer.from(bytes).toString('hex');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function makeFixture() {
+async function makeFixture(options = {}) {
   const master = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
   const masterRaw = new Uint8Array(await crypto.subtle.exportKey('raw', master.publicKey));
   const device = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
@@ -74,6 +74,31 @@ async function makeFixture() {
   };
 
   const home = await mkdtemp(join(tmpdir(), 'controller-grant-harness-'));
+  const masSign = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const masEnc = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const masSignPublicKey = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', masSign.publicKey)));
+  const masEncPublicKey = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', masEnc.publicKey)));
+  const masId = createHash('sha256')
+    .update(Buffer.from(masSignPublicKey.replace(/-/g, '+').replace(/_/g, '/'), 'base64'))
+    .digest('hex');
+  const fixtureNetworkId = createHash('sha256').update(masterRaw).digest('hex');
+  await mkdir(join(home, 'mobile-access'), { recursive: true });
+  if (options.context !== false) await writeFile(join(home, 'mobile-access', 'context.json'), JSON.stringify({
+    v: 1,
+    network: {
+      id: fixtureNetworkId,
+      name: 'Harness Cloud',
+      masterPublicKey: b64url(masterRaw),
+      fingerprint: fleet.controllerNetworkFingerprint(fixtureNetworkId),
+    },
+    mas: {
+      id: masId,
+      signPublicKey: masSignPublicKey,
+      encPublicKey: masEncPublicKey,
+      relayUrls: ['https://relay.example'],
+      topicId: 'topic_0123456789abcdef',
+    },
+  }), 'utf-8');
   const mobileToken = 'mobile-access-token';
   const adminToken = 'memory-admin-token';
   const tokensFile = join(home, 'tokens.json');
@@ -173,13 +198,14 @@ async function makeFixture() {
     signPublicKey,
     encPublicKey,
     controllerSignPrivateKey: controllerSign.privateKey,
+    masId,
   };
 }
 
 const out = {};
 const f = await makeFixture();
 const networkId = createHash('sha256').update(f.masterRaw).digest('hex');
-const MAS_ID = 'd'.repeat(64);
+const MAS_ID = f.masId;
 const OTHER_MAS_ID = 'e'.repeat(64);
 const controllerIdFor = (signPublicKey) => createHash('sha256')
   .update(Buffer.from(signPublicKey.replace(/-/g, '+').replace(/_/g, '/'), 'base64'))
@@ -270,12 +296,32 @@ async function makeMobileAccessProof(grant, options = {}) {
 
 try {
   const pairing = await f.post('/admin/api/controllers/pairing', { masId: MAS_ID });
+  const pairingPayload = pairing.body.payload;
+  const pairingVerified = pairingPayload === undefined
+    ? { ok: false, reason: 'missing' }
+    : await fleet.verifyControllerPairingPayload(pairingPayload, b64url(f.masterRaw));
+  const tamperedPayload = pairingPayload === undefined ? null : structuredClone(pairingPayload);
+  if (tamperedPayload !== null) tamperedPayload.mas.relayUrls = ['https://attacker.example'];
+  const tamperedVerified = tamperedPayload === null
+    ? { ok: false, reason: 'missing' }
+    : await fleet.verifyControllerPairingPayload(tamperedPayload, b64url(f.masterRaw));
   out.pairing = {
     status: pairing.status,
     ok: pairing.body.ok,
     sessionIdLength: typeof pairing.body.sessionId === 'string' ? pairing.body.sessionId.length : 0,
     secretLength: typeof pairing.body.secret === 'string' ? pairing.body.secret.length : 0,
     expiresInMs: pairing.body.expiresAt - Date.now(),
+    payloadPresent: pairingPayload !== undefined,
+    payloadSessionMatches: pairingPayload?.session?.id === pairing.body.sessionId
+      && pairingPayload?.session?.secret === pairing.body.secret,
+    payloadMasMatches: pairingPayload?.mas?.id === MAS_ID,
+    payloadNetworkMatches: pairingPayload?.network?.id === networkId
+      && pairingPayload?.network?.masterPublicKey === b64url(f.masterRaw),
+    payloadVerified: pairingVerified.ok === true,
+    payloadReason: pairingVerified.ok === true ? null : pairingVerified.reason,
+    tamperedVerified: tamperedVerified.ok === true,
+    tamperedReason: tamperedVerified.ok === true ? null : tamperedVerified.reason,
+    issuerMatches: pairingPayload?.issuer?.deviceId === 'device-A',
   };
 
   const pairingFile = await readFile(join(f.home, 'mobile-controller-pairing.json'), 'utf-8');
@@ -539,6 +585,35 @@ try {
     includesSecret: JSON.stringify(securityRead.body).includes(pairing.body.secret),
   };
 
+  const controllersRead = await f.get('/admin/api/controllers', { token: f.adminToken });
+  out.controllersRead = {
+    status: controllersRead.status,
+    ok: controllersRead.body.ok,
+    isArray: Array.isArray(controllersRead.body.controllers),
+    count: controllersRead.body.controllers?.length ?? 0,
+    firstGrantId: controllersRead.body.controllers?.[0]?.grant?.grantId ?? null,
+    revokedIsArray: Array.isArray(controllersRead.body.revoked),
+    includesSecret: JSON.stringify(controllersRead.body).includes(pairing.body.secret),
+  };
+
+  await f.app.eventLog.append({
+    type: 'device_revoke',
+    data: { deviceRevoke: { subject: 'device-B', issuedAt: Date.now(), note: 'harness' } },
+  });
+  const policyWithDeviceRevoke = await f.get('/admin/api/controllers/policy');
+  out.deviceRevokePolicy = {
+    status: policyWithDeviceRevoke.status,
+    isArray: Array.isArray(policyWithDeviceRevoke.body.deviceRevokes),
+    count: policyWithDeviceRevoke.body.deviceRevokes?.length ?? 0,
+    subject: policyWithDeviceRevoke.body.deviceRevokes?.[0]?.subject ?? null,
+  };
+  const issuerRevoked = await fleet.verifyControllerGrant(retry.body.grant, {
+    masterPublicKey: b64url(f.masterRaw),
+    now: Date.now(),
+    revokedIssuerDeviceIds: new Set(['device-A']),
+  });
+  out.issuerRevoke = { ok: issuerRevoked.ok, reason: issuerRevoked.ok ? null : issuerRevoked.reason };
+
   const adminPolicy = await f.get('/admin/api/controllers/policy', { token: f.adminToken });
   const noToken = await f.post('/admin/api/controllers/pairing', {}, { token: null });
   out.auth = {
@@ -547,6 +622,14 @@ try {
     noTokenStatus: noToken.status,
     noTokenError: noToken.body.error,
   };
+
+  const noContextFixture = await makeFixture({ context: false });
+  try {
+    const noContextPairing = await noContextFixture.post('/admin/api/controllers/pairing', {});
+    out.missingContext = { status: noContextPairing.status, error: noContextPairing.body.error };
+  } finally {
+    await noContextFixture.close();
+  }
 
   out.leaks = {
     secretInEvents: JSON.stringify(f.app.events).includes(pairing.body.secret)

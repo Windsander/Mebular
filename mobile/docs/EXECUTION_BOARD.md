@@ -26,7 +26,7 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | running |
 | E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | running |
 | M1 | execution | daemon controller grant (main) | `feat/mobile-controller-grant` | running |
-| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | running |
+| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | PR #342, checks running |
 | M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | PR #341, checks running |
 | M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | running |
 | R1 | review | security: grant/approval/crypto/threat model | read-only | pending |
@@ -51,6 +51,7 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 - R1: `ses_dd866c096ffd4hvniGv7eMq3Kw`
 - R2: `ses_dd866c096ffePPOq1qAshB2686`
 - M3 PR: https://github.com/Windsander/Mebular/pull/341
+- M2 PR: https://github.com/Windsander/Mebular/pull/342
 
 Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 

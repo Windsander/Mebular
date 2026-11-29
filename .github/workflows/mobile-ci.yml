@@ -1,0 +1,60 @@
+name: Mobile CI
+
+on:
+  push:
+    branches:
+      - mobile/v1
+      - 'mobile/v1-*'
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-ci.yml'
+  pull_request:
+    branches:
+      - mobile/v1
+      - mobile/release
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-and-unit:
+    name: Protocol and unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  app-static:
+    name: App static checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: App typecheck if present
+        run: |
+          if [ -f apps/app/package.json ]; then
+            npm --workspace apps/app run typecheck --if-present
+          else
+            echo "apps/app not scaffolded yet"
+          fi

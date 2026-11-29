@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.expo/
+.idea/
+.DS_Store
+*.log
+*.tsbuildinfo
+coverage/

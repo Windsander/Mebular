@@ -1,0 +1,22 @@
+{
+  "name": "@mebular/mobile",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -b",
+    "test": "tsx --test packages/*/test/*.test.ts apps/*/test/*.test.ts services/*/test/*.test.ts",
+    "test:protocol": "tsx --test packages/protocol/test/*.test.ts",
+    "build": "tsc -b"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

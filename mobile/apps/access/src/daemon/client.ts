@@ -3,6 +3,8 @@ import type {
   AccessRequestPayload,
   ControllerGrant,
   DeviceCertificate,
+  JoinCosignProof,
+  JoinSecurityApproval,
 } from '@mebular/mobile-protocol';
 import { MobileError } from '@mebular/mobile-protocol';
 import { DaemonHttpError, DaemonHttpClient } from './http.js';
@@ -36,12 +38,7 @@ export interface MobileAccessIdentity {
   certificateChain: DeviceCertificate[];
 }
 
-export interface MobileAccessSecurityApproval {
-  approvalId: string;
-  nonce: string;
-  initiator?: string;
-  cosign?: unknown;
-}
+export type MobileAccessSecurityApproval = JoinSecurityApproval;
 
 export interface MobileAccessResult {
   requestId: string;
@@ -139,16 +136,23 @@ export class DaemonAdminClient {
             multiaddrs: body.inviter.multiaddrs.filter((entry): entry is string => typeof entry === 'string'),
           }
         : undefined;
-      const approval = isRecord(body.securityApproval)
-        && typeof body.securityApproval.approvalId === 'string'
-        && typeof body.securityApproval.nonce === 'string'
+      const rawApproval = body.securityApproval;
+      let cosign: JoinCosignProof | undefined;
+      if (isRecord(rawApproval) && isRecord(rawApproval.cosign)
+        && rawApproval.cosign.v === 1
+        && rawApproval.cosign.op === 'join'
+        && typeof rawApproval.cosign.signature === 'string') {
+        cosign = rawApproval.cosign as unknown as JoinCosignProof;
+      }
+      const approval = isRecord(rawApproval)
+        && typeof rawApproval.approvalId === 'string'
+        && typeof rawApproval.nonce === 'string'
+        && typeof rawApproval.initiator === 'string'
         ? {
-            approvalId: body.securityApproval.approvalId,
-            nonce: body.securityApproval.nonce,
-            ...(typeof body.securityApproval.initiator === 'string'
-              ? { initiator: body.securityApproval.initiator }
-              : {}),
-            ...(body.securityApproval.cosign !== undefined ? { cosign: body.securityApproval.cosign } : {}),
+            approvalId: rawApproval.approvalId,
+            nonce: rawApproval.nonce,
+            initiator: rawApproval.initiator,
+            ...(cosign !== undefined ? { cosign } : {}),
           }
         : undefined;
       return {

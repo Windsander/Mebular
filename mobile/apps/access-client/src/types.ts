@@ -45,7 +45,7 @@ export interface NetworkHint {
 export interface SecurityApproval {
   approvalId: string;
   nonce: string;
-  initiator?: string;
+  initiator: string;
   cosign?: unknown;
 }
 

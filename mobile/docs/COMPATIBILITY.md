@@ -31,6 +31,7 @@ Other member devices may run older 0.4.x cores; they only need the normal sync/t
 `session.hello` carries `protocolVersion`, `appVersion`, `platform`, `capabilities`, `networkId`.
 
 - Different protocol version → `VERSION_UNSUPPORTED`; app blocks with update instructions.
+- All v1 capabilities (`pair.v1`, `access.request.v1`, `task.submit.v1`, `task.list.v1`, `controller.revoke.v1`) are required; missing any → `CAPABILITY_MISSING`.
 - Unknown required capability → `CAPABILITY_MISSING`; unknown optional capability is ignored.
 - Protocol `1` is exact; there are no 1.x wire minors. Marketing version mismatch within protocol 1 is a warning, not a block, if the declared core range and capabilities match.
 - MAS/app core range mismatch is a block with the declared ranges.
@@ -49,7 +50,7 @@ Every mobile release includes `mobile/release-manifest.json`:
   "coreCommit": "<sha>",
   "ios": { "bundleId": "ai.mebular.app", "build": "1" },
   "android": { "applicationId": "ai.mebular.app", "versionCode": 1 },
-  "compatibility": { "core": ">=0.4.0 <0.5.0", "protocol": "1.x" }
+  "compatibility": { "core": ">=0.4.0 <0.5.0", "protocol": "1" }
 }
 ```
 
@@ -68,10 +69,10 @@ The final mobile MR must include the manifest generated from the actual release 
 | Scenario | Expected |
 |---|---|
 | App 0.4.0 + MAS 0.4.0 + core 0.4.0 | supported |
-| App 0.4.0 + MAS 0.4.1 + core 0.4.1 | supported if protocol 1.x |
+| App 0.4.0 + MAS 0.4.1 + core 0.4.1 | supported (protocol 1) |
 | App 0.4.0 + MAS 0.3.x | blocked: MAS lacks protocol 1 |
-| App 0.4.0 + core 0.5.0 MAS without mobile support | blocked: no compatible MAS |
-| Old member device (0.3.x) + mobile-controlled network | allowed; it just syncs/tasks normally, no mobile API |
+| App 0.4.0 + a 0.5.0 MAS without mobile support | allowed if another compatible MAS in the pool is reachable; blocked only if none is reachable |
+| Old member device (0.3.x) + mobile-controlled network | allowed to sync/task normally; it cannot host a compatible MAS. The network must include at least one 0.4+ MAS host. |
 | Two MAS instances, one stale policy | stale one fails closed for approvals; app can switch |
 
 ## 7. Test matrix

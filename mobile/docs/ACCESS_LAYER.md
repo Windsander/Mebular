@@ -49,14 +49,14 @@ The MAS holds only a `mobile.access` token plus task MCP scopes. It does **not**
 - No inbound WAN port.
 - Local state: SQLite or JSON at `<home>/mobile-access/` with 0600; contains controller grant cache (public), pending requests, task mappings, replay cache, audit log. No memory content.
 - Pairing sessions are stored by the daemon, not the MAS.
-- On startup: load config, connect relays, publish `mas.announce` if secondary, start health.
+- On startup: load config, connect relays and start health. Additional MAS keys come only from the pairing payload; v1 does not trust `mas.announce`.
 
 ## 6. Controllers
 
 - One MAS can serve multiple controllers (phones).
 - Each controller is identified by `controllerId` and grant ID.
 - Grants are verified per request; a cache is allowed but must be invalidated on revocation/policy change.
-- A controller's topic is per MAS/controller; rotating a topic requires a re-pair or a signed `topic.rotate` message (v1: re-pair).
+- A controller's topic is per MAS/controller; rotating a topic requires a re-pair. `topic.rotate` is not a v1 envelope kind.
 
 ## 7. Access request handling
 
@@ -106,7 +106,7 @@ The MAS must not expose target IDs in errors. `NO_TARGET` is a network-level rea
 
 - Desktop app bundles/starts the MAS (recommended) or CLI/service on a NAS/mini PC.
 - Config: relay URLs/tokens, LAN listen, daemon home, MCP token, log level.
-- Secrets: relay topic tokens, local admin token; 0600; never in the app.
+- Secrets: relay topic tokens and the scoped `mobile.access` token; 0600; never in the app. No `memory.admin`/`memory.read` credential.
 - Upgrade: version check with daemon/core; reject incompatible protocol; keep N-1 compatibility within a core major.
 
 ## 12. Failure modes

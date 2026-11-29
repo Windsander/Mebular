@@ -214,6 +214,26 @@ export interface AccessRequestMessage {
   approval: AccessApproval;
 }
 
+export interface JoinCosignProof {
+  v: 1;
+  op: 'join';
+  approver: string;
+  approverCertificateChain: DeviceCertificate[];
+  approvalId: string;
+  digest: string;
+  pairingCode: string;
+  issuedAt: number;
+  expiresAt: number;
+  signature: string; // standard base64 Ed25519
+}
+
+export interface JoinSecurityApproval {
+  approvalId: string;
+  nonce: string;
+  initiator: string;
+  cosign?: JoinCosignProof;
+}
+
 export interface AccessGranted {
   requestId: string;
   network: NetworkRef;
@@ -223,13 +243,8 @@ export interface AccessGranted {
     certificate: DeviceCertificate;
     certificateChain: DeviceCertificate[];
   };
-  /** High-tier join proof returned by requestJoin; the device must declare its subscription with it. */
-  securityApproval?: {
-    approvalId: string;
-    nonce: string;
-    initiator?: string;
-    cosign?: unknown;
-  };
+  /** High-tier join proof returned by requestJoin; REQUIRED for high tier. */
+  securityApproval?: JoinSecurityApproval;
   inviter: {
     deviceId: string;
     multiaddrs: string[];

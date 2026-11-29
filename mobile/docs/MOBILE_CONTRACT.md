@@ -149,17 +149,52 @@ Multi-relay duplicates are deduplicated by authenticated envelope `id` after sig
 | `access.granted` | MAS → device | deliver certificate chain |
 | `access.denied` | MAS → device | deny access request |
 | `access.list` | controller → MAS | list pending/recent access requests |
+| `access.list.response` | MAS → controller | access request list response |
+| `access.status` | MAS → controller | one access request status |
 | `task.submit` | controller → MAS | submit intent to the network |
 | `task.accepted` | MAS → controller | task accepted with taskId |
 | `task.update` | MAS → controller | status update |
 | `task.result` | MAS → controller | terminal result |
 | `task.list` | controller → MAS | list network tasks |
+| `task.list.response` | MAS → controller | task list response |
 | `task.cancel` | controller → MAS | cancel a task |
 | `task.retry` | controller → MAS | retry a failed task |
-| `mas.announce` | MAS → controller | signed announcement of another MAS transport key |
+| `mas.announce` | MAS → controller | reserved; v1 does not trust it |
 | `error` | both | structured error |
 
 Unknown kinds are rejected with `VERSION_UNSUPPORTED`; they are not silently ignored.
+
+List/status payloads:
+
+```ts
+interface AccessStatus {
+  requestId: string;
+  state: 'pending' | 'approved' | 'denied' | 'issued' | 'joined' | 'failed';
+  reason?: string;
+  updatedAt: number;
+}
+
+interface AccessListRequest {
+  state?: AccessStatus['state'];
+  limit?: number;
+}
+
+interface AccessListResponse {
+  requests: AccessStatus[];
+}
+
+interface TaskListRequest {
+  state?: TaskState;
+  since?: number;
+  limit?: number;
+}
+
+interface TaskListResponse {
+  tasks: TaskListItem[];
+}
+```
+
+`access.list`/`task.list` are optional in v1; when used, the response is the corresponding `.response` kind with at most `limit` (default 50, max 200) entries, newest first.
 
 ## 6. Pairing
 
@@ -310,7 +345,7 @@ Verification by any MAS:
 7. scope includes the requested action;
 8. requested tier ≤ `maxSecurityTier`;
 9. `issuedAt <= now + 60s`, `now < expiresAt`, and `expiresAt - issuedAt ≤ 90 days`;
-10. no `controller_revoke` for `grantId` and no `device_revoke` for `subject.id`. A controller subject is not a member device; the revocation record must say which id namespace it targets (`controller` vs `device`) or use a dedicated `controller_revoke` event (v1 uses `controller_revoke` for controller ids).
+10. no `controller_revoke` for `grantId`; the issuer device must still be admitted at verification time (a `device_revoke` of the issuer invalidates the grant). A controller subject is not a member device; do not look it up in `device_revoke`/`admitted`.
 
 The phone does not need to know `admitted`; the MAS enforces it. The phone verifies the chain and signature, and displays the network fingerprint.
 
@@ -370,7 +405,7 @@ The phone:
 
 1. scans the QR;
 2. verifies the device signature and TTL;
-3. shows device name, public-key fingerprint, network, requested tier;
+3. shows device name, public-key fingerprint, network, the policy-derived required tier, and the tier the phone will sign;
 4. authenticates locally (low: tap; medium: biometric + tap; high: biometric + TOTP + tap);
 5. sends `access.request` to the MAS with the request payload and:
 
@@ -398,7 +433,7 @@ The approval MUST be verified with a fail-closed helper that checks `approval.gr
 2. Verify the phone envelope signature and ControllerGrant (`access.approve`, tier).
 3. Verify the approval with the fail-closed helper (grant/request/tier/namespace/signature) and the replay cache.
 4. Create a pending access record keyed by the payload `requestId` for audit and the app list.
-5. For `high`: send the device request, phone approval and ControllerGrant to the daemon's mobile access endpoint. The daemon re-verifies the approval proof before creating `security_approval(op:join)` with `initiator = request.device.id` and cosigning. The MAS cannot self-approve with its local admin credential. The approval event author and cosign approver are the local daemon; the initiator is the joining device. This is the phone-authorized single-MAS high-tier path: the phone's ControllerGrant authorizes the local daemon to cosign, and the network still verifies the daemon's cosign. Do not use a second device as a hidden requirement.
+5. For `high`: send the device request, phone approval and ControllerGrant to the daemon's mobile access endpoint. The daemon re-verifies the approval proof before creating `security_approval(op:join)` with `initiator = request.device.id` and cosigning. The MAS holds no generic admin credential and cannot self-approve. The approval event author and cosign approver are the local daemon; the initiator is the joining device. This is the phone-authorized single-MAS high-tier path: the phone's ControllerGrant authorizes the local daemon to cosign, and the network still verifies the daemon's cosign. Do not use a second device as a hidden requirement.
 6. Generate a one-time invite via the daemon with `namespace`, short TTL, and `approvalId` when high.
 7. Redeem the invite locally with `requestJoin` against the loopback join service using the device's public key.
 8. Publish `access.granted` encrypted to `response.publicKey` on the device topic, using only a relay URL/topic from the MAS allowlist and the MAS's own relay credential. Never send the MAS admin token to a QR-provided URL.
@@ -420,12 +455,23 @@ interface AccessGranted {
     certificate: DeviceCertificate;
     certificateChain: DeviceCertificate[];
   };
-  /** High-tier join proof returned by requestJoin; required for the device's subscription declaration. */
+  /** High-tier join proof returned by requestJoin; REQUIRED for high tier. */
   securityApproval?: {
     approvalId: string;
     nonce: string;
-    initiator?: string;
-    cosign?: unknown;
+    initiator: string;          // MUST equal identity.deviceId / request.device.id
+    cosign?: {
+      v: 1;
+      op: 'join';
+      approver: string;
+      approverCertificateChain: DeviceCertificate[];
+      approvalId: string;
+      digest: string;
+      pairingCode: string;
+      issuedAt: number;
+      expiresAt: number;
+      signature: string;        // standard base64 Ed25519
+    };
   };
   inviter: {
     deviceId: string;
@@ -435,7 +481,7 @@ interface AccessGranted {
 }
 ```
 
-The device verifies the certificate chain against the master public key (shown to the user for fingerprint comparison), writes identity/config via the join helper, and starts the daemon. The device ignores duplicate responses after a successful install.
+The device verifies the certificate chain against the master public key (shown to the user for fingerprint comparison), checks `requestId`, `identity.deviceId = request.device.id`, leaf `devicePublicKey = request.device.publicKey`, and (high tier) `securityApproval.initiator = identity.deviceId` with a non-empty `cosign`. It writes identity/config via the join helper and starts the daemon. The device ignores duplicate responses after a successful install. Low/medium tiers may omit `securityApproval`; high tier MUST include it.
 
 ### 8.4 Deny / expiry
 
@@ -509,7 +555,7 @@ interface SessionAck {
 }
 ```
 
-Capabilities for v1: `pair.v1`, `access.request.v1`, `task.submit.v1`, `task.list.v1`, `controller.revoke.v1`. A required capability missing returns `CAPABILITY_MISSING`. Protocol version `1` is exact; a future wire change requires protocol `2` and a new pairing/grant. Unknown envelope kinds and unknown signed fields are rejected, not ignored.
+Capabilities for v1: `pair.v1`, `access.request.v1`, `task.submit.v1`, `task.list.v1`, `controller.revoke.v1`. **All five are required in v1.** A `session.hello` that omits any of them, or a MAS that does not advertise them, returns `CAPABILITY_MISSING` and the app blocks with a clear update message. `session.ack` and `serverTime` are optional convenience fields. Protocol version `1` is exact; a future wire change requires protocol `2` and a new pairing/grant. Unknown envelope kinds and unknown signed fields are rejected, not ignored.
 
 The MAS responds with its protocol/app version and server time. If the protocol version differs, both sides return `VERSION_UNSUPPORTED` and the app blocks with a clear message.
 

@@ -6,7 +6,8 @@ pending and is not claimed here.
 Source: R1 security re-review and R2 protocol/compatibility re-review of `9454b949`.
 The final verdicts were G0 conditional and G2 No-Go; the table below maps every
 blocking item to the fix and its regression test. The signed-pairing/security
-follow-up main PR #346 merged at `5e50eff5`; `mobile/v1` merged that main commit.
+follow-up main PR #346 merged at `5e50eff5`; CI timing follow-up #347 merged at
+`a87a2874`; `mobile/v1` merged both main commits.
 
 | Finding | Fix | Evidence |
 |---|---|---|

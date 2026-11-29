@@ -128,6 +128,64 @@ describe('W1 工具面（CLI/MCP 同一 handler）', () => {
     }
   });
 
+  it('task_submit：移动保留 taskId 透传并幂等去重；非法 ID 拒绝', async () => {
+    const dir = await setupDir();
+    try {
+      const ctx = { dir };
+      const tool = toolByName('task_submit')!;
+      const properties = tool.inputSchema.properties as Record<string, unknown>;
+      expect(properties.taskId).toMatchObject({ type: 'string', pattern: '^mob-[0-9a-f]{32}$' });
+      expect(properties.clientRequestId).toMatchObject({ type: 'string' });
+
+      const to = { device: 'device-B', agent: 'echo' };
+      const taskId = `mob-${'b'.repeat(32)}`;
+      const clientRequestId = '00000000-0000-4000-8000-000000000001';
+      const first = (await tool.handler({ taskId, clientRequestId, intent: 'mobile', to }, ctx)) as {
+        ok: boolean;
+        taskId: string;
+        clientRequestId: string;
+        decision: string;
+        deduped?: boolean;
+      };
+      expect(first).toMatchObject({ ok: true, taskId, clientRequestId, decision: 'accepted' });
+      expect(first.deduped).toBeUndefined();
+
+      const replay = (await tool.handler({ taskId, clientRequestId, intent: 'mobile-retry', to }, ctx)) as {
+        ok: boolean;
+        taskId: string;
+        deduped?: boolean;
+      };
+      expect(replay).toMatchObject({ ok: true, taskId, deduped: true });
+      const history = (await toolByName('task_history')!.handler({ taskId }, ctx)) as { events: unknown[] };
+      expect(history.events).toHaveLength(1);
+
+      // 无 taskId 时保持旧行为：随机 task-<device>-<uuid8>
+      const legacy = (await tool.handler({ intent: 'legacy', to }, ctx)) as { taskId: string; deduped?: boolean };
+      expect(legacy.taskId).toMatch(/^task-device-A-[0-9a-f]{8}$/);
+      expect(legacy.deduped).toBeUndefined();
+
+      await expect(tool.handler({ taskId: 'task-device-A-deadbeef', intent: 'bad', to }, ctx)).rejects.toThrow(/非法 taskId/);
+      await expect(tool.handler({ taskId: 'mob-1234', intent: 'bad', to }, ctx)).rejects.toThrow(/非法 taskId/);
+      await expect(tool.handler({ taskId, clientRequestId: 'not-a-uuid', intent: 'bad', to }, ctx)).rejects.toThrow(/非法 clientRequestId/);
+
+      // batch 逐项复用同一个 task_submit handler：同 taskId 的后续项同样 deduped。
+      const batchTaskId = `mob-${'d'.repeat(32)}`;
+      const batch = (await toolByName('task_submit_batch')!.handler({
+        tasks: [
+          { taskId: batchTaskId, intent: 'batch-1', to },
+          { taskId: batchTaskId, intent: 'batch-2', to },
+        ],
+      }, ctx)) as { ok: boolean; results: Array<{ taskId: string; deduped?: boolean }> };
+      expect(batch.ok).toBe(true);
+      expect(batch.results[0]!.taskId).toBe(batchTaskId);
+      expect(batch.results[0]!.deduped).toBeUndefined();
+      expect(batch.results[1]!.taskId).toBe(batchTaskId);
+      expect(batch.results[1]!.deduped).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('统一 MCP 入口（mebular mcp）：29 工具 + 任务 handler 同源 + 结构化错误信封', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mebular-unified-mcp-'));
     let client: Client | null = null;

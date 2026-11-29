@@ -21,7 +21,7 @@ The MAS host must run a core with:
 - join token + join service + `security_approval` cosign (existing);
 - controller pairing/grant/revoke endpoints (additive PR 1);
 - `joinWithIssuedCertificate` helper (additive PR 2);
-- `task_submit` optional `clientRequestId` + mobile task ID dedupe (additive PR 3);
+- `task_submit` optional reserved `taskId` (`mob-...`) + optional `clientRequestId` metadata + dedupe (additive PR 3);
 - desktop mobile pairing/join UI (additive PR 4, for the desktop build).
 
 Other member devices may run older 0.4.x cores; they only need the normal sync/task/policy behavior. The mobile app talks only to a compatible MAS.

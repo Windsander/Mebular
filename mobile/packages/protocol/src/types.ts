@@ -205,6 +205,13 @@ export interface AccessGranted {
     certificate: DeviceCertificate;
     certificateChain: DeviceCertificate[];
   };
+  /** High-tier join proof returned by requestJoin; the device must declare its subscription with it. */
+  securityApproval?: {
+    approvalId: string;
+    nonce: string;
+    initiator?: string;
+    cosign?: unknown;
+  };
   inviter: {
     deviceId: string;
     multiaddrs: string[];

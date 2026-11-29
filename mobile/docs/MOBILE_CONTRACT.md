@@ -385,6 +385,13 @@ interface AccessGranted {
     certificate: DeviceCertificate;
     certificateChain: DeviceCertificate[];
   };
+  /** High-tier join proof returned by requestJoin; required for the device's subscription declaration. */
+  securityApproval?: {
+    approvalId: string;
+    nonce: string;
+    initiator?: string;
+    cosign?: unknown;
+  };
   inviter: {
     deviceId: string;
     multiaddrs: string[];
@@ -426,13 +433,13 @@ If no target exists, returns `error { code: 'NO_TARGET' }`. The app never receiv
 
 ### 9.2 Idempotency
 
-The daemon derives a reserved mobile task ID:
+The MAS derives a reserved mobile task ID:
 
 ```text
 taskId = 'mob-' + hex(sha256(networkId || ':' || clientRequestId)).slice(0, 32)
 ```
 
-`task_submit` accepts an optional `clientRequestId`; the same network + ID returns the existing task with `deduped: true`. The task ID is stable across MAS instances, so a retry to another MAS cannot create a second task.
+It passes this `taskId` (and `clientRequestId` as metadata) to `task_submit`. The daemon accepts an optional `taskId` only in the reserved `mob-<32 hex>` namespace; the same task ID returns the existing task with `deduped: true`, without creating a second task. The task ID is stable across MAS instances, so a retry to another MAS cannot create a second task. `clientRequestId` is not required to be persisted in the task event; the app keeps the mapping locally.
 
 ### 9.3 Updates and results
 

@@ -1,0 +1,25 @@
+{
+  "name": "@mebular/mobile-push",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "mebular-mobile-push": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@mebular/mobile-protocol": "0.4.0",
+    "@mebular/mobile-transport-ntfy": "0.4.0"
+  }
+}

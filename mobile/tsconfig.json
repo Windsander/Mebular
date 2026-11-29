@@ -1,6 +1,10 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/protocol" }
+    { "path": "./packages/protocol" },
+    { "path": "./packages/transport-ntfy" },
+    { "path": "./packages/transport-direct" },
+    { "path": "./services/push" },
+    { "path": "./apps/access-client" }
   ]
 }

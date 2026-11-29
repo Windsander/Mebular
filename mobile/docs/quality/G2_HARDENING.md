@@ -50,3 +50,7 @@ root:   npm test -- tests/mcp/controller-grant.test.mjs tests/fleet/controller-g
 - Real iOS/Android installs, push, low/medium/high approval, task result.
 - 24h soak, relay failover, LAN fallback, MAS failover, lost-phone revoke drill.
 - TestFlight/Play internal builds and store metadata.
+- Core 0.4.0 release commit/tag: the current core is 0.3.7, so
+  `release-manifest.mjs generate --core-ref 75119885` rejects the manifest with
+  `coreVersion 0.3.7 is below the mobile v1 minimum 0.4.0`. The final MR cannot
+  carry a valid manifest until core 0.4.0 exists.

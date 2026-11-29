@@ -1,0 +1,179 @@
+{
+  "$comment": "Fixed grants generated once by scripts/generate-protocol-vectors.mjs; tests only verify.",
+  "cases": [
+    {
+      "expected": {
+        "ok": true
+      },
+      "grant": "valid",
+      "name": "valid grant with required scope and tier",
+      "requiredScope": "access.approve",
+      "requiredTier": "high"
+    },
+    {
+      "expected": {
+        "ok": false,
+        "reason": "expired"
+      },
+      "grant": "expired",
+      "name": "expired grant"
+    },
+    {
+      "expected": {
+        "ok": false,
+        "reason": "scope"
+      },
+      "grant": "valid",
+      "name": "wrong scope",
+      "requiredScope": "access.invite"
+    },
+    {
+      "expected": {
+        "ok": false,
+        "reason": "tier"
+      },
+      "grant": "tierLimited",
+      "name": "wrong tier",
+      "requiredTier": "high"
+    },
+    {
+      "expected": {
+        "ok": false,
+        "reason": "revoked"
+      },
+      "grant": "valid",
+      "name": "revoked grant id",
+      "revokedGrantIds": [
+        "grant-vector-valid"
+      ]
+    }
+  ],
+  "grants": {
+    "expired": {
+      "expiresAt": 1767222000000,
+      "grantId": "grant-vector-expired",
+      "issuedAt": 1767218400000,
+      "issuer": {
+        "certificateChain": [
+          {
+            "createdAt": 1767139200000,
+            "deviceId": "58f0551a86f4aec9b154c0b52cc55ea776690341f335ad44f72bf314fb96a7dd",
+            "devicePublicKey": "e16c130f7235d5232dbe0a53878e0a012c57de923eb4380279891c4d5d124012",
+            "metadata": {
+              "name": "Vector Issuer"
+            },
+            "signature": "BHhiDY/xhvMAi5+OICaWyluI00bNYa4d3MYZv/jmCoAfTjyctg9nbFDLcjd+f37VZW82hjuoRaMEWTrPf5QrCA=="
+          }
+        ],
+        "deviceId": "58f0551a86f4aec9b154c0b52cc55ea776690341f335ad44f72bf314fb96a7dd"
+      },
+      "maxSecurityTier": "high",
+      "network": {
+        "id": "9bcd435797dc2489220822b6da22328c697b73e104ea17582988d261eefd19e6",
+        "masterPublicKey": "uihhkg7Xwl5PhhmzCLEAl8UvDB1-4ft9AOIaX1Wx_0s",
+        "name": "Vector Test Network"
+      },
+      "nonce": "grant-vector-nonce-expired",
+      "scope": [
+        "access.approve",
+        "task.submit",
+        "task.read"
+      ],
+      "sigAlg": "Ed25519",
+      "signature": "zdObvfQkZX1LPi4dAs1h5xERW3t3R5LUziCZXSz8cNjWNZ1ee0UhxrXvIroKc3iQywz9xP16B50aIi31lkL6Cw==",
+      "subject": {
+        "encPublicKey": "BHf73lsWsqv-LcDW5Ba3BS1UZkcXj12MaLvSDVUnnsauKacO4antc_IbObpbBX_lNXKTvylxLUvAy3-d3RwyHk4",
+        "id": "d880fb55538ad1f3a64f88e9ffefc5d6c45cef79a4f8c86b24a0fa944fc84d86",
+        "name": "Vector Controller",
+        "platform": "ios",
+        "signPublicKey": "BI-oM7LfnSHoMZ8x35kCwQ31GkyarRbUFZEHVioYiFg2EW1r6jvyIDYUGcRH1RLiRiwPoEc3mJ1bnA4lpgrbrHc"
+      },
+      "v": 1
+    },
+    "tierLimited": {
+      "expiresAt": 1767229200000,
+      "grantId": "grant-vector-tier-limited",
+      "issuedAt": 1767225540000,
+      "issuer": {
+        "certificateChain": [
+          {
+            "createdAt": 1767139200000,
+            "deviceId": "58f0551a86f4aec9b154c0b52cc55ea776690341f335ad44f72bf314fb96a7dd",
+            "devicePublicKey": "e16c130f7235d5232dbe0a53878e0a012c57de923eb4380279891c4d5d124012",
+            "metadata": {
+              "name": "Vector Issuer"
+            },
+            "signature": "BHhiDY/xhvMAi5+OICaWyluI00bNYa4d3MYZv/jmCoAfTjyctg9nbFDLcjd+f37VZW82hjuoRaMEWTrPf5QrCA=="
+          }
+        ],
+        "deviceId": "58f0551a86f4aec9b154c0b52cc55ea776690341f335ad44f72bf314fb96a7dd"
+      },
+      "maxSecurityTier": "medium",
+      "network": {
+        "id": "9bcd435797dc2489220822b6da22328c697b73e104ea17582988d261eefd19e6",
+        "masterPublicKey": "uihhkg7Xwl5PhhmzCLEAl8UvDB1-4ft9AOIaX1Wx_0s",
+        "name": "Vector Test Network"
+      },
+      "nonce": "grant-vector-nonce-tier",
+      "scope": [
+        "access.approve",
+        "task.submit",
+        "task.read"
+      ],
+      "sigAlg": "Ed25519",
+      "signature": "fQAwRZQqt5LlN4Xzn5mUthYDJgCWB5ukVVgaClccEsq9uLfOruJBWMUIRDh0gcqptwFtZX5rmHd7TkAeJKgIBQ==",
+      "subject": {
+        "encPublicKey": "BHf73lsWsqv-LcDW5Ba3BS1UZkcXj12MaLvSDVUnnsauKacO4antc_IbObpbBX_lNXKTvylxLUvAy3-d3RwyHk4",
+        "id": "d880fb55538ad1f3a64f88e9ffefc5d6c45cef79a4f8c86b24a0fa944fc84d86",
+        "name": "Vector Controller",
+        "platform": "ios",
+        "signPublicKey": "BI-oM7LfnSHoMZ8x35kCwQ31GkyarRbUFZEHVioYiFg2EW1r6jvyIDYUGcRH1RLiRiwPoEc3mJ1bnA4lpgrbrHc"
+      },
+      "v": 1
+    },
+    "valid": {
+      "expiresAt": 1767229200000,
+      "grantId": "grant-vector-valid",
+      "issuedAt": 1767225540000,
+      "issuer": {
+        "certificateChain": [
+          {
+            "createdAt": 1767139200000,
+            "deviceId": "58f0551a86f4aec9b154c0b52cc55ea776690341f335ad44f72bf314fb96a7dd",
+            "devicePublicKey": "e16c130f7235d5232dbe0a53878e0a012c57de923eb4380279891c4d5d124012",
+            "metadata": {
+              "name": "Vector Issuer"
+            },
+            "signature": "BHhiDY/xhvMAi5+OICaWyluI00bNYa4d3MYZv/jmCoAfTjyctg9nbFDLcjd+f37VZW82hjuoRaMEWTrPf5QrCA=="
+          }
+        ],
+        "deviceId": "58f0551a86f4aec9b154c0b52cc55ea776690341f335ad44f72bf314fb96a7dd"
+      },
+      "maxSecurityTier": "high",
+      "network": {
+        "id": "9bcd435797dc2489220822b6da22328c697b73e104ea17582988d261eefd19e6",
+        "masterPublicKey": "uihhkg7Xwl5PhhmzCLEAl8UvDB1-4ft9AOIaX1Wx_0s",
+        "name": "Vector Test Network"
+      },
+      "nonce": "grant-vector-nonce-valid",
+      "scope": [
+        "access.approve",
+        "task.submit",
+        "task.read"
+      ],
+      "sigAlg": "Ed25519",
+      "signature": "K2Gooelotlds3XIZGPbNmiEby+VGTC7VRKVWFp30oCeWC4ElZu9GHh8oL6h1QDBat2aqszt6OlGDe/Wc70iBAg==",
+      "subject": {
+        "encPublicKey": "BHf73lsWsqv-LcDW5Ba3BS1UZkcXj12MaLvSDVUnnsauKacO4antc_IbObpbBX_lNXKTvylxLUvAy3-d3RwyHk4",
+        "id": "d880fb55538ad1f3a64f88e9ffefc5d6c45cef79a4f8c86b24a0fa944fc84d86",
+        "name": "Vector Controller",
+        "platform": "ios",
+        "signPublicKey": "BI-oM7LfnSHoMZ8x35kCwQ31GkyarRbUFZEHVioYiFg2EW1r6jvyIDYUGcRH1RLiRiwPoEc3mJ1bnA4lpgrbrHc"
+      },
+      "v": 1
+    }
+  },
+  "masterPublicKey": "uihhkg7Xwl5PhhmzCLEAl8UvDB1-4ft9AOIaX1Wx_0s",
+  "now": 1767225600000,
+  "testOnly": true
+}

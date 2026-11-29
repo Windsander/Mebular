@@ -1,0 +1,112 @@
+{
+  "$comment": "TEST-ONLY protocol fixture keys. Never use these keys outside tests.",
+  "keys": {
+    "controllerEnc": {
+      "alg": "P-256-ECDH",
+      "name": "controllerEnc",
+      "privateKeyJwk": {
+        "crv": "P-256",
+        "d": "lKS4mMG1rXtooo7MZbPwrDb3TNkFX4-2mI357OZWKGE",
+        "kty": "EC",
+        "x": "d_veWxayq_4twNbkFrcFLVRmRxePXYxou9INVSeexq4",
+        "y": "KacO4antc_IbObpbBX_lNXKTvylxLUvAy3-d3RwyHk4"
+      },
+      "publicKey": "BHf73lsWsqv-LcDW5Ba3BS1UZkcXj12MaLvSDVUnnsauKacO4antc_IbObpbBX_lNXKTvylxLUvAy3-d3RwyHk4",
+      "testOnly": true
+    },
+    "controllerSign": {
+      "alg": "P-256-SHA256",
+      "name": "controllerSign",
+      "privateKeyJwk": {
+        "crv": "P-256",
+        "d": "3wN6l1J7RauDkaYAnDwwwU3OkuHnfrAcUhaJPHMlpMc",
+        "kty": "EC",
+        "x": "j6gzst-dIegxnzHfmQLBDfUaTJqtFtQVkQdWKhiIWDY",
+        "y": "EW1r6jvyIDYUGcRH1RLiRiwPoEc3mJ1bnA4lpgrbrHc"
+      },
+      "publicKey": "BI-oM7LfnSHoMZ8x35kCwQ31GkyarRbUFZEHVioYiFg2EW1r6jvyIDYUGcRH1RLiRiwPoEc3mJ1bnA4lpgrbrHc",
+      "testOnly": true
+    },
+    "deviceEnc": {
+      "alg": "P-256-ECDH",
+      "name": "deviceEnc",
+      "privateKeyJwk": {
+        "crv": "P-256",
+        "d": "1EFUcNSh36bMhJ_ZYGQ6acVyrClR00pmlM0khb2UkeI",
+        "kty": "EC",
+        "x": "6CK-OP-q6VGyntPvosm00Du-owbRG8VkZX8TrQSauXY",
+        "y": "7X_8Wu6EFk3Wiq6hin6r4Hl0gljlH04ylqroauPfhBk"
+      },
+      "publicKey": "BOgivjj_qulRsp7T76LJtNA7vqMG0RvFZGV_E60Emrl27X_8Wu6EFk3Wiq6hin6r4Hl0gljlH04ylqroauPfhBk",
+      "testOnly": true
+    },
+    "deviceSign": {
+      "alg": "Ed25519",
+      "name": "deviceSign",
+      "privateKeyJwk": {
+        "crv": "Ed25519",
+        "d": "8PrgLBfI67lUF83k4-QwuPLD3Dxqj_1MuQHvKfLf6dk",
+        "kty": "OKP",
+        "x": "m_nR6G5lpkjPDzgciwC98GbY8hl72gkdyzVn8_dqoL0"
+      },
+      "publicKey": "9bf9d1e86e65a648cf0f381c8b00bdf066d8f2197bda091dcb3567f3f76aa0bd",
+      "testOnly": true
+    },
+    "issuerDevice": {
+      "alg": "Ed25519",
+      "name": "issuerDevice",
+      "privateKeyJwk": {
+        "crv": "Ed25519",
+        "d": "30bekiQqdt7mFRy0ilvtla0JXJAATQJFJ_mPPY8TV-Q",
+        "kty": "OKP",
+        "x": "4WwTD3I11SMtvgpTh44KASxX3pI-tDgCeYkcTV0SQBI"
+      },
+      "publicKey": "e16c130f7235d5232dbe0a53878e0a012c57de923eb4380279891c4d5d124012",
+      "testOnly": true
+    },
+    "masEnc": {
+      "alg": "P-256-ECDH",
+      "name": "masEnc",
+      "privateKeyJwk": {
+        "crv": "P-256",
+        "d": "SmWF2BFjaLuqeow_ixWF5eqqQYF_0m9bF-ahlhZaLzE",
+        "kty": "EC",
+        "x": "jcQum3omPrfayFFCg6Be1Ww5cTDy8Sd7v-mn5vF_9m4",
+        "y": "v2Pa0r-BKKPIOkoaF3djzjlSRZHvrf0Fvo6Kxqvsnv4"
+      },
+      "publicKey": "BI3ELpt6Jj632shRQoOgXtVsOXEw8vEne7_pp-bxf_Zuv2Pa0r-BKKPIOkoaF3djzjlSRZHvrf0Fvo6Kxqvsnv4",
+      "testOnly": true
+    },
+    "masSign": {
+      "alg": "P-256-SHA256",
+      "name": "masSign",
+      "privateKeyJwk": {
+        "crv": "P-256",
+        "d": "BLXvShcA62QMP3Lig6LChg3EdyD_pSfrQuhhCG31FZU",
+        "kty": "EC",
+        "x": "H_liXs5zj7EsF2mZ8se50PJVXz5gTEGglpebTSwLffc",
+        "y": "bqBqtjxH-l_ATfhQ7f4iByyGr-ZM-3byJYH74Y1SWRc"
+      },
+      "publicKey": "BB_5Yl7Oc4-xLBdpmfLHudDyVV8-YExBoJaXm00sC333bqBqtjxH-l_ATfhQ7f4iByyGr-ZM-3byJYH74Y1SWRc",
+      "testOnly": true
+    },
+    "networkMaster": {
+      "alg": "Ed25519",
+      "name": "networkMaster",
+      "privateKeyJwk": {
+        "crv": "Ed25519",
+        "d": "7rTEVESXedN7vOUPJLiPnMoqSHdlFwmpBeylI02OC7E",
+        "kty": "OKP",
+        "x": "uihhkg7Xwl5PhhmzCLEAl8UvDB1-4ft9AOIaX1Wx_0s"
+      },
+      "publicKey": "ba2861920ed7c25e4f8619b308b10097c52f0c1d7ee1fb7d00e21a5f55b1ff4b",
+      "testOnly": true
+    }
+  },
+  "network": {
+    "id": "9bcd435797dc2489220822b6da22328c697b73e104ea17582988d261eefd19e6",
+    "masterPublicKey": "uihhkg7Xwl5PhhmzCLEAl8UvDB1-4ft9AOIaX1Wx_0s",
+    "name": "Vector Test Network"
+  },
+  "testOnly": true
+}

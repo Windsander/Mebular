@@ -1,0 +1,135 @@
+{
+  "$comment": "Fixed sealed envelopes generated once; tests only open and tamper-check.",
+  "testOnly": true,
+  "vectors": [
+    {
+      "envelope": {
+        "ciphertext": "ZFJ0CtDSEFVdu7tTlYmMI20NIC4h28wKnA4a-nKoKoodG-ekdJq4CG9aHLsrb8S2kVZhQQy51_DIKIeYdlFMVLCMOO86AG-q20TFtFNmLB6a_kIjFzMmmmoELMF39qyeozypXfVDQa_tg2HsW5MQlF7YJrm8KRCIbn3beaVyjWXNB6r3HfsA9omxdHLaWnE6Ug_f1k2caTGx-jaPzBSkupC8_stzOgt9uU-ffARdoPzDJnX530yx3DcURSq65sjb98UH66jW2pO3QU69rKSFHZFdSd8HzqlR9YaYMs5_V9vN8PSZRZT0HmuMDLeGkdapuZeILE-J2U0inajTnK48Bwv6jblV8OXOz1U6IV03FekyLyBSJ_KFRUUvtKdrWwobJLm3s8bqGuvjSq2N9mIdXVZ8OIX0-WIFxm94u_-kgwhnjFdZuexMaTVOVcMe2DHvlPTB11DyHLEqMB9SB4Nm1J-DcUdS8eeiPZ3jHF4M5O7hZrhJkMK9dytHzazfssg7UfshtKatQOQVMtCLiX8LawOPC-mIIqp2yRDBmrcCyN7LlWDYjH5luBV7NAn_zvAy57ocg8vk_70IC9UiHrMjQbp1rmBqP7aY0f4mdrZtlIV7rjFOAEQYZFtukj6ofRjaFvqfl92kN3hMV2jLPrKbwrkCsJUv2pxBOZF9d7Y73ZB_BoTjjH4ilem2yFXKk1yrCQSXT00cduqbMPyyfUgzBYRhkk2AecQOGAf1xajlA_rjN3bS0uyR6vKKtw5uSMMTf4HpkSgIDk11FctqZ3om86bPXRm0GU02NMdve3G5j1eIEFd1SpUYxJf4EpwkCsRUdqOleMUrRmnlTLZbY535-NxINahyzZ8a9R77DhqFiIBCmEZodNQTtWCVZlAwiCl3o5PC9BATGNpeey2cwT9b2ZX_58OOdi6mp56m3r3Orb-7oKpLIEB5KLYjrwYoyqoolY7i1hP-WWiRj_bXNvHluPwNsnccuP7xwrGJ5v-9sDdbYdfXSzcsTEpnyFVEb-so",
+        "enc": {
+          "alg": "P256-HKDF-SHA256-A256GCM",
+          "epk": "BKIIAG3Isaed5FuWJo9uYoqPbF2-7bmpqQYF6uk2qa14i6SMXfFR4ywWSU64eC1qIp3SzsjhnoJGO1LN6c_s7gs",
+          "iv": "80am7eoDNlSr4OGC",
+          "tag": "ynBfTgcUAQzBgvagjhTomw"
+        },
+        "from": {
+          "encPublicKey": "BHf73lsWsqv-LcDW5Ba3BS1UZkcXj12MaLvSDVUnnsauKacO4antc_IbObpbBX_lNXKTvylxLUvAy3-d3RwyHk4",
+          "id": "d880fb55538ad1f3a64f88e9ffefc5d6c45cef79a4f8c86b24a0fa944fc84d86",
+          "role": "controller",
+          "signPublicKey": "BI-oM7LfnSHoMZ8x35kCwQ31GkyarRbUFZEHVioYiFg2EW1r6jvyIDYUGcRH1RLiRiwPoEc3mJ1bnA4lpgrbrHc"
+        },
+        "id": "00000000-0000-4000-8000-000000000201",
+        "kind": "pair.request",
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "seq": 1,
+        "sig": "lyeFE-s13xuT-H9iK6JkUyfvaExnT34sVtQeq7OzBDyFOZIJRg2VNl9at5LgNYzEnEyVAYitWtiKoLTwpjyo_Q",
+        "sigAlg": "P256-SHA256",
+        "to": {
+          "encPublicKey": "BI3ELpt6Jj632shRQoOgXtVsOXEw8vEne7_pp-bxf_Zuv2Pa0r-BKKPIOkoaF3djzjlSRZHvrf0Fvo6Kxqvsnv4",
+          "id": "5cb4e937ad18b5f09697ef50d975bdf589866629a04ffd7dd8ab3271f029c71f",
+          "role": "mas",
+          "signPublicKey": "BB_5Yl7Oc4-xLBdpmfLHudDyVV8-YExBoJaXm00sC333bqBqtjxH-l_ATfhQ7f4iByyGr-ZM-3byJYH74Y1SWRc"
+        },
+        "ts": 1767225600000,
+        "v": 1
+      },
+      "kind": "pair.request",
+      "name": "controller-to-mas-pair-request",
+      "now": 1767225600000,
+      "payload": {
+        "controller": {
+          "appVersion": "0.4.0",
+          "encPublicKey": "BHf73lsWsqv-LcDW5Ba3BS1UZkcXj12MaLvSDVUnnsauKacO4antc_IbObpbBX_lNXKTvylxLUvAy3-d3RwyHk4",
+          "id": "d880fb55538ad1f3a64f88e9ffefc5d6c45cef79a4f8c86b24a0fa944fc84d86",
+          "name": "Vector Controller",
+          "platform": "ios",
+          "protocolVersion": 1,
+          "signPublicKey": "BI-oM7LfnSHoMZ8x35kCwQ31GkyarRbUFZEHVioYiFg2EW1r6jvyIDYUGcRH1RLiRiwPoEc3mJ1bnA4lpgrbrHc"
+        },
+        "controllerProof": {
+          "sigAlg": "P256-SHA256",
+          "signature": "jJ-HThN7x0jbBUZesxL-nHZ8IpFZFYe0C5ztnapMR3WZQkBs3vq9W3m6X3WCMwIfslfWJzCoAOfJI-1LLE5Q3Q"
+        },
+        "masId": "5cb4e937ad18b5f09697ef50d975bdf589866629a04ffd7dd8ab3271f029c71f",
+        "networkId": "9bcd435797dc2489220822b6da22328c697b73e104ea17582988d261eefd19e6",
+        "secret": "pairing-secret-vector-1",
+        "sessionId": "00000000-0000-4000-8000-000000000101"
+      },
+      "recipientKey": "masEnc"
+    },
+    {
+      "envelope": {
+        "ciphertext": "ur1qGi_MiVbfq5bEU3cq6URdPFKcSN53wyhFOoc0cj4cArmNYJ8TdmNctmLhH71AwgwtPid10VaxUoDsHKQedUrSrASmMQQBJdf3a7dqdQEoVxvn-DOaME7rltK1ylcdv7MmfIZNoY-XcGUU8BRspIicMhLnxZ1n_CaX4CZCS9j6OZZDhNAO1ne4tBnThcJhtZffDwLkaVq2RbS1gbZAX0SixbAZ60FoIKYmPjYfSg8yjf_Oelc-iXSZN0bntqHq4VkPJf2efBm1PMbnqSTUOK7LAh_TUfLVH-frgSnRTWDi10EtmPLJjfEk8AbtGf7fcDuxf-wNAGaYynQSoi0WjP_hFdW75FmeLJv8ewhMph68XAXVo8r2FO_8bPu9zAq9Zpx736_U7HFIuyorY1nEmj4-mahRGuDQmOZWFHhCfb0VEWNUBwCIg4n89sl4QlKgMLnlZdgT5MN0vCYTw-_XxnBOiBvVIyK4sdELYrN4Wv_lNZegFaNzF01nekxW5HWgWBCdXIUK5Zchq-oJcY1dajrAXOC-__af6L79gza3SDgpg27bmRTsBcB-eh_yIHwHMUn-zW68rbk58QE3KDBUf0ihz358JKIMx5y3dImsultNEDw0OYDhq4dVtlqn7IIqwKDOiwxO0NRJr1pBLiF8p3ltioaPTPSzQOZ4Z7VV7u95yWI5PuyJShqnE7302Ke-dd6_TFZr1ZY3LGRBAgOGpTxKzlcPgnLRr6DBVw7TPQBS7w8Ug1iOLbq6zO0j05WH74nm9diKOlOnuCA-hzzrRh1vvEhZnHAd9E7VYqEYdD9DJyBVuTpJAGF6X0vhFUlSZcw0Uf0LPy41Jc7QcnTQfhKDTfbqjQJBpp6GJzmZklyIFlWBKZkOjfdPCQBP3W2GjMDjsdgo36IdmLHI4m-8xnd480_Y9gvu628u5BFXo8hbhoZUuroKBrq23C_co0O38nY6xHPLKGCFlA_mxZZm6Kc0gA8dxHCCIBfayBlpXSeHE8j7esG7JcqpQo2jt-6SbWeLqsSKAP1CPKj3EZoNWHxMjOeGkHZBvnw-8cZaJeJqURJcWbsKxjHVqXLV2IBMUhZ5mMhTVxJdg2jqnTNUq2GxQHApxCLPqJE9pQVQg0mxvOfA4eYJJKe33fo_TFsl3kaSBkzGw9Bx8_5S1QQOhZOGwx_JL08lzGwarErAWCGDlLUVuPoJnhrCT23BkmpY60uiqHrt3w7JK8QmHbYNQJ-VzOZMi59JoLn-otbNE1dGS-nZkeUSiqNUfesJMJ-A3uEs45C3bQLPbs_sd2lV9qK1jDlt1_h_nz4BZBlj8TR8xYgLc7qMJST9Z77xcoPtOVah9l_5v6pSja6OJMH8SDWfCOdbseCBFKRPVaHUyE8sBzMXFTGoKtxoonxeZ9slyjJ2VSfUCqq3ELvJx049LSptK5iATnHpgtDPQNnQyBCLlVp_1TRpL_utvP5q8Xz57msnk5kERAjp13i_lxI1NnLUx77WWZrIvDUlh5N-lZb-YyeldPYsSKHIsfEVRR-19dOzZS1ZPcnYwTH9QZyjW-s3npwi4u9obmI1YTwdf5Wwz1WfznG9Kln7AtPtI6Wo3NeJDQ4Hfw",
+        "enc": {
+          "alg": "P256-HKDF-SHA256-A256GCM",
+          "epk": "BElkK_9BgILw0QirMIPrA9jolsex7q3Wz0dM5V_5OJ6Aq6ixv1hjkyN4zK27C_a3GoPYLJFaPODb2oF4t_0pc5k",
+          "iv": "pvj2EMVUaU07z7yB",
+          "tag": "0taw8kRDJ-IJSre_mHwfaA"
+        },
+        "from": {
+          "encPublicKey": "BI3ELpt6Jj632shRQoOgXtVsOXEw8vEne7_pp-bxf_Zuv2Pa0r-BKKPIOkoaF3djzjlSRZHvrf0Fvo6Kxqvsnv4",
+          "id": "5cb4e937ad18b5f09697ef50d975bdf589866629a04ffd7dd8ab3271f029c71f",
+          "role": "mas",
+          "signPublicKey": "BB_5Yl7Oc4-xLBdpmfLHudDyVV8-YExBoJaXm00sC333bqBqtjxH-l_ATfhQ7f4iByyGr-ZM-3byJYH74Y1SWRc"
+        },
+        "id": "00000000-0000-4000-8000-000000000202",
+        "kind": "access.granted",
+        "nonce": "EBESExQVFhcYGRobHB0eHw",
+        "seq": 7,
+        "sig": "dCVcGfqYsvZLHwn85BMcOjOTHQgWcchiVHxPcw7Dni9BFyFikIEQs_J1enr1DF6SN-HlZiMpHw62pw72ONEoOQ",
+        "sigAlg": "P256-SHA256",
+        "to": {
+          "encPublicKey": "BOgivjj_qulRsp7T76LJtNA7vqMG0RvFZGV_E60Emrl27X_8Wu6EFk3Wiq6hin6r4Hl0gljlH04ylqroauPfhBk",
+          "id": "d9906c13b6f7ce8338d91545276ad87c46752bdc099b089d813d2e86c33f0fdd",
+          "role": "device",
+          "signPublicKey": "9bf9d1e86e65a648cf0f381c8b00bdf066d8f2197bda091dcb3567f3f76aa0bd"
+        },
+        "ts": 1767225600000,
+        "v": 1
+      },
+      "kind": "access.granted",
+      "name": "mas-to-device-access-granted",
+      "now": 1767225600000,
+      "payload": {
+        "identity": {
+          "certificate": {
+            "createdAt": 1767222000000,
+            "deviceId": "d9906c13b6f7ce8338d91545276ad87c46752bdc099b089d813d2e86c33f0fdd",
+            "devicePublicKey": "9bf9d1e86e65a648cf0f381c8b00bdf066d8f2197bda091dcb3567f3f76aa0bd",
+            "metadata": {
+              "name": "Vector Device"
+            },
+            "signature": "KQKD4MMtBqqd1iKTZH7DUNs0hCCzQe6bWLsyUVJmxngyjj4tFLf+W0yi+5ILb8oLuJ6Scrrduj2aE1Txr8WsAw=="
+          },
+          "certificateChain": [
+            {
+              "createdAt": 1767222000000,
+              "deviceId": "d9906c13b6f7ce8338d91545276ad87c46752bdc099b089d813d2e86c33f0fdd",
+              "devicePublicKey": "9bf9d1e86e65a648cf0f381c8b00bdf066d8f2197bda091dcb3567f3f76aa0bd",
+              "metadata": {
+                "name": "Vector Device"
+              },
+              "signature": "KQKD4MMtBqqd1iKTZH7DUNs0hCCzQe6bWLsyUVJmxngyjj4tFLf+W0yi+5ILb8oLuJ6Scrrduj2aE1Txr8WsAw=="
+            }
+          ],
+          "deviceId": "d9906c13b6f7ce8338d91545276ad87c46752bdc099b089d813d2e86c33f0fdd"
+        },
+        "inviter": {
+          "deviceId": "58f0551a86f4aec9b154c0b52cc55ea776690341f335ad44f72bf314fb96a7dd",
+          "multiaddrs": [
+            "/ip4/127.0.0.1/tcp/4001"
+          ]
+        },
+        "issuedAt": 1767225540000,
+        "namespace": "default",
+        "network": {
+          "id": "9bcd435797dc2489220822b6da22328c697b73e104ea17582988d261eefd19e6",
+          "masterPublicKey": "uihhkg7Xwl5PhhmzCLEAl8UvDB1-4ft9AOIaX1Wx_0s",
+          "name": "Vector Test Network"
+        },
+        "requestId": "00000000-0000-4000-8000-000000000102",
+        "tier": "high"
+      },
+      "recipientKey": "deviceEnc"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "$comment": "Fixed nonce/seq pair for SequenceReplayGuard; tests open it twice.",
+  "envelope": "controller-to-mas-pair-request",
+  "nonce": "AAECAwQFBgcICQoLDA0ODw",
+  "now": 1767225600000,
+  "recipientKey": "masEnc",
+  "seq": 1,
+  "testOnly": true
+}

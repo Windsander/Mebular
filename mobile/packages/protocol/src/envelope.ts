@@ -6,6 +6,7 @@ import {
   aesGcmDecrypt,
   aesGcmEncrypt,
   deriveP256,
+  envelopeSalt,
   generateP256EcdhKeyPair,
   hkdf,
   signP256,
@@ -75,7 +76,7 @@ export async function sealEnvelope(args: SealEnvelopeArgs): Promise<Envelope> {
   }
   const ephemeral = await generateP256EcdhKeyPair();
   const shared = await deriveP256(ephemeral.privateKey, args.to.encPublicKey);
-  const salt = await sha256(utf8(`${ENVELOPE_KDF_LABEL}|${args.networkId}`));
+  const salt = await sha256(envelopeSalt(args.networkId));
   const info = utf8(`${ENVELOPE_KDF_LABEL}|${args.kind}|${args.from.id}|${args.to.id}`);
   const key = await hkdf(shared, salt, info, 32);
 
@@ -156,7 +157,7 @@ export async function openEnvelope<T = unknown>(
 
   const ephemeralPublicKey = envelope.enc.epk;
   const shared = await deriveP256(options.recipientEncPrivateKey, ephemeralPublicKey);
-  const salt = await sha256(utf8(`${ENVELOPE_KDF_LABEL}|${options.networkId}`));
+  const salt = await sha256(envelopeSalt(options.networkId));
   const info = utf8(`${ENVELOPE_KDF_LABEL}|${envelope.kind}|${envelope.from.id}|${envelope.to.id}`);
   const key = await hkdf(shared, salt, info, 32);
   const aad = canonicalBytes(envelopeHeader(envelope));

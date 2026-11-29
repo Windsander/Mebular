@@ -4,6 +4,8 @@ import {
   canonicalJson,
   bytesToBase64Url,
   base64UrlToBytes,
+  bytesToBase64,
+  base64ToBytes,
   hexToBytes,
   bytesToHex,
   uuidv4,
@@ -28,6 +30,15 @@ test('canonicalJson escapes strings deterministically', () => {
 test('base64url round trip', () => {
   const bytes = Uint8Array.from([0, 1, 2, 250, 251, 252, 253, 254, 255]);
   assert.deepEqual(base64UrlToBytes(bytesToBase64Url(bytes)), bytes);
+});
+
+test('standard base64 padding is correct and round-trips', () => {
+  for (const length of [1, 2, 3, 4, 63, 64]) {
+    const bytes = Uint8Array.from({ length }, (_, i) => (i * 7 + 3) & 0xff);
+    const encoded = bytesToBase64(bytes);
+    assert.equal(encoded.length % 4, 0);
+    assert.deepEqual(base64ToBytes(encoded), bytes);
+  }
 });
 
 test('hex round trip', () => {

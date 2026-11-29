@@ -894,6 +894,48 @@ function hasScope(granted, required) {
  * 启动 HTTP MCP server。
  * @returns {Promise<{ server: import('node:http').Server, host: string, port: number, auth: string, close: () => Promise<void> }>}
  */
+const MOBILE_PAIRING_CONTEXT_FILES = ['mobile-access/context.json', 'mobile-access/mas.json'];
+
+function containsPrivatePairingKey(value) {
+  if (value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((entry) => containsPrivatePairingKey(entry));
+  for (const [key, entry] of Object.entries(value)) {
+    if (/private|password|passphrase|seed/i.test(key)) return true;
+    if (containsPrivatePairingKey(entry)) return true;
+  }
+  return false;
+}
+
+/** Read the public MAS/network context used to sign a pairing payload. Fail closed. */
+async function readControllerPairingContext(home) {
+  if (typeof home !== 'string' || home.length === 0) return null;
+  for (const relative of MOBILE_PAIRING_CONTEXT_FILES) {
+    try {
+      const raw = JSON.parse(await readFile(join(home, relative), 'utf-8'));
+      const record = raw?.context && typeof raw.context === 'object' ? raw.context : raw;
+      const network = record?.network;
+      const mas = record?.mas;
+      if (!network || typeof network !== 'object' || !mas || typeof mas !== 'object') continue;
+      if (containsPrivatePairingKey(record)) continue;
+      return {
+        network,
+        mas,
+        ...(Array.isArray(record.additionalMas) ? { additionalMas: record.additionalMas } : {}),
+      };
+    } catch {
+      // Try the next candidate; a corrupt file never becomes a fake context.
+    }
+  }
+  return null;
+}
+
+function rootIssuerDeviceId(grant) {
+  const chain = grant?.issuer?.certificateChain;
+  if (!Array.isArray(chain) || chain.length === 0) return undefined;
+  const root = chain[chain.length - 1];
+  return root !== null && typeof root === 'object' && typeof root.deviceId === 'string' ? root.deviceId : undefined;
+}
+
 export async function startHttpServer({
   home,
   app: initialApp = null,
@@ -2932,19 +2974,76 @@ export async function startHttpServer({
         if (requestedNetworkId.length > 0 && requestedNetworkId !== networkId) {
           return sendJson(res, 400, { ok: false, error: 'bad_request', message: 'networkId 与本机网络不一致' });
         }
-        const masId = typeof input.masId === 'string' ? input.masId.trim() : '';
-        if (input.masId !== undefined && !/^[0-9a-f]{64}$/i.test(masId)) {
+        const localDeviceId = typeof app.deviceId === 'string' && app.deviceId.length > 0 ? app.deviceId : deviceId;
+        const identity = localDeviceId ? app.identity?.getDeviceKey?.(localDeviceId) : undefined;
+        if (!identity || identity.privateKey === undefined) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备身份不可用，无法签名配对载荷' });
+        }
+        const chain = Array.isArray(identity.certificateChain) && identity.certificateChain.length > 0
+          ? identity.certificateChain
+          : identity.certificate !== undefined ? [identity.certificate] : [];
+        if (chain.length === 0 || chain[0]?.deviceId !== localDeviceId) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备证书链不可用，无法签名配对载荷' });
+        }
+        const masterPublicKeyB64 = b64url(masterPublicKey);
+        if (!(await lib.verifyControllerIssuerChain(chain, masterPublicKeyB64, localDeviceId))) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备证书链无效，无法签名配对载荷' });
+        }
+        const context = input.context !== null && typeof input.context === 'object'
+          ? input.context
+          : await readControllerPairingContext(home);
+        if (context === null || context.mas === null || typeof context.mas !== 'object') {
+          return sendJson(res, 409, {
+            ok: false,
+            error: 'PAIRING_CONTEXT_INCOMPLETE',
+            message: '缺少 MAS 公共上下文（<home>/mobile-access/context.json 或 mas.json），不生成未签名二维码',
+          });
+        }
+        const contextMasId = typeof context.mas.id === 'string' ? context.mas.id.trim().toLowerCase() : '';
+        const requestedMasId = typeof input.masId === 'string' ? input.masId.trim().toLowerCase() : '';
+        if (requestedMasId.length > 0 && requestedMasId !== contextMasId) {
+          return sendJson(res, 400, { ok: false, error: 'bad_request', message: 'masId 与 MAS 公共上下文不一致' });
+        }
+        if (requestedMasId.length > 0 && !/^[0-9a-f]{64}$/i.test(requestedMasId)) {
           return sendJson(res, 400, { ok: false, error: 'bad_request', message: 'masId 必须是 64 位 hex（sha256(MAS signPublicKey)）' });
         }
+        let networkName = 'Mebular';
         try {
+          const cloudName = typeof app.getCloudName === 'function' ? await app.getCloudName() : null;
+          if (cloudName !== null && typeof cloudName?.name === 'string' && cloudName.name.trim().length > 0) {
+            networkName = cloudName.name;
+          }
+        } catch {
+          return sendJson(res, 409, { ok: false, error: 'cloud_name_unavailable', message: '忆云名称暂不可用，无法签名配对载荷' });
+        }
+        try {
+          const pairingIssuedAt = Date.now();
           const session = await lib.createControllerPairingSession(home, {
             networkId,
-            ...(masId.length > 0 ? { masId } : {}),
+            now: pairingIssuedAt,
+            ...(contextMasId.length > 0 ? { masId: contextMasId } : {}),
             ...(Number.isSafeInteger(input.ttlMs) && input.ttlMs > 0 ? { ttlMs: input.ttlMs } : {}),
           });
-          return sendJson(res, 201, { ok: true, ...session });
+          const payload = await lib.signControllerPairingPayload({
+            network: {
+              id: networkId,
+              name: networkName,
+              masterPublicKey: masterPublicKeyB64,
+              fingerprint: lib.controllerNetworkFingerprint(networkId),
+            },
+            mas: context.mas,
+            ...(Array.isArray(context.additionalMas) ? { additionalMas: context.additionalMas } : {}),
+            session: { id: session.sessionId, secret: session.secret, expiresAt: session.expiresAt },
+            issuedAt: pairingIssuedAt,
+            issuer: { deviceId: localDeviceId, privateKey: identity.privateKey, certificateChain: chain },
+          });
+          return sendJson(res, 201, { ok: true, ...session, payload });
         } catch (error) {
-          return sendJson(res, 500, { ok: false, error: 'pairing_failed', message: String(error?.message ?? error) });
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'PAIRING_CONTEXT_INVALID',
+            message: String(error?.message ?? error),
+          });
         }
       }
 
@@ -3135,6 +3234,8 @@ export async function startHttpServer({
         }
         const events = await lib.listPolicyEvents(app);
         const revocation = lib.controllerRevocationSets(lib.controllerRevokesFromEvents(events));
+        const revokedIssuerDeviceIds = lib.controllerRevokedIssuerDeviceIds(events);
+        const rootIssuer = rootIssuerDeviceId(grant);
         const state = await lib.readSecurityState(app);
         const relayAllowlist = Array.isArray(config?.mobileAccess?.relayAllowlist)
           ? config.mobileAccess.relayAllowlist.filter((entry) => typeof entry === 'string')
@@ -3144,9 +3245,12 @@ export async function startHttpServer({
           expectedNamespace: ns,
           revokedGrantIds: revocation.grantIds,
           revokedSubjects: revocation.subjects,
-          ...(state.admitted.length > 0
-            ? { isIssuerAdmitted: (issuer) => state.admitted.includes(issuer) }
-            : {}),
+          revokedIssuerDeviceIds,
+          // Empty admitted is fail closed: only the network root issuer is trusted
+          // until the policy names admitted devices.
+          isIssuerAdmitted: (issuer) => state.admitted.length > 0
+            ? state.admitted.includes(issuer)
+            : issuer === rootIssuer,
           ...(relayAllowlist !== undefined ? { relayAllowlist } : {}),
         });
         if (!checked.ok) {
@@ -5019,6 +5123,30 @@ export async function startHttpServer({
         return sendJson(res, 404, { error: 'not_found', path });
       }
       if (path.startsWith('/admin/api/')) {
+        // 桌面/控制台控制器列表（admin 读面；只读，不签发）。
+        if (path === '/admin/api/controllers' && req.method === 'GET') {
+          if (!app || !service) {
+            return sendJson(res, 503, { ok: false, error: 'console_unavailable', message: 'Mebular 尚未初始化' });
+          }
+          const check = await authenticate(req, Buffer.alloc(0), 'memory.read');
+          if (!check.ok) {
+            res.statusCode = check.status;
+            if (check.challenge) res.setHeader('www-authenticate', check.challenge);
+            return sendJson(res, check.status, { ok: false, error: 'unauthorized', message: check.message });
+          }
+          const lib = await loadFleetSecurity();
+          if (!lib) {
+            return sendJson(res, 200, { ok: true, controllers: [], revoked: [] });
+          }
+          const events = await lib.listPolicyEvents(app);
+          const grants = lib.controllerGrantsFromEvents(events);
+          const revokes = lib.controllerRevokesFromEvents(events);
+          return sendJson(res, 200, {
+            ok: true,
+            controllers: grants.map((grant) => ({ grant, lastSeen: null })),
+            revoked: revokes,
+          });
+        }
         // MAS policy snapshot：独立 mobile.access（不含 memory.read/admin）。
         if (path === '/admin/api/controllers/policy' && req.method === 'GET') {
           if (!app || !service) {
@@ -5048,6 +5176,9 @@ export async function startHttpServer({
             admitted: state.admitted,
             controllerGrants: lib.controllerGrantsFromEvents(events),
             controllerRevokes: lib.controllerRevokesFromEvents(events),
+            deviceRevokes: events
+              .filter((event) => event.type === 'device_revoke')
+              .map((event) => event.data?.deviceRevoke ?? event),
           });
         }
         if (req.method === 'GET' && (path === '/admin/api/security' || path === '/admin/api/security/approvals')) return handleSecurityRead(req, res);

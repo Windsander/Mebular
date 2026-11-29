@@ -35,6 +35,16 @@ describe('Mobile v1 ControllerGrant admin 端点', () => {
     expect(result.pairing.secretLength).toBeGreaterThan(0);
     expect(result.pairing.expiresInMs).toBeGreaterThan(0);
     expect(result.pairing.expiresInMs).toBeLessThanOrEqual(10 * 60_000);
+    expect(result.pairing.payloadPresent).toBe(true);
+    expect(result.pairing.payloadSessionMatches).toBe(true);
+    expect(result.pairing.payloadMasMatches).toBe(true);
+    expect(result.pairing.payloadNetworkMatches).toBe(true);
+    expect(result.pairing.payloadVerified).toBe(true);
+    expect(result.pairing.payloadReason).toBeNull();
+    expect(result.pairing.issuerMatches).toBe(true);
+    // C-03：保留真实 network fingerprint、替换 MAS/relay 的二维码必须验签失败。
+    expect(result.pairing.tamperedVerified).toBe(false);
+    expect(result.pairing.tamperedReason).toBe('signature');
     expect(result.pairingFile.mode).toBe(0o600);
     expect(result.pairingFile.includesSecret).toBe(false);
     expect(result.pairingFile.storedSha256).toBe(result.pairingFile.expectedSha256);
@@ -160,6 +170,30 @@ describe('Mobile v1 ControllerGrant admin 端点', () => {
     expect(result.securityRead.revokeSubject).toMatch(/^[0-9a-f]{64}$/);
     expect(result.securityRead.revokedReason).toBe('revoked');
     expect(result.securityRead.includesSecret).toBe(false);
+  });
+
+  test('GET /admin/api/controllers（memory.read）返回真实 grant 列表，不泄露 pairing secret', () => {
+    expect(result.controllersRead.status).toBe(200);
+    expect(result.controllersRead.ok).toBe(true);
+    expect(result.controllersRead.isArray).toBe(true);
+    expect(result.controllersRead.count).toBeGreaterThan(0);
+    expect(result.controllersRead.firstGrantId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(result.controllersRead.revokedIsArray).toBe(true);
+    expect(result.controllersRead.includesSecret).toBe(false);
+  });
+
+  test('policy 暴露 deviceRevokes；issuer device_revoke 使 grant 失效', () => {
+    expect(result.deviceRevokePolicy.status).toBe(200);
+    expect(result.deviceRevokePolicy.isArray).toBe(true);
+    expect(result.deviceRevokePolicy.count).toBe(1);
+    expect(result.deviceRevokePolicy.subject).toBe('device-B');
+    expect(result.issuerRevoke.ok).toBe(false);
+    expect(result.issuerRevoke.reason).toBe('revoked');
+  });
+
+  test('缺少 MAS 公共上下文时配对失败关闭，不生成未签名二维码', () => {
+    expect(result.missingContext.status).toBe(409);
+    expect(result.missingContext.error).toBe('PAIRING_CONTEXT_INCOMPLETE');
   });
 
   test('mobile.access 与 memory.admin 分离；缺 token 401；事件/文件不泄露 secret', () => {

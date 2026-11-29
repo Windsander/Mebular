@@ -537,6 +537,8 @@ export interface VerifyControllerGrantOptions {
   requiredTier?: ControllerMaxSecurityTier;
   revokedGrantIds?: ReadonlySet<string>;
   revokedSubjects?: ReadonlySet<string>;
+  /** `device_revoke` issuer device ids; a grant whose leaf is revoked must fail. */
+  revokedIssuerDeviceIds?: ReadonlySet<string>;
   /** 由调用方传入当前 policy 的 admitted 判定（缺省不检查）。 */
   isIssuerAdmitted?: (deviceId: string) => boolean | Promise<boolean>;
   /** 请求 envelope 的 from.signPublicKey（可选绑定）。 */
@@ -640,7 +642,9 @@ export async function verifyControllerGrant(
     || now >= grant.expiresAt) {
     return { ok: false, reason: 'expired' };
   }
-  if (options.revokedGrantIds?.has(grant.grantId) || options.revokedSubjects?.has(grant.subject.id)) {
+  if (options.revokedGrantIds?.has(grant.grantId)
+    || options.revokedSubjects?.has(grant.subject.id)
+    || options.revokedIssuerDeviceIds?.has(leaf.deviceId)) {
     return { ok: false, reason: 'revoked' };
   }
   return { ok: true, grant };
@@ -851,6 +855,7 @@ export interface VerifyControllerAccessApprovalOptions {
   expectedNamespace?: string;
   revokedGrantIds?: ReadonlySet<string>;
   revokedSubjects?: ReadonlySet<string>;
+  revokedIssuerDeviceIds?: ReadonlySet<string>;
   isIssuerAdmitted?: (deviceId: string) => boolean | Promise<boolean>;
   /** MAS 配置的 relay allowlist；为空时只做格式/loopback 校验（H-05 的最终 allowlist 仍在 MAS）。 */
   relayAllowlist?: readonly string[];
@@ -1057,6 +1062,7 @@ export async function verifyControllerAccessApproval(
     requiredTier: approval.tier,
     ...(options.revokedGrantIds !== undefined ? { revokedGrantIds: options.revokedGrantIds } : {}),
     ...(options.revokedSubjects !== undefined ? { revokedSubjects: options.revokedSubjects } : {}),
+    ...(options.revokedIssuerDeviceIds !== undefined ? { revokedIssuerDeviceIds: options.revokedIssuerDeviceIds } : {}),
     ...(options.isIssuerAdmitted !== undefined ? { isIssuerAdmitted: options.isIssuerAdmitted } : {}),
   });
   if (!grantCheck.ok) return { ok: false, reason: 'grant' };
@@ -1083,6 +1089,277 @@ export async function verifyControllerAccessApproval(
     approvalNonce: approval.nonce,
   });
   return { ok: true, requestHash, mobileDigest };
+}
+
+// ---------------------------------------------------------------------------
+// PairingPayload（QR）签名
+//
+// 手机只信任网络指纹还不够：攻击者可以保留真实 network fingerprint，替换
+// `mas` / relay / topic，把手机引到自己的接入点。配对载荷由签发设备用
+// Ed25519 私钥签名，手机先验设备证书链到 network master，再验签名。
+// ---------------------------------------------------------------------------
+
+export interface ControllerPairingMasRef {
+  id: string;
+  signPublicKey: string;
+  encPublicKey: string;
+  relayUrls: string[];
+  topicId: string;
+  topicToken?: string;
+}
+
+export interface ControllerPairingPayload {
+  v: 1;
+  type: 'pair';
+  network: {
+    id: string;
+    name: string;
+    masterPublicKey: string;
+    fingerprint: string;
+  };
+  mas: ControllerPairingMasRef;
+  additionalMas?: ControllerPairingMasRef[];
+  session: {
+    id: string;
+    secret: string;
+    expiresAt: number;
+  };
+  issuedAt: number;
+  issuer: {
+    deviceId: string;
+    certificateChain: DeviceCertificate[];
+  };
+  /** standard base64 Ed25519 over canonical unsigned payload */
+  signature: string;
+}
+
+export type ControllerPairingPayloadFailure =
+  | 'shape' | 'version' | 'network' | 'name' | 'mas' | 'session' | 'expired' | 'issuer' | 'signature';
+
+export type VerifyControllerPairingPayloadResult =
+  | { ok: true; payload: ControllerPairingPayload }
+  | { ok: false; reason: ControllerPairingPayloadFailure };
+
+export function controllerNetworkFingerprint(networkId: string): string {
+  if (!/^[0-9a-f]{64}$/i.test(networkId)) throw new Error('networkId must be 64 hex chars');
+  const short = networkId.toLowerCase().slice(0, 32);
+  return short.match(/.{4}/g)!.join('-');
+}
+
+function normalizePairingRelayUrls(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 8) {
+    throw new Error('mas.relayUrls must be 1-8 URLs');
+  }
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.length === 0 || entry.length > 2048) {
+      throw new Error('mas.relayUrls must contain URL strings');
+    }
+    let url: URL;
+    try {
+      url = new URL(entry);
+    } catch {
+      throw new Error('mas.relayUrls contains an invalid URL');
+    }
+    if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
+      throw new Error('mas.relayUrls must not carry credentials/query/fragment');
+    }
+    const protocol = url.protocol.toLowerCase();
+    const loopback = isLoopbackRelayHost(url.hostname);
+    if (protocol !== 'https:' && protocol !== 'wss:' && !((protocol === 'http:' || protocol === 'ws:') && loopback)) {
+      throw new Error('mas.relayUrls must use https/wss (http/ws only on loopback)');
+    }
+    const normalized = entry.replace(/\/$/, '');
+    if (!out.includes(normalized)) out.push(normalized);
+  }
+  return out;
+}
+
+function normalizePairingMasRef(value: unknown): ControllerPairingMasRef {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('mas must be an object');
+  }
+  const mas = value as Record<string, unknown>;
+  if (typeof mas.id !== 'string' || typeof mas.signPublicKey !== 'string' || typeof mas.encPublicKey !== 'string') {
+    throw new Error('mas.id/signPublicKey/encPublicKey are required');
+  }
+  decodeP256PublicKey(mas.signPublicKey);
+  decodeP256PublicKey(mas.encPublicKey);
+  if (controllerIdFromSignPublicKey(mas.signPublicKey) !== mas.id.toLowerCase()) {
+    throw new Error('mas.id must be sha256(mas.signPublicKey)');
+  }
+  if (typeof mas.topicId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(mas.topicId)) {
+    throw new Error('mas.topicId is invalid');
+  }
+  if (mas.topicToken !== undefined) {
+    if (typeof mas.topicToken !== 'string' || !/^[A-Za-z0-9._~-]{8,512}$/.test(mas.topicToken)) {
+      throw new Error('mas.topicToken is invalid');
+    }
+  }
+  return {
+    id: mas.id.toLowerCase(),
+    signPublicKey: mas.signPublicKey,
+    encPublicKey: mas.encPublicKey,
+    relayUrls: normalizePairingRelayUrls(mas.relayUrls),
+    topicId: mas.topicId,
+    ...(mas.topicToken !== undefined ? { topicToken: mas.topicToken } : {}),
+  };
+}
+
+export function controllerPairingPayloadSigningBytes(
+  payload: Omit<ControllerPairingPayload, 'signature'>,
+): Uint8Array {
+  return new TextEncoder().encode(canonicalControllerGrantJson(payload));
+}
+
+export interface SignControllerPairingPayloadInput {
+  network: { id: string; name: string; masterPublicKey: string; fingerprint?: string };
+  mas: ControllerPairingMasRef;
+  additionalMas?: ControllerPairingMasRef[];
+  session: { id: string; secret: string; expiresAt: number };
+  issuedAt: number;
+  issuer: { deviceId: string; privateKey: CryptoKey; certificateChain: DeviceCertificate[] };
+}
+
+/** Sign the complete one-time pairing payload with the local device key. */
+export async function signControllerPairingPayload(input: SignControllerPairingPayloadInput): Promise<ControllerPairingPayload> {
+  if (!Array.isArray(input.issuer.certificateChain) || input.issuer.certificateChain.length === 0) {
+    throw new Error('issuer.certificateChain is required');
+  }
+  if (input.issuer.certificateChain[0]?.deviceId !== input.issuer.deviceId) {
+    throw new Error('issuer leaf certificate does not match deviceId');
+  }
+  const masterBytes = base64urlToBytes(input.network.masterPublicKey);
+  const networkId = sha256BytesHex(masterBytes);
+  if (input.network.id !== networkId) throw new Error('network.id must be sha256(masterPublicKey)');
+  const fingerprint = input.network.fingerprint ?? controllerNetworkFingerprint(networkId);
+  if (fingerprint !== controllerNetworkFingerprint(networkId)) {
+    throw new Error('network.fingerprint does not match network.id');
+  }
+  if (typeof input.session.id !== 'string' || input.session.id.length === 0) throw new Error('session.id is required');
+  if (base64urlToBytes(input.session.secret).length !== CONTROLLER_PAIRING_SECRET_BYTES) {
+    throw new Error('session.secret must be 32 bytes base64url');
+  }
+  if (!Number.isSafeInteger(input.issuedAt) || input.issuedAt <= 0) throw new Error('issuedAt is invalid');
+  if (!Number.isSafeInteger(input.session.expiresAt)
+    || input.session.expiresAt <= input.issuedAt
+    || input.session.expiresAt - input.issuedAt > CONTROLLER_PAIRING_MAX_TTL_MS) {
+    throw new Error('session.expiresAt is outside the pairing window');
+  }
+  const payload: Omit<ControllerPairingPayload, 'signature'> = {
+    v: 1,
+    type: 'pair',
+    network: {
+      id: networkId,
+      name: normalizeName(input.network.name, 'network.name'),
+      masterPublicKey: input.network.masterPublicKey,
+      fingerprint,
+    },
+    mas: normalizePairingMasRef(input.mas),
+    ...(input.additionalMas !== undefined
+      ? { additionalMas: input.additionalMas.map((entry) => normalizePairingMasRef(entry)) }
+      : {}),
+    session: {
+      id: input.session.id,
+      secret: input.session.secret,
+      expiresAt: input.session.expiresAt,
+    },
+    issuedAt: input.issuedAt,
+    issuer: {
+      deviceId: input.issuer.deviceId,
+      certificateChain: input.issuer.certificateChain.map((certificate) => ({ ...certificate })),
+    },
+  };
+  const signature = await crypto.subtle.sign(
+    { name: 'Ed25519' },
+    input.issuer.privateKey,
+    new Uint8Array(controllerPairingPayloadSigningBytes(payload)),
+  );
+  return { ...payload, signature: Buffer.from(new Uint8Array(signature)).toString('base64') };
+}
+
+export async function verifyControllerPairingPayload(
+  payload: ControllerPairingPayload,
+  masterPublicKey: string,
+  now = Date.now(),
+): Promise<VerifyControllerPairingPayloadResult> {
+  try {
+    if (payload === null || typeof payload !== 'object' || payload.v !== 1 || payload.type !== 'pair') {
+      return { ok: false, reason: 'version' };
+    }
+    if (payload.network === null || typeof payload.network !== 'object'
+      || typeof payload.network.id !== 'string'
+      || typeof payload.network.name !== 'string'
+      || typeof payload.network.masterPublicKey !== 'string'
+      || typeof payload.network.fingerprint !== 'string') {
+      return { ok: false, reason: 'network' };
+    }
+    if (payload.network.masterPublicKey !== masterPublicKey) return { ok: false, reason: 'network' };
+    const masterBytes = base64urlToBytes(masterPublicKey);
+    const networkId = sha256BytesHex(masterBytes);
+    if (payload.network.id !== networkId) return { ok: false, reason: 'network' };
+    if (payload.network.fingerprint !== controllerNetworkFingerprint(networkId)) {
+      return { ok: false, reason: 'network' };
+    }
+    if (payload.network.name !== payload.network.name.normalize('NFC')) return { ok: false, reason: 'name' };
+    normalizePairingMasRef(payload.mas);
+    if (payload.additionalMas !== undefined) {
+      if (!Array.isArray(payload.additionalMas)) return { ok: false, reason: 'mas' };
+      const seen = new Set<string>([payload.mas.id.toLowerCase()]);
+      for (const entry of payload.additionalMas) {
+        const normalized = normalizePairingMasRef(entry);
+        if (seen.has(normalized.id)) return { ok: false, reason: 'mas' };
+        seen.add(normalized.id);
+      }
+    }
+    if (payload.session === null || typeof payload.session !== 'object'
+      || typeof payload.session.id !== 'string'
+      || typeof payload.session.secret !== 'string'
+      || !Number.isSafeInteger(payload.session.expiresAt)) {
+      return { ok: false, reason: 'session' };
+    }
+    if (base64urlToBytes(payload.session.secret).length !== CONTROLLER_PAIRING_SECRET_BYTES) {
+      return { ok: false, reason: 'session' };
+    }
+    if (!Number.isSafeInteger(payload.issuedAt)
+      || payload.session.expiresAt <= payload.issuedAt
+      || payload.session.expiresAt - payload.issuedAt > CONTROLLER_PAIRING_MAX_TTL_MS
+      || payload.issuedAt > now + 60_000
+      || payload.session.expiresAt <= now) {
+      return { ok: false, reason: 'expired' };
+    }
+    const issuer = payload.issuer;
+    if (issuer === null || typeof issuer !== 'object'
+      || typeof issuer.deviceId !== 'string'
+      || !Array.isArray(issuer.certificateChain)
+      || issuer.certificateChain.length === 0) {
+      return { ok: false, reason: 'issuer' };
+    }
+    if (!(await verifyControllerIssuerChain(issuer.certificateChain, masterPublicKey, issuer.deviceId))) {
+      return { ok: false, reason: 'issuer' };
+    }
+    if (typeof payload.signature !== 'string' || payload.signature.length === 0) {
+      return { ok: false, reason: 'signature' };
+    }
+    const leaf = issuer.certificateChain[0]!;
+    const key = await crypto.subtle.importKey(
+      'raw',
+      Buffer.from(leaf.devicePublicKey, 'hex'),
+      { name: 'Ed25519' },
+      false,
+      ['verify'],
+    );
+    const { signature: _signature, ...unsigned } = payload;
+    const ok = await crypto.subtle.verify(
+      { name: 'Ed25519' },
+      key,
+      Buffer.from(payload.signature, 'base64'),
+      new Uint8Array(controllerPairingPayloadSigningBytes(unsigned)),
+    );
+    return ok ? { ok: true, payload } : { ok: false, reason: 'signature' };
+  } catch {
+    return { ok: false, reason: 'shape' };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1154,4 +1431,18 @@ export function controllerRevocationSets(records: readonly ControllerRevokeRecor
     grantIds: new Set(records.map((record) => record.grantId)),
     subjects: new Set(records.map((record) => record.subject)),
   };
+}
+
+/** `device_revoke` records whose subject is an issuer device id (not a controller subject). */
+export function controllerRevokedIssuerDeviceIds(events: readonly PolicyEvent[]): Set<string> {
+  const out = new Set<string>();
+  for (const event of events) {
+    if (event.type !== 'device_revoke') continue;
+    const record = event.data?.deviceRevoke as Record<string, unknown> | undefined;
+    if (record !== undefined && record !== null && typeof record === 'object'
+      && typeof record.subject === 'string' && record.subject.length > 0) {
+      out.add(record.subject);
+    }
+  }
+  return out;
 }

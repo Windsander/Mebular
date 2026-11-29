@@ -1,0 +1,141 @@
+{
+  "schema": "mebular.w05a.mps-smoke.v1",
+  "stage": "pipeline_smoke_not_stage1",
+  "generatedAt": "2026-11-29T12:21:03.800Z",
+  "environment": {
+    "os": "macOS 26.6.2 arm64",
+    "cpu": "Apple M4 Max 16-core",
+    "memoryGiB": 128,
+    "gpu": "Apple M4 Max 40-core, Metal 4",
+    "python": "3.13.9",
+    "torch": "2.13.0",
+    "mps": true,
+    "transformers": "4.57.6",
+    "peft": "0.22.0"
+  },
+  "model": {
+    "id": "Qwen/Qwen2.5-0.5B-Instruct",
+    "path": "/private/var/folders/17/py4_f_x15_98bhrlrjqh_3mc0000gn/T/opencode/mebular-sft/models/Qwen2.5-0.5B-Instruct",
+    "weightsSha256": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+    "weightsBytes": 988097824,
+    "license": "Apache-2.0"
+  },
+  "lora": {
+    "r": 16,
+    "alpha": 32,
+    "dropout": 0.05,
+    "targets": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ]
+  },
+  "data": {
+    "train": {
+      "count": 112,
+      "source": "rule-corpus",
+      "labels": "synthetic/rule-derived"
+    },
+    "eval": {
+      "count": 88,
+      "source": "golden-set",
+      "labels": "public synthetic benchmark"
+    }
+  },
+  "runs": [
+    {
+      "seed": 13,
+      "training": {
+        "epochs": 3,
+        "batchSize": 4,
+        "steps": 84,
+        "trainSeconds": 25.22,
+        "lastLoss": 0.05807575583457947,
+        "firstLoss": 1.2607951164245605
+      },
+      "eval": {
+        "jsonValidRate": 1,
+        "actionAccuracy": 0.9432,
+        "depthAccuracy": 0.8068,
+        "speakDepthAccuracy": 0.6136,
+        "p50Seconds": 0.2344,
+        "p95Seconds": 0.3108
+      },
+      "confusion": {
+        "silent/gist -> silent/gist": 34,
+        "speak/quote -> speak/detail": 10,
+        "speak/detail -> speak/detail": 25,
+        "speak/detail -> defer/gist": 2,
+        "speak/quote -> speak/quote": 1,
+        "speak/gist -> speak/detail": 5,
+        "speak/gist -> defer/gist": 1,
+        "defer/gist -> defer/gist": 8,
+        "silent/gist -> defer/gist": 2
+      },
+      "speakDepth": {
+        "quote -> detail": 10,
+        "detail -> detail": 25,
+        "detail -> gist": 2,
+        "quote -> quote": 1,
+        "gist -> detail": 5,
+        "gist -> gist": 1
+      }
+    },
+    {
+      "seed": 42,
+      "training": {
+        "epochs": 3,
+        "batchSize": 4,
+        "steps": 84,
+        "trainSeconds": 21.129,
+        "lastLoss": 0.0015802548732608557,
+        "firstLoss": 1.2020337581634521
+      },
+      "eval": {
+        "jsonValidRate": 1,
+        "actionAccuracy": 0.9545,
+        "depthAccuracy": 0.8182,
+        "speakDepthAccuracy": 0.6364,
+        "p50Seconds": 0.236,
+        "p95Seconds": 0.2692
+      },
+      "confusion": {
+        "silent/gist -> silent/gist": 36,
+        "speak/quote -> speak/quote": 10,
+        "speak/quote -> speak/detail": 1,
+        "speak/detail -> speak/quote": 11,
+        "speak/detail -> speak/detail": 15,
+        "speak/detail -> defer/gist": 1,
+        "speak/gist -> silent/gist": 3,
+        "speak/gist -> speak/quote": 2,
+        "speak/gist -> speak/detail": 1,
+        "defer/gist -> defer/gist": 8
+      },
+      "speakDepth": {
+        "quote -> quote": 10,
+        "quote -> detail": 1,
+        "detail -> quote": 11,
+        "detail -> detail": 15,
+        "detail -> gist": 1,
+        "gist -> gist": 3,
+        "gist -> quote": 2,
+        "gist -> detail": 1
+      }
+    }
+  ],
+  "conclusion": {
+    "mpsTrainingStack": "validated",
+    "stage1ComputeBlocker": "resolved on this machine",
+    "remainingBlockers": [
+      "2,500+ stratified labels",
+      "500 isolated held-out",
+      "real/shadow traffic >=20% grey",
+      "license/teacher review"
+    ],
+    "qualityClaim": "not Stage-1 quality evidence; small data lacks quote/gist coverage"
+  }
+}

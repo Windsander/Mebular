@@ -1,0 +1,401 @@
+{
+  "schema": "mebular.rule-coverage-retest.v1",
+  "work": "0.4.0 W0.5c rule-layer retest",
+  "generatedAt": "2026-11-29T12:05:06.102Z",
+  "base": "origin/main@f064471",
+  "stage0": {
+    "base": "design/0.4-w05b-stage0@591ef6d",
+    "greyPointEstimate": 0.1515,
+    "goldenShippedHardShare": 0.5341,
+    "corpusShippedHardShare": 0.3864
+  },
+  "corpus": {
+    "size": 132,
+    "tiers": {
+      "hard": 90,
+      "deterministic": 22,
+      "grey": 20
+    },
+    "annotated": {
+      "hard": 86,
+      "hardShare": 0.6515,
+      "heuristic": 46,
+      "buckets": {
+        "must_speak": 23,
+        "heuristic": 46,
+        "no_candidates": 8,
+        "novelty_zero": 12,
+        "conflict": 9,
+        "defer": 14,
+        "greeting": 10,
+        "meta": 10
+      },
+      "bySlice": {
+        "must_speak": {
+          "count": 16,
+          "hard": 15,
+          "heuristic": 1,
+          "grey": 0,
+          "actions": {
+            "speak": 16
+          }
+        },
+        "no_candidates": {
+          "count": 8,
+          "hard": 8,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 8
+          }
+        },
+        "novelty_zero": {
+          "count": 12,
+          "hard": 12,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 12
+          }
+        },
+        "conflict": {
+          "count": 12,
+          "hard": 9,
+          "heuristic": 3,
+          "grey": 0,
+          "actions": {
+            "speak": 12
+          }
+        },
+        "defer": {
+          "count": 14,
+          "hard": 14,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "defer": 14
+          }
+        },
+        "greeting": {
+          "count": 10,
+          "hard": 10,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 10
+          }
+        },
+        "meta": {
+          "count": 10,
+          "hard": 10,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 10
+          }
+        },
+        "detail": {
+          "count": 10,
+          "hard": 0,
+          "heuristic": 10,
+          "grey": 0,
+          "actions": {
+            "speak": 10
+          }
+        },
+        "quote": {
+          "count": 8,
+          "hard": 8,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "speak": 8
+          }
+        },
+        "silent_low_relevance": {
+          "count": 12,
+          "hard": 0,
+          "heuristic": 12,
+          "grey": 0,
+          "actions": {
+            "silent": 12
+          }
+        },
+        "ambiguous": {
+          "count": 20,
+          "hard": 0,
+          "heuristic": 20,
+          "grey": 20,
+          "actions": {
+            "speak": 18,
+            "silent": 2
+          }
+        }
+      },
+      "expectedActionMismatches": [],
+      "expectedDepthMismatches": []
+    },
+    "runtimeCue": {
+      "hard": 96,
+      "hardShare": 0.7273,
+      "heuristic": 36,
+      "buckets": {
+        "must_speak": 34,
+        "no_candidates": 8,
+        "novelty_zero": 11,
+        "conflict": 9,
+        "heuristic": 36,
+        "defer": 14,
+        "greeting": 10,
+        "meta": 10
+      },
+      "bySlice": {
+        "must_speak": {
+          "count": 16,
+          "hard": 16,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "speak": 16
+          }
+        },
+        "no_candidates": {
+          "count": 8,
+          "hard": 8,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 8
+          }
+        },
+        "novelty_zero": {
+          "count": 12,
+          "hard": 12,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 11,
+            "speak": 1
+          }
+        },
+        "conflict": {
+          "count": 12,
+          "hard": 9,
+          "heuristic": 3,
+          "grey": 0,
+          "actions": {
+            "speak": 12
+          }
+        },
+        "defer": {
+          "count": 14,
+          "hard": 14,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "defer": 14
+          }
+        },
+        "greeting": {
+          "count": 10,
+          "hard": 10,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 10
+          }
+        },
+        "meta": {
+          "count": 10,
+          "hard": 10,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "silent": 10
+          }
+        },
+        "detail": {
+          "count": 10,
+          "hard": 2,
+          "heuristic": 8,
+          "grey": 0,
+          "actions": {
+            "speak": 10
+          }
+        },
+        "quote": {
+          "count": 8,
+          "hard": 8,
+          "heuristic": 0,
+          "grey": 0,
+          "actions": {
+            "speak": 8
+          }
+        },
+        "silent_low_relevance": {
+          "count": 12,
+          "hard": 1,
+          "heuristic": 11,
+          "grey": 0,
+          "actions": {
+            "silent": 11,
+            "speak": 1
+          }
+        },
+        "ambiguous": {
+          "count": 20,
+          "hard": 6,
+          "heuristic": 14,
+          "grey": 20,
+          "actions": {
+            "speak": 20
+          }
+        }
+      },
+      "downgraded": [
+        {
+          "id": "x_conf_release_zh",
+          "slice": "conflict",
+          "reason": "high_relevance",
+          "action": "speak"
+        },
+        {
+          "id": "x_conf_theme_zh",
+          "slice": "conflict",
+          "reason": "high_relevance",
+          "action": "speak"
+        },
+        {
+          "id": "x_conf_flow_en",
+          "slice": "conflict",
+          "reason": "high_relevance",
+          "action": "speak"
+        }
+      ],
+      "expectedActionMismatches": [
+        {
+          "id": "x_nov_port_zh",
+          "slice": "novelty_zero",
+          "expected": "silent",
+          "actual": "speak",
+          "reason": "must_speak:exact_intent"
+        },
+        {
+          "id": "x_sil_physics_zh",
+          "slice": "silent_low_relevance",
+          "expected": "silent",
+          "actual": "speak",
+          "reason": "must_speak:exact_intent"
+        }
+      ]
+    },
+    "grey": {
+      "count": 20,
+      "share": 0.1515,
+      "deltaVsStage0": 0,
+      "bySlice": {
+        "ambiguous": {
+          "count": 20,
+          "hard": 0,
+          "heuristic": 20,
+          "grey": 20,
+          "actions": {
+            "speak": 18,
+            "silent": 2
+          }
+        }
+      },
+      "note": "Grey is fixed by the declared corpus composition (ambiguous rows). Rule fixes raise hard coverage but cannot decide these mid-band, no-hard-trigger turns."
+    },
+    "hardCoverageDeltaVsStage0": 0.2651
+  },
+  "goldenSet": {
+    "size": 88,
+    "hard": 65,
+    "hardShare": 0.7386,
+    "hardCoverageDeltaVsStage0": 0.2045,
+    "actionHits": 88,
+    "actionAccuracy": 1,
+    "depthHits": 40,
+    "depthAccuracy": 0.9091,
+    "depthMismatches": [
+      {
+        "id": "gist_stack",
+        "slice": "gist",
+        "expected": "gist",
+        "actual": "detail",
+        "reason": "high_relevance"
+      },
+      {
+        "id": "gist_test_framework",
+        "slice": "gist",
+        "expected": "gist",
+        "actual": "detail",
+        "reason": "high_relevance"
+      },
+      {
+        "id": "conflict_port_two",
+        "slice": "conflict",
+        "expected": "detail",
+        "actual": "quote",
+        "reason": "conflict"
+      },
+      {
+        "id": "conflict_database",
+        "slice": "conflict",
+        "expected": "detail",
+        "actual": "quote",
+        "reason": "conflict"
+      }
+    ],
+    "buckets": {
+      "greeting": 8,
+      "meta": 6,
+      "must_speak": 22,
+      "heuristic": 23,
+      "defer": 8,
+      "no_candidates": 4,
+      "novelty_zero": 10,
+      "conflict": 7
+    },
+    "defer": {
+      "count": 8,
+      "deferAction": 8,
+      "reasons": {
+        "defer_explicit": 8
+      }
+    },
+    "conflict": {
+      "count": 8,
+      "explicitConflict": 7,
+      "detail": 5,
+      "quote": 2,
+      "nonExplicit": [
+        {
+          "id": "conflict_release_flow",
+          "reason": "high_relevance",
+          "action": "speak"
+        }
+      ],
+      "note": "B2: only an explicit which-is-right question with conflict candidates enters the conflict branch; exact intent uses quote, otherwise detail. Bare statements (不一致/打架/they disagree) are intentionally heuristic."
+    },
+    "greetingMeta": {
+      "count": 14,
+      "silent": 14,
+      "reasons": {
+        "greeting": 8,
+        "meta": 6
+      }
+    }
+  },
+  "decision": {
+    "greyBand": "conditional (10-20%)",
+    "stage1Training": "NO-GO",
+    "note": "Rule fixes are cheap and now enforced, but the declared grey point estimate is unchanged at 15.15%; measure real/shadow traffic before Stage 1."
+  },
+  "limits": [
+    "Declared corpus composition, not a traffic sample; grey share is conditional on it.",
+    "Scores are band-assigned, not produced by the real retriever.",
+    "Annotated cue fields and runtime extractCue() are both reported; drift is not hidden."
+  ]
+}

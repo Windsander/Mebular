@@ -31,6 +31,9 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | PR #344, checks running |
 | R1 | review | security: grant/approval/crypto/threat model | read-only | initial No-Go; rev 2 re-review running |
 | R2 | review | protocol/compatibility/schema/vectors | read-only | initial No-Go; rev 2 re-review running |
+| U1 | design review | end-to-end mobile flow audit, step counts, friction | read-only | running |
+| U2 | design review | copy/information architecture | read-only | running |
+| U3 | design review | visual hierarchy/touch/a11y | read-only | running |
 | R3 | review | app/UX: no device concepts, a11y, i18n, offline | read-only | pending |
 | R4 | review | release/CI/signing/store/version | read-only | pending |
 | R5 | review | final acceptance, no-mock audit | read-only | pending |
@@ -50,6 +53,9 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 - M4: `ses_dd863e092ffePhkP96DkvcEi95` (PR #344)
 - R1: `ses_dd866c096ffd4hvniGv7eMq3Kw`
 - R2: `ses_dd866c096ffePPOq1qAshB2686`
+- U1: `ses_dd7e2d779ffemVKbj6m4oqsHUy`
+- U2: `ses_dd7e2a09cffdAVmnkptXoizVKK`
+- U3: `ses_dd7e2a09cffeqITs9Msqacf623`
 - M3 PR: https://github.com/Windsander/Mebular/pull/341 (merged)
 - M2 PR: https://github.com/Windsander/Mebular/pull/342 (merged)
 

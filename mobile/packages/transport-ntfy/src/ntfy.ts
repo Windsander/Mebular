@@ -48,8 +48,10 @@ function normaliseRelay(relay: NtfyRelayConfig): NtfyRelayConfig {
     throw new TransportError('BAD_REQUEST', 'relay topic is required');
   }
   const parsed = new URL(relay.url);
+  if (parsed.protocol === 'wss:') parsed.protocol = 'https:';
+  else if (parsed.protocol === 'ws:') parsed.protocol = 'http:';
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new TransportError('BAD_REQUEST', 'relay url must be http(s)');
+    throw new TransportError('BAD_REQUEST', 'relay url must be http(s) or ws(s)');
   }
   return {
     ...relay,

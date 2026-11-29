@@ -10,10 +10,14 @@ export type {
   ClientTransport,
   InboundContext,
   InboundHandler,
-  Transport as MasTransportContract,
-  TransportHealth as SharedTransportHealth,
+  Transport,
+  TransportHealth,
   TransportHealthState,
   TransportRoute,
+} from '@mebular/mobile-protocol';
+export type {
+  Transport as MasTransportContract,
+  TransportHealth as SharedTransportHealth,
 } from '@mebular/mobile-protocol';
 
 export interface RelayHealth {

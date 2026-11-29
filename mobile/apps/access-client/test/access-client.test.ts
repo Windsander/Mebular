@@ -6,12 +6,14 @@ import test from 'node:test';
 import {
   bytesToBase64,
   bytesToBase64Url,
+  encodePairingPayload,
   canonicalDeviceCertificateData,
   decodeAccessRequestPayload,
   generateEd25519KeyPair,
   generateP256EcdhKeyPair,
   generateP256SignKeyPair,
   hexToBytes,
+  partyIdFromP256SignKey,
   sealEnvelope,
   sha256Hex,
   signEd25519,
@@ -29,11 +31,11 @@ import {
   AccessClientError,
   createAccessRequest,
   decideAccessEnvelope,
-  deriveAccessRequestId,
   installAccessGrant,
   loadPendingRequest,
   masterPublicKeyHex,
   publishAccessRequestEnvelope,
+  readPairingContext,
   resolveJoinHelper,
   savePendingRequest,
   selectFleetJoinHelper,
@@ -49,6 +51,7 @@ interface Fixture {
   pending: PendingAccessRequest;
   granted: AccessGrantedWithApproval;
   networkId: string;
+  masId: string;
   masSign: Awaited<ReturnType<typeof generateP256SignKeyPair>>;
   masEnc: Awaited<ReturnType<typeof generateP256EcdhKeyPair>>;
   masterPublicKey: string;
@@ -59,6 +62,7 @@ async function createPending(topicId = 'abcdefghijklmnopqrstuvwx'): Promise<Pend
     deviceName: 'New Mac',
     platform: 'darwin',
     relayUrl: 'https://ntfy.example',
+    allowedRelayUrls: ['https://ntfy.example'],
     topicId,
     ttlMs: 600_000,
   });
@@ -101,7 +105,7 @@ async function buildFixture(options: {
   };
 
   const granted: AccessGrantedWithApproval = {
-    requestId: await deriveAccessRequestId(pending.request),
+    requestId: pending.request.requestId,
     network: { id: networkId, name: 'Home Network', masterPublicKey },
     namespace: 'tasks',
     identity: { deviceId: pending.deviceId, certificate: leaf, certificateChain: [leaf, root] },
@@ -111,11 +115,12 @@ async function buildFixture(options: {
   };
   const masSign = await generateP256SignKeyPair();
   const masEnc = await generateP256EcdhKeyPair();
-  return { pending, granted, networkId, masSign, masEnc, masterPublicKey };
+  const masId = await partyIdFromP256SignKey(masSign.publicKey);
+  return { pending, granted, networkId, masId, masSign, masEnc, masterPublicKey };
 }
 
-function masParty(signPublicKey: string, encPublicKey: string): PartyRef {
-  return { role: 'mas', id: 'mas-1', signPublicKey, encPublicKey };
+function masParty(id: string, signPublicKey: string, encPublicKey: string): PartyRef {
+  return { role: 'mas', id, signPublicKey, encPublicKey };
 }
 
 function deviceParty(pending: PendingAccessRequest): PartyRef {
@@ -130,7 +135,7 @@ function deviceParty(pending: PendingAccessRequest): PartyRef {
 async function sealGrant(fixture: Fixture, payload: AccessGranted | AccessDenied, kind: 'access.granted' | 'access.denied'): Promise<Envelope> {
   return await sealEnvelope({
     kind,
-    from: masParty(fixture.masSign.publicKey, fixture.masEnc.publicKey),
+    from: masParty(fixture.masId, fixture.masSign.publicKey, fixture.masEnc.publicKey),
     to: deviceParty(fixture.pending),
     networkId: fixture.networkId,
     payload,
@@ -154,7 +159,7 @@ test('access request QR carries a signed Ed25519 request and P-256 response key'
   });
   assert.match(created.uri, /^mebular:\/\/access\?d=/);
   assert.equal(created.pending.relayUrl, 'https://ntfy.example');
-  const decoded = decodeAccessRequestPayload(created.uri);
+  const decoded = await decodeAccessRequestPayload(created.uri);
   assert.equal(decoded.device.id, await sha256Hex(hexToBytes(decoded.device.publicKey)));
   assert.equal(decoded.device.publicKey, created.pending.devicePublicKeyHex);
   assert.equal(decoded.response.publicKey, created.pending.responsePublicKey);
@@ -213,6 +218,15 @@ test('grant verification accepts a valid chain and rejects tampering', async () 
     () => verifyAccessGranted(tamperedChain, fixture.pending, fixture.networkId),
     (error: unknown) => error instanceof AccessClientError && error.code === 'CERT_INVALID',
   );
+
+  const badInviter = {
+    ...fixture.granted,
+    inviter: { deviceId: 'issuer-device', multiaddrs: ['https://evil.example'] },
+  };
+  await assert.rejects(
+    () => verifyAccessGranted(badInviter, fixture.pending, fixture.networkId),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'GRANT_INVALID',
+  );
 });
 
 test('decideAccessEnvelope returns a granted decision with securityApproval intact', async () => {
@@ -239,7 +253,7 @@ test('decideAccessEnvelope returns a granted decision with securityApproval inta
 
 test('decideAccessEnvelope returns deny reasons and ignores wrong recipients', async () => {
   const fixture = await buildFixture();
-  const deniedPayload: AccessDenied = { requestId: fixture.pending.requestId, reason: 'user-denied' };
+  const deniedPayload: AccessDenied = { requestId: fixture.pending.request.requestId, reason: 'user-denied' };
   const envelope = await sealGrant(fixture, deniedPayload, 'access.denied');
   const decision = await decideAccessEnvelope({
     envelope,
@@ -406,6 +420,7 @@ test('H-06: device id is always sha256(device public key)', async () => {
   const created = await createAccessRequest({
     deviceName: 'Derived Device',
     relayUrl: 'https://ntfy.example',
+    allowedRelayUrls: ['https://ntfy.example'],
     topicId: 'abcdefghijklmnopqrstuvwx',
   });
   const expected = await sha256Hex(hexToBytes(created.pending.devicePublicKeyHex));
@@ -416,6 +431,7 @@ test('H-06: device id is always sha256(device public key)', async () => {
       deviceId: 'manual-id',
       deviceName: 'Bad Device',
       relayUrl: 'https://ntfy.example',
+      allowedRelayUrls: ['https://ntfy.example'],
       topicId: 'abcdefghijklmnopqrstuvwx',
     }),
     (error: unknown) => error instanceof AccessClientError && error.code === 'USAGE',
@@ -444,9 +460,27 @@ test('H-05: access relay allowlist, URL normalisation and topic format are enfor
   await assert.rejects(
     () => createAccessRequest({
       deviceName: 'Relay Test',
+      relayUrl: 'http://ntfy.example',
+      allowedRelayUrls: ['http://ntfy.example'],
+      topicId: 'abcdefghijklmnopqrstuvwx',
+    }),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'USAGE',
+  );
+  await assert.rejects(
+    () => createAccessRequest({
+      deviceName: 'Relay Test',
       relayUrl: 'https://ntfy.example',
       allowedRelayUrls: ['https://ntfy.example'],
       topicId: '../path-injection',
+    }),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'USAGE',
+  );
+  await assert.rejects(
+    () => createAccessRequest({
+      deviceName: 'Relay Test',
+      relayUrl: 'https://ntfy.example',
+      allowedRelayUrls: ['https://ntfy.example'],
+      topicId: 'short',
     }),
     (error: unknown) => error instanceof AccessClientError && error.code === 'USAGE',
   );
@@ -456,10 +490,22 @@ test('H-05: access relay allowlist, URL normalisation and topic format are enfor
     relayUrl: 'https://ntfy.example',
     allowedRelayUrls: ['https://ntfy.example'],
     topicId: 'abcdefghijklmnopqrstuvwx',
-    topicToken: 'super-secret-mas-token',
+    topicToken: 'access-topic-token',
   });
-  assert.equal(created.uri.includes('super-secret-mas-token'), false);
-  assert.equal(JSON.stringify(created.pending.request).includes('super-secret-mas-token'), false);
+  assert.equal(created.pending.request.response.topicToken, 'access-topic-token');
+  const decoded = await decodeAccessRequestPayload(created.uri);
+  assert.equal(decoded.response.topicToken, 'access-topic-token');
+  assert.equal(decoded.response.relayUrl.includes('access-topic-token'), false);
+  await assert.rejects(
+    () => createAccessRequest({
+      deviceName: 'Token Test',
+      relayUrl: 'https://ntfy.example',
+      allowedRelayUrls: ['https://ntfy.example'],
+      topicId: 'abcdefghijklmnopqrstuvwx',
+      topicToken: 'short',
+    }),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'USAGE',
+  );
 });
 
 test('H-07: request TTL/nonce and granted requestId are bound to the request', async () => {
@@ -467,6 +513,7 @@ test('H-07: request TTL/nonce and granted requestId are bound to the request', a
     () => createAccessRequest({
       deviceName: 'TTL Test',
       relayUrl: 'https://ntfy.example',
+      allowedRelayUrls: ['https://ntfy.example'],
       topicId: 'abcdefghijklmnopqrstuvwx',
       ttlMs: 11 * 60_000,
     }),
@@ -571,12 +618,84 @@ test('publishAccessRequestEnvelope is topic-scoped and rejects other kinds', asy
     ...(await sealGrant(fixture, fixture.granted, 'access.granted')),
     kind: 'access.request' as const,
   };
-  await publishAccessRequestEnvelope(transport, 'device-topic', requestEnvelope);
+  await publishAccessRequestEnvelope(transport, 'device-topic-0001', requestEnvelope);
   assert.equal(published.length, 1);
-  assert.equal(published[0]!.topicId, 'device-topic');
+  assert.equal(published[0]!.topicId, 'device-topic-0001');
   assert.equal(published[0]!.id, requestEnvelope.id);
   await assert.rejects(
-    () => publishAccessRequestEnvelope(transport, 'device-topic', { ...requestEnvelope, kind: 'task.submit' }),
+    () => publishAccessRequestEnvelope(transport, 'device-topic-0001', { ...requestEnvelope, kind: 'task.submit' }),
     (error: unknown) => error instanceof AccessClientError && error.code === 'USAGE',
   );
+});
+
+test('access client parses PairingPayload additionalMas/topicToken for network hints', async () => {
+  const master = await generateEd25519KeyPair();
+  const networkId = await sha256Hex(hexToBytes(master.publicKey));
+  const masSign = await generateP256SignKeyPair();
+  const masEnc = await generateP256EcdhKeyPair();
+  const extraSign = await generateP256SignKeyPair();
+  const extraEnc = await generateP256EcdhKeyPair();
+  const now = Date.now();
+  const payload = {
+    v: 1 as const,
+    type: 'pair' as const,
+    network: {
+      id: networkId,
+      name: 'Home Network',
+      masterPublicKey: bytesToBase64Url(hexToBytes(master.publicKey)),
+      fingerprint: networkId.slice(0, 32).match(/.{4}/g)!.join('-'),
+    },
+    mas: {
+      id: await partyIdFromP256SignKey(masSign.publicKey),
+      signPublicKey: masSign.publicKey,
+      encPublicKey: masEnc.publicKey,
+      relayUrls: ['https://ntfy.example'],
+      topicId: 'abcdefghijklmnopqrstuvwx',
+      topicToken: 'main-topic-token',
+    },
+    additionalMas: [{
+      id: await partyIdFromP256SignKey(extraSign.publicKey),
+      signPublicKey: extraSign.publicKey,
+      encPublicKey: extraEnc.publicKey,
+      relayUrls: ['https://relay2.example'],
+      topicId: 'zyxwvutsrqponmlkjihgfedc',
+      topicToken: 'extra-topic-token',
+    }],
+    session: {
+      id: uuidv4(),
+      secret: bytesToBase64Url(hexToBytes('a'.repeat(64))),
+      expiresAt: now + 60_000,
+    },
+    issuedAt: now,
+  };
+  const uri = encodePairingPayload(payload);
+  const context = await readPairingContext(uri, now);
+  assert.deepEqual(context.networkHint, { id: networkId, name: 'Home Network' });
+  assert.deepEqual(context.relayUrls.sort(), ['https://ntfy.example', 'https://relay2.example']);
+  assert.deepEqual(context.topicTokens.map((entry) => entry.token).sort(), ['extra-topic-token', 'main-topic-token']);
+  assert.equal(context.payload.additionalMas?.length, 1);
+});
+
+test('install reuses a fleet helper module when present', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mebular-access-fleet-'));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const fixture = await buildFixture();
+  const inputs: Array<Record<string, unknown>> = [];
+  const result = await installAccessGrant({
+    dir,
+    pending: fixture.pending,
+    granted: fixture.granted,
+    networkId: fixture.networkId,
+    fleetModule: {
+      joinWithIssuedCertificate: async (input: Record<string, unknown>) => {
+        inputs.push(input);
+        return { device: input.device, alreadyJoined: false };
+      },
+    },
+  });
+  assert.equal(result.joinHelper, 'fleet');
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0]!.masterPublicKey, masterPublicKeyHex(fixture.masterPublicKey));
+  assert.equal(inputs[0]!.devicePrivateKeyPkcs8, fixture.pending.devicePrivateKeyPkcs8);
+  assert.equal(inputs[0]!.inviterDeviceId, 'issuer-device');
 });

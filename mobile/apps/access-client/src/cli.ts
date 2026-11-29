@@ -29,6 +29,7 @@ import {
 } from './session.js';
 import { installAccessGrant } from './install.js';
 import { deviceFingerprint } from './keys.js';
+import { readPairingContext } from './pairing.js';
 import { renderQr } from './qr.js';
 import type {
   DeclareSubscription,
@@ -46,6 +47,7 @@ const OPTIONS = {
   'topic-token': { type: 'string' },
   'network-id': { type: 'string', multiple: true },
   'network-name': { type: 'string' },
+  pairing: { type: 'string' },
   ttl: { type: 'string' },
   force: { type: 'boolean', default: false },
   json: { type: 'boolean', default: false },
@@ -67,6 +69,7 @@ interface CliValues {
   'topic-token'?: string;
   'network-id'?: string[];
   'network-name'?: string;
+  pairing?: string;
   ttl?: string;
   force?: boolean;
   json?: boolean;
@@ -90,11 +93,12 @@ function usage(): string {
     '',
     'Options:',
     '  --dir <home>             Mebular home (default $MEBULAR_HOME or ~/.mebular)',
-    '  --device <id>            device id (default device-<hostname>)',
+    '  --device <name>          legacy display-name alias (device id is derived)',
     '  --name <name>            display name (default hostname)',
     '  --relay <url>            ntfy relay (default https://ntfy.sh)',
     '  --network-id <hex>       network id for access.granted KDF (repeatable)',
     '  --network-name <name>    optional network hint',
+    '  --pairing <uri>          read network hint from a mebular://pair QR',
     '  --ttl <seconds>          request TTL (default 600)',
     '  --force                  replace an existing pending request',
     '  --grant <file>           install from a captured access.granted envelope',
@@ -110,11 +114,6 @@ function usage(): string {
 
 function defaultDir(): string {
   return process.env.MEBULAR_HOME ?? join(homedir(), '.mebular');
-}
-
-function defaultDeviceId(): string {
-  const host = hostname().toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '');
-  return `device-${host.length > 0 ? host : 'local'}`;
 }
 
 function parseSeconds(value: string | undefined, fallback: number, name: string): number {
@@ -185,6 +184,7 @@ async function readGrantEnvelope(path: string): Promise<Envelope> {
 async function printPendingHuman(dir: string, pending: PendingAccessRequest, qr: boolean): Promise<void> {
   const described = await describeRequest(pending.request);
   process.stdout.write(`Access request for ${pending.deviceName} (${pending.deviceId})\n`);
+  process.stdout.write(`request: ${pending.requestId}\n`);
   process.stdout.write(`relay: ${pending.relayUrl}\n`);
   process.stdout.write(`topic: ${pending.topicId}\n`);
   process.stdout.write(`expires: ${new Date(pending.expiresAt).toISOString()}\n`);
@@ -207,10 +207,17 @@ async function commandRequest(values: CliValues): Promise<number> {
   const relay = values.relay ?? process.env.MEBULAR_ACCESS_RELAY ?? allowedRelays()[0] ?? 'https://ntfy.sh';
   const ttlMs = parseSeconds(values.ttl, 600, '--ttl') * 1000;
   const ids = networkIds(values);
-  const networkHint = ids.length > 0 || values['network-name'] !== undefined
+  const pairingHint = values.pairing !== undefined
+    ? (await readPairingContext(values.pairing)).networkHint
+    : undefined;
+  const networkHint = ids.length > 0 || values['network-name'] !== undefined || pairingHint !== undefined
     ? {
-      ...(ids[0] !== undefined ? { id: ids[0] } : {}),
-      ...(values['network-name'] !== undefined ? { name: values['network-name'] } : {}),
+      ...(ids[0] !== undefined ? { id: ids[0] } : pairingHint !== undefined ? { id: pairingHint.id } : {}),
+      ...(values['network-name'] !== undefined
+        ? { name: values['network-name'] }
+        : pairingHint !== undefined
+          ? { name: pairingHint.name }
+          : {}),
     }
     : undefined;
   assertRelayAllowed(relay, allowedRelays());
@@ -252,6 +259,7 @@ async function safePendingSummary(dir: string, pending: PendingAccessRequest): P
   const described = await describeRequest(pending.request);
   return {
     uri: pending.uri,
+    requestId: pending.requestId,
     deviceId: pending.deviceId,
     deviceName: pending.deviceName,
     topicId: pending.topicId,

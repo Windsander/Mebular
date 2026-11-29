@@ -31,6 +31,8 @@ export interface NtfyRelaySubscriberOptions {
 /** Build the HTTP endpoint for a relay topic. Path prefixes on the relay are preserved. */
 export function relayHttpUrl(relay: NtfyRelayConfig, suffix = ''): URL {
   const base = new URL(relay.url);
+  if (base.protocol === 'wss:') base.protocol = 'https:';
+  else if (base.protocol === 'ws:') base.protocol = 'http:';
   const prefix = base.pathname.replace(/\/+$/, '');
   base.pathname = `${prefix}/${encodeURIComponent(relay.topic)}${suffix}`;
   base.search = '';

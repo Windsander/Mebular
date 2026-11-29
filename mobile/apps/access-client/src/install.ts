@@ -361,6 +361,14 @@ export async function installAccessGrant(
     ...(options.fleetSpecifier !== undefined ? { fleetSpecifier: options.fleetSpecifier } : {}),
   });
   const joinHelper = resolved.helper;
+  if (resolved.source !== 'local-fallback'
+    && options.storagePath !== undefined
+    && options.storagePath !== join(options.dir, 'store.jsonl')) {
+    throw new AccessClientError(
+      'USAGE',
+      'custom storagePath is only supported by the local fallback; the fleet helper uses <dir>/store.jsonl',
+    );
+  }
 
   const joined = await joinHelper({
     dir: options.dir,

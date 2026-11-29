@@ -81,7 +81,7 @@ export async function deviceFingerprint(devicePublicKeyHex: string): Promise<str
 
 /** Display form of a network id (already 64 hex chars). */
 export function networkFingerprint(networkId: string): string {
-  return networkId.match(/.{1,4}/g)?.join('-') ?? networkId;
+  return networkId.slice(0, 32).match(/.{1,4}/g)?.join('-') ?? networkId;
 }
 
 export function bytesToStandardBase64(bytes: Uint8Array): string {

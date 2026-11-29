@@ -4,15 +4,15 @@
 import {
   ACCESS_URI_PREFIX,
   assertAccessFresh,
-  base64UrlToBytes,
   bytesToBase64Url,
   canonicalBytes,
-  canonicalJson,
+  deviceIdFromPublicKey,
   encodeAccessRequestPayload,
-  hexToBytes,
-  sha256Hex,
   signEd25519,
-  verifyAccessRequestSignature,
+  uuidv4,
+  validateAccessRequestPayload,
+  validateRelayUrl,
+  validateTopicId,
   type AccessRequestPayload,
 } from '@mebular/mobile-protocol';
 import {
@@ -30,16 +30,21 @@ function normaliseRelay(value: string, allowedRelayUrls?: string[]): string {
   try {
     url = new URL(value);
   } catch {
-    throw new AccessClientError('USAGE', 'relayUrl must be a valid http(s) URL');
+    throw new AccessClientError('USAGE', 'relayUrl must be a valid URL');
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new AccessClientError('USAGE', 'relayUrl must be http(s)');
+  if (url.protocol !== 'https:' && url.protocol !== 'wss:') {
+    throw new AccessClientError('USAGE', 'relayUrl must use https or wss');
   }
   if (url.username.length > 0 || url.password.length > 0) {
     throw new AccessClientError('USAGE', 'relayUrl must not embed credentials');
   }
   if (url.search.length > 0 || url.hash.length > 0) {
     throw new AccessClientError('USAGE', 'relayUrl must not contain a query or fragment');
+  }
+  try {
+    validateRelayUrl(value, 'relayUrl');
+  } catch (error) {
+    throw new AccessClientError('USAGE', (error as Error).message);
   }
   const normalised = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
   if (allowedRelayUrls !== undefined) {
@@ -55,8 +60,10 @@ function normaliseRelay(value: string, allowedRelayUrls?: string[]): string {
 }
 
 export function assertAccessTopicId(topicId: string): void {
-  if (typeof topicId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(topicId)) {
-    throw new AccessClientError('USAGE', 'topicId must be 8-64 URL-safe characters');
+  try {
+    validateTopicId(topicId, 'topicId');
+  } catch (error) {
+    throw new AccessClientError('USAGE', (error as Error).message);
   }
 }
 
@@ -64,56 +71,15 @@ export function assertRelayAllowed(relayUrl: string, allowedRelayUrls: string[])
   normaliseRelay(relayUrl, allowedRelayUrls);
 }
 
-/**
- * Deterministic UUID-v4-shaped request id derived from the request nonce and
- * device public key. This is the binding H-07 requires: the MAS must key its
- * pending access record with the same value and echo it in access.granted.
- */
-export async function deriveAccessRequestId(request: Pick<AccessRequestPayload, 'nonce' | 'device'>): Promise<string> {
-  const digest = await sha256Hex(canonicalBytes({
-    devicePublicKey: request.device.publicKey,
-    nonce: request.nonce,
-  }));
-  const chars = digest.slice(0, 32).split('');
-  chars[12] = '4';
-  chars[16] = ((Number.parseInt(chars[16]!, 16) & 0x3) | 0x8).toString(16);
-  const hex = chars.join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-/** Reject QR relays/topics with path injection, SSRF shapes or unbounded TTL. */
-export function validateAccessRequestShape(request: AccessRequestPayload, now = Date.now()): void {
-  assertRequestFreshness(request, now);
-  assertAccessTopicId(request.response.topicId);
-  if (normaliseRelay(request.response.relayUrl) !== request.response.relayUrl) {
-    throw new AccessClientError('STATE_INVALID', 'response.relayUrl must be normalized');
+/** Validate a decoded QR without treating an expired request as malformed. */
+export async function validateAccessRequestShape(request: AccessRequestPayload): Promise<void> {
+  try {
+    await validateAccessRequestPayload(request, request.issuedAt + 1);
+  } catch (error) {
+    throw new AccessClientError('STATE_INVALID', error instanceof Error ? error.message : 'invalid access request');
   }
-  if (!/^[0-9a-f]{64}$/i.test(request.device.publicKey)) {
-    throw new AccessClientError('STATE_INVALID', 'device public key must be 32-byte hex');
-  }
-  const responseKey = base64UrlToBytes(request.response.publicKey);
-  if (responseKey.length !== 65 || responseKey[0] !== 4) {
-    throw new AccessClientError('STATE_INVALID', 'response public key must be uncompressed P-256');
-  }
-  if (typeof request.device.name !== 'string' || request.device.name.trim().length === 0) {
-    throw new AccessClientError('STATE_INVALID', 'device name is required');
-  }
-  canonicalJson(request);
-}
-
-function assertRequestFreshness(request: AccessRequestPayload, now = Date.now()): void {
-  if (!Number.isSafeInteger(request.issuedAt) || !Number.isSafeInteger(request.expiresAt)) {
-    throw new AccessClientError('STATE_INVALID', 'request timestamps are invalid');
-  }
-  const ttl = request.expiresAt - request.issuedAt;
-  if (ttl <= 0 || ttl > 10 * 60_000) {
-    throw new AccessClientError('STATE_INVALID', 'request TTL must be within 10 minutes');
-  }
-  if (request.issuedAt > now + 60_000) {
+  if (request.issuedAt > Date.now() + 60_000) {
     throw new AccessClientError('STATE_INVALID', 'request issuedAt is in the future');
-  }
-  if (base64UrlToBytes(request.nonce).length !== 16) {
-    throw new AccessClientError('STATE_INVALID', 'request nonce must be 16 bytes');
   }
 }
 
@@ -132,7 +98,11 @@ export async function createAccessRequest(options: CreateAccessRequestOptions): 
     throw new AccessClientError('USAGE', 'deviceName is required');
   }
   assertNetworkHint(options.networkHint);
-  const relayUrl = normaliseRelay(options.relayUrl, options.allowedRelayUrls);
+  const allowlist = options.allowedRelayUrls
+    ?? (process.env.MEBULAR_ACCESS_RELAYS !== undefined
+      ? process.env.MEBULAR_ACCESS_RELAYS.split(',').map((value) => value.trim()).filter((value) => value.length > 0)
+      : ['https://ntfy.sh']);
+  const relayUrl = normaliseRelay(options.relayUrl, allowlist);
   const now = options.now ?? Date.now();
   const ttlMs = options.ttlMs ?? 10 * 60_000;
   if (!Number.isInteger(ttlMs) || ttlMs <= 0 || ttlMs > 10 * 60_000) {
@@ -140,15 +110,20 @@ export async function createAccessRequest(options: CreateAccessRequestOptions): 
   }
   const topicId = options.topicId ?? randomTopicId();
   assertAccessTopicId(topicId);
+  if (options.topicToken !== undefined && (options.topicToken.length < 8 || options.topicToken.length > 512)) {
+    throw new AccessClientError('USAGE', 'topicToken must be 8-512 characters');
+  }
 
   const keys: AccessClientKeys = await generateAccessClientKeys();
-  const deviceId = await sha256Hex(hexToBytes(keys.devicePublicKeyHex));
+  const deviceId = await deviceIdFromPublicKey(keys.devicePublicKeyHex);
   if (options.deviceId !== undefined && options.deviceId !== deviceId) {
     throw new AccessClientError('USAGE', 'deviceId must equal sha256(device public key)');
   }
+  const requestId = uuidv4();
   const unsigned = {
     v: 1 as const,
     type: 'access' as const,
+    requestId,
     device: {
       id: deviceId,
       publicKey: keys.devicePublicKeyHex,
@@ -159,6 +134,7 @@ export async function createAccessRequest(options: CreateAccessRequestOptions): 
       publicKey: keys.responsePublicKey,
       relayUrl,
       topicId,
+      ...(options.topicToken !== undefined ? { topicToken: options.topicToken } : {}),
     },
     ...(options.networkHint !== undefined
       ? {
@@ -176,12 +152,12 @@ export async function createAccessRequest(options: CreateAccessRequestOptions): 
   const privateKey = await importDevicePrivateKey(keys.devicePrivateKeyPkcs8);
   const signature = bytesToBase64Url(await signEd25519(privateKey, canonicalBytes(unsigned)));
   const request: AccessRequestPayload = { ...unsigned, signature };
+  await validateAccessRequestShape(request);
   const uri = encodeAccessRequestPayload(request);
-  const requestId = await deriveAccessRequestId(request);
 
   const pending: PendingAccessRequest = {
     v: 1,
-    requestId,
+    requestId: request.requestId,
     deviceId,
     deviceName: options.deviceName,
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
@@ -208,14 +184,9 @@ export async function verifyPendingRequest(pending: PendingAccessRequest): Promi
   if (request === null || typeof request !== 'object' || request.v !== 1 || request.type !== 'access') {
     throw new AccessClientError('STATE_INVALID', 'pending request payload is invalid');
   }
-  validateAccessRequestShape(request);
-  const derivedDeviceId = await sha256Hex(hexToBytes(request.device.publicKey));
-  if (request.device.id !== derivedDeviceId) {
-    throw new AccessClientError('STATE_INVALID', 'device id must equal sha256(device public key)');
-  }
-  const derivedRequestId = await deriveAccessRequestId(request);
-  if (pending.requestId !== derivedRequestId) {
-    throw new AccessClientError('STATE_INVALID', 'request id does not bind this nonce/device key');
+  await validateAccessRequestShape(request);
+  if (pending.requestId !== request.requestId) {
+    throw new AccessClientError('STATE_INVALID', 'request id does not match the pending request');
   }
   if (request.device.id !== pending.deviceId) throw new AccessClientError('STATE_INVALID', 'device id mismatch');
   if (request.device.publicKey !== pending.devicePublicKeyHex) {
@@ -227,11 +198,14 @@ export async function verifyPendingRequest(pending: PendingAccessRequest): Promi
   if (request.response.topicId !== pending.topicId || request.response.relayUrl !== pending.relayUrl) {
     throw new AccessClientError('STATE_INVALID', 'response channel mismatch');
   }
+  if (request.response.topicToken !== pending.topicToken) {
+    throw new AccessClientError('STATE_INVALID', 'response topic token mismatch');
+  }
   if (pending.expiresAt !== request.expiresAt) {
     throw new AccessClientError('STATE_INVALID', 'pending expiry does not match request');
   }
-  if (!(await verifyAccessRequestSignature(request))) {
-    throw new AccessClientError('STATE_INVALID', 'access request signature invalid');
+  if (pending.createdAt !== request.issuedAt) {
+    throw new AccessClientError('STATE_INVALID', 'pending createdAt does not match request');
   }
   if (pending.uri !== encodeAccessRequestPayload(request)) {
     throw new AccessClientError('STATE_INVALID', 'QR payload does not match request');
@@ -239,6 +213,7 @@ export async function verifyPendingRequest(pending: PendingAccessRequest): Promi
 }
 
 export async function describeRequest(request: AccessRequestPayload): Promise<{
+  requestId: string;
   deviceFingerprint: string;
   expiresAt: number;
   topicId: string;
@@ -251,6 +226,7 @@ export async function describeRequest(request: AccessRequestPayload): Promise<{
     // Callers may need a description of an expired request.
   }
   return {
+    requestId: request.requestId,
     deviceFingerprint: await deviceFingerprint(request.device.publicKey),
     expiresAt: request.expiresAt,
     topicId: request.response.topicId,

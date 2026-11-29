@@ -44,8 +44,10 @@ export interface MasTransportOptions {
 
 function normaliseBase(relay: MasTransportOptions['relays'][number]): NtfyRelayConfig {
   const url = new URL(relay.url);
+  if (url.protocol === 'wss:') url.protocol = 'https:';
+  else if (url.protocol === 'ws:') url.protocol = 'http:';
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new TransportError('BAD_REQUEST', 'relay url must be http(s)');
+    throw new TransportError('BAD_REQUEST', 'relay url must be http(s) or ws(s)');
   }
   return {
     ...relay,
@@ -58,7 +60,7 @@ function routeTopic(route: TransportRoute): string {
   if (route === null || typeof route !== 'object') {
     throw new TransportError('BAD_REQUEST', 'publish route is required');
   }
-  if (typeof route.topicId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(route.topicId)) {
+  if (typeof route.topicId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(route.topicId)) {
     throw new TransportError('BAD_REQUEST', 'publish route.topicId is invalid');
   }
   return route.topicId;
@@ -123,8 +125,8 @@ export class NtfyMasTransport implements MasTransportContract {
     if (this.stopped) throw new TransportError('CLOSED', 'transport is stopped');
     const topicId = routeTopic(route);
     const options = {
-      ...(this.options.defaultTtlSeconds !== undefined ? { ttlSeconds: this.options.defaultTtlSeconds } : {}),
-      ...(this.options.defaultPriority !== undefined ? { priority: this.options.defaultPriority } : {}),
+      ttlSeconds: this.options.defaultTtlSeconds ?? 600,
+      priority: this.options.defaultPriority ?? 4,
     };
     const selected = this.select(route);
     if (selected.length === 0) {
@@ -135,6 +137,7 @@ export class NtfyMasTransport implements MasTransportContract {
     try {
       await client.publish(envelope, options);
       this.lastSuccessAt = (this.options.now ?? (() => Date.now()))();
+      this.lastErrorCode = undefined;
     } catch (error) {
       this.lastErrorCode = error instanceof TransportError ? error.code : 'INTERNAL';
       throw error;
@@ -181,7 +184,10 @@ export class NtfyMasTransport implements MasTransportContract {
     }
     let relayUrl: string;
     try {
-      relayUrl = new URL(route.relayUrl).toString().replace(/\/+$/, '');
+      const routeRelay = new URL(route.relayUrl);
+      if (routeRelay.protocol === 'wss:') routeRelay.protocol = 'https:';
+      else if (routeRelay.protocol === 'ws:') routeRelay.protocol = 'http:';
+      relayUrl = routeRelay.toString().replace(/\/+$/, '');
     } catch {
       throw new TransportError('BAD_REQUEST', 'route.relayUrl is invalid');
     }

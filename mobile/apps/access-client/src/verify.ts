@@ -5,12 +5,12 @@
 import {
   base64UrlToBytes,
   bytesToHex,
-  hexToBytes,
+  deviceIdFromPublicKey,
+  networkFingerprint,
   sha256Hex,
   verifyDeviceCertificateChain,
   type DeviceCertificate,
 } from '@mebular/mobile-protocol';
-import { deriveAccessRequestId } from './request.js';
 import type {
   AccessGrantedWithApproval,
   PendingAccessRequest,
@@ -96,17 +96,19 @@ export async function verifyAccessGranted(
   if (typeof granted.namespace !== 'string' || granted.namespace.trim().length === 0) {
     throw new AccessClientError('GRANT_INVALID', 'grant namespace is required');
   }
+  if (granted.namespace.length > 128 || /[\u0000-\u001f]/.test(granted.namespace)) {
+    throw new AccessClientError('GRANT_INVALID', 'grant namespace is invalid');
+  }
   if (typeof granted.requestId !== 'string' || granted.requestId.length === 0) {
     throw new AccessClientError('GRANT_INVALID', 'grant requestId is required');
   }
-  const expectedRequestId = await deriveAccessRequestId(pending.request);
-  if (granted.requestId !== expectedRequestId) {
+  if (granted.requestId !== pending.request.requestId) {
     throw new AccessClientError('GRANT_INVALID', 'grant requestId does not bind this access request');
   }
   if (granted.identity === null || typeof granted.identity !== 'object') {
     throw new AccessClientError('GRANT_INVALID', 'grant identity is missing');
   }
-  const expectedDeviceId = await sha256Hex(hexToBytes(pending.devicePublicKeyHex));
+  const expectedDeviceId = await deviceIdFromPublicKey(pending.devicePublicKeyHex);
   if (granted.identity.deviceId !== pending.deviceId || expectedDeviceId !== pending.deviceId) {
     throw new AccessClientError('GRANT_INVALID', 'grant identity device id does not hash the device key');
   }
@@ -126,7 +128,18 @@ export async function verifyAccessGranted(
   if (!sameCertificate(granted.identity.certificate, leaf)) {
     throw new AccessClientError('CERT_INVALID', 'certificate does not match the chain leaf');
   }
+  if (granted.inviter === null || typeof granted.inviter !== 'object' || typeof granted.inviter.deviceId !== 'string') {
+    throw new AccessClientError('GRANT_INVALID', 'grant inviter is missing');
+  }
+  if (!Array.isArray(granted.inviter.multiaddrs) || granted.inviter.multiaddrs.length > 16) {
+    throw new AccessClientError('GRANT_INVALID', 'grant inviter multiaddrs are invalid');
+  }
+  for (const address of granted.inviter.multiaddrs) {
+    if (typeof address !== 'string' || address.length > 512 || !/^\/(ip4|ip6|dns4|dns6|dns)\/[^\s]+$/.test(address) || address.includes('://')) {
+      throw new AccessClientError('GRANT_INVALID', 'grant inviter multiaddr is invalid');
+    }
+  }
   assertSecurityApproval((granted as { securityApproval?: unknown }).securityApproval);
-  const fingerprint = granted.network.id.match(/.{1,4}/g)?.join('-') ?? granted.network.id;
+  const fingerprint = networkFingerprint(granted.network.id);
   return { masterPublicKeyHex: masterHex, fingerprint };
 }

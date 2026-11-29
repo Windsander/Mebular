@@ -73,16 +73,16 @@ test('ClientTransport adapter publishes/subscribes per topic with the configured
 });
 
 test('MAS adapter subscribes to its inbox and publishes to configured device topics', async (t) => {
-  const relayA = await startNtfyTestRelay({ tokensByTopic: { 'mas-inbox': 'inbox-token-a' } });
-  const relayB = await startNtfyTestRelay({ tokensByTopic: { 'mas-inbox': 'inbox-token-b', 'only-b-topic': 'device-token-b' } });
+  const relayA = await startNtfyTestRelay({ tokensByTopic: { 'mas-inbox-topic-1': 'inbox-token-a' } });
+  const relayB = await startNtfyTestRelay({ tokensByTopic: { 'mas-inbox-topic-1': 'inbox-token-b', 'only-b-topic-0001': 'device-token-b' } });
   const logs: string[] = [];
   const mas = createMasTransport({
     relays: [
       { url: relayA.url, token: 'inbox-token-a', subscribeMode: 'websocket' },
       { url: relayB.url, token: 'inbox-token-b', subscribeMode: 'websocket' },
     ],
-    inboxTopic: 'mas-inbox',
-    topicToken: (topicId, relayUrl) => topicId === 'only-b-topic' && relayUrl === relayB.url ? 'device-token-b' : undefined,
+    inboxTopic: 'mas-inbox-topic-1',
+    topicToken: (topicId, relayUrl) => topicId === 'only-b-topic-0001' && relayUrl === relayB.url ? 'device-token-b' : undefined,
     logger: (event) => logs.push(JSON.stringify(event)),
   });
   const inbound: Array<{ id: string; topic: string; sameTransport: boolean }> = [];
@@ -104,32 +104,32 @@ test('MAS adapter subscribes to its inbox and publishes to configured device top
   const inboxMessage = envelope();
   const publisher = new NtfyTopicTransport({
     relays: [
-      { url: relayA.url, topic: 'mas-inbox', token: 'inbox-token-a' },
-      { url: relayB.url, topic: 'mas-inbox', token: 'inbox-token-b' },
+      { url: relayA.url, topic: 'mas-inbox-topic-1', token: 'inbox-token-a' },
+      { url: relayB.url, topic: 'mas-inbox-topic-1', token: 'inbox-token-b' },
     ],
   });
   t.after(async () => publisher.close());
   await publisher.publish(inboxMessage);
   await waitFor(() => inbound.length === 1);
-  assert.deepEqual(inbound[0], { id: inboxMessage.id, topic: 'mas-inbox', sameTransport: true });
+  assert.deepEqual(inbound[0], { id: inboxMessage.id, topic: 'mas-inbox-topic-1', sameTransport: true });
 
   const deviceMessage = envelope(uuidv4(), 'device-1');
-  await mas.publish(deviceMessage, { topicId: 'device-topic' });
-  await waitFor(() => relayA.messages.some((message) => message.topic === 'device-topic'));
-  await waitFor(() => relayB.messages.some((message) => message.topic === 'device-topic'));
+  await mas.publish(deviceMessage, { topicId: 'device-topic-0001' });
+  await waitFor(() => relayA.messages.some((message) => message.topic === 'device-topic-0001'));
+  await waitFor(() => relayB.messages.some((message) => message.topic === 'device-topic-0001'));
   assert.deepEqual(
-    JSON.parse(relayA.messages.find((message) => message.topic === 'device-topic')!.body),
+    JSON.parse(relayA.messages.find((message) => message.topic === 'device-topic-0001')!.body),
     deviceMessage,
   );
-  assert.equal(relayA.messages.find((message) => message.topic === 'device-topic')!.headers.authorization, undefined);
-  assert.equal(relayB.messages.find((message) => message.topic === 'device-topic')!.headers.authorization, undefined);
+  assert.equal(relayA.messages.find((message) => message.topic === 'device-topic-0001')!.headers.authorization, undefined);
+  assert.equal(relayB.messages.find((message) => message.topic === 'device-topic-0001')!.headers.authorization, undefined);
 
   const onlyB = envelope(uuidv4(), 'device-2');
-  await mas.publish(onlyB, { relayUrl: relayB.url, topicId: 'only-b-topic' });
-  await waitFor(() => relayB.messages.some((message) => message.topic === 'only-b-topic'));
-  assert.equal(relayA.messages.some((message) => message.topic === 'only-b-topic'), false);
+  await mas.publish(onlyB, { relayUrl: relayB.url, topicId: 'only-b-topic-0001' });
+  await waitFor(() => relayB.messages.some((message) => message.topic === 'only-b-topic-0001'));
+  assert.equal(relayA.messages.some((message) => message.topic === 'only-b-topic-0001'), false);
   assert.equal(
-    relayB.messages.find((message) => message.topic === 'only-b-topic')!.headers.authorization,
+    relayB.messages.find((message) => message.topic === 'only-b-topic-0001')!.headers.authorization,
     'Bearer device-token-b',
   );
 
@@ -144,7 +144,7 @@ test('MAS adapter rejects arbitrary QR relay URLs and path-injected topics (SSRF
   const relay = await startNtfyTestRelay({ token: 'inbox-token' });
   const mas = createMasTransport({
     relays: [{ url: relay.url, token: 'inbox-token' }],
-    inboxTopic: 'mas-inbox',
+    inboxTopic: 'mas-inbox-topic-1',
   });
   await mas.start(async () => undefined);
   t.after(async () => {
@@ -152,11 +152,11 @@ test('MAS adapter rejects arbitrary QR relay URLs and path-injected topics (SSRF
     await relay.close();
   });
   await assert.rejects(
-    () => mas.publish(envelope(), { relayUrl: 'https://evil.example', topicId: 'device-topic' }),
+    () => mas.publish(envelope(), { relayUrl: 'https://evil.example', topicId: 'device-topic-0001' }),
     (error: unknown) => error instanceof TransportError && error.code === 'BAD_REQUEST',
   );
   await assert.rejects(
-    () => mas.publish(envelope(), { relayUrl: `${relay.url}/?next=https://evil.example`, topicId: 'device-topic' }),
+    () => mas.publish(envelope(), { relayUrl: `${relay.url}/?next=https://evil.example`, topicId: 'device-topic-0001' }),
     (error: unknown) => error instanceof TransportError && error.code === 'BAD_REQUEST',
   );
   await assert.rejects(

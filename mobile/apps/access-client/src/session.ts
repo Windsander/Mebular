@@ -6,6 +6,7 @@ import {
   type AccessDenied,
   type ClientTransport,
   type Envelope,
+  type PartyRef,
 } from '@mebular/mobile-protocol';
 import {
   NtfyClientTransport,
@@ -58,14 +59,18 @@ async function tryOpen(
   now: () => number,
 ): Promise<{ networkId: string; payload: unknown } | null> {
   if (envelope.from.role !== 'mas') return null;
-  if (envelope.to.id !== pending.deviceId) return null;
-  if (envelope.to.encPublicKey !== pending.responsePublicKey) return null;
+  const recipientParty: PartyRef = {
+    role: 'device',
+    id: pending.deviceId,
+    signPublicKey: pending.devicePublicKeyHex,
+    encPublicKey: pending.responsePublicKey,
+  };
   for (const networkId of networkIds) {
     try {
       const opened = await openEnvelope(envelope, {
         recipientEncPrivateKey: responsePrivateKey,
+        recipientParty,
         networkId,
-        recipientId: pending.deviceId,
         now: now(),
       });
       return { networkId, payload: opened.payload };
@@ -91,7 +96,7 @@ async function handleEnvelope(
   }
   if (envelope.kind === 'access.denied') {
     const denied = opened.payload as Partial<AccessDenied>;
-    if (denied === null || typeof denied !== 'object' || denied.requestId !== options.pending.requestId) {
+    if (denied === null || typeof denied !== 'object' || denied.requestId !== options.pending.request.requestId) {
       options.logger?.({ type: 'ignored', messageId: envelope.id, reason: 'request-id-mismatch' });
       return null;
     }
@@ -289,7 +294,7 @@ export async function publishAccessRequestEnvelope(
   if (envelope.kind !== 'access.request') {
     throw new AccessClientError('USAGE', 'only access.request envelopes may be published here');
   }
-  if (typeof topicId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(topicId)) {
+  if (typeof topicId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(topicId)) {
     throw new AccessClientError('USAGE', 'topicId is invalid');
   }
   return await transport.publish(topicId, envelope, { ttlSeconds: 600, priority: 4 });

@@ -5,4 +5,5 @@ export * from './store.js';
 export * from './verify.js';
 export * from './install.js';
 export * from './session.js';
+export * from './pairing.js';
 export * from './qr.js';

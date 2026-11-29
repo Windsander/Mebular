@@ -20,19 +20,40 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | ID | Role | Scope | Branch | Status |
 |---|---|---|---|---|
 | Chief | chief | contract, architecture, scope, gates, merges, final MR | `mobile/v1` | active |
-| E1 | execution | protocol, crypto, schemas, vectors | `mobile/v1-protocol` | pending |
-| E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | pending |
-| E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | pending |
-| E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | pending |
-| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | pending |
+| E1 | execution | protocol, crypto, schemas, vectors | `mobile/v1-protocol` | foundation committed |
+| E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | running |
+| E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | running |
+| E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | running |
+| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | running |
+| M1 | execution | daemon controller grant (main) | `feat/mobile-controller-grant` | running |
+| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | PR #342, checks running |
+| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | PR #341, checks running |
+| M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | running |
 | R1 | review | security: grant/approval/crypto/threat model | read-only | pending |
 | R2 | review | protocol/compatibility/schema/vectors | read-only | pending |
 | R3 | review | app/UX: no device concepts, a11y, i18n, offline | read-only | pending |
 | R4 | review | release/CI/signing/store/version | read-only | pending |
 | R5 | review | final acceptance, no-mock audit | read-only | pending |
 | A1 | assistant | contract/docs/decision log/board | docs only | pending |
-| A2 | assistant | test vectors/harness/evidence | tests/docs | pending |
+| A2 | assistant | test vectors/harness/evidence | tests/docs | running (E5) |
 | A3 | assistant | store metadata/privacy/runbooks | docs only | pending |
+
+### Live session ids
+
+- M1: `ses_dd868edd4ffeKemMCkIDqD8HnO`
+- M2: `ses_dd867f423ffew7oPL58yixJcfX`
+- M3: `ses_dd86836f4ffevlhgwL9Xxn6hzP`
+- E2: `ses_dd868b1fdffefJ9XIuzqC7fVfB`
+- E3: `ses_dd8688719ffeHBwsLhre6zQ3pX`
+- E4: `ses_dd8689d95ffe6AaHTru0KA9tQE`
+- E5: `ses_dd8671ef7ffeUrcFBzxvwTgWwZ`
+- M4: `ses_dd863e092ffePhkP96DkvcEi95`
+- R1: `ses_dd866c096ffd4hvniGv7eMq3Kw`
+- R2: `ses_dd866c096ffePPOq1qAshB2686`
+- M3 PR: https://github.com/Windsander/Mebular/pull/341
+- M2 PR: https://github.com/Windsander/Mebular/pull/342
+
+Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 
 ## Gates
 
@@ -57,6 +78,19 @@ See `mobile/docs/workstreams/`.
 - Gate evidence must use real devices/relays/push/store builds; test doubles are allowed only in unit tests.
 - The app must never expose device/agent/MAS/relay selectors.
 - If a main change beyond the approved 4 is needed, stop and record a CR; do not expand silently.
+
+## Integration watchlist
+
+These are cross-session contracts the Chief must verify before G1/G2. They are not optional polish.
+
+- **PR1 / security approvals**: `op: join` accepts optional `initiator = joining device`; the approval event author and cosign approver are the local daemon. `deny` is allowed even when the initiator equals the local device. `/admin/api/security` must expose `controllerGrants`/`controllerRevokes` (or a real controller read endpoint); MAS must not call the non-existent `/admin/api/policy`.
+- **PR1 / keys**: controller P-256 sign/enc keys are 65-byte uncompressed (0x04); validate before grant issuance; do not consume the pairing session when local identity/master key/chain preflight fails.
+- **PR2 / access client**: use `joinWithIssuedCertificate` from `@mebular/fleet`; do not ship a second install implementation. Convert `AccessGranted.network.masterPublicKey` base64url → hex for the helper; forward `devicePrivateKeyPkcs8` and `securityApproval`.
+- **PR3 / MAS**: MAS derives `mob-<32 hex>` with `mobileTaskId(networkId, clientRequestId)` and passes **`taskId`** plus `clientRequestId` to `task_submit`; only `taskId` dedupes.
+- **E2 / E4 transport**: use the shared `Transport` in `mobile/packages/protocol/src/transport.ts` (start/publish(route)/stop/health); E4 provides the MAS adapter and topic-scoped client transport. Device response topics are dynamic; no single-topic assumption.
+- **E2 / high tier**: create `security_approval(op:join)` with `initiator = joining device`, approve with the local daemon, and include initiator/nonce/cosign in `access.granted`.
+- **E3 / protocol**: reuse protocol types/canonical vectors; P-256 for controller sign/enc and access response; no X25519.
+- **E5 / evidence**: gate scripts must hit real endpoint shapes and never mark pending/fail as pass.
 
 ## Current blockers
 

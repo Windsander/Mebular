@@ -104,7 +104,7 @@ interface PartyRef {
   role: 'controller' | 'mas' | 'device';
   id: string;
   signPublicKey: string;      // base64url P-256 or hex Ed25519, depending on role
-  encPublicKey: string;       // base64url P-256 or X25519, depending on role
+  encPublicKey: string;       // base64url P-256 ECDH for every role
 }
 ```
 
@@ -114,7 +114,7 @@ interface PartyRef {
 2. `shared = ECDH(esk, recipientEncPublicKey)`.
 3. `salt = sha256("mebular-mobile-envelope-v1" || networkId)`.
 4. `key = HKDF-SHA256(shared, salt, info = "mebular-mobile-envelope-v1" || kind || "|" || from.id || "|" || to.id, 32)`.
-5. `aad = canonicalJson(envelope without ciphertext, auth, sigAlg, sig)`.
+5. `aad = canonicalJson(envelope header: v,id,kind,from,to,seq,ts,nonce and enc.alg/epk/iv; without ciphertext, auth, sigAlg, sig, enc.tag)`.
 6. `(ciphertext, tag) = AES-256-GCM(key, iv, plaintext, aad)`.
 7. Set `enc`, `ciphertext`; sign `canonicalJson(envelope without sig)` with the sender's sign key; set `sigAlg`, `sig`.
 
@@ -227,7 +227,7 @@ The phone verifies:
 - `grant.network.masterPublicKey` equals the QR value and `network.id` matches;
 - issuer certificate chain roots at the master public key;
 - grant signature by the issuer device key;
-- `grant.subject.publicKey` equals the controller key;
+- `grant.subject.signPublicKey` equals the controller signing key and `grant.subject.encPublicKey` equals its ECDH key;
 - scope and expiry are present.
 
 The phone stores the grant and network profile. The pairing session is consumed even if the phone never receives the response.
@@ -311,7 +311,7 @@ interface AccessRequestPayload {
     platform?: string;
   };
   response: {
-    publicKey: string;          // base64url X25519
+    publicKey: string;          // base64url P-256 ECDH
     relayUrl: string;
     topicId: string;
   };
@@ -344,6 +344,7 @@ The phone:
 ```ts
 interface AccessApproval {
   grantId: string;
+  requestHash: string;
   decision: 'approve' | 'deny';
   tier: 'low' | 'medium' | 'high';
   namespace: string;
@@ -362,7 +363,7 @@ interface AccessApproval {
 2. Verify the phone envelope signature and ControllerGrant (`access.approve`, tier).
 3. Verify the approval signature and replay cache.
 4. Create a pending access record keyed by `requestId` (derived from the device nonce + device public key) for audit and the app list.
-5. For `high`: create `security_approval` with `op: join`, `namespace`, and approve it with the daemon's device identity (existing `/admin/api/security/approvals`).
+5. For `high`: create `security_approval` with `op: join`, `namespace`, and `initiator = request.device.id`; approve it with the daemon's device identity. The approval event author and cosign approver are the local daemon; the initiator is the joining device. This is the phone-authorized single-MAS high-tier path: the phone's ControllerGrant authorizes the local daemon to cosign, and the network still verifies the daemon's cosign. Do not use a second device as a hidden requirement.
 6. Generate a one-time invite via `/admin/api/invite` with `namespace`, short TTL, and `approvalId` when high.
 7. Redeem the invite locally with `requestJoin` against the loopback join service using the device's public key.
 8. Publish `access.granted` encrypted to `response.publicKey` on the device topic.
@@ -383,6 +384,13 @@ interface AccessGranted {
     deviceId: string;
     certificate: DeviceCertificate;
     certificateChain: DeviceCertificate[];
+  };
+  /** High-tier join proof returned by requestJoin; required for the device's subscription declaration. */
+  securityApproval?: {
+    approvalId: string;
+    nonce: string;
+    initiator?: string;
+    cosign?: unknown;
   };
   inviter: {
     deviceId: string;
@@ -425,13 +433,13 @@ If no target exists, returns `error { code: 'NO_TARGET' }`. The app never receiv
 
 ### 9.2 Idempotency
 
-The daemon derives a reserved mobile task ID:
+The MAS derives a reserved mobile task ID:
 
 ```text
 taskId = 'mob-' + hex(sha256(networkId || ':' || clientRequestId)).slice(0, 32)
 ```
 
-`task_submit` accepts an optional `clientRequestId`; the same network + ID returns the existing task with `deduped: true`. The task ID is stable across MAS instances, so a retry to another MAS cannot create a second task.
+It passes this `taskId` (and `clientRequestId` as metadata) to `task_submit`. The daemon accepts an optional `taskId` only in the reserved `mob-<32 hex>` namespace; the same task ID returns the existing task with `deduped: true`, without creating a second task. The task ID is stable across MAS instances, so a retry to another MAS cannot create a second task. `clientRequestId` is not required to be persisted in the task event; the app keeps the mapping locally.
 
 ### 9.3 Updates and results
 

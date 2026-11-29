@@ -18,6 +18,7 @@
 | D-014 | 2026-11-29 | Only 4 additive main PRs; no other main changes without a CR. | locked |
 | D-015 | 2026-11-29 | Mobile code stays under `mobile/**`; root workspaces unchanged; no whole-branch merge to main. | locked |
 | D-016 | 2026-11-29 | Git refs: `mobile/release` (protected) + `mobile/v1` (integration); no `mobile` leaf because it conflicts with `mobile/v1`. | locked |
+| D-017 | 2026-11-29 | High-tier single-MAS join: `security_approval(op:join)` uses `initiator = joining device` and is cosigned by the local daemon; phone ControllerGrant authorizes the daemon. This avoids a hidden second-device requirement; network trust remains device-level. | locked |
 
 ## Change request template
 

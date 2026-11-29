@@ -7,3 +7,5 @@ export * from './envelope.js';
 export * from './grant.js';
 export * from './pairing.js';
 export * from './task.js';
+export * from './transport.js';
+export * from './replay.js';

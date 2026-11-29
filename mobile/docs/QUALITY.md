@@ -4,6 +4,8 @@ Status: gate definitions for v1.0.0
 
 No gate evidence may use a fake relay, fake push, fake MAS, fake join, fake task result, simulator-only run, or Expo Go. Test doubles are allowed in unit tests only.
 
+R1/R2 finding-to-fix tracking is in `docs/quality/G2_HARDENING.md`. Code findings are closed; real-device/store/soak/2-node evidence is still pending and is not claimed.
+
 ## Evidence layout
 
 ```text

@@ -280,5 +280,5 @@ function validateName(value: unknown, label: string): void {
 }
 
 function isTopicToken(value: unknown): boolean {
-  return typeof value === 'string' && value.length >= 8 && value.length <= 512;
+  return typeof value === 'string' && /^[A-Za-z0-9._~-]{8,512}$/.test(value);
 }

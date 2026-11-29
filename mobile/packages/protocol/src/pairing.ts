@@ -193,8 +193,8 @@ async function validateMasRef(mas: PairingMasRef, label: string): Promise<void> 
     throw new MobileError('BAD_REQUEST', (error as Error).message);
   }
   if (mas.topicToken !== undefined) {
-    if (typeof mas.topicToken !== 'string' || mas.topicToken.length < 8 || mas.topicToken.length > 512) {
-      throw new MobileError('BAD_REQUEST', `${label}.topicToken must be 8-512 chars`);
+    if (typeof mas.topicToken !== 'string' || !/^[A-Za-z0-9._~-]{8,512}$/.test(mas.topicToken)) {
+      throw new MobileError('BAD_REQUEST', `${label}.topicToken must be 8-512 safe characters`);
     }
   }
 }
@@ -279,8 +279,8 @@ export async function validateAccessRequestPayload(payload: AccessRequestPayload
     throw new MobileError('BAD_REQUEST', (error as Error).message);
   }
   if (response.topicToken !== undefined) {
-    if (typeof response.topicToken !== 'string' || response.topicToken.length < 8 || response.topicToken.length > 512) {
-      throw new MobileError('BAD_REQUEST', 'response.topicToken must be 8-512 chars');
+    if (typeof response.topicToken !== 'string' || !/^[A-Za-z0-9._~-]{8,512}$/.test(response.topicToken)) {
+      throw new MobileError('BAD_REQUEST', 'response.topicToken must be 8-512 safe characters');
     }
   }
   if (payload.networkHint !== undefined) {

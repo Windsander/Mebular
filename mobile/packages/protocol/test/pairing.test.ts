@@ -107,6 +107,12 @@ test('pairing QR round trip validates network/MAS bindings and issuer signature'
     (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
   );
 
+  const badToken = { ...payload, mas: { ...payload.mas, topicToken: 'bad token!' } };
+  await assert.rejects(
+    () => decodePairingPayload(encodePairingPayload(badToken)),
+    (error: unknown) => error instanceof MobileError && error.code === 'BAD_REQUEST',
+  );
+
   // A QR that keeps the real network fingerprint but swaps the MAS/relay must
   // fail the issuer signature, not just the self-consistency checks.
   const swapped = { ...payload, mas: { ...payload.mas, relayUrls: ['https://attacker.example'] } };

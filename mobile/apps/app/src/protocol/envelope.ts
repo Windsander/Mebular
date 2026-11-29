@@ -10,6 +10,7 @@ import {
   bytesToBase64Url,
   canonicalBytes,
   hexToBytes,
+  validateEnvelopePayload,
   type Envelope,
   type EnvelopeEncryption,
   type EnvelopeKind,
@@ -85,6 +86,8 @@ export interface OpenArguments {
   maxSkewMs?: number;
   seenNonces?: Set<string>;
   verifySender?: (envelope: Envelope) => boolean | Promise<boolean>;
+  /** Test seam; production uses the strict per-kind schema by default. */
+  validatePayload?: (payload: unknown, envelope: Envelope) => void | Promise<void>;
 }
 
 export interface OpenedEnvelope<T = unknown> {
@@ -358,6 +361,12 @@ export async function openEnvelope<T = unknown>(
     payload = JSON.parse(new TextDecoder().decode(plaintext)) as T;
   } catch {
     throw new AppError('BAD_REQUEST', 'Envelope payload is not valid JSON');
+  }
+  try {
+    if (args.validatePayload !== undefined) await args.validatePayload(payload, envelope);
+    else validateEnvelopePayload(envelope.kind, payload);
+  } catch {
+    throw new AppError('BAD_REQUEST', 'Envelope payload does not match its kind');
   }
   args.seenNonces?.add(envelope.nonce);
   return { envelope, payload };

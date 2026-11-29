@@ -82,6 +82,8 @@ test('protocol seal -> app open (Noble verifier and native ECDH seam)', async ()
     networkId: 'b'.repeat(64),
     ecdh: { ecdh: (peer) => controller.ecdh(peer, 'test') },
     clock,
+    // Low-level crypto seam test; production uses the strict per-kind schema.
+    validatePayload: () => undefined,
   });
   assert.equal(opened.payload.sessionId, 's');
 });

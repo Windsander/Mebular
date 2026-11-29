@@ -9,3 +9,4 @@ export * from './pairing.js';
 export * from './task.js';
 export * from './transport.js';
 export * from './replay.js';
+export * from './validation.js';

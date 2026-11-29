@@ -1,0 +1,22 @@
+{
+  "canonical": [
+    { "input": { "b": 1, "a": [true, null, "x"] }, "expected": "{\"a\":[true,null,\"x\"],\"b\":1}" },
+    { "input": { "z": [3, 1, 2], "a": { "y": "é", "x": 0 } }, "expected": "{\"a\":{\"x\":0,\"y\":\"é\"},\"z\":[3,1,2]}" }
+  ],
+  "kdf": {
+    "label": "mebular-mobile-envelope-v1",
+    "networkId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "shared": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "kind": "task.submit",
+    "from": "controller-1",
+    "to": "mas-1",
+    "salt": "25340dffcb23f98848b29e82aa0a5d588ed96c0aa55c17b572087043f7cb1c6d",
+    "info": "mebular-mobile-envelope-v1|task.submit|controller-1|mas-1",
+    "key": "f64dd4d78f74efaaf64f798bf7858b07ac3a77fe37a655cd0f77c30653f60cf7"
+  },
+  "task": {
+    "networkId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "clientRequestId": "00000000-0000-4000-8000-000000000001",
+    "taskId": "mob-667ca6977301734eaf451ba15c923ef4"
+  }
+}

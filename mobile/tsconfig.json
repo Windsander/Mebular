@@ -5,6 +5,7 @@
     { "path": "./packages/transport-ntfy" },
     { "path": "./packages/transport-direct" },
     { "path": "./services/push" },
-    { "path": "./apps/access-client" }
+    { "path": "./apps/access-client" },
+    { "path": "./apps/access" }
   ]
 }

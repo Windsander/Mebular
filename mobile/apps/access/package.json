@@ -1,0 +1,34 @@
+{
+  "name": "@mebular/mobile-access",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Mebular Mobile Access Service (MAS): network ingress/egress for the mobile controller.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "mebular-mas": "./dist/main.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@mebular/mobile-protocol": "file:../../packages/protocol"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

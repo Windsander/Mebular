@@ -23,6 +23,14 @@ test('canonicalJson rejects floats', () => {
   assert.throws(() => canonicalJson({ n: 1.5 }), /safe integers/);
 });
 
+test('canonicalJson rejects non-plain objects and sparse arrays', () => {
+  assert.throws(() => canonicalJson({ d: new Date() }), /plain objects/);
+  assert.throws(() => canonicalJson({ m: new Map() }), /plain objects/);
+  const sparse = new Array(2);
+  sparse[1] = 'x';
+  assert.throws(() => canonicalJson({ a: sparse }), /sparse arrays/);
+});
+
 test('canonicalJson escapes strings deterministically', () => {
   assert.equal(canonicalJson({ s: 'a"b\n' }), '{"s":"a\\"b\\n"}');
 });

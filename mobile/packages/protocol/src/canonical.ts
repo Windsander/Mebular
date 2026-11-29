@@ -28,9 +28,14 @@ export function canonicalJson(value: unknown): string {
     throw new Error(`canonicalJson: unsupported type ${type}`);
   }
   if (Array.isArray(value)) {
+    if (value.length !== Object.keys(value).length) throw new Error('canonicalJson: sparse arrays are not allowed');
     return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`;
   }
   if (type === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new Error('canonicalJson: only plain objects are allowed');
+    }
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record).filter((key) => record[key] !== undefined);
     keys.sort(compareCodePoints);

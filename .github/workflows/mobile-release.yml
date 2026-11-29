@@ -1,0 +1,247 @@
+name: Mobile Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Mobile marketing version, for example 0.4.0'
+        required: true
+        type: string
+      core_ref:
+        description: 'Core release tag or commit already merged into this ref'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mobile-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-manifest:
+    name: Build, test, strict matrix, manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Verify requested version matches mobile/package.json
+        env:
+          MOBILE_VERSION: ${{ inputs.version }}
+        run: |
+          node -e "const p=require('./package.json'); if (p.version !== process.env.MOBILE_VERSION) { console.error('::error::workflow input version '+process.env.MOBILE_VERSION+' does not match mobile/package.json '+p.version); process.exit(1); }"
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: No-mock audit
+        run: node scripts/no-mock-audit.mjs --out artifacts/no-mock-report.json
+      - name: Strict 18-row acceptance matrix
+        env:
+          MOBILE_VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/acceptance-matrix.mjs \
+            --version "$MOBILE_VERSION" \
+            --strict \
+            --json \
+            --out artifacts/acceptance-matrix.json
+          cp "docs/quality/${MOBILE_VERSION}/matrix.md" artifacts/acceptance-matrix.md
+      - name: Protocol consistency report
+        run: node scripts/protocol-report.mjs --out artifacts/protocol-report.json
+      - name: Resolve core ref
+        env:
+          CORE_REF: ${{ inputs.core_ref }}
+        run: |
+          CORE_COMMIT="$(git rev-parse --verify --end-of-options "${CORE_REF}^{commit}")"
+          echo "CORE_COMMIT=$CORE_COMMIT" >> "$GITHUB_ENV"
+          if ! git merge-base --is-ancestor "$CORE_COMMIT" HEAD; then
+            echo "::error::core_ref $CORE_REF ($CORE_COMMIT) is not merged into the dispatched mobile ref"
+            exit 1
+          fi
+      - name: Generate and validate release manifest
+        env:
+          MOBILE_VERSION: ${{ inputs.version }}
+          CORE_REF: ${{ inputs.core_ref }}
+        run: |
+          node scripts/release-manifest.mjs generate \
+            --mobile-version "$MOBILE_VERSION" \
+            --core-ref "$CORE_REF" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            --out release-manifest.json
+          node scripts/release-manifest.mjs validate --file release-manifest.json
+      - name: Upload release manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-release-manifest-${{ inputs.version }}
+          path: mobile/release-manifest.json
+          if-no-files-found: error
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-release-evidence-${{ inputs.version }}
+          path: mobile/artifacts/
+          if-no-files-found: error
+
+  ios-store:
+    name: iOS signed build and App Store Connect submission
+    needs: verify-and-manifest
+    runs-on: macos-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: mobile
+    # Secrets are mapped to env only. The require step below fails the job when
+    # any is missing; there is no "skip and pretend it passed" path.
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      EXPO_ASC_API_KEY_BASE64: ${{ secrets.EXPO_ASC_API_KEY_BASE64 }}
+      EXPO_ASC_API_KEY_ID: ${{ secrets.EXPO_ASC_API_KEY_ID }}
+      EXPO_ASC_API_KEY_ISSUER_ID: ${{ secrets.EXPO_ASC_API_KEY_ISSUER_ID }}
+      EXPO_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-release-manifest-${{ inputs.version }}
+          path: release
+      - name: Require iOS signing and store secrets
+        run: |
+          missing=0
+          for name in EXPO_TOKEN EXPO_ASC_API_KEY_BASE64 EXPO_ASC_API_KEY_ID EXPO_ASC_API_KEY_ISSUER_ID EXPO_APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set; refusing to fake iOS signing or App Store submission"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: Install App Store Connect API key
+        run: |
+          mkdir -p "$RUNNER_TEMP/secrets"
+          node -e "const fs=require('node:fs'); const p=process.env.RUNNER_TEMP + '/secrets/AuthKey.p8'; fs.writeFileSync(p, Buffer.from(process.env.EXPO_ASC_API_KEY_BASE64, 'base64'), { mode: 0o600 }); console.log('wrote App Store Connect key to', p);"
+          echo "EXPO_ASC_API_KEY_PATH=$RUNNER_TEMP/secrets/AuthKey.p8" >> "$GITHUB_ENV"
+      - name: Require scaffolded app and EAS production profiles
+        run: |
+          if [ ! -f apps/app/package.json ]; then
+            echo "::error::apps/app is not scaffolded; refusing to fake an iOS store build"
+            exit 1
+          fi
+          if [ ! -f apps/app/eas.json ]; then
+            echo "::error::apps/app/eas.json is required for signed EAS build/submit"
+            exit 1
+          fi
+          node -e "const e=require('./apps/app/eas.json'); if(!e.build?.production){console.error('::error::eas.json build.production profile is missing'); process.exit(1)} const ios=e.submit?.production?.ios; if(!ios){console.error('::error::eas.json submit.production.ios profile is missing'); process.exit(1)} if(!ios.ascAppId && !ios.appleId){console.error('::error::eas.json submit.production.ios needs ascAppId (or appleId) for non-interactive submission'); process.exit(1)}"
+      - name: Signed iOS build (EAS)
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cd apps/app
+          npx --yes eas-cli@latest build \
+            --platform ios \
+            --profile production \
+            --non-interactive \
+            --wait \
+            --json | tee "$GITHUB_WORKSPACE/mobile/artifacts/ios-build.json"
+      - name: Submit iOS build to TestFlight/App Store Connect (EAS)
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cd apps/app
+          npx --yes eas-cli@latest submit \
+            --platform ios \
+            --profile production \
+            --non-interactive \
+            --latest | tee "$GITHUB_WORKSPACE/mobile/artifacts/ios-submit.log"
+      - name: Upload iOS store evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-store-evidence-${{ inputs.version }}
+          path: mobile/artifacts/
+          if-no-files-found: warn
+
+  android-store:
+    name: Android signed build and Play submission
+    needs: verify-and-manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: mobile
+    # Secrets are mapped to env only. The require step below fails the job when
+    # any is missing; there is no "skip and pretend it passed" path.
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      EXPO_ANDROID_SERVICE_ACCOUNT_KEY_BASE64: ${{ secrets.EXPO_ANDROID_SERVICE_ACCOUNT_KEY_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-release-manifest-${{ inputs.version }}
+          path: release
+      - name: Require Android signing and Play secrets
+        run: |
+          missing=0
+          for name in EXPO_TOKEN EXPO_ANDROID_SERVICE_ACCOUNT_KEY_BASE64; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set; refusing to fake Android signing or Play submission"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: Require scaffolded app and EAS production profiles
+        run: |
+          if [ ! -f apps/app/package.json ]; then
+            echo "::error::apps/app is not scaffolded; refusing to fake an Android store build"
+            exit 1
+          fi
+          if [ ! -f apps/app/eas.json ]; then
+            echo "::error::apps/app/eas.json is required for signed EAS build/submit"
+            exit 1
+          fi
+          node -e "const e=require('./apps/app/eas.json'); if(!e.build?.production){console.error('::error::eas.json build.production profile is missing'); process.exit(1)} if(!e.submit?.production?.android){console.error('::error::eas.json submit.production.android profile is missing'); process.exit(1)}"
+      - name: Signed Android build (EAS)
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cd apps/app
+          npx --yes eas-cli@latest build \
+            --platform android \
+            --profile production \
+            --non-interactive \
+            --wait \
+            --json | tee "$GITHUB_WORKSPACE/mobile/artifacts/android-build.json"
+      - name: Submit Android build to Play internal (EAS)
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cd apps/app
+          npx --yes eas-cli@latest submit \
+            --platform android \
+            --profile production \
+            --non-interactive \
+            --latest | tee "$GITHUB_WORKSPACE/mobile/artifacts/android-submit.log"
+      - name: Upload Android store evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-store-evidence-${{ inputs.version }}
+          path: mobile/artifacts/
+          if-no-files-found: warn

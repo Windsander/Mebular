@@ -10,8 +10,13 @@
   ],
   "scripts": {
     "typecheck": "tsc -b",
-    "test": "tsx --test packages/*/test/*.test.ts apps/*/test/*.test.ts services/*/test/*.test.ts",
+    "test": "tsx --test packages/*/test/*.test.ts apps/*/test/*.test.ts services/*/test/*.test.ts && node --test scripts/test/*.test.mjs",
     "test:protocol": "tsx --test packages/protocol/test/*.test.ts",
+    "test:scripts": "node --test scripts/test/*.test.mjs",
+    "quality:matrix": "node scripts/acceptance-matrix.mjs",
+    "quality:protocol": "node scripts/protocol-report.mjs",
+    "quality:no-mock": "node scripts/no-mock-audit.mjs",
+    "release:manifest": "node scripts/release-manifest.mjs",
     "build": "tsc -b"
   },
   "devDependencies": {

@@ -4,25 +4,29 @@ on:
   push:
     branches:
       - mobile/v1
+      - mobile/release
       - 'mobile/v1-*'
     paths:
       - 'mobile/**'
-      - '.github/workflows/mobile-ci.yml'
   pull_request:
     branches:
       - mobile/v1
       - mobile/release
     paths:
       - 'mobile/**'
-      - '.github/workflows/mobile-ci.yml'
 
 permissions:
   contents: read
+
+concurrency:
+  group: mobile-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   protocol-and-unit:
     name: Protocol and unit tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: mobile
@@ -36,10 +40,19 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Protocol consistency report
+        run: node scripts/protocol-report.mjs --out artifacts/protocol-report.json
+      - name: Upload protocol evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-report
+          path: mobile/artifacts/protocol-report.json
+          if-no-files-found: error
 
   app-static:
     name: App static checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: mobile
@@ -51,10 +64,98 @@ jobs:
           cache: npm
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci
-      - name: App typecheck if present
+      - name: App typecheck/lint if scaffolded
         run: |
           if [ -f apps/app/package.json ]; then
             npm --workspace apps/app run typecheck --if-present
+            npm --workspace apps/app run lint --if-present
           else
-            echo "apps/app not scaffolded yet"
+            echo "::notice::apps/app is not scaffolded yet; static checks skipped"
           fi
+
+  access-static:
+    name: Access service static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Access service typecheck/lint if scaffolded
+        run: |
+          if [ -f apps/access/package.json ]; then
+            npm --workspace apps/access run typecheck --if-present
+            npm --workspace apps/access run lint --if-present
+          elif [ -f services/access/package.json ]; then
+            npm --workspace services/access run typecheck --if-present
+            npm --workspace services/access run lint --if-present
+          else
+            echo "::notice::access service is not scaffolded yet; static checks skipped"
+          fi
+
+  no-mock-audit:
+    name: No-mock audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Reject fake/canned/TODO/mock/Expo Go production paths
+        run: node mobile/scripts/no-mock-audit.mjs --out mobile/artifacts/no-mock-report.json
+      - name: Upload no-mock report
+        uses: actions/upload-artifact@v4
+        with:
+          name: no-mock-audit
+          path: mobile/artifacts/no-mock-report.json
+          if-no-files-found: error
+
+  manifest-validation:
+    name: Acceptance matrix and release manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate 18-row acceptance matrix
+        run: |
+          if [ "$GITHUB_BASE_REF" = "mobile/release" ] || [ "$GITHUB_REF" = "refs/heads/mobile/release" ]; then
+            node scripts/acceptance-matrix.mjs --strict --json --out artifacts/acceptance-matrix.json
+          else
+            node scripts/acceptance-matrix.mjs --json --out artifacts/acceptance-matrix.json
+          fi
+      - name: Validate release manifest
+        run: |
+          if [ -f release-manifest.json ]; then
+            node scripts/release-manifest.mjs validate --file release-manifest.json
+          elif [ "$GITHUB_BASE_REF" = "mobile/release" ] || [ "$GITHUB_REF" = "refs/heads/mobile/release" ]; then
+            echo "::error::mobile/release requires mobile/release-manifest.json generated from the core release commit"
+            exit 1
+          else
+            echo "::notice::No mobile/release-manifest.json yet; the release workflow generates it from the dispatched core_ref"
+          fi
+      - name: Upload matrix evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-matrix
+          path: mobile/artifacts/acceptance-matrix.json
+          if-no-files-found: error
+      - name: Upload release manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: mobile/release-manifest.json
+          if-no-files-found: ignore

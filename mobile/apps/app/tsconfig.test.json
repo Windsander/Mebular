@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "test/**/*.ts",
+    "src/core/**/*.ts",
+    "src/protocol/**/*.ts"
+  ],
+  "exclude": ["node_modules"]
+}

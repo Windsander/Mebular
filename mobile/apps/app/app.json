@@ -1,0 +1,72 @@
+{
+  "expo": {
+    "name": "Mebular",
+    "slug": "mebular",
+    "version": "0.4.0",
+    "orientation": "portrait",
+    "scheme": "mebular",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android"],
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "bundleIdentifier": "ai.mebular.app",
+      "buildNumber": "1",
+      "supportsTablet": false,
+      "requireFullScreen": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan a Mebular pairing or access QR code.",
+        "NSCameraUsageDescription:zh-Hans": "扫描 Mebular 配对或访问二维码。",
+        "NSFaceIDUsageDescription": "Unlock the hardware-backed Mebular controller key.",
+        "NSFaceIDUsageDescription:zh-Hans": "解锁由硬件保护的 Mebular 控制器密钥。",
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIBackgroundModes": ["remote-notification"]
+      }
+    },
+    "android": {
+      "package": "ai.mebular.app",
+      "versionCode": 1,
+      "allowBackup": false,
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "CAMERA",
+        "USE_BIOMETRIC",
+        "POST_NOTIFICATIONS",
+        "VIBRATE"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Mebular to scan pairing and access QR codes."
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Mebular to use Face ID for approval and key access."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#0B6E69",
+          "defaultChannel": "network-activity",
+          "enableBackgroundRemoteNotifications": true
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Allow Mebular to store the controller identity in the secure enclave."
+        }
+      ],
+      "expo-localization"
+    ],
+    "extra": {
+      "protocolVersion": 1,
+      "coreCompatibility": ">=0.4.0 <0.5.0",
+      "analytics": false
+    }
+  }
+}

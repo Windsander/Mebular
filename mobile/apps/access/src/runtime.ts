@@ -6,6 +6,7 @@ import { McpHttpClient } from './daemon/mcp.js';
 import { FilePolicyReader, HttpPolicyReader, type PolicyReader } from './daemon/policy.js';
 import { loadOrCreateMasIdentity, resolveNetworkIdentity, type MasIdentity, type NetworkIdentity } from './identity.js';
 import { MobileAccessService, type Logger } from './service.js';
+import { PushHintSender } from './push.js';
 import { AuditLog, ReplayGuard } from './state.js';
 import type { Transport } from './transport/types.js';
 
@@ -16,6 +17,7 @@ export interface AccessRuntimeOptions {
   daemon?: DaemonAdminClient;
   mcp?: McpHttpClient;
   policy?: PolicyReader;
+  push?: PushHintSender;
 }
 
 export interface AccessRuntime {
@@ -64,6 +66,9 @@ export async function createAccessRuntime(
     clockWindowMs: config.access.clockSkewMs,
   });
   const audit = new AuditLog(config.stateDir);
+  const push = options.push ?? (config.push !== undefined
+    ? new PushHintSender(config.push)
+    : undefined);
   const service = new MobileAccessService({
     config,
     network,
@@ -74,6 +79,7 @@ export async function createAccessRuntime(
     replay,
     audit,
     ...(options.transports !== undefined ? { transports: options.transports } : {}),
+    ...(push !== undefined ? { push } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
   });

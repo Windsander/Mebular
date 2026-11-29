@@ -18,6 +18,7 @@ import { HealthServer, type HealthView } from './health.js';
 import type { MasIdentity, NetworkIdentity } from './identity.js';
 import type { OutboundMessage } from './outbound.js';
 import { PairingService } from './pairing.js';
+import type { PushHintSender } from './push.js';
 import type { AuditLog, ReplayGuard } from './state.js';
 import { TaskService } from './tasks.js';
 import type { Transport, TransportHealth, TransportRoute } from './transport/types.js';
@@ -34,6 +35,7 @@ export interface MobileAccessServiceOptions {
   replay: ReplayGuard;
   audit: AuditLog;
   transports?: Transport[];
+  push?: PushHintSender;
   now?: () => number;
   logger?: Logger;
 }
@@ -128,6 +130,7 @@ export class MobileAccessService {
   private readonly access: AccessService;
   private readonly tasks: TaskService;
   private readonly transports: Transport[];
+  private readonly push?: PushHintSender;
   private readonly executor: BoundedExecutor;
   private readonly limiter: SlidingWindowLimiter;
   private readonly now: () => number;
@@ -148,6 +151,7 @@ export class MobileAccessService {
     this.now = options.now ?? Date.now;
     this.logger = options.logger ?? (() => undefined);
     this.transports = options.transports ?? [];
+    this.push = options.push;
     this.codec = new EnvelopeCodec(options.network, options.identity, options.replay, { now: this.now });
     this.controllers = new ControllerStore(options.config.stateDir);
     this.grants = new GrantVerifier(options.network);
@@ -393,6 +397,11 @@ export class MobileAccessService {
       if (!delivered) {
         this.lastErrorCode = 'NETWORK_UNREACHABLE';
         throw asMobileError(lastError ?? new MobileError('NETWORK_UNREACHABLE', 'no transport accepted the response'));
+      }
+      if (this.push !== undefined) {
+        void this.push.send(envelope.id, route.topicId).catch((error: unknown) => {
+          this.logger('mas.push_hint_failed', { code: asMobileError(error).code });
+        });
       }
     }
     this.lastSyncAt = this.now();

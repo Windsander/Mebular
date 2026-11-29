@@ -66,6 +66,11 @@ export interface MasConfig {
     maxResultBytes: number;
     pollMaxAgeMs: number;
   };
+  push?: {
+    hintUrl: string;
+    token?: string;
+    timeoutMs: number;
+  };
   policy: {
     source: 'http' | 'file';
     filePath?: string;
@@ -91,6 +96,7 @@ interface RawConfig {
   mas?: Record<string, unknown>;
   access?: Record<string, unknown>;
   task?: Record<string, unknown>;
+  push?: Record<string, unknown>;
   policy?: Record<string, unknown>;
   limits?: Record<string, unknown>;
   logLevel?: unknown;
@@ -182,6 +188,8 @@ function mergeRaw(base: MasConfig, raw: RawConfig, env: Env): MasConfig {
   const stateDir = asString(env.MEBULAR_MAS_STATE_DIR) ?? asString(raw.stateDir) ?? base.stateDir;
   const policySource = nestedString(raw.policy, 'source');
   const policyFile = asString(env.MEBULAR_MAS_POLICY_FILE) ?? nestedString(raw.policy, 'filePath');
+  const pushHintUrl = asString(env.MEBULAR_MAS_PUSH_HINT_URL) ?? nestedString(raw.push, 'hintUrl');
+  const pushHintToken = asString(env.MEBULAR_MAS_PUSH_TOKEN) ?? nestedString(raw.push, 'token');
   const config: MasConfig = {
     ...base,
     stateDir: resolve(stateDir),
@@ -252,6 +260,13 @@ function mergeRaw(base: MasConfig, raw: RawConfig, env: Env): MasConfig {
         ?? asStringList(raw.access?.allowedRelayOrigins)
         ?? base.access.allowedRelayOrigins,
     },
+    ...(pushHintUrl !== undefined ? {
+      push: {
+        hintUrl: pushHintUrl,
+        ...(pushHintToken !== undefined ? { token: pushHintToken } : {}),
+        timeoutMs: nestedInt(raw.push, 'timeoutMs', 100, 60_000) ?? 5_000,
+      },
+    } : {}),
     task: {
       pollIntervalMs: nestedInt(raw.task, 'pollIntervalMs', 50, 60 * 60_000) ?? base.task.pollIntervalMs,
       maxPollTasks: nestedInt(raw.task, 'maxPollTasks', 1, 1_000) ?? base.task.maxPollTasks,

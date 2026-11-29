@@ -9,7 +9,9 @@ export const MOBILE_TASK_PREFIX = 'mob-';
 
 export async function mobileTaskId(networkId: string, clientRequestId: string): Promise<string> {
   assertUuid(clientRequestId, 'clientRequestId');
-  const digest = await sha256Hex(utf8(`${networkId}:${clientRequestId}`));
+  // UUIDs are case-insensitive on the wire; hash the canonical lowercase form
+  // so the same request cannot create two reserved task ids.
+  const digest = await sha256Hex(utf8(`${networkId}:${clientRequestId.toLowerCase()}`));
   return `${MOBILE_TASK_PREFIX}${digest.slice(0, 32)}`;
 }
 

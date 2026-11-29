@@ -15,6 +15,7 @@ import {
 } from './crypto.js';
 import { MobileError } from './errors.js';
 import { base64UrlToBytes, bytesToBase64Url, randomBytes, sha256, utf8, uuidv4, assertUuid } from './encoding.js';
+import { validateEnvelopePayload } from './payload.js';
 import type { Envelope, EnvelopeEncryption, EnvelopeKind, PartyRef, PartyRole } from './types.js';
 import type { EnvelopeReplayGuard } from './replay.js';
 import {
@@ -57,6 +58,12 @@ export interface OpenEnvelopeOptions {
   /** Sender-scoped atomic nonce/seq guard; preferred over seenNonces in production. */
   replayGuard?: EnvelopeReplayGuard;
   verifySender?: (envelope: Envelope) => boolean | Promise<boolean>;
+  /**
+   * Optional payload check after decrypt/parse and before the replay
+   * reservation is committed. Throwing releases the nonce/seq reservation.
+   * When omitted, the strict per-kind schema from validateEnvelopePayload runs.
+   */
+  validatePayload?: (payload: unknown, envelope: Envelope) => void | Promise<void>;
 }
 
 export interface OpenedEnvelope<T = unknown> {
@@ -67,6 +74,18 @@ export interface OpenedEnvelope<T = unknown> {
 const KNOWN_FIELDS = new Set([
   'v', 'id', 'kind', 'from', 'to', 'seq', 'ts', 'nonce', 'enc', 'ciphertext', 'auth', 'sigAlg', 'sig',
 ]);
+const PARTY_FIELDS = new Set(['role', 'id', 'signPublicKey', 'encPublicKey']);
+const ENCRYPTION_FIELDS = new Set(['alg', 'epk', 'iv', 'tag']);
+const AUTH_FIELDS = new Set(['grant']);
+
+function assertKnownFields(value: unknown, allowed: ReadonlySet<string>, label: string): asserts value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new MobileError('BAD_REQUEST', `${label} is required`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new MobileError('BAD_REQUEST', `unknown ${label} field: ${key}`);
+  }
+}
 
 const DIRECTIONS: Record<EnvelopeKind, ReadonlyArray<readonly [PartyRole, PartyRole]>> = {
   'pair.request': [['controller', 'mas']],
@@ -92,7 +111,7 @@ const DIRECTIONS: Record<EnvelopeKind, ReadonlyArray<readonly [PartyRole, PartyR
 };
 
 async function validateParty(party: PartyRef, label: string): Promise<void> {
-  if (party === null || typeof party !== 'object') throw new MobileError('BAD_REQUEST', `${label} is required`);
+  assertKnownFields(party, PARTY_FIELDS, label);
   if (party.role !== 'controller' && party.role !== 'mas' && party.role !== 'device') {
     throw new MobileError('BAD_REQUEST', `${label}.role is invalid`);
   }
@@ -111,7 +130,7 @@ async function validateParty(party: PartyRef, label: string): Promise<void> {
 }
 
 function validateEncryption(enc: EnvelopeEncryption): void {
-  if (enc === null || typeof enc !== 'object') throw new MobileError('BAD_REQUEST', 'enc is required');
+  assertKnownFields(enc, ENCRYPTION_FIELDS, 'enc');
   if (enc.alg !== 'P256-HKDF-SHA256-A256GCM') throw new MobileError('VERSION_UNSUPPORTED', 'unsupported envelope encryption');
   assertP256PublicKey(enc.epk, 'enc.epk');
   try {
@@ -130,7 +149,13 @@ export async function validateEnvelopeShape(envelope: Envelope): Promise<void> {
   }
   if (envelope.v !== 1) throw new MobileError('VERSION_UNSUPPORTED', 'unsupported envelope version');
   assertUuid(envelope.id, 'envelope.id');
-  if (!(envelope.kind in DIRECTIONS)) throw new MobileError('VERSION_UNSUPPORTED', 'unknown envelope kind');
+  // Use an own-property check: `kind in DIRECTIONS` also matches prototype
+  // members such as toString/__proto__/constructor and would hand a function
+  // to the direction check instead of rejecting the kind.
+  if (typeof envelope.kind !== 'string'
+    || !Object.prototype.hasOwnProperty.call(DIRECTIONS, envelope.kind)) {
+    throw new MobileError('VERSION_UNSUPPORTED', 'unknown envelope kind');
+  }
   if (!Number.isSafeInteger(envelope.seq) || envelope.seq <= 0) throw new MobileError('BAD_REQUEST', 'envelope.seq must be positive');
   assertSafeTimestamp(envelope.ts, 'envelope.ts');
   try {
@@ -144,8 +169,15 @@ export async function validateEnvelopeShape(envelope: Envelope): Promise<void> {
   if (!direction.some(([from, to]) => from === envelope.from.role && to === envelope.to.role)) {
     throw new MobileError('AUTH_INVALID', `${envelope.kind} direction is not allowed`);
   }
-  if (envelope.auth !== undefined && (envelope.from.role !== 'controller' || envelope.to.role !== 'mas')) {
-    throw new MobileError('AUTH_INVALID', 'auth grant is only allowed from controller to MAS');
+  if (envelope.auth !== undefined) {
+    assertKnownFields(envelope.auth, AUTH_FIELDS, 'auth');
+    if (envelope.auth.grant === undefined || envelope.auth.grant === null
+      || typeof envelope.auth.grant !== 'object' || Array.isArray(envelope.auth.grant)) {
+      throw new MobileError('BAD_REQUEST', 'auth.grant is required');
+    }
+    if (envelope.from.role !== 'controller' || envelope.to.role !== 'mas') {
+      throw new MobileError('AUTH_INVALID', 'auth grant is only allowed from controller to MAS');
+    }
   }
   validateEncryption(envelope.enc);
   if (typeof envelope.ciphertext !== 'string' || envelope.ciphertext.length === 0) {
@@ -187,6 +219,9 @@ export async function sealEnvelope(args: SealEnvelopeArgs): Promise<Envelope> {
   if (args.from.signPublicKey !== args.signer.publicKey) {
     throw new MobileError('AUTH_INVALID', 'signer public key does not match from.signPublicKey');
   }
+  if (args.seq === undefined || !Number.isSafeInteger(args.seq) || args.seq <= 0) {
+    throw new MobileError('BAD_REQUEST', 'sealEnvelope requires an explicit positive seq');
+  }
   const ephemeral = await generateP256EcdhKeyPair();
   const shared = await deriveP256(ephemeral.privateKey, args.to.encPublicKey);
   const salt = await sha256(envelopeSalt(args.networkId));
@@ -206,7 +241,7 @@ export async function sealEnvelope(args: SealEnvelopeArgs): Promise<Envelope> {
     kind: args.kind,
     from: args.from,
     to: args.to,
-    seq: args.seq ?? 1,
+    seq: args.seq,
     ts: args.now ?? Date.now(),
     nonce: bytesToBase64Url(args.nonce ?? randomBytes(16)),
     enc,
@@ -262,6 +297,7 @@ export async function openEnvelope<T = unknown>(
   }
 
   const reservation = options.replayGuard?.reserve(envelope.from.id, envelope.nonce, envelope.seq, envelope.ts);
+  let parsed: T;
   try {
     const shared = await deriveP256(options.recipientEncPrivateKey, envelope.enc.epk);
     const salt = await sha256(envelopeSalt(options.networkId));
@@ -275,14 +311,25 @@ export async function openEnvelope<T = unknown>(
       base64UrlToBytes(envelope.enc.tag),
       aad,
     );
-    const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as T;
-    if (options.seenNonces !== undefined) options.seenNonces.add(envelope.nonce);
-    reservation?.commit(envelope.id);
-    return { envelope, payload: parsed };
+    parsed = JSON.parse(new TextDecoder().decode(plaintext)) as T;
   } catch (error) {
     reservation?.release();
     if (error instanceof MobileError) throw error;
     throw new MobileError('AUTH_INVALID', 'envelope authentication failed');
+  }
+
+  try {
+    if (options.validatePayload !== undefined) {
+      await options.validatePayload(parsed, envelope);
+    } else {
+      validateEnvelopePayload(envelope.kind, parsed);
+    }
+    reservation?.commit(envelope.id);
+    if (options.seenNonces !== undefined) options.seenNonces.add(envelope.nonce);
+    return { envelope, payload: parsed };
+  } catch (error) {
+    reservation?.release();
+    throw error;
   }
 }
 

@@ -64,7 +64,7 @@ test('pair request proof is bound to session, network, MAS and controller', asyn
   const ctx = await createContext();
   try {
     const wrongSession = await makePairRequest(ctx);
-    wrongSession.sessionId = 'another-session';
+    wrongSession.sessionId = '22222222-2222-4222-8222-222222222222';
     const wrongSessionResponse = await ctx.send({ kind: 'pair.request', payload: wrongSession, seq: 1 });
     const sessionError = await openForController<protocol.MobileErrorPayload>(wrongSessionResponse[0]!, ctx);
     assert.equal(sessionError.code, 'AUTH_INVALID');

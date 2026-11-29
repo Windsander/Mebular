@@ -29,12 +29,14 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 export function base64UrlToBytes(value: string): Uint8Array {
-  const clean = value.replace(/=+$/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-  if (!/^[A-Za-z0-9_-]*$/.test(clean)) throw new Error('invalid base64url');
+  // Strict canonical base64url: no padding, no standard-base64 +/ characters,
+  // no impossible length, and no non-zero trailing bits.
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]*$/.test(value)) throw new Error('invalid base64url');
+  if (value.length % 4 === 1) throw new Error('invalid base64url length');
   const out: number[] = [];
   let buffer = 0;
   let bits = 0;
-  for (const ch of clean) {
+  for (const ch of value) {
     const idx = B64_ALPHABET.indexOf(ch);
     if (idx < 0) throw new Error('invalid base64url');
     buffer = (buffer << 6) | idx;
@@ -44,7 +46,11 @@ export function base64UrlToBytes(value: string): Uint8Array {
       out.push((buffer >> bits) & 0xff);
     }
   }
-  return Uint8Array.from(out);
+  const decoded = Uint8Array.from(out);
+  // Reject aliases such as "AB" for the single byte 0x00, whose canonical
+  // encoding is "AA"; accepting them would give one signature multiple wires.
+  if (bytesToBase64Url(decoded) !== value) throw new Error('non-canonical base64url');
+  return decoded;
 }
 
 export function bytesToHex(bytes: Uint8Array): string {

@@ -141,7 +141,7 @@ export class LocalDaemonFixture {
     this.cards = options.cards ?? [];
     this.accessToken = options.accessToken ?? 'mobile-access-token';
     this.mcpToken = options.mcpToken ?? 'mcp-token';
-    this.pairingSessionId = options.pairingSessionId ?? 'pairing-session-1';
+    this.pairingSessionId = options.pairingSessionId ?? '11111111-1111-4111-8111-111111111111';
     this.pairingSecret = options.pairingSecret ?? bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     this.masterPublicKey = '';
     this.networkId = '';

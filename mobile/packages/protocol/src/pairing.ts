@@ -25,6 +25,7 @@ import {
   assertSafeTimestamp,
   assertTtl,
   deviceIdFromPublicKey,
+  isNfcName,
   networkFingerprint,
   validateRelayUrl,
   validateTopicId,
@@ -52,12 +53,10 @@ export function decodePayloadUri<T>(uri: string, prefix: string): T {
 }
 
 function assertName(value: unknown, label: string): string {
-  if (typeof value !== 'string') throw new MobileError('BAD_REQUEST', `${label} is required`);
-  const normalized = value.normalize('NFC');
-  if (normalized.trim().length === 0 || normalized.length > 64) {
-    throw new MobileError('BAD_REQUEST', `${label} must be 1-64 chars`);
+  if (!isNfcName(value)) {
+    throw new MobileError('BAD_REQUEST', `${label} must be an NFC string of 1-64 chars`);
   }
-  return normalized;
+  return value;
 }
 
 function assertNonce(value: unknown, label: string): string {
@@ -191,6 +190,7 @@ export async function validateAccessRequestPayload(payload: AccessRequestPayload
     if (payload.networkHint.id !== undefined && !/^[0-9a-f]{64}$/i.test(payload.networkHint.id)) {
       throw new MobileError('BAD_REQUEST', 'networkHint.id must be 64 hex chars');
     }
+    if (payload.networkHint.name !== undefined) assertName(payload.networkHint.name, 'networkHint.name');
   }
   assertNonce(payload.nonce, 'nonce');
   assertSafeTimestamp(payload.issuedAt, 'issuedAt');
@@ -338,6 +338,12 @@ export async function verifyPairRequestProof(request: PairRequest): Promise<void
   }
   if (request.controllerProof.sigAlg !== 'P256-SHA256') {
     throw new MobileError('AUTH_INVALID', 'pair request proof sigAlg must be P256-SHA256');
+  }
+  if (request.controller === null || typeof request.controller !== 'object') {
+    throw new MobileError('BAD_REQUEST', 'pair request controller is required');
+  }
+  if (!isNfcName(request.controller.name)) {
+    throw new MobileError('BAD_REQUEST', 'pair request controller.name must be an NFC string of 1-64 chars');
   }
   if (typeof request.networkId !== 'string' || !/^[0-9a-f]{64}$/i.test(request.networkId)) {
     throw new MobileError('BAD_REQUEST', 'pair request networkId is invalid');

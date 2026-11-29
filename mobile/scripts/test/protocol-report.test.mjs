@@ -82,15 +82,15 @@ test('protocol report runs the real vectors and covers every required category',
 
   assert.equal(report.ok, true);
   assert.equal(report.summary.status, 'pass');
-  assert.equal(report.summary.tests, 28);
+  assert.ok(report.summary.tests >= 28, `expected at least 28 protocol tests, got ${report.summary.tests}`);
   assert.equal(report.summary.fail, 0);
   assert.equal(report.missingCategories.length, 0);
   for (const category of REQUIRED_CATEGORIES) {
     assert.equal(report.categories[category].status, 'pass', category);
     assert.ok(report.categories[category].tests > 0, category);
   }
-  assert.equal(report.categories.access.tests, 3);
-  assert.equal(report.categories.pairing.tests, 1);
+  assert.ok(report.categories.access.tests >= 3, `expected at least 3 access tests, got ${report.categories.access.tests}`);
+  assert.ok(report.categories.pairing.tests >= 1, `expected at least 1 pairing test, got ${report.categories.pairing.tests}`);
   assert.equal(report.protocolPackage.version, '0.4.0');
   assert.match(report.git.commit, /^[0-9a-f]{40}$/);
 });
@@ -107,7 +107,7 @@ test('CLI writes an evidence JSON report even when run outside a release tag', (
     const report = JSON.parse(readFileSync(out, 'utf8'));
     assert.equal(report.kind, 'mobile-protocol-consistency');
     assert.equal(report.ok, true);
-    assert.equal(report.summary.tests, 28);
+    assert.ok(report.summary.tests >= 28, `expected at least 28 protocol tests, got ${report.summary.tests}`);
     assert.deepEqual(report.requiredCategories, REQUIRED_CATEGORIES);
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -114,24 +114,32 @@ test('sealed responses use monotonic seq and are decryptable by the controller',
   const now = Date.now();
   const fixture = await setup(now);
   try {
+    const hello = (appVersion: string) => ({
+      protocolVersion: 1 as const,
+      appVersion,
+      platform: 'mas' as const,
+      capabilities: [],
+      networkId: fixture.networkId,
+      sentAt: now,
+    });
     const first = await fixture.codec.seal({
       kind: 'session.hello',
       to: fixture.controllerParty,
-      payload: { hello: 1 },
+      payload: hello('0.4.0'),
     });
     const second = await fixture.codec.seal({
       kind: 'session.hello',
       to: fixture.controllerParty,
-      payload: { hello: 2 },
+      payload: hello('0.4.1'),
     });
     assert.equal(first.seq, 1);
     assert.equal(second.seq, 2);
-    const opened = await protocol.openEnvelope<{ hello: number }>(second, {
+    const opened = await protocol.openEnvelope<{ appVersion: string }>(second, {
       recipientEncPrivateKey: fixture.controllerEnc.privateKey,
       recipientParty: fixture.controllerParty,
       networkId: fixture.networkId,
     });
-    assert.equal(opened.payload.hello, 2);
+    assert.equal(opened.payload.appVersion, '0.4.1');
   } finally {
     await rm(fixture.stateDir, { recursive: true, force: true });
   }
@@ -155,6 +163,7 @@ test('rejects forged controller ids, disallowed directions and unauthenticated i
       to: app.masParty(fixture.mas),
       networkId: fixture.networkId,
       payload: { protocolVersion: 1, appVersion: '0.4.0', platform: 'ios', capabilities: [], networkId: fixture.networkId, sentAt: now },
+      seq: 1,
       signer: {
         alg: 'P256-SHA256',
         publicKey: controllerSign.publicKey,

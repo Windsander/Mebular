@@ -15,6 +15,12 @@ test('mobile task id is deterministic and reserved', async () => {
   assert.equal(isMobileTaskId(id), true);
 });
 
+test('mobile task id is case-insensitive for UUID clientRequestIds', async () => {
+  const lower = 'abcdef00-0000-4000-8000-000000000001';
+  const upper = lower.toUpperCase();
+  assert.equal(await mobileTaskId('net-1', lower), await mobileTaskId('net-1', upper));
+});
+
 test('task submit validation', () => {
   assert.doesNotThrow(() =>
     validateTaskSubmit({

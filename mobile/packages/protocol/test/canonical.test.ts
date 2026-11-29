@@ -40,6 +40,23 @@ test('base64url round trip', () => {
   assert.deepEqual(base64UrlToBytes(bytesToBase64Url(bytes)), bytes);
 });
 
+test('base64url rejects padding, standard alphabet, bad lengths and trailing bits', () => {
+  for (const value of ['AA==', 'AA=', 'a+b0', 'a/b0', 'A', 'AB', 'AAB']) {
+    assert.throws(() => base64UrlToBytes(value), /base64url/, value);
+  }
+  for (const bytes of [
+    new Uint8Array(),
+    Uint8Array.from([0]),
+    Uint8Array.from([1]),
+    Uint8Array.from([0, 0]),
+    Uint8Array.from([255, 255, 255]),
+    Uint8Array.from([0, 1, 2, 250, 251, 252, 253, 254, 255]),
+  ]) {
+    const encoded = bytesToBase64Url(bytes);
+    assert.deepEqual(base64UrlToBytes(encoded), bytes);
+  }
+});
+
 test('standard base64 padding is correct and round-trips', () => {
   for (const length of [1, 2, 3, 4, 63, 64]) {
     const bytes = Uint8Array.from({ length }, (_, i) => (i * 7 + 3) & 0xff);

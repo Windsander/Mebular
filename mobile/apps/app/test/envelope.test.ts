@@ -53,6 +53,9 @@ test('app seal -> protocol open (P-256 ECDH, same AAD/KDF)', async () => {
     networkId: 'a'.repeat(64),
     now: clock.now(),
     verifySender: (candidate) => candidate.from.id === controller.identity.controllerId,
+    // Low-level AAD/KDF test uses a throwaway payload; production paths use the
+    // strict per-kind validator.
+    validatePayload: () => undefined,
   });
   assert.equal(opened.payload.hello, 'world');
 });

@@ -142,6 +142,7 @@ async function sealGrant(fixture: Fixture, payload: AccessGranted | AccessDenied
     to: deviceParty(fixture.pending),
     networkId: fixture.networkId,
     payload,
+    seq: 1,
     signer: {
       alg: 'P256-SHA256',
       publicKey: fixture.masSign.publicKey,
@@ -307,13 +308,25 @@ test('grant verification enforces the tier signal and high-tier approval proof',
 
 test('decideAccessEnvelope returns a granted decision with securityApproval intact', async () => {
   const pending = await createPending();
+  const fixture = await buildFixture({ pending, tier: 'high' });
   const securityApproval: SecurityApproval = {
     approvalId: 'approval-1',
     nonce: 'nonce-1',
     initiator: pending.deviceId,
-    cosign: { approvalId: 'approval-1', approver: 'issuer-device' },
+    cosign: {
+      v: 1,
+      op: 'join',
+      approver: 'issuer-device',
+      approverCertificateChain: fixture.granted.identity.certificateChain,
+      approvalId: 'approval-1',
+      digest: 'a'.repeat(64),
+      pairingCode: 'ABCD-EFGH',
+      issuedAt: 1,
+      expiresAt: 2,
+      signature: 'AAAA',
+    },
   };
-  const fixture = await buildFixture({ pending, securityApproval, tier: 'high' });
+  fixture.granted.securityApproval = securityApproval;
   const envelope = await sealGrant(fixture, fixture.granted, 'access.granted');
   const decision = await decideAccessEnvelope({
     envelope,

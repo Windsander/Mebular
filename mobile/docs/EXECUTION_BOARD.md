@@ -22,13 +22,13 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 | Chief | chief | contract, architecture, scope, gates, merges, final MR | `mobile/v1` | active |
 | E1 | execution | protocol, crypto, schemas, vectors | `mobile/v1-protocol` | foundation committed |
 | E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | merged `4ac7e9eb`; 41 MAS tests |
-| E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | running |
+| E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | merged `f4e772d7`; 41 app tests + Expo export/prebuild |
 | E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | merged `5ae1a6de`; 84 tests |
 | E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | merged `aea01f38`/`306dc008`; harness tests pass |
-| M1 | execution | daemon controller grant + mobile access/privacy hardening (main) | `feat/mobile-controller-grant` | running |
-| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | PR #342, checks rerunning |
-| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | PR #341, checks rerunning |
-| M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | running |
+| M1 | execution | daemon controller grant + mobile access/privacy hardening (main) | `feat/mobile-controller-grant` | PR #343, checks running |
+| M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | merged #342 |
+| M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | merged #341 |
+| M4 | execution | desktop pairing/join UI (main) | `feat/mobile-desktop-mobile` | PR #344, checks running |
 | R1 | review | security: grant/approval/crypto/threat model | read-only | initial No-Go; rev 2 re-review running |
 | R2 | review | protocol/compatibility/schema/vectors | read-only | initial No-Go; rev 2 re-review running |
 | R3 | review | app/UX: no device concepts, a11y, i18n, offline | read-only | pending |
@@ -47,11 +47,11 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 - E3: `ses_dd8688719ffeHBwsLhre6zQ3pX`
 - E4: `ses_dd8689d95ffe6AaHTru0KA9tQE`
 - E5: `ses_dd8671ef7ffeUrcFBzxvwTgWwZ`
-- M4: `ses_dd863e092ffePhkP96DkvcEi95`
+- M4: `ses_dd863e092ffePhkP96DkvcEi95` (PR #344)
 - R1: `ses_dd866c096ffd4hvniGv7eMq3Kw`
 - R2: `ses_dd866c096ffePPOq1qAshB2686`
-- M3 PR: https://github.com/Windsander/Mebular/pull/341
-- M2 PR: https://github.com/Windsander/Mebular/pull/342
+- M3 PR: https://github.com/Windsander/Mebular/pull/341 (merged)
+- M2 PR: https://github.com/Windsander/Mebular/pull/342 (merged)
 
 Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 

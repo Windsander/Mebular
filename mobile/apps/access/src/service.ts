@@ -62,6 +62,10 @@ class BoundedExecutor {
     return this.waiting.length;
   }
 
+  get activeCount(): number {
+    return this.active;
+  }
+
   async run<T>(operation: () => Promise<T>): Promise<T> {
     if (this.active >= this.maxConcurrent) {
       if (this.waiting.length >= this.maxPending) {
@@ -147,7 +151,7 @@ export class MobileAccessService {
     this.codec = new EnvelopeCodec(options.network, options.identity, options.replay, { now: this.now });
     this.controllers = new ControllerStore(options.config.stateDir);
     this.grants = new GrantVerifier(options.network);
-    this.pairing = new PairingService(options.daemon, this.grants, this.controllers);
+    this.pairing = new PairingService(options.daemon, this.grants, this.controllers, options.network, options.identity);
     this.access = new AccessService({
       config: options.config,
       network: options.network,
@@ -218,7 +222,7 @@ export class MobileAccessService {
     await this.options.mcp.close().catch(() => undefined);
     // Allow in-flight commands to finish (bounded).
     const deadline = this.now() + 5_000;
-    while (this.executor.depth > 0 && this.now() < deadline) {
+    while ((this.executor.depth > 0 || this.executor.activeCount > 0) && this.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     this.started = false;
@@ -296,7 +300,7 @@ export class MobileAccessService {
           protocolVersion: 1,
           appVersion: this.options.config.mas.appVersion,
           platform: 'mas',
-          capabilities: ['pair.request.v1', 'access.request.v1', 'access.list.v1', 'task.submit.v1', 'task.read.v1'],
+          capabilities: ['pair.v1', 'access.request.v1', 'task.submit.v1', 'task.list.v1', 'controller.revoke.v1'],
           networkId: this.options.network.id,
           sentAt: this.now(),
         };

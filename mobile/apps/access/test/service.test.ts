@@ -11,7 +11,7 @@ async function openForController<T>(envelope: protocol.Envelope, ctx: Awaited<Re
   const opened = await protocol.openEnvelope<T>(envelope, {
     recipientEncPrivateKey: ctx.controller.enc.privateKey,
     networkId: ctx.fixture.networkId,
-    recipientId: ctx.controller.id,
+    recipientParty: ctx.controller.party,
   });
   return opened.payload;
 }
@@ -99,7 +99,7 @@ test('health is bounded and never exposes secrets', async () => {
     assert.ok(['healthy', 'degraded', 'unreachable'].includes(health.status));
     assert.equal(health.transports.some((transport) => transport.name === 'loopback-test'), true);
     const text = JSON.stringify(health);
-    assert.doesNotMatch(text, new RegExp(ctx.fixture.adminToken));
+    assert.doesNotMatch(text, new RegExp(ctx.fixture.accessToken));
     assert.doesNotMatch(text, new RegExp(ctx.fixture.mcpToken));
     assert.doesNotMatch(text, /masterPublicKey|privateKey|token/);
   } finally {
@@ -118,7 +118,7 @@ test('topic transport adapter publishes by dynamic route (controller and device 
     await topic.deliver('mas-inbox-topic', accessEnvelope);
     const routed = topic.take();
     const deviceGranted = routed.find((entry) => entry.envelope.kind === 'access.granted');
-    const controllerAck = routed.find((entry) => entry.envelope.kind === 'session.ack');
+    const controllerAck = routed.find((entry) => entry.envelope.kind === 'access.status');
     assert.ok(deviceGranted);
     assert.ok(controllerAck);
     assert.equal(deviceGranted!.route.topicId, 'device-response-topic');

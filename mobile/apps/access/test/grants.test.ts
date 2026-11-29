@@ -13,22 +13,20 @@ function errorCode(error: unknown): string | undefined {
   return (error as { code?: string }).code;
 }
 
-test('policy snapshot uses /admin/api/security only and parses controller fields', async () => {
+test('policy snapshot uses the controller policy endpoint and parses grant fields', async () => {
   const ctx = await createContext();
   try {
     ctx.fixture.admitted = [ctx.fixture.issuerDeviceId, 'another-device'];
     ctx.fixture.controllerGrants = ['grant-current'];
     ctx.fixture.controllerRevokes = [{ grantId: 'grant-revoked', subject: ctx.controller.id, issuedAt: Date.now() }];
-    ctx.fixture.deviceRevokes = ['device-revoked'];
     const snapshot = await ctx.policy.read();
     assert.equal(snapshot.level, 'low');
     assert.equal(snapshot.admitted.has('another-device'), true);
     assert.equal(snapshot.controllerGrantIds.has('grant-current'), true);
     assert.equal(snapshot.revokedGrantIds.has('grant-revoked'), true);
     assert.equal(snapshot.revokedSubjects.has(ctx.controller.id), true);
-    assert.equal(snapshot.revokedSubjects.has('device-revoked'), true);
     assert.equal(ctx.fixture.requests.some((request) => request.path === '/admin/api/policy'), false);
-    assert.equal(ctx.fixture.requests.some((request) => request.path === '/admin/api/security'), true);
+    assert.equal(ctx.fixture.requests.some((request) => request.path === '/admin/api/controllers/policy'), true);
   } finally {
     await ctx.close();
   }
@@ -74,14 +72,6 @@ test('grant verification enforces signature, subject, scope, tier, expiry and re
     const revokedSnapshot = await ctx.policy.read();
     await assert.rejects(
       () => verifier.verify(grant, ctx.controller.party, revokedSnapshot),
-      (error: unknown) => errorCode(error) === 'GRANT_REVOKED',
-    );
-
-    ctx.fixture.controllerRevokes = [];
-    ctx.fixture.deviceRevokes = [ctx.controller.id];
-    const subjectRevoked = await ctx.policy.read();
-    await assert.rejects(
-      () => verifier.verify(grant, ctx.controller.party, subjectRevoked),
       (error: unknown) => errorCode(error) === 'GRANT_REVOKED',
     );
   } finally {

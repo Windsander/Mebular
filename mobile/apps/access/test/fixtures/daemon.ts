@@ -2,29 +2,30 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import {
   accessRequestHash,
-  canonicalDeviceCertificateData,
-  base64UrlToBytes,
   bytesToBase64,
   bytesToBase64Url,
   canonicalBytes,
+  canonicalDeviceCertificateData,
   generateEd25519KeyPair,
   hexToBytes,
   mobileTaskId,
   sha256Hex,
   signControllerGrant,
   signEd25519,
-  verifyAccessApprovalSignature,
+  verifyAccessApproval,
   verifyAccessRequestSignature,
-  verifyP256,
+  verifyControllerGrant,
+  verifyPairRequestProof,
   type AccessApproval,
   type AccessRequestPayload,
   type ControllerGrant,
   type ControllerScope,
   type ControllerRevokeRecord,
   type DeviceCertificate,
+  type PairRequest,
   type SecurityTier,
 } from '@mebular/mobile-protocol';
-import type { ControllerIdentity, DeviceIdentity } from './keys.js';
+import type { ControllerIdentity } from './keys.js';
 
 export type FixtureSecurityLevel = 'low' | 'medium' | 'high';
 
@@ -52,31 +53,6 @@ interface FixtureTask {
   attempts: number;
 }
 
-interface FixtureApproval {
-  approvalId: string;
-  op: 'join';
-  decision: 'request' | 'approve' | 'deny';
-  initiator: string;
-  namespace: string;
-  nonce: string;
-  digest: string;
-  pairingCode: string;
-  expiresAt: number;
-  issuedAt: number;
-  requestHash?: string;
-  deviceId?: string;
-  devicePublicKey?: string;
-  tier?: SecurityTier;
-  cosign?: Record<string, unknown>;
-}
-
-interface FixtureInvite {
-  token: string;
-  namespace: string;
-  consumed: boolean;
-  securityApproval?: { approvalId: string; nonce: string; initiator: string; cosign: Record<string, unknown> };
-}
-
 export interface FixtureOptions {
   networkName?: string;
   securityLevel?: FixtureSecurityLevel;
@@ -86,18 +62,14 @@ export interface FixtureOptions {
   targets?: FixtureTarget[];
   cards?: unknown[];
   enableGrantEndpoint?: boolean;
-  grantEndpointStatus?: number;
   pairingSessionId?: string;
   pairingSecret?: string;
-  adminToken?: string;
+  accessToken?: string;
   mcpToken?: string;
-  rejectSelfApproval?: boolean;
-  ignoreInitiator?: boolean;
-  requireApprovalForInvite?: boolean;
-  requireControllerProof?: boolean;
-  requireApprovalProof?: boolean;
+  requirePhoneApproval?: boolean;
   respectTaskId?: boolean;
   noTargets?: boolean;
+  denyMobileAccess?: boolean;
 }
 
 export interface FixtureRequestRecord {
@@ -107,9 +79,10 @@ export interface FixtureRequestRecord {
 }
 
 /**
- * Local daemon fixture: a real HTTP server implementing the daemon admin, MCP,
- * invite and join endpoints. It is a test fixture, not a production transport
- * and not a production mock of the MAS path.
+ * Local daemon fixture for the PR1 controller surface: pair grant, mobile-access
+ * (daemon-internal approval + invitation + certificate issuance), controller
+ * policy, and the existing MCP task tools. Real HTTP server; no production mock
+ * of the MAS path.
  */
 export class LocalDaemonFixture {
   readonly networkName: string;
@@ -118,7 +91,7 @@ export class LocalDaemonFixture {
   readonly issuerDeviceId = 'daemon-device-1';
   readonly issuerPublicKeyHex: string;
   readonly issuerCertificate: DeviceCertificate;
-  readonly adminToken: string;
+  readonly accessToken: string;
   readonly mcpToken: string;
   readonly pairingSessionId: string;
   readonly pairingSecret: string;
@@ -130,24 +103,20 @@ export class LocalDaemonFixture {
   cards: unknown[];
   controllerRevokes: ControllerRevokeRecord[] = [];
   controllerGrants: string[] = [];
-  deviceRevokes: string[] = [];
   readonly requests: FixtureRequestRecord[] = [];
   readonly mcpCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
-  readonly approvals = new Map<string, FixtureApproval>();
-  readonly invites = new Map<string, FixtureInvite>();
   readonly tasks = new Map<string, FixtureTask>();
+  readonly mobileAccessResults = new Map<string, Record<string, unknown>>();
+  mobileAccessCount = 0;
   approvalCreateCount = 0;
   approvalApproveCount = 0;
-  inviteCount = 0;
-  joinCount = 0;
   taskSubmitCount = 0;
   private server: Server | null = null;
-  private readonly csrfToken = randomUUID().replace(/-/g, '');
   private baseUrl = '';
   private taskCounter = 0;
   private readonly options: FixtureOptions;
-  private readonly masterPrivateKey: CryptoKey;
-  private readonly issuerPrivateKey: CryptoKey;
+  private masterPrivateKey: CryptoKey | null = null;
+  private issuerPrivateKey: CryptoKey | null = null;
 
   constructor(options: FixtureOptions = {}) {
     this.options = options;
@@ -169,14 +138,10 @@ export class LocalDaemonFixture {
       },
     ];
     this.cards = options.cards ?? [];
-    this.adminToken = options.adminToken ?? 'admin-token';
+    this.accessToken = options.accessToken ?? 'mobile-access-token';
     this.mcpToken = options.mcpToken ?? 'mcp-token';
     this.pairingSessionId = options.pairingSessionId ?? 'pairing-session-1';
     this.pairingSecret = options.pairingSecret ?? bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
-    void generateEd25519KeyPair;
-    // Constructor cannot be async; key generation is done in start().
-    this.masterPrivateKey = null as unknown as CryptoKey;
-    this.issuerPrivateKey = null as unknown as CryptoKey;
     this.masterPublicKey = '';
     this.networkId = '';
     this.issuerPublicKeyHex = '';
@@ -190,11 +155,11 @@ export class LocalDaemonFixture {
   async start(): Promise<void> {
     const master = await generateEd25519KeyPair();
     const issuer = await generateEd25519KeyPair();
-    (this as { masterPrivateKey: CryptoKey }).masterPrivateKey = master.privateKey;
-    (this as { issuerPrivateKey: CryptoKey }).issuerPrivateKey = issuer.privateKey;
-    (this as { masterPublicKey: string }).masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
-    (this as { networkId: string }).networkId = await sha256Hex(hexToBytes(master.publicKey));
-    (this as { issuerPublicKeyHex: string }).issuerPublicKeyHex = issuer.publicKey;
+    this.masterPrivateKey = master.privateKey;
+    this.issuerPrivateKey = issuer.privateKey;
+    this.masterPublicKey = bytesToBase64Url(hexToBytes(master.publicKey));
+    this.networkId = await sha256Hex(hexToBytes(master.publicKey));
+    this.issuerPublicKeyHex = issuer.publicKey;
     const unsigned: DeviceCertificate = {
       deviceId: this.issuerDeviceId,
       devicePublicKey: issuer.publicKey,
@@ -203,10 +168,7 @@ export class LocalDaemonFixture {
       signature: '',
     };
     const signature = await signEd25519(master.privateKey, new TextEncoder().encode(canonicalDeviceCertificateData(unsigned)));
-    (this as { issuerCertificate: DeviceCertificate }).issuerCertificate = {
-      ...unsigned,
-      signature: bytesToBase64(signature),
-    };
+    this.issuerCertificate = { ...unsigned, signature: bytesToBase64(signature) };
     this.server = createServer((req, res) => {
       void this.handle(req, res).catch((error) => {
         this.sendJson(res, 500, { ok: false, error: String((error as Error).message ?? 'fixture error') });
@@ -257,15 +219,11 @@ export class LocalDaemonFixture {
         expiresAt: options.expiresAt ?? now + 60 * 60_000,
         nonce: randomUUID(),
       },
-      issuerPrivateKey: this.issuerPrivateKey,
+      issuerPrivateKey: this.issuerPrivateKey!,
     });
   }
 
-  advanceTask(
-    taskId: string,
-    status: string,
-    options: { resultRef?: string; reason?: string } = {},
-  ): void {
+  advanceTask(taskId: string, status: string, options: { resultRef?: string; reason?: string } = {}): void {
     const task = this.tasks.get(taskId);
     if (task === undefined) throw new Error('fixture task not found');
     task.status = status;
@@ -275,95 +233,14 @@ export class LocalDaemonFixture {
     if (options.reason !== undefined) task.reason = options.reason;
   }
 
-  private sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
+  private sendJson(res: ServerResponse, status: number, body: unknown): void {
     res.statusCode = status;
     res.setHeader('content-type', 'application/json; charset=utf-8');
-    for (const [key, value] of Object.entries(extraHeaders)) res.setHeader(key, value);
     res.end(`${JSON.stringify(body)}\n`);
   }
 
-  private async verifyControllerProof(
-    proof: unknown,
-    controller: Record<string, unknown>,
-    sessionId: string,
-  ): Promise<boolean> {
-    if (proof === null || typeof proof !== 'object' || Array.isArray(proof)) return false;
-    const record = proof as Record<string, unknown>;
-    if (record.v !== 1 || record.sessionId !== sessionId || record.controllerId !== controller.id) return false;
-    if (record.envelope === null || typeof record.envelope !== 'object' || Array.isArray(record.envelope)) return false;
-    const envelope = record.envelope as Record<string, unknown>;
-    if (envelope.kind !== 'pair.request' || envelope.sigAlg !== 'P256-SHA256' || typeof envelope.sig !== 'string') return false;
-    const from = envelope.from as Record<string, unknown> | undefined;
-    if (from === undefined || from.id !== controller.id || from.signPublicKey !== controller.signPublicKey || from.encPublicKey !== controller.encPublicKey) {
-      return false;
-    }
-    const signed = {
-      v: envelope.v,
-      id: envelope.id,
-      kind: envelope.kind,
-      from: envelope.from,
-      to: envelope.to,
-      seq: envelope.seq,
-      ts: envelope.ts,
-      nonce: envelope.nonce,
-      enc: envelope.enc,
-      ciphertext: envelope.ciphertext,
-      ...(envelope.auth !== undefined ? { auth: envelope.auth } : {}),
-      sigAlg: envelope.sigAlg,
-    };
-    try {
-      return await verifyP256(
-        String(controller.signPublicKey),
-        base64UrlToBytes(envelope.sig),
-        canonicalBytes(signed),
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  private async verifyAccessApprovalProof(input: Record<string, unknown>): Promise<{
-    deviceId: string;
-    devicePublicKey: string;
-    tier: SecurityTier;
-    requestHash: string;
-  } | null> {
-    const device = input.device;
-    const request = input.deviceRequest;
-    const approval = input.accessApproval;
-    const grant = input.controllerGrant;
-    if (device === null || typeof device !== 'object' || Array.isArray(device)) return null;
-    if (request === null || typeof request !== 'object' || Array.isArray(request)) return null;
-    if (approval === null || typeof approval !== 'object' || Array.isArray(approval)) return null;
-    if (grant === null || typeof grant !== 'object' || Array.isArray(grant)) return null;
-    const deviceRecord = device as Record<string, unknown>;
-    const requestRecord = request as unknown as AccessRequestPayload;
-    const approvalRecord = approval as unknown as AccessApproval;
-    const grantRecord = grant as unknown as ControllerGrant;
-    if (typeof deviceRecord.id !== 'string' || typeof deviceRecord.publicKey !== 'string') return null;
-    if (deviceRecord.id !== await sha256Hex(hexToBytes(deviceRecord.publicKey))) return null;
-    if (requestRecord.device?.id !== deviceRecord.id || requestRecord.device?.publicKey !== deviceRecord.publicKey) return null;
-    if (approvalRecord.namespace !== input.namespace) return null;
-    if (approvalRecord.grantId !== grantRecord.grantId) return null;
-    if (approvalRecord.requestHash !== await accessRequestHash(requestRecord)) return null;
-    if (!(await verifyAccessRequestSignature(requestRecord))) return null;
-    if (!(await verifyAccessApprovalSignature(approvalRecord, grantRecord))) return null;
-    return {
-      deviceId: deviceRecord.id,
-      devicePublicKey: deviceRecord.publicKey,
-      tier: approvalRecord.tier,
-      requestHash: approvalRecord.requestHash,
-    };
-  }
-
   private authorized(req: IncomingMessage): boolean {
-    return req.headers.authorization === `Bearer ${this.adminToken}`;
-  }
-
-  private csrfValid(req: IncomingMessage): boolean {
-    return req.headers['x-mebular-csrf'] === this.csrfToken
-      && typeof req.headers.cookie === 'string'
-      && req.headers.cookie.includes(`mebular_csrf=${this.csrfToken}`);
+    return req.headers.authorization === `Bearer ${this.accessToken}`;
   }
 
   private async readBody(req: IncomingMessage): Promise<unknown> {
@@ -377,54 +254,45 @@ export class LocalDaemonFixture {
     }
   }
 
+  private async issueDeviceCertificate(
+    deviceId: string,
+    devicePublicKey: string,
+  ): Promise<{ certificate: DeviceCertificate; chain: DeviceCertificate[] }> {
+    const unsigned: DeviceCertificate = {
+      deviceId,
+      devicePublicKey: devicePublicKey.toLowerCase(),
+      createdAt: Date.now(),
+      metadata: { name: 'fixture device' },
+      issuer: { deviceId: this.issuerDeviceId, publicKey: this.issuerPublicKeyHex },
+      signature: '',
+    };
+    const signature = await signEd25519(
+      this.issuerPrivateKey!,
+      new TextEncoder().encode(canonicalDeviceCertificateData(unsigned)),
+    );
+    const certificate: DeviceCertificate = { ...unsigned, signature: bytesToBase64(signature) };
+    return { certificate, chain: [certificate, this.issuerCertificate] };
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', this.baseUrl);
     const path = url.pathname;
     const body = await this.readBody(req);
-    if (path !== '/healthz' && path !== '/console/' && path !== '/app/embed/info' && path !== '/mcp' && path !== '/mebular/join') {
+    if (path !== '/healthz' && path !== '/app/embed/info' && path !== '/mcp') {
       this.requests.push({ method: req.method ?? '', path, body });
     }
-    if (path === '/healthz') {
-      return this.sendJson(res, 200, { status: 'ok', name: 'fixture', version: '0.4.0' });
-    }
-    if (path === '/app/embed/info') {
-      return this.sendJson(res, 200, { ok: true, name: 'mebular', version: '0.4.0', mcpUrl: `${this.baseUrl}/mcp` });
-    }
-    if (path === '/console/') {
-      res.statusCode = 200;
-      res.setHeader('content-type', 'text/html');
-      res.setHeader('x-mebular-csrf', this.csrfToken);
-      res.setHeader('set-cookie', `mebular_csrf=${this.csrfToken}; Path=/; SameSite=Strict`);
-      res.end('<!doctype html><title>fixture</title>');
-      return;
-    }
-    if (path === '/mcp') {
-      return this.handleMcp(req, res, body);
-    }
-    if (path === '/mebular/join') {
-      return this.handleJoin(req, res, body);
-    }
-
+    if (path === '/healthz') return this.sendJson(res, 200, { status: 'ok', name: 'fixture', version: '0.4.0' });
+    if (path === '/app/embed/info') return this.sendJson(res, 200, { ok: true, name: 'mebular', version: '0.4.0', mcpUrl: `${this.baseUrl}/mcp` });
+    if (path === '/mcp') return this.handleMcp(req, res, body);
     if (!this.authorized(req)) return this.sendJson(res, 401, { error: 'unauthorized' });
 
-    if (req.method === 'GET' && path === '/admin/api/security') {
+    if (req.method === 'GET' && path === '/admin/api/controllers/policy') {
       return this.sendJson(res, 200, {
-        ok: true,
         level: this.securityLevel,
         admitted: this.admitted,
-        coreTierAvailable: true,
-        pendingApprovals: [...this.approvals.values()].filter((approval) => approval.decision === 'request'),
-        recentApprovals: [...this.approvals.values()],
         controllerGrants: this.controllerGrants,
         controllerRevokes: this.controllerRevokes,
-        deviceRevokes: this.deviceRevokes.map((subject) => ({ subject })),
       });
-    }
-    if (req.method === 'GET' && path === '/admin/api/policy') {
-      return this.sendJson(res, 200, [
-        ...this.controllerRevokes.map((record) => ({ type: 'controller_revoke', controllerRevoke: record })),
-        ...this.deviceRevokes.map((subject) => ({ type: 'device_revoke', subject })),
-      ]);
     }
     if (req.method === 'GET' && path === '/admin/api/config') {
       return this.sendJson(res, 200, { config: { encryption: {} } });
@@ -432,22 +300,23 @@ export class LocalDaemonFixture {
     if (req.method === 'GET' && path === '/admin/api/overview') {
       return this.sendJson(res, 200, { cloud: { name: this.networkName } });
     }
-    if (path === '/admin/api/controllers/grant') {
+    if (req.method === 'POST' && path === '/admin/api/controllers/grant') {
       if (this.options.enableGrantEndpoint === false) return this.sendJson(res, 404, { error: 'not_found' });
-      if (this.options.grantEndpointStatus !== undefined) {
-        return this.sendJson(res, this.options.grantEndpointStatus, { error: 'not_available' });
-      }
       const input = body as Record<string, unknown>;
-      if (input.sessionId !== this.pairingSessionId) {
-        return this.sendJson(res, 409, { error: 'pairing_expired' });
+      if (input.sessionId !== this.pairingSessionId) return this.sendJson(res, 409, { error: 'pairing_expired' });
+      if (input.secret !== this.pairingSecret) return this.sendJson(res, 409, { error: 'pairing_secret_invalid' });
+      const pairRequest = input as unknown as PairRequest;
+      try {
+        await verifyPairRequestProof(pairRequest);
+      } catch {
+        return this.sendJson(res, 401, { error: 'controller_proof_invalid' });
       }
-      if (input.secret !== this.pairingSecret) {
-        return this.sendJson(res, 409, { error: 'pairing_secret_invalid' });
-      }
+      if (pairRequest.networkId !== this.networkId) return this.sendJson(res, 401, { error: 'network_mismatch' });
       const controller = input.controller as Record<string, unknown>;
-      if (this.options.requireControllerProof !== false) {
-        const proofValid = await this.verifyControllerProof(input.controllerProof, controller, String(input.sessionId));
-        if (!proofValid) return this.sendJson(res, 401, { error: 'controller_proof_invalid' });
+      try {
+        await verifyControllerGrantPlaceholder(controller);
+      } catch {
+        return this.sendJson(res, 401, { error: 'controller_invalid' });
       }
       const grant = await this.issueGrant({
         sign: { privateKey: null as unknown as CryptoKey, publicKey: String(controller.signPublicKey) },
@@ -462,158 +331,96 @@ export class LocalDaemonFixture {
       });
       return this.sendJson(res, 200, { ok: true, grant });
     }
-    if (path === '/admin/api/security/approvals' && req.method === 'POST') {
-      if (!this.csrfValid(req)) return this.sendJson(res, 403, { error: 'forbidden' });
-      const input = body as Record<string, unknown>;
-      if (input.op !== 'join' || typeof input.namespace !== 'string') {
-        return this.sendJson(res, 400, { error: 'bad_request' });
-      }
-      const proof = this.options.requireApprovalProof === false ? null : await this.verifyAccessApprovalProof(input);
-      if (this.options.requireApprovalProof !== false && proof === null) {
-        return this.sendJson(res, 403, { error: 'approval_invalid' });
-      }
-      const initiator = this.options.ignoreInitiator === true
-        ? this.issuerDeviceId
-        : typeof input.initiator === 'string' && input.initiator.length > 0
-          ? input.initiator
-          : this.issuerDeviceId;
-      if (proof !== null && proof.deviceId !== initiator) {
-        return this.sendJson(res, 403, { error: 'approval_invalid' });
-      }
-      const approvalId = randomUUID();
-      const nonce = randomUUID();
-      const approval: FixtureApproval = {
-        approvalId,
-        op: 'join',
-        decision: 'request',
-        initiator,
-        namespace: input.namespace,
-        nonce,
-        digest: randomUUID().replace(/-/g, ''),
-        pairingCode: 'ABCD-EFGH',
-        expiresAt: Date.now() + 10 * 60_000,
-        issuedAt: Date.now(),
-        ...(proof !== null
-          ? {
-              requestHash: proof.requestHash,
-              deviceId: proof.deviceId,
-              devicePublicKey: proof.devicePublicKey,
-              tier: proof.tier,
-            }
-          : {}),
-      };
-      this.approvals.set(approvalId, approval);
-      this.approvalCreateCount += 1;
-      return this.sendJson(res, 201, { ok: true, ...approval });
-    }
-    const approvalAction = path.match(/^\/admin\/api\/security\/approvals\/([^/]+)\/(approve|deny)$/);
-    if (approvalAction !== null && req.method === 'POST') {
-      if (!this.csrfValid(req)) return this.sendJson(res, 403, { error: 'forbidden' });
-      const approval = this.approvals.get(decodeURIComponent(approvalAction[1]!));
-      if (approval === undefined || approval.decision !== 'request') return this.sendJson(res, 404, { error: 'approval_not_found' });
-      if (approvalAction[2] === 'deny') {
-        approval.decision = 'deny';
-        return this.sendJson(res, 200, { ok: true, approvalId: approval.approvalId, decision: 'deny' });
-      }
-      if (this.options.rejectSelfApproval === true && approval.initiator === this.issuerDeviceId) {
-        return this.sendJson(res, 403, { error: 'self_approval' });
-      }
-      const issuedAt = Date.now();
-      const cosignData = {
-        approvalId: approval.approvalId,
-        op: approval.op,
-        approver: this.issuerDeviceId,
-        digest: approval.digest,
-        pairingCode: approval.pairingCode,
-        nonce: approval.nonce,
-        issuedAt,
-        expiresAt: approval.expiresAt,
-      };
-      const signature = await signEd25519(
-        this.issuerPrivateKey,
-        new TextEncoder().encode(JSON.stringify(cosignData)),
-      );
-      const cosign = {
-        v: 1,
-        ...cosignData,
-        approverCertificateChain: [this.issuerCertificate],
-        signature: bytesToBase64(signature),
-      };
-      approval.decision = 'approve';
-      approval.cosign = cosign;
-      this.approvalApproveCount += 1;
-      return this.sendJson(res, 200, { ok: true, approvalId: approval.approvalId, decision: 'approve', cosign });
-    }
-    if (path === '/admin/api/invite' && req.method === 'POST') {
-      if (!this.csrfValid(req)) return this.sendJson(res, 403, { error: 'forbidden' });
-      const input = body as Record<string, unknown>;
-      const approvalId = typeof input.approvalId === 'string' ? input.approvalId : undefined;
-      const requiresApproval = this.securityLevel === 'high'
-        || this.options.requireApprovalForInvite === true
-        || approvalId !== undefined;
-      let securityApproval: FixtureInvite['securityApproval'];
-      if (requiresApproval) {
-        const approval = approvalId !== undefined ? this.approvals.get(approvalId) : undefined;
-        if (approval === undefined || approval.decision !== 'approve') {
-          return this.sendJson(res, 403, { error: 'approval_required' });
-        }
-        securityApproval = {
-          approvalId: approval.approvalId,
-          nonce: approval.nonce,
-          initiator: approval.initiator,
-          cosign: approval.cosign ?? {},
-        };
-      }
-      const namespace = typeof input.namespace === 'string' ? input.namespace : 'default';
-      const token = randomUUID().replace(/-/g, '');
-      this.invites.set(token, { token, namespace, consumed: false, ...(securityApproval !== undefined ? { securityApproval } : {}) });
-      this.inviteCount += 1;
-      return this.sendJson(res, 201, {
-        ok: true,
-        token,
-        endpoint: this.baseUrl,
-        namespace,
-        expiresAt: Date.now() + 2 * 60_000,
-        ...(securityApproval !== undefined ? { securityApproval } : {}),
-      });
+    if (req.method === 'POST' && path === '/admin/api/controllers/mobile-access') {
+      return this.handleMobileAccess(res, body);
     }
     return this.sendJson(res, 404, { error: 'not_found' });
   }
 
-  private async handleJoin(_req: IncomingMessage, res: ServerResponse, body: unknown): Promise<void> {
+  private async handleMobileAccess(res: ServerResponse, body: unknown): Promise<void> {
     const input = body as Record<string, unknown>;
-    const token = typeof input.token === 'string' ? input.token : '';
-    const deviceId = typeof input.deviceId === 'string' ? input.deviceId : '';
-    const devicePublicKey = typeof input.devicePublicKey === 'string' ? input.devicePublicKey : '';
-    const invite = this.invites.get(token);
-    if (invite === undefined || invite.consumed) {
-      return this.sendJson(res, 403, { ok: false, error: 'token invalid or consumed' });
+    const grant = input.grant as ControllerGrant;
+    const request = input.request as AccessRequestPayload;
+    const approval = input.approval as AccessApproval;
+    const namespace = typeof input.namespace === 'string' ? input.namespace : '';
+    const tier = input.tier as SecurityTier;
+    if (grant === null || typeof grant !== 'object' || request === null || typeof request !== 'object' || approval === null || typeof approval !== 'object') {
+      return this.sendJson(res, 400, { error: 'bad_request' });
     }
-    if (!/^[0-9a-f]{64}$/i.test(devicePublicKey)) return this.sendJson(res, 400, { ok: false, error: 'invalid device key' });
-    invite.consumed = true;
-    const unsigned: DeviceCertificate = {
-      deviceId,
-      devicePublicKey: devicePublicKey.toLowerCase(),
-      createdAt: Date.now(),
-      metadata: { name: 'fixture device' },
-      issuer: { deviceId: this.issuerDeviceId, publicKey: this.issuerPublicKeyHex },
-      signature: '',
-    };
-    const signature = await signEd25519(this.issuerPrivateKey, new TextEncoder().encode(canonicalDeviceCertificateData(unsigned)));
-    const certificate: DeviceCertificate = {
-      ...unsigned,
-      signature: bytesToBase64(signature),
-    };
-    this.joinCount += 1;
-    return this.sendJson(res, 200, {
-      ok: true,
-      certificate,
-      chain: [certificate, this.issuerCertificate],
-      namespace: invite.namespace,
-      inviterDeviceId: this.issuerDeviceId,
-      inviterMultiaddrs: ['/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWFixturePeer'],
-      ...(invite.securityApproval !== undefined ? { securityApproval: invite.securityApproval } : {}),
+    const grantCheck = await verifyControllerGrant(grant, {
+      masterPublicKey: this.masterPublicKey,
+      requiredScope: 'access.approve',
+      requiredTier: tier,
+      isIssuerAdmitted: () => true,
     });
+    if (!grantCheck.ok) return this.sendJson(res, 403, { error: 'grant_invalid' });
+    if (!(await verifyAccessRequestSignature(request))) return this.sendJson(res, 403, { error: 'access_denied' });
+    if (request.expiresAt <= Date.now()) return this.sendJson(res, 409, { error: 'access_expired' });
+    if (this.options.denyMobileAccess === true) return this.sendJson(res, 403, { error: 'access_denied' });
+
+    const cached = this.mobileAccessResults.get(request.requestId);
+    if (cached !== undefined) return this.sendJson(res, 200, cached);
+    this.mobileAccessCount += 1;
+
+    const needsApproval = tier === 'high' || this.securityLevel === 'high' || this.options.requirePhoneApproval === true;
+    let securityApproval: Record<string, unknown> | undefined;
+    if (needsApproval) {
+      if (approval.namespace !== namespace) return this.sendJson(res, 403, { error: 'approval_invalid' });
+      try {
+        await verifyAccessApproval(approval, request, grant, { now: Date.now() });
+      } catch {
+        return this.sendJson(res, 403, { error: 'approval_invalid' });
+      }
+      const approvalId = randomUUID();
+      this.approvalCreateCount += 1;
+      const nonce = randomUUID();
+      const issuedAt = Date.now();
+      const cosignData = {
+        approvalId,
+        op: 'join',
+        approver: this.issuerDeviceId,
+        digest: await accessRequestHash(request),
+        pairingCode: 'ABCD-EFGH',
+        nonce,
+        issuedAt,
+        expiresAt: issuedAt + 10 * 60_000,
+      };
+      const signature = await signEd25519(
+        this.issuerPrivateKey!,
+        new TextEncoder().encode(JSON.stringify(cosignData)),
+      );
+      securityApproval = {
+        approvalId,
+        nonce,
+        initiator: request.device.id,
+        cosign: {
+          v: 1,
+          ...cosignData,
+          approverCertificateChain: [this.issuerCertificate],
+          signature: bytesToBase64(signature),
+        },
+      };
+      this.approvalApproveCount += 1;
+    }
+
+    const identity = await this.issueDeviceCertificate(request.device.id, request.device.publicKey);
+    const result = {
+      ok: true,
+      requestId: request.requestId,
+      namespace,
+      identity: {
+        deviceId: request.device.id,
+        certificate: identity.certificate,
+        certificateChain: identity.chain,
+      },
+      inviter: {
+        deviceId: this.issuerDeviceId,
+        multiaddrs: ['/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWFixturePeer'],
+      },
+      ...(securityApproval !== undefined ? { securityApproval } : {}),
+    };
+    this.mobileAccessResults.set(request.requestId, result);
+    return this.sendJson(res, 200, result);
   }
 
   private async handleMcp(req: IncomingMessage, res: ServerResponse, body: unknown): Promise<void> {
@@ -631,12 +438,8 @@ export class LocalDaemonFixture {
       return this.sendJson(res, 200, {
         jsonrpc: '2.0',
         id,
-        result: {
-          protocolVersion: '2024-11-05',
-          capabilities: { tools: {} },
-          serverInfo: { name: 'fixture', version: '0.4.0' },
-        },
-      }, { 'mcp-session-id': 'fixture-session' });
+        result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '0.4.0' } },
+      });
     }
     if (message.method === 'notifications/initialized') {
       res.statusCode = 202;
@@ -649,7 +452,12 @@ export class LocalDaemonFixture {
     const params = (message.params ?? {}) as Record<string, unknown>;
     const name = typeof params.name === 'string' ? params.name : '';
     const args = (params.arguments ?? {}) as Record<string, unknown>;
-    const structured = await this.callTool(name, args);
+    let structured: Record<string, unknown>;
+    try {
+      structured = await this.callTool(name, args);
+    } catch {
+      return this.sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32603, message: 'tool failed' } });
+    }
     return this.sendJson(res, 200, {
       jsonrpc: '2.0',
       id,
@@ -657,7 +465,7 @@ export class LocalDaemonFixture {
         content: [{ type: 'text', text: JSON.stringify(structured) }],
         structuredContent: structured,
       },
-    }, { 'mcp-session-id': 'fixture-session' });
+    });
   }
 
   private async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -752,15 +560,17 @@ export class LocalDaemonFixture {
     return { ok: false, error: 'unknown_tool' };
   }
 
-  controllerGrantFor(controller: ControllerIdentity): Promise<ControllerGrant> {
-    return this.issueGrant(controller);
-  }
-
   ensureMobileTaskId(clientRequestId: string): Promise<string> {
     return mobileTaskId(this.networkId, clientRequestId);
   }
-
-  deviceIdentityFor(device: DeviceIdentity): DeviceIdentity {
-    return device;
-  }
 }
+
+async function verifyControllerGrantPlaceholder(controller: Record<string, unknown>): Promise<void> {
+  if (typeof controller.id !== 'string' || typeof controller.signPublicKey !== 'string' || typeof controller.encPublicKey !== 'string') {
+    throw new Error('controller fields missing');
+  }
+  const id = await sha256Hex(Buffer.from(String(controller.signPublicKey).replace(/-/g, '+').replace(/_/g, '/'), 'base64'));
+  if (id !== controller.id) throw new Error('controller id mismatch');
+}
+
+void canonicalBytes;

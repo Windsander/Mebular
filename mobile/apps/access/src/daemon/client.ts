@@ -1,4 +1,9 @@
-import type { AccessApproval, AccessRequestPayload, ControllerGrant } from '@mebular/mobile-protocol';
+import type {
+  AccessApproval,
+  AccessRequestPayload,
+  ControllerGrant,
+  DeviceCertificate,
+} from '@mebular/mobile-protocol';
 import { MobileError } from '@mebular/mobile-protocol';
 import { DaemonHttpError, DaemonHttpClient } from './http.js';
 import { internal } from '../errors.js';
@@ -13,37 +18,37 @@ export interface DaemonController {
   protocolVersion: 1;
 }
 
-export interface ControllerProof {
-  v: 1;
-  sessionId: string;
-  controllerId: string;
-  envelope: Record<string, unknown>;
-}
-
 export interface GrantControllerInput {
   sessionId: string;
   secret: string;
+  networkId: string;
+  masId: string;
   controller: DaemonController;
-  controllerProof: ControllerProof;
+  controllerProof: {
+    sigAlg: 'P256-SHA256';
+    signature: string;
+  };
 }
 
-export interface SecurityApproval {
+export interface MobileAccessIdentity {
+  deviceId: string;
+  certificate: DeviceCertificate;
+  certificateChain: DeviceCertificate[];
+}
+
+export interface MobileAccessSecurityApproval {
   approvalId: string;
-  op: 'join' | 'kick' | 'tier' | 'restore';
-  decision: 'request' | 'approve' | 'deny';
-  namespace?: string;
+  nonce: string;
   initiator?: string;
-  nonce?: string;
-  cosign?: Record<string, unknown>;
-  expiresAt?: number;
+  cosign?: unknown;
 }
 
-export interface InviteResult {
-  token: string;
-  endpoint: string;
+export interface MobileAccessResult {
+  requestId: string;
   namespace: string;
-  expiresAt?: number;
-  securityApproval?: unknown;
+  identity: MobileAccessIdentity;
+  securityApproval?: MobileAccessSecurityApproval;
+  inviter?: { deviceId: string; multiaddrs: string[] };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -51,18 +56,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Calls the additive main endpoints. PR1 is not merged in this branch, so a
- * missing controller grant endpoint is reported as a capability error; the MAS
- * never mints a ControllerGrant itself.
+ * Calls the additive main controller endpoints. PR1/PR3 own the implementation;
+ * the MAS never mints grants/approvals/certificates itself and holds no full
+ * admin credential.
  */
 export class DaemonAdminClient {
   constructor(readonly http: DaemonHttpClient) {}
 
   async grantController(input: GrantControllerInput): Promise<ControllerGrant> {
     try {
-      const body = await this.http.postAdmin<unknown>('/admin/api/controllers/grant', {
+      const body = await this.http.postController<unknown>('/admin/api/controllers/grant', {
         sessionId: input.sessionId,
         secret: input.secret,
+        networkId: input.networkId,
+        masId: input.masId,
         controller: input.controller,
         controllerProof: input.controllerProof,
       });
@@ -71,8 +78,9 @@ export class DaemonAdminClient {
       return grant as unknown as ControllerGrant;
     } catch (error) {
       if (error instanceof DaemonHttpError && error.notFound) {
-        throw internal(
-          'daemon does not expose the controller grant endpoint (requires additive main PR 1); pairing cannot complete',
+        throw new MobileError(
+          'CAPABILITY_MISSING',
+          'daemon does not expose the controller grant endpoint (requires additive main PR 1)',
           { details: { capability: 'controller.grant', httpStatus: error.status } },
         );
       }
@@ -84,6 +92,11 @@ export class DaemonAdminClient {
           throw new MobileError('PAIRING_SECRET_INVALID', 'pairing secret is invalid');
         }
         if (error.status === 410) throw new MobileError('PAIRING_EXPIRED', 'pairing session expired');
+        if (error.status === 401 || error.status === 403) {
+          throw internal('daemon rejected the controller credential', {
+            details: { capability: 'controller.grant', httpStatus: error.status },
+          });
+        }
         throw internal('daemon rejected the pairing session', {
           details: { capability: 'controller.grant', httpStatus: error.status },
         });
@@ -92,192 +105,90 @@ export class DaemonAdminClient {
     }
   }
 
-  async createJoinApproval(input: {
-    namespace: string;
-    initiator: string;
-    device: { id: string; publicKey: string };
+  async mobileAccess(input: {
+    grant: ControllerGrant;
     request: AccessRequestPayload;
     approval: AccessApproval;
-    grant: ControllerGrant;
-    note?: string;
-  }): Promise<SecurityApproval> {
-    try {
-      const body = await this.http.postAdmin<unknown>('/admin/api/security/approvals', {
-        op: 'join',
-        namespace: input.namespace,
-        // PR1: join approvals accept an optional initiator. It is the new
-        // device's id, not the local daemon identity, so the daemon can approve
-        // without tripping the existing self-approval guard.
-        initiator: input.initiator,
-        // The daemon must validate the phone's approval before cosigning. The
-        // MAS forwards the signed approval, the device request, and the public
-        // controller grant; it never fabricates an approval or a cosign.
-        device: input.device,
-        deviceRequest: input.request,
-        accessApproval: input.approval,
-        controllerGrant: input.grant,
-        requestHash: input.approval.requestHash,
-        ...(input.note !== undefined ? { note: input.note } : {}),
-      });
-      if (!isRecord(body) || typeof body.approvalId !== 'string') {
-        throw internal('daemon returned an invalid security approval');
-      }
-      return body as unknown as SecurityApproval;
-    } catch (error) {
-      if (error instanceof DaemonHttpError) {
-        throw internal('daemon security approval request failed', {
-          details: { capability: 'security.approval', httpStatus: error.status },
-        });
-      }
-      throw error;
-    }
-  }
-
-  async approveJoinApproval(approvalId: string): Promise<void> {
-    try {
-      await this.http.postAdmin(`/admin/api/security/approvals/${encodeURIComponent(approvalId)}/approve`, {});
-    } catch (error) {
-      if (error instanceof DaemonHttpError && (error.code === 'self_approval' || error.status === 403)) {
-        throw new MobileError(
-          'ACCESS_DENIED',
-          'daemon security policy rejects self-approval for high-tier access; a second approver is required',
-          { details: { capability: 'security.approval', httpStatus: error.status } },
-        );
-      }
-      if (error instanceof DaemonHttpError) {
-        throw internal('daemon security approval failed', {
-          details: { capability: 'security.approval', httpStatus: error.status },
-        });
-      }
-      throw error;
-    }
-  }
-
-  async denyJoinApproval(approvalId: string): Promise<void> {
-    try {
-      await this.http.postAdmin(`/admin/api/security/approvals/${encodeURIComponent(approvalId)}/deny`, {});
-    } catch {
-      // best effort: denial must not be undone by a failed audit write here
-    }
-  }
-
-  async createInvite(input: {
     namespace: string;
-    ttlMs: number;
-    approvalId?: string;
-  }): Promise<InviteResult> {
+    tier: AccessApproval['tier'];
+  }): Promise<MobileAccessResult> {
     try {
-      const body = await this.http.postAdmin<unknown>('/admin/api/invite', {
+      const body = await this.http.postController<unknown>('/admin/api/controllers/mobile-access', {
+        grant: input.grant,
+        request: input.request,
+        approval: input.approval,
         namespace: input.namespace,
-        ttlMs: input.ttlMs,
-        ...(input.approvalId !== undefined ? { approvalId: input.approvalId } : {}),
+        tier: input.tier,
       });
-      if (!isRecord(body) || typeof body.token !== 'string' || typeof body.endpoint !== 'string') {
-        throw internal('daemon returned an invalid join invite');
+      if (!isRecord(body) || !isRecord(body.identity)) throw internal('daemon returned an invalid access identity');
+      const identity = body.identity as Record<string, unknown>;
+      if (
+        typeof identity.deviceId !== 'string'
+        || !isRecord(identity.certificate)
+        || !Array.isArray(identity.certificateChain)
+      ) {
+        throw internal('daemon returned an invalid access identity');
       }
+      const requestId = typeof body.requestId === 'string' ? body.requestId : input.request.requestId;
+      const namespace = typeof body.namespace === 'string' ? body.namespace : input.namespace;
+      const inviter = isRecord(body.inviter)
+        && typeof body.inviter.deviceId === 'string'
+        && Array.isArray(body.inviter.multiaddrs)
+        ? {
+            deviceId: body.inviter.deviceId,
+            multiaddrs: body.inviter.multiaddrs.filter((entry): entry is string => typeof entry === 'string'),
+          }
+        : undefined;
+      const approval = isRecord(body.securityApproval)
+        && typeof body.securityApproval.approvalId === 'string'
+        && typeof body.securityApproval.nonce === 'string'
+        ? {
+            approvalId: body.securityApproval.approvalId,
+            nonce: body.securityApproval.nonce,
+            ...(typeof body.securityApproval.initiator === 'string'
+              ? { initiator: body.securityApproval.initiator }
+              : {}),
+            ...(body.securityApproval.cosign !== undefined ? { cosign: body.securityApproval.cosign } : {}),
+          }
+        : undefined;
       return {
-        token: body.token,
-        endpoint: body.endpoint,
-        namespace: typeof body.namespace === 'string' ? body.namespace : input.namespace,
-        ...(typeof body.expiresAt === 'number' ? { expiresAt: body.expiresAt } : {}),
-        ...(body.securityApproval !== undefined ? { securityApproval: body.securityApproval } : {}),
+        requestId,
+        namespace,
+        identity: {
+          deviceId: identity.deviceId,
+          certificate: identity.certificate as unknown as DeviceCertificate,
+          certificateChain: identity.certificateChain as unknown as DeviceCertificate[],
+        },
+        ...(inviter !== undefined ? { inviter } : {}),
+        ...(approval !== undefined ? { securityApproval: approval } : {}),
       };
     } catch (error) {
       if (error instanceof DaemonHttpError) {
-        throw internal('daemon invite generation failed', {
-          details: { capability: 'invite', httpStatus: error.status },
+        if (error.notFound) {
+          throw new MobileError(
+            'CAPABILITY_MISSING',
+            'daemon does not expose the mobile-access endpoint (requires additive main PR 1)',
+            { details: { capability: 'controller.mobile-access', httpStatus: error.status } },
+          );
+        }
+        if (/access_expired|expired/i.test(error.code ?? '')) {
+          throw new MobileError('ACCESS_EXPIRED', 'access request expired');
+        }
+        if (/access_denied|approval|denied|policy/i.test(error.code ?? '')) {
+          throw new MobileError('ACCESS_DENIED', 'daemon denied the access request', {
+            details: { capability: 'controller.mobile-access', httpStatus: error.status },
+          });
+        }
+        if (error.status === 401 || error.status === 403) {
+          throw new MobileError('ACCESS_DENIED', 'daemon rejected the mobile access credential', {
+            details: { capability: 'controller.mobile-access', httpStatus: error.status },
+          });
+        }
+        throw internal('daemon mobile-access failed', {
+          details: { capability: 'controller.mobile-access', httpStatus: error.status },
         });
       }
       throw error;
     }
-  }
-}
-
-export interface JoinSecurityApproval {
-  approvalId: string;
-  nonce: string;
-  initiator?: string;
-  cosign?: Record<string, unknown>;
-}
-
-export async function requestJoin(input: {
-  endpoint: string;
-  token: string;
-  deviceId: string;
-  devicePublicKeyHex: string;
-  timeoutMs?: number;
-}): Promise<{
-  certificate: import('@mebular/mobile-protocol').DeviceCertificate;
-  chain: import('@mebular/mobile-protocol').DeviceCertificate[];
-  namespace: string;
-  inviterDeviceId: string;
-  inviterMultiaddrs: string[];
-  securityApproval?: JoinSecurityApproval;
-}> {
-  const url = new URL('/mebular/join', input.endpoint);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 15_000);
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        token: input.token,
-        deviceId: input.deviceId,
-        devicePublicKey: input.devicePublicKeyHex,
-      }),
-      signal: controller.signal,
-    });
-    const text = await response.text();
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = null;
-    }
-    if (response.status !== 200 || !isRecord(parsed) || parsed.ok !== true) {
-      throw internal('local join service rejected the invite', {
-        details: { capability: 'join.request', httpStatus: response.status },
-      });
-    }
-    if (
-      !isRecord(parsed.certificate)
-      || !Array.isArray(parsed.chain)
-      || typeof parsed.namespace !== 'string'
-      || typeof parsed.inviterDeviceId !== 'string'
-    ) {
-      throw internal('local join service returned an invalid certificate');
-    }
-    return {
-      certificate: parsed.certificate as unknown as import('@mebular/mobile-protocol').DeviceCertificate,
-      chain: parsed.chain as unknown as import('@mebular/mobile-protocol').DeviceCertificate[],
-      namespace: parsed.namespace,
-      inviterDeviceId: parsed.inviterDeviceId,
-      inviterMultiaddrs: Array.isArray(parsed.inviterMultiaddrs)
-        ? parsed.inviterMultiaddrs.filter((entry): entry is string => typeof entry === 'string')
-        : [],
-      ...(isRecord(parsed.securityApproval)
-        && typeof parsed.securityApproval.approvalId === 'string'
-        && typeof parsed.securityApproval.nonce === 'string'
-        ? {
-            securityApproval: {
-              approvalId: parsed.securityApproval.approvalId,
-              nonce: parsed.securityApproval.nonce,
-              ...(typeof parsed.securityApproval.initiator === 'string'
-                ? { initiator: parsed.securityApproval.initiator }
-                : {}),
-              ...(isRecord(parsed.securityApproval.cosign)
-                ? { cosign: parsed.securityApproval.cosign }
-                : {}),
-            } satisfies JoinSecurityApproval,
-          }
-        : {}),
-    };
-  } catch (error) {
-    if (error instanceof MobileError) throw error;
-    if ((error as Error).name === 'AbortError') throw internal('local join service timed out', { retryable: true });
-    throw internal('local join service unavailable', { retryable: true });
-  } finally {
-    clearTimeout(timer);
   }
 }

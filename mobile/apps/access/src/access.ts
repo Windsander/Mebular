@@ -3,11 +3,10 @@ import {
   MobileError,
   accessRequestHash,
   base64UrlToBytes,
-  hexToBytes,
-  sha256Hex,
-  utf8,
+  tierAtMost,
+  validateAccessRequestPayload,
+  verifyAccessApproval,
   verifyAccessApprovalSignature,
-  verifyAccessRequestSignature,
   verifyDeviceCertificateChain,
   type AccessApproval,
   type AccessGranted,
@@ -20,21 +19,15 @@ import {
 } from '@mebular/mobile-protocol';
 import type { MasConfig } from './config.js';
 import type { DaemonAdminClient } from './daemon/client.js';
-import { requestJoin } from './daemon/client.js';
 import type { PolicySnapshot } from './daemon/policy.js';
 import type { GrantVerifier } from './grants.js';
-import { isP256PublicKey, type MasIdentity, type NetworkIdentity } from './identity.js';
+import type { MasIdentity, NetworkIdentity } from './identity.js';
 import type { OutboundMessage } from './outbound.js';
 import type { AuditLog, ReplayGuard } from './state.js';
 import { JsonStore } from './state.js';
 import type { TransportRoute } from './transport/types.js';
 
 export type AccessState = AccessStatus['state'];
-
-export type DeliveredAccessGrant = AccessGranted & {
-  /** Present for high-tier joins; the device uses it to declare the subscription. */
-  securityApproval?: unknown;
-};
 
 interface AccessRecord {
   requestId: string;
@@ -54,7 +47,7 @@ interface AccessRecord {
   updatedAt: number;
   expiresAt: number;
   route: TransportRoute;
-  granted?: DeliveredAccessGrant;
+  granted?: AccessGranted;
 }
 
 interface AccessStateFile {
@@ -89,14 +82,6 @@ class AccessStore {
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit);
   }
-
-  async prune(now = Date.now(), retentionMs = 24 * 60 * 60_000): Promise<void> {
-    await this.store.update((state) => {
-      for (const [id, record] of Object.entries(state.requests)) {
-        if (record.updatedAt + retentionMs < now) delete state.requests[id];
-      }
-    });
-  }
 }
 
 export interface AccessContext {
@@ -115,13 +100,6 @@ export interface AccessDependencies {
   replay: ReplayGuard;
   audit: AuditLog;
   now?: () => number;
-}
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const HEX32_RE = /^[0-9a-f]{64}$/i;
-
-export function deriveAccessRequestId(request: AccessRequestPayload): Promise<string> {
-  return sha256Hex(utf8(`${request.device.publicKey}:${request.nonce}`));
 }
 
 export function accessStatus(record: AccessRecord): AccessStatus {
@@ -173,9 +151,29 @@ export class AccessService {
     }
     const request = payload.request as unknown as AccessRequestPayload;
     const approval = payload.approval as unknown as AccessApproval;
-    await this.validateRequestShape(request);
-    this.validateApprovalShape(approval);
+    this.validateApprovalBasics(approval);
 
+    let requestExpired = false;
+    try {
+      await validateAccessRequestPayload(request, now);
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ACCESS_EXPIRED') {
+        try {
+          // Re-run at issuedAt so shape/signature are still checked; expiry is
+          // handled explicitly so the device receives access.denied{expired}.
+          await validateAccessRequestPayload(request, request.issuedAt);
+          requestExpired = true;
+        } catch (shapeError) {
+          throw shapeError instanceof MobileError ? shapeError : new MobileError('BAD_REQUEST', 'invalid access request');
+        }
+      } else if (error instanceof MobileError) {
+        throw error;
+      } else {
+        throw new MobileError('BAD_REQUEST', 'invalid access request');
+      }
+    }
+
+    const relayUrl = this.validateRelay(request);
     const verifiedGrant = await this.deps.grants.verify(context.envelope.auth?.grant, context.envelope.from, context.policy, {
       scope: 'access.approve',
       tier: approval.tier,
@@ -183,34 +181,24 @@ export class AccessService {
     });
 
     const requestHash = await accessRequestHash(request);
-    if (approval.grantId !== verifiedGrant.grantId) {
-      throw new MobileError('AUTH_INVALID', 'access approval is bound to a different controller grant');
-    }
-    if (approval.requestHash !== requestHash) {
-      throw new MobileError('AUTH_INVALID', 'access approval does not match the device request');
-    }
-    const approvalFresh = Math.abs(now - approval.ts) <= this.deps.config.access.clockSkewMs
-      && approval.ts >= request.issuedAt - this.deps.config.access.clockSkewMs
-      && approval.ts <= now + 60_000;
-    if (!approvalFresh) throw new MobileError('ACCESS_EXPIRED', 'access approval is outside the allowed time window');
-    if (!(await verifyAccessApprovalSignature(approval, verifiedGrant))) {
-      throw new MobileError('AUTH_INVALID', 'access approval signature is invalid');
+    if (approval.decision === 'approve') {
+      await verifyAccessApproval(approval, request, verifiedGrant, { now });
+    } else {
+      await this.verifyDenyApproval(approval, requestHash, verifiedGrant, now);
     }
 
-    const requestId = await deriveAccessRequestId(request);
+    const requestId = request.requestId;
     await this.deps.replay.checkApprovalNonce(verifiedGrant.grantId, approval.nonce, requestId);
     const existing = this.store.get(requestId);
     if (existing !== null && (existing.requestHash !== requestHash || existing.devicePublicKey !== request.device.publicKey)) {
       throw new MobileError('ACCESS_DENIED', 'access request id collision');
     }
-    if (!(await verifyAccessRequestSignature(request))) {
-      throw new MobileError('AUTH_INVALID', 'device access request signature is invalid');
+    if (existing !== null && existing.controllerId !== verifiedGrant.subject.id) {
+      throw new MobileError('ACCESS_DENIED', 'access request id collision');
     }
 
-    const lockKey = requestId;
-    const prior = this.inflight.get(lockKey);
+    const prior = this.inflight.get(requestId);
     if (prior !== undefined) return prior;
-
     const operation = this.process({
       context,
       request,
@@ -218,11 +206,13 @@ export class AccessService {
       grant: verifiedGrant,
       requestId,
       requestHash,
+      relayUrl,
+      requestExpired,
       now,
     }).finally(() => {
-      this.inflight.delete(lockKey);
+      this.inflight.delete(requestId);
     });
-    this.inflight.set(lockKey, operation);
+    this.inflight.set(requestId, operation);
     return operation;
   }
 
@@ -236,12 +226,13 @@ export class AccessService {
       scope: 'access.approve',
       now: this.now(),
     });
-    const records = this.store.list(verified.subject.id, 50).map((record) => ({
-      ...accessStatus(record),
-      deviceName: record.deviceName,
-      tier: record.tier,
-      namespace: record.namespace,
-    }));
+    const state = typeof context.payload.state === 'string' ? context.payload.state : undefined;
+    const limit = typeof context.payload.limit === 'number' && Number.isSafeInteger(context.payload.limit)
+      ? Math.min(Math.max(context.payload.limit, 1), 50)
+      : 50;
+    const requests = this.store.list(verified.subject.id, limit)
+      .filter((record) => state === undefined || record.state === state)
+      .map(accessStatus);
     await this.deps.audit.append({
       kind: 'access.list',
       result: 'ok',
@@ -249,48 +240,46 @@ export class AccessService {
       controllerId: verified.subject.id,
     });
     return [{
-      kind: 'session.ack',
+      kind: 'access.list.response',
       to: context.envelope.from,
-      payload: { requests: records },
+      payload: { requests },
       route: context.route,
     }];
   }
 
-  private async validateRequestShape(request: AccessRequestPayload): Promise<void> {
-    if (request.v !== 1 || request.type !== 'access') throw new MobileError('BAD_REQUEST', 'invalid access request payload');
-    if (!isRecord(request.device) || !isRecord(request.response)) throw new MobileError('BAD_REQUEST', 'invalid access request payload');
-    if (typeof request.device.id !== 'string' || !HEX32_RE.test(request.device.id)) {
-      throw new MobileError('BAD_REQUEST', 'access request device id must be sha256(device.publicKey)');
+  private validateApprovalBasics(approval: AccessApproval): void {
+    if (approval.decision !== 'approve' && approval.decision !== 'deny') {
+      throw new MobileError('BAD_REQUEST', 'access approval decision is invalid');
     }
-    if (typeof request.device.publicKey !== 'string' || !HEX32_RE.test(request.device.publicKey)) {
-      throw new MobileError('BAD_REQUEST', 'access request device public key must be 32-byte hex');
+    if (approval.tier !== 'low' && approval.tier !== 'medium' && approval.tier !== 'high') {
+      throw new MobileError('BAD_REQUEST', 'access approval tier is invalid');
     }
-    const expectedDeviceId = await sha256Hex(hexToBytes(request.device.publicKey));
-    if (request.device.id.toLowerCase() !== expectedDeviceId) {
-      throw new MobileError('BAD_REQUEST', 'access request device id does not match its public key');
+    if (!validNamespace(approval.namespace)) throw new MobileError('BAD_REQUEST', 'access approval namespace is invalid');
+  }
+
+  private async verifyDenyApproval(
+    approval: AccessApproval,
+    requestHash: string,
+    grant: ControllerGrant,
+    now: number,
+  ): Promise<void> {
+    if (approval.decision !== 'deny') throw new MobileError('ACCESS_DENIED', 'approval decision is not deny');
+    if (approval.grantId !== grant.grantId) throw new MobileError('AUTH_INVALID', 'approval grantId does not match');
+    if (approval.requestHash !== requestHash) throw new MobileError('AUTH_INVALID', 'approval requestHash does not match');
+    if (!tierAtMost(approval.tier, grant.maxSecurityTier)) {
+      throw new MobileError('TIER_DENIED', 'approval tier exceeds grant');
     }
-    if (typeof request.device.name !== 'string' || request.device.name.trim().length === 0 || request.device.name.length > 256) {
-      throw new MobileError('BAD_REQUEST', 'access request device name is invalid');
+    if (!isBase64UrlLength(approval.nonce, 16)) throw new MobileError('BAD_REQUEST', 'approval nonce must be 16 bytes');
+    if (!Number.isSafeInteger(approval.ts) || Math.abs(now - approval.ts) > 60_000) {
+      throw new MobileError('AUTH_INVALID', 'approval timestamp is outside the allowed window');
     }
-    if (typeof request.response.publicKey !== 'string' || !isP256PublicKey(request.response.publicKey)) {
-      throw new MobileError('BAD_REQUEST', 'access response key must be an uncompressed P-256 ECDH key');
+    if (!(await verifyAccessApprovalSignature(approval, grant))) {
+      throw new MobileError('AUTH_INVALID', 'approval signature is invalid');
     }
-    if (typeof request.response.relayUrl !== 'string') {
-      throw new MobileError('BAD_REQUEST', 'access response relayUrl is invalid');
-    }
-    let relayUrl: URL;
-    try {
-      relayUrl = new URL(request.response.relayUrl);
-    } catch {
-      throw new MobileError('BAD_REQUEST', 'access response relayUrl is invalid');
-    }
-    if (relayUrl.username !== '' || relayUrl.password !== '') {
-      throw new MobileError('BAD_REQUEST', 'access response relayUrl must not contain credentials');
-    }
-    const loopbackHost = relayUrl.hostname === 'localhost' || relayUrl.hostname === '127.0.0.1' || relayUrl.hostname === '::1';
-    if (relayUrl.protocol !== 'https:' && !(relayUrl.protocol === 'http:' && loopbackHost)) {
-      throw new MobileError('BAD_REQUEST', 'access response relayUrl must be https');
-    }
+  }
+
+  private validateRelay(request: AccessRequestPayload): string {
+    const relayUrl = new URL(request.response.relayUrl);
     const configuredOrigins = this.deps.config.access.allowedRelayOrigins.length > 0
       ? this.deps.config.access.allowedRelayOrigins
       : this.deps.config.relay.urls.flatMap((value) => {
@@ -303,50 +292,10 @@ export class AccessService {
     if (configuredOrigins.length > 0 && !configuredOrigins.includes(relayUrl.origin)) {
       throw new MobileError('ACCESS_DENIED', 'access response relay is not in the configured allowlist');
     }
-    if (typeof request.response.topicId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(request.response.topicId)) {
-      throw new MobileError('BAD_REQUEST', 'access response topicId is invalid');
+    if (this.deps.config.relay.token !== undefined && configuredOrigins.length === 0) {
+      throw new MobileError('ACCESS_DENIED', 'access response relay requires an explicit allowlist when a relay token is configured');
     }
-    if (typeof request.nonce !== 'string' || !isBase64UrlLength(request.nonce, 16)) {
-      throw new MobileError('BAD_REQUEST', 'access request nonce must be 16 bytes base64url');
-    }
-    if (!Number.isSafeInteger(request.issuedAt) || !Number.isSafeInteger(request.expiresAt) || request.expiresAt <= request.issuedAt) {
-      throw new MobileError('BAD_REQUEST', 'access request timestamps are invalid');
-    }
-    if (request.expiresAt - request.issuedAt > this.deps.config.access.requestMaxTtlMs + this.deps.config.access.clockSkewMs) {
-      throw new MobileError('BAD_REQUEST', 'access request TTL exceeds the configured maximum');
-    }
-    if (request.sigAlg !== 'Ed25519') throw new MobileError('VERSION_UNSUPPORTED', 'access request signature algorithm is unsupported');
-    if (typeof request.signature !== 'string' || request.signature.length === 0) {
-      throw new MobileError('BAD_REQUEST', 'access request signature is missing');
-    }
-  }
-
-  private validateApprovalShape(approval: AccessApproval): void {
-    if (typeof approval.grantId !== 'string' || approval.grantId.length === 0) {
-      throw new MobileError('BAD_REQUEST', 'access approval grantId is invalid');
-    }
-    if (typeof approval.requestHash !== 'string' || !HEX32_RE.test(approval.requestHash)) {
-      throw new MobileError('BAD_REQUEST', 'access approval requestHash is invalid');
-    }
-    if (approval.decision !== 'approve' && approval.decision !== 'deny') {
-      throw new MobileError('BAD_REQUEST', 'access approval decision is invalid');
-    }
-    if (approval.tier !== 'low' && approval.tier !== 'medium' && approval.tier !== 'high') {
-      throw new MobileError('BAD_REQUEST', 'access approval tier is invalid');
-    }
-    if (!validNamespace(approval.namespace)) throw new MobileError('BAD_REQUEST', 'access approval namespace is invalid');
-    if (!isBase64UrlLength(approval.nonce, 16)) {
-      throw new MobileError('BAD_REQUEST', 'access approval nonce must be 16 bytes base64url');
-    }
-    if (!Number.isSafeInteger(approval.ts) || approval.ts <= 0) {
-      throw new MobileError('BAD_REQUEST', 'access approval timestamp is invalid');
-    }
-    if (approval.sigAlg !== 'P256-SHA256') {
-      throw new MobileError('VERSION_UNSUPPORTED', 'access approval signature algorithm is unsupported');
-    }
-    if (typeof approval.signature !== 'string' || approval.signature.length === 0) {
-      throw new MobileError('BAD_REQUEST', 'access approval signature is missing');
-    }
+    return relayUrl.origin;
   }
 
   private async process(input: {
@@ -356,18 +305,15 @@ export class AccessService {
     grant: ControllerGrant;
     requestId: string;
     requestHash: string;
+    relayUrl: string;
+    requestExpired: boolean;
     now: number;
   }): Promise<OutboundMessage[]> {
-    const { context, request, approval, grant, requestId, requestHash, now } = input;
-    const deviceRoute: TransportRoute = {
-      relayUrl: new URL(request.response.relayUrl).origin,
-      topicId: request.response.topicId,
-    };
+    const { context, request, approval, grant, requestId, requestHash, relayUrl, requestExpired, now } = input;
+    const deviceRoute: TransportRoute = { relayUrl, topicId: request.response.topicId };
     const existing = this.store.get(requestId);
     if (existing !== null) {
-      if (existing.state === 'denied') {
-        return this.deniedOutbound(existing, context, deviceRoute);
-      }
+      if (existing.state === 'denied') return this.deniedOutbound(existing, context, deviceRoute);
       if (existing.state === 'issued' && existing.granted !== undefined) {
         await this.deps.audit.append({
           kind: 'access.request',
@@ -384,7 +330,7 @@ export class AccessService {
             payload: existing.granted,
             route: deviceRoute,
           },
-          this.ack(context, existing),
+          this.statusMessage(context, existing),
         ];
       }
     }
@@ -394,13 +340,11 @@ export class AccessService {
       await this.store.put(record);
       return this.deniedOutbound(record, context, deviceRoute);
     }
-    const requestExpired = request.expiresAt <= now || request.issuedAt > now + this.deps.config.access.clockSkewMs;
     if (requestExpired) {
       const record = this.record(input, 'denied', 'expired');
       await this.store.put(record);
       return this.deniedOutbound(record, context, deviceRoute);
     }
-
     if (approval.decision === 'deny') {
       const record = this.record(input, 'denied', 'user-denied');
       await this.store.put(record);
@@ -417,57 +361,39 @@ export class AccessService {
 
     const pending = this.record(input, 'pending');
     await this.store.put(pending);
-    const needsApproval = approval.tier === 'high' || context.policy.level === 'high';
-    let approvalId: string | undefined;
     try {
-      if (needsApproval) {
-        const created = await this.deps.daemon.createJoinApproval({
-          namespace: approval.namespace,
-          initiator: request.device.id,
-          device: { id: request.device.id, publicKey: request.device.publicKey },
-          request,
-          approval,
-          grant,
-          note: 'mobile access',
-        });
-        approvalId = created.approvalId;
-        try {
-          await this.deps.daemon.approveJoinApproval(created.approvalId);
-        } catch (error) {
-          await this.deps.daemon.denyJoinApproval(created.approvalId);
-          throw error;
-        }
-      }
-
-      const ttlMs = Math.max(10_000, Math.min(this.deps.config.access.inviteTtlMs, request.expiresAt - now));
-      const invite = await this.deps.daemon.createInvite({
+      const result = await this.deps.daemon.mobileAccess({
+        grant,
+        request,
+        approval,
         namespace: approval.namespace,
-        ttlMs,
-        ...(approvalId !== undefined ? { approvalId } : {}),
+        tier: approval.tier,
       });
-      const joined = await requestJoin({
-        endpoint: invite.endpoint,
-        token: invite.token,
-        deviceId: request.device.id,
-        devicePublicKeyHex: request.device.publicKey,
-      });
-      if (joined.namespace !== approval.namespace) {
-        throw new MobileError('ACCESS_DENIED', 'join service issued a certificate for a different namespace');
+      if (result.requestId !== requestId) throw new MobileError('ACCESS_DENIED', 'daemon returned a different access request id');
+      if (result.namespace !== approval.namespace) {
+        throw new MobileError('ACCESS_DENIED', 'daemon issued a certificate for a different namespace');
+      }
+      if (result.identity.deviceId !== request.device.id) {
+        throw new MobileError('ACCESS_DENIED', 'daemon identity does not match the access request device');
       }
       if (
-        joined.certificate.deviceId !== request.device.id
-        || joined.certificate.devicePublicKey.toLowerCase() !== request.device.publicKey.toLowerCase()
+        result.identity.certificate.deviceId !== request.device.id
+        || result.identity.certificate.devicePublicKey.toLowerCase() !== request.device.publicKey.toLowerCase()
       ) {
-        throw new MobileError('ACCESS_DENIED', 'join service certificate does not match the access request');
+        throw new MobileError('ACCESS_DENIED', 'daemon certificate does not match the access request device');
       }
-      if (!(await verifyDeviceCertificateChain(joined.chain, this.deps.network.masterPublicKey))) {
-        throw new MobileError('ACCESS_DENIED', 'join service returned an untrusted certificate chain');
+      if (!(await verifyDeviceCertificateChain(result.identity.certificateChain, this.deps.network.masterPublicKey))) {
+        throw new MobileError('ACCESS_DENIED', 'daemon returned an untrusted certificate chain');
       }
+      if (result.inviter === undefined) {
+        throw new MobileError('ACCESS_DENIED', 'daemon did not return the inviter identity');
+      }
+      const needsApproval = approval.tier === 'high' || context.policy.level === 'high';
       if (needsApproval) {
-        const securityApproval = joined.securityApproval;
+        const securityApproval = result.securityApproval;
         if (
           securityApproval === undefined
-          || securityApproval.approvalId !== approvalId
+          || typeof securityApproval.approvalId !== 'string'
           || typeof securityApproval.nonce !== 'string'
           || securityApproval.nonce.length === 0
           || securityApproval.initiator !== request.device.id
@@ -475,30 +401,26 @@ export class AccessService {
         ) {
           throw new MobileError(
             'ACCESS_DENIED',
-            'join service did not return the high-tier security approval (approvalId, nonce, initiator, cosign)',
+            'daemon did not return the high-tier security approval (approvalId, nonce, initiator, cosign)',
           );
         }
       }
-
-      const granted: DeliveredAccessGrant = {
+      const granted: AccessGranted = {
         requestId,
         network: {
           id: this.deps.network.id,
           name: this.deps.network.name,
           masterPublicKey: this.deps.network.masterPublicKey,
         },
-        namespace: joined.namespace,
+        namespace: result.namespace,
         identity: {
-          deviceId: joined.certificate.deviceId,
-          certificate: joined.certificate,
-          certificateChain: joined.chain,
+          deviceId: result.identity.deviceId,
+          certificate: result.identity.certificate,
+          certificateChain: result.identity.certificateChain,
         },
-        inviter: {
-          deviceId: joined.inviterDeviceId,
-          multiaddrs: joined.inviterMultiaddrs,
-        },
+        inviter: result.inviter,
         issuedAt: now,
-        ...(joined.securityApproval !== undefined ? { securityApproval: joined.securityApproval } : {}),
+        ...(result.securityApproval !== undefined ? { securityApproval: result.securityApproval } : {}),
       };
       const issued = this.record(input, 'issued');
       issued.granted = granted;
@@ -510,7 +432,6 @@ export class AccessService {
         requestId,
         grantId: grant.grantId,
         controllerId: grant.subject.id,
-        ...(approvalId !== undefined ? { approvalId } : {}),
       });
       return [
         {
@@ -519,9 +440,23 @@ export class AccessService {
           payload: granted,
           route: deviceRoute,
         },
-        this.ack(context, issued),
+        this.statusMessage(context, issued),
       ];
     } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === 'ACCESS_DENIED' || code === 'ACCESS_EXPIRED') {
+        const denied = this.record(input, 'denied', code === 'ACCESS_EXPIRED' ? 'expired' : 'policy');
+        await this.store.put(denied);
+        await this.deps.audit.append({
+          kind: 'access.request',
+          result: 'denied',
+          code,
+          requestId,
+          grantId: grant.grantId,
+          controllerId: grant.subject.id,
+        });
+        return this.deniedOutbound(denied, context, deviceRoute);
+      }
       const failed = this.record(input, 'failed');
       await this.store.put(failed);
       await this.deps.audit.append({
@@ -537,7 +472,14 @@ export class AccessService {
   }
 
   private record(
-    input: { context: AccessContext; request: AccessRequestPayload; approval: AccessApproval; grant: ControllerGrant; requestId: string; requestHash: string; now: number },
+    input: {
+      request: AccessRequestPayload;
+      approval: AccessApproval;
+      grant: ControllerGrant;
+      requestId: string;
+      requestHash: string;
+      now: number;
+    },
     state: AccessState,
     reason?: AccessRecord['reason'],
   ): AccessRecord {
@@ -567,11 +509,7 @@ export class AccessService {
     };
   }
 
-  private deniedOutbound(
-    record: AccessRecord,
-    context: AccessContext,
-    deviceRoute: TransportRoute,
-  ): OutboundMessage[] {
+  private deniedOutbound(record: AccessRecord, context: AccessContext, deviceRoute: TransportRoute): OutboundMessage[] {
     return [
       {
         kind: 'access.denied',
@@ -579,13 +517,13 @@ export class AccessService {
         payload: { requestId: record.requestId, reason: record.reason ?? 'policy' },
         route: deviceRoute,
       },
-      this.ack(context, record),
+      this.statusMessage(context, record),
     ];
   }
 
-  private ack(context: AccessContext, record: AccessRecord): OutboundMessage {
+  private statusMessage(context: AccessContext, record: AccessRecord): OutboundMessage {
     return {
-      kind: 'session.ack',
+      kind: 'access.status',
       to: context.envelope.from,
       payload: accessStatus(record),
       route: context.route,
@@ -610,5 +548,3 @@ export class AccessService {
     };
   }
 }
-
-export { UUID_RE };

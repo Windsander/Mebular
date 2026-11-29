@@ -11,7 +11,7 @@ async function openForController<T>(envelope: protocol.Envelope, ctx: Awaited<Re
   const opened = await protocol.openEnvelope<T>(envelope, {
     recipientEncPrivateKey: ctx.controller.enc.privateKey,
     networkId: ctx.fixture.networkId,
-    recipientId: ctx.controller.id,
+    recipientParty: ctx.controller.party,
   });
   return opened.payload;
 }
@@ -55,6 +55,7 @@ test('task.submit is idempotent by clientRequestId', async () => {
     const firstAccepted = await openForController<protocol.TaskAccepted>(find(first, 'task.accepted')!, ctx);
     const secondAccepted = await openForController<protocol.TaskAccepted>(find(second, 'task.accepted')!, ctx);
     assert.equal(secondAccepted.taskId, firstAccepted.taskId);
+    assert.equal(secondAccepted.deduped, true);
     assert.equal(ctx.fixture.taskSubmitCount, 1);
   } finally {
     await ctx.close();
@@ -102,7 +103,7 @@ test('task.list only returns the controller tasks and strips target ids', async 
     const clientRequestId = randomUUID();
     await ctx.send({ kind: 'task.submit', payload: taskPayload(clientRequestId, 'inspect the release'), seq: 1, auth: { grant } });
     const responses = await ctx.send({ kind: 'task.list', payload: {}, seq: 2, auth: { grant } });
-    const ack = await openForController<{ tasks: protocol.TaskListItem[] }>(find(responses, 'session.ack')!, ctx);
+    const ack = await openForController<protocol.TaskListResponse>(find(responses, 'task.list.response')!, ctx);
     assert.equal(ack.tasks.length, 1);
     assert.equal(ack.tasks[0]!.clientRequestId, clientRequestId);
     assert.equal(ack.tasks[0]!.intent, 'inspect the release');

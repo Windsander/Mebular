@@ -1,7 +1,7 @@
 import { MobileError } from '@mebular/mobile-protocol';
 import { readJsonFile } from '../fsutil.js';
 import { networkUnreachable } from '../errors.js';
-import { DaemonHttpError, DaemonHttpClient } from '../daemon/http.js';
+import { DaemonHttpError, type DaemonHttpClient } from '../daemon/http.js';
 
 export type SecurityLevel = 'low' | 'medium' | 'high';
 
@@ -132,14 +132,19 @@ export class HttpPolicyReader implements PolicyReader {
   }
 
   async read(): Promise<PolicySnapshot> {
-    let security: Record<string, unknown>;
+    let policy: Record<string, unknown>;
     try {
-      security = await this.http.securityState();
-    } catch {
-      throw networkUnreachable('daemon security policy is unavailable');
+      policy = await this.http.controllerPolicy();
+    } catch (error) {
+      if (error instanceof DaemonHttpError && error.notFound) {
+        throw new MobileError('CAPABILITY_MISSING', 'daemon does not expose the controller policy endpoint', {
+          details: { capability: 'controller.policy', httpStatus: error.status },
+        });
+      }
+      throw networkUnreachable('daemon controller policy is unavailable');
     }
     return {
-      ...snapshotFromSecurity(security, undefined, 'http'),
+      ...snapshotFromSecurity(policy, undefined, 'http'),
       fetchedAt: this.now(),
       source: 'http',
     };

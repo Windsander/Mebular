@@ -18,9 +18,8 @@ export class DaemonHttpError extends Error {
 
 export interface DaemonHttpOptions {
   baseUrl: string;
-  adminToken?: string;
-  csrfToken?: string;
-  csrfCookie?: string;
+  /** Scoped controller token: mobile.access + task.read/write. No full admin. */
+  accessToken?: string;
   requestTimeoutMs?: number;
 }
 
@@ -34,26 +33,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Local daemon admin/read client. Credentials stay in this process. */
+/** Local daemon controller API client. The token is never sent to a phone. */
 export class DaemonHttpClient {
   readonly baseUrl: string;
-  private readonly adminToken?: string;
-  private csrf: { token: string; cookie: string } | null;
+  private readonly accessToken?: string;
   private readonly requestTimeoutMs: number;
 
   constructor(options: DaemonHttpOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
-    this.adminToken = options.adminToken;
-    this.csrf = options.csrfToken !== undefined
-      ? { token: options.csrfToken, cookie: options.csrfCookie ?? `mebular_csrf=${options.csrfToken}` }
-      : null;
+    this.accessToken = options.accessToken;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     return {
       accept: 'application/json',
-      ...(this.adminToken !== undefined ? { authorization: `Bearer ${this.adminToken}` } : {}),
+      ...(this.accessToken !== undefined ? { authorization: `Bearer ${this.accessToken}` } : {}),
       ...extra,
     };
   }
@@ -87,7 +82,7 @@ export class DaemonHttpClient {
     }
   }
 
-  private ensureOk(response: JsonResponse, path: string): unknown {
+  private ensureOk(response: JsonResponse): unknown {
     if (response.status >= 200 && response.status < 300) return response.body;
     const body = isRecord(response.body) ? response.body : {};
     const code = typeof body.error === 'string' ? body.error : undefined;
@@ -97,7 +92,18 @@ export class DaemonHttpClient {
 
   async getJson<T = unknown>(path: string): Promise<T> {
     const response = await this.request('GET', path);
-    return this.ensureOk(response, path) as T;
+    return this.ensureOk(response) as T;
+  }
+
+  async postController<T = unknown>(path: string, body: unknown = {}): Promise<T> {
+    try {
+      const response = await this.request('POST', path, body);
+      return this.ensureOk(response) as T;
+    } catch (error) {
+      if (error instanceof DaemonHttpError) throw error;
+      if (error instanceof MobileError) throw error;
+      throw networkUnreachable();
+    }
   }
 
   async health(): Promise<Record<string, unknown> | null> {
@@ -110,104 +116,9 @@ export class DaemonHttpClient {
     }
   }
 
-  async embedInfo(): Promise<Record<string, unknown> | null> {
-    try {
-      const body = await this.getJson('/app/embed/info');
-      return isRecord(body) ? body : null;
-    } catch {
-      return null;
-    }
-  }
-
-  async config(): Promise<{ config?: Record<string, unknown> }> {
-    const body = await this.getJson('/admin/api/config');
-    return isRecord(body) ? (body as { config?: Record<string, unknown> }) : {};
-  }
-
-  async overview(): Promise<Record<string, unknown> | null> {
-    try {
-      const body = await this.getJson('/admin/api/overview');
-      return isRecord(body) ? body : null;
-    } catch {
-      return null;
-    }
-  }
-
-  async securityState(): Promise<Record<string, unknown>> {
-    const body = await this.getJson('/admin/api/security');
+  /** PR1 controller policy endpoint (level/admitted/controllerGrants/controllerRevokes). */
+  async controllerPolicy(): Promise<Record<string, unknown>> {
+    const body = await this.getJson('/admin/api/controllers/policy');
     return isRecord(body) ? body : {};
-  }
-
-  async policyTimeline(): Promise<unknown> {
-    return this.getJson('/admin/api/policy');
-  }
-
-  /** Fetch the console page only to obtain the CSRF double-submit pair. */
-  private async discoverCsrf(): Promise<{ token: string; cookie: string }> {
-    if (this.csrf !== null) return this.csrf;
-    const response = await this.request('GET', '/console/');
-    if (response.status < 200 || response.status >= 400) {
-      throw internal('daemon CSRF token unavailable', {
-        details: { httpStatus: response.status, capability: 'console.csrf' },
-      });
-    }
-    const token = response.headers.get('x-mebular-csrf') ?? '';
-    const setCookie = response.headers.getSetCookie?.() ?? response.headers.get('set-cookie')?.split(/,(?=\s*[^;,]+=)/) ?? [];
-    const csrfCookie = setCookie.find((value) => value.trim().startsWith('mebular_csrf='));
-    if (token === '' || csrfCookie === undefined) {
-      throw internal('daemon CSRF token unavailable', { details: { capability: 'console.csrf' } });
-    }
-    const cookie = csrfCookie.split(';')[0]!.trim();
-    this.csrf = { token, cookie };
-    return this.csrf;
-  }
-
-  async postAdmin<T = unknown>(path: string, body: unknown = {}): Promise<T> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const csrf = await this.discoverCsrf();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
-      try {
-        const response = await fetch(`${this.baseUrl}${path}`, {
-          method: 'POST',
-          headers: this.headers({
-            'content-type': 'application/json',
-            'x-mebular-csrf': csrf.token,
-            cookie: csrf.cookie,
-            origin: this.baseUrl,
-          }),
-          body: JSON.stringify(body),
-          signal: controller.signal,
-          redirect: 'manual',
-        });
-        const text = await response.text();
-        let parsed: unknown = null;
-        if (text.trim() !== '') {
-          try {
-            parsed = JSON.parse(text);
-          } catch {
-            parsed = null;
-          }
-        }
-        const result: JsonResponse = { status: response.status, body: parsed, headers: response.headers };
-        if (response.status === 403 && attempt === 0) {
-          const error = isRecord(parsed) ? parsed.error : undefined;
-          if (error === 'forbidden') {
-            // CSRF tokens expire after 12h; refresh once.
-            this.csrf = null;
-            continue;
-          }
-        }
-        return this.ensureOk(result, path) as T;
-      } catch (error) {
-        if (error instanceof DaemonHttpError) throw error;
-        if (error instanceof MobileError) throw error;
-        if ((error as Error).name === 'AbortError') throw networkUnreachable('daemon request timed out');
-        throw networkUnreachable();
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    throw internal('daemon write rejected');
   }
 }

@@ -94,48 +94,22 @@ async function publicKeyFromFiles(config: MasConfig): Promise<string | null> {
   return null;
 }
 
-async function publicKeyFromDaemon(config: MasConfig, daemon: DaemonNetworkInfo): Promise<string | null> {
-  const local = await publicKeyFromFiles(config);
-  if (local !== null) return local;
-  // The daemon exposes its config read-only; only the public key file path is used.
-  try {
-    const view = await daemon.config();
-    const encryption = (view.config?.encryption ?? {}) as Record<string, unknown>;
-    const candidate = typeof encryption.userMasterPublicKeyFile === 'string'
-      ? encryption.userMasterPublicKeyFile
-      : typeof encryption.keyFile === 'string'
-        ? encryption.keyFile
-        : undefined;
-    if (candidate !== undefined && config.daemon.home !== undefined) {
-      const key = await readPublicKeyFile(join(config.daemon.home, candidate)).catch(() => null);
-      if (key !== null) return key;
-    }
-  } catch {
-    // fall through to the explicit configuration error below
-  }
-  return null;
-}
-
 /**
- * Resolve the network trust root. The MAS never reads the master private key:
- * it only accepts an explicit public key or the public-only key file produced by
- * the daemon (`user-master-key.json` contains the private half for a root device;
- * we intentionally extract `publicKey` only and never persist the private half).
+ * Resolve the network trust root. The MAS never reads the master private key and
+ * never calls a memory.read/admin endpoint: it accepts an explicit public key or
+ * the public-only key file on the same host.
  */
 export async function resolveNetworkIdentity(
   config: MasConfig,
-  daemon?: DaemonNetworkInfo,
+  _daemon?: DaemonNetworkInfo,
 ): Promise<NetworkIdentity> {
   let masterPublicKey = config.network.masterPublicKey !== undefined
     ? normalizeMasterPublicKey(config.network.masterPublicKey)
     : null;
-  let name = config.network.name;
+  const name = config.network.name;
 
   if (masterPublicKey === null) {
     masterPublicKey = await publicKeyFromFiles(config);
-  }
-  if (masterPublicKey === null && daemon !== undefined) {
-    masterPublicKey = await publicKeyFromDaemon(config, daemon);
   }
   if (masterPublicKey === null) {
     throw new Error(
@@ -145,15 +119,6 @@ export async function resolveNetworkIdentity(
   const derivedId = await sha256Hex(base64UrlToBytes(masterPublicKey));
   const networkId = (config.network.id ?? derivedId).toLowerCase();
   if (networkId !== derivedId) throw new Error('configured network.id does not match the master public key');
-  if (name === undefined && daemon !== undefined) {
-    try {
-      const overview = await daemon.overview();
-      const cloud = (overview?.cloud ?? null) as Record<string, unknown> | null;
-      if (cloud !== null && typeof cloud.name === 'string' && cloud.name.trim() !== '') name = cloud.name.trim();
-    } catch {
-      // informational only
-    }
-  }
   return {
     id: derivedId,
     name: name ?? 'Mebular Network',

@@ -4,14 +4,13 @@ import { ensureProtocolBuild } from './fixtures/build.js';
 
 await ensureProtocolBuild();
 const protocol = await import('@mebular/mobile-protocol');
-const app = await import('../src/index.js');
 const { createContext, makeAccessRequest, makeApproval, openAsDevice } = await import('./fixtures/context.js');
 
 async function openForController<T>(envelope: protocol.Envelope, ctx: Awaited<ReturnType<typeof createContext>>): Promise<T> {
   const opened = await protocol.openEnvelope<T>(envelope, {
     recipientEncPrivateKey: ctx.controller.enc.privateKey,
+    recipientParty: ctx.controller.party,
     networkId: ctx.fixture.networkId,
-    recipientId: ctx.controller.id,
   });
   return opened.payload;
 }
@@ -20,7 +19,7 @@ function find(responses: protocol.Envelope[], kind: protocol.EnvelopeKind): prot
   return responses.find((response) => response.kind === kind);
 }
 
-test('low-tier access request generates an invite, joins locally and delivers access.granted', async () => {
+test('low-tier access is processed by the daemon mobile-access endpoint and delivered to the device', async () => {
   const ctx = await createContext();
   try {
     const grant = await ctx.grant();
@@ -29,25 +28,31 @@ test('low-tier access request generates an invite, joins locally and delivers ac
     const responses = await ctx.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
     assert.equal(find(responses, 'error'), undefined);
     const grantedEnvelope = find(responses, 'access.granted');
-    const ackEnvelope = find(responses, 'session.ack');
+    const statusEnvelope = find(responses, 'access.status');
     assert.ok(grantedEnvelope);
-    assert.ok(ackEnvelope);
+    assert.ok(statusEnvelope);
     const granted = await openAsDevice<protocol.AccessGranted>(grantedEnvelope!, ctx.device, ctx.fixture.networkId);
-    assert.equal(granted.requestId, await app.deriveAccessRequestId(request));
+    assert.equal(granted.requestId, request.requestId);
     assert.equal(granted.network.id, ctx.fixture.networkId);
     assert.equal(granted.namespace, 'default');
     assert.equal(granted.identity.certificate.deviceId, ctx.device.id);
     assert.equal(granted.identity.certificate.devicePublicKey, ctx.device.sign.publicKey);
     assert.equal(await protocol.verifyDeviceCertificateChain(granted.identity.certificateChain, ctx.fixture.masterPublicKey), true);
     assert.equal(granted.securityApproval, undefined);
-    assert.equal(ctx.fixture.inviteCount, 1);
-    assert.equal(ctx.fixture.joinCount, 1);
-    const inviteBody = ctx.fixture.requests.find((entry) => entry.path === '/admin/api/invite')?.body as Record<string, unknown>;
-    assert.equal(inviteBody.namespace, 'default');
-    assert.equal(inviteBody.approvalId, undefined);
-    const ack = await openForController<protocol.AccessStatus>(ackEnvelope!, ctx);
-    assert.equal(ack.state, 'issued');
-    assert.equal(ack.requestId, granted.requestId);
+    const status = await openForController<protocol.AccessStatus>(statusEnvelope!, ctx);
+    assert.equal(status.state, 'issued');
+    assert.equal(status.requestId, request.requestId);
+
+    const accessRequest = ctx.fixture.requests.find((entry) => entry.path === '/admin/api/controllers/mobile-access');
+    assert.ok(accessRequest);
+    const body = accessRequest!.body as Record<string, unknown>;
+    assert.equal((body.request as Record<string, unknown>).requestId, request.requestId);
+    assert.equal((body.approval as Record<string, unknown>).requestHash, approval.requestHash);
+    assert.equal((body.grant as Record<string, unknown>).grantId, grant.grantId);
+    assert.equal(ctx.fixture.mobileAccessCount, 1);
+    // No full-admin endpoint is touched.
+    assert.equal(ctx.fixture.requests.some((entry) => entry.path === '/admin/api/invite'), false);
+    assert.equal(ctx.fixture.requests.some((entry) => entry.path === '/admin/api/security/approvals'), false);
 
     const auditText = JSON.stringify(await ctx.audit.read());
     assert.doesNotMatch(auditText, new RegExp(ctx.device.name));
@@ -59,7 +64,7 @@ test('low-tier access request generates an invite, joins locally and delivers ac
   }
 });
 
-test('retrying the same access request is idempotent and does not mint a second certificate', async () => {
+test('retrying the same access request is idempotent', async () => {
   const ctx = await createContext();
   try {
     const grant = await ctx.grant();
@@ -67,23 +72,21 @@ test('retrying the same access request is idempotent and does not mint a second 
     const firstApproval = await makeApproval({ request, controller: ctx.controller, grant });
     const first = await ctx.send({ kind: 'access.request', payload: { request, approval: firstApproval }, seq: 1, auth: { grant } });
     assert.ok(find(first, 'access.granted'));
-    assert.equal(ctx.fixture.inviteCount, 1);
-    assert.equal(ctx.fixture.joinCount, 1);
+    assert.equal(ctx.fixture.mobileAccessCount, 1);
 
     const secondApproval = await makeApproval({ request, controller: ctx.controller, grant });
     const second = await ctx.send({ kind: 'access.request', payload: { request, approval: secondApproval }, seq: 2, auth: { grant } });
     const resent = find(second, 'access.granted');
     assert.ok(resent);
-    assert.equal(ctx.fixture.inviteCount, 1);
-    assert.equal(ctx.fixture.joinCount, 1);
+    assert.equal(ctx.fixture.mobileAccessCount, 1);
     const body = await openAsDevice<protocol.AccessGranted>(resent!, ctx.device, ctx.fixture.networkId);
-    assert.equal(body.requestId, await app.deriveAccessRequestId(request));
+    assert.equal(body.requestId, request.requestId);
   } finally {
     await ctx.close();
   }
 });
 
-test('deny and expiry paths send access.denied and never create an invite', async () => {
+test('deny and expiry paths send access.denied and never call the daemon', async () => {
   const ctx = await createContext();
   try {
     const grant = await ctx.grant();
@@ -94,7 +97,7 @@ test('deny and expiry paths send access.denied and never create an invite', asyn
     assert.ok(deniedEnvelope);
     const denied = await openAsDevice<protocol.AccessDenied>(deniedEnvelope!, ctx.device, ctx.fixture.networkId);
     assert.equal(denied.reason, 'user-denied');
-    assert.equal(ctx.fixture.inviteCount, 0);
+    assert.equal(ctx.fixture.mobileAccessCount, 0);
 
     const now = Date.now();
     const expiredRequest = await makeAccessRequest(ctx.device, { issuedAt: now - 2_000, expiresAt: now - 1_000 });
@@ -104,13 +107,13 @@ test('deny and expiry paths send access.denied and never create an invite', asyn
     assert.ok(expiredEnvelope);
     const expired = await openAsDevice<protocol.AccessDenied>(expiredEnvelope!, ctx.device, ctx.fixture.networkId);
     assert.equal(expired.reason, 'expired');
-    assert.equal(ctx.fixture.inviteCount, 0);
+    assert.equal(ctx.fixture.mobileAccessCount, 0);
   } finally {
     await ctx.close();
   }
 });
 
-test('invalid device signature, approval signature and network hint fail closed', async () => {
+test('invalid device/approval signatures and network hints fail closed', async () => {
   const ctx = await createContext();
   try {
     const grant = await ctx.grant();
@@ -147,13 +150,13 @@ test('invalid device signature, approval signature and network hint fail closed'
     });
     const denied = await openAsDevice<protocol.AccessDenied>(find(wrongNetworkResponses, 'access.denied')!, ctx.device, ctx.fixture.networkId);
     assert.equal(denied.reason, 'policy');
-    assert.equal(ctx.fixture.inviteCount, 0);
+    assert.equal(ctx.fixture.mobileAccessCount, 0);
   } finally {
     await ctx.close();
   }
 });
 
-test('high tier creates a join approval with the new device initiator, approves locally and carries nonce/cosign', async () => {
+test('high tier is approved by the daemon only after phone approval and carries nonce/cosign', async () => {
   const ctx = await createContext();
   try {
     const grant = await ctx.grant();
@@ -166,47 +169,71 @@ test('high tier creates a join approval with the new device initiator, approves 
     assert.ok(granted.securityApproval);
     assert.equal(granted.securityApproval?.initiator, ctx.device.id);
     assert.equal(typeof granted.securityApproval?.nonce, 'string');
-    assert.equal(granted.securityApproval?.approvalId, [...ctx.fixture.approvals.keys()][0]);
     assert.equal(typeof granted.securityApproval?.cosign, 'object');
+    assert.equal(ctx.fixture.mobileAccessCount, 1);
     assert.equal(ctx.fixture.approvalCreateCount, 1);
     assert.equal(ctx.fixture.approvalApproveCount, 1);
-    const createBody = ctx.fixture.requests.find((entry) =>
-      entry.path === '/admin/api/security/approvals' && entry.method === 'POST')?.body as Record<string, unknown>;
-    assert.equal(createBody.initiator, ctx.device.id);
-    assert.equal(createBody.namespace, 'default');
-    assert.equal((createBody.device as Record<string, unknown>).id, ctx.device.id);
-    assert.equal((createBody.device as Record<string, unknown>).publicKey, ctx.device.sign.publicKey);
-    const approvalBody = createBody.accessApproval as Record<string, unknown>;
-    assert.equal(approvalBody.requestHash, approval.requestHash);
-    assert.equal(approvalBody.tier, 'high');
-    assert.equal(approvalBody.namespace, 'default');
-    assert.equal(approvalBody.grantId, grant.grantId);
-    assert.equal(createBody.requestHash, approval.requestHash);
-    assert.equal((createBody.controllerGrant as Record<string, unknown>).grantId, grant.grantId);
-    assert.equal((createBody.deviceRequest as Record<string, unknown>).device !== undefined, true);
-    const inviteBody = ctx.fixture.requests.find((entry) => entry.path === '/admin/api/invite')?.body as Record<string, unknown>;
-    assert.equal(inviteBody.approvalId, granted.securityApproval?.approvalId);
+    const body = ctx.fixture.requests.find((entry) => entry.path === '/admin/api/controllers/mobile-access')!.body as Record<string, unknown>;
+    assert.equal((body.approval as Record<string, unknown>).requestHash, approval.requestHash);
+    assert.equal((body.request as Record<string, unknown>).device !== undefined, true);
   } finally {
     await ctx.close();
   }
 });
 
-test('high tier fails closed when the daemon does not support the join initiator', async () => {
-  const ctx = await createContext({ fixtureOptions: { ignoreInitiator: true, rejectSelfApproval: true, requireApprovalProof: false } });
+test('high tier daemon endpoint rejects a phone approval it did not verify', async () => {
+  const ctx = await createContext();
   try {
     const grant = await ctx.grant();
     const request = await makeAccessRequest(ctx.device);
     const approval = await makeApproval({ request, controller: ctx.controller, grant, tier: 'high' });
+    const tampered = { ...approval, signature: `${approval.signature.slice(0, -2)}AA` };
+    await assert.rejects(
+      () => ctx.daemonHttp.postController('/admin/api/controllers/mobile-access', {
+        grant,
+        request,
+        approval: tampered,
+        namespace: 'default',
+        tier: 'high',
+      }),
+      (error: unknown) => (error as { status?: number }).status === 403,
+    );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('revoked controller grants are rejected before the daemon call', async () => {
+  const ctx = await createContext();
+  try {
+    const grant = await ctx.grant();
+    ctx.fixture.controllerRevokes = [{ grantId: grant.grantId, subject: ctx.controller.id, issuedAt: Date.now() }];
+    const request = await makeAccessRequest(ctx.device);
+    const approval = await makeApproval({ request, controller: ctx.controller, grant });
     const responses = await ctx.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
-    const errorEnvelope = find(responses, 'error');
-    assert.ok(errorEnvelope);
-    const error = await openForController<protocol.MobileErrorPayload>(errorEnvelope!, ctx);
-    assert.equal(error.code, 'ACCESS_DENIED');
-    assert.match(error.message, /self-approval|second approver/i);
-    assert.equal(ctx.fixture.approvalCreateCount, 1);
-    assert.equal(ctx.fixture.approvalApproveCount, 0);
-    assert.equal(ctx.fixture.inviteCount, 0);
-    assert.equal(find(responses, 'access.granted'), undefined);
+    const error = await openForController<protocol.MobileErrorPayload>(find(responses, 'error')!, ctx);
+    assert.equal(error.code, 'GRANT_REVOKED');
+    assert.equal(ctx.fixture.mobileAccessCount, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('daemon policy denial is delivered to the device as access.denied', async () => {
+  const ctx = await createContext({ fixtureOptions: { denyMobileAccess: true } });
+  try {
+    const grant = await ctx.grant();
+    const request = await makeAccessRequest(ctx.device);
+    const approval = await makeApproval({ request, controller: ctx.controller, grant });
+    const responses = await ctx.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
+    const deniedEnvelope = find(responses, 'access.denied');
+    const statusEnvelope = find(responses, 'access.status');
+    assert.ok(deniedEnvelope);
+    assert.ok(statusEnvelope);
+    const denied = await openAsDevice<protocol.AccessDenied>(deniedEnvelope!, ctx.device, ctx.fixture.networkId);
+    assert.equal(denied.reason, 'policy');
+    const status = await openForController<protocol.AccessStatus>(statusEnvelope!, ctx);
+    assert.equal(status.state, 'denied');
   } finally {
     await ctx.close();
   }
@@ -221,13 +248,13 @@ test('medium tier uses the phone approval without a daemon security approval whe
     const responses = await ctx.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
     assert.ok(find(responses, 'access.granted'));
     assert.equal(ctx.fixture.approvalCreateCount, 0);
-    assert.equal(ctx.fixture.inviteCount, 1);
+    assert.equal(ctx.fixture.mobileAccessCount, 1);
   } finally {
     await ctx.close();
   }
 });
 
-test('access.list returns only controller-visible requests without target/device ids in audit', async () => {
+test('access.list returns only controller-visible request statuses', async () => {
   const ctx = await createContext();
   try {
     const grant = await ctx.grant();
@@ -235,11 +262,10 @@ test('access.list returns only controller-visible requests without target/device
     const approval = await makeApproval({ request, controller: ctx.controller, grant });
     await ctx.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
     const responses = await ctx.send({ kind: 'access.list', payload: {}, seq: 2, auth: { grant } });
-    const ack = await openForController<{ requests: Array<Record<string, unknown>> }>(find(responses, 'session.ack')!, ctx);
+    const ack = await openForController<protocol.AccessListResponse>(find(responses, 'access.list.response')!, ctx);
     assert.equal(ack.requests.length, 1);
     assert.equal(ack.requests[0]!.state, 'issued');
-    assert.equal(ack.requests[0]!.deviceName, ctx.device.name);
-    assert.equal(JSON.stringify(ack.requests).includes(ctx.device.id), false);
+    assert.equal(JSON.stringify(ack).includes(ctx.device.id), false);
     const auditText = JSON.stringify(await ctx.audit.read());
     assert.doesNotMatch(auditText, new RegExp(ctx.device.name));
   } finally {
@@ -274,7 +300,7 @@ test('access request device id, relay allowlist, relay scheme, topic, nonce and 
       signature: protocol.bytesToBase64Url(badSignature),
     };
     const deviceError = await expectError(badDeviceRequest, 'BAD_REQUEST');
-    assert.match(deviceError.message, /device id/i);
+    assert.match(deviceError.message, /device\.id/i);
 
     const unlistedRelay = await makeAccessRequest(ctx.device, { relayUrl: 'https://evil.example' });
     const relayError = await expectError(unlistedRelay, 'ACCESS_DENIED');
@@ -293,7 +319,7 @@ test('access request device id, relay allowlist, relay scheme, topic, nonce and 
     const longTtl = await makeAccessRequest(ctx.device, { issuedAt: now, expiresAt: now + 11 * 60_000 });
     const ttlError = await expectError(longTtl, 'BAD_REQUEST');
     assert.match(ttlError.message, /TTL/i);
-    assert.equal(ctx.fixture.inviteCount, 0);
+    assert.equal(ctx.fixture.mobileAccessCount, 0);
   } finally {
     await ctx.close();
   }

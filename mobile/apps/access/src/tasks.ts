@@ -7,6 +7,7 @@ import {
   type Envelope,
   type TaskAccepted,
   type TaskListItem,
+  type TaskListResponse,
   type TaskResult,
   type TaskState,
   type TaskSubmit,
@@ -236,7 +237,7 @@ export class TaskService {
         grantId: grant.grantId,
         controllerId: grant.subject.id,
       });
-      return [this.accepted(context, existing)];
+      return [this.accepted(context, existing, true)];
     }
 
     const expectedTaskId = await mobileTaskId(this.deps.network.id, context.payload.clientRequestId);
@@ -284,7 +285,7 @@ export class TaskService {
       grantId: grant.grantId,
       controllerId: grant.subject.id,
     });
-    return [this.accepted(context, record)];
+    return [this.accepted(context, record, submit.deduped === true)];
   }
 
   async list(context: {
@@ -333,9 +334,9 @@ export class TaskService {
       controllerId: grant.subject.id,
     });
     return [{
-      kind: 'session.ack',
+      kind: 'task.list.response',
       to: context.envelope.from,
-      payload: { tasks },
+      payload: { tasks } satisfies TaskListResponse,
       route: context.route,
     }];
   }
@@ -401,7 +402,7 @@ export class TaskService {
     if (oldTaskId === '') throw new MobileError('BAD_REQUEST', 'taskId is required');
     if (clientRequestId === '') throw new MobileError('BAD_REQUEST', 'clientRequestId is required');
     const existing = this.store.getByClientRequestId(clientRequestId);
-    if (existing !== null) return [this.accepted(context, existing)];
+    if (existing !== null) return [this.accepted(context, existing, true)];
     const old = this.store.getByTaskId(oldTaskId);
     if (old === null || old.controllerId !== grant.subject.id) throw new MobileError('NOT_FOUND', 'task not found');
 
@@ -446,7 +447,7 @@ export class TaskService {
       grantId: grant.grantId,
       controllerId: grant.subject.id,
     });
-    return [this.accepted(context, record)];
+    return [this.accepted(context, record, submit.deduped === true)];
   }
 
   /** Poll non-terminal tasks; returns task.update/task.result envelopes. */
@@ -531,8 +532,12 @@ export class TaskService {
     return this.store.active(this.now(), this.deps.config.task.pollMaxAgeMs).length > 0;
   }
 
-  private accepted(context: { envelope: Envelope; route: TransportRoute }, record: TaskRecord): OutboundMessage {
-    const payload: TaskAccepted = { clientRequestId: record.clientRequestId, taskId: record.taskId };
+  private accepted(context: { envelope: Envelope; route: TransportRoute }, record: TaskRecord, deduped = false): OutboundMessage {
+    const payload: TaskAccepted = {
+      clientRequestId: record.clientRequestId,
+      taskId: record.taskId,
+      ...(deduped ? { deduped: true } : {}),
+    };
     return { kind: 'task.accepted', to: context.envelope.from, payload, route: context.route };
   }
 

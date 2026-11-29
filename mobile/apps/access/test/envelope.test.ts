@@ -92,19 +92,17 @@ test('rejects stale timestamps, tampering and wrong recipients', async () => {
     const stale = await fixture.seal({ seq: 1, now: now - 10 * 60_000 });
     await assert.rejects(
       () => fixture.codec.open(stale),
-      (error: unknown) => (error as { code?: string }).code === 'REPLAY',
+      (error: unknown) => (error as { code?: string }).code === 'CLOCK_SKEW',
     );
 
     const fresh = await fixture.seal({ seq: 1 });
     const tampered = { ...fresh, ciphertext: `${fresh.ciphertext.slice(0, -2)}AA` };
     await assert.rejects(() => fixture.codec.open(tampered));
 
-    const wrong = await fixture.seal({
-      seq: 1,
-      to: { ...app.masParty(fixture.mas), id: 'other-mas' },
-    });
+    const wrong = await fixture.seal({ seq: 1 });
+    const wrongRecipient = { ...wrong, to: { ...wrong.to, id: 'other-mas' } };
     await assert.rejects(
-      () => fixture.codec.open(wrong),
+      () => fixture.codec.open(wrongRecipient),
       (error: unknown) => (error as { code?: string }).code === 'AUTH_INVALID',
     );
   } finally {
@@ -130,6 +128,7 @@ test('sealed responses use monotonic seq and are decryptable by the controller',
     assert.equal(second.seq, 2);
     const opened = await protocol.openEnvelope<{ hello: number }>(second, {
       recipientEncPrivateKey: fixture.controllerEnc.privateKey,
+      recipientParty: fixture.controllerParty,
       networkId: fixture.networkId,
     });
     assert.equal(opened.payload.hello, 2);
@@ -144,15 +143,15 @@ test('rejects forged controller ids, disallowed directions and unauthenticated i
   try {
     const controllerSign = await protocol.generateP256SignKeyPair();
     const controllerEnc = await protocol.generateP256EcdhKeyPair();
-    const forgedParty: protocol.PartyRef = {
+    const validParty: protocol.PartyRef = {
       role: 'controller',
-      id: 'forged-controller-id',
+      id: await protocol.sha256Hex(protocol.base64UrlToBytes(controllerSign.publicKey)),
       signPublicKey: controllerSign.publicKey,
       encPublicKey: controllerEnc.publicKey,
     };
-    const forged = await protocol.sealEnvelope({
+    const valid = await protocol.sealEnvelope({
       kind: 'session.hello',
-      from: forgedParty,
+      from: validParty,
       to: app.masParty(fixture.mas),
       networkId: fixture.networkId,
       payload: { protocolVersion: 1, appVersion: '0.4.0', platform: 'ios', capabilities: [], networkId: fixture.networkId, sentAt: now },
@@ -163,23 +162,23 @@ test('rejects forged controller ids, disallowed directions and unauthenticated i
       },
     });
     await assert.rejects(
-      () => fixture.codec.open(forged),
+      () => fixture.codec.open({ ...valid, from: { ...valid.from, id: 'forged-controller-id' } }),
       (error: unknown) => (error as { code?: string }).code === 'AUTH_INVALID',
     );
 
     // Wrong direction: MAS announce is MAS -> controller, never controller -> MAS.
-    const wrongDirection = await fixture.seal({ seq: 1 });
+    const wrongDirection = await fixture.seal({ seq: 2 });
     const masAnnounce = { ...wrongDirection, kind: 'mas.announce' as const };
     await assert.rejects(
       () => fixture.codec.open(masAnnounce),
-      (error: unknown) => (error as { code?: string }).code === 'BAD_REQUEST',
+      (error: unknown) => (error as { code?: string }).code === 'AUTH_INVALID',
     );
 
     // A forged envelope cannot reserve a message id or nonce before authentication.
-    const valid = await fixture.seal({ seq: 1, nonce: protocol.randomBytes(16) });
-    const tampered = { ...valid, sig: `${valid.sig.slice(0, -2)}AA` };
+    const validForReservation = await fixture.seal({ seq: 3, nonce: protocol.randomBytes(16) });
+    const tampered = { ...validForReservation, sig: `${validForReservation.sig.slice(0, -2)}AA` };
     await assert.rejects(() => fixture.codec.open(tampered));
-    const opened = await fixture.codec.open(valid);
+    const opened = await fixture.codec.open(validForReservation);
     assert.equal(opened.duplicate, false);
   } finally {
     await rm(fixture.stateDir, { recursive: true, force: true });

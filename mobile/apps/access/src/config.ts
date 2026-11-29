@@ -15,11 +15,8 @@ export interface MasConfig {
   stateDir: string;
   daemon: {
     baseUrl: string;
-    /** Local admin credential; never sent to a phone. */
-    adminToken?: string;
-    /** Optional pre-issued CSRF pair (otherwise discovered from GET /console/). */
-    csrfToken?: string;
-    csrfCookie?: string;
+    /** Scoped controller token (`mobile.access`, task.read/write); never full admin. */
+    accessToken?: string;
     requestTimeoutMs: number;
     /** Local daemon home is used only to read the public master key. */
     home?: string;
@@ -191,14 +188,8 @@ function mergeRaw(base: MasConfig, raw: RawConfig, env: Env): MasConfig {
     daemon: {
       baseUrl: daemonBase,
       requestTimeoutMs: nestedInt(raw.daemon, 'requestTimeoutMs', 100, 120_000) ?? base.daemon.requestTimeoutMs,
-      ...(asString(env.MEBULAR_MAS_ADMIN_TOKEN) ?? nestedString(raw.daemon, 'adminToken')
-        ? { adminToken: asString(env.MEBULAR_MAS_ADMIN_TOKEN) ?? nestedString(raw.daemon, 'adminToken') }
-        : {}),
-      ...(asString(env.MEBULAR_MAS_CSRF_TOKEN) ?? nestedString(raw.daemon, 'csrfToken')
-        ? { csrfToken: asString(env.MEBULAR_MAS_CSRF_TOKEN) ?? nestedString(raw.daemon, 'csrfToken') }
-        : {}),
-      ...(asString(env.MEBULAR_MAS_CSRF_COOKIE) ?? nestedString(raw.daemon, 'csrfCookie')
-        ? { csrfCookie: asString(env.MEBULAR_MAS_CSRF_COOKIE) ?? nestedString(raw.daemon, 'csrfCookie') }
+      ...(asString(env.MEBULAR_MAS_ACCESS_TOKEN) ?? nestedString(raw.daemon, 'accessToken')
+        ? { accessToken: asString(env.MEBULAR_MAS_ACCESS_TOKEN) ?? nestedString(raw.daemon, 'accessToken') }
         : {}),
       ...(asString(env.MEBULAR_MAS_DAEMON_HOME) ?? nestedString(raw.daemon, 'home')
         ? { home: resolve(asString(env.MEBULAR_MAS_DAEMON_HOME) ?? nestedString(raw.daemon, 'home')!) }

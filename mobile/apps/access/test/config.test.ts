@@ -20,7 +20,7 @@ test('config file + environment overrides, secrets stay out of summary', async (
     const configFile = join(root, 'config.json');
     await writeFile(configFile, JSON.stringify({
       stateDir,
-      daemon: { baseUrl: 'http://127.0.0.1:7000', adminToken: 'file-admin-token' },
+      daemon: { baseUrl: 'http://127.0.0.1:7000', accessToken: 'file-access-token' },
       mcp: { token: 'file-mcp-token' },
       relay: { urls: ['https://relay.file'] },
       lan: { enabled: false, port: 0 },
@@ -31,21 +31,21 @@ test('config file + environment overrides, secrets stay out of summary', async (
       MEBULAR_MAS_STATE_DIR: stateDir,
       MEBULAR_MAS_DAEMON_URL: 'http://127.0.0.1:7331',
       MEBULAR_MAS_MCP_TOKEN: 'env-mcp-token',
-      MEBULAR_MAS_ADMIN_TOKEN: 'env-admin-token',
+      MEBULAR_MAS_ACCESS_TOKEN: 'env-access-token',
       MEBULAR_MAS_RELAY_URLS: 'https://relay.one, https://relay.two',
       MEBULAR_MAS_NETWORK_NAME: 'Env Network',
     };
     const config = await app.loadMasConfig({ env, configFile });
     assert.equal(config.stateDir, stateDir);
     assert.equal(config.daemon.baseUrl, 'http://127.0.0.1:7331');
-    assert.equal(config.daemon.adminToken, 'env-admin-token');
+    assert.equal(config.daemon.accessToken, 'env-access-token');
     assert.equal(config.mcp.url, 'http://127.0.0.1:7331/mcp');
     assert.equal(config.mcp.token, 'env-mcp-token');
     assert.deepEqual(config.relay.urls, ['https://relay.one', 'https://relay.two']);
     assert.equal(config.network.name, 'Env Network');
     assert.equal(config.access.namespace, 'tasks');
     const summary = JSON.stringify(app.describeConfig(config));
-    assert.doesNotMatch(summary, /env-mcp-token|env-admin-token|file-admin-token/);
+    assert.doesNotMatch(summary, /env-mcp-token|env-access-token|file-access-token/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

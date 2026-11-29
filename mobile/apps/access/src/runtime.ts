@@ -41,13 +41,11 @@ export async function createAccessRuntime(
 ): Promise<AccessRuntime> {
   const daemonHttp = options.daemon?.http ?? new DaemonHttpClient({
     baseUrl: config.daemon.baseUrl,
-    ...(config.daemon.adminToken !== undefined ? { adminToken: config.daemon.adminToken } : {}),
-    ...(config.daemon.csrfToken !== undefined ? { csrfToken: config.daemon.csrfToken } : {}),
-    ...(config.daemon.csrfCookie !== undefined ? { csrfCookie: config.daemon.csrfCookie } : {}),
+    ...(config.daemon.accessToken !== undefined ? { accessToken: config.daemon.accessToken } : {}),
     requestTimeoutMs: config.daemon.requestTimeoutMs,
   });
   const daemon = options.daemon ?? new DaemonAdminClient(daemonHttp);
-  const network = await resolveNetworkIdentity(config, daemonHttp);
+  const network = await resolveNetworkIdentity(config);
   const identity = await loadOrCreateMasIdentity(config.stateDir);
   const mcp = options.mcp ?? new McpHttpClient({
     url: config.mcp.url,

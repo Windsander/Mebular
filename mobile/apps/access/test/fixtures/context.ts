@@ -1,12 +1,16 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   accessRequestHash,
+  canonicalBytes,
   canonicalJson,
+  pairRequestProofSigningPayload,
   sha256Hex,
   signAccessApproval,
   signEd25519,
+  signP256,
   sealEnvelope,
   openEnvelope,
   bytesToBase64Url,
@@ -15,6 +19,7 @@ import {
   type ControllerGrant,
   type Envelope,
   type EnvelopeKind,
+  type PairRequest,
   type PartyRef,
   type SecurityTier,
   type TaskSubmit,
@@ -103,7 +108,7 @@ export async function createContext(options: {
     stateDir,
     daemon: {
       baseUrl: fixture.url,
-      adminToken: fixture.adminToken,
+      accessToken: fixture.accessToken,
       requestTimeoutMs: 3_000,
     },
     mcp: {
@@ -124,7 +129,7 @@ export async function createContext(options: {
   };
   const daemonHttp = new DaemonHttpClient({
     baseUrl: fixture.url,
-    adminToken: fixture.adminToken,
+    accessToken: fixture.accessToken,
     requestTimeoutMs: 3_000,
   });
   const daemon = new DaemonAdminClient(daemonHttp);
@@ -220,26 +225,56 @@ export async function createContext(options: {
   };
 }
 
+export async function makePairRequest(ctx: TestContext): Promise<PairRequest> {
+  const base = {
+    sessionId: ctx.fixture.pairingSessionId,
+    secret: ctx.fixture.pairingSecret,
+    networkId: ctx.fixture.networkId,
+    masId: ctx.mas.id,
+    controller: {
+      id: ctx.controller.id,
+      signPublicKey: ctx.controller.sign.publicKey,
+      encPublicKey: ctx.controller.enc.publicKey,
+      platform: 'ios' as const,
+      name: 'Test Phone',
+      appVersion: '0.4.0',
+      protocolVersion: 1 as const,
+    },
+  };
+  const signature = await signP256(
+    ctx.controller.sign.privateKey,
+    canonicalBytes(pairRequestProofSigningPayload(base)),
+  );
+  return {
+    ...base,
+    controllerProof: { sigAlg: 'P256-SHA256', signature: bytesToBase64Url(signature) },
+  };
+}
+
 export async function makeAccessRequest(
   device: DeviceIdentity & { name: string },
   options: {
+    requestId?: string;
     nonce?: string;
     issuedAt?: number;
     expiresAt?: number;
     networkHint?: { id?: string; name?: string };
     relayUrl?: string;
     topicId?: string;
+    topicToken?: string;
   } = {},
 ): Promise<AccessRequestPayload> {
   const now = Date.now();
   const unsigned: Omit<AccessRequestPayload, 'signature'> = {
     v: 1,
     type: 'access',
+    requestId: options.requestId ?? randomUUID(),
     device: { id: device.id, publicKey: device.sign.publicKey, name: device.name, platform: 'macos' },
     response: {
       publicKey: device.enc.publicKey,
       relayUrl: options.relayUrl ?? 'https://relay.example',
       topicId: options.topicId ?? 'device-response-topic',
+      ...(options.topicToken !== undefined ? { topicToken: options.topicToken } : {}),
     },
     ...(options.networkHint !== undefined ? { networkHint: options.networkHint } : {}),
     nonce: options.nonce ?? bytesToBase64Url(crypto.getRandomValues(new Uint8Array(16))),
@@ -277,8 +312,8 @@ export async function makeApproval(input: {
 export async function openAsDevice<T>(envelope: Envelope, device: DeviceIdentity, networkId: string): Promise<T> {
   const opened = await openEnvelope<T>(envelope, {
     recipientEncPrivateKey: device.enc.privateKey,
+    recipientParty: device.party,
     networkId,
-    recipientId: envelope.to.id,
   });
   return opened.payload;
 }

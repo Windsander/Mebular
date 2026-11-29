@@ -1,6 +1,6 @@
 # Mobile v1 Execution Board
 
-Status: G2 hardening in progress (R1/R2 final review closed with findings; all blocking items tracked below)
+Status: G2 code findings closed; fixed vectors 56/56; final MR withheld until real-device/store/2-node evidence and the core 0.4.0 manifest exist
 Chief: current session
 Integration branch: `mobile/v1`
 Release branch: `mobile/release`
@@ -70,7 +70,7 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 - M4 PR: https://github.com/Windsander/Mebular/pull/344 (merged)
 - CI flake fix: https://github.com/Windsander/Mebular/pull/345
 - M5 PR: https://github.com/Windsander/Mebular/pull/346 (merged)
-- CI flake follow-up: https://github.com/Windsander/Mebular/pull/347
+- CI flake follow-up: https://github.com/Windsander/Mebular/pull/347 (merged `a87a2874`)
 
 Do not poll these sessions; their final reports arrive in the Chief session. The Chief reviews, merges to `mobile/v1` (or `main` for M1–M4), and updates this board.
 

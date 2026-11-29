@@ -21,10 +21,10 @@ Git refs cannot have both `mobile` and `mobile/v1` (leaf/directory conflict), so
 |---|---|---|---|---|
 | Chief | chief | contract, architecture, scope, gates, merges, final MR | `mobile/v1` | active |
 | E1 | execution | protocol, crypto, schemas, vectors | `mobile/v1-protocol` | foundation committed |
-| E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | running |
+| E2 | execution | MAS, access, approvals, dispatch, idempotency; main PR 1/2/3 | `mobile/v1-access` | merged `4ac7e9eb`; 41 MAS tests |
 | E3 | execution | Expo/React Native app, P-256, QR, push, offline | `mobile/v1-app` | running |
-| E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | running |
-| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | completed `14b7b9cd`; pending merge |
+| E4 | execution | ntfy/direct transport, push sidecar, access client, desktop PR 4 | `mobile/v1-infra` | merged `5ae1a6de`; 84 tests |
+| E5 | execution | QA, real-device E2E, CI, store, evidence | `mobile/v1-qa` | merged `aea01f38`/`306dc008`; harness tests pass |
 | M1 | execution | daemon controller grant + mobile access/privacy hardening (main) | `feat/mobile-controller-grant` | running |
 | M2 | execution | joinWithIssuedCertificate (main) | `feat/mobile-join-helper` | PR #342, checks rerunning |
 | M3 | execution | mobile task id idempotency (main) | `feat/mobile-task-id` | PR #341, checks rerunning |

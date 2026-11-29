@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  MOBILE_REQUIRED_CAPABILITIES,
   bytesToBase64Url,
   openEnvelope as protocolOpen,
   sealEnvelope as protocolSeal,
@@ -10,6 +11,7 @@ import {
   type Envelope,
   type PairRequest,
   type PartyRef,
+  type SessionHello,
 } from '@mebular/mobile-protocol';
 
 import { ProtocolClient } from '../src/protocol/client';
@@ -128,6 +130,49 @@ test('client rejects a pair response with a different sessionId', async () => {
     () => client.pair(pairing.payload, transport),
     (error: unknown) => error instanceof AppError && error.code === 'GRANT_INVALID',
   );
+});
+
+test('session.hello advertises the shared required capabilities and accepts the same set from MAS', async () => {
+  const { controller, pairing, client, transport } = await setup();
+  const network = await pairWithFake(client, transport, controller, pairing);
+  const hellos: SessionHello[] = [];
+  await transport.subscribe(network.mas.topicId, async (envelope) => {
+    if (envelope.kind !== 'session.hello' || envelope.from.role !== 'controller') return;
+    const opened = await protocolOpen<SessionHello>(envelope, {
+      recipientEncPrivateKey: pairing.mas.encPrivateKey,
+      recipientParty: masParty(pairing.mas),
+      networkId: network.id,
+    });
+    hellos.push(opened.payload);
+    const response: SessionHello = {
+      protocolVersion: 1,
+      appVersion: '0.4.0',
+      platform: 'mas',
+      capabilities: [...MOBILE_REQUIRED_CAPABILITIES],
+      networkId: network.id,
+      sentAt: Date.now(),
+    };
+    const helloResponse = await protocolSeal({
+      kind: 'session.hello',
+      from: masParty(pairing.mas),
+      to: controllerParty(controller),
+      payload: response,
+      networkId: network.id,
+      signer: {
+        alg: 'P256-SHA256',
+        publicKey: pairing.mas.signPublicKey,
+        sign: (data) => signP256(pairing.mas.signPrivateKey, data),
+      },
+      now: Date.now(),
+      seq: 2,
+    });
+    await transport.deliver(network.mas.topicId, helloResponse);
+  });
+  await client.attach(network, transport);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(hellos.length, 1);
+  assert.deepEqual(hellos[0]!.capabilities, [...MOBILE_REQUIRED_CAPABILITIES]);
+  assert.equal(client.connectionSnapshot.compatibility, 'ok');
 });
 
 test('offline task submit stays in the encrypted outbox until transport recovers', async () => {

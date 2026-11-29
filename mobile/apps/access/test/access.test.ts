@@ -4,7 +4,8 @@ import { ensureProtocolBuild } from './fixtures/build.js';
 
 await ensureProtocolBuild();
 const protocol = await import('@mebular/mobile-protocol');
-const { createContext, makeAccessRequest, makeApproval, openAsDevice } = await import('./fixtures/context.js');
+const { createContext, makeAccessRequest, makeApproval, masPartyOf, openAsDevice } = await import('./fixtures/context.js');
+const { createController, createDevice } = await import('./fixtures/keys.js');
 
 async function openForController<T>(envelope: protocol.Envelope, ctx: Awaited<ReturnType<typeof createContext>>): Promise<T> {
   const opened = await protocol.openEnvelope<T>(envelope, {
@@ -35,6 +36,7 @@ test('low-tier access is processed by the daemon mobile-access endpoint and deli
     assert.equal(granted.requestId, request.requestId);
     assert.equal(granted.network.id, ctx.fixture.networkId);
     assert.equal(granted.namespace, 'default');
+    assert.equal(granted.tier, 'low');
     assert.equal(granted.identity.certificate.deviceId, ctx.device.id);
     assert.equal(granted.identity.certificate.devicePublicKey, ctx.device.sign.publicKey);
     assert.equal(await protocol.verifyDeviceCertificateChain(granted.identity.certificateChain, ctx.fixture.masterPublicKey), true);
@@ -166,10 +168,15 @@ test('high tier is approved by the daemon only after phone approval and carries 
     const grantedEnvelope = find(responses, 'access.granted');
     assert.ok(grantedEnvelope);
     const granted = await openAsDevice<protocol.AccessGranted>(grantedEnvelope!, ctx.device, ctx.fixture.networkId);
+    assert.equal(granted.tier, 'high');
     assert.ok(granted.securityApproval);
     assert.equal(granted.securityApproval?.initiator, ctx.device.id);
+    assert.equal(typeof granted.securityApproval?.approvalId, 'string');
+    assert.match(granted.securityApproval!.approvalId, /^[0-9a-f-]{36}$/);
     assert.equal(typeof granted.securityApproval?.nonce, 'string');
+    assert.ok(granted.securityApproval!.nonce.length > 0);
     assert.equal(typeof granted.securityApproval?.cosign, 'object');
+    assert.ok(Object.keys(granted.securityApproval!.cosign as Record<string, unknown>).length > 0);
     assert.equal(ctx.fixture.mobileAccessCount, 1);
     assert.equal(ctx.fixture.approvalCreateCount, 1);
     assert.equal(ctx.fixture.approvalApproveCount, 1);
@@ -246,7 +253,11 @@ test('medium tier uses the phone approval without a daemon security approval whe
     const request = await makeAccessRequest(ctx.device);
     const approval = await makeApproval({ request, controller: ctx.controller, grant, tier: 'medium' });
     const responses = await ctx.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
-    assert.ok(find(responses, 'access.granted'));
+    const grantedEnvelope = find(responses, 'access.granted');
+    assert.ok(grantedEnvelope);
+    const granted = await openAsDevice<protocol.AccessGranted>(grantedEnvelope!, ctx.device, ctx.fixture.networkId);
+    assert.equal(granted.tier, 'medium');
+    assert.equal(granted.securityApproval, undefined);
     assert.equal(ctx.fixture.approvalCreateCount, 0);
     assert.equal(ctx.fixture.mobileAccessCount, 1);
   } finally {
@@ -320,6 +331,152 @@ test('access request device id, relay allowlist, relay scheme, topic, nonce and 
     const ttlError = await expectError(longTtl, 'BAD_REQUEST');
     assert.match(ttlError.message, /TTL/i);
     assert.equal(ctx.fixture.mobileAccessCount, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('relay selection fails closed without an allowlist and only permits loopback by default', async () => {
+  const ctx = await createContext({ relayUrls: [], allowedRelayOrigins: [] });
+  try {
+    const grant = await ctx.grant();
+    const sendRequest = async (request: protocol.AccessRequestPayload, seq: number) => {
+      const approval = await makeApproval({ request, controller: ctx.controller, grant });
+      return ctx.send({ kind: 'access.request', payload: { request, approval }, seq, auth: { grant } });
+    };
+
+    const external = await makeAccessRequest(ctx.device, { relayUrl: 'https://relay.example' });
+    const externalResponses = await sendRequest(external, 1);
+    const externalError = await openForController<protocol.MobileErrorPayload>(find(externalResponses, 'error')!, ctx);
+    assert.equal(externalError.code, 'ACCESS_DENIED');
+    assert.match(externalError.message, /loopback|allowlist/i);
+
+    let seq = 2;
+    for (const relayUrl of ['http://localhost:8080', 'http://127.0.0.1:8080', 'http://[::1]:8080']) {
+      const request = await makeAccessRequest(ctx.device, { relayUrl });
+      const responses = await sendRequest(request, seq);
+      seq += 1;
+      assert.ok(find(responses, 'access.granted'), `loopback relay ${relayUrl} should be accepted`);
+    }
+    assert.equal(ctx.fixture.mobileAccessCount, 3);
+  } finally {
+    await ctx.close();
+  }
+
+  const allowlisted = await createContext({ relayUrls: [], allowedRelayOrigins: ['https://relay.example'] });
+  try {
+    const grant = await allowlisted.grant();
+    const permitted = await makeAccessRequest(allowlisted.device, { relayUrl: 'https://relay.example' });
+    const permittedApproval = await makeApproval({ request: permitted, controller: allowlisted.controller, grant });
+    const permittedResponses = await allowlisted.send({
+      kind: 'access.request',
+      payload: { request: permitted, approval: permittedApproval },
+      seq: 1,
+      auth: { grant },
+    });
+    assert.ok(find(permittedResponses, 'access.granted'));
+
+    const rejected = await makeAccessRequest(allowlisted.device, { relayUrl: 'https://other.example' });
+    const rejectedApproval = await makeApproval({ request: rejected, controller: allowlisted.controller, grant });
+    const rejectedResponses = await allowlisted.send({
+      kind: 'access.request',
+      payload: { request: rejected, approval: rejectedApproval },
+      seq: 2,
+      auth: { grant },
+    });
+    const rejectedError = await openForController<protocol.MobileErrorPayload>(find(rejectedResponses, 'error')!, allowlisted);
+    assert.equal(rejectedError.code, 'ACCESS_DENIED');
+  } finally {
+    await allowlisted.close();
+  }
+});
+
+test('MAS policy minimum tier and namespace are enforced on approvals', async () => {
+  const highPolicy = await createContext({ fixtureOptions: { securityLevel: 'high' } });
+  try {
+    const grant = await highPolicy.grant();
+    const request = await makeAccessRequest(highPolicy.device);
+    const approval = await makeApproval({ request, controller: highPolicy.controller, grant, tier: 'medium' });
+    const responses = await highPolicy.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
+    const error = await openForController<protocol.MobileErrorPayload>(find(responses, 'error')!, highPolicy);
+    assert.equal(error.code, 'TIER_DENIED');
+    assert.equal(highPolicy.fixture.mobileAccessCount, 0);
+  } finally {
+    await highPolicy.close();
+  }
+
+  const namespacePolicy = await createContext({ namespace: 'default' });
+  try {
+    const grant = await namespacePolicy.grant();
+    const request = await makeAccessRequest(namespacePolicy.device);
+    const approval = await makeApproval({
+      request,
+      controller: namespacePolicy.controller,
+      grant,
+      namespace: 'other',
+    });
+    const responses = await namespacePolicy.send({ kind: 'access.request', payload: { request, approval }, seq: 1, auth: { grant } });
+    const error = await openForController<protocol.MobileErrorPayload>(find(responses, 'error')!, namespacePolicy);
+    assert.equal(error.code, 'SCOPE_DENIED');
+    assert.equal(namespacePolicy.fixture.mobileAccessCount, 0);
+  } finally {
+    await namespacePolicy.close();
+  }
+});
+
+test('access request ids are scoped per controller and cannot collide across controllers', async () => {
+  const ctx = await createContext();
+  try {
+    const secondController = await createController('Second Phone');
+    const secondDevice = await createDevice('Second Mac');
+    const requestId = crypto.randomUUID();
+
+    const firstGrant = await ctx.grant();
+    const firstRequest = await makeAccessRequest(ctx.device, { requestId });
+    const firstApproval = await makeApproval({ request: firstRequest, controller: ctx.controller, grant: firstGrant });
+    const firstResponses = await ctx.send({
+      kind: 'access.request',
+      payload: { request: firstRequest, approval: firstApproval },
+      seq: 1,
+      auth: { grant: firstGrant },
+    });
+    const firstGrantedEnvelope = find(firstResponses, 'access.granted');
+    assert.ok(firstGrantedEnvelope);
+    const firstGranted = await openAsDevice<protocol.AccessGranted>(firstGrantedEnvelope!, ctx.device, ctx.fixture.networkId);
+    assert.equal(firstGranted.identity.deviceId, ctx.device.id);
+
+    const secondGrant = await ctx.fixture.issueGrant(secondController);
+    const secondRequest = await makeAccessRequest(secondDevice, { requestId });
+    const secondApproval = await makeApproval({ request: secondRequest, controller: secondController, grant: secondGrant });
+    const secondEnvelope = await protocol.sealEnvelope({
+      kind: 'access.request',
+      from: secondController.party,
+      to: masPartyOf(ctx.mas),
+      payload: { request: secondRequest, approval: secondApproval },
+      networkId: ctx.fixture.networkId,
+      signer: {
+        alg: 'P256-SHA256',
+        publicKey: secondController.sign.publicKey,
+        sign: (data) => protocol.signP256(secondController.sign.privateKey, data),
+      },
+      now: Date.now(),
+      seq: 1,
+      auth: { grant: secondGrant },
+    });
+    await ctx.loopback.inject(secondEnvelope, { topicId: 'controller-topic' });
+    const secondResponses = ctx.loopback.take().map((entry) => entry.envelope);
+    const secondGrantedEnvelope = find(secondResponses, 'access.granted');
+    assert.ok(secondGrantedEnvelope);
+    assert.equal(find(secondResponses, 'error'), undefined);
+    const secondGranted = await openAsDevice<protocol.AccessGranted>(
+      secondGrantedEnvelope!,
+      secondDevice,
+      ctx.fixture.networkId,
+    );
+    assert.equal(secondGranted.identity.deviceId, secondDevice.id);
+    assert.equal(firstGranted.requestId, secondGranted.requestId);
+    assert.notEqual(firstGranted.identity.deviceId, secondGranted.identity.deviceId);
+    assert.equal(ctx.fixture.mobileAccessCount, 2);
   } finally {
     await ctx.close();
   }

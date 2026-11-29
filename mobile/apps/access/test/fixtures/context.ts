@@ -90,6 +90,10 @@ export async function createContext(options: {
   device?: DeviceIdentity & { name: string };
   limits?: Partial<MasConfig['limits']>;
   extraTransports?: import('../../src/transport/types.js').Transport[];
+  relayUrls?: string[];
+  relayToken?: string;
+  allowedRelayOrigins?: string[];
+  namespace?: string;
 } = {}): Promise<TestContext> {
   const stateDir = await mkdtemp(join(tmpdir(), 'mebular-mas-test-'));
   const fixture = options.fixture ?? new LocalDaemonFixture(options.fixtureOptions);
@@ -117,11 +121,21 @@ export async function createContext(options: {
       requestTimeoutMs: 3_000,
       protocolVersion: '2024-11-05',
     },
-    relay: { urls: ['https://relay.example'], topicId: 'controller-topic' },
+    relay: {
+      urls: options.relayUrls ?? ['https://relay.example'],
+      ...(options.relayToken !== undefined ? { token: options.relayToken } : {}),
+      topicId: 'controller-topic',
+    },
     lan: { enabled: false, host: '127.0.0.1', port: 0 },
     network: { id: fixture.networkId, name: fixture.networkName, masterPublicKey: fixture.masterPublicKey },
     mas: { protocolVersion: 1, appVersion: '0.4.0' },
-    access: { namespace: 'default', inviteTtlMs: 60_000, requestMaxTtlMs: 10 * 60_000, clockSkewMs: 5 * 60_000, allowedRelayOrigins: [] },
+    access: {
+      namespace: options.namespace ?? 'default',
+      inviteTtlMs: 60_000,
+      requestMaxTtlMs: 10 * 60_000,
+      clockSkewMs: 5 * 60_000,
+      allowedRelayOrigins: options.allowedRelayOrigins ?? [],
+    },
     task: { pollIntervalMs: 60 * 60_000, maxPollTasks: 50, maxResultBytes: 64 * 1024, pollMaxAgeMs: 24 * 60 * 60_000 },
     policy: { source: 'http', maxAgeMs: 60_000 },
     limits: { maxConcurrent: 8, maxPending: 100, perControllerPerMinute: 10_000, ...options.limits },

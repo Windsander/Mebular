@@ -60,7 +60,8 @@ export async function verifyDeviceCertificateChain(
   if (chain.length - 1 > MAX_CERTIFICATE_CHAIN_HOPS) return false;
   const masterHex = bytesToHex(base64UrlToBytes(masterPublicKey));
   for (let i = 0; i < chain.length; i += 1) {
-    const cert = chain[i]!;
+    const cert = chain[i];
+    if (cert === null || typeof cert !== 'object') return false;
     if (typeof cert.deviceId !== 'string' || typeof cert.devicePublicKey !== 'string' || typeof cert.signature !== 'string') {
       return false;
     }
@@ -120,17 +121,37 @@ export async function verifyControllerGrant(
 ): Promise<VerifyControllerGrantResult> {
   if (grant.v !== 1) return { ok: false, reason: 'version' };
   if (grant.sigAlg !== 'Ed25519') return { ok: false, reason: 'version' };
+  const network = (grant as { network?: unknown }).network;
+  if (network === null || typeof network !== 'object') return { ok: false, reason: 'network' };
   const expectedNetworkId = await sha256Hex(base64UrlToBytes(options.masterPublicKey));
-  if (grant.network.id !== expectedNetworkId) return { ok: false, reason: 'network' };
-  if (grant.network.masterPublicKey !== options.masterPublicKey) return { ok: false, reason: 'network' };
-  if (!Array.isArray(grant.issuer.certificateChain) || grant.issuer.certificateChain.length === 0) {
+  const networkValue = network as { id?: unknown; masterPublicKey?: unknown };
+  if (networkValue.id !== expectedNetworkId) return { ok: false, reason: 'network' };
+  if (networkValue.masterPublicKey !== options.masterPublicKey) return { ok: false, reason: 'network' };
+  if (typeof grant.signature !== 'string') return { ok: false, reason: 'signature' };
+  const issuer = (grant as { issuer?: unknown }).issuer;
+  if (issuer === null || typeof issuer !== 'object') return { ok: false, reason: 'chain' };
+  const rawChain = (issuer as { certificateChain?: unknown }).certificateChain;
+  if (!Array.isArray(rawChain) || rawChain.length === 0) {
     return { ok: false, reason: 'chain' };
   }
-  if (!(await verifyDeviceCertificateChain(grant.issuer.certificateChain, options.masterPublicKey))) {
+  const certificateChain = rawChain as DeviceCertificate[];
+  if (!(await verifyDeviceCertificateChain(certificateChain, options.masterPublicKey))) {
     return { ok: false, reason: 'chain' };
   }
-  const leaf = grant.issuer.certificateChain[0]!;
-  if (leaf.deviceId !== grant.issuer.deviceId) return { ok: false, reason: 'issuer' };
+  const leaf = certificateChain[0]!;
+  if (leaf.deviceId !== (issuer as { deviceId?: unknown }).deviceId) return { ok: false, reason: 'issuer' };
+  if (options.revokedIssuerDeviceIds !== undefined) {
+    for (const certificate of certificateChain) {
+      if (
+        certificate !== null
+        && typeof certificate === 'object'
+        && typeof certificate.deviceId === 'string'
+        && options.revokedIssuerDeviceIds.has(certificate.deviceId)
+      ) {
+        return { ok: false, reason: 'revoked' };
+      }
+    }
+  }
   if (options.isIssuerAdmitted !== undefined && !(await options.isIssuerAdmitted(leaf.deviceId))) {
     return { ok: false, reason: 'not-admitted' };
   }
@@ -140,13 +161,18 @@ export async function verifyControllerGrant(
     controllerGrantSigningBytes(grant),
   );
   if (!signatureOk) return { ok: false, reason: 'signature' };
-  const expectedSubjectId = await sha256Hex(base64UrlToBytes(grant.subject.signPublicKey));
-  if (grant.subject.id !== expectedSubjectId) return { ok: false, reason: 'subject' };
+  const subject = (grant as { subject?: unknown }).subject;
+  if (subject === null || typeof subject !== 'object') return { ok: false, reason: 'subject' };
+  const subjectValue = subject as { id?: unknown; signPublicKey?: unknown };
+  if (typeof subjectValue.signPublicKey !== 'string') return { ok: false, reason: 'subject' };
+  const expectedSubjectId = await sha256Hex(base64UrlToBytes(subjectValue.signPublicKey));
+  if (subjectValue.id !== expectedSubjectId) return { ok: false, reason: 'subject' };
   if (options.expectedSubjectSignPublicKey !== undefined
-    && grant.subject.signPublicKey !== options.expectedSubjectSignPublicKey) {
+    && subjectValue.signPublicKey !== options.expectedSubjectSignPublicKey) {
     return { ok: false, reason: 'subject' };
   }
-  if (options.requiredScope !== undefined && !grantHasScope(grant, options.requiredScope)) {
+  if (options.requiredScope !== undefined
+    && (!Array.isArray(grant.scope) || !grantHasScope(grant, options.requiredScope))) {
     return { ok: false, reason: 'scope' };
   }
   if (options.requiredTier !== undefined && !tierAtMost(options.requiredTier, grant.maxSecurityTier)) {

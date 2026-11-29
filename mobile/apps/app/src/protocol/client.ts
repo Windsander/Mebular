@@ -1,4 +1,5 @@
 import {
+  MOBILE_REQUIRED_CAPABILITIES,
   grantHasScope,
   tierAtMost,
   validateTaskSubmit,
@@ -101,7 +102,7 @@ export interface AccessDecisionResult {
   approvalSignature: string;
 }
 
-const REQUIRED_SERVER_CAPABILITIES = ['access.request.v1', 'task.submit.v1', 'task.read.v1'];
+export const REQUIRED_SERVER_CAPABILITIES = MOBILE_REQUIRED_CAPABILITIES;
 // Approval.ts is checked within ±60s by the MAS. Do not carry a signed approval
 // past that window in the offline queue.
 const APPROVAL_QUEUE_TTL_MS = 45_000;
@@ -490,7 +491,7 @@ export class ProtocolClient {
       protocolVersion: 1,
       appVersion: this.deps.appVersion,
       platform: this.identity.platform,
-      capabilities: ['access.request.v1', 'task.submit.v1', 'task.read.v1'],
+      capabilities: [...MOBILE_REQUIRED_CAPABILITIES],
       networkId: network.id,
       sentAt: this.deps.clock.now(),
     };
@@ -723,7 +724,7 @@ export class ProtocolClient {
     const binding = this.binding;
     if (binding === null) return;
     try {
-      validateEnvelopeShape(envelope);
+      await validateEnvelopeShape(envelope);
     } catch (error) {
       this.emit({ type: 'error', error: asAppError(error), envelope });
       return;

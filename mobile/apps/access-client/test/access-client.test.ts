@@ -26,6 +26,7 @@ import {
   type DeviceCertificate,
   type Envelope,
   type PartyRef,
+  type SecurityTier,
 } from '@mebular/mobile-protocol';
 import {
   AccessClientError,
@@ -73,6 +74,7 @@ async function buildFixture(options: {
   securityApproval?: SecurityApproval;
   issuedAt?: number;
   pending?: PendingAccessRequest;
+  tier?: SecurityTier;
 } = {}): Promise<Fixture> {
   const pending = options.pending ?? await createPending();
   const master = await generateEd25519KeyPair();
@@ -108,6 +110,7 @@ async function buildFixture(options: {
     requestId: pending.request.requestId,
     network: { id: networkId, name: 'Home Network', masterPublicKey },
     namespace: 'tasks',
+    tier: options.tier ?? 'low',
     identity: { deviceId: pending.deviceId, certificate: leaf, certificateChain: [leaf, root] },
     inviter: { deviceId: 'issuer-device', multiaddrs: ['/ip4/192.168.1.10/tcp/4001'] },
     issuedAt: options.issuedAt ?? pending.createdAt + 1_000,
@@ -229,14 +232,88 @@ test('grant verification accepts a valid chain and rejects tampering', async () 
   );
 });
 
+test('grant verification enforces the tier signal and high-tier approval proof', async () => {
+  const pending = await createPending();
+  const highWithoutProof = await buildFixture({ pending, tier: 'high' });
+  await assert.rejects(
+    () => verifyAccessGranted(highWithoutProof.granted, pending, highWithoutProof.networkId),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'GRANT_INVALID',
+  );
+
+  const wrongInitiator = await buildFixture({
+    pending,
+    tier: 'high',
+    securityApproval: {
+      approvalId: 'approval-high',
+      nonce: 'nonce-high',
+      initiator: 'another-device',
+      cosign: { approvalId: 'approval-high' },
+    },
+  });
+  await assert.rejects(
+    () => verifyAccessGranted(wrongInitiator.granted, pending, wrongInitiator.networkId),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'GRANT_INVALID',
+  );
+
+  const missingCosign = await buildFixture({
+    pending,
+    tier: 'high',
+    securityApproval: {
+      approvalId: 'approval-high',
+      nonce: 'nonce-high',
+      initiator: pending.deviceId,
+      cosign: {},
+    },
+  });
+  await assert.rejects(
+    () => verifyAccessGranted(missingCosign.granted, pending, missingCosign.networkId),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'GRANT_INVALID',
+  );
+
+  const withProof = await buildFixture({
+    pending,
+    tier: 'high',
+    securityApproval: {
+      approvalId: 'approval-high',
+      nonce: 'nonce-high',
+      initiator: pending.deviceId,
+      cosign: { approvalId: 'approval-high', approver: 'issuer-device' },
+    },
+  });
+  await verifyAccessGranted(withProof.granted, pending, withProof.networkId);
+
+  const lowWithoutProof = await buildFixture({ pending, tier: 'low' });
+  await verifyAccessGranted(lowWithoutProof.granted, pending, lowWithoutProof.networkId);
+
+  const missingTier = { ...lowWithoutProof.granted, tier: undefined as unknown as SecurityTier };
+  await assert.rejects(
+    () => verifyAccessGranted(missingTier, pending, lowWithoutProof.networkId),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'GRANT_INVALID',
+  );
+  const missingNetwork = { ...lowWithoutProof.granted, network: null as unknown as typeof lowWithoutProof.granted.network };
+  await assert.rejects(
+    () => verifyAccessGranted(missingNetwork, pending, lowWithoutProof.networkId),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'GRANT_INVALID',
+  );
+  const badNetworkName = {
+    ...lowWithoutProof.granted,
+    network: { ...lowWithoutProof.granted.network, name: '' },
+  };
+  await assert.rejects(
+    () => verifyAccessGranted(badNetworkName, pending, lowWithoutProof.networkId),
+    (error: unknown) => error instanceof AccessClientError && error.code === 'GRANT_INVALID',
+  );
+});
+
 test('decideAccessEnvelope returns a granted decision with securityApproval intact', async () => {
+  const pending = await createPending();
   const securityApproval: SecurityApproval = {
     approvalId: 'approval-1',
     nonce: 'nonce-1',
-    initiator: 'issuer-device',
+    initiator: pending.deviceId,
     cosign: { approvalId: 'approval-1', approver: 'issuer-device' },
   };
-  const fixture = await buildFixture({ securityApproval });
+  const fixture = await buildFixture({ pending, securityApproval, tier: 'high' });
   const envelope = await sealGrant(fixture, fixture.granted, 'access.granted');
   const decision = await decideAccessEnvelope({
     envelope,

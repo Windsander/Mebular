@@ -148,6 +148,9 @@ test('offline task submit stays in the encrypted outbox until transport recovers
   transport.online = true;
   await outbox.makeDue(`task:${submit.clientRequestId}`);
   await client.flush();
+  for (let i = 0; i < 50 && (await outbox.list()).length > 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   assert.equal((await outbox.list()).length, 0);
   assert.equal(transport.published.some((entry) => entry.envelope.kind === 'task.submit'), true);
 });

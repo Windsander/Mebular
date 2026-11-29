@@ -79,7 +79,7 @@ Do not poll these sessions; their final reports arrive in the Chief session. The
 |---|---|---|
 | G0 contract | M0 docs frozen; R1/R2 sign-off; no open CR | Chief + R1 + R2 |
 | G1 main | 4 additive main PRs + security follow-up #346 merged; main CI green; mobile branch merged main | E2/E4 + R1/R2/R4 |
-| G2 access | protocol vectors; MAS + access client E2E with real daemon and 2-node MAN; relay capture clean | E1/E2/E4 + R1/R2 |
+| G2 access | code findings closed; fixed vectors 56/56; MAS + access client E2E with real daemon and 2-node MAN, relay capture still pending | E1/E2/E4 + R1/R2 |
 | G3 app | real iOS/Android pairing, access approval low/medium/high, task submit/result; push killed app | E3 + R3 |
 | G4 hardening | relay failover, LAN fallback, MAS failover, revocation, offline, 24h soak | E5 + R1/R5 |
 | G5 release | TestFlight/Play internal install, store submission, manifest, Discussion anchor, final MR | E5 + R4 + Chief |

@@ -5,10 +5,12 @@ The final MR is the only mobile change the user reviews. It must be one MR from 
 ## Preconditions
 
 - [ ] G0 contract signed by R1/R2; no open critical/high findings.
-- [ ] M1–M4 merged to `main`; main CI green.
+- [ ] R1/R2 G2 findings in `docs/quality/G2_HARDENING.md` closed; fixed vectors pass.
+- [ ] M1–M4 plus security follow-up M5 (#346) merged to `main`; main CI green.
 - [ ] `mobile/v1` merged the exact core release tag/commit.
 - [ ] All execution branches merged; no uncommitted work.
 - [ ] `npm ci && npm test && npm run typecheck` green in `mobile/`.
+- [ ] `npm run quality:protocol` shows 56+ tests and required `vectors` category pass.
 - [ ] `mobile-ci.yml` green on the final commit.
 - [ ] No production mock/fake/canned path; E5 no-mock audit clean.
 - [ ] `release-manifest.json` generated from the final commit; core/protocol/build versions correct.

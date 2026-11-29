@@ -31,6 +31,14 @@ export interface FleetNodeOptions {
   };
 }
 
+/** 移动端保留任务 ID（契约 §9.2）：`mob-` + 32 位小写十六进制。 */
+export const MOBILE_TASK_ID_PATTERN = '^mob-[0-9a-f]{32}$';
+const MOBILE_TASK_ID_RE = new RegExp(MOBILE_TASK_ID_PATTERN);
+
+export function isMobileTaskId(taskId: string): boolean {
+  return MOBILE_TASK_ID_RE.test(taskId);
+}
+
 export interface SubmitRequest {
   intent: string;
   to: FleetEndpoint;
@@ -44,11 +52,18 @@ export interface SubmitRequest {
   budget?: TaskBudget;
   /** **W1**：root 派发策略（缺省 `children-ok`） */
   dispatch?: TaskDispatch;
+  /**
+   * 移动端保留任务 ID（`mob-<32 hex>`）。提供时使用该 ID，并按 `${taskId}#created`
+   * 幂等去重；未提供时保持旧行为（随机 `task-<device>-<uuid8>`）。
+   */
+  taskId?: string;
 }
 
 export interface SubmitResult {
   taskId: string | null;
   decision: QuotaDecision;
+  /** 该 `taskId` 已存在（重复提交/并发收敛）；本次未新建 created 事件。 */
+  deduped?: true;
 }
 
 export class FleetNode {
@@ -131,19 +146,37 @@ export class FleetNode {
     return { root: completion.root, reachable: completion.reachable, pending: completion.pending, summary };
   }
 
-  private async emit(event: TaskEvent, to: FleetEndpoint, deliveries = 1): Promise<void> {
-    await this.store.append(event);
+  /** 首次落库返回 true；同 `eventId` 已存在（并发/重放）返回 false，且不重复投递。 */
+  private async emit(event: TaskEvent, to: FleetEndpoint, deliveries = 1): Promise<boolean> {
+    if (!(await this.store.append(event))) return false;
     for (let i = 0; i < deliveries; i++) {
       await this.transport.publish({ msgId: randomUUID(), from: this.endpoint, to, event });
     }
+    return true;
   }
 
-  /** 提交任务：本地配额判定 → 写 `created` 事件 → 投递（可重复投递）。 */
+  /**
+   * 提交任务：本地配额判定 → 写 `created` 事件 → 投递（可重复投递）。
+   *
+   * 移动端可传入保留 `taskId`：先用 `stateOf` 判定是否已存在，存在则直接返回
+   * `deduped: true`（不写新事件、不占新配额）；事件 id 始终为 `${taskId}#created`，
+   * 使多 MAS 并发/同步时同一 taskId 收敛为一条 created。
+   */
   async submit(request: SubmitRequest): Promise<SubmitResult> {
+    const requestedTaskId = request.taskId;
+    if (requestedTaskId !== undefined) {
+      if (!isMobileTaskId(requestedTaskId)) {
+        throw new Error(`非法 taskId：外部指定仅接受保留移动任务 ID（${MOBILE_TASK_ID_PATTERN}）`);
+      }
+      if ((await this.stateOf(requestedTaskId)) !== null) {
+        return { taskId: requestedTaskId, decision: 'accepted', deduped: true };
+      }
+    }
+
     const decision = this.quota.decide(this.endpoint.device);
     if (decision === 'rejected') return { taskId: null, decision };
 
-    const taskId = `task-${this.endpoint.device}-${randomUUID().slice(0, 8)}`;
+    const taskId = requestedTaskId ?? `task-${this.endpoint.device}-${randomUUID().slice(0, 8)}`;
     const event: TaskEvent = {
       v: 1,
       eventId: `${taskId}#created`,
@@ -160,7 +193,10 @@ export class FleetNode {
     if (request.expiresAt !== undefined) event.expiresAt = request.expiresAt;
     if (request.budget !== undefined) event.budget = request.budget;
     if (request.dispatch !== undefined) event.dispatch = request.dispatch;
-    await this.emit(event, request.to, request.deliveries ?? 1);
+    if (!(await this.emit(event, request.to, request.deliveries ?? 1))) {
+      // 同 taskId 的 created 已被并发调用落库：本次不重复投递，按幂等成功返回。
+      return { taskId, decision, deduped: true };
+    }
     return { taskId, decision };
   }
 

@@ -79,6 +79,19 @@ See `mobile/docs/workstreams/`.
 - The app must never expose device/agent/MAS/relay selectors.
 - If a main change beyond the approved 4 is needed, stop and record a CR; do not expand silently.
 
+## Integration watchlist
+
+These are cross-session contracts the Chief must verify before G1/G2. They are not optional polish.
+
+- **PR1 / security approvals**: `op: join` accepts optional `initiator = joining device`; the approval event author and cosign approver are the local daemon. `deny` is allowed even when the initiator equals the local device. `/admin/api/security` must expose `controllerGrants`/`controllerRevokes` (or a real controller read endpoint); MAS must not call the non-existent `/admin/api/policy`.
+- **PR1 / keys**: controller P-256 sign/enc keys are 65-byte uncompressed (0x04); validate before grant issuance; do not consume the pairing session when local identity/master key/chain preflight fails.
+- **PR2 / access client**: use `joinWithIssuedCertificate` from `@mebular/fleet`; do not ship a second install implementation. Convert `AccessGranted.network.masterPublicKey` base64url → hex for the helper; forward `devicePrivateKeyPkcs8` and `securityApproval`.
+- **PR3 / MAS**: MAS derives `mob-<32 hex>` with `mobileTaskId(networkId, clientRequestId)` and passes **`taskId`** plus `clientRequestId` to `task_submit`; only `taskId` dedupes.
+- **E2 / E4 transport**: use the shared `Transport` in `mobile/packages/protocol/src/transport.ts` (start/publish(route)/stop/health); E4 provides the MAS adapter and topic-scoped client transport. Device response topics are dynamic; no single-topic assumption.
+- **E2 / high tier**: create `security_approval(op:join)` with `initiator = joining device`, approve with the local daemon, and include initiator/nonce/cosign in `access.granted`.
+- **E3 / protocol**: reuse protocol types/canonical vectors; P-256 for controller sign/enc and access response; no X25519.
+- **E5 / evidence**: gate scripts must hit real endpoint shapes and never mark pending/fail as pass.
+
 ## Current blockers
 
 - External: Apple/Google developer accounts, APNs/FCM credentials, test devices, relay domain/TLS. These block G5 (and parts of G3/G4), not E0/G0/G1/G2.

@@ -1,0 +1,12 @@
+{
+  "name": "mebular-controller-keys",
+  "version": "0.1.0",
+  "description": "Hardware-backed P-256 controller keys for the Mebular mobile app (Secure Enclave / Android Keystore).",
+  "main": "index.ts",
+  "types": "index.ts",
+  "private": true,
+  "license": "MIT",
+  "peerDependencies": {
+    "expo": "*"
+  }
+}

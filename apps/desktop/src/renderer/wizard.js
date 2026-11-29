@@ -452,6 +452,235 @@ $('#btn-logs-open')?.addEventListener('click', () => { void api.openLogs(); });
   else setRunning(document.visibilityState === 'visible');
 })();
 
+
+// ---------- Join via phone（access-client 真状态；桌面端不代签证书） ----------
+
+const joinFlow = { busy: false, timer: null, last: null, preview: false };
+
+function joinEl(id) { return document.getElementById(id); }
+
+function setJoinStatus(text, isError = false) {
+  const el = joinEl('join-status');
+  if (el) el.textContent = text ?? '';
+  const error = joinEl('join-error');
+  if (error) {
+    error.hidden = !isError;
+    if (isError) error.textContent = text ?? '';
+  }
+}
+
+function setJoinStep(step, stateName) {
+  const li = document.querySelector(`#join-steps [data-join-step="${step}"]`);
+  if (li) li.dataset.state = stateName;
+}
+
+function resetJoinSteps() {
+  for (const step of ['waiting', 'approved', 'installed', 'restart']) setJoinStep(step, 'todo');
+}
+
+function joinStatusLabel(snapshot) {
+  const status = snapshot?.status ?? 'starting';
+  const key = `wizard.join.status.${status}`;
+  if (i18n.t(key) !== key) return t(key);
+  return t('wizard.join.status.starting');
+}
+
+function renderJoinSnapshot(snapshot) {
+  joinFlow.last = snapshot;
+  const status = snapshot?.status ?? 'starting';
+  const unavailable = snapshot?.ok === false && snapshot?.code === 'access_client_unavailable';
+  const unavailableBox = joinEl('join-unavailable');
+  const qrBox = joinEl('join-qr');
+  const startBtn = joinEl('join-start');
+  const restartBtn = joinEl('join-restart');
+  const consoleBtn = joinEl('join-console');
+  if (unavailableBox) unavailableBox.hidden = !unavailable;
+  if (qrBox) qrBox.hidden = !snapshot?.qrDataUrl;
+  if (snapshot?.qrDataUrl) {
+    const img = joinEl('join-qr-img');
+    if (img) img.src = snapshot.qrDataUrl;
+    const link = joinEl('join-link');
+    if (link) link.value = snapshot.uri ?? '';
+  }
+  if (startBtn) {
+    startBtn.hidden = unavailable || joinFlow.busy;
+    startBtn.disabled = joinFlow.busy;
+    startBtn.textContent = snapshot?.uri ? t('wizard.join.new') : t('wizard.join.start');
+  }
+  if (restartBtn) restartBtn.hidden = !(status === 'restart-required' || status === 'restarting');
+  if (consoleBtn) consoleBtn.hidden = !['installed', 'restart-required', 'restarting'].includes(status);
+
+  resetJoinSteps();
+  if (status === 'starting' || status === 'waiting') {
+    setJoinStep('waiting', 'active');
+  } else if (status === 'approved') {
+    setJoinStep('waiting', 'done');
+    setJoinStep('approved', 'active');
+  } else if (status === 'installed') {
+    setJoinStep('waiting', 'done');
+    setJoinStep('approved', 'done');
+    setJoinStep('installed', 'active');
+  } else if (status === 'restart-required' || status === 'restarting') {
+    setJoinStep('waiting', 'done');
+    setJoinStep('approved', 'done');
+    setJoinStep('installed', 'done');
+    setJoinStep('restart', 'active');
+  } else if (['denied', 'expired', 'failed', 'cancelled', 'exited'].includes(status)) {
+    setJoinStep('waiting', 'failed');
+  }
+  if (unavailable) {
+    setJoinStatus(t('wizard.join.status.unavailable'));
+  } else if (snapshot?.ok === false && snapshot?.code) {
+    setJoinStatus(t('wizard.join.status.error', { message: safeDetail(snapshot.message, 'errors.unknown') }), true);
+  } else {
+    const base = joinStatusLabel(snapshot);
+    setJoinStatus(status === 'failed' ? `${base}${snapshot?.error?.message ? `：${snapshot.error.message}` : ''}` : base, status === 'failed');
+  }
+  if (unavailable) {
+    const command = joinEl('join-command');
+    if (command) command.textContent = snapshot.command || 'access-client request --json';
+    const paste = joinEl('join-paste');
+    if (paste && snapshot.uri && !paste.value) paste.value = snapshot.uri;
+  }
+}
+
+async function pollJoin() {
+  if (!joinFlow.timer) return;
+  try {
+    const snapshot = await api.mobileJoinState();
+    if (snapshot?.ok) renderJoinSnapshot(snapshot);
+    else if (snapshot?.code === 'no_session') stopJoinPolling();
+  } catch {
+    // 主进程重启等瞬态：保持上次状态，下一轮再试。
+  }
+}
+
+function startJoinPolling() {
+  if (joinFlow.timer) return;
+  joinFlow.timer = setInterval(() => { void pollJoin(); }, 1000);
+}
+
+function stopJoinPolling() {
+  if (joinFlow.timer) clearInterval(joinFlow.timer);
+  joinFlow.timer = null;
+}
+
+async function startJoinRequest() {
+  if (joinFlow.busy) return;
+  joinFlow.busy = true;
+  joinFlow.preview = false;
+  renderJoinSnapshot({ ok: true, status: 'starting' });
+  try {
+    const result = await api.mobileJoinStart();
+    if (result?.ok) {
+      renderJoinSnapshot(result);
+      startJoinPolling();
+    } else {
+      renderJoinSnapshot(result);
+      if (result?.code !== 'access_client_unavailable') setJoinStatus(t('wizard.join.status.error', { message: safeDetail(result?.message, 'errors.unknown') }), true);
+    }
+  } catch (error) {
+    setJoinStatus(t('wizard.join.status.error', { message: safeDetail(error?.message, 'errors.unknown') }), true);
+    const startBtn = joinEl('join-start');
+    if (startBtn) { startBtn.hidden = false; startBtn.disabled = false; }
+  } finally {
+    joinFlow.busy = false;
+    const startBtn = joinEl('join-start');
+    if (startBtn) startBtn.disabled = false;
+  }
+}
+
+async function previewAccessLink() {
+  const input = joinEl('join-paste');
+  const uri = String(input?.value ?? '').trim();
+  if (!uri) {
+    setJoinStatus(t('wizard.join.previewHint'));
+    return;
+  }
+  try {
+    const result = await api.mobileJoinPreview(uri);
+    if (!result?.ok) {
+      setJoinStatus(t('wizard.join.previewBad'), true);
+      return;
+    }
+    joinFlow.preview = true;
+    stopJoinPolling();
+    renderJoinSnapshot({ ok: true, status: 'waiting', uri: result.uri, qrDataUrl: result.qrDataUrl });
+    setJoinStatus(t('wizard.join.previewOnly'));
+  } catch (error) {
+    setJoinStatus(t('wizard.join.status.error', { message: safeDetail(error?.message, 'errors.unknown') }), true);
+  }
+}
+
+function closeJoinPanel() {
+  const panel = joinEl('join-panel');
+  if (panel) panel.hidden = true;
+  stopJoinPolling();
+  joinFlow.busy = false;
+  joinFlow.last = null;
+  joinFlow.preview = false;
+  void api.mobileJoinCancel?.().catch(() => undefined);
+}
+
+function openJoinPanel({ autoStart = false } = {}) {
+  const panel = joinEl('join-panel');
+  if (!panel) return;
+  panel.hidden = false;
+  resetJoinSteps();
+  setJoinStatus('');
+  const error = joinEl('join-error');
+  if (error) error.hidden = true;
+  const unavailable = joinEl('join-unavailable');
+  if (unavailable) unavailable.hidden = true;
+  const qr = joinEl('join-qr');
+  if (qr) qr.hidden = true;
+  const restart = joinEl('join-restart');
+  if (restart) restart.hidden = true;
+  const consoleBtn = joinEl('join-console');
+  if (consoleBtn) consoleBtn.hidden = true;
+  const startBtn = joinEl('join-start');
+  if (startBtn) { startBtn.hidden = false; startBtn.textContent = t('wizard.join.start'); }
+  if (autoStart) void startJoinRequest();
+}
+
+joinEl('btn-join-phone')?.addEventListener('click', () => openJoinPanel({ autoStart: true }));
+joinEl('join-close')?.addEventListener('click', closeJoinPanel);
+joinEl('join-start')?.addEventListener('click', () => { void startJoinRequest(); });
+joinEl('join-preview')?.addEventListener('click', () => { void previewAccessLink(); });
+joinEl('join-restart')?.addEventListener('click', async () => {
+  const btn = joinEl('join-restart');
+  if (btn) btn.disabled = true;
+  setJoinStatus(t('wizard.join.status.restarting'));
+  try {
+    await api.mobileJoinRestart();
+    setJoinStatus(t('wizard.join.status.restartRequested'));
+    const consoleBtn = joinEl('join-console');
+    if (consoleBtn) consoleBtn.hidden = false;
+  } catch (error) {
+    setJoinStatus(t('wizard.join.status.error', { message: safeDetail(error?.message, 'errors.unknown') }), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+joinEl('join-console')?.addEventListener('click', () => { void openConsoleOnce(); });
+joinEl('join-copy')?.addEventListener('click', async () => {
+  const link = joinEl('join-link');
+  const value = String(link?.value ?? '');
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    setJoinStatus(t('wizard.join.copied'));
+  } catch {
+    link?.focus?.();
+    link?.select?.();
+    try { document.execCommand('copy'); setJoinStatus(t('wizard.join.copied')); } catch { /* 用户可手动复制 */ }
+  }
+});
+
+if (new URLSearchParams(location.search).get('join') === '1') {
+  openJoinPanel({ autoStart: true });
+}
+
 void refresh();
 void loadLogs();
 // 状态轮询（幂等；跑流水期间必须照常——阶段框显隐由 renderState 驱动，曾被 running 守卫吞掉）

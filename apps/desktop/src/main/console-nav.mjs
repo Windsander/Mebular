@@ -7,6 +7,7 @@ export const CONSOLE_NAV_TARGETS = Object.freeze({
   map: Object.freeze({ view: 'map' }),
   clouds: Object.freeze({ view: 'settings', focus: 'clouds' }),
   security: Object.freeze({ view: 'settings', focus: 'security' }),
+  mobile: Object.freeze({ view: 'settings', tab: 'mobile' }),
   assistants: Object.freeze({ view: 'connect' }),
   invite: Object.freeze({ view: 'connect', step: 'device' }),
 });
@@ -19,6 +20,7 @@ export function consoleNavSearch(target) {
   if (!spec) return null;
   const params = new URLSearchParams();
   params.set('view', spec.view);
+  if (spec.tab) params.set('tab', spec.tab);
   if (spec.focus) params.set('focus', spec.focus);
   if (spec.step) params.set('step', spec.step);
   return `?${params.toString()}`;

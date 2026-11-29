@@ -94,6 +94,7 @@ export function trayMenuModel({
     // E2-B：MVP 不做二级菜单；跳设置·忆云卡（归档/切换都在控制台完成）
     { id: 'manage-clouds', label: t('tray.menu.manageClouds') },
     { id: 'connect-assistants', label: t('tray.menu.connectAssistants') },
+    { id: 'mobile-controllers', label: t('tray.menu.mobileControllers') },
     { id: 'add-device', label: t('tray.menu.addDevice') },
     { id: 'open-wizard', label: t('tray.menu.openWizard') },
     { type: 'separator' },

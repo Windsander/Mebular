@@ -7,6 +7,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mobileBundleSummary, stageMobileBundles } from './mobile-staging.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..', '..');
@@ -143,3 +144,12 @@ for (const bundle of ADAPTER_BUNDLES) {
   cpSync(bundle.source, bundle.target, { recursive: true, filter: skipAdapterArtifact });
 }
 console.log(`[desktop] adapter bundles 已就绪（${ADAPTER_BUNDLES.length} 个）`);
+
+// Mobile v1：始终生成 build/mobile（electron-builder 的 extraResources 不做条件复制）。
+// 有移动端构建产物则复制；没有则只写 manifest/README，安装包不出现假 access-client/MAS。
+const mobileManifest = stageMobileBundles({
+  repoRoot: root,
+  buildDir: join(here, '..', 'build'),
+  version: desktopVersion,
+});
+console.log(`[desktop] mobile bundles 已 staging：${mobileBundleSummary(mobileManifest)}`);

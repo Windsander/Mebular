@@ -16,7 +16,7 @@ const consoleCss = readFileSync(join(here, '..', '..', 'packages', 'console', 'c
 
 const ALL_CAPABILITIES = [
   'nativeWindow', 'tray', 'restartDaemon', 'openWizard', 'openExternal',
-  'notifications', 'cloudSwitch', 'consoleNavigate',
+  'notifications', 'cloudSwitch', 'consoleNavigate', 'mobileControllers', 'mobileJoin',
 ];
 
 function makeBridgeWin({ ancestorOrigins = [], referrer = '' } = {}) {
@@ -98,6 +98,8 @@ describe('P1 host：三态判定与能力', () => {
       notifications: true,
       cloudSwitch: true,
       consoleNavigate: true,
+      mobileControllers: false,
+      mobileJoin: false,
     });
     await expect(host.restartDaemon()).resolves.toEqual({ mode: 'managed' });
     expect(host.openWizard()).toEqual({ opened: true });
@@ -113,6 +115,36 @@ describe('P1 host：三态判定与能力', () => {
       'restart', 'openWizard', 'openExternal:https://example.com/x',
       'cloudSwitch:cloud-1', 'notify:hello', 'title:Mebular',
       'onConsoleNavigate', 'navigate:?view=settings', 'unsubscribe',
+    ]);
+  });
+
+  it('desktop mobile 能力：固定方法转发，不暴露任意通道', async () => {
+    const calls = [];
+    const win = {
+      mebularDesktop: {
+        mobileControllers: async () => { calls.push('list'); return { ok: true, data: { controllers: [] } }; },
+        mobilePair: async () => { calls.push('pair'); return { ok: true, data: {} }; },
+        mobileRevoke: async (id, subject) => { calls.push(`revoke:${id}:${subject}`); return { ok: true }; },
+        openMobileJoin: async () => { calls.push('open'); return { url: 'wizard' }; },
+        mobileJoinStart: async () => { calls.push('start'); return { ok: true, status: 'waiting' }; },
+        mobileJoinState: async () => { calls.push('state'); return { ok: true, status: 'approved' }; },
+        mobileJoinCancel: async () => { calls.push('cancel'); return { ok: true }; },
+        mobileJoinPreview: async (uri) => { calls.push(`preview:${uri}`); return { ok: true }; },
+      },
+      document: { title: '' },
+    };
+    const host = createConsoleHost({ search: '', win });
+    expect(host.capabilities).toMatchObject({ mobileControllers: true, mobileJoin: true });
+    await expect(host.mobileControllers()).resolves.toMatchObject({ ok: true });
+    await expect(host.mobilePair()).resolves.toMatchObject({ ok: true });
+    await expect(host.mobileRevoke('g1', 's1')).resolves.toEqual({ ok: true });
+    await expect(host.openMobileJoin()).resolves.toEqual({ url: 'wizard' });
+    await expect(host.mobileJoinStart()).resolves.toMatchObject({ status: 'waiting' });
+    await expect(host.mobileJoinState()).resolves.toMatchObject({ status: 'approved' });
+    await expect(host.mobileJoinCancel()).resolves.toEqual({ ok: true });
+    await expect(host.mobileJoinPreview('mebular://access?d=x')).resolves.toMatchObject({ ok: true });
+    expect(calls).toEqual([
+      'list', 'pair', 'revoke:g1:s1', 'open', 'start', 'state', 'cancel', 'preview:mebular://access?d=x',
     ]);
   });
 

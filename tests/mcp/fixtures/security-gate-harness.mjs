@@ -75,6 +75,7 @@ async function start(level, options = {}) {
     auth: 'none',
     writesEnabled: true,
     namespace: 'tasks',
+    ...(typeof options.deviceId === 'string' ? { deviceId: options.deviceId } : {}),
   });
   const base = `http://127.0.0.1:${server.port}`;
   const page = await fetch(`${base}/console/`);
@@ -358,6 +359,49 @@ const out = {};
       signatureOk: signatureCheck.ok,
       leaksCodeResponse: JSON.stringify(ok.body).includes(material.code),
       leaksCodeEvents: JSON.stringify(s.app.events).includes(material.code),
+    };
+  } finally {
+    await s.close();
+  }
+}
+
+// 8) Mobile v1：initiator override 必须带手机证明；deny 不受 self 检查；读路径含 controller 事件
+{
+  const s = await start('low', { deviceId: 'device-A' });
+  try {
+    const mobileJoinWithoutProof = await s.post('/admin/api/security/approvals', {
+      op: 'join',
+      namespace: 'tasks',
+      initiator: 'device-new',
+    });
+    const kickOverride = await s.post('/admin/api/security/approvals', {
+      op: 'kick',
+      target: 'device-B',
+      initiator: 'device-new',
+    });
+    const emptyJoinInitiator = await s.post('/admin/api/security/approvals', {
+      op: 'join',
+      namespace: 'tasks',
+      initiator: '',
+    });
+    const selfRequest = await s.post('/admin/api/security/approvals', { op: 'join', namespace: 'tasks' });
+    const selfDeny = await s.post(`/admin/api/security/approvals/${selfRequest.body.approvalId}/deny`, {});
+    const selfApprove = await s.post(`/admin/api/security/approvals/${selfRequest.body.approvalId}/approve`, {});
+    const read = await s.get('/admin/api/security');
+
+    out.approvalInitiator = {
+      mobileJoinStatus: mobileJoinWithoutProof.status,
+      mobileJoinError: mobileJoinWithoutProof.body.error,
+      kickStatus: kickOverride.status,
+      kickError: kickOverride.body.error,
+      emptyStatus: emptyJoinInitiator.status,
+      emptyError: emptyJoinInitiator.body.error,
+      selfDenyStatus: selfDeny.status,
+      selfDenyDecision: selfDeny.body.decision,
+      selfApproveStatus: selfApprove.status,
+      selfApproveError: selfApprove.body.error,
+      controllerGrantsIsArray: Array.isArray(read.body.controllerGrants),
+      controllerRevokesIsArray: Array.isArray(read.body.controllerRevokes),
     };
   } finally {
     await s.close();

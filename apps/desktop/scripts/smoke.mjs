@@ -31,17 +31,19 @@ const daemon = await import('../src/main/daemon.mjs');
 const ipc = await import('../src/main/ipc.mjs');
 const icons = await import('../src/main/tray-icons.mjs');
 const clouds = await import('../src/main/clouds.mjs');
-check('main 纯逻辑模块可加载（daemon/ipc/clouds/tray-icons）',
+const mobile = await import('../src/main/mobile.mjs');
+check('main 纯逻辑模块可加载（daemon/ipc/clouds/mobile/tray-icons）',
   typeof daemon.ensureDaemon === 'function' && typeof ipc.isAllowedChannel === 'function'
-    && typeof clouds.performCloudSwitch === 'function' && icons.TRAY_STATES.length === 3);
+    && typeof clouds.performCloudSwitch === 'function' && typeof mobile.parseAccessClientEvent === 'function' && icons.TRAY_STATES.length === 3);
 
 const parsed = daemon.parseArgs(['--home', '/tmp/x', '--port=7399', '--flag']);
 check('参数解析（--home 空格 / --port= 等号 / 布尔）',
   parsed.home === '/tmp/x' && parsed.port === '7399' && parsed.flag === true, JSON.stringify(parsed));
 
-check('IPC 白名单：允许 daemon:status / console:open / cloud:*',
+check('IPC 白名单：允许 daemon:status / console:open / cloud:* / mobile:*',
   ipc.isAllowedChannel('daemon:status') && ipc.isAllowedChannel('console:open')
-    && ipc.isAllowedChannel('cloud:list') && ipc.isAllowedChannel('cloud:switch') && ipc.isAllowedChannel('cloud:manage'));
+    && ipc.isAllowedChannel('cloud:list') && ipc.isAllowedChannel('cloud:switch') && ipc.isAllowedChannel('cloud:manage')
+    && ipc.isAllowedChannel('mobile:controllers') && ipc.isAllowedChannel('mobile:join-start'));
 check('IPC 白名单：拒绝任意通道（负例）', !ipc.isAllowedChannel('exec:arbitrary') && !ipc.isAllowedChannel('') && !ipc.isAllowedChannel('daemon:status;rm -rf /'));
 
 const table = ipc.buildHandlerTable({ 'daemon:status': () => 'ok', 'exec:arbitrary': () => 'nope' });
@@ -49,7 +51,8 @@ check('handler 表只注册白名单通道（丢弃非白名单）', Boolean(tab
 
 const nav = await import('../src/main/console-nav.mjs');
 check('控制台原地导航：固定目标 / 未知目标拒绝 / 同源 /console 判定',
-  Object.keys(nav.CONSOLE_NAV_TARGETS).join(',') === 'map,clouds,security,assistants,invite'
+  Object.keys(nav.CONSOLE_NAV_TARGETS).join(',') === 'map,clouds,security,mobile,assistants,invite'
+    && nav.consoleNavUrl('http://127.0.0.1:7331/console', 'mobile') === 'http://127.0.0.1:7331/console?view=settings&tab=mobile'
     && nav.consoleNavUrl('http://127.0.0.1:7331/console', 'invite') === 'http://127.0.0.1:7331/console?view=connect&step=device'
     && nav.consoleNavUrl('http://127.0.0.1:7331/console', 'https://evil.example') === null
     && nav.isConsoleUrl('http://127.0.0.1:7331/console?shell=desktop', 'http://127.0.0.1:7331/console'));
@@ -124,6 +127,13 @@ check('日志脱敏（令牌/密钥不回显）',
 
 check('深链仅回环（拒绝外站）',
   wizard.isLoopbackUrl(wizard.deepLinks({ host: '127.0.0.1', port: 7331 }).assistants) && !wizard.isLoopbackUrl('http://evil.example/x'));
+
+const joinEvent = mobile.parseAccessClientEvent('{"type":"state","state":"approved"}');
+const unavailableClient = mobile.resolveAccessClient({ env: {}, resourcesPath: '', repoRoot: '' });
+check('Mobile：access-client 事件解析 / 缺失时明确不可用 / 固定命令参数',
+  joinEvent?.state === 'approved' && unavailableClient.available === false
+    && mobile.accessClientCommand({ home: '/h' }).includes('access-client request --json')
+    && mobile.accessClientArgs({ client: { path: '/x/a.mjs', kind: 'node' }, home: '/h' }).join(' ') === '/x/a.mjs request --json --home /h');
 
 // 3) electron --version（有界）
 const { resolveElectronBinary } = await import('./electron-path.mjs');

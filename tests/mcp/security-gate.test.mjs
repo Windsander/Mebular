@@ -121,6 +121,22 @@ describe('S2-3 写端点门禁', () => {
     expect(result.recoveryNotHigh.message).toMatch(/高档/);
   });
 
+  test('Mobile v1：join initiator override 必须有手机证明；deny 不受 self 检查', () => {
+    const r = result.approvalInitiator;
+    expect(r.mobileJoinStatus).toBe(400);
+    expect(r.mobileJoinError).toBe('mobile_proof_required');
+    expect(r.kickStatus).toBe(400);
+    expect(r.kickError).toBe('bad_request');
+    expect(r.emptyStatus).toBe(400);
+    expect(r.emptyError).toBe('bad_request');
+    expect(r.selfDenyStatus).toBe(200);
+    expect(r.selfDenyDecision).toBe('deny');
+    expect(r.selfApproveStatus).toBe(403);
+    expect(r.selfApproveError).toBe('self_approval');
+    expect(r.controllerGrantsIsArray).toBe(true);
+    expect(r.controllerRevokesIsArray).toBe(true);
+  });
+
   test('S4 高档降档用恢复码：正确码签 tier 证明后写记录；错码 403；无码泄露', () => {
     const r = result.recoveryTier;
     expect(r.wrongStatus).toBe(403);

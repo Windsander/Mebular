@@ -216,13 +216,15 @@ import { renderSvgQr } from './qr.mjs';
 import { clearRuntimeFile, writeRuntimeFile } from './runtime-file.mjs';
 
 // R1.3：记忆面 memory.* + 任务面 task.*（两轴独立；同一轴内 write ⇒ read、admin ⇒ 其余）
-const SCOPES = ['memory.read', 'memory.write', 'memory.admin', 'task.read', 'task.write'];
+const SCOPES = ['memory.read', 'memory.write', 'memory.admin', 'task.read', 'task.write', 'mobile.access'];
 const SCOPE_IMPLIES = {
   'memory.read': ['memory.read'],
   'memory.write': ['memory.read', 'memory.write'],
   'memory.admin': ['memory.read', 'memory.write', 'memory.admin'],
   'task.read': ['task.read'],
   'task.write': ['task.read', 'task.write'],
+  // MAS 专用：不蕴含 memory.*/task.*；也不被 memory.admin 蕴含（必须显式签发）。
+  'mobile.access': ['mobile.access'],
 };
 const DEFAULT_SCOPES = ['memory.read'];
 const ACCESS_TTL = 900; // 15min
@@ -274,6 +276,8 @@ const CONSOLE_FILES = {
   'assistant-status.js': 'text/javascript; charset=utf-8',
   'deep-link.js': 'text/javascript; charset=utf-8',
   'settings-ia.js': 'text/javascript; charset=utf-8',
+  'mobile.js': 'text/javascript; charset=utf-8',
+  'qrcode.js': 'text/javascript; charset=utf-8',
   'i18n.mjs': 'text/javascript; charset=utf-8',
   'starfield.js': 'text/javascript; charset=utf-8',
   'wizard.js': 'text/javascript; charset=utf-8',
@@ -1897,6 +1901,8 @@ export async function startHttpServer({
         recovery: { registered: false },
         pendingApprovals: [],
         recentApprovals: [],
+        controllerGrants: [],
+        controllerRevokes: [],
       });
     }
     const state = await lib.readSecurityState(app);
@@ -1922,6 +1928,9 @@ export async function startHttpServer({
           },
       pendingApprovals: lib.pendingApprovals(events),
       recentApprovals: lib.approvalsFromEvents(events).slice(-50),
+      // MAS 撤销校验读路径：controller_revoke 是权威；grant 记录给配对/诊断用。
+      controllerGrants: lib.controllerGrantsFromEvents(events),
+      controllerRevokes: lib.controllerRevokesFromEvents(events),
     });
   }
 
@@ -2219,6 +2228,8 @@ export async function startHttpServer({
     /^\/admin\/api\/security\/approvals\/([^/]+)\/(approve|deny)$/,
     /^\/admin\/api\/security\/totp\/(show|import)$/,
     /^\/admin\/api\/security\/recovery\/(generate|rotate)$/,
+    // Mobile v1：控制器 pairing session / grant / revoke / access（scope mobile.access；grant 绑定 session+secret）。
+    /^\/admin\/api\/controllers\/(pairing|grant|revoke|mobile-access)$/,
     /^\/admin\/api\/namespaces\/([^/]+)\/(rejoin|leave)$/,
     /^\/admin\/api\/service\/(install|uninstall)$/,
     /^\/admin\/api\/repair$/,
@@ -2899,6 +2910,380 @@ export async function startHttpServer({
       return sendJson(res, result.status, result.body);
     }
 
+    // Mobile v1：控制器端点只接受 mobile.access（MAS 无 memory.admin）；grant 必须
+    // 绑定 pairing session/secret + 手机 controllerProof，不是通用签名 oracle。
+    const controllerAction = path.match(/^\/admin\/api\/controllers\/(pairing|grant|mobile-access|revoke)$/);
+    if (controllerAction) {
+      const lib = await loadFleetSecurity();
+      if (!lib || typeof lib.issueControllerGrant !== 'function') {
+        return sendJson(res, 503, { ok: false, error: 'security_unavailable', message: '控制器授权模块不可用（@mebular/fleet 未构建）' });
+      }
+      const input = parseJsonBody(body);
+      if (!input) return sendJson(res, 400, { ok: false, error: 'bad_request', message: '需要 JSON 请求体' });
+      const action = controllerAction[1];
+
+      if (action === 'pairing') {
+        const masterPublicKey = app.identity?.getUserMasterPublicKey?.();
+        if (!(masterPublicKey instanceof Uint8Array) || masterPublicKey.length !== 32) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机用户主公钥不可用，无法创建配对会话' });
+        }
+        const networkId = createHash('sha256').update(masterPublicKey).digest('hex');
+        const requestedNetworkId = typeof input.networkId === 'string' ? input.networkId.trim().toLowerCase() : '';
+        if (requestedNetworkId.length > 0 && requestedNetworkId !== networkId) {
+          return sendJson(res, 400, { ok: false, error: 'bad_request', message: 'networkId 与本机网络不一致' });
+        }
+        const masId = typeof input.masId === 'string' ? input.masId.trim() : '';
+        if (input.masId !== undefined && !/^[0-9a-f]{64}$/i.test(masId)) {
+          return sendJson(res, 400, { ok: false, error: 'bad_request', message: 'masId 必须是 64 位 hex（sha256(MAS signPublicKey)）' });
+        }
+        try {
+          const session = await lib.createControllerPairingSession(home, {
+            networkId,
+            ...(masId.length > 0 ? { masId } : {}),
+            ...(Number.isSafeInteger(input.ttlMs) && input.ttlMs > 0 ? { ttlMs: input.ttlMs } : {}),
+          });
+          return sendJson(res, 201, { ok: true, ...session });
+        } catch (error) {
+          return sendJson(res, 500, { ok: false, error: 'pairing_failed', message: String(error?.message ?? error) });
+        }
+      }
+
+      if (action === 'grant') {
+        const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
+        const secret = typeof input.secret === 'string' ? input.secret : '';
+        const controller = input.controller !== null && typeof input.controller === 'object' ? input.controller : null;
+        const networkId = typeof input.networkId === 'string' ? input.networkId.trim().toLowerCase() : '';
+        const masId = typeof input.masId === 'string' ? input.masId.trim() : '';
+        const controllerProof = input.controllerProof !== null && typeof input.controllerProof === 'object'
+          ? input.controllerProof
+          : null;
+        if (sessionId.length === 0 || secret.length === 0 || controller === null
+          || networkId.length === 0 || masId.length === 0 || controllerProof === null) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'bad_request',
+            message: '需要 sessionId、secret、networkId、masId、controller 与 controllerProof',
+          });
+        }
+        if (typeof controller.id !== 'string'
+          || typeof controller.signPublicKey !== 'string'
+          || typeof controller.encPublicKey !== 'string'
+          || (controller.platform !== 'ios' && controller.platform !== 'android')
+          || typeof controller.name !== 'string'
+          || controller.name.trim().length === 0
+          || typeof controller.appVersion !== 'string'
+          || controller.appVersion.trim().length === 0
+          || controller.protocolVersion !== 1
+          || controllerProof.sigAlg !== 'P256-SHA256'
+          || typeof controllerProof.signature !== 'string') {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'bad_request',
+            message: 'controller 需要 id、signPublicKey、encPublicKey、platform、name、appVersion、protocolVersion=1；controllerProof 需要 P256-SHA256 签名',
+          });
+        }
+        try {
+          lib.decodeP256PublicKey(controller.signPublicKey);
+          lib.decodeP256PublicKey(controller.encPublicKey);
+        } catch {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'bad_request',
+            message: 'controller 公钥必须是 65 字节未压缩 P-256 公钥（首字节 0x04）',
+          });
+        }
+
+        // 预检本机身份/证书链/网络名：可预见的本地不可用不能消费一次性 session。
+        const localDeviceId = typeof app.deviceId === 'string' && app.deviceId.length > 0 ? app.deviceId : deviceId;
+        const identity = localDeviceId ? app.identity?.getDeviceKey?.(localDeviceId) : undefined;
+        const masterPublicKey = app.identity?.getUserMasterPublicKey?.();
+        if (!identity || identity.privateKey === undefined
+          || !(masterPublicKey instanceof Uint8Array) || masterPublicKey.length !== 32) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备身份或用户主公钥不可用，无法签发控制器授权' });
+        }
+        const chain = Array.isArray(identity.certificateChain) && identity.certificateChain.length > 0
+          ? identity.certificateChain
+          : identity.certificate !== undefined ? [identity.certificate] : [];
+        if (chain.length === 0 || chain[0]?.deviceId !== localDeviceId) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备证书链不可用，无法签发控制器授权' });
+        }
+        const masterPublicKeyB64 = b64url(masterPublicKey);
+        if (!(await lib.verifyControllerIssuerChain(chain, masterPublicKeyB64, localDeviceId))) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备证书链无效，无法签发控制器授权' });
+        }
+        let networkName = 'Mebular';
+        try {
+          const cloudName = typeof app.getCloudName === 'function' ? await app.getCloudName() : null;
+          if (cloudName !== null && typeof cloudName?.name === 'string' && cloudName.name.trim().length > 0) {
+            networkName = cloudName.name;
+          }
+        } catch {
+          return sendJson(res, 409, { ok: false, error: 'cloud_name_unavailable', message: '忆云名称暂不可用，无法签发控制器授权' });
+        }
+
+        // C-02：手机必须证明自己持有 controller sign key，且 transcript 绑定 session/network/MAS。
+        const networkIdFromMaster = createHash('sha256').update(masterPublicKey).digest('hex');
+        if (networkId !== networkIdFromMaster) {
+          return sendJson(res, 403, { ok: false, error: 'AUTH_INVALID', message: 'networkId 与本机网络不一致' });
+        }
+        const sessions = await lib.readControllerPairingSessions(home);
+        const pending = sessions.find((session) => session.sessionId === sessionId);
+        if (pending === undefined) {
+          return sendJson(res, 410, { ok: false, error: 'PAIRING_EXPIRED', message: '配对会话已过期或不存在：请重新生成配对二维码' });
+        }
+        if (pending.consumedAt !== undefined) {
+          return sendJson(res, 409, { ok: false, error: 'PAIRING_CONSUMED', message: '配对会话已使用（一次性）：请重新生成配对二维码' });
+        }
+        if (pending.networkId !== undefined && pending.networkId !== networkId) {
+          return sendJson(res, 403, { ok: false, error: 'AUTH_INVALID', message: 'controllerProof 的 networkId 与配对会话不一致' });
+        }
+        if (pending.masId !== undefined && pending.masId !== masId) {
+          return sendJson(res, 403, { ok: false, error: 'AUTH_INVALID', message: 'controllerProof 的 masId 与配对会话不一致' });
+        }
+        const proof = await lib.verifyControllerPairRequestProof(
+          { sessionId, networkId, masId, controller, controllerProof },
+          {
+            expectedSessionId: sessionId,
+            expectedNetworkId: networkId,
+            ...(pending.masId !== undefined ? { expectedMasId: pending.masId } : {}),
+          },
+        );
+        if (!proof.ok) {
+          return sendJson(res, 403, {
+            ok: false,
+            error: 'AUTH_INVALID',
+            message: `controllerProof 校验失败（${proof.reason}）`,
+          });
+        }
+
+        // 预检全部通过后才原子消费 session：并发/重放无法换到第二张 grant。
+        const consumed = await lib.consumeControllerPairingSession(home, { sessionId, secret });
+        if (!consumed.ok) {
+          const status = consumed.reason === 'PAIRING_CONSUMED'
+            ? 409
+            : consumed.reason === 'PAIRING_SECRET_INVALID' ? 403 : 410;
+          return sendJson(res, status, {
+            ok: false,
+            error: consumed.reason,
+            message: consumed.reason === 'PAIRING_CONSUMED'
+              ? '配对会话已使用（一次性）：请重新生成配对二维码'
+              : consumed.reason === 'PAIRING_SECRET_INVALID'
+                ? '配对密钥无效'
+                : '配对会话已过期或不存在：请重新生成配对二维码',
+          });
+        }
+
+        try {
+          const grant = await lib.issueControllerGrant({
+            issuer: { deviceId: localDeviceId, privateKey: identity.privateKey, certificateChain: chain },
+            masterPublicKey: masterPublicKeyB64,
+            networkName,
+            subject: {
+              signPublicKey: controller.signPublicKey,
+              encPublicKey: controller.encPublicKey,
+              platform: controller.platform,
+              name: controller.name,
+            },
+            ...(Array.isArray(input.scope) ? { scope: input.scope } : {}),
+            ...(typeof input.maxSecurityTier === 'string' ? { maxSecurityTier: input.maxSecurityTier } : {}),
+            ...(Number.isSafeInteger(input.ttlMs) && input.ttlMs > 0 ? { ttlMs: input.ttlMs } : {}),
+          });
+          const event = await lib.appendControllerGrantRecord(app, grant);
+          return sendJson(res, 201, { ok: true, sessionId, networkId, masId, grant, eventId: event.id });
+        } catch (error) {
+          return sendJson(res, 400, { ok: false, error: 'grant_failed', message: String(error?.message ?? error) });
+        }
+      }
+
+      if (action === 'mobile-access') {
+        // MAS 专用：验证手机 ControllerGrant + AccessRequest + AccessApproval 后，
+        // 由 daemon 内部完成 high-tier security_approval、invite 与本地 join。
+        const grant = input.grant ?? input.controllerGrant;
+        const request = input.request ?? input.accessRequest;
+        const approval = input.approval ?? input.accessApproval;
+        const ns = typeof input.namespace === 'string' && input.namespace.length > 0 ? input.namespace : namespace;
+        const tier = typeof input.tier === 'string' ? input.tier : '';
+        if (grant === null || typeof grant !== 'object'
+          || request === null || typeof request !== 'object'
+          || approval === null || typeof approval !== 'object'
+          || (tier !== 'low' && tier !== 'medium' && tier !== 'high')) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'bad_request',
+            message: '需要 grant、request、approval、namespace 与 tier=low|medium|high',
+          });
+        }
+        if (approval.tier !== tier) {
+          return sendJson(res, 400, { ok: false, error: 'bad_request', message: 'tier 与 AccessApproval.tier 不一致' });
+        }
+        const localDeviceId = typeof app.deviceId === 'string' && app.deviceId.length > 0 ? app.deviceId : deviceId;
+        const identity = localDeviceId ? app.identity?.getDeviceKey?.(localDeviceId) : undefined;
+        const masterPublicKey = app.identity?.getUserMasterPublicKey?.();
+        if (!identity || identity.privateKey === undefined
+          || !(masterPublicKey instanceof Uint8Array) || masterPublicKey.length !== 32) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备身份或用户主公钥不可用，无法处理手机接入' });
+        }
+        const chain = Array.isArray(identity.certificateChain) && identity.certificateChain.length > 0
+          ? identity.certificateChain
+          : identity.certificate !== undefined ? [identity.certificate] : [];
+        if (chain.length === 0 || chain[0]?.deviceId !== localDeviceId) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备证书链不可用，无法处理手机接入' });
+        }
+        const masterPublicKeyB64 = b64url(masterPublicKey);
+        if (!(await lib.verifyControllerIssuerChain(chain, masterPublicKeyB64, localDeviceId))) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机设备证书链无效，无法处理手机接入' });
+        }
+        const events = await lib.listPolicyEvents(app);
+        const revocation = lib.controllerRevocationSets(lib.controllerRevokesFromEvents(events));
+        const state = await lib.readSecurityState(app);
+        const relayAllowlist = Array.isArray(config?.mobileAccess?.relayAllowlist)
+          ? config.mobileAccess.relayAllowlist.filter((entry) => typeof entry === 'string')
+          : undefined;
+        const checked = await lib.verifyControllerAccessApproval(grant, request, approval, {
+          masterPublicKey: masterPublicKeyB64,
+          expectedNamespace: ns,
+          revokedGrantIds: revocation.grantIds,
+          revokedSubjects: revocation.subjects,
+          ...(state.admitted.length > 0
+            ? { isIssuerAdmitted: (issuer) => state.admitted.includes(issuer) }
+            : {}),
+          ...(relayAllowlist !== undefined ? { relayAllowlist } : {}),
+        });
+        if (!checked.ok) {
+          return sendJson(res, 403, {
+            ok: false,
+            error: 'mobile_access_denied',
+            message: `手机接入校验失败（${checked.reason}）`,
+          });
+        }
+
+        const mobile = {
+          v: 1,
+          grantId: grant.grantId,
+          controllerId: grant.subject.id,
+          requestHash: checked.requestHash,
+          requestId: request.requestId,
+          deviceId: request.device.id,
+          devicePublicKey: request.device.publicKey,
+          tier: approval.tier,
+          namespace: approval.namespace,
+          approvalNonce: approval.nonce,
+          approvalTs: approval.ts,
+          approvalSignature: approval.signature,
+          digest: checked.mobileDigest,
+        };
+        let securityApproval;
+        if (tier === 'high') {
+          const approvalId = randomUUID();
+          const nonce = lib.controllerMobileApprovalNonce(checked.mobileDigest);
+          const digest = lib.securityActionDigest({
+            op: 'join',
+            initiator: request.device.id,
+            namespace: ns,
+            nonce,
+          });
+          const baseRecord = {
+            approvalId,
+            op: 'join',
+            initiator: request.device.id,
+            namespace: ns,
+            nonce,
+            digest,
+            pairingCode: lib.pairingCodeForDigest(digest),
+            expiresAt: Date.now() + 10 * 60_000,
+            mobile,
+          };
+          await lib.writeSecurityApproval(app, { ...baseRecord, decision: 'request', issuedAt: Date.now() });
+          const cosign = await lib.signCosignProof({
+            privateKey: identity.privateKey,
+            approver: localDeviceId,
+            approverCertificateChain: chain,
+            approvalId,
+            op: 'join',
+            digest,
+            pairingCode: baseRecord.pairingCode,
+          });
+          await lib.writeSecurityApproval(app, {
+            ...baseRecord,
+            decision: 'approve',
+            cosign,
+            issuedAt: Date.now(),
+          });
+          securityApproval = { approvalId, nonce, initiator: request.device.id, cosign };
+        }
+
+        if (typeof localDeviceId !== 'string' || typeof joinEndpoint !== 'string') {
+          return sendJson(res, 409, {
+            ok: false,
+            error: 'join_disabled',
+            message: '未启用加入服务：在「设置 → 常用配置」开启 joinService.enabled 并重启 serve',
+          });
+        }
+        try {
+          const token = await buildJoinToken({
+            mebular: app,
+            deviceId: localDeviceId,
+            namespace: ns,
+            endpoint: joinEndpoint,
+            ttlMs: 900_000,
+            ...collectInviteHints(app, config),
+            ...(securityApproval !== undefined ? { securityApproval } : {}),
+          });
+          await activateJoinInvite(joinStateStoragePath, token.nonce);
+          const inline = Buffer.from(JSON.stringify(token), 'utf-8').toString('base64');
+          const issued = await lib.requestJoin({
+            endpoint: joinEndpoint,
+            token: inline,
+            deviceId: request.device.id,
+            devicePublicKeyHex: request.device.publicKey,
+          });
+          return sendJson(res, 201, {
+            ok: true,
+            namespace: issued.namespace ?? ns,
+            ...(securityApproval !== undefined ? { approvalId: securityApproval.approvalId, securityApproval } : {}),
+            identity: {
+              deviceId: request.device.id,
+              certificate: issued.certificate,
+              certificateChain: issued.chain,
+            },
+            inviter: {
+              deviceId: issued.inviterDeviceId ?? localDeviceId,
+              multiaddrs: issued.inviterMultiaddrs ?? [],
+            },
+          });
+        } catch (error) {
+          return sendJson(res, 502, {
+            ok: false,
+            error: 'mobile_access_join_failed',
+            message: String(error?.message ?? error),
+          });
+        }
+      }
+
+      // revoke
+      const grantId = typeof input.grantId === 'string' ? input.grantId.trim() : '';
+      if (grantId.length === 0) {
+        return sendJson(res, 400, { ok: false, error: 'bad_request', message: '需要 grantId' });
+      }
+      let subject = typeof input.subject === 'string' ? input.subject.trim() : '';
+      if (subject.length === 0) {
+        const events = await lib.listPolicyEvents(app);
+        const grant = lib.findControllerGrant(events, grantId);
+        if (grant !== null) subject = grant.subject.id;
+      }
+      if (subject.length === 0) {
+        return sendJson(res, 400, { ok: false, error: 'bad_request', message: '未找到该 grant 的 subject：请显式提供 subject' });
+      }
+      const record = {
+        grantId,
+        subject,
+        issuedAt: Date.now(),
+        ...(typeof input.note === 'string' && input.note.length > 0 ? { note: input.note } : {}),
+      };
+      const event = await lib.appendControllerRevoke(app, record);
+      return sendJson(res, 200, { ok: true, record, eventId: event.id });
+    }
+
     // S2：安全三档写端点门禁（medium 动态码 / high 会签或恢复码；low 放行）。
     const gateInput = parseJsonBody(body) ?? {};
     const gate = await securityWriteGate({ app, home, path, input: gateInput, namespace });
@@ -3180,11 +3565,85 @@ export async function startHttpServer({
       }
       const lib = await loadFleetSecurity();
       if (!lib) return sendJson(res, 503, { ok: false, error: 'security_unavailable', message: '安全模块不可用' });
+      // E2 MAS 单机 high 档接入：join 可显式指定新设备为 initiator，daemon 仅代为 cosign。
+      // 该覆盖只允许 join；事件 author 仍是本机 daemon，cosign approver 仍是本机 deviceId。
+      let initiator = deviceId;
+      let mobile;
+      let mobileNonce;
+      if (input.initiator !== undefined) {
+        if (op !== 'join') {
+          return sendJson(res, 400, { ok: false, error: 'bad_request', message: '仅 join 批准允许覆盖 initiator' });
+        }
+        if (typeof input.initiator !== 'string' || input.initiator.trim().length === 0) {
+          return sendJson(res, 400, { ok: false, error: 'bad_request', message: 'join 的 initiator 必须是非空设备 ID' });
+        }
+        initiator = input.initiator.trim();
+
+        // H-01：手机 join 不得只靠本地 admin 自批。必须带 ControllerGrant + AccessRequest + AccessApproval。
+        const grant = input.grant ?? input.controllerGrant;
+        const request = input.request ?? input.accessRequest;
+        const approval = input.approval ?? input.accessApproval;
+        if (grant === null || typeof grant !== 'object'
+          || request === null || typeof request !== 'object'
+          || approval === null || typeof approval !== 'object') {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'mobile_proof_required',
+            message: '手机 join 批准需要 grant、request、approval（ControllerGrant + AccessRequest + AccessApproval）',
+          });
+        }
+        const masterPublicKey = app.identity?.getUserMasterPublicKey?.();
+        if (!(masterPublicKey instanceof Uint8Array) || masterPublicKey.length !== 32) {
+          return sendJson(res, 409, { ok: false, error: 'identity_unavailable', message: '本机用户主公钥不可用，无法校验手机批准' });
+        }
+        const events = await lib.listPolicyEvents(app);
+        const revocation = lib.controllerRevocationSets(lib.controllerRevokesFromEvents(events));
+        const state = await lib.readSecurityState(app);
+        const checked = await lib.verifyControllerAccessApproval(grant, request, approval, {
+          masterPublicKey: b64url(masterPublicKey),
+          expectedNamespace: input.namespace,
+          revokedGrantIds: revocation.grantIds,
+          revokedSubjects: revocation.subjects,
+          ...(state.admitted.length > 0
+            ? { isIssuerAdmitted: (issuer) => state.admitted.includes(issuer) }
+            : {}),
+        });
+        if (!checked.ok) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'mobile_proof_invalid',
+            message: `手机批准校验失败（${checked.reason}）`,
+          });
+        }
+        if (initiator !== request.device.id) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'mobile_proof_invalid',
+            message: 'join initiator 必须等于 AccessRequest.device.id',
+          });
+        }
+        mobile = {
+          v: 1,
+          grantId: grant.grantId,
+          controllerId: grant.subject.id,
+          requestHash: checked.requestHash,
+          requestId: request.requestId,
+          deviceId: request.device.id,
+          devicePublicKey: request.device.publicKey,
+          tier: approval.tier,
+          namespace: approval.namespace,
+          approvalNonce: approval.nonce,
+          approvalTs: approval.ts,
+          approvalSignature: approval.signature,
+          digest: checked.mobileDigest,
+        };
+        mobileNonce = lib.controllerMobileApprovalNonce(checked.mobileDigest);
+      }
       const approvalId = randomUUID();
-      const nonce = randomUUID();
+      const nonce = mobileNonce ?? randomUUID();
       const digest = lib.securityActionDigest({
         op,
-        initiator: deviceId,
+        initiator,
         ...(op === 'kick' || op === 'restore' ? { subject: input.target } : {}),
         ...(op === 'join' ? { namespace: input.namespace } : {}),
         ...(op === 'tier' ? { level: input.level } : {}),
@@ -3194,7 +3653,7 @@ export async function startHttpServer({
         approvalId,
         op,
         decision: 'request',
-        initiator: deviceId,
+        initiator,
         ...(op === 'kick' || op === 'restore' ? { target: input.target } : {}),
         ...(op === 'join' ? { namespace: input.namespace } : {}),
         ...(op === 'tier' ? { level: input.level } : {}),
@@ -3204,6 +3663,7 @@ export async function startHttpServer({
         expiresAt: Date.now() + 10 * 60_000,
         issuedAt: Date.now(),
         ...(typeof input.note === 'string' ? { note: input.note } : {}),
+        ...(mobile !== undefined ? { mobile } : {}),
       };
       const event = await lib.writeSecurityApproval(app, record);
       return sendJson(res, 201, { ok: true, ...record, eventId: event.id });
@@ -3218,9 +3678,7 @@ export async function startHttpServer({
       const events = await lib.listPolicyEvents(app);
       const request = lib.approvalsFromEvents(events).find((record) => record.approvalId === approvalId && record.decision === 'request');
       if (!request) return sendJson(res, 404, { ok: false, error: 'approval_not_found', message: '待批准请求不存在或已处理' });
-      if (request.initiator === deviceId) {
-        return sendJson(res, 403, { ok: false, error: 'self_approval', message: '发起设备不能批准自己的动作' });
-      }
+      // deny 是清理动作：不因发起者=本机而被挡（approve 失败时 MAS 仍要能记录拒绝）。
       if (decision === 'deny') {
         const record = {
           ...request,
@@ -3229,6 +3687,9 @@ export async function startHttpServer({
         };
         const event = await lib.writeSecurityApproval(app, record);
         return sendJson(res, 200, { ok: true, approvalId, decision: 'deny', eventId: event.id });
+      }
+      if (request.initiator === deviceId) {
+        return sendJson(res, 403, { ok: false, error: 'self_approval', message: '发起设备不能批准自己的动作' });
       }
       const identity = app.identity?.getDeviceKey?.(deviceId);
       if (!identity || identity.privateKey === undefined) {
@@ -4096,15 +4557,17 @@ export async function startHttpServer({
     if (typeof reqOrigin === 'string' && reqOrigin.length > 0 && reqOrigin !== origin) {
       return sendJson(res, 403, { error: 'forbidden', message: `跨站点写被拒（Origin=${reqOrigin}）` });
     }
-    // 1) 鉴权（写操作要求 memory.admin）
-    const check = await authenticate(req, Buffer.alloc(0), 'memory.admin');
+    // 1) 鉴权：mobile controller 端点要求 mobile.access（不是 memory.admin）。
+    const controllerWrite = path.startsWith('/admin/api/controllers/');
+    const requiredScope = controllerWrite ? 'mobile.access' : 'memory.admin';
+    const check = await authenticate(req, Buffer.alloc(0), requiredScope);
     if (!check.ok) {
       res.statusCode = check.status;
       if (check.challenge) res.setHeader('www-authenticate', check.challenge);
       return sendJson(res, check.status, { error: 'unauthorized', message: check.message });
     }
-    // 2) CSRF 双提交
-    if (!csrfValid(req)) {
+    // 2) CSRF 双提交：桌面浏览器写端点；MAS 的 mobile.access 是机器 bearer，不带 cookie。
+    if (!controllerWrite && !csrfValid(req)) {
       return sendJson(res, 403, { error: 'forbidden', message: 'CSRF token 缺失或无效' });
     }
     // 3) D1：只读降级；D2 起由 applyAdminWrite 处理
@@ -4556,6 +5019,37 @@ export async function startHttpServer({
         return sendJson(res, 404, { error: 'not_found', path });
       }
       if (path.startsWith('/admin/api/')) {
+        // MAS policy snapshot：独立 mobile.access（不含 memory.read/admin）。
+        if (path === '/admin/api/controllers/policy' && req.method === 'GET') {
+          if (!app || !service) {
+            return sendJson(res, 503, { ok: false, error: 'console_unavailable', message: 'Mebular 尚未初始化' });
+          }
+          const check = await authenticate(req, Buffer.alloc(0), 'mobile.access');
+          if (!check.ok) {
+            res.statusCode = check.status;
+            if (check.challenge) res.setHeader('www-authenticate', check.challenge);
+            return sendJson(res, check.status, { ok: false, error: 'unauthorized', message: check.message });
+          }
+          const lib = await loadFleetSecurity();
+          if (!lib) {
+            return sendJson(res, 200, {
+              ok: true,
+              level: 'low',
+              admitted: [],
+              controllerGrants: [],
+              controllerRevokes: [],
+            });
+          }
+          const state = await lib.readSecurityState(app);
+          const events = await lib.listPolicyEvents(app);
+          return sendJson(res, 200, {
+            ok: true,
+            level: state.level,
+            admitted: state.admitted,
+            controllerGrants: lib.controllerGrantsFromEvents(events),
+            controllerRevokes: lib.controllerRevokesFromEvents(events),
+          });
+        }
         if (req.method === 'GET' && (path === '/admin/api/security' || path === '/admin/api/security/approvals')) return handleSecurityRead(req, res);
         const planMatch = path.match(/^\/admin\/api\/namespaces\/([^/]+)\/handoff-plan$/);
         if (req.method === 'GET' && planMatch) {

@@ -22,11 +22,12 @@ const preloadCjs = readFileSync(join(root, 'apps', 'desktop', 'src', 'preload', 
 const base = 'http://127.0.0.1:7331/console';
 
 describe('P6B 托盘原地导航 · 固定目标映射', () => {
-  it('目标键固定：map / clouds / security / assistants / invite', () => {
-    expect(Object.keys(CONSOLE_NAV_TARGETS)).toEqual(['map', 'clouds', 'security', 'assistants', 'invite']);
+  it('目标键固定：map / clouds / security / mobile / assistants / invite', () => {
+    expect(Object.keys(CONSOLE_NAV_TARGETS)).toEqual(['map', 'clouds', 'security', 'mobile', 'assistants', 'invite']);
     expect(CONSOLE_NAV_TARGETS.map).toEqual({ view: 'map' });
     expect(CONSOLE_NAV_TARGETS.clouds).toEqual({ view: 'settings', focus: 'clouds' });
     expect(CONSOLE_NAV_TARGETS.security).toEqual({ view: 'settings', focus: 'security' });
+    expect(CONSOLE_NAV_TARGETS.mobile).toEqual({ view: 'settings', tab: 'mobile' });
     expect(CONSOLE_NAV_TARGETS.assistants).toEqual({ view: 'connect' });
     expect(CONSOLE_NAV_TARGETS.invite).toEqual({ view: 'connect', step: 'device' });
   });
@@ -35,6 +36,7 @@ describe('P6B 托盘原地导航 · 固定目标映射', () => {
     expect(consoleNavSearch('map')).toBe('?view=map');
     expect(consoleNavSearch('clouds')).toBe('?view=settings&focus=clouds');
     expect(consoleNavSearch('security')).toBe('?view=settings&focus=security');
+    expect(consoleNavSearch('mobile')).toBe('?view=settings&tab=mobile');
     expect(consoleNavSearch('assistants')).toBe('?view=connect');
     expect(consoleNavSearch('invite')).toBe('?view=connect&step=device');
     expect(consoleNavSearch('https://evil.example/console')).toBeNull();
@@ -58,7 +60,7 @@ describe('P6B 托盘原地导航 · 固定目标映射', () => {
 });
 
 describe('P6B 托盘原地导航 · 主进程 / preload 接线', () => {
-  it('五个托盘入口全部走 navigateConsole（不再 safeLoad 直接刷新）', () => {
+  it('六个托盘入口全部走 navigateConsole（不再 safeLoad 直接刷新）', () => {
     const actions = indexMjs.match(/function trayActions\(\) \{[\s\S]*?\n\}/)?.[0] ?? '';
     expect(actions).not.toContain('safeLoad');
     for (const [id, target] of [
@@ -66,6 +68,7 @@ describe('P6B 托盘原地导航 · 主进程 / preload 接线', () => {
       ['manage-clouds', 'clouds'],
       ['security-level', 'security'],
       ['connect-assistants', 'assistants'],
+      ['mobile-controllers', 'mobile'],
       ['add-device', 'invite'],
     ]) {
       expect(actions).toMatch(new RegExp(`'${id}': \\(\\) => \\{ void navigateConsole\\('${target}'\\)`));

@@ -29,8 +29,9 @@ node tests/integration/host-e2e/hermes-real-runtime.mjs
 
 ## 边界（重要）
 
-- 这是 **Provider + sidecar + graph** 的真实集成证据；**没有启动真实 Hermes gateway 或真实 LLM**，
-  也没有跑真实 `hermes chat`。因此不能替代“真实 Hermes 进程”发布门禁。
+- 这是 **Provider 文件 + sidecar + graph** 的真实集成证据；**没有启动真实 Hermes gateway 或真实 LLM**，
+  也没有跑真实 `hermes chat`。Provider 的 `agent.memory_provider` 基类在无法 import 真实 Hermes
+  包时由 harness stub 提供；因此不能替代“真实 Hermes 进程”发布门禁。
 - 故障阶段的 shim/negative 结果按日志中的 `[shim]` / `[negative]` 标签区分；真实路径标 `[real]`。
 - 0.3.7 的 6/20 intervention matrix 不因本报告改变；Hermes 的 heuristic/local/host/api/auto
   真实宿主格仍未完成。

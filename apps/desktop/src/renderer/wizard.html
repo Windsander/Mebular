@@ -129,6 +129,39 @@
     *::-webkit-scrollbar-corner { background: transparent; }
     /* C. 长页滚动稳定：gutter 预留，滚动条出现/消失不挤压内容 */
     html { scrollbar-gutter: stable; }
+
+    /* ===== Join via phone（access-client 状态；无假安装） ===== */
+    .join-cta { margin-top: 10px; display: block; margin-left: auto; margin-right: auto; }
+    .join-overlay { position: fixed; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(3, 6, 14, 0.78); }
+    .join-overlay[hidden], .join-qr[hidden], .join-unavailable[hidden] { display: none; }
+    .join-card { width: min(560px, 100%); max-height: calc(100vh - 48px); overflow: auto; }
+    .join-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .join-head h2 { margin: 0; }
+    .join-close { background: transparent; border-color: var(--border); color: var(--muted); padding: 4px 9px; }
+    .join-steps { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 6px; }
+    .join-steps li { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .join-steps i { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--border); flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 10px; }
+    .join-steps li[data-state="done"] { color: var(--crt); }
+    .join-steps li[data-state="done"] i { border-color: var(--crt); background: rgba(109, 255, 184, 0.15); }
+    .join-steps li[data-state="done"] i::before { content: '✓'; }
+    .join-steps li[data-state="active"] { color: var(--text); }
+    .join-steps li[data-state="active"] i { border-color: var(--crt); box-shadow: 0 0 6px rgba(109, 255, 184, 0.7); }
+    .join-steps li[data-state="active"] i::before { content: '●'; color: var(--crt-bright); }
+    .join-steps li[data-state="failed"] { color: var(--accent-2); }
+    .join-steps li[data-state="failed"] i { border-color: var(--accent-2); }
+    .join-steps li[data-state="failed"] i::before { content: '✗'; color: var(--accent-2); }
+    .join-qr { display: grid; justify-items: center; gap: 8px; margin: 10px 0; }
+    .join-qr img { width: 176px; height: 176px; image-rendering: pixelated; background: #fff; border-radius: 6px; padding: 6px; }
+    .join-link-row { display: flex; gap: 8px; width: 100%; align-items: center; }
+    .join-link { flex: 1 1 auto; min-width: 0; font-family: ui-monospace, Menlo, monospace; font-size: 11px; padding: 7px 8px; background: var(--bg-panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
+    .join-unavailable { margin: 10px 0; padding: 10px; border: 1px dashed #6b5a2c; border-radius: 6px; }
+    .join-unavailable pre { margin: 6px 0; }
+    .join-error { color: #ffd9a8; font-size: 12px; }
+    .join-actions { margin-top: 12px; }
+    @media (max-width: 520px) {
+      .join-link-row { flex-wrap: wrap; }
+      .join-link { flex-basis: 100%; }
+    }
   </style>
 </head>
 <body class="setup is-idle">
@@ -145,6 +178,7 @@
     <!-- ===== 状态 1：初始（仅一个按钮，全部居中、无附加元素） ===== -->
     <div class="idle-cta" id="idle-cta">
       <button id="btn-go" class="primary big" data-i18n="wizard.start.go">开始部署</button>
+      <button id="btn-join-phone" class="ghost join-cta" data-i18n="wizard.join.cta">用手机加入</button>
     </div>
 
     <!-- ===== 状态 2：阶段框（点击后出现，五步进度 + 旁白；完成后同框「变身」为已就绪） ===== -->
@@ -173,6 +207,46 @@
     </section>
 
   </div>
+
+  <!-- Join via phone：显示 access-client 真实状态；不可用/粘贴链接预览均明确标注，不伪造证书安装。 -->
+  <section id="join-panel" class="join-overlay" hidden>
+    <div class="panel join-card" role="dialog" aria-modal="true" aria-labelledby="join-title">
+      <div class="join-head">
+        <h2 id="join-title" data-i18n="wizard.join.title">用手机加入</h2>
+        <button id="join-close" class="join-close" type="button" aria-label="关闭" data-i18n-aria-label="common.close">✕</button>
+      </div>
+      <p class="muted" data-i18n="wizard.join.lead">新设备运行 access-client request，显示 mebular://access 二维码；手机批准后由 MAS 签发证书。</p>
+      <ol id="join-steps" class="join-steps" aria-live="polite">
+        <li data-join-step="waiting"><i></i><span data-i18n="wizard.join.step.waiting">等待手机扫描</span></li>
+        <li data-join-step="approved"><i></i><span data-i18n="wizard.join.step.approved">手机已批准</span></li>
+        <li data-join-step="installed"><i></i><span data-i18n="wizard.join.step.installed">证书已安装</span></li>
+        <li data-join-step="restart"><i></i><span data-i18n="wizard.join.step.restart">重启守护</span></li>
+      </ol>
+      <div id="join-qr" class="join-qr" hidden>
+        <img id="join-qr-img" alt="mebular://access QR" />
+        <div class="join-link-row">
+          <input id="join-link" class="join-link" type="text" readonly spellcheck="false" aria-label="access 链接" data-i18n-aria-label="wizard.join.linkAria" />
+          <button id="join-copy" class="ghost small" type="button" data-i18n="wizard.join.copy">复制链接</button>
+        </div>
+      </div>
+      <div id="join-unavailable" class="join-unavailable" hidden>
+        <p class="muted" data-i18n="wizard.join.unavailable">此安装包未包含 access-client；可在终端运行下面的命令，或把链接粘贴到下方预览。</p>
+        <pre id="join-command">access-client request --json</pre>
+        <div class="join-link-row">
+          <input id="join-paste" class="join-link" type="text" spellcheck="false" placeholder="mebular://access?d=…" data-i18n-placeholder="wizard.join.pastePlaceholder" />
+          <button id="join-preview" class="ghost small" type="button" data-i18n="wizard.join.preview">预览链接</button>
+        </div>
+      </div>
+      <p id="join-status" class="muted" aria-live="polite"></p>
+      <p id="join-error" class="join-error" role="alert" hidden></p>
+      <div class="row join-actions">
+        <button id="join-start" class="primary" type="button" data-i18n="wizard.join.start">生成二维码</button>
+        <button id="join-restart" class="ghost" type="button" hidden data-i18n="wizard.join.restart">重启守护</button>
+        <button id="join-console" class="ghost" type="button" hidden data-i18n="wizard.join.console">进入控制台</button>
+      </div>
+      <p class="hint" data-i18n="wizard.join.note">状态只来自 access-client / 守护真值；桌面端不代签证书，也不显示「已安装」除非 access-client 明确报告。</p>
+    </div>
+  </section>
 
   <details id="logs-panel" hidden>
     <summary data-i18n="wizard.logs.summary">诊断与日志</summary>

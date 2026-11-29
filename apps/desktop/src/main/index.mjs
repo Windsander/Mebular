@@ -15,7 +15,7 @@ import {
   serviceEnabledFor, stopManaged, waitForDaemonDetail, parseArgs, probeHealthDetail, probeProvision,
   probeRuntimeIdentity, probeSecurityLevel, serviceDescriptorFor, homeKey, isPortOpen,
   reconcileManagedState, isManagedChildAlive, registerAppRuntimeProvider, resolveAppServiceRuntime,
-  appServiceFallbackBlock, installLegacyAppService,
+  appServiceFallbackBlock, installLegacyAppService, repoRootFromModule,
 } from './daemon.mjs';
 import {
   loadCloudModules, migrateLegacyService, performCloudSwitch, recoverSwitchIntent, appFallbackProvider,
@@ -30,6 +30,10 @@ import { closeAction, quitConfirm, quitDecision, stopConfirm, trayMenuModel, tra
 import { consoleNavSearch, consoleNavUrl, isConsoleUrl } from './console-nav.mjs';
 import { readDaemonLogs } from './logs.mjs';
 import { loadAdapterModules, repairConnectedAdapters } from './adapter-repair.mjs';
+import {
+  accessClientCommand, createJoinSession, listControllersViaApi, createPairingViaApi,
+  resolveAccessClient, revokeControllerViaApi, validateAccessUri,
+} from './mobile.mjs';
 import { loadDesktopI18n, resolveLocalesDir } from './i18n.mjs';
 import {
   buildRuntimeUpdateFailurePrompt,
@@ -789,6 +793,7 @@ function trayActions() {
     // S3：只读等级行 → 打开控制台安全卡（不做壳内写操作）
     'security-level': () => { void navigateConsole('security'); },
     'connect-assistants': () => { void navigateConsole('assistants'); },
+    'mobile-controllers': () => { void navigateConsole('mobile'); },
     'add-device': () => { void navigateConsole('invite'); },
     'open-wizard': () => { showWindow(); void loadWizardView(); },
     'daemon-start': () => { void ensureWithBusy().then(() => showConsoleWithRetry()); },
@@ -854,16 +859,108 @@ function wizardFileUrl() {
 }
 
 /** 带缓存破坏参数的向导 URL（渲染层不缓存旧脚本）。 */
-function wizardViewUrl() {
-  return `${wizardFileUrl()}?t=${Date.now()}`;
+function wizardViewUrl({ join = false } = {}) {
+  return `${wizardFileUrl()}?t=${Date.now()}${join ? '&join=1' : ''}`;
 }
 
 /** 打开向导页：先清渲染层磁盘缓存再加载。
  *  file:// 下 **ESM 模块也会进缓存**——页级 ?t= 只能防 HTML 复活，
  *  wizard.js / wizard-view.mjs 的 import URL 没有参数，必须清缓存才不回落旧版（走查事故：混合新旧渲染）。 */
-async function loadWizardView() {
+async function loadWizardView({ join = false } = {}) {
   try { await session.defaultSession.clearCache(); } catch { /* 清缓存失败不阻断加载 */ }
-  await safeLoad(wizardViewUrl());
+  await safeLoad(wizardViewUrl({ join }));
+}
+
+// ---------- Mobile v1 · Join via phone（access-client 子进程 + 状态透传） ----------
+
+let mobileJoinSession = null;
+let mobileQrRendererPromise = null;
+
+async function loadMobileQrRenderer() {
+  mobileQrRendererPromise ??= (async () => {
+    try {
+      const modulePath = join(dirname(cliBin), '..', '..', 'fleet', 'dist', 'qr.js');
+      const mod = await import(pathToFileURL(modulePath).href);
+      return typeof mod.renderSvgQr === 'function' ? mod.renderSvgQr : null;
+    } catch {
+      return null;
+    }
+  })();
+  return mobileQrRendererPromise;
+}
+
+async function accessQrDataUrl(uri) {
+  const render = await loadMobileQrRenderer();
+  if (!render) return null;
+  const result = await render(uri).catch(() => null);
+  if (!result?.value) return null;
+  return `data:image/svg+xml;base64,${Buffer.from(result.value, 'utf-8').toString('base64')}`;
+}
+
+async function mobileJoinSnapshot() {
+  if (!mobileJoinSession) return { ok: false, code: 'no_session' };
+  const snapshot = mobileJoinSession.snapshot();
+  if (snapshot.uri && !snapshot.qrDataUrl) {
+    const qrDataUrl = await accessQrDataUrl(snapshot.uri);
+    if (qrDataUrl) mobileJoinSession.setQrDataUrl(qrDataUrl);
+    return { ...snapshot, qrDataUrl: qrDataUrl ?? null };
+  }
+  return snapshot;
+}
+
+function stopMobileJoinSession() {
+  if (!mobileJoinSession) return;
+  mobileJoinSession.cancel();
+  mobileJoinSession = null;
+}
+
+async function startMobileJoinSession() {
+  stopMobileJoinSession();
+  const client = resolveAccessClient({
+    env: process.env,
+    resourcesPath: process.resourcesPath,
+    repoRoot: repoRootFromModule(),
+  });
+  if (!client.available) {
+    return {
+      ok: false,
+      code: 'access_client_unavailable',
+      command: accessClientCommand({ home }),
+      checked: client.checked.map((path) => {
+        const resources = typeof process.resourcesPath === 'string' ? process.resourcesPath : '';
+        return resources && path.startsWith(resources) ? `<resources>${path.slice(resources.length)}` : path;
+      }),
+    };
+  }
+  try {
+    mobileJoinSession = createJoinSession({
+      client,
+      home,
+      spawnFn: spawn,
+      env: process.env,
+      now: Date.now,
+    });
+    return { ok: true, ...(await mobileJoinSnapshot()) };
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'access_client_failed',
+      command: accessClientCommand({ home }),
+      message: String(error?.message ?? error),
+    };
+  }
+}
+
+async function previewMobileAccess(uri) {
+  const valid = validateAccessUri(uri);
+  if (!valid.ok) return { ok: false, code: valid.code, message: valid.message };
+  return { ok: true, uri: valid.uri, qrDataUrl: await accessQrDataUrl(valid.uri) };
+}
+
+async function openMobileJoinWizard() {
+  showWindow();
+  await loadWizardView({ join: true });
+  return { url: wizardViewUrl({ join: true }) };
 }
 
 /** 审批走**主进程直调** @mebular/service（不经 HTTP 写端点，避免 CSRF/token 复杂度）。 */
@@ -1517,6 +1614,16 @@ function registerIpc() {
     // UX-2：段②行级接入（主进程直调回环 admin API；id/action 服务端白名单校验）
     'clients:list': async () => clientsViaApi(fetch, httpConf()),
     'clients:action': async (id, action) => clientActionViaApi(fetch, httpConf(), id, action),
+    // Mobile v1：只透传固定动作；admin token/CSRF 只在本机主进程内使用。
+    'mobile:controllers': async () => listControllersViaApi(fetch, httpConf()),
+    'mobile:pair': async () => createPairingViaApi(fetch, httpConf(), { home }),
+    'mobile:revoke': async (grantId, subject) => revokeControllerViaApi(fetch, httpConf(), grantId, subject),
+    'mobile:join-open': async () => openMobileJoinWizard(),
+    'mobile:join-start': async () => startMobileJoinSession(),
+    'mobile:join-state': async () => mobileJoinSnapshot(),
+    'mobile:join-cancel': async () => { stopMobileJoinSession(); return { ok: true }; },
+    'mobile:join-restart': async () => { await restart(); return { mode: daemonMode }; },
+    'mobile:join-preview': async (uri) => previewMobileAccess(uri),
     'service:status': async () => probeService(),
     'service:install': async () => installServiceDirect(),
     'logs:read': async () => {
@@ -1614,6 +1721,7 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    stopMobileJoinSession();
     if (quitDialog && !quitDialog.isDestroyed()) {
       quitDialog.destroy();
       quitDialog = null;

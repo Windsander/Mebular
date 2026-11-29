@@ -3,6 +3,7 @@
 > v0.3.5：**壳 + 守护托管 + 内嵌控制台 + 发布 tarball 运行时 + 三平台 unsigned 安装包**。
 > 安装包 runtime 来自与 npm 发布同一批 verify tarball；签名、公证与自动更新留到后续版本。
 > 发布操作见 [`docs/operations/DESKTOP_RELEASE.md`](../../docs/operations/DESKTOP_RELEASE.md)。
+> 移动控制器 / Join via phone / access-client 打包契约见 [`MOBILE.md`](./MOBILE.md)。
 
 ## 这是什么
 
@@ -14,11 +15,11 @@ Electron 薄壳：把**既有控制台**（`127.0.0.1:<port>/console`）装进�
 ```
 apps/desktop/
 ├── package.json            # private + 0.3.5（与八个 npm 包同版本）
-├── electron-builder.yml    # 安装包配置（runtime/node_modules → resources/node_modules）
+├── electron-builder.yml    # 安装包配置（runtime/node_modules → resources/node_modules；build/mobile → resources/mobile）
 ├── runtime/                # 发布 tarball 安装出的运行时（不入库）
 ├── src/main/               # Electron 主进程：daemon.mjs（托管逻辑，纯可测）/ index.mjs（壳）/ ipc.mjs / tray-icons.mjs
 ├── src/preload/index.cjs   # contextBridge 白名单（contextIsolation + sandbox）
-├── scripts/                # prepare-runtime / prepare-build / dev / smoke / smoke-runtime
+├── scripts/                # prepare-runtime / prepare-build / mobile-staging / dev / smoke / smoke-runtime
 └── resources/              # 图标/许可证
 ```
 

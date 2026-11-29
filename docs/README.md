@@ -79,6 +79,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 - [Intervention implementation verification](quality/0.4.0-intervention/0.4.0-verification.md) — real sidecar + real OpenCode plugin outcome E2E, privacy and Console evidence; W7 matrix at 6/20 (evidence files keep the historical 0.4.0 design name)
 - [v0.3.7 release readiness](quality/0.4.0-intervention/0.3.7-release-readiness.md) — version/docs prep for 0.3.7, full gate results, deferred API validation and the explicit `blocked_external` gates
 - [W0.5b Stage 0 rule coverage](quality/0.4.0-w0.5b-stage0-rule-coverage.json) · [W0.5c retest](quality/0.4.0-w0.5c-rule-coverage.json) — test-only hard-rule/grey-zone measurement; Stage 1 SFT is NO-GO until real/shadow traffic proves a ≥20% grey zone
+- [W0.5a MPS LoRA smoke](quality/0.4.0-w0.5a-mps-smoke.md) — Apple M4 Max/MPS pipeline smoke (112 train / 88 synthetic eval, 2 seeds); compute unblocked, data/held-out remain the gate
 - [v0.3.4 verification](quality/0.3.4-verification.md) — Console settings redesign scope, SSOT/build/lint/docs checks and release dry-run
 - [v0.3.2 verification matrix](quality/0.3.2-verification.md) — final test counts, host boundaries, scale/model evidence and explicit pending items
 - [v0.3.2 scale benchmark](quality/0.3.2-scale-benchmark.md) — 1k/2k/10k count audits, performance, resources, failure injection and preserved 10k failure history

@@ -90,6 +90,8 @@ export interface VerifyControllerGrantOptions {
   requiredTier?: SecurityTier;
   revokedGrantIds?: ReadonlySet<string>;
   revokedSubjects?: ReadonlySet<string>;
+  /** Device ids revoked by the network policy; the grant issuer leaf must not be in this set. */
+  revokedIssuerDeviceIds?: ReadonlySet<string>;
   isIssuerAdmitted?: (deviceId: string) => boolean | Promise<boolean>;
   /** Bind the grant subject to the envelope sender's signing key. */
   expectedSubjectSignPublicKey?: string;

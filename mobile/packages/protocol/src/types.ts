@@ -1,5 +1,16 @@
 // Wire types for Mebular Mobile v1. See docs/MOBILE_CONTRACT.md.
 
+/** The five v1 capabilities every MAS and controller must advertise (contract §5.4). */
+export const MOBILE_REQUIRED_CAPABILITIES = [
+  'pair.v1',
+  'access.request.v1',
+  'task.submit.v1',
+  'task.list.v1',
+  'controller.revoke.v1',
+] as const;
+
+export type MobileCapability = (typeof MOBILE_REQUIRED_CAPABILITIES)[number];
+
 export type PartyRole = 'controller' | 'mas' | 'device';
 
 export interface PartyRef {
@@ -238,6 +249,8 @@ export interface AccessGranted {
   requestId: string;
   network: NetworkRef;
   namespace: string;
+  /** Approval tier the network accepted; high requires securityApproval. */
+  tier: SecurityTier;
   identity: {
     deviceId: string;
     certificate: DeviceCertificate;

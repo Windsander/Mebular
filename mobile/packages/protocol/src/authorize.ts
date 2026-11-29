@@ -17,6 +17,8 @@ import type {
 export interface ControllerPolicy {
   revokedGrantIds: ReadonlySet<string>;
   revokedSubjects: ReadonlySet<string>;
+  /** Issuer device ids revoked by the network; fail closed when the leaf is present. */
+  revokedIssuerDeviceIds?: ReadonlySet<string>;
   isIssuerAdmitted: (deviceId: string) => boolean | Promise<boolean>;
 }
 

@@ -211,4 +211,53 @@ describe('M2 runtime：派活 → 执行 → 结果回传', () => {
     expect(log.size()).toBe(1);
     await worker.close();
   });
+
+  it('移动保留 taskId：重复提交 deduped，且只写一条 created', async () => {
+    const node = await makeNode('device-A');
+    const taskId = `mob-${'a'.repeat(32)}`;
+    const to = { device: 'device-B', agent: 'echo' };
+    const first = await node.submit({ taskId, intent: 'mobile-first', to });
+    expect(first).toMatchObject({ taskId, decision: 'accepted' });
+    expect(first.deduped).toBeUndefined();
+
+    const second = await node.submit({ taskId, intent: 'mobile-second', to: { device: 'device-C', agent: 'echo' } });
+    expect(second).toMatchObject({ taskId, decision: 'accepted', deduped: true });
+
+    const store = await FileTaskEventStore.open(join(dir, 'device-A.jsonl'));
+    const created = (await store.byTask(taskId)).filter((event) => event.type === 'created');
+    expect(created).toHaveLength(1);
+    expect(created[0]!.eventId).toBe(`${taskId}#created`);
+    expect(created[0]!.intent).toBe('mobile-first');
+    expect((await node.stateOf(taskId))!.intent).toBe('mobile-first');
+  });
+
+  it('非法 taskId / 非 mob 前缀被拒绝，且不写事件', async () => {
+    const node = await makeNode('device-A');
+    const to = { device: 'device-B', agent: 'echo' };
+    await expect(node.submit({ taskId: 'task-device-A-deadbeef', intent: 'x', to })).rejects.toThrow(/非法 taskId/);
+    await expect(node.submit({ taskId: 'mob-not-hex', intent: 'x', to })).rejects.toThrow(/非法 taskId/);
+    await expect(node.submit({ taskId: `mob-${'A'.repeat(32)}`, intent: 'x', to })).rejects.toThrow(/非法 taskId/);
+    expect(await node.states()).toEqual([]);
+  });
+
+  it('无 taskId：保持旧行为 task-<device>-<uuid8>', async () => {
+    const node = await makeNode('device-A');
+    const result = await node.submit({ intent: 'legacy', to: { device: 'device-B', agent: 'echo' } });
+    expect(result.taskId).toMatch(/^task-device-A-[0-9a-f]{8}$/);
+    expect(result.deduped).toBeUndefined();
+  });
+
+  it('并发同 taskId：created 事件收敛为一条', async () => {
+    const node = await makeNode('device-A');
+    const taskId = `mob-${'c'.repeat(32)}`;
+    const to = { device: 'device-B', agent: 'echo' };
+    const results = await Promise.all([
+      node.submit({ taskId, intent: 'concurrent-1', to }),
+      node.submit({ taskId, intent: 'concurrent-2', to }),
+      node.submit({ taskId, intent: 'concurrent-3', to }),
+    ]);
+    expect(results.every((result) => result.taskId === taskId)).toBe(true);
+    const store = await FileTaskEventStore.open(join(dir, 'device-A.jsonl'));
+    expect((await store.byTask(taskId)).filter((event) => event.type === 'created')).toHaveLength(1);
+  });
 });

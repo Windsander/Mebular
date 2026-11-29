@@ -18,7 +18,7 @@ import { DaemonTaskPlanStore, MebularTaskPlanStore, type TaskPlanWriteStore } fr
 import type { TaskEventStore } from './store/file-store.js';
 import { negotiationMessageStore, type NegotiationMessage } from './collab/negotiation.js';
 import { chatterMessageStore, FleetChatter } from './collab/chatter.js';
-import { FleetNode } from './runtime/node.js';
+import { FleetNode, isMobileTaskId, MOBILE_TASK_ID_PATTERN } from './runtime/node.js';
 import { submitTaskPlan } from './runtime/plan-submit.js';
 import { NullTransport } from './transport/null.js';
 import { LocalQuota } from './quota.js';
@@ -179,6 +179,28 @@ function strInput(input: Record<string, unknown>, key: string): string | undefin
 function requiredString(input: Record<string, unknown>, key: string): string {
   const v = strInput(input, key);
   if (v === undefined) throw new Error(`${key} 必填（非空字符串）`);
+  return v;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 可选移动端保留 taskId：只有 `mob-<32 hex>` 允许由外部指定。 */
+function mobileTaskIdInput(input: Record<string, unknown>): string | undefined {
+  const v = input.taskId;
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || !isMobileTaskId(v)) {
+    throw new Error(`非法 taskId：外部指定仅接受保留移动任务 ID（${MOBILE_TASK_ID_PATTERN}）`);
+  }
+  return v;
+}
+
+/** 可选 clientRequestId：仅作元数据/审计关联，不持久化到任务事件。 */
+function clientRequestIdInput(input: Record<string, unknown>): string | undefined {
+  const v = input.clientRequestId;
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || !UUID_RE.test(v)) {
+    throw new Error('非法 clientRequestId：必须为 UUID');
+  }
   return v;
 }
 
@@ -413,7 +435,7 @@ export const TASK_TOOLS: TaskTool[] = [
     name: 'task_submit',
     cli: 'task_submit',
     scope: 'task.write',
-    description: when('要把任务派给其他设备/Agent 时；先 task_targets 确认可派对象，再提交。', '提交任务（root 或 child）；root 可带预算与派发策略。**非幂等**：重试 = 新任务（需要关联请用 causedBy/chain）。可选 plan 提交完整 plan 定义（Fleet 内部校验并创建 plan 节点 + root task）'),
+    description: when('要把任务派给其他设备/Agent 时；先 task_targets 确认可派对象，再提交。', '提交任务（root 或 child）；root 可带预算与派发策略。默认**非幂等**：重试 = 新任务（需要关联请用 causedBy/chain）；传入移动保留 taskId（mob-...）时按该 ID 幂等去重。可选 plan 提交完整 plan 定义（Fleet 内部校验并创建 plan 节点 + root task）'),
     inputSchema: {
       type: 'object',
       required: ['intent', 'to'],
@@ -426,10 +448,14 @@ export const TASK_TOOLS: TaskTool[] = [
         chain: { type: 'array', items: { type: 'string' } },
         budget: { type: 'object' },
         dispatch: { type: 'string', enum: ['children-ok', 'root-only'] },
+        taskId: { type: 'string', pattern: MOBILE_TASK_ID_PATTERN, description: '移动端保留任务 ID（mob-<32 hex>）；提供时按该 ID 幂等去重' },
+        clientRequestId: { type: 'string', format: 'uuid', description: '移动端请求 id（元数据/审计；不持久化为任务字段）' },
         plan: { type: 'object', description: '完整 task_plan 定义（不是 ref）；提交时 to 必须为 __plan__ sentinel' },
       },
     },
     handler: async (input, ctx) => {
+      const taskId = mobileTaskIdInput(input);
+      const clientRequestId = clientRequestIdInput(input);
       const session = await openSession(ctx);
       try {
         if (input.plan !== undefined) {
@@ -453,6 +479,7 @@ export const TASK_TOOLS: TaskTool[] = [
         const result = await session.node.submit({
           intent: requiredString(input, 'intent'),
           to: { device: requiredString(to as Record<string, unknown>, 'device'), agent: requiredString(to as Record<string, unknown>, 'agent') },
+          ...(taskId !== undefined ? { taskId } : {}),
           ...(strInput(input, 'payloadRef') !== undefined ? { payloadRef: strInput(input, 'payloadRef')! } : {}),
           ...(typeof input.expiresAt === 'number' ? { expiresAt: input.expiresAt } : {}),
           ...(causedBy !== undefined ? { trace: { causedBy, chain: [...chain, causedBy] } } : { trace: { chain } }),
@@ -460,7 +487,15 @@ export const TASK_TOOLS: TaskTool[] = [
           ...(dispatch !== undefined ? { dispatch } : {}),
         });
         const state = result.taskId !== null ? reduceTaskEvents(await session.store.byTask(result.taskId)) : null;
-        return { ok: result.taskId !== null, taskId: result.taskId, decision: result.decision, from: { device: session.device, agent: session.agent }, ...(state ? { state: summarizeState(state) } : {}) };
+        return {
+          ok: result.taskId !== null,
+          taskId: result.taskId,
+          decision: result.decision,
+          ...(result.deduped ? { deduped: true } : {}),
+          ...(clientRequestId !== undefined ? { clientRequestId } : {}),
+          from: { device: session.device, agent: session.agent },
+          ...(state ? { state: summarizeState(state) } : {}),
+        };
       } finally {
         await session.close();
       }

@@ -308,7 +308,9 @@ function accessRequestPayload(v: Validator, payload: unknown): AccessRequestPayl
   v.string(response.publicKey, 'request.response.publicKey');
   v.string(response.relayUrl, 'request.response.relayUrl', { max: 2048 });
   v.string(response.topicId, 'request.response.topicId', { max: 128 });
-  v.optionalString(response.topicToken, 'request.response.topicToken', { min: 8, max: 512 });
+  if (response.topicToken !== undefined && (typeof response.topicToken !== 'string' || !/^[A-Za-z0-9._~-]{8,512}$/.test(response.topicToken))) {
+    v.fail('request.response.topicToken', 'must be 8-512 safe characters');
+  }
   const hint = v.optionalObject(o.networkHint, ACCESS_NETWORK_HINT_FIELDS, 'request.networkHint');
   if (hint !== undefined) {
     v.optionalHex64(hint.id, 'request.networkHint.id');

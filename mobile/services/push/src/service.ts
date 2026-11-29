@@ -15,7 +15,6 @@ import { buildPushMessage, } from './payload.js';
 import {
   ApnsProvider,
   FcmProvider,
-  FakePushProvider,
   loadApnsPrivateKey,
   loadFcmPrivateKey,
 } from './providers/index.js';
@@ -152,8 +151,7 @@ export interface CreatePushServiceResult {
 
 /**
  * Build real providers from configuration. Missing credentials produce a
- * disabled result, never a fake fallback. The test provider is gated twice:
- * the loader only enables it outside production, and this factory re-checks.
+ * disabled result; there is no simulated production path.
  */
 export async function createPushService(
   config: PushConfig,
@@ -163,11 +161,6 @@ export async function createPushService(
   if (!config.enabled) {
     return { enabled: false, reasons, config: describePushConfig(config) };
   }
-  if (config.testProvider && (process.env.NODE_ENV === 'production' || !config.allowTestProvider)) {
-    reasons.push('test-provider-forbidden-in-production');
-    return { enabled: false, reasons, config: describePushConfig(config) };
-  }
-
   const providers: Partial<Record<PushPlatform, PushProvider>> = {};
   if (config.providers.apns !== undefined) {
     try {
@@ -198,10 +191,6 @@ export async function createPushService(
     } catch {
       reasons.push('fcm-key-invalid');
     }
-  }
-  if (config.testProvider) {
-    providers.ios = new FakePushProvider();
-    providers.android = providers.ios;
   }
   if (Object.keys(providers).length === 0) {
     reasons.push('no-usable-push-provider');

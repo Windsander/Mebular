@@ -1,6 +1,6 @@
 // Push sidecar wiring: providers + local token map + optional ntfy hint
 // subscription + loopback HTTP API. Without credentials it reports disabled and
-// starts nothing; there is no fake production path.
+// starts nothing; there is no simulated production path.
 
 import { createPushHttpServer, type PushHttpServer } from './http.js';
 import { NtfyPushHintSource } from './hints.js';

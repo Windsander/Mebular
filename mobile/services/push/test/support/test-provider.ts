@@ -1,17 +1,17 @@
-import type { PushMessage, PushProvider, PushSendResult, PushTarget } from '../types.js';
+import type { PushMessage, PushProvider, PushSendResult, PushTarget } from '../../src/types.js';
 
-export interface FakeSent {
+export interface TestSent {
   target: PushTarget;
   message: PushMessage;
 }
 
-/** Test-only provider. Production factories never construct this by accident. */
-export class FakePushProvider implements PushProvider {
-  readonly name = 'fake';
-  readonly sent: FakeSent[] = [];
+/** Test-only provider; never exported from src/. */
+export class TestPushProvider implements PushProvider {
+  readonly name = 'test';
+  readonly sent: TestSent[] = [];
   readonly failures = new Map<string, { error: string; retryable: boolean }>();
 
-  fail(platform: 'ios' | 'android', error = 'FAKE_FAILURE', retryable = false): void {
+  fail(platform: 'ios' | 'android', error = 'TEST_FAILURE', retryable = false): void {
     this.failures.set(platform, { error, retryable });
   }
 

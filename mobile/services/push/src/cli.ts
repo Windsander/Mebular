@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Push sidecar CLI. Reports a disabled sidecar explicitly when credentials are
-// missing; never starts a fake provider in production.
+// missing; never starts a simulated provider in production.
 
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';

@@ -44,22 +44,12 @@ test('FCM inline credentials enable the provider', () => {
   assert.equal(JSON.stringify(describePushConfig(config)).includes('BEGIN PRIVATE KEY'), false);
 });
 
-test('fake provider is never enabled in production', () => {
-  const previous = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
-  try {
-    const config = loadPushConfig({
-      NODE_ENV: 'production',
-      MEBULAR_PUSH_PROVIDERS: 'fake',
-      MEBULAR_PUSH_ALLOW_TEST_PROVIDER: '1',
-    }, { exists: () => true, home: '/tmp/home' });
-    assert.equal(config.enabled, false);
-    assert.equal(config.testProvider, false);
-    assert.ok(config.reasons.includes('test-provider-forbidden-in-production'));
-  } finally {
-    if (previous === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = previous;
-  }
+test('unknown providers are reported and never enabled', () => {
+  const config = loadPushConfig({
+    MEBULAR_PUSH_PROVIDERS: 'unknown',
+  }, { exists: () => true, home: '/tmp/home' });
+  assert.equal(config.enabled, false);
+  assert.ok(config.reasons.includes('unknown-provider:unknown'));
 });
 
 test('token store maps topic to platform tokens with 0600 persistence', async (t) => {

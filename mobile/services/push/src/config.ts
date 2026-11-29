@@ -1,6 +1,6 @@
 // Environment configuration for the push sidecar. All credentials are optional:
 // without usable APNs/FCM credentials the sidecar reports itself disabled and
-// never starts a fake provider in production.
+// never starts a simulated provider in production.
 
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -41,12 +41,9 @@ export interface PushConfig {
     apns?: ApnsPushConfig;
     fcm?: FcmPushConfig;
   };
-  /** Only present when explicitly allowed outside production. */
-  testProvider: boolean;
   ntfy?: NtfyHintConfig;
   http?: PushHttpConfig;
   storePath: string;
-  allowTestProvider: boolean;
   reasons: string[];
 }
 
@@ -138,17 +135,7 @@ export function loadPushConfig(
     reasons.push('fcm-not-requested');
   }
 
-  const allowTestProvider = envString(env, 'MEBULAR_PUSH_ALLOW_TEST_PROVIDER') === '1'
-    && env.NODE_ENV !== 'production';
-  if (envString(env, 'MEBULAR_PUSH_ALLOW_TEST_PROVIDER') === '1' && env.NODE_ENV === 'production') {
-    reasons.push('test-provider-forbidden-in-production');
-  }
-  const testProvider = allowTestProvider && providerList.includes('fake');
-  if (providerList.includes('fake') && !testProvider) {
-    reasons.push('test-provider-not-allowed');
-  }
-
-  const unknown = providerList.filter((value) => !['apns', 'fcm', 'fake'].includes(value));
+  const unknown = providerList.filter((value) => !['apns', 'fcm'].includes(value));
   if (unknown.length > 0) reasons.push(`unknown-provider:${unknown.join(',')}`);
 
   const ntfyUrl = envString(env, 'MEBULAR_PUSH_NTFY_URL');
@@ -181,18 +168,16 @@ export function loadPushConfig(
     }
     : undefined;
 
-  const configured = providers.apns !== undefined || providers.fcm !== undefined || testProvider;
+  const configured = providers.apns !== undefined || providers.fcm !== undefined;
   const enabled = explicitlyEnabled === false ? false : configured;
   if (!configured) reasons.push('no-push-credentials');
 
   return {
     enabled,
     providers,
-    testProvider,
     ...(ntfy !== undefined ? { ntfy } : {}),
     ...(http !== undefined ? { http } : {}),
     storePath: envString(env, 'MEBULAR_PUSH_STORE') ?? join(home, 'push', 'tokens.json'),
-    allowTestProvider,
     reasons,
   };
 }
@@ -213,7 +198,6 @@ export function describePushConfig(config: PushConfig): Record<string, unknown> 
       fcm: config.providers.fcm !== undefined
         ? { projectId: config.providers.fcm.projectId }
         : null,
-      test: config.testProvider,
     },
     ntfy: config.ntfy !== undefined
       ? { url: config.ntfy.url, topic: config.ntfy.topic, mode: config.ntfy.subscribeMode ?? 'websocket' }

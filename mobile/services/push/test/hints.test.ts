@@ -5,16 +5,16 @@ import {
   PushService,
   PushTokenStore,
   createPushHttpServer,
-  FakePushProvider,
   NtfyPushHintSource,
   parsePushHint,
 } from '../src/index.js';
 import { startNtfyTestRelay, waitFor } from '../../../packages/transport-ntfy/test/fixture.js';
+import { TestPushProvider } from './support/test-provider.js';
 
 test('HTTP hint endpoint accepts only messageId/topicId and never echoes tokens', async (t) => {
   const store = new PushTokenStore();
   await store.add({ topicId: 'topic-1', platform: 'ios', token: 'secret-ios-token' });
-  const provider = new FakePushProvider();
+  const provider = new TestPushProvider();
   const service = new PushService({ providers: { ios: provider }, store });
   const http = await createPushHttpServer({
     service,

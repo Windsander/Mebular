@@ -8,7 +8,6 @@ import { uuidv4 } from '@mebular/mobile-protocol';
 import {
   ApnsProvider,
   FcmProvider,
-  FakePushProvider,
   PushService,
   PushTokenStore,
   createPushService,
@@ -19,6 +18,7 @@ import {
   type ApnsHttpRequest,
   type PushProvider,
 } from '../src/index.js';
+import { TestPushProvider } from './support/test-provider.js';
 
 function decodeJwt(token: string): { header: Record<string, unknown>; claims: Record<string, unknown>; signingInput: string; signature: string } {
   const [header, claims, signature] = token.split('.');
@@ -35,8 +35,8 @@ test('push service sends only generic content to every matching provider', async
   const store = new PushTokenStore();
   await store.add({ topicId: 'topic', platform: 'ios', token: 'ios-token' });
   await store.add({ topicId: 'topic', platform: 'android', token: 'android-token' });
-  const ios = new FakePushProvider();
-  const android = new FakePushProvider();
+  const ios = new TestPushProvider();
+  const android = new TestPushProvider();
   const service = new PushService({ providers: { ios, android }, store });
   const messageId = uuidv4();
   const result = await service.handleHint({ messageId, topicId: 'topic' });
@@ -56,7 +56,7 @@ test('push service sends only generic content to every matching provider', async
 test('push service dedupes the same message id and counts provider failures', async () => {
   const store = new PushTokenStore();
   await store.add({ topicId: 'topic', platform: 'ios', token: 'ios-token' });
-  const ios = new FakePushProvider();
+  const ios = new TestPushProvider();
   ios.fail('ios', 'RATE_LIMITED', true);
   const service = new PushService({ providers: { ios }, store });
   const messageId = uuidv4();
@@ -71,7 +71,7 @@ test('push service dedupes the same message id and counts provider failures', as
 test('unknown topics are no-ops and extra hint fields never reach providers', async () => {
   const store = new PushTokenStore();
   await store.add({ topicId: 'topic', platform: 'ios', token: 'ios-token' });
-  const ios = new FakePushProvider();
+  const ios = new TestPushProvider();
   const service = new PushService({ providers: { ios }, store });
   const empty = await service.handleHint({ messageId: uuidv4(), topicId: 'missing' });
   assert.equal(empty.delivered, 0);
@@ -85,28 +85,11 @@ test('unknown topics are no-ops and extra hint fields never reach providers', as
   assert.deepEqual(Object.keys(ios.sent[0]!.message).sort(), ['body', 'messageId', 'title']);
 });
 
-test('createPushService refuses fake providers in production and reports disabled config', async () => {
-  const previous = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
-  try {
-    const config = {
-      enabled: true,
-      providers: {},
-      testProvider: true,
-      allowTestProvider: true,
-      storePath: join(tmpdir(), 'unused-push-tokens.json'),
-      reasons: [],
-    };
-    const created = await createPushService(config);
-    assert.equal(created.enabled, false);
-    assert.ok(created.reasons.includes('test-provider-forbidden-in-production'));
-  } finally {
-    if (previous === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = previous;
-  }
+test('createPushService reports disabled when no real credentials are configured', async () => {
   const disabled = await createPushService(loadPushConfig({}, { exists: () => false, home: tmpdir() }));
   assert.equal(disabled.enabled, false);
   assert.equal(disabled.service, undefined);
+  assert.ok(disabled.reasons.includes('no-push-credentials'));
 });
 
 test('APNs JWT uses ES256 and the expected header/claims', async () => {

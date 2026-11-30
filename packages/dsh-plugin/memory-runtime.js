@@ -3015,7 +3015,10 @@ export function createMemoryRuntimeAdapter(options = {}) {
     tracker.lastHostPlanBasis = meta.turnId;
     stats.hostPlan.attempts += 1;
     const task = Promise.resolve()
-      .then(() => runHostPlan(tracker.agent, meta))
+      .then(async () => {
+        if (typeof tracker.agent?.whenIdle === 'function') await tracker.agent.whenIdle();
+        return runHostPlan(tracker.agent, meta);
+      })
       .catch(() => {
         stats.hostPlan.failed += 1;
       })

@@ -98,6 +98,7 @@ describe('P5 @mebular/dsh-plugin manifest：cordis.patch.yml', () => {
     expect(patch).toMatch(/^-\s+insert:/m);
     expect(patch).toMatch(/id:\s*mebular\b/);
     expect(patch).toMatch(/name:\s*'@mebular\/dsh-plugin'/);
+    expect(patch).toMatch(/inject:\s*\[\s*llm\s*\]/);
     expect(patch).not.toMatch(/mebular-mcp/);
     expect(patch).not.toMatch(/@deepseek-ai\/dsh-mcp-client/);
     expect(patch).not.toMatch(/serverName:|transport:|failOnStartupError:/);

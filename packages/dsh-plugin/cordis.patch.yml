@@ -22,6 +22,8 @@
 - insert:
     - id: mebular
       name: '@mebular/dsh-plugin'
+      # host plan 需要 ctx.llm；Cordis 不会把未声明的服务注入 apply 上下文。
+      inject: [llm]
       config:
         lifecycle: attach
         panel: true

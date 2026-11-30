@@ -10,10 +10,11 @@
   <img src="https://raw.githubusercontent.com/Windsander/Mebular/main/assets/roadmap-cn.svg" alt="Mebular 星轨路线图：基础版本已发布，当前聚焦稳定性硬化，下一步候选为桌面签名与受控更新，并探索协议生命周期问题">
 </picture>
 
-## 已发布 — v0.3.5
+## 已发布 — v0.3.7
 
-当前版本：[v0.3.5](https://github.com/Windsander/Mebular/releases/tag/v0.3.5)。以下基础能力跨越 v0.3.0–v0.3.4 交付。
+当前版本：[v0.3.7](https://github.com/Windsander/Mebular/releases/tag/v0.3.7)。以下基础能力跨越 v0.3.0–v0.3.5 交付。
 
+- **v0.3.7 记忆介入策略** —— `when × how deep` 的完整实现；发布后 host plan 证据覆盖 OpenCode 与 Hermes，DSH 为消费证据，Desktop 边界已记录。
 - **v0.3.5 验收硬化** —— Runtime 页面重构，加上 DSH 路由鉴权、home 路径最小化、CLI 帮助与测试隔离修复。29 个 MCP 工具、数据格式与宿主适配器均未变化。
 - **Memory Runtime** —— 可选 sidecar：自动采集、召回、持久详情、检查点和本地抽取/摘要。
 - **三条宿主接入** —— DSH、Hermes 与 OpenCode/OpenChamber 适配器共用同一张图、事件日志和同步层。
@@ -21,12 +22,12 @@
 - **运行时稳定性契约** —— 生命周期、本地数据、详情证据、检查点修订、宿主失败状态与诊断已与文档契约对齐；同期加入 Fleet 黑盒编排，以及带公开 OpenChamber runner 的统一执行器/适配层。
 - **Console 设置 v2** —— 重建设置外壳（通用、安全、记忆、集成、MCP、高级，另含关于设备），覆盖 1440/1024/900/390 响应式布局、中英文案、可访问焦点与减少动效行为。不涉及数据、协议或 MCP 工具迁移。
 
-## 当前 — v0.3.7（发布候选）
+## v0.3.7 — 记忆介入策略
 
 0.3.7 的主线是**记忆介入策略（Memory Intervention Policy）**：把记忆从“召回”推进到
-**时机**——什么时候把记忆带回来、带多深。它包含完整实现，在 `release/v0.3.7` 准备，
-**尚未打 tag 或发布**。真实 API provider 校验延后；DSH、Hermes、OpenChamber Desktop 与
-真实宿主模型仍是发布门禁。
+**时机**——什么时候把记忆带回来、带多深。该版本已于 2026-11-28 发布，是最新已发布版本。
+真实 API provider 校验仍延后；发布后证据覆盖真实 OpenCode/Hermes host plan、DSH host plan
+消费，以及仍 blocked 的 Desktop 边界（7/20，不是 20/20）。
 
 - **记忆介入策略** —— from recall to timing；`when × how deep`；`speak` / `defer` /
   `silent` 与 `gist` / `detail` / `quote`，带 `must_speak` 硬规则，默认 `off`。
@@ -46,9 +47,9 @@
 弹窗、不做跨设备策略同步，也不做可见的主动提醒 UI。完整设计与限制见
 [介入策略](https://github.com/Windsander/Mebular/blob/main/docs/design/0.4.0-intervention-policy.md)（设计文件沿用历史命名）。
 
-## 当前 — v0.3.x
+## 当前 — v0.4.0 验证
 
-现阶段的稳定化重点，起点为 v0.3.5。优先级会根据可复现报告和首次运行反馈调整。
+现阶段的稳定化重点，起点为 v0.3.7；v0.4.0 尚未发布。优先级会根据可复现报告和首次运行反馈调整。
 
 - **数据生命周期与隐私** —— 让 staging、已沉降详情、宿主副本、保留和删除边界保持明确。跟踪：[#329](https://github.com/Windsander/Mebular/issues/329)。
 - **生命周期与恢复** —— 验证 managed/attached/manual sidecar、离线队列、Compact/Checkpoint/SelfRecord 和宿主 fail-open 行为。跟踪：[#266](https://github.com/Windsander/Mebular/issues/266)。

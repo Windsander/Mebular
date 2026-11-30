@@ -1,6 +1,6 @@
-> **Version status:** published installs pin **0.3.5**. **0.3.7** is the release candidate
-> on `release/v0.3.7` (not yet tagged or published); keep `dsh plugin add` on `0.3.5` until
-> the 0.3.7 gates pass.
+> **Version status:** **0.3.7** is the latest published release (tag `v0.3.7`, GitHub
+> Release and npm `latest`). DSH has real host-plan consumption evidence (anti-repeat),
+> not a fresh-injection cell.
 
 <div align="center">
 
@@ -139,7 +139,7 @@ An existing Mebular app or CLI attaches automatically; when no runtime exists, o
 
 ```bash
 # Install the plugin (it never starts or downloads Mebular silently)
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.5
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
 
 # Development install
 dsh plugin --profile web add ./packages/dsh-plugin
@@ -183,6 +183,6 @@ DSH reaches the same daemon at `/mcp` through the official MCP client; tools app
 
 <div align="center">
 
-v0.3.5 · early · MIT · © 2026 Sobert Li
+v0.3.7 · early · MIT · © 2026 Sobert Li
 
 </div>

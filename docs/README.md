@@ -77,7 +77,8 @@ main [`README.md`](../README.md); this index only describes document structure.
 
 - [Adapter provisioning verification](quality/adapter-provisioning/adapter-provisioning-verification.md) — real OpenCode v2.4.1 adapter E2E, DSH/Hermes boundaries and no-UI-diff evidence
 - [Intervention implementation verification](quality/0.4.0-intervention/0.4.0-verification.md) — real sidecar + real OpenCode plugin outcome E2E, privacy and Console evidence; W7 matrix at 6/20 (evidence files keep the historical 0.4.0 design name)
-- [v0.3.7 release readiness](quality/0.4.0-intervention/0.3.7-release-readiness.md) — version/docs prep for 0.3.7, full gate results, deferred API validation and the explicit `blocked_external` gates
+- [v0.3.7 release record](quality/0.4.0-intervention/0.3.7-release-readiness.md) — published release facts, release-time 6/20, deferred API validation and documented host limitations
+- [0.4.0 post-release host status](quality/0.4.0-intervention/0.4.0-postrelease-host-status.md) — 2026-11-30 host evidence, current 7/20 matrix, Desktop block and Mobile G1 boundary
 - [W0.5b Stage 0 rule coverage](quality/0.4.0-w0.5b-stage0-rule-coverage.json) · [W0.5c retest](quality/0.4.0-w0.5c-rule-coverage.json) — test-only hard-rule/grey-zone measurement; Stage 1 SFT is NO-GO until real/shadow traffic proves a ≥20% grey zone
 - [W0.5a MPS LoRA smoke](quality/0.4.0-w0.5a-mps-smoke.md) — Apple M4 Max/MPS pipeline smoke (112 train / 88 synthetic eval, 2 seeds); compute unblocked, data/held-out remain the gate
 - [v0.3.4 verification](quality/0.3.4-verification.md) — Console settings redesign scope, SSOT/build/lint/docs checks and release dry-run

@@ -1,5 +1,5 @@
-> **版本状态：** 已发布安装固定 **0.3.5**。**0.3.7** 是 `release/v0.3.7` 上的发布候选
-> （尚未打 tag 或发布）；0.3.7 门禁通过前 `dsh plugin add` 保持 `0.3.5`。
+> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> `latest`）。DSH 有真实 host plan 消费证据（anti-repeat），不是新鲜注入格。
 
 <div align="center">
 
@@ -138,7 +138,7 @@ App 与 DSH Plugin 是同一套本机 runtime 的两个入口。插件默认 `at
 
 ```bash
 # 安装插件（不会静默启动或下载 Mebular）
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.5
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
 
 # 开发安装
 dsh plugin --profile web add ./packages/dsh-plugin
@@ -182,6 +182,6 @@ DSH 通过官方 MCP client 连接同一个 daemon 的 `/mcp`；工具在 DSH �
 
 <div align="center">
 
-v0.3.5 · early · MIT · © 2026 Sobert Li
+v0.3.7 · early · MIT · © 2026 Sobert Li
 
 </div>

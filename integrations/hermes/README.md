@@ -1,7 +1,7 @@
 # Hermes integration（Mebular 0.3）
 
-> **版本状态：** 已发布 Release 包固定 **0.3.5**。**0.3.7** 是 `release/v0.3.7` 上的发布
-> 候选（尚未打 tag 或发布）；`v0.3.7` 的下载/安装命令在 0.3.7 门禁通过前不可用。
+> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> `latest`）。真实 Hermes v0.21.7 host plan 两轮证据已通过；outcome 未持久化。
 
 本目录包含 Python 侧集成与 Release 安装脚本，不依赖 Mebular TypeScript 源码，也不修改 Hermes 核心：
 
@@ -28,15 +28,15 @@
 
 ## 一键安装（Release 资产）
 
-> 0.3.5 发布后，下面的 GitHub Release 资产可用。发布前或从源码开发时，使用文末的“源码安装”。
+> 0.3.7 已发布，下面的 GitHub Release 资产可用。从源码开发时，使用文末的“源码安装”。
 
 发布后，GitHub Release 会提供 `mebular-hermes-plugins-<version>.tar.gz`，与 npm 包使用同一版本号。不需要 PyPI，也不需要手工查找 `$HERMES_HOME`：
 
 ```bash
-# 1) 下载并解压（示例版本 0.3.5）
-gh release download v0.3.5 -p 'mebular-hermes-plugins-*.tar.gz'
+# 1) 下载并解压（当前版本 0.3.7）
+gh release download v0.3.7 -p 'mebular-hermes-plugins-*.tar.gz'
 mkdir -p mebular-hermes-plugins
-tar -xzf mebular-hermes-plugins-0.3.5.tar.gz -C mebular-hermes-plugins
+tar -xzf mebular-hermes-plugins-0.3.7.tar.gz -C mebular-hermes-plugins
 cd mebular-hermes-plugins
 
 # 2) 安装到 $HERMES_HOME/plugins（默认 ~/.hermes/plugins）

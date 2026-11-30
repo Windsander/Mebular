@@ -2,8 +2,9 @@
 
 [English](DSH.md) · [返回文档索引](../README.md)
 
-> **版本状态：** 最新已发布安装仍固定 **0.3.5**。**0.3.7** 是 `release/v0.3.7` 上的发布
-> 候选（尚未打 tag 或发布）；0.3.7 门禁通过前，安装命令保持 `0.3.5`。
+> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> `latest`）。DSH 有真实 host plan 消费证据（anti-repeat），但不是新鲜注入格；边界见
+> 发布后矩阵。
 
 `@mebular/dsh-plugin` 把 Mebular 的记忆与任务图接入
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH），并在 DSH
@@ -34,7 +35,7 @@ supervisor 的 `runtime resolve`/`supervise` 和 daemon HTTP 端点工作。
 从 npm 安装到 DSH 的 Web profile：
 
 ```bash
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.5
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
 ```
 
 开发时从工作树安装：
@@ -321,10 +322,10 @@ HTTP 请求，不是整个 DSH 插件完全不注册 listener/timer。
   "runtimeMode": "reused",
   "managed": false,
   "panel": true,
-  "version": "0.3.5",
-  "pluginVersion": "0.3.5",
+  "version": "0.3.7",
+  "pluginVersion": "0.3.7",
   "profile": { "id": "default", "name": "我的忆云" },
-  "provider": { "kind": "app", "source": "registry", "version": "0.3.5" },
+  "provider": { "kind": "app", "source": "registry", "version": "0.3.7" },
   "service": { "registered": false, "running": false, "foreign": false },
   "downloadRequired": false,
   "install": { "state": "idle", "allowed": true },
@@ -420,11 +421,11 @@ npm run verify:runtime:coexistence
 
 ## 发布与版本
 
-- 版本：`0.3.5`，随统一 Mebular v0.3.5 release train（七个 lockstep npm 包加独立的 `dsh-plugin` 同版本）
-- npm：`@mebular/dsh-plugin@0.3.5`
+- 版本：`0.3.7`，随统一 Mebular v0.3.7 release train（七个 lockstep npm 包加独立的 `dsh-plugin` 同版本）
+- npm：`@mebular/dsh-plugin@0.3.7`
 - 插件是独立适配器：代码隔离在 `packages/dsh-plugin`，由独立 npm job 发布；插件运行时从
   自己的 `package.json` 读取 pinned runtime 版本，发布 bump 不需要改插件源码。
-- 发布先 `@mebular/core@0.3.5`，再 `@mebular/dsh-plugin@0.3.5`；详见
+- 发布先 `@mebular/core@0.3.7`，再 `@mebular/dsh-plugin@0.3.7`；详见
   [发布 SOP](../operations/RELEASE.md)。
 - 插件已收录于
   [awesome-dsh-plugin](https://awesome-dsh-plugin.com/zh/p/Windsander/Mebular--packages-dsh-plugin/)

@@ -2,8 +2,8 @@
 
 [English](HERMES.md) · [返回文档索引](../README.md) · [Memory Runtime 指南](../guides/MEMORY_RUNTIME_CN.md)
 
-> **版本状态：** 已发布安装包仍固定 **0.3.5**。**0.3.7** 是 `release/v0.3.7` 上的发布候选
-> （尚未打 tag 或发布）；`v0.3.7` 的安装包与下载命令在 0.3.7 门禁通过前不可用。
+> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> `latest`）。已有真实 Hermes v0.21.7 host plan 两轮证据；outcome 未持久化，不声称通过。
 
 Hermes 可以通过两层接入 Mebular，两层可以同时使用：
 
@@ -96,13 +96,13 @@ Provider 需要 0.3 Memory Runtime sidecar 正在运行。只有 MCP 设置
    sidecar 就绪时存在 `<home>/memory-runtime.json`，其中包含 sidecar URL 和
    `tokenFile`（通常是 `<home>/memory-runtime/host-token`）。
 
-3. 从 Release 资产安装（**0.3.5 发布后**可用；发布前用下面的源码命令）。安装目录必须叫
+3. 从 v0.3.7 Release 资产安装（或使用下面的源码命令）。安装目录必须叫
    `plugins/mebular`，因为 Hermes 用目录名作为 `memory.provider` 的值：
 
    ```bash
-   gh release download v0.3.5 -p 'mebular-hermes-plugins-*.tar.gz'
+   gh release download v0.3.7 -p 'mebular-hermes-plugins-*.tar.gz'
    mkdir -p mebular-hermes-plugins
-   tar -xzf mebular-hermes-plugins-0.3.5.tar.gz -C mebular-hermes-plugins
+   tar -xzf mebular-hermes-plugins-0.3.7.tar.gz -C mebular-hermes-plugins
    cd mebular-hermes-plugins
 
    HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}" ./install.sh

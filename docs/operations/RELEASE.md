@@ -35,8 +35,9 @@ v0.3.7 的发布对象：
 从 v0.2.0 起，`@mebular/dsh-plugin` 仍由独立 npm job 发布，但版本号随统一 release train
 bump，八个 npm 包同版本，并由发布 gate 校验；不存在只发布 DSH 插件的批次。
 
-> 下文的命令示例保留 v0.3.5 作为上一版已完成示例；执行新的 release 时，把版本号替换为
-> 当前要发布的版本（当前已发布为 `0.3.7`）。示例中的 tag/分支/资产名不是当前发布状态。
+> 下文的多数命令示例保留 v0.3.5 作为上一版已完成示例；插件独立验证命令已更新为当前
+> `0.3.7`。执行新的 release 时，把版本号统一替换为当前要发布的版本（当前已发布为
+> `0.3.7`）。示例中的 tag/分支/资产名不都是当前发布状态。
 
 v0.3.0 新增独立的 `@mebular/memory-runtime` sidecar 包。它和 MCP daemon 是两个进程：
 MCP 提供 29 个公共工具与内部 capability API，sidecar 只在沉浸式模式由 MCP 或用户启动，
@@ -504,7 +505,7 @@ Get-Content SHA256SUMS.txt | ForEach-Object {
 - macOS 打开 DMG 后能启动；Windows NSIS 能安装并启动；Linux AppImage 可执行，deb 可安装；
 - 首次启动能进入锁定控制台，`/healthz` 正常；
 - 全部为 **unsigned** 发布：macOS Gatekeeper 与 Windows SmartScreen 会拦截，按 Release
-  notes 的绕过步骤操作。签名、公证与自动更新不在 v0.3.5 范围。
+  notes 的绕过步骤操作。签名、公证与自动更新不在 v0.3.7 范围。
 
 Hermes 插件 tarball 的离线验收（用临时 `HERMES_HOME`，不碰真实 `~/.hermes`）：
 

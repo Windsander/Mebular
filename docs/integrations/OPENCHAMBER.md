@@ -2,10 +2,10 @@
 
 [中文](OPENCHAMBER_CN.md) · [Documentation index](../README.md) · [Memory Runtime guide](../guides/MEMORY_RUNTIME.md)
 
-> **Version status:** the latest published installs pin **0.3.5**. **0.3.7** is the
-> release candidate on `release/v0.3.7` (not yet tagged or published) and ships the complete
-> Memory Intervention Policy implementation; keep published installs on `0.3.5` until the
-> 0.3.7 gates pass.
+> **Version status:** **0.3.7** is the latest published release (tag `v0.3.7`, GitHub
+> Release and npm `latest`) and ships the complete Memory Intervention Policy implementation.
+> Real host-plan evidence covers OpenCode/OpenChamber adapter paths; OpenChamber Desktop
+> remains blocked, and the post-release matrix is 7/20, not 20/20.
 
 OpenChamber is an OpenCode-based desktop host. Mebular supports it in two layers:
 

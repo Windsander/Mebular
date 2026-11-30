@@ -10,10 +10,11 @@
   <img src="https://raw.githubusercontent.com/Windsander/Mebular/main/assets/roadmap-en.svg" alt="Mebular constellation roadmap: released foundation, current stability hardening, trusted desktop distribution and controlled updates next, protocol lifecycle topics under exploration">
 </picture>
 
-## Released — v0.3.5
+## Released — v0.3.7
 
-Current release: [v0.3.5](https://github.com/Windsander/Mebular/releases/tag/v0.3.5). The foundation below shipped across v0.3.0–v0.3.4.
+Current release: [v0.3.7](https://github.com/Windsander/Mebular/releases/tag/v0.3.7). The foundation below shipped across v0.3.0–v0.3.5.
 
+- **v0.3.7 Memory Intervention Policy** — the complete `when × how deep` intervention implementation; real host-plan evidence now covers OpenCode and Hermes, with DSH consumption and Desktop boundaries documented post-release.
 - **v0.3.5 acceptance hardening** — Runtime page redesign plus DSH route authentication, home-path minimization, CLI help and test-isolation fixes. The 29-tool MCP surface, data formats and host adapters are unchanged.
 - **Memory Runtime** — opt-in sidecar for automatic capture, recall, durable details, checkpoints and local extraction/summary.
 - **Three host paths** — DSH, Hermes and OpenCode/OpenChamber adapters share one graph, event log and sync layer.
@@ -21,13 +22,13 @@ Current release: [v0.3.5](https://github.com/Windsander/Mebular/releases/tag/v0.
 - **Runtime stability contract** — lifecycle, local data, detail evidence, checkpoint revisions, host failure states and diagnostics now match the documented contract; Fleet black-box orchestration and a unified executor/adapter layer with the public OpenChamber runner shipped alongside.
 - **Console settings v2** — a rebuilt settings shell (General, Security, Memory, Integrations, MCP, Advanced plus About device) with responsive layouts at 1440/1024/900/390, bilingual copy, accessible focus and reduced-motion behavior. No data, protocol or MCP-tool migration.
 
-## Now — v0.3.7 (release candidate)
+## v0.3.7 — Memory Intervention Policy
 
 The 0.3.7 line is the **Memory Intervention Policy** — the main theme is moving memory
 from recall to **timing**: when to bring a memory back, and how deep to bring it. It
-ships the complete implementation; the release is prepared on `release/v0.3.7` and is
-**not tagged or published yet**. Real API provider validation is deferred; DSH, Hermes,
-OpenChamber Desktop and real host-model evidence remain release gates.
+shipped on 2026-11-28 and is the latest published release. Real API provider validation
+remains deferred; post-release evidence covers real OpenCode/Hermes host plans, DSH
+host-plan consumption and the still-blocked Desktop boundary (7/20, not 20/20).
 
 - **Memory Intervention Policy** — from recall to timing; `when × how deep`; `speak` /
   `defer` / `silent` and `gist` / `detail` / `quote`, with `must_speak` hard rules and
@@ -52,9 +53,9 @@ unchanged; no desktop pop-ups, no cross-device policy sync and no visible proact
 reminder UI in 0.3.7. Full design and limits (design file keeps its historical name):
 [Intervention Policy](https://github.com/Windsander/Mebular/blob/main/docs/design/0.4.0-intervention-policy.md).
 
-## Now — v0.3.x
+## Now — v0.4.0 verification
 
-The current stabilization focus after v0.3.5. Priorities can move in response to reproducible reports and first-run feedback.
+The current stabilization focus after v0.3.7. Priorities can move in response to reproducible reports and first-run feedback; v0.4.0 is not yet released.
 
 - **Data lifecycle and privacy** — keep staging, settled details, host copies, retention and deletion boundaries explicit. Tracking: [#329](https://github.com/Windsander/Mebular/issues/329).
 - **Lifecycle and recovery** — validate managed/attached/manual sidecars, offline queues, Compact/Checkpoint/SelfRecord and host fail-open behavior. Tracking: [#266](https://github.com/Windsander/Mebular/issues/266).

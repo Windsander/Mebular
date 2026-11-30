@@ -2,9 +2,9 @@
 
 [中文](DSH_CN.md) · [Documentation index](../README.md)
 
-> **Version status:** the latest published installs pin **0.3.5**. **0.3.7** is the
-> release candidate on `release/v0.3.7` (not yet tagged or published); keep install commands
-> on `0.3.5` until the 0.3.7 gates pass.
+> **Version status:** **0.3.7** is the latest published release (tag `v0.3.7`, GitHub
+> Release and npm `latest`). DSH has real host-plan consumption evidence (anti-repeat),
+> not a fresh-injection cell; see the post-release matrix boundary.
 
 `@mebular/dsh-plugin` brings Mebular's memory and task graph into
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), and
@@ -40,7 +40,7 @@ resolve`/`supervise`) and daemon HTTP endpoints.
 Install from npm into the DSH web profile:
 
 ```bash
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.5
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
 ```
 
 For development:

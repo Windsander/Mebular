@@ -2,9 +2,9 @@
 
 [English](OPENCHAMBER.md) · [返回文档索引](../README.md) · [Memory Runtime 指南](../guides/MEMORY_RUNTIME_CN.md)
 
-> **版本状态：** 最新已发布安装仍固定 **0.3.5**。**0.3.7** 是 `release/v0.3.7` 上的发布
-> 候选（尚未打 tag 或发布），包含记忆介入策略的完整实现；0.3.7 门禁通过前，已发布安装
-> 保持 `0.3.5`。
+> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> `latest`），包含记忆介入策略的完整实现。真实 host plan 证据覆盖 OpenCode/OpenChamber
+> adapter 路径；OpenChamber Desktop 仍 blocked，发布后矩阵为 7/20，不是 20/20。
 
 OpenChamber 是基于 OpenCode 的桌面宿主。Mebular 通过两层接入：
 

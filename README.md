@@ -72,14 +72,14 @@ Memory and tasks stay on your devices; devices sync directly.
 <table width="100%">
   <thead>
     <tr>
-      <th align="left" width="30%">Desktop app · v0.3.5</th>
+      <th align="left" width="30%">Desktop app · v0.3.7</th>
       <th align="left">Download &amp; first launch</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td><strong>Unsigned release</strong><br><sub>macOS Universal · Windows x64 · Linux x64</sub></td>
-      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.5">Download from GitHub Releases</a><br><sub>Verify with <code>SHA256SUMS.txt</code>. macOS: right-click → <strong>Open</strong>. Windows: <strong>More info → Run anyway</strong>. Bundles Electron and its runtime.</sub></td>
+      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.7">Download from GitHub Releases</a><br><sub>Verify with <code>SHA256SUMS.txt</code>. macOS: right-click → <strong>Open</strong>. Windows: <strong>More info → Run anyway</strong>. Bundles Electron and its runtime.</sub></td>
     </tr>
   </tbody>
 </table>
@@ -150,7 +150,7 @@ mebular print-config --client opencode         # MCP config
 
 <p align="center"><strong>Use with DSH</strong><br>
 Install the plugin from npm into DSH's web profile:<br>
-<code>dsh plugin --profile web add @mebular/dsh-plugin@0.3.5</code><br>
+<code>dsh plugin --profile web add @mebular/dsh-plugin@0.3.7</code><br>
 The App and the DSH Plugin are two equal entries to one local Mebular runtime: the plugin defaults to <code>attach</code> and connects to an existing App/CLI/service without starting or downloading anything. If no runtime exists, the panel explicitly offers a pinned shared-runtime install. The sidebar panel embeds the same Console through <code>?embed=dsh</code> (loopback only), and the official MCP client reaches the same graph. The plugin is an independent adapter with its code isolated in <code>packages/dsh-plugin</code>; it is published by its own npm job, while its version follows the unified release train. For plugin development, install from <code>packages/dsh-plugin</code> instead.<br>
 Listed under <code>memory</code> on <a href="https://awesome-dsh-plugin.com/p/Windsander/Mebular--packages-dsh-plugin/">awesome-dsh-plugin</a> and <a href="https://dshmarketplace.dev/plugins?q=mebular">dshmarketplace.dev</a>; every other directory is tracked in <a href="docs/community/LISTINGS.md">community listings</a>.<br>
 <a href="packages/dsh-plugin/README_EN.md">DSH plugin guide →</a> · <a href="docs/integrations/DSH.md">Integration notes →</a></p>
@@ -185,16 +185,17 @@ Runnable examples: [`examples/quickstart`](examples/quickstart/index.mjs) writes
 
 </details>
 
-**Release status.** v0.3.5 is the latest published release. v0.3.7 is the release
-candidate for the Memory Intervention Policy line (prepared on `release/v0.3.7`, not yet
-tagged or published) and ships the **complete implementation** of that design. Real API
-provider validation is **deferred**; DSH, Hermes, OpenChamber Desktop and real
-host-model runs remain release gates. The current real-evidence matrix stands at 6/20
-cells; external cells stay `blocked_external` and are never filled with fakes or stubs.
-See the [0.3.7 release-readiness report](docs/quality/0.4.0-intervention/0.3.7-release-readiness.md).
+**Release status.** v0.3.7 is the latest published release (tag `v0.3.7`, GitHub Release
+and npm `latest`). It ships the **complete implementation** of the Memory Intervention
+Policy line. Real API provider validation is **deferred**. Post-release host evidence now
+includes real OpenCode and Hermes host-plan runs, while DSH has host-plan consumption
+(anti-repeat) and OpenChamber Desktop remains blocked; the current matrix is **7/20**, not
+a 20/20 claim. External cells stay `blocked_external` and are never filled with fakes or
+stubs. See the [post-release host status](docs/quality/0.4.0-intervention/0.4.0-postrelease-host-status.md)
+and the [0.3.7 release record](docs/quality/0.4.0-intervention/0.3.7-release-readiness.md).
 
 <div align="center">
 
-v0.3.5 · early · MIT · © 2026 Sobert Li
+v0.3.7 · early · MIT · © 2026 Sobert Li
 
 </div>

@@ -2,8 +2,9 @@
 
 [English](DSH.md) · [返回文档索引](../README.md)
 
-> **版本状态：** 最新已发布安装仍固定 **0.3.5**。**0.3.7** 是 `release/v0.3.7` 上的发布
-> 候选（尚未打 tag 或发布）；0.3.7 门禁通过前，安装命令保持 `0.3.5`。
+> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> `latest`）。DSH 有真实 host plan 消费证据（anti-repeat），但不是新鲜注入格；边界见
+> 发布后矩阵。
 
 `@mebular/dsh-plugin` 把 Mebular 的记忆与任务图接入
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH），并在 DSH
@@ -34,7 +35,7 @@ supervisor 的 `runtime resolve`/`supervise` 和 daemon HTTP 端点工作。
 从 npm 安装到 DSH 的 Web profile：
 
 ```bash
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.5
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
 ```
 
 开发时从工作树安装：

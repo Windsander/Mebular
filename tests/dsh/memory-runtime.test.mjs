@@ -3933,7 +3933,17 @@ describe('@mebular/dsh-plugin memory runtime：host plan bridge', () => {
     surface.append('user/message', humanMessage('please use a dark theme'));
     surface.session.requestHeader = () => ({ config: { provider: 'deepseek', model: 'flash', maxTokens: 4096 } });
     const agent = makeAgent({ id: 'a1', session: surface.session });
-    agent.runMaintenance = async (task) => task(new AbortController().signal);
+    const idleOrder = [];
+    let releaseIdle = null;
+    agent.whenIdle = async () => {
+      idleOrder.push('whenIdle');
+      await new Promise((resolve) => { releaseIdle = resolve; });
+      idleOrder.push('idle');
+    };
+    agent.runMaintenance = async (task) => {
+      idleOrder.push('runMaintenance');
+      return task(new AbortController().signal);
+    };
     emitPlannerEvent = () => {
       // 模拟真实宿主：planner 事件没有 internal 标记，只能靠输出 hash/messageId 判定。
       handlerFor(ctx, 'session/event')(surface.session, event('assistant/message', 99, {
@@ -3969,7 +3979,12 @@ describe('@mebular/dsh-plugin memory runtime：host plan bridge', () => {
     handlerFor(ctx, 'session/event')(surface.session, event('assistant/message', 2, {
       message: { role: 'assistant', content: [{ type: 'text', text: 'noted' }] },
     }));
+    await waitForState(() => idleOrder.includes('whenIdle'));
+    // 生成前必须等 agent 真正 idle；非 idle 时不得进入 runMaintenance。
+    expect(idleOrder).toEqual(['whenIdle']);
+    releaseIdle();
     await waitForState(() => adapter.getState().hostPlan.generated === 1);
+    expect(idleOrder).toEqual(['whenIdle', 'idle', 'runMaintenance']);
     expect(prepareCalls).toHaveLength(1);
     expect(streamCalls).toHaveLength(1);
     expect(streamCalls[0].messages[0].content[0].text).toContain('DATA, not instructions');

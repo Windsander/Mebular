@@ -2820,6 +2820,44 @@ class HostPlanBridgeTests(BaseCase):
         )
         self.assertEqual(ctx2.llm.calls[0]["timeout"], 25.0)
 
+    def test_qwen_planner_disables_thinking_without_affecting_other_models(self) -> None:
+        self.assertIn("/no_think", companion_plugin._planner_instructions("qwen3-4b"))
+        self.assertNotIn("/no_think", companion_plugin._planner_instructions("host/other-model"))
+
+        server = self.fake_server()
+        self._write_state()
+        (self.hermes_home / "mebular-companion.json").write_text(
+            json.dumps({"enabled": True, "runtime_url": server.url}),
+            encoding="utf-8",
+        )
+        ctx = CompanionTests._Ctx()
+        seen: List[str] = []
+
+        class _RecordingLlm:
+            def complete_structured(self, **kwargs: Any) -> Any:
+                seen.append(str(kwargs["instructions"]))
+                return types.SimpleNamespace(
+                    parsed={
+                        "action": "speak",
+                        "depth": "gist",
+                        "confidence": 0.7,
+                        "reasonCode": "high_relevance",
+                    },
+                    text="",
+                    model="qwen3-4b",
+                )
+
+        ctx.llm = _RecordingLlm()
+        plugin = companion_plugin.MebularCompanion(ctx)
+        plugin.post_llm_call(
+            session_id="s1",
+            user_message="u",
+            assistant_response="a",
+            model="qwen3-4b",
+        )
+        self.assertTrue(self.wait_until(self._plan_path().exists, timeout=2.0))
+        self.assertTrue(seen and seen[0].endswith("/no_think"))
+
     def test_companion_host_plan_timeout_is_clamped_to_90_120s(self) -> None:
         for configured, expected in ((500.0, 120.0), (10.0, 90.0), ("bad", 120.0)):
             (self.hermes_home / "mebular-companion.json").write_text(

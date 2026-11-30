@@ -1,7 +1,7 @@
 # @mebular/opencode-plugin
 
-> **版本状态：** 已发布安装固定 **0.3.5**。**0.3.7** 是 `release/v0.3.7` 上的发布候选
-> （尚未打 tag 或发布）；0.3.7 门禁通过前，安装与文档保持 `0.3.5`。
+> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> `latest`）。真实 OpenCode host plan 两轮证据已通过；Desktop 仍 blocked。
 
 Mebular Memory Runtime 的 OpenCode V2 服务端插件（OpenChamber 使用），**自动跟随 sidecar discovery 模式**；没有逐宿主 `enabled` / `capture` 开关。
 
@@ -23,7 +23,7 @@ Mebular Memory Runtime 的 OpenCode V2 服务端插件（OpenChamber 使用）�
 - `ctx.session.hook("context")` 可用；低于 2.2.0 或缺失时插件禁用并给出状态。
 - `ctx.session.generate` 缺失时插件仍可召回/采集，但当前模型抽取标记为不可用，
   不做任何伪造调用。
-- Memory Runtime HTTP 服务可用（Mebular 0.3.5）。
+- Memory Runtime HTTP 服务可用（Mebular 0.3.7）。
 
 ## 安装
 

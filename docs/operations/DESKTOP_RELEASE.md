@@ -253,11 +253,11 @@ electron-builder 的 `artifactName` 固定为：
 `<sha256>  <文件名>`，例如：
 
 ```text
-<hash>  Mebular-0.3.5-amd64.deb
-<hash>  Mebular-0.3.5-universal.dmg
-<hash>  Mebular-0.3.5-x86_64.AppImage
-<hash>  Mebular-Setup-0.3.5.exe
-<hash>  mebular-hermes-plugins-0.3.5.tar.gz
+<hash>  Mebular-0.3.7-amd64.deb
+<hash>  Mebular-0.3.7-universal.dmg
+<hash>  Mebular-0.3.7-x86_64.AppImage
+<hash>  Mebular-Setup-0.3.7.exe
+<hash>  mebular-hermes-plugins-0.3.7.tar.gz
 ```
 
 release job 直接调用该脚本（`--expect dmg,exe,AppImage,deb --require-hermes`）校验资产并

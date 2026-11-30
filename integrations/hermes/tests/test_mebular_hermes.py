@@ -2761,6 +2761,149 @@ class HostPlanBridgeTests(BaseCase):
         self.assertEqual(contexts[-1]["body"].get("hostPlan"), None)
         self.assertEqual(provider.host_plan_status["reason"], "hermes_isolation_unsupported")
 
+    def test_companion_host_plan_budget_is_separate_from_aux_budget(self) -> None:
+        """Host plan may use 90-120s; extraction stays on the 25s aux budget."""
+        server = self.fake_server()
+        self._write_state()
+        (self.hermes_home / "mebular-companion.json").write_text(
+            json.dumps({
+                "enabled": True,
+                "runtime_url": server.url,
+                "llm_timeout": 25.0,
+                "host_plan_timeout": 120.0,
+            }),
+            encoding="utf-8",
+        )
+        ctx = CompanionTests._Ctx()
+        seen: List[float] = []
+
+        class _BudgetLlm:
+            def complete_structured(self, **kwargs: Any) -> Any:
+                seen.append(float(kwargs["timeout"]))
+                # Stand-in for a real 40s planner: the budget, not the test
+                # wall clock, is what must cover it.
+                time.sleep(0.05)
+                return types.SimpleNamespace(
+                    parsed={
+                        "action": "speak",
+                        "depth": "gist",
+                        "confidence": 0.7,
+                        "reasonCode": "high_relevance",
+                    },
+                    text="",
+                    model="host/test-model",
+                )
+
+        ctx.llm = _BudgetLlm()
+        plugin = companion_plugin.MebularCompanion(ctx)
+        self.assertEqual(plugin._config["llm_timeout"], 25.0)
+        self.assertEqual(plugin._config["host_plan_timeout"], 120.0)
+        plugin.post_llm_call(
+            session_id="s1",
+            user_message="u",
+            assistant_response="a",
+            model="host/model",
+        )
+        self.assertTrue(self.wait_until(self._plan_path().exists, timeout=2.0))
+        self.assertEqual(seen, [120.0])
+
+        # The same config still enforces the 25s cap for pre_llm_call extraction.
+        ctx2 = CompanionTests._Ctx()
+        plugin2 = companion_plugin.MebularCompanion(ctx2)
+        plugin2.pre_llm_call(
+            session_id="s2",
+            conversation_history=[
+                {"role": "user", "content": "I prefer dark mode"},
+                {"role": "assistant", "content": "Noted."},
+            ],
+            model="host/model",
+        )
+        self.assertEqual(ctx2.llm.calls[0]["timeout"], 25.0)
+
+    def test_qwen_planner_disables_thinking_without_affecting_other_models(self) -> None:
+        self.assertIn("/no_think", companion_plugin._planner_instructions("qwen3-4b"))
+        self.assertNotIn("/no_think", companion_plugin._planner_instructions("host/other-model"))
+
+        server = self.fake_server()
+        self._write_state()
+        (self.hermes_home / "mebular-companion.json").write_text(
+            json.dumps({"enabled": True, "runtime_url": server.url}),
+            encoding="utf-8",
+        )
+        ctx = CompanionTests._Ctx()
+        seen: List[str] = []
+
+        class _RecordingLlm:
+            def complete_structured(self, **kwargs: Any) -> Any:
+                seen.append(str(kwargs["instructions"]))
+                return types.SimpleNamespace(
+                    parsed={
+                        "action": "speak",
+                        "depth": "gist",
+                        "confidence": 0.7,
+                        "reasonCode": "high_relevance",
+                    },
+                    text="",
+                    model="qwen3-4b",
+                )
+
+        ctx.llm = _RecordingLlm()
+        plugin = companion_plugin.MebularCompanion(ctx)
+        plugin.post_llm_call(
+            session_id="s1",
+            user_message="u",
+            assistant_response="a",
+            model="qwen3-4b",
+        )
+        self.assertTrue(self.wait_until(self._plan_path().exists, timeout=2.0))
+        self.assertTrue(seen and seen[0].endswith("/no_think"))
+
+    def test_companion_host_plan_timeout_is_clamped_to_90_120s(self) -> None:
+        for configured, expected in ((500.0, 120.0), (10.0, 90.0), ("bad", 120.0)):
+            (self.hermes_home / "mebular-companion.json").write_text(
+                json.dumps({"enabled": True, "host_plan_timeout": configured}),
+                encoding="utf-8",
+            )
+            plugin = companion_plugin.MebularCompanion(CompanionTests._Ctx())
+            self.assertEqual(plugin._config["host_plan_timeout"], expected)
+
+    def test_companion_reads_running_version_without_ctx_version(self) -> None:
+        """Hermes 0.21.x PluginContext has no version/app; read the running build."""
+        self._companion_config(None)
+        ctx = CompanionTests._Ctx()
+        del ctx.version
+        package = types.ModuleType("hermes_cli")
+        package.__path__ = []  # type: ignore[attr-defined]
+        manifest = types.ModuleType("hermes_cli.plugins_manifest")
+        manifest.running_hermes_version = lambda: "0.21.7"  # type: ignore[attr-defined]
+        with mock.patch.dict(
+            sys.modules,
+            {"hermes_cli": package, "hermes_cli.plugins_manifest": manifest},
+        ):
+            plugin = companion_plugin.MebularCompanion(ctx)
+            companion_plugin.register(ctx)
+            self.assertEqual(plugin.host_plan_status["version"], "0.21.7")
+            self.assertTrue(plugin.host_plan_status["supported"])
+        self.assertIn("post_llm_call", ctx.hooks)
+
+    def test_companion_unknown_running_version_still_fails_closed(self) -> None:
+        self._companion_config(None)
+        ctx = CompanionTests._Ctx()
+        del ctx.version
+        package = types.ModuleType("hermes_cli")
+        package.__path__ = []  # type: ignore[attr-defined]
+        manifest = types.ModuleType("hermes_cli.plugins_manifest")
+        manifest.running_hermes_version = lambda: "unknown"  # type: ignore[attr-defined]
+        with mock.patch.dict(
+            sys.modules,
+            {"hermes_cli": package, "hermes_cli.plugins_manifest": manifest},
+        ):
+            plugin = companion_plugin.MebularCompanion(ctx)
+            companion_plugin.register(ctx)
+            self.assertFalse(plugin.host_plan_status["supported"])
+            self.assertEqual(plugin.host_plan_status["reason"], "hermes_version_unknown")
+        self.assertNotIn("post_llm_call", ctx.hooks)
+
     def test_companion_unsupported_version_or_isolation_registers_no_post_hook(self) -> None:
         self._companion_config(None)
         for version, isolation, reason in (

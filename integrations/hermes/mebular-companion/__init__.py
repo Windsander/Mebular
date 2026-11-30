@@ -156,6 +156,45 @@ def _parse_version_tuple(value: Any) -> Optional[Tuple[int, int, int]]:
         return None
 
 
+def _running_host_version() -> str:
+    """Version of the Hermes code actually running this plugin.
+
+    ``PluginContext`` in Hermes 0.21.x exposes neither ``version`` nor ``app``;
+    the host version must come from Hermes' own version surface.  Imports stay
+    inside the function so the standalone plugin remains importable without a
+    Hermes install, and any failure returns an empty string (fail closed).
+    """
+    try:
+        from hermes_cli.plugins_manifest import running_hermes_version
+    except Exception:
+        try:
+            from hermes_cli.version_info import get_version_info
+        except Exception:
+            return ""
+        try:
+            return str(get_version_info().base_version or "").strip()
+        except Exception:
+            return ""
+    try:
+        return str(running_hermes_version() or "").strip()
+    except Exception:
+        return ""
+
+
+def _host_reported_version(ctx: Any) -> str:
+    """Prefer an explicit host-injected version, then the running Hermes build."""
+    app = getattr(ctx, "app", None)
+    for candidate in (
+        getattr(ctx, "version", None),
+        getattr(app, "version", None),
+        getattr(ctx, "hermes_version", None),
+    ):
+        text = str(candidate or "").strip()
+        if text:
+            return text
+    return _running_host_version()
+
+
 def _host_plan_key(session_id: str) -> str:
     return _sha256_text(str(session_id or "hermes-session"))[:16]
 
@@ -724,11 +763,7 @@ class MebularCompanion:
 
     def _detect_host_plan_support(self) -> Dict[str, Any]:
         reason = ""
-        version = (
-            getattr(self._ctx, "version", None)
-            or getattr(getattr(self._ctx, "app", None), "version", None)
-            or getattr(self._ctx, "hermes_version", None)
-        )
+        version = _host_reported_version(self._ctx)
         parsed = _parse_version_tuple(version)
         config_value = getattr(self._ctx, "config", None)
         config = config_value if isinstance(config_value, dict) else {}

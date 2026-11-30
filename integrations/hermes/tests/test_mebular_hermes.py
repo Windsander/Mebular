@@ -2761,6 +2761,43 @@ class HostPlanBridgeTests(BaseCase):
         self.assertEqual(contexts[-1]["body"].get("hostPlan"), None)
         self.assertEqual(provider.host_plan_status["reason"], "hermes_isolation_unsupported")
 
+    def test_companion_reads_running_version_without_ctx_version(self) -> None:
+        """Hermes 0.21.x PluginContext has no version/app; read the running build."""
+        self._companion_config(None)
+        ctx = CompanionTests._Ctx()
+        del ctx.version
+        package = types.ModuleType("hermes_cli")
+        package.__path__ = []  # type: ignore[attr-defined]
+        manifest = types.ModuleType("hermes_cli.plugins_manifest")
+        manifest.running_hermes_version = lambda: "0.21.7"  # type: ignore[attr-defined]
+        with mock.patch.dict(
+            sys.modules,
+            {"hermes_cli": package, "hermes_cli.plugins_manifest": manifest},
+        ):
+            plugin = companion_plugin.MebularCompanion(ctx)
+            companion_plugin.register(ctx)
+            self.assertEqual(plugin.host_plan_status["version"], "0.21.7")
+            self.assertTrue(plugin.host_plan_status["supported"])
+        self.assertIn("post_llm_call", ctx.hooks)
+
+    def test_companion_unknown_running_version_still_fails_closed(self) -> None:
+        self._companion_config(None)
+        ctx = CompanionTests._Ctx()
+        del ctx.version
+        package = types.ModuleType("hermes_cli")
+        package.__path__ = []  # type: ignore[attr-defined]
+        manifest = types.ModuleType("hermes_cli.plugins_manifest")
+        manifest.running_hermes_version = lambda: "unknown"  # type: ignore[attr-defined]
+        with mock.patch.dict(
+            sys.modules,
+            {"hermes_cli": package, "hermes_cli.plugins_manifest": manifest},
+        ):
+            plugin = companion_plugin.MebularCompanion(ctx)
+            companion_plugin.register(ctx)
+            self.assertFalse(plugin.host_plan_status["supported"])
+            self.assertEqual(plugin.host_plan_status["reason"], "hermes_version_unknown")
+        self.assertNotIn("post_llm_call", ctx.hooks)
+
     def test_companion_unsupported_version_or_isolation_registers_no_post_hook(self) -> None:
         self._companion_config(None)
         for version, isolation, reason in (

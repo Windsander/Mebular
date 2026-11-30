@@ -1,0 +1,39 @@
+Mebular 0.4.0 — OpenChamber Desktop 2.3.3 + OpenCode 2.4.1 403 evidence
+Date: 2026-11-30
+Environment: real OpenChamber Desktop 2.3.3 renderer; temp HOME/XDG/user-data-dir;
+external OpenCode 2.4.1 managed child; real sidecar; real Qwen3-4B/llama.cpp.
+No real user OpenChamber/OpenCode config or port 63835 was used.
+
+Observed from the real Desktop UI (custom scheme openchamber-ui://app)
+against its own managed OpenCode 2.4.1 child:
+GET /api/session -> 403
+GET /api/model -> 403
+GET /api/location -> 403
+GET /api/form -> 403
+
+Direct reproduction against the same OpenCode 2.4.1 server:
+  Origin: openchamber-ui://app + Sec-Fetch-Site: cross-site
+  -> {"_tag":"ForbiddenError","message":"Cross-site requests to the API are not allowed"}
+  Origin: http://127.0.0.1:<openchamber-port>
+  -> {"_tag":"UnauthorizedError","message":"Authentication required"}
+
+After loading the same real Desktop UI over http://127.0.0.1:57123
+(OPENCHAMBER_ELECTRON_LOAD_SERVER_UI=1):
+  GET /api/session -> 200 {"data":[]}
+
+Conclusion: this is the OpenCode 2.4.1 cross-site origin guard, not a
+misconnection to the user's real OpenCode on 63835 and not an auth-token
+mismatch.
+
+Desktop host-plan result:
+- First turn entered automatic conversation compaction.
+- Qwen3-4B CPU: 4275 prompt tokens at ~24.88 tok/s; compaction alone ~52.6 s.
+- No completed first assistant turn inside the time box; no host plan was
+  generated; the 60 s TTL second-turn consumption was therefore not tested.
+- Not counted as Desktop host-plan consumption. The earlier CLI precheck is
+  not the Desktop session and is not counted.
+
+Full repo-external evidence directory:
+/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/mebular-desktop-e2e-evidence-20261130-200829/
+Files include summary.json, openchamber-main.log, opencode-runtime.log,
+llama.log, sidecar-traces.jsonl, desktop-ui.png and processes.txt.

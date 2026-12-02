@@ -163,6 +163,45 @@ describe('scoreLexicalCandidates 精确值与否定', () => {
     const hits = scoreLexicalCandidates([settings], '别用记忆回答我的设置界面紧凑排版偏好');
     expect(hits).toEqual([]);
   });
+
+  it('唯一 marker 精确命中优先：不会命中只在 subject:user 出现的近似记录', () => {
+    const marker = 'USER-FACT-ba488527';
+    const exact = node('01MARKER', {
+      subject: 'user',
+      predicate: 'workspace',
+      object: marker,
+      content: `user workspace ${marker}`,
+    });
+    const near = node('01NEAR', {
+      subject: 'user',
+      predicate: 'port',
+      object: 'e0bedb44',
+      content: 'user port e0bedb44',
+    });
+
+    const hits = scoreLexicalCandidates([near, exact], marker);
+    expect(hits.map((hit) => hit.node.id)).toEqual(['01MARKER']);
+  });
+
+  it('唯一 marker 对应记录被删除/归档后，不因 RUN/hash 数字片段召回近似记录', () => {
+    // 删除后只剩“共享 subject:user + 同一 RUN hash”的近似记录；若从
+    // ba488527/0890b65b3dfd5 里截出数字精确值，就会误命中删除/归档断言。
+    const marker = 'OFFLINE-QUEUED-ba488527';
+    const near = node('01NEAR2', {
+      subject: 'user',
+      predicate: 'marker',
+      object: 'e0bedb44',
+      content: 'user port e0bedb44',
+    });
+    const sameRun = node('01SAMERUN', {
+      subject: 'offline',
+      predicate: 'baseline',
+      object: 'OFFLINE-BASELINE-ba488527',
+      content: 'offline baseline OFFLINE-BASELINE-ba488527',
+    });
+
+    expect(scoreLexicalCandidates([near, sameRun], marker)).toEqual([]);
+  });
 });
 
 describe('scoreLexicalCandidates 确定性与预算', () => {

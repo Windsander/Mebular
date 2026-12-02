@@ -209,7 +209,9 @@ export function extractExactValues(normalized: string): string[] {
   for (const match of normalized.matchAll(/\bv?\d+\.\d+(?:\.\d+)?(?:[-+][a-z0-9.-]+)?\b/g)) {
     pushUnique(out, match[0]);
   }
-  for (const match of normalized.matchAll(/(?<![\d.-])\d{2,6}(?![\d.-])/g)) {
+  // 独立数字才算精确值；不能从 marker/hash（如 ba488527、0890b65b3dfd5）里
+  // 截出 488527/65，否则唯一 marker 查询会被同 RUN 的其它记录误命中。
+  for (const match of normalized.matchAll(/(?<![a-z0-9._-])\d{2,6}(?![a-z0-9._-])/g)) {
     pushUnique(out, match[0]);
   }
   return out
@@ -242,7 +244,7 @@ function negatedTermsOf(clauses: readonly string[], positiveTerms: ReadonlySet<s
       if (positiveTerms.has(entry.term)) continue;
       candidates.push(entry.term);
     }
-    for (const match of scoped.matchAll(/(?<![\d.-])\d{2,6}(?![\d.-])/g)) {
+    for (const match of scoped.matchAll(/(?<![a-z0-9._-])\d{2,6}(?![a-z0-9._-])/g)) {
       if (!positiveTerms.has(match[0])) candidates.push(match[0]);
     }
     for (const term of candidates) {
@@ -374,6 +376,31 @@ export function scoreLexicalCandidates(
   if (analysis.terms.length === 0 || nodes.length === 0) return [];
 
   const prepared = nodes.map(prepareNode);
+
+  // 完整 normalized query 的精确子串命中优先：唯一 marker（USER-FACT-…、
+  // CROSS-…、OFFLINE-QUEUED-…）不能被共享 token（user/offline/project）稀释，
+  // 也不能让只在 subject:user 出现的近似记录混入删除/归档/隔离断言。
+  const exactRawMatches = analysis.intent.negation
+    ? []
+    : prepared.filter((entry) => entry.text.includes(analysis.normalized));
+  if (exactRawMatches.length > 0) {
+    return exactRawMatches
+      .sort((left, right) => (
+        (right.node.updatedAt ?? 0) - (left.node.updatedAt ?? 0)
+        || left.node.id.localeCompare(right.node.id)
+      ))
+      .slice(0, limit)
+      .map((entry) => ({
+        node: entry.node,
+        score: 1,
+        coverage: 1,
+        matchedTerms: analysis.terms.length,
+        exactMatched: true,
+        matchedBy: 'lexical',
+      }));
+  }
+
+  // 没有完整 query 精确命中时，才走 bigram/trigram BM25F 宽召回路径。
   const totals: Record<string, number> = {};
   for (const entry of prepared) {
     for (const field of Object.keys(entry.fields)) {

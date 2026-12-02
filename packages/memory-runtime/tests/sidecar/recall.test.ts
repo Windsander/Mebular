@@ -543,6 +543,34 @@ describe('RecallService', () => {
     expect(fake.requests.some((request) => request.path.endsWith('/query'))).toBe(false);
   });
 
+  it('raw query 单通道失败时 search 仍兜底，读路径 failure-open', async () => {
+    const { service, fake } = await setup({
+      records: [record({
+        id: '01JFAILOPEN',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { content: 'Mebular 设置界面偏好紧凑排版。', confidence: 0.9 },
+        text: 'Mebular 设置界面偏好紧凑排版。',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+    fake.setPathFailure('query', { status: 503, code: 'capability_unavailable', retryable: true });
+
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'Mebular 设置界面',
+    });
+
+    expect(response.data.fragments).toHaveLength(1);
+    expect(response.data.fragments[0]?.sourceIds).toEqual(['01JFAILOPEN']);
+    expect(response.degraded).toBe(true);
+    // search 通道仍被调用，且没有因为 query 失败而触发 topic fallback 重复检索。
+    expect(fake.requests.filter((request) => request.path.endsWith('/search'))).toHaveLength(1);
+  });
+
   it('context 预算截断并保留 citation/owner/confidence', async () => {
     const long = '部署失败是因为迁移脚本先删除索引再重建，随后回滚步骤没有等待副本同步完成。'.repeat(30);
     const { service } = await setup({

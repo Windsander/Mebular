@@ -9,8 +9,8 @@ import type { Node, NodeFilter } from '../types/index.js';
 import type { NamespaceFilter } from '../core/namespace.js';
 import { ValidationError } from '../errors.js';
 import { isInternalNode } from './visibility.js';
-import type { VectorIndex } from './VectorIndex.js';
-import { nodeMatchesKeyword } from './text.js';
+import type { VectorIndex, VectorIndexHit } from './VectorIndex.js';
+import { scoreLexicalCandidatesWithTotal, type LexicalHit } from './lexical.js';
 import {
   ENTITY_TYPES,
   EPISODE_TYPES,
@@ -363,30 +363,47 @@ export class MemoryStore {
   // ---------- 检索 ----------
 
   /**
-   * 关键词检索基线（零依赖）：大小写不敏感子串匹配，
-   * 覆盖名称/描述/事实三元组/正文/分类与标签。
+   * 词法检索基线（P0）：NFKC + 中文 bigram/trigram + 字段加权 BM25F。
+   * 覆盖名称/描述/事实三元组/正文/分类与标签；类型/分区/标签/时间窗在
+   * 候选打分**之前**由 listByType 过滤，避免域外结果挤占候选预算。
    */
   async search(
     keyword: string,
     filter: MemoryListFilter & { types?: string[] } = {},
   ): Promise<Node[]> {
-    const needle = keyword.trim().toLowerCase();
+    const hits = await this.searchScored(keyword, filter);
+    return hits.map((hit) => hit.node);
+  }
+
+  /** 与 {@link search} 相同，但保留词法分数与解释信息（RRF/审计用）。 */
+  async searchScored(
+    keyword: string,
+    filter: MemoryListFilter & { types?: string[] } = {},
+    options: { limit?: number; accept?: (node: Node) => boolean } = {},
+  ): Promise<LexicalHit[]> {
+    return (await this.searchScoredWithTotal(keyword, filter, options)).hits;
+  }
+
+  /**
+   * 词法检索并返回**完整匹配数**；totalMatches 不受候选 limit 截断影响，
+   * 供 MemoryService 正确计算分页总数。
+   */
+  async searchScoredWithTotal(
+    keyword: string,
+    filter: MemoryListFilter & { types?: string[] } = {},
+    options: { limit?: number; accept?: (node: Node) => boolean } = {},
+  ): Promise<{ hits: LexicalHit[]; totalMatches: number; matchedIds: string[] }> {
     const types = filter.types ?? ['entity', 'fact', 'episode', 'skill', 'meta'];
     const seen = new Set<string>();
-    const hits: Node[] = [];
-
+    const nodes: Node[] = [];
     for (const type of types) {
       for (const node of await this.listByType(type, filter)) {
-        if (seen.has(node.id)) {
-          continue;
-        }
-        if (needle === '' || nodeMatchesKeyword(node, needle)) {
-          seen.add(node.id);
-          hits.push(node);
-        }
+        if (seen.has(node.id)) continue;
+        seen.add(node.id);
+        nodes.push(node);
       }
     }
-    return hits;
+    return scoreLexicalCandidatesWithTotal(nodes, keyword, options);
   }
 
   /**
@@ -402,33 +419,79 @@ export class MemoryStore {
    * 未配置时返回空数组（调用方据此退回关键词基线）。
    * 查询前确保索引与图一致（惰性增量回填 + 墓碑剪枝）——
    * 覆盖「重启后索引为空」与「同步入库节点未索引」两种静默失效场景。
+   *
+   * `filter` 用于把 ACL/type/namespace 限制前移到候选预算之前：
+   * 先扩大底层检索窗口，再在进入结果集前过滤，避免域外高相似节点挤空
+   * 有限域召回。
    */
-  async vectorQuery(
+  async vectorQueryWithTotal(
     text: string,
     k = 10,
-    options: { includeArchived?: boolean; includeInternal?: boolean } = {},
-  ): Promise<Array<{ node: Node; score: number }>> {
+    options: {
+      includeArchived?: boolean;
+      includeInternal?: boolean;
+      filter?: (node: Node) => boolean;
+    } = {},
+  ): Promise<{ hits: Array<{ node: Node; score: number }>; totalMatches: number; matchedIds: string[] }> {
     if (!this.vectorIndex) {
-      return [];
+      return { hits: [], totalMatches: 0, matchedIds: [] };
     }
     await this.ensureVectorIndex();
-    const hits = await this.vectorIndex.query(text, k);
-    const results: Array<{ node: Node; score: number }> = [];
-    for (const hit of hits) {
+    const indexed = typeof this.vectorIndex.size === 'number'
+      ? this.vectorIndex.size
+      : this.vectorIndex.ids?.().length;
+    let allHits: VectorIndexHit[];
+    if (typeof this.vectorIndex.queryAll === 'function') {
+      allHits = await this.vectorIndex.queryAll(text);
+    } else if (indexed !== undefined) {
+      // 旧实现提供 size/ids：一次请求完整集合。
+      allHits = await this.vectorIndex.query(text, Math.max(1, indexed));
+    } else {
+      // 最老的 VectorIndex 只有 query(text,k)：用指数扩张 probe 探测到
+      // 返回数 < probe 为止，保证不是把调用方窗口 k 误当全量扫描窗口。
+      let probe = 1;
+      let probed = await this.vectorIndex.query(text, probe);
+      while (probed.length >= probe) {
+        probe *= 2;
+        if (!Number.isSafeInteger(probe)) break;
+        probed = await this.vectorIndex.query(text, probe);
+      }
+      allHits = probed;
+    }
+
+    const hits: Array<{ node: Node; score: number }> = [];
+    const matchedIds: string[] = [];
+    let totalMatches = 0;
+    for (const hit of allHits) {
       const node = await this.graph.getNode(hit.nodeId);
       const internalHidden = node !== null && options.includeInternal !== true && isInternalNode(node);
       // G-ML-1：归档节点默认可留在索引里（可逆），但**默认不出现在召回结果**中
       if (node && !node.deletedAt && !internalHidden
-        && (options.includeArchived === true || !isArchived(node))) {
-        results.push({ node, score: hit.score });
+        && (options.includeArchived === true || !isArchived(node))
+        && (options.filter === undefined || options.filter(node))) {
+        totalMatches += 1;
+        matchedIds.push(node.id);
+        if (hits.length < k) hits.push({ node, score: hit.score });
       } else if (node && !node.deletedAt) {
-        continue; // 归档/内部对象被过滤：保留索引条目，不进入结果
+        continue; // 归档/内部/范围外对象被过滤：保留索引条目，不进入结果
       } else {
         // 墓碑/缺失节点：从索引移除，避免陈旧向量驻留（G2-R）
         await this.vectorIndex.remove(hit.nodeId);
       }
     }
-    return results;
+    return { hits, totalMatches, matchedIds };
+  }
+
+  async vectorQuery(
+    text: string,
+    k = 10,
+    options: {
+      includeArchived?: boolean;
+      includeInternal?: boolean;
+      filter?: (node: Node) => boolean;
+    } = {},
+  ): Promise<Array<{ node: Node; score: number }>> {
+    return (await this.vectorQueryWithTotal(text, k, options)).hits;
   }
 
   /**

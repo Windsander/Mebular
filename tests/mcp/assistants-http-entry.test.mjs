@@ -27,7 +27,8 @@ describe('F-FIX-B 条目形状 = 守护 HTTP /mcp', () => {
   let root;
   let mebularHome;
   let userHome;
-  const opts = (extra = {}) => ({ home: mebularHome, userHome, cwd: userHome, platform: 'darwin', env: {}, run: () => ({ ok: true, code: 0, stdout: '', stderr: '' }), ...extra });
+  // 本文件只验条目形状/写入；host 版本注入受支持值，避免与版本门耦合（版本门另有专测）。
+  const opts = (extra = {}) => ({ home: mebularHome, userHome, cwd: userHome, platform: 'darwin', env: {}, run: () => ({ ok: true, code: 0, stdout: '2.2.0\n', stderr: '' }), ...extra });
 
   beforeEach(async () => {
     clearAssistantsCache();

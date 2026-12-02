@@ -90,7 +90,8 @@ describe('F-PERF-2 异步探针 + 短 TTL 缓存', () => {
     const cfg = join(userHome, '.config', 'opencode', 'opencode.json');
     await mkdir(dirname(cfg), { recursive: true });
     await writeFile(cfg, JSON.stringify({ theme: 'dark' }, null, 2));
-    const runAsync = async () => ({ ok: true, code: 0, stdout: '', stderr: '' });
+    // 目标态是 connected；host 版本注入受支持值（版本门/未知态另有专测）。
+    const runAsync = async () => ({ ok: true, code: 0, stdout: '2.2.0\n', stderr: '' });
     const before = await listAssistantsAsync(opts({ runAsync }));
     expect(before.assistants.find((a) => a.id === 'opencode').state).toBe('not-connected');
     await connectClient('opencode', opts({ mcpUrl: 'http://127.0.0.1:7331/mcp' })); // 写（remote 形态，等同 serve 端点）

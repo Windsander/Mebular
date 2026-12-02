@@ -32,7 +32,7 @@ describe('H-1 clients：侦测与合并写入', () => {
   let root;
   let home;      // Mebular home（自有文件：assistants.custom.json 等）
   let userHome;  // 用户主目录（assistant 落面基）——F-FIX-A：两者**必须**不同，否则伪绿
-  const opts = () => ({ home, userHome, cwd: userHome, platform: 'darwin', env: {} });
+  const opts = (extra = {}) => ({ home, userHome, cwd: userHome, platform: 'darwin', env: {}, ...extra });
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'h1-clients-'));
@@ -115,6 +115,78 @@ describe('H-1 clients：侦测与合并写入', () => {
     const chamber = desc.find((d) => d.id === 'openchamber');
     expect(chamber.configPath).toBe(oc.configPath);
     expect(chamber.reuseOf).toBe('opencode');
+  });
+
+  it('host 版本门：OpenCode 2.0.29 → unsupported（绝不假绿）；2.2.0 → connected', async () => {
+    const cfgDir = join(userHome, '.config', 'opencode');
+    await mkdir(cfgDir, { recursive: true });
+    const cfg = join(cfgDir, 'opencode.json');
+    await writeFile(cfg, JSON.stringify({
+      mcp: { servers: { mebular: { type: 'remote', url: 'http://127.0.0.1:7331/mcp' } } },
+    }, null, 2));
+    // 注入版本探针；其余 opencode 子命令视为可用但不参与断言。
+    const runVersion = (version) => (cmd) => (
+      cmd.startsWith('opencode --version')
+        ? { ok: true, code: 0, stdout: `${version}\n`, stderr: '' }
+        : { ok: true, code: 0, stdout: '', stderr: '' }
+    );
+
+    const unsupported = assistantState(descriptorFor('opencode', opts()), opts({ run: runVersion('2.0.29') }));
+    expect(unsupported.state).toBe('unsupported');
+    expect(unsupported.connected).toBe(false);
+    expect(unsupported.automaticMemory).toBe(false);
+    expect(unsupported.requiredVersion).toBe('2.2.0');
+    expect(unsupported.stateLabel).toMatch(/需升级/);
+    expect(unsupported.compatibility).toMatchObject({
+      supported: false,
+      hostVersion: '2.0.29',
+      requiredVersion: '2.2.0',
+      automaticMemory: false,
+      actionHint: 'upgrade_opencode',
+      reason: 'opencode_version_unsupported',
+    });
+
+    const supported = assistantState(descriptorFor('opencode', opts()), opts({ run: runVersion('2.2.0') }));
+    expect(supported.state).toBe('connected');
+    expect(supported.connected).toBe(true);
+    expect(supported.automaticMemory).toBe(true);
+    expect(supported.compatibility).toMatchObject({ supported: true, hostVersion: '2.2.0' });
+
+    // 漂移守卫：MCP 侧下限必须与插件启动门一致。
+    const plugin = await import('../../packages/opencode-plugin/index.js');
+    expect(unsupported.requiredVersion).toBe(plugin.MIN_OPENCODE_VERSION);
+  });
+
+  it('host 版本未知：超时/无输出/空版本 → compatibility-unknown（不假绿）', async () => {
+    const cfgDir = join(userHome, '.config', 'opencode');
+    await mkdir(cfgDir, { recursive: true });
+    const cfg = join(cfgDir, 'opencode.json');
+    await writeFile(cfg, JSON.stringify({
+      mcp: { servers: { mebular: { type: 'remote', url: 'http://127.0.0.1:7331/mcp' } } },
+    }, null, 2));
+
+    const cases = {
+      timeout: { ok: false, code: null, stdout: '', stderr: '' },
+      noOutput: { ok: true, code: 0, stdout: '', stderr: '' },
+      emptyVersion: { ok: true, code: 0, stdout: '  \n', stderr: '' },
+    };
+    for (const [name, result] of Object.entries(cases)) {
+      const run = (cmd) => (cmd.startsWith('opencode --version')
+        ? result
+        : { ok: true, code: 0, stdout: '', stderr: '' });
+      const state = assistantState(descriptorFor('opencode', opts()), opts({ run }));
+      expect({ name, state: state.state }).toEqual({ name, state: 'compatibility-unknown' });
+      expect(state.connected).toBe(false);
+      expect(state.stateLabel).toMatch(/无法确认/);
+      expect(state.compatibility).toMatchObject({
+        supported: null,
+        hostVersion: null,
+        requiredVersion: '2.2.0',
+        automaticMemory: null,
+        actionHint: 'verify_host_version',
+        reason: 'opencode_version_unknown',
+      });
+    }
   });
 
   it('DSH(YAML)：空文件写片段；已含则幂等；结构未知不写', async () => {
@@ -434,7 +506,11 @@ describe('MCP URL 陈旧检测与自动修复', () => {
       },
     }, null, 2));
 
-    const before = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT }));
+    // 本用例只验「旧 URL 修复」，注入受支持版本，避免与 host 版本门耦合。
+    const run = (cmd) => (cmd.startsWith('opencode --version')
+      ? { ok: true, code: 0, stdout: '2.2.0\n', stderr: '' }
+      : { ok: true, code: 0, stdout: '', stderr: '' });
+    const before = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT, run }));
     expect(before.state).toBe('stale');
     expect(before.connected).toBe(false);
     expect(before.landing.configuredUrl).toBe(OLD);
@@ -462,7 +538,7 @@ describe('MCP URL 陈旧检测与自动修复', () => {
     // 同一落面由 OpenChamber 条目补齐固定字段（oauth:false / codemode:false）。
     expect(written.mcp.servers.mebular).toEqual({ type: 'remote', url: CURRENT, oauth: false, codemode: false });
 
-    const after = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT }));
+    const after = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT, run }));
     expect(after.state).toBe('connected');
     expect(after.staleUrl).toBe(false);
   });

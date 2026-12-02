@@ -149,7 +149,8 @@ jest.setTimeout(process.platform === 'win32' ? 30_000 : 15_000);
     const cfg = join(userHome, '.config', 'opencode', 'opencode.json');
     await mkdir(dirname(cfg), { recursive: true });
     await writeFile(cfg, JSON.stringify({ theme: 'dark' }, null, 2));
-    const okAsync = async () => ({ ok: true, code: 0, stdout: '', stderr: '' });
+    // recheck 用例目标是「写后可见 connected」；注入受支持 host 版本，版本门另有专测。
+    const okAsync = async () => ({ ok: true, code: 0, stdout: '2.2.0\n', stderr: '' });
     const before = await listAssistantsAsync(opts({ runAsync: okAsync }));
     expect(before.assistants.find((a) => a.id === 'opencode').state).toBe('not-connected');
     await connectClient('opencode', opts({ mcpUrl: 'http://127.0.0.1:7331/mcp' }));

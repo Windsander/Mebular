@@ -68,6 +68,8 @@ import { createBuiltinAdapterRegistry } from '../exchange/index.js';
 import type { AdapterImportReport, AdapterSource } from '../exchange/adapter.js';
 import type { SyncResult } from '../sync/syncmgr/SyncManager.js';
 import { expandMemoryTypes, matchesMemoryTypes } from './semantics.js';
+import { rrfFuse } from './fusion.js';
+import type { LexicalHit } from './lexical.js';
 import type {
   ConversationFilters,
   ConversationHistory,
@@ -524,25 +526,67 @@ export class MemoryService {
 
     let nodes: Array<{ node: Node; relevance?: number }>;
 
-    if (query.query && this.memory.hasVectorIndex()) {
+    if (query.query) {
       const requested = query.limit ?? 10;
       const requestedOffset = query.offset ?? 0;
       // 语义过滤可能剔除部分向量命中；适度多取，最终分页仍统一在本方法执行。
       const fetchLimit = Math.min(200, Math.max(requested + requestedOffset, requested * 4));
-      const hits = await this.memory.vectorQuery(query.query, fetchLimit, { includeArchived });
-      const vectorNodes = hits
-        .filter(({ node }) => candidateTypes.includes(node.type) && matchesNamespace(node.namespace, namespace))
-        .map(({ node, score }) => ({ node, relevance: score }));
-      if (vectorNodes.length > 0) {
-        nodes = vectorNodes;
-      } else {
-        // 向量无命中：诚实回退关键词基线（G2-R）
-        const keywordHits = await this.memory.search(query.query, { types: candidateTypes, namespace, includeArchived });
-        nodes = keywordHits.map((node) => ({ node }));
+
+      // 词法与向量是独立的读路径信号：任一失败都只降级该信号，不向上抛错。
+      let lexicalHits: LexicalHit[] = [];
+      try {
+        lexicalHits = await this.memory.searchScored(query.query, {
+          types: candidateTypes,
+          namespace,
+          includeArchived,
+          ...(query.filters?.tags !== undefined ? { tags: query.filters.tags } : {}),
+          ...(query.filters?.createdAfter !== undefined ? { createdAfter: query.filters.createdAfter } : {}),
+          ...(query.filters?.createdBefore !== undefined ? { createdBefore: query.filters.createdBefore } : {}),
+        });
+      } catch {
+        lexicalHits = [];
       }
-    } else if (query.query) {
-      const hits = await this.memory.search(query.query, { types: candidateTypes, namespace, includeArchived });
-      nodes = hits.map((node) => ({ node }));
+
+      let vectorHits: Array<{ node: Node; score: number }> = [];
+      if (this.memory.hasVectorIndex()) {
+        try {
+          vectorHits = await this.memory.vectorQuery(query.query, fetchLimit, {
+            includeArchived,
+            // ACL/type/namespace 在候选进入结果集前生效，避免域外命中挤占有限域预算。
+            filter: (node) => candidateTypes.includes(node.type)
+              && matchesNamespace(node.namespace, namespace)
+              && (!query.filters?.tags?.length || query.filters.tags.every((tag) => (node.tags ?? []).includes(tag)))
+              && (query.filters?.createdAfter === undefined || node.createdAt >= query.filters.createdAfter)
+              && (query.filters?.createdBefore === undefined || node.createdAt <= query.filters.createdBefore),
+          });
+        } catch {
+          vectorHits = [];
+        }
+      }
+
+      if (lexicalHits.length > 0 && vectorHits.length > 0) {
+        // 两路都有命中：RRF 只使用排名，避免 BM25 与 cosine 量纲不可比。
+        const fused = rrfFuse(
+          [
+            { name: 'lexical', items: lexicalHits },
+            { name: 'vector', items: vectorHits },
+          ],
+          (entry) => entry.node.id,
+          { limit: Math.max(fetchLimit, 200) },
+        );
+        const best = fused[0]?.score ?? 1;
+        nodes = fused.map((entry) => ({
+          node: entry.item.node,
+          relevance: Number((entry.score / best).toFixed(4)),
+        }));
+      } else if (lexicalHits.length > 0) {
+        nodes = lexicalHits.map((hit) => ({ node: hit.node }));
+      } else if (vectorHits.length > 0) {
+        nodes = vectorHits.map(({ node, score }) => ({ node, relevance: score }));
+      } else {
+        // 两路都没有可用结果（含单路失败）：失败开放为诚实空结果，不阻塞调用方。
+        nodes = [];
+      }
     } else {
       const collected: Node[] = [];
       for (const type of candidateTypes) {
@@ -580,14 +624,20 @@ export class MemoryService {
     const includeArchived = query.includeArchived === true;
     const includeHistory = query.includeHistory === true;
     const namespace = query.domains ?? query.filters?.namespace;
-    const hits = await this.memory.search(query.query, {
-      types: expandMemoryTypes(query.types),
-      tags: query.filters?.tags,
-      createdAfter: query.filters?.createdAfter,
-      createdBefore: query.filters?.createdBefore,
-      namespace,
-      includeArchived,
-    });
+    let hits: Node[] = [];
+    try {
+      hits = await this.memory.search(query.query, {
+        types: expandMemoryTypes(query.types),
+        tags: query.filters?.tags,
+        createdAfter: query.filters?.createdAfter,
+        createdBefore: query.filters?.createdBefore,
+        namespace,
+        includeArchived,
+      });
+    } catch {
+      // 读路径失败开放：词法信号失败时返回诚实空结果，而不是让 search/recall 整体失败。
+      hits = [];
+    }
     const filtered = hits.filter((node) =>
       matchesMemoryTypes(node, query.types)
       && (includeHistory || isCurrentlyValidFact(node, Date.now())));

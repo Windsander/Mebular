@@ -1,0 +1,238 @@
+# MemoryArena adapter (real Mebular runtime)
+
+Independent Node process implementing the official MemoryArena memory API:
+
+- `POST /memory/initialize`
+- `POST /memory/add`
+- `POST /memory/wrap_user_prompt`
+
+It is **not** a fake capability. The HTTP process owns a child `mebular mcp`
+runtime (`packages/mcp/bin/mebular.mjs mcp`) over MCP stdio. Every initialize /
+add / wrap request is served by that real process, which uses the real
+`MemoryService`, `GraphStore`, `EventLog`, identity, and signatures.
+
+```
+official MemoryArena harness / MemoryClient
+        │  JSON over HTTP (three endpoints)
+        ▼
+bench/memoryarena adapter (this directory)
+        │  MCP stdio (initialize + tools/call)
+        ▼
+real `mebular mcp` child process
+        │  real MemoryService / GraphStore / EventLog
+        ▼
+isolated per-run home + per-user namespace
+```
+
+No product path imports a fake capability, a stub graph, or a synthetic judge.
+
+## Requirements
+
+- Node.js >= 20
+- Build the Mebular runtime first:
+
+```bash
+npm ci
+npm run build
+```
+
+`dist/index.js` and `packages/mcp/bin/mebular.mjs` are required. The adapter
+fails closed with `runtime_not_built` if they are missing.
+
+## Start the adapter
+
+```bash
+# Official default port (memory server expects 8000)
+node bench/memoryarena/bin/mebular-memoryarena-adapter.mjs --port 8000
+
+# Ephemeral port for tests; the process prints a readiness line
+node bench/memoryarena/bin/mebular-memoryarena-adapter.mjs --port 0
+```
+
+Readiness line (stdout, exactly once):
+
+```text
+MEMORYARENA_ADAPTER_READY {"url":"http://127.0.0.1:8000","runId":"run-...","runDir":"...","artifactDir":"...","pid":123}
+```
+
+All adapter/runtime diagnostics go to stderr. `GET /health` performs a real
+`memory_status` call and reports runtime liveness, network state, and semantic
+index state. `GET /openapi.json` exists so the official MemoryArena test helper
+can detect the server.
+
+## Environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEMORYARENA_HOST` | `127.0.0.1` | HTTP bind host |
+| `MEMORYARENA_PORT` | `8000` | HTTP port (`0` = ephemeral) |
+| `MEMORYARENA_RUN_ID` | generated | Run id; must match `[A-Za-z0-9._:-]` |
+| `MEMORYARENA_RUN_ROOT` | OS temp `mebular-memoryarena` | Parent directory for the isolated runtime home |
+| `MEMORYARENA_ARTIFACT_DIR` | `<repo>/.memoryarena/artifacts/<runId>` | Raw request/response evidence |
+| `MEMORYARENA_RUNTIME_ENTRY` | `packages/mcp/bin/mebular.mjs` | Real Mebular MCP process entry |
+| `MEMORYARENA_KEEP_DATA` | `false` | Keep the isolated runtime home after shutdown |
+| `MEMORYARENA_RUNTIME_TIMEOUT_MS` | `30000` | Per-MCP-call timeout |
+| `MEMORYARENA_MAX_MEMORIES` | `8` | Max memories injected by `wrap_user_prompt` |
+| `MEMORYARENA_MAX_SEARCH_TERMS` | `8` | Bounded lexical fallback probes |
+| `MEMORYARENA_SYSTEM_NAMES` | `mebular` | Comma-separated accepted `memory_system_name` values |
+| `MEMORYARENA_LOG_REQUESTS` | `true` | Write raw requests to `requests.jsonl` |
+
+CLI equivalents: `--host`, `--port`, `--run-id`, `--run-root`,
+`--artifact-dir`, `--runtime-entry`, `--keep-data`.
+
+## Data paths and isolation
+
+Each adapter process gets one run:
+
+- runtime home: `<runRoot>/<runId>/runtime-home/`
+- graph/event store: `<runRoot>/<runId>/runtime-home/store.jsonl`
+- identity: `<store>.identity.json`, created fresh under the run home
+- memories: namespace `memoryarena:<runId>:<user_id>`
+- artifacts: `<artifactDir>/requests.jsonl` and `runtime-startup.json`
+
+The child runtime is started with a generated config and environment:
+
+```json
+{
+  "network": { "enabled": false },
+  "sync": { "autoSync": false, "pushOnWrite": false },
+  "semantic": { "enabled": false },
+  "memoryRuntime": { "enabled": false }
+}
+```
+
+Therefore:
+
+- sync is not enabled and the runtime is not networked;
+- the semantic/vector index is not enabled, and no vector is written to the
+  event log;
+- users are isolated by run-scoped namespace;
+- the run home is deleted on graceful shutdown unless `--keep-data` is set;
+- core sync/task/ACL semantics are not modified.
+
+If you restart the adapter in the middle of one benchmark run, pass the same
+`--run-id` so the per-user namespace stays stable; otherwise the new run gets a
+new storage home and namespace.
+
+## Runtime capability
+
+No new Mebular runtime endpoint was needed. The adapter uses the existing public
+MCP tools:
+
+- `memory_status` — initialize/health verification;
+- `memory_write` — one episode per `add`;
+- `memory_query` / `memory_search` — bounded lexical retrieval for
+  `wrap_user_prompt`.
+
+If a future runtime removes or renames these tools, the adapter fails closed with
+`runtime_unavailable`/`runtime_error` instead of falling back to a fake store.
+
+The adapter never writes embeddings or vector payloads. The synthetic smoke
+scans the real `store.jsonl` for vector/embedding keys before shutdown.
+
+## Official MemoryArena harness
+
+1. Build and start the adapter on the port the official harness expects:
+
+```bash
+npm run build
+node bench/memoryarena/bin/mebular-memoryarena-adapter.mjs --port 8000
+```
+
+2. Copy `bench/memoryarena/official/phys_mebular.example.json` into the official
+   repository's config directory and set:
+
+- `memory.memory_system_name`: `mebular`
+- `memory.base_url`: `http://127.0.0.1:8000`
+- `agent.base_url` / `env.env_config.base_url`: your model endpoint
+- `output.json_output_dir`: your evidence directory
+
+3. Run the official harness as documented by MemoryArena:
+
+```bash
+python env/env_server.py          # terminal 1 (official env server)
+python run_math.py -c configs/formal_reasoning_configs/phys_mebular.json
+```
+
+The adapter is the "memory server"; do **not** start the official
+`memory/server.py` for `mebular`.
+
+The official `MemoryClient` is exercised unchanged by:
+
+```bash
+node bench/memoryarena/scripts/official-phys-smoke.mjs --repo /path/to/MemoryArena
+```
+
+## Evidence and smoke commands
+
+```bash
+# Synthetic three-endpoint smoke; starts the real runtime and writes raw
+# HTTP + MCP evidence under docs/quality/0.3.8-memoryarena/synthetic-smoke/
+node bench/memoryarena/scripts/synthetic-smoke.mjs
+
+# Official client contract + full Phys attempt. Missing PyPI packages / model
+# credentials produce a precise `blocked` artifact, never a fake score.
+node bench/memoryarena/scripts/official-phys-smoke.mjs --repo /path/to/MemoryArena
+```
+
+Root aliases: `npm run bench:memoryarena`, `npm run bench:memoryarena:official`.
+
+Artifacts:
+
+- `synthetic-smoke/summary.json` — checks and result
+- `synthetic-smoke/adapter-artifacts/requests.jsonl` — raw request/response and
+  the real MCP tool calls used for each HTTP request
+- `synthetic-smoke/adapter-artifacts/runtime-startup.json` — child PID, protocol
+  version, runtime status, isolation flags
+- `official-phys-smoke/official-phys-smoke.json` — official client contract and
+  full-Phys status
+- `official-phys-smoke/adapter-artifacts/requests.jsonl` — evidence from the
+  official client run
+
+## How "blocked" is decided
+
+The official runner reports `blocked` only when the official full Phys path
+cannot run. It checks, without substituting another judge:
+
+- official MemoryArena repository and commit are present;
+- Python satisfies the official formal-reasoning environment (>= 3.10);
+- required Python modules exist (`fastapi`, `uvicorn`, `datasets`, `openai`,
+  `pydantic`, `tiktoken`, `rank_bm25`, `aiohttp`, `dotenv`, `numpy`, `requests`);
+- `OPENAI_API_KEY` is present for the task agent **and the official judge**.
+
+If any check fails, `official-phys-smoke.json` records `status: "blocked"` and
+the exact blockers. No score is produced, and no internal/MiMo judge is used as
+a substitute for the official judge. If all prerequisites exist, the script
+starts the official environment server and runs `run_math.py` against the
+provided `phys_mebular.json`; only the official harness output is reported.
+
+## Deterministic error mapping
+
+| Condition | HTTP | Stable code |
+|---|---|---|
+| malformed/invalid body | 400 | `invalid_request` |
+| unsupported `memory_system_name` | 400 | `unsupported_memory_system` |
+| user not initialized | 404 | `user_not_initialized` |
+| same user, different system | 400 | `memory_system_mismatch` |
+| runtime missing / exited | 503 | `runtime_unavailable` |
+| runtime not built | 503 | `runtime_not_built` |
+| runtime call timed out | 504 | `runtime_timeout` |
+| Mebular input error | 400 | `runtime_invalid_input` |
+| Mebular not-found | 404 | `runtime_not_found` |
+| Mebular conflict | 409 | `runtime_conflict` |
+| other runtime failure | 500 | `runtime_error` |
+| unknown route / wrong method | 404 / 405 | `not_found` / `method_not_allowed` |
+
+## Known limitations
+
+- The official Phys full run is **not executed in this environment**; it is
+  blocked because Python 3.9 is the available interpreter, the official Python
+  modules are not installed, and no `OPENAI_API_KEY` is available. The official
+  client contract does pass against the real adapter/runtime.
+- `wrap_user_prompt` uses Mebular's real lexical `memory_query` plus a bounded
+  substring-term fallback. It does not invent a second index or call an LLM.
+- The adapter serializes a run into one runtime child. Per-user isolation is by
+  namespace, not by separate process; this keeps the full benchmark from
+  spawning hundreds of runtimes.
+- MiMo or any internal judge is intentionally absent from the product and
+  official-score path.

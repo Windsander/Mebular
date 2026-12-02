@@ -1,0 +1,18 @@
+{
+  "name": "@mebular/memoryarena-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MemoryArena three-endpoint adapter backed by a real Mebular runtime child process.",
+  "bin": {
+    "mebular-memoryarena-adapter": "./bin/mebular-memoryarena-adapter.mjs"
+  },
+  "scripts": {
+    "start": "node bin/mebular-memoryarena-adapter.mjs",
+    "smoke": "node scripts/synthetic-smoke.mjs",
+    "smoke:official": "node scripts/official-phys-smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

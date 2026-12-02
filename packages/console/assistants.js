@@ -419,15 +419,29 @@ export function repairRowHtml(repair = {}) {
   ${detailHtml}`;
 }
 
-/** 首屏状态总览条（纯只读；对端计数不含本机）。 */
-export function statusPillHtml({ service, devices, memoryCount, selfId = null } = {}) {
-  const daemon = service
-    ? (service.running
-      ? (service.registered
-        ? tr('statusPill.daemonRunningRegistered', '运行中 · 常驻')
-        : tr('statusPill.daemonRunningTemporary', '运行中 · 临时'))
-      : tr('statusPill.daemonStopped', '未运行'))
-    : '—';
+/**
+ * 首屏状态总览条（纯只读；对端计数不含本机）。
+ * `daemonRunning` 是当前 App/进程托管的 daemon 是否在跑（overview.status.running）；
+ * `service.running` 只代表常驻服务（launchd/systemd）是否在跑，两者不能混为一谈。
+ */
+export function statusPillHtml({ service, daemonRunning = null, devices, memoryCount, selfId = null } = {}) {
+  const serviceRunning = service?.running === true;
+  const serviceRegistered = service?.registered === true;
+  const daemonUp = daemonRunning === true || serviceRunning;
+  let daemon = '—';
+  if (service || daemonRunning === true) {
+    if (daemonUp) {
+      if (serviceRunning && serviceRegistered) {
+        daemon = tr('statusPill.daemonRunningRegistered', '运行中 · 常驻');
+      } else if (serviceRegistered) {
+        daemon = tr('statusPill.daemonRunningTemporaryRegistered', '运行中 · 临时 / 常驻服务未运行');
+      } else {
+        daemon = tr('statusPill.daemonRunningTemporary', '运行中 · 临时 / 常驻服务未安装');
+      }
+    } else {
+      daemon = tr('statusPill.daemonStopped', '未运行');
+    }
+  }
   const peers = (Array.isArray(devices) ? devices : []).filter((d) => d.deviceId && d.deviceId !== selfId);
   const online = peers.filter((d) => d.connected || d.online).length;
   return `<span>${esc(tr('statusPill.daemon', '守护'))} <b>${esc(daemon)}</b></span><span class="dotsep"></span>

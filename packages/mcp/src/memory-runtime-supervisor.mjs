@@ -479,8 +479,20 @@ function traceOutcomeView(outcome) {
   };
 }
 
+/**
+ * 旧 trace：schema<2，或 0.3.2/0.3.5 等旧写入方没有 decision/applied。
+ * 这类记录不是“当前策略沉默”，调用方必须按“无策略信息”展示。
+ */
+function traceIsLegacy(trace, decision, applied) {
+  const schema = traceNumber(trace?.schema);
+  if (schema === null || schema < 2) return true;
+  return decision === null && applied === null;
+}
+
 function traceSummaryView(trace) {
   const feedback = trace?.feedback;
+  const decision = traceDecisionView(trace?.decision);
+  const applied = traceAppliedView(trace?.applied);
   return {
     id: traceText(trace?.id, 160),
     recallId: traceText(trace?.recallId, 160),
@@ -504,8 +516,9 @@ function traceSummaryView(trace) {
       injected: traceNumber(trace?.counts?.injected),
       tokens: traceNumber(trace?.counts?.tokens),
     },
-    decision: traceDecisionView(trace?.decision),
-    applied: traceAppliedView(trace?.applied),
+    legacy: traceIsLegacy(trace, decision, applied),
+    decision,
+    applied,
     outcome: traceOutcomeView(trace?.outcome),
     timing: { totalMs: traceNumber(trace?.timing?.totalMs) },
     model: {

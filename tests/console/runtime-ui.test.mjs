@@ -245,6 +245,12 @@ describe('0.3 静态 DOM / 数据面契约', () => {
       'runtime.trace.marker.defer',
       'runtime.trace.marker.missed',
       'runtime.trace.marker.shadow',
+      'runtime.trace.marker.legacy',
+      'runtime.trace.legacyNote',
+      'runtime.trace.agent',
+      'runtime.trace.thread',
+      'runtimeTraceIsLegacy',
+      'data-rt-trace-legacy-row',
       'runtime.trace.decision.enforcedOff',
       'runtime.trace.applied.suggestion',
       'runtimeTraceIsShadow',
@@ -269,6 +275,31 @@ describe('0.3 静态 DOM / 数据面契约', () => {
     expect(shadowSignalCode).toContain('wouldAction');
     expect(shadowSignalCode).not.toContain('suppressed');
     expect(shadowSignalCode).not.toContain('enforced');
+  });
+
+  it('旧 trace：decision/applied 缺失或 schema<2 标 legacy，且不按“缺失即沉默”渲染', () => {
+    const legacySource = consoleJs.slice(
+      consoleJs.indexOf('function runtimeTraceIsLegacy'),
+      consoleJs.indexOf('function runtimeTraceProvenanceLine'),
+    );
+    expect(legacySource).toContain('trace?.legacy === true');
+    expect(legacySource).toContain('schema < 2');
+    expect(legacySource).toContain('!hasDecision && !hasApplied');
+    const listSource = functionSource('renderRuntimeTraces', 'renderRuntime');
+    expect(listSource).toContain('const legacy = runtimeTraceIsLegacy(trace)');
+    expect(listSource).toMatch(/const silent = !legacy &&/);
+    expect(listSource).toMatch(/const deferred = !legacy &&/);
+    expect(listSource).toMatch(/const shadow = !legacy &&/);
+    expect(listSource).toContain('data-rt-trace-legacy');
+    expect(listSource).toContain('data-rt-trace-provenance');
+    const detailSource = functionSource('runtimeTraceDetailHtml', 'renderRuntimeTraces');
+    expect(detailSource).toContain('runtimeTraceProvenanceLine(data)');
+    expect(detailSource).toContain('data-rt-trace-legacy-note');
+    expect(detailSource).toMatch(/if \(!legacy && typeof data\.silenceReason/);
+    for (const key of ['runtime.trace.agent', 'runtime.trace.thread', 'runtime.trace.legacyNote', 'runtime.trace.marker.legacy']) {
+      expect(Object.prototype.hasOwnProperty.call(zh, key)).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(en, key)).toBe(true);
+    }
   });
 
   it('中英文运行时文案完整；旧 capture/raw/token 文案与模型包文案已删除', () => {

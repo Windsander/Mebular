@@ -82,9 +82,51 @@ describe('analyzeQuery negation 内容级解析', () => {
     expect(positive).not.toContain('light');
     expect(positive).toContain('dark');
   });
+
+  it('「除了 X 还有 Y」：X 进 must_not，Y 保持正向', () => {
+    const analysis = analyzeQuery('除了浅色主题还有深色主题');
+    expect(analysis.negatedTerms).toContain('浅色');
+    const positive = analysis.terms.map((entry) => entry.term);
+    expect(positive).toContain('深色');
+    expect(positive).not.toContain('浅色');
+
+    const light = node('01LIGHT2', { content: '用户偏好浅色主题。' });
+    const dark = node('01DARK2', { content: '用户偏好深色主题。' });
+    expect(scoreLexicalCandidates([light, dark], '除了浅色主题还有深色主题')
+      .map((hit) => hit.node.id)).toEqual(['01DARK2']);
+  });
+
+  it('否定数字只进 must_not：正向 exact values 不包含被否定数字', () => {
+    const negatedOnly = analyzeQuery('不要端口 7331');
+    expect(negatedOnly.exactValues).toEqual([]);
+    expect(negatedOnly.terms).toEqual([]);
+    expect(negatedOnly.negatedTerms).toContain('7331');
+    expect(scoreLexicalCandidates([
+      node('01PORT7331', { subject: 'mebular', predicate: 'localPort', object: '7331' }),
+    ], '不要端口 7331')).toEqual([]);
+
+    const corrected = analyzeQuery('端口不是 7331 而是 7332');
+    expect(corrected.negatedTerms).toContain('7331');
+    expect(corrected.exactValues).toContain('7332');
+    expect(corrected.exactValues).not.toContain('7331');
+
+    const hits = scoreLexicalCandidates([
+      node('01PORT7331B', { subject: 'mebular', predicate: 'localPort', object: '7331' }),
+      node('01PORT7332', { subject: 'mebular', predicate: 'localPort', object: '7332' }),
+    ], '端口不是 7331 而是 7332');
+    expect(hits.map((hit) => hit.node.id)).toEqual(['01PORT7332']);
+  });
 });
 
 describe('scoreLexicalCandidates 中文长 query', () => {
+  it('BM25F 使用真实词频：同一词重复多次得分高于只出现一次', () => {
+    const repeated = node('01REPEATED', { content: 'alpha alpha alpha' });
+    const once = node('01ONCE', { content: 'alpha beta gamma' });
+    const hits = scoreLexicalCandidates([once, repeated], 'alpha');
+    expect(hits.map((hit) => hit.node.id)).toEqual(['01REPEATED', '01ONCE']);
+    expect(hits[0]!.score).toBeGreaterThan(hits[1]!.score);
+  });
+
   it('长中文 query 通过 bigram/trigram 命中隔词记录，不再依赖整串子串', () => {
     const relevant = node('01SETTINGS', {
       title: '设置界面',

@@ -110,6 +110,15 @@ export interface LexicalHit {
 export interface LexicalScoreOptions {
   /** 候选上限，缺省 {@link MAX_LEXICAL_CANDIDATES}。 */
   limit?: number;
+  /** 额外后置过滤（ACL/entity/current-valid 等）；在统计 total 前执行。 */
+  accept?: (node: Node) => boolean;
+}
+
+export interface LexicalScoreResult {
+  /** 截断到 limit 的候选。 */
+  hits: LexicalHit[];
+  /** 通过 accept 的完整匹配数（不受 limit 截断影响）。 */
+  totalMatches: number;
 }
 
 interface FieldTokens {
@@ -221,9 +230,17 @@ export function extractExactValues(normalized: string): string[] {
 
 function splitClauses(normalized: string): string[] {
   const pieces: string[] = [];
-  for (const part of normalized.split(CLAUSE_SPLIT_PATTERN)) {
+  // 路径/版本/URL/带点 identifier 里的 `.` 不能当作句号切开。
+  const protectedText = normalized.replace(
+    /[a-z0-9_/:-]+(?:\.[a-z0-9_/:-]+)+/g,
+    (value) => value.replace(/\./g, '\u0001'),
+  );
+  // 「除了 X 还有 Y」「X 以及 Y」没有标点时也要拆成否定子句 + 正向子句，
+  // 否则「还有深色」会被整句丢掉。
+  const expanded = protectedText.replace(/(?:还有|以及|也包括|另外)/g, '，');
+  for (const part of expanded.split(CLAUSE_SPLIT_PATTERN)) {
     for (const clause of part.split(CONTRAST_PATTERN)) {
-      const value = clause.trim();
+      const value = clause.trim().replace(/\u0001/g, '.');
       if (value.length > 0) pieces.push(value);
     }
   }
@@ -277,10 +294,11 @@ function intentOf(normalized: string, exactValues: readonly string[], negated: r
  */
 export function analyzeQuery(raw: string): LexicalQuery {
   const normalized = normalizeLexicalText(raw);
-  const exactValues = extractExactValues(normalized);
   const clauses = splitClauses(normalized);
   const positiveClauses = clauses.filter((clause) => !NEGATION_PATTERN.test(clause));
   const positiveText = (positiveClauses.length > 0 ? positiveClauses.join(' ') : '');
+  // 精确值只从正向子句抽取；否定子句里的数字只进 must_not，不能变成正向 exact term。
+  const exactValues = extractExactValues(positiveText);
   const terms = collectTerms(positiveText);
 
   for (const value of exactValues) {
@@ -310,16 +328,47 @@ export function analyzeQuery(raw: string): LexicalQuery {
   };
 }
 
+function addLatinTermCounts(counts: Map<string, number>, text: string): void {
+  for (const match of text.matchAll(/[a-z0-9][a-z0-9._:/\\+~-]*/g)) {
+    const token = match[0]!.replace(/[._:/\\+~-]+$/g, '');
+    if (token.length < 2) continue;
+    if (/^\d{1,3}$/.test(token)) continue;
+    if (EN_STOPWORDS.has(token)) continue;
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+}
+
+function addCjkTermCounts(counts: Map<string, number>, text: string): void {
+  const add = (term: string, kind: LexicalTermKind): void => {
+    if (kind === 'cjk-bigram' && (ZH_STOPWORDS.has(term) || ZH_STOP_BIGRAMS.has(term))) return;
+    if (kind === 'cjk-trigram' && ZH_STOPWORDS.has(term)) return;
+    if (kind === 'cjk-phrase' && ZH_STOPWORDS.has(term)) return;
+    counts.set(term, (counts.get(term) ?? 0) + 1);
+  };
+  for (const match of text.matchAll(/[\u3400-\u9fff]+/g)) {
+    const run = match[0]!;
+    if (run.length === 1) {
+      counts.set(run, (counts.get(run) ?? 0) + 1);
+      continue;
+    }
+    for (let index = 0; index < run.length - 1; index += 1) {
+      add(run.slice(index, index + 2), 'cjk-bigram');
+    }
+    for (let index = 0; index < run.length - 2; index += 1) {
+      add(run.slice(index, index + 3), 'cjk-trigram');
+    }
+    if (run.length <= 8) add(run, 'cjk-phrase');
+  }
+}
+
+/** 文档侧真实词频（重复词计数）与总 token 数；不能退化成 unique term 数。 */
 function tokenizeField(text: string): FieldTokens {
   const counts = new Map<string, number>();
-  const out = new Map<string, LexicalTerm>();
-  addLatinTerms(out, text);
-  addCjkTerms(out, text);
+  const normalized = text.normalize('NFKC').toLowerCase();
+  addLatinTermCounts(counts, normalized);
+  addCjkTermCounts(counts, normalized);
   let length = 0;
-  for (const term of out.keys()) {
-    counts.set(term, 1);
-    length += 1;
-  }
+  for (const count of counts.values()) length += count;
   return { counts, length };
 }
 
@@ -352,19 +401,35 @@ function fieldWeightedTf(
   return weighted;
 }
 
+function isIdentifierLikeQuery(normalized: string): boolean {
+  return /[/_:=-]/.test(normalized) || /[a-f0-9]{8,}/.test(normalized);
+}
+
+function finalizeLexicalHits(
+  hits: LexicalHit[],
+  limit: number,
+  accept?: (node: Node) => boolean,
+): LexicalScoreResult {
+  const accepted = accept ? hits.filter((hit) => accept(hit.node)) : hits;
+  return {
+    hits: accepted.slice(0, limit),
+    totalMatches: accepted.length,
+  };
+}
+
 /**
- * 在**已按 ACL/type/namespace 过滤后的节点集合**上生成词法候选。
- * 过滤必须在调用方完成；本函数不做权限判断，也不会扩大读取范围。
+ * 在**已按 ACL/type/namespace 过滤后的节点集合**上生成词法候选，并保留
+ * 未截断的完整匹配数。过滤必须在调用方完成；本函数不做权限判断。
  */
-export function scoreLexicalCandidates(
+export function scoreLexicalCandidatesWithTotal(
   nodes: readonly Node[],
   rawQuery: string,
   options: LexicalScoreOptions = {},
-): LexicalHit[] {
+): LexicalScoreResult {
   const limit = Math.max(1, Math.floor(options.limit ?? MAX_LEXICAL_CANDIDATES));
   const analysis = analyzeQuery(rawQuery);
   if (analysis.normalized.length === 0) {
-    return nodes.slice(0, limit).map((node) => ({
+    const all = nodes.map((node): LexicalHit => ({
       node,
       score: 0,
       coverage: 0,
@@ -372,25 +437,25 @@ export function scoreLexicalCandidates(
       exactMatched: false,
       matchedBy: 'lexical',
     }));
+    return finalizeLexicalHits(all, limit, options.accept);
   }
-  if (analysis.terms.length === 0 || nodes.length === 0) return [];
+  if (analysis.terms.length === 0 || nodes.length === 0) return { hits: [], totalMatches: 0 };
 
   const prepared = nodes.map(prepareNode);
 
-  // 完整 normalized query 的精确子串命中优先：唯一 marker（USER-FACT-…、
-  // CROSS-…、OFFLINE-QUEUED-…）不能被共享 token（user/offline/project）稀释，
-  // 也不能让只在 subject:user 出现的近似记录混入删除/归档/隔离断言。
-  const exactRawMatches = analysis.intent.negation
+  // identifier-like query（含 -/_: 或长 hash）才启用完整 query 精确子串优先：
+  // 唯一 marker（USER-FACT-…、CROSS-…、OFFLINE-QUEUED-…）不能被共享 token 稀释；
+  // 普通词 query 继续走 BM25F，避免 exact raw 掩盖词频/覆盖率行为。
+  const exactRawMatches = analysis.intent.negation || !isIdentifierLikeQuery(analysis.normalized)
     ? []
     : prepared.filter((entry) => entry.text.includes(analysis.normalized));
   if (exactRawMatches.length > 0) {
-    return exactRawMatches
+    const all = exactRawMatches
       .sort((left, right) => (
         (right.node.updatedAt ?? 0) - (left.node.updatedAt ?? 0)
         || left.node.id.localeCompare(right.node.id)
       ))
-      .slice(0, limit)
-      .map((entry) => ({
+      .map((entry): LexicalHit => ({
         node: entry.node,
         score: 1,
         coverage: 1,
@@ -398,9 +463,10 @@ export function scoreLexicalCandidates(
         exactMatched: true,
         matchedBy: 'lexical',
       }));
+    return finalizeLexicalHits(all, limit, options.accept);
   }
 
-  // 没有完整 query 精确命中时，才走 bigram/trigram BM25F 宽召回路径。
+  // 没有完整 query 精确命中时走 bigram/trigram + 真实词频 BM25F 宽召回。
   const totals: Record<string, number> = {};
   for (const entry of prepared) {
     for (const field of Object.keys(entry.fields)) {
@@ -469,5 +535,13 @@ export function scoreLexicalCandidates(
     || (right.node.updatedAt ?? 0) - (left.node.updatedAt ?? 0)
     || left.node.id.localeCompare(right.node.id)
   ));
-  return hits.slice(0, limit);
+  return finalizeLexicalHits(hits, limit, options.accept);
+}
+
+export function scoreLexicalCandidates(
+  nodes: readonly Node[],
+  rawQuery: string,
+  options: LexicalScoreOptions = {},
+): LexicalHit[] {
+  return scoreLexicalCandidatesWithTotal(nodes, rawQuery, options).hits;
 }

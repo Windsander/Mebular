@@ -106,6 +106,28 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     await app.shutdown();
   });
 
+  it('分页正确：>200 匹配时 totalMatches 不被候选截断，offset>=200 仍能取到结果', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    for (let index = 0; index < 230; index += 1) {
+      await app.graph.createNode('fact', {
+        subject: 'pagination',
+        predicate: 'marker',
+        object: `pagination marker ${index}`,
+      });
+    }
+
+    const firstPage = await service.query({ query: 'pagination marker', limit: 10, offset: 0 });
+    expect(firstPage.totalMatches).toBe(230);
+    expect(firstPage.memories).toHaveLength(10);
+
+    const latePage = await service.query({ query: 'pagination marker', limit: 10, offset: 200 });
+    expect(latePage.totalMatches).toBe(230);
+    expect(latePage.memories).toHaveLength(10);
+
+    await app.shutdown();
+  });
+
   it('RRF：词法与向量共同命中的候选置顶，重复查询顺序确定', async () => {
     const app = await makeApp();
     const index = new FakeVectorIndex();

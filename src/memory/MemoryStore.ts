@@ -10,7 +10,7 @@ import type { NamespaceFilter } from '../core/namespace.js';
 import { ValidationError } from '../errors.js';
 import { isInternalNode } from './visibility.js';
 import type { VectorIndex } from './VectorIndex.js';
-import { scoreLexicalCandidates, type LexicalHit } from './lexical.js';
+import { scoreLexicalCandidatesWithTotal, type LexicalHit } from './lexical.js';
 import {
   ENTITY_TYPES,
   EPISODE_TYPES,
@@ -379,7 +379,20 @@ export class MemoryStore {
   async searchScored(
     keyword: string,
     filter: MemoryListFilter & { types?: string[] } = {},
+    options: { limit?: number; accept?: (node: Node) => boolean } = {},
   ): Promise<LexicalHit[]> {
+    return (await this.searchScoredWithTotal(keyword, filter, options)).hits;
+  }
+
+  /**
+   * 词法检索并返回**完整匹配数**；totalMatches 不受候选 limit 截断影响，
+   * 供 MemoryService 正确计算分页总数。
+   */
+  async searchScoredWithTotal(
+    keyword: string,
+    filter: MemoryListFilter & { types?: string[] } = {},
+    options: { limit?: number; accept?: (node: Node) => boolean } = {},
+  ): Promise<{ hits: LexicalHit[]; totalMatches: number }> {
     const types = filter.types ?? ['entity', 'fact', 'episode', 'skill', 'meta'];
     const seen = new Set<string>();
     const nodes: Node[] = [];
@@ -390,7 +403,7 @@ export class MemoryStore {
         nodes.push(node);
       }
     }
-    return scoreLexicalCandidates(nodes, keyword);
+    return scoreLexicalCandidatesWithTotal(nodes, keyword, options);
   }
 
   /**
@@ -425,8 +438,10 @@ export class MemoryStore {
     }
     await this.ensureVectorIndex();
     const indexed = typeof this.vectorIndex.size === 'number' ? this.vectorIndex.size : undefined;
+    // 有 ACL/type 过滤时必须完整扫描索引，不能拿前 1000 个再过滤：否则域外
+    // 高相似命中会把授权域结果挤空。未知 size 时用安全上限要求底层全量返回。
     const requestK = options.filter
-      ? Math.min(1000, Math.max(k, indexed ?? k * 5))
+      ? Math.max(k, indexed ?? Number.MAX_SAFE_INTEGER)
       : k;
     const hits = await this.vectorIndex.query(text, requestK);
     const results: Array<{ node: Node; score: number }> = [];

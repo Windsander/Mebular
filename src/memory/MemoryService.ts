@@ -524,25 +524,35 @@ export class MemoryService {
     const includeArchived = query.includeArchived === true;
     const namespace = query.domains ?? query.filters?.namespace;
 
+    let totalMatchesHint: number | null = null;
     let nodes: Array<{ node: Node; relevance?: number }>;
 
     if (query.query) {
       const requested = query.limit ?? 10;
       const requestedOffset = query.offset ?? 0;
-      // 语义过滤可能剔除部分向量命中；适度多取，最终分页仍统一在本方法执行。
-      const fetchLimit = Math.min(200, Math.max(requested + requestedOffset, requested * 4));
+      // 候选窗口必须覆盖 offset+limit，否则 offset>=200 时会拿截断数组分页。
+      const windowSize = Math.max(requested + requestedOffset, requested * 4);
+      const now = Date.now();
+      const accept = (node: Node): boolean => (
+        this.passFilters(node, query)
+        && matchesMemoryTypes(node, query.types)
+        // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
+        && (query.includeHistory === true || isCurrentlyValidFact(node, now))
+      );
 
       // 词法与向量是独立的读路径信号：任一失败都只降级该信号，不向上抛错。
       let lexicalHits: LexicalHit[] = [];
       try {
-        lexicalHits = await this.memory.searchScored(query.query, {
+        const lexical = await this.memory.searchScoredWithTotal(query.query, {
           types: candidateTypes,
           namespace,
           includeArchived,
           ...(query.filters?.tags !== undefined ? { tags: query.filters.tags } : {}),
           ...(query.filters?.createdAfter !== undefined ? { createdAfter: query.filters.createdAfter } : {}),
           ...(query.filters?.createdBefore !== undefined ? { createdBefore: query.filters.createdBefore } : {}),
-        });
+        }, { limit: windowSize, accept });
+        lexicalHits = lexical.hits;
+        totalMatchesHint = lexical.totalMatches;
       } catch {
         lexicalHits = [];
       }
@@ -550,7 +560,7 @@ export class MemoryService {
       let vectorHits: Array<{ node: Node; score: number }> = [];
       if (this.memory.hasVectorIndex()) {
         try {
-          vectorHits = await this.memory.vectorQuery(query.query, fetchLimit, {
+          vectorHits = await this.memory.vectorQuery(query.query, windowSize, {
             includeArchived,
             // ACL/type/namespace 在候选进入结果集前生效，避免域外命中挤占有限域预算。
             filter: (node) => candidateTypes.includes(node.type)
@@ -559,6 +569,7 @@ export class MemoryService {
               && (query.filters?.createdAfter === undefined || node.createdAt >= query.filters.createdAfter)
               && (query.filters?.createdBefore === undefined || node.createdAt <= query.filters.createdBefore),
           });
+          totalMatchesHint = Math.max(totalMatchesHint ?? 0, vectorHits.length);
         } catch {
           vectorHits = [];
         }
@@ -572,13 +583,16 @@ export class MemoryService {
             { name: 'vector', items: vectorHits },
           ],
           (entry) => entry.node.id,
-          { limit: Math.max(fetchLimit, 200) },
+          { limit: Math.max(windowSize, 200) },
         );
         const best = fused[0]?.score ?? 1;
         nodes = fused.map((entry) => ({
           node: entry.item.node,
           relevance: Number((entry.score / best).toFixed(4)),
         }));
+        const lexicalIds = new Set(lexicalHits.map((hit) => hit.node.id));
+        const vectorOnly = vectorHits.filter((hit) => !lexicalIds.has(hit.node.id)).length;
+        totalMatchesHint = Math.max(totalMatchesHint ?? 0, lexicalHits.length + vectorOnly);
       } else if (lexicalHits.length > 0) {
         nodes = lexicalHits.map((hit) => ({ node: hit.node }));
       } else if (vectorHits.length > 0) {
@@ -606,7 +620,9 @@ export class MemoryService {
       // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
       && (query.includeHistory === true || isCurrentlyValidFact(node, Date.now())));
 
-    const totalMatches = filtered.length;
+    const totalMatches = query.query
+      ? Math.max(filtered.length, totalMatchesHint ?? 0)
+      : filtered.length;
     const offset = query.offset ?? 0;
     const limited = query.limit !== undefined
       ? filtered.slice(offset, offset + query.limit)

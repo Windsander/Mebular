@@ -1,7 +1,45 @@
 // 设置 · 常用最终行结构：重启与向导都有独立入口，更多只承担取消常驻。
 
 import { describe, expect, it } from '@jest/globals';
-import { restartRowHtml, serviceRowHtml, wizardRowHtml } from '../../packages/console/assistants.js';
+import {
+  restartRowHtml,
+  serviceRowHtml,
+  statusPillHtml,
+  wizardRowHtml,
+} from '../../packages/console/assistants.js';
+
+describe('首屏 · 守护状态条（daemon 与常驻 service 分开）', () => {
+  const base = { devices: [], memoryCount: 3 };
+
+  it('App-managed daemon 运行、常驻服务未安装：显示运行中，不显示未运行', () => {
+    const html = statusPillHtml({ ...base, service: { registered: false, running: false }, daemonRunning: true });
+    expect(html).toContain('运行中 · 临时 / 常驻服务未安装');
+    expect(html).not.toContain('<b>未运行</b>');
+  });
+
+  it('daemon 运行、常驻服务已安装但未运行：说明常驻服务未运行', () => {
+    const html = statusPillHtml({ ...base, service: { registered: true, running: false }, daemonRunning: true });
+    expect(html).toContain('运行中 · 临时 / 常驻服务未运行');
+    expect(html).not.toContain('<b>未运行</b>');
+  });
+
+  it('daemon 与常驻服务都运行：显示常驻', () => {
+    const html = statusPillHtml({ ...base, service: { registered: true, running: true }, daemonRunning: true });
+    expect(html).toContain('运行中 · 常驻');
+  });
+
+  it('daemon 与常驻服务都未运行：才显示未运行', () => {
+    const html = statusPillHtml({ ...base, service: { registered: true, running: false }, daemonRunning: false });
+    expect(html).toContain('<b>未运行</b>');
+  });
+
+  it('旧调用方只给 service 时保持原有语义（运行中临时 / 未运行）', () => {
+    expect(statusPillHtml({ ...base, service: { registered: false, running: true } }))
+      .toContain('运行中 · 临时 / 常驻服务未安装');
+    expect(statusPillHtml({ ...base, service: { registered: false, running: false } }))
+      .toContain('<b>未运行</b>');
+  });
+});
 
 describe('设置 · 本机运行行', () => {
   it('临时运行：保留安装与独立重启，不渲染无动作的更多菜单', () => {

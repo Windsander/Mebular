@@ -675,6 +675,13 @@ describe('MCP admin · Memory Runtime sidecar 只读代理', () => {
     expect(legacy.decision).toBeNull();
     expect(legacy.applied).toBeNull();
     expect(legacy.outcome).toBeNull();
+    // provenance：agent/thread 必须透出；旧 trace 必须显式标 legacy（不是当前策略沉默）。
+    expect(legacy.agentId).toBe('opencode');
+    expect(legacy.threadId).toBe('th_policy');
+    expect(legacy.legacy).toBe(true);
+    expect(defer.legacy).toBe(false);
+    expect(legacy.silenceReason).toBeNull();
+    expect(legacy).not.toHaveProperty('rawContent');
 
     const detailResponse = await fetch(`${base}/admin/api/memory-runtime/traces/tr_shadow`);
     expect(detailResponse.status).toBe(200);

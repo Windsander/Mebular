@@ -1,0 +1,116 @@
+{
+  "status": "blocked",
+  "kind": "official-phys",
+  "startedAt": "2026-12-02T07:31:31.703Z",
+  "finishedAt": "2026-12-02T07:31:32.743Z",
+  "officialRepo": {
+    "path": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/MemoryArena",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+  },
+  "python": {
+    "python": "3.9.6",
+    "python_executable": "/Library/Developer/CommandLineTools/usr/bin/python3",
+    "platform": "macOS-15.7.9-x86_64-i386-64bit",
+    "modules": {
+      "aiohttp": false,
+      "datasets": false,
+      "dotenv": false,
+      "fastapi": false,
+      "numpy": true,
+      "openai": false,
+      "pydantic": false,
+      "rank_bm25": false,
+      "requests": true,
+      "tiktoken": false,
+      "uvicorn": false
+    },
+    "all_modules_present": false
+  },
+  "contract": {
+    "exitCode": 0,
+    "stderr": "/Users/sobertli/Library/Python/3.9/lib/python/site-packages/urllib3/__init__.py:35: NotOpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+, currently the 'ssl' module is compiled with 'LibreSSL 2.8.3'. See: https://github.com/urllib3/urllib3/issues/3020\n  warnings.warn(\n",
+    "result": {
+      "status": "ok",
+      "client": "official MemoryArena memory/client.py",
+      "memory_system": "mebular",
+      "initialize": "ok",
+      "add": [
+        {
+          "status": "ok",
+          "user_id": "official-contract-mx5t4tx4",
+          "response": {
+            "stored": 1,
+            "record_ids": [
+              "01M8TTMWM81PY2KXE6ER87AT1T"
+            ]
+          }
+        },
+        {
+          "status": "ok",
+          "user_id": "official-contract-mx5t4tx4",
+          "response": {
+            "stored": 1,
+            "record_ids": [
+              "01M8TTMWMFR1QJJ9QXCFZGWGQ3"
+            ]
+          }
+        }
+      ],
+      "prompt": "<memory_context>\n<memory type=\"episode\">Bob lives in Boston and his favorite color is teal.</memory>\n<memory type=\"episode\">Alice lives in Santa Clara and prefers the metric system.</memory>\n</memory_context>\nUser: where does Bob live?",
+      "assertions": {
+        "has_memory_context_open": true,
+        "has_memory_context_close": true,
+        "recalls_boston": true,
+        "keeps_user_question": true
+      }
+    }
+  },
+  "blockers": [
+    {
+      "code": "python_too_old",
+      "message": "Official formal-reasoning env targets Python 3.10; found 3.9.6"
+    },
+    {
+      "code": "python_modules_missing",
+      "message": "Missing Python modules: aiohttp, datasets, dotenv, fastapi, openai, pydantic, rank_bm25, tiktoken, uvicorn"
+    },
+    {
+      "code": "model_credentials_missing",
+      "message": "OPENAI_API_KEY (agent + official judge) is not set"
+    }
+  ],
+  "fullPhys": null,
+  "evidenceDir": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/feat-038-memoryarena-adapter/docs/quality/0.3.8-memoryarena/official-phys-smoke",
+  "checks": [
+    {
+      "name": "official MemoryArena repo available",
+      "ok": true,
+      "detail": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+    },
+    {
+      "name": "adapter ready",
+      "ok": true,
+      "detail": "http://127.0.0.1:60241"
+    },
+    {
+      "name": "official server-availability probe (/openapi.json)",
+      "ok": true,
+      "detail": "3.1.0"
+    },
+    {
+      "name": "official MemoryClient contract exits 0",
+      "ok": true,
+      "detail": 0
+    },
+    {
+      "name": "official MemoryClient initialize/add/wrap passed",
+      "ok": true,
+      "detail": {
+        "has_memory_context_open": true,
+        "has_memory_context_close": true,
+        "recalls_boston": true,
+        "keeps_user_question": true
+      }
+    }
+  ]
+}

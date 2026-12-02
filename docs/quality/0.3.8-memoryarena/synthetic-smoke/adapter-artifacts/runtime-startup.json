@@ -1,0 +1,24 @@
+{
+  "runId": "synthetic-mx5t4tes",
+  "runtime": {
+    "pid": 52622,
+    "serverInfo": {
+      "name": "mebular",
+      "version": "0.3.7"
+    },
+    "protocolVersion": "2024-11-05",
+    "status": {
+      "deviceId": "memoryarena-synthetic-mx5t4tes",
+      "running": false,
+      "semantic": false,
+      "nodeCount": 0,
+      "pendingEventCount": 0
+    }
+  },
+  "isolation": {
+    "networkEnabled": false,
+    "syncAutoSync": false,
+    "semanticEnabled": false,
+    "storage": "per-run runtime home"
+  }
+}

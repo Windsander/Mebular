@@ -29,6 +29,7 @@ export {
   normalizeEntityKey,
   type GraphExpandedHit,
   type GraphExpansionOptions,
+  type GraphExpansionResult,
   type GraphExpansionSeed,
   type GraphSeedSource,
 } from './graphRetrieval.js';

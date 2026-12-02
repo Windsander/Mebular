@@ -502,6 +502,38 @@ describe('POST /query', () => {
     expect(invalid.status).toBe(400);
     expect(invalid.body.error.code).toBe('invalid_agent_id');
   });
+
+  it('图扩展预算截断：hasMore 保持 true 并显式返回 truncated', async () => {
+    const entity = await createNode('entity', {
+      entityType: 'concept',
+      name: 'Trunc Hub',
+      properties: { aliases: ['trunc-hub'] },
+    }, 'default');
+    const seedFact = await createNode('fact', {
+      subject: 'trunc-hub',
+      predicate: 'status',
+      object: 'truncateprobe alpha',
+    }, 'default');
+    await app.graph.createEdge(seedFact.id, entity.id, 'related_to');
+    for (let index = 0; index < 260; index += 1) {
+      const neighbor = await createNode('fact', {
+        subject: 'trunc-hub',
+        predicate: 'spoke',
+        object: `bulk ${index}`,
+      }, 'default');
+      await app.graph.createEdge(neighbor.id, entity.id, 'related_to');
+    }
+
+    const res = await post('/internal/memory/v1/query', {
+      actor,
+      query: 'truncateprobe',
+      limit: 200,
+    }, { token });
+    expect(res.status).toBe(200);
+    expect(res.body.data.truncated).toBe(true);
+    expect(res.body.data.hasMore).toBe(true);
+    expect(res.body.data.total).toBeLessThan(261);
+  });
 });
 
 describe('POST /search', () => {

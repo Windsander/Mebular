@@ -535,6 +535,7 @@ export class MemoryService {
     const namespace = query.domains ?? query.filters?.namespace;
 
     let totalMatchesHint: number | null = null;
+    let graphTruncated = false;
     let nodes: Array<{ node: Node; relevance?: number; provenance?: RetrievalProvenance }>;
 
     if (query.query) {
@@ -646,7 +647,7 @@ export class MemoryService {
             ...(namespace !== undefined ? { namespace } : {}),
           });
           const negatedTerms = analyzeQuery(query.query).negatedTerms;
-          graphHits = await expandGraphCandidates({
+          const graph = await expandGraphCandidates({
             seeds,
             entities,
             graph: this.mebular.graph,
@@ -654,6 +655,8 @@ export class MemoryService {
             negatedTerms,
             ...(namespace !== undefined ? { namespace } : {}),
           });
+          graphHits = graph.hits;
+          graphTruncated = graph.truncated;
         }
       } catch {
         graphHits = [];
@@ -747,6 +750,7 @@ export class MemoryService {
       memories: limited.map(({ node, relevance, provenance }) => toMemory(node, relevance, provenance)),
       queryTimeMs: Date.now() - startedAt,
       totalMatches,
+      ...(graphTruncated ? { truncated: true } : {}),
     };
   }
 
@@ -788,13 +792,14 @@ export class MemoryService {
 
     // 与 query 相同的图扩展：直接命中 → 派生实体 → 一跳白名单邻居。失败降级为空。
     let expanded: Node[] = [];
+    let graphTruncated = false;
     try {
       if (direct.length > 0) {
         const entities = await this.memory.listByType('entity', {
           includeArchived,
           ...(namespace !== undefined ? { namespace } : {}),
         });
-        const graphHits = await expandGraphCandidates({
+        const graph = await expandGraphCandidates({
           seeds: direct.map((node, rank) => ({ node, source: 'lexical' as const, rank })),
           entities,
           graph: this.mebular.graph,
@@ -802,6 +807,8 @@ export class MemoryService {
           negatedTerms: analyzeQuery(query.query).negatedTerms,
           ...(namespace !== undefined ? { namespace } : {}),
         });
+        graphTruncated = graph.truncated;
+        const graphHits = graph.hits;
         const directIds = new Set(direct.map((node) => node.id));
         for (const hit of graphHits) {
           if (directIds.has(hit.node.id)) continue;
@@ -858,6 +865,7 @@ export class MemoryService {
       memories: limited.map((node) => toMemory(node, undefined, provenance.get(node.id))),
       relations,
       queryTimeMs: Date.now() - startedAt,
+      ...(graphTruncated ? { truncated: true } : {}),
     };
   }
 

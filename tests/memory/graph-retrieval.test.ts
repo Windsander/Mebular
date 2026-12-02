@@ -9,6 +9,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import {
+  MAX_GRAPH_EDGES_PER_ENTITY,
   derivedEntityKeys,
   entityAliasKeys,
   nodeContainsNegatedTerm,
@@ -393,7 +394,38 @@ describe('MemoryService 图感知召回', () => {
     expect(ids).toEqual(second.memories.map((memory) => memory.id));
     expect(first.memories).toHaveLength(1 + NEIGHBORS);
     expect(first.totalMatches).toBe(1 + NEIGHBORS);
+    expect(first.truncated).toBeFalsy();
     expect(ids).not.toContain(deepFact!.id);
+
+    await app.shutdown();
+  });
+
+  it('>256 邻居触发显式 truncated：total 不是完整总数', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      relatedTo: [entity.id],
+    }]);
+    const NEIGHBORS = 260;
+    for (let index = 0; index < NEIGHBORS; index += 1) {
+      const neighbor = await app.graph.createNode('fact', {
+        subject: 'acme-corp',
+        predicate: 'spoke',
+        object: `bulk ${index}`,
+      });
+      await app.graph.createEdge(neighbor.id, entity.id, 'related_to');
+    }
+
+    const response = await service.query({ query: 'alpha needle', limit: 500 });
+    expect(response.truncated).toBe(true);
+    expect(response.totalMatches).toBeLessThan(1 + NEIGHBORS);
+    expect(response.totalMatches).toBeLessThanOrEqual(MAX_GRAPH_EDGES_PER_ENTITY);
+    expect(response.memories).toHaveLength(response.totalMatches);
+    expect(response.memories[0]?.id).toBe(seed!.id);
 
     await app.shutdown();
   });

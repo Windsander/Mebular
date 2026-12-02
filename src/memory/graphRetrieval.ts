@@ -90,6 +90,15 @@ export interface GraphExpandedHit {
   reasons: string[];
 }
 
+export interface GraphExpansionResult {
+  hits: GraphExpandedHit[];
+  /**
+   * 是否因种子/实体/边/候选预算而没有扫描完整图。
+   * true 时调用方不得把 `totalMatches` 当作完整总数。
+   */
+  truncated: boolean;
+}
+
 /** 实体键归一化：NFKC、小写、压缩空白、去掉首尾引号/括号/标点。 */
 export function normalizeEntityKey(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -221,16 +230,23 @@ function buildEntityIndex(entities: readonly Node[]): Map<string, Node[]> {
   return index;
 }
 
-function dedupeSeeds(seeds: readonly GraphExpansionSeed[]): GraphExpansionSeed[] {
+function dedupeSeeds(seeds: readonly GraphExpansionSeed[]): {
+  seeds: GraphExpansionSeed[];
+  truncated: boolean;
+} {
   const seen = new Set<string>();
   const out: GraphExpansionSeed[] = [];
+  let truncated = false;
   for (const seed of seeds) {
     if (seen.has(seed.node.id)) continue;
+    if (out.length >= MAX_GRAPH_SEEDS) {
+      truncated = true;
+      break;
+    }
     seen.add(seed.node.id);
     out.push(seed);
-    if (out.length >= MAX_GRAPH_SEEDS) break;
   }
-  return out;
+  return { seeds: out, truncated };
 }
 
 function compareEdges(left: Edge, right: Edge): number {
@@ -258,13 +274,16 @@ function expansionReason(
  */
 export async function expandGraphCandidates(
   options: GraphExpansionOptions,
-): Promise<GraphExpandedHit[]> {
-  const seeds = dedupeSeeds(options.seeds);
-  if (seeds.length === 0 || options.entities.length === 0) return [];
+): Promise<GraphExpansionResult> {
+  const deduped = dedupeSeeds(options.seeds);
+  let truncated = deduped.truncated;
+  const seeds = deduped.seeds;
+  if (seeds.length === 0 || options.entities.length === 0) return { hits: [], truncated };
 
   const entityIndex = buildEntityIndex(options.entities);
   const matchedEntities: Array<{ entity: Node; seed: GraphExpansionSeed; key: string; field: string }> = [];
   const seenEntityIds = new Set<string>();
+  let entityOverflow = false;
 
   for (const seed of seeds) {
     const derived = derivedEntityKeys(seed.node);
@@ -273,15 +292,19 @@ export async function expandGraphCandidates(
         if (seenEntityIds.has(entity.id)) continue;
         if (entity.deletedAt) continue;
         if (!matchesNamespace(entity.namespace, options.namespace)) continue;
+        if (matchedEntities.length >= MAX_GRAPH_ENTITIES) {
+          entityOverflow = true;
+          break;
+        }
         seenEntityIds.add(entity.id);
         matchedEntities.push({ entity, seed, key, field });
-        if (matchedEntities.length >= MAX_GRAPH_ENTITIES) break;
       }
-      if (matchedEntities.length >= MAX_GRAPH_ENTITIES) break;
+      if (entityOverflow) break;
     }
-    if (matchedEntities.length >= MAX_GRAPH_ENTITIES) break;
+    if (entityOverflow) break;
   }
-  if (matchedEntities.length === 0) return [];
+  if (entityOverflow) truncated = true;
+  if (matchedEntities.length === 0) return { hits: [], truncated };
 
   const seedIds = new Set(seeds.map((seed) => seed.node.id));
   const candidates: GraphExpandedHit[] = [];
@@ -289,7 +312,11 @@ export async function expandGraphCandidates(
   let scannedEdges = 0;
 
   for (const { entity, seed, key, field } of matchedEntities) {
-    if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) break;
+    if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) {
+      // 还有实体没处理：预算截断了扩展。
+      truncated = true;
+      break;
+    }
 
     // 先取完整边集合并做白名单/删除/namespace 过滤，再计入边预算。
     // 不能先 `limit 48` 截断：storage 顺序里的 conflicts/删除边会挤掉合法
@@ -308,15 +335,19 @@ export async function expandGraphCandidates(
       }),
     ]);
 
-    const validEdges = [...outgoing, ...incoming]
+    const allValidEdges = [...outgoing, ...incoming]
       .filter((edge) => !edge.deletedAt)
       .filter((edge) => RELATION_PRIORITY.has(edge.relation))
       .filter((edge) => matchesNamespace(edge.namespace, options.namespace))
-      .sort(compareEdges)
-      .slice(0, MAX_GRAPH_EDGES_PER_ENTITY);
+      .sort(compareEdges);
+    if (allValidEdges.length > MAX_GRAPH_EDGES_PER_ENTITY) truncated = true;
+    const validEdges = allValidEdges.slice(0, MAX_GRAPH_EDGES_PER_ENTITY);
 
     for (const edge of validEdges) {
-      if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) break;
+      if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) {
+        truncated = true;
+        break;
+      }
       scannedEdges += 1;
 
       const neighborId = edge.source === entity.id ? edge.target : edge.source;
@@ -349,10 +380,11 @@ export async function expandGraphCandidates(
     }
   }
 
-  // 边扫描预算已约束总数；这里只做防御性截断（正常不会触发）。
-  return candidates
+  if (candidates.length > MAX_GRAPH_CANDIDATES) truncated = true;
+  const hits = candidates
     .sort((left, right) => (
       left.graphRank - right.graphRank || left.node.id.localeCompare(right.node.id)
     ))
     .slice(0, MAX_GRAPH_CANDIDATES);
+  return { hits, truncated };
 }

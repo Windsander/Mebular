@@ -4971,12 +4971,15 @@ export function createMemoryCapabilityHandler({
           detailAvailability,
         }));
         const total = typeof result?.totalMatches === 'number' ? result.totalMatches : records.length;
+        const truncated = result?.truncated === true;
         return sendOk({
           records,
           total,
           offset,
           limit,
-          hasMore: offset + records.length < total,
+          // 图扩展预算截断时 total 不是完整总数：必须继续报告 hasMore。
+          hasMore: offset + records.length < total || truncated,
+          ...(truncated ? { truncated: true } : {}),
           tookMs: typeof result?.queryTimeMs === 'number' ? result.queryTimeMs : 0,
           usedDomains: resolved.domains,
         }, resolved.warnings);
@@ -5048,6 +5051,7 @@ export function createMemoryCapabilityHandler({
           records,
           relations,
           total: records.length,
+          ...(result?.truncated === true ? { truncated: true } : {}),
           tookMs: typeof result?.queryTimeMs === 'number' ? result.queryTimeMs : 0,
           usedDomains: resolved.domains,
         }, resolved.warnings);

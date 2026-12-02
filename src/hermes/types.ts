@@ -156,6 +156,11 @@ export interface RetrievalResult {
   memories: Memory[];
   queryTimeMs: number;
   totalMatches: number;
+  /**
+   * 图扩展预算被截断时为 true：`totalMatches` 只是预算内可见数，
+   * 不代表完整匹配总数；分页 `hasMore` 必须继续为 true。
+   */
+  truncated?: boolean;
 }
 
 // ---------- 用户画像 ----------
@@ -236,6 +241,8 @@ export interface SearchResult {
   memories: Memory[];
   relations: Relation[];
   queryTimeMs: number;
+  /** 图扩展预算被截断时为 true；结果不是完整候选集。 */
+  truncated?: boolean;
 }
 
 // ---------- 会话历史 ----------

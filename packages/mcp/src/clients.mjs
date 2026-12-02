@@ -449,10 +449,18 @@ export function builtinAssistants(options = {}) {
       probe: {
         signals: [
           { kind: 'config-path', paths: [opencodePath] },
-          { kind: 'cli', command: 'opencode --version', timeoutMs: 1500 },
+          { kind: 'cli', command: 'opencode --version', timeoutMs: 1500, version: true },
           { kind: 'app-bundle', paths: ['/Applications/OpenChamber.app'] },
           { kind: 'process', pattern: 'opencode serve --service' },
         ],
+      },
+      // OpenChamber 复用 OpenCode 插件 → 同一 host 版本门。
+      compatibility: {
+        minVersion: MIN_OPENCODE_VERSION,
+        actionHint: 'upgrade_opencode',
+        reason: 'opencode_version_unsupported',
+        unknownActionHint: 'verify_host_version',
+        unknownReason: 'opencode_version_unknown',
       },
       writer: { strategy: 'merge-key', command: null, backup: 'byte-level', atomic: true },
       verify: { cli: { command: 'opencode mcp list', expect: 'mebular', timeoutMs: 4000 }, configReadback: true },
@@ -510,9 +518,17 @@ export function builtinAssistants(options = {}) {
       probe: {
         signals: [
           { kind: 'config-path', paths: [opencodePath] },
-          { kind: 'cli', command: 'opencode --version', timeoutMs: 1500 },
+          { kind: 'cli', command: 'opencode --version', timeoutMs: 1500, version: true },
           { kind: 'dir', paths: [join(userHome, '.config', 'opencode')] },
         ],
+      },
+      // `@mebular/opencode-plugin` 的启动门：宿主 < 2.2.0 时插件 disabled（自动记忆不可用）。
+      compatibility: {
+        minVersion: MIN_OPENCODE_VERSION,
+        actionHint: 'upgrade_opencode',
+        reason: 'opencode_version_unsupported',
+        unknownActionHint: 'verify_host_version',
+        unknownReason: 'opencode_version_unknown',
       },
       writer: { strategy: 'merge-key', command: null, backup: 'byte-level', atomic: true },
       verify: { cli: { command: 'opencode mcp list', expect: 'mebular', timeoutMs: 4000 }, configReadback: true },
@@ -1167,6 +1183,62 @@ export function landingState(assistant, options = {}) {
 
 export const DEFAULT_CLI_TIMEOUT_MS = 1500;
 
+/**
+ * OpenCode 插件启动门（与 `@mebular/opencode-plugin` 的 `MIN_OPENCODE_VERSION` 保持一致）。
+ * 这是 host 兼容性下限：低版本宿主无法加载插件，自动记忆在运行时是关闭的。测试里用
+ * `tests/mcp/clients.test.mjs` 的 drift guard 断言两处常量相等。
+ */
+export const MIN_OPENCODE_VERSION = '2.2.0';
+
+/** 从 `opencode --version` 之类的输出里取第一个 semver（容忍前缀/后缀）。 */
+export function parseHostVersion(value) {
+  if (typeof value !== 'string') return null;
+  const match = /(?:^|[^\d])(\d+)\.(\d+)\.(\d+)(?:[^\d]|$)/.exec(value);
+  return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
+}
+
+/** 数值段比较（只用于本文件的 host 门；不含 prerelease 语义）。 */
+export function compareHostVersion(left, right) {
+  const a = parseHostVersion(left);
+  const b = parseHostVersion(right);
+  if (!a || !b) return null;
+  const av = a.split('.').map(Number);
+  const bv = b.split('.').map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    if (av[index] !== bv[index]) return av[index] < bv[index] ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * 由 descriptor 的 `compatibility` + 版本探针结果计算 host 兼容性。
+ * 版本未知时 `supported=null`（fail-open：不凭猜测禁用，保持原有状态）；
+ * 版本已知且低于下限时 `supported=false`（fail-closed：绝不投影成「已接入」）。
+ */
+export function evaluateHostCompatibility(assistant, signals) {
+  const spec = assistant?.compatibility;
+  if (!spec || typeof spec.minVersion !== 'string') return null;
+  const hostVersion = (signals ?? [])
+    .map((signal) => signal?.version)
+    .find((version) => typeof version === 'string' && version.length > 0) ?? null;
+  const compared = hostVersion === null ? null : compareHostVersion(hostVersion, spec.minVersion);
+  const supported = compared === null ? null : compared >= 0;
+  return {
+    supported,
+    hostVersion,
+    requiredVersion: spec.minVersion,
+    automaticMemory: supported === true ? true : supported === false ? false : null,
+    ...(supported === false
+      ? { actionHint: spec.actionHint ?? 'upgrade_host', reason: spec.reason ?? null }
+      : supported === null
+        ? {
+            actionHint: spec.unknownActionHint ?? 'verify_host_version',
+            reason: spec.unknownReason ?? 'host_version_unknown',
+          }
+        : {}),
+  };
+}
+
 function defaultRun(command, timeoutMs, options = {}) {
   const res = spawnSync(command, { shell: true, encoding: 'utf-8', timeout: timeoutMs, env: spawnEnv(options) });
   return { ok: res.status === 0, code: res.status ?? 1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
@@ -1216,7 +1288,16 @@ export function probeSignal(signal, options = {}) {
     }
     if (signal.kind === 'cli') {
       const r = run(signal.command, signal.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS, options);
-      return { kind: signal.kind, source, hit: r.ok === true, detail: `rc=${r.code}` };
+      const version = signal.version === true
+        ? (parseHostVersion(String(r.stdout ?? '')) ?? parseHostVersion(String(r.stderr ?? '')))
+        : null;
+      return {
+        kind: signal.kind,
+        source,
+        hit: r.ok === true,
+        detail: version ? `版本：${version}` : `rc=${r.code}`,
+        ...(signal.version === true ? { version } : {}),
+      };
     }
     if (signal.kind === 'process') {
       const list = options.processList ?? (() => defaultProcessList(options));
@@ -1252,16 +1333,31 @@ export async function probeSignalAsync(signal, options = {}) {
       // （本机 hermes --version ≈763ms），`refresh` 只重算**列表/落面**，不必重复 spawn 版本探测。
       // 注：注入的 `run`/`runAsync`（测试）不缓存，保证替身语义确定。
       const injected = options.runAsync !== undefined || options.run !== undefined;
-      const cacheKey = `${signal.command}::${signal.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS}`;
+      const cacheKey = `${signal.command}::${signal.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS}::${signal.version === true ? 'version' : 'plain'}`;
       if (!injected && options.refreshProbes !== true) {
         const cachedCli = cliProbeCache.get(cacheKey);
         if (cachedCli && Date.now() - cachedCli.at < PROBE_CACHE_TTL_MS) {
-          return { kind: signal.kind, source, hit: cachedCli.hit, detail: `rc=${cachedCli.code}` };
+          return {
+            kind: signal.kind,
+            source,
+            hit: cachedCli.hit,
+            detail: cachedCli.version ? `版本：${cachedCli.version}` : `rc=${cachedCli.code}`,
+            ...(signal.version === true ? { version: cachedCli.version ?? null } : {}),
+          };
         }
       }
       const r = await runAsync(signal.command, signal.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS, options);
-      if (!injected) cliProbeCache.set(cacheKey, { at: Date.now(), hit: r.ok === true, code: r.code });
-      return { kind: signal.kind, source, hit: r.ok === true, detail: `rc=${r.code}` };
+      const version = signal.version === true
+        ? (parseHostVersion(String(r.stdout ?? '')) ?? parseHostVersion(String(r.stderr ?? '')))
+        : null;
+      if (!injected) cliProbeCache.set(cacheKey, { at: Date.now(), hit: r.ok === true, code: r.code, version });
+      return {
+        kind: signal.kind,
+        source,
+        hit: r.ok === true,
+        detail: version ? `版本：${version}` : `rc=${r.code}`,
+        ...(signal.version === true ? { version } : {}),
+      };
     }
     if (signal.kind === 'process') {
       const out = String((await listAsync()) ?? '');
@@ -1310,7 +1406,16 @@ function buildStateItem(assistant, signals, landing, options = {}) {
   else if (staleStdio) state = 'stale';    // 已写入但过时（stdio）→ 升级直连
   else if (!anyHit) state = anyError ? 'detect-failed' : 'not-installed';
   else state = 'not-connected';
-  const STATE_LABEL = { 'not-installed': '未安装', 'not-connected': '未接入', connected: '已接入 ✓', manual: '需手动', 'detect-failed': '检测失败', stale: '已写入·需升级为直连', 'needs-confirmation': '需要修复/请确认' };
+  // Host 兼容性门：只在原本会投影成绿色「已接入」时接管。
+  // 版本已知且低于插件下限 → 自动记忆不可用；版本未知（超时/无输出/空版本）→ 无法确认。
+  // stale / needs-confirmation 等更具体的可修复态保留原语义（它们本来也不是绿色）。
+  const compatibility = evaluateHostCompatibility(assistant, signals);
+  const compatibilityApplies = state === 'connected';
+  const unsupported = compatibility?.supported === false && compatibilityApplies;
+  const compatibilityUnknown = compatibility?.supported === null && compatibilityApplies;
+  if (unsupported) state = 'unsupported';
+  else if (compatibilityUnknown) state = 'compatibility-unknown';
+  const STATE_LABEL = { 'not-installed': '未安装', 'not-connected': '未接入', connected: '已接入 ✓', manual: '需手动', 'detect-failed': '检测失败', stale: '已写入·需升级为直连', 'needs-confirmation': '需要修复/请确认', unsupported: '自动记忆不可用 · 需升级', 'compatibility-unknown': '无法确认兼容性 · 请重新检测' };
   const staleReason = needsConfirmation || staleUrl ? (landing.staleReason ?? 'MCP 地址与当前端点不一致，请确认或手动修复') : null;
   const nativeMemory = assistant.nativeMemoryProbe === 'openchamber'
     ? detectOpenChamberNativeMemory(options)
@@ -1336,7 +1441,23 @@ function buildStateItem(assistant, signals, landing, options = {}) {
     type: assistant.kind === 'snippet' ? 'snippet' : 'file', // file | snippet（descriptor 形态）
     registryKind: assistant.registryKind ?? 'builtin',
     state,
-    stateLabel: needsConfirmation ? '需要修复/请确认' : staleUrl ? '配置已过期 · 请自动修复' : (STATE_LABEL[state] ?? state),
+    stateLabel: needsConfirmation
+      ? '需要修复/请确认'
+      : staleUrl
+        ? '配置已过期 · 请自动修复'
+        : unsupported && compatibility?.hostVersion
+          ? `需升级（需要 >= ${compatibility.requiredVersion}，当前 ${compatibility.hostVersion}）`
+          : compatibilityUnknown
+            ? `无法确认当前版本（需要 >= ${compatibility.requiredVersion}）`
+            : (STATE_LABEL[state] ?? state),
+    ...(compatibility
+      ? {
+          compatibility,
+          automaticMemory: compatibility.automaticMemory,
+          requiredVersion: compatibility.requiredVersion,
+          ...(compatibility.actionHint ? { actionHint: compatibility.actionHint } : {}),
+        }
+      : {}),
     evidence: signals.map((s) => ({ ...s, detail: redactSecrets(s.detail) })),
     anySignalHit: anyHit,
     landing: {

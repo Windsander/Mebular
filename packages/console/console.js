@@ -2430,7 +2430,7 @@ function settingsSignature(activeTab) {
       state.runtime.errors ?? null,
     ] : null,
     // AI 助手专区依赖：只取稳定投影（整对象序列化会因服务端易变字段导致每 3s 重建）
-    (state.clients ?? null) && (state.clients ?? []).map((c) => [c.id, Boolean(c.installed), Boolean(c.connected), c.state ?? null]),
+    (state.clients ?? null) && (state.clients ?? []).map((c) => [c.id, Boolean(c.installed), Boolean(c.connected), c.state ?? null, c.compatibility?.supported ?? null, c.compatibility?.hostVersion ?? null]),
     state.service ? [Boolean(state.service.registered), Boolean(state.service.running)] : null,
     state.serviceMsg ?? '',
     state.clientMsg ?? null,

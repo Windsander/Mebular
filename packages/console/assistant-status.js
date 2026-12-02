@@ -34,6 +34,21 @@ export function projectAssistantStatus(client = {}, ui = {}) {
       ? { key: 'verify-failed', label: '验证未过', labelKey: 'assistants.status.verifyFailed', tone: 'todo', ...noHint }
       : { key: 'connect-failed', label: '接入失败', labelKey: 'assistants.status.connectFailed', tone: 'todo', ...noHint };
   }
+  // Host 兼容性门（如 OpenCode < 2.2.0）：插件运行时禁用 → 自动记忆不可用。
+  // 必须压过 connected/verify 结果，绝不能把不可用的宿主显示成绿色「已接入 ✓」。
+  const compatibility = client.compatibility ?? null;
+  const unsupported = client.state === 'unsupported'
+    || compatibility?.supported === false
+    || client.automaticMemory === false;
+  if (unsupported) {
+    return {
+      key: 'unsupported',
+      label: '自动记忆不可用 · 需升级',
+      labelKey: 'assistants.status.unsupported',
+      tone: 'todo',
+      ...noHint,
+    };
+  }
   // 最近一次服务端 verify 真值
   if (ui.verifyState === 'verify-failed') {
     return { key: 'verify-failed', label: '验证未过', labelKey: 'assistants.status.verifyFailed', tone: 'todo', ...noHint };
@@ -81,6 +96,9 @@ export function reconcileAssistantUi(client, maps) {
   const state = client.state ?? null;
   const connected = state ? state === 'connected' : Boolean(client.installed && client.connected);
   const gone = state ? state === 'not-connected' || state === 'not-installed' : !client.installed;
+  const unsupported = state === 'unsupported'
+    || client.compatibility?.supported === false
+    || client.automaticMemory === false;
   const del = (m) => {
     if (!m) return;
     if (m instanceof Set || m instanceof Map) {
@@ -104,6 +122,9 @@ export function reconcileAssistantUi(client, maps) {
     const rawVerify = maps.verifyStates instanceof Map ? maps.verifyStates.get(id) : maps.verifyStates?.[id];
     const verifyState = typeof rawVerify === 'object' && rawVerify !== null ? rawVerify.state : rawVerify;
     if (verifyState !== 'verify-failed') del(maps.verifyStates);
+  } else if (unsupported) {
+    // 不兼容宿主上不存在「刚写入待重载」：清掉提示层，避免和「需升级」并存误导。
+    del(maps.reloadHints);
   } else if (connected) {
     // 服务端 verify 确认运行时生效 → 重载提醒退场（verifyStates 值可为 'connected' 或 {state:'connected'}）
     const raw = maps.verifyStates instanceof Map ? maps.verifyStates.get(id) : maps.verifyStates?.[id];

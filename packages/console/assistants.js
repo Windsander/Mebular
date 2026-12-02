@@ -112,6 +112,14 @@ export function normalizeClient(c = {}) {
     evidence: c.evidence ?? null,
     hasVerify: Boolean(c.hasVerify),
     activation: c.activation ?? null,    // { kind: 'hot' | 'user-reload', note? }
+    // Host 兼容性门（结构化字段，服务端 clients.mjs 产出）：unsupported 时 UI 必须压过 connected。
+    compatibility: c.compatibility ?? null,
+    automaticMemory: typeof c.automaticMemory === 'boolean'
+      ? c.automaticMemory
+      : (c.compatibility?.automaticMemory ?? null),
+    requiredVersion: c.requiredVersion ?? c.compatibility?.requiredVersion ?? null,
+    hostVersion: c.compatibility?.hostVersion ?? null,
+    actionHint: c.actionHint ?? c.compatibility?.actionHint ?? null,
     configPath: c.configPath ?? c.landing?.primaryPath ?? null,
     note: c.note ?? null,
     snippet: c.snippet ?? '',
@@ -139,7 +147,7 @@ function statusLabel(status) {
 
 /** 排序：需处理优先（未接入/接入失败/验证未过/待生效/检测失败 → 需手动 → 已接入）；未安装单独进底部折叠。 */
 export function sortClients(clients) {
-  const rank = { 'not-connected': 0, 'connect-failed': 0, 'verify-failed': 0, busy: 0, 'pending-reload': 0, 'detect-failed': 0, 'stale-url': 0, 'needs-confirmation': 0, manual: 1, connected: 2 };
+  const rank = { 'not-connected': 0, 'connect-failed': 0, 'verify-failed': 0, busy: 0, 'pending-reload': 0, 'detect-failed': 0, 'stale-url': 0, 'needs-confirmation': 0, unsupported: 0, manual: 1, connected: 2 };
   const actionable = [], missing = [];
   for (const c of clients) (c.installed ? actionable : missing).push(c);
   actionable.sort((a, b) => (rank[assistantStatus(a).key] ?? 9) - (rank[assistantStatus(b).key] ?? 9));
@@ -186,8 +194,11 @@ function rowHtml(client, ui, status) {
   const pending = status.key === 'pending-reload';
   const staleUrl = status.key === 'stale-url';
   const needsConfirmation = status.key === 'needs-confirmation';
+  const unsupported = status.key === 'unsupported';
   let action;
   if (status.key === 'busy') action = `<button class="btn btn-small btn-crt" type="button" disabled>${esc(statusLabel(status))}</button>`;
+  else if (unsupported) action = `<button class="btn btn-small btn-crt" type="button" data-cli-action="recheck" data-cli-id="${id}">${esc(tr('assistants.action.recheck', '重新检测'))}</button>
+      <button class="btn btn-small" type="button" data-cli-action="details" data-cli-id="${id}">${esc(tr('assistants.action.details', '详情 ›'))}</button>`;
   else if (status.key === 'connected') action = `<button class="btn btn-small" type="button" data-cli-action="details" data-cli-id="${id}">${esc(tr('assistants.action.details', '详情 ›'))}</button>`;
   else if (staleUrl || needsConfirmation) action = `<button class="btn btn-small btn-crt" type="button" data-cli-action="connect" data-cli-id="${id}">${esc(tr('assistants.action.repair', '自动修复'))}</button>\n      <button class="btn btn-small" type="button" data-cli-action="details" data-cli-id="${id}">${esc(tr('assistants.action.details', '详情 ›'))}</button>`;
   else if (status.key === 'manual') action = `<button class="btn btn-small" type="button" data-cli-action="details" data-cli-id="${id}">${esc(tr('assistants.action.snippet', '查看片段 ›'))}</button>`;
@@ -203,8 +214,19 @@ function rowHtml(client, ui, status) {
 
   // 行内展开（默认收起；有消息/失败/重载提醒/待生效/旧 URL/待确认/验证结果/打开详情时展开）
   const reloadHint = status.reloadHint === true;
-  const open = Boolean(msg) || Boolean(failed) || reloadHint || pending || staleUrl || needsConfirmation || Boolean(verify) || ui.clientOpen?.[client.id];
+  const open = Boolean(msg) || Boolean(failed) || reloadHint || pending || staleUrl || needsConfirmation || unsupported || Boolean(verify) || ui.clientOpen?.[client.id];
   const detailBits = [];
+  if (unsupported) {
+    detailBits.push(`<p class="asst-line todo">${esc(tr(
+      'assistants.unsupported.reason',
+      '自动记忆不可用：{name} 需要 OpenCode >= {required}（当前 {current}）。请升级后重新检测。',
+      {
+        name: client.name,
+        required: client.requiredVersion ?? '2.2.0',
+        current: client.hostVersion ?? tr('assistants.unsupported.unknownVersion', '未知'),
+      },
+    ))}</p>`);
+  }
   if (staleUrl) {
     detailBits.push(`<p class="asst-line todo">${esc(tr(
       'assistants.staleUrl.reason',

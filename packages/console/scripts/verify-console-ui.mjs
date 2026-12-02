@@ -480,12 +480,21 @@ async function seedHome(home) {
         provenance: { source: 'runtime', writerType: 'agent', extractor: 'heuristic', hostId: 'h_ui', threadId: 'th_ui_runtime' },
       }],
     };
+    const legacyTraceDetail = {
+      ...legacyTrace,
+      hits: [{ id: 'ui-hit-legacy', type: 'fact', score: 0.77, rank: 1 }],
+      cue: { topics: ['旧轨迹'], entities: [] },
+      candidates: [],
+      expansions: [],
+      injected: [],
+    };
     await writeFile(join(home, 'ui-memory-runtime-traces.json'), `${JSON.stringify([trace, silentTrace, offTrace, heuristicSilentTrace, legacyTrace])}\n`, { encoding: 'utf-8', mode: 0o600 });
     await writeFile(join(home, 'ui-memory-runtime-trace-detail.json'), `${JSON.stringify({
       byId: {
         [trace.id]: traceDetail,
         [silentTrace.id]: shadowTraceDetail,
         [offTrace.id]: offTraceDetail,
+        [legacyTrace.id]: legacyTraceDetail,
       },
     })}\n`, { encoding: 'utf-8', mode: 0o600 });
     await app.shutdown();
@@ -1037,7 +1046,34 @@ async function main() {
           && !legacy.querySelector('[data-rt-trace-missed]')
           && !legacy.querySelector('[data-rt-trace-shadow]');
       })()`));
+    check('轨迹展示 provenance：每行显示 agent/thread；旧轨迹标 legacy，不冒充当前沉默',
+      await evalJs(`(() => {
+        const rows = [...document.querySelectorAll('#runtime-traces [data-rt-trace-row]')];
+        const byId = (id) => rows.find((row) => row.getAttribute('data-rt-trace-row') === id);
+        const active = byId('tr_ui_runtime_0001');
+        const legacy = byId('tr_ui_runtime_0003');
+        return rows.every((row) => {
+          const provenance = row.querySelector('[data-rt-trace-provenance]')?.textContent ?? '';
+          return /agent opencode/.test(provenance) && /thread th_ui_runtime/.test(provenance);
+        })
+          && Boolean(active) && !active.querySelector('[data-rt-trace-legacy]')
+          && Boolean(legacy) && legacy.hasAttribute('data-rt-trace-legacy-row')
+          && Boolean(legacy.querySelector('[data-rt-trace-legacy]'))
+          && /旧轨迹/.test(legacy.textContent)
+          && !legacy.querySelector('[data-rt-trace-silent]');
+      })()`));
     await captureNow('u5-after-runtime-trace-markers-1440.jpg');
+    await evalJs('document.querySelector("[data-rt-trace-row=\\"tr_ui_runtime_0003\\"] [data-rt-trace]").click()');
+    check('旧轨迹详情给出 legacy 说明，不渲染当前介入决策',
+      await waitFor(`(() => {
+        const detail = document.querySelector('#runtime-traces .runtime-trace-detail');
+        return Boolean(detail?.querySelector('[data-rt-trace-legacy-note]'))
+          && /旧版本轨迹/.test(detail.textContent)
+          && !detail.querySelector('[data-rt-trace-decision]')
+          && !detail.querySelector('[data-rt-trace-silent]');
+      })()`, 30000));
+    await evalJs('document.querySelector("[data-rt-trace-row=\\"tr_ui_runtime_0003\\"] [data-rt-trace]").click()');
+    await waitFor('!document.querySelector("#runtime-traces .runtime-trace-detail")');
     await evalJs('document.querySelector("[data-rt-trace-row=\\"tr_ui_runtime_0002\\"] [data-rt-trace]").click()');
     check('shadow 详情显示建议 speak/detail（未执行），而非 off baseline',
       await waitFor(`(() => {

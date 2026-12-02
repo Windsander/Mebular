@@ -4861,6 +4861,31 @@ function runtimeTraceReasonText(reason) {
 }
 
 /**
+ * 旧 trace：schema<2，或旧写入方没有 decision/applied。
+ * 这类记录没有当前策略信息，不能把缺失字段渲染成“沉默/未执行”。
+ */
+function runtimeTraceIsLegacy(trace) {
+  if (trace?.legacy === true) return true;
+  const schema = typeof trace?.schema === 'number' ? trace.schema : null;
+  if (schema === null || schema < 2) return true;
+  const hasDecision = trace?.decision && typeof trace.decision === 'object';
+  const hasApplied = trace?.applied && typeof trace.applied === 'object';
+  return !hasDecision && !hasApplied;
+}
+
+/** 来源标识：agent/thread 只做截断展示，保持服务端已脱敏字段原样。 */
+function runtimeTraceProvenanceLine(trace) {
+  const parts = [];
+  if (typeof trace?.agentId === 'string' && trace.agentId.length > 0) {
+    parts.push(t('runtime.trace.agent', { agent: trace.agentId }));
+  }
+  if (typeof trace?.threadId === 'string' && trace.threadId.length > 0) {
+    parts.push(t('runtime.trace.thread', { thread: trace.threadId }));
+  }
+  return parts.join(' · ');
+}
+
+/**
  * shadow 的可靠信号：applied 上有反事实建议键，或 runtime 显式给了 decision.shadow=true。
  * 不能用 decision.enforced === false（off baseline 同样是 false），
  * 也不能用 applied.suppressed（heuristic silent/defer 也会带，且实际可能是 id 数组）。
@@ -4971,6 +4996,9 @@ function runtimeTraceDetailHtml(trace, detail) {
   if (detail.error) return wrap(`<p class="rt-detail-note crt-warn" role="alert">${escapeHtml(t('runtime.trace.detailError', { message: detail.error }))}</p>`);
   const data = detail.trace ?? trace;
   if (!data) return wrap(`<p class="rt-detail-note muted">${escapeHtml(t('runtime.trace.detailUnavailable'))}</p>`);
+  const legacy = runtimeTraceIsLegacy(data);
+  const provenance = runtimeTraceProvenanceLine(data);
+  const schemaText = typeof data.schema === 'number' ? `schema ${data.schema}` : 'schema —';
   const hits = Array.isArray(data.hits) ? data.hits : [];
   const candidates = Array.isArray(data.candidates) ? data.candidates : [];
   const injected = Array.isArray(data.injected) ? data.injected : [];
@@ -4985,7 +5013,7 @@ function runtimeTraceDetailHtml(trace, detail) {
       reasons.push(t('runtime.trace.reasonExpansion', { reason: expansion.reason, id: expansion.sourceId ?? '—' }));
     }
   }
-  if (typeof data.silenceReason === 'string' && data.silenceReason.length > 0) {
+  if (!legacy && typeof data.silenceReason === 'string' && data.silenceReason.length > 0) {
     reasons.push(t('runtime.trace.reasonSilence', { reason: data.silenceReason }));
   }
   const citations = new Set([
@@ -5021,6 +5049,8 @@ function runtimeTraceDetailHtml(trace, detail) {
   const canFeedback = state.features.writes && !MOCK && runtimeSidecarReady();
   return wrap(`
     <p class="rt-detail-id"><span>${escapeHtml(t('runtime.trace.id'))}</span> <code>${traceId}</code></p>
+    ${provenance ? `<p class="rt-detail-provenance" data-rt-trace-provenance><span>${escapeHtml(t('runtime.trace.source'))}</span> ${escapeHtml(provenance)}</p>` : ''}
+    ${legacy ? `<p class="rt-detail-note" data-rt-trace-legacy-note>${escapeHtml(t('runtime.trace.legacyNote', { schema: schemaText }))}</p>` : ''}
     ${runtimeTracePolicyHtml(data)}
     ${reasons.length > 0 ? `<ul class="runtime-trace-why">${reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join('')}</ul>` : ''}
     ${hitHtml}
@@ -5070,12 +5100,16 @@ function renderRuntimeTraces() {
     const tookMs = trace.timing?.totalMs ?? trace.tookMs ?? 0;
     const model = trace.model?.query ?? trace.model?.embedding ?? trace.model?.extractor ?? '—';
     const domains = Array.isArray(trace.domains) ? trace.domains : Array.isArray(trace.namespaces) ? trace.namespaces : [];
-    const silent = applied?.action === 'silent'
-      || (!applied && typeof trace.silenceReason === 'string' && trace.silenceReason.length > 0);
-    const deferred = applied?.action === 'defer';
-    const shadow = runtimeTraceIsShadow(decision, applied);
+    const legacy = runtimeTraceIsLegacy(trace);
+    const provenance = runtimeTraceProvenanceLine(trace);
+    // 旧 trace 没有 applied，不能按“缺失即沉默”渲染成当前策略沉默。
+    const silent = !legacy && (applied?.action === 'silent'
+      || (!applied && typeof trace.silenceReason === 'string' && trace.silenceReason.length > 0));
+    const deferred = !legacy && applied?.action === 'defer';
+    const shadow = !legacy && runtimeTraceIsShadow(decision, applied);
     const badges = [
       trace.degraded ? `<span class="crt-tag crt-tag-warn">${escapeHtml(t('runtime.trace.degraded'))}</span>` : '',
+      legacy ? `<span class="crt-tag rt-tag-legacy" data-rt-trace-legacy title="${escapeHtml(t('runtime.trace.legacyHint'))}">${escapeHtml(t('runtime.trace.marker.legacy'))}</span>` : '',
       silent ? `<span class="crt-tag rt-tag-silent" data-rt-trace-silent>${escapeHtml(t('runtime.trace.marker.silent'))}</span>` : '',
       deferred ? `<span class="crt-tag rt-tag-defer" data-rt-trace-defer>${escapeHtml(t('runtime.trace.marker.defer'))}</span>` : '',
       outcome?.kind === 'missed' ? `<span class="crt-tag rt-tag-missed" data-rt-trace-missed>${escapeHtml(t('runtime.trace.marker.missed'))}</span>` : '',
@@ -5083,12 +5117,13 @@ function renderRuntimeTraces() {
       feedback ? `<span class="crt-tag ${feedback.useful ? 'crt-tag-ok' : 'crt-tag-error'}">${escapeHtml(t(feedback.useful ? 'runtime.trace.feedbackUseful' : 'runtime.trace.feedbackNotUseful'))}</span>` : '',
     ].filter(Boolean).join(' ');
     const metaText = `${t('runtime.trace.took', { ms: tookMs })} · ${t('runtime.trace.hits', { count: candidateCount })} · ${t('runtime.trace.injected', { count: injectedCount })} · ${t('runtime.trace.model', { model })}`;
-    return `<li class="audit-item rt-trace-row" data-rt-trace-row="${escapeHtml(trace.id)}">
+    return `<li class="audit-item rt-trace-row" data-rt-trace-row="${escapeHtml(trace.id)}"${legacy ? ' data-rt-trace-legacy-row' : ''}>
       <span class="audit-time">${escapeHtml(formatTime(trace.at))}</span>
       <span class="crt-tag rt-trace-kind">${escapeHtml(t('runtime.trace.kind'))}</span>
       <div class="rt-trace-main">
         <p class="rt-trace-query">${escapeHtml(trace.queryPreview || t('runtime.trace.noQuery'))}</p>
         ${badges ? `<div class="rt-trace-badges">${badges}</div>` : ''}
+        ${provenance ? `<p class="rt-trace-meta rt-trace-provenance" data-rt-trace-provenance><span>${escapeHtml(t('runtime.trace.source'))}</span> ${escapeHtml(provenance)}</p>` : ''}
         <p class="rt-trace-meta">${escapeHtml(metaText)}</p>
         ${domains.length > 0 ? `<p class="rt-trace-meta">${escapeHtml(t('runtime.trace.domains', { domains: domains.join(', ') }))}</p>` : ''}
       </div>
@@ -5137,6 +5172,7 @@ function renderOverlays() {
   if (onMap) {
     pill.innerHTML = statusPillHtml({
       service: state.service,
+      daemonRunning: state.overview?.status?.running === true,
       devices: state.devices,
       memoryCount: state.overview?.status?.nodeCount ?? null,
       selfId,

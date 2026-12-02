@@ -83,6 +83,8 @@ the model/scope variables below.
 | Variable | Default | Meaning |
 |---|---|---|
 | `MEMORYARENA_SCOPE` | `official` | `official` or `internal`; `internal` is an unofficial run |
+| `MEMORYARENA_OFFICIAL_BASE_URL` | `https://api.openai.com/v1` | Official scope: explicit official endpoint |
+| `MEMORYARENA_OFFICIAL_API_KEY` | `OPENAI_API_KEY` | Official scope: official judge/agent key (never written to evidence) |
 | `MEMORYARENA_AGENT_BASE_URL` | `OPENAI_BASE_URL` | Internal scope: task-agent OpenAI-compatible endpoint |
 | `MEMORYARENA_AGENT_API_KEY` | `OPENAI_API_KEY` | Internal scope: task-agent key (never written to evidence) |
 | `MEMORYARENA_AGENT_MODEL` | `gpt-5-mini` | Task-agent model name |
@@ -93,9 +95,17 @@ the model/scope variables below.
 
 `OPENAI_API_KEY` is only the variable name the OpenAI-compatible SDK reads. It
 does not imply that the endpoint or the judge is OpenAI. `MEMORYARENA_SCOPE`
-decides whether a run may be labeled official; the provider-neutral variables
-are rejected in official scope so an internal endpoint cannot be stamped as an
-official score.
+decides whether a run may be labeled official:
+
+- official scope reads the endpoint only from `MEMORYARENA_OFFICIAL_BASE_URL`
+  (default `https://api.openai.com/v1`) and rejects `OPENAI_BASE_URL`, so a
+  generic SDK override cannot turn a gateway/MiMo into an official run;
+- internal scope may fall back to `OPENAI_*` and rejects every provider-neutral
+  role override while scope is official.
+
+Every child process starts from a credential-scrubbed environment. The adapter
+and real Mebular runtime receive no model keys; `run_math.py` receives only the
+agent key/base and `env/env_server.py` receives only the judge key/base.
 
 CLI equivalents: `--host`, `--port`, `--run-id`, `--run-root`,
 `--artifact-dir`, `--runtime-entry`, `--keep-data`; the Phys smoke adds

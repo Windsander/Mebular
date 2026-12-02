@@ -1,13 +1,19 @@
 // Provider-neutral MemoryArena smoke configuration and scope labeling.
 
 import { describe, expect, it } from '@jest/globals';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   INTERNAL_EVIDENCE_DIR,
   OFFICIAL_EVIDENCE_DIR,
+  adapterEnv,
   describeModel,
+  roleEnv,
   safeEndpointLabel,
+  sanitizedBaseEnv,
   scopeEvidence,
   resolveSmokeConfig,
 } from '../../bench/memoryarena/src/smoke-config.mjs';
@@ -18,6 +24,21 @@ const repoRoot = join(here, '..', '..');
 
 function resolve(env = {}, argv = []) {
   return resolveSmokeConfig({ argv, env, repoRoot, cwd: repoRoot });
+}
+
+function apiKeysIn(env) {
+  return Object.keys(env).filter((key) => key.endsWith('_API_KEY')).sort();
+}
+
+function spawnDump(env) {
+  const result = spawnSync(process.execPath, ['-e', [
+    'console.log(JSON.stringify({',
+    '  keys: Object.keys(process.env).filter((key) => key.endsWith("_API_KEY")).sort(),',
+    '  openai: process.env.OPENAI_API_KEY ?? null,',
+    '}))',
+  ].join('')], { env, encoding: 'utf8' });
+  expect(result.status).toBe(0);
+  return JSON.parse(result.stdout.trim());
 }
 
 describe('MemoryArena smoke config', () => {
@@ -39,26 +60,52 @@ describe('MemoryArena smoke config', () => {
     expect(config.evidenceFileName).toBe('official-phys-smoke.json');
   });
 
-  it('inherits the legacy OPENAI_* variables in both scopes', () => {
+  it('inherits OPENAI_* only in internal scope', () => {
     const env = {
+      MEMORYARENA_SCOPE: 'internal',
       OPENAI_API_KEY: 'sk-shared-secret',
       OPENAI_BASE_URL: 'https://gateway.example/v1',
       MEMORYARENA_AGENT_MODEL: 'agent-model',
       MEMORYARENA_JUDGE_MODEL: 'judge-model',
     };
-    for (const scope of ['official', 'internal']) {
-      const config = resolve({ ...env, MEMORYARENA_SCOPE: scope });
-      expect(config.agent).toMatchObject({
-        baseUrl: 'https://gateway.example/v1',
-        apiKey: 'sk-shared-secret',
-        model: 'agent-model',
-      });
-      expect(config.judge).toMatchObject({
-        baseUrl: 'https://gateway.example/v1',
-        apiKey: 'sk-shared-secret',
-        model: 'judge-model',
-      });
-    }
+    const config = resolve(env);
+    expect(config.agent).toMatchObject({
+      baseUrl: 'https://gateway.example/v1',
+      apiKey: 'sk-shared-secret',
+      model: 'agent-model',
+    });
+    expect(config.judge).toMatchObject({
+      baseUrl: 'https://gateway.example/v1',
+      apiKey: 'sk-shared-secret',
+      model: 'judge-model',
+    });
+  });
+
+  it('rejects OPENAI_BASE_URL in official scope', () => {
+    expect(() => resolve({ OPENAI_BASE_URL: 'https://unigate.example/v1' }))
+      .toThrow(/Official scope does not read OPENAI_BASE_URL/);
+    expect(() => resolve({
+      MEMORYARENA_OFFICIAL_BASE_URL: 'https://api.openai.com/v1',
+      OPENAI_BASE_URL: 'https://unigate.example/v1',
+    })).toThrow(/Official scope does not read OPENAI_BASE_URL/);
+  });
+
+  it('honors an explicit official endpoint and key', () => {
+    const config = resolve({
+      MEMORYARENA_OFFICIAL_BASE_URL: 'https://official-gateway.example/v1/',
+      MEMORYARENA_OFFICIAL_API_KEY: 'sk-official-secret',
+    });
+    expect(config.scope).toBe('official');
+    expect(config.official).toBe(true);
+    expect(config.agent).toMatchObject({
+      baseUrl: 'https://official-gateway.example/v1',
+      apiKey: 'sk-official-secret',
+    });
+    expect(config.judge).toMatchObject({
+      baseUrl: 'https://official-gateway.example/v1',
+      apiKey: 'sk-official-secret',
+    });
+    expect(scopeEvidence(config).agent.endpoint).toBe('https://official-gateway.example/v1');
   });
 
   it('resolves independent agent and judge endpoints in internal scope', () => {
@@ -109,6 +156,73 @@ describe('MemoryArena smoke config', () => {
       .toThrow(/Official scope cannot use provider-neutral overrides/);
     expect(() => resolve({ MEMORYARENA_AGENT_API_KEY: 'sk-secret' }))
       .toThrow(/MEMORYARENA_AGENT_API_KEY/);
+  });
+
+  it('scrubs model credentials from adapter and role environments', () => {
+    const base = {
+      PATH: process.env.PATH,
+      OPENAI_API_KEY: 'sk-openai-secret',
+      MEMORYARENA_AGENT_API_KEY: 'sk-agent-secret',
+      MEMORYARENA_JUDGE_API_KEY: 'sk-judge-secret',
+      MEMORYARENA_OFFICIAL_API_KEY: 'sk-official-secret',
+      MEMORYARENA_AGENT_BASE_URL: 'https://unigate.example/agent/v1',
+      MEMORYARENA_JUDGE_BASE_URL: 'https://unigate.example/judge/v1',
+      MEMORYARENA_SCOPE: 'internal',
+      UNRELATED_TOKEN: 'keep-me',
+    };
+    const config = resolve(base);
+
+    const adapter = adapterEnv(base, { MEMORYARENA_PORT: '0' });
+    expect(apiKeysIn(adapter)).toEqual([]);
+    expect(adapter.UNRELATED_TOKEN).toBe('keep-me');
+
+    const agent = roleEnv(config, 'agent', base);
+    const judge = roleEnv(config, 'judge', base);
+    expect(apiKeysIn(agent)).toEqual(['OPENAI_API_KEY']);
+    expect(apiKeysIn(judge)).toEqual(['OPENAI_API_KEY']);
+    expect(agent.OPENAI_API_KEY).toBe('sk-agent-secret');
+    expect(judge.OPENAI_API_KEY).toBe('sk-judge-secret');
+    expect(agent.OPENAI_BASE_URL).toBe('https://unigate.example/agent/v1');
+    expect(judge.OPENAI_BASE_URL).toBe('https://unigate.example/judge/v1');
+    expect(agent).not.toHaveProperty('MEMORYARENA_JUDGE_API_KEY');
+    expect(judge).not.toHaveProperty('MEMORYARENA_AGENT_API_KEY');
+    expect(sanitizedBaseEnv(base).OPENAI_API_KEY).toBeUndefined();
+  });
+
+  it('spawned children receive no foreign model key', () => {
+    const base = {
+      PATH: process.env.PATH,
+      OPENAI_API_KEY: 'sk-openai-secret',
+      MEMORYARENA_AGENT_API_KEY: 'sk-agent-secret',
+      MEMORYARENA_JUDGE_API_KEY: 'sk-judge-secret',
+      MEMORYARENA_OFFICIAL_API_KEY: 'sk-official-secret',
+      MEMORYARENA_SCOPE: 'internal',
+    };
+    const config = resolve(base);
+
+    expect(spawnDump(adapterEnv(base))).toEqual({ keys: [], openai: null });
+
+    const agentDump = spawnDump(roleEnv(config, 'agent', base));
+    expect(agentDump.keys).toEqual(['OPENAI_API_KEY']);
+    expect(agentDump.openai).toBe('sk-agent-secret');
+
+    const judgeDump = spawnDump(roleEnv(config, 'judge', base));
+    expect(judgeDump.keys).toEqual(['OPENAI_API_KEY']);
+    expect(judgeDump.openai).toBe('sk-judge-secret');
+  });
+
+  it('rejects internal evidence reached through a symlink to the official dir', () => {
+    const root = mkdtempSync(join(tmpdir(), 'memoryarena-scope-'));
+    const link = join(root, 'official-link');
+    try {
+      symlinkSync(OFFICIAL_EVIDENCE_DIR, link, 'dir');
+      expect(() => resolve({
+        MEMORYARENA_SCOPE: 'internal',
+        MEMORYARENA_EVIDENCE_DIR: link,
+      })).toThrow(/must not write into official evidence/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('never lets internal scope write into official evidence', () => {

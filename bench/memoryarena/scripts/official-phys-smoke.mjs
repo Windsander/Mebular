@@ -23,6 +23,8 @@ import {
   sanitizeEvidenceValue,
 } from '../src/evidence.mjs';
 import {
+  adapterEnv,
+  roleEnv,
   scopeEvidence,
   resolveSmokeConfig,
   safeEndpointLabel,
@@ -149,7 +151,7 @@ export async function startAdapter({ evidenceDir: outputDir, runRoot }) {
     '--artifact-dir', artifactDir,
   ], {
     cwd: repoRoot,
-    env: { ...process.env, MEMORYARENA_PORT: '0' },
+    env: adapterEnv(process.env, { MEMORYARENA_PORT: '0' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -206,19 +208,15 @@ async function fullPhysRun({ officialRepo, adapterUrl, outputDir, config: smokeC
   const envLog = join(outputDir, 'env-server.log');
   const runLog = join(outputDir, 'run-math.log');
   // The official environment server and run_math both read OPENAI_API_KEY.
-  // The env server evaluates with the judge role; run_math drives the agent
-  // role, so each child gets its own key/endpoint. Keys are never logged.
+  // Each child starts from a credential-scrubbed base env and receives only
+  // its own role's key/endpoint. Keys are never logged.
   const judgeEnv = {
-    ...process.env,
+    ...roleEnv(smokeConfig, 'judge', process.env),
     PYTHONPATH: officialRepo,
-    OPENAI_API_KEY: smokeConfig.judge.apiKey,
-    OPENAI_BASE_URL: smokeConfig.judge.baseUrl,
   };
   const agentEnv = {
-    ...process.env,
+    ...roleEnv(smokeConfig, 'agent', process.env),
     PYTHONPATH: officialRepo,
-    OPENAI_API_KEY: smokeConfig.agent.apiKey,
-    OPENAI_BASE_URL: smokeConfig.agent.baseUrl,
   };
   const envChild = spawn(python, ['env/env_server.py'], {
     cwd: officialRepo,

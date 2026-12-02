@@ -7,18 +7,24 @@ Adapter: `bench/memoryarena/`.
 
 The Phys runner has two explicit scopes:
 
-- `official` (default): the official judge path. Only the legacy
-  `OPENAI_*` / `MEMORYARENA_OFFICIAL_*` variables are honored, and evidence
-  goes to `official-phys-smoke/`.
+- `official` (default): the official judge path. The endpoint comes only from
+  `MEMORYARENA_OFFICIAL_BASE_URL` (default `https://api.openai.com/v1`);
+  `OPENAI_BASE_URL` is rejected so a generic SDK override cannot label a
+  gateway/MiMo run as official. Evidence goes to `official-phys-smoke/`.
 - `internal`: an internal/unofficial OpenAI-compatible endpoint such as a local
-  UniGate gateway in front of MiMo. Evidence goes to `internal-mimo/`, is
-  labeled `scope: "internal"` / `official: false`, and can never be written
-  into `official-phys-smoke/`.
+  UniGate gateway in front of MiMo. It may fall back to `OPENAI_*`. Evidence
+  goes to `internal-mimo/`, is labeled `scope: "internal"` / `official: false`,
+  and can never be written into `official-phys-smoke/` (including via a
+  symlinked path).
 
 `OPENAI_API_KEY` is just the environment variable name read by the
 OpenAI-compatible SDK; it does not mean the endpoint or judge is OpenAI.
 Provider-neutral `MEMORYARENA_AGENT_*` / `MEMORYARENA_JUDGE_*` overrides are
 rejected in official scope so an internal endpoint cannot be mislabeled.
+
+Child-process isolation: the adapter and real Mebular runtime get a
+credential-scrubbed environment with no model key at all. `run_math.py` gets
+only the agent key/base; `env/env_server.py` gets only the judge key/base.
 
 ## Synthetic smoke
 
@@ -116,8 +122,10 @@ npm run build
 ```
 
 Coverage includes agent/judge independent base URL/model/key resolution,
-fallbacks, `scope=internal`, rejection of internal overrides in official scope,
-internal evidence path isolation, and key-free evidence labels.
+fallbacks, `scope=internal`, rejection of internal overrides and
+`OPENAI_BASE_URL` in official scope, internal evidence path isolation
+(including symlink targets), key-free evidence labels, and spawned-child env
+isolation (adapter has no model key; each role sees only its own key).
 
 ## What the adapter uses
 

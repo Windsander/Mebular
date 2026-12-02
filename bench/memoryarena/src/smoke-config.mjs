@@ -6,15 +6,19 @@
 // gateway in front of MiMo).
 //
 // Scope is explicit:
-//   - official (default): the official judge path. Only the legacy OpenAI env
-//     chain is honored, and evidence is written under official-phys-smoke/.
-//   - internal: an internal/unofficial judge such as MiMo. Evidence is written
-//     under internal-mimo/ and is always labeled `official: false`.
+//   - official (default): the official judge path. Only the explicit
+//     MEMORYARENA_OFFICIAL_* endpoint variables are honored; OPENAI_BASE_URL is
+//     rejected so a gateway cannot be stamped as official by accident.
+//     Evidence is written under official-phys-smoke/.
+//   - internal: an internal/unofficial judge such as MiMo. It may fall back to
+//     OPENAI_* for an OpenAI-compatible gateway. Evidence is written under
+//     internal-mimo/ and is always labeled `official: false`.
 //
-// API keys are never copied into evidence. `describeModel` only exposes the
-// model name, a coarse provider label, and a credential-free endpoint label.
+// API keys are never copied into evidence, and every child process receives a
+// credential-scrubbed environment before exactly one role key is injected.
 
-import { dirname, join, relative, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -98,11 +102,56 @@ export function describeModel(role) {
   };
 }
 
-/** True when `directory` is the official evidence directory or inside it. */
+function canonicalPath(path) {
+  const absolute = resolve(path);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    const parent = dirname(absolute);
+    if (parent === absolute) return absolute;
+    return join(canonicalPath(parent), basename(absolute));
+  }
+}
+
+/** True when `directory` (or a symlink target) is inside the official evidence dir. */
 export function isOfficialEvidenceDir(directory) {
-  const rel = relative(resolve(OFFICIAL_EVIDENCE_DIR), resolve(directory));
-  if (rel === '') return true;
-  return !rel.startsWith('..') && !rel.startsWith('/');
+  const official = canonicalPath(OFFICIAL_EVIDENCE_DIR);
+  for (const candidate of new Set([resolve(directory), canonicalPath(directory)])) {
+    const rel = relative(official, candidate);
+    if (rel === '' || (!rel.startsWith('..') && !rel.startsWith('/'))) return true;
+  }
+  return false;
+}
+
+/** Remove every model credential before handing the env to a child. */
+export function sanitizedBaseEnv(env = process.env) {
+  const output = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (key.endsWith('_API_KEY') || key === 'OPENAI_API_KEY') continue;
+    output[key] = value;
+  }
+  return output;
+}
+
+/** Adapter (and therefore the real Mebular runtime child) gets no model keys. */
+export function adapterEnv(env = process.env, overrides = {}) {
+  return { ...sanitizedBaseEnv(env), ...overrides };
+}
+
+/**
+ * Environment for one harness role: scrubbed base plus only that role's
+ * key/base. The other role's key is never present.
+ */
+export function roleEnv(config, role, env = process.env) {
+  if (role !== 'agent' && role !== 'judge') {
+    throw new Error(`Unknown model role "${role}"`);
+  }
+  const model = config[role];
+  return {
+    ...sanitizedBaseEnv(env),
+    OPENAI_API_KEY: model.apiKey,
+    OPENAI_BASE_URL: model.baseUrl,
+  };
 }
 
 export function resolveScope({ argv = [], env = process.env } = {}) {
@@ -137,17 +186,19 @@ export function assertEvidenceDirAllowed({ scope, evidenceDir, repoRoot = REPO_R
 /**
  * Resolve scope plus agent/judge model roles.
  *
- * Fallback chain (internal scope):
+ * Official scope:
+ *   base: MEMORYARENA_OFFICIAL_BASE_URL -> official OpenAI default
+ *   key:  MEMORYARENA_OFFICIAL_API_KEY -> OPENAI_API_KEY
+ *   OPENAI_BASE_URL is rejected: a generic SDK endpoint override must not turn
+ *   an internal gateway into an official run.
+ *
+ * Internal scope:
  *   agent base: MEMORYARENA_AGENT_BASE_URL -> OPENAI_BASE_URL -> MEMORYARENA_OFFICIAL_BASE_URL
  *   agent key:  MEMORYARENA_AGENT_API_KEY -> OPENAI_API_KEY -> MEMORYARENA_OFFICIAL_API_KEY
  *   agent model:MEMORYARENA_AGENT_MODEL -> gpt-5-mini
  *   judge base: MEMORYARENA_JUDGE_BASE_URL -> OPENAI_BASE_URL -> MEMORYARENA_OFFICIAL_BASE_URL
  *   judge key:  MEMORYARENA_JUDGE_API_KEY -> OPENAI_API_KEY -> MEMORYARENA_OFFICIAL_API_KEY
  *   judge model:MEMORYARENA_JUDGE_MODEL -> gpt-5-mini
- *
- * Official scope keeps the previous behavior and ignores the provider-neutral
- * variables. Setting one while scope is official is an error, not a silent
- * downgrade.
  */
 export function resolveSmokeConfig({ argv = [], env = process.env, repoRoot = REPO_ROOT, cwd = process.cwd() } = {}) {
   const scope = resolveScope({ argv, env });
@@ -161,28 +212,39 @@ export function resolveSmokeConfig({ argv = [], env = process.env, repoRoot = RE
         + 'set MEMORYARENA_SCOPE=internal (or pass --scope internal) for an internal judge',
       );
     }
+    if (firstNonEmpty(env.OPENAI_BASE_URL).length > 0) {
+      throw new Error(
+        'Official scope does not read OPENAI_BASE_URL; set MEMORYARENA_OFFICIAL_BASE_URL for an '
+        + 'explicit official endpoint, or use MEMORYARENA_SCOPE=internal for a gateway/MiMo',
+      );
+    }
   }
 
-  const sharedBaseUrl = normalizeBaseUrl(firstNonEmpty(
+  const officialBaseUrl = normalizeBaseUrl(firstNonEmpty(
+    env.MEMORYARENA_OFFICIAL_BASE_URL,
+    DEFAULT_BASE_URL,
+  ));
+  const officialApiKey = firstNonEmpty(env.MEMORYARENA_OFFICIAL_API_KEY, env.OPENAI_API_KEY);
+  const internalBaseUrl = normalizeBaseUrl(firstNonEmpty(
     env.OPENAI_BASE_URL,
     env.MEMORYARENA_OFFICIAL_BASE_URL,
     DEFAULT_BASE_URL,
   ));
-  const sharedApiKey = firstNonEmpty(env.OPENAI_API_KEY, env.MEMORYARENA_OFFICIAL_API_KEY);
+  const internalApiKey = firstNonEmpty(env.OPENAI_API_KEY, env.MEMORYARENA_OFFICIAL_API_KEY);
 
   const agentBaseUrl = official
-    ? sharedBaseUrl
-    : normalizeBaseUrl(firstNonEmpty(env.MEMORYARENA_AGENT_BASE_URL, sharedBaseUrl, DEFAULT_BASE_URL));
+    ? officialBaseUrl
+    : normalizeBaseUrl(firstNonEmpty(env.MEMORYARENA_AGENT_BASE_URL, internalBaseUrl, DEFAULT_BASE_URL));
   const judgeBaseUrl = official
-    ? sharedBaseUrl
-    : normalizeBaseUrl(firstNonEmpty(env.MEMORYARENA_JUDGE_BASE_URL, sharedBaseUrl, DEFAULT_BASE_URL));
+    ? officialBaseUrl
+    : normalizeBaseUrl(firstNonEmpty(env.MEMORYARENA_JUDGE_BASE_URL, internalBaseUrl, DEFAULT_BASE_URL));
 
   const agentApiKey = official
-    ? sharedApiKey
-    : firstNonEmpty(env.MEMORYARENA_AGENT_API_KEY, sharedApiKey);
+    ? officialApiKey
+    : firstNonEmpty(env.MEMORYARENA_AGENT_API_KEY, internalApiKey);
   const judgeApiKey = official
-    ? sharedApiKey
-    : firstNonEmpty(env.MEMORYARENA_JUDGE_API_KEY, sharedApiKey);
+    ? officialApiKey
+    : firstNonEmpty(env.MEMORYARENA_JUDGE_API_KEY, internalApiKey);
 
   const agent = {
     role: 'agent',

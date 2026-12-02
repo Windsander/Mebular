@@ -119,6 +119,8 @@ export interface LexicalScoreResult {
   hits: LexicalHit[];
   /** 通过 accept 的完整匹配数（不受 limit 截断影响）。 */
   totalMatches: number;
+  /** 通过 accept 的完整节点 id 集合（用于与向量通道计算精确 union）。 */
+  matchedIds: string[];
 }
 
 interface FieldTokens {
@@ -237,7 +239,11 @@ function splitClauses(normalized: string): string[] {
   );
   // 「除了 X 还有 Y」「X 以及 Y」没有标点时也要拆成否定子句 + 正向子句，
   // 否则「还有深色」会被整句丢掉。
-  const expanded = protectedText.replace(/(?:还有|以及|也包括|另外)/g, '，');
+  const expanded = protectedText
+    .replace(/(?:还有|以及|也包括|另外)/g, '，')
+    // 「不要端口 7331 要端口 7332」没有标点/“而是”时，第二个“要”起正向子句；
+    // 排除 不要/需要/重要/主要/想要/只要 里的“要”。
+    .replace(/(?<![不重需主想只])要(?=[\u3400-\u9fff]*\s*\d)/g, '，');
   for (const part of expanded.split(CLAUSE_SPLIT_PATTERN)) {
     for (const clause of part.split(CONTRAST_PATTERN)) {
       const value = clause.trim().replace(/\u0001/g, '.');
@@ -264,7 +270,10 @@ function negatedTermsOf(clauses: readonly string[], positiveTerms: ReadonlySet<s
     for (const match of scoped.matchAll(/(?<![a-z0-9._-])\d{2,6}(?![a-z0-9._-])/g)) {
       if (!positiveTerms.has(match[0])) candidates.push(match[0]);
     }
-    for (const term of candidates) {
+    // 有数字/拉丁/路径等具体值时，只否定这些具体值；主语词（端口/设置…）
+    // 不是 must_not，否则「不要端口 7331」会误伤合法记录「本地端口 7332」。
+    const specific = candidates.filter((term) => !/^[\u3400-\u9fff]+$/.test(term));
+    for (const term of (specific.length > 0 ? specific : candidates)) {
       pushUnique(terms, term);
       if (terms.length >= MAX_NEGATED_TERMS) return terms;
     }
@@ -414,6 +423,7 @@ function finalizeLexicalHits(
   return {
     hits: accepted.slice(0, limit),
     totalMatches: accepted.length,
+    matchedIds: accepted.map((hit) => hit.node.id),
   };
 }
 
@@ -439,7 +449,7 @@ export function scoreLexicalCandidatesWithTotal(
     }));
     return finalizeLexicalHits(all, limit, options.accept);
   }
-  if (analysis.terms.length === 0 || nodes.length === 0) return { hits: [], totalMatches: 0 };
+  if (analysis.terms.length === 0 || nodes.length === 0) return { hits: [], totalMatches: 0, matchedIds: [] };
 
   const prepared = nodes.map(prepareNode);
 

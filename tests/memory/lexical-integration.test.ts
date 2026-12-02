@@ -128,6 +128,125 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     await app.shutdown();
   });
 
+  it('省略 limit：返回 offset 后全部匹配，不被候选窗口截断', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    for (let index = 0; index < 100; index += 1) {
+      await app.graph.createNode('fact', {
+        subject: 'nolimit',
+        predicate: 'marker',
+        object: `nolimit marker ${index}`,
+      });
+    }
+
+    const response = await service.query({ query: 'nolimit marker', offset: 40 });
+    expect(response.totalMatches).toBe(100);
+    expect(response.memories).toHaveLength(60);
+
+    await app.shutdown();
+  });
+
+  it('vector-only total 是完整授权总数，offset=40 时仍稳定', async () => {
+    const app = await makeApp();
+    const index = new FakeVectorIndex();
+    const service = new MemoryService(app, { vectorIndex: index });
+    const ids: string[] = [];
+    for (let position = 0; position < 100; position += 1) {
+      const created = await app.graph.createNode('fact', {
+        subject: 'vector',
+        predicate: 'only',
+        object: `row ${position}`,
+      });
+      ids.push(created.id);
+    }
+    index.order.push(...ids);
+
+    const first = await service.query({ query: 'zzz-vector-only-probe', limit: 10 });
+    expect(first.totalMatches).toBe(100);
+    expect(first.memories).toHaveLength(10);
+
+    const offset = await service.query({ query: 'zzz-vector-only-probe', limit: 10, offset: 40 });
+    expect(offset.totalMatches).toBe(100);
+    expect(offset.memories).toHaveLength(10);
+
+    await app.shutdown();
+  });
+
+  it('过期 fact 即使仍在向量索引中也不计入 total', async () => {
+    const app = await makeApp();
+    const index = new FakeVectorIndex();
+    const service = new MemoryService(app, { vectorIndex: index });
+    const expired = await app.graph.createNode('fact', {
+      subject: 'vector',
+      predicate: 'expired',
+      object: 'old value',
+    }, undefined, { validTo: Date.now() - 1 });
+    index.order.push(expired.id);
+
+    const response = await service.query({ query: 'zzz-expired-probe', limit: 10 });
+    expect(response.memories).toEqual([]);
+    expect(response.totalMatches).toBe(0);
+
+    await app.shutdown();
+  });
+
+  it('vector 过滤在候选预算前应用 type/entity/minConfidence', async () => {
+    const app = await makeApp();
+    const index = new FakeVectorIndex();
+    const service = new MemoryService(app, { vectorIndex: index });
+
+    const facts: string[] = [];
+    for (let position = 0; position < 50; position += 1) {
+      const created = await app.graph.createNode('fact', {
+        subject: 'ordinary',
+        predicate: 'value',
+        object: `ordinary row ${position}`,
+      });
+      facts.push(created.id);
+    }
+    const [preference] = await service.writeRecords([{
+      kind: 'preference',
+      content: { entity: 'user', preferenceType: 'theme', value: 'dark' },
+    }]);
+    const wanted = await app.graph.createNode('fact', {
+      subject: 'wanted',
+      predicate: 'value',
+      object: 'high confidence',
+      confidence: 0.9,
+    });
+    const lowEntity = await app.graph.createNode('fact', {
+      subject: 'other',
+      predicate: 'value',
+      object: 'low entity',
+      confidence: 0.9,
+    });
+    const lowConfidence = await app.graph.createNode('fact', {
+      subject: 'wanted',
+      predicate: 'value',
+      object: 'low confidence',
+      confidence: 0.2,
+    });
+    index.order.push(...facts, preference!.id, lowEntity.id, lowConfidence.id, wanted.id);
+
+    const preferenceOnly = await service.query({
+      query: 'zzz-preference-probe',
+      limit: 5,
+      types: ['preference'],
+    });
+    expect(preferenceOnly.totalMatches).toBe(1);
+    expect(preferenceOnly.memories.map((memory) => memory.id)).toEqual([preference!.id]);
+
+    const filtered = await service.query({
+      query: 'zzz-entity-probe',
+      limit: 5,
+      filters: { entity: 'wanted', minConfidence: 0.5 },
+    });
+    expect(filtered.totalMatches).toBe(1);
+    expect(filtered.memories.map((memory) => memory.id)).toEqual([wanted.id]);
+
+    await app.shutdown();
+  });
+
   it('RRF：词法与向量共同命中的候选置顶，重复查询顺序确定', async () => {
     const app = await makeApp();
     const index = new FakeVectorIndex();

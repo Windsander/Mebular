@@ -107,14 +107,22 @@ describe('analyzeQuery negation 内容级解析', () => {
 
     const corrected = analyzeQuery('端口不是 7331 而是 7332');
     expect(corrected.negatedTerms).toContain('7331');
+    expect(corrected.negatedTerms).not.toContain('端口');
     expect(corrected.exactValues).toContain('7332');
     expect(corrected.exactValues).not.toContain('7331');
 
-    const hits = scoreLexicalCandidates([
-      node('01PORT7331B', { subject: 'mebular', predicate: 'localPort', object: '7331' }),
-      node('01PORT7332', { subject: 'mebular', predicate: 'localPort', object: '7332' }),
-    ], '端口不是 7331 而是 7332');
+    const nodesWithPort = [
+      node('01PORT7331B', { content: '本地端口 7331' }),
+      node('01PORT7332', { content: '本地端口 7332' }),
+    ];
+    const hits = scoreLexicalCandidates(nodesWithPort, '端口不是 7331 而是 7332');
     expect(hits.map((hit) => hit.node.id)).toEqual(['01PORT7332']);
+
+    const noContrastMarker = analyzeQuery('不要端口 7331 要端口 7332');
+    expect(noContrastMarker.negatedTerms).toContain('7331');
+    expect(noContrastMarker.negatedTerms).not.toContain('端口');
+    expect(scoreLexicalCandidates(nodesWithPort, '不要端口 7331 要端口 7332')
+      .map((hit) => hit.node.id)).toEqual(['01PORT7332']);
   });
 });
 

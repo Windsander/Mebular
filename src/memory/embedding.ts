@@ -87,8 +87,8 @@ export class LocalVectorIndex implements VectorIndex {
     this.vectors.delete(nodeId);
   }
 
-  async query(text: string, k: number): Promise<VectorIndexHit[]> {
-    if (text.trim() === '' || k <= 0) {
+  async queryAll(text: string): Promise<VectorIndexHit[]> {
+    if (text.trim() === '') {
       return [];
     }
     const [queryVector] = await this.provider.embed([text]);
@@ -103,6 +103,14 @@ export class LocalVectorIndex implements VectorIndex {
       }
     }
     hits.sort((a, b) => b.score - a.score);
+    return hits;
+  }
+
+  async query(text: string, k: number): Promise<VectorIndexHit[]> {
+    if (k <= 0) {
+      return [];
+    }
+    const hits = await this.queryAll(text);
     return hits.slice(0, k);
   }
 }

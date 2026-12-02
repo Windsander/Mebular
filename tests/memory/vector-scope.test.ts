@@ -74,6 +74,9 @@ describe('MemoryStore.vectorQuery ACL 前移', () => {
       async query(_text, k) {
         return order.slice(0, k).map((nodeId, position) => ({ nodeId, score: 1 - position * 0.1 }));
       },
+      async queryAll() {
+        return order.map((nodeId, position) => ({ nodeId, score: 1 - position * 0.1 }));
+      },
     };
     const memory = new MemoryStore(graph, index);
 

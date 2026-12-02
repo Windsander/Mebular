@@ -528,20 +528,26 @@ export class MemoryService {
     let nodes: Array<{ node: Node; relevance?: number }>;
 
     if (query.query) {
-      const requested = query.limit ?? 10;
       const requestedOffset = query.offset ?? 0;
-      // 候选窗口必须覆盖 offset+limit，否则 offset>=200 时会拿截断数组分页。
-      const windowSize = Math.max(requested + requestedOffset, requested * 4);
+      const hasLimit = query.limit !== undefined;
+      const requested = query.limit ?? 0;
+      // 有 limit 时候选窗口覆盖 offset+limit；省略 limit 表示返回 offset 后全部匹配。
+      const windowSize = hasLimit
+        ? Math.max(requested + requestedOffset, requested * 4)
+        : Number.POSITIVE_INFINITY;
       const now = Date.now();
       const accept = (node: Node): boolean => (
-        this.passFilters(node, query)
-        && matchesMemoryTypes(node, query.types)
+        matchesMemoryTypes(node, query.types)
+        && matchesNamespace(node.namespace, namespace)
+        && this.passFilters(node, query)
         // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
         && (query.includeHistory === true || isCurrentlyValidFact(node, now))
       );
 
       // 词法与向量是独立的读路径信号：任一失败都只降级该信号，不向上抛错。
       let lexicalHits: LexicalHit[] = [];
+      let lexicalIds: string[] = [];
+      let lexicalTotal = 0;
       try {
         const lexical = await this.memory.searchScoredWithTotal(query.query, {
           types: candidateTypes,
@@ -552,28 +558,34 @@ export class MemoryService {
           ...(query.filters?.createdBefore !== undefined ? { createdBefore: query.filters.createdBefore } : {}),
         }, { limit: windowSize, accept });
         lexicalHits = lexical.hits;
-        totalMatchesHint = lexical.totalMatches;
+        lexicalIds = lexical.matchedIds;
+        lexicalTotal = lexical.totalMatches;
       } catch {
         lexicalHits = [];
       }
 
       let vectorHits: Array<{ node: Node; score: number }> = [];
+      let vectorIds: string[] = [];
+      let vectorTotal = 0;
       if (this.memory.hasVectorIndex()) {
         try {
-          vectorHits = await this.memory.vectorQuery(query.query, windowSize, {
+          const vector = await this.memory.vectorQueryWithTotal(query.query, windowSize, {
             includeArchived,
-            // ACL/type/namespace 在候选进入结果集前生效，避免域外命中挤占有限域预算。
-            filter: (node) => candidateTypes.includes(node.type)
-              && matchesNamespace(node.namespace, namespace)
-              && (!query.filters?.tags?.length || query.filters.tags.every((tag) => (node.tags ?? []).includes(tag)))
-              && (query.filters?.createdAfter === undefined || node.createdAt >= query.filters.createdAfter)
-              && (query.filters?.createdBefore === undefined || node.createdAt <= query.filters.createdBefore),
+            // type/ACL/entity/minConfidence/current-valid 全部在候选预算前生效。
+            filter: accept,
           });
-          totalMatchesHint = Math.max(totalMatchesHint ?? 0, vectorHits.length);
+          vectorHits = vector.hits;
+          vectorIds = vector.matchedIds;
+          vectorTotal = vector.totalMatches;
         } catch {
           vectorHits = [];
         }
       }
+
+      const unionTotal = lexicalTotal > 0 && vectorTotal > 0
+        ? new Set([...lexicalIds, ...vectorIds]).size
+        : Math.max(lexicalTotal, vectorTotal);
+      totalMatchesHint = unionTotal;
 
       if (lexicalHits.length > 0 && vectorHits.length > 0) {
         // 两路都有命中：RRF 只使用排名，避免 BM25 与 cosine 量纲不可比。
@@ -590,9 +602,6 @@ export class MemoryService {
           node: entry.item.node,
           relevance: Number((entry.score / best).toFixed(4)),
         }));
-        const lexicalIds = new Set(lexicalHits.map((hit) => hit.node.id));
-        const vectorOnly = vectorHits.filter((hit) => !lexicalIds.has(hit.node.id)).length;
-        totalMatchesHint = Math.max(totalMatchesHint ?? 0, lexicalHits.length + vectorOnly);
       } else if (lexicalHits.length > 0) {
         nodes = lexicalHits.map((hit) => ({ node: hit.node }));
       } else if (vectorHits.length > 0) {

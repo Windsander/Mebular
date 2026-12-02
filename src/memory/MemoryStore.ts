@@ -9,7 +9,7 @@ import type { Node, NodeFilter } from '../types/index.js';
 import type { NamespaceFilter } from '../core/namespace.js';
 import { ValidationError } from '../errors.js';
 import { isInternalNode } from './visibility.js';
-import type { VectorIndex } from './VectorIndex.js';
+import type { VectorIndex, VectorIndexHit } from './VectorIndex.js';
 import { scoreLexicalCandidatesWithTotal, type LexicalHit } from './lexical.js';
 import {
   ENTITY_TYPES,
@@ -392,7 +392,7 @@ export class MemoryStore {
     keyword: string,
     filter: MemoryListFilter & { types?: string[] } = {},
     options: { limit?: number; accept?: (node: Node) => boolean } = {},
-  ): Promise<{ hits: LexicalHit[]; totalMatches: number }> {
+  ): Promise<{ hits: LexicalHit[]; totalMatches: number; matchedIds: string[] }> {
     const types = filter.types ?? ['entity', 'fact', 'episode', 'skill', 'meta'];
     const seen = new Set<string>();
     const nodes: Node[] = [];
@@ -424,6 +424,54 @@ export class MemoryStore {
    * 先扩大底层检索窗口，再在进入结果集前过滤，避免域外高相似节点挤空
    * 有限域召回。
    */
+  async vectorQueryWithTotal(
+    text: string,
+    k = 10,
+    options: {
+      includeArchived?: boolean;
+      includeInternal?: boolean;
+      filter?: (node: Node) => boolean;
+    } = {},
+  ): Promise<{ hits: Array<{ node: Node; score: number }>; totalMatches: number; matchedIds: string[] }> {
+    if (!this.vectorIndex) {
+      return { hits: [], totalMatches: 0, matchedIds: [] };
+    }
+    await this.ensureVectorIndex();
+    const indexed = typeof this.vectorIndex.size === 'number'
+      ? this.vectorIndex.size
+      : this.vectorIndex.ids?.().length;
+    let allHits: VectorIndexHit[];
+    if (typeof this.vectorIndex.queryAll === 'function') {
+      allHits = await this.vectorIndex.queryAll(text);
+    } else {
+      // 兼容旧实现：有 size/ids 时要求全量；未知 size 时只能有界近似，
+      // 不向外部实现传 Number.MAX_SAFE_INTEGER 这类不合理 k。
+      allHits = await this.vectorIndex.query(text, indexed ?? (Number.isFinite(k) ? k : 1000));
+    }
+
+    const hits: Array<{ node: Node; score: number }> = [];
+    const matchedIds: string[] = [];
+    let totalMatches = 0;
+    for (const hit of allHits) {
+      const node = await this.graph.getNode(hit.nodeId);
+      const internalHidden = node !== null && options.includeInternal !== true && isInternalNode(node);
+      // G-ML-1：归档节点默认可留在索引里（可逆），但**默认不出现在召回结果**中
+      if (node && !node.deletedAt && !internalHidden
+        && (options.includeArchived === true || !isArchived(node))
+        && (options.filter === undefined || options.filter(node))) {
+        totalMatches += 1;
+        matchedIds.push(node.id);
+        if (hits.length < k) hits.push({ node, score: hit.score });
+      } else if (node && !node.deletedAt) {
+        continue; // 归档/内部/范围外对象被过滤：保留索引条目，不进入结果
+      } else {
+        // 墓碑/缺失节点：从索引移除，避免陈旧向量驻留（G2-R）
+        await this.vectorIndex.remove(hit.nodeId);
+      }
+    }
+    return { hits, totalMatches, matchedIds };
+  }
+
   async vectorQuery(
     text: string,
     k = 10,
@@ -433,35 +481,7 @@ export class MemoryStore {
       filter?: (node: Node) => boolean;
     } = {},
   ): Promise<Array<{ node: Node; score: number }>> {
-    if (!this.vectorIndex) {
-      return [];
-    }
-    await this.ensureVectorIndex();
-    const indexed = typeof this.vectorIndex.size === 'number' ? this.vectorIndex.size : undefined;
-    // 有 ACL/type 过滤时必须完整扫描索引，不能拿前 1000 个再过滤：否则域外
-    // 高相似命中会把授权域结果挤空。未知 size 时用安全上限要求底层全量返回。
-    const requestK = options.filter
-      ? Math.max(k, indexed ?? Number.MAX_SAFE_INTEGER)
-      : k;
-    const hits = await this.vectorIndex.query(text, requestK);
-    const results: Array<{ node: Node; score: number }> = [];
-    for (const hit of hits) {
-      const node = await this.graph.getNode(hit.nodeId);
-      const internalHidden = node !== null && options.includeInternal !== true && isInternalNode(node);
-      // G-ML-1：归档节点默认可留在索引里（可逆），但**默认不出现在召回结果**中
-      if (node && !node.deletedAt && !internalHidden
-        && (options.includeArchived === true || !isArchived(node))
-        && (options.filter === undefined || options.filter(node))) {
-        results.push({ node, score: hit.score });
-        if (results.length >= k) break;
-      } else if (node && !node.deletedAt) {
-        continue; // 归档/内部/范围外对象被过滤：保留索引条目，不进入结果
-      } else {
-        // 墓碑/缺失节点：从索引移除，避免陈旧向量驻留（G2-R）
-        await this.vectorIndex.remove(hit.nodeId);
-      }
-    }
-    return results;
+    return (await this.vectorQueryWithTotal(text, k, options)).hits;
   }
 
   /**

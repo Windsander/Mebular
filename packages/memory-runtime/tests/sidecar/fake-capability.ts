@@ -45,6 +45,11 @@ export interface FakeCapabilityServer {
   setDetails: (details: FakeDetail[]) => void;
   setCheckpointLeaseHost: (hostId: string) => void;
   setFailure: (failure: { status: number; code: string; retryable?: boolean } | null) => void;
+  /** 只让指定 endpoint（query/search/history/skills/profile/detail）失败，验证单信号 failure-open。 */
+  setPathFailure: (
+    path: 'query' | 'search' | 'history' | 'skills' | 'profile' | 'detail',
+    failure: { status: number; code: string; retryable?: boolean } | null,
+  ) => void;
   setDetailFailure: (failure: { status: number; code: string; retryable?: boolean } | null) => void;
   setDetailEvicted: (ids: string[]) => void;
   close: () => Promise<void>;
@@ -306,6 +311,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
   const checkpoints: FakeCheckpoint[] = [];
   let details: FakeDetail[] = [];
   let failure: { status: number; code: string; retryable?: boolean } | null = null;
+  const pathFailures = new Map<string, { status: number; code: string; retryable?: boolean }>();
   let detailFailure: { status: number; code: string; retryable?: boolean } | null = null;
   let detailEvicted: string[] = [];
   let leaseHost = 'h_fake';
@@ -480,6 +486,14 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
         res.statusCode = failure.status;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(errorEnvelope(failure.code, 'fake failure', failure.retryable === true)));
+        return;
+      }
+      const pathName = request.path.split('/').pop() ?? '';
+      const pathFailure = pathFailures.get(pathName);
+      if (pathFailure) {
+        res.statusCode = pathFailure.status;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(errorEnvelope(pathFailure.code, 'fake path failure', pathFailure.retryable === true)));
         return;
       }
       if (detailFailure && request.path === '/internal/memory/v1/detail') {
@@ -1292,6 +1306,10 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
     setCheckpointLeaseHost: (hostId) => { leaseHost = hostId; },
     setFailure: (next) => {
       failure = next;
+    },
+    setPathFailure: (path, next) => {
+      if (next === null) pathFailures.delete(path);
+      else pathFailures.set(path, next);
     },
     setDetailFailure: (next) => {
       detailFailure = next;

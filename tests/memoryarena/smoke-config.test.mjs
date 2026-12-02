@@ -17,10 +17,19 @@ import {
   scopeEvidence,
   resolveSmokeConfig,
 } from '../../bench/memoryarena/src/smoke-config.mjs';
+import { run } from '../../bench/memoryarena/src/child-process.mjs';
 import { redactSecrets } from '../../bench/memoryarena/src/evidence.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..');
+
+const DUMP_ENV_SCRIPT = [
+  'console.log(JSON.stringify({',
+  '  keys: Object.keys(process.env).filter((key) => key.endsWith("_API_KEY")).sort(),',
+  '  openai: process.env.OPENAI_API_KEY ?? null,',
+  '  marker: process.env.UNRELATED_TOKEN ?? null,',
+  '}))',
+].join('');
 
 function resolve(env = {}, argv = []) {
   return resolveSmokeConfig({ argv, env, repoRoot, cwd: repoRoot });
@@ -31,12 +40,7 @@ function apiKeysIn(env) {
 }
 
 function spawnDump(env) {
-  const result = spawnSync(process.execPath, ['-e', [
-    'console.log(JSON.stringify({',
-    '  keys: Object.keys(process.env).filter((key) => key.endsWith("_API_KEY")).sort(),',
-    '  openai: process.env.OPENAI_API_KEY ?? null,',
-    '}))',
-  ].join('')], { env, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['-e', DUMP_ENV_SCRIPT], { env, encoding: 'utf8' });
   expect(result.status).toBe(0);
   return JSON.parse(result.stdout.trim());
 }
@@ -200,7 +204,7 @@ describe('MemoryArena smoke config', () => {
     };
     const config = resolve(base);
 
-    expect(spawnDump(adapterEnv(base))).toEqual({ keys: [], openai: null });
+    expect(spawnDump(adapterEnv(base))).toEqual({ keys: [], openai: null, marker: null });
 
     const agentDump = spawnDump(roleEnv(config, 'agent', base));
     expect(agentDump.keys).toEqual(['OPENAI_API_KEY']);
@@ -209,6 +213,37 @@ describe('MemoryArena smoke config', () => {
     const judgeDump = spawnDump(roleEnv(config, 'judge', base));
     expect(judgeDump.keys).toEqual(['OPENAI_API_KEY']);
     expect(judgeDump.openai).toBe('sk-judge-secret');
+  });
+
+  it('run() default env scrubs credentials for contract/probe/git', async () => {
+    const saved = {
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      MEMORYARENA_AGENT_API_KEY: process.env.MEMORYARENA_AGENT_API_KEY,
+      MEMORYARENA_JUDGE_API_KEY: process.env.MEMORYARENA_JUDGE_API_KEY,
+      MEMORYARENA_OFFICIAL_API_KEY: process.env.MEMORYARENA_OFFICIAL_API_KEY,
+      UNRELATED_TOKEN: process.env.UNRELATED_TOKEN,
+    };
+    Object.assign(process.env, {
+      OPENAI_API_KEY: 'sk-openai-secret',
+      MEMORYARENA_AGENT_API_KEY: 'sk-agent-secret',
+      MEMORYARENA_JUDGE_API_KEY: 'sk-judge-secret',
+      MEMORYARENA_OFFICIAL_API_KEY: 'sk-official-secret',
+      UNRELATED_TOKEN: 'keep-me',
+    });
+    try {
+      const result = await run(process.execPath, ['-e', DUMP_ENV_SCRIPT], { timeoutMs: 10_000 });
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout.trim())).toEqual({
+        keys: [],
+        openai: null,
+        marker: 'keep-me',
+      });
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it('rejects internal evidence reached through a symlink to the official dir', () => {

@@ -22,9 +22,10 @@ OpenAI-compatible SDK; it does not mean the endpoint or judge is OpenAI.
 Provider-neutral `MEMORYARENA_AGENT_*` / `MEMORYARENA_JUDGE_*` overrides are
 rejected in official scope so an internal endpoint cannot be mislabeled.
 
-Child-process isolation: the adapter and real Mebular runtime get a
-credential-scrubbed environment with no model key at all. `run_math.py` gets
-only the agent key/base; `env/env_server.py` gets only the judge key/base.
+Child-process isolation: the adapter, real Mebular runtime, git probes, and the
+Python contract/probe get a credential-scrubbed environment with no model key at
+all. `run_math.py` gets only the agent key/base; `env/env_server.py` gets only
+the judge key/base.
 
 ## Synthetic smoke
 

@@ -29,6 +29,7 @@ import {
   resolveSmokeConfig,
   safeEndpointLabel,
 } from '../src/smoke-config.mjs';
+import { run } from '../src/child-process.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const adapterRoot = resolve(here, '..');
@@ -57,25 +58,6 @@ function check(name, ok, detail = undefined) {
 
 function sleep(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
-}
-
-function run(command, args, { cwd = repoRoot, env = process.env, timeoutMs = 60_000 } = {}) {
-  return new Promise((resolvePromise) => {
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
-    child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      resolvePromise({ code, signal, stdout, stderr, timedOut: false });
-    });
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolvePromise({ code: null, signal: null, stdout, stderr: `${stderr}${String(error?.message ?? error)}`, error: String(error?.message ?? error) });
-    });
-  });
 }
 
 async function ensureOfficialRepo(explicit) {

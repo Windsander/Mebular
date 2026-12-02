@@ -103,9 +103,10 @@ decides whether a run may be labeled official:
 - internal scope may fall back to `OPENAI_*` and rejects every provider-neutral
   role override while scope is official.
 
-Every child process starts from a credential-scrubbed environment. The adapter
-and real Mebular runtime receive no model keys; `run_math.py` receives only the
-agent key/base and `env/env_server.py` receives only the judge key/base.
+Every child process starts from a credential-scrubbed environment. The adapter,
+real Mebular runtime, git probes, and the Python contract/probe receive no
+model keys; `run_math.py` receives only the agent key/base and
+`env/env_server.py` receives only the judge key/base.
 
 CLI equivalents: `--host`, `--port`, `--run-id`, `--run-root`,
 `--artifact-dir`, `--runtime-entry`, `--keep-data`; the Phys smoke adds

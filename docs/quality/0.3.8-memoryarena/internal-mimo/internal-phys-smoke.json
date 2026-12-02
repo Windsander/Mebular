@@ -13,8 +13,8 @@
     "provider": "openai",
     "endpoint": "https://api.openai.com/v1"
   },
-  "startedAt": "2026-12-02T09:55:40.535Z",
-  "finishedAt": "2026-12-02T09:55:41.418Z",
+  "startedAt": "2026-12-02T09:58:30.790Z",
+  "finishedAt": "2026-12-02T09:58:31.668Z",
   "officialRepo": {
     "path": "<external-repo>",
     "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
@@ -49,21 +49,21 @@
       "add": [
         {
           "status": "ok",
-          "user_id": "official-contract-mx5ya7cs",
+          "user_id": "official-contract-mx5ydupv",
           "response": {
             "stored": 1,
             "record_ids": [
-              "01M8V2WTKF0W09B8WKNT3X7CHK"
+              "01M8V320VWSG3A5AX04K6CEBXZ"
             ]
           }
         },
         {
           "status": "ok",
-          "user_id": "official-contract-mx5ya7cs",
+          "user_id": "official-contract-mx5ydupv",
           "response": {
             "stored": 1,
             "record_ids": [
-              "01M8V2WTKMNES648E8KSV01SQ7"
+              "01M8V320W21ZTQQ2QQ3V60NQW3"
             ]
           }
         }
@@ -102,7 +102,7 @@
     {
       "name": "adapter ready",
       "ok": true,
-      "detail": "http://127.0.0.1:60187"
+      "detail": "http://127.0.0.1:60607"
     },
     {
       "name": "official server-availability probe (/openapi.json)",

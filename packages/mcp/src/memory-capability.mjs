@@ -4977,8 +4977,9 @@ export function createMemoryCapabilityHandler({
           total,
           offset,
           limit,
-          // 图扩展预算截断时 total 不是完整总数：必须继续报告 hasMore。
-          hasMore: offset + records.length < total || truncated,
+          // hasMore 只表示“当前分页是否还有下一页”；truncated 单独表达
+          // “结果是否被图扩展预算截断”，避免空页也永远 hasMore=true。
+          hasMore: offset + records.length < total,
           ...(truncated ? { truncated: true } : {}),
           tookMs: typeof result?.queryTimeMs === 'number' ? result.queryTimeMs : 0,
           usedDomains: resolved.domains,

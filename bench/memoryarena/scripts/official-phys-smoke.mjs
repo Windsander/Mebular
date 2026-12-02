@@ -18,9 +18,15 @@ import { fileURLToPath } from 'node:url';
 import {
   assertEvidenceHygiene,
   evidencePathLabel,
+  redactSecrets,
   sanitizeEvidenceText,
   sanitizeEvidenceValue,
 } from '../src/evidence.mjs';
+import {
+  scopeEvidence,
+  resolveSmokeConfig,
+  safeEndpointLabel,
+} from '../src/smoke-config.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const adapterRoot = resolve(here, '..');
@@ -35,15 +41,10 @@ function argValue(argv, name) {
 }
 
 const argv = process.argv.slice(2);
-const evidenceDir = resolve(
-  process.cwd(),
-  argValue(argv, '--evidence-dir')
-    ?? process.env.MEMORYARENA_EVIDENCE_DIR
-    ?? join(repoRoot, 'docs', 'quality', '0.3.8-memoryarena', 'official-phys-smoke'),
-);
+const smoke = resolveSmokeConfig({ argv, env: process.env, repoRoot, cwd: process.cwd() });
+const evidenceDir = smoke.evidenceDir;
+const secretValues = [smoke.agent.apiKey, smoke.judge.apiKey].filter(Boolean);
 const python = process.env.MEMORYARENA_PYTHON ?? 'python3';
-const apiKey = process.env.OPENAI_API_KEY ?? process.env.MEMORYARENA_OFFICIAL_API_KEY ?? '';
-const apiBase = process.env.OPENAI_BASE_URL ?? process.env.MEMORYARENA_OFFICIAL_BASE_URL ?? 'https://api.openai.com/v1';
 
 const checks = [];
 function check(name, ok, detail = undefined) {
@@ -160,7 +161,7 @@ export async function startAdapter({ evidenceDir: outputDir, runRoot }) {
   return { child, ready, artifactDir, stderr: () => stderr };
 }
 
-function maybeBlockers(probe) {
+function maybeBlockers(probe, config) {
   const blockers = [];
   if (!probe || typeof probe !== 'object') {
     blockers.push({ code: 'python_probe_failed', message: 'Could not inspect the Python environment' });
@@ -174,20 +175,28 @@ function maybeBlockers(probe) {
   if (missing.length > 0) {
     blockers.push({ code: 'python_modules_missing', message: `Missing Python modules: ${missing.join(', ')}` });
   }
-  if (!apiKey) {
-    blockers.push({ code: 'model_credentials_missing', message: 'OPENAI_API_KEY (agent + official judge) is not set' });
+  if (!config.agent.apiKey || !config.judge.apiKey) {
+    const missingRoles = [
+      config.agent.apiKey ? null : 'agent',
+      config.judge.apiKey ? null : 'judge',
+    ].filter(Boolean);
+    const message = config.official
+      ? `OPENAI_API_KEY is not set for the ${missingRoles.join(' and ')}`
+      : `Missing credentials for the ${missingRoles.join(' and ')}; set MEMORYARENA_AGENT_API_KEY / `
+        + 'MEMORYARENA_JUDGE_API_KEY (or a shared OPENAI_API_KEY)';
+    blockers.push({ code: 'model_credentials_missing', message });
   }
   return blockers;
 }
 
-async function fullPhysRun({ officialRepo, adapterUrl, outputDir }) {
+async function fullPhysRun({ officialRepo, adapterUrl, outputDir, config: smokeConfig }) {
   const config = JSON.parse(await readFile(join(adapterRoot, 'official', 'phys_mebular.example.json'), 'utf8'));
   config.memory.base_url = adapterUrl;
-  config.agent.base_url = apiBase;
+  config.agent.base_url = smokeConfig.agent.baseUrl;
   config.env.base_url = 'http://127.0.0.1:8001';
-  config.env.env_config.base_url = apiBase;
-  config.agent.model_name = process.env.MEMORYARENA_AGENT_MODEL ?? config.agent.model_name;
-  config.env.env_config.model_name = process.env.MEMORYARENA_JUDGE_MODEL ?? config.env.env_config.model_name;
+  config.env.env_config.base_url = smokeConfig.judge.baseUrl;
+  config.agent.model_name = smokeConfig.agent.model;
+  config.env.env_config.model_name = smokeConfig.judge.model;
   const outputJsonDir = join(outputDir, 'results', 'json', 'phys');
   config.output.json_output_dir = outputJsonDir;
   const configPath = join(outputDir, 'phys_mebular.json');
@@ -197,16 +206,23 @@ async function fullPhysRun({ officialRepo, adapterUrl, outputDir }) {
   const envLog = join(outputDir, 'env-server.log');
   const runLog = join(outputDir, 'run-math.log');
   // The official environment server and run_math both read OPENAI_API_KEY.
-  // MEMORYARENA_OFFICIAL_API_KEY is only an input alias; map it explicitly so
-  // the full run does not silently fall back to a missing credential.
-  const officialEnv = {
+  // The env server evaluates with the judge role; run_math drives the agent
+  // role, so each child gets its own key/endpoint. Keys are never logged.
+  const judgeEnv = {
     ...process.env,
     PYTHONPATH: officialRepo,
-    OPENAI_API_KEY: apiKey,
+    OPENAI_API_KEY: smokeConfig.judge.apiKey,
+    OPENAI_BASE_URL: smokeConfig.judge.baseUrl,
+  };
+  const agentEnv = {
+    ...process.env,
+    PYTHONPATH: officialRepo,
+    OPENAI_API_KEY: smokeConfig.agent.apiKey,
+    OPENAI_BASE_URL: smokeConfig.agent.baseUrl,
   };
   const envChild = spawn(python, ['env/env_server.py'], {
     cwd: officialRepo,
-    env: officialEnv,
+    env: judgeEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let envStdout = '';
@@ -216,22 +232,25 @@ async function fullPhysRun({ officialRepo, adapterUrl, outputDir }) {
   try {
     const up = await waitForHttp('http://127.0.0.1:8001/env/available', 30_000);
     if (!up) {
-      const log = sanitizeEvidenceText(`${envStdout}\n${envStderr}`, { repoRoot });
+      const log = redactSecrets(sanitizeEvidenceText(`${envStdout}\n${envStderr}`, { repoRoot }), secretValues);
       await writeFile(envLog, log, 'utf8');
       return { status: 'failed', reason: 'environment_server_not_ready', configPath, envLog };
     }
     const timeoutMs = Number(process.env.MEMORYARENA_OFFICIAL_TIMEOUT_MS ?? 30 * 60_000);
     const result = await run(python, ['run_math.py', '-c', configPath], {
       cwd: officialRepo,
-      env: officialEnv,
+      env: agentEnv,
       timeoutMs,
     });
     await writeFile(
       runLog,
-      sanitizeEvidenceText(`# stdout\n${result.stdout}\n# stderr\n${result.stderr}\n`, { repoRoot }),
+      redactSecrets(
+        sanitizeEvidenceText(`# stdout\n${result.stdout}\n# stderr\n${result.stderr}\n`, { repoRoot }),
+        secretValues,
+      ),
       'utf8',
     );
-    await writeFile(envLog, sanitizeEvidenceText(`${envStdout}\n${envStderr}`, { repoRoot }), 'utf8');
+    await writeFile(envLog, redactSecrets(sanitizeEvidenceText(`${envStdout}\n${envStderr}`, { repoRoot }), secretValues), 'utf8');
     const summaryPath = join(outputJsonDir, 'mebular', 'all_results.json');
     const summary = existsSync(summaryPath) ? JSON.parse(await readFile(summaryPath, 'utf8')) : null;
     return {
@@ -255,7 +274,8 @@ async function main() {
   const startedAt = new Date().toISOString();
   const result = {
     status: 'failed',
-    kind: 'official-phys',
+    kind: smoke.official ? 'official-phys' : 'internal-phys',
+    ...scopeEvidence(smoke),
     startedAt,
     finishedAt: null,
     officialRepo: null,
@@ -270,8 +290,11 @@ async function main() {
   let adapter = null;
   let officialRepo = null;
   try {
-    console.log('MemoryArena official Phys smoke');
+    console.log(smoke.official ? 'MemoryArena official Phys smoke' : 'MemoryArena internal Phys smoke');
     console.log('===============================');
+    console.log(`scope: ${smoke.scope}${smoke.official ? '' : ' (unofficial, not an official score)'}`);
+    console.log(`agent: ${smoke.agent.model} @ ${safeEndpointLabel(smoke.agent.baseUrl)}`);
+    console.log(`judge: ${smoke.judge.model} @ ${safeEndpointLabel(smoke.judge.baseUrl)}`);
     console.log(`evidence: ${evidenceDir}`);
 
     officialRepo = await ensureOfficialRepo(argValue(argv, '--repo'));
@@ -315,14 +338,19 @@ async function main() {
       result.python = { error: probeRun.stderr.trim(), stdout: probeRun.stdout.trim() };
     }
     if (result.python?.python_executable) result.python.python_executable = '<python>';
-    result.blockers = maybeBlockers(result.python);
+    result.blockers = maybeBlockers(result.python, smoke);
 
     if (result.blockers.length === 0) {
-      console.log('Full Phys prerequisites present; invoking the official harness...');
+      console.log(
+        smoke.official
+          ? 'Full Phys prerequisites present; invoking the official harness...'
+          : 'Full Phys prerequisites present; invoking the harness with the internal judge (unofficial)...',
+      );
       result.fullPhys = await fullPhysRun({
         officialRepo,
         adapterUrl: adapter.ready.url,
         outputDir: evidenceDir,
+        config: smoke,
       });
       result.status = result.fullPhys.status === 'completed' ? 'completed' : 'failed';
     } else {
@@ -334,8 +362,16 @@ async function main() {
     result.finishedAt = new Date().toISOString();
     result.evidenceDir = evidencePathLabel(evidenceDir, repoRoot);
     const hydrated = sanitizeEvidenceValue(result, { repoRoot });
-    await writeFile(join(evidenceDir, 'official-phys-smoke.json'), `${JSON.stringify(hydrated, null, 2)}\n`, 'utf8');
-    await writeFile(join(evidenceDir, 'adapter-stderr.log'), sanitizeEvidenceText(adapter.stderr(), { repoRoot }), 'utf8');
+    await writeFile(
+      join(evidenceDir, smoke.evidenceFileName),
+      redactSecrets(`${JSON.stringify(hydrated, null, 2)}\n`, secretValues),
+      'utf8',
+    );
+    await writeFile(
+      join(evidenceDir, 'adapter-stderr.log'),
+      redactSecrets(sanitizeEvidenceText(adapter.stderr(), { repoRoot }), secretValues),
+      'utf8',
+    );
     const hygiene = await assertEvidenceHygiene(evidenceDir);
     console.log(`  ✓ evidence hygiene（${hygiene.files} files, no absolute local paths）`);
 
@@ -347,7 +383,11 @@ async function main() {
     result.error = String(error?.message ?? error);
     result.finishedAt = new Date().toISOString();
     const failed = sanitizeEvidenceValue(result, { repoRoot });
-    await writeFile(join(evidenceDir, 'official-phys-smoke.json'), `${JSON.stringify(failed, null, 2)}\n`, 'utf8').catch(() => undefined);
+    await writeFile(
+      join(evidenceDir, smoke.evidenceFileName),
+      redactSecrets(`${JSON.stringify(failed, null, 2)}\n`, secretValues),
+      'utf8',
+    ).catch(() => undefined);
     console.error(`\nFAIL: ${result.error}`);
     return 1;
   } finally {

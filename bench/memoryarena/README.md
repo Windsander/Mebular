@@ -77,8 +77,29 @@ can detect the server.
 | `MEMORYARENA_SYSTEM_NAMES` | `mebular` | Comma-separated accepted `memory_system_name` values |
 | `MEMORYARENA_LOG_REQUESTS` | `true` | Write raw requests to `requests.jsonl` |
 
+These apply to the adapter process. The Phys smoke runner additionally accepts
+the model/scope variables below.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEMORYARENA_SCOPE` | `official` | `official` or `internal`; `internal` is an unofficial run |
+| `MEMORYARENA_AGENT_BASE_URL` | `OPENAI_BASE_URL` | Internal scope: task-agent OpenAI-compatible endpoint |
+| `MEMORYARENA_AGENT_API_KEY` | `OPENAI_API_KEY` | Internal scope: task-agent key (never written to evidence) |
+| `MEMORYARENA_AGENT_MODEL` | `gpt-5-mini` | Task-agent model name |
+| `MEMORYARENA_JUDGE_BASE_URL` | `OPENAI_BASE_URL` | Internal scope: judge OpenAI-compatible endpoint |
+| `MEMORYARENA_JUDGE_API_KEY` | `OPENAI_API_KEY` | Internal scope: judge key (never written to evidence) |
+| `MEMORYARENA_JUDGE_MODEL` | `gpt-5-mini` | Judge model name |
+| `MEMORYARENA_PYTHON` | `python3` | Interpreter used for the official harness |
+
+`OPENAI_API_KEY` is only the variable name the OpenAI-compatible SDK reads. It
+does not imply that the endpoint or the judge is OpenAI. `MEMORYARENA_SCOPE`
+decides whether a run may be labeled official; the provider-neutral variables
+are rejected in official scope so an internal endpoint cannot be stamped as an
+official score.
+
 CLI equivalents: `--host`, `--port`, `--run-id`, `--run-root`,
-`--artifact-dir`, `--runtime-entry`, `--keep-data`.
+`--artifact-dir`, `--runtime-entry`, `--keep-data`; the Phys smoke adds
+`--repo`, `--evidence-dir`, and `--scope`.
 
 ## Data paths and isolation
 
@@ -163,6 +184,49 @@ The official `MemoryClient` is exercised unchanged by:
 node bench/memoryarena/scripts/official-phys-smoke.mjs --repo /path/to/MemoryArena
 ```
 
+## Internal run with UniGate / MiMo (unofficial)
+
+The same real adapter, real runtime, and unmodified official harness can be run
+against an OpenAI-compatible internal endpoint such as a local
+[UniGate](https://github.com/Windsander/UniGate) gateway in front of MiMo. This
+produces a real, reproducible run, but it is **not** an official score.
+
+```bash
+export MEMORYARENA_SCOPE=internal
+export MEMORYARENA_AGENT_BASE_URL=http://127.0.0.1:8317/v1
+export MEMORYARENA_AGENT_API_KEY=...        # UniGate key, never written to evidence
+export MEMORYARENA_AGENT_MODEL=mimo-v2-flash
+export MEMORYARENA_JUDGE_BASE_URL=http://127.0.0.1:8317/v1
+export MEMORYARENA_JUDGE_API_KEY=...        # may be the same UniGate key
+export MEMORYARENA_JUDGE_MODEL=mimo-v2-flash
+export MEMORYARENA_PYTHON=python3.11        # official deps must be installed
+
+node bench/memoryarena/scripts/official-phys-smoke.mjs \
+  --scope internal \
+  --repo /path/to/MemoryArena
+```
+
+Behavior:
+
+- `MEMORYARENA_SCOPE=internal` (or `--scope internal`) sets `scope: "internal"`
+  and `official: false` in the evidence header, together with the agent/judge
+  model, provider label, and credential-free endpoint.
+- Evidence is written to
+  `docs/quality/0.3.8-memoryarena/internal-mimo/internal-phys-smoke.json`;
+  internal mode refuses to write into `official-phys-smoke/`.
+- The task agent and judge can use different base URLs/models/keys. Each child
+  process gets only its own role's key (`run_math.py` = agent,
+  `env/env_server.py` = judge).
+- Keys are never printed or serialized into evidence, `phys_mebular.json`, or
+  logs.
+- If any prerequisite is missing, the run records `blocked` and produces no
+  score. It never synthesizes a score or substitutes a fake judge.
+
+Internal results must not be reported as official MemoryArena numbers, compared
+with official leaderboard scores, or copied into the official evidence
+directory. An official score still requires the official judge configuration;
+internal MiMo output is a separate, clearly labeled data point.
+
 ## Evidence and smoke commands
 
 ```bash
@@ -175,7 +239,8 @@ node bench/memoryarena/scripts/synthetic-smoke.mjs
 node bench/memoryarena/scripts/official-phys-smoke.mjs --repo /path/to/MemoryArena
 ```
 
-Root aliases: `npm run bench:memoryarena`, `npm run bench:memoryarena:official`.
+Root aliases: `npm run bench:memoryarena`, `npm run bench:memoryarena:official`,
+`npm run bench:memoryarena:internal`.
 
 Artifacts:
 
@@ -188,23 +253,31 @@ Artifacts:
   full-Phys status
 - `official-phys-smoke/adapter-artifacts/requests.jsonl` — evidence from the
   official client run
+- `internal-mimo/internal-phys-smoke.json` — internal/unofficial run status and
+  key-free scope labels
+- `internal-mimo/adapter-artifacts/requests.jsonl` — evidence from the internal
+  client run (never official evidence)
 
 ## How "blocked" is decided
 
-The official runner reports `blocked` only when the official full Phys path
-cannot run. It checks, without substituting another judge:
+The runner reports `blocked` only when the full Phys path cannot run. It checks,
+without substituting another judge:
 
 - official MemoryArena repository and commit are present;
 - Python satisfies the official formal-reasoning environment (>= 3.10);
 - required Python modules exist (`fastapi`, `uvicorn`, `datasets`, `openai`,
   `pydantic`, `tiktoken`, `rank_bm25`, `aiohttp`, `dotenv`, `numpy`, `requests`);
-- `OPENAI_API_KEY` is present for the task agent **and the official judge**.
+- credentials are present for the task agent **and** the judge. In official
+  scope this means `OPENAI_API_KEY` for the official judge; in internal scope
+  it means `MEMORYARENA_AGENT_API_KEY` / `MEMORYARENA_JUDGE_API_KEY` or a shared
+  `OPENAI_API_KEY`.
 
-If any check fails, `official-phys-smoke.json` records `status: "blocked"` and
-the exact blockers. No score is produced, and no internal/MiMo judge is used as
-a substitute for the official judge. If all prerequisites exist, the script
+If any check fails, the evidence file records `status: "blocked"` and the exact
+blockers. No score is produced, and no internal/MiMo judge is used as a
+substitute for the official judge. If all prerequisites exist, the script
 starts the official environment server and runs `run_math.py` against the
-provided `phys_mebular.json`; only the official harness output is reported.
+provided `phys_mebular.json`; only the harness output is reported, labeled by
+scope.
 
 ## Deterministic error mapping
 
@@ -226,13 +299,14 @@ provided `phys_mebular.json`; only the official harness output is reported.
 ## Known limitations
 
 - The official Phys full run is **not executed in this environment**; it is
-  blocked because Python 3.9 is the available interpreter, the official Python
-  modules are not installed, and no `OPENAI_API_KEY` is available. The official
+  blocked because the official Python modules are not installed and no model
+  credentials are available. Python 3.11 is present (`MEMORYARENA_PYTHON=python3.11`),
+  so the remaining blocker is dependencies plus credentials. The official
   client contract does pass against the real adapter/runtime.
 - `wrap_user_prompt` uses Mebular's real lexical `memory_query` plus a bounded
   substring-term fallback. It does not invent a second index or call an LLM.
 - The adapter serializes a run into one runtime child. Per-user isolation is by
   namespace, not by separate process; this keeps the full benchmark from
   spawning hundreds of runtimes.
-- MiMo or any internal judge is intentionally absent from the product and
-  official-score path.
+- MiMo or any internal judge is absent from the product path and can only run
+  with `MEMORYARENA_SCOPE=internal`. It is never labeled an official score.

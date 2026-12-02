@@ -23,12 +23,19 @@ import { EdgeTypes } from './types.js';
 export const MAX_GRAPH_SEEDS = 24;
 /** 单次查询最多解析的实体数。 */
 export const MAX_GRAPH_ENTITIES = 24;
-/** 单个实体最多纳入的**有效白名单边**数（入/出合并、过滤排序后计数）。 */
+/** 单个实体最多纳入的**通过 neighbor accept 的边**数（入/出合并、过滤排序后计数）。 */
 export const MAX_GRAPH_EDGES_PER_ENTITY = 96;
-/** 单次查询最多扫描的**有效白名单边**总数；这也是候选总数的硬预算。 */
+/** 单次查询最多纳入的**通过 neighbor accept 的边**总数；这也是候选总数的硬预算。 */
 export const MAX_GRAPH_EDGE_SCAN = 256;
+/** 原始边分页大小；只约束单次 listEdges 读取量。 */
+export const MAX_GRAPH_RAW_PAGE_SIZE = 128;
 /**
- * 候选硬上限：与边扫描预算一致，不再额外截断。
+ * 单次查询最多读取的原始边数（含 deleted/非白名单/被 ACL 拒绝的边）。
+ * 独立于 accepted edge 预算；达到时 `truncated=true`。
+ */
+export const MAX_GRAPH_RAW_EDGES = 512;
+/**
+ * 候选硬上限：与 accepted edge 扫描预算一致，不再额外截断。
  * 这样 `totalMatches` 不会把 40 条扩展误报成完整总数。
  */
 export const MAX_GRAPH_CANDIDATES = MAX_GRAPH_EDGE_SCAN;
@@ -309,46 +316,83 @@ export async function expandGraphCandidates(
   const seedIds = new Set(seeds.map((seed) => seed.node.id));
   const candidates: GraphExpandedHit[] = [];
   const candidateByNodeId = new Map<string, GraphExpandedHit>();
-  let scannedEdges = 0;
+  let acceptedEdges = 0;
+  let rawEdgesFetched = 0;
+  let rawTruncated = false;
 
   for (const { entity, seed, key, field } of matchedEntities) {
-    if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) {
-      // 还有实体没处理：预算截断了扩展。
+    if (acceptedEdges >= MAX_GRAPH_EDGE_SCAN) {
+      // 还有实体没处理：accepted edge 预算截断了扩展。
       truncated = true;
       break;
     }
 
-    // 先取完整边集合并做白名单/删除/namespace 过滤，再计入边预算。
-    // 不能先 `limit 48` 截断：storage 顺序里的 conflicts/删除边会挤掉合法
-    // related_to，导致结果依赖写入顺序。
+    // 有界分页读取原始边：raw cap 只约束 I/O/内存，不占 accepted 预算。
     const edgeFilterBase = {
       ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
     };
-    const [outgoing, incoming] = await Promise.all([
-      options.graph.listEdges({
-        source: entity.id,
-        ...edgeFilterBase,
-      }),
-      options.graph.listEdges({
-        target: entity.id,
-        ...edgeFilterBase,
-      }),
-    ]);
+    const rawEdges: Edge[] = [];
+    let outOffset = 0;
+    let inOffset = 0;
+    let outDone = false;
+    let inDone = false;
+    while (!outDone || !inDone) {
+      if (rawEdgesFetched >= MAX_GRAPH_RAW_EDGES) {
+        rawTruncated = true;
+        break;
+      }
+      const pageLimit = MAX_GRAPH_RAW_PAGE_SIZE;
+      const [outPage, inPage] = await Promise.all([
+        outDone
+          ? Promise.resolve([] as Edge[])
+          : options.graph.listEdges({
+            source: entity.id,
+            ...edgeFilterBase,
+            limit: pageLimit,
+            offset: outOffset,
+          }),
+        inDone
+          ? Promise.resolve([] as Edge[])
+          : options.graph.listEdges({
+            target: entity.id,
+            ...edgeFilterBase,
+            limit: pageLimit,
+            offset: inOffset,
+          }),
+      ]);
+      rawEdgesFetched += outPage.length + inPage.length;
+      rawEdges.push(...outPage, ...inPage);
+      if (outPage.length < pageLimit) outDone = true;
+      else outOffset += outPage.length;
+      if (inPage.length < pageLimit) inDone = true;
+      else inOffset += inPage.length;
+      if (rawEdgesFetched >= MAX_GRAPH_RAW_EDGES && (!outDone || !inDone)) {
+        rawTruncated = true;
+        break;
+      }
+    }
+    if (rawTruncated) {
+      // 已读取的这批边仍参与本次扩展；raw cap 只阻止继续读取更多边。
+      truncated = true;
+    }
 
-    const allValidEdges = [...outgoing, ...incoming]
+    const validEdges = rawEdges
       .filter((edge) => !edge.deletedAt)
       .filter((edge) => RELATION_PRIORITY.has(edge.relation))
       .filter((edge) => matchesNamespace(edge.namespace, options.namespace))
       .sort(compareEdges);
-    if (allValidEdges.length > MAX_GRAPH_EDGES_PER_ENTITY) truncated = true;
-    const validEdges = allValidEdges.slice(0, MAX_GRAPH_EDGES_PER_ENTITY);
 
+    let acceptedForEntity = 0;
     for (const edge of validEdges) {
-      if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) {
+      // 只有通过 neighbor accept 的边才消耗预算；archived/internal/type/
+      // 过期/否定邻居不挤占后续合法候选。
+      if (
+        acceptedForEntity >= MAX_GRAPH_EDGES_PER_ENTITY
+        || acceptedEdges >= MAX_GRAPH_EDGE_SCAN
+      ) {
         truncated = true;
         break;
       }
-      scannedEdges += 1;
 
       const neighborId = edge.source === entity.id ? edge.target : edge.source;
       if (neighborId === entity.id) continue;
@@ -360,6 +404,9 @@ export async function expandGraphCandidates(
       if (!matchesNamespace(neighbor.namespace, options.namespace)) continue;
       if (!options.accept(neighbor)) continue;
       if (nodeContainsNegatedTerm(neighbor, options.negatedTerms ?? [])) continue;
+
+      acceptedForEntity += 1;
+      acceptedEdges += 1;
 
       const reason = expansionReason(seed, key, field, entity, edge);
       const existing = candidateByNodeId.get(neighbor.id);
@@ -378,6 +425,8 @@ export async function expandGraphCandidates(
       candidateByNodeId.set(neighbor.id, hit);
       candidates.push(hit);
     }
+
+    if (rawTruncated) break;
   }
 
   if (candidates.length > MAX_GRAPH_CANDIDATES) truncated = true;

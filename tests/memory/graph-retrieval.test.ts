@@ -10,6 +10,7 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import {
   MAX_GRAPH_EDGES_PER_ENTITY,
+  MAX_GRAPH_RAW_EDGES,
   derivedEntityKeys,
   entityAliasKeys,
   nodeContainsNegatedTerm,
@@ -423,9 +424,109 @@ describe('MemoryService 图感知召回', () => {
     const response = await service.query({ query: 'alpha needle', limit: 500 });
     expect(response.truncated).toBe(true);
     expect(response.totalMatches).toBeLessThan(1 + NEIGHBORS);
-    expect(response.totalMatches).toBeLessThanOrEqual(MAX_GRAPH_EDGES_PER_ENTITY);
+    expect(response.totalMatches).toBe(1 + MAX_GRAPH_EDGES_PER_ENTITY);
     expect(response.memories).toHaveLength(response.totalMatches);
     expect(response.memories[0]?.id).toBe(seed!.id);
+
+    await app.shutdown();
+  });
+
+  it('archived 邻居不消耗 accepted 预算：96 archived + 1 current 仍能取到 current', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+
+    await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      relatedTo: [entity.id],
+    }]);
+    for (let index = 0; index < 96; index += 1) {
+      const archived = await app.graph.createNode('fact', {
+        subject: 'acme-corp',
+        predicate: 'spoke',
+        object: `archived ${index}`,
+      }, undefined, { metadata: { archivedAt: Date.now() } });
+      await app.graph.createEdge(archived.id, entity.id, 'related_to');
+    }
+    const [current] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'current neighbor' },
+      relatedTo: [entity.id],
+    }]);
+
+    const response = await service.query({ query: 'alpha needle' });
+    const ids = response.memories.map((memory) => memory.id);
+    expect(ids).toContain(current!.id);
+    expect(response.totalMatches).toBe(2);
+    expect(response.truncated).toBeFalsy();
+
+    await app.shutdown();
+  });
+
+  it('分页扫描能越过密集无效边：300 conflicts_with 后仍找到合法 current', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      relatedTo: [entity.id],
+    }]);
+    for (let index = 0; index < 300; index += 1) {
+      const noise = await app.graph.createNode('fact', {
+        subject: 'noise',
+        predicate: 'clutter',
+        object: `noise ${index}`,
+      });
+      await app.graph.createEdge(noise.id, entity.id, 'conflicts_with');
+    }
+    const [current] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'paged current neighbor' },
+      relatedTo: [entity.id],
+    }]);
+
+    const response = await service.query({ query: 'alpha needle' });
+    const ids = response.memories.map((memory) => memory.id);
+    expect(ids[0]).toBe(seed!.id);
+    expect(ids).toContain(current!.id);
+    expect(response.totalMatches).toBe(2);
+    expect(response.truncated).toBeFalsy();
+
+    await app.shutdown();
+  });
+
+  it('raw 边读取达到独立上限时 truncated=true，不假装完整', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      relatedTo: [entity.id],
+    }]);
+    for (let index = 0; index < MAX_GRAPH_RAW_EDGES + 1; index += 1) {
+      const noise = await app.graph.createNode('fact', {
+        subject: 'noise',
+        predicate: 'clutter',
+        object: `noise ${index}`,
+      });
+      await app.graph.createEdge(noise.id, entity.id, 'conflicts_with');
+    }
+    const [current] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'beyond raw cap' },
+      relatedTo: [entity.id],
+    }]);
+
+    const response = await service.query({ query: 'alpha needle' });
+    expect(response.truncated).toBe(true);
+    expect(response.totalMatches).toBe(1);
+    expect(response.memories.map((memory) => memory.id)).toEqual([seed!.id]);
+    expect(response.memories.map((memory) => memory.id)).not.toContain(current!.id);
 
     await app.shutdown();
   });

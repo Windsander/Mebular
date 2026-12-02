@@ -1180,6 +1180,11 @@ function clampOffset(value) {
   return Math.max(n, 0);
 }
 
+/** 可选 asOf：只接受有限数字；缺省/非法不写入请求（读路径回落当前时间）。 */
+function parseAsOf(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 function clampDepth(value) {
   const n = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : 2;
   return Math.min(Math.max(n, 0), MAX_DEPTH);
@@ -1409,6 +1414,7 @@ function recordView(memory, node, { userId = 'user', withScore = false, detailAv
     ownerType: owner.ownerType,
     ownerId: owner.ownerId,
     provenance: buildProvenance(metadata, domain, owner, node),
+    ...(isObject(memory?.provenance) ? { retrievalProvenance: memory.provenance } : {}),
     content,
     text,
     tags,
@@ -4925,6 +4931,7 @@ export function createMemoryCapabilityHandler({
         });
         const limit = clampLimit(payload.limit);
         const offset = clampOffset(payload.offset);
+        const asOf = parseAsOf(payload.asOf);
         const types = parseTypes(payload.types ?? undefined);
         if (resolved.domains.length === 0) {
           return sendOk({
@@ -4945,6 +4952,7 @@ export function createMemoryCapabilityHandler({
           offset,
           ...(payload.includeHistory !== undefined ? { includeHistory: payload.includeHistory === true } : {}),
           ...(payload.includeArchived !== undefined ? { includeArchived: payload.includeArchived === true } : {}),
+          ...(asOf !== undefined ? { asOf } : {}),
           filters: { ...(filters ?? {}), namespace: resolved.domains },
         });
         const cache = new Map();
@@ -4963,12 +4971,16 @@ export function createMemoryCapabilityHandler({
           detailAvailability,
         }));
         const total = typeof result?.totalMatches === 'number' ? result.totalMatches : records.length;
+        const truncated = result?.truncated === true;
         return sendOk({
           records,
           total,
           offset,
           limit,
+          // hasMore 只表示“当前分页是否还有下一页”；truncated 单独表达
+          // “结果是否被图扩展预算截断”，避免空页也永远 hasMore=true。
           hasMore: offset + records.length < total,
+          ...(truncated ? { truncated: true } : {}),
           tookMs: typeof result?.queryTimeMs === 'number' ? result.queryTimeMs : 0,
           usedDomains: resolved.domains,
         }, resolved.warnings);
@@ -4997,6 +5009,7 @@ export function createMemoryCapabilityHandler({
           service: currentService,
         });
         const limit = clampLimit(payload.limit);
+        const asOf = parseAsOf(payload.asOf);
         const types = parseTypes(payload.types ?? undefined);
         if (resolved.domains.length === 0) {
           return sendOk({ records: [], relations: [], total: 0, tookMs: 0 }, resolved.warnings);
@@ -5009,6 +5022,7 @@ export function createMemoryCapabilityHandler({
           ...(payload.includeHistory !== undefined ? { includeHistory: payload.includeHistory === true } : {}),
           ...(payload.includeRelations !== undefined ? { includeRelations: payload.includeRelations === true } : {}),
           ...(payload.includeArchived !== undefined ? { includeArchived: payload.includeArchived === true } : {}),
+          ...(asOf !== undefined ? { asOf } : {}),
           filters: { ...(filters ?? {}), namespace: resolved.domains },
         });
         const cache = new Map();
@@ -5038,6 +5052,7 @@ export function createMemoryCapabilityHandler({
           records,
           relations,
           total: records.length,
+          ...(result?.truncated === true ? { truncated: true } : {}),
           tookMs: typeof result?.queryTimeMs === 'number' ? result.queryTimeMs : 0,
           usedDomains: resolved.domains,
         }, resolved.warnings);

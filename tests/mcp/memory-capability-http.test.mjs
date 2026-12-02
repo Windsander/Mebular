@@ -502,6 +502,74 @@ describe('POST /query', () => {
     expect(invalid.status).toBe(400);
     expect(invalid.body.error.code).toBe('invalid_agent_id');
   });
+
+  it('图扩展预算截断：truncated 独立返回，hasMore 只表示分页下一页且空页必须 false', async () => {
+    const entity = await createNode('entity', {
+      entityType: 'concept',
+      name: 'Trunc Hub',
+      properties: { aliases: ['trunc-hub'] },
+    }, 'default');
+    const seedFact = await createNode('fact', {
+      subject: 'trunc-hub',
+      predicate: 'status',
+      object: 'truncateprobe alpha',
+    }, 'default');
+    await app.graph.createEdge(seedFact.id, entity.id, 'related_to');
+    for (let index = 0; index < 260; index += 1) {
+      const neighbor = await createNode('fact', {
+        subject: 'trunc-hub',
+        predicate: 'spoke',
+        object: `bulk ${index}`,
+      }, 'default');
+      await app.graph.createEdge(neighbor.id, entity.id, 'related_to');
+    }
+
+    const withinBudgetPage = await post('/internal/memory/v1/query', {
+      actor,
+      query: 'truncateprobe',
+      limit: 20,
+      offset: 0,
+    }, { token });
+    expect(withinBudgetPage.status).toBe(200);
+    expect(withinBudgetPage.body.data.records).toHaveLength(20);
+    expect(withinBudgetPage.body.data.hasMore).toBe(true);
+    expect(withinBudgetPage.body.data.truncated).toBe(true);
+
+    const firstPage = await post('/internal/memory/v1/query', {
+      actor,
+      query: 'truncateprobe',
+      limit: 50,
+      offset: 0,
+    }, { token });
+    expect(firstPage.status).toBe(200);
+    expect(firstPage.body.data.truncated).toBe(true);
+    expect(firstPage.body.data.total).toBeLessThan(261);
+    expect(firstPage.body.data.total).toBeGreaterThan(50);
+    expect(firstPage.body.data.records).toHaveLength(50);
+    expect(firstPage.body.data.hasMore).toBe(true);
+
+    const secondPage = await post('/internal/memory/v1/query', {
+      actor,
+      query: 'truncateprobe',
+      limit: 50,
+      offset: 50,
+    }, { token });
+    expect(secondPage.status).toBe(200);
+    expect(secondPage.body.data.records).toHaveLength(firstPage.body.data.total - 50);
+    expect(secondPage.body.data.hasMore).toBe(false);
+    expect(secondPage.body.data.truncated).toBe(true);
+
+    const afterBudget = await post('/internal/memory/v1/query', {
+      actor,
+      query: 'truncateprobe',
+      limit: 50,
+      offset: firstPage.body.data.total,
+    }, { token });
+    expect(afterBudget.status).toBe(200);
+    expect(afterBudget.body.data.records).toEqual([]);
+    expect(afterBudget.body.data.hasMore).toBe(false);
+    expect(afterBudget.body.data.truncated).toBe(true);
+  });
 });
 
 describe('POST /search', () => {

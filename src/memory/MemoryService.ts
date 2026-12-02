@@ -69,7 +69,9 @@ import type { AdapterImportReport, AdapterSource } from '../exchange/adapter.js'
 import type { SyncResult } from '../sync/syncmgr/SyncManager.js';
 import { expandMemoryTypes, matchesMemoryTypes } from './semantics.js';
 import { rrfFuse } from './fusion.js';
+import { analyzeQuery } from './lexical.js';
 import type { LexicalHit } from './lexical.js';
+import { expandGraphCandidates, type GraphExpandedHit } from './graphRetrieval.js';
 import type {
   ConversationFilters,
   ConversationHistory,
@@ -78,6 +80,7 @@ import type {
   MemoryInput,
   MemoryQuery,
   Preference,
+  RetrievalProvenance,
   RetrievalResult,
   SearchQuery,
   SearchResult,
@@ -189,6 +192,11 @@ export interface UpdatedMemoryRecord {
  */
 export interface LifecycleOptions {
   includeArchived?: boolean;
+  /**
+   * 评估 fact 有效性的时间点（Unix ms）；缺省当前时间。
+   * 只影响“当前事实”过滤，不改变 `includeHistory` 的历史证据语义。
+   */
+  asOf?: number;
 }
 
 /**
@@ -522,10 +530,13 @@ export class MemoryService {
     const startedAt = Date.now();
     const candidateTypes = expandMemoryTypes(query.types);
     const includeArchived = query.includeArchived === true;
+    const includeHistory = query.includeHistory === true;
+    const asOf = resolveAsOf(query.asOf);
     const namespace = query.domains ?? query.filters?.namespace;
 
     let totalMatchesHint: number | null = null;
-    let nodes: Array<{ node: Node; relevance?: number }>;
+    let graphTruncated = false;
+    let nodes: Array<{ node: Node; relevance?: number; provenance?: RetrievalProvenance }>;
 
     if (query.query) {
       const requestedOffset = query.offset ?? 0;
@@ -535,14 +546,38 @@ export class MemoryService {
       const windowSize = hasLimit
         ? Math.max(requested + requestedOffset, requested * 4)
         : Number.POSITIVE_INFINITY;
-      const now = Date.now();
+      // 图扩展种子固定从更大的直接命中窗口里取，避免分页改变扩展顺序。
+      const seedWindowSize = Math.max(windowSize, 200);
       const accept = (node: Node): boolean => (
         matchesMemoryTypes(node, query.types)
         && matchesNamespace(node.namespace, namespace)
         && this.passFilters(node, query)
+        && !node.deletedAt
+        && !isInternalNode(node)
+        && (includeArchived || !isArchived(node))
         // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
-        && (query.includeHistory === true || isCurrentlyValidFact(node, now))
+        && (includeHistory || isCurrentlyValidFact(node, asOf))
       );
+
+      const provenance = new Map<string, RetrievalProvenance>();
+      const addProvenance = (
+        node: Node,
+        source: RetrievalProvenance['sources'][number],
+        reason: string,
+      ): void => {
+        const existing = provenance.get(node.id);
+        if (!existing) {
+          provenance.set(node.id, {
+            sources: [source],
+            reasons: [reason],
+            ...(source === 'graph' ? { expanded: true } : {}),
+          });
+          return;
+        }
+        if (!existing.sources.includes(source)) existing.sources.push(source);
+        if (!existing.reasons.includes(reason)) existing.reasons.push(reason);
+        if (source === 'graph') existing.expanded = true;
+      };
 
       // 词法与向量是独立的读路径信号：任一失败都只降级该信号，不向上抛错。
       let lexicalHits: LexicalHit[] = [];
@@ -556,7 +591,7 @@ export class MemoryService {
           ...(query.filters?.tags !== undefined ? { tags: query.filters.tags } : {}),
           ...(query.filters?.createdAfter !== undefined ? { createdAfter: query.filters.createdAfter } : {}),
           ...(query.filters?.createdBefore !== undefined ? { createdBefore: query.filters.createdBefore } : {}),
-        }, { limit: windowSize, accept });
+        }, { limit: seedWindowSize, accept });
         lexicalHits = lexical.hits;
         lexicalIds = lexical.matchedIds;
         lexicalTotal = lexical.totalMatches;
@@ -569,7 +604,7 @@ export class MemoryService {
       let vectorTotal = 0;
       if (this.memory.hasVectorIndex()) {
         try {
-          const vector = await this.memory.vectorQueryWithTotal(query.query, windowSize, {
+          const vector = await this.memory.vectorQueryWithTotal(query.query, seedWindowSize, {
             includeArchived,
             // type/ACL/entity/minConfidence/current-valid 全部在候选预算前生效。
             filter: accept,
@@ -582,30 +617,104 @@ export class MemoryService {
         }
       }
 
-      const unionTotal = lexicalTotal > 0 && vectorTotal > 0
-        ? new Set([...lexicalIds, ...vectorIds]).size
-        : Math.max(lexicalTotal, vectorTotal);
-      totalMatchesHint = unionTotal;
+      for (const hit of lexicalHits) {
+        addProvenance(
+          hit.node,
+          'lexical',
+          hit.exactMatched
+            ? `lexical:exact score=${hit.score} coverage=${hit.coverage}`
+            : `lexical:score=${hit.score} coverage=${hit.coverage}`,
+        );
+      }
+      for (const hit of vectorHits) {
+        addProvenance(hit.node, 'vector', `vector:similarity=${hit.score.toFixed(6)}`);
+      }
 
-      if (lexicalHits.length > 0 && vectorHits.length > 0) {
-        // 两路都有命中：RRF 只使用排名，避免 BM25 与 cosine 量纲不可比。
+      // 图扩展：种子只取直接命中，沿实体白名单边扩一跳；任何失败都降级为空。
+      let graphHits: GraphExpandedHit[] = [];
+      try {
+        const seeds = [
+          ...lexicalHits.map((hit, rank) => ({ node: hit.node, source: 'lexical' as const, rank })),
+          ...vectorHits.map((hit, rank) => ({
+            node: hit.node,
+            source: 'vector' as const,
+            rank: lexicalHits.length + rank,
+          })),
+        ];
+        if (seeds.length > 0) {
+          const entities = await this.memory.listByType('entity', {
+            includeArchived,
+            ...(namespace !== undefined ? { namespace } : {}),
+          });
+          const negatedTerms = analyzeQuery(query.query).negatedTerms;
+          const graph = await expandGraphCandidates({
+            seeds,
+            entities,
+            graph: this.mebular.graph,
+            accept,
+            negatedTerms,
+            ...(namespace !== undefined ? { namespace } : {}),
+          });
+          graphHits = graph.hits;
+          graphTruncated = graph.truncated;
+        }
+      } catch {
+        graphHits = [];
+      }
+      for (const hit of graphHits) {
+        for (const reason of hit.reasons) addProvenance(hit.node, 'graph', reason);
+      }
+
+      const unionTotal = new Set([
+        ...lexicalIds,
+        ...vectorIds,
+        ...graphHits.map((hit) => hit.node.id),
+      ]).size;
+      totalMatchesHint = Math.max(unionTotal, lexicalTotal, vectorTotal);
+
+      const lists: Array<{ name: string; items: Array<{ node: Node }> }> = [];
+      if (lexicalHits.length > 0) lists.push({ name: 'lexical', items: lexicalHits });
+      if (vectorHits.length > 0) lists.push({ name: 'vector', items: vectorHits });
+      if (graphHits.length > 0) lists.push({ name: 'graph', items: graphHits });
+
+      if (lists.length > 1) {
+        // 多路命中：RRF 只使用排名，避免 BM25 与 cosine 量纲不可比。
         const fused = rrfFuse(
-          [
-            { name: 'lexical', items: lexicalHits },
-            { name: 'vector', items: vectorHits },
-          ],
+          lists,
           (entry) => entry.node.id,
           { limit: Math.max(windowSize, 200) },
         );
         const best = fused[0]?.score ?? 1;
-        nodes = fused.map((entry) => ({
-          node: entry.item.node,
-          relevance: Number((entry.score / best).toFixed(4)),
+        // 同分时直接命中优先于纯图扩展（expanded 只是补充证据，不应压过直接命中）。
+        const decorated = fused.map((entry) => ({
+          entry,
+          provenance: provenance.get(entry.item.node.id),
+        }));
+        const graphOnly = (entry: typeof decorated[number]): number => (
+          entry.provenance?.sources.length === 1 && entry.provenance.sources[0] === 'graph' ? 1 : 0
+        );
+        decorated.sort((left, right) => (
+          right.entry.score - left.entry.score
+          || graphOnly(left) - graphOnly(right)
+          || left.entry.rank - right.entry.rank
+          || left.entry.item.node.id.localeCompare(right.entry.item.node.id)
+        ));
+        nodes = decorated.map((entry) => ({
+          node: entry.entry.item.node,
+          relevance: Number((entry.entry.score / best).toFixed(4)),
+          ...(entry.provenance !== undefined ? { provenance: entry.provenance } : {}),
         }));
       } else if (lexicalHits.length > 0) {
-        nodes = lexicalHits.map((hit) => ({ node: hit.node }));
+        nodes = lexicalHits.map((hit) => ({
+          node: hit.node,
+          ...(provenance.has(hit.node.id) ? { provenance: provenance.get(hit.node.id)! } : {}),
+        }));
       } else if (vectorHits.length > 0) {
-        nodes = vectorHits.map(({ node, score }) => ({ node, relevance: score }));
+        nodes = vectorHits.map(({ node, score }) => ({
+          node,
+          relevance: score,
+          ...(provenance.has(node.id) ? { provenance: provenance.get(node.id)! } : {}),
+        }));
       } else {
         // 两路都没有可用结果（含单路失败）：失败开放为诚实空结果，不阻塞调用方。
         nodes = [];
@@ -614,7 +723,7 @@ export class MemoryService {
       const collected: Node[] = [];
       for (const type of candidateTypes) {
         collected.push(...(await this.memory.listByType(type, {
-          includeDeleted: query.includeHistory,
+          includeDeleted: includeHistory,
           includeArchived,
           ...(namespace !== undefined ? { namespace } : {}),
         })));
@@ -627,7 +736,7 @@ export class MemoryService {
       && !isInternalNode(node)
       && matchesMemoryTypes(node, query.types)
       // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
-      && (query.includeHistory === true || isCurrentlyValidFact(node, Date.now())));
+      && (includeHistory || isCurrentlyValidFact(node, asOf)));
 
     const totalMatches = query.query
       ? Math.max(filtered.length, totalMatchesHint ?? 0)
@@ -638,9 +747,10 @@ export class MemoryService {
       : filtered.slice(offset);
 
     return {
-      memories: limited.map(({ node, relevance }) => toMemory(node, relevance)),
+      memories: limited.map(({ node, relevance, provenance }) => toMemory(node, relevance, provenance)),
       queryTimeMs: Date.now() - startedAt,
       totalMatches,
+      ...(graphTruncated ? { truncated: true } : {}),
     };
   }
 
@@ -648,7 +758,17 @@ export class MemoryService {
     const startedAt = Date.now();
     const includeArchived = query.includeArchived === true;
     const includeHistory = query.includeHistory === true;
+    const asOf = resolveAsOf(query.asOf);
     const namespace = query.domains ?? query.filters?.namespace;
+    const accept = (node: Node): boolean => (
+      matchesMemoryTypes(node, query.types)
+      && matchesNamespace(node.namespace, namespace)
+      && matchesQueryRecordFilters(node, query.filters)
+      && !node.deletedAt
+      && !isInternalNode(node)
+      && (includeArchived || !isArchived(node))
+      && (includeHistory || isCurrentlyValidFact(node, asOf))
+    );
     let hits: Node[] = [];
     try {
       hits = await this.memory.search(query.query, {
@@ -663,9 +783,48 @@ export class MemoryService {
       // 读路径失败开放：词法信号失败时返回诚实空结果，而不是让 search/recall 整体失败。
       hits = [];
     }
-    const filtered = hits.filter((node) =>
-      matchesMemoryTypes(node, query.types)
-      && (includeHistory || isCurrentlyValidFact(node, Date.now())));
+    const direct = hits.filter((node) => accept(node));
+
+    const provenance = new Map<string, RetrievalProvenance>();
+    for (const node of direct) {
+      provenance.set(node.id, { sources: ['lexical'], reasons: ['lexical:search hit'] });
+    }
+
+    // 与 query 相同的图扩展：直接命中 → 派生实体 → 一跳白名单邻居。失败降级为空。
+    let expanded: Node[] = [];
+    let graphTruncated = false;
+    try {
+      if (direct.length > 0) {
+        const entities = await this.memory.listByType('entity', {
+          includeArchived,
+          ...(namespace !== undefined ? { namespace } : {}),
+        });
+        const graph = await expandGraphCandidates({
+          seeds: direct.map((node, rank) => ({ node, source: 'lexical' as const, rank })),
+          entities,
+          graph: this.mebular.graph,
+          accept,
+          negatedTerms: analyzeQuery(query.query).negatedTerms,
+          ...(namespace !== undefined ? { namespace } : {}),
+        });
+        graphTruncated = graph.truncated;
+        const graphHits = graph.hits;
+        const directIds = new Set(direct.map((node) => node.id));
+        for (const hit of graphHits) {
+          if (directIds.has(hit.node.id)) continue;
+          const entry = provenance.get(hit.node.id) ?? { sources: [], reasons: [] };
+          entry.sources = ['graph'];
+          entry.reasons = [...hit.reasons];
+          entry.expanded = true;
+          provenance.set(hit.node.id, entry);
+          expanded.push(hit.node);
+        }
+      }
+    } catch {
+      expanded = [];
+    }
+
+    const filtered = [...direct, ...expanded];
     const limited = query.limit !== undefined ? filtered.slice(0, query.limit) : filtered;
 
     const relations: Relation[] = [];
@@ -687,7 +846,7 @@ export class MemoryService {
             Boolean(node)
             && !isInternalNode(node)
             && (includeArchived || !isArchived(node))
-            && (includeHistory || isCurrentlyValidFact(node, Date.now()));
+            && (includeHistory || isCurrentlyValidFact(node, asOf));
           if (!visible(sourceNode) || !visible(targetNode)) {
             continue;
           }
@@ -703,9 +862,10 @@ export class MemoryService {
     }
 
     return {
-      memories: limited.map((node) => toMemory(node)),
+      memories: limited.map((node) => toMemory(node, undefined, provenance.get(node.id))),
       relations,
       queryTimeMs: Date.now() - startedAt,
+      ...(graphTruncated ? { truncated: true } : {}),
     };
   }
 
@@ -2192,33 +2352,47 @@ export class MemoryService {
   }
 
   private passFilters(node: Node, query: MemoryQuery): boolean {
-    const filters = query.filters;
-    if (!filters) return true;
-    if (!matchesNamespace(node.namespace, filters.namespace)) {
-      return false;
-    }
-    if (filters.tags?.length && !filters.tags.every((tag) => (node.tags ?? []).includes(tag))) {
-      return false;
-    }
-    if (filters.createdAfter !== undefined && node.createdAt < filters.createdAfter) {
-      return false;
-    }
-    if (filters.createdBefore !== undefined && node.createdAt > filters.createdBefore) {
-      return false;
-    }
-    if (filters.entity && node.type === 'fact') {
-      if ((node as FactNode).content.subject !== filters.entity) {
-        return false;
-      }
-    }
-    if (filters.minConfidence !== undefined) {
-      const confidence = (node.content as { confidence?: number }).confidence;
-      if ((confidence ?? 1) < filters.minConfidence) {
-        return false;
-      }
-    }
-    return true;
+    return matchesQueryRecordFilters(node, query.filters);
   }
+}
+
+/** 读路径共用的标签/时间窗/entity/minConfidence/namespace 过滤。 */
+function matchesQueryRecordFilters(
+  node: Node,
+  filters?: {
+    tags?: string[];
+    createdAfter?: number;
+    createdBefore?: number;
+    entity?: string;
+    minConfidence?: number;
+    namespace?: string | string[];
+  },
+): boolean {
+  if (!filters) return true;
+  if (!matchesNamespace(node.namespace, filters.namespace)) {
+    return false;
+  }
+  if (filters.tags?.length && !filters.tags.every((tag) => (node.tags ?? []).includes(tag))) {
+    return false;
+  }
+  if (filters.createdAfter !== undefined && node.createdAt < filters.createdAfter) {
+    return false;
+  }
+  if (filters.createdBefore !== undefined && node.createdAt > filters.createdBefore) {
+    return false;
+  }
+  if (filters.entity && node.type === 'fact') {
+    if ((node as FactNode).content.subject !== filters.entity) {
+      return false;
+    }
+  }
+  if (filters.minConfidence !== undefined) {
+    const confidence = (node.content as { confidence?: number }).confidence;
+    if ((confidence ?? 1) < filters.minConfidence) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // ---------- 写入归一化辅助 ----------
@@ -2236,6 +2410,11 @@ function isCurrentlyValidFact(node: Node | null | undefined, now: number): boole
   if (node.type !== 'fact') return true;
   if ((node.validFrom ?? 0) > now) return false;
   return (node.validTo ?? OPEN_VALID_TO) > now;
+}
+
+/** asOf 只接受有限数字；非法/缺省回落到当前时间（读取失败开放）。 */
+function resolveAsOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : Date.now();
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -2366,7 +2545,11 @@ function internalObjectKindOf(node: Node): string | null {
   return node.type ?? null;
 }
 
-function toMemory(node: Node, relevance?: number): Memory {
+function toMemory(
+  node: Node,
+  relevance?: number,
+  provenance?: RetrievalProvenance,
+): Memory {
   const content = node.content as Record<string, unknown> | undefined;
   const memory: Memory = {
     id: node.id,
@@ -2385,6 +2568,13 @@ function toMemory(node: Node, relevance?: number): Memory {
   };
   if (relevance !== undefined) {
     memory.relevance = relevance;
+  }
+  if (provenance !== undefined) {
+    memory.provenance = {
+      sources: [...provenance.sources],
+      reasons: [...provenance.reasons],
+      ...(provenance.expanded === true ? { expanded: true } : {}),
+    };
   }
   return memory;
 }

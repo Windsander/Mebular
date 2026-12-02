@@ -1,22 +1,22 @@
 {
   "status": "passed",
   "kind": "synthetic",
-  "startedAt": "2026-12-02T07:31:31.684Z",
-  "finishedAt": "2026-12-02T07:31:32.325Z",
-  "runId": "synthetic-mx5t4tes",
-  "adapterPid": 52606,
-  "adapterUrl": "http://127.0.0.1:60238",
+  "startedAt": "2026-12-02T07:36:03.587Z",
+  "finishedAt": "2026-12-02T07:36:04.209Z",
+  "runId": "synthetic-mx5tan7n",
+  "adapterPid": 68541,
+  "adapterUrl": "http://127.0.0.1:61445",
   "runtime": {
     "alive": true,
     "initialized": true,
-    "pid": 52622,
+    "pid": 68548,
     "server": {
       "name": "mebular",
       "version": "0.3.7"
     },
     "protocol_version": "2024-11-05",
     "status": {
-      "deviceId": "memoryarena-synthetic-mx5t4tes",
+      "deviceId": "memoryarena-synthetic-mx5tan7n",
       "running": false,
       "semantic": false,
       "nodeCount": 3,
@@ -31,7 +31,7 @@
     {
       "name": "adapter run id matches CLI",
       "ok": true,
-      "detail": "synthetic-mx5t4tes"
+      "detail": "synthetic-mx5tan7n"
     },
     {
       "name": "GET /health 200",
@@ -46,13 +46,13 @@
     {
       "name": "real runtime child is alive",
       "ok": true,
-      "detail": 52622
+      "detail": 68548
     },
     {
       "name": "runtime reports network disabled",
       "ok": true,
       "detail": {
-        "deviceId": "memoryarena-synthetic-mx5t4tes",
+        "deviceId": "memoryarena-synthetic-mx5tan7n",
         "running": false,
         "semantic": false,
         "nodeCount": 0,
@@ -63,7 +63,7 @@
       "name": "runtime reports semantic index disabled",
       "ok": true,
       "detail": {
-        "deviceId": "memoryarena-synthetic-mx5t4tes",
+        "deviceId": "memoryarena-synthetic-mx5tan7n",
         "running": false,
         "semantic": false,
         "nodeCount": 0,
@@ -77,7 +77,7 @@
     {
       "name": "namespace prefix is run-scoped",
       "ok": true,
-      "detail": "memoryarena:synthetic-mx5t4tes:"
+      "detail": "memoryarena:synthetic-mx5tan7n:"
     },
     {
       "name": "initialize user A",
@@ -97,7 +97,7 @@
         "response": {
           "stored": 1,
           "record_ids": [
-            "01M8TTMW97H08AY4Q1SD635A2A"
+            "01M8TTX5SH1X1Y7MSFZDNHQ2R2"
           ]
         }
       }
@@ -111,7 +111,7 @@
         "response": {
           "stored": 1,
           "record_ids": [
-            "01M8TTMW9GBV10D8XTE2MDJB7K"
+            "01M8TTX5STRRXS4ZN6P2D0NTT9"
           ]
         }
       }
@@ -154,7 +154,7 @@
         "response": {
           "stored": 1,
           "record_ids": [
-            "01M8TTMWA6HE0FANW83QQ33TDJ"
+            "01M8TTX5TFARBA82KP3VEERHJZ"
           ]
         }
       }
@@ -256,7 +256,7 @@
     {
       "name": "runtime store exists",
       "ok": true,
-      "detail": "/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/mebular-memoryarena-smoke-OxQgSg/synthetic-mx5t4tes/runtime-home/store.jsonl"
+      "detail": "<temp-path>"
     },
     {
       "name": "event log contains no vector payload",
@@ -271,7 +271,7 @@
       "name": "post-run runtime still reports semantic=false",
       "ok": true,
       "detail": {
-        "deviceId": "memoryarena-synthetic-mx5t4tes",
+        "deviceId": "memoryarena-synthetic-mx5tan7n",
         "running": false,
         "semantic": false,
         "nodeCount": 3,
@@ -280,12 +280,12 @@
     }
   ],
   "artifacts": {
-    "requests": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/feat-038-memoryarena-adapter/docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/requests.jsonl",
-    "runtimeStartup": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/feat-038-memoryarena-adapter/docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/runtime-startup.json",
-    "adapterStderr": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/feat-038-memoryarena-adapter/docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-stderr.log"
+    "requests": "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/requests.jsonl",
+    "runtimeStartup": "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/runtime-startup.json",
+    "adapterStderr": "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-stderr.log"
   },
   "isolation": {
-    "runRoot": "/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/mebular-memoryarena-smoke-OxQgSg",
+    "runRoot": "<ephemeral-run-root>",
     "runtimeHomeKept": false,
     "note": "Runtime home is deleted on adapter shutdown; synthetic store was scanned before shutdown."
   }

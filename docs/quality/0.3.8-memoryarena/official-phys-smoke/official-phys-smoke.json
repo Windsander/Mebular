@@ -1,15 +1,15 @@
 {
   "status": "blocked",
   "kind": "official-phys",
-  "startedAt": "2026-12-02T07:31:31.703Z",
-  "finishedAt": "2026-12-02T07:31:32.743Z",
+  "startedAt": "2026-12-02T07:36:03.595Z",
+  "finishedAt": "2026-12-02T07:36:04.609Z",
   "officialRepo": {
-    "path": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/MemoryArena",
+    "path": "<external-repo>",
     "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
   },
   "python": {
     "python": "3.9.6",
-    "python_executable": "/Library/Developer/CommandLineTools/usr/bin/python3",
+    "python_executable": "<python>",
     "platform": "macOS-15.7.9-x86_64-i386-64bit",
     "modules": {
       "aiohttp": false,
@@ -28,7 +28,7 @@
   },
   "contract": {
     "exitCode": 0,
-    "stderr": "/Users/sobertli/Library/Python/3.9/lib/python/site-packages/urllib3/__init__.py:35: NotOpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+, currently the 'ssl' module is compiled with 'LibreSSL 2.8.3'. See: https://github.com/urllib3/urllib3/issues/3020\n  warnings.warn(\n",
+    "stderr": "<user-path> NotOpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+, currently the 'ssl' module is compiled with 'LibreSSL 2.8.3'. See: https://github.com/urllib3/urllib3/issues/3020\n  warnings.warn(\n",
     "result": {
       "status": "ok",
       "client": "official MemoryArena memory/client.py",
@@ -37,21 +37,21 @@
       "add": [
         {
           "status": "ok",
-          "user_id": "official-contract-mx5t4tx4",
+          "user_id": "official-contract-mx5tanpg",
           "response": {
             "stored": 1,
             "record_ids": [
-              "01M8TTMWM81PY2KXE6ER87AT1T"
+              "01M8TTX63ZFVYFY0D2EX1NZSW6"
             ]
           }
         },
         {
           "status": "ok",
-          "user_id": "official-contract-mx5t4tx4",
+          "user_id": "official-contract-mx5tanpg",
           "response": {
             "stored": 1,
             "record_ids": [
-              "01M8TTMWMFR1QJJ9QXCFZGWGQ3"
+              "01M8TTX645G4D9HAWRM8EWGDYQ"
             ]
           }
         }
@@ -80,7 +80,7 @@
     }
   ],
   "fullPhys": null,
-  "evidenceDir": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/feat-038-memoryarena-adapter/docs/quality/0.3.8-memoryarena/official-phys-smoke",
+  "evidenceDir": "docs/quality/0.3.8-memoryarena/official-phys-smoke",
   "checks": [
     {
       "name": "official MemoryArena repo available",
@@ -90,7 +90,7 @@
     {
       "name": "adapter ready",
       "ok": true,
-      "detail": "http://127.0.0.1:60241"
+      "detail": "http://127.0.0.1:61448"
     },
     {
       "name": "official server-availability probe (/openapi.json)",

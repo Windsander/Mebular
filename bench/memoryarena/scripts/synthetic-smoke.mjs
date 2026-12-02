@@ -13,6 +13,12 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  assertEvidenceHygiene,
+  evidencePathLabel,
+  sanitizeEvidenceText,
+  sanitizeEvidenceValue,
+} from '../src/evidence.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const adapterRoot = resolve(here, '..');
@@ -130,7 +136,7 @@ async function main() {
   try {
     ready = await waitForReady(child);
   } catch (error) {
-    await writeFile(join(evidenceDir, 'adapter-stderr.log'), stderr, 'utf8');
+    await writeFile(join(evidenceDir, 'adapter-stderr.log'), sanitizeEvidenceText(stderr, { repoRoot }), 'utf8');
     throw error;
   }
 
@@ -283,19 +289,22 @@ async function main() {
       runtime: runtimeStatus,
       checks,
       artifacts: {
-        requests: requestsPath,
-        runtimeStartup: join(artifactDir, 'runtime-startup.json'),
-        adapterStderr: join(evidenceDir, 'adapter-stderr.log'),
+        requests: evidencePathLabel(requestsPath, repoRoot),
+        runtimeStartup: evidencePathLabel(join(artifactDir, 'runtime-startup.json'), repoRoot),
+        adapterStderr: evidencePathLabel(join(evidenceDir, 'adapter-stderr.log'), repoRoot),
       },
       isolation: {
-        runRoot,
+        runRoot: '<ephemeral-run-root>',
         runtimeHomeKept: false,
         note: 'Runtime home is deleted on adapter shutdown; synthetic store was scanned before shutdown.',
       },
     };
+    const hydratedSummary = sanitizeEvidenceValue(summary, { repoRoot });
     await mkdir(evidenceDir, { recursive: true });
-    await writeFile(join(evidenceDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
-    await writeFile(join(evidenceDir, 'adapter-stderr.log'), stderr, 'utf8');
+    await writeFile(join(evidenceDir, 'summary.json'), `${JSON.stringify(hydratedSummary, null, 2)}\n`, 'utf8');
+    await writeFile(join(evidenceDir, 'adapter-stderr.log'), sanitizeEvidenceText(stderr, { repoRoot }), 'utf8');
+    const hygiene = await assertEvidenceHygiene(evidenceDir);
+    console.log(`  ✓ evidence hygiene（${hygiene.files} files, no absolute local paths）`);
 
     console.log(`\n${summary.status === 'passed' ? 'PASS' : 'FAIL'}: ${checks.filter((entry) => entry.ok).length}/${checks.length} checks`);
     return checks.every((entry) => entry.ok) ? 0 : 1;
@@ -310,12 +319,13 @@ async function main() {
 const code = await main().catch(async (error) => {
   console.error(`\nFAIL: ${String(error?.message ?? error)}`);
   await mkdir(evidenceDir, { recursive: true }).catch(() => undefined);
-  await writeFile(join(evidenceDir, 'summary.json'), `${JSON.stringify({
+  const failed = sanitizeEvidenceValue({
     status: 'failed',
     kind: 'synthetic',
     error: String(error?.message ?? error),
     checks,
-  }, null, 2)}\n`, 'utf8').catch(() => undefined);
+  }, { repoRoot });
+  await writeFile(join(evidenceDir, 'summary.json'), `${JSON.stringify(failed, null, 2)}\n`, 'utf8').catch(() => undefined);
   return 1;
 });
 process.exit(code);

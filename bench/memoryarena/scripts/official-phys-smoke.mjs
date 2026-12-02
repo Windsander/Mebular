@@ -15,6 +15,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  assertEvidenceHygiene,
+  evidencePathLabel,
+  sanitizeEvidenceText,
+  sanitizeEvidenceValue,
+} from '../src/evidence.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const adapterRoot = resolve(here, '..');
@@ -202,7 +208,8 @@ async function fullPhysRun({ officialRepo, adapterUrl, outputDir }) {
   try {
     const up = await waitForHttp('http://127.0.0.1:8001/env/available', 30_000);
     if (!up) {
-      await writeFile(envLog, `${envStdout}\n${envStderr}`, 'utf8');
+      const log = sanitizeEvidenceText(`${envStdout}\n${envStderr}`, { repoRoot });
+      await writeFile(envLog, log, 'utf8');
       return { status: 'failed', reason: 'environment_server_not_ready', configPath, envLog };
     }
     const timeoutMs = Number(process.env.MEMORYARENA_OFFICIAL_TIMEOUT_MS ?? 30 * 60_000);
@@ -211,8 +218,12 @@ async function fullPhysRun({ officialRepo, adapterUrl, outputDir }) {
       env: { ...process.env, PYTHONPATH: officialRepo },
       timeoutMs,
     });
-    await writeFile(runLog, `# stdout\n${result.stdout}\n# stderr\n${result.stderr}\n`, 'utf8');
-    await writeFile(envLog, `${envStdout}\n${envStderr}`, 'utf8');
+    await writeFile(
+      runLog,
+      sanitizeEvidenceText(`# stdout\n${result.stdout}\n# stderr\n${result.stderr}\n`, { repoRoot }),
+      'utf8',
+    );
+    await writeFile(envLog, sanitizeEvidenceText(`${envStdout}\n${envStderr}`, { repoRoot }), 'utf8');
     const summaryPath = join(outputJsonDir, 'mebular', 'all_results.json');
     const summary = existsSync(summaryPath) ? JSON.parse(await readFile(summaryPath, 'utf8')) : null;
     return {
@@ -257,8 +268,8 @@ async function main() {
 
     officialRepo = await ensureOfficialRepo(argValue(argv, '--repo'));
     const commit = await repoCommit(officialRepo);
-    result.officialRepo = { path: officialRepo, commit };
-    check('official MemoryArena repo available', true, commit ?? officialRepo);
+    result.officialRepo = { path: '<external-repo>', commit };
+    check('official MemoryArena repo available', true, commit ?? '<external-repo>');
 
     adapter = await startAdapter({ evidenceDir, runRoot });
     check('adapter ready', true, adapter.ready.url);
@@ -295,6 +306,7 @@ async function main() {
     } catch {
       result.python = { error: probeRun.stderr.trim(), stdout: probeRun.stdout.trim() };
     }
+    if (result.python?.python_executable) result.python.python_executable = '<python>';
     result.blockers = maybeBlockers(result.python);
 
     if (result.blockers.length === 0) {
@@ -312,8 +324,12 @@ async function main() {
     }
 
     result.finishedAt = new Date().toISOString();
-    await writeFile(join(evidenceDir, 'official-phys-smoke.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8');
-    await writeFile(join(evidenceDir, 'adapter-stderr.log'), adapter.stderr(), 'utf8');
+    result.evidenceDir = evidencePathLabel(evidenceDir, repoRoot);
+    const hydrated = sanitizeEvidenceValue(result, { repoRoot });
+    await writeFile(join(evidenceDir, 'official-phys-smoke.json'), `${JSON.stringify(hydrated, null, 2)}\n`, 'utf8');
+    await writeFile(join(evidenceDir, 'adapter-stderr.log'), sanitizeEvidenceText(adapter.stderr(), { repoRoot }), 'utf8');
+    const hygiene = await assertEvidenceHygiene(evidenceDir);
+    console.log(`  ✓ evidence hygiene（${hygiene.files} files, no absolute local paths）`);
 
     const passed = checks.every((entry) => entry.ok);
     console.log(`\n${result.status.toUpperCase()}: contract ${passed ? 'passed' : 'failed'}, full Phys ${result.status}`);
@@ -322,7 +338,8 @@ async function main() {
     result.status = 'failed';
     result.error = String(error?.message ?? error);
     result.finishedAt = new Date().toISOString();
-    await writeFile(join(evidenceDir, 'official-phys-smoke.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8').catch(() => undefined);
+    const failed = sanitizeEvidenceValue(result, { repoRoot });
+    await writeFile(join(evidenceDir, 'official-phys-smoke.json'), `${JSON.stringify(failed, null, 2)}\n`, 'utf8').catch(() => undefined);
     console.error(`\nFAIL: ${result.error}`);
     return 1;
   } finally {

@@ -67,6 +67,11 @@ const ZH_STOP_BIGRAMS = new Set([
   '是否', '有没', '没有', '的话', '一下', '还是', '以及', '因为', '所以', '但是',
 ]);
 
+const NEGATION_GENERIC_TERMS = new Set([
+  '端口', '设置', '界面', '记忆', '回答', '内容', '信息', '主题', '偏好', '东西',
+  '事情', '方案', '记录', '项目', '功能', '系统', '配置', '服务', '工具',
+]);
+
 const NEGATION_PATTERN = /(?:不要|别用|别再|别把|别给|别提|不用|无需|不必|不需要|排除|除了|忽略|忘掉|忘记|(?<!有)没有|(?<!是)不是|\b(?:not|no|without|except|exclude|don't|dont|never)\b)/i;
 const CONTRAST_PATTERN = /(?:但是|但|不过|而是|改成|改为|换成)/;
 const CLAUSE_SPLIT_PATTERN = /[，。！？；,.!?;\n]+/;
@@ -270,10 +275,12 @@ function negatedTermsOf(clauses: readonly string[], positiveTerms: ReadonlySet<s
     for (const match of scoped.matchAll(/(?<![a-z0-9._-])\d{2,6}(?![a-z0-9._-])/g)) {
       if (!positiveTerms.has(match[0])) candidates.push(match[0]);
     }
-    // 有数字/拉丁/路径等具体值时，只否定这些具体值；主语词（端口/设置…）
-    // 不是 must_not，否则「不要端口 7331」会误伤合法记录「本地端口 7332」。
-    const specific = candidates.filter((term) => !/^[\u3400-\u9fff]+$/.test(term));
-    for (const term of (specific.length > 0 ? specific : candidates)) {
+    // 通用主语词（端口/设置…）不是 must_not；但中文内容（浅色/主题）必须保留，
+    // 即使同一否定子句里还出现了数字。
+    const filtered = candidates.filter((term) => (
+      !/^[\u3400-\u9fff]+$/.test(term) || !NEGATION_GENERIC_TERMS.has(term)
+    ));
+    for (const term of (filtered.length > 0 ? filtered : candidates)) {
       pushUnique(terms, term);
       if (terms.length >= MAX_NEGATED_TERMS) return terms;
     }
@@ -366,7 +373,8 @@ function addCjkTermCounts(counts: Map<string, number>, text: string): void {
     for (let index = 0; index < run.length - 2; index += 1) {
       add(run.slice(index, index + 3), 'cjk-trigram');
     }
-    if (run.length <= 8) add(run, 'cjk-phrase');
+    // 两字/三字 run 的 phrase 与 bigram/trigram 是同一个词，不重复计数。
+    if (run.length >= 4 && run.length <= 8) add(run, 'cjk-phrase');
   }
 }
 

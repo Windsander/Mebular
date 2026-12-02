@@ -18,8 +18,9 @@ export interface VectorIndex {
   /** 语义检索：返回按相关度降序的命中（低于实现阈值的不返回） */
   query(text: string, k: number): Promise<VectorIndexHit[]>;
   /**
-   * 返回所有高于阈值的命中（不截断）。用于完整总数与 ACL/type 过滤；
-   * 未实现时 MemoryStore 只能退化为已知 size 的 query，无法保证未知 size 的完整总数。
+   * 返回所有高于阈值的命中（不截断），**必须按相关度降序**。
+   * 用于完整总数与 ACL/type 过滤；未实现时 MemoryStore 会对未知 size 的
+   * 旧索引做指数 probe 兼容扫描。
    */
   queryAll?(text: string): Promise<VectorIndexHit[]>;
   /** 是否已索引指定节点（可选；用于惰性增量回填） */

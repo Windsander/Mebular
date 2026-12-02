@@ -63,7 +63,7 @@ describe('MemoryStore.vectorQuery ACL 前移', () => {
     expect(hits.map((hit) => hit.node.id)).toEqual([inScope.id]);
   });
 
-  it('索引未提供 size 时也要求底层完整返回后再过滤', async () => {
+  it('最老索引无 size/ids/queryAll 时用指数 probe 完整扫描', async () => {
     const graph = new GraphStore({ storage: new MemoryStorage(), author: 'device-A' });
     const outside = await graph.createNode('fact', { subject: 'beta', predicate: 'v', object: 'x' }, undefined, { namespace: 'beta' });
     const inside = await graph.createNode('fact', { subject: 'alpha', predicate: 'v', object: 'x' }, undefined, { namespace: 'alpha' });
@@ -74,9 +74,6 @@ describe('MemoryStore.vectorQuery ACL 前移', () => {
       async query(_text, k) {
         return order.slice(0, k).map((nodeId, position) => ({ nodeId, score: 1 - position * 0.1 }));
       },
-      async queryAll() {
-        return order.map((nodeId, position) => ({ nodeId, score: 1 - position * 0.1 }));
-      },
     };
     const memory = new MemoryStore(graph, index);
 
@@ -84,5 +81,40 @@ describe('MemoryStore.vectorQuery ACL 前移', () => {
       filter: (node) => node.namespace === 'alpha',
     });
     expect(hits.map((hit) => hit.node.id)).toEqual([inside.id]);
+
+    const total = await memory.vectorQueryWithTotal('anything', 1, {
+      filter: (node) => node.namespace === 'alpha',
+    });
+    expect(total.hits.map((hit) => hit.node.id)).toEqual([inside.id]);
+    expect(total.totalMatches).toBe(1);
+  });
+
+  it('最老索引下 total 是完整总数，不受调用窗口 k 限制', async () => {
+    const graph = new GraphStore({ storage: new MemoryStorage(), author: 'device-A' });
+    const ids: string[] = [];
+    for (let position = 0; position < 100; position += 1) {
+      const created = await graph.createNode('fact', {
+        subject: 'legacy',
+        predicate: 'vector',
+        object: `row ${position}`,
+      });
+      ids.push(created.id);
+    }
+    const index: VectorIndex = {
+      async index() {},
+      async remove() {},
+      async query(_text, k) {
+        return ids.slice(0, k).map((nodeId, position) => ({ nodeId, score: 1 - position * 0.001 }));
+      },
+    };
+    const memory = new MemoryStore(graph, index);
+
+    const window = await memory.vectorQueryWithTotal('anything', 10);
+    expect(window.hits).toHaveLength(10);
+    expect(window.totalMatches).toBe(100);
+
+    const single = await memory.vectorQueryWithTotal('anything', 1);
+    expect(single.hits).toHaveLength(1);
+    expect(single.totalMatches).toBe(100);
   });
 });

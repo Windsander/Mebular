@@ -443,10 +443,20 @@ export class MemoryStore {
     let allHits: VectorIndexHit[];
     if (typeof this.vectorIndex.queryAll === 'function') {
       allHits = await this.vectorIndex.queryAll(text);
+    } else if (indexed !== undefined) {
+      // 旧实现提供 size/ids：一次请求完整集合。
+      allHits = await this.vectorIndex.query(text, Math.max(1, indexed));
     } else {
-      // 兼容旧实现：有 size/ids 时要求全量；未知 size 时只能有界近似，
-      // 不向外部实现传 Number.MAX_SAFE_INTEGER 这类不合理 k。
-      allHits = await this.vectorIndex.query(text, indexed ?? (Number.isFinite(k) ? k : 1000));
+      // 最老的 VectorIndex 只有 query(text,k)：用指数扩张 probe 探测到
+      // 返回数 < probe 为止，保证不是把调用方窗口 k 误当全量扫描窗口。
+      let probe = 1;
+      let probed = await this.vectorIndex.query(text, probe);
+      while (probed.length >= probe) {
+        probe *= 2;
+        if (!Number.isSafeInteger(probe)) break;
+        probed = await this.vectorIndex.query(text, probe);
+      }
+      allHits = probed;
     }
 
     const hits: Array<{ node: Node; score: number }> = [];

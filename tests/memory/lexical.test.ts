@@ -123,6 +123,15 @@ describe('analyzeQuery negation 内容级解析', () => {
     expect(noContrastMarker.negatedTerms).not.toContain('端口');
     expect(scoreLexicalCandidates(nodesWithPort, '不要端口 7331 要端口 7332')
       .map((hit) => hit.node.id)).toEqual(['01PORT7332']);
+
+    const mixed = analyzeQuery('不要浅色主题 7001，要深色主题');
+    expect(mixed.negatedTerms).toContain('浅色');
+    expect(mixed.negatedTerms).toContain('7001');
+    expect(mixed.negatedTerms).not.toContain('端口');
+    const lightTheme = node('01LIGHT3', { content: '用户偏好浅色主题 7001' });
+    const darkTheme = node('01DARK3', { content: '用户偏好深色主题' });
+    expect(scoreLexicalCandidates([lightTheme, darkTheme], '不要浅色主题 7001，要深色主题')
+      .map((hit) => hit.node.id)).toEqual(['01DARK3']);
   });
 });
 

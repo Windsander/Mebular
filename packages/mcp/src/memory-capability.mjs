@@ -1414,6 +1414,7 @@ function recordView(memory, node, { userId = 'user', withScore = false, detailAv
     ownerType: owner.ownerType,
     ownerId: owner.ownerId,
     provenance: buildProvenance(metadata, domain, owner, node),
+    ...(isObject(memory?.provenance) ? { retrievalProvenance: memory.provenance } : {}),
     content,
     text,
     tags,

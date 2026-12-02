@@ -213,6 +213,8 @@ export interface SearchQuery {
     tags?: string[];
     createdAfter?: number;
     createdBefore?: number;
+    entity?: string;
+    minConfidence?: number;
     /** 单分区或分区列表；缺省不过滤 */
     namespace?: string | string[];
   };

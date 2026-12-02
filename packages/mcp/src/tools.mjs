@@ -182,6 +182,8 @@ export const TOOL_SPECS = [
           tags: z.array(z.string()).optional(),
           createdAfter: z.number().optional(),
           createdBefore: z.number().optional(),
+          entity: z.string().optional(),
+          minConfidence: z.number().optional(),
           namespace: namespaceFilter,
         })
         .optional(),

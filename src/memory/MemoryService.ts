@@ -603,7 +603,7 @@ export class MemoryService {
       let vectorTotal = 0;
       if (this.memory.hasVectorIndex()) {
         try {
-          const vector = await this.memory.vectorQueryWithTotal(query.query, windowSize, {
+          const vector = await this.memory.vectorQueryWithTotal(query.query, seedWindowSize, {
             includeArchived,
             // type/ACL/entity/minConfidence/current-valid 全部在候选预算前生效。
             filter: accept,
@@ -759,6 +759,7 @@ export class MemoryService {
     const accept = (node: Node): boolean => (
       matchesMemoryTypes(node, query.types)
       && matchesNamespace(node.namespace, namespace)
+      && matchesQueryRecordFilters(node, query.filters)
       && !node.deletedAt
       && !isInternalNode(node)
       && (includeArchived || !isArchived(node))
@@ -2343,33 +2344,47 @@ export class MemoryService {
   }
 
   private passFilters(node: Node, query: MemoryQuery): boolean {
-    const filters = query.filters;
-    if (!filters) return true;
-    if (!matchesNamespace(node.namespace, filters.namespace)) {
-      return false;
-    }
-    if (filters.tags?.length && !filters.tags.every((tag) => (node.tags ?? []).includes(tag))) {
-      return false;
-    }
-    if (filters.createdAfter !== undefined && node.createdAt < filters.createdAfter) {
-      return false;
-    }
-    if (filters.createdBefore !== undefined && node.createdAt > filters.createdBefore) {
-      return false;
-    }
-    if (filters.entity && node.type === 'fact') {
-      if ((node as FactNode).content.subject !== filters.entity) {
-        return false;
-      }
-    }
-    if (filters.minConfidence !== undefined) {
-      const confidence = (node.content as { confidence?: number }).confidence;
-      if ((confidence ?? 1) < filters.minConfidence) {
-        return false;
-      }
-    }
-    return true;
+    return matchesQueryRecordFilters(node, query.filters);
   }
+}
+
+/** 读路径共用的标签/时间窗/entity/minConfidence/namespace 过滤。 */
+function matchesQueryRecordFilters(
+  node: Node,
+  filters?: {
+    tags?: string[];
+    createdAfter?: number;
+    createdBefore?: number;
+    entity?: string;
+    minConfidence?: number;
+    namespace?: string | string[];
+  },
+): boolean {
+  if (!filters) return true;
+  if (!matchesNamespace(node.namespace, filters.namespace)) {
+    return false;
+  }
+  if (filters.tags?.length && !filters.tags.every((tag) => (node.tags ?? []).includes(tag))) {
+    return false;
+  }
+  if (filters.createdAfter !== undefined && node.createdAt < filters.createdAfter) {
+    return false;
+  }
+  if (filters.createdBefore !== undefined && node.createdAt > filters.createdBefore) {
+    return false;
+  }
+  if (filters.entity && node.type === 'fact') {
+    if ((node as FactNode).content.subject !== filters.entity) {
+      return false;
+    }
+  }
+  if (filters.minConfidence !== undefined) {
+    const confidence = (node.content as { confidence?: number }).confidence;
+    if ((confidence ?? 1) < filters.minConfidence) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // ---------- 写入归一化辅助 ----------

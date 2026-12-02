@@ -9,13 +9,38 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import {
-  MAX_GRAPH_CANDIDATES,
   derivedEntityKeys,
   entityAliasKeys,
   nodeContainsNegatedTerm,
   normalizeEntityKey,
 } from '../../src/memory/graphRetrieval.js';
 import type { Node } from '../../src/types/index.js';
+import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
+
+/** 固定顺序的假向量索引：只返回 order 中且已索引的节点。 */
+class FakeVectorIndex implements VectorIndex {
+  readonly indexed = new Set<string>();
+  readonly order: string[] = [];
+
+  async index(node: Node): Promise<void> {
+    this.indexed.add(node.id);
+  }
+
+  async remove(nodeId: string): Promise<void> {
+    this.indexed.delete(nodeId);
+  }
+
+  async query(_text: string, k: number): Promise<VectorIndexHit[]> {
+    return this.order
+      .filter((id) => this.indexed.has(id))
+      .slice(0, k)
+      .map((nodeId, index) => ({ nodeId, score: 1 - index * 0.0001 }));
+  }
+
+  get size(): number {
+    return this.indexed.size;
+  }
+}
 
 function asNode(partial: Partial<Node> & { type: string }): Node {
   return {
@@ -327,7 +352,7 @@ describe('MemoryService 图感知召回', () => {
     await app.shutdown();
   });
 
-  it('扩展只有一跳且候选有硬上限；重复查询顺序稳定', async () => {
+  it('60 个一跳邻居 total 完整（不再被 40 候选截断）；二跳不扩散、顺序稳定', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
@@ -337,7 +362,8 @@ describe('MemoryService 图感知召回', () => {
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
     }]);
-    for (let index = 0; index < MAX_GRAPH_CANDIDATES + 20; index += 1) {
+    const NEIGHBORS = 60;
+    for (let index = 0; index < NEIGHBORS; index += 1) {
       await service.writeRecords([{
         kind: 'fact',
         content: { subject: 'acme-corp', predicate: 'spoke', object: `spoke ${index}` },
@@ -365,8 +391,134 @@ describe('MemoryService 图感知召回', () => {
     const ids = first.memories.map((memory) => memory.id);
 
     expect(ids).toEqual(second.memories.map((memory) => memory.id));
-    expect(first.memories.length).toBeLessThanOrEqual(1 + MAX_GRAPH_CANDIDATES);
+    expect(first.memories).toHaveLength(1 + NEIGHBORS);
+    expect(first.totalMatches).toBe(1 + NEIGHBORS);
     expect(ids).not.toContain(deepFact!.id);
+
+    await app.shutdown();
+  });
+
+  it('search 的图邻居与直接命中使用同一套 filters（tags/time/entity/minConfidence）', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      confidence: 0.9,
+      tags: ['wanted'],
+      relatedTo: [entity.id],
+    }]);
+    const [taggedNeighbor] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'tagged neighbor' },
+      confidence: 0.9,
+      tags: ['wanted'],
+      relatedTo: [entity.id],
+    }]);
+    const [untaggedNeighbor] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'untagged neighbor' },
+      confidence: 0.9,
+      relatedTo: [entity.id],
+    }]);
+    const [lowConfidence] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'low confidence neighbor' },
+      confidence: 0.2,
+      tags: ['wanted'],
+      relatedTo: [entity.id],
+    }]);
+    const [wrongEntity] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'other-corp', predicate: 'spoke', object: 'wrong entity neighbor' },
+      confidence: 0.9,
+      tags: ['wanted'],
+      relatedTo: [entity.id],
+    }]);
+
+    const searched = await service.search({
+      query: 'alpha needle',
+      filters: { tags: ['wanted'], entity: 'acme-corp', minConfidence: 0.5 },
+    });
+    const ids = searched.memories.map((memory) => memory.id);
+    expect(ids).toEqual([seed!.id, taggedNeighbor!.id]);
+    expect(ids).not.toContain(untaggedNeighbor!.id);
+    expect(ids).not.toContain(lowConfidence!.id);
+    expect(ids).not.toContain(wrongEntity!.id);
+
+    await app.shutdown();
+  });
+
+  it('边预算在过滤后计数：48 条 conflicts_with 不会挤掉合法 related_to', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      relatedTo: [entity.id],
+    }]);
+    for (let index = 0; index < 48; index += 1) {
+      const [noise] = await service.writeRecords([{
+        kind: 'fact',
+        content: { subject: 'noise', predicate: 'clutter', object: `noise ${index}` },
+      }]);
+      await app.graph.createEdge(noise!.id, entity.id, 'conflicts_with');
+    }
+    const [related] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'legal related neighbor' },
+      relatedTo: [entity.id],
+    }]);
+
+    const response = await service.query({ query: 'alpha needle' });
+    const ids = response.memories.map((memory) => memory.id);
+    expect(ids[0]).toBe(seed!.id);
+    expect(ids).toContain(related!.id);
+
+    await app.shutdown();
+  });
+
+  it('vector 种子使用稳定窗口：limit/offset 不改变图扩展 total 与邻居', async () => {
+    const app = await makeApp();
+    const index = new FakeVectorIndex();
+    const service = new MemoryService(app, { vectorIndex: index });
+    const entity = await writeAcmeEntity(service);
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'vector seed' },
+      relatedTo: [entity.id],
+    }]);
+    const [neighbor] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'graph neighbor' },
+      relatedTo: [entity.id],
+    }]);
+    const unrelated: string[] = [];
+    for (let position = 0; position < 60; position += 1) {
+      const [fact] = await service.writeRecords([{
+        kind: 'fact',
+        content: { subject: 'vector', predicate: 'row', object: `row ${position}` },
+      }]);
+      unrelated.push(fact!.id);
+    }
+    // seed 排在第 23 位：旧的 windowSize 种子窗口在 limit=5 时只取前 20 条。
+    index.order.push(...unrelated.slice(0, 22), seed!.id, ...unrelated.slice(22));
+    expect(index.order).not.toContain(neighbor!.id);
+
+    const firstPage = await service.query({ query: 'zzz-vector-probe', limit: 5, offset: 0 });
+    const laterPage = await service.query({ query: 'zzz-vector-probe', limit: 5, offset: 100 });
+    expect(firstPage.totalMatches).toBe(62);
+    expect(laterPage.totalMatches).toBe(62);
+
+    const all = await service.query({ query: 'zzz-vector-probe', limit: 200, offset: 0 });
+    const expanded = all.memories.find((memory) => memory.id === neighbor!.id);
+    expect(expanded).toBeDefined();
+    expect(expanded?.provenance?.expanded).toBe(true);
 
     await app.shutdown();
   });

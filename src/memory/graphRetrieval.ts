@@ -23,12 +23,15 @@ import { EdgeTypes } from './types.js';
 export const MAX_GRAPH_SEEDS = 24;
 /** 单次查询最多解析的实体数。 */
 export const MAX_GRAPH_ENTITIES = 24;
-/** 单个实体最多扫描的边数（入/出各一次）。 */
-export const MAX_GRAPH_EDGES_PER_ENTITY = 48;
-/** 单次查询最多扫描的边总数。 */
-export const MAX_GRAPH_EDGE_SCAN = 192;
-/** 单次查询最多返回的图扩展候选。 */
-export const MAX_GRAPH_CANDIDATES = 40;
+/** 单个实体最多纳入的**有效白名单边**数（入/出合并、过滤排序后计数）。 */
+export const MAX_GRAPH_EDGES_PER_ENTITY = 96;
+/** 单次查询最多扫描的**有效白名单边**总数；这也是候选总数的硬预算。 */
+export const MAX_GRAPH_EDGE_SCAN = 256;
+/**
+ * 候选硬上限：与边扫描预算一致，不再额外截断。
+ * 这样 `totalMatches` 不会把 40 条扩展误报成完整总数。
+ */
+export const MAX_GRAPH_CANDIDATES = MAX_GRAPH_EDGE_SCAN;
 /** 每个候选保留的最大解释条数。 */
 export const MAX_GRAPH_REASONS = 3;
 
@@ -286,8 +289,11 @@ export async function expandGraphCandidates(
   let scannedEdges = 0;
 
   for (const { entity, seed, key, field } of matchedEntities) {
-    if (candidates.length >= MAX_GRAPH_CANDIDATES || scannedEdges >= MAX_GRAPH_EDGE_SCAN) break;
+    if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) break;
 
+    // 先取完整边集合并做白名单/删除/namespace 过滤，再计入边预算。
+    // 不能先 `limit 48` 截断：storage 顺序里的 conflicts/删除边会挤掉合法
+    // related_to，导致结果依赖写入顺序。
     const edgeFilterBase = {
       ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
     };
@@ -295,23 +301,22 @@ export async function expandGraphCandidates(
       options.graph.listEdges({
         source: entity.id,
         ...edgeFilterBase,
-        limit: MAX_GRAPH_EDGES_PER_ENTITY,
       }),
       options.graph.listEdges({
         target: entity.id,
         ...edgeFilterBase,
-        limit: MAX_GRAPH_EDGES_PER_ENTITY,
       }),
     ]);
 
-    const edges = [...outgoing, ...incoming]
+    const validEdges = [...outgoing, ...incoming]
       .filter((edge) => !edge.deletedAt)
       .filter((edge) => RELATION_PRIORITY.has(edge.relation))
       .filter((edge) => matchesNamespace(edge.namespace, options.namespace))
-      .sort(compareEdges);
+      .sort(compareEdges)
+      .slice(0, MAX_GRAPH_EDGES_PER_ENTITY);
 
-    for (const edge of edges) {
-      if (candidates.length >= MAX_GRAPH_CANDIDATES || scannedEdges >= MAX_GRAPH_EDGE_SCAN) break;
+    for (const edge of validEdges) {
+      if (scannedEdges >= MAX_GRAPH_EDGE_SCAN) break;
       scannedEdges += 1;
 
       const neighborId = edge.source === entity.id ? edge.target : edge.source;
@@ -344,8 +349,10 @@ export async function expandGraphCandidates(
     }
   }
 
-  // 防御性稳定排序：按发现名次（已确定），再按 id；名次由上面的稳定输入顺序生成。
-  return candidates.sort((left, right) => (
-    left.graphRank - right.graphRank || left.node.id.localeCompare(right.node.id)
-  ));
+  // 边扫描预算已约束总数；这里只做防御性截断（正常不会触发）。
+  return candidates
+    .sort((left, right) => (
+      left.graphRank - right.graphRank || left.node.id.localeCompare(right.node.id)
+    ))
+    .slice(0, MAX_GRAPH_CANDIDATES);
 }

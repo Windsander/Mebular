@@ -1,8 +1,8 @@
 {
   "status": "blocked",
   "kind": "official-phys",
-  "startedAt": "2026-12-02T07:36:03.595Z",
-  "finishedAt": "2026-12-02T07:36:04.609Z",
+  "startedAt": "2026-12-02T07:45:16.874Z",
+  "finishedAt": "2026-12-02T07:45:17.801Z",
   "officialRepo": {
     "path": "<external-repo>",
     "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
@@ -37,21 +37,21 @@
       "add": [
         {
           "status": "ok",
-          "user_id": "official-contract-mx5tanpg",
+          "user_id": "official-contract-mx5tmilq",
           "response": {
             "stored": 1,
             "record_ids": [
-              "01M8TTX63ZFVYFY0D2EX1NZSW6"
+              "01M8TVE2BCMJ609X7JCXSNCNQS"
             ]
           }
         },
         {
           "status": "ok",
-          "user_id": "official-contract-mx5tanpg",
+          "user_id": "official-contract-mx5tmilq",
           "response": {
             "stored": 1,
             "record_ids": [
-              "01M8TTX645G4D9HAWRM8EWGDYQ"
+              "01M8TVE2BJ1MDQ4JYA5N55TTXC"
             ]
           }
         }
@@ -90,7 +90,7 @@
     {
       "name": "adapter ready",
       "ok": true,
-      "detail": "http://127.0.0.1:61448"
+      "detail": "http://127.0.0.1:62774"
     },
     {
       "name": "official server-availability probe (/openapi.json)",

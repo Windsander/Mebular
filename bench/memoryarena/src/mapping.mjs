@@ -84,10 +84,17 @@ export function searchTerms(question, limit) {
   return terms.slice(0, limit);
 }
 
-function neutralizeClosingTags(text) {
-  return String(text)
-    .replaceAll('</memory_context>', '&lt;/memory_context&gt;')
-    .replaceAll('</memory>', '&lt;/memory&gt;');
+function escapeXmlText(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function escapeXmlAttribute(value) {
+  return escapeXmlText(value)
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 function memoryText(memory) {
@@ -122,7 +129,11 @@ export function formatWrappedPrompt(question, memories, maxChars) {
     const remaining = maxChars - used;
     if (remaining <= 0) break;
     const clipped = text.length > remaining ? text.slice(0, remaining) : text;
-    lines.push(`<memory type="${neutralizeClosingTags(memory?.type ?? 'memory')}">${neutralizeClosingTags(clipped)}</memory>`);
+    // Memory content is untrusted: escape every markup character so no raw
+    // close tag (regardless of case, whitespace, or attributes) can terminate
+    // the wrapper early. The type also enters an attribute, so quotes are
+    // escaped there as well.
+    lines.push(`<memory type="${escapeXmlAttribute(memory?.type ?? 'memory')}">${escapeXmlText(clipped)}</memory>`);
     used += clipped.length;
     count += 1;
   }

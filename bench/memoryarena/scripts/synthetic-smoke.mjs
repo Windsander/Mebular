@@ -291,7 +291,6 @@ async function main() {
       artifacts: {
         requests: evidencePathLabel(requestsPath, repoRoot),
         runtimeStartup: evidencePathLabel(join(artifactDir, 'runtime-startup.json'), repoRoot),
-        adapterStderr: evidencePathLabel(join(evidenceDir, 'adapter-stderr.log'), repoRoot),
       },
       isolation: {
         runRoot: '<ephemeral-run-root>',

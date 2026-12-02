@@ -196,9 +196,17 @@ async function fullPhysRun({ officialRepo, adapterUrl, outputDir }) {
 
   const envLog = join(outputDir, 'env-server.log');
   const runLog = join(outputDir, 'run-math.log');
+  // The official environment server and run_math both read OPENAI_API_KEY.
+  // MEMORYARENA_OFFICIAL_API_KEY is only an input alias; map it explicitly so
+  // the full run does not silently fall back to a missing credential.
+  const officialEnv = {
+    ...process.env,
+    PYTHONPATH: officialRepo,
+    OPENAI_API_KEY: apiKey,
+  };
   const envChild = spawn(python, ['env/env_server.py'], {
     cwd: officialRepo,
-    env: { ...process.env, PYTHONPATH: officialRepo },
+    env: officialEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let envStdout = '';
@@ -215,7 +223,7 @@ async function fullPhysRun({ officialRepo, adapterUrl, outputDir }) {
     const timeoutMs = Number(process.env.MEMORYARENA_OFFICIAL_TIMEOUT_MS ?? 30 * 60_000);
     const result = await run(python, ['run_math.py', '-c', configPath], {
       cwd: officialRepo,
-      env: { ...process.env, PYTHONPATH: officialRepo },
+      env: officialEnv,
       timeoutMs,
     });
     await writeFile(

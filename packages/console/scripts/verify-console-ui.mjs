@@ -480,12 +480,21 @@ async function seedHome(home) {
         provenance: { source: 'runtime', writerType: 'agent', extractor: 'heuristic', hostId: 'h_ui', threadId: 'th_ui_runtime' },
       }],
     };
+    const legacyTraceDetail = {
+      ...legacyTrace,
+      hits: [{ id: 'ui-hit-legacy', type: 'fact', score: 0.77, rank: 1 }],
+      cue: { topics: ['旧轨迹'], entities: [] },
+      candidates: [],
+      expansions: [],
+      injected: [],
+    };
     await writeFile(join(home, 'ui-memory-runtime-traces.json'), `${JSON.stringify([trace, silentTrace, offTrace, heuristicSilentTrace, legacyTrace])}\n`, { encoding: 'utf-8', mode: 0o600 });
     await writeFile(join(home, 'ui-memory-runtime-trace-detail.json'), `${JSON.stringify({
       byId: {
         [trace.id]: traceDetail,
         [silentTrace.id]: shadowTraceDetail,
         [offTrace.id]: offTraceDetail,
+        [legacyTrace.id]: legacyTraceDetail,
       },
     })}\n`, { encoding: 'utf-8', mode: 0o600 });
     await app.shutdown();

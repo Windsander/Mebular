@@ -1180,6 +1180,11 @@ function clampOffset(value) {
   return Math.max(n, 0);
 }
 
+/** 可选 asOf：只接受有限数字；缺省/非法不写入请求（读路径回落当前时间）。 */
+function parseAsOf(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 function clampDepth(value) {
   const n = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : 2;
   return Math.min(Math.max(n, 0), MAX_DEPTH);
@@ -4925,6 +4930,7 @@ export function createMemoryCapabilityHandler({
         });
         const limit = clampLimit(payload.limit);
         const offset = clampOffset(payload.offset);
+        const asOf = parseAsOf(payload.asOf);
         const types = parseTypes(payload.types ?? undefined);
         if (resolved.domains.length === 0) {
           return sendOk({
@@ -4945,6 +4951,7 @@ export function createMemoryCapabilityHandler({
           offset,
           ...(payload.includeHistory !== undefined ? { includeHistory: payload.includeHistory === true } : {}),
           ...(payload.includeArchived !== undefined ? { includeArchived: payload.includeArchived === true } : {}),
+          ...(asOf !== undefined ? { asOf } : {}),
           filters: { ...(filters ?? {}), namespace: resolved.domains },
         });
         const cache = new Map();
@@ -4997,6 +5004,7 @@ export function createMemoryCapabilityHandler({
           service: currentService,
         });
         const limit = clampLimit(payload.limit);
+        const asOf = parseAsOf(payload.asOf);
         const types = parseTypes(payload.types ?? undefined);
         if (resolved.domains.length === 0) {
           return sendOk({ records: [], relations: [], total: 0, tookMs: 0 }, resolved.warnings);
@@ -5009,6 +5017,7 @@ export function createMemoryCapabilityHandler({
           ...(payload.includeHistory !== undefined ? { includeHistory: payload.includeHistory === true } : {}),
           ...(payload.includeRelations !== undefined ? { includeRelations: payload.includeRelations === true } : {}),
           ...(payload.includeArchived !== undefined ? { includeArchived: payload.includeArchived === true } : {}),
+          ...(asOf !== undefined ? { asOf } : {}),
           filters: { ...(filters ?? {}), namespace: resolved.domains },
         });
         const cache = new Map();

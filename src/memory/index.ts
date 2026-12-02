@@ -15,6 +15,24 @@ export {
 } from './transformers.js';
 export { nodeSearchText, nodeMatchesKeyword } from './text.js';
 export {
+  GRAPH_EXPANSION_RELATIONS,
+  MAX_GRAPH_CANDIDATES,
+  MAX_GRAPH_EDGE_SCAN,
+  MAX_GRAPH_EDGES_PER_ENTITY,
+  MAX_GRAPH_ENTITIES,
+  MAX_GRAPH_SEEDS,
+  derivedEntityKeys,
+  entityAliasKeys,
+  entityDisplayName,
+  expandGraphCandidates,
+  nodeContainsNegatedTerm,
+  normalizeEntityKey,
+  type GraphExpandedHit,
+  type GraphExpansionOptions,
+  type GraphExpansionSeed,
+  type GraphSeedSource,
+} from './graphRetrieval.js';
+export {
   DEFAULT_DETAIL_QUOTA_LIMITS,
   DETAIL_DELETE_REASONS,
   DETAIL_KINDS,

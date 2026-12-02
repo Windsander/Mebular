@@ -111,6 +111,24 @@ export interface MemoryQuery {
   limit?: number;
   offset?: number;
   includeHistory?: boolean;
+  /**
+   * 评估 fact 有效性的时间点（Unix ms）。缺省当前时间。
+   * 只影响 `validFrom <= asOf < validTo` 的“当前事实”判断；`includeHistory`
+   * 仍可把已失效事实作为历史证据返回。
+   */
+  asOf?: number;
+}
+
+/** 召回命中来源（稳定顺序：lexical → vector → graph）。 */
+export type RetrievalSource = 'lexical' | 'vector' | 'graph';
+
+export interface RetrievalProvenance {
+  /** 命中该条目的读路径，去重且顺序稳定。 */
+  sources: RetrievalSource[];
+  /** 可解释的命中原因（词法分数、向量相似度、图扩展路径）。 */
+  reasons: string[];
+  /** 是否为图扩展（而非直接词法/向量）命中。 */
+  expanded?: boolean;
 }
 
 export interface Memory {
@@ -130,6 +148,8 @@ export interface Memory {
   };
   /** 向量检索相关度；未启用向量索引时缺省（不伪造） */
   relevance?: number;
+  /** 命中来源与解释；仅查询读路径提供，顺序稳定。 */
+  provenance?: RetrievalProvenance;
 }
 
 export interface RetrievalResult {
@@ -199,6 +219,8 @@ export interface SearchQuery {
   limit?: number;
   /** 是否包含命中节点的相关关系（traverse 一跳） */
   includeRelations?: boolean;
+  /** 评估 fact 有效性的时间点（Unix ms）；缺省当前时间。 */
+  asOf?: number;
 }
 
 export interface Relation {

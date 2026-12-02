@@ -132,6 +132,8 @@ export const TOOL_SPECS = [
       limit: z.number().optional(),
       offset: z.number().optional(),
       includeHistory: z.boolean().optional(),
+      /** 评估 fact 有效性的时间点（Unix ms）；缺省当前时间 */
+      asOf: z.number().optional(),
       /** G-ML-1：默认 false（归档不进入召回）；显式 true 才可见已归档 */
       includeArchived: z.boolean().optional(),
       filters: z
@@ -153,6 +155,7 @@ export const TOOL_SPECS = [
           limit: clampLimit(args.limit),
           ...(args.offset !== undefined ? { offset: args.offset } : {}),
           ...(args.includeHistory !== undefined ? { includeHistory: args.includeHistory } : {}),
+          ...(args.asOf !== undefined ? { asOf: args.asOf } : {}),
           ...(args.includeArchived !== undefined ? { includeArchived: args.includeArchived } : {}),
           ...(args.filters ? { filters: args.filters } : {}),
         }));
@@ -170,6 +173,8 @@ export const TOOL_SPECS = [
       types: z.array(z.string()).optional(),
       limit: z.number().optional(),
       includeRelations: z.boolean().optional(),
+      /** 评估 fact 有效性的时间点（Unix ms）；缺省当前时间 */
+      asOf: z.number().optional(),
       /** G-ML-1：默认 false（归档不进入召回） */
       includeArchived: z.boolean().optional(),
       filters: z
@@ -188,6 +193,7 @@ export const TOOL_SPECS = [
           ...(args.types ? { types: args.types } : {}),
           limit: clampLimit(args.limit),
           ...(args.includeRelations !== undefined ? { includeRelations: args.includeRelations } : {}),
+          ...(args.asOf !== undefined ? { asOf: args.asOf } : {}),
           ...(args.includeArchived !== undefined ? { includeArchived: args.includeArchived } : {}),
           ...(args.filters ? { filters: args.filters } : {}),
         }));

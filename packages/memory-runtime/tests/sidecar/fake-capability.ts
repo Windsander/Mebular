@@ -62,6 +62,11 @@ export interface FakeCapabilityOptions {
    * - substring：整个 query 必须是连续子串，复现词面 capability 的长 query miss。
    */
   queryMatch?: 'terms' | 'substring';
+  /**
+   * 仅对这些 endpoint 应用 filterQuery；缺省全部（query/search/history/skills）。
+   * 用于验证 sidecar 的 raw query 口径是否合并 query+search。
+   */
+  filterQueryPaths?: Array<'query' | 'search' | 'history' | 'skills'>;
   /** 与固定 sidecar 测试时钟对齐，避免真实墙钟误伤已生成的 expiresAt。 */
   now?: () => number;
 }
@@ -285,6 +290,11 @@ function recordMatchesQuery(
 export async function startFakeCapability(options: FakeCapabilityOptions = {}): Promise<FakeCapabilityServer> {
   const filterQuery = options.filterQuery === true;
   const queryMatch = options.queryMatch ?? 'terms';
+  const filterQueryPaths = new Set(options.filterQueryPaths
+    ?? ['query', 'search', 'history', 'skills']);
+  const shouldFilter = (path: 'query' | 'search' | 'history' | 'skills'): boolean => (
+    filterQuery && filterQueryPaths.has(path)
+  );
   const now = options.now ?? Date.now;
   const requests: FakeCapabilityRequest[] = [];
   const writeRequests: FakeCapabilityRequest[] = [];
@@ -528,7 +538,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
       if (request.path === '/internal/memory/v1/query') {
         const body = request.body as any;
         let result = recordList(body);
-        if (filterQuery && typeof body?.query === 'string') {
+        if (shouldFilter('query') && typeof body?.query === 'string') {
           result = result.filter((record) => recordMatchesQuery(record, body.query, queryMatch));
         }
         res.statusCode = 200;
@@ -548,7 +558,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
       if (request.path === '/internal/memory/v1/search') {
         const body = request.body as any;
         let result = recordList(body);
-        if (filterQuery && typeof body?.query === 'string') {
+        if (shouldFilter('search') && typeof body?.query === 'string') {
           result = result.filter((record) => recordMatchesQuery(record, body.query, queryMatch));
         }
         res.statusCode = 200;
@@ -565,7 +575,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
       if (request.path === '/internal/memory/v1/history') {
         const body = request.body as any;
         let episodes = recordList(body).filter((record) => record.type === 'episode' || record.kind === 'episode');
-        if (filterQuery && typeof body?.topic === 'string' && body.topic.length > 0) {
+        if (shouldFilter('history') && typeof body?.topic === 'string' && body.topic.length > 0) {
           episodes = episodes.filter((record) => recordMatchesQuery(record, body.topic, queryMatch));
         }
         res.statusCode = 200;
@@ -613,7 +623,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
         const body = request.body as any;
         let skillRecords = recordList(body)
           .filter((record) => record.kind === 'skill' || record.type === 'skill');
-        if (filterQuery && typeof body?.search === 'string' && body.search.length > 0) {
+        if (shouldFilter('skills') && typeof body?.search === 'string' && body.search.length > 0) {
           skillRecords = skillRecords.filter((record) => recordMatchesQuery(record, body.search, queryMatch));
         }
         const skills = skillRecords

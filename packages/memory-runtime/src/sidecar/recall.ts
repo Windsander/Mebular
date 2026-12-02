@@ -147,7 +147,10 @@ const IGNORED_OUTCOME_WINDOW_MS = 10 * 60 * 1000;
  * 做有界逐词回退；只在回退路径 fanout，正常召回不增加调用。
  */
 const FALLBACK_TOPIC_MAX_QUERIES = 4;
-/** 回退记录至少命中多少个 topic 才算相关，避免单词 OR 造成低相关误命中。 */
+/**
+ * 回退记录必须同时命中至少 2 个 topic。少于 2 个可用 topic 时整体不启用回退
+ * （fail-closed），而不是把阈值降为 1；单泛词不足以证明相关。
+ */
 const FALLBACK_TOPIC_MIN_MATCHES = 2;
 /** raw query 通道少于该记录数才回退；1 表示仅零命中。 */
 const FALLBACK_TOPIC_MIN_RAW_RECORDS = 1;
@@ -3412,7 +3415,12 @@ export class RecallService {
     }
     const records: RawCandidate[] = [];
     let degraded = false;
-    let queryChannelRecords = 0;
+    /**
+     * raw query 口径 = `/query` + `/search` 的归一化记录数之和，不是只看 `/query`。
+     * 任一通道有命中就不回退：已有 raw 结果时，topic OR 只会稀释排序、
+     * 增加低相关候选，而不是补漏。
+     */
+    let rawQueryChannelRecords = 0;
     const channelNames = ['query', 'search', 'history', 'profile', 'skills', 'compact'];
     settled.forEach((result, index) => {
       const name = channelNames[index] ?? `channel_${index}`;
@@ -3438,7 +3446,7 @@ export class RecallService {
                 : record,
         );
         if (!normalized) continue;
-        if (name === 'query' || name === 'search') queryChannelRecords += 1;
+        if (name === 'query' || name === 'search') rawQueryChannelRecords += 1;
         records.push({
           record: normalized,
           channelScore: result.value.sourceKind === 'profile'
@@ -3455,15 +3463,14 @@ export class RecallService {
       }
     });
 
-    // 长 query 在词面子串 capability 上会整体 miss；仅在 raw query 通道零命中时，
-    // 用 cue.topics 逐词回退。逐词请求保持 OR 语义，但用 topicMatchCount 守卫，
-    // 避免只命中一个泛词的低相关记录进入候选。
+    // 长 query 在词面子串 capability 上会整体 miss；仅在 raw query（query+search）
+    // 零命中时，用 cue.topics 逐词回退。逐词请求保持 OR 语义，但回退记录必须同时
+    // 命中至少 2 个 topic：单个泛词不足以证明相关，fail-closed 比误命中更安全。
     const topicTerms = fallbackTopicTerms(cue);
     if (query.length > 0
-      && queryChannelRecords < FALLBACK_TOPIC_MIN_RAW_RECORDS
-      && topicTerms.length > 0
+      && rawQueryChannelRecords < FALLBACK_TOPIC_MIN_RAW_RECORDS
+      && topicTerms.length >= FALLBACK_TOPIC_MIN_MATCHES
       && allowsTopicFallback(cue)) {
-      const minTopicMatches = Math.min(FALLBACK_TOPIC_MIN_MATCHES, topicTerms.length);
       const fallbackSettled = await Promise.allSettled(topicTerms.map((term) => client.query<Record<string, unknown>>({
         ...base,
         query: term,
@@ -3488,7 +3495,7 @@ export class RecallService {
         for (const record of fallbackRecords) {
           const normalized = normalizeRecord(isObject(record) ? record : {});
           if (!normalized) continue;
-          if (topicMatchCount(normalized, topicTerms) < minTopicMatches) continue;
+          if (topicMatchCount(normalized, topicTerms) < FALLBACK_TOPIC_MIN_MATCHES) continue;
           records.push({ record: normalized, channelScore: 0.65, sourceKind: 'record' });
         }
       }

@@ -38,13 +38,28 @@ export function projectAssistantStatus(client = {}, ui = {}) {
   // 必须压过 connected/verify 结果，绝不能把不可用的宿主显示成绿色「已接入 ✓」。
   const compatibility = client.compatibility ?? null;
   const unsupported = client.state === 'unsupported'
-    || compatibility?.supported === false
-    || client.automaticMemory === false;
+    || (client.state === 'connected'
+      && (compatibility?.supported === false || client.automaticMemory === false));
   if (unsupported) {
     return {
       key: 'unsupported',
       label: '自动记忆不可用 · 需升级',
       labelKey: 'assistants.status.unsupported',
+      tone: 'todo',
+      ...noHint,
+    };
+  }
+  // 版本探测超时/无输出：兼容性无法确认 → 保守显示，不得落到 connected。
+  const compatibilityUnknown = client.state === 'compatibility-unknown'
+    || (client.state === 'connected'
+      && compatibility !== null
+      && compatibility !== undefined
+      && compatibility.supported === null);
+  if (compatibilityUnknown) {
+    return {
+      key: 'compatibility-unknown',
+      label: '无法确认兼容性 · 请重新检测',
+      labelKey: 'assistants.status.compatibilityUnknown',
       tone: 'todo',
       ...noHint,
     };
@@ -97,8 +112,13 @@ export function reconcileAssistantUi(client, maps) {
   const connected = state ? state === 'connected' : Boolean(client.installed && client.connected);
   const gone = state ? state === 'not-connected' || state === 'not-installed' : !client.installed;
   const unsupported = state === 'unsupported'
-    || client.compatibility?.supported === false
-    || client.automaticMemory === false;
+    || (state === 'connected'
+      && (client.compatibility?.supported === false || client.automaticMemory === false));
+  const compatibilityUnknown = state === 'compatibility-unknown'
+    || (state === 'connected'
+      && client.compatibility !== null
+      && client.compatibility !== undefined
+      && client.compatibility.supported === null);
   const del = (m) => {
     if (!m) return;
     if (m instanceof Set || m instanceof Map) {
@@ -122,9 +142,10 @@ export function reconcileAssistantUi(client, maps) {
     const rawVerify = maps.verifyStates instanceof Map ? maps.verifyStates.get(id) : maps.verifyStates?.[id];
     const verifyState = typeof rawVerify === 'object' && rawVerify !== null ? rawVerify.state : rawVerify;
     if (verifyState !== 'verify-failed') del(maps.verifyStates);
-  } else if (unsupported) {
-    // 不兼容宿主上不存在「刚写入待重载」：清掉提示层，避免和「需升级」并存误导。
-    del(maps.reloadHints);
+  } else if (unsupported || compatibilityUnknown) {
+    // 不兼容/无法确认的宿主上不存在「已接入/待重载/验证通过」：清掉全部瞬时残留，
+    // 避免旧的 verify 块在「需升级」行里留下「验证通过，已接入 ✓」。
+    for (const m of [maps.reloadHints, maps.verifyStates, maps.failed, maps.busy]) del(m);
   } else if (connected) {
     // 服务端 verify 确认运行时生效 → 重载提醒退场（verifyStates 值可为 'connected' 或 {state:'connected'}）
     const raw = maps.verifyStates instanceof Map ? maps.verifyStates.get(id) : maps.verifyStates?.[id];

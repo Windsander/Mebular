@@ -147,7 +147,7 @@ function statusLabel(status) {
 
 /** 排序：需处理优先（未接入/接入失败/验证未过/待生效/检测失败 → 需手动 → 已接入）；未安装单独进底部折叠。 */
 export function sortClients(clients) {
-  const rank = { 'not-connected': 0, 'connect-failed': 0, 'verify-failed': 0, busy: 0, 'pending-reload': 0, 'detect-failed': 0, 'stale-url': 0, 'needs-confirmation': 0, unsupported: 0, manual: 1, connected: 2 };
+  const rank = { 'not-connected': 0, 'connect-failed': 0, 'verify-failed': 0, busy: 0, 'pending-reload': 0, 'detect-failed': 0, 'stale-url': 0, 'needs-confirmation': 0, unsupported: 0, 'compatibility-unknown': 0, manual: 1, connected: 2 };
   const actionable = [], missing = [];
   for (const c of clients) (c.installed ? actionable : missing).push(c);
   actionable.sort((a, b) => (rank[assistantStatus(a).key] ?? 9) - (rank[assistantStatus(b).key] ?? 9));
@@ -189,15 +189,18 @@ function rowHtml(client, ui, status) {
   const id = esc(client.id);
   const msg = localizeServerDetail(ui.clientMsg?.[client.id] ?? '', 'assistants.failed.label', 'Connection failed');
   const diff = ui.clientDiff?.[client.id] ?? '';
-  const verify = ui.clientVerify?.[client.id] ?? null;
-  const failed = ui.clientFailed?.[client.id] ?? null;
   const pending = status.key === 'pending-reload';
   const staleUrl = status.key === 'stale-url';
   const needsConfirmation = status.key === 'needs-confirmation';
   const unsupported = status.key === 'unsupported';
+  const compatibilityUnknown = status.key === 'compatibility-unknown';
+  const incompatible = unsupported || compatibilityUnknown;
+  // 不兼容/无法确认的宿主上，旧的 verify/failed 结果（可能写着「验证通过，已接入」）不得再渲染。
+  const verify = incompatible ? null : (ui.clientVerify?.[client.id] ?? null);
+  const failed = incompatible ? null : (ui.clientFailed?.[client.id] ?? null);
   let action;
   if (status.key === 'busy') action = `<button class="btn btn-small btn-crt" type="button" disabled>${esc(statusLabel(status))}</button>`;
-  else if (unsupported) action = `<button class="btn btn-small btn-crt" type="button" data-cli-action="recheck" data-cli-id="${id}">${esc(tr('assistants.action.recheck', '重新检测'))}</button>
+  else if (incompatible) action = `<button class="btn btn-small btn-crt" type="button" data-cli-action="recheck" data-cli-id="${id}">${esc(tr('assistants.action.recheck', '重新检测'))}</button>
       <button class="btn btn-small" type="button" data-cli-action="details" data-cli-id="${id}">${esc(tr('assistants.action.details', '详情 ›'))}</button>`;
   else if (status.key === 'connected') action = `<button class="btn btn-small" type="button" data-cli-action="details" data-cli-id="${id}">${esc(tr('assistants.action.details', '详情 ›'))}</button>`;
   else if (staleUrl || needsConfirmation) action = `<button class="btn btn-small btn-crt" type="button" data-cli-action="connect" data-cli-id="${id}">${esc(tr('assistants.action.repair', '自动修复'))}</button>\n      <button class="btn btn-small" type="button" data-cli-action="details" data-cli-id="${id}">${esc(tr('assistants.action.details', '详情 ›'))}</button>`;
@@ -214,7 +217,7 @@ function rowHtml(client, ui, status) {
 
   // 行内展开（默认收起；有消息/失败/重载提醒/待生效/旧 URL/待确认/验证结果/打开详情时展开）
   const reloadHint = status.reloadHint === true;
-  const open = Boolean(msg) || Boolean(failed) || reloadHint || pending || staleUrl || needsConfirmation || unsupported || Boolean(verify) || ui.clientOpen?.[client.id];
+  const open = Boolean(msg) || Boolean(failed) || reloadHint || pending || staleUrl || needsConfirmation || incompatible || Boolean(verify) || ui.clientOpen?.[client.id];
   const detailBits = [];
   if (unsupported) {
     detailBits.push(`<p class="asst-line todo">${esc(tr(
@@ -224,6 +227,15 @@ function rowHtml(client, ui, status) {
         name: client.name,
         required: client.requiredVersion ?? '2.2.0',
         current: client.hostVersion ?? tr('assistants.unsupported.unknownVersion', '未知'),
+      },
+    ))}</p>`);
+  } else if (compatibilityUnknown) {
+    detailBits.push(`<p class="asst-line todo">${esc(tr(
+      'assistants.compatibilityUnknown.reason',
+      '无法确认 {name} 的兼容性（版本探测超时或无输出）。自动记忆可能不可用：请确认 OpenCode >= {required} 后重新检测。',
+      {
+        name: client.name,
+        required: client.requiredVersion ?? '2.2.0',
       },
     ))}</p>`);
   }

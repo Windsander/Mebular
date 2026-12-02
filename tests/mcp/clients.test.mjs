@@ -157,6 +157,38 @@ describe('H-1 clients：侦测与合并写入', () => {
     expect(unsupported.requiredVersion).toBe(plugin.MIN_OPENCODE_VERSION);
   });
 
+  it('host 版本未知：超时/无输出/空版本 → compatibility-unknown（不假绿）', async () => {
+    const cfgDir = join(userHome, '.config', 'opencode');
+    await mkdir(cfgDir, { recursive: true });
+    const cfg = join(cfgDir, 'opencode.json');
+    await writeFile(cfg, JSON.stringify({
+      mcp: { servers: { mebular: { type: 'remote', url: 'http://127.0.0.1:7331/mcp' } } },
+    }, null, 2));
+
+    const cases = {
+      timeout: { ok: false, code: null, stdout: '', stderr: '' },
+      noOutput: { ok: true, code: 0, stdout: '', stderr: '' },
+      emptyVersion: { ok: true, code: 0, stdout: '  \n', stderr: '' },
+    };
+    for (const [name, result] of Object.entries(cases)) {
+      const run = (cmd) => (cmd.startsWith('opencode --version')
+        ? result
+        : { ok: true, code: 0, stdout: '', stderr: '' });
+      const state = assistantState(descriptorFor('opencode', opts()), opts({ run }));
+      expect({ name, state: state.state }).toEqual({ name, state: 'compatibility-unknown' });
+      expect(state.connected).toBe(false);
+      expect(state.stateLabel).toMatch(/无法确认/);
+      expect(state.compatibility).toMatchObject({
+        supported: null,
+        hostVersion: null,
+        requiredVersion: '2.2.0',
+        automaticMemory: null,
+        actionHint: 'verify_host_version',
+        reason: 'opencode_version_unknown',
+      });
+    }
+  });
+
   it('DSH(YAML)：空文件写片段；已含则幂等；结构未知不写', async () => {
     const dshDir = join(userHome, '.dsh');
     await mkdir(dshDir, { recursive: true });
@@ -474,7 +506,11 @@ describe('MCP URL 陈旧检测与自动修复', () => {
       },
     }, null, 2));
 
-    const before = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT }));
+    // 本用例只验「旧 URL 修复」，注入受支持版本，避免与 host 版本门耦合。
+    const run = (cmd) => (cmd.startsWith('opencode --version')
+      ? { ok: true, code: 0, stdout: '2.2.0\n', stderr: '' }
+      : { ok: true, code: 0, stdout: '', stderr: '' });
+    const before = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT, run }));
     expect(before.state).toBe('stale');
     expect(before.connected).toBe(false);
     expect(before.landing.configuredUrl).toBe(OLD);
@@ -502,7 +538,7 @@ describe('MCP URL 陈旧检测与自动修复', () => {
     // 同一落面由 OpenChamber 条目补齐固定字段（oauth:false / codemode:false）。
     expect(written.mcp.servers.mebular).toEqual({ type: 'remote', url: CURRENT, oauth: false, codemode: false });
 
-    const after = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT }));
+    const after = assistantState(descriptorFor('opencode', opts()), opts({ mcpUrl: CURRENT, run }));
     expect(after.state).toBe('connected');
     expect(after.staleUrl).toBe(false);
   });

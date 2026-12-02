@@ -459,6 +459,8 @@ export function builtinAssistants(options = {}) {
         minVersion: MIN_OPENCODE_VERSION,
         actionHint: 'upgrade_opencode',
         reason: 'opencode_version_unsupported',
+        unknownActionHint: 'verify_host_version',
+        unknownReason: 'opencode_version_unknown',
       },
       writer: { strategy: 'merge-key', command: null, backup: 'byte-level', atomic: true },
       verify: { cli: { command: 'opencode mcp list', expect: 'mebular', timeoutMs: 4000 }, configReadback: true },
@@ -525,6 +527,8 @@ export function builtinAssistants(options = {}) {
         minVersion: MIN_OPENCODE_VERSION,
         actionHint: 'upgrade_opencode',
         reason: 'opencode_version_unsupported',
+        unknownActionHint: 'verify_host_version',
+        unknownReason: 'opencode_version_unknown',
       },
       writer: { strategy: 'merge-key', command: null, backup: 'byte-level', atomic: true },
       verify: { cli: { command: 'opencode mcp list', expect: 'mebular', timeoutMs: 4000 }, configReadback: true },
@@ -1226,7 +1230,12 @@ export function evaluateHostCompatibility(assistant, signals) {
     automaticMemory: supported === true ? true : supported === false ? false : null,
     ...(supported === false
       ? { actionHint: spec.actionHint ?? 'upgrade_host', reason: spec.reason ?? null }
-      : {}),
+      : supported === null
+        ? {
+            actionHint: spec.unknownActionHint ?? 'verify_host_version',
+            reason: spec.unknownReason ?? 'host_version_unknown',
+          }
+        : {}),
   };
 }
 
@@ -1397,12 +1406,16 @@ function buildStateItem(assistant, signals, landing, options = {}) {
   else if (staleStdio) state = 'stale';    // 已写入但过时（stdio）→ 升级直连
   else if (!anyHit) state = anyError ? 'detect-failed' : 'not-installed';
   else state = 'not-connected';
-  // Host 兼容性门：版本已知且低于插件下限 → 自动记忆不可用，绝不投影成「已接入」。
-  // 版本未知（探针未返回/替身未提供）时 supported=null，保持原有状态（fail-open，不凭猜测禁用）。
+  // Host 兼容性门：只在原本会投影成绿色「已接入」时接管。
+  // 版本已知且低于插件下限 → 自动记忆不可用；版本未知（超时/无输出/空版本）→ 无法确认。
+  // stale / needs-confirmation 等更具体的可修复态保留原语义（它们本来也不是绿色）。
   const compatibility = evaluateHostCompatibility(assistant, signals);
-  const unsupported = compatibility?.supported === false && (anyHit || landing.present);
+  const compatibilityApplies = state === 'connected';
+  const unsupported = compatibility?.supported === false && compatibilityApplies;
+  const compatibilityUnknown = compatibility?.supported === null && compatibilityApplies;
   if (unsupported) state = 'unsupported';
-  const STATE_LABEL = { 'not-installed': '未安装', 'not-connected': '未接入', connected: '已接入 ✓', manual: '需手动', 'detect-failed': '检测失败', stale: '已写入·需升级为直连', 'needs-confirmation': '需要修复/请确认', unsupported: '自动记忆不可用 · 需升级' };
+  else if (compatibilityUnknown) state = 'compatibility-unknown';
+  const STATE_LABEL = { 'not-installed': '未安装', 'not-connected': '未接入', connected: '已接入 ✓', manual: '需手动', 'detect-failed': '检测失败', stale: '已写入·需升级为直连', 'needs-confirmation': '需要修复/请确认', unsupported: '自动记忆不可用 · 需升级', 'compatibility-unknown': '无法确认兼容性 · 请重新检测' };
   const staleReason = needsConfirmation || staleUrl ? (landing.staleReason ?? 'MCP 地址与当前端点不一致，请确认或手动修复') : null;
   const nativeMemory = assistant.nativeMemoryProbe === 'openchamber'
     ? detectOpenChamberNativeMemory(options)
@@ -1434,7 +1447,9 @@ function buildStateItem(assistant, signals, landing, options = {}) {
         ? '配置已过期 · 请自动修复'
         : unsupported && compatibility?.hostVersion
           ? `需升级（需要 >= ${compatibility.requiredVersion}，当前 ${compatibility.hostVersion}）`
-          : (STATE_LABEL[state] ?? state),
+          : compatibilityUnknown
+            ? `无法确认当前版本（需要 >= ${compatibility.requiredVersion}）`
+            : (STATE_LABEL[state] ?? state),
     ...(compatibility
       ? {
           compatibility,

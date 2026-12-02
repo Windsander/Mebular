@@ -2,7 +2,7 @@
 // 绝不能把服务端 connected 投影成绿色「已接入 ✓」。
 
 import { describe, it, expect } from '@jest/globals';
-import { projectAssistantStatus } from '../../packages/console/assistant-status.js';
+import { projectAssistantStatus, reconcileAssistantUi } from '../../packages/console/assistant-status.js';
 import { assistantsPanelHtml, normalizeClient } from '../../packages/console/assistants.js';
 
 function client(overrides = {}) {
@@ -56,6 +56,55 @@ describe('assistant status · host compatibility', () => {
     expect(html).not.toContain('已接入 ✓');
     expect(html).not.toContain('data-cli-action="connect"');
     expect(html).toContain('data-cli-action="recheck"');
+  });
+
+  it('stale verify 残留：unsupported 行不得再渲染「验证通过，已接入」并清理映射', () => {
+    // 上游 verify 结果仍写着 connected；状态投影和行渲染都必须压过它。
+    expect(projectAssistantStatus(client(), { verifyState: 'connected', reloadHint: true }).key).toBe('unsupported');
+    const html = assistantsPanelHtml({
+      clients: [client()],
+      ui: { clientVerify: { opencode: { state: 'connected', steps: [] } } },
+    });
+    expect(html).not.toContain('验证通过，已接入');
+
+    const maps = {
+      reloadHints: { opencode: true },
+      verifyStates: { opencode: { state: 'connected' } },
+      failed: { opencode: { kind: 'verify', at: Date.now() } },
+      busy: { opencode: 'verify' },
+    };
+    expect(reconcileAssistantUi(client(), maps)).toBe(true);
+    expect(maps).toEqual({ reloadHints: {}, verifyStates: {}, failed: {}, busy: {} });
+  });
+
+  it('版本未知（超时/无输出）→ compatibility-unknown，不得显示已接入', () => {
+    const unknown = client({
+      state: 'compatibility-unknown',
+      connected: false,
+      automaticMemory: null,
+      hostVersion: null,
+      compatibility: {
+        supported: null,
+        hostVersion: null,
+        requiredVersion: '2.2.0',
+        automaticMemory: null,
+        actionHint: 'verify_host_version',
+        reason: 'opencode_version_unknown',
+      },
+    });
+    const status = projectAssistantStatus(unknown);
+    expect(status.key).toBe('compatibility-unknown');
+    expect(status.tone).toBe('todo');
+
+    const html = assistantsPanelHtml({ clients: [unknown] });
+    expect(html).toContain('无法确认');
+    expect(html).not.toContain('已接入 ✓');
+    expect(html).not.toContain('data-cli-action="connect"');
+    expect(html).toContain('data-cli-action="recheck"');
+
+    const maps = { verifyStates: { opencode: { state: 'connected' } }, failed: {}, busy: {}, reloadHints: {} };
+    reconcileAssistantUi(unknown, maps);
+    expect(maps.verifyStates).toEqual({});
   });
 
   it('>= 2.2.0 supported 对照：仍显示「已接入 ✓」', () => {

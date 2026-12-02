@@ -141,6 +141,19 @@ const MAX_OUTCOME_HISTORY = 5;
 const MAX_FRAGMENT_ALIASES = 4096;
 /** ignored 是弱信号，归因窗口至少 10 分钟。 */
 const IGNORED_OUTCOME_WINDOW_MS = 10 * 60 * 1000;
+/**
+ * 词面子串 capability 下，长中文 query 会整体 miss（如“设置界面紧凑排版”
+ * 对记忆“设置界面偏好紧凑排版”）。raw query 完全无命中时，用 cue.topics
+ * 做有界逐词回退；只在回退路径 fanout，正常召回不增加调用。
+ */
+const FALLBACK_TOPIC_MAX_QUERIES = 4;
+/**
+ * 回退记录必须同时命中至少 2 个 topic。少于 2 个可用 topic 时整体不启用回退
+ * （fail-closed），而不是把阈值降为 1；单泛词不足以证明相关。
+ */
+const FALLBACK_TOPIC_MIN_MATCHES = 2;
+/** raw query 通道少于该记录数才回退；1 表示仅零命中。 */
+const FALLBACK_TOPIC_MIN_RAW_RECORDS = 1;
 
 const RECALL_OUTCOME_KINDS: readonly RecallOutcomeKind[] = [
   'accepted',
@@ -1192,6 +1205,70 @@ function matchRatio(haystack: string, topics: readonly string[]): number {
     if (text.includes(topic.toLowerCase())) matched += 1;
   }
   return matched / Math.min(6, topics.length);
+}
+
+function isCjkTerm(term: string): boolean {
+  return /^[\u3400-\u9fff]+$/.test(term);
+}
+
+/** 相邻中文 bigram 会共享一个字（设置/置界），只保留一个，避免 fanout 浪费。 */
+function cjkTermsOverlap(left: string, right: string): boolean {
+  return left.endsWith(right[0] ?? '') || right.endsWith(left[0] ?? '');
+}
+
+/**
+ * 从 cue.topics 选取有界回退检索词。
+ * - 去重、去掉与完整 query 相同的词；
+ * - 抑制包含关系与相邻重叠的中文 bigram；
+ * - 保留原有 topic 优先级（alias/dictionary/英文词在前）。
+ */
+function fallbackTopicTerms(cue: Cue): string[] {
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  const query = cue.normalizedQuery.trim().toLowerCase();
+  for (const raw of cue.topics) {
+    const term = raw.trim();
+    if (term.length < 2 || term.length > 40) continue;
+    const key = term.toLowerCase();
+    if (key === query || seen.has(key)) continue;
+    if (selected.some((existing) => {
+      const lower = existing.toLowerCase();
+      return lower.includes(key) || key.includes(lower);
+    })) continue;
+    if (isCjkTerm(term) && selected.some((existing) => isCjkTerm(existing) && cjkTermsOverlap(existing, term))) {
+      continue;
+    }
+    seen.add(key);
+    selected.push(term);
+    if (selected.length >= FALLBACK_TOPIC_MAX_QUERIES) break;
+  }
+  return selected;
+}
+
+/**
+ * exact/quote/command 意图必须靠 exact token 判定，不能被 topic 回退放宽；
+ * 否则长 query 会注入一个只沾边、但不含精确值的记录。
+ */
+function allowsTopicFallback(cue: Cue): boolean {
+  if (cue.specificity === 'exact') return false;
+  const reasons = cue.detailIntent.reasons;
+  return !reasons.includes('exact_value')
+    && !reasons.includes('quote_request')
+    && !reasons.includes('command_request');
+}
+
+/** 回退记录的相关性守卫：必须同时命中多个 topic，而不是只命中一个泛词。 */
+function topicMatchCount(record: Record<string, unknown>, terms: readonly string[]): number {
+  const haystack = [
+    recordText(record),
+    ...asStringArray(record.tags),
+    stableJson(isObject(record.content) ? record.content : {}),
+  ].join(' ').toLowerCase();
+  let matched = 0;
+  for (const term of terms) {
+    if (haystack.includes(term.toLowerCase())) matched += 1;
+  }
+  return matched;
 }
 
 function entityMatchOf(cue: Cue, haystack: string): number {
@@ -3338,6 +3415,12 @@ export class RecallService {
     }
     const records: RawCandidate[] = [];
     let degraded = false;
+    /**
+     * raw query 口径 = `/query` + `/search` 的归一化记录数之和，不是只看 `/query`。
+     * 任一通道有命中就不回退：已有 raw 结果时，topic OR 只会稀释排序、
+     * 增加低相关候选，而不是补漏。
+     */
+    let rawQueryChannelRecords = 0;
     const channelNames = ['query', 'search', 'history', 'profile', 'skills', 'compact'];
     settled.forEach((result, index) => {
       const name = channelNames[index] ?? `channel_${index}`;
@@ -3363,6 +3446,7 @@ export class RecallService {
                 : record,
         );
         if (!normalized) continue;
+        if (name === 'query' || name === 'search') rawQueryChannelRecords += 1;
         records.push({
           record: normalized,
           channelScore: result.value.sourceKind === 'profile'
@@ -3378,6 +3462,44 @@ export class RecallService {
         });
       }
     });
+
+    // 长 query 在词面子串 capability 上会整体 miss；仅在 raw query（query+search）
+    // 零命中时，用 cue.topics 逐词回退。逐词请求保持 OR 语义，但回退记录必须同时
+    // 命中至少 2 个 topic：单个泛词不足以证明相关，fail-closed 比误命中更安全。
+    const topicTerms = fallbackTopicTerms(cue);
+    if (query.length > 0
+      && rawQueryChannelRecords < FALLBACK_TOPIC_MIN_RAW_RECORDS
+      && topicTerms.length >= FALLBACK_TOPIC_MIN_MATCHES
+      && allowsTopicFallback(cue)) {
+      const fallbackSettled = await Promise.allSettled(topicTerms.map((term) => client.query<Record<string, unknown>>({
+        ...base,
+        query: term,
+        types: [...RECORD_TYPES],
+        limit: Math.min(10, limit),
+        offset: 0,
+        includeHistory: request.includeHistory,
+      })));
+      for (const result of fallbackSettled) {
+        if (result.status === 'rejected') {
+          degraded = true;
+          pushWarning(warnings, 'topic_query_failed');
+          this.noteError(result.reason);
+          continue;
+        }
+        for (const warning of result.value.warnings) pushWarning(warnings, warning);
+        if (result.value.degraded) {
+          degraded = true;
+          pushWarning(warnings, 'topic_query_degraded');
+        }
+        const fallbackRecords = Array.isArray(result.value.data.records) ? result.value.data.records : [];
+        for (const record of fallbackRecords) {
+          const normalized = normalizeRecord(isObject(record) ? record : {});
+          if (!normalized) continue;
+          if (topicMatchCount(normalized, topicTerms) < FALLBACK_TOPIC_MIN_MATCHES) continue;
+          records.push({ record: normalized, channelScore: 0.65, sourceKind: 'record' });
+        }
+      }
+    }
 
     if (records.length === 0) return { records, degraded };
 

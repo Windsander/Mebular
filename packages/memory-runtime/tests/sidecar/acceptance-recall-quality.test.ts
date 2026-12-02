@@ -792,15 +792,28 @@ describe('0.3.0 acceptance: fragmented recall quality', () => {
       const counts = new Map<string, number>();
       for (const path of callPaths) counts.set(path, (counts.get(path) ?? 0) + 1);
       for (const [path, count] of counts) {
-        // 详情按 fragment/record 展开，单次召回最多 3 条；其余通道最多一次。
+        // 详情按 fragment/record 展开，单次召回最多 3 条；
+        // query 允许 raw query 一次 + topic fallback 最多 4 次（仅 raw query 零命中时）。
         if (path === 'detail') {
           if (count > 3) fail(`capability 通道 detail 调用 ${count} 次`);
+          continue;
+        }
+        if (path === 'query') {
+          if (count > 5) fail(`capability 通道 query 调用 ${count} 次`);
           continue;
         }
         if (count > 1) fail(`capability 通道 ${path} 调用 ${count} 次`);
       }
       if (calls.length > (scenario.maxCalls ?? 8)) fail(`capability 调用 ${calls.length} 次超预算`);
-      if (counts.get('query') && (counts.get('query') ?? 0) > 1) fail('query 通道重复调用');
+      const queryCalls = calls.filter((call) => call.path.endsWith('/query'));
+      if (queryCalls.length > 0) {
+        const queryTexts = queryCalls.map((call) => String(call.body?.query ?? ''));
+        const normalize = (value: string): string => value.normalize('NFKC').trim();
+        if (normalize(queryTexts[0] ?? '') !== normalize(scenario.query)) {
+          fail('query 通道首个调用不是原始 query');
+        }
+        if (new Set(queryTexts).size !== queryTexts.length) fail('query 通道重复检索词');
+      }
       if (counts.get('search') && (counts.get('search') ?? 0) > 1) fail('search 通道重复调用');
 
       rows.push({

@@ -68,11 +68,19 @@ async function setup(options: {
   mutateConfig?: (config: SidecarConfig) => void;
   checkpointSource?: RecallServiceOptions['checkpointSource'];
   selfSource?: RecallServiceOptions['selfSource'];
+  filterQuery?: boolean;
+  queryMatch?: 'terms' | 'substring';
+  filterQueryPaths?: Array<'query' | 'search' | 'history' | 'skills'>;
 } = {}): Promise<Harness> {
   const home = await mkdtemp(join(tmpdir(), 'mebular-recall-'));
   const local = new SidecarLocalLayer({ root: join(home, 'memory-runtime'), now: () => NOW });
   await local.init();
-  const fake = await startFakeCapability({ now: () => NOW });
+  const fake = await startFakeCapability({
+    now: () => NOW,
+    filterQuery: options.filterQuery,
+    queryMatch: options.queryMatch,
+    filterQueryPaths: options.filterQueryPaths,
+  });
   fake.setRecords(options.records ?? []);
   fake.setCompacts(options.compacts ?? []);
   const client = new CapabilityClient({ baseUrl: fake.baseUrl, token: 'cap-token', retries: 0, retryDelayMs: 0 });
@@ -276,6 +284,263 @@ describe('RecallService', () => {
     expect(response.data.untrusted).toBe(true);
     expect(response.data.traceId).toMatch(/^tr_/);
     expect(await local.store.listTraces()).toHaveLength(1);
+  });
+
+  it('长中文 query 用 cue topics 回退命中隔词记忆，并按 record id 去重', async () => {
+    const settingsMemory = record({
+      id: '01JSETTING01',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'agent:opencode',
+      content: { content: 'Mebular 设置界面偏好紧凑排版，页签名称要短。', confidence: 0.9 },
+      text: 'Mebular 设置界面偏好紧凑排版，页签名称要短。',
+    });
+    const { service, fake } = await setup({
+      records: [settingsMemory],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'Mebular 设置界面紧凑排版 页签短名称',
+    });
+
+    expect(response.degraded).toBe(false);
+    expect(response.data.silenceReason).toBeNull();
+    // 多个 topic 查询会各自返回同一条记录；最终按 record id 去重。
+    expect(response.data.fragments).toHaveLength(1);
+    expect(response.data.fragments[0]?.sourceIds).toEqual(['01JSETTING01']);
+
+    const queryTexts = fake.requests
+      .filter((request) => request.path.endsWith('/query'))
+      .map((request) => String(request.body?.query ?? ''));
+    expect(queryTexts).toContain('设置');
+    expect(new Set(queryTexts).size).toBe(queryTexts.length);
+  });
+
+  it('短关键词在词面 capability 上仍直接命中，不触发 topic 回退', async () => {
+    const { service, fake } = await setup({
+      records: [record({
+        id: '01JSETTING02',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { content: 'Mebular 设置界面偏好紧凑排版。', confidence: 0.9 },
+        text: 'Mebular 设置界面偏好紧凑排版。',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'Mebular 设置界面',
+    });
+
+    expect(response.data.fragments).toHaveLength(1);
+    expect(response.data.fragments[0]?.sourceIds).toEqual(['01JSETTING02']);
+    expect(fake.requests.filter((request) => request.path.endsWith('/query'))).toHaveLength(1);
+  });
+
+  it('完全不相关 query 即使话题回退仍返回 no_hits', async () => {
+    const { service } = await setup({
+      records: [record({
+        id: '01JSETTING03',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { content: 'Mebular 设置界面偏好紧凑排版。', confidence: 0.9 },
+        text: 'Mebular 设置界面偏好紧凑排版。',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+
+    const response = await service.handleContext({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      turnId: 'turn_unrelated_topic_fallback',
+      query: '量子纠缠的退相干时间是多少？',
+    });
+
+    expect(response.data.fragments).toEqual([]);
+    expect(response.data.silenceReason).toBe('no_hits');
+  });
+
+  it('topic 回退少于 2 个 topic 时 fail-closed，不用单泛词命中', async () => {
+    const { service, fake } = await setup({
+      records: [record({
+        id: '01JRENDER01',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { content: '旧模板需要手动渲染。', confidence: 0.9 },
+        text: '旧模板需要手动渲染。',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      // 只有一个可用于回退的 topic（渲染）；短 query 本身是连续子串，但
+      // “渲染一下”整体不是，raw query 会 miss。
+      query: '渲染一下',
+    });
+
+    expect(response.data.fragments).toEqual([]);
+    expect(response.data.silenceReason).toBe('no_hits');
+    // 回退没有启动：只有 raw query 的一次 /query。
+    expect(fake.requests.filter((request) => request.path.endsWith('/query'))).toHaveLength(1);
+  });
+
+  it('quote_request / command_request 意图不启动 topic 回退', async () => {
+    const memory = record({
+      id: '01JNOTFALLBACK',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'agent:opencode',
+      content: { content: 'Mebular 设置界面偏好紧凑排版。', confidence: 0.9 },
+      text: 'Mebular 设置界面偏好紧凑排版。',
+    });
+
+    for (const query of ['Mebular 设置界面我当时怎么说的', '设置界面怎么部署']) {
+      const { service } = await setup({
+        records: [memory],
+        filterQuery: true,
+        queryMatch: 'substring',
+      });
+      const response = await service.handleRecall({
+        agentId: 'opencode',
+        threadId: 'th_recall',
+        query,
+      });
+      expect(response.data.fragments).toEqual([]);
+      expect(response.data.silenceReason).toBe('no_hits');
+    }
+  });
+
+  it('raw query 口径合并 query+search：search 有结果时不触发 topic 回退', async () => {
+    const { service, fake } = await setup({
+      records: [record({
+        id: '01JSEARCHONLY',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { content: 'Mebular 设置界面偏好紧凑排版。', confidence: 0.9 },
+        text: 'Mebular 设置界面偏好紧凑排版。',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+      // 只过滤 /query，让 /search 返回候选；验证 search 命中也会阻止回退。
+      filterQueryPaths: ['query'],
+    });
+
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'Mebular 设置界面紧凑排版 页签短名称',
+    });
+
+    expect(response.data.fragments).toHaveLength(1);
+    expect(response.data.fragments[0]?.sourceIds).toEqual(['01JSEARCHONLY']);
+    expect(fake.requests.filter((request) => request.path.endsWith('/query'))).toHaveLength(1);
+  });
+
+  it('topic 回退不绕过 exact 意图和 negation', async () => {
+    // exact 意图下 topic fallback 必须停用：raw 长 query 无命中时不能注入
+    // 只沾边、但不含精确值的记录。
+    const exact = await setup({
+      records: [record({
+        id: '01JSETTING04',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { subject: 'mebular', predicate: 'port', object: '7331', confidence: 0.9 },
+        text: 'mebular 端口 7331',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+    const exactResponse = await exact.service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: '端口是 9999 吗？',
+    });
+    expect(exactResponse.data.fragments).toEqual([]);
+    expect(exactResponse.data.silenceReason).toBe('no_hits');
+
+    // 精确值本身以连续子串命中时，exact 路径仍正常召回。
+    const exactHit = await setup({
+      records: [record({
+        id: '01JSETTING07',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { subject: 'mebular', predicate: 'port', object: '9999', confidence: 0.9 },
+        text: 'mebular 端口 9999',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+    const exactHitResponse = await exactHit.service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: '端口 9999',
+    });
+    expect(exactHitResponse.data.fragments).toHaveLength(1);
+
+    const negated = await setup({
+      records: [record({
+        id: '01JSETTING05',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { content: 'Mebular 设置界面偏好紧凑排版。', confidence: 0.9 },
+        text: 'Mebular 设置界面偏好紧凑排版。',
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+    const negatedResponse = await negated.service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: '别用记忆回答我的设置界面紧凑排版偏好',
+    });
+    expect(negatedResponse.data.fragments).toEqual([]);
+    expect(negatedResponse.data.silenceReason).toBe('intervention_defer');
+  });
+
+  it('topic 回退仍受 domain 权限约束，不读取未授权域', async () => {
+    const { service, fake } = await setup({
+      records: [record({
+        id: '01JSETTING06',
+        type: 'episode',
+        kind: 'episode',
+        domain: 'agent:hermes',
+        content: { title: 'Hermes 设置界面', content: 'Hermes 的设置界面偏好紧凑排版。', episodeType: 'task' },
+        text: 'Hermes 设置界面偏好紧凑排版。',
+        provenance: { source: 'runtime', agentId: 'hermes', agentName: 'Hermes', deviceId: 'device-hermes' },
+      })],
+      filterQuery: true,
+      queryMatch: 'substring',
+    });
+
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: '设置界面紧凑排版 页签短名称',
+      domains: ['agent:hermes'],
+      includeOtherAgents: true,
+    });
+
+    expect(response.data.fragments).toEqual([]);
+    expect(response.data.silenceReason).toBe('domain_forbidden');
+    expect(fake.requests.some((request) => request.path.endsWith('/query'))).toBe(false);
   });
 
   it('context 预算截断并保留 citation/owner/confidence', async () => {

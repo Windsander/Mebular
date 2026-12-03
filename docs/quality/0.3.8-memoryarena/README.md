@@ -98,22 +98,87 @@ Evidence:
 Internal numbers are not official MemoryArena scores. They must not be compared
 with the official leaderboard or copied into official evidence.
 
-## Official Phys full run: blocked, no score
+## Bounded internal subset run: real official eval
 
-The full official Phys path was not run. The runner recorded these blockers:
+This is the first run in this repository that produces a score from the official
+`eval.py` instead of a `blocked` artifact. It uses the real Mebular adapter, the
+real official task loop, and the internal MiMo judge; it is bounded to a subset
+so it fits a short window.
 
-- `python_too_old`: found Python 3.9.6 with the default `python3`; official
-  formal-reasoning env targets 3.10. Python 3.11.16 is installed as
-  `python3.11`, but see the next blocker.
-- `python_modules_missing`: `aiohttp`, `datasets`, `dotenv`, `fastapi`, `openai`,
-  `pydantic`, `rank_bm25`, `tiktoken`, `uvicorn`. These are not installed for
-  either interpreter, and installing them is out of scope for this change.
-- `model_credentials_missing`: no `OPENAI_API_KEY` for the task agent and the
-  official judge (and no internal agent/judge keys).
+| Field | Value |
+|---|---|
+| Scope | `internal`, `official: false` |
+| Model (agent + judge) | `xiaomi/mimo-v2.6-flash` |
+| Official repo commit | `6cd9de14b71915e39ac742a20dc33785e14b6aab` |
+| Memory arm | Mebular adapter over a real `mebular mcp` runtime |
+| Papers | 1 (`0000.0001`, dataset index 0) |
+| Subtasks | 3 (indices `[0, 1, 2]`) |
+| `result.jsonl` lines | 3 |
+| Official `all_results.json` keys | 11 |
+| **SR** (`overall_average_passrate`) | **0.0** |
+| **PS** (`avg_progress_score`) | **0.0** |
+| Wall time | 338.5 s (338.2 s task loop + 0.3 s eval) |
+| Avg task time | 338.19 s |
+| Memory length (max) | 7952 tokens |
+| MiMo compat patch SHA-256 | `d7b03f1d62ef…` (`bench/memoryarena/official/mimo_compat.patch`) |
 
-No score was synthesized, and no internal/MiMo judge was substituted. The
-internal artifact above uses the same real harness and runtime but is kept in a
-separate directory and labeled unofficial.
+Command:
+
+```bash
+export UNIGATE_CLIENT_KEY=...        # or ~/.config/unigate/client-key.txt
+MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python \
+node bench/memoryarena/scripts/subset-eval.mjs \
+  --repo /path/to/MemoryArena \
+  --model xiaomi/mimo-v2.6-flash \
+  --judge-model xiaomi/mimo-v2.6-flash \
+  --max-papers 1 --max-subtasks 3 \
+  --paper-timeout 1800 --timeout-ms 2400000
+```
+
+Evidence:
+
+- `internal-mimo/subset-eval/subset-eval.json` — status, subset ids, patch SHA,
+  verbatim `evalSummary`
+- `internal-mimo/subset-eval/subset-manifest.json` — the exact paper/subtask
+  subset and per-paper status/timing
+- `internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl` — official
+  task-loop output (3 lines)
+- `internal-mimo/subset-eval/results/mebular/all_results.json` — official
+  `eval.py` output
+- `internal-mimo/subset-eval/subset-eval.log` — driver + official eval log
+- `internal-mimo/subset-eval/phys_subset.json` — the exact harness config
+  (evidence-sanitized)
+
+The score is `0.0` because the MiMo judge marked all three answers incorrect,
+not because the scoring path was bypassed: each `result.jsonl` line has
+`is_correct: false` and a real judge feedback string. The driver never computes
+SR/PS; `subset-eval.json` copies the official `all_results.json` verbatim.
+
+Residual limits: one paper is not the full Phys benchmark, MiMo is not the
+official judge, and no `bm25`/`none` baseline was run. The old
+`internal-phys-smoke/internal-phys-smoke.json` artifact remains a credential-free
+labeling/contract run and is separate from this completed subset run.
+
+## Official Phys full run: not run (no official score)
+
+The full 20-paper official Phys run is still not run. The older
+`official-phys-smoke/official-phys-smoke.json` and
+`internal-mimo/internal-phys-smoke.json` artifacts are credential-free
+labeling/contract runs; the latter records `blocked` with the default
+interpreter, because that pass did not use the dedicated Python 3.11 venv or
+the internal MiMo key.
+
+In the current environment the formal-reasoning dependencies and internal
+credentials are available, which is why the bounded subset run above completes
+through the real official `eval.py`. The full run was skipped for time, not
+replaced with a fake score. An **official** score still requires the official
+judge configuration; no internal/MiMo number is labeled official.
+
+Residual blockers for a full official run:
+
+- no official judge credentials (`OPENAI_API_KEY` / official endpoint);
+- full Phys is multi-hour and out of the current bounded budget;
+- official memory-server baselines (`bm25`, `none`) are not wired yet.
 
 ## Tests
 
@@ -127,6 +192,13 @@ fallbacks, `scope=internal`, rejection of internal overrides and
 `OPENAI_BASE_URL` in official scope, internal evidence path isolation
 (including symlink targets), key-free evidence labels, and spawned-child env
 isolation (adapter has no model key; each role sees only its own key).
+
+Subset coverage (`tests/memoryarena/subset-eval.test.mjs`) asserts that
+`max_papers` / `max_subtasks` / explicit paper selectors really bound the
+subset, that the score is read verbatim from official `all_results.json` (and is
+`null` when missing), that the UniGate key is scrubbed from every child env and
+redacted from evidence, and that the MiMo patch touches only agent/backend
+transport files — never `eval.py`, `run_math.py`, or `math_env.py`.
 
 ## What the adapter uses
 

@@ -35,6 +35,11 @@ export function sanitizeEvidenceText(text, { repoRoot } = {}) {
   for (const [pattern, replacement] of PATH_PATTERNS) {
     output = output.replace(pattern, replacement);
   }
+  // A diagnostic may mention the forbidden fragment itself ("contains /Users/")
+  // without a path suffix; scrub the bare marker too.
+  for (const fragment of FORBIDDEN_EVIDENCE_FRAGMENTS) {
+    output = output.split(fragment).join('<local-path>');
+  }
   return output;
 }
 

@@ -238,6 +238,66 @@ with official leaderboard scores, or copied into the official evidence
 directory. An official score still requires the official judge configuration;
 internal MiMo output is a separate, clearly labeled data point.
 
+## Bounded internal subset evaluation (real official eval)
+
+The full 20-paper Phys run takes hours. To validate the scoring path without
+faking anything, `scripts/subset-eval.mjs` runs a bounded subset through the
+**official** dataset, task loop, environment, and scoring code:
+
+```bash
+export UNIGATE_CLIENT_KEY=...        # or ~/.config/unigate/client-key.txt
+export MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python
+
+node bench/memoryarena/scripts/subset-eval.mjs \
+  --repo /path/to/MemoryArena \
+  --model xiaomi/mimo-v2.6-flash \
+  --judge-model xiaomi/mimo-v2.6-flash \
+  --max-papers 1 \
+  --max-subtasks 3 \
+  --paper-timeout 1800 \
+  --timeout-ms 2400000
+```
+
+What it does and does not do:
+
+- loads the official `ZexueHe/memoryarena` config/split and slices paper and
+  subtask indices; `--max-papers`, `--max-subtasks`, `--paper <index|name>`,
+  `--paper-timeout`, and `--timeout-ms` bound the run;
+- calls the official `run_math.run_task_with_memory_and_env` once per selected
+  paper and then the official
+  `env_systems/formal_reasoning_env/eval.py:eval_and_print_result`;
+- **never** computes SR/PS or writes `result.jsonl` itself. The only score in
+  evidence is the verbatim `all_results.json` produced by official `eval.py`;
+- records the exact subset (paper names/indices and subtask indices), the
+  dataset config/split, the models, and `scope: "internal"` / `official: false`;
+- is internal-only. `--scope official` is rejected because no official judge is
+  available in this environment;
+- writes `subset-eval.json`, `subset-manifest.json`, the runnable
+  `phys_subset.json`, `subset-eval.log`, `env-server.log`, the official
+  `results/<memory>/<paper>/result.jsonl`, and the official
+  `results/<memory>/all_results.json` under
+  `docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/`.
+
+### MiMo compatibility patch
+
+`official/mimo_compat.patch` is applied by the driver to the official checkout
+(idempotently; the applied state and SHA-256 are recorded in evidence). It only
+touches request transport:
+
+- `agent/math.py` — `reasoning_effort=none`, `message.content=None`, malformed /
+  missing tool-call fields, client timeout and retry count;
+- `env/env_systems/formal_reasoning_env/llm_backend.py` — the same
+  `reasoning_effort` / `content=None` / timeout handling for the judge backend.
+
+It does **not** touch `run_math.py`, `eval.py`, `math_env.py`, the judge prompt,
+or any scoring formula. A test asserts the patch cannot list those files.
+
+### Baselines
+
+The official memory-server baselines (`bm25`, `none`) are **not** wired in this
+pass. `--memory-system bm25` records `baseline_not_implemented` and produces no
+score; it never substitutes a fake comparison.
+
 ## Evidence and smoke commands
 
 ```bash
@@ -251,7 +311,7 @@ node bench/memoryarena/scripts/official-phys-smoke.mjs --repo /path/to/MemoryAre
 ```
 
 Root aliases: `npm run bench:memoryarena`, `npm run bench:memoryarena:official`,
-`npm run bench:memoryarena:internal`.
+`npm run bench:memoryarena:internal`, `npm run bench:memoryarena:subset`.
 
 Artifacts:
 
@@ -268,6 +328,13 @@ Artifacts:
   key-free scope labels
 - `internal-mimo/adapter-artifacts/requests.jsonl` — evidence from the internal
   client run (never official evidence)
+- `internal-mimo/subset-eval/subset-eval.json` — bounded internal subset status,
+  subset ids, patch SHA, and the official score read from `all_results.json`
+- `internal-mimo/subset-eval/subset-manifest.json` — exact paper/subtask subset
+- `internal-mimo/subset-eval/results/mebular/<paper>/result.jsonl` — official
+  task-loop output (unmodified)
+- `internal-mimo/subset-eval/results/mebular/all_results.json` — official
+  `eval.py` output; the only source of SR/PS
 
 ## How "blocked" is decided
 
@@ -309,11 +376,14 @@ scope.
 
 ## Known limitations
 
-- The official Phys full run is **not executed in this environment**; it is
-  blocked because the official Python modules are not installed and no model
-  credentials are available. Python 3.11 is present (`MEMORYARENA_PYTHON=python3.11`),
-  so the remaining blocker is dependencies plus credentials. The official
-  client contract does pass against the real adapter/runtime.
+- The full 20-paper official Phys run is **not** executed here. The official
+  Python 3.11 virtualenv and internal MiMo credentials are present, so the
+  bounded subset path (1 paper × 3 subtasks) runs end-to-end through official
+  `eval.py`; see `docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/`.
+  Those numbers are internal (`official: false`), not an official score.
+- Official memory-server baselines (`bm25`, `none`) are not wired into the
+  subset driver yet; the Mebular arm is the only completed arm. No baseline
+  number is claimed or synthesized.
 - `wrap_user_prompt` uses Mebular's real lexical `memory_query` plus a bounded
   substring-term fallback. It does not invent a second index or call an LLM.
 - The adapter serializes a run into one runtime child. Per-user isolation is by

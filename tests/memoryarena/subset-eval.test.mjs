@@ -14,6 +14,10 @@ import {
   readAllResults,
   resolveMemoryArm,
 } from '../../bench/memoryarena/src/official-harness.mjs';
+import {
+  CANDIDATE_MODES,
+  resolveCandidateMode,
+} from '../../bench/memoryarena/src/config.mjs';
 import { sanitizedBaseEnv } from '../../bench/memoryarena/src/smoke-config.mjs';
 import { redactSecrets } from '../../bench/memoryarena/src/evidence.mjs';
 import { readUnigateKey } from '../../bench/memoryarena/src/unigate-key.mjs';
@@ -141,6 +145,20 @@ describe('MemoryArena memory arm selection', () => {
     const entry = readFileSync(RUNTIME_ADAPTER_ENTRY, 'utf8');
     expect(entry).toContain('createMemoryArenaRuntimeAdapter');
     expect(entry).toContain('MEMORYARENA_RUNTIME_ADAPTER_READY');
+  });
+});
+
+describe('MemoryArena candidate transport mode', () => {
+  it('defaults to none and accepts episode/host without changing product defaults', () => {
+    expect(resolveCandidateMode(undefined)).toBe('none');
+    expect(resolveCandidateMode('')).toBe('none');
+    expect(resolveCandidateMode('episode')).toBe('episode');
+    expect(resolveCandidateMode('host')).toBe('host');
+    expect(CANDIDATE_MODES).toEqual(expect.arrayContaining(['none', 'episode', 'host']));
+  });
+
+  it('rejects an unknown candidate mode', () => {
+    expect(() => resolveCandidateMode('answer-hint')).toThrow(/Unknown candidate mode/);
   });
 });
 

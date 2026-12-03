@@ -21,10 +21,11 @@ function printHelp() {
     '  --run-id ID            run id (must match [A-Za-z0-9._:-], default generated)',
     '  --run-root DIR         root for the temp Mebular home',
     '  --artifact-dir DIR     raw request/response artifact directory',
+    '  --candidate-mode MODE  none (default) | episode | host (benchmark transport)',
     '',
     'Environment:',
     '  MEMORYARENA_PORT, MEMORYARENA_HOST, MEMORYARENA_RUN_ROOT, MEMORYARENA_RUN_ID,',
-    '  MEMORYARENA_ARTIFACT_DIR, MEMORYARENA_SYSTEM_NAMES',
+    '  MEMORYARENA_ARTIFACT_DIR, MEMORYARENA_SYSTEM_NAMES, MEMORYARENA_CANDIDATE_MODE',
   ].join('\n'));
 }
 
@@ -59,6 +60,7 @@ async function main() {
     runDir: adapter.runDir,
     artifactDir: adapter.artifactDir,
     pid: process.pid,
+    candidateMode: adapter.runtime.candidateMode,
     serve: adapter.runtime.serve,
     sidecar: adapter.runtime.sidecar,
   })}`);

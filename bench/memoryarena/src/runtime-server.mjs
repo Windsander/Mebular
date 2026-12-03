@@ -137,11 +137,13 @@ export async function createMemoryArenaRuntimeAdapter({
     runId: config.runId,
     env,
     startupTimeoutMs: config.runtimeTimeoutMs,
+    candidateMode: config.candidateMode ?? 'none',
   });
   const startupHealth = await runtime.health();
   await artifacts.writeJson('runtime-startup.json', {
     runId: config.runId,
     transport: 'mebular serve -> real memory-runtime sidecar',
+    candidateMode: runtime.candidateMode,
     serve: runtime.serve,
     sidecar: runtime.sidecar,
     health: {
@@ -155,7 +157,7 @@ export async function createMemoryArenaRuntimeAdapter({
       networkEnabled: false,
       syncAutoSync: false,
       semanticEnabled: false,
-      extractor: 'heuristic',
+      extractor: runtime.candidateMode === 'episode' ? 'host' : 'heuristic',
     },
   });
 
@@ -201,7 +203,8 @@ export async function createMemoryArenaRuntimeAdapter({
             network_enabled: false,
             sync_auto_sync: false,
             semantic_enabled: false,
-            extractor: 'heuristic',
+            extractor: runtime.candidateMode === 'episode' ? 'host' : 'heuristic',
+            candidate_mode: runtime.candidateMode,
           },
         };
         statusCode = ok ? 200 : 503;

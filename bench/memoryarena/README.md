@@ -211,6 +211,26 @@ therefore bounds only the retrieval query to the last 2000 characters (keeping
 the official `### PROBLEM` section); the agent prompt is never truncated and no
 product limit is changed.
 
+By default the bridge sends only `chunks`, so the sidecar's heuristic extractor
+runs. For official MemoryArena `add` entries (already memory text, often a math
+question plus a solution) that can return `no_extractable_memory`. The
+benchmark-only `--candidate-mode episode` (or `host`) maps each official add
+chunk verbatim as a host `episode` candidate alongside the original chunk:
+
+```bash
+node bench/memoryarena/scripts/subset-eval.mjs \
+  --arm immersive-runtime \
+  --candidate-mode episode \
+  --repo /path/to/MemoryArena \
+  --paper 2507.7811 --max-subtasks 3 \
+  --evidence-dir docs/quality/0.3.8.1-memoryarena/immersive-minimal-host
+```
+
+This is a transport mapping, not extraction or answer guidance: the candidate
+content is the exact `add` chunk, `extractor` becomes `host`, and the sidecar
+validates it through its normal `normalizeCandidate` / domain routing. The
+default remains `none`, so existing behavior and product code are unchanged.
+
 ## Official MemoryArena harness
 
 1. Build and start the adapter on the port the official harness expects:

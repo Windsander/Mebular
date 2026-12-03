@@ -183,6 +183,7 @@ export async function startRuntimeAdapter({
   evidenceDir,
   runRoot,
   runId = `immersive-${Date.now().toString(36)}`,
+  candidateMode = 'none',
   artifactSubdir = 'runtime-adapter-artifacts',
   startupTimeoutMs = 60_000,
 }) {
@@ -193,6 +194,7 @@ export async function startRuntimeAdapter({
     '--run-id', runId,
     '--run-root', runRoot,
     '--artifact-dir', artifactDir,
+    '--candidate-mode', candidateMode,
   ], {
     cwd: REPO_ROOT,
     env: adapterEnv(process.env, { MEMORYARENA_PORT: '0' }),
@@ -204,7 +206,7 @@ export async function startRuntimeAdapter({
     process.stderr.write(chunk);
   });
   const ready = await waitForRuntimeReady(child, startupTimeoutMs);
-  return { child, ready, artifactDir, stderr: () => stderr, memoryArm: 'immersive-runtime' };
+  return { child, ready, artifactDir, stderr: () => stderr, memoryArm: 'immersive-runtime', candidateMode };
 }
 
 export async function readAllResults(resultsDir) {

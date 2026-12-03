@@ -10,10 +10,16 @@ import { assertEvidenceHygiene } from '../../bench/memoryarena/src/evidence.mjs'
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..');
 const evidenceRoot = join(repoRoot, 'docs', 'quality', '0.3.8-memoryarena');
+const bridgeEvidenceRoot = join(repoRoot, 'docs', 'quality', '0.3.8.1-memoryarena');
 
 describe('MemoryArena evidence hygiene', () => {
   it('contains no local home or temporary absolute paths', async () => {
     const result = await assertEvidenceHygiene(evidenceRoot);
+    expect(result.files).toBeGreaterThan(0);
+  });
+
+  it('runtime-bridge evidence contains no local home or temporary absolute paths', async () => {
+    const result = await assertEvidenceHygiene(bridgeEvidenceRoot);
     expect(result.files).toBeGreaterThan(0);
   });
 

@@ -47,6 +47,23 @@ export function boundContextQuery(question) {
     : text;
 }
 
+/**
+ * Benchmark-only host candidate for one official MemoryArena `/memory/add`
+ * chunk. The official add chunk is already a memory entry, so it is mapped
+ * verbatim as an episode; this is not extraction, summarization, or answer
+ * guidance. The sidecar validates it through `normalizeCandidate`.
+ */
+export function episodeCandidateFor(chunk) {
+  return {
+    kind: 'episode',
+    content: {
+      episodeType: 'task',
+      content: String(chunk),
+    },
+    confirmation: 'explicit',
+  };
+}
+
 export function threadIdFor(runId, userId) {
   const digest = createHash('sha256')
     .update(`${String(runId)}\u0000${String(userId)}`)
@@ -187,6 +204,9 @@ export async function startImmersiveRuntime(options = {}) {
   const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const runId = options.runId ?? `bridge-${Date.now().toString(36)}`;
+  const candidateMode = options.candidateMode === 'episode' || options.candidateMode === 'host'
+    ? 'episode'
+    : 'none';
   const root = options.root ?? join(
     tmpdir(),
     `mebular-memoryarena-bridge-${process.pid}-${Date.now().toString(36)}`,
@@ -341,16 +361,19 @@ export async function startImmersiveRuntime(options = {}) {
           agentName: BRIDGE_AGENT_NAME,
           threadId,
           domain: domainForThread(threadId),
-          extractor: 'heuristic',
+          extractor: candidateMode === 'episode' ? 'host' : 'heuristic',
           chunks: [{
             role: 'user',
             text: chunk,
             messageId: messageId ?? `m-${id}`,
             chunkIndex,
           }],
+          ...(candidateMode === 'episode'
+            ? { candidates: [episodeCandidateFor(chunk)] }
+            : {}),
         },
       });
-      return { ...result, threadId, domain: domainForThread(threadId) };
+      return { ...result, threadId, domain: domainForThread(threadId), candidateMode };
     };
 
     const context = async ({ userId, question, turnId, requestId } = {}) => {
@@ -405,6 +428,7 @@ export async function startImmersiveRuntime(options = {}) {
       home,
       storagePath,
       configPath,
+      candidateMode,
       serve: {
         pid: child.pid ?? null,
         host: ready.host ?? '127.0.0.1',

@@ -43,6 +43,7 @@ import {
   waitForHttp,
 } from '../src/official-harness.mjs';
 import { readUnigateKey } from '../src/unigate-key.mjs';
+import { resolveCandidateMode } from '../src/config.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const adapterRoot = resolve(here, '..');
@@ -91,10 +92,18 @@ if (requestedScope !== 'internal') {
 }
 
 let memoryArm;
+let candidateMode;
 try {
   memoryArm = resolveMemoryArm(firstNonEmpty(argValue(argv, '--arm'), process.env.MEMORYARENA_MEMORY_ARM));
+  candidateMode = resolveCandidateMode(
+    firstNonEmpty(argValue(argv, '--candidate-mode'), process.env.MEMORYARENA_CANDIDATE_MODE),
+  );
 } catch (error) {
   console.error(String(error?.message ?? error));
+  process.exit(2);
+}
+if (memoryArm !== 'immersive-runtime' && candidateMode !== 'none') {
+  console.error('--candidate-mode is only available with --arm immersive-runtime.');
   process.exit(2);
 }
 
@@ -232,6 +241,7 @@ async function main() {
     officialRepo: null,
     memorySystem,
     memoryArm,
+    candidateMode,
     subset: {
       maxPapers,
       maxSubtasks,
@@ -256,6 +266,7 @@ async function main() {
     console.log('=====================================');
     console.log(`scope: internal (unofficial, not an official score)`);
     console.log(`memory arm: ${memoryArm}`);
+    console.log(`candidate mode: ${candidateMode}`);
     console.log(`agent: ${smoke.agent.model} @ ${safeEndpointLabel(smoke.agent.baseUrl)}`);
     console.log(`judge: ${smoke.judge.model} @ ${safeEndpointLabel(smoke.judge.baseUrl)}`);
     console.log(`subset: max_papers=${maxPapers} max_subtasks=${maxSubtasks} paper=${paperSelectors.join(',') || '<first>'}`);
@@ -298,10 +309,13 @@ async function main() {
 
     if (memoryArm === 'immersive-runtime') {
       const runId = `immersive-${Date.now().toString(36)}`;
-      adapter = await startRuntimeAdapter({ evidenceDir, runRoot, runId });
+      adapter = await startRuntimeAdapter({ evidenceDir, runRoot, runId, candidateMode });
       const ready = adapter.ready;
       check('runtime adapter emitted an HTTP URL from readiness',
         typeof ready.url === 'string' && ready.url.startsWith('http://'), safeEndpointLabel(ready.url));
+      check('runtime adapter reports the requested candidate mode',
+        (ready.candidateMode ?? 'none') === (candidateMode === 'none' ? 'none' : 'episode'),
+        { requested: candidateMode, effective: ready.candidateMode });
       check('real `mebular serve` daemon reported by discovery',
         typeof ready.serve?.url === 'string' && Number(ready.serve?.port) > 0, ready.serve);
       check('real immersive sidecar ready from discovery',
@@ -351,6 +365,7 @@ async function main() {
         adapterUrl: ready.url,
         runId: ready.runId,
         runDir: '<run-scoped-temp-home>',
+        candidateMode: ready.candidateMode ?? candidateMode,
         serve: ready.serve,
         sidecar: {
           pid: ready.sidecar?.pid ?? null,
@@ -387,7 +402,8 @@ async function main() {
         syncAutoSync: false,
         pushOnWrite: false,
         semanticEnabled: false,
-        extractor: 'heuristic',
+        extractor: candidateMode === 'none' ? 'heuristic' : 'host',
+        candidateMode,
         perUserThreads: true,
       };
     } else {
@@ -523,6 +539,28 @@ async function main() {
         requests: requestEntries.length,
         paths: [...new Set(requestEntries.map((entry) => entry.path))],
       });
+      const addEntries = requestEntries.filter((entry) => entry.path === '/memory/add');
+      const wrapEntries = requestEntries.filter((entry) => entry.path === '/memory/wrap_user_prompt');
+      const storedCounts = addEntries.map((entry) => entry.response?.body?.response?.stored ?? 0);
+      const blockCounts = wrapEntries.map((entry) => entry.bridge_calls?.[0]?.blocks ?? 0);
+      const extractionKinds = [...new Set(addEntries.map(
+        (entry) => entry.response?.body?.response?.extraction?.extractor ?? null,
+      ))];
+      result.memoryFlow = {
+        addRequests: addEntries.length,
+        wrapRequests: wrapEntries.length,
+        storedCounts,
+        blockCounts,
+        extractionKinds,
+      };
+      if (candidateMode !== 'none') {
+        check('host episode candidates stored as records',
+          addEntries.length > 0 && storedCounts.every((count) => count > 0), {
+          storedCounts,
+          extractionKinds,
+        });
+        console.log(`  · context blocks per wrap: ${JSON.stringify(blockCounts)}`);
+      }
     }
 
     let manifest = null;

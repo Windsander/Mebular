@@ -15,6 +15,24 @@ export const REPO_ROOT = resolve(here, '..', '..', '..');
 export const ADAPTER_VERSION = '0.1.0';
 export const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
+/**
+ * Benchmark-only candidate transport. `none` preserves the MCP-era behavior
+ * (chunks only, heuristic extraction). `episode`/`host` sends each official
+ * `/memory/add` chunk unchanged as a host episode candidate, so the sidecar
+ * stores the official memory entry instead of trying to fact-extract math text.
+ */
+export const CANDIDATE_MODES = ['none', 'episode', 'host'];
+export const DEFAULT_CANDIDATE_MODE = 'none';
+
+export function resolveCandidateMode(raw, fallback = DEFAULT_CANDIDATE_MODE) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  const mode = value.length > 0 ? value : fallback;
+  if (!CANDIDATE_MODES.includes(mode)) {
+    throw new Error(`Unknown candidate mode "${mode}": expected one of ${CANDIDATE_MODES.join(', ')}`);
+  }
+  return mode;
+}
+
 function valueOf(argv, name) {
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -82,6 +100,10 @@ export function resolveConfig({ argv = [], env = process.env, cwd = process.cwd(
     cwd,
   ) ?? join(REPO_ROOT, 'packages', 'mcp', 'bin', 'mebular.mjs');
 
+  const candidateMode = resolveCandidateMode(
+    valueOf(argv, '--candidate-mode') ?? env.MEMORYARENA_CANDIDATE_MODE,
+  );
+
   return {
     runId,
     runRoot,
@@ -89,6 +111,7 @@ export function resolveConfig({ argv = [], env = process.env, cwd = process.cwd(
     artifactDir,
     host,
     port,
+    candidateMode,
     keepData: hasFlag(argv, '--keep-data') || boolValue(env.MEMORYARENA_KEEP_DATA, false),
     runtimeEntry,
     runtimeTimeoutMs: intValue(env.MEMORYARENA_RUNTIME_TIMEOUT_MS, 30_000),

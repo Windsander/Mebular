@@ -1,0 +1,119 @@
+{
+  "schema": "mebular.memoryarena.immersive_minimal_host.v1",
+  "status": "completed",
+  "kind": "internal-phys-subset",
+  "scope": "internal",
+  "official": false,
+  "cleanBase": {
+    "branch": "openchamber/0.3.8.1-clean",
+    "commit": "4b49760c31851d3597fa5163e43dc955bc7acd83"
+  },
+  "integrationBranch": "openchamber/0381-wp5-run",
+  "mebular": {
+    "version": "0.3.8",
+    "productDiff": false
+  },
+  "officialRepo": {
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e"
+  },
+  "selection": {
+    "source": "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json",
+    "ruleVersion": "0.3.8.1-wp4-v1",
+    "paper": "2507.7811",
+    "paperIndex": 1,
+    "subtasks": [
+      0,
+      1,
+      2
+    ]
+  },
+  "arm": "immersive-runtime",
+  "candidateMode": "episode",
+  "candidateMapping": {
+    "kind": "episode",
+    "content": {
+      "episodeType": "task",
+      "content": "<exact official /memory/add chunk>"
+    },
+    "confirmation": "explicit",
+    "note": "Benchmark-only host candidate transport; no summary, answer hint, custom prompt, or product change."
+  },
+  "extractor": "host",
+  "agent": {
+    "model": "xiaomi/mimo-v2.6-flash",
+    "provider": "openai-compatible",
+    "endpoint": "http://10.10.0.1:47821/v1",
+    "reasoningEffort": "none"
+  },
+  "judge": {
+    "model": "xiaomi/mimo-v2.6-flash",
+    "provider": "openai-compatible",
+    "endpoint": "http://10.10.0.1:47821/v1"
+  },
+  "runtime": {
+    "transport": "MemoryArena three endpoints -> benchmark runtime adapter -> real mebular serve -> real memory-runtime sidecar",
+    "serve": "real HTTP MCP daemon",
+    "sidecarMode": "immersive",
+    "sidecarState": "ready",
+    "networkEnabled": false,
+    "syncAutoSync": false,
+    "pushOnWrite": false,
+    "semanticEnabled": false,
+    "tempHome": true,
+    "runScopedNamespace": true,
+    "productionStoreUntouched": true,
+    "retrievalQueryMaxChars": 2000
+  },
+  "memory": {
+    "initializeRequests": 1,
+    "addRequests": 4,
+    "wrapRequests": 3,
+    "storedCounts": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "extractionKinds": [
+      "host"
+    ],
+    "blockCounts": [
+      0,
+      1,
+      0
+    ],
+    "silenceReasons": [
+      "no_hits",
+      null,
+      "no_hits"
+    ],
+    "subtask1Recalled": "exact prior official subtask-0 memory entry, 1838 chars, provenance=host, extractor=host",
+    "explanation": "Subtask 0 had only the official 'Initial result: Empty' entry; subtask 2 had no lexical/cue overlap with prior episodes; subtask 1 recalled the real prior episode. No candidate was rejected."
+  },
+  "score": {
+    "sr": 0.0,
+    "ps": 0.6666666666666666,
+    "passrateAtK": [
+      1.0,
+      1.0,
+      0.0
+    ],
+    "source": "docs/quality/0.3.8.1-memoryarena/immersive-minimal-host/results/mebular/all_results.json",
+    "isMemoryQualityScore": false,
+    "note": "Internal MiMo judge on 1 paper / 3 subtasks. Paper-level SR is 0 because the official eval requires the last subtask to be correct; 2/3 subtasks were correct. Not an official leaderboard result."
+  },
+  "durationSeconds": 1231.017,
+  "validFullRuntimeMemoryRun": true,
+  "hygiene": {
+    "absoluteLocalPaths": false,
+    "credentials": false,
+    "resultJsonlUnmodified": true,
+    "allResultsUnmodified": true
+  }
+}

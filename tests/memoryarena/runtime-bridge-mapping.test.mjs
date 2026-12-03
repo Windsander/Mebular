@@ -7,6 +7,7 @@ import {
   MAX_CONTEXT_QUERY_CHARS,
   boundContextQuery,
   domainForThread,
+  episodeCandidateFor,
   threadIdFor,
 } from '../../bench/memoryarena/src/runtime-bridge.mjs';
 
@@ -29,6 +30,17 @@ describe('MemoryArena immersive runtime bridge', () => {
     expect(bounded).toHaveLength(MAX_CONTEXT_QUERY_CHARS);
     expect(bounded.endsWith(problem)).toBe(true);
     expect(bounded.startsWith('B')).toBe(true);
+  });
+
+  it('maps an official add chunk verbatim as a host episode candidate', () => {
+    const chunk = '## Task: compute the commutator\n## solution: [D,H]=...';
+    const candidate = episodeCandidateFor(chunk);
+    expect(candidate).toEqual({
+      kind: 'episode',
+      content: { episodeType: 'task', content: chunk },
+      confirmation: 'explicit',
+    });
+    expect(candidate.content.content).toBe(chunk);
   });
 
   it('wraps real context blocks in the official memory_context envelope', () => {

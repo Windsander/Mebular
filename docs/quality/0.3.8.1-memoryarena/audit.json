@@ -1,0 +1,2353 @@
+{
+  "schema": "mebular.memoryarena.valid_audit.v1",
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "source_url": "https://huggingface.co/datasets/ZexueHe/memoryarena/resolve/da1a37c8b19280e18627ca01cf368195a5e1d92e/formal_reasoning_phys/data.jsonl",
+    "paper_count": 20,
+    "task_count": 86
+  },
+  "method": {
+    "reads": [
+      "paper_name",
+      "questions",
+      "backgrounds"
+    ],
+    "ignores": [
+      "answers"
+    ],
+    "reference_syntax": "\\\\eqref{...}",
+    "label_syntax": "\\\\label{...}",
+    "task_text": "backgrounds[subtask] + questions[subtask]",
+    "classification": {
+      "valid": "every \\eqref target is defined in the task's own background + question",
+      "valid_shared_context": "some \\eqref target is absent from the task's own text but every target is defined somewhere in the same paper (background or another question)",
+      "invalid": "at least one \\eqref target is absent from the whole paper"
+    },
+    "empty_background": "recorded as dataset design; the Phys rows normally carry one shared background at subtask 0 and empty backgrounds elsewhere"
+  },
+  "papers": [
+    {
+      "paper_index": 0,
+      "paper_name": "0000.0001",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [
+        "eq:D_def",
+        "eq:M_def",
+        "eq:Mhat_def",
+        "eq:P_def",
+        "eq:kernel",
+        "eq:locality",
+        "eq:stu_sum"
+      ],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [
+        "eq:norm"
+      ],
+      "labels_missing_across_all_paper_text": [
+        "eq:norm"
+      ],
+      "tasks": [
+        {
+          "paper_index": 0,
+          "paper_name": "0000.0001",
+          "subtask": 0,
+          "refs": [
+            "eq:stu_sum",
+            "eq:locality",
+            "eq:norm"
+          ],
+          "labels": [
+            "eq:stu_sum",
+            "eq:kernel",
+            "eq:D_def",
+            "eq:P_def",
+            "eq:M_def",
+            "eq:Mhat_def",
+            "eq:locality"
+          ],
+          "missing_refs": [
+            "eq:norm"
+          ],
+          "missing_refs_paper_backgrounds": [
+            "eq:norm"
+          ],
+          "missing_refs_paper_text": [
+            "eq:norm"
+          ],
+          "background_empty": false,
+          "background_chars": 2135,
+          "question_chars": 112,
+          "classification": "invalid",
+          "reason": "Unresolved \\eqref target(s) missing from the entire paper: eq:norm. Also absent from every paper background: eq:norm."
+        },
+        {
+          "paper_index": 0,
+          "paper_name": "0000.0001",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 69,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 0,
+          "paper_name": "0000.0001",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 208,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 1,
+      "paper_name": "2507.7811",
+      "subtask_count": 12,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "paper_background_labels": [
+        "eq:similarity"
+      ],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:similarity"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 5993,
+          "question_chars": 65,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 56,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 86,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 3,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 109,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 4,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 69,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 5,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 69,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 6,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 145,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 7,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 129,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 8,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 75,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 9,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 109,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 10,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 158,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 1,
+          "paper_name": "2507.7811",
+          "subtask": 11,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 215,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 2,
+      "paper_name": "2503.13599",
+      "subtask_count": 8,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "paper_background_labels": [
+        "eq:paulimatrix",
+        "eq:paulistring"
+      ],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:paulimatrix",
+            "eq:paulistring"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 2436,
+          "question_chars": 87,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 110,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 71,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 3,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 65,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 4,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 180,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 5,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 140,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 6,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 80,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 2,
+          "paper_name": "2503.13599",
+          "subtask": 7,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 106,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 3,
+      "paper_name": "2309.15922",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 3,
+          "paper_name": "2309.15922",
+          "subtask": 0,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 1324,
+          "question_chars": 327,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 3,
+          "paper_name": "2309.15922",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 427,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 3,
+          "paper_name": "2309.15922",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 503,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 4,
+      "paper_name": "2111.01267",
+      "subtask_count": 4,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3
+      ],
+      "paper_background_labels": [
+        "eq:S1",
+        "eq:boltzmann_f",
+        "eq:collision",
+        "eq:feq",
+        "eq:mean_var",
+        "eq:moments",
+        "eq:number_conservation_condition",
+        "eq:source"
+      ],
+      "paper_question_only_labels": [
+        "eq:N_of_x",
+        "eq:moment_odes",
+        "eq:two_step_source"
+      ],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 4,
+          "paper_name": "2111.01267",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:moments",
+            "eq:mean_var",
+            "eq:source",
+            "eq:S1",
+            "eq:collision",
+            "eq:feq",
+            "eq:number_conservation_condition",
+            "eq:boltzmann_f"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 2340,
+          "question_chars": 210,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 4,
+          "paper_name": "2111.01267",
+          "subtask": 1,
+          "refs": [
+            "eq:source",
+            "eq:S1"
+          ],
+          "labels": [],
+          "missing_refs": [
+            "eq:source",
+            "eq:S1"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 190,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:source, eq:S1. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        },
+        {
+          "paper_index": 4,
+          "paper_name": "2111.01267",
+          "subtask": 2,
+          "refs": [
+            "eq:number_conservation_condition"
+          ],
+          "labels": [
+            "eq:N_of_x",
+            "eq:moment_odes"
+          ],
+          "missing_refs": [
+            "eq:number_conservation_condition"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 520,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:number_conservation_condition. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        },
+        {
+          "paper_index": 4,
+          "paper_name": "2111.01267",
+          "subtask": 3,
+          "refs": [
+            "eq:source"
+          ],
+          "labels": [
+            "eq:two_step_source"
+          ],
+          "missing_refs": [
+            "eq:source"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 939,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:source. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        }
+      ]
+    },
+    {
+      "paper_index": 5,
+      "paper_name": "2404.07704",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [
+        "eq:CH2"
+      ],
+      "paper_question_only_labels": [
+        "eq:exp-reduce",
+        "eq:frechet-basis",
+        "eq:pq-ode"
+      ],
+      "labels_missing_across_all_backgrounds": [
+        "eq:frechet-exp",
+        "eq:exp-reduce"
+      ],
+      "labels_missing_across_all_paper_text": [
+        "eq:frechet-exp"
+      ],
+      "tasks": [
+        {
+          "paper_index": 5,
+          "paper_name": "2404.07704",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:CH2",
+            "eq:exp-reduce",
+            "eq:pq-ode"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 788,
+          "question_chars": 269,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 5,
+          "paper_name": "2404.07704",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 237,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 5,
+          "paper_name": "2404.07704",
+          "subtask": 2,
+          "refs": [
+            "eq:frechet-exp",
+            "eq:exp-reduce"
+          ],
+          "labels": [
+            "eq:frechet-basis"
+          ],
+          "missing_refs": [
+            "eq:frechet-exp",
+            "eq:exp-reduce"
+          ],
+          "missing_refs_paper_backgrounds": [
+            "eq:frechet-exp",
+            "eq:exp-reduce"
+          ],
+          "missing_refs_paper_text": [
+            "eq:frechet-exp"
+          ],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 404,
+          "classification": "invalid",
+          "reason": "Unresolved \\eqref target(s) missing from the entire paper: eq:frechet-exp. Also absent from every paper background: eq:frechet-exp, eq:exp-reduce."
+        }
+      ]
+    },
+    {
+      "paper_index": 6,
+      "paper_name": "1105.6063",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [
+        "eq:S12",
+        "eq:S21",
+        "eq:def"
+      ],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 6,
+          "paper_name": "1105.6063",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:def",
+            "eq:S12",
+            "eq:S21"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 1388,
+          "question_chars": 62,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 6,
+          "paper_name": "1105.6063",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 170,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 6,
+          "paper_name": "1105.6063",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 194,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 7,
+      "paper_name": "0000.0002",
+      "subtask_count": 2,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1
+      ],
+      "paper_background_labels": [],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 7,
+          "paper_name": "0000.0002",
+          "subtask": 0,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 2531,
+          "question_chars": 458,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 7,
+          "paper_name": "0000.0002",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 712,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 8,
+      "paper_name": "2307.08563",
+      "subtask_count": 5,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "paper_background_labels": [
+        "eq:HS"
+      ],
+      "paper_question_only_labels": [
+        "eq:diophantine"
+      ],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 8,
+          "paper_name": "2307.08563",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:HS",
+            "eq:diophantine"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 1346,
+          "question_chars": 558,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 8,
+          "paper_name": "2307.08563",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 39,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 8,
+          "paper_name": "2307.08563",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 53,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 8,
+          "paper_name": "2307.08563",
+          "subtask": 3,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 53,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 8,
+          "paper_name": "2307.08563",
+          "subtask": 4,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 297,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 9,
+      "paper_name": "2505.18074",
+      "subtask_count": 4,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3
+      ],
+      "paper_background_labels": [
+        "eq:K0def",
+        "eq:chi_transform",
+        "eq:kernelK0"
+      ],
+      "paper_question_only_labels": [
+        "eq:K0eigen",
+        "eq:K1def",
+        "eq:Kepsdef",
+        "eq:chi0_digamma",
+        "eq:chi1_second_derivative",
+        "eq:target_form"
+      ],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 9,
+          "paper_name": "2505.18074",
+          "subtask": 0,
+          "refs": [
+            "eq:K0def",
+            "eq:kernelK0"
+          ],
+          "labels": [
+            "eq:K0def",
+            "eq:kernelK0",
+            "eq:chi_transform",
+            "eq:K0eigen"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 1074,
+          "question_chars": 293,
+          "classification": "valid",
+          "reason": "All 2 \\eqref target(s) are defined by \\label in this subtask's own background + question: eq:K0def, eq:kernelK0."
+        },
+        {
+          "paper_index": 9,
+          "paper_name": "2505.18074",
+          "subtask": 1,
+          "refs": [
+            "eq:kernelK0",
+            "eq:chi_transform"
+          ],
+          "labels": [
+            "eq:chi0_digamma"
+          ],
+          "missing_refs": [
+            "eq:kernelK0",
+            "eq:chi_transform"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 206,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:kernelK0, eq:chi_transform. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        },
+        {
+          "paper_index": 9,
+          "paper_name": "2505.18074",
+          "subtask": 2,
+          "refs": [],
+          "labels": [
+            "eq:K1def",
+            "eq:chi1_second_derivative"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 453,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 9,
+          "paper_name": "2505.18074",
+          "subtask": 3,
+          "refs": [
+            "eq:K0def"
+          ],
+          "labels": [
+            "eq:Kepsdef",
+            "eq:target_form"
+          ],
+          "missing_refs": [
+            "eq:K0def"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 714,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:K0def. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        }
+      ]
+    },
+    {
+      "paper_index": 10,
+      "paper_name": "1801.04273",
+      "subtask_count": 4,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3
+      ],
+      "paper_background_labels": [],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 10,
+          "paper_name": "1801.04273",
+          "subtask": 0,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 5624,
+          "question_chars": 85,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 10,
+          "paper_name": "1801.04273",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 109,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 10,
+          "paper_name": "1801.04273",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 311,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 10,
+          "paper_name": "1801.04273",
+          "subtask": 3,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 99,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 11,
+      "paper_name": "0000.0004",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [
+        "eq:Oi_prime",
+        "eq:P_response",
+        "eq:Pk_def",
+        "eq:delta_b_def",
+        "eq:response_def"
+      ],
+      "paper_question_only_labels": [
+        "eq:Ptoy_n",
+        "eq:Ptoy_n0",
+        "eq:SSC_Pk",
+        "eq:SSC_rank1",
+        "eq:W_gauss",
+        "eq:Wratio",
+        "eq:sigma_general"
+      ],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 11,
+          "paper_name": "0000.0004",
+          "subtask": 0,
+          "refs": [
+            "eq:response_def",
+            "eq:P_response"
+          ],
+          "labels": [
+            "eq:Pk_def",
+            "eq:delta_b_def",
+            "eq:response_def",
+            "eq:P_response",
+            "eq:Oi_prime",
+            "eq:SSC_rank1",
+            "eq:SSC_Pk"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 2167,
+          "question_chars": 454,
+          "classification": "valid",
+          "reason": "All 2 \\eqref target(s) are defined by \\label in this subtask's own background + question: eq:response_def, eq:P_response."
+        },
+        {
+          "paper_index": 11,
+          "paper_name": "0000.0004",
+          "subtask": 1,
+          "refs": [],
+          "labels": [
+            "eq:W_gauss",
+            "eq:Wratio",
+            "eq:sigma_general",
+            "eq:Ptoy_n0"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 582,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 11,
+          "paper_name": "0000.0004",
+          "subtask": 2,
+          "refs": [],
+          "labels": [
+            "eq:Ptoy_n"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 683,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 12,
+      "paper_name": "0011047",
+      "subtask_count": 4,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3
+      ],
+      "paper_background_labels": [
+        "eq:airy_eq",
+        "eq:evolution_general",
+        "eq:running_alpha"
+      ],
+      "paper_question_only_labels": [
+        "eq:dirichlet_bc",
+        "eq:laplace_ode_inhom",
+        "eq:robin_bc",
+        "eq:s_change"
+      ],
+      "labels_missing_across_all_backgrounds": [
+        "eq:airy_form_pre"
+      ],
+      "labels_missing_across_all_paper_text": [
+        "eq:airy_form_pre"
+      ],
+      "tasks": [
+        {
+          "paper_index": 12,
+          "paper_name": "0011047",
+          "subtask": 0,
+          "refs": [
+            "eq:evolution_general"
+          ],
+          "labels": [
+            "eq:evolution_general",
+            "eq:running_alpha",
+            "eq:airy_eq"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 1268,
+          "question_chars": 310,
+          "classification": "valid",
+          "reason": "All 1 \\eqref target(s) are defined by \\label in this subtask's own background + question: eq:evolution_general."
+        },
+        {
+          "paper_index": 12,
+          "paper_name": "0011047",
+          "subtask": 1,
+          "refs": [
+            "eq:running_alpha",
+            "eq:evolution_general"
+          ],
+          "labels": [
+            "eq:laplace_ode_inhom"
+          ],
+          "missing_refs": [
+            "eq:running_alpha",
+            "eq:evolution_general"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 473,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:running_alpha, eq:evolution_general. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        },
+        {
+          "paper_index": 12,
+          "paper_name": "0011047",
+          "subtask": 2,
+          "refs": [
+            "eq:airy_form_pre"
+          ],
+          "labels": [
+            "eq:dirichlet_bc",
+            "eq:s_change"
+          ],
+          "missing_refs": [
+            "eq:airy_form_pre"
+          ],
+          "missing_refs_paper_backgrounds": [
+            "eq:airy_form_pre"
+          ],
+          "missing_refs_paper_text": [
+            "eq:airy_form_pre"
+          ],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 664,
+          "classification": "invalid",
+          "reason": "Unresolved \\eqref target(s) missing from the entire paper: eq:airy_form_pre. Also absent from every paper background: eq:airy_form_pre."
+        },
+        {
+          "paper_index": 12,
+          "paper_name": "0011047",
+          "subtask": 3,
+          "refs": [
+            "eq:running_alpha",
+            "eq:evolution_general"
+          ],
+          "labels": [
+            "eq:robin_bc",
+            "eq:s_change"
+          ],
+          "missing_refs": [
+            "eq:running_alpha",
+            "eq:evolution_general"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 726,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:running_alpha, eq:evolution_general. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        }
+      ]
+    },
+    {
+      "paper_index": 13,
+      "paper_name": "2310.20045",
+      "subtask_count": 9,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "paper_background_labels": [],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 0,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 4311,
+          "question_chars": 240,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 307,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 111,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 3,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 123,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 4,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 86,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 5,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 322,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 6,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 206,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 7,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 91,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 13,
+          "paper_name": "2310.20045",
+          "subtask": 8,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 119,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 14,
+      "paper_name": "0000.0003",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [
+        "eq:sigma4"
+      ],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 14,
+          "paper_name": "0000.0003",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:sigma4"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 3205,
+          "question_chars": 428,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 14,
+          "paper_name": "0000.0003",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 329,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 14,
+          "paper_name": "0000.0003",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 315,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 15,
+      "paper_name": "2401.09908",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [
+        "eq:IN_def"
+      ],
+      "paper_question_only_labels": [
+        "eq:ODE_N1_std",
+        "eq:ODE_N1_theta",
+        "eq:ODE_N2_theta"
+      ],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 15,
+          "paper_name": "2401.09908",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:IN_def",
+            "eq:ODE_N1_theta",
+            "eq:ODE_N1_std"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 581,
+          "question_chars": 379,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 15,
+          "paper_name": "2401.09908",
+          "subtask": 1,
+          "refs": [],
+          "labels": [
+            "eq:ODE_N2_theta"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 257,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 15,
+          "paper_name": "2401.09908",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 243,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 16,
+      "paper_name": "1304.1806",
+      "subtask_count": 2,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1
+      ],
+      "paper_background_labels": [
+        "eq:dform",
+        "eq:epsform",
+        "eq:gaugetrans",
+        "eq:rec",
+        "eq:sysf"
+      ],
+      "paper_question_only_labels": [
+        "eq:toyA",
+        "eq:toyB"
+      ],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 16,
+          "paper_name": "1304.1806",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:sysf",
+            "eq:gaugetrans",
+            "eq:epsform",
+            "eq:dform",
+            "eq:rec",
+            "eq:toyA"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 1726,
+          "question_chars": 324,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 16,
+          "paper_name": "1304.1806",
+          "subtask": 1,
+          "refs": [],
+          "labels": [
+            "eq:toyB"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 268,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 17,
+      "paper_name": "2004.01171",
+      "subtask_count": 4,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3
+      ],
+      "paper_background_labels": [
+        "eq:asymptotic",
+        "eq:loop_eq",
+        "eq:onecut_ansatz",
+        "eq:resolvent_def",
+        "eq:rho_from_W",
+        "eq:rho_onecut"
+      ],
+      "paper_question_only_labels": [
+        "eq:A2_result",
+        "eq:Mpoly_form",
+        "eq:p_delta_result",
+        "eq:rho_quartic_even"
+      ],
+      "labels_missing_across_all_backgrounds": [
+        "eq:Vprime_model",
+        "eq:Mpoly_form"
+      ],
+      "labels_missing_across_all_paper_text": [
+        "eq:Vprime_model"
+      ],
+      "tasks": [
+        {
+          "paper_index": 17,
+          "paper_name": "2004.01171",
+          "subtask": 0,
+          "refs": [
+            "eq:asymptotic",
+            "eq:Vprime_model",
+            "eq:onecut_ansatz"
+          ],
+          "labels": [
+            "eq:resolvent_def",
+            "eq:asymptotic",
+            "eq:rho_from_W",
+            "eq:loop_eq",
+            "eq:onecut_ansatz",
+            "eq:rho_onecut",
+            "eq:Mpoly_form"
+          ],
+          "missing_refs": [
+            "eq:Vprime_model"
+          ],
+          "missing_refs_paper_backgrounds": [
+            "eq:Vprime_model"
+          ],
+          "missing_refs_paper_text": [
+            "eq:Vprime_model"
+          ],
+          "background_empty": false,
+          "background_chars": 1494,
+          "question_chars": 232,
+          "classification": "invalid",
+          "reason": "Unresolved \\eqref target(s) missing from the entire paper: eq:Vprime_model. Also absent from every paper background: eq:Vprime_model."
+        },
+        {
+          "paper_index": 17,
+          "paper_name": "2004.01171",
+          "subtask": 1,
+          "refs": [
+            "eq:onecut_ansatz",
+            "eq:asymptotic"
+          ],
+          "labels": [],
+          "missing_refs": [
+            "eq:onecut_ansatz",
+            "eq:asymptotic"
+          ],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 187,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:onecut_ansatz, eq:asymptotic. Every target is defined elsewhere in the same paper (paper background). The empty per-subtask background is dataset design."
+        },
+        {
+          "paper_index": 17,
+          "paper_name": "2004.01171",
+          "subtask": 2,
+          "refs": [
+            "eq:Vprime_model",
+            "eq:onecut_ansatz",
+            "eq:Mpoly_form",
+            "eq:asymptotic"
+          ],
+          "labels": [
+            "eq:A2_result",
+            "eq:rho_quartic_even"
+          ],
+          "missing_refs": [
+            "eq:Vprime_model",
+            "eq:onecut_ansatz",
+            "eq:Mpoly_form",
+            "eq:asymptotic"
+          ],
+          "missing_refs_paper_backgrounds": [
+            "eq:Vprime_model",
+            "eq:Mpoly_form"
+          ],
+          "missing_refs_paper_text": [
+            "eq:Vprime_model"
+          ],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 532,
+          "classification": "invalid",
+          "reason": "Unresolved \\eqref target(s) missing from the entire paper: eq:Vprime_model. Also absent from every paper background: eq:Vprime_model, eq:Mpoly_form."
+        },
+        {
+          "paper_index": 17,
+          "paper_name": "2004.01171",
+          "subtask": 3,
+          "refs": [
+            "eq:Vprime_model",
+            "eq:asymptotic",
+            "eq:onecut_ansatz"
+          ],
+          "labels": [
+            "eq:p_delta_result"
+          ],
+          "missing_refs": [
+            "eq:Vprime_model",
+            "eq:asymptotic",
+            "eq:onecut_ansatz"
+          ],
+          "missing_refs_paper_backgrounds": [
+            "eq:Vprime_model"
+          ],
+          "missing_refs_paper_text": [
+            "eq:Vprime_model"
+          ],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 649,
+          "classification": "invalid",
+          "reason": "Unresolved \\eqref target(s) missing from the entire paper: eq:Vprime_model. Also absent from every paper background: eq:Vprime_model."
+        }
+      ]
+    },
+    {
+      "paper_index": 18,
+      "paper_name": "2010.06947",
+      "subtask_count": 4,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2,
+        3
+      ],
+      "paper_background_labels": [
+        "eq:A0A1",
+        "eq:H0H1",
+        "eq:H10",
+        "eq:H10_closed",
+        "eq:Jdef",
+        "eq:boundary",
+        "eq:canonicalDE"
+      ],
+      "paper_question_only_labels": [
+        "eq:JDE",
+        "eq:Jsol",
+        "eq:zA0"
+      ],
+      "labels_missing_across_all_backgrounds": [
+        "eq:JDE"
+      ],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 18,
+          "paper_name": "2010.06947",
+          "subtask": 0,
+          "refs": [],
+          "labels": [
+            "eq:canonicalDE",
+            "eq:A0A1",
+            "eq:H0H1",
+            "eq:H10",
+            "eq:H10_closed",
+            "eq:Jdef",
+            "eq:boundary",
+            "eq:zA0"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 1425,
+          "question_chars": 186,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 18,
+          "paper_name": "2010.06947",
+          "subtask": 1,
+          "refs": [],
+          "labels": [
+            "eq:JDE"
+          ],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 393,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 18,
+          "paper_name": "2010.06947",
+          "subtask": 2,
+          "refs": [
+            "eq:JDE",
+            "eq:boundary"
+          ],
+          "labels": [
+            "eq:Jsol"
+          ],
+          "missing_refs": [
+            "eq:JDE",
+            "eq:boundary"
+          ],
+          "missing_refs_paper_backgrounds": [
+            "eq:JDE"
+          ],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 303,
+          "classification": "valid_shared_context",
+          "reason": "Missing from this subtask's own background + question: eq:JDE, eq:boundary. Every target is defined elsewhere in the same paper (including another subtask's question). The empty per-subtask background is dataset design."
+        },
+        {
+          "paper_index": 18,
+          "paper_name": "2010.06947",
+          "subtask": 3,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 259,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    },
+    {
+      "paper_index": 19,
+      "paper_name": "0000.0000",
+      "subtask_count": 3,
+      "has_shared_background": true,
+      "shared_background_subtasks": [
+        0
+      ],
+      "empty_background_subtasks": [
+        1,
+        2
+      ],
+      "paper_background_labels": [],
+      "paper_question_only_labels": [],
+      "labels_missing_across_all_backgrounds": [],
+      "labels_missing_across_all_paper_text": [],
+      "tasks": [
+        {
+          "paper_index": 19,
+          "paper_name": "0000.0000",
+          "subtask": 0,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": false,
+          "background_chars": 760,
+          "question_chars": 183,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask background + question."
+        },
+        {
+          "paper_index": 19,
+          "paper_name": "0000.0000",
+          "subtask": 1,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 144,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        },
+        {
+          "paper_index": 19,
+          "paper_name": "0000.0000",
+          "subtask": 2,
+          "refs": [],
+          "labels": [],
+          "missing_refs": [],
+          "missing_refs_paper_backgrounds": [],
+          "missing_refs_paper_text": [],
+          "background_empty": true,
+          "background_chars": 0,
+          "question_chars": 167,
+          "classification": "valid",
+          "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "paper_count": 20,
+    "task_count": 86,
+    "valid_tasks": 71,
+    "valid_shared_context_tasks": 9,
+    "invalid_tasks": 6,
+    "tasks_with_references": 18,
+    "background_empty_tasks": 66,
+    "papers_with_invalid_tasks": [
+      "0000.0001",
+      "2404.07704",
+      "0011047",
+      "2004.01171"
+    ],
+    "papers_with_background_missing_labels": [
+      "eq:norm",
+      "eq:frechet-exp",
+      "eq:exp-reduce",
+      "eq:airy_form_pre",
+      "eq:Vprime_model",
+      "eq:Mpoly_form",
+      "eq:JDE"
+    ],
+    "papers_with_paper_text_missing_labels": [
+      "eq:norm",
+      "eq:frechet-exp",
+      "eq:airy_form_pre",
+      "eq:Vprime_model"
+    ],
+    "invalid_task_list": [
+      {
+        "paper_index": 0,
+        "paper_name": "0000.0001",
+        "subtask": 0,
+        "missing_refs": [
+          "eq:norm"
+        ]
+      },
+      {
+        "paper_index": 5,
+        "paper_name": "2404.07704",
+        "subtask": 2,
+        "missing_refs": [
+          "eq:frechet-exp"
+        ]
+      },
+      {
+        "paper_index": 12,
+        "paper_name": "0011047",
+        "subtask": 2,
+        "missing_refs": [
+          "eq:airy_form_pre"
+        ]
+      },
+      {
+        "paper_index": 17,
+        "paper_name": "2004.01171",
+        "subtask": 0,
+        "missing_refs": [
+          "eq:Vprime_model"
+        ]
+      },
+      {
+        "paper_index": 17,
+        "paper_name": "2004.01171",
+        "subtask": 2,
+        "missing_refs": [
+          "eq:Vprime_model"
+        ]
+      },
+      {
+        "paper_index": 17,
+        "paper_name": "2004.01171",
+        "subtask": 3,
+        "missing_refs": [
+          "eq:Vprime_model"
+        ]
+      }
+    ],
+    "shared_context_task_list": [
+      {
+        "paper_index": 4,
+        "paper_name": "2111.01267",
+        "subtask": 1,
+        "missing_refs": [
+          "eq:source",
+          "eq:S1"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 4,
+        "paper_name": "2111.01267",
+        "subtask": 2,
+        "missing_refs": [
+          "eq:number_conservation_condition"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 4,
+        "paper_name": "2111.01267",
+        "subtask": 3,
+        "missing_refs": [
+          "eq:source"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 9,
+        "paper_name": "2505.18074",
+        "subtask": 1,
+        "missing_refs": [
+          "eq:kernelK0",
+          "eq:chi_transform"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 9,
+        "paper_name": "2505.18074",
+        "subtask": 3,
+        "missing_refs": [
+          "eq:K0def"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 12,
+        "paper_name": "0011047",
+        "subtask": 1,
+        "missing_refs": [
+          "eq:running_alpha",
+          "eq:evolution_general"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 12,
+        "paper_name": "0011047",
+        "subtask": 3,
+        "missing_refs": [
+          "eq:running_alpha",
+          "eq:evolution_general"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 17,
+        "paper_name": "2004.01171",
+        "subtask": 1,
+        "missing_refs": [
+          "eq:onecut_ansatz",
+          "eq:asymptotic"
+        ],
+        "missing_refs_paper_backgrounds": []
+      },
+      {
+        "paper_index": 18,
+        "paper_name": "2010.06947",
+        "subtask": 2,
+        "missing_refs": [
+          "eq:JDE",
+          "eq:boundary"
+        ],
+        "missing_refs_paper_backgrounds": [
+          "eq:JDE"
+        ]
+      }
+    ],
+    "labels_missing_across_all_backgrounds": [
+      {
+        "label": "eq:JDE",
+        "papers": [
+          "2010.06947"
+        ]
+      },
+      {
+        "label": "eq:Mpoly_form",
+        "papers": [
+          "2004.01171"
+        ]
+      },
+      {
+        "label": "eq:Vprime_model",
+        "papers": [
+          "2004.01171"
+        ]
+      },
+      {
+        "label": "eq:airy_form_pre",
+        "papers": [
+          "0011047"
+        ]
+      },
+      {
+        "label": "eq:exp-reduce",
+        "papers": [
+          "2404.07704"
+        ]
+      },
+      {
+        "label": "eq:frechet-exp",
+        "papers": [
+          "2404.07704"
+        ]
+      },
+      {
+        "label": "eq:norm",
+        "papers": [
+          "0000.0001"
+        ]
+      }
+    ],
+    "labels_missing_across_all_paper_text": [
+      {
+        "label": "eq:Vprime_model",
+        "papers": [
+          "2004.01171"
+        ]
+      },
+      {
+        "label": "eq:airy_form_pre",
+        "papers": [
+          "0011047"
+        ]
+      },
+      {
+        "label": "eq:frechet-exp",
+        "papers": [
+          "2404.07704"
+        ]
+      },
+      {
+        "label": "eq:norm",
+        "papers": [
+          "0000.0001"
+        ]
+      }
+    ]
+  }
+}

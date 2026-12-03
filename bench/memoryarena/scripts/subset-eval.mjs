@@ -11,13 +11,14 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   assertEvidenceHygiene,
+  assertNoTokenEvidence,
   evidencePathLabel,
   redactSecrets,
   sanitizeEvidenceText,
@@ -36,7 +37,9 @@ import {
   ensureOfficialRepo,
   readAllResults,
   repoCommit,
+  resolveMemoryArm,
   startAdapter,
+  startRuntimeAdapter,
   waitForHttp,
 } from '../src/official-harness.mjs';
 import { readUnigateKey } from '../src/unigate-key.mjs';
@@ -84,6 +87,14 @@ const argv = process.argv.slice(2);
 const requestedScope = firstNonEmpty(argValue(argv, '--scope'), process.env.MEMORYARENA_SCOPE, 'internal').toLowerCase();
 if (requestedScope !== 'internal') {
   console.error('subset-eval is internal-only: the official judge is unavailable, so it refuses to label a run official.');
+  process.exit(2);
+}
+
+let memoryArm;
+try {
+  memoryArm = resolveMemoryArm(firstNonEmpty(argValue(argv, '--arm'), process.env.MEMORYARENA_MEMORY_ARM));
+} catch (error) {
+  console.error(String(error?.message ?? error));
   process.exit(2);
 }
 
@@ -159,6 +170,55 @@ function check(name, ok, detail = undefined) {
   return ok;
 }
 
+/** Production store snapshot: the authoritative memory payload, not the home mtime. */
+async function productionStoreSnapshot() {
+  const store = join(homedir(), '.mebular', 'store.jsonl');
+  try {
+    const info = await stat(store);
+    return { exists: true, size: info.size, mtimeMs: Math.trunc(info.mtimeMs) };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { exists: false, size: null, mtimeMs: null };
+    return { exists: null, error: error?.code ?? 'stat_failed' };
+  }
+}
+
+function sameStoreSnapshot(left, right) {
+  return left.exists === right.exists
+    && left.size === right.size
+    && left.mtimeMs === right.mtimeMs;
+}
+
+/**
+ * The runtime adapter records raw HTTP exchanges. Rewrite them through the same
+ * evidence sanitizer/secret redactor before anything is committed.
+ */
+async function sanitizeRuntimeArtifacts(dir, { repoRoot, secretValues }) {
+  if (!existsSync(dir)) return;
+  for (const name of ['requests.jsonl', 'runtime-startup.json']) {
+    const path = join(dir, name);
+    if (!existsSync(path)) continue;
+    if (name.endsWith('.jsonl')) {
+      const lines = (await readFile(path, 'utf8'))
+        .split('\n')
+        .filter((line) => line.trim().length > 0);
+      const sanitized = lines.map((line) => JSON.stringify(
+        sanitizeEvidenceValue(JSON.parse(line), { repoRoot }),
+      ));
+      await writeFile(path, redactSecrets(`${sanitized.join('\n')}\n`, secretValues), 'utf8');
+    } else {
+      const parsed = JSON.parse(await readFile(path, 'utf8'));
+      await writeFile(
+        path,
+        redactSecrets(
+          `${JSON.stringify(sanitizeEvidenceValue(parsed, { repoRoot }), null, 2)}\n`,
+          secretValues,
+        ),
+        'utf8',
+      );
+    }
+  }
+}
+
 async function main() {
   await mkdir(evidenceDir, { recursive: true });
   const runRoot = await mkdtemp(join(tmpdir(), 'mebular-memoryarena-subset-'));
@@ -171,6 +231,7 @@ async function main() {
     finishedAt: null,
     officialRepo: null,
     memorySystem,
+    memoryArm,
     subset: {
       maxPapers,
       maxSubtasks,
@@ -189,10 +250,12 @@ async function main() {
 
   let adapter = null;
   let envChild = null;
+  const productionStoreBefore = await productionStoreSnapshot();
   try {
     console.log('MemoryArena internal subset evaluation');
     console.log('=====================================');
     console.log(`scope: internal (unofficial, not an official score)`);
+    console.log(`memory arm: ${memoryArm}`);
     console.log(`agent: ${smoke.agent.model} @ ${safeEndpointLabel(smoke.agent.baseUrl)}`);
     console.log(`judge: ${smoke.judge.model} @ ${safeEndpointLabel(smoke.judge.baseUrl)}`);
     console.log(`subset: max_papers=${maxPapers} max_subtasks=${maxSubtasks} paper=${paperSelectors.join(',') || '<first>'}`);
@@ -233,8 +296,104 @@ async function main() {
     };
     check('MiMo compatibility patch applied', true, `${patch.state} ${patch.sha256.slice(0, 12)}`);
 
-    adapter = await startAdapter({ evidenceDir, runRoot });
-    check('Mebular adapter ready', true, safeEndpointLabel(adapter.ready.url));
+    if (memoryArm === 'immersive-runtime') {
+      const runId = `immersive-${Date.now().toString(36)}`;
+      adapter = await startRuntimeAdapter({ evidenceDir, runRoot, runId });
+      const ready = adapter.ready;
+      check('runtime adapter emitted an HTTP URL from readiness',
+        typeof ready.url === 'string' && ready.url.startsWith('http://'), safeEndpointLabel(ready.url));
+      check('real `mebular serve` daemon reported by discovery',
+        typeof ready.serve?.url === 'string' && Number(ready.serve?.port) > 0, ready.serve);
+      check('real immersive sidecar ready from discovery',
+        ready.sidecar?.state === 'ready'
+        && ready.sidecar?.mode === 'immersive'
+        && ready.sidecar?.capabilities?.ingest === true
+        && ready.sidecar?.capabilities?.context === true, {
+        state: ready.sidecar?.state,
+        mode: ready.sidecar?.mode,
+        capabilities: ready.sidecar?.capabilities,
+      });
+      check('runtime adapter runs on a run-scoped temp root',
+        typeof ready.runDir === 'string'
+        && resolve(ready.runDir).startsWith(resolve(runRoot)), {
+        tempRoot: '<temp-root>',
+        runDir: '<run-scoped-temp-home>',
+      });
+
+      const tempConfigPath = join(ready.runDir, 'mebular-home', 'config.json');
+      const tempConfig = JSON.parse(await readFile(tempConfigPath, 'utf8'));
+      check('temp home disables network, sync and semantic indexing',
+        tempConfig.network?.enabled === false
+        && tempConfig.sync?.autoSync === false
+        && tempConfig.sync?.pushOnWrite === false
+        && tempConfig.semantic?.enabled === false
+        && tempConfig.memoryRuntime?.enabled === true, {
+        networkEnabled: tempConfig.network?.enabled,
+        syncAutoSync: tempConfig.sync?.autoSync,
+        pushOnWrite: tempConfig.sync?.pushOnWrite,
+        semanticEnabled: tempConfig.semantic?.enabled,
+        memoryRuntimeEnabled: tempConfig.memoryRuntime?.enabled,
+      });
+
+      const healthResponse = await fetch(`${ready.url}/health`);
+      const healthBody = await healthResponse.json().catch(() => null);
+      check('GET /health 200 ready immersive runtime',
+        healthResponse.status === 200
+        && healthBody?.ok === true
+        && healthBody?.runtime?.sidecar?.state === 'ready', {
+        status: healthResponse.status,
+        ok: healthBody?.ok,
+        sidecarState: healthBody?.runtime?.sidecar?.state,
+      });
+
+      result.runtimeBridge = {
+        transport: 'MemoryArena three endpoints -> real `mebular serve` -> real memory-runtime sidecar',
+        adapterUrl: ready.url,
+        runId: ready.runId,
+        runDir: '<run-scoped-temp-home>',
+        serve: ready.serve,
+        sidecar: {
+          pid: ready.sidecar?.pid ?? null,
+          parentPid: ready.sidecar?.parentPid ?? null,
+          host: ready.sidecar?.host ?? null,
+          port: ready.sidecar?.port ?? null,
+          url: ready.sidecar?.url ?? null,
+          healthUrl: ready.sidecar?.healthUrl ?? null,
+          runtimeVersion: ready.sidecar?.runtimeVersion ?? null,
+          apiVersion: ready.sidecar?.apiVersion ?? null,
+          state: ready.sidecar?.state ?? null,
+          mode: ready.sidecar?.mode ?? null,
+          degraded: ready.sidecar?.degraded ?? null,
+          capabilities: ready.sidecar?.capabilities ?? null,
+        },
+        health: {
+          status: healthResponse.status,
+          ok: healthBody?.ok ?? null,
+          ready: healthBody?.runtime?.health?.ready ?? null,
+          mode: healthBody?.runtime?.health?.mode ?? null,
+        },
+        startupEvidence: evidencePathLabel(join(adapter.artifactDir, 'runtime-startup.json'), repoRoot),
+        requestEvidence: evidencePathLabel(join(adapter.artifactDir, 'requests.jsonl'), repoRoot),
+        retrievalQuery: {
+          maxChars: 2000,
+          strategy: 'tail-preserving (keeps the official ### PROBLEM section)',
+          note: 'The sidecar rejects /context queries over 2000 chars; the bridge bounds only the retrieval query, not the agent prompt.',
+        },
+      };
+      result.isolation = {
+        tempRoot: '<temp-root>',
+        runtimeHome: '<temp-home>',
+        networkEnabled: false,
+        syncAutoSync: false,
+        pushOnWrite: false,
+        semanticEnabled: false,
+        extractor: 'heuristic',
+        perUserThreads: true,
+      };
+    } else {
+      adapter = await startAdapter({ evidenceDir, runRoot });
+      check('Mebular adapter ready', true, safeEndpointLabel(adapter.ready.url));
+    }
 
     const config = JSON.parse(await readFile(exampleConfig, 'utf8'));
     const resultsDir = join(evidenceDir, 'results');
@@ -334,6 +493,38 @@ async function main() {
     );
     check('subset driver exited 0', driver.code === 0, `exit=${driver.code}`);
 
+    if (memoryArm === 'immersive-runtime') {
+      await sanitizeRuntimeArtifacts(adapter.artifactDir, { repoRoot, secretValues });
+      const runtimeStderr = adapter.stderr();
+      if (runtimeStderr.trim().length > 0) {
+        await writeFile(
+          join(evidenceDir, 'runtime-adapter.log'),
+          redactSecrets(sanitizeEvidenceText(runtimeStderr, { repoRoot }), secretValues),
+          'utf8',
+        );
+      }
+      const productionStoreAfter = await productionStoreSnapshot();
+      const productionStoreUntouched = sameStoreSnapshot(productionStoreBefore, productionStoreAfter);
+      result.isolation.productionStoreUntouched = productionStoreUntouched;
+      result.isolation.productionStoreBefore = productionStoreBefore;
+      result.isolation.productionStoreAfter = productionStoreAfter;
+      check('production Mebular store was not written', productionStoreUntouched, {
+        before: productionStoreBefore,
+        after: productionStoreAfter,
+      });
+      const requestLog = join(adapter.artifactDir, 'requests.jsonl');
+      const requestLines = existsSync(requestLog)
+        ? (await readFile(requestLog, 'utf8')).split('\n').filter((line) => line.trim().length > 0)
+        : [];
+      const requestEntries = requestLines.map((line) => JSON.parse(line));
+      check('runtime bridge recorded initialize/add/wrap requests',
+        ['/memory/initialize', '/memory/add', '/memory/wrap_user_prompt']
+          .every((path) => requestEntries.some((entry) => entry.path === path)), {
+        requests: requestEntries.length,
+        paths: [...new Set(requestEntries.map((entry) => entry.path))],
+      });
+    }
+
     let manifest = null;
     if (existsSync(manifestPath)) {
       manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
@@ -423,6 +614,8 @@ async function finish(result, evidenceDir, secretValues, checks, repoRoot) {
   try {
     const hygiene = await assertEvidenceHygiene(evidenceDir);
     console.log(`  ✓ evidence hygiene（${hygiene.files} files, no absolute local paths）`);
+    const tokenHygiene = await assertNoTokenEvidence(evidenceDir);
+    console.log(`  ✓ evidence token hygiene（${tokenHygiene.files} files, no credentials）`);
   } catch (error) {
     console.error(`\n✗ ${String(error?.message ?? error)}`);
     result.status = 'failed';

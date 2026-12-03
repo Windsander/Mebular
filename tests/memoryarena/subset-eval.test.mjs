@@ -8,8 +8,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  MEMORY_ARMS,
   MIMO_COMPAT_PATCH,
+  RUNTIME_ADAPTER_ENTRY,
   readAllResults,
+  resolveMemoryArm,
 } from '../../bench/memoryarena/src/official-harness.mjs';
 import { sanitizedBaseEnv } from '../../bench/memoryarena/src/smoke-config.mjs';
 import { redactSecrets } from '../../bench/memoryarena/src/evidence.mjs';
@@ -118,6 +121,26 @@ describe('MemoryArena key hygiene', () => {
 
   it('redacts the key from evidence text', () => {
     expect(redactSecrets('token=sk-secret', ['sk-secret'])).toBe('token=<redacted>');
+  });
+});
+
+describe('MemoryArena memory arm selection', () => {
+  it('defaults to the MCP baseline and accepts the immersive runtime arm', () => {
+    expect(resolveMemoryArm(undefined)).toBe('mcp');
+    expect(resolveMemoryArm('')).toBe('mcp');
+    expect(resolveMemoryArm('immersive-runtime')).toBe('immersive-runtime');
+    expect(MEMORY_ARMS).toEqual(expect.arrayContaining(['mcp', 'immersive-runtime']));
+  });
+
+  it('rejects an unknown arm instead of silently falling back', () => {
+    expect(() => resolveMemoryArm('fake-judge')).toThrow(/Unknown MemoryArena memory arm/);
+  });
+
+  it('ships the benchmark-only runtime adapter entry as an executable module', () => {
+    expect(RUNTIME_ADAPTER_ENTRY.endsWith('mebular-memoryarena-runtime-adapter.mjs')).toBe(true);
+    const entry = readFileSync(RUNTIME_ADAPTER_ENTRY, 'utf8');
+    expect(entry).toContain('createMemoryArenaRuntimeAdapter');
+    expect(entry).toContain('MEMORYARENA_RUNTIME_ADAPTER_READY');
   });
 });
 

@@ -189,6 +189,28 @@ spike only: no full benchmark, no official score, no model download, no network
 or sync, and no product change. See
 `docs/quality/0.3.8.1-memoryarena/runtime-bridge.md`.
 
+The same bridge is available as a subset-evaluation arm:
+
+```bash
+node bench/memoryarena/scripts/subset-eval.mjs \
+  --arm immersive-runtime \
+  --repo /path/to/MemoryArena \
+  --paper 2507.7811 --max-subtasks 3 \
+  --evidence-dir docs/quality/0.3.8.1-memoryarena/immersive-minimal
+```
+
+`--arm immersive-runtime` spawns the runtime adapter on an ephemeral port,
+reads the adapter URL from its readiness/discovery line, and writes that URL
+into the official `phys_subset.json` memory base. The driver still uses the
+official `run_math` task loop and `eval.py`; only the memory server behind the
+three endpoints changes. The default arm (`mcp`) keeps the MCP episode baseline.
+The arm refuses unknown values instead of silently falling back.
+
+The sidecar rejects `/context` queries longer than 2000 characters. The bridge
+therefore bounds only the retrieval query to the last 2000 characters (keeping
+the official `### PROBLEM` section); the agent prompt is never truncated and no
+product limit is changed.
+
 ## Official MemoryArena harness
 
 1. Build and start the adapter on the port the official harness expects:

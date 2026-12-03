@@ -20,7 +20,21 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const ADAPTER_ROOT = resolve(here, '..');
 export const REPO_ROOT = resolve(ADAPTER_ROOT, '..', '..');
 export const ADAPTER_ENTRY = join(ADAPTER_ROOT, 'bin', 'mebular-memoryarena-adapter.mjs');
+export const RUNTIME_ADAPTER_ENTRY = join(ADAPTER_ROOT, 'bin', 'mebular-memoryarena-runtime-adapter.mjs');
 export const MIMO_COMPAT_PATCH = join(ADAPTER_ROOT, 'official', 'mimo_compat.patch');
+
+/** Benchmark-only memory arms. The default keeps the MCP episode baseline. */
+export const MEMORY_ARMS = ['mcp', 'immersive-runtime'];
+export const DEFAULT_MEMORY_ARM = 'mcp';
+
+export function resolveMemoryArm(raw, fallback = DEFAULT_MEMORY_ARM) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  const arm = value.length > 0 ? value : fallback;
+  if (!MEMORY_ARMS.includes(arm)) {
+    throw new Error(`Unknown MemoryArena memory arm "${arm}": expected one of ${MEMORY_ARMS.join(', ')}`);
+  }
+  return arm;
+}
 
 export async function ensureOfficialRepo(explicit, { cloneInto } = {}) {
   const requested = explicit ?? process.env.MEMORYARENA_REPO;
@@ -130,6 +144,67 @@ export async function startAdapter({ evidenceDir, runRoot, artifactSubdir = 'ada
   });
   const ready = await waitForReady(child);
   return { child, ready, artifactDir, stderr: () => stderr };
+}
+
+export async function waitForRuntimeReady(child, timeoutMs = 60_000) {
+  return new Promise((resolvePromise, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('runtime adapter readiness timeout (real serve + sidecar)')),
+      timeoutMs,
+    );
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    lines.on('line', (line) => {
+      const marker = 'MEMORYARENA_RUNTIME_ADAPTER_READY ';
+      if (!line.startsWith(marker)) return;
+      clearTimeout(timer);
+      try {
+        resolvePromise(JSON.parse(line.slice(marker.length)));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`runtime adapter exited before ready (code=${code})`));
+    });
+  });
+}
+
+/**
+ * Start the benchmark-only immersive runtime adapter.
+ *
+ * The adapter starts the real `mebular serve` daemon on a temporary
+ * `MEBULAR_HOME`; the real supervisor starts `mebular-memory-runtime`. The
+ * readiness line carries the adapter URL plus the discovery metadata for the
+ * serve daemon and sidecar, so the official subset driver can point its memory
+ * base at a runtime that actually came up (never a synthesized endpoint).
+ */
+export async function startRuntimeAdapter({
+  evidenceDir,
+  runRoot,
+  runId = `immersive-${Date.now().toString(36)}`,
+  artifactSubdir = 'runtime-adapter-artifacts',
+  startupTimeoutMs = 60_000,
+}) {
+  const artifactDir = join(evidenceDir, artifactSubdir);
+  const child = spawn(process.execPath, [
+    RUNTIME_ADAPTER_ENTRY,
+    '--port', '0',
+    '--run-id', runId,
+    '--run-root', runRoot,
+    '--artifact-dir', artifactDir,
+  ], {
+    cwd: REPO_ROOT,
+    env: adapterEnv(process.env, { MEMORYARENA_PORT: '0' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+    process.stderr.write(chunk);
+  });
+  const ready = await waitForRuntimeReady(child, startupTimeoutMs);
+  return { child, ready, artifactDir, stderr: () => stderr, memoryArm: 'immersive-runtime' };
 }
 
 export async function readAllResults(resultsDir) {

@@ -31,6 +31,22 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_STDERR_LINES = 200;
 
+/**
+ * The real sidecar rejects `/context` queries longer than 2000 characters
+ * (product contract, `recall.ts:MAX_QUERY_CHARS`). The benchmark-only bridge
+ * must therefore bound the retrieval query; it never changes the product limit.
+ * The MemoryArena task prompt puts `### BACKGROUND` first and `### PROBLEM`
+ * last, so keeping the tail preserves the actual question instead of a long
+ * shared background.
+ */
+export const MAX_CONTEXT_QUERY_CHARS = 2000;
+export function boundContextQuery(question) {
+  const text = String(question ?? '');
+  return text.length > MAX_CONTEXT_QUERY_CHARS
+    ? text.slice(text.length - MAX_CONTEXT_QUERY_CHARS)
+    : text;
+}
+
 export function threadIdFor(runId, userId) {
   const digest = createHash('sha256')
     .update(`${String(runId)}\u0000${String(userId)}`)
@@ -359,7 +375,7 @@ export async function startImmersiveRuntime(options = {}) {
           threadId,
           turnId: turnId ?? id,
           turnKind: 'human',
-          query: question,
+          query: boundContextQuery(question),
           domains: [domainForThread(threadId)],
           maxFragments: 3,
           maxBytes: 4096,

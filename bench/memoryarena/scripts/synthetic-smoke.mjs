@@ -19,6 +19,7 @@ import {
   sanitizeEvidenceText,
   sanitizeEvidenceValue,
 } from '../src/evidence.mjs';
+import { adapterEnv } from '../src/smoke-config.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const adapterRoot = resolve(here, '..');
@@ -118,10 +119,7 @@ async function main() {
     '--artifact-dir', artifactDir,
   ], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      MEMORYARENA_PORT: '0',
-    },
+    env: adapterEnv(process.env, { MEMORYARENA_PORT: '0' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

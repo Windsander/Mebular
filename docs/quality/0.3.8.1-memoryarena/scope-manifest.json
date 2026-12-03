@@ -1,0 +1,704 @@
+{
+  "schemaVersion": 1,
+  "plan": "0.3.8.1",
+  "workPackage": "WP0 clean scope audit and rebuild",
+  "generatedAt": "2026-12-03T12:23:25.602Z",
+  "repository": "Windsander/Mebular",
+  "baseline": {
+    "tag": "v0.3.7",
+    "commit": "efed5c399a1666cb5ad7bbf66f643f65200c5678",
+    "subject": "fix(memory-runtime): pin the MCP handshake to 0.3.x for 0.3.7"
+  },
+  "sourceTag": {
+    "tag": "v0.3.8",
+    "commit": "b1930be34fb689da37d54764d23d36a5e38d53c8",
+    "subject": "docs(release): prepare 0.3.8 dry-run status"
+  },
+  "candidate": {
+    "branch": "openchamber/0.3.8.1-clean",
+    "cherryPickHead": "fab39e9e085eecda2a4400371ccbc59ea105a44b",
+    "auditDocsCommit": "the commit that adds this file",
+    "method": "Branch created from v0.3.7, then only the 0.3.8 release-record commits were cherry-picked with -x. v0.3.8 itself was not used as a base because it sits on main after the 0.4 mobile stack."
+  },
+  "decision": {
+    "status": "GO",
+    "publishable": false,
+    "note": "GO for Chief review. No PR, tag or npm publish was performed by the execution session.",
+    "residual04": false,
+    "residual039Semantic": false
+  },
+  "includedCommits": [
+    {
+      "source": "e00c77d68b54e5c3d8fbf0a951731340bcb6f74c",
+      "candidate": "7d5f29d",
+      "pr": "#354",
+      "area": "long-recall",
+      "reason": "0.3.8 release record: bounded topic fallback for long recall queries.",
+      "subject": "fix(memory-runtime): bounded topic fallback for long recall queries (#354)",
+      "files": [
+        "packages/memory-runtime/src/sidecar/recall.ts",
+        "packages/memory-runtime/tests/sidecar/acceptance-recall-quality.test.ts",
+        "packages/memory-runtime/tests/sidecar/fake-capability.ts",
+        "packages/memory-runtime/tests/sidecar/recall.test.ts"
+      ]
+    },
+    {
+      "source": "ea3765ee97479e92e53aae3c28d830fc7a9cb5c2",
+      "candidate": "2f3388b",
+      "pr": "#356",
+      "area": "console",
+      "reason": "0.3.8 release record: unsupported OpenCode hosts marked automatic memory unavailable.",
+      "subject": "fix(console): mark unsupported OpenCode hosts as automatic memory unavailable (#356)",
+      "files": [
+        "locales/en-US/console.json",
+        "locales/zh-CN/console.json",
+        "packages/console/assistant-status.js",
+        "packages/console/assistants.js",
+        "packages/console/console.js",
+        "packages/mcp/src/clients.mjs",
+        "tests/console/assistant-unsupported.test.mjs",
+        "tests/mcp/assistants-async.test.mjs",
+        "tests/mcp/assistants-http-entry.test.mjs",
+        "tests/mcp/assistants-userhome.test.mjs",
+        "tests/mcp/clients.test.mjs"
+      ]
+    },
+    {
+      "source": "81a9eb4683d59b75af36ffebc49e100ea3e3dca3",
+      "candidate": "9eb5e84",
+      "pr": "#355",
+      "area": "console",
+      "reason": "0.3.8 release record: legacy trace labels and daemon status clarity.",
+      "subject": "fix(console): label legacy traces and clarify daemon status (#355)",
+      "files": [
+        "locales/en-US/console.json",
+        "locales/zh-CN/console.json",
+        "packages/console/assistants.js",
+        "packages/console/console.js",
+        "packages/console/scripts/verify-console-ui.mjs",
+        "packages/mcp/src/memory-runtime-supervisor.mjs",
+        "tests/console/runtime-ui.test.mjs",
+        "tests/console/settings-layout.test.mjs",
+        "tests/mcp/memory-runtime-admin-proxy.test.mjs"
+      ]
+    },
+    {
+      "source": "c2bb7635e5bc4d6ef64a4049b27f599cf3db706f",
+      "candidate": "721fa5f",
+      "pr": "#363",
+      "area": "P0 retrieval",
+      "reason": "0.3.8 release record: lexical-first candidates, RRF fusion and failure-open read path.",
+      "subject": "feat(memory): lexical-first retrieval + RRF + failure-open (#363)",
+      "files": [
+        "packages/memory-runtime/tests/sidecar/fake-capability.ts",
+        "packages/memory-runtime/tests/sidecar/recall.test.ts",
+        "src/memory/MemoryService.ts",
+        "src/memory/MemoryStore.ts",
+        "src/memory/VectorIndex.ts",
+        "src/memory/embedding.ts",
+        "src/memory/fusion.ts",
+        "src/memory/lexical.ts",
+        "src/memory/text.ts",
+        "tests/memory/fusion.test.ts",
+        "tests/memory/lexical-integration.test.ts",
+        "tests/memory/lexical.test.ts",
+        "tests/memory/vector-scope.test.ts"
+      ]
+    },
+    {
+      "source": "af86c4195acebf0dcea1836a54af98c5d10c937a",
+      "candidate": "9ff09bb",
+      "pr": "#364",
+      "area": "MemoryArena adapter",
+      "reason": "0.3.8 release record: independent adapter on the real Mebular runtime (bench-only).",
+      "subject": "feat(bench): MemoryArena adapter on real Mebular runtime (#364)",
+      "files": [
+        ".gitignore",
+        "bench/memoryarena/README.md",
+        "bench/memoryarena/bin/mebular-memoryarena-adapter.mjs",
+        "bench/memoryarena/official/client_contract.py",
+        "bench/memoryarena/official/phys_mebular.example.json",
+        "bench/memoryarena/official/probe.py",
+        "bench/memoryarena/package.json",
+        "bench/memoryarena/scripts/official-phys-smoke.mjs",
+        "bench/memoryarena/scripts/synthetic-smoke.mjs",
+        "bench/memoryarena/src/artifacts.mjs",
+        "bench/memoryarena/src/config.mjs",
+        "bench/memoryarena/src/errors.mjs",
+        "bench/memoryarena/src/evidence.mjs",
+        "bench/memoryarena/src/mapping.mjs",
+        "bench/memoryarena/src/mcp-stdio-client.mjs",
+        "bench/memoryarena/src/runtime.mjs",
+        "bench/memoryarena/src/server.mjs",
+        "docs/quality/0.3.8-memoryarena/README.md",
+        "docs/quality/0.3.8-memoryarena/official-phys-smoke/adapter-artifacts/requests.jsonl",
+        "docs/quality/0.3.8-memoryarena/official-phys-smoke/adapter-artifacts/runtime-startup.json",
+        "docs/quality/0.3.8-memoryarena/official-phys-smoke/official-phys-smoke.json",
+        "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/requests.jsonl",
+        "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/runtime-startup.json",
+        "docs/quality/0.3.8-memoryarena/synthetic-smoke/summary.json",
+        "package.json",
+        "tests/memoryarena/adapter-mapping.test.mjs",
+        "tests/memoryarena/evidence-hygiene.test.mjs"
+      ]
+    },
+    {
+      "source": "ae5faec1091457aba1d151b2e7f3937fc96a527b",
+      "candidate": "1d07aa9",
+      "pr": "#365",
+      "area": "P1 retrieval",
+      "reason": "0.3.8 release record: graph-aware one-hop retrieval with asOf and provenance.",
+      "subject": "feat(memory): graph-aware one-hop retrieval with asOf provenance (#365)",
+      "files": [
+        "packages/mcp/src/memory-capability.mjs",
+        "packages/mcp/src/tools.mjs",
+        "src/hermes/types.ts",
+        "src/memory/MemoryService.ts",
+        "src/memory/graphRetrieval.ts",
+        "src/memory/index.ts",
+        "tests/mcp/memory-capability-http.test.mjs",
+        "tests/memory/graph-retrieval.test.ts"
+      ]
+    },
+    {
+      "source": "9fce0955231d360be5d8e2c0ae19da4fa0e4df40",
+      "candidate": "24817eb",
+      "pr": "#368",
+      "area": "MemoryArena internal scope",
+      "reason": "0.3.8 release record: explicit official/internal scope with credential scrubbing.",
+      "subject": "feat(bench): support internal MiMo scope in MemoryArena runner (#368)",
+      "files": [
+        "bench/memoryarena/README.md",
+        "bench/memoryarena/package.json",
+        "bench/memoryarena/scripts/official-phys-smoke.mjs",
+        "bench/memoryarena/scripts/synthetic-smoke.mjs",
+        "bench/memoryarena/src/child-process.mjs",
+        "bench/memoryarena/src/evidence.mjs",
+        "bench/memoryarena/src/smoke-config.mjs",
+        "docs/quality/0.3.8-memoryarena/README.md",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/adapter-artifacts/requests.jsonl",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/adapter-artifacts/runtime-startup.json",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/internal-phys-smoke.json",
+        "package.json",
+        "tests/memoryarena/smoke-config.test.mjs"
+      ]
+    },
+    {
+      "source": "efa82788d279c66f04ca6e24e4fb5401023f06fd",
+      "candidate": "749ab17",
+      "pr": "#370 / #371",
+      "area": "MemoryArena subset scoring",
+      "reason": "0.3.8 release record: bounded subset on the official scoring path (bench-only, internal).",
+      "subject": "feat(bench): bounded MemoryArena subset eval on official scoring path (#370) (#371)",
+      "files": [
+        "bench/memoryarena/README.md",
+        "bench/memoryarena/official/mimo_compat.patch",
+        "bench/memoryarena/official/subset_eval.py",
+        "bench/memoryarena/official/subset_plan.py",
+        "bench/memoryarena/package.json",
+        "bench/memoryarena/scripts/subset-eval.mjs",
+        "bench/memoryarena/src/evidence.mjs",
+        "bench/memoryarena/src/official-harness.mjs",
+        "bench/memoryarena/src/smoke-config.mjs",
+        "bench/memoryarena/src/unigate-key.mjs",
+        "docs/quality/0.3.8-memoryarena/README.md",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/adapter-artifacts/requests.jsonl",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/adapter-artifacts/runtime-startup.json",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/env-server.log",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/phys_subset.json",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/all_results.json",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/subset-eval.json",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/subset-eval.log",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/subset-manifest.json",
+        "package.json",
+        "tests/memoryarena/subset-eval.test.mjs"
+      ]
+    },
+    {
+      "source": "bc1b7642db9be414a117be77b37e7bb7b6b450e7",
+      "candidate": "bd9eac1",
+      "pr": "release prep",
+      "area": "release record",
+      "reason": "0.3.8 release candidate record, CHANGELOG and version SSOT (0.3.8).",
+      "resolution": "README/README_CN/RELEASE/ROADMAP/ROADMAP_CN/docs/operations/RELEASE.md conflicted with v0.3.7-era doc drift; resolved with the 0.3.8 release-prep text. No 0.4 mobile/controller text was introduced.",
+      "subject": "release: prepare 0.3.8 candidate",
+      "files": [
+        "CHANGELOG.md",
+        "README.md",
+        "README_CN.md",
+        "RELEASE.md",
+        "ROADMAP.md",
+        "ROADMAP_CN.md",
+        "apps/desktop/package-lock.json",
+        "apps/desktop/package.json",
+        "apps/desktop/src/main/daemon.mjs",
+        "bench/memoryarena/README.md",
+        "docs/README.md",
+        "docs/operations/RELEASE.md",
+        "docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md",
+        "docs/quality/0.3.8-memoryarena/README.md",
+        "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/provenance.json",
+        "integrations/hermes/mebular-companion/plugin.yaml",
+        "integrations/hermes/mebular-memory/plugin.yaml",
+        "package-lock.json",
+        "package.json",
+        "packages/dsh-plugin/package.json",
+        "packages/fleet/package.json",
+        "packages/mcp/package.json",
+        "packages/mcp/src/version.mjs",
+        "packages/memory-runtime/package.json",
+        "packages/memory-runtime/src/sidecar/config.ts",
+        "packages/opencode-plugin/index.js",
+        "packages/opencode-plugin/package.json",
+        "packages/service/package.json",
+        "packages/skill/package.json"
+      ]
+    },
+    {
+      "source": "b1930be34fb689da37d54764d23d36a5e38d53c8",
+      "candidate": "fab39e9",
+      "pr": "release prep",
+      "area": "release record",
+      "reason": "0.3.8 packaging dry-run status update.",
+      "subject": "docs(release): prepare 0.3.8 dry-run status",
+      "files": [
+        "CHANGELOG.md",
+        "README.md",
+        "README_CN.md",
+        "RELEASE.md",
+        "ROADMAP.md",
+        "ROADMAP_CN.md",
+        "docs/operations/RELEASE.md",
+        "docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md",
+        "docs/quality/0.3.8-memoryarena/README.md"
+      ]
+    }
+  ],
+  "excludedCommits": [
+    {
+      "commit": "a1a4928bbdce7a81b113fd05f5806c3d729c83b0",
+      "short": "a1a4928",
+      "subject": "release: back-merge v0.3.7 into main (#337)",
+      "category": "release back-merge",
+      "reason": "Merge bookkeeping for v0.3.7 into main; not a 0.3.8 change.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "ab20ed6c7aacf664145c52814a96dcf9c87443a3",
+      "short": "ab20ed6",
+      "subject": "docs(0.4): complete W0.5 evidence, Stage 0 decision and MPS smoke (#338)",
+      "category": "0.4 docs/evidence",
+      "reason": "0.4 W0.5 evidence, Stage 0 decision and MPS smoke (#338).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "e0359895d417c4526c4acd65effd5e4ae89c5363",
+      "short": "e035989",
+      "subject": "feat(0.4): add local intervention coverage report (#339)",
+      "category": "0.4 tooling",
+      "reason": "0.4 local intervention coverage report (#339).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "37f033bd14802f4dc40dccffa5d923f86f17028e",
+      "short": "37f033b",
+      "subject": "test(host): record real DSH and Hermes evidence (#340)",
+      "category": "0.4 host evidence",
+      "reason": "0.4 real DSH/Hermes host evidence (#340).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "ebbaef560acba9102fb2ada01c00aa4bd4135ea4",
+      "short": "ebbaef5",
+      "subject": "feat(fleet): add reserved mobile task id idempotency (#341)",
+      "category": "0.4 fleet/mobile",
+      "reason": "Reserved mobile task id idempotency (#341).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "836e5404e778f70806e53729674b77f70dc9bc90",
+      "short": "836e540",
+      "subject": "feat(fleet): add joinWithIssuedCertificate helper (#342)",
+      "category": "0.4 fleet/mobile",
+      "reason": "joinWithIssuedCertificate helper (#342).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "ec6757fdf7b040681214d5a0447025bc52269cc9",
+      "short": "ec6757f",
+      "subject": "feat(mobile): controller grant and mobile access (#343)",
+      "category": "0.4 mobile/controller",
+      "reason": "Controller grant and mobile access (#343).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "75119885f93c966f52807b8a616a3305c59d797c",
+      "short": "7511988",
+      "subject": "feat(desktop): mobile controllers and join via phone (#344)",
+      "category": "0.4 mobile/controller",
+      "reason": "Desktop mobile controllers and join via phone (#344).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "866d210e8c870664ad8c650a356c0f7777ee37c2",
+      "short": "866d210",
+      "subject": "test(fleet): stabilize capability-card sync on loaded CI (#345)",
+      "category": "CI stabilization",
+      "reason": "Fleet capability-card sync CI stabilization (#345); not declared in 0.3.8.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "5e50eff5684bc713a80ca165517dda886df07374",
+      "short": "5e50eff",
+      "subject": "fix(mobile): sign pairing payload and close controller-policy gaps (#346)",
+      "category": "0.4 mobile/controller",
+      "reason": "Signed pairing payload and controller-policy gaps (#346).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "a87a28745cd8ff902575402670b76141a8b11a1c",
+      "short": "a87a287",
+      "subject": "test: stabilize CI timing-sensitive integration tests (#347)",
+      "category": "CI stabilization",
+      "reason": "Timing-sensitive integration test stabilization (#347); not declared in 0.3.8.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "f8485df4b4261ce85b849e0e13eb5fd57e624d62",
+      "short": "f8485df",
+      "subject": "fix(dsh): inject llm for host plan and wait for idle",
+      "category": "0.4 DSH host plan",
+      "reason": "DSH host-plan llm injection/idle wait; not declared in 0.3.8.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "c3701dc1d386ad32a82b840fa3f5debd2ffebe9d",
+      "short": "c3701dc",
+      "subject": "docs(quality): add OpenCode real host-model two-round evidence",
+      "category": "0.4 host evidence",
+      "reason": "OpenCode real host-model two-round evidence; 0.4 documentation.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "406ae99dae5b2a1012235c0a8000a1d35c829993",
+      "short": "406ae99",
+      "subject": "test(dsh): cover host plan llm injection and idle wait",
+      "category": "0.4 DSH host plan",
+      "reason": "DSH host-plan test coverage; not declared in 0.3.8.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "b7e653719bdcdea9c68044ea3d593599088835df",
+      "short": "b7e6537",
+      "subject": "fix(hermes): read running host version for companion host plan",
+      "category": "0.4 Hermes host plan",
+      "reason": "Hermes companion host-version read; not declared in 0.3.8.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "528e91b29191fb1a8056914965c5bd73fcd3fe37",
+      "short": "528e91b",
+      "subject": "fix(dsh): inject llm and wait for idle before host plan (#349)",
+      "category": "0.4 DSH host plan",
+      "reason": "DSH host-plan llm injection/idle wait (#349).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "dfd5cc658c27cdd959283e20363fd05860ea84b1",
+      "short": "dfd5cc6",
+      "subject": "fix(hermes): give host-plan planner its own 90-120s budget",
+      "category": "0.4 Hermes host plan",
+      "reason": "Hermes host-plan budget; not declared in 0.3.8.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "4d0f3c4ed1d8e52696a3d3ea934b73724d11cd9c",
+      "short": "4d0f3c4",
+      "subject": "docs(0.4): record OpenCode real host-model E2E (#348)",
+      "category": "0.4 docs/evidence",
+      "reason": "OpenCode real host-model E2E (#348).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "b4e34e4c37287f96ec87bbe6ed754de75184bb4a",
+      "short": "b4e34e4",
+      "subject": "fix(hermes): disable Qwen thinking for host-plan planner",
+      "category": "0.4 Hermes host plan",
+      "reason": "Qwen thinking disabled for host-plan planner; not declared in 0.3.8.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "273b693929481f5eb28a04fa691d1dbb26932978",
+      "short": "273b693",
+      "subject": "docs(quality): record Hermes real host-plan evidence",
+      "category": "0.4 host evidence",
+      "reason": "Hermes real host-plan evidence; 0.4 documentation.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "9f4f85557d0b4b2aab18e15b924eafbc87211159",
+      "short": "9f4f855",
+      "subject": "fix(hermes): make real host-plan generation work on v0.21.7 (#350)",
+      "category": "0.4 Hermes host plan",
+      "reason": "Hermes host-plan generation on v0.21.7 (#350).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "19017b0f74a1d3dff93af868b818068209f2ff82",
+      "short": "19017b0",
+      "subject": "docs(release): record 0.3.7 publication and limitations",
+      "category": "0.3.7 publication docs",
+      "reason": "0.3.7 publication record; pre-0.3.8 documentation.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "170ddd2a34c4f1b29ba20645f73b6e475b1d5c39",
+      "short": "170ddd2",
+      "subject": "docs(release): fix post-publication status references",
+      "category": "0.3.7 publication docs",
+      "reason": "0.3.7 post-publication status references.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "8339d632e6d89aa13e0a8a616704d8e81fa53de1",
+      "short": "8339d63",
+      "subject": "docs(0.4): record post-release host evidence and current matrix",
+      "category": "0.4 docs/evidence",
+      "reason": "0.4 post-release host evidence and matrix; 0.4 documentation.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "d95c9b4e13c8cded8f61ee5ea4deea5d769b0c1c",
+      "short": "d95c9b4",
+      "subject": "docs(release): avoid cross-PR link and unsupported Desktop claim",
+      "category": "0.3.7 publication docs",
+      "reason": "0.3.7 publication wording follow-up.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "439a9f151838f184a8b615cef0d7d2a6e86546fe",
+      "short": "439a9f1",
+      "subject": "docs(0.4): attach sanitized Desktop 403 evidence",
+      "category": "0.4 docs/evidence",
+      "reason": "Sanitized Desktop 403 evidence; 0.4 documentation.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "347356c5987116456b3702b19ed7b7eb9337ddb0",
+      "short": "347356c",
+      "subject": "docs(release): record 0.3.7 publication and limitations (#351)",
+      "category": "0.3.7 publication docs",
+      "reason": "0.3.7 publication and limitations (#351).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "130ff75f8b178f36cfc2042e1928d505cc51e2ed",
+      "short": "130ff75",
+      "subject": "docs(0.4): record post-release host evidence and current matrix (#352)",
+      "category": "0.4 docs/evidence",
+      "reason": "0.4 post-release host evidence (#352).",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "ba32fa27b67abd89b320d846024b686fceb75e03",
+      "short": "ba32fa2",
+      "subject": "docs(release): align active docs to published 0.3.7",
+      "category": "0.3.7 docs alignment",
+      "reason": "Docs alignment to published 0.3.7; not in the 0.3.8 record.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "eaf7fe5fe06022c03677a06e5073ebbabbaf2004",
+      "short": "eaf7fe5",
+      "subject": "docs(release): finish 0.3.7 install and version sync",
+      "category": "0.3.7 docs alignment",
+      "reason": "0.3.7 install/version docs sync; not in the 0.3.8 record.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "49d945439222a47f03915def35ef6fcecb81c19a",
+      "short": "49d9454",
+      "subject": "docs(release): finish desktop and SOP version sync",
+      "category": "0.3.7 docs alignment",
+      "reason": "0.3.7 desktop/SOP docs sync; not in the 0.3.8 record.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "68212a3388b0a7ec858d185e1477e3d6458c16c3",
+      "short": "68212a3",
+      "subject": "docs(release): align runtime operation examples to 0.3.7",
+      "category": "0.3.7 docs alignment",
+      "reason": "0.3.7 runtime operation examples; not in the 0.3.8 record.",
+      "inReleaseRecord": false
+    },
+    {
+      "commit": "5907bb0177d7f0d44f7f68104357ffc0a5ee9f3b",
+      "short": "5907bb0",
+      "subject": "docs(release): align active docs to published 0.3.7 (#353)",
+      "category": "0.3.7 docs alignment",
+      "reason": "Merge of 0.3.7 docs alignment (#353); not in the 0.3.8 record.",
+      "inReleaseRecord": false
+    }
+  ],
+  "auditArtifacts": [
+    "docs/quality/0.3.8.1-memoryarena/scope-audit.md",
+    "docs/quality/0.3.8.1-memoryarena/scope-manifest.json"
+  ],
+  "changedFiles": [
+    ".gitignore",
+    "CHANGELOG.md",
+    "README.md",
+    "README_CN.md",
+    "RELEASE.md",
+    "ROADMAP.md",
+    "ROADMAP_CN.md",
+    "apps/desktop/package-lock.json",
+    "apps/desktop/package.json",
+    "apps/desktop/src/main/daemon.mjs",
+    "bench/memoryarena/README.md",
+    "bench/memoryarena/bin/mebular-memoryarena-adapter.mjs",
+    "bench/memoryarena/official/client_contract.py",
+    "bench/memoryarena/official/mimo_compat.patch",
+    "bench/memoryarena/official/phys_mebular.example.json",
+    "bench/memoryarena/official/probe.py",
+    "bench/memoryarena/official/subset_eval.py",
+    "bench/memoryarena/official/subset_plan.py",
+    "bench/memoryarena/package.json",
+    "bench/memoryarena/scripts/official-phys-smoke.mjs",
+    "bench/memoryarena/scripts/subset-eval.mjs",
+    "bench/memoryarena/scripts/synthetic-smoke.mjs",
+    "bench/memoryarena/src/artifacts.mjs",
+    "bench/memoryarena/src/child-process.mjs",
+    "bench/memoryarena/src/config.mjs",
+    "bench/memoryarena/src/errors.mjs",
+    "bench/memoryarena/src/evidence.mjs",
+    "bench/memoryarena/src/mapping.mjs",
+    "bench/memoryarena/src/mcp-stdio-client.mjs",
+    "bench/memoryarena/src/official-harness.mjs",
+    "bench/memoryarena/src/runtime.mjs",
+    "bench/memoryarena/src/server.mjs",
+    "bench/memoryarena/src/smoke-config.mjs",
+    "bench/memoryarena/src/unigate-key.mjs",
+    "docs/README.md",
+    "docs/operations/RELEASE.md",
+    "docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md",
+    "docs/quality/0.3.8-memoryarena/README.md",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/adapter-artifacts/requests.jsonl",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/adapter-artifacts/runtime-startup.json",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/internal-phys-smoke.json",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/adapter-artifacts/requests.jsonl",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/adapter-artifacts/runtime-startup.json",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/env-server.log",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/phys_subset.json",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/provenance.json",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/all_results.json",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/subset-eval.json",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/subset-eval.log",
+    "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/subset-manifest.json",
+    "docs/quality/0.3.8-memoryarena/official-phys-smoke/adapter-artifacts/requests.jsonl",
+    "docs/quality/0.3.8-memoryarena/official-phys-smoke/adapter-artifacts/runtime-startup.json",
+    "docs/quality/0.3.8-memoryarena/official-phys-smoke/official-phys-smoke.json",
+    "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/requests.jsonl",
+    "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/runtime-startup.json",
+    "docs/quality/0.3.8-memoryarena/synthetic-smoke/summary.json",
+    "integrations/hermes/mebular-companion/plugin.yaml",
+    "integrations/hermes/mebular-memory/plugin.yaml",
+    "locales/en-US/console.json",
+    "locales/zh-CN/console.json",
+    "package-lock.json",
+    "package.json",
+    "packages/console/assistant-status.js",
+    "packages/console/assistants.js",
+    "packages/console/console.js",
+    "packages/console/scripts/verify-console-ui.mjs",
+    "packages/dsh-plugin/package.json",
+    "packages/fleet/package.json",
+    "packages/mcp/package.json",
+    "packages/mcp/src/clients.mjs",
+    "packages/mcp/src/memory-capability.mjs",
+    "packages/mcp/src/memory-runtime-supervisor.mjs",
+    "packages/mcp/src/tools.mjs",
+    "packages/mcp/src/version.mjs",
+    "packages/memory-runtime/package.json",
+    "packages/memory-runtime/src/sidecar/config.ts",
+    "packages/memory-runtime/src/sidecar/recall.ts",
+    "packages/memory-runtime/tests/sidecar/acceptance-recall-quality.test.ts",
+    "packages/memory-runtime/tests/sidecar/fake-capability.ts",
+    "packages/memory-runtime/tests/sidecar/recall.test.ts",
+    "packages/opencode-plugin/index.js",
+    "packages/opencode-plugin/package.json",
+    "packages/service/package.json",
+    "packages/skill/package.json",
+    "src/hermes/types.ts",
+    "src/memory/MemoryService.ts",
+    "src/memory/MemoryStore.ts",
+    "src/memory/VectorIndex.ts",
+    "src/memory/embedding.ts",
+    "src/memory/fusion.ts",
+    "src/memory/graphRetrieval.ts",
+    "src/memory/index.ts",
+    "src/memory/lexical.ts",
+    "src/memory/text.ts",
+    "tests/console/assistant-unsupported.test.mjs",
+    "tests/console/runtime-ui.test.mjs",
+    "tests/console/settings-layout.test.mjs",
+    "tests/mcp/assistants-async.test.mjs",
+    "tests/mcp/assistants-http-entry.test.mjs",
+    "tests/mcp/assistants-userhome.test.mjs",
+    "tests/mcp/clients.test.mjs",
+    "tests/mcp/memory-capability-http.test.mjs",
+    "tests/mcp/memory-runtime-admin-proxy.test.mjs",
+    "tests/memory/fusion.test.ts",
+    "tests/memory/graph-retrieval.test.ts",
+    "tests/memory/lexical-integration.test.ts",
+    "tests/memory/lexical.test.ts",
+    "tests/memory/vector-scope.test.ts",
+    "tests/memoryarena/adapter-mapping.test.mjs",
+    "tests/memoryarena/evidence-hygiene.test.mjs",
+    "tests/memoryarena/smoke-config.test.mjs",
+    "tests/memoryarena/subset-eval.test.mjs"
+  ],
+  "checks": [
+    {
+      "command": "npm ci",
+      "result": "passed",
+      "detail": "631 packages installed; prepare hook built the workspace."
+    },
+    {
+      "command": "npm run build",
+      "result": "passed",
+      "detail": "check-architecture OK; tsc core, memory-runtime, service and fleet."
+    },
+    {
+      "command": "npm test -- --runInBand tests/memory/lexical.test.ts tests/memory/lexical-integration.test.ts tests/memory/fusion.test.ts tests/memory/graph-retrieval.test.ts tests/memory/vector-scope.test.ts tests/memoryarena packages/memory-runtime/tests/sidecar/recall.test.ts packages/memory-runtime/tests/sidecar/acceptance-recall-quality.test.ts",
+      "result": "passed",
+      "detail": "11 suites / 137 tests passed."
+    },
+    {
+      "command": "npm test -- --runInBand tests/console/runtime-ui.test.mjs tests/console/settings-layout.test.mjs tests/console/assistant-unsupported.test.mjs tests/mcp/clients.test.mjs tests/mcp/memory-runtime-admin-proxy.test.mjs",
+      "result": "passed",
+      "detail": "5 suites / 75 tests passed."
+    },
+    {
+      "command": "npm run check:docs",
+      "result": "passed",
+      "detail": "7/7 README/docs checks passed."
+    },
+    {
+      "command": "npm run verify:release-version",
+      "result": "passed",
+      "detail": "v0.3.8 version SSOT consistent across the 8 publishable packages."
+    }
+  ],
+  "residualScan": {
+    "0.4 mobile/controller code": "Absent. No controller-grant, controllerGrant, joinWithIssuedCertificate, mobile-staging, mobile.js/mjs, qrcode.js or join-via-phone markers in src/packages/apps/bench/tests.",
+    "0.4-only file paths": "None added relative to v0.3.7.",
+    "0.4-only package script": "report:intervention:coverage exists in v0.3.8 but is absent here.",
+    "0.3.9 semantic changes": "None. No tests-semantic or semantic-rerank/embeddings-v2 source changes relative to v0.3.7.",
+    "excluded-commit doc overlap": "13 paths also touched by excluded commits are present only because included commits (release prep / console fixes) touch them; content was checked for mobile/controller wording and none was added.",
+    "0.4.0 document references": "Only roadmap/status references in release-prep docs to the existing 0.4.0-labelled 0.3.7 design records and the future 0.3.9/0.4.0 roadmap; no 0.4 implementation is present."
+  },
+  "v038Delta": "git diff --name-status HEAD v0.3.8 lists 98 paths that are exclusively the 0.4 mobile/desktop/fleet stack, 0.4 evidence docs, and 0.3.7 docs alignment. None are required by the 0.3.8 release record."
+}

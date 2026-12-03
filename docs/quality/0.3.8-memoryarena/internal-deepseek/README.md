@@ -41,6 +41,23 @@ therefore dominated by an under-specified normalization, not by retrieval failur
 or by the agent's inability to compute the subtraction. It must not be presented as
 evidence that Mebular memory is poor or that DeepSeek is better/worse at memory.
 
+### Dataset audit
+
+A preliminary audit of the official `formal_reasoning_phys` test split found:
+
+- 20 papers / 86 tasks in this config.
+- 66/86 tasks have an empty `backgrounds` entry; later tasks in a paper rely on
+  the memory path to carry the paper context.
+- 15 tasks reference at least one `\eqref` label that is not defined in their own
+  background + question.
+- Even if every background in a paper is treated as available context, 7 tasks
+  still reference undefined labels. `0000.0001` task 0 references `eq:norm`, which
+  is defined nowhere in the paper row.
+
+This is a data-integrity issue, not a Mebular retrieval result. Do not add the
+missing normalization or the ground-truth `c_0` locally for scoring; either fix the
+dataset upstream or exclude such tasks under a pre-registered validity audit.
+
 ## Limitations
 
 - One paper / three subtasks only.

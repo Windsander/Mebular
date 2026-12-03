@@ -1,83 +1,99 @@
-# 0.3.8.1 WP3 — immersive runtime 本地模型阶梯与延迟/质量预检
+# 0.3.8.1 WP3 — immersive runtime 本地模型阶梯与线程扫描
 
 状态：**blocked / heuristic only** （模型预检，不是 official MemoryArena 分数）。
 
 日期：2026-12-03  
-基线：`ac91bdb`（`openchamber/0381-runtime-bridge`）
+基线：`53065880d8bf917b0988f16ab7526d6a6c70516d`（`openchamber/0381-model-ladder`）
 
 ## 1. 结论
 
 - 推荐：**`heuristic`**（source=`heuristic`）。
-- 理由：4B 的首次未缓存 local 抽取触发 30s 超时并回退 heuristic，后续 local 调用返回 0 条候选；8B/14B 未下载。没有任何模型包通过 local 抽取预算，0.3.8.1 最小运行应保留 heuristic，不降低产品超时。
-- 没有任何模型包通过 local 抽取预算；`/context` 路径本身在 1500ms 内可响应。
+- 理由：4B 在 4/8/12 threads 下均未通过 30s cold local 抽取预算：8t 的 cold local 3/3，p95 56389ms；仍为 0 candidates。0.3.8.1 最小运行保留 heuristic。
 - local 30s 超时：**出现**；1500ms context deadline：未出现；heuristic fallback：**出现**。
-- 8B/14B 未下载：4B 在同一 fixed prompt 上已耗尽 30s×2 预算；8B/14B 参数量更大，CPU prompt processing 只会更慢，按阶梯门槛不下载。
+- 线程扫描：4t fail / 8t fail / 12t fail。
+- 最好线程配置：8t，cold local 3/3，p95 56389 ms，cold records 0；仍超过 30s 预算。
+- 4t/12t 的 cold 调用全部 30s timeout 并回退 heuristic；8t 能让 cold local 抽取实际完成，但 p95 约 56s（约 1.8× 预算），且仍为 0 candidates。12t 比 8t 更慢，符合 6 物理核/12 逻辑核的超订风险。
 
 ## 2. 环境与任务
 
-- 机器：darwin/x64，12 逻辑 CPU，32.00 GiB 内存；macOS 24.6.0；Node v26.8.1；load(1/5/15) 8.08 / 10.09 / 13.00。
-- sidecar 本地线程数：4（产品默认值；未改代码默认）。
+- 机器：darwin/x64，12 逻辑 CPU，32.00 GiB 内存；macOS 24.6.0；Node v26.8.1。
+- 各线程运行开始负载（1/5/15）：4t 8.33/9.64/10.23；8t 7.34/8.22/9.42；12t 14.85/9.87/9.44。
+- 线程入口：temp model manifest 的 `runtime.threads`；真实 llama-server 进程的 `--threads` 已从 `ps` 记录。sidecar config 的 `model.local.threads` 在 immersive 模式下不是有效入口，本次未依赖它。
 - 任务：MemoryArena `formal_reasoning_phys` / `test`，paper `2507.7811`，subtasks 0, 1, 2；只使用 background + question，**不使用 answer**。
 - 固定文本：`bench/memoryarena/fixtures/memoryarena-2507.7811.json`；background 5993 字符，questions 65 / 56 / 86 字符。
 - 产品预算（未修改）：local inference timeout 30000 ms；/context deadline 1500 ms。
+- 样本：每个线程配置 cold 3 次（每次重启 llama-server），warm 2 次（prompt-cache 命中，单独统计）。
 
-## 3. 模型阶梯
+## 3. 线程扫描（4B）
 
-| 模型 | 安装 | 激活 | local 抽取 | ingest p50 / p95 / max | context p50 / p95 / max | blocks / silent | 判定 |
-|---|---|---|---|---|---|---|---|
-| `qwen3-4b-instruct-q4_k_m` | copy_from_production_cache | yes | 2/3 | 2438 ms / 60408 ms / 60408 ms | 41 ms / 52 ms / 52 ms | 0 / 3 | fail (ingest_degraded, local_inference_timeout) |
-| `qwen3-8b-instruct-q4_k_m` | n/a | no | not run | n/a / n/a / n/a | n/a / n/a / n/a | n/a | not attempted (ladder gate closed by previous model) |
-| `qwen3-14b-instruct-q4_k_m` | n/a | no | not run | n/a / n/a / n/a | n/a / n/a / n/a | n/a | not attempted (ladder gate closed by previous model) |
+| threads | engine --threads | cold local | cold timeout | cold p50 / p95 / max | cold records | warm p50 | context p50 / p95 / max | 判定 |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 4 | 0/3 | 3 | 60386 ms / 60405 ms / 60405 ms | 0 | 1242 ms | 35 ms / 39 ms / 39 ms | fail (local_extraction_never_succeeded, ingest_degraded, local_inference_timeout) |
+| 8 | 8 | 3/3 | 3 | 56205 ms / 56389 ms / 56389 ms | 0 | 1073 ms | 37 ms / 38 ms / 38 ms | fail (local_inference_timeout) |
+| 12 | 12 | 0/3 | 3 | 60388 ms / 60396 ms / 60396 ms | 0 | 7626 ms | 29 ms / 40 ms / 40 ms | fail (local_extraction_never_succeeded, ingest_degraded, local_inference_timeout) |
 
-> p50/p95 使用 nearest-rank；样本为同一 fixed task 的 3 次真实 ingest/context，不是 benchmark 分布。context 的 `silent`（0 blocks）是合法结果，只表示检索未命中。
->
-> 注意：`qwen3-4b-instruct-q4_k_m` 的 p50 混合了首次冷启动超时（约 60s，30s×2 retry）与随后命中 llama-server prompt cache 的约 1s 调用；不要把 1s 当作冷启动抽取延迟。
+> cold = 激活后第一次调用，以及每次 stop/start llama-server 后的调用；warm = 紧接着的同 prompt 调用。p50/p95 使用 nearest-rank，样本量是 smoke 级别。
 
-## 4. 每个模型的真实结果
+## 4. 每个线程配置的真实结果
 
-### `qwen3-4b-instruct-q4_k_m`
+### 4B / 4 threads
 
-- 文件：2.33 GiB，sha256 `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5`；安装方式 `copy_from_production_cache`，状态 `completed`。
-- 激活：activated=true，active=`local`，耗时 17924 ms；warnings=none。
-- ingest：local 2/3，completed 3，degraded 1，timeout 1，p50 2438 ms，p95 60408 ms，max 60408 ms。
-- /context：responsive 3/3，blocks 0，silent 3，degraded 0，deadline 0，p50 41 ms，p95 52 ms，max 52 ms。
-- 稳定 warnings：model_timeout, model_unavailable, no_extractable_memory。
-- 非阻塞观察：context_returned_no_blocks。
+- 安装：`copy_from_production_cache`，状态 `completed`；manifestThreads=4，engineThreads=4。
+- 激活：activated=true，active=`local`，耗时 17776 ms。
+  - cold 1: ingest heuristic 60405ms **(>30s budget)**, records 0, degraded true, warnings [model_timeout, model_unavailable, no_extractable_memory]; context 39ms, blocks 0, degraded false, silence no_hits.
+  - cold 2: ingest heuristic 60379ms **(>30s budget)**, records 0, degraded true, warnings [model_timeout, model_unavailable, no_extractable_memory]; context 35ms, blocks 0, degraded false, silence no_hits.
+  - cold 3: ingest heuristic 60386ms **(>30s budget)**, records 0, degraded true, warnings [model_timeout, model_unavailable, no_extractable_memory]; context 16ms, blocks 0, degraded false, silence no_hits.
+  - warm 1: ingest local 9913ms, records 0, degraded false, warnings [no_extractable_memory]; context 16ms, blocks 0, degraded false, silence no_hits.
+  - warm 2: ingest local 1242ms, records 0, degraded false, warnings [no_extractable_memory]; context 16ms, blocks 0, degraded false, silence no_hits.
 
-### `qwen3-8b-instruct-q4_k_m`
+### 4B / 8 threads
 
-未执行：ladder gate closed by previous model
+- 安装：`copy_from_production_cache`，状态 `completed`；manifestThreads=8，engineThreads=8。
+- 激活：activated=true，active=`local`，耗时 129145 ms。
+  - cold 1: ingest local 55483ms **(>30s budget)**, records 0, degraded false, warnings [no_extractable_memory]; context 38ms, blocks 0, degraded false, silence no_hits.
+  - cold 2: ingest local 56389ms **(>30s budget)**, records 0, degraded false, warnings [no_extractable_memory]; context 37ms, blocks 0, degraded false, silence no_hits.
+  - cold 3: ingest local 56205ms **(>30s budget)**, records 0, degraded false, warnings [no_extractable_memory]; context 17ms, blocks 0, degraded false, silence no_hits.
+  - warm 1: ingest local 1073ms, records 0, degraded false, warnings [no_extractable_memory]; context 16ms, blocks 0, degraded false, silence no_hits.
+  - warm 2: ingest local 1135ms, records 0, degraded false, warnings [no_extractable_memory]; context 25ms, blocks 0, degraded false, silence no_hits.
 
-### `qwen3-14b-instruct-q4_k_m`
+### 4B / 12 threads
 
-未执行：ladder gate closed by previous model
+- 安装：`copy_from_production_cache`，状态 `completed`；manifestThreads=12，engineThreads=12。
+- 激活：activated=true，active=`local`，耗时 18022 ms。
+  - cold 1: ingest heuristic 60396ms **(>30s budget)**, records 0, degraded true, warnings [model_timeout, model_unavailable, no_extractable_memory]; context 40ms, blocks 0, degraded false, silence no_hits.
+  - cold 2: ingest heuristic 60384ms **(>30s budget)**, records 0, degraded true, warnings [model_timeout, model_unavailable, no_extractable_memory]; context 29ms, blocks 0, degraded false, silence no_hits.
+  - cold 3: ingest heuristic 60388ms **(>30s budget)**, records 0, degraded true, warnings [model_timeout, model_unavailable, no_extractable_memory]; context 19ms, blocks 0, degraded false, silence no_hits.
+  - warm 1: ingest local 7626ms, records 0, degraded false, warnings [no_extractable_memory]; context 13ms, blocks 0, degraded false, silence no_hits.
+  - warm 2: ingest local 7760ms, records 0, degraded false, warnings [no_extractable_memory]; context 32ms, blocks 0, degraded false, silence no_hits.
 
-## 5. 隔离证据
+## 5. 8B / 14B / 30B
+
+- `qwen3-8b-instruct-q4_k_m`：未执行（4B 在 4/8/12 threads 下均未通过 30s cold 预算；按阶梯门禁未下载）
+- `qwen3-14b-instruct-q4_k_m`：未执行（8B 未下载，14B 未评估）
+- `qwen3-30b-a3b-instruct-q4_k_m`：未执行（minMemoryBytes=48 GiB > 本机 32 GiB；不适用）
+
+## 6. 隔离证据
 
 - 临时 benchmark cache：`<external-path>`（仓库外、生产 home 外；insideRepo=false，equalsProductionHome=false）。
-- 临时 home：`<external-path>`；`MEBULAR_HOME` / `HOME` / `MEBULAR_CONFIG` 均指向该临时根。
-- 临时 sidecar config：network=false，sync.autoSync=false，sync.pushOnWrite=false，semantic=false，memoryRuntime=true；model.source=`local`，pack=`qwen3-4b-instruct-q4_k_m`。
 - 生产 `~/.mebular/store.jsonl`：size/mtime 未变；生产模型目录：未变。
-- 仓库/证据中不包含 `.gguf`、engine 二进制、凭据、绝对路径；模型文件只存在于临时 cache，本次按显式 `--cache-root`/`--keep-cache` 保留在仓库外临时目录（证据不记录该路径）。
+- 临时 config：network=false，sync.autoSync=false，sync.pushOnWrite=false，semantic=false，memoryRuntime=true。
+- 仓库/证据中不包含 `.gguf`、engine 二进制、凭据、绝对路径；模型文件只存在于仓库外临时 cache（本次保留）。
 
-## 6. 非声明与边界
+## 7. 非声明与边界
 
-- 这是模型预检 smoke，不是 full benchmark；没有跑 official eval，不宣称 SR/PS 或任何分数。
+- 这是模型预检 smoke + 线程扫描，不是 full benchmark；没有 official eval，不宣称 SR/PS。
 - 只使用固定官方 task 的 background/question，不使用 answer，不使用 mock/fake judge，也不定制提示。
-- 没有为 benchmark 修改任何产品 timeout、配置默认值、schema、同步或 prompt；超时/降级按真实结果记录。
-- 本次运行主机负载约 10/12/14，未处于空闲状态；首次未缓存 local 尝试仍耗尽 30s×2 预算，说明不是边缘抖动或单一重试偶发。
-- 30B-A3B 因 48 GiB 最低内存未下载；14B 仅在 8B 通过后作为可选质量对照执行。
-- sidecar `/status` 的 `recommended` 只按硬件档位（本机 32 GiB → 14B）推荐，不含延迟预算；本次延迟预检表明该推荐不能直接用于 30s 本地抽取。
-- 若未来允许更小的 host 单一 chunk 或更大的本地预算（均超出本次范围），必须重新预检；本次不据此宣称本地模型可用。
-- 0.3.9 semantic/retrieval 工作不在本次范围内。
+- 没有修改产品 timeout、代码默认值、schema、同步或 prompt；线程只通过 temp pack manifest 设置。
+- 30B-A3B 因 48 GiB 最低内存未下载；14B 仅在 8B 通过后评估。
+- 若未来允许更小的 host 单一 chunk 或更大的本地预算，必须重新预检。
 
-## 7. 复现
+## 8. 复现
 
 ```bash
 npm ci
 npm run build
-node bench/memoryarena/scripts/model-ladder.mjs
+node bench/memoryarena/scripts/model-ladder-sweep.mjs
 ```
 
-`--cache-root <dir>` 复用临时模型 cache；`--keep-cache` 保留 cache；`--models 4b,8b,14b` 只跑指定模型。
+可用 `--threads 4,8,12`、`--runs 3`、`--warm-runs 2`、`--cache-root <dir>` 覆盖。
 

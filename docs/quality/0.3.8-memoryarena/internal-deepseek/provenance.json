@@ -1,0 +1,45 @@
+{
+  "supplementary": true,
+  "kind": "post-release-internal-diagnostic",
+  "note": "Additive provenance for the DeepSeek post-release diagnostic. The score files (result.jsonl, all_results.json) are untouched.",
+  "mebular": {
+    "version": "0.3.8",
+    "commit": "7655a09b17edf14b9a83e0fa15a1a3d7bb566540"
+  },
+  "officialRepo": {
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e"
+  },
+  "agent": {
+    "model": "deepseek-flash",
+    "provider": "openai-compatible",
+    "endpoint": "https://api.deepseek.com/v1"
+  },
+  "judge": {
+    "model": "xiaomi/mimo-v2.6-flash",
+    "provider": "openai-compatible",
+    "endpoint": "http://10.10.0.1:47821/v1"
+  },
+  "reasoningEffort": {
+    "agent": "none",
+    "judge": null,
+    "judgeNote": "Not set in the judge child environment; the judge used the provider default."
+  },
+  "scope": {
+    "scope": "internal",
+    "official": false
+  },
+  "score": {
+    "sr": 0.0,
+    "ps": 0.0,
+    "durationSeconds": 77.398,
+    "source": "official env_systems/formal_reasoning_env/eval.py -> all_results.json",
+    "isMemoryQualityScore": false,
+    "note": "0.0 is the internal MiMo judge result on 1 paper / 3 subtasks with DeepSeek as the agent. It is not a Mebular memory-quality score, an official leaderboard result, or a baseline comparison."
+  }
+}

@@ -162,6 +162,33 @@ If a future runtime removes or renames these tools, the adapter fails closed wit
 The adapter never writes embeddings or vector payloads. The synthetic smoke
 scans the real `store.jsonl` for vector/embedding keys before shutdown.
 
+## Immersive runtime bridge (0.3.8.1 WP2)
+
+The default adapter above uses the MCP episode baseline (`memory_write` /
+`memory_query`). A separate benchmark-only bridge proves the same three
+MemoryArena endpoints can be served by the **immersive** runtime instead:
+
+```bash
+npm run build
+node bench/memoryarena/scripts/runtime-bridge-smoke.mjs
+```
+
+It starts the real `mebular serve` daemon on a temporary `MEBULAR_HOME`, lets
+the daemon's own supervisor start the real `mebular-memory-runtime` sidecar,
+and maps:
+
+- `initialize` → real sidecar `/health` + a temporary per-user
+  thread/`task:<thread>` domain;
+- `add` → `POST /memory-runtime/v1/ingest` with `extractor=heuristic`;
+- `wrap_user_prompt` → `POST /memory-runtime/v1/context`, then a
+  benchmark-only conversion of the returned blocks into `<memory_context>`.
+
+The manual entry point is
+`bench/memoryarena/bin/mebular-memoryarena-runtime-adapter.mjs`. It is a bridge
+spike only: no full benchmark, no official score, no model download, no network
+or sync, and no product change. See
+`docs/quality/0.3.8.1-memoryarena/runtime-bridge.md`.
+
 ## Official MemoryArena harness
 
 1. Build and start the adapter on the port the official harness expects:

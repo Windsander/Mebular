@@ -144,6 +144,43 @@ export function formatWrappedPrompt(question, memories, maxChars) {
   return lines.join('\n');
 }
 
+/**
+ * Benchmark-only bridge: convert real immersive `/context` blocks into the
+ * official MemoryArena `<memory_context>` envelope.
+ *
+ * This does not rewrite or re-interpret the blocks: each block's `content`
+ * is inserted verbatim (XML-escaped), and the runtime's own untrusted-memory
+ * notice remains part of the text. Product prompt logic is not imported.
+ */
+export function formatContextBlocks(question, blocks, maxChars) {
+  const lines = ['<memory_context>'];
+  const seen = new Set();
+  let used = 0;
+  let count = 0;
+
+  for (const block of Array.isArray(blocks) ? blocks : []) {
+    const text = typeof block?.content === 'string' ? block.content.trim() : '';
+    if (text.length === 0) continue;
+    const kind = typeof block?.kind === 'string' && block.kind.length > 0
+      ? block.kind
+      : 'fragment';
+    const key = `${kind}:${text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const remaining = maxChars - used;
+    if (remaining <= 0) break;
+    const clipped = text.length > remaining ? text.slice(0, remaining) : text;
+    lines.push(`<memory type="${escapeXmlAttribute(kind)}">${escapeXmlText(clipped)}</memory>`);
+    used += clipped.length;
+    count += 1;
+  }
+
+  if (count === 0) lines.push('None');
+  lines.push('</memory_context>');
+  lines.push(`User: ${String(question ?? '')}`);
+  return lines.join('\n');
+}
+
 export function mergeMemories(...groups) {
   const out = [];
   const seen = new Set();

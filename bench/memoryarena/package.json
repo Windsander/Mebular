@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node bin/mebular-memoryarena-adapter.mjs",
     "smoke": "node scripts/synthetic-smoke.mjs",
+    "smoke:runtime": "node scripts/runtime-bridge-smoke.mjs",
     "smoke:official": "node scripts/official-phys-smoke.mjs",
     "smoke:internal": "node scripts/official-phys-smoke.mjs --scope internal",
     "eval:subset": "node scripts/subset-eval.mjs"

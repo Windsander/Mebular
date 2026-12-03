@@ -65,13 +65,14 @@ function stripInheritedRuntimeEnv(env) {
   return next;
 }
 
-function sidecarConfig({ storagePath }) {
+function sidecarConfig({ storagePath, extra }) {
   return {
     storagePath,
     network: { enabled: false },
     sync: { autoSync: false, pushOnWrite: false },
     semantic: { enabled: false },
     memoryRuntime: { enabled: true },
+    ...(extra && typeof extra === 'object' ? extra : {}),
   };
 }
 
@@ -163,6 +164,7 @@ function parseReadyLine(line) {
  *   startupTimeoutMs?: number,
  *   requestTimeoutMs?: number,
  *   runId?: string,
+ *   sidecarConfig?: Record<string, unknown>,
  * }} [options]
  */
 export async function startImmersiveRuntime(options = {}) {
@@ -190,7 +192,7 @@ export async function startImmersiveRuntime(options = {}) {
   const configPath = join(home, 'config.json');
   await writeFile(
     configPath,
-    `${JSON.stringify(sidecarConfig({ storagePath }), null, 2)}\n`,
+    `${JSON.stringify(sidecarConfig({ storagePath, extra: options.sidecarConfig }), null, 2)}\n`,
     { encoding: 'utf8', mode: 0o600 },
   );
 
@@ -310,7 +312,14 @@ export async function startImmersiveRuntime(options = {}) {
       return request('/status', { method: 'GET' });
     };
 
-    const ingest = async ({ userId, chunk, messageId, chunkIndex = 0, requestId } = {}) => {
+    const ingest = async ({
+      userId,
+      chunk,
+      messageId,
+      chunkIndex = 0,
+      requestId,
+      extractor = 'heuristic',
+    } = {}) => {
       if (typeof userId !== 'string' || userId.length === 0) {
         throw new Error('ingest requires a non-empty userId');
       }
@@ -325,7 +334,7 @@ export async function startImmersiveRuntime(options = {}) {
           agentName: BRIDGE_AGENT_NAME,
           threadId,
           domain: domainForThread(threadId),
-          extractor: 'heuristic',
+          extractor,
           chunks: [{
             role: 'user',
             text: chunk,

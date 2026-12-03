@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "description": "Fixed official MemoryArena task text for the 0.3.8.1 model-ladder preflight. Backgrounds and questions only; answers are intentionally omitted.",
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e"
+  },
+  "paper_name": "2507.7811",
+  "subtasks": [
+    {
+      "index": 0,
+      "background": "LaTeX commands: \\newcommand{\\pa}{\\partial}\n\\newcommand{\\vdm}{\\boldsymbol{\\Delta}}\nDefinition (Calogero Model): The Calogero model is defined by the following Hamiltonian.\n\\begin{equation}\nH = -\\frac{1}{2}\\sum_{i=1}^N\\pa_i^2+\\sum_{j<i}\\frac{\\lambda(\\lambda-1)}{(x_i-x_j)^2}\n\\end{equation}\n$N\\in \\mathbb{Z}$ and $\\lambda\\in \\mathbb{R}$.\nDefinition (Dilatation Generator): $D$ is defined as follows.\n\\begin{equation}\nD = -\\frac{i}{4}\\sum_{i=1}^N\\left(x_i\\pa_i+\\pa_ix_i\\right).\n\\end{equation}\nDefinition (Special Conformal Transformation): $K$ is defined as follows.\n\\begin{equation}\nK = \\frac{1}{2}\\sum_{i=1}^Nx_i^2.\n\\end{equation}\nDefinition (Quadratic Casimir Operator): $C_2$ is defined as follows.\n\\begin{equation}\nC_2\\equiv \\frac{1}{2}\\left(H\\,K+K\\,H\\right)-D^2.\n\\end{equation}\nDefinition ($l_0$ Operator): $l_0$ is defined as follows.\n\\begin{equation}\nl_0 = \\frac{1}{2}(H + K).\n\\end{equation}\nDefinition (Change of Coordinates): We define a new coordinate system $(X,y_1,\\cdots,y_{N-1})$ as follows.\n\\begin{equation}\nX\\equiv \\frac{1}{{N}}\\sum_{i=1}^Nx_i.\n\\end{equation}\nand\n\\begin{equation}\ny_k = \\sqrt{\\frac{k}{k+1}}\\left(\\,x_{k+1}-\\frac{1}{k}\\sum_{j=1}^k x_j\\right),\\qquad 1\\leq k\\leq N-1.\n\\end{equation}\nWe define\n\\begin{equation}\ny_N = \\sqrt{N} X.\n\\end{equation}\nWe denote\n\\begin{equation}\n\\mathbf{y} = (y_1,\\cdots, y_{N-1}).\n\\end{equation}\nDefinition (Matrix for the Change of Coordinates): The $N$-by-$N$ matrix $A$ is defined by\n\\begin{eqnarray}\nx_i=\\sum_{k=1}^NA_{ik}y_{k}.\n\\end{eqnarray}\nDefinition (Double-Index): We denote by $[i,j]$ (where $i$ and $j$ are integers and $1\\le j < i \\le N$) the double-index which runs over all the $N(N-1)/2$ independent choices of pairs.\nWe will use the letters $a$ and $c$ to denote a double-index.\nDefinition ($b^{[i,j]}$): For each double-index $[i,j]$, define\n\\begin{equation}\nb^{[i,j]}_k = \\frac{1}{\\sqrt{2}}\\left(A_{ik}-A_{jk}\\right).\n\\end{equation}\nDefinition ($\\mathbf{b}^a$): For each double-index $a$,\n\\begin{equation}\n\\mathbf{b}^a=(b^a_1,\\cdots, b^a_{N-1})\\in \\mathbb{R}^{N-1}.\n\\end{equation}\nDefinition (Center-of-Mass and Relative Operators): We define $H_X$ and $H_{\\rm rel}$ by the following decomposition\n\\begin{equation}\nH=H_X + H_{\\rm rel},\n\\end{equation}\nwhere $H_X$ only involves the coordinate $X$ and $H_{\\rm rel}$ only involves $\\mathbf{y}$.\nDefinition (Polar Coordinates): Define $r$ (where $r\\ge 0$) by\n\\begin{equation}\nr^2 = \\mathbf{y} \\cdot \\mathbf{y}.\n\\end{equation}\nDenote by $S^{N-2}$ the unit sphere in the space of $\\mathbf{y}$.\nDenote by $\\nabla^2_{S^{N-2}}$ is the Laplacian on $S^{N-2}$.\nDefinition ($\\Theta^a$): For each double-index $a$, define $\\Theta^a$ by\n\\begin{equation}\nr\\,\\cos\\Theta^a = \\mathbf{b}^a\\cdot \\mathbf{y}=\\sum_{i=1}^{N-1}b^a_iy_i.\n\\end{equation}\nDefinition (Angular Operator): The angular operator is defined as follows.\n\\begin{equation}\n\\hat{L}^2_{S^{N-2}} = -\\nabla^2_{S^{N-2}}+\\sum_{a}\\frac{\\lambda(\\lambda-1)}{(\\cos\\Theta^a)^2}.\n\\end{equation}\nDefinition ($\\vdm(\\mathbf{y})$): $\\vdm(\\mathbf{y})$ is defined as follows.\n\\begin{equation}\n\\vdm(\\mathbf{y}) =\\prod_{j<i}\\left(\\frac{\\mathbf{b}^{[i,j]}\\cdot \\mathbf{y}}{r}\\right)= \\prod_a\\,\\cos\\Theta^a\n\\end{equation}\nDefinition (Similarity Transformation): We will denote by a caligraphic script, any operator related to our original algebra by the following similarity transformation, e.g.,\n\\begin{equation}\\label{eq:similarity}\n\\mathcal{H}= \\vdm^{-\\lambda} H\\vdm^\\lambda, \\qquad \\mathcal{D}= \\vdm^{-\\lambda} D\\vdm^\\lambda,\\qquad \\mathcal{K}= \\vdm^{-\\lambda} K\\vdm^\\lambda,\\qquad \\hat{\\mathcal{L}}^2_{S^{N-2}}=\\vdm^{-\\lambda} \\hat{L}^2_{S^{N-2}} \\vdm^\\lambda.\n\\end{equation}\nDefinition (Center-of-Mass and Relative Operators after Similarity Transformation): We define $\\mathcal{H}_X$ and $\\mathcal{H}_{\\rm rel}$ by the following decomposition\n\\begin{equation}\n\\mathcal{H}=\\mathcal{H}_X + \\mathcal{H}_{\\rm rel},\n\\end{equation}\nwhere $\\mathcal{H}_X$ only involves the coordinate $X$ and $\\mathcal{H}_{\\rm rel}$ only involves $\\mathbf{y}$.\nSimilarly,\n\\begin{equation}\n\\mathcal{H}= \\mathcal{H}_X+\\mathcal{H}_{\\rm rel}, \\qquad \\mathcal{K} = \\mathcal{K}_X+\\mathcal{K}_{\\rm rel},\\qquad \\mathcal{D} = \\mathcal{D}_X+\\mathcal{D}_{\\rm rel}.\n\\end{equation}\nSimilarly,\n\\begin{equation}\n\\mathcal{C}_2 = \\mathcal{C}_2^X + \\mathcal{C}_2^{\\rm rel}.\n\\end{equation}\nDefinition ($\\ell_0^{\\rm rel}$): $\\ell_0^{\\rm rel}$ is defined by\n\\begin{eqnarray}\n\\ell_0^{\\rm rel} = \\frac{1}{2}(\\mathcal{H}_{\\rm rel} + \\mathcal{K}_{\\rm rel}).\n\\end{eqnarray}\nDefinition (Analytic Continuation of Variables): We formally define $\\kappa = r^2/2$, where $\\kappa\\in (-\\infty,\\infty)$.\nDefinition (Polar Coordinates for $N=3$): In the $N=3$ case, we define $(r,\\vartheta)$ by\n\\begin{equation}\n\\mathbf{y} = (r \\cos\\vartheta, r \\sin\\vartheta).\n\\end{equation}\nDefinition (Conformal Dimension for the Principal Series for $N=3$): In the $N=3$ case, we define\n\\begin{equation}\n\\Delta_\\sigma = \\frac{1}{2}(1+3i\\sigma),\\qquad \\sigma\\in\\mathbb{R}.\n\\end{equation}\nDefinition (Analytic Continuation of Variables for $N=3$): In the $N=3$ case, we define\n\\begin{equation}\n\\vartheta = i\\chi - \\frac{\\pi}{2}.\n\\end{equation}\nDefinition ($\\Psi_{n,\\sigma}(\\kappa,\\chi)$): In the $N=3$ case, for each $n\\in \\mathbb{Z}$ and $\\sigma \\in \\mathbb{R}$, denote by $\\Psi_{n,\\sigma}(\\kappa,\\chi)$ the solution to the following equations.\n\\begin{equation}\n\\ell_0^{\\rm rel}\\Psi_{n\\sigma}(\\kappa,\\chi)=-n\\Psi_{n\\sigma}(\\kappa,\\chi)~, \\qquad \\mathcal{C}_2^{\\rm rel}\\Psi_{n\\sigma}(\\kappa,\\chi) = \\Delta_\\sigma(\\Delta_\\sigma-1)\\Psi_{n\\sigma}(\\kappa,\\chi).\n\\end{equation}\nDefintion (Separation of Variables for $N=3$): In the $N=3$ case, $\\Psi_{n\\sigma}$ admits separation of variables.\nDefine $\\psi_n$ and $Y_\\sigma$ (up to some constant factor in $\\sigma$, $\\lambda$, and $n$) by\n\\begin{equation}\n\\Psi_{n\\sigma}(\\kappa,\\chi)=\\psi_n^\\sigma(\\kappa)Y_\\sigma(\\chi).\n\\end{equation}\nDefinition (Gegenbauer Function): For $\\gamma\\in\\mathbb{R}$ and $\\nu\\in\\mathbb{C}$, denote by $C^\\gamma_\\nu$ the Gegenbauer Function.\n",
+      "question": "For each double-index $a$, what is the lengths of $\\mathbf{b}^a$?",
+      "backgroundChars": 5993,
+      "questionChars": 65,
+      "background_sha256": "aa3d4b4d3c56557f92e5c205034f50eed08c82152b542de29c863f0f76bc3cfb",
+      "question_sha256": "d434618212cfa54ba0850c2523197a63d4bc87049c63df47ff4fe4f1ce5e923d"
+    },
+    {
+      "index": 1,
+      "background": "",
+      "question": "How to write $x_i - x_j$ in terms of $r$ and $\\Theta^a$?",
+      "backgroundChars": 0,
+      "questionChars": 56,
+      "question_sha256": "ddc930494a5cec2ac6506d392b50d5f36763311e1e516ab72fea412fc552e8a3"
+    },
+    {
+      "index": 2,
+      "background": "",
+      "question": "What are the commutators $[D,H]$, $[D,K]$, and $[K,H]$, in terms of $H$, $K$, and $D$?",
+      "backgroundChars": 0,
+      "questionChars": 86,
+      "question_sha256": "e2574d856ce5242661f4b7d0ac7baeb35067882a2c7e21804180723980f120c6"
+    }
+  ],
+  "answer_included": false,
+  "paper_name_sha256": "56db23d182e9ec935bcbb98d03e07e858b8669f2e6c9bc15db4efc326a18c7e0"
+}

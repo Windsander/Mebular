@@ -114,7 +114,7 @@ function sanitizeDiscovery(discovery) {
     mode: discovery.mode ?? null,
     degraded: discovery.degraded ?? null,
     capabilities: discovery.capabilities ?? null,
-    tokenFile: discovery.tokenFile ? '<temp-home>/memory-runtime/host-token' : null,
+    tokenFile: discovery.tokenFile ? '<redacted-token-file>' : null,
   };
 }
 

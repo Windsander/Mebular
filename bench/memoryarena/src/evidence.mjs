@@ -21,6 +21,45 @@ const PATH_PATTERNS = [
   [/\/tmp\/[^\s"'`<>]+/g, '<temp-path>'],
 ];
 
+/**
+ * Keys whose values are credentials or credential locations. Match complete
+ * key names so legitimate metrics such as `tokens` / `tokenBudget` /
+ * `estimatedTokens` are not redacted.
+ */
+const TOKEN_KEY_RE = /^(?:authorization|proxy-authorization|bindingToken|binding_token|token|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|capabilityToken|capability_token|hostToken|host_token|tokenFile|token_file|apiKey|api_key|secret|password)$/i;
+
+/** Token-like values embedded in free-form strings (logs, JSONL lines). */
+const TOKEN_VALUE_PATTERNS = [
+  [/\bobt_[A-Za-z0-9._~+/=-]{8,}/g, '<redacted-token>'],
+  [/\btok_[A-Za-z0-9._~+/=-]{8,}/g, '<redacted-token>'],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, '<redacted-token>'],
+  [/\bbindingToken\b/gi, 'binding token field'],
+  [/\bauthorization\b/gi, 'credential header'],
+  [/\b(?:host|capability)-token\b/gi, '<redacted-token-file>'],
+  [/\b(?:access_token|refresh_token|capability_token|host_token|binding_token)\s*=\s*[^\s&"'`<>]+/gi, '<redacted-token>'],
+  [/"(?:authorization|bindingToken|binding_token|token|accessToken|access_token|refreshToken|refresh_token|capabilityToken|capability_token|hostToken|host_token|tokenFile|token_file|apiKey|api_key|secret|password)"\s*:/gi, '"redactedCredential":'],
+];
+
+/** Patterns that must never appear in committed evidence after sanitizing. */
+const FORBIDDEN_TOKEN_PATTERNS = [
+  [/\bbindingToken\b/i, 'bindingToken'],
+  [/\bobt_[A-Za-z0-9._~+/=-]{8,}/, 'obt_ token'],
+  [/\bhost-token\b/i, 'host-token'],
+  [/\bcapability-token\b/i, 'capability-token'],
+  [/\bauthorization\b/i, 'authorization'],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/i, 'Bearer token'],
+  [/\btok_[A-Za-z0-9._~+/=-]{8,}/, 'tok_ token'],
+  [/"(?:authorization|bindingToken|binding_token|token|accessToken|access_token|refreshToken|refresh_token|capabilityToken|capability_token|hostToken|host_token|tokenFile|token_file|apiKey|api_key|secret|password)"\s*:/i, 'credential key'],
+];
+
+function redactTokenText(text) {
+  let output = text;
+  for (const [pattern, replacement] of TOKEN_VALUE_PATTERNS) {
+    output = output.replace(pattern, replacement);
+  }
+  return output;
+}
+
 /** Repo-relative label for a path, or a fixed placeholder when external. */
 export function evidencePathLabel(path, repoRoot) {
   const rel = relative(repoRoot, path);
@@ -40,7 +79,7 @@ export function sanitizeEvidenceText(text, { repoRoot } = {}) {
   for (const fragment of FORBIDDEN_EVIDENCE_FRAGMENTS) {
     output = output.split(fragment).join('<local-path>');
   }
-  return output;
+  return redactTokenText(output);
 }
 
 /** Replace known secret values (API keys) anywhere in free-form text. */
@@ -60,11 +99,37 @@ export function sanitizeEvidenceValue(value, { repoRoot } = {}) {
   if (value !== null && typeof value === 'object') {
     const output = {};
     for (const [key, entry] of Object.entries(value)) {
+      // Credential keys are omitted entirely: keeping even a redacted
+      // `bindingToken` key would still put a token field name into evidence.
+      if (TOKEN_KEY_RE.test(key)) continue;
       output[key] = sanitizeEvidenceValue(entry, { repoRoot });
     }
     return output;
   }
   return value;
+}
+
+/**
+ * Fail when committed evidence contains credentials or credential-like values.
+ * This is deliberately broader than the path hygiene check: TTL-scoped tokens
+ * (for example sidecar `bindingToken` values) are still credentials.
+ */
+export async function assertNoTokenEvidence(directory) {
+  const files = await walk(directory);
+  const hits = [];
+  for (const path of files) {
+    const text = await readFile(path, 'utf8');
+    for (const [pattern, label] of FORBIDDEN_TOKEN_PATTERNS) {
+      const match = pattern.exec(text);
+      if (!match) continue;
+      const line = text.slice(0, match.index).split('\n').length;
+      hits.push(`${relative(directory, path)}:${line} contains ${label}`);
+    }
+  }
+  if (hits.length > 0) {
+    throw new Error(`evidence token hygiene failed:\n${hits.join('\n')}`);
+  }
+  return { files: files.length };
 }
 
 async function walk(directory, files = []) {

@@ -38,6 +38,16 @@ export function sanitizeEvidenceText(text, { repoRoot } = {}) {
   return output;
 }
 
+/** Replace known secret values (API keys) anywhere in free-form text. */
+export function redactSecrets(text, secrets = []) {
+  let output = String(text ?? '');
+  for (const secret of secrets) {
+    if (typeof secret !== 'string' || secret.length < 4) continue;
+    output = output.split(secret).join('<redacted>');
+  }
+  return output;
+}
+
 /** Recursively redact absolute path fragments from JSON-like evidence. */
 export function sanitizeEvidenceValue(value, { repoRoot } = {}) {
   if (typeof value === 'string') return sanitizeEvidenceText(value, { repoRoot });

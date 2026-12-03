@@ -95,6 +95,7 @@
     "bench:snapshot": "node scripts/bench-snapshot.mjs",
     "bench:memoryarena": "node bench/memoryarena/scripts/synthetic-smoke.mjs",
     "bench:memoryarena:official": "node bench/memoryarena/scripts/official-phys-smoke.mjs",
+    "bench:memoryarena:internal": "node bench/memoryarena/scripts/official-phys-smoke.mjs --scope internal",
     "verify:mcp:stdio": "node scripts/verify-mcp-stdio.mjs",
     "verify:mcp:http": "node scripts/verify-mcp-http.mjs",
     "verify:mcp:oauth": "node scripts/verify-mcp-oauth-hardening.mjs",

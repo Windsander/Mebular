@@ -72,14 +72,14 @@
 <table width="100%">
   <thead>
     <tr>
-      <th align="left" width="30%">桌面 App · v0.3.5</th>
+      <th align="left" width="30%">桌面 App · v0.3.7（最新已发布）</th>
       <th align="left">下载与首次打开</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td><strong>未签名发布</strong><br><sub>macOS Universal · Windows x64 · Linux x64</sub></td>
-      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.5">从 GitHub Releases 下载</a><br><sub>用 <code>SHA256SUMS.txt</code> 校验。macOS：右键 →「打开」；Windows：「更多信息 → 仍要运行」。自带 Electron 与 runtime。</sub></td>
+      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.7">从 GitHub Releases 下载</a><br><sub>用 <code>SHA256SUMS.txt</code> 校验。macOS：右键 →「打开」；Windows：「更多信息 → 仍要运行」。自带 Electron 与 runtime。</sub></td>
     </tr>
   </tbody>
 </table>
@@ -150,7 +150,7 @@ mebular print-config --client opencode         # MCP 配置
 
 <p align="center"><strong>与 DSH 一起使用</strong><br>
 从 npm 把插件装入 DSH 的 web profile：<br>
-<code>dsh plugin --profile web add @mebular/dsh-plugin@0.3.5</code><br>
+<code>dsh plugin --profile web add @mebular/dsh-plugin@0.3.7</code><br>
 App 与 DSH Plugin 是同一套本机 Mebular runtime 的两个等权入口：插件默认 <code>attach</code>，已有 App/CLI/service 时直接连接，不会启动或下载任何东西。完全没有 runtime 时，面板会先询问，再按需安装固定版本共享 runtime。侧边栏面板通过 <code>?embed=dsh</code>（仅 loopback）嵌入同一套 Console，官方 MCP client 连接同一张图。插件是独立适配器，代码隔离在 <code>packages/dsh-plugin</code>；它由独立 npm job 发布，版本随统一 release train；开发时仍可从 <code>packages/dsh-plugin</code> 本地安装。<br>
 已收录于 <a href="https://awesome-dsh-plugin.com/zh/p/Windsander/Mebular--packages-dsh-plugin/">awesome-dsh-plugin</a> 与 <a href="https://dshmarketplace.dev/zh/plugins?q=mebular">dshmarketplace.dev</a> 的 <code>memory</code> 分类；其余目录见<a href="docs/community/LISTINGS_CN.md">社区收录审计</a>。<br>
 <a href="packages/dsh-plugin/README.md">DSH 插件指南 →</a> · <a href="docs/integrations/DSH_CN.md">集成说明 →</a></p>
@@ -185,14 +185,20 @@ await mebular.initialize();
 
 </details>
 
-**发布状态。** v0.3.5 是最新已发布版本。v0.3.7 是记忆介入策略线的发布候选（在
-`release/v0.3.7` 准备，尚未打 tag 或发布），包含该设计的**完整实现**。真实 API provider
-校验**延后**；DSH、Hermes、OpenChamber Desktop 与真实宿主模型仍属发布门禁。当前真实证据
-矩阵为 6/20 格；外部格保持 `blocked_external`，绝不用 fake/stub 补格。详见
-[0.3.7 发布准备报告](docs/quality/0.4.0-intervention/0.3.7-release-readiness.md)。
+**发布状态。** v0.3.8 是已准备好的发布候选（`release/v0.3.8`），尚未打 tag 或发布；
+v0.3.7 仍是最新已发布版本。0.3.8 候选包含词法优先检索 + RRF + 读路径 failure-open、
+图感知一跳召回（`asOf` 与 provenance）、MemoryArena adapter，以及一次走官方
+MemoryArena 评分路径的内部 MiMo 运行。该运行是 1 篇 paper / 3 个 subtask，
+`scope: internal`、`official: false`，SR/PS 为 `0.0`。这个 0.0 **不是** Mebular
+记忆质量分数，也不代表记忆收益：没有可用的官方 judge、没有实现 baseline，完整的
+20 篇 / 701 tasks / 4,850 subtasks 运行属于 0.3.9 目标。详见
+[0.3.8 发布候选记录](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)与
+[MemoryArena 证据](docs/quality/0.3.8-memoryarena/README.md)。v0.3.7 仍是最新已发布版本
+（tag `v0.3.7`、GitHub Release 与 npm `latest`），包含记忆介入策略与已记录的 **7/20**
+宿主矩阵，不是 20/20 通过。
 
 <div align="center">
 
-v0.3.5 · early · MIT · © 2026 Sobert Li
+v0.3.8 · 发布候选 · MIT · © 2026 Sobert Li
 
 </div>

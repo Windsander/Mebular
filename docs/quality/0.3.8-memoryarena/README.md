@@ -3,6 +3,44 @@
 Base: `c2bb763` (`feat(memory): lexical-first retrieval + RRF + failure-open (#363)`).
 Adapter: `bench/memoryarena/`.
 
+## Status at a glance
+
+The 0.3.8 release candidate ships a **bounded, internal** MemoryArena Phys run through
+the **official scoring path**. It is **not** an official MemoryArena score and **not** a
+Mebular memory-quality score:
+
+| Field | Value |
+|---|---|
+| Scope | `internal`, `official: false` |
+| Agent + judge | `xiaomi/mimo-v2.6-flash` (MiMo Flash), internal UniGate endpoint |
+| Subset | 1 paper (`0000.0001`), 3 subtasks (`[0, 1, 2]`) |
+| Official `eval.py` result | **SR 0.0 / PS 0.0** |
+| Full Phys | **not run** (20 papers / 701 tasks / 4,850 subtasks) |
+| Official judge | unavailable |
+| Baselines (`bm25`, `none`) | not implemented |
+
+Read the 0.0 as "the internal MiMo judge marked these three answers incorrect", not as
+"the memory system scored zero". The release target for the full benchmark and first-tier
+work is **0.3.9**.
+
+Primary evidence links:
+
+- [`subset-eval/subset-eval.json`](internal-mimo/subset-eval/subset-eval.json) — driver
+  status, scope, subset ids, patch SHA and the verbatim official `evalSummary`
+- [`subset-eval/subset-manifest.json`](internal-mimo/subset-eval/subset-manifest.json) —
+  exact paper/subtask subset, per-paper status and timing
+- [`subset-eval/results/mebular/all_results.json`](internal-mimo/subset-eval/results/mebular/all_results.json)
+  — official `eval.py` output; the only source of SR/PS
+- [`subset-eval/results/mebular/0000.0001/result.jsonl`](internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl)
+  — official task-loop output (3 lines)
+- [`subset-eval/provenance.json`](internal-mimo/subset-eval/provenance.json) — Mebular
+  commit, official repo commit, dataset revision, request timeout/retries and
+  reasoning-effort labels
+- [`0.3.8-release-readiness.md`](0.3.8-release-readiness.md) — release-candidate record,
+  checks, blockers and the #371 follow-ups
+
+The rest of this document describes the adapter, scopes, runs and their limits.
+
 ## Scope: official vs internal
 
 The Phys runner has two explicit scopes:
@@ -111,12 +149,16 @@ so it fits a short window.
 | Model (agent + judge) | `xiaomi/mimo-v2.6-flash` |
 | Official repo commit | `6cd9de14b71915e39ac742a20dc33785e14b6aab` |
 | Memory arm | Mebular adapter over a real `mebular mcp` runtime |
+| Mebular runtime | version `0.3.7`; HEAD at run start `9fce095`; evidence committed in `efa8278` |
 | Papers | 1 (`0000.0001`, dataset index 0) |
 | Subtasks | 3 (indices `[0, 1, 2]`) |
 | `result.jsonl` lines | 3 |
 | Official `all_results.json` keys | 11 |
 | **SR** (`overall_average_passrate`) | **0.0** |
 | **PS** (`avg_progress_score`) | **0.0** |
+| Dataset revision | `ZexueHe/memoryarena@da1a37c8b19280e18627ca01cf368195a5e1d92e` |
+| Request timeout / retries | 180 s / 2 (driver defaults, not overridden) |
+| Reasoning effort | agent `none`; judge unset (provider default) |
 | Wall time | 338.5 s (338.2 s task loop + 0.3 s eval) |
 | Avg task time | 338.19 s |
 | Memory length (max) | 7952 tokens |
@@ -132,7 +174,8 @@ node bench/memoryarena/scripts/subset-eval.mjs \
   --model xiaomi/mimo-v2.6-flash \
   --judge-model xiaomi/mimo-v2.6-flash \
   --max-papers 1 --max-subtasks 3 \
-  --paper-timeout 1800 --timeout-ms 2400000
+  --paper-timeout 1800 --timeout-ms 2400000 \
+  --request-timeout 180 --request-retries 2
 ```
 
 Evidence:
@@ -146,13 +189,22 @@ Evidence:
 - `internal-mimo/subset-eval/results/mebular/all_results.json` — official
   `eval.py` output
 - `internal-mimo/subset-eval/subset-eval.log` — driver + official eval log
-- `internal-mimo/subset-eval/phys_subset.json` — the exact harness config
-  (evidence-sanitized)
+- `internal-mimo/subset-eval/phys_subset.json` — the sanitized harness config used by
+  the run (models/endpoints and evidence paths). It is a record, not a directly
+  runnable file: the adapter port and output paths were specific to that run. To
+  reproduce, use `bench/memoryarena/official/phys_mebular.example.json` with the
+  `subset-eval.mjs` command above, which rewrites the adapter URL and output paths.
+- `internal-mimo/subset-eval/provenance.json` — Mebular commit, official repo commit,
+  dataset revision, request timeout/retries and reasoning-effort labels
 
 The score is `0.0` because the MiMo judge marked all three answers incorrect,
 not because the scoring path was bypassed: each `result.jsonl` line has
 `is_correct: false` and a real judge feedback string. The driver never computes
 SR/PS; `subset-eval.json` copies the official `all_results.json` verbatim.
+
+**Do not read 0.0 as a Mebular memory-quality result or a memory benefit.** It is
+one bounded internal run with an internal judge. It is not comparable with the
+official MemoryArena leaderboard.
 
 Residual limits: one paper is not the full Phys benchmark, MiMo is not the
 official judge, and no `bm25`/`none` baseline was run. The old

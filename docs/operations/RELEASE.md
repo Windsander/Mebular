@@ -3,11 +3,21 @@
 面向 `@mebular/*` npm 包与三平台桌面安装包的发布操作手册。核心约束：**分支名即版本号
 （SSOT）**、**先构建安装包再发 npm**、**幂等发布**、**按 ref 串行**。
 
-当前**已发布**版本线 v0.3.5。**v0.3.7** 是 `release/v0.3.7` 上的发布候选：manifest、
-lock 与版本源均为 `0.3.7`，包含原 0.4.0 设计的完整实现；尚未创建 tag、push、发布或合并
-`main`。真实 API provider 校验**延后**，DSH/Hermes/OpenChamber Desktop/真实宿主模型仍是
-0.3.7 发布门禁，见
-[`0.3.7 release readiness`](../quality/0.4.0-intervention/0.3.7-release-readiness.md)。
+当前**准备中的发布候选**是 v0.3.8（`release/v0.3.8`）：八个 npm 包与版本源均为
+`0.3.8`，但**尚未打 tag、发布或 push**；最新**已发布**仍是 v0.3.7。0.3.8 包含
+词法优先检索 / RRF / failure-open（P0）、带 `asOf` 与 provenance 的图感知一跳召回
+（P1）、MemoryArena adapter、内部 MiMo scope，以及一次走官方评分路径的有界运行。
+该运行是 **internal**（`official: false`）的 1 篇 / 3 个 subtask；SR/PS `0.0`
+**不是** Mebular 记忆质量分数，没有 baseline，完整 20 篇 / 701 tasks / 4,850
+subtasks 属于 0.3.9 目标。见
+[`0.3.8 release candidate record`](../quality/0.3.8-memoryarena/0.3.8-release-readiness.md)。
+
+当前**已发布**版本线 v0.3.7（tag `v0.3.7`；GitHub Release 与 npm `latest`）。manifest、
+lock 与版本源均为 `0.3.7`，包含原 0.4.0 设计的完整实现。真实 API provider 校验**延后**；
+发布后 host 证据为 OpenCode/Hermes host plan 通过、DSH anti-repeat 消费、Desktop blocked，
+当前矩阵 7/20，不是 20/20。见
+[`0.3.7 release record`](../quality/0.4.0-intervention/0.3.7-release-readiness.md)与
+[`0.4.0 post-release host status`](../quality/0.4.0-intervention/0.4.0-postrelease-host-status.md)。
 
 0.3.7 没有 wire/schema 变化，握手窗口收回为**只接受 `0.3.x` MCP**
 （`minMcpVersion=0.3.0`，`maxMcpVersion=0.3.x`）：0.3.7 MCP 与 0.3.7 sidecar 互通，
@@ -21,9 +31,9 @@ lock 与版本源均为 `0.3.7`，包含原 0.4.0 设计的完整实现；尚未
    停止或替换旧 sidecar。
 4. 不要宣称存在已发布的 0.4.0 线，也不要宣称自动替换。
 
-v0.3.5 的发布对象：
+v0.3.7 的发布对象：
 
-- **8 个 npm 包**统一为 `0.3.5`（单版本 umbrella）：`core` / `service` / `skill` / `mcp` /
+- **8 个 npm 包**统一为 `0.3.7`（单版本 umbrella）：`core` / `service` / `skill` / `mcp` /
   `fleet` / `memory-runtime` / `opencode-plugin` 七个 lockstep 包，加独立 npm job 的
   `dsh-plugin`；
 - macOS Universal DMG、Windows NSIS x64、Linux AppImage + deb x64（unsigned）；
@@ -33,6 +43,10 @@ v0.3.5 的发布对象：
 
 从 v0.2.0 起，`@mebular/dsh-plugin` 仍由独立 npm job 发布，但版本号随统一 release train
 bump，八个 npm 包同版本，并由发布 gate 校验；不存在只发布 DSH 插件的批次。
+
+> 下文的多数命令示例保留 v0.3.5 作为上一版已完成示例；插件独立验证命令已更新为当前
+> `0.3.7`。执行新的 release 时，把版本号统一替换为当前要发布的版本（当前已发布为
+> `0.3.7`）。示例中的 tag/分支/资产名不都是当前发布状态。
 
 v0.3.0 新增独立的 `@mebular/memory-runtime` sidecar 包。它和 MCP daemon 是两个进程：
 MCP 提供 29 个公共工具与内部 capability API，sidecar 只在沉浸式模式由 MCP 或用户启动，
@@ -452,7 +466,7 @@ mebular-memory-runtime version
 插件独立验证（先让 App / 守护运行）：
 
 ```bash
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.5
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
 dsh --profile web --dump-config | grep -A3 mebular   # host row；transport 由官方 MCP client 挂载
 # DSH 会话中确认 mcp__mebular__* 可调用；侧边栏面板加载 /console/?embed=dsh
 ```
@@ -500,7 +514,7 @@ Get-Content SHA256SUMS.txt | ForEach-Object {
 - macOS 打开 DMG 后能启动；Windows NSIS 能安装并启动；Linux AppImage 可执行，deb 可安装；
 - 首次启动能进入锁定控制台，`/healthz` 正常；
 - 全部为 **unsigned** 发布：macOS Gatekeeper 与 Windows SmartScreen 会拦截，按 Release
-  notes 的绕过步骤操作。签名、公证与自动更新不在 v0.3.5 范围。
+  notes 的绕过步骤操作。签名、公证与自动更新不在 v0.3.7 范围。
 
 Hermes 插件 tarball 的离线验收（用临时 `HERMES_HOME`，不碰真实 `~/.hermes`）：
 

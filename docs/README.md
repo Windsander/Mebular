@@ -73,6 +73,8 @@ main [`README.md`](../README.md); this index only describes document structure.
 
 ## Quality and release evidence
 
+- [v0.3.8 release candidate record](quality/0.3.8-memoryarena/0.3.8-release-readiness.md) — retrieval P0/P1, adapter/internal MiMo scope, bounded official-path evidence, 0.0 caliber and release blockers
+- [0.3.8 MemoryArena evidence](quality/0.3.8-memoryarena/README.md) — adapter, scopes, subset manifest, official `all_results.json`, provenance and limitations
 - [Adapter provisioning verification](quality/adapter-provisioning/adapter-provisioning-verification.md) — real OpenCode v2.4.1 adapter E2E, DSH/Hermes boundaries and no-UI-diff evidence
 - [Intervention implementation verification](quality/0.4.0-intervention/0.4.0-verification.md) — real sidecar + real OpenCode plugin outcome E2E, privacy and Console evidence; W7 matrix at 6/20 (evidence files keep the historical 0.4.0 design name)
 - [v0.3.7 release readiness](quality/0.4.0-intervention/0.3.7-release-readiness.md) — version/docs prep for 0.3.7, full gate results, deferred API validation and the explicit `blocked_external` gates

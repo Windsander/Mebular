@@ -84,7 +84,7 @@ full MemoryArena run and first-tier work are the **0.3.9** target.
 - Request timeout 180 s / 2 retries (driver defaults); agent `reasoning_effort=none`,
   judge unset (provider default).
 - Evidence: `docs/quality/0.3.8-memoryarena/` including the subset manifest, official
-  `all_results.json`, `result.jsonl`, provenance and the release-candidate record.
+  `all_results.json`, `result.jsonl`, provenance and the release record.
 
 ### Known limitations
 
@@ -92,7 +92,8 @@ full MemoryArena run and first-tier work are the **0.3.9** target.
   judge result on three answers.
 - No official judge, no `bm25`/`none` baseline, and no full 20-paper / 701-task /
   4,850-subtask Phys run.
-- 0.3.8 is a release candidate: tagging, publishing and pushing are outside this change.
+- Release packaging and npm visibility are produced by the repository publish workflow
+  after the packaging dry-run passes.
 - Desktop signing, notarization and auto-update are unchanged from 0.3.7.
 
 ## [v0.3.7] - 2026-11-28

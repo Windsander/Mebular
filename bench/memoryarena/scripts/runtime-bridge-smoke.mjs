@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   assertEvidenceHygiene,
+  assertNoTokenEvidence,
   evidencePathLabel,
   sanitizeEvidenceText,
   sanitizeEvidenceValue,
@@ -120,6 +121,33 @@ function findVectorPayload(store) {
     hasEmbeddingKey: /"(?:embedding|embeddings|vectorIndex|vector_index)"\s*:/.test(store),
     hasVectorArray: /"vector"\s*:\s*\[/.test(store),
   };
+}
+
+/**
+ * The artifact recorder writes raw adapter responses. Rewrite them through the
+ * same evidence sanitizer before anything is committed, so `/health` token file
+ * locations and any future credential fields cannot leak.
+ */
+async function sanitizeArtifactFiles(dir, { repoRoot }) {
+  const requestsPath = join(dir, 'requests.jsonl');
+  if (existsSync(requestsPath)) {
+    const lines = (await readFile(requestsPath, 'utf8'))
+      .split('\n')
+      .filter((line) => line.trim().length > 0);
+    const sanitized = lines.map((line) => JSON.stringify(
+      sanitizeEvidenceValue(JSON.parse(line), { repoRoot }),
+    ));
+    await writeFile(requestsPath, `${sanitized.join('\n')}\n`, 'utf8');
+  }
+  const startupPath = join(dir, 'runtime-startup.json');
+  if (existsSync(startupPath)) {
+    const startup = JSON.parse(await readFile(startupPath, 'utf8'));
+    await writeFile(
+      startupPath,
+      `${JSON.stringify(sanitizeEvidenceValue(startup, { repoRoot }), null, 2)}\n`,
+      'utf8',
+    );
+  }
 }
 
 function ingestCallFor(runtime, threadId) {
@@ -442,9 +470,12 @@ async function main() {
         'utf8',
       );
     }
+    await sanitizeArtifactFiles(artifactDir, { repoRoot });
 
     const hygiene = await assertEvidenceHygiene(evidenceDir);
     console.log(`  ✓ evidence hygiene（${hygiene.files} files, no absolute local paths）`);
+    const tokenHygiene = await assertNoTokenEvidence(evidenceDir);
+    console.log(`  ✓ evidence token hygiene（${tokenHygiene.files} files, no credentials）`);
 
     const passed = checks.filter((entry) => entry.ok).length;
     console.log(`\n${summary.status === 'passed' ? 'PASS' : 'FAIL'}: ${passed}/${checks.length} checks`);

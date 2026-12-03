@@ -25,7 +25,7 @@ Reproduce the download (standard library only, hash-checked):
 
 ```bash
 python3 bench/memoryarena/official/fetch_phys_data.py \
-  --out /tmp/memoryarena-phys/data.jsonl
+  --out "$TMPDIR/memoryarena-phys/data.jsonl"
 ```
 
 ## 2. Audit method
@@ -177,10 +177,10 @@ the manifest is void until a new audit is produced.
 ## 9. Reproduce the audit
 
 ```bash
-python3 bench/memoryarena/official/fetch_phys_data.py --out /tmp/memoryarena-phys/data.jsonl
+python3 bench/memoryarena/official/fetch_phys_data.py --out "$TMPDIR/memoryarena-phys/data.jsonl"
 
 python3 bench/memoryarena/official/valid_audit.py \
-  --data /tmp/memoryarena-phys/data.jsonl \
+  --data "$TMPDIR/memoryarena-phys/data.jsonl" \
   --out-audit docs/quality/0.3.8.1-memoryarena/audit.json \
   --out-manifest docs/quality/0.3.8.1-memoryarena/minimal-manifest.json \
   --expected-sha256 580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6

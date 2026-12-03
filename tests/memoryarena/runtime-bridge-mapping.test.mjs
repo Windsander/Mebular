@@ -4,6 +4,8 @@ import { describe, expect, it } from '@jest/globals';
 import { formatContextBlocks } from '../../bench/memoryarena/src/mapping.mjs';
 import {
   BRIDGE_AGENT_ID,
+  MAX_CONTEXT_QUERY_CHARS,
+  boundContextQuery,
   domainForThread,
   threadIdFor,
 } from '../../bench/memoryarena/src/runtime-bridge.mjs';
@@ -17,6 +19,16 @@ describe('MemoryArena immersive runtime bridge', () => {
     expect(threadIdFor('run-2', 'user-a')).not.toBe(first);
     expect(domainForThread(first)).toBe(`task:${first}`);
     expect(BRIDGE_AGENT_ID).toBe('memoryarena');
+  });
+
+  it('bounds the retrieval query to the sidecar contract and keeps the tail', () => {
+    expect(boundContextQuery('short question')).toBe('short question');
+    const background = 'B'.repeat(MAX_CONTEXT_QUERY_CHARS);
+    const problem = '### PROBLEM: what is the commutator?';
+    const bounded = boundContextQuery(`${background}\n${problem}`);
+    expect(bounded).toHaveLength(MAX_CONTEXT_QUERY_CHARS);
+    expect(bounded.endsWith(problem)).toBe(true);
+    expect(bounded.startsWith('B')).toBe(true);
   });
 
   it('wraps real context blocks in the official memory_context envelope', () => {

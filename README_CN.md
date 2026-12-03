@@ -72,14 +72,14 @@
 <table width="100%">
   <thead>
     <tr>
-      <th align="left" width="30%">桌面 App · v0.3.7（最新已发布）</th>
+      <th align="left" width="30%">桌面 App · v0.3.8（最新已发布）</th>
       <th align="left">下载与首次打开</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td><strong>未签名发布</strong><br><sub>macOS Universal · Windows x64 · Linux x64</sub></td>
-      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.7">从 GitHub Releases 下载</a><br><sub>用 <code>SHA256SUMS.txt</code> 校验。macOS：右键 →「打开」；Windows：「更多信息 → 仍要运行」。自带 Electron 与 runtime。</sub></td>
+      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.8">从 GitHub Releases 下载</a><br><sub>用 <code>SHA256SUMS.txt</code> 校验。macOS：右键 →「打开」；Windows：「更多信息 → 仍要运行」。自带 Electron 与 runtime。</sub></td>
     </tr>
   </tbody>
 </table>
@@ -185,20 +185,19 @@ await mebular.initialize();
 
 </details>
 
-**发布状态。** v0.3.8 正在 `release-prep/v0.3.8` 准备发布；在打包 dry-run 与正式
-发布 workflow 完成前，v0.3.7 仍是最新已发布版本。0.3.8 包含词法优先检索 + RRF +
-读路径 failure-open、图感知一跳召回（`asOf` 与 provenance）、MemoryArena adapter，
-以及一次走官方 MemoryArena 评分路径的内部 MiMo 运行。该运行是 1 篇 paper / 3 个
-subtask，`scope: internal`、`official: false`，SR/PS 为 `0.0`。这个 0.0 **不是**
-Mebular 记忆质量分数，也不代表记忆收益：没有可用的官方 judge、没有实现 baseline，
-完整的 20 篇 / 701 tasks / 4,850 subtasks 运行属于 0.3.9 目标。详见
+**发布状态。** v0.3.8 是最新已发布版本（tag `v0.3.8`、GitHub Release、八个 npm 包的
+`latest` 与桌面安装包）。0.3.8 包含词法优先检索 + RRF + 读路径 failure-open、图感知
+一跳召回（`asOf` 与 provenance）、MemoryArena adapter，以及一次走官方 MemoryArena
+评分路径的内部 MiMo 运行。该运行是 1 篇 paper / 3 个 subtask，`scope: internal`、
+`official: false`，SR/PS 为 `0.0`。这个 0.0 **不是** Mebular 记忆质量分数，也不代表
+记忆收益：没有可用的官方 judge、没有实现 baseline，完整的 20 篇 / 701 tasks /
+4,850 subtasks 运行属于 0.3.9 目标。详见
 [0.3.8 发布记录](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)与
-[MemoryArena 证据](docs/quality/0.3.8-memoryarena/README.md)。v0.3.7 仍是最新已发布版本
-（tag `v0.3.7`、GitHub Release 与 npm `latest`），包含记忆介入策略与已记录的 **7/20**
-宿主矩阵，不是 20/20 通过。
+[MemoryArena 证据](docs/quality/0.3.8-memoryarena/README.md)。v0.3.7 是上一版本，
+包含记忆介入策略与已记录的 **7/20** 宿主矩阵，不是 20/20 通过。
 
 <div align="center">
 
-v0.3.8 · 发布准备 · MIT · © 2026 Sobert Li
+v0.3.8 · 已发布 · MIT · © 2026 Sobert Li
 
 </div>

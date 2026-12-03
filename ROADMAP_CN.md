@@ -10,10 +10,11 @@
   <img src="https://raw.githubusercontent.com/Windsander/Mebular/main/assets/roadmap-cn.svg" alt="Mebular 星轨路线图：基础版本已发布，当前聚焦稳定性硬化，下一步候选为桌面签名与受控更新，并探索协议生命周期问题">
 </picture>
 
-## 已发布 — v0.3.7
+## 已发布 — v0.3.8
 
-当前版本：[v0.3.7](https://github.com/Windsander/Mebular/releases/tag/v0.3.7)。以下基础能力跨越 v0.3.0–v0.3.5 交付。
+当前版本：[v0.3.8](https://github.com/Windsander/Mebular/releases/tag/v0.3.8)。以下基础能力跨越 v0.3.0–v0.3.5 交付。
 
+- **v0.3.8 检索质量与 MemoryArena 证据** —— 词法优先检索 + RRF + failure-open、带 `asOf` 与 provenance 的图感知一跳召回、MemoryArena adapter、内部 MiMo scope，以及一次走官方评分路径的有界运行。0.0 是内部子集评分路径 smoke，不是记忆质量分数。
 - **v0.3.7 记忆介入策略** —— `when × how deep` 的完整实现；发布后 host plan 证据覆盖 OpenCode 与 Hermes，DSH 为消费证据，Desktop 边界已记录。
 - **v0.3.5 验收硬化** —— Runtime 页面重构，加上 DSH 路由鉴权、home 路径最小化、CLI 帮助与测试隔离修复。29 个 MCP 工具、数据格式与宿主适配器均未变化。
 - **Memory Runtime** —— 可选 sidecar：自动采集、召回、持久详情、检查点和本地抽取/摘要。
@@ -25,7 +26,7 @@
 ## v0.3.7 — 记忆介入策略
 
 0.3.7 的主线是**记忆介入策略（Memory Intervention Policy）**：把记忆从“召回”推进到
-**时机**——什么时候把记忆带回来、带多深。该版本已于 2026-11-28 发布，是最新已发布版本。
+**时机**——什么时候把记忆带回来、带多深。该版本已于 2026-11-28 发布，是上一版本。
 真实 API provider 校验仍延后；发布后证据覆盖真实 OpenCode/Hermes host plan、DSH host plan
 消费，以及仍 blocked 的 Desktop 边界（7/20，不是 20/20）。
 
@@ -47,11 +48,10 @@
 弹窗、不做跨设备策略同步，也不做可见的主动提醒 UI。完整设计与限制见
 [介入策略](https://github.com/Windsander/Mebular/blob/main/docs/design/0.4.0-intervention-policy.md)（设计文件沿用历史命名）。
 
-## v0.3.8 — 检索质量与 MemoryArena 证据（发布准备）
+## v0.3.8 — 检索质量与 MemoryArena 证据（已发布）
 
-0.3.8 正在 `release-prep/v0.3.8` 准备发布；在打包 dry-run 与正式发布 workflow 完成前，
-v0.3.7 仍是最新已发布版本。这条线
-硬化读路径，并补齐基准测试基础设施：
+0.3.8 已于 2026-12-03 从 tag `v0.3.8` 发布；release workflow 与 GitHub Release 资产
+已上线。这条线硬化读路径，并补齐基准测试基础设施：
 
 - **P0 读路径** —— 词法优先的字段加权候选、跨词法 / 向量 / 图的 RRF 融合、确定性
   tie-break，以及单路失败时 failure-open 降级。
@@ -66,7 +66,7 @@ v0.3.7 仍是最新已发布版本。这条线
 
 ## 当前 — v0.3.9 与 v0.4.0 验证
 
-现阶段的稳定化重点，起点为 0.3.8 发布准备；v0.3.9 与 v0.4.0 均未发布。优先级会根据可复现
+现阶段的稳定化重点，起点为 0.3.8 发布；v0.3.9 与 v0.4.0 均未发布。优先级会根据可复现
 报告和首次运行反馈调整。
 
 - **完整 MemoryArena 与 first-tier 工作（0.3.9）** —— 跑完整的 20 篇 / 701 tasks /

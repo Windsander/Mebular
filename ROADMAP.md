@@ -10,10 +10,11 @@
   <img src="https://raw.githubusercontent.com/Windsander/Mebular/main/assets/roadmap-en.svg" alt="Mebular constellation roadmap: released foundation, current stability hardening, trusted desktop distribution and controlled updates next, protocol lifecycle topics under exploration">
 </picture>
 
-## Released — v0.3.7
+## Released — v0.3.8
 
-Current release: [v0.3.7](https://github.com/Windsander/Mebular/releases/tag/v0.3.7). The foundation below shipped across v0.3.0–v0.3.5.
+Current release: [v0.3.8](https://github.com/Windsander/Mebular/releases/tag/v0.3.8). The foundation below shipped across v0.3.0–v0.3.5.
 
+- **v0.3.8 Retrieval quality and MemoryArena evidence** — lexical-first retrieval with RRF and failure-open reads, graph-aware one-hop recall with `asOf` and provenance, the MemoryArena adapter, the internal MiMo scope and a bounded official scoring-path run. The 0.0 internal subset result is documented as a scoring-path smoke, not a memory-quality score.
 - **v0.3.7 Memory Intervention Policy** — the complete `when × how deep` intervention implementation; real host-plan evidence now covers OpenCode and Hermes, with DSH consumption and Desktop boundaries documented post-release.
 - **v0.3.5 acceptance hardening** — Runtime page redesign plus DSH route authentication, home-path minimization, CLI help and test-isolation fixes. The 29-tool MCP surface, data formats and host adapters are unchanged.
 - **Memory Runtime** — opt-in sidecar for automatic capture, recall, durable details, checkpoints and local extraction/summary.
@@ -26,7 +27,7 @@ Current release: [v0.3.7](https://github.com/Windsander/Mebular/releases/tag/v0.
 
 The 0.3.7 line is the **Memory Intervention Policy** — the main theme is moving memory
 from recall to **timing**: when to bring a memory back, and how deep to bring it. It
-shipped on 2026-11-28 and is the latest published release. Real API provider validation
+shipped on 2026-11-28 and is the previous release. Real API provider validation
 remains deferred; post-release evidence covers real OpenCode/Hermes host plans, DSH
 host-plan consumption and the still-blocked Desktop boundary (7/20, not 20/20).
 
@@ -53,11 +54,10 @@ unchanged; no desktop pop-ups, no cross-device policy sync and no visible proact
 reminder UI in 0.3.7. Full design and limits (design file keeps its historical name):
 [Intervention Policy](https://github.com/Windsander/Mebular/blob/main/docs/design/0.4.0-intervention-policy.md).
 
-## v0.3.8 — Retrieval quality and MemoryArena evidence (release preparation)
+## v0.3.8 — Retrieval quality and MemoryArena evidence (released)
 
-0.3.8 is being prepared on `release-prep/v0.3.8`; until the packaging dry-run and release
-workflow complete, v0.3.7 remains the latest published release. The line hardens the read
-path and adds benchmark plumbing:
+0.3.8 shipped on 2026-12-03 from tag `v0.3.8`; the release workflow and GitHub Release
+assets are live. The line hardens the read path and adds benchmark plumbing:
 
 - **P0 read path** — lexical-first field-weighted candidates, RRF fusion across lexical /
   vector / graph ranks, deterministic ties, and failure-open degradation when one signal
@@ -73,7 +73,7 @@ path and adds benchmark plumbing:
 
 ## Now — v0.3.9 and v0.4.0 verification
 
-The current stabilization focus after the 0.3.8 release preparation. Priorities can move in response
+The current stabilization focus after the 0.3.8 release. Priorities can move in response
 to reproducible reports and first-run feedback; v0.3.9 and v0.4.0 are not yet released.
 
 - **Full MemoryArena and first-tier work (0.3.9)** — run the full 20-paper / 701-task /

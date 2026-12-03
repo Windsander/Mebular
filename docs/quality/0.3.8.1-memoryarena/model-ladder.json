@@ -1,11 +1,11 @@
 {
-  "schema": 1,
+  "schema": 2,
   "workPackage": "WP3",
   "plan": "0.3.8.1",
-  "generatedAt": "2026-12-03T13:30:37.660Z",
+  "generatedAt": "2026-12-03T14:25:16.915Z",
   "base": {
-    "branch": "openchamber/0381-runtime-bridge",
-    "commit": "ac91bdb"
+    "branch": "openchamber/0381-model-ladder",
+    "commit": "53065880d8bf917b0988f16ab7526d6a6c70516d"
   },
   "environment": {
     "platform": "darwin",
@@ -16,17 +16,61 @@
     "osRelease": "24.6.0",
     "node": "v26.8.1",
     "loadAverageStart": [
-      8.0849609375,
-      10.09375,
-      12.99560546875
+      {
+        "threads": 4,
+        "load": [
+          8.3310546875,
+          9.63818359375,
+          10.232421875
+        ]
+      },
+      {
+        "threads": 8,
+        "load": [
+          7.34423828125,
+          8.224609375,
+          9.42431640625
+        ]
+      },
+      {
+        "threads": 12,
+        "load": [
+          14.84716796875,
+          9.865234375,
+          9.4384765625
+        ]
+      }
     ],
     "loadAverageEnd": [
-      10.9384765625,
-      10.1943359375,
-      12.70361328125
+      {
+        "threads": 4,
+        "load": [
+          8.12646484375,
+          8.40283203125,
+          9.5009765625
+        ]
+      },
+      {
+        "threads": 8,
+        "load": [
+          16.9130859375,
+          10.08251953125,
+          9.50927734375
+        ]
+      },
+      {
+        "threads": 12,
+        "load": [
+          17.0849609375,
+          14.19580078125,
+          11.43994140625
+        ]
+      }
     ],
     "cpuContention": false,
-    "threads": 4
+    "threads": 4,
+    "engineThreads": 4,
+    "threadEntry": "temp model manifest runtime.threads (verified via ps --threads)"
   },
   "task": {
     "fixture": "bench/memoryarena/fixtures/memoryarena-2507.7811.json",
@@ -64,16 +108,2016 @@
   "budgets": {
     "localInferenceTimeoutMs": 30000,
     "contextDeadlineMs": 1500,
-    "engine": "llama.cpp b12017 (sidecar-managed)",
-    "threads": 4,
     "runsPerModel": 3,
+    "warmRunsPerModel": 2,
+    "coldEachRun": true,
     "productTimeoutsModified": false
   },
+  "threadSweep": [
+    {
+      "threads": 4,
+      "engineThreads": 4,
+      "manifestThreads": 4,
+      "coldRecords": 0,
+      "model": {
+        "packId": "qwen3-4b-instruct-q4_k_m",
+        "modelId": "qwen3-4b-instruct",
+        "tier": "light",
+        "displayName": "Qwen3 4B（轻量）",
+        "attempted": true,
+        "loadBefore": [
+          8.3310546875,
+          9.63818359375,
+          10.232421875
+        ],
+        "startedAt": "2026-12-03T14:11:20.898Z",
+        "file": {
+          "path": "Qwen3-4B-Q4_K_M.gguf",
+          "sizeBytes": 2497280256,
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+        },
+        "install": {
+          "method": "copy_from_production_cache",
+          "sourcePack": "qwen3-4b-instruct-q4_k_m",
+          "file": "Qwen3-4B-Q4_K_M.gguf",
+          "sizeBytes": 2497280256,
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+          "sha256VerifiedAgainstSource": true,
+          "cachedInTemp": true,
+          "state": "completed"
+        },
+        "activation": {
+          "httpStatus": 200,
+          "wallMs": 17776,
+          "activated": true,
+          "active": "local",
+          "reason": null,
+          "warnings": [],
+          "engine": {
+            "state": "running",
+            "health": "ok",
+            "packId": "qwen3-4b-instruct-q4_k_m",
+            "modelId": "qwen3-4b-instruct",
+            "pid": 48555,
+            "startedAt": 1796307111776,
+            "crashCount": 0,
+            "restartCount": 0,
+            "lastError": null,
+            "asset": {
+              "state": "installed",
+              "installed": true,
+              "release": "b12017",
+              "platform": "darwin",
+              "arch": "x64",
+              "asset": "llama-b12017-bin-macos-x64.tar.gz",
+              "binaryReady": true,
+              "reason": null,
+              "progress": 1,
+              "installedAt": 1796307103436,
+              "verifiedAt": 1796307103436,
+              "supported": true
+            },
+            "installed": true,
+            "release": "b12017",
+            "platform": "darwin",
+            "arch": "x64",
+            "binaryReady": true,
+            "reason": null
+          },
+          "restartRequired": false
+        },
+        "statusAfterActivation": {
+          "httpStatus": 200,
+          "ok": null,
+          "mode": "immersive",
+          "degraded": false,
+          "model": {
+            "configured": "local",
+            "active": "local",
+            "degraded": false,
+            "reason": null,
+            "warnings": [],
+            "credential": {
+              "configured": false,
+              "source": null
+            },
+            "sources": [
+              "heuristic",
+              "host",
+              "local"
+            ]
+          },
+          "counters": null
+        },
+        "statusAfterRuns": {
+          "httpStatus": 200,
+          "ok": null,
+          "mode": "immersive",
+          "degraded": false,
+          "model": {
+            "configured": "local",
+            "active": "local",
+            "degraded": false,
+            "reason": null,
+            "warnings": [],
+            "credential": {
+              "configured": false,
+              "source": null
+            },
+            "sources": [
+              "heuristic",
+              "host",
+              "local"
+            ]
+          },
+          "counters": null
+        },
+        "configAfterActivation": {
+          "networkEnabled": false,
+          "syncAutoSync": false,
+          "syncPushOnWrite": false,
+          "semanticEnabled": false,
+          "memoryRuntimeEnabled": true,
+          "modelSource": "local",
+          "modelPack": "qwen3-4b-instruct-q4_k_m",
+          "modelPath": null,
+          "modelThreads": 4,
+          "contextDeadlineMs": 1500,
+          "recallQueryPlan": "heuristic"
+        },
+        "runs": [
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 0,
+            "subtaskIndex": 0,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 48555,
+              "threads": 4
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 48555,
+              "threads": 4
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 60405,
+              "extractor": "heuristic",
+              "model": null,
+              "extractionStatus": "completed",
+              "degraded": true,
+              "warnings": [
+                "model_timeout",
+                "model_unavailable",
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 71,
+              "timingTotalMs": 39,
+              "timing": {
+                "cueMs": 3,
+                "fuzzyMs": 17,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 39
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-0-mx7mvi52",
+                "cueFingerprint": [
+                  "0ebe72c5a8450479",
+                  "108915690f1313df",
+                  "1bc04b5291c26a46",
+                  "28391d3bc64ec15c",
+                  "2ce06a9e7f8c3e6b",
+                  "bec1687971e36be5",
+                  "fa51fd49abf67705"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 1,
+            "subtaskIndex": 1,
+            "restart": {
+              "stopStatus": 200,
+              "startStatus": 200,
+              "started": true,
+              "warnings": [],
+              "engine": {
+                "state": "running",
+                "pid": 49113,
+                "threads": 4
+              }
+            },
+            "engineBefore": {
+              "state": "running",
+              "pid": 49113,
+              "threads": 4
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 49113,
+              "threads": 4
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 60379,
+              "extractor": "heuristic",
+              "model": null,
+              "extractionStatus": "completed",
+              "degraded": true,
+              "warnings": [
+                "model_timeout",
+                "model_unavailable",
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 60,
+              "timingTotalMs": 35,
+              "timing": {
+                "cueMs": 16,
+                "fuzzyMs": 8,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 35
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-1-mx7mwzub",
+                "cueFingerprint": [
+                  "10fd874b68dad080",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d",
+                  "663ea1bfffe5038f",
+                  "973e223542ffe23e"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 2,
+            "subtaskIndex": 2,
+            "restart": {
+              "stopStatus": 200,
+              "startStatus": 200,
+              "started": true,
+              "warnings": [],
+              "engine": {
+                "state": "running",
+                "pid": 49683,
+                "threads": 4
+              }
+            },
+            "engineBefore": {
+              "state": "running",
+              "pid": 49683,
+              "threads": 4
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 49683,
+              "threads": 4
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 60386,
+              "extractor": "heuristic",
+              "model": null,
+              "extractionStatus": "completed",
+              "degraded": true,
+              "warnings": [
+                "model_timeout",
+                "model_unavailable",
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 48,
+              "timingTotalMs": 16,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 7,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 16
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-2-mx7myhnf",
+                "cueFingerprint": [
+                  "1d51ac90c09351e8",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "warm",
+            "coldStart": false,
+            "sampleIndex": 0,
+            "subtaskIndex": 0,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 49683,
+              "threads": 4
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 49683,
+              "threads": 4
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 9913,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 41,
+              "timingTotalMs": 16,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 7,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 16
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-warm-0-mx7mzsan",
+                "cueFingerprint": [
+                  "0ebe72c5a8450479",
+                  "108915690f1313df",
+                  "1bc04b5291c26a46",
+                  "28391d3bc64ec15c",
+                  "2ce06a9e7f8c3e6b",
+                  "bec1687971e36be5",
+                  "fa51fd49abf67705"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "warm",
+            "coldStart": false,
+            "sampleIndex": 1,
+            "subtaskIndex": 1,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 49683,
+              "threads": 4
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 49683,
+              "threads": 4
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 1242,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 44,
+              "timingTotalMs": 16,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 7,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 16
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-warm-1-mx7mzzzj",
+                "cueFingerprint": [
+                  "10fd874b68dad080",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d",
+                  "663ea1bfffe5038f",
+                  "973e223542ffe23e"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          }
+        ],
+        "evaluation": {
+          "totalRuns": 3,
+          "ingest": {
+            "localCount": 0,
+            "completedCount": 3,
+            "degradedCount": 3,
+            "timeoutCount": 3,
+            "warningTimeoutCount": 3,
+            "overBudgetCount": 3,
+            "httpFailureCount": 0,
+            "count": 3,
+            "p50Ms": 60386,
+            "p95Ms": 60405,
+            "maxMs": 60405
+          },
+          "context": {
+            "okCount": 3,
+            "blockCount": 0,
+            "silentCount": 3,
+            "degradedCount": 0,
+            "deadlineExceededCount": 0,
+            "httpFailureCount": 0,
+            "count": 3,
+            "p50Ms": 35,
+            "p95Ms": 39,
+            "maxMs": 39
+          },
+          "chainReady": false,
+          "passed": false,
+          "reasons": [
+            "local_extraction_never_succeeded",
+            "ingest_degraded",
+            "local_inference_timeout"
+          ],
+          "notes": [
+            "context_returned_no_blocks"
+          ]
+        },
+        "threads": 4,
+        "manifestThreads": 4,
+        "engineThreadsAfterActivation": 4,
+        "warmEvaluation": {
+          "totalRuns": 2,
+          "ingest": {
+            "localCount": 2,
+            "completedCount": 2,
+            "degradedCount": 0,
+            "timeoutCount": 0,
+            "warningTimeoutCount": 0,
+            "overBudgetCount": 0,
+            "httpFailureCount": 0,
+            "count": 2,
+            "p50Ms": 1242,
+            "p95Ms": 9913,
+            "maxMs": 9913
+          },
+          "context": {
+            "okCount": 2,
+            "blockCount": 0,
+            "silentCount": 2,
+            "degradedCount": 0,
+            "deadlineExceededCount": 0,
+            "httpFailureCount": 0,
+            "count": 2,
+            "p50Ms": 16,
+            "p95Ms": 16,
+            "maxMs": 16
+          },
+          "chainReady": true,
+          "passed": true,
+          "reasons": [],
+          "notes": [
+            "context_returned_no_blocks"
+          ]
+        },
+        "coldRuns": 3,
+        "warmRuns": 2,
+        "engineThreads": 4,
+        "transcriptPath": "docs/quality/0.3.8.1-memoryarena/model-ladder/qwen3-4b-instruct-q4_k_m-4t.jsonl",
+        "loadAfter": [
+          8.12646484375,
+          8.40283203125,
+          9.5009765625
+        ],
+        "endedAt": "2026-12-03T14:15:22.900Z"
+      }
+    },
+    {
+      "threads": 8,
+      "engineThreads": 8,
+      "manifestThreads": 8,
+      "coldRecords": 0,
+      "model": {
+        "packId": "qwen3-4b-instruct-q4_k_m",
+        "modelId": "qwen3-4b-instruct",
+        "tier": "light",
+        "displayName": "Qwen3 4B（轻量）",
+        "attempted": true,
+        "loadBefore": [
+          7.34423828125,
+          8.224609375,
+          9.42431640625
+        ],
+        "startedAt": "2026-12-03T14:15:32.027Z",
+        "file": {
+          "path": "Qwen3-4B-Q4_K_M.gguf",
+          "sizeBytes": 2497280256,
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+        },
+        "install": {
+          "method": "copy_from_production_cache",
+          "sourcePack": "qwen3-4b-instruct-q4_k_m",
+          "file": "Qwen3-4B-Q4_K_M.gguf",
+          "sizeBytes": 2497280256,
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+          "sha256VerifiedAgainstSource": true,
+          "cachedInTemp": true,
+          "state": "completed"
+        },
+        "activation": {
+          "httpStatus": 200,
+          "wallMs": 129145,
+          "activated": true,
+          "active": "local",
+          "reason": null,
+          "warnings": [],
+          "engine": {
+            "state": "running",
+            "health": "ok",
+            "packId": "qwen3-4b-instruct-q4_k_m",
+            "modelId": "qwen3-4b-instruct",
+            "pid": 51485,
+            "startedAt": 1796307473956,
+            "crashCount": 0,
+            "restartCount": 0,
+            "lastError": null,
+            "asset": {
+              "state": "installed",
+              "installed": true,
+              "release": "b12017",
+              "platform": "darwin",
+              "arch": "x64",
+              "asset": "llama-b12017-bin-macos-x64.tar.gz",
+              "binaryReady": true,
+              "reason": null,
+              "progress": 1,
+              "installedAt": 1796307465105,
+              "verifiedAt": 1796307465105,
+              "supported": true
+            },
+            "installed": true,
+            "release": "b12017",
+            "platform": "darwin",
+            "arch": "x64",
+            "binaryReady": true,
+            "reason": null
+          },
+          "restartRequired": false
+        },
+        "statusAfterActivation": {
+          "httpStatus": 200,
+          "ok": null,
+          "mode": "immersive",
+          "degraded": false,
+          "model": {
+            "configured": "local",
+            "active": "local",
+            "degraded": false,
+            "reason": null,
+            "warnings": [],
+            "credential": {
+              "configured": false,
+              "source": null
+            },
+            "sources": [
+              "heuristic",
+              "host",
+              "local"
+            ]
+          },
+          "counters": null
+        },
+        "statusAfterRuns": {
+          "httpStatus": 200,
+          "ok": null,
+          "mode": "immersive",
+          "degraded": false,
+          "model": {
+            "configured": "local",
+            "active": "local",
+            "degraded": false,
+            "reason": null,
+            "warnings": [],
+            "credential": {
+              "configured": false,
+              "source": null
+            },
+            "sources": [
+              "heuristic",
+              "host",
+              "local"
+            ]
+          },
+          "counters": null
+        },
+        "configAfterActivation": {
+          "networkEnabled": false,
+          "syncAutoSync": false,
+          "syncPushOnWrite": false,
+          "semanticEnabled": false,
+          "memoryRuntimeEnabled": true,
+          "modelSource": "local",
+          "modelPack": "qwen3-4b-instruct-q4_k_m",
+          "modelPath": null,
+          "modelThreads": 8,
+          "contextDeadlineMs": 1500,
+          "recallQueryPlan": "heuristic"
+        },
+        "runs": [
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 0,
+            "subtaskIndex": 0,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 51485,
+              "threads": 8
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 51485,
+              "threads": 8
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 55483,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 74,
+              "timingTotalMs": 38,
+              "timing": {
+                "cueMs": 3,
+                "fuzzyMs": 15,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 38
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-0-mx7n39ly",
+                "cueFingerprint": [
+                  "0ebe72c5a8450479",
+                  "108915690f1313df",
+                  "1bc04b5291c26a46",
+                  "28391d3bc64ec15c",
+                  "2ce06a9e7f8c3e6b",
+                  "bec1687971e36be5",
+                  "fa51fd49abf67705"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 1,
+            "subtaskIndex": 1,
+            "restart": {
+              "stopStatus": 200,
+              "startStatus": 200,
+              "started": true,
+              "warnings": [],
+              "engine": {
+                "state": "running",
+                "pid": 51985,
+                "threads": 8
+              }
+            },
+            "engineBefore": {
+              "state": "running",
+              "pid": 51985,
+              "threads": 8
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 51985,
+              "threads": 8
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 56389,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 63,
+              "timingTotalMs": 37,
+              "timing": {
+                "cueMs": 16,
+                "fuzzyMs": 7,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 37
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-1-mx7n4lfm",
+                "cueFingerprint": [
+                  "10fd874b68dad080",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d",
+                  "663ea1bfffe5038f",
+                  "973e223542ffe23e"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 2,
+            "subtaskIndex": 2,
+            "restart": {
+              "stopStatus": 200,
+              "startStatus": 200,
+              "started": true,
+              "warnings": [],
+              "engine": {
+                "state": "running",
+                "pid": 52480,
+                "threads": 8
+              }
+            },
+            "engineBefore": {
+              "state": "running",
+              "pid": 52480,
+              "threads": 8
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 52480,
+              "threads": 8
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 56205,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 45,
+              "timingTotalMs": 17,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 8,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 17
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-2-mx7n5xwv",
+                "cueFingerprint": [
+                  "1d51ac90c09351e8",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "warm",
+            "coldStart": false,
+            "sampleIndex": 0,
+            "subtaskIndex": 0,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 52480,
+              "threads": 8
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 52480,
+              "threads": 8
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 1073,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 42,
+              "timingTotalMs": 16,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 7,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 16
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-warm-0-mx7n75bt",
+                "cueFingerprint": [
+                  "0ebe72c5a8450479",
+                  "108915690f1313df",
+                  "1bc04b5291c26a46",
+                  "28391d3bc64ec15c",
+                  "2ce06a9e7f8c3e6b",
+                  "bec1687971e36be5",
+                  "fa51fd49abf67705"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "warm",
+            "coldStart": false,
+            "sampleIndex": 1,
+            "subtaskIndex": 1,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 52480,
+              "threads": 8
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 52480,
+              "threads": 8
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 1135,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 57,
+              "timingTotalMs": 25,
+              "timing": {
+                "cueMs": 1,
+                "fuzzyMs": 10,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 25
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-warm-1-mx7n7673",
+                "cueFingerprint": [
+                  "10fd874b68dad080",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d",
+                  "663ea1bfffe5038f",
+                  "973e223542ffe23e"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          }
+        ],
+        "evaluation": {
+          "totalRuns": 3,
+          "ingest": {
+            "localCount": 3,
+            "completedCount": 3,
+            "degradedCount": 0,
+            "timeoutCount": 3,
+            "warningTimeoutCount": 0,
+            "overBudgetCount": 3,
+            "httpFailureCount": 0,
+            "count": 3,
+            "p50Ms": 56205,
+            "p95Ms": 56389,
+            "maxMs": 56389
+          },
+          "context": {
+            "okCount": 3,
+            "blockCount": 0,
+            "silentCount": 3,
+            "degradedCount": 0,
+            "deadlineExceededCount": 0,
+            "httpFailureCount": 0,
+            "count": 3,
+            "p50Ms": 37,
+            "p95Ms": 38,
+            "maxMs": 38
+          },
+          "chainReady": true,
+          "passed": false,
+          "reasons": [
+            "local_inference_timeout"
+          ],
+          "notes": [
+            "context_returned_no_blocks"
+          ]
+        },
+        "threads": 8,
+        "manifestThreads": 8,
+        "engineThreadsAfterActivation": 8,
+        "warmEvaluation": {
+          "totalRuns": 2,
+          "ingest": {
+            "localCount": 2,
+            "completedCount": 2,
+            "degradedCount": 0,
+            "timeoutCount": 0,
+            "warningTimeoutCount": 0,
+            "overBudgetCount": 0,
+            "httpFailureCount": 0,
+            "count": 2,
+            "p50Ms": 1073,
+            "p95Ms": 1135,
+            "maxMs": 1135
+          },
+          "context": {
+            "okCount": 2,
+            "blockCount": 0,
+            "silentCount": 2,
+            "degradedCount": 0,
+            "deadlineExceededCount": 0,
+            "httpFailureCount": 0,
+            "count": 2,
+            "p50Ms": 16,
+            "p95Ms": 25,
+            "maxMs": 25
+          },
+          "chainReady": true,
+          "passed": true,
+          "reasons": [],
+          "notes": [
+            "context_returned_no_blocks"
+          ]
+        },
+        "coldRuns": 3,
+        "warmRuns": 2,
+        "engineThreads": 8,
+        "transcriptPath": "docs/quality/0.3.8.1-memoryarena/model-ladder/qwen3-4b-instruct-q4_k_m-8t.jsonl",
+        "loadAfter": [
+          16.9130859375,
+          10.08251953125,
+          9.50927734375
+        ],
+        "endedAt": "2026-12-03T14:20:57.450Z"
+      }
+    },
+    {
+      "threads": 12,
+      "engineThreads": 12,
+      "manifestThreads": 12,
+      "coldRecords": 0,
+      "model": {
+        "packId": "qwen3-4b-instruct-q4_k_m",
+        "modelId": "qwen3-4b-instruct",
+        "tier": "light",
+        "displayName": "Qwen3 4B（轻量）",
+        "attempted": true,
+        "loadBefore": [
+          14.84716796875,
+          9.865234375,
+          9.4384765625
+        ],
+        "startedAt": "2026-12-03T14:21:06.502Z",
+        "file": {
+          "path": "Qwen3-4B-Q4_K_M.gguf",
+          "sizeBytes": 2497280256,
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+        },
+        "install": {
+          "method": "copy_from_production_cache",
+          "sourcePack": "qwen3-4b-instruct-q4_k_m",
+          "file": "Qwen3-4B-Q4_K_M.gguf",
+          "sizeBytes": 2497280256,
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+          "sha256VerifiedAgainstSource": true,
+          "cachedInTemp": true,
+          "state": "completed"
+        },
+        "activation": {
+          "httpStatus": 200,
+          "wallMs": 18022,
+          "activated": true,
+          "active": "local",
+          "reason": null,
+          "warnings": [],
+          "engine": {
+            "state": "running",
+            "health": "ok",
+            "packId": "qwen3-4b-instruct-q4_k_m",
+            "modelId": "qwen3-4b-instruct",
+            "pid": 53237,
+            "startedAt": 1796307697201,
+            "crashCount": 0,
+            "restartCount": 0,
+            "lastError": null,
+            "asset": {
+              "state": "installed",
+              "installed": true,
+              "release": "b12017",
+              "platform": "darwin",
+              "arch": "x64",
+              "asset": "llama-b12017-bin-macos-x64.tar.gz",
+              "binaryReady": true,
+              "reason": null,
+              "progress": 1,
+              "installedAt": 1796307688575,
+              "verifiedAt": 1796307688575,
+              "supported": true
+            },
+            "installed": true,
+            "release": "b12017",
+            "platform": "darwin",
+            "arch": "x64",
+            "binaryReady": true,
+            "reason": null
+          },
+          "restartRequired": false
+        },
+        "statusAfterActivation": {
+          "httpStatus": 200,
+          "ok": null,
+          "mode": "immersive",
+          "degraded": false,
+          "model": {
+            "configured": "local",
+            "active": "local",
+            "degraded": false,
+            "reason": null,
+            "warnings": [],
+            "credential": {
+              "configured": false,
+              "source": null
+            },
+            "sources": [
+              "heuristic",
+              "host",
+              "local"
+            ]
+          },
+          "counters": null
+        },
+        "statusAfterRuns": {
+          "httpStatus": 200,
+          "ok": null,
+          "mode": "immersive",
+          "degraded": false,
+          "model": {
+            "configured": "local",
+            "active": "local",
+            "degraded": false,
+            "reason": null,
+            "warnings": [],
+            "credential": {
+              "configured": false,
+              "source": null
+            },
+            "sources": [
+              "heuristic",
+              "host",
+              "local"
+            ]
+          },
+          "counters": null
+        },
+        "configAfterActivation": {
+          "networkEnabled": false,
+          "syncAutoSync": false,
+          "syncPushOnWrite": false,
+          "semanticEnabled": false,
+          "memoryRuntimeEnabled": true,
+          "modelSource": "local",
+          "modelPack": "qwen3-4b-instruct-q4_k_m",
+          "modelPath": null,
+          "modelThreads": 12,
+          "contextDeadlineMs": 1500,
+          "recallQueryPlan": "heuristic"
+        },
+        "runs": [
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 0,
+            "subtaskIndex": 0,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 53237,
+              "threads": 12
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 53237,
+              "threads": 12
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 60396,
+              "extractor": "heuristic",
+              "model": null,
+              "extractionStatus": "completed",
+              "degraded": true,
+              "warnings": [
+                "model_timeout",
+                "model_unavailable",
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 69,
+              "timingTotalMs": 40,
+              "timing": {
+                "cueMs": 4,
+                "fuzzyMs": 17,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 40
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-0-mx7n81va",
+                "cueFingerprint": [
+                  "0ebe72c5a8450479",
+                  "108915690f1313df",
+                  "1bc04b5291c26a46",
+                  "28391d3bc64ec15c",
+                  "2ce06a9e7f8c3e6b",
+                  "bec1687971e36be5",
+                  "fa51fd49abf67705"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 1,
+            "subtaskIndex": 1,
+            "restart": {
+              "stopStatus": 200,
+              "startStatus": 200,
+              "started": true,
+              "warnings": [],
+              "engine": {
+                "state": "running",
+                "pid": 53860,
+                "threads": 12
+              }
+            },
+            "engineBefore": {
+              "state": "running",
+              "pid": 53860,
+              "threads": 12
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 53860,
+              "threads": 12
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 60384,
+              "extractor": "heuristic",
+              "model": null,
+              "extractionStatus": "completed",
+              "degraded": true,
+              "warnings": [
+                "model_timeout",
+                "model_unavailable",
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 54,
+              "timingTotalMs": 29,
+              "timing": {
+                "cueMs": 14,
+                "fuzzyMs": 7,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 29
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-1-mx7n9i9b",
+                "cueFingerprint": [
+                  "10fd874b68dad080",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d",
+                  "663ea1bfffe5038f",
+                  "973e223542ffe23e"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "cold",
+            "coldStart": true,
+            "sampleIndex": 2,
+            "subtaskIndex": 2,
+            "restart": {
+              "stopStatus": 200,
+              "startStatus": 200,
+              "started": true,
+              "warnings": [],
+              "engine": {
+                "state": "running",
+                "pid": 54424,
+                "threads": 12
+              }
+            },
+            "engineBefore": {
+              "state": "running",
+              "pid": 54424,
+              "threads": 12
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 54424,
+              "threads": 12
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 60388,
+              "extractor": "heuristic",
+              "model": null,
+              "extractionStatus": "completed",
+              "degraded": true,
+              "warnings": [
+                "model_timeout",
+                "model_unavailable",
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 44,
+              "timingTotalMs": 19,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 7,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 19
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-cold-2-mx7nayg9",
+                "cueFingerprint": [
+                  "1d51ac90c09351e8",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "warm",
+            "coldStart": false,
+            "sampleIndex": 0,
+            "subtaskIndex": 0,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 54424,
+              "threads": 12
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 54424,
+              "threads": 12
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 7626,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 37,
+              "timingTotalMs": 13,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 6,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 13
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-warm-0-mx7nc93w",
+                "cueFingerprint": [
+                  "0ebe72c5a8450479",
+                  "108915690f1313df",
+                  "1bc04b5291c26a46",
+                  "28391d3bc64ec15c",
+                  "2ce06a9e7f8c3e6b",
+                  "bec1687971e36be5",
+                  "fa51fd49abf67705"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          },
+          {
+            "phase": "warm",
+            "coldStart": false,
+            "sampleIndex": 1,
+            "subtaskIndex": 1,
+            "restart": null,
+            "engineBefore": {
+              "state": "running",
+              "pid": 54424,
+              "threads": 12
+            },
+            "engineAfter": {
+              "state": "running",
+              "pid": 54424,
+              "threads": 12
+            },
+            "ingest": {
+              "status": 200,
+              "wallMs": 7760,
+              "extractor": "local",
+              "model": "qwen3-4b-instruct",
+              "extractionStatus": "completed",
+              "degraded": false,
+              "warnings": [
+                "no_extractable_memory"
+              ],
+              "recordCount": 0,
+              "recordIds": [],
+              "detailCount": 0,
+              "detailIds": [],
+              "duplicate": false,
+              "queued": false
+            },
+            "context": {
+              "status": 200,
+              "wallMs": 68,
+              "timingTotalMs": 32,
+              "timing": {
+                "cueMs": 0,
+                "fuzzyMs": 13,
+                "expandMs": 0,
+                "assembleMs": 0,
+                "totalMs": 32
+              },
+              "blocks": 0,
+              "estimatedTokens": 0,
+              "estimatedBytes": 0,
+              "degraded": false,
+              "warnings": [],
+              "silenceReason": "no_hits",
+              "decision": {
+                "action": "silent",
+                "depth": "gist",
+                "confidence": 0,
+                "reason": "no_candidates",
+                "policyVersion": "heuristic:fe725303",
+                "enforced": true,
+                "scores": {
+                  "top": 0,
+                  "specificity": 0.7,
+                  "novelty": 0,
+                  "recentUseless": 0,
+                  "depthFit": 0.6
+                }
+              },
+              "interventionMeta": {
+                "source": "heuristic",
+                "resolvedSource": "heuristic",
+                "configuredSource": "local",
+                "prefetched": false,
+                "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-warm-1-mx7ncf1g",
+                "cueFingerprint": [
+                  "10fd874b68dad080",
+                  "28391d3bc64ec15c",
+                  "51d2361f4faea3bc",
+                  "582967534d0f909d",
+                  "663ea1bfffe5038f",
+                  "973e223542ffe23e"
+                ],
+                "candidateFingerprint": []
+              }
+            }
+          }
+        ],
+        "evaluation": {
+          "totalRuns": 3,
+          "ingest": {
+            "localCount": 0,
+            "completedCount": 3,
+            "degradedCount": 3,
+            "timeoutCount": 3,
+            "warningTimeoutCount": 3,
+            "overBudgetCount": 3,
+            "httpFailureCount": 0,
+            "count": 3,
+            "p50Ms": 60388,
+            "p95Ms": 60396,
+            "maxMs": 60396
+          },
+          "context": {
+            "okCount": 3,
+            "blockCount": 0,
+            "silentCount": 3,
+            "degradedCount": 0,
+            "deadlineExceededCount": 0,
+            "httpFailureCount": 0,
+            "count": 3,
+            "p50Ms": 29,
+            "p95Ms": 40,
+            "maxMs": 40
+          },
+          "chainReady": false,
+          "passed": false,
+          "reasons": [
+            "local_extraction_never_succeeded",
+            "ingest_degraded",
+            "local_inference_timeout"
+          ],
+          "notes": [
+            "context_returned_no_blocks"
+          ]
+        },
+        "threads": 12,
+        "manifestThreads": 12,
+        "engineThreadsAfterActivation": 12,
+        "warmEvaluation": {
+          "totalRuns": 2,
+          "ingest": {
+            "localCount": 2,
+            "completedCount": 2,
+            "degradedCount": 0,
+            "timeoutCount": 0,
+            "warningTimeoutCount": 0,
+            "overBudgetCount": 0,
+            "httpFailureCount": 0,
+            "count": 2,
+            "p50Ms": 7626,
+            "p95Ms": 7760,
+            "maxMs": 7760
+          },
+          "context": {
+            "okCount": 2,
+            "blockCount": 0,
+            "silentCount": 2,
+            "degradedCount": 0,
+            "deadlineExceededCount": 0,
+            "httpFailureCount": 0,
+            "count": 2,
+            "p50Ms": 13,
+            "p95Ms": 32,
+            "maxMs": 32
+          },
+          "chainReady": true,
+          "passed": true,
+          "reasons": [],
+          "notes": [
+            "context_returned_no_blocks"
+          ]
+        },
+        "coldRuns": 3,
+        "warmRuns": 2,
+        "engineThreads": 12,
+        "transcriptPath": "docs/quality/0.3.8.1-memoryarena/model-ladder/qwen3-4b-instruct-q4_k_m-12t.jsonl",
+        "loadAfter": [
+          17.0849609375,
+          14.19580078125,
+          11.43994140625
+        ],
+        "endedAt": "2026-12-03T14:25:08.866Z"
+      }
+    }
+  ],
+  "winningThreads": null,
+  "followUpModels": [
+    {
+      "packId": "qwen3-8b-instruct-q4_k_m",
+      "attempted": false,
+      "threads": null,
+      "reason": "4B 在 4/8/12 threads 下均未通过 30s cold 预算；按阶梯门禁未下载",
+      "model": null
+    },
+    {
+      "packId": "qwen3-14b-instruct-q4_k_m",
+      "attempted": false,
+      "threads": null,
+      "reason": "8B 未下载，14B 未评估",
+      "model": null
+    },
+    {
+      "packId": "qwen3-30b-a3b-instruct-q4_k_m",
+      "attempted": false,
+      "threads": null,
+      "reason": "minMemoryBytes=48 GiB > 本机 32 GiB；不适用",
+      "model": null
+    }
+  ],
   "isolation": {
     "cacheInsideRepo": false,
     "cacheIsProductionHome": false,
     "cacheKept": true,
-    "tempHomePinned": true,
     "productionStoreBefore": {
       "exists": true,
       "size": 24078,
@@ -112,7 +2156,7 @@
     "modelSource": "local",
     "modelPack": "qwen3-4b-instruct-q4_k_m",
     "modelPath": null,
-    "modelThreads": 4,
+    "modelThreads": 12,
     "contextDeadlineMs": 1500,
     "recallQueryPlan": "heuristic"
   },
@@ -121,418 +2165,20 @@
     "contextDeadlineTriggered": false,
     "heuristicFallback": true
   },
-  "models": [
-    {
-      "packId": "qwen3-4b-instruct-q4_k_m",
-      "modelId": "qwen3-4b-instruct",
-      "tier": "light",
-      "displayName": "Qwen3 4B（轻量）",
-      "attempted": true,
-      "loadBefore": [
-        8.0849609375,
-        10.09375,
-        12.99560546875
-      ],
-      "startedAt": "2026-12-03T13:29:02.062Z",
-      "file": {
-        "path": "Qwen3-4B-Q4_K_M.gguf",
-        "sizeBytes": 2497280256,
-        "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
-      },
-      "install": {
-        "method": "copy_from_production_cache",
-        "sourcePack": "qwen3-4b-instruct-q4_k_m",
-        "file": "Qwen3-4B-Q4_K_M.gguf",
-        "sizeBytes": 2497280256,
-        "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
-        "sha256VerifiedAgainstSource": true,
-        "cachedInTemp": true,
-        "state": "completed"
-      },
-      "activation": {
-        "httpStatus": 200,
-        "wallMs": 17924,
-        "activated": true,
-        "active": "local",
-        "reason": null,
-        "warnings": [],
-        "engine": {
-          "state": "running",
-          "health": "ok",
-          "packId": "qwen3-4b-instruct-q4_k_m",
-          "modelId": "qwen3-4b-instruct",
-          "pid": 23489,
-          "startedAt": 1796304572747,
-          "crashCount": 0,
-          "restartCount": 0,
-          "lastError": null,
-          "asset": {
-            "state": "installed",
-            "installed": true,
-            "release": "b12017",
-            "platform": "darwin",
-            "arch": "x64",
-            "asset": "llama-b12017-bin-macos-x64.tar.gz",
-            "binaryReady": true,
-            "reason": null,
-            "progress": 1,
-            "installedAt": 1796304564394,
-            "verifiedAt": 1796304564394,
-            "supported": true
-          },
-          "installed": true,
-          "release": "b12017",
-          "platform": "darwin",
-          "arch": "x64",
-          "binaryReady": true,
-          "reason": null
-        },
-        "restartRequired": false
-      },
-      "statusAfterActivation": {
-        "httpStatus": 200,
-        "ok": null,
-        "mode": "immersive",
-        "degraded": false,
-        "model": {
-          "configured": "local",
-          "active": "local",
-          "degraded": false,
-          "reason": null,
-          "warnings": [],
-          "credential": {
-            "configured": false,
-            "source": null
-          },
-          "sources": [
-            "heuristic",
-            "host",
-            "local"
-          ]
-        },
-        "counters": null
-      },
-      "statusAfterRuns": {
-        "httpStatus": 200,
-        "ok": null,
-        "mode": "immersive",
-        "degraded": false,
-        "model": {
-          "configured": "local",
-          "active": "local",
-          "degraded": false,
-          "reason": null,
-          "warnings": [],
-          "credential": {
-            "configured": false,
-            "source": null
-          },
-          "sources": [
-            "heuristic",
-            "host",
-            "local"
-          ]
-        },
-        "counters": null
-      },
-      "configAfterActivation": {
-        "networkEnabled": false,
-        "syncAutoSync": false,
-        "syncPushOnWrite": false,
-        "semanticEnabled": false,
-        "memoryRuntimeEnabled": true,
-        "modelSource": "local",
-        "modelPack": "qwen3-4b-instruct-q4_k_m",
-        "modelPath": null,
-        "modelThreads": 4,
-        "contextDeadlineMs": 1500,
-        "recallQueryPlan": "heuristic"
-      },
-      "runs": [
-        {
-          "subtaskIndex": 0,
-          "ingest": {
-            "status": 200,
-            "wallMs": 60408,
-            "extractor": "heuristic",
-            "model": null,
-            "extractionStatus": "completed",
-            "degraded": true,
-            "warnings": [
-              "model_timeout",
-              "model_unavailable",
-              "no_extractable_memory"
-            ],
-            "recordCount": 0,
-            "recordIds": [],
-            "detailCount": 0,
-            "detailIds": [],
-            "duplicate": false,
-            "queued": false
-          },
-          "context": {
-            "status": 200,
-            "wallMs": 83,
-            "timingTotalMs": 52,
-            "timing": {
-              "cueMs": 4,
-              "fuzzyMs": 21,
-              "expandMs": 0,
-              "assembleMs": 0,
-              "totalMs": 52
-            },
-            "blocks": 0,
-            "estimatedTokens": 0,
-            "estimatedBytes": 0,
-            "degraded": false,
-            "warnings": [],
-            "silenceReason": "no_hits",
-            "decision": {
-              "action": "silent",
-              "depth": "gist",
-              "confidence": 0,
-              "reason": "no_candidates",
-              "policyVersion": "heuristic:fe725303",
-              "enforced": true,
-              "scores": {
-                "top": 0,
-                "specificity": 0.7,
-                "novelty": 0,
-                "recentUseless": 0,
-                "depthFit": 0.6
-              }
-            },
-            "interventionMeta": {
-              "source": "heuristic",
-              "resolvedSource": "heuristic",
-              "configuredSource": "local",
-              "prefetched": false,
-              "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-0-mx7ld30b",
-              "cueFingerprint": [
-                "0ebe72c5a8450479",
-                "108915690f1313df",
-                "1bc04b5291c26a46",
-                "28391d3bc64ec15c",
-                "2ce06a9e7f8c3e6b",
-                "bec1687971e36be5",
-                "fa51fd49abf67705"
-              ],
-              "candidateFingerprint": []
-            }
-          }
-        },
-        {
-          "subtaskIndex": 1,
-          "ingest": {
-            "status": 200,
-            "wallMs": 2438,
-            "extractor": "local",
-            "model": "qwen3-4b-instruct",
-            "extractionStatus": "completed",
-            "degraded": false,
-            "warnings": [
-              "no_extractable_memory"
-            ],
-            "recordCount": 0,
-            "recordIds": [],
-            "detailCount": 0,
-            "detailIds": [],
-            "duplicate": false,
-            "queued": false
-          },
-          "context": {
-            "status": 200,
-            "wallMs": 68,
-            "timingTotalMs": 41,
-            "timing": {
-              "cueMs": 17,
-              "fuzzyMs": 13,
-              "expandMs": 0,
-              "assembleMs": 0,
-              "totalMs": 41
-            },
-            "blocks": 0,
-            "estimatedTokens": 0,
-            "estimatedBytes": 0,
-            "degraded": false,
-            "warnings": [],
-            "silenceReason": "no_hits",
-            "decision": {
-              "action": "silent",
-              "depth": "gist",
-              "confidence": 0,
-              "reason": "no_candidates",
-              "policyVersion": "heuristic:fe725303",
-              "enforced": true,
-              "scores": {
-                "top": 0,
-                "specificity": 0.7,
-                "novelty": 0,
-                "recentUseless": 0,
-                "depthFit": 0.6
-              }
-            },
-            "interventionMeta": {
-              "source": "heuristic",
-              "resolvedSource": "heuristic",
-              "configuredSource": "local",
-              "prefetched": false,
-              "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-1-mx7ledoo",
-              "cueFingerprint": [
-                "10fd874b68dad080",
-                "28391d3bc64ec15c",
-                "51d2361f4faea3bc",
-                "582967534d0f909d",
-                "663ea1bfffe5038f",
-                "973e223542ffe23e"
-              ],
-              "candidateFingerprint": []
-            }
-          }
-        },
-        {
-          "subtaskIndex": 2,
-          "ingest": {
-            "status": 200,
-            "wallMs": 1169,
-            "extractor": "local",
-            "model": "qwen3-4b-instruct",
-            "extractionStatus": "completed",
-            "degraded": false,
-            "warnings": [
-              "no_extractable_memory"
-            ],
-            "recordCount": 0,
-            "recordIds": [],
-            "detailCount": 0,
-            "detailIds": [],
-            "duplicate": false,
-            "queued": false
-          },
-          "context": {
-            "status": 200,
-            "wallMs": 47,
-            "timingTotalMs": 20,
-            "timing": {
-              "cueMs": 0,
-              "fuzzyMs": 6,
-              "expandMs": 0,
-              "assembleMs": 0,
-              "totalMs": 20
-            },
-            "blocks": 0,
-            "estimatedTokens": 0,
-            "estimatedBytes": 0,
-            "degraded": false,
-            "warnings": [],
-            "silenceReason": "no_hits",
-            "decision": {
-              "action": "silent",
-              "depth": "gist",
-              "confidence": 0,
-              "reason": "no_candidates",
-              "policyVersion": "heuristic:fe725303",
-              "enforced": true,
-              "scores": {
-                "top": 0,
-                "specificity": 0.7,
-                "novelty": 0,
-                "recentUseless": 0,
-                "depthFit": 0.6
-              }
-            },
-            "interventionMeta": {
-              "source": "heuristic",
-              "resolvedSource": "heuristic",
-              "configuredSource": "local",
-              "prefetched": false,
-              "turnId": "ladder-turn-qwen3-4b-instruct-q4_k_m-2-mx7lefma",
-              "cueFingerprint": [
-                "1d51ac90c09351e8",
-                "28391d3bc64ec15c",
-                "51d2361f4faea3bc",
-                "582967534d0f909d"
-              ],
-              "candidateFingerprint": []
-            }
-          }
-        }
-      ],
-      "evaluation": {
-        "totalRuns": 3,
-        "ingest": {
-          "localCount": 2,
-          "completedCount": 3,
-          "degradedCount": 1,
-          "timeoutCount": 1,
-          "httpFailureCount": 0,
-          "count": 3,
-          "p50Ms": 2438,
-          "p95Ms": 60408,
-          "maxMs": 60408
-        },
-        "context": {
-          "okCount": 3,
-          "blockCount": 0,
-          "silentCount": 3,
-          "degradedCount": 0,
-          "deadlineExceededCount": 0,
-          "httpFailureCount": 0,
-          "count": 3,
-          "p50Ms": 41,
-          "p95Ms": 52,
-          "maxMs": 52
-        },
-        "chainReady": true,
-        "passed": false,
-        "reasons": [
-          "ingest_degraded",
-          "local_inference_timeout"
-        ],
-        "notes": [
-          "context_returned_no_blocks"
-        ]
-      },
-      "transcriptPath": "docs/quality/0.3.8.1-memoryarena/model-ladder/qwen3-4b-instruct-q4_k_m.jsonl",
-      "loadAfter": [
-        10.9384765625,
-        10.1943359375,
-        12.70361328125
-      ],
-      "endedAt": "2026-12-03T13:30:37.023Z"
-    },
-    {
-      "packId": "qwen3-8b-instruct-q4_k_m",
-      "tier": "default",
-      "attempted": false,
-      "notAttemptedReason": "ladder gate closed by previous model"
-    },
-    {
-      "packId": "qwen3-14b-instruct-q4_k_m",
-      "tier": "quality",
-      "attempted": false,
-      "notAttemptedReason": "ladder gate closed by previous model"
-    }
-  ],
-  "excludedModels": [
-    {
-      "packId": "qwen3-30b-a3b-instruct-q4_k_m",
-      "reason": "minMemoryBytes=48 GiB > this machine's 32 GiB; not downloaded."
-    }
-  ],
   "recommendation": {
     "model": "heuristic",
     "source": "heuristic",
-    "reason": "4B 的首次未缓存 local 抽取触发 30s 超时并回退 heuristic，后续 local 调用返回 0 条候选；8B/14B 未下载。没有任何模型包通过 local 抽取预算，0.3.8.1 最小运行应保留 heuristic，不降低产品超时。",
+    "threads": null,
+    "reason": "4B 在 4/8/12 threads 下均未通过 30s cold local 抽取预算：8t 的 cold local 3/3，p95 56389ms；仍为 0 candidates。0.3.8.1 最小运行保留 heuristic。",
     "alternatives": []
   },
   "limitations": [
-    "Model preflight smoke only; not a full benchmark and not an official MemoryArena score.",
+    "Model preflight smoke + thread sweep only; not a full benchmark and not an official MemoryArena score.",
     "Fixed official task text (backgrounds + questions) only; answers are never read or sent.",
-    "Three runs per model give a smoke distribution, not a statistically meaningful p50/p95.",
+    "Cold and warm samples are separated; the sample size is smoke-level, not a statistical benchmark.",
     "CPU-only Intel x64; no GPU acceleration is claimed.",
-    "The host was shared during the run (load average ~9-15); the first uncached local attempt still exhausted the full 30s x2 retry budget, so the timeout is not a marginal miss.",
+    "The host was shared during the run; cold prompts still exhausted the full 30s x2 retry budget where reported.",
     "30B-A3B was not downloaded because its minimum memory is 48 GiB on a 32 GiB machine.",
-    "A smaller host-side chunk or a larger local budget would require a new preflight; neither is changed here, so the heuristic recommendation stands for the current product contract."
+    "The sidecar config model.local.threads is not consumed by the immersive engine path; the benchmark sets the temp pack manifest runtime.threads instead."
   ]
 }

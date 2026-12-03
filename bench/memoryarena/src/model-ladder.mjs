@@ -71,13 +71,15 @@ function contextResponsive(run, contextDeadlineMs) {
  * deadline. `passed` is stricter: a majority of runs must succeed and no run may
  * have hit the local inference timeout or the context deadline.
  */
-export function evaluateRuns(runs, { contextDeadlineMs = 1500 } = {}) {
+export function evaluateRuns(runs, { contextDeadlineMs = 1500, localTimeoutMs = 30_000 } = {}) {
   const ingestLatencies = [];
   const contextLatencies = [];
   let localCount = 0;
   let completedCount = 0;
   let ingestDegraded = 0;
   let ingestTimeout = 0;
+  let ingestWarningTimeout = 0;
+  let ingestOverBudget = 0;
   let ingestHttpFailed = 0;
   let contextOk = 0;
   let contextDegraded = 0;
@@ -97,7 +99,12 @@ export function evaluateRuns(runs, { contextDeadlineMs = 1500 } = {}) {
     if (ingest.extractor === 'local') localCount += 1;
     if (ingest.extractionStatus === 'completed') completedCount += 1;
     if (ingest.degraded === true) ingestDegraded += 1;
-    if (ingestionTimedOut(run)) ingestTimeout += 1;
+    const elapsed = typeof ingest.wallMs === 'number' ? ingest.wallMs : null;
+    const warningTimeout = ingestionTimedOut(run);
+    const overBudget = elapsed !== null && elapsed > localTimeoutMs;
+    if (warningTimeout) ingestWarningTimeout += 1;
+    if (overBudget) ingestOverBudget += 1;
+    if (warningTimeout || overBudget) ingestTimeout += 1;
 
     if (context.status !== 200) contextHttpFailed += 1;
     if (context.degraded === true) contextDegraded += 1;
@@ -147,6 +154,8 @@ export function evaluateRuns(runs, { contextDeadlineMs = 1500 } = {}) {
       completedCount,
       degradedCount: ingestDegraded,
       timeoutCount: ingestTimeout,
+      warningTimeoutCount: ingestWarningTimeout,
+      overBudgetCount: ingestOverBudget,
       httpFailureCount: ingestHttpFailed,
       ...latencySummary(ingestLatencies),
     },

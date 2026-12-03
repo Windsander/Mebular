@@ -15,6 +15,7 @@
 // No product file, default config, schema, sync, timeout or prompt is changed.
 // Model files never enter the repository or committed evidence.
 
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -43,10 +44,7 @@ const fixturePath = join(
   'fixtures',
   'memoryarena-2507.7811.json',
 );
-const evidenceRoot = join(repoRoot, 'docs', 'quality', '0.3.8.1-memoryarena');
-const evidenceJsonPath = join(evidenceRoot, 'model-ladder.json');
-const evidenceMdPath = join(evidenceRoot, 'model-ladder.md');
-const evidenceDir = join(evidenceRoot, 'model-ladder');
+const DEFAULT_EVIDENCE_ROOT = join(repoRoot, 'docs', 'quality', '0.3.8.1-memoryarena');
 
 const PRODUCTION_HOME = join(homedir(), '.mebular');
 const PRODUCTION_STORE = join(PRODUCTION_HOME, 'store.jsonl');
@@ -98,6 +96,57 @@ async function sha256File(path) {
   return hash.digest('hex');
 }
 
+function execFileText(file, args, timeoutMs = 3_000) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(file, args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 }, (error, stdout) => {
+      if (error) rejectPromise(error);
+      else resolvePromise(String(stdout ?? ''));
+    });
+  });
+}
+
+/** Read the real llama-server process command line and parse its --threads. */
+async function probeEngineThreads(pid) {
+  if (typeof pid !== 'number' || pid <= 0) return null;
+  try {
+    const command = await execFileText('ps', ['-p', String(pid), '-o', 'command=']);
+    const match = /--threads\s+(\d+)/.exec(command);
+    return match ? Number(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function engineSnapshot(runtime, packId) {
+  const result = await runtime.request(`/models/${encodeURIComponent(packId)}/status`, { method: 'GET' });
+  const data = result.data ?? result.body ?? {};
+  const engine = data.engine ?? {};
+  return {
+    state: engine.state ?? null,
+    pid: typeof engine.pid === 'number' ? engine.pid : null,
+    threads: await probeEngineThreads(engine.pid),
+  };
+}
+
+async function restartEngine(runtime, packId, log) {
+  log('    restarting llama-server to clear prompt cache ...');
+  const stopped = await runtime.request(`/models/${encodeURIComponent(packId)}/stop`, { method: 'POST' });
+  const started = await runtime.request(`/models/${encodeURIComponent(packId)}/start`, { method: 'POST' });
+  const data = started.data ?? started.body ?? {};
+  const engine = data.engine ?? {};
+  return {
+    stopStatus: stopped.status,
+    startStatus: started.status,
+    started: data.started === true,
+    warnings: Array.isArray(data.warnings) ? data.warnings : [],
+    engine: {
+      state: engine.state ?? null,
+      pid: typeof engine.pid === 'number' ? engine.pid : null,
+      threads: await probeEngineThreads(engine.pid),
+    },
+  };
+}
+
 async function statSnapshot(path) {
   try {
     const info = await stat(path);
@@ -144,7 +193,7 @@ async function prepareCache(cacheRoot) {
   return modelsDir;
 }
 
-async function prepareHome({ runRoot, modelsCacheDir }) {
+async function prepareHome({ runRoot, modelsCacheDir, threads }) {
   const home = join(runRoot, 'mebular-home');
   const dataDir = join(home, 'memory-runtime');
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
@@ -152,10 +201,41 @@ async function prepareHome({ runRoot, modelsCacheDir }) {
   if (!existsSync(link)) {
     await symlink(modelsCacheDir, link, 'dir');
   }
+  // The sidecar reads <home>/memory-runtime/config.json, not the MCP
+  // <home>/config.json. Write model.local.threads here so --threads is a real
+  // benchmark-only sidecar setting instead of an unused MCP field.
+  await writeFile(
+    join(dataDir, 'config.json'),
+    `${JSON.stringify({ model: { source: 'heuristic', local: { threads: threads ?? 4 } } }, null, 2)}\n`,
+    { encoding: 'utf8', mode: 0o600 },
+  );
   return { home, dataDir };
 }
 
-async function copyPackFromProduction({ packId, manifest, modelsCacheDir, log }) {
+function manifestWithThreads(manifest, threads) {
+  if (!threads) return manifest;
+  return {
+    ...manifest,
+    runtime: {
+      ...(manifest.runtime ?? {}),
+      threads,
+    },
+  };
+}
+
+async function patchInstalledManifestThreads({ modelsCacheDir, packId, threads }) {
+  if (!threads) return null;
+  const manifestPath = join(modelsCacheDir, packId, 'manifest.json');
+  const raw = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const next = manifestWithThreads(raw, threads);
+  await writeFile(manifestPath, `${JSON.stringify(next, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  return { manifestThreads: threads };
+}
+
+async function copyPackFromProduction({ packId, manifest, modelsCacheDir, threads, log }) {
   const sourceDir = join(PRODUCTION_MODELS, packId);
   const file = manifest.files.find((entry) => entry.path.toLowerCase().endsWith('.gguf'))
     ?? manifest.files[0];
@@ -184,7 +264,7 @@ async function copyPackFromProduction({ packId, manifest, modelsCacheDir, log })
     if (existingSha === file.sha256) {
       await writeFile(
         join(targetDir, 'manifest.json'),
-        `${JSON.stringify(manifest, null, 2)}\n`,
+        `${JSON.stringify(manifestWithThreads(manifest, threads), null, 2)}\n`,
         { encoding: 'utf8', mode: 0o600 },
       );
       return {
@@ -207,7 +287,7 @@ async function copyPackFromProduction({ packId, manifest, modelsCacheDir, log })
   }
   await writeFile(
     join(targetDir, 'manifest.json'),
-    `${JSON.stringify(manifest, null, 2)}\n`,
+    `${JSON.stringify(manifestWithThreads(manifest, threads), null, 2)}\n`,
     { encoding: 'utf8', mode: 0o600 },
   );
   return {
@@ -222,16 +302,19 @@ async function copyPackFromProduction({ packId, manifest, modelsCacheDir, log })
   };
 }
 
-async function installPackViaSidecar({ runtime, packId, log }) {
+async function installPackViaSidecar({ runtime, packId, threads, modelsCacheDir, log }) {
   const cached = await runtime.request(`/models/${encodeURIComponent(packId)}/status`, { method: 'GET' });
   if (cached.status === 200 && (cached.data ?? cached.body)?.state === 'installed') {
     log(`  ${packId} already present in temporary cache`);
+    const patched = await patchInstalledManifestThreads({ modelsCacheDir, packId, threads })
+      .catch(() => null);
     return {
       method: 'sidecar_cache',
       state: 'completed',
       cachedInTemp: true,
       installedBytes: (cached.data ?? cached.body)?.installedBytes ?? null,
       warnings: [],
+      ...(patched ?? {}),
     };
   }
   log(`  requesting sidecar install for ${packId} ...`);
@@ -277,6 +360,9 @@ async function installPackViaSidecar({ runtime, packId, log }) {
     const poll = await runtime.request(`/installs/${encodeURIComponent(jobId)}`, { method: 'GET' });
     if (poll.status === 200) job = poll.data ?? poll.body ?? job;
   }
+  const patched = job.state === 'completed'
+    ? await patchInstalledManifestThreads({ modelsCacheDir, packId, threads }).catch(() => null)
+    : null;
   return {
     method: 'sidecar_install',
     jobId,
@@ -285,6 +371,7 @@ async function installPackViaSidecar({ runtime, packId, log }) {
     totalBytes: job.totalBytes ?? 0,
     errorCode: job.error?.code ?? null,
     warnings: Array.isArray(job.warnings) ? job.warnings : [],
+    ...(patched ?? {}),
   };
 }
 
@@ -357,7 +444,16 @@ function contextRecord(result, wallMs) {
   };
 }
 
-async function runIterations({ runtime, packId, userId, fixture }) {
+async function runIterations({
+  runtime,
+  packId,
+  userId,
+  fixture,
+  runCount,
+  warmCount,
+  coldEachRun,
+  log,
+}) {
   const iterations = fixture.subtasks;
   // The dataset stores one shared paper background at subtask 0 and leaves
   // later per-task backgrounds empty. Reuse the shared background for every
@@ -366,9 +462,15 @@ async function runIterations({ runtime, packId, userId, fixture }) {
     ?? '';
   if (sharedBackground.length === 0) throw new Error('fixture has no shared background');
   const runs = [];
-  for (let index = 0; index < iterations.length; index += 1) {
-    const subtask = iterations[index];
-    const suffix = `${packId}-${subtask.index}-${Date.now().toString(36)}`;
+  let coldIndex = 0;
+
+  async function execute(phase, sampleIndex, subtask) {
+    let restart = null;
+    if (phase === 'cold' && coldEachRun && coldIndex > 0) {
+      restart = await restartEngine(runtime, packId, log);
+    }
+    const engineBefore = await engineSnapshot(runtime, packId).catch(() => null);
+    const suffix = `${packId}-${phase}-${sampleIndex}-${Date.now().toString(36)}`;
     const ingestStartedAt = performance.now();
     let ingest;
     try {
@@ -424,10 +526,30 @@ async function runIterations({ runtime, packId, userId, fixture }) {
         interventionMeta: null,
       };
     }
-    runs.push({ subtaskIndex: subtask.index, ingest, context });
-    console.log(`    run ${index + 1}/${iterations.length}: ingest ${ingest.extractor ?? 'error'} `
+    const engineAfter = await engineSnapshot(runtime, packId).catch(() => null);
+    runs.push({
+      phase,
+      coldStart: phase === 'cold',
+      sampleIndex,
+      subtaskIndex: subtask.index,
+      restart,
+      engineBefore,
+      engineAfter,
+      ingest,
+      context,
+    });
+    if (phase === 'cold') coldIndex += 1;
+    console.log(`    ${phase} ${sampleIndex + 1}: ingest ${ingest.extractor ?? 'error'} `
       + `${ingest.wallMs}ms records=${ingest.recordCount}; context ${context.timingTotalMs ?? context.wallMs}ms `
-      + `blocks=${context.blocks} degraded=${context.degraded}`);
+      + `blocks=${context.blocks} degraded=${context.degraded}`
+      + `${engineAfter?.threads ? ` engineThreads=${engineAfter.threads}` : ''}`);
+  }
+
+  for (let index = 0; index < runCount; index += 1) {
+    await execute('cold', index, iterations[index % iterations.length]);
+  }
+  for (let index = 0; index < warmCount; index += 1) {
+    await execute('warm', index, iterations[index % iterations.length]);
   }
   return runs;
 }
@@ -530,8 +652,8 @@ function renderMarkdown(report) {
   lines.push('');
   lines.push('## 3. 模型阶梯');
   lines.push('');
-  lines.push('| 模型 | 安装 | 激活 | local 抽取 | ingest p50 / p95 / max | context p50 / p95 / max | blocks / silent | 判定 |');
-  lines.push('|---|---|---|---|---|---|---|---|');
+  lines.push('| 模型 | threads | 安装 | 激活 | local 抽取 | cold ingest p50 / p95 / max | context p50 / p95 / max | blocks / silent | 判定 |');
+  lines.push('|---|---|---|---|---|---|---|---|---|');
   for (const model of models) {
     const evaluation = model.evaluation ?? {};
     const ingest = evaluation.ingest ?? {};
@@ -547,22 +669,19 @@ function renderMarkdown(report) {
       : evaluation.passed
         ? '**pass**'
         : `fail${evaluation.reasons?.length ? ` (${evaluation.reasons.join(', ')})` : ''}`;
-    lines.push(`| \`${model.packId}\` | ${model.install?.method ?? 'n/a'} | `
+    lines.push(`| \`${model.packId}\` | ${model.threads ?? 'n/a'} | ${model.install?.method ?? 'n/a'} | `
       + `${model.activation?.activated === true ? 'yes' : 'no'} | ${local} | `
       + `${fmtMs(ingest.p50Ms)} / ${fmtMs(ingest.p95Ms)} / ${fmtMs(ingest.maxMs)} | `
       + `${fmtMs(context.p50Ms)} / ${fmtMs(context.p95Ms)} / ${fmtMs(context.maxMs)} | `
       + `${blocks} | ${verdict} |`);
   }
   lines.push('');
-  lines.push('> p50/p95 使用 nearest-rank；样本为同一 fixed task 的 3 次真实 ingest/context，'
-    + '不是 benchmark 分布。context 的 `silent`（0 blocks）是合法结果，只表示检索未命中。');
-  const cachedModel = models.find((model) => (model.evaluation?.ingest?.timeoutCount ?? 0) > 0
-    && (model.evaluation?.ingest?.localCount ?? 0) > 0);
-  if (cachedModel) {
-    lines.push('>');
-    lines.push(`> 注意：\`${cachedModel.packId}\` 的 p50 混合了首次冷启动超时（约 60s，30s×2 retry）`
-      + '与随后命中 llama-server prompt cache 的约 1s 调用；不要把 1s 当作冷启动抽取延迟。');
-  }
+  lines.push('> p50/p95 使用 nearest-rank；cold 样本是每次重启 llama-server 后的真实冷启动，'
+    + 'warm 样本是紧接着的 prompt-cache 命中，两者分开统计。context 的 `silent`（0 blocks）'
+    + '是合法结果，只表示检索未命中。');
+  lines.push('>');
+  lines.push(`> coldEachRun=${report.budgets.coldEachRun}；每个模型 cold ${report.budgets.runsPerModel} 次、`
+    + `warm ${report.budgets.warmRunsPerModel} 次。`);
   lines.push('');
   lines.push('## 4. 每个模型的真实结果');
   lines.push('');
@@ -581,10 +700,16 @@ function renderMarkdown(report) {
       + `warnings=${model.activation?.warnings?.length ? model.activation.warnings.join(', ') : 'none'}。`);
     const ingest = model.evaluation?.ingest ?? {};
     const context = model.evaluation?.context ?? {};
-    lines.push(`- ingest：local ${ingest.localCount ?? 0}/${model.evaluation?.totalRuns ?? 0}，`
+    lines.push(`- cold ingest：local ${ingest.localCount ?? 0}/${model.evaluation?.totalRuns ?? 0}，`
       + `completed ${ingest.completedCount ?? 0}，degraded ${ingest.degradedCount ?? 0}，`
       + `timeout ${ingest.timeoutCount ?? 0}，p50 ${fmtMs(ingest.p50Ms)}，p95 ${fmtMs(ingest.p95Ms)}，`
       + `max ${fmtMs(ingest.maxMs)}。`);
+    if (model.warmEvaluation) {
+      const warm = model.warmEvaluation.ingest ?? {};
+      lines.push(`- warm ingest：local ${warm.localCount ?? 0}/${model.warmEvaluation.totalRuns ?? 0}，`
+        + `degraded ${warm.degradedCount ?? 0}，timeout ${warm.timeoutCount ?? 0}，`
+        + `p50 ${fmtMs(warm.p50Ms)}，p95 ${fmtMs(warm.p95Ms)}，max ${fmtMs(warm.maxMs)}。`);
+    }
     lines.push(`- /context：responsive ${context.okCount ?? 0}/${model.evaluation?.totalRuns ?? 0}，`
       + `blocks ${context.blockCount ?? 0}，silent ${context.silentCount ?? 0}，`
       + `degraded ${context.degradedCount ?? 0}，deadline ${context.deadlineExceededCount ?? 0}，`
@@ -656,13 +781,22 @@ async function main() {
     ? requestedThreads
     : null;
   const runCount = Math.max(1, Number(argValue(argv, '--runs') ?? '') || 3);
+  const coldEachRun = hasFlag(argv, '--cold-each-run');
+  const warmCount = Math.max(0, Number(argValue(argv, '--warm-runs') ?? '')
+    || (coldEachRun ? 2 : 0));
+  const evidenceRoot = argValue(argv, '--evidence-dir')
+    ? resolve(argValue(argv, '--evidence-dir'))
+    : DEFAULT_EVIDENCE_ROOT;
+  const evidenceJsonPath = join(evidenceRoot, 'model-ladder.json');
+  const evidenceMdPath = join(evidenceRoot, 'model-ladder.md');
+  const evidenceDir = join(evidenceRoot, 'model-ladder');
 
   const cacheRoot = explicitCache
     ? resolve(explicitCache)
     : await mkdtemp(join(tmpdir(), 'mebular-model-ladder-cache-'));
   const modelsCacheDir = await prepareCache(cacheRoot);
   const runRoot = await mkdtemp(join(tmpdir(), 'mebular-model-ladder-run-'));
-  const { home } = await prepareHome({ runRoot, modelsCacheDir });
+  const { home } = await prepareHome({ runRoot, modelsCacheDir, threads });
 
   const fixture = JSON.parse(await readFile(fixturePath, 'utf8'));
   if (!Array.isArray(fixture.subtasks) || fixture.subtasks.length === 0) {
@@ -756,12 +890,15 @@ async function main() {
             packId: entry.packId,
             manifest,
             modelsCacheDir,
+            threads,
             log: console.log,
           });
         } else {
           model.install = await installPackViaSidecar({
             runtime,
             packId: entry.packId,
+            threads,
+            modelsCacheDir,
             log: console.log,
           });
         }
@@ -785,6 +922,10 @@ async function main() {
         model.activation = await activatePack({ runtime, packId: entry.packId, log: console.log });
         model.statusAfterActivation = await readSidecarStatus(runtime).catch(() => null);
         model.configAfterActivation = await readTempConfig(runtime).catch(() => null);
+        model.threads = model.configAfterActivation?.modelThreads ?? threads ?? null;
+        model.manifestThreads = model.install?.manifestThreads ?? threads ?? null;
+        model.engineThreadsAfterActivation = await probeEngineThreads(model.activation?.engine?.pid)
+          .catch(() => null);
         if (model.activation.activated !== true) {
           model.evaluation = evaluateRuns([], { contextDeadlineMs: DEFAULT_CONTEXT_DEADLINE_MS });
           model.runs = [];
@@ -794,15 +935,28 @@ async function main() {
             runtime,
             packId: entry.packId,
             userId,
-            fixture: {
-              ...fixture,
-              subtasks: fixture.subtasks.slice(0, runCount),
-            },
+            fixture,
+            runCount,
+            warmCount,
+            coldEachRun,
+            log: console.log,
           });
-          model.evaluation = evaluateRuns(model.runs, {
+          const coldRuns = model.runs.filter((run) => run.phase === 'cold');
+          const warmRuns = model.runs.filter((run) => run.phase === 'warm');
+          model.evaluation = evaluateRuns(coldRuns, {
             contextDeadlineMs: model.configAfterActivation?.contextDeadlineMs
               ?? DEFAULT_CONTEXT_DEADLINE_MS,
           });
+          model.warmEvaluation = warmRuns.length > 0
+            ? evaluateRuns(warmRuns, {
+              contextDeadlineMs: model.configAfterActivation?.contextDeadlineMs
+                ?? DEFAULT_CONTEXT_DEADLINE_MS,
+            })
+            : null;
+          model.coldRuns = coldRuns.length;
+          model.warmRuns = warmRuns.length;
+          model.engineThreads = model.runs.find((run) => run.engineAfter?.threads)?.engineAfter.threads
+            ?? null;
           model.statusAfterRuns = await readSidecarStatus(runtime).catch(() => null);
         }
       }
@@ -863,7 +1017,7 @@ async function main() {
     contextDeadlineTriggered: models.some(
       (model) => (model.evaluation?.context?.deadlineExceededCount ?? 0) > 0,
     ),
-    heuristicFallback: models.some((model) => model.runs.some(
+    heuristicFallback: models.some((model) => (model.runs ?? []).some(
       (run) => run.ingest.extractor === 'heuristic',
     )),
   };
@@ -889,6 +1043,7 @@ async function main() {
       loadAverageEnd: loadavg(),
       cpuContention: reportLoadStart[0] > cpus().length,
       threads: tempConfig.modelThreads,
+      engineThreads: models.find((model) => model.engineThreads)?.engineThreads ?? null,
     },
     task: {
       fixture: 'bench/memoryarena/fixtures/memoryarena-2507.7811.json',
@@ -910,7 +1065,10 @@ async function main() {
       contextDeadlineMs: tempConfig.contextDeadlineMs ?? DEFAULT_CONTEXT_DEADLINE_MS,
       engine: 'llama.cpp b12017 (sidecar-managed)',
       threads: tempConfig.modelThreads,
+      engineThreads: models.find((model) => model.engineThreads)?.engineThreads ?? null,
       runsPerModel: runCount,
+      warmRunsPerModel: warmCount,
+      coldEachRun,
       productTimeoutsModified: false,
     },
     isolation: {

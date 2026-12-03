@@ -102,6 +102,19 @@ describe('model-ladder verdicts', () => {
     expect(evaluation.reasons).toContain('ingest_degraded');
   });
 
+  it('treats a wall time over the local budget as a timeout even without a warning', () => {
+    const evaluation = evaluateRuns([
+      run({ ingest: { wallMs: 60_000, extractor: 'local', degraded: false, warnings: [], recordCount: 1 } }),
+      run(),
+      run(),
+    ], { localTimeoutMs: 30_000 });
+    expect(evaluation.passed).toBe(false);
+    expect(evaluation.ingest.timeoutCount).toBe(1);
+    expect(evaluation.ingest.warningTimeoutCount).toBe(0);
+    expect(evaluation.ingest.overBudgetCount).toBe(1);
+    expect(evaluation.reasons).toContain('local_inference_timeout');
+  });
+
   it('fails when the context deadline is exceeded', () => {
     const evaluation = evaluateRuns(
       [run({ context: { timingTotalMs: 1600, degraded: true, warnings: ['context_deadline_exceeded'] } })],

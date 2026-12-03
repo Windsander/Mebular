@@ -53,10 +53,31 @@ unchanged; no desktop pop-ups, no cross-device policy sync and no visible proact
 reminder UI in 0.3.7. Full design and limits (design file keeps its historical name):
 [Intervention Policy](https://github.com/Windsander/Mebular/blob/main/docs/design/0.4.0-intervention-policy.md).
 
-## Now — v0.4.0 verification
+## v0.3.8 — Retrieval quality and MemoryArena evidence (release candidate)
 
-The current stabilization focus after v0.3.7. Priorities can move in response to reproducible reports and first-run feedback; v0.4.0 is not yet released.
+0.3.8 is a prepared release candidate, not tagged or published; v0.3.7 remains the latest
+published release. The line hardens the read path and adds benchmark plumbing:
 
+- **P0 read path** — lexical-first field-weighted candidates, RRF fusion across lexical /
+  vector / graph ranks, deterministic ties, and failure-open degradation when one signal
+  fails.
+- **P1 graph awareness** — bounded one-hop entity expansion over a relation whitelist,
+  `asOf` current-fact filtering, and per-result `provenance`.
+- **MemoryArena adapter and internal MiMo scope** — a real-runtime adapter for the official
+  three-endpoint contract, with `official` / `internal` scopes that cannot be mislabeled.
+- **Bounded official-path evidence** — 1 paper / 3 subtasks on an internal MiMo Flash agent
+  and judge; official `eval.py` SR/PS `0.0` with `scope: internal` / `official: false`.
+  That 0.0 is **not** a Mebular memory-quality score, no baseline was run, and the full
+  20-paper / 701-task / 4,850-subtask run is the 0.3.9 target.
+
+## Now — v0.3.9 and v0.4.0 verification
+
+The current stabilization focus after the 0.3.8 candidate. Priorities can move in response
+to reproducible reports and first-run feedback; v0.3.9 and v0.4.0 are not yet released.
+
+- **Full MemoryArena and first-tier work (0.3.9)** — run the full 20-paper / 701-task /
+  4,850-subtask Phys benchmark, wire the official judge and `bm25`/`none` baselines, and
+  pursue first-tier results without borrowing internal numbers.
 - **Data lifecycle and privacy** — keep staging, settled details, host copies, retention and deletion boundaries explicit. Tracking: [#329](https://github.com/Windsander/Mebular/issues/329).
 - **Lifecycle and recovery** — validate managed/attached/manual sidecars, offline queues, Compact/Checkpoint/SelfRecord and host fail-open behavior. Tracking: [#266](https://github.com/Windsander/Mebular/issues/266).
 - **Evidence at real scale** — maintain the 1k/2k/10k audit, real-model canary, host E2E and upgrade/rollback evidence as release gates. Tracking: [#330](https://github.com/Windsander/Mebular/issues/330).

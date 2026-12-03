@@ -10,6 +10,18 @@ The release operations for this repository live under `docs/operations/`:
 - [Changelog](CHANGELOG.md) — release notes; the `## [vX.Y.Z]` section is the source of the
   GitHub Release body.
 
+The current **prepared release candidate** is **v0.3.8** on `release/v0.3.8`: the eight
+npm packages are at `0.3.8` and the version sources agree, but this candidate is **not
+tagged, published or pushed**. Latest **published** remains **v0.3.7**. The 0.3.8 line
+contains lexical-first retrieval / RRF / failure-open (P0), graph-aware one-hop retrieval
+with `asOf` and provenance (P1), the MemoryArena adapter, the internal MiMo scope and a
+bounded run through the official MemoryArena scoring path. That run is **internal**
+(`official: false`) on 1 paper / 3 subtasks; its SR/PS of `0.0` is **not** a Mebular
+memory-quality score, no baseline was run, and the full 20-paper / 701-task / 4,850-subtask
+Phys run is the **0.3.9** target. See the
+[0.3.8 release candidate record](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)
+and [MemoryArena evidence](docs/quality/0.3.8-memoryarena/README.md).
+
 The current **published** release line is **v0.3.7**: a single-version umbrella with eight
 npm packages at `0.3.7` (`core`, `service`, `skill`, `mcp`, `fleet`, `memory-runtime`,
 `opencode-plugin`, `dsh-plugin`), and unsigned desktop installers for macOS, Windows and

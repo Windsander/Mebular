@@ -127,7 +127,7 @@ export function isOfficialEvidenceDir(directory) {
 export function sanitizedBaseEnv(env = process.env) {
   const output = {};
   for (const [key, value] of Object.entries(env)) {
-    if (key.endsWith('_API_KEY') || key === 'OPENAI_API_KEY') continue;
+    if (key.endsWith('_API_KEY') || key === 'OPENAI_API_KEY' || key === 'UNIGATE_CLIENT_KEY') continue;
     output[key] = value;
   }
   return output;

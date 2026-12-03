@@ -185,21 +185,21 @@ Runnable examples: [`examples/quickstart`](examples/quickstart/index.mjs) writes
 
 </details>
 
-**Release status.** v0.3.8 is the prepared release candidate (`release/v0.3.8`); it is
-not tagged or published yet, and v0.3.7 remains the latest published release. The
-candidate adds lexical-first retrieval with RRF and failure-open reads, graph-aware
-one-hop recall with `asOf` and provenance, a MemoryArena adapter, and an internal MiMo
-run through the official MemoryArena scoring path. That run is one paper / three
-subtasks, `scope: internal`, `official: false`, with SR/PS `0.0`. The 0.0 is **not** a
-Mebular memory-quality score or a memory benefit: no official judge was available, no
-baseline was implemented, and the full 20-paper / 701-task / 4,850-subtask run is the
-0.3.9 target. See the [0.3.8 release candidate record](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)
+**Release status.** v0.3.8 is the release being prepared on `release-prep/v0.3.8`;
+v0.3.7 remains the latest published release until the packaging dry-run and release
+workflow complete. The release adds lexical-first retrieval with RRF and failure-open
+reads, graph-aware one-hop recall with `asOf` and provenance, a MemoryArena adapter, and
+an internal MiMo run through the official MemoryArena scoring path. That run is one paper
+/ three subtasks, `scope: internal`, `official: false`, with SR/PS `0.0`. The 0.0 is
+**not** a Mebular memory-quality score or a memory benefit: no official judge was
+available, no baseline was implemented, and the full 20-paper / 701-task / 4,850-subtask
+run is the 0.3.9 target. See the [0.3.8 release record](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)
 and [MemoryArena evidence](docs/quality/0.3.8-memoryarena/README.md). v0.3.7 remains the
 latest published release (tag `v0.3.7`, GitHub Release and npm `latest`) with its Memory
 Intervention Policy and the documented **7/20** host matrix — not a 20/20 claim.
 
 <div align="center">
 
-v0.3.8 · release candidate · MIT · © 2026 Sobert Li
+v0.3.8 · release preparation · MIT · © 2026 Sobert Li
 
 </div>

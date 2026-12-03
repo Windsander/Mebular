@@ -5,7 +5,7 @@ Adapter: `bench/memoryarena/`.
 
 ## Status at a glance
 
-The 0.3.8 release candidate ships a **bounded, internal** MemoryArena Phys run through
+The 0.3.8 release preparation covers a **bounded, internal** MemoryArena Phys run through
 the **official scoring path**. It is **not** an official MemoryArena score and **not** a
 Mebular memory-quality score:
 
@@ -36,7 +36,7 @@ Primary evidence links:
 - [`subset-eval/provenance.json`](internal-mimo/subset-eval/provenance.json) — Mebular
   commit, official repo commit, dataset revision, request timeout/retries and
   reasoning-effort labels
-- [`0.3.8-release-readiness.md`](0.3.8-release-readiness.md) — release-candidate record,
+- [`0.3.8-release-readiness.md`](0.3.8-release-readiness.md) — release record,
   checks, blockers and the #371 follow-ups
 
 The rest of this document describes the adapter, scopes, runs and their limits.

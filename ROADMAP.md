@@ -53,10 +53,11 @@ unchanged; no desktop pop-ups, no cross-device policy sync and no visible proact
 reminder UI in 0.3.7. Full design and limits (design file keeps its historical name):
 [Intervention Policy](https://github.com/Windsander/Mebular/blob/main/docs/design/0.4.0-intervention-policy.md).
 
-## v0.3.8 — Retrieval quality and MemoryArena evidence (release candidate)
+## v0.3.8 — Retrieval quality and MemoryArena evidence (release preparation)
 
-0.3.8 is a prepared release candidate, not tagged or published; v0.3.7 remains the latest
-published release. The line hardens the read path and adds benchmark plumbing:
+0.3.8 is being prepared on `release-prep/v0.3.8`; until the packaging dry-run and release
+workflow complete, v0.3.7 remains the latest published release. The line hardens the read
+path and adds benchmark plumbing:
 
 - **P0 read path** — lexical-first field-weighted candidates, RRF fusion across lexical /
   vector / graph ranks, deterministic ties, and failure-open degradation when one signal
@@ -72,7 +73,7 @@ published release. The line hardens the read path and adds benchmark plumbing:
 
 ## Now — v0.3.9 and v0.4.0 verification
 
-The current stabilization focus after the 0.3.8 candidate. Priorities can move in response
+The current stabilization focus after the 0.3.8 release preparation. Priorities can move in response
 to reproducible reports and first-run feedback; v0.3.9 and v0.4.0 are not yet released.
 
 - **Full MemoryArena and first-tier work (0.3.9)** — run the full 20-paper / 701-task /

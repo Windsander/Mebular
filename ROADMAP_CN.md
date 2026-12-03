@@ -47,10 +47,31 @@
 弹窗、不做跨设备策略同步，也不做可见的主动提醒 UI。完整设计与限制见
 [介入策略](https://github.com/Windsander/Mebular/blob/main/docs/design/0.4.0-intervention-policy.md)（设计文件沿用历史命名）。
 
-## 当前 — v0.4.0 验证
+## v0.3.8 — 检索质量与 MemoryArena 证据（发布准备）
 
-现阶段的稳定化重点，起点为 v0.3.7；v0.4.0 尚未发布。优先级会根据可复现报告和首次运行反馈调整。
+0.3.8 正在 `release-prep/v0.3.8` 准备发布；在打包 dry-run 与正式发布 workflow 完成前，
+v0.3.7 仍是最新已发布版本。这条线
+硬化读路径，并补齐基准测试基础设施：
 
+- **P0 读路径** —— 词法优先的字段加权候选、跨词法 / 向量 / 图的 RRF 融合、确定性
+  tie-break，以及单路失败时 failure-open 降级。
+- **P1 图感知** —— 在白名单关系上做有界一跳实体扩展、`asOf` 当前事实过滤，以及
+  每条结果的 `provenance`。
+- **MemoryArena adapter 与内部 MiMo scope** —— 面向官方三端点的真实 runtime adapter，
+  `official` / `internal` scope 不可被错误标注。
+- **有界官方路径证据** —— 1 篇 paper / 3 个 subtask，agent 与 judge 均为内部 MiMo
+  Flash；官方 `eval.py` 给出 SR/PS `0.0`，`scope: internal` / `official: false`。
+  这个 0.0 **不是** Mebular 记忆质量分数，没有运行 baseline；完整的
+  20 篇 / 701 tasks / 4,850 subtasks 运行属于 0.3.9 目标。
+
+## 当前 — v0.3.9 与 v0.4.0 验证
+
+现阶段的稳定化重点，起点为 0.3.8 发布准备；v0.3.9 与 v0.4.0 均未发布。优先级会根据可复现
+报告和首次运行反馈调整。
+
+- **完整 MemoryArena 与 first-tier 工作（0.3.9）** —— 跑完整的 20 篇 / 701 tasks /
+  4,850 subtasks Phys 基准，接入官方 judge 与 `bm25`/`none` baseline，并在不借用内部
+  数字的前提下追求 first-tier 结果。
 - **数据生命周期与隐私** —— 让 staging、已沉降详情、宿主副本、保留和删除边界保持明确。跟踪：[#329](https://github.com/Windsander/Mebular/issues/329)。
 - **生命周期与恢复** —— 验证 managed/attached/manual sidecar、离线队列、Compact/Checkpoint/SelfRecord 和宿主 fail-open 行为。跟踪：[#266](https://github.com/Windsander/Mebular/issues/266)。
 - **真实规模证据** —— 把 1k/2k/10k 审计、真实模型 canary、宿主 E2E 和升级/回滚证据作为发布门禁。跟踪：[#330](https://github.com/Windsander/Mebular/issues/330)。

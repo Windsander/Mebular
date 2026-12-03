@@ -16,6 +16,86 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The GitHub Release body is extracted from this file: everything between the release's
 `## [vX.Y.Z]` heading and the next `## [` heading. Keep that section self-contained.
 
+## [v0.3.8] - 2026-12-03
+
+Retrieval quality and MemoryArena evidence. This release hardens the read path with
+lexical-first candidates, reciprocal rank fusion and failure-open behavior, then adds
+graph-aware one-hop retrieval with `asOf` and per-result provenance. It also adds an
+independent MemoryArena adapter, an explicit internal MiMo scope, and a bounded subset
+run through the official MemoryArena scoring path.
+
+This is a retrieval/evidence release, **not** a MemoryArena score claim. The bounded run
+is one paper / three subtasks with an internal MiMo Flash agent and judge. The official
+`eval.py` produced **SR 0.0 / PS 0.0** with `scope: internal`, `official: false`. That 0.0
+is the internal judge's result on three answers in this subset. It is **not** a Mebular
+memory-quality score, evidence of a memory benefit, an official leaderboard result, or a
+baseline comparison. No official judge was available, the `bm25`/`none` baselines are not
+implemented, and the full 20-paper / 701-task / 4,850-subtask Phys run was not run. The
+full MemoryArena run and first-tier work are the **0.3.9** target.
+
+### Added
+
+- **Lexical-first retrieval (P0)** — deterministic field-weighted BM25F candidates with
+  NFKC normalization, Latin word/number/path tokens, Chinese bigram and trigram terms,
+  exact/quote/number/path intent boosts, clause-level negation, coverage gates and hard
+  candidate limits. Long queries no longer depend on one full-string substring match.
+- **RRF and failure-open** — reciprocal rank fusion combines lexical, vector and graph
+  rankings without comparing BM25 and cosine scores directly; ties break deterministically.
+  A failing lexical, vector or graph signal degrades to an honest empty path instead of
+  failing the whole query.
+- **Graph-aware one-hop retrieval (P1)** — facts expand to entities over an explicit
+  relation whitelist, with bounded seeds/entities/edges/candidates and ACL/namespace/type/
+  archived filtering after expansion. Truncation is surfaced instead of silently dropping
+  results.
+- **`asOf` and provenance** — `asOf` filters corrected facts to the state valid at that
+  time; each result can carry `provenance` (`lexical` / `vector` / `graph`, reasons and an
+  `expanded` marker) without a schema bump.
+- **MemoryArena adapter** — an independent Node adapter for the official MemoryArena
+  three-endpoint contract, backed by a real `mebular mcp` child process with an isolated
+  per-run home and run-scoped namespace. Network, sync and semantic indexing are disabled;
+  raw HTTP/MCP artifacts are recorded and no vector enters the event log.
+- **Internal MiMo scope** — `official` and `internal` scopes are explicit. Official scope
+  accepts only `MEMORYARENA_OFFICIAL_BASE_URL`; internal scope is labeled
+  `scope: internal` / `official: false` and cannot write into official evidence, including
+  through symlinks. Model keys are role-scoped and scrubbed from child processes.
+- **Official scoring path (bounded)** — a subset driver reuses the official dataset,
+  `run_math` task loop and `eval.py`, records paper/subtask ids, and copies
+  `all_results.json` verbatim. It never computes SR/PS and rejects `--scope official`
+  when no official judge is available.
+- **Also included** — bounded topic fallback for long recall queries, clearer legacy trace
+  labels and daemon status, and unsupported OpenCode hosts marked as automatic memory
+  unavailable.
+
+### Changed
+
+- Release SSOT moved to `0.3.8` for the eight npm packages, root and desktop locks,
+  desktop `APP_VERSION`, MCP/sidecar/OpenCode version sources, and both Hermes
+  `plugin.yaml` files.
+- MemoryArena evidence now leads with its scope and 0.0 caliber, plus a provenance record
+  for the Mebular commit, dataset revision, request timeout/retries and reasoning effort.
+
+### Evidence
+
+- 1 paper `0000.0001`, 3 subtasks `[0, 1, 2]`, agent + judge `xiaomi/mimo-v2.6-flash`.
+- Official `eval.py`: SR `0.0`, PS `0.0`; `scope: internal`, `official: false`.
+- Mebular runtime `0.3.7` (HEAD `9fce095`; evidence committed in `efa8278`), official repo
+  `6cd9de14b71915e39ac742a20dc33785e14b6aab`, dataset revision
+  `da1a37c8b19280e18627ca01cf368195a5e1d92e`.
+- Request timeout 180 s / 2 retries (driver defaults); agent `reasoning_effort=none`,
+  judge unset (provider default).
+- Evidence: `docs/quality/0.3.8-memoryarena/` including the subset manifest, official
+  `all_results.json`, `result.jsonl`, provenance and the release record.
+
+### Known limitations
+
+- The 0.0 is **not** a Mebular memory-quality score or a memory benefit; it is an internal
+  judge result on three answers.
+- No official judge, no `bm25`/`none` baseline, and no full 20-paper / 701-task /
+  4,850-subtask Phys run.
+- Release packaging and npm visibility are produced by the repository publish workflow
+  after the packaging dry-run passes.
+- Desktop signing, notarization and auto-update are unchanged from 0.3.7.
+
 ## [v0.3.7] - 2026-11-28
 
 Memory Intervention Policy. This release ships the **complete implementation** that was

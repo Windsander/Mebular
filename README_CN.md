@@ -72,7 +72,7 @@
 <table width="100%">
   <thead>
     <tr>
-      <th align="left" width="30%">桌面 App · v0.3.7</th>
+      <th align="left" width="30%">桌面 App · v0.3.7（最新已发布）</th>
       <th align="left">下载与首次打开</th>
     </tr>
   </thead>
@@ -185,16 +185,20 @@ await mebular.initialize();
 
 </details>
 
-**发布状态。** v0.3.7 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm `latest`），
-包含记忆介入策略线的**完整实现**。真实 API provider 校验**延后**。发布后 host 证据已补到
-真实 OpenCode 与 Hermes host plan；DSH 有 host plan anti-repeat 消费；OpenChamber Desktop
-仍 blocked。当前矩阵为 **7/20**，不是 20/20 通过。外部格保持 `blocked_external`，绝不用
-fake/stub 补格。详见
-[0.4.0 发布后 host 状态](docs/quality/0.4.0-intervention/0.4.0-postrelease-host-status.md)和
-[0.3.7 发布记录](docs/quality/0.4.0-intervention/0.3.7-release-readiness.md)。
+**发布状态。** v0.3.8 正在 `release-prep/v0.3.8` 准备发布；在打包 dry-run 与正式
+发布 workflow 完成前，v0.3.7 仍是最新已发布版本。0.3.8 包含词法优先检索 + RRF +
+读路径 failure-open、图感知一跳召回（`asOf` 与 provenance）、MemoryArena adapter，
+以及一次走官方 MemoryArena 评分路径的内部 MiMo 运行。该运行是 1 篇 paper / 3 个
+subtask，`scope: internal`、`official: false`，SR/PS 为 `0.0`。这个 0.0 **不是**
+Mebular 记忆质量分数，也不代表记忆收益：没有可用的官方 judge、没有实现 baseline，
+完整的 20 篇 / 701 tasks / 4,850 subtasks 运行属于 0.3.9 目标。详见
+[0.3.8 发布记录](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)与
+[MemoryArena 证据](docs/quality/0.3.8-memoryarena/README.md)。v0.3.7 仍是最新已发布版本
+（tag `v0.3.7`、GitHub Release 与 npm `latest`），包含记忆介入策略与已记录的 **7/20**
+宿主矩阵，不是 20/20 通过。
 
 <div align="center">
 
-v0.3.7 · early · MIT · © 2026 Sobert Li
+v0.3.8 · 发布准备 · MIT · © 2026 Sobert Li
 
 </div>

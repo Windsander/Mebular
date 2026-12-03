@@ -255,7 +255,9 @@ node bench/memoryarena/scripts/subset-eval.mjs \
   --max-papers 1 \
   --max-subtasks 3 \
   --paper-timeout 1800 \
-  --timeout-ms 2400000
+  --timeout-ms 2400000 \
+  --request-timeout 180 \
+  --request-retries 2
 ```
 
 What it does and does not do:
@@ -270,13 +272,24 @@ What it does and does not do:
   evidence is the verbatim `all_results.json` produced by official `eval.py`;
 - records the exact subset (paper names/indices and subtask indices), the
   dataset config/split, the models, and `scope: "internal"` / `official: false`;
+  the committed evidence also carries a `provenance.json` with the Mebular and
+  official repo commits, dataset revision, request timeout/retries and
+  reasoning-effort labels;
 - is internal-only. `--scope official` is rejected because no official judge is
   available in this environment;
-- writes `subset-eval.json`, `subset-manifest.json`, the runnable
+- writes `subset-eval.json`, `subset-manifest.json`, the sanitized
   `phys_subset.json`, `subset-eval.log`, `env-server.log`, the official
   `results/<memory>/<paper>/result.jsonl`, and the official
   `results/<memory>/all_results.json` under
   `docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/`.
+
+The committed `phys_subset.json` is a sanitized **record**, not a directly
+runnable file: its adapter port and output paths belonged to that run. To
+reproduce, use `official/phys_mebular.example.json` with the command above,
+which rewrites the adapter URL and output paths. The committed
+`provenance.json` records the Mebular commit, official repo commit, dataset
+revision, request timeout/retries and reasoning-effort labels without touching
+the generated score files.
 
 ### MiMo compatibility patch
 
@@ -331,6 +344,8 @@ Artifacts:
 - `internal-mimo/subset-eval/subset-eval.json` — bounded internal subset status,
   subset ids, patch SHA, and the official score read from `all_results.json`
 - `internal-mimo/subset-eval/subset-manifest.json` — exact paper/subtask subset
+- `internal-mimo/subset-eval/provenance.json` — Mebular/official repo commits,
+  dataset revision, request timeout/retries and reasoning-effort labels
 - `internal-mimo/subset-eval/results/mebular/<paper>/result.jsonl` — official
   task-loop output (unmodified)
 - `internal-mimo/subset-eval/results/mebular/all_results.json` — official

@@ -5,7 +5,11 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEvidenceHygiene } from '../../bench/memoryarena/src/evidence.mjs';
+import {
+  assertEvidenceHygiene,
+  assertNoTokenEvidence,
+  sanitizeEvidenceValue,
+} from '../../bench/memoryarena/src/evidence.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..');
@@ -21,6 +25,26 @@ describe('MemoryArena evidence hygiene', () => {
   it('runtime-bridge evidence contains no local home or temporary absolute paths', async () => {
     const result = await assertEvidenceHygiene(bridgeEvidenceRoot);
     expect(result.files).toBeGreaterThan(0);
+  });
+
+  it('runtime-bridge evidence contains no tokens or bearer values', async () => {
+    const result = await assertNoTokenEvidence(bridgeEvidenceRoot);
+    expect(result.files).toBeGreaterThan(0);
+  });
+
+  it('sanitizes credential keys and token-like values generically', () => {
+    const sanitized = sanitizeEvidenceValue({
+      bindingToken: 'obt_abcdefgh',
+      tokenFile: '/tmp/host-token',
+      authorization: 'Bearer abcdefgh',
+      nested: { note: 'before obt_abcdefgh and Bearer abcdefgh after' },
+      tokenBudget: 500,
+    });
+    const text = JSON.stringify(sanitized);
+    expect(text).not.toMatch(/bindingToken|tokenFile|authorization|obt_|Bearer|host-token/i);
+    expect(sanitized.nested.note).toBe('before <redacted-token> and <redacted-token> after');
+    // Non-credential token metrics survive.
+    expect(sanitized.tokenBudget).toBe(500);
   });
 
   it('lists only artifacts that exist in the repository', async () => {

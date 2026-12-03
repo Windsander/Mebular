@@ -1,16 +1,16 @@
 {
-  "runId": "bridge-mx7j62j3",
+  "runId": "bridge-mx7jb81r",
   "transport": "mebular serve -> real memory-runtime sidecar",
   "serve": {
-    "pid": 10265,
+    "pid": 25421,
     "host": "127.0.0.1",
-    "port": 59331,
-    "url": "http://127.0.0.1:59331",
+    "port": 62234,
+    "url": "http://127.0.0.1:62234",
     "auth": "none"
   },
   "sidecar": {
-    "pid": 10592,
-    "parentPid": 10265,
+    "pid": 25439,
+    "parentPid": 25421,
     "host": "127.0.0.1",
     "port": 7342,
     "url": "http://127.0.0.1:7342/memory-runtime/v1",
@@ -32,8 +32,7 @@
         "heuristic",
         "host"
       ]
-    },
-    "tokenFile": "<temp-home>/memory-runtime/host-token"
+    }
   },
   "health": {
     "status": 200,

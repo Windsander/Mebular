@@ -3,9 +3,8 @@
 面向 `@mebular/*` npm 包与三平台桌面安装包的发布操作手册。核心约束：**分支名即版本号
 （SSOT）**、**先构建安装包再发 npm**、**幂等发布**、**按 ref 串行**。
 
-当前**准备中的发布版本**是 v0.3.8（`release-prep/v0.3.8`）：八个 npm 包与版本源均为
-`0.3.8`；打包 dry-run 通过后才创建 `release/v0.3.8` 并进入正式发布。最新**已发布**
-仍是 v0.3.7。0.3.8 包含
+当前**最新已发布版本**是 v0.3.8（tag `v0.3.8`）：八个 npm 包与版本源均为
+`0.3.8`，GitHub Release、安装包、Hermes 插件与 `SHA256SUMS.txt` 已发布。0.3.8 包含
 词法优先检索 / RRF / failure-open（P0）、带 `asOf` 与 provenance 的图感知一跳召回
 （P1）、MemoryArena adapter、内部 MiMo scope，以及一次走官方评分路径的有界运行。
 该运行是 **internal**（`official: false`）的 1 篇 / 3 个 subtask；SR/PS `0.0`
@@ -13,7 +12,7 @@
 subtasks 属于 0.3.9 目标。见
 [`0.3.8 release record`](../quality/0.3.8-memoryarena/0.3.8-release-readiness.md)。
 
-当前**已发布**版本线 v0.3.7（tag `v0.3.7`；GitHub Release 与 npm `latest`）。manifest、
+上一发布版本线 v0.3.7（tag `v0.3.7`）。manifest、
 lock 与版本源均为 `0.3.7`，包含原 0.4.0 设计的完整实现。真实 API provider 校验**延后**；
 发布后 host 证据为 OpenCode/Hermes host plan 通过、DSH anti-repeat 消费、Desktop blocked，
 当前矩阵 7/20，不是 20/20。见

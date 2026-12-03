@@ -5,8 +5,8 @@ Adapter: `bench/memoryarena/`.
 
 ## Status at a glance
 
-The 0.3.8 release preparation covers a **bounded, internal** MemoryArena Phys run through
-the **official scoring path**. It is **not** an official MemoryArena score and **not** a
+The 0.3.8 release covers a **bounded, internal** MemoryArena Phys run through the
+**official scoring path**. It is **not** an official MemoryArena score and **not** a
 Mebular memory-quality score:
 
 | Field | Value |

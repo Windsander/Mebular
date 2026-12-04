@@ -19,6 +19,7 @@ defaults, sidecar behavior, schemas, sync or the public MCP tools.
 | Local model / thread preflight | [`model-ladder.md`](./model-ladder.md), [`model-ladder.json`](./model-ladder.json) |
 | No-memory transport run | [`immersive-minimal/README.md`](./immersive-minimal/README.md) |
 | Host-episode immersive run | [`immersive-minimal-host/README.md`](./immersive-minimal-host/README.md) |
+| Latest-code / freeze guard | [`CI-GUARD.md`](./CI-GUARD.md) |
 
 ## Result
 

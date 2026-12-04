@@ -1,0 +1,85 @@
+name: MemoryArena smoke
+
+on:
+  pull_request:
+    paths:
+      - 'bench/memoryarena/**'
+      - 'tests/memoryarena/**'
+      - 'docs/quality/0.3.8.1-memoryarena/**'
+      - 'src/memory/**'
+      - 'packages/memory-runtime/**'
+      - 'packages/mcp/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/memoryarena-smoke.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'bench/memoryarena/**'
+      - 'tests/memoryarena/**'
+      - 'docs/quality/0.3.8.1-memoryarena/**'
+      - 'src/memory/**'
+      - 'packages/memory-runtime/**'
+      - 'packages/mcp/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/memoryarena-smoke.yml'
+  merge_group:
+  schedule:
+    # Nightly main compatibility probe; no full benchmark or external judge.
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memoryarena-smoke-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  memoryarena-smoke:
+    name: MemoryArena smoke (real runtime bridge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: MemoryArena tests
+        run: npm test -- --runInBand tests/memoryarena
+
+      - name: Real runtime bridge smoke
+        run: node bench/memoryarena/scripts/runtime-bridge-smoke.mjs
+
+      - name: Docs consistency
+        run: npm run check:docs
+
+      - name: Bench-only boundary guard
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'openchamber/memoryarena')
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "${{ github.base_ref }}" --depth=1
+          changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -E '^(src|packages|apps)/'; then
+            echo "::error::Bench-only MemoryArena branch modified product paths."
+            exit 1
+          fi
+          echo "Boundary guard passed: no product paths."

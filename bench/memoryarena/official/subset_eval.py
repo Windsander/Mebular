@@ -100,24 +100,105 @@ def _validate_manifest_contexts(
 ) -> None:
     if task_manifest is None:
         return
-    expected = {
-        (str(entry["paper_name"]), int(entry["subtask"])): (
-            entry["contextSource"], int(entry["backgroundIndex"])
+    primary = task_manifest["primary_valid"]
+    expected = [
+        (
+            int(entry["paper_index"]), str(entry["paper_name"]),
+            int(entry["subtask"]), entry["contextSource"],
+            int(entry["backgroundIndex"]),
         )
-        for entry in task_manifest["primary_valid"]
-    }
-    actual = {
-        (str(paper["paper_name"]), int(source["subtask"])): (
-            source["contextSource"], int(source["backgroundIndex"])
+        for entry in primary
+    ]
+    actual = [
+        (
+            int(paper["index"]), str(paper["paper_name"]),
+            int(source["subtask"]), source["contextSource"],
+            int(source["backgroundIndex"]),
         )
         for paper in planned
         for source in paper["contextSources"]
-    }
-    if actual != expected:
+    ]
+    expected_keys = [(entry[0], entry[2]) for entry in expected]
+    actual_keys = [(entry[0], entry[2]) for entry in actual]
+    if (
+        actual != expected
+        or len(actual) != len(primary)
+        or len(set(actual_keys)) != len(actual)
+        or set(actual_keys) != set(expected_keys)
+        or len(set(expected_keys)) != len(expected)
+    ):
         raise ValueError(
-            "official dataset context resolution does not match the "
-            "pre-registered manifest contextSource/backgroundIndex evidence"
+            "official dataset plan/context resolution does not exactly match "
+            "the 71 distinct pre-registered paper_index/paper_name/subtask rows"
         )
+
+
+def _configured_method_output_dir(cfg: Dict[str, Any], repo: str) -> str:
+    output_root = os.path.abspath(os.path.join(
+        repo, str(cfg["output"]["json_output_dir"])
+    ))
+    return os.path.join(
+        output_root, str(cfg["memory"]["memory_system_name"])
+    )
+
+
+def _clear_output_artifacts_at(output_dir: str) -> None:
+    """Remove every score/result that official eval could scan for this method."""
+    if not os.path.isdir(output_dir):
+        return
+    for root, directories, files in os.walk(output_dir, followlinks=False):
+        directories.sort()
+        for name in sorted(files):
+            if name == "all_results.json" or name.startswith("result.jsonl"):
+                os.remove(os.path.join(root, name))
+
+
+def _clear_configured_output_artifacts(cfg: Dict[str, Any], repo: str) -> None:
+    _clear_output_artifacts_at(_configured_method_output_dir(cfg, repo))
+
+
+def _write_early_failure_manifest(args: Any, failure: str) -> None:
+    if args.plan_only or not args.manifest:
+        return
+    finished_at = time.time()
+    _write_json(args.manifest, {
+        "driver": "bench/memoryarena/official/subset_eval.py",
+        "official": False,
+        "scope": "internal",
+        "status": "failed",
+        "failure": failure,
+        "releaseVersion": args.release_version,
+        "memoryArm": args.memory_arm,
+        "resultSetComplete": False,
+        "completedPapers": 0,
+        "memorizedSubtasks": 0,
+        "papers": [],
+        "evalSummaryPath": None,
+        "evalSummary": None,
+        "finishedAt": finished_at,
+    })
+
+
+def _early_failure(
+    args: Any,
+    cfg: Optional[Dict[str, Any]],
+    repo: str,
+    message: str,
+    code: int = 2,
+    output_dir: Optional[str] = None,
+) -> int:
+    failure = message
+    if not args.plan_only:
+        try:
+            if output_dir is not None:
+                _clear_output_artifacts_at(output_dir)
+            elif cfg is not None:
+                _clear_configured_output_artifacts(cfg, repo)
+        except OSError as error:
+            failure = f"{message}; output cleanup also failed: {error}"
+        _write_early_failure_manifest(args, failure)
+    print(message, file=sys.stderr)
+    return code
 
 
 def _fail_run(
@@ -185,21 +266,67 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--manifest", default=None, help="Write the subset/result manifest here")
     parser.add_argument("--plan-only", action="store_true", help="Print the planned subset and exit")
     args = parser.parse_args(argv)
+    repo = os.path.abspath(args.repo)
+    config_path = os.path.abspath(args.config)
+    if args.manifest:
+        output_manifest = os.path.abspath(args.manifest)
+        protected_inputs = [config_path]
+        if args.task_manifest:
+            protected_inputs.append(os.path.abspath(args.task_manifest))
+        if output_manifest in protected_inputs:
+            print("--manifest must not overwrite --config or --task-manifest", file=sys.stderr)
+            return 2
+    if not args.plan_only:
+        # Invalidate prior run evidence before any validation can return. Until
+        # the final write, an interrupted invocation is a failed run, never an
+        # old completed result.
+        if args.manifest and os.path.isfile(args.manifest):
+            try:
+                os.remove(args.manifest)
+            except OSError as error:
+                return _early_failure(
+                    args, None, repo, f"could not invalidate prior manifest: {error}"
+                )
+        _write_early_failure_manifest(args, "run initialized but did not complete")
+
+    cfg = None
+    try:
+        with open(config_path, "r", encoding="utf-8") as handle:
+            cfg = json.load(handle)
+    except (OSError, ValueError) as error:
+        return _early_failure(
+            args, None, repo, f"could not load official config: {error}"
+        )
+
+    if not args.plan_only:
+        try:
+            _clear_configured_output_artifacts(cfg, repo)
+        except (OSError, KeyError, TypeError) as error:
+            return _early_failure(
+                args, None, repo, f"could not clean prior official output: {error}"
+            )
+
+    if not os.path.isfile(os.path.join(repo, "run_math.py")):
+        return _early_failure(
+            args, cfg, repo, f"official repo does not contain run_math.py: {repo}"
+        )
 
     task_manifest = None
     task_manifest_sha256 = None
     task_audit_sha256 = None
     explicit_tasks: List[str] = []
     if args.task_manifest and (args.task or args.subtasks or args.paper):
-        print(
+        return _early_failure(
+            args,
+            cfg,
+            repo,
             "--task-manifest cannot be combined with --task, --subtasks or --paper; "
             "the pre-registered primary set must run exactly",
-            file=sys.stderr,
         )
-        return 2
     if args.task and args.subtasks:
-        print("--task and --subtasks are mutually exclusive", file=sys.stderr)
-        return 2
+        return _early_failure(
+            args, cfg, repo, "--task and --subtasks are mutually exclusive"
+        )
     if args.task_manifest:
         try:
             with open(os.path.abspath(args.task_manifest), "rb") as handle:
@@ -215,31 +342,25 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             explicit_tasks.extend(task_selectors_from_manifest(task_manifest))
         except (OSError, ValueError, KeyError, TypeError) as error:
-            print(f"task manifest validation failed: {error}", file=sys.stderr)
-            return 2
+            return _early_failure(
+                args, cfg, repo, f"task manifest validation failed: {error}"
+            )
         if not args.plan_only and args.release_version is None:
-            print(
+            return _early_failure(
+                args,
+                cfg,
+                repo,
                 "real full-valid runs require an explicit --release-version "
                 f"{REQUIRED_RELEASE_VERSION}; plan-only may omit it",
-                file=sys.stderr,
             )
-            return 2
         if not args.plan_only and args.release_version != REQUIRED_RELEASE_VERSION:
-            print(
+            return _early_failure(
+                args,
+                cfg,
+                repo,
                 f"full-valid release pin mismatch: expected {REQUIRED_RELEASE_VERSION}, "
                 f"got {args.release_version}",
-                file=sys.stderr,
             )
-            return 2
-
-    repo = os.path.abspath(args.repo)
-    if not os.path.isfile(os.path.join(repo, "run_math.py")):
-        print(f"official repo does not contain run_math.py: {repo}", file=sys.stderr)
-        return 2
-
-    config_path = os.path.abspath(args.config)
-    with open(config_path, "r", encoding="utf-8") as handle:
-        cfg = json.load(handle)
 
     sys.path.insert(0, repo)
     os.chdir(repo)
@@ -255,6 +376,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         run_task_with_memory_and_env,
     )
     from env.env_systems.formal_reasoning_env.eval import eval_and_print_result  # noqa: E402
+
+    memory_system = cfg["memory"]["memory_system_name"]
+    json_output_dir = _get_json_output_dir(cfg)
+    if not args.plan_only:
+        try:
+            _clear_output_artifacts_at(json_output_dir)
+        except OSError as error:
+            return _early_failure(
+                args,
+                cfg,
+                repo,
+                f"could not clean official method output: {error}",
+                output_dir=json_output_dir,
+            )
 
     dataset_cfg = cfg["task_specific"]["dataset"]
     dataset = load_dataset(
@@ -273,11 +408,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if piece.strip()
             ]
         except ValueError:
-            print(f"invalid --subtasks value: {args.subtasks}", file=sys.stderr)
-            return 2
+            return _early_failure(
+                args, cfg, repo, f"invalid --subtasks value: {args.subtasks}",
+                output_dir=json_output_dir,
+            )
         if not explicit_subtasks:
-            print("--subtasks must contain at least one index", file=sys.stderr)
-            return 2
+            return _early_failure(
+                args, cfg, repo, "--subtasks must contain at least one index",
+                output_dir=json_output_dir,
+            )
     try:
         planned = plan_subset(
             rows,
@@ -290,8 +429,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         planned = resolve_planned_contexts(planned, dataset)
         _validate_manifest_contexts(planned, task_manifest)
     except (ValueError, KeyError, IndexError, TypeError) as error:
-        print(f"subset planning failed: {error}", file=sys.stderr)
-        return 2
+        return _early_failure(
+            args, cfg, repo, f"subset planning failed: {error}",
+            output_dir=json_output_dir,
+        )
     selected_context_counts = context_counts(planned)
 
     if args.plan_only:
@@ -313,13 +454,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(plan_output, indent=2))
         return 0
 
-    memory_system = cfg["memory"]["memory_system_name"]
-    json_output_dir = _get_json_output_dir(cfg)
     summary_path = os.path.join(json_output_dir, "all_results.json")
-    # A stale summary must never be mistaken for this run's score, especially
-    # when this subset later fails closed before official eval.
-    if os.path.isfile(summary_path):
-        os.remove(summary_path)
     started_at = time.time()
     manifest: Dict[str, Any] = {
         "driver": "bench/memoryarena/official/subset_eval.py",

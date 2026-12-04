@@ -95,8 +95,14 @@ shared background exists.
 If the revision, split or sha256 changes, this manifest is void until a new
 audit and manifest are produced. Direct `subset_eval.py --task-manifest` now
 runs the same full audit/count/context/forbidden-field validation as Node; a
-schema-only check is not sufficient. Plan and real-run evidence record both
-manifest SHA-256 and committed audit SHA-256 for every arm, including Mebular.
+schema-only check is not sufficient. Every row must match the audit's ordered
+`paper_index`, `paper_name`, and `subtask`; duplicate or renamed rows are
+rejected. Runtime planning separately requires exactly 71 distinct resolved
+rows, preventing dictionary/deduplication collapse. The frozen 20/86/71/9/6,
+18/53, and 19-paper invariants are enforced inside both validators, so changing
+an audit and its matching manifest together still fails closed. Plan and
+real-run evidence record both manifest SHA-256 and committed audit SHA-256 for
+every arm, including Mebular.
 
 ## 4. Exact release pin and publication gate
 
@@ -133,6 +139,13 @@ not attach `all_results.json`, and removes a stale summary from the configured
 output location. Node independently checks the same invariant and withholds
 the eval summary from its evidence on an incomplete run. There is no usable
 score from a partial run.
+
+Before any real-run validation can return, direct Python invalidates the prior
+run manifest and removes every `all_results.json` and `result.jsonl*` beneath
+the selected method-output directory, including unplanned and excluded papers.
+Early config/release/manifest/planning failures write a fresh failed manifest
+with no eval summary. This prevents official eval's whole-directory scan from
+reusing stale results. Plan-only remains read-only and performs no cleanup.
 
 When all papers are complete, the only eval summary is still the verbatim
 output of official `eval.py`; this prep does not implement an official judge or

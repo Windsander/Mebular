@@ -14,6 +14,18 @@ export const FULL_VALID_RULE_VERSION = '0.3.9-full-valid-v1';
 export const FULL_VALID_CONTEXT_POLICY_VERSION = '0.3.9-paper-context-v1';
 export const FULL_VALID_RELEASE_VERSION = '0.3.9';
 export const FULL_VALID_MANIFEST_PATH = 'docs/quality/0.3.9-memoryarena/full-valid-manifest.json';
+export const FROZEN_FULL_VALID_COUNTS = Object.freeze({
+  papers: 20,
+  tasks: 86,
+  primary_valid: 71,
+  valid_shared_context: 9,
+  invalid_or_excluded: 6,
+});
+export const FROZEN_FULL_VALID_CONTEXT_COUNTS = Object.freeze({
+  task_local: 18,
+  paper_shared: 53,
+});
+export const FROZEN_FULL_VALID_PLANNED_PAPERS = 19;
 
 const FORBIDDEN_KEYS = new Set([
   'answer',
@@ -100,6 +112,7 @@ function assertRows(name, rows, expected, errors) {
     return;
   }
   const actualKeys = [];
+  const actualNames = [];
   for (const entry of rows) {
     if (entry === null || typeof entry !== 'object') {
       errors.push(`${name} entries must be objects`);
@@ -110,6 +123,14 @@ function assertRows(name, rows, expected, errors) {
       return;
     }
     actualKeys.push(taskKey(entry));
+    actualNames.push(entry.paper_name);
+  }
+  const expectedNames = expected.map((entry) => entry.paper_name);
+  if (JSON.stringify(actualNames) !== JSON.stringify(expectedNames)) {
+    errors.push(`${name} paper_name values do not match the audit projection`);
+  }
+  if (new Set(actualKeys).size !== actualKeys.length) {
+    errors.push(`${name} contains duplicate paper_index:subtask rows`);
   }
   if (name === 'primary_valid' && rows.length === expected.length) {
     rows.forEach((entry, index) => {
@@ -221,6 +242,12 @@ export function validateFullValidManifest(manifest, audit, { auditSha256 } = {})
     valid_shared_context: expectedShared.length,
     invalid_or_excluded: expectedExcluded.length,
   };
+  if (JSON.stringify(expectedCounts) !== JSON.stringify(FROZEN_FULL_VALID_COUNTS)) {
+    errors.push(
+      `committed audit counts must remain ${JSON.stringify(FROZEN_FULL_VALID_COUNTS)}; `
+      + 'a new benchmark version and explicit review are required for drift',
+    );
+  }
   for (const [field, expected] of Object.entries(expectedCounts)) {
     if (Number(manifest?.counts?.[field]) !== expected) {
       errors.push(`counts.${field} must be ${expected}`);
@@ -230,11 +257,20 @@ export function validateFullValidManifest(manifest, audit, { auditSha256 } = {})
     task_local: expectedPrimary.filter((entry) => entry.contextSource === 'task-local').length,
     paper_shared: expectedPrimary.filter((entry) => entry.contextSource === 'paper-shared').length,
   };
+  if (JSON.stringify(expectedContextCounts) !== JSON.stringify(FROZEN_FULL_VALID_CONTEXT_COUNTS)) {
+    errors.push(
+      `committed audit context counts must remain ${JSON.stringify(FROZEN_FULL_VALID_CONTEXT_COUNTS)}`,
+    );
+  }
   if (JSON.stringify(manifest?.context_counts) !== JSON.stringify(expectedContextCounts)) {
     errors.push(`context_counts must be ${JSON.stringify(expectedContextCounts)}`);
   }
 
   const expectedPapers = auditPaperSummaries(audit);
+  const plannedPapers = expectedPapers.filter((paper) => paper.primary_valid_count > 0).length;
+  if (plannedPapers !== FROZEN_FULL_VALID_PLANNED_PAPERS) {
+    errors.push(`committed audit must retain ${FROZEN_FULL_VALID_PLANNED_PAPERS} planned papers`);
+  }
   const actualPapers = Array.isArray(manifest?.papers) ? manifest.papers : [];
   if (JSON.stringify(actualPapers) !== JSON.stringify(expectedPapers)) {
     errors.push('papers summary must match the audit per-paper counts');

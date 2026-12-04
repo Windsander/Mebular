@@ -105,6 +105,25 @@ export function parseSubtaskIndices(raw) {
   return pieces.map((piece) => validateSubtaskText(piece, '--subtasks index'));
 }
 
+/** Evidence gate used by Node before it may read or expose all_results.json. */
+export function evaluateSubsetCompletion(driverCode, manifest) {
+  const plannedPapers = manifest?.subset?.papers ?? [];
+  const paperResults = manifest?.papers ?? [];
+  const complete = driverCode === 0
+    && manifest?.status === 'completed'
+    && manifest?.resultSetComplete === true
+    && plannedPapers.length > 0
+    && paperResults.length === plannedPapers.length
+    && paperResults.every((paper) => paper.status === 'completed'
+      && paper.resultLines === paper.subtask_indices?.length);
+  return {
+    complete,
+    planned: plannedPapers.length,
+    completed: paperResults.filter((paper) => paper.status === 'completed').length,
+    resultSetComplete: manifest?.resultSetComplete === true,
+  };
+}
+
 /** Forward explicit selectors without dropping or silently reordering them. */
 export function appendTaskSelectionArgs(driverArgs, {
   taskSelectors = [],

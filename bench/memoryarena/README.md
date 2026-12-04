@@ -407,14 +407,19 @@ What it does and does not do:
 - supports `--plan-only --task-manifest <path>`, which validates the manifest
   against the committed audit and prints the plan **without** credentials, an
   official judge, an official repo, a task run or a score. Direct Python manifest
-  runs perform the same audit/count/context/forbidden-field validation, and all
-  arms record manifest plus committed-audit SHA-256 in plan/runtime evidence;
+  runs perform the same audit/count/context/forbidden-field validation, including
+  exact paper names, duplicate rejection, frozen-count drift and 71 distinct
+  resolved tasks. All arms record manifest plus committed-audit SHA-256 in
+  plan/runtime evidence;
 - calls the official `run_math.run_task_with_memory_and_env` once per selected
   paper and then, **only if every planned paper completed with exactly one
   official result line per selected subtask**, calls official
   `env_systems/formal_reasoning_env/eval.py:eval_and_print_result`. Any error,
   timeout, skip, missing paper or result-line mismatch fails the whole run and
-  no eval summary is exposed;
+  no eval summary is exposed. Direct Python invalidates old run evidence and
+  clears all stale summaries/results under the method-output directory before
+  validation, including unplanned papers; early failures write a fresh failed
+  manifest. Plan-only performs no output cleanup;
 - **never** computes SR/PS or writes `result.jsonl` itself. The only score in
   evidence is the verbatim `all_results.json` produced by official `eval.py`;
 - records the exact subset (paper names/indices and subtask indices), the

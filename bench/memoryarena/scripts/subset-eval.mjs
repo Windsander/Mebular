@@ -57,6 +57,7 @@ import {
 } from '../src/task-manifest.mjs';
 import {
   appendTaskSelectionArgs,
+  evaluateSubsetCompletion,
   parseSubtaskIndices,
   validateSubsetEvalArgs,
   validateTaskSelectors,
@@ -239,10 +240,19 @@ if (planOnly) {
   try {
     const validated = await loadAndValidateFullValidManifest(taskManifestPath, committedAuditPath);
     const baseline = await baselineArmEvidence(memoryArm, { taskManifestPath, repoRoot });
+    const plannedKeys = validated.plan.flatMap((paper) => paper.subtask_indices.map(
+      (subtask) => `${paper.index}:${subtask}`,
+    ));
     const checks = [
       { name: 'manifest schema/version', ok: validated.manifest.schema === 'mebular.memoryarena.full_valid_manifest.v1' },
       { name: 'dataset pin matches committed audit', ok: validated.manifest.dataset.sha256 === validated.audit.dataset.sha256 },
-      { name: 'primary set is exactly audit-valid tasks', ok: validated.counts.primary_valid === 71 },
+      {
+        name: 'primary set is exactly 71 distinct audit-valid tasks in 19 papers',
+        ok: validated.counts.primary_valid === 71
+          && validated.plan.length === 19
+          && plannedKeys.length === 71
+          && new Set(plannedKeys).size === 71,
+      },
       { name: 'shared-context kept separate', ok: validated.counts.valid_shared_context === 9 },
       { name: 'invalid tasks excluded', ok: validated.counts.invalid_or_excluded === 6 },
       {
@@ -256,6 +266,12 @@ if (planOnly) {
       },
       { name: 'no answer/score fields in selection', ok: validated.forbiddenKeys.length === 0 },
     ];
+    const failedChecks = checks.filter((entry) => !entry.ok);
+    if (failedChecks.length > 0) {
+      throw new Error(
+        `plan-only hard invariants failed: ${failedChecks.map((entry) => entry.name).join(', ')}`,
+      );
+    }
     console.log(JSON.stringify({
       status: 'ok',
       mode: 'plan-only',
@@ -933,19 +949,12 @@ async function main() {
       check('subset manifest recorded (paper/subtask ids)', false, 'missing');
     }
 
-    const plannedPapers = manifest?.subset?.papers ?? [];
-    const paperResults = manifest?.papers ?? [];
-    const subsetComplete = driver.code === 0
-      && manifest?.status === 'completed'
-      && manifest?.resultSetComplete === true
-      && plannedPapers.length > 0
-      && paperResults.length === plannedPapers.length
-      && paperResults.every((paper) => paper.status === 'completed'
-        && paper.resultLines === paper.subtask_indices?.length);
+    const completion = evaluateSubsetCompletion(driver.code, manifest);
+    const subsetComplete = completion.complete;
     check('every planned paper completed with exact official result lines', subsetComplete, {
-      planned: plannedPapers.length,
-      completed: paperResults.filter((paper) => paper.status === 'completed').length,
-      resultSetComplete: manifest?.resultSetComplete === true,
+      planned: completion.planned,
+      completed: completion.completed,
+      resultSetComplete: completion.resultSetComplete,
     });
 
     // Never expose an eval summary from an error/timeout/skip/partial run, even

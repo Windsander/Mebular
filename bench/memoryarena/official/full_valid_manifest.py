@@ -39,6 +39,15 @@ SCHEMA = "mebular.memoryarena.full_valid_manifest.v1"
 RULE_VERSION = "0.3.9-full-valid-v1"
 CONTEXT_POLICY_VERSION = "0.3.9-paper-context-v1"
 REQUIRED_RELEASE_VERSION = "0.3.9"
+FROZEN_COUNTS = {
+    "papers": 20,
+    "tasks": 86,
+    "primary_valid": 71,
+    "valid_shared_context": 9,
+    "invalid_or_excluded": 6,
+}
+FROZEN_CONTEXT_COUNTS = {"task_local": 18, "paper_shared": 53}
+FROZEN_PLANNED_PAPERS = 19
 
 CLASS_VALID = "valid"
 CLASS_SHARED = "valid_shared_context"
@@ -356,6 +365,7 @@ def validate_full_valid_manifest(
             errors.append(f"{name} must be a list")
             return
         actual_keys = []
+        actual_names = []
         for entry in actual:
             if not isinstance(entry, dict):
                 errors.append(f"{name} entries must be objects")
@@ -365,6 +375,12 @@ def validate_full_valid_manifest(
                     errors.append(f"{name} entry missing {field}")
                     return
             actual_keys.append(_task_key(entry))
+            actual_names.append(entry["paper_name"])
+        expected_names = [entry["paper_name"] for entry in expected]
+        if actual_names != expected_names:
+            errors.append(f"{name} paper_name values do not match the audit projection")
+        if len(set(actual_keys)) != len(actual_keys):
+            errors.append(f"{name} contains duplicate paper_index:subtask rows")
         if name == "primary_valid" and len(actual) == len(expected):
             for index, (actual_entry, expected_entry) in enumerate(zip(actual, expected)):
                 for field in ("contextSource", "backgroundIndex"):
@@ -417,6 +433,11 @@ def validate_full_valid_manifest(
         "valid_shared_context": len(expected_shared),
         "invalid_or_excluded": len(expected_excluded),
     }
+    if expected_counts != FROZEN_COUNTS:
+        errors.append(
+            f"committed audit counts must remain {FROZEN_COUNTS}; "
+            "a new benchmark version and explicit review are required for drift"
+        )
     if manifest.get("counts") != expected_counts:
         errors.append(f"counts must be {expected_counts}")
     expected_context_counts = {
@@ -427,8 +448,17 @@ def validate_full_valid_manifest(
             1 for task in expected_primary if task["contextSource"] == "paper-shared"
         ),
     }
+    if expected_context_counts != FROZEN_CONTEXT_COUNTS:
+        errors.append(
+            f"committed audit context counts must remain {FROZEN_CONTEXT_COUNTS}"
+        )
     if manifest.get("context_counts") != expected_context_counts:
         errors.append(f"context_counts must be {expected_context_counts}")
+    planned_papers = sum(
+        1 for paper in _paper_summaries(audit) if paper["primary_valid_count"] > 0
+    )
+    if planned_papers != FROZEN_PLANNED_PAPERS:
+        errors.append(f"committed audit must retain {FROZEN_PLANNED_PAPERS} planned papers")
 
     if manifest.get("papers") != _paper_summaries(audit):
         errors.append("papers summary must match the audit per-paper counts")

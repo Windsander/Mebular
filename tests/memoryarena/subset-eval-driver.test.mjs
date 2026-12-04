@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   appendTaskSelectionArgs,
+  evaluateSubsetCompletion,
   parseSubtaskIndices,
   validateSubsetEvalArgs,
   validateTaskSelectors,
@@ -26,6 +27,7 @@ const fullValidManifest = join(
 const RUN_MATH = `
 import json
 import os
+import time
 
 
 def _get_json_output_dir(cfg):
@@ -42,6 +44,8 @@ def run_task_with_memory_and_env(cfg, tasks, paper_key):
     with open(os.path.join(output, "tasks-" + paper_key + ".json"), "w", encoding="utf-8") as handle:
         json.dump({"paper_key": paper_key, "tasks": tasks}, handle)
     behavior = cfg.get("test_behavior", {}).get(paper_key, {})
+    if behavior.get("sleepSeconds"):
+        time.sleep(float(behavior["sleepSeconds"]))
     if behavior.get("error"):
         raise RuntimeError("synthetic paper failure")
     if behavior.get("skipped"):
@@ -74,8 +78,23 @@ from run_math import _get_json_output_dir
 def eval_and_print_result(cfg, logger):
     output = _get_json_output_dir(cfg)
     os.makedirs(output, exist_ok=True)
+    scanned = []
+    for root, directories, files in os.walk(output):
+        directories.sort()
+        for name in sorted(files):
+            if name.startswith("result.jsonl"):
+                scanned.append(os.path.relpath(os.path.join(root, name), output))
     with open(os.path.join(output, "eval-called.json"), "w", encoding="utf-8") as handle:
-        json.dump({"called": True}, handle)
+        json.dump({"called": True, "scannedResults": scanned}, handle)
+    behavior = cfg.get("test_eval_behavior")
+    if behavior == "error":
+        raise RuntimeError("synthetic eval failure")
+    if behavior == "missing":
+        return
+    if behavior == "malformed":
+        with open(os.path.join(output, "all_results.json"), "w", encoding="utf-8") as handle:
+            handle.write("{not-json")
+        return
     with open(os.path.join(output, "all_results.json"), "w", encoding="utf-8") as handle:
         json.dump({"synthetic_eval_only": True, "overall_average_passrate": 0.123}, handle)
 `;
@@ -120,6 +139,7 @@ function createHarness(dataset = syntheticDataset()) {
     env: { env_config: { model_name: 'synthetic-judge', backend: 'synthetic' } },
     output: { json_output_dir: join(root, 'results') },
     test_behavior: {},
+    test_eval_behavior: null,
   };
   writeFileSync(configPath, JSON.stringify(config));
   return {
@@ -133,11 +153,12 @@ function createHarness(dataset = syntheticDataset()) {
   };
 }
 
-function runDriver(harness, args, { arm = 'mcp', behavior = {} } = {}) {
+function runDriver(harness, args, { arm = 'mcp', behavior = {}, evalBehavior = null } = {}) {
   harness.config.memory.memory_system_name = arm === 'none-control'
     ? 'none'
     : arm === 'bm25-official-rag' ? 'bm25' : 'mebular';
   harness.config.test_behavior = behavior;
+  harness.config.test_eval_behavior = evalBehavior;
   writeFileSync(harness.configPath, JSON.stringify(harness.config));
   const manifestPath = join(harness.root, 'subset-manifest.json');
   const result = spawnSync('python3', [
@@ -180,8 +201,8 @@ function cleanNodeEnv() {
 }
 
 describe('subset driver paper-context policy', () => {
-  it('uses identical task-local/paper-shared context for Mebular, none-control and bm25', () => {
-    for (const arm of ['mcp', 'none-control', 'bm25-official-rag']) {
+  it('uses identical task-local/paper-shared context for every memory arm', () => {
+    for (const arm of ['mcp', 'immersive-runtime', 'none-control', 'bm25-official-rag']) {
       const harness = createHarness();
       try {
         const { result, manifest } = runDriver(
@@ -221,12 +242,27 @@ describe('subset driver paper-context policy', () => {
     dataset[0].backgrounds = ['', '', ''];
     const harness = createHarness(dataset);
     try {
+      const methodOutput = join(harness.output, 'mebular');
+      mkdirSync(join(methodOutput, 'unplanned-paper'), { recursive: true });
+      writeFileSync(join(methodOutput, 'unplanned-paper', 'result.jsonl'), '{}\n');
+      writeFileSync(join(methodOutput, 'all_results.json'), '{"stale":true}\n');
+      writeFileSync(join(harness.root, 'subset-manifest.json'), JSON.stringify({
+        status: 'completed', evalSummary: { stale: true },
+      }));
       const { result, manifest } = runDriver(harness, [
         '--paper', 'paper-a', '--subtasks', '1',
       ]);
       expect(result.status).toBe(2);
       expect(result.stderr).toMatch(/no official non-empty shared background/);
-      expect(manifest).toBeNull();
+      expect(manifest).toMatchObject({
+        status: 'failed',
+        resultSetComplete: false,
+        evalSummary: null,
+        evalSummaryPath: null,
+      });
+      expect(manifest.failure).toMatch(/no official non-empty shared background/);
+      expect(existsSync(join(methodOutput, 'all_results.json'))).toBe(false);
+      expect(existsSync(join(methodOutput, 'unplanned-paper', 'result.jsonl'))).toBe(false);
       expect(existsSync(join(harness.output, 'tasks-paper-a.json'))).toBe(false);
     } finally {
       harness.cleanup();
@@ -296,6 +332,74 @@ describe('subset driver all-or-nothing completion', () => {
       harness.cleanup();
     }
   });
+
+  it('fails the whole run on a per-paper timeout', () => {
+    const harness = createHarness();
+    try {
+      const { result, manifest } = runDriver(harness, [
+        '--paper', 'paper-a', '--paper', 'paper-b', '--subtasks', '0',
+        '--timeout-seconds', '0.05',
+      ], { behavior: { 'paper-b': { sleepSeconds: 1 } } });
+      expect(result.status).toBe(2);
+      expect(manifest.papers.map((paper) => paper.status)).toEqual(['completed', 'timeout']);
+      expect(manifest.resultSetComplete).toBe(false);
+      expect(existsSync(join(harness.output, 'mebular', 'eval-called.json'))).toBe(false);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  for (const behavior of ['error', 'missing', 'malformed']) {
+    it(`fails closed when official eval ${behavior === 'error' ? 'throws' : behavior === 'missing' ? 'writes no summary' : 'writes malformed JSON'}`, () => {
+      const harness = createHarness();
+      try {
+        const { result, manifest } = runDriver(harness, [
+          '--paper', 'paper-a', '--subtasks', '0',
+        ], { evalBehavior: behavior });
+        expect(result.status).toBe(3);
+        expect(manifest).toMatchObject({
+          status: 'failed',
+          resultSetComplete: false,
+          evalSummary: null,
+          evalSummaryPath: null,
+        });
+        expect(existsSync(join(harness.output, 'mebular', 'all_results.json'))).toBe(false);
+      } finally {
+        harness.cleanup();
+      }
+    });
+  }
+});
+
+describe('direct Python output isolation', () => {
+  it('removes stale planned and unplanned results before official eval scans the method directory', () => {
+    const harness = createHarness();
+    try {
+      const methodOutput = join(harness.output, 'mebular');
+      mkdirSync(join(methodOutput, 'paper-a'), { recursive: true });
+      mkdirSync(join(methodOutput, 'unplanned-excluded-paper'), { recursive: true });
+      writeFileSync(join(methodOutput, 'paper-a', 'result.jsonl'), '{"stale":true}\n');
+      writeFileSync(join(methodOutput, 'unplanned-excluded-paper', 'result.jsonl'), '{"stale":true}\n');
+      writeFileSync(join(methodOutput, 'all_results.json'), '{"stale":true}\n');
+      const { result, manifest } = runDriver(harness, [
+        '--paper', 'paper-a', '--subtasks', '0',
+      ]);
+      expect(result.status).toBe(0);
+      expect(manifest.evalSummary).toEqual({
+        synthetic_eval_only: true,
+        overall_average_passrate: 0.123,
+      });
+      const evalMarker = JSON.parse(readFileSync(
+        join(methodOutput, 'eval-called.json'), 'utf8',
+      ));
+      expect(evalMarker.scannedResults).toEqual([join('paper-a', 'result.jsonl')]);
+      expect(existsSync(join(
+        methodOutput, 'unplanned-excluded-paper', 'result.jsonl',
+      ))).toBe(false);
+    } finally {
+      harness.cleanup();
+    }
+  });
 });
 
 describe('full-valid direct Python release and manifest guards', () => {
@@ -306,7 +410,13 @@ describe('full-valid direct Python release and manifest guards', () => {
     ]) {
       const harness = createHarness();
       try {
-        const { result } = runDriver(harness, [
+        const methodOutput = join(harness.output, 'mebular');
+        mkdirSync(methodOutput, { recursive: true });
+        writeFileSync(join(methodOutput, 'all_results.json'), '{"stale":true}\n');
+        writeFileSync(join(harness.root, 'subset-manifest.json'), JSON.stringify({
+          status: 'completed', evalSummary: { stale: true },
+        }));
+        const { result, manifest } = runDriver(harness, [
           '--task-manifest', fullValidManifest,
           ...args,
         ]);
@@ -314,6 +424,10 @@ describe('full-valid direct Python release and manifest guards', () => {
         expect(result.stderr).toMatch(args.length === 0
           ? /explicit --release-version 0\.3\.9/
           : /release pin mismatch: expected 0\.3\.9, got 0\.3\.8/);
+        expect(manifest).toMatchObject({
+          status: 'failed', resultSetComplete: false, evalSummary: null,
+        });
+        expect(existsSync(join(methodOutput, 'all_results.json'))).toBe(false);
         expect(existsSync(join(harness.output, 'tasks-paper-a.json'))).toBe(false);
       } finally {
         harness.cleanup();
@@ -326,6 +440,7 @@ describe('full-valid direct Python release and manifest guards', () => {
     for (const mutate of [
       (manifest) => { manifest.primary_valid[0].answers = ['forbidden']; },
       (manifest) => { manifest.counts.primary_valid = 70; },
+      (manifest) => { manifest.primary_valid[0].paper_name = '2507.7811'; },
       (manifest) => { manifest.primary_valid[0].contextSource = 'task-local'; },
     ]) {
       const harness = createHarness();
@@ -373,6 +488,35 @@ describe('subset-eval Node CLI validation and forwarding', () => {
     expect(validateSubsetEvalArgs([
       '--task', 'paper-a:1', '--task=paper-a:2', '--paper', 'paper-a', '--plan-only',
     ])).toBe(true);
+  });
+
+  it('withholds Node eval evidence unless every planned result is complete', () => {
+    const manifest = {
+      status: 'completed',
+      resultSetComplete: true,
+      evalSummary: { stale_or_partial: true },
+      subset: { papers: [
+        { paper_name: 'paper-a', subtask_indices: [0, 1] },
+        { paper_name: 'paper-b', subtask_indices: [0] },
+      ] },
+      papers: [
+        { status: 'completed', subtask_indices: [0, 1], resultLines: 2 },
+        { status: 'completed', subtask_indices: [0], resultLines: 1 },
+      ],
+    };
+    expect(evaluateSubsetCompletion(0, manifest).complete).toBe(true);
+    expect(evaluateSubsetCompletion(null, manifest).complete).toBe(false);
+    for (const mutate of [
+      (value) => { value.papers[0].resultLines = 1; },
+      (value) => { value.papers[1].status = 'timeout'; },
+      (value) => { value.papers.pop(); },
+      (value) => { value.resultSetComplete = false; },
+      (value) => { value.status = 'failed'; },
+    ]) {
+      const candidate = structuredClone(manifest);
+      mutate(candidate);
+      expect(evaluateSubsetCompletion(0, candidate).complete).toBe(false);
+    }
   });
 
   it('fails closed on unknown flags and missing/incorrect real-run release pins', () => {

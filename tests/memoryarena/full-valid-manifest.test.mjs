@@ -4,7 +4,7 @@
 import { describe, expect, it } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -295,6 +295,16 @@ describe('MemoryArena full-valid manifest', () => {
     expect(() => validateFullValidManifest(drifted, audit, { auditSha256 }))
       .toThrow(/dataset\.sha256 must match the audit/);
 
+    const renamed = structuredClone(manifest);
+    renamed.primary_valid[0].paper_name = '2507.7811';
+    expect(() => validateFullValidManifest(renamed, audit, { auditSha256 }))
+      .toThrow(/paper_name values do not match/);
+
+    const duplicated = structuredClone(manifest);
+    duplicated.primary_valid[1] = structuredClone(duplicated.primary_valid[0]);
+    expect(() => validateFullValidManifest(duplicated, audit, { auditSha256 }))
+      .toThrow(/duplicate|does not match the audit projection/);
+
     const contextTampered = structuredClone(manifest);
     contextTampered.primary_valid[0].backgroundIndex = 99;
     expect(() => validateFullValidManifest(contextTampered, audit, { auditSha256 }))
@@ -309,6 +319,16 @@ describe('MemoryArena full-valid manifest', () => {
     withAnswers.primary_valid[0].answers = ['ANSWER-SENTINEL'];
     expect(() => validateFullValidManifest(withAnswers, audit, { auditSha256 }))
       .toThrow(/forbidden answer\/score keys/);
+  });
+
+  it('rejects frozen-count drift even when it originates in the supplied audit', () => {
+    const { audit, auditSha256 } = loadAudit();
+    const manifest = loadManifest();
+    const drifted = structuredClone(audit);
+    drifted.papers.find((paper) => paper.paper_name === '2507.7811')
+      .tasks[0].classification = 'valid_shared_context';
+    expect(() => validateFullValidManifest(manifest, drifted, { auditSha256 }))
+      .toThrow(/committed audit counts must remain/);
   });
 
   it('is reproducible from the committed audit and the Python validator agrees', () => {
@@ -343,7 +363,7 @@ describe('MemoryArena full-valid manifest', () => {
 });
 
 describe('MemoryArena plan-only CLI', () => {
-  function planOnly(manifest = manifestPath, extraArgs = []) {
+  function cleanPlanEnv() {
     const env = { ...process.env };
     for (const name of [
       'MEMORYARENA_AGENT_BASE_URL', 'MEMORYARENA_AGENT_MODEL',
@@ -351,15 +371,20 @@ describe('MemoryArena plan-only CLI', () => {
       'MEMORYARENA_AGENT_API_KEY', 'MEMORYARENA_JUDGE_API_KEY',
       'MEMORYARENA_MEMORY_ARM', 'MEMORYARENA_CANDIDATE_MODE',
       'MEMORYARENA_RELEASE_VERSION', 'MEMORYARENA_RELEASE_CACHE',
+      'MEMORYARENA_TASK_MANIFEST', 'MEMORYARENA_SCOPE',
       'UNIGATE_CLIENT_KEY', 'UNIGATE_BASE_URL', 'OPENAI_API_KEY',
       'OPENAI_BASE_URL',
     ]) delete env[name];
+    return env;
+  }
+
+  function planOnly(manifest = manifestPath, extraArgs = []) {
     return spawnSync('node', [
       subsetEval,
       '--plan-only',
       '--task-manifest', manifest,
       ...extraArgs,
-    ], { encoding: 'utf8', cwd: repoRoot, env });
+    ], { encoding: 'utf8', cwd: repoRoot, env: cleanPlanEnv() });
   }
 
   it('validates the plan without credentials, judge, official repo or score', () => {
@@ -432,6 +457,47 @@ describe('MemoryArena plan-only CLI', () => {
       expect(output.baseline.taskManifest.sha256).toBe(output.manifestSha256);
       expect(output.plan.reduce((sum, paper) => sum + paper.subtask_indices.length, 0)).toBe(71);
       expect(output.evalSummary).toBeUndefined();
+    }
+  });
+
+  it('fails closed when a matching audit/manifest pair drifts from the frozen counts', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'memoryarena-plan-drift-'));
+    try {
+      const copiedScript = join(
+        directory, 'bench', 'memoryarena', 'scripts', 'subset-eval.mjs',
+      );
+      mkdirSync(dirname(copiedScript), { recursive: true });
+      cpSync(subsetEval, copiedScript);
+      cpSync(
+        join(repoRoot, 'bench', 'memoryarena', 'src'),
+        join(directory, 'bench', 'memoryarena', 'src'),
+        { recursive: true },
+      );
+      const driftedAudit = loadAudit().audit;
+      driftedAudit.papers.find((paper) => paper.paper_name === '2507.7811')
+        .tasks[0].classification = 'valid_shared_context';
+      const driftedAuditPath = join(
+        directory, 'docs', 'quality', '0.3.8.1-memoryarena', 'audit.json',
+      );
+      mkdirSync(dirname(driftedAuditPath), { recursive: true });
+      writeFileSync(driftedAuditPath, `${JSON.stringify(driftedAudit, null, 2)}\n`);
+      const driftedManifestPath = join(directory, 'drifted-manifest.json');
+      const build = spawnSync('python3', [
+        join(officialDir, 'full_valid_manifest.py'),
+        '--audit', driftedAuditPath,
+        '--out', driftedManifestPath,
+      ], { encoding: 'utf8' });
+      expect(build.status).toBe(0);
+      const result = spawnSync(process.execPath, [
+        copiedScript,
+        '--plan-only',
+        '--task-manifest', driftedManifestPath,
+      ], { encoding: 'utf8', cwd: repoRoot, env: cleanPlanEnv() });
+      expect(result.status).toBe(2);
+      expect(result.stderr).toMatch(/committed audit counts must remain|hard invariants failed/);
+      expect(result.stdout).not.toMatch(/"status": "ok"/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 

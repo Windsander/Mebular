@@ -37,6 +37,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 SCHEMA = "mebular.memoryarena.full_valid_manifest.v1"
 RULE_VERSION = "0.3.9-full-valid-v1"
+CONTEXT_POLICY_VERSION = "0.3.9-paper-context-v1"
+REQUIRED_RELEASE_VERSION = "0.3.9"
 
 CLASS_VALID = "valid"
 CLASS_SHARED = "valid_shared_context"
@@ -89,14 +91,31 @@ def _task_key(entry: Dict[str, Any]) -> tuple:
 def _task_rows(audit: Dict[str, Any], classification: str) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for paper in audit.get("papers", []):
+        shared_backgrounds = [
+            int(index) for index in paper.get("shared_background_subtasks", [])
+        ]
         for task in paper.get("tasks", []):
             if task.get("classification") != classification:
                 continue
-            rows.append({
+            subtask = int(task["subtask"])
+            row = {
                 "paper_index": int(task["paper_index"]),
                 "paper_name": str(task["paper_name"]),
-                "subtask": int(task["subtask"]),
-            })
+                "subtask": subtask,
+            }
+            if classification == CLASS_VALID:
+                if task.get("background_empty") is True:
+                    if not shared_backgrounds:
+                        raise ValueError(
+                            f"primary task {row['paper_name']}:{subtask} has no "
+                            "official non-empty shared background"
+                        )
+                    row["contextSource"] = "paper-shared"
+                    row["backgroundIndex"] = shared_backgrounds[0]
+                else:
+                    row["contextSource"] = "task-local"
+                    row["backgroundIndex"] = subtask
+            rows.append(row)
     rows.sort(key=_task_key)
     return rows
 
@@ -149,8 +168,21 @@ def _paper_summaries(audit: Dict[str, Any]) -> List[Dict[str, Any]]:
             "paper_index": int(paper["paper_index"]),
             "paper_name": str(paper["paper_name"]),
             "subtask_count": int(paper.get("subtask_count", len(tasks))),
+            "shared_background_subtasks": [
+                int(index) for index in paper.get("shared_background_subtasks", [])
+            ],
             "primary_valid_count": sum(
                 1 for task in tasks if task.get("classification") == CLASS_VALID
+            ),
+            "primary_task_local_count": sum(
+                1 for task in tasks
+                if task.get("classification") == CLASS_VALID
+                and task.get("background_empty") is not True
+            ),
+            "primary_paper_shared_count": sum(
+                1 for task in tasks
+                if task.get("classification") == CLASS_VALID
+                and task.get("background_empty") is True
             ),
             "valid_shared_context_count": sum(
                 1 for task in tasks if task.get("classification") == CLASS_SHARED
@@ -195,18 +227,52 @@ def build_full_valid_manifest(
             "order": "ascending paper_index, then ascending subtask",
             "primary": (
                 "every task whose validity-audit classification is `valid`; "
-                "self-contained for a single-task prompt"
+                "execution supplies context under the pre-registered paper "
+                "context policy and records the source of every background"
+            ),
+            "context_policy": (
+                "prefer the non-empty task-local background; otherwise reuse "
+                "the paper's first official non-empty shared background "
+                "(normally backgrounds[0]); fail closed when no fallback exists"
             ),
             "valid_shared_context": (
                 "listed separately and never merged into the primary set; "
-                "these tasks need the paper's shared context and are not used "
-                "unless a future rule explicitly opts in"
+                "these tasks have unresolved task-local references and are not "
+                "used unless a future rule explicitly opts in"
             ),
             "invalid": (
                 "excluded; never used as a success set because at least one "
                 "\\eqref target is absent from the whole paper"
             ),
             "forbidden_inputs": list(FORBIDDEN_INPUTS),
+        },
+        "context_policy": {
+            "version": CONTEXT_POLICY_VERSION,
+            "task_local": "use backgrounds[subtask] when it is non-empty",
+            "paper_shared": (
+                "otherwise use the first official non-empty paper background; "
+                "the pinned audit records this as backgrounds[0] for every paper"
+            ),
+            "missing_shared_background": "fail-closed",
+            "applies_to": [
+                "mcp",
+                "immersive-runtime",
+                "none-control",
+                "bm25-official-rag",
+            ],
+        },
+        "context_counts": {
+            "task_local": sum(
+                1 for task in primary if task["contextSource"] == "task-local"
+            ),
+            "paper_shared": sum(
+                1 for task in primary if task["contextSource"] == "paper-shared"
+            ),
+        },
+        "release_target": {
+            "version": REQUIRED_RELEASE_VERSION,
+            "required_for_real_run": True,
+            "publication_required": True,
         },
         "dataset": {
             "name": dataset.get("name"),
@@ -248,6 +314,20 @@ def validate_full_valid_manifest(
         errors.append(f"schema must be {SCHEMA}")
     if manifest.get("rule_version") != RULE_VERSION:
         errors.append(f"rule_version must be {RULE_VERSION}")
+    context_policy = manifest.get("context_policy") or {}
+    if context_policy.get("version") != CONTEXT_POLICY_VERSION:
+        errors.append(f"context_policy.version must be {CONTEXT_POLICY_VERSION}")
+    if context_policy.get("missing_shared_background") != "fail-closed":
+        errors.append("context_policy.missing_shared_background must be fail-closed")
+    if context_policy.get("applies_to") != [
+        "mcp", "immersive-runtime", "none-control", "bm25-official-rag"
+    ]:
+        errors.append("context_policy must apply equally to every memory arm")
+    release_target = manifest.get("release_target") or {}
+    if release_target.get("version") != REQUIRED_RELEASE_VERSION:
+        errors.append(f"release_target.version must be {REQUIRED_RELEASE_VERSION}")
+    if release_target.get("required_for_real_run") is not True:
+        errors.append("release_target.required_for_real_run must be true")
 
     dataset = audit.get("dataset") or {}
     pinned = manifest.get("dataset") or {}
@@ -285,6 +365,14 @@ def validate_full_valid_manifest(
                     errors.append(f"{name} entry missing {field}")
                     return
             actual_keys.append(_task_key(entry))
+        if name == "primary_valid" and len(actual) == len(expected):
+            for index, (actual_entry, expected_entry) in enumerate(zip(actual, expected)):
+                for field in ("contextSource", "backgroundIndex"):
+                    if actual_entry.get(field) != expected_entry.get(field):
+                        errors.append(
+                            f"primary_valid[{index}].{field} does not match "
+                            "the pre-registered audit context policy"
+                        )
         expected_keys = [_task_key(entry) for entry in expected]
         if actual_keys != expected_keys:
             errors.append(
@@ -331,6 +419,16 @@ def validate_full_valid_manifest(
     }
     if manifest.get("counts") != expected_counts:
         errors.append(f"counts must be {expected_counts}")
+    expected_context_counts = {
+        "task_local": sum(
+            1 for task in expected_primary if task["contextSource"] == "task-local"
+        ),
+        "paper_shared": sum(
+            1 for task in expected_primary if task["contextSource"] == "paper-shared"
+        ),
+    }
+    if manifest.get("context_counts") != expected_context_counts:
+        errors.append(f"context_counts must be {expected_context_counts}")
 
     if manifest.get("papers") != _paper_summaries(audit):
         errors.append("papers summary must match the audit per-paper counts")
@@ -339,6 +437,7 @@ def validate_full_valid_manifest(
         raise ValueError("; ".join(errors))
     return {
         "counts": expected_counts,
+        "context_counts": expected_context_counts,
         "primary_keys": primary_keys,
         "shared_keys": shared_keys,
         "excluded_keys": excluded_keys,
@@ -401,8 +500,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args.manifest:
             print("--validate requires --manifest", file=sys.stderr)
             return 2
-        with open(args.manifest, "r", encoding="utf-8") as handle:
-            manifest = json.load(handle)
+        with open(args.manifest, "rb") as handle:
+            manifest_bytes = handle.read()
+        manifest_sha256 = _sha256_bytes(manifest_bytes)
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
         try:
             result = validate_full_valid_manifest(manifest, audit, audit_sha256)
         except ValueError as error:
@@ -413,6 +514,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "schema": manifest["schema"],
             "rule_version": manifest["rule_version"],
             "counts": result["counts"],
+            "context_counts": result["context_counts"],
+            "manifest_sha256": manifest_sha256,
             "audit_sha256": audit_sha256,
         }, ensure_ascii=False))
         return 0

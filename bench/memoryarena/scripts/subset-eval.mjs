@@ -10,7 +10,6 @@
 // verbatim `all_results.json` produced by the official `eval_and_print_result`.
 
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -53,8 +52,15 @@ import {
 } from '../src/baseline-arms.mjs';
 import {
   FULL_VALID_MANIFEST_PATH,
+  FULL_VALID_RELEASE_VERSION,
   loadAndValidateFullValidManifest,
 } from '../src/task-manifest.mjs';
+import {
+  appendTaskSelectionArgs,
+  parseSubtaskIndices,
+  validateSubsetEvalArgs,
+  validateTaskSelectors,
+} from '../src/subset-cli.mjs';
 import {
   DEFAULT_RELEASE_VERSION,
   validateReleaseVersion,
@@ -100,6 +106,13 @@ function numberArg(raw, fallback) {
 }
 
 const argv = process.argv.slice(2);
+try {
+  validateSubsetEvalArgs(argv);
+} catch (error) {
+  console.error(String(error?.message ?? error));
+  process.exit(2);
+}
+const planOnly = argv.includes('--plan-only');
 const requestedScope = firstNonEmpty(argValue(argv, '--scope'), process.env.MEMORYARENA_SCOPE, 'internal').toLowerCase();
 if (requestedScope !== 'internal') {
   console.error('subset-eval is internal-only: the official judge is unavailable, so it refuses to label a run official.');
@@ -110,6 +123,10 @@ let memoryArm;
 let armSpec;
 let candidateMode;
 let releaseVersion;
+const requestedReleaseVersion = firstNonEmpty(
+  argValue(argv, '--release-version'),
+  process.env.MEMORYARENA_RELEASE_VERSION,
+);
 try {
   const cliArms = [
     argValue(argv, '--arm'),
@@ -134,11 +151,7 @@ try {
     firstNonEmpty(argValue(argv, '--candidate-mode'), process.env.MEMORYARENA_CANDIDATE_MODE),
   );
   releaseVersion = validateReleaseVersion(
-    firstNonEmpty(
-      argValue(argv, '--release-version'),
-      process.env.MEMORYARENA_RELEASE_VERSION,
-      DEFAULT_RELEASE_VERSION,
-    ),
+    firstNonEmpty(requestedReleaseVersion, DEFAULT_RELEASE_VERSION),
   );
 } catch (error) {
   console.error(String(error?.message ?? error));
@@ -173,7 +186,6 @@ const judgeModel = firstNonEmpty(
   process.env.MEMORYARENA_JUDGE_MODEL,
   agentModel,
 );
-const planOnly = argv.includes('--plan-only');
 const taskManifestArg = firstNonEmpty(
   argValue(argv, '--task-manifest'),
   process.env.MEMORYARENA_TASK_MANIFEST,
@@ -185,6 +197,40 @@ const committedAuditPath = resolve(
   repoRoot,
   'docs/quality/0.3.8.1-memoryarena/audit.json',
 );
+const paperSelectors = argValues(argv, '--paper');
+let taskSelectors;
+let subtaskIndices;
+try {
+  taskSelectors = validateTaskSelectors(argValues(argv, '--task'));
+  subtaskIndices = parseSubtaskIndices(argValue(argv, '--subtasks'));
+  if (planOnly && (taskSelectors.length > 0 || subtaskIndices !== null)) {
+    throw new Error('--task/--subtasks require a real run; plan-only supports only the manifest plan');
+  }
+  if (taskManifestArg
+    && (taskSelectors.length > 0 || subtaskIndices !== null || paperSelectors.length > 0)) {
+    throw new Error(
+      '--task-manifest cannot be combined with --task, --subtasks or --paper; '
+      + 'the pre-registered primary set must run exactly',
+    );
+  }
+  if (taskSelectors.length > 0 && subtaskIndices !== null) {
+    throw new Error('--task and --subtasks are mutually exclusive');
+  }
+  if (!planOnly && taskManifestArg && !requestedReleaseVersion) {
+    throw new Error(
+      `Real full-valid runs require an explicit --release-version ${FULL_VALID_RELEASE_VERSION}; `
+      + 'plan-only may omit it',
+    );
+  }
+  if (!planOnly && taskManifestArg && releaseVersion !== FULL_VALID_RELEASE_VERSION) {
+    throw new Error(
+      `Full-valid release pin mismatch: expected ${FULL_VALID_RELEASE_VERSION}, got ${releaseVersion}`,
+    );
+  }
+} catch (error) {
+  console.error(String(error?.message ?? error));
+  process.exit(2);
+}
 
 // Plan-only validates the committed full-valid manifest against the committed
 // audit. It needs no model credentials, no official judge and no official repo,
@@ -192,7 +238,6 @@ const committedAuditPath = resolve(
 if (planOnly) {
   try {
     const validated = await loadAndValidateFullValidManifest(taskManifestPath, committedAuditPath);
-    const manifestBytes = await readFile(taskManifestPath);
     const baseline = await baselineArmEvidence(memoryArm, { taskManifestPath, repoRoot });
     const checks = [
       { name: 'manifest schema/version', ok: validated.manifest.schema === 'mebular.memoryarena.full_valid_manifest.v1' },
@@ -200,6 +245,15 @@ if (planOnly) {
       { name: 'primary set is exactly audit-valid tasks', ok: validated.counts.primary_valid === 71 },
       { name: 'shared-context kept separate', ok: validated.counts.valid_shared_context === 9 },
       { name: 'invalid tasks excluded', ok: validated.counts.invalid_or_excluded === 6 },
+      {
+        name: 'paper context policy covers every primary task',
+        ok: validated.contextCounts.task_local === 18
+          && validated.contextCounts.paper_shared === 53
+          && validated.plan.every((paper) => paper.contextSources.every(
+            (source) => ['task-local', 'paper-shared'].includes(source.contextSource)
+              && Number.isInteger(source.backgroundIndex),
+          )),
+      },
       { name: 'no answer/score fields in selection', ok: validated.forbiddenKeys.length === 0 },
     ];
     console.log(JSON.stringify({
@@ -209,10 +263,13 @@ if (planOnly) {
       official: false,
       ...(armSpec.baseline ? { memoryArm, memorySystem, baseline } : {}),
       taskManifest: evidencePathLabel(taskManifestPath, repoRoot),
-      manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
+      manifestSha256: validated.manifestSha256,
       audit: evidencePathLabel(committedAuditPath, repoRoot),
       auditSha256: validated.auditSha256,
       counts: validated.counts,
+      contextPolicy: validated.manifest.context_policy,
+      contextCounts: validated.contextCounts,
+      requiredReleaseVersion: FULL_VALID_RELEASE_VERSION,
       papers: validated.plan.length,
       plan: validated.plan,
       checks,
@@ -248,7 +305,6 @@ const baselineEvidence = await baselineArmEvidence(memoryArm, {
 });
 const maxPapers = Math.trunc(numberArg(argValue(argv, '--max-papers'), 1));
 const maxSubtasks = Math.trunc(numberArg(argValue(argv, '--max-subtasks'), 0));
-const paperSelectors = argValues(argv, '--paper');
 const paperTimeoutSeconds = numberArg(argValue(argv, '--paper-timeout'), 900);
 const overallTimeoutMs = numberArg(argValue(argv, '--timeout-ms'), 45 * 60_000);
 const requestTimeoutSeconds = numberArg(argValue(argv, '--request-timeout'), 180);
@@ -405,12 +461,19 @@ async function main() {
       maxPapers,
       maxSubtasks,
       paperSelectors,
+      taskSelectors,
+      subtaskIndices,
       paperTimeoutSeconds,
       taskManifest: fullValidManifest
         ? {
           path: evidencePathLabel(taskManifestPath, repoRoot),
+          sha256: fullValidManifest.manifestSha256,
+          auditSha256: fullValidManifest.auditSha256,
           ruleVersion: fullValidManifest.manifest.rule_version,
           counts: fullValidManifest.counts,
+          contextPolicy: fullValidManifest.manifest.context_policy,
+          contextCounts: fullValidManifest.contextCounts,
+          releaseVersion,
         }
         : null,
     },
@@ -726,9 +789,11 @@ async function main() {
       '--max-subtasks', String(maxSubtasks),
       '--timeout-seconds', String(paperTimeoutSeconds),
       '--memory-arm', memoryArm,
+      '--release-version', releaseVersion,
       '--manifest', manifestPath,
     ];
     for (const selector of paperSelectors) driverArgs.push('--paper', selector);
+    appendTaskSelectionArgs(driverArgs, { taskSelectors, subtaskIndices });
     if (fullValidManifest) {
       driverArgs.push('--task-manifest', taskManifestPath);
     }
@@ -839,8 +904,12 @@ async function main() {
       result.subset.completedPapers = manifest.completedPapers;
       result.subset.memorizedSubtasks = manifest.memorizedSubtasks;
       result.subset.durationSeconds = manifest.durationSeconds;
+      result.subset.contextPolicy = manifest.subset?.context_policy ?? null;
+      result.subset.contextCounts = manifest.subset?.context_counts ?? null;
+      result.subset.resultSetComplete = manifest.resultSetComplete === true;
       result.driver = {
         status: manifest.status,
+        releaseVersion: manifest.releaseVersion ?? null,
         evalDurationSeconds: manifest.evalDurationSeconds,
         failure: manifest.failure ?? null,
         papers: manifest.papers,
@@ -852,20 +921,51 @@ async function main() {
         'utf8',
       );
       check('subset manifest recorded (paper/subtask ids)', true, `${manifest.subset?.papers?.length ?? 0} paper(s)`);
+      if (fullValidManifest) {
+        check('Python evidence pins the selected manifest and committed audit',
+          manifest.subset?.task_manifest_sha256 === fullValidManifest.manifestSha256
+          && manifest.subset?.audit_sha256 === fullValidManifest.auditSha256, {
+          manifestSha256: fullValidManifest.manifestSha256,
+          auditSha256: fullValidManifest.auditSha256,
+        });
+      }
     } else {
       check('subset manifest recorded (paper/subtask ids)', false, 'missing');
     }
 
-    const evalResult = await readAllResults(join(resultsDir, memorySystem));
+    const plannedPapers = manifest?.subset?.papers ?? [];
+    const paperResults = manifest?.papers ?? [];
+    const subsetComplete = driver.code === 0
+      && manifest?.status === 'completed'
+      && manifest?.resultSetComplete === true
+      && plannedPapers.length > 0
+      && paperResults.length === plannedPapers.length
+      && paperResults.every((paper) => paper.status === 'completed'
+        && paper.resultLines === paper.subtask_indices?.length);
+    check('every planned paper completed with exact official result lines', subsetComplete, {
+      planned: plannedPapers.length,
+      completed: paperResults.filter((paper) => paper.status === 'completed').length,
+      resultSetComplete: manifest?.resultSetComplete === true,
+    });
+
+    // Never expose an eval summary from an error/timeout/skip/partial run, even
+    // if a stale or partially written all_results.json happens to exist.
+    const evalResult = subsetComplete
+      ? await readAllResults(join(resultsDir, memorySystem))
+      : null;
     if (evalResult) {
       result.evalSummary = evalResult.data;
       result.evalSummaryPath = evalResult.path;
       check('official eval produced all_results.json', true, `${Object.keys(evalResult.data).length} keys`);
     } else {
-      check('official eval produced all_results.json', false, 'missing');
+      check(
+        'official eval produced all_results.json',
+        false,
+        subsetComplete ? 'missing' : 'withheld because the planned subset did not complete',
+      );
     }
 
-    if (manifest?.status === 'completed' && evalResult) {
+    if (subsetComplete && evalResult) {
       result.status = 'completed';
     } else {
       result.status = 'failed';

@@ -11,6 +11,8 @@ import { readFile } from 'node:fs/promises';
 
 export const FULL_VALID_MANIFEST_SCHEMA = 'mebular.memoryarena.full_valid_manifest.v1';
 export const FULL_VALID_RULE_VERSION = '0.3.9-full-valid-v1';
+export const FULL_VALID_CONTEXT_POLICY_VERSION = '0.3.9-paper-context-v1';
+export const FULL_VALID_RELEASE_VERSION = '0.3.9';
 export const FULL_VALID_MANIFEST_PATH = 'docs/quality/0.3.9-memoryarena/full-valid-manifest.json';
 
 const FORBIDDEN_KEYS = new Set([
@@ -53,7 +55,22 @@ function auditTaskRows(audit, classification) {
   const rows = [];
   for (const paper of audit?.papers ?? []) {
     for (const task of paper.tasks ?? []) {
-      if (task.classification === classification) rows.push(task);
+      if (task.classification !== classification) continue;
+      if (classification !== 'valid') {
+        rows.push(task);
+        continue;
+      }
+      const shared = (paper.shared_background_subtasks ?? []).map(Number);
+      if (task.background_empty === true && shared.length === 0) {
+        throw new TaskManifestError(
+          `primary task ${task.paper_name}:${task.subtask} has no official non-empty shared background`,
+        );
+      }
+      rows.push({
+        ...task,
+        contextSource: task.background_empty === true ? 'paper-shared' : 'task-local',
+        backgroundIndex: task.background_empty === true ? shared[0] : Number(task.subtask),
+      });
     }
   }
   return rows;
@@ -64,7 +81,14 @@ function auditPaperSummaries(audit) {
     paper_index: Number(paper.paper_index),
     paper_name: String(paper.paper_name),
     subtask_count: Number(paper.subtask_count ?? (paper.tasks ?? []).length),
+    shared_background_subtasks: (paper.shared_background_subtasks ?? []).map(Number),
     primary_valid_count: (paper.tasks ?? []).filter((task) => task.classification === 'valid').length,
+    primary_task_local_count: (paper.tasks ?? []).filter(
+      (task) => task.classification === 'valid' && task.background_empty !== true,
+    ).length,
+    primary_paper_shared_count: (paper.tasks ?? []).filter(
+      (task) => task.classification === 'valid' && task.background_empty === true,
+    ).length,
     valid_shared_context_count: (paper.tasks ?? []).filter((task) => task.classification === 'valid_shared_context').length,
     invalid_or_excluded_count: (paper.tasks ?? []).filter((task) => task.classification === 'invalid').length,
   })).sort((left, right) => left.paper_index - right.paper_index);
@@ -86,6 +110,17 @@ function assertRows(name, rows, expected, errors) {
       return;
     }
     actualKeys.push(taskKey(entry));
+  }
+  if (name === 'primary_valid' && rows.length === expected.length) {
+    rows.forEach((entry, index) => {
+      for (const field of ['contextSource', 'backgroundIndex']) {
+        if (entry[field] !== expected[index][field]) {
+          errors.push(
+            `primary_valid[${index}].${field} does not match the pre-registered audit context policy`,
+          );
+        }
+      }
+    });
   }
   const expectedKeys = expected.map(taskKey);
   if (actualKeys.length !== expectedKeys.length
@@ -117,6 +152,22 @@ export function validateFullValidManifest(manifest, audit, { auditSha256 } = {})
   }
   if (manifest?.rule_version !== FULL_VALID_RULE_VERSION) {
     errors.push(`rule_version must be ${FULL_VALID_RULE_VERSION}`);
+  }
+  if (manifest?.context_policy?.version !== FULL_VALID_CONTEXT_POLICY_VERSION) {
+    errors.push(`context_policy.version must be ${FULL_VALID_CONTEXT_POLICY_VERSION}`);
+  }
+  if (manifest?.context_policy?.missing_shared_background !== 'fail-closed') {
+    errors.push('context_policy.missing_shared_background must be fail-closed');
+  }
+  const expectedArms = ['mcp', 'immersive-runtime', 'none-control', 'bm25-official-rag'];
+  if (JSON.stringify(manifest?.context_policy?.applies_to) !== JSON.stringify(expectedArms)) {
+    errors.push('context_policy must apply equally to every memory arm');
+  }
+  if (manifest?.release_target?.version !== FULL_VALID_RELEASE_VERSION) {
+    errors.push(`release_target.version must be ${FULL_VALID_RELEASE_VERSION}`);
+  }
+  if (manifest?.release_target?.required_for_real_run !== true) {
+    errors.push('release_target.required_for_real_run must be true');
   }
 
   const dataset = audit?.dataset ?? {};
@@ -175,6 +226,13 @@ export function validateFullValidManifest(manifest, audit, { auditSha256 } = {})
       errors.push(`counts.${field} must be ${expected}`);
     }
   }
+  const expectedContextCounts = {
+    task_local: expectedPrimary.filter((entry) => entry.contextSource === 'task-local').length,
+    paper_shared: expectedPrimary.filter((entry) => entry.contextSource === 'paper-shared').length,
+  };
+  if (JSON.stringify(manifest?.context_counts) !== JSON.stringify(expectedContextCounts)) {
+    errors.push(`context_counts must be ${JSON.stringify(expectedContextCounts)}`);
+  }
 
   const expectedPapers = auditPaperSummaries(audit);
   const actualPapers = Array.isArray(manifest?.papers) ? manifest.papers : [];
@@ -187,6 +245,7 @@ export function validateFullValidManifest(manifest, audit, { auditSha256 } = {})
   }
   return {
     counts: expectedCounts,
+    contextCounts: expectedContextCounts,
     primaryKeys,
     sharedKeys,
     excludedKeys,
@@ -199,28 +258,40 @@ export function validateFullValidManifest(manifest, audit, { auditSha256 } = {})
  * Group the primary set into planner entries, preserving manifest order.
  */
 export function manifestToPlan(manifest) {
-  const totals = new Map(
-    (manifest?.papers ?? []).map((paper) => [String(paper.paper_index), Number(paper.subtask_count)]),
+  const summaries = new Map(
+    (manifest?.papers ?? []).map((paper) => [String(paper.paper_index), paper]),
   );
   const byPaper = new Map();
   for (const entry of manifest?.primary_valid ?? []) {
     const index = Number(entry.paper_index);
     const key = String(index);
     if (!byPaper.has(key)) {
+      const summary = summaries.get(key) ?? {};
       byPaper.set(key, {
         index,
         paper_name: String(entry.paper_name),
         subtask_indices: [],
-        subtask_count: totals.get(key) ?? 0,
+        subtask_count: Number(summary.subtask_count ?? 0),
+        contextPolicy: manifest?.context_policy?.version ?? null,
+        sharedBackgroundIndex: summary.shared_background_subtasks?.length
+          ? Number(summary.shared_background_subtasks[0])
+          : null,
+        contextSources: [],
       });
     }
     byPaper.get(key).subtask_indices.push(Number(entry.subtask));
+    byPaper.get(key).contextSources.push({
+      subtask: Number(entry.subtask),
+      contextSource: String(entry.contextSource),
+      backgroundIndex: Number(entry.backgroundIndex),
+    });
   }
   return [...byPaper.values()]
     .sort((left, right) => left.index - right.index)
     .map((entry) => ({
       ...entry,
       subtask_indices: [...entry.subtask_indices].sort((left, right) => left - right),
+      contextSources: [...entry.contextSources].sort((left, right) => left.subtask - right.subtask),
     }));
 }
 
@@ -232,14 +303,18 @@ export function taskSelectorsFromManifest(manifest) {
 
 export async function loadFullValidManifest(path) {
   const bytes = await readFile(path);
-  return JSON.parse(bytes.toString('utf8'));
+  return {
+    manifest: JSON.parse(bytes.toString('utf8')),
+    manifestSha256: createHash('sha256').update(bytes).digest('hex'),
+  };
 }
 
 export async function loadAndValidateFullValidManifest(manifestPath, auditPath) {
-  const manifest = await loadFullValidManifest(manifestPath);
+  const loaded = await loadFullValidManifest(manifestPath);
+  const { manifest, manifestSha256 } = loaded;
   const auditBytes = await readFile(auditPath);
   const audit = JSON.parse(auditBytes.toString('utf8'));
   const auditSha256 = createHash('sha256').update(auditBytes).digest('hex');
   const validated = validateFullValidManifest(manifest, audit, { auditSha256 });
-  return { manifest, audit, auditSha256, ...validated };
+  return { manifest, manifestSha256, audit, auditSha256, ...validated };
 }

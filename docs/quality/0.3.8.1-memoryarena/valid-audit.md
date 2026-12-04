@@ -9,6 +9,19 @@ This audit is read-only. It does not modify the official dataset, does not add
 Its only product is evidence + a pre-registered, frozen minimal subset for the
 0.3.8.1 full-capability run.
 
+> **Superseding 0.3.9 prep note:** the pre-registered
+> [`0.3.9-full-valid-v1`](../0.3.9-memoryarena/full-valid-manifest.md) rule
+> extends this audit's original minimal-selection rule from one eligible paper
+> to every audit-`valid` task (71 tasks), while preserving the separate
+> `valid_shared_context` (9) and invalid/excluded (6) buckets. It is an
+> extension fixed before any 0.3.9 run, not an after-the-fact selection based on
+> answers, difficulty, model behavior or scores. It also adds the mandatory
+> `0.3.9-paper-context-v1` execution policy: retain a non-empty task-local
+> background, otherwise reuse the paper's official non-empty shared background,
+> and fail closed if none exists. The old `minimal-manifest.json` remains frozen
+> and intact; the historical “0.3.9+ may only use the minimal manifest” text in
+> section 8 is superseded only by this explicitly documented extension.
+
 ## 1. Dataset pin
 
 | Field | Value |

@@ -45,6 +45,12 @@ installed `@mebular/*` package equals the target version, and resolves the
 installed MCP CLI and sidecar. It records the release version, package versions
 and lockfile hash and fails closed; there is no source fallback.
 
+For the pre-registered 71-task manifest, the generic bounded-run default is not
+sufficient: every real run must explicitly pass `--release-version 0.3.9`, and
+0.3.8 or a missing pin is rejected before startup. That release is not yet
+published, so the full-valid real run is currently blocked. Plan-only may omit
+the pin. The lock's `productVersion` remains 0.3.8 until 0.3.9 exists.
+
 ## Requirements
 
 - Node.js >= 20
@@ -385,17 +391,30 @@ What it does and does not do:
   subtask indices; `--max-papers`, `--max-subtasks`, `--paper <index|name>`,
   `--task <paper:subtask>`, `--subtasks <i,j,...>`,
   `--task-manifest <path>`, `--paper-timeout`, and `--timeout-ms` bound the run;
-  explicit task/subtask selectors accept arbitrary indices, not only a prefix;
-- can run the pre-registered 71-task self-contained subset
+  explicit task/subtask selectors accept arbitrary indices, not only a prefix.
+  Node validates and forwards `--task`/`--subtasks` to Python; unknown flags,
+  missing values and malformed selectors are rejected rather than ignored;
+- can run the pre-registered 71-task primary set
   (`docs/quality/0.3.9-memoryarena/full-valid-manifest.json`: 71 `valid` tasks,
   9 `valid_shared_context` kept separate, 6 `invalid` excluded) without merging
-  buckets or reading answers;
+  buckets or reading answers. This set is not described as self-contained: 18
+  tasks use their non-empty local background and 53 use the official
+  paper-shared fallback under `0.3.9-paper-context-v1`; missing fallback context
+  fails closed. The policy and per-task `contextSource`/`backgroundIndex`
+  evidence are identical for Mebular, none-control and BM25;
+- requires explicit `--release-version 0.3.9` for real full-valid runs (after
+  publication), rejects a missing or 0.3.8 pin, and allows plan-only to omit it;
 - supports `--plan-only --task-manifest <path>`, which validates the manifest
   against the committed audit and prints the plan **without** credentials, an
-  official judge, an official repo, a task run or a score;
+  official judge, an official repo, a task run or a score. Direct Python manifest
+  runs perform the same audit/count/context/forbidden-field validation, and all
+  arms record manifest plus committed-audit SHA-256 in plan/runtime evidence;
 - calls the official `run_math.run_task_with_memory_and_env` once per selected
-  paper and then the official
-  `env_systems/formal_reasoning_env/eval.py:eval_and_print_result`;
+  paper and then, **only if every planned paper completed with exactly one
+  official result line per selected subtask**, calls official
+  `env_systems/formal_reasoning_env/eval.py:eval_and_print_result`. Any error,
+  timeout, skip, missing paper or result-line mismatch fails the whole run and
+  no eval summary is exposed;
 - **never** computes SR/PS or writes `result.jsonl` itself. The only score in
   evidence is the verbatim `all_results.json` produced by official `eval.py`;
 - records the exact subset (paper names/indices and subtask indices), the

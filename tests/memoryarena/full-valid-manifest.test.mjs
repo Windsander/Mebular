@@ -9,8 +9,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  FULL_VALID_CONTEXT_POLICY_VERSION,
   FULL_VALID_MANIFEST_PATH,
   FULL_VALID_MANIFEST_SCHEMA,
+  FULL_VALID_RELEASE_VERSION,
   FULL_VALID_RULE_VERSION,
   manifestToPlan,
   taskSelectorsFromManifest,
@@ -147,6 +149,17 @@ describe('MemoryArena full-valid manifest', () => {
     expect(manifest.schema).toBe(FULL_VALID_MANIFEST_SCHEMA);
     expect(manifest.rule_version).toBe(FULL_VALID_RULE_VERSION);
     expect(manifest.rule.fixed_before_run).toBe(true);
+    expect(manifest.context_policy).toMatchObject({
+      version: FULL_VALID_CONTEXT_POLICY_VERSION,
+      missing_shared_background: 'fail-closed',
+      applies_to: ['mcp', 'immersive-runtime', 'none-control', 'bm25-official-rag'],
+    });
+    expect(manifest.release_target).toMatchObject({
+      version: FULL_VALID_RELEASE_VERSION,
+      required_for_real_run: true,
+      publication_required: true,
+    });
+    expect(manifest.rule.primary).not.toMatch(/self-contained/);
     expect(manifest.dataset).toMatchObject({
       name: 'ZexueHe/memoryarena',
       config: 'formal_reasoning_phys',
@@ -177,7 +190,12 @@ describe('MemoryArena full-valid manifest', () => {
       valid_shared_context: 9,
       invalid_or_excluded: 6,
     });
+    expect(validated.contextCounts).toEqual({ task_local: 18, paper_shared: 53 });
+    expect(manifest.context_counts).toEqual({ task_local: 18, paper_shared: 53 });
     expect(manifest.primary_valid).toHaveLength(71);
+    expect(manifest.primary_valid.filter((entry) => entry.contextSource === 'task-local')).toHaveLength(18);
+    expect(manifest.primary_valid.filter((entry) => entry.contextSource === 'paper-shared')).toHaveLength(53);
+    expect(manifest.primary_valid.every((entry) => Number.isInteger(entry.backgroundIndex))).toBe(true);
     expect(manifest.valid_shared_context).toHaveLength(9);
     expect(manifest.invalid_or_excluded).toHaveLength(6);
     expect(manifestToPlan(manifest).reduce((sum, entry) => sum + entry.subtask_indices.length, 0)).toBe(71);
@@ -214,6 +232,22 @@ describe('MemoryArena full-valid manifest', () => {
     expect(byName.get('0011047')).toEqual([0]);
     // 2004.01171 has only shared and invalid tasks, so it is not in the plan.
     expect(byName.has('2004.01171')).toBe(false);
+  });
+
+  it('pre-registers per-task and per-paper context provenance for all 71 tasks', () => {
+    const plan = manifestToPlan(loadManifest());
+    expect(plan).toHaveLength(19);
+    expect(plan.every((paper) => paper.contextPolicy === FULL_VALID_CONTEXT_POLICY_VERSION)).toBe(true);
+    expect(plan.every((paper) => paper.sharedBackgroundIndex === 0)).toBe(true);
+    expect(plan.reduce((sum, paper) => sum + paper.contextSources.length, 0)).toBe(71);
+    expect(plan[0].contextSources).toEqual([
+      { subtask: 1, contextSource: 'paper-shared', backgroundIndex: 0 },
+      { subtask: 2, contextSource: 'paper-shared', backgroundIndex: 0 },
+    ]);
+    const local = plan.flatMap((paper) => paper.contextSources)
+      .filter((source) => source.contextSource === 'task-local');
+    expect(local).toHaveLength(18);
+    expect(local.every((source) => source.backgroundIndex === source.subtask)).toBe(true);
   });
 
   it('contains no answer or expected-score fields in the selection', () => {
@@ -260,6 +294,16 @@ describe('MemoryArena full-valid manifest', () => {
     drifted.dataset.sha256 = '0'.repeat(64);
     expect(() => validateFullValidManifest(drifted, audit, { auditSha256 }))
       .toThrow(/dataset\.sha256 must match the audit/);
+
+    const contextTampered = structuredClone(manifest);
+    contextTampered.primary_valid[0].backgroundIndex = 99;
+    expect(() => validateFullValidManifest(contextTampered, audit, { auditSha256 }))
+      .toThrow(/context policy/);
+
+    const wrongRelease = structuredClone(manifest);
+    wrongRelease.release_target.version = '0.3.8';
+    expect(() => validateFullValidManifest(wrongRelease, audit, { auditSha256 }))
+      .toThrow(/release_target.version must be 0\.3\.9/);
 
     const withAnswers = structuredClone(manifest);
     withAnswers.primary_valid[0].answers = ['ANSWER-SENTINEL'];
@@ -334,14 +378,20 @@ describe('MemoryArena plan-only CLI', () => {
         valid_shared_context: 9,
         invalid_or_excluded: 6,
       },
+      contextCounts: { task_local: 18, paper_shared: 53 },
+      requiredReleaseVersion: '0.3.9',
       papers: 19,
     });
     expect(Object.keys(output)).toEqual([
       'status', 'mode', 'scope', 'official', 'taskManifest', 'manifestSha256',
-      'audit', 'auditSha256', 'counts', 'papers', 'plan', 'checks',
+      'audit', 'auditSha256', 'counts', 'contextPolicy', 'contextCounts',
+      'requiredReleaseVersion', 'papers', 'plan', 'checks',
     ]);
     expect(output.checks.every((entry) => entry.ok)).toBe(true);
     expect(output.plan.reduce((sum, entry) => sum + entry.subtask_indices.length, 0)).toBe(71);
+    expect(output.plan.reduce((sum, entry) => sum + entry.contextSources.length, 0)).toBe(71);
+    expect(output.plan.flatMap((entry) => entry.contextSources)
+      .filter((source) => source.contextSource === 'paper-shared')).toHaveLength(53);
     expect(output.plan.find((entry) => entry.paper_name === '0000.0001').subtask_count).toBe(3);
     expect(output.plan.find((entry) => entry.paper_name === '0000.0001').subtask_indices)
       .toEqual([1, 2]);

@@ -31,8 +31,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from subset_plan import plan_subset  # noqa: E402
-from full_valid_manifest import task_selectors_from_manifest  # noqa: E402
+from subset_plan import (  # noqa: E402
+    CONTEXT_POLICY_VERSION,
+    context_counts,
+    plan_subset,
+    resolve_planned_contexts,
+    tasks_with_resolved_context,
+)
+from full_valid_manifest import (  # noqa: E402
+    REQUIRED_RELEASE_VERSION,
+    task_selectors_from_manifest,
+    validate_full_valid_manifest,
+)
+
+BENCH_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+COMMITTED_AUDIT_PATH = os.path.join(
+    BENCH_ROOT, "docs", "quality", "0.3.8.1-memoryarena", "audit.json"
+)
 
 logger = logging.getLogger("memoryarena.subset")
 
@@ -80,6 +95,53 @@ def _install_timeout(seconds: float):
     return _clear
 
 
+def _validate_manifest_contexts(
+    planned: List[Dict[str, Any]], task_manifest: Optional[Dict[str, Any]]
+) -> None:
+    if task_manifest is None:
+        return
+    expected = {
+        (str(entry["paper_name"]), int(entry["subtask"])): (
+            entry["contextSource"], int(entry["backgroundIndex"])
+        )
+        for entry in task_manifest["primary_valid"]
+    }
+    actual = {
+        (str(paper["paper_name"]), int(source["subtask"])): (
+            source["contextSource"], int(source["backgroundIndex"])
+        )
+        for paper in planned
+        for source in paper["contextSources"]
+    }
+    if actual != expected:
+        raise ValueError(
+            "official dataset context resolution does not match the "
+            "pre-registered manifest contextSource/backgroundIndex evidence"
+        )
+
+
+def _fail_run(
+    manifest: Dict[str, Any], failure: str, started_at: float, args: Any, code: int = 2
+) -> int:
+    manifest["status"] = "failed"
+    manifest["failure"] = failure
+    manifest["evalSummaryPath"] = None
+    manifest["evalSummary"] = None
+    manifest["resultSetComplete"] = False
+    manifest["finishedAt"] = time.time()
+    manifest["durationSeconds"] = round(manifest["finishedAt"] - started_at, 3)
+    if args.manifest:
+        _write_json(args.manifest, manifest)
+    print(json.dumps({
+        "status": "failed",
+        "failure": failure,
+        "papers": len(manifest.get("papers", [])),
+        "completedPapers": manifest.get("completedPapers", 0),
+        "resultSetComplete": False,
+    }, indent=2))
+    return code
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Official MemoryArena Phys subset evaluation")
     parser.add_argument("--repo", required=True, help="Path to the official MemoryArena checkout")
@@ -106,6 +168,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=None,
         help="Full-valid manifest: run exactly its primary_valid paper:subtask set",
     )
+    parser.add_argument(
+        "--release-version",
+        default=None,
+        help=(
+            "Exact Mebular release pin recorded for this run; real full-valid "
+            "runs require explicit 0.3.9 (plan-only may omit it)"
+        ),
+    )
     parser.add_argument("--timeout-seconds", type=float, default=0, help="Per-paper wall-clock budget (0 = none)")
     parser.add_argument(
         "--memory-arm",
@@ -115,6 +185,52 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--manifest", default=None, help="Write the subset/result manifest here")
     parser.add_argument("--plan-only", action="store_true", help="Print the planned subset and exit")
     args = parser.parse_args(argv)
+
+    task_manifest = None
+    task_manifest_sha256 = None
+    task_audit_sha256 = None
+    explicit_tasks: List[str] = []
+    if args.task_manifest and (args.task or args.subtasks or args.paper):
+        print(
+            "--task-manifest cannot be combined with --task, --subtasks or --paper; "
+            "the pre-registered primary set must run exactly",
+            file=sys.stderr,
+        )
+        return 2
+    if args.task and args.subtasks:
+        print("--task and --subtasks are mutually exclusive", file=sys.stderr)
+        return 2
+    if args.task_manifest:
+        try:
+            with open(os.path.abspath(args.task_manifest), "rb") as handle:
+                task_manifest_bytes = handle.read()
+            task_manifest_sha256 = hashlib.sha256(task_manifest_bytes).hexdigest()
+            task_manifest = json.loads(task_manifest_bytes.decode("utf-8"))
+            with open(COMMITTED_AUDIT_PATH, "rb") as handle:
+                audit_bytes = handle.read()
+            task_audit_sha256 = hashlib.sha256(audit_bytes).hexdigest()
+            audit = json.loads(audit_bytes.decode("utf-8"))
+            validate_full_valid_manifest(
+                task_manifest, audit, task_audit_sha256
+            )
+            explicit_tasks.extend(task_selectors_from_manifest(task_manifest))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"task manifest validation failed: {error}", file=sys.stderr)
+            return 2
+        if not args.plan_only and args.release_version is None:
+            print(
+                "real full-valid runs require an explicit --release-version "
+                f"{REQUIRED_RELEASE_VERSION}; plan-only may omit it",
+                file=sys.stderr,
+            )
+            return 2
+        if not args.plan_only and args.release_version != REQUIRED_RELEASE_VERSION:
+            print(
+                f"full-valid release pin mismatch: expected {REQUIRED_RELEASE_VERSION}, "
+                f"got {args.release_version}",
+                file=sys.stderr,
+            )
+            return 2
 
     repo = os.path.abspath(args.repo)
     if not os.path.isfile(os.path.join(repo, "run_math.py")):
@@ -147,20 +263,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         split=dataset_cfg["hf_split"],
     )
     rows = _paper_rows(dataset)
-    explicit_tasks = []
-    task_manifest_sha256 = None
-    if args.task_manifest:
-        with open(os.path.abspath(args.task_manifest), "rb") as handle:
-            task_manifest_bytes = handle.read()
-        task_manifest_sha256 = hashlib.sha256(task_manifest_bytes).hexdigest()
-        task_manifest = json.loads(task_manifest_bytes.decode("utf-8"))
-        if task_manifest.get("schema") != "mebular.memoryarena.full_valid_manifest.v1":
-            print(
-                f"unsupported task manifest schema: {task_manifest.get('schema')}",
-                file=sys.stderr,
-            )
-            return 2
-        explicit_tasks.extend(task_selectors_from_manifest(task_manifest))
     explicit_tasks.extend(args.task or [])
     explicit_subtasks = None
     if args.subtasks:
@@ -176,14 +278,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not explicit_subtasks:
             print("--subtasks must contain at least one index", file=sys.stderr)
             return 2
-    planned = plan_subset(
-        rows,
-        max_papers=args.max_papers,
-        max_subtasks=args.max_subtasks,
-        selectors=args.paper,
-        subtask_indices=explicit_subtasks,
-        task_selectors=explicit_tasks or None,
-    )
+    try:
+        planned = plan_subset(
+            rows,
+            max_papers=args.max_papers,
+            max_subtasks=args.max_subtasks,
+            selectors=args.paper,
+            subtask_indices=explicit_subtasks,
+            task_selectors=explicit_tasks or None,
+        )
+        planned = resolve_planned_contexts(planned, dataset)
+        _validate_manifest_contexts(planned, task_manifest)
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        print(f"subset planning failed: {error}", file=sys.stderr)
+        return 2
+    selected_context_counts = context_counts(planned)
 
     if args.plan_only:
         plan_output = {
@@ -194,15 +303,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             "task_selectors": explicit_tasks,
             "subtask_indices": explicit_subtasks,
             "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
+            "task_manifest_sha256": task_manifest_sha256,
+            "audit_sha256": task_audit_sha256,
+            "release_version": args.release_version,
+            "context_policy": CONTEXT_POLICY_VERSION,
+            "context_counts": selected_context_counts,
+            "memory_arm": args.memory_arm,
         }
-        if args.memory_arm in {"none-control", "bm25-official-rag"}:
-            plan_output["task_manifest_sha256"] = task_manifest_sha256
-            plan_output["memory_arm"] = args.memory_arm
         print(json.dumps(plan_output, indent=2))
         return 0
 
     memory_system = cfg["memory"]["memory_system_name"]
     json_output_dir = _get_json_output_dir(cfg)
+    summary_path = os.path.join(json_output_dir, "all_results.json")
+    # A stale summary must never be mistaken for this run's score, especially
+    # when this subset later fails closed before official eval.
+    if os.path.isfile(summary_path):
+        os.remove(summary_path)
     started_at = time.time()
     manifest: Dict[str, Any] = {
         "driver": "bench/memoryarena/official/subset_eval.py",
@@ -221,8 +338,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             "task_selectors": explicit_tasks,
             "subtask_indices": explicit_subtasks,
             "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
+            "task_manifest_sha256": task_manifest_sha256,
+            "audit_sha256": task_audit_sha256,
+            "context_policy": CONTEXT_POLICY_VERSION,
+            "context_counts": selected_context_counts,
             "papers": planned,
         },
+        "releaseVersion": args.release_version,
+        "memoryArm": args.memory_arm,
+        "resultSetComplete": False,
         "agent": {
             "model": cfg["agent"]["model_name"],
             "backend": cfg["agent"]["backend"],
@@ -240,20 +364,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         "evalSummaryPath": None,
         "evalSummary": None,
     }
-    if args.memory_arm in {"none-control", "bm25-official-rag"}:
-        manifest["memoryArm"] = args.memory_arm
-        manifest["subset"]["task_manifest_sha256"] = task_manifest_sha256
-
     completed = 0
     for paper in planned:
         index = paper["index"]
         paper_name = paper["paper_name"]
         subtask_indices = paper["subtask_indices"]
         row = dataset[index]
-        tasks = [
-            (row["questions"][i], row["answers"][i], row["backgrounds"][i])
-            for i in subtask_indices
-        ]
+        tasks = tasks_with_resolved_context(row, paper)
         result_file = _get_paper_result_file(cfg, paper_name)
         paper_dir = os.path.dirname(result_file)
         # Fresh per-paper result file: never blend a previous run into this subset.
@@ -267,8 +384,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             "paper_name": paper_name,
             "subtask_indices": subtask_indices,
             "subtask_count": len(tasks),
+            "contextPolicy": paper["contextPolicy"],
+            "sharedBackgroundIndex": paper["sharedBackgroundIndex"],
+            "contextSources": paper["contextSources"],
+            "contextSourceCounts": paper["contextSourceCounts"],
             "resultPath": result_file,
             "status": "pending",
+            "resultLines": 0,
             "durationSeconds": None,
             "error": None,
         }
@@ -286,8 +408,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             if logs is None or len(logs) == 0:
                 entry["status"] = "skipped"
             else:
+                # Provisional only: the official result file must contain one
+                # non-empty line per selected subtask before this paper counts.
                 entry["status"] = "completed"
-                completed += 1
         except PaperTimeout as error:
             entry["status"] = "timeout"
             entry["error"] = str(error)
@@ -302,8 +425,22 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         entry["resultExists"] = os.path.isfile(result_file)
         if entry["resultExists"]:
-            with open(result_file, "r", encoding="utf-8") as handle:
-                entry["resultLines"] = sum(1 for line in handle if line.strip())
+            try:
+                with open(result_file, "r", encoding="utf-8") as handle:
+                    entry["resultLines"] = sum(1 for line in handle if line.strip())
+            except (OSError, UnicodeError) as error:
+                entry["status"] = "error"
+                entry["error"] = f"could not read official result file: {error}"
+        if entry["status"] == "completed":
+            expected_lines = len(subtask_indices)
+            if entry["resultLines"] != expected_lines:
+                entry["status"] = "partial"
+                entry["error"] = (
+                    f"official result line mismatch: expected {expected_lines}, "
+                    f"got {entry['resultLines']}"
+                )
+            else:
+                completed += 1
         manifest["papers"].append(entry)
 
     manifest["completedPapers"] = completed
@@ -311,35 +448,70 @@ def main(argv: Optional[List[str]] = None) -> int:
         entry.get("resultLines", 0) for entry in manifest["papers"]
     )
 
-    if completed == 0:
-        manifest["status"] = "failed"
-        manifest["failure"] = "no paper completed; official eval not run"
-        manifest["finishedAt"] = time.time()
-        if args.manifest:
-            _write_json(args.manifest, manifest)
-        return 2
+    incomplete = [
+        entry for entry in manifest["papers"]
+        if entry["status"] != "completed"
+        or entry["resultLines"] != len(entry["subtask_indices"])
+    ]
+    if len(manifest["papers"]) != len(planned) or incomplete:
+        detail = ", ".join(
+            f"{entry['paper_name']}:{entry['status']}"
+            f"({entry['resultLines']}/{len(entry['subtask_indices'])})"
+            for entry in incomplete
+        ) or "planned paper count mismatch"
+        return _fail_run(
+            manifest,
+            f"incomplete subset; official eval not run: {detail}",
+            started_at,
+            args,
+        )
 
     # Official scoring only. eval_and_print_result scans the method directory,
     # reads result.jsonl, and writes all_results.json. This driver never
-    # recomputes or edits those numbers.
+    # recomputes or edits those numbers. It is reached only when every planned
+    # paper completed with exactly one result line per selected subtask.
     logger.info("Running official eval_and_print_result...")
     eval_started = time.time()
-    eval_and_print_result(cfg, logger)
+    try:
+        eval_and_print_result(cfg, logger)
+    except Exception as error:  # noqa: BLE001 - scoring failure must fail closed
+        manifest["evalDurationSeconds"] = round(time.time() - eval_started, 3)
+        if os.path.isfile(summary_path):
+            os.remove(summary_path)
+        return _fail_run(
+            manifest,
+            f"official eval failed: {type(error).__name__}: {error}",
+            started_at,
+            args,
+            code=3,
+        )
     manifest["evalDurationSeconds"] = round(time.time() - eval_started, 3)
 
     # _get_json_output_dir already ends with the memory-system directory.
-    summary_path = os.path.join(json_output_dir, "all_results.json")
     if not os.path.isfile(summary_path):
-        manifest["status"] = "failed"
-        manifest["failure"] = "official eval produced no all_results.json"
-        manifest["finishedAt"] = time.time()
-        if args.manifest:
-            _write_json(args.manifest, manifest)
-        return 3
+        return _fail_run(
+            manifest,
+            "official eval produced no all_results.json",
+            started_at,
+            args,
+            code=3,
+        )
 
-    with open(summary_path, "r", encoding="utf-8") as handle:
-        manifest["evalSummary"] = json.load(handle)
+    try:
+        with open(summary_path, "r", encoding="utf-8") as handle:
+            manifest["evalSummary"] = json.load(handle)
+    except (OSError, ValueError) as error:
+        if os.path.isfile(summary_path):
+            os.remove(summary_path)
+        return _fail_run(
+            manifest,
+            f"official eval summary could not be read: {error}",
+            started_at,
+            args,
+            code=3,
+        )
     manifest["evalSummaryPath"] = summary_path
+    manifest["resultSetComplete"] = True
     manifest["status"] = "completed"
     manifest["finishedAt"] = time.time()
     manifest["durationSeconds"] = round(manifest["finishedAt"] - started_at, 3)
@@ -352,6 +524,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "papers": len(manifest["papers"]),
         "completedPapers": completed,
         "memorizedSubtasks": manifest["memorizedSubtasks"],
+        "resultSetComplete": True,
         "evalSummaryPath": summary_path,
         "durationSeconds": manifest["durationSeconds"],
     }, indent=2))

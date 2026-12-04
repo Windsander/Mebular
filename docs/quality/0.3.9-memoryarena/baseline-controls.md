@@ -4,13 +4,21 @@ Status: **implemented and synthetic-client-smoke tested; benchmark tasks not run
 
 - Scope: `internal`
 - Official evaluation: `false`
-- Primary task selection: **71-task self-contained subset** (the existing
-  `full-valid-manifest.json` artifact, unchanged)
+- Primary task selection: **71-task primary set with pre-registered paper-context
+  fallback** (`full-valid-manifest.json`: 18 task-local and 53 paper-shared)
 
 These arms are separate from `mcp`, `immersive-runtime` and every other Mebular
 arm. They are controls for future internal comparisons, **not official scores**.
 No official judge was used and no benchmark task, agent generation or score was
 run for this prep.
+
+Both controls use the same `0.3.9-paper-context-v1` task tuples as Mebular:
+prefer a non-empty local background, otherwise use the official paper-shared
+background, and fail closed if none exists. In particular, `none-control`
+removes retrievable memory, **not** official paper context. A real full-valid
+run for any arm requires explicit `--release-version 0.3.9`; missing or 0.3.8
+pins fail before task startup. All papers must complete with exact result-line
+counts before any eval summary is exposed.
 
 ## 1. Advisor-fixed arm names and semantics
 
@@ -140,7 +148,7 @@ node bench/memoryarena/scripts/subset-eval.mjs \
 
 ## 5. Limitations and next step
 
-- The full benchmark and the 71-task self-contained subset were **not** run.
+- The full benchmark and the 71-task primary set were **not** run.
 - The smoke is not a task evaluation and produces no SR/PS or other score.
 - No official judge or official evaluation endpoint was used.
 - `officialSource: true` identifies only the upstream BM25 implementation. It
@@ -151,4 +159,4 @@ node bench/memoryarena/scripts/subset-eval.mjs \
 - Next step: with an approved internal model/judge configuration, run a bounded
   task smoke for each arm into separate evidence directories, verify the raw
   `run_math` path and evidence hygiene, and only then consider the pre-registered
-  71-task self-contained subset. Do not publish the results as official scores.
+  71-task primary set. Do not publish the results as official scores.

@@ -53,6 +53,7 @@ const REQUIRED_FILES = [
   'bench/memoryarena/src/runtime.mjs',
   'bench/memoryarena/src/server.mjs',
   'bench/memoryarena/src/smoke-config.mjs',
+  'bench/memoryarena/src/subset-cli.mjs',
   'bench/memoryarena/src/task-manifest.mjs',
   'bench/memoryarena/src/unigate-key.mjs',
   'docs/quality/0.3.8.1-memoryarena/audit.json',
@@ -115,6 +116,10 @@ describe('MemoryArena benchmark lock', () => {
       taskManifest: 'docs/quality/0.3.9-memoryarena/full-valid-manifest.json',
       minimalManifest: 'docs/quality/0.3.8.1-memoryarena/minimal-manifest.json',
       ruleVersion: '0.3.9-full-valid-v1',
+      contextPolicyVersion: '0.3.9-paper-context-v1',
+      requiredReleaseVersion: '0.3.9',
+      releasePublished: false,
+      contextCounts: { task_local: 18, paper_shared: 53 },
       counts: {
         papers: 20,
         tasks: 86,
@@ -207,6 +212,9 @@ describe('MemoryArena benchmark lock', () => {
     expect(manifest.schema).toBe('mebular.memoryarena.full_valid_manifest.v1');
     expect(manifest.rule.fixed_before_run).toBe(true);
     expect(manifest.counts).toEqual(lock.counts);
+    expect(manifest.context_counts).toEqual(lock.contextCounts);
+    expect(manifest.context_policy.version).toBe(lock.contextPolicyVersion);
+    expect(manifest.release_target.version).toBe(lock.requiredReleaseVersion);
     expect(manifest.primary_valid).toHaveLength(71);
     expect(manifest.valid_shared_context).toHaveLength(9);
     expect(manifest.invalid_or_excluded).toHaveLength(6);

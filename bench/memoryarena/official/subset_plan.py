@@ -22,6 +22,104 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 
 
+CONTEXT_POLICY_VERSION = "0.3.9-paper-context-v1"
+
+
+def _non_empty_background(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def resolve_planned_contexts(
+    planned: Sequence[Dict[str, Any]], dataset: Sequence[Any]
+) -> List[Dict[str, Any]]:
+    """Attach official background provenance to every planned task.
+
+    A non-empty task-local background wins. An empty local background reuses
+    the first official non-empty paper background (subtask 0 in the pinned Phys
+    split). No text is synthesized or fetched from another paper. If a selected
+    empty task has no such fallback, planning fails closed.
+    """
+    output: List[Dict[str, Any]] = []
+    for paper in planned:
+        row = dataset[int(paper["index"])]
+        backgrounds = row["backgrounds"]
+        shared_index = next(
+            (
+                index for index, background in enumerate(backgrounds)
+                if _non_empty_background(background)
+            ),
+            None,
+        )
+        context_sources: List[Dict[str, Any]] = []
+        for subtask in paper["subtask_indices"]:
+            local = backgrounds[subtask]
+            if _non_empty_background(local):
+                source = "task-local"
+                background_index = subtask
+            elif shared_index is not None:
+                source = "paper-shared"
+                background_index = shared_index
+            else:
+                raise ValueError(
+                    f"paper {paper['paper_name']} subtask {subtask} has an empty "
+                    "task-local background and no official non-empty shared "
+                    "background; refusing to run without context"
+                )
+            context_sources.append({
+                "subtask": int(subtask),
+                "contextSource": source,
+                "backgroundIndex": int(background_index),
+            })
+        enriched = dict(paper)
+        enriched["contextPolicy"] = CONTEXT_POLICY_VERSION
+        enriched["sharedBackgroundIndex"] = shared_index
+        enriched["contextSources"] = context_sources
+        enriched["contextSourceCounts"] = {
+            "task_local": sum(
+                1 for item in context_sources if item["contextSource"] == "task-local"
+            ),
+            "paper_shared": sum(
+                1 for item in context_sources if item["contextSource"] == "paper-shared"
+            ),
+        }
+        output.append(enriched)
+    return output
+
+
+def tasks_with_resolved_context(
+    row: Dict[str, Any], paper: Dict[str, Any]
+) -> List[Any]:
+    """Build official task tuples with only their background source resolved."""
+    tasks = []
+    for source in paper["contextSources"]:
+        subtask = int(source["subtask"])
+        background_index = int(source["backgroundIndex"])
+        background = row["backgrounds"][background_index]
+        if not _non_empty_background(background):
+            raise ValueError(
+                f"resolved background is empty for {paper['paper_name']}:{subtask}"
+            )
+        tasks.append((
+            row["questions"][subtask],
+            row["answers"][subtask],
+            background,
+        ))
+    return tasks
+
+
+def context_counts(planned: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+    return {
+        "task_local": sum(
+            paper.get("contextSourceCounts", {}).get("task_local", 0)
+            for paper in planned
+        ),
+        "paper_shared": sum(
+            paper.get("contextSourceCounts", {}).get("paper_shared", 0)
+            for paper in planned
+        ),
+    }
+
+
 def _normalize_selectors(selectors: Optional[Sequence[str]]) -> List[str]:
     if not selectors:
         return []

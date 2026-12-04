@@ -162,7 +162,7 @@ so it fits a short window.
 | Wall time | 338.5 s (338.2 s task loop + 0.3 s eval) |
 | Avg task time | 338.19 s |
 | Memory length (max) | 7952 tokens |
-| internal model compat patch SHA-256 | `d7b03f1d62ef…` (`bench/memoryarena/official/internal_compat.patch`) |
+| internal model compat patch SHA-256 | `<patch-sha>…` (`bench/memoryarena/official/internal_compat.patch`) |
 
 Command:
 

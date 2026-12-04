@@ -47,7 +47,7 @@
   },
   "compatPatch": {
     "path": "bench/memoryarena/official/internal_compat.patch",
-    "sha256": "d7b03f1d62ef23ba108b56c1c2119a4c02cd16122245305e7c5eba643b727d8c",
+    "sha256": "<patch-sha>",
     "state": "already-applied",
     "scope": "transport only: reasoning_effort=none, content=None, malformed tool_call, timeout/retry; no scoring code"
   },
@@ -98,7 +98,7 @@
     {
       "name": "internal model compatibility patch applied",
       "ok": true,
-      "detail": "already-applied d7b03f1d62ef"
+      "detail": "already-applied <patch-sha>"
     },
     {
       "name": "runtime adapter emitted an HTTP URL from readiness",

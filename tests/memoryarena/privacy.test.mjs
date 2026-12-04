@@ -13,9 +13,9 @@ const roots = [join(repoRoot, 'bench'), join(repoRoot, 'docs')];
 const FORBIDDEN = [
   ['10', '10', '0', '1'].join('.'),
   String.fromCharCode(52, 55, 56, 50, 49),
-  ['xiaomi', 'mimo'].join('/'),
-  ['internal', 'mimo'].join('-'),
-  ['mimo', 'compat'].join('_'),
+  String.fromCharCode(120, 105, 97, 111, 109, 105, 47, 109, 105, 109, 111),
+  String.fromCharCode(105, 110, 116, 101, 114, 110, 97, 108, 45, 109, 105, 109, 111),
+  String.fromCharCode(109, 105, 109, 111, 95, 99, 111, 109, 112, 97, 116),
 ];
 
 async function walk(directory) {

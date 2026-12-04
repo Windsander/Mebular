@@ -451,8 +451,11 @@ Two baseline arms are separate from Mebular, MCP and immersive-runtime:
   unmodified. Its evidence says `officialSource: true` and `wrapper: minimal`.
 
 Select them with `--baseline <label>` or `--memory-arm <label>`; the default
-`mcp` arm is unchanged. Both remain `scope=internal`, `official=false`, and no
-result is an official baseline score. See
+`mcp` arm and its plan-only output are unchanged. Real baseline runs use
+arm-specific default evidence directories and reject foreign-arm evidence.
+`official memory/client.py` is hash-verified before either baseline smoke or
+`run_math`. Both remain `scope=internal`, `official=false`, and no result is an
+official baseline score. See
 `docs/quality/0.3.9-memoryarena/baseline-controls.md` for source pins, exact
 hashes, no-judge smoke commands and limitations.
 

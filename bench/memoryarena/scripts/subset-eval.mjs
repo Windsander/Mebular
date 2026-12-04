@@ -48,6 +48,7 @@ import { readUnigateKey } from '../src/unigate-key.mjs';
 import { resolveCandidateMode } from '../src/config.mjs';
 import {
   baselineArmEvidence,
+  defaultBaselineEvidenceDir,
   memoryArmSpec,
 } from '../src/baseline-arms.mjs';
 import {
@@ -206,9 +207,7 @@ if (planOnly) {
       mode: 'plan-only',
       scope: 'internal',
       official: false,
-      memoryArm,
-      memorySystem,
-      baseline,
+      ...(armSpec.baseline ? { memoryArm, memorySystem, baseline } : {}),
       taskManifest: evidencePathLabel(taskManifestPath, repoRoot),
       manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
       audit: evidencePathLabel(committedAuditPath, repoRoot),
@@ -242,7 +241,11 @@ if (taskManifestArg) {
     process.exit(2);
   }
 }
-const baselineEvidence = await baselineArmEvidence(memoryArm, { taskManifestPath, repoRoot });
+const baselineEvidence = await baselineArmEvidence(memoryArm, {
+  taskManifestPath,
+  repoRoot,
+  manifestSelected: fullValidManifest !== null,
+});
 const maxPapers = Math.trunc(numberArg(argValue(argv, '--max-papers'), 1));
 const maxSubtasks = Math.trunc(numberArg(argValue(argv, '--max-subtasks'), 0));
 const paperSelectors = argValues(argv, '--paper');
@@ -251,9 +254,12 @@ const overallTimeoutMs = numberArg(argValue(argv, '--timeout-ms'), 45 * 60_000);
 const requestTimeoutSeconds = numberArg(argValue(argv, '--request-timeout'), 180);
 const requestRetries = Math.trunc(numberArg(argValue(argv, '--request-retries'), 2));
 const python = firstNonEmpty(process.env.MEMORYARENA_PYTHON, 'python3');
+const defaultEvidenceDir = armSpec.baseline
+  ? defaultBaselineEvidenceDir(memoryArm)
+  : join(INTERNAL_EVIDENCE_DIR, 'subset-eval');
 const evidenceDir = resolve(
   process.cwd(),
-  firstNonEmpty(argValue(argv, '--evidence-dir'), join(INTERNAL_EVIDENCE_DIR, 'subset-eval')),
+  firstNonEmpty(argValue(argv, '--evidence-dir'), defaultEvidenceDir),
 );
 
 const unigate = readUnigateKey({ env: process.env });
@@ -364,6 +370,20 @@ async function sanitizeRuntimeArtifacts(dir, { repoRoot, secretValues }) {
 
 async function main() {
   await mkdir(evidenceDir, { recursive: true });
+  // Never carry a baseline log into another run, even when stderr is empty.
+  await rm(join(evidenceDir, 'baseline-adapter.log'), { force: true });
+  if (armSpec.baseline) {
+    const priorEvidencePath = join(evidenceDir, 'subset-eval.json');
+    if (existsSync(priorEvidencePath)) {
+      const prior = JSON.parse(await readFile(priorEvidencePath, 'utf8'));
+      if (prior.memoryArm !== memoryArm) {
+        throw new Error(
+          `evidence directory belongs to ${prior.memoryArm ?? 'an unlabeled/legacy arm'}; `
+          + `use a separate --evidence-dir for ${memoryArm}`,
+        );
+      }
+    }
+  }
   const runRoot = await mkdtemp(join(tmpdir(), 'mebular-memoryarena-subset-'));
   const startedAt = new Date().toISOString();
   const result = {
@@ -449,7 +469,7 @@ async function main() {
     if (armSpec.baseline) {
       adapter = await startBaselineAdapter({
         memoryArm,
-        officialRepo: memoryArm === 'bm25-official-rag' ? officialRepo : null,
+        officialRepo,
         python,
       });
       const ready = adapter.ready;
@@ -459,6 +479,10 @@ async function main() {
       check('baseline wrapper hash matches implementation evidence',
         ready.implementation?.sha256 === baselineEvidence.implementation.sha256,
         ready.implementation?.sha256 ?? null);
+      check('official MemoryClient transport is pinned and verified',
+        ready.officialClient?.commit === baselineEvidence.officialClient.commit
+        && ready.officialClient?.sha256 === baselineEvidence.officialClient.sha256,
+        ready.officialClient ?? null);
       if (memoryArm === 'none-control') {
         check('none-control is the custom bare-agent no-memory control',
           ready.isOfficialBaseline === false
@@ -628,6 +652,9 @@ async function main() {
     }
 
     const config = JSON.parse(await readFile(exampleConfig, 'utf8'));
+    if (armSpec.baseline) {
+      config.description = `MemoryArena Phys ${memoryArm} internal control (no official score)`;
+    }
     const resultsDir = join(evidenceDir, 'results');
     await rm(resultsDir, { recursive: true, force: true });
     config.memory.base_url = adapter.ready.url;

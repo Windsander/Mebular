@@ -19,12 +19,11 @@ from baseline_server import (
     ARMS,
     create_baseline_server,
     official_repo_commit,
-    sha256_file,
+    verify_official_client,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TASK_MANIFEST = REPO_ROOT / "docs/quality/0.3.9-memoryarena/full-valid-manifest.json"
-OFFICIAL_CLIENT_PATH = "memory/client.py"
 
 
 def check(checks: List[Dict[str, Any]], name: str, ok: bool) -> None:
@@ -38,6 +37,13 @@ def distribution_version(name: str) -> str:
         return "not-installed"
 
 
+def manifest_path_label(path: Path) -> str:
+    try:
+        return path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return "<external-task-manifest>"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="Pinned official MemoryArena checkout")
@@ -47,10 +53,11 @@ def main() -> int:
     args = parser.parse_args()
 
     repo = Path(args.repo).resolve()
+    verified_client = verify_official_client(repo)
     sys.path.insert(0, str(repo))
     from memory.client import MemoryClient  # noqa: E402
 
-    server = create_baseline_server(args.baseline, repo if args.baseline == "bm25" else None)
+    server = create_baseline_server(args.baseline, repo)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     checks: List[Dict[str, Any]] = []
@@ -120,10 +127,7 @@ def main() -> int:
             "officialRepo": {
                 "commit": official_repo_commit(repo),
                 **({"source": metadata["officialRepo"]} if metadata.get("officialRepo") else {}),
-                "client": {
-                    "path": OFFICIAL_CLIENT_PATH,
-                    "sha256": sha256_file(repo / OFFICIAL_CLIENT_PATH),
-                },
+                "client": verified_client,
             },
             "dependencies": {
                 **metadata["dependencies"],
@@ -137,7 +141,7 @@ def main() -> int:
                 "sha256": manifest["dataset"]["sha256"],
             },
             "taskManifest": {
-                "path": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+                "path": manifest_path_label(manifest_path),
                 "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
                 "primaryTaskCount": manifest["counts"]["primary_valid"],
             },

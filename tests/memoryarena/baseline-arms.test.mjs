@@ -4,7 +4,8 @@
 import { describe, expect, it } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +13,7 @@ import {
   BASELINE_SERVER_ENTRY,
   OFFICIAL_MEMORYARENA,
   baselineArmEvidence,
+  defaultBaselineEvidenceDir,
   memoryArmSpec,
   sha256File,
 } from '../../bench/memoryarena/src/baseline-arms.mjs';
@@ -25,6 +27,7 @@ const officialDir = join(repoRoot, 'bench', 'memoryarena', 'official');
 const taskManifestPath = join(
   repoRoot, 'docs', 'quality', '0.3.9-memoryarena', 'full-valid-manifest.json',
 );
+const subsetEval = join(repoRoot, 'bench', 'memoryarena', 'scripts', 'subset-eval.mjs');
 
 function python(script) {
   const result = spawnSync('python3', ['-c', script, officialDir, BASELINE_SERVER_ENTRY], {
@@ -95,6 +98,12 @@ describe('MemoryArena none-control semantics', () => {
       await once(adapter.child, 'exit');
     }
   });
+  it('rejects spawn failures without leaving a baseline process behind', async () => {
+    await expect(startBaselineAdapter({
+      memoryArm: 'none-control',
+      python: 'definitely-not-a-memoryarena-python-executable',
+    })).rejects.toThrow(/ENOENT|spawn/);
+  });
 });
 
 describe('MemoryArena bm25-official-rag construction', () => {
@@ -129,6 +138,8 @@ describe('MemoryArena bm25-official-rag construction', () => {
     expect(wrapper).not.toContain('_bm25_retrieve');
     expect(wrapper).not.toContain('_split_chunk');
     expect(wrapper).not.toContain('<memory_context>');
+    expect(wrapper).toContain(`OFFICIAL_CLIENT_SHA256 = "${OFFICIAL_MEMORYARENA.clientSha256}"`);
+    expect(wrapper).toContain('verify_official_client(repo)');
   });
 });
 
@@ -149,8 +160,12 @@ describe('MemoryArena baseline labels and evidence', () => {
       isOfficialBaseline: false,
       semantics: 'bare-agent-no-memory',
       officialSource: false,
+      officialClient: {
+        commit: OFFICIAL_MEMORYARENA.commit,
+        sha256: OFFICIAL_MEMORYARENA.clientSha256,
+      },
       credentialsIncluded: false,
-      taskManifest: { primaryTaskCount: 71 },
+      taskManifest: { selected: true, primaryTaskCount: 71 },
     });
     expect(bm25).toMatchObject({
       scope: 'internal',
@@ -169,7 +184,7 @@ describe('MemoryArena baseline labels and evidence', () => {
         rag: { sha256: OFFICIAL_MEMORYARENA.ragSha256 },
       },
       credentialsIncluded: false,
-      taskManifest: { primaryTaskCount: 71 },
+      taskManifest: { selected: true, primaryTaskCount: 71 },
     });
     expect(none.arm).not.toBe(bm25.arm);
     expect(none.memorySystem).not.toBe('mebular');
@@ -178,5 +193,55 @@ describe('MemoryArena baseline labels and evidence', () => {
     expect(bm25.implementation.sha256).toBe(await sha256File(BASELINE_SERVER_ENTRY));
     expect(none.taskManifest.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(none.dataset.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('does not claim the 71-task manifest when a legacy subset is selected', async () => {
+    const evidence = await baselineArmEvidence('none-control', {
+      taskManifestPath,
+      repoRoot,
+      manifestSelected: false,
+    });
+    expect(evidence.taskManifest).toEqual({ selected: false });
+    expect(evidence.referenceTaskManifest).toMatchObject({
+      primaryTaskCount: 71,
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(evidence.dataset.pinSource).toBe('pre-registered-reference');
+  });
+
+  it('derives distinct default evidence directories for baseline arms', () => {
+    const none = defaultBaselineEvidenceDir('none-control');
+    const bm25 = defaultBaselineEvidenceDir('bm25-official-rag');
+    expect(none).not.toBe(bm25);
+    expect(none.endsWith(join('baseline-runs', 'none-control'))).toBe(true);
+    expect(bm25.endsWith(join('baseline-runs', 'bm25-official-rag'))).toBe(true);
+    expect(defaultBaselineEvidenceDir('mcp')).toBeNull();
+  });
+
+  it('rejects a foreign-arm evidence directory before starting a repo or model', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'memoryarena-foreign-evidence-'));
+    try {
+      writeFileSync(join(directory, 'subset-eval.json'), JSON.stringify({ memoryArm: 'none-control' }));
+      const result = spawnSync(process.execPath, [
+        subsetEval,
+        '--baseline', 'bm25-official-rag',
+        '--evidence-dir', directory,
+        '--base-url', 'http://127.0.0.1:9',
+        '--model', 'internal-test-model',
+      ], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          MEMORYARENA_AGENT_API_KEY: 'test-agent-key',
+          MEMORYARENA_JUDGE_API_KEY: 'test-judge-key',
+        },
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/evidence directory belongs to none-control/);
+      expect(result.stderr).not.toMatch(/official MemoryArena repo available/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

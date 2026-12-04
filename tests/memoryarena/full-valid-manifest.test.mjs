@@ -336,6 +336,10 @@ describe('MemoryArena plan-only CLI', () => {
       },
       papers: 19,
     });
+    expect(Object.keys(output)).toEqual([
+      'status', 'mode', 'scope', 'official', 'taskManifest', 'manifestSha256',
+      'audit', 'auditSha256', 'counts', 'papers', 'plan', 'checks',
+    ]);
     expect(output.checks.every((entry) => entry.ok)).toBe(true);
     expect(output.plan.reduce((sum, entry) => sum + entry.subtask_indices.length, 0)).toBe(71);
     expect(output.plan.find((entry) => entry.paper_name === '0000.0001').subtask_count).toBe(3);
@@ -371,7 +375,7 @@ describe('MemoryArena plan-only CLI', () => {
           arm: entry.arm,
           semantics: entry.semantics,
           credentialsIncluded: false,
-          taskManifest: { primaryTaskCount: 71 },
+          taskManifest: { selected: true, primaryTaskCount: 71 },
         },
       });
       expect(output.baseline.implementation.sha256).toMatch(/^[a-f0-9]{64}$/);

@@ -146,6 +146,11 @@ describe('MemoryArena benchmark lock', () => {
       isOfficialBaseline: false,
       semantics: 'bare-agent-no-memory',
       officialSource: false,
+      officialClient: {
+        commit: '6cd9de14b71915e39ac742a20dc33785e14b6aab',
+        path: 'memory/client.py',
+        sha256: '9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff',
+      },
       wrapper: 'minimal',
       implementation: 'bench/memoryarena/official/baseline_server.py',
     });
@@ -173,6 +178,16 @@ describe('MemoryArena benchmark lock', () => {
       expect(arm.implementationSha256).toBe(lock.files[arm.implementation]);
       expect(lock.files[arm.implementation]).toMatch(/^[a-f0-9]{64}$/);
       expect(lock.files[arm.smokeEvidence.path]).toMatch(/^[a-f0-9]{64}$/);
+      expect(arm.officialClient).toMatchObject({
+        commit: '6cd9de14b71915e39ac742a20dc33785e14b6aab',
+        path: 'memory/client.py',
+        sha256: '9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff',
+      });
+      const smoke = JSON.parse(await readFile(join(repoRoot, arm.smokeEvidence.path), 'utf8'));
+      expect(smoke.officialRepo.client).toMatchObject(arm.officialClient);
+      expect(smoke.status).toBe('ok');
+      expect(smoke.judgeRun).toBe(false);
+      expect(smoke.smokeEvidence).toBeUndefined();
       expect(arm.smokeEvidence.dependencies).toMatchObject({
         python: '3.11.16',
         requests: '2.34.2',

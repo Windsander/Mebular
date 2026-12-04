@@ -186,7 +186,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     if args.plan_only:
-        print(json.dumps({
+        plan_output = {
             "papers": planned,
             "max_papers": args.max_papers,
             "max_subtasks": args.max_subtasks,
@@ -194,9 +194,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             "task_selectors": explicit_tasks,
             "subtask_indices": explicit_subtasks,
             "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
-            "task_manifest_sha256": task_manifest_sha256,
-            "memory_arm": args.memory_arm,
-        }, indent=2))
+        }
+        if args.memory_arm in {"none-control", "bm25-official-rag"}:
+            plan_output["task_manifest_sha256"] = task_manifest_sha256
+            plan_output["memory_arm"] = args.memory_arm
+        print(json.dumps(plan_output, indent=2))
         return 0
 
     memory_system = cfg["memory"]["memory_system_name"]
@@ -219,7 +221,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             "task_selectors": explicit_tasks,
             "subtask_indices": explicit_subtasks,
             "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
-            "task_manifest_sha256": task_manifest_sha256,
             "papers": planned,
         },
         "agent": {
@@ -234,12 +235,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             "base_url": cfg["env"]["env_config"].get("base_url"),
         },
         "memory_system": memory_system,
-        "memoryArm": args.memory_arm,
         "startedAt": started_at,
         "papers": [],
         "evalSummaryPath": None,
         "evalSummary": None,
     }
+    if args.memory_arm in {"none-control", "bm25-official-rag"}:
+        manifest["memoryArm"] = args.memory_arm
+        manifest["subset"]["task_manifest_sha256"] = task_manifest_sha256
 
     completed = 0
     for paper in planned:

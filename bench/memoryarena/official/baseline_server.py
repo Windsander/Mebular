@@ -28,6 +28,8 @@ OFFICIAL_SERVER_PATH = "memory/server.py"
 OFFICIAL_SERVER_SHA256 = "9afd21b346ba4b70f1f6a504260f2e4cd4707d918a9040f95e2c31fd00e97211"
 OFFICIAL_RAG_PATH = "memory/memory_systems/rag.py"
 OFFICIAL_RAG_SHA256 = "241c89a951ebd56d585b9e8ea3ccd261100f61da872a5472ebad415d4f3913f5"
+OFFICIAL_CLIENT_PATH = "memory/client.py"
+OFFICIAL_CLIENT_SHA256 = "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
 WRAPPER_PATH = "bench/memoryarena/official/baseline_server.py"
 ARMS = {"none": "none-control", "bm25": "bm25-official-rag"}
 
@@ -57,6 +59,25 @@ def dependency_versions() -> Dict[str, Optional[str]]:
         except importlib.metadata.PackageNotFoundError:
             versions[key] = None
     return versions
+
+
+def verify_official_client(repo: Path) -> Dict[str, str]:
+    commit = official_repo_commit(repo)
+    if commit != OFFICIAL_COMMIT:
+        raise RuntimeError(
+            f"official MemoryArena commit mismatch: expected {OFFICIAL_COMMIT}, got {commit}"
+        )
+    actual = sha256_file(repo / OFFICIAL_CLIENT_PATH)
+    if actual != OFFICIAL_CLIENT_SHA256:
+        raise RuntimeError(
+            "official source hash mismatch for memory/client.py: "
+            f"expected {OFFICIAL_CLIENT_SHA256}, got {actual}"
+        )
+    return {
+        "commit": commit,
+        "path": OFFICIAL_CLIENT_PATH,
+        "sha256": OFFICIAL_CLIENT_SHA256,
+    }
 
 
 def verify_official_source(repo: Path) -> Dict[str, Any]:
@@ -131,6 +152,7 @@ class BaselineHTTPServer(HTTPServer):
         self.repo = repo
         self.systems: Dict[str, Any] = {}
         self.official_source = None
+        self.official_client = verify_official_client(repo) if repo is not None else None
         self.rag_class = None
         if baseline == "bm25":
             if repo is None:
@@ -171,8 +193,9 @@ class BaselineHTTPServer(HTTPServer):
             "implementation": {
                 "path": WRAPPER_PATH,
                 "sha256": sha256_file(Path(__file__).resolve()),
-                "diff": "standalone benchmark-only wrapper; no upstream MemoryArena source diff",
+                "diff": "standalone wrapper; pinned official memory server/RAG/client files unchanged",
             },
+            "officialClient": self.official_client,
             "dependencies": dependency_versions(),
             "credentialsIncluded": False,
         }

@@ -11,8 +11,8 @@
   "wrapper": "minimal",
   "implementation": {
     "path": "bench/memoryarena/official/baseline_server.py",
-    "sha256": "64bac96412edd707b71af6903119453ff297e3e0ed2faad68c410753e37c8937",
-    "diff": "standalone benchmark-only wrapper; no upstream MemoryArena source diff"
+    "sha256": "e506f08184483f44f6c85b7e1567375a8b0833f09804fa680074279b7663150d",
+    "diff": "standalone wrapper; pinned official memory server/RAG/client files unchanged"
   },
   "parameters": {
     "initialize": "success",
@@ -24,6 +24,7 @@
   "officialRepo": {
     "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
     "client": {
+      "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
       "path": "memory/client.py",
       "sha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
     }

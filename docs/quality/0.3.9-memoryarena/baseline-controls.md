@@ -22,7 +22,16 @@ run for this prep.
 Use `--baseline <label>` or `--memory-arm <label>`. The existing default remains
 `mcp`; `--arm immersive-runtime` and candidate-mode behavior are unchanged.
 `--memory-system` is retained only as a consistency check and cannot contradict
-the selected arm.
+the selected arm. Real baseline runs default to separate directories under
+`docs/quality/0.3.9-memoryarena/baseline-runs/<arm>/`; an explicit evidence
+directory that already belongs to another arm is rejected before repository or
+model startup. Legacy Mebular evidence paths and plan-only output are unchanged.
+
+Baseline evidence marks `taskManifest.selected: true` only when the frozen
+manifest actually drives task selection. A legacy bounded run instead records
+`taskManifest.selected: false` and keeps the 71-task hash under
+`referenceTaskManifest`, so reference provenance cannot be mistaken for the set
+that ran.
 
 Both arms still use the official `memory/client.py` / `run_math` interface when
 a real subset run is requested. The wrapper does not replace the official task
@@ -69,10 +78,12 @@ defaults.
 | `max_tokens` | `2048` (official default used) |
 | `top_k` | `3` (official default used) |
 
-The wrapper fails closed on a commit or source-hash mismatch. Its own exact
-SHA-256 and the statement that there is no upstream source diff are recorded in
-each smoke artifact, in plan-only baseline evidence, and in
-`bench/memoryarena/BENCHMARK_LOCK.json`.
+The wrapper fails closed on a commit or source-hash mismatch, including the
+official `memory/client.py` used for transport. The smoke verifies the client
+before importing it; real baseline runs verify it before `run_math` starts. The
+wrapper's own exact SHA-256 and the statement that the pinned memory server, RAG
+and client files are unchanged are recorded in each smoke artifact, in plan-only
+baseline evidence, and in `bench/memoryarena/BENCHMARK_LOCK.json`.
 
 ## 4. Bounded no-judge smoke evidence
 

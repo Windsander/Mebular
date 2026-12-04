@@ -39,6 +39,12 @@ export function memoryArmSpec(arm) {
   return spec;
 }
 
+export function defaultBaselineEvidenceDir(arm) {
+  const spec = memoryArmSpec(arm);
+  if (!spec.baseline) return null;
+  return resolve(REPO_ROOT, 'docs', 'quality', '0.3.9-memoryarena', 'baseline-runs', arm);
+}
+
 export async function sha256File(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex');
 }
@@ -47,7 +53,11 @@ export async function sha256File(path) {
  * Static, credential-free provenance attached to plan-only and real-run evidence.
  * Runtime dependency versions and instance checks are added by the lifecycle wrapper.
  */
-export async function baselineArmEvidence(arm, { taskManifestPath, repoRoot = REPO_ROOT }) {
+export async function baselineArmEvidence(arm, {
+  taskManifestPath,
+  repoRoot = REPO_ROOT,
+  manifestSelected = true,
+}) {
   const spec = memoryArmSpec(arm);
   if (!spec.baseline) return null;
 
@@ -56,6 +66,12 @@ export async function baselineArmEvidence(arm, { taskManifestPath, repoRoot = RE
     readFile(taskManifestPath),
   ]);
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
+  const manifestReference = {
+    path: evidencePathLabel(taskManifestPath, repoRoot),
+    sha256: createHash('sha256').update(manifestBytes).digest('hex'),
+    ruleVersion: manifest.rule_version,
+    primaryTaskCount: manifest.counts.primary_valid,
+  };
   const common = {
     scope: 'internal',
     official: false,
@@ -67,7 +83,12 @@ export async function baselineArmEvidence(arm, { taskManifestPath, repoRoot = RE
     implementation: {
       path: BASELINE_SERVER_PATH,
       sha256: wrapperSha256,
-      diff: 'standalone benchmark-only wrapper; no upstream MemoryArena source diff',
+      diff: 'standalone wrapper; pinned official memory server/RAG/client files unchanged',
+    },
+    officialClient: {
+      commit: OFFICIAL_MEMORYARENA.commit,
+      path: OFFICIAL_MEMORYARENA.clientPath,
+      sha256: OFFICIAL_MEMORYARENA.clientSha256,
     },
     dataset: {
       name: manifest.dataset.name,
@@ -75,13 +96,14 @@ export async function baselineArmEvidence(arm, { taskManifestPath, repoRoot = RE
       split: manifest.dataset.split,
       revision: manifest.dataset.revision,
       sha256: manifest.dataset.sha256,
+      pinSource: manifestSelected ? 'selected-task-manifest' : 'pre-registered-reference',
     },
-    taskManifest: {
-      path: evidencePathLabel(taskManifestPath, repoRoot),
-      sha256: createHash('sha256').update(manifestBytes).digest('hex'),
-      ruleVersion: manifest.rule_version,
-      primaryTaskCount: manifest.counts.primary_valid,
-    },
+    ...(manifestSelected
+      ? { taskManifest: { selected: true, ...manifestReference } }
+      : {
+        taskManifest: { selected: false },
+        referenceTaskManifest: manifestReference,
+      }),
     credentialsIncluded: false,
     scoreStatus: 'internal-control-only-no-official-score',
   };

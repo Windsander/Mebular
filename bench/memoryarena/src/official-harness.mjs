@@ -231,22 +231,44 @@ export async function startRuntimeAdapter({
 
 export async function waitForBaselineReady(child, timeoutMs = 60_000) {
   return new Promise((resolvePromise, reject) => {
-    const timer = setTimeout(() => reject(new Error('baseline adapter readiness timeout')), timeoutMs);
+    let settled = false;
+    let timer = null;
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      lines.removeAllListeners();
+      lines.close();
+      child.off('exit', onExit);
+      child.off('error', onError);
+    };
+    const succeed = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolvePromise(value);
+    };
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const onExit = (code, signal) => {
+      fail(new Error(`baseline adapter exited before ready (code=${code}, signal=${signal})`));
+    };
+    const onError = (error) => fail(error);
+    timer = setTimeout(() => fail(new Error('baseline adapter readiness timeout')), timeoutMs);
     lines.on('line', (line) => {
       const marker = 'MEMORYARENA_BASELINE_READY ';
       if (!line.startsWith(marker)) return;
-      clearTimeout(timer);
       try {
-        resolvePromise(JSON.parse(line.slice(marker.length)));
+        succeed(JSON.parse(line.slice(marker.length)));
       } catch (error) {
-        reject(error);
+        fail(error);
       }
     });
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`baseline adapter exited before ready (code=${code})`));
-    });
+    child.once('exit', onExit);
+    child.once('error', onError);
   });
 }
 
@@ -267,7 +289,7 @@ export async function startBaselineAdapter({
   if (officialRepo) args.push('--repo', officialRepo);
   const child = spawn(python, args, {
     cwd: REPO_ROOT,
-    env: adapterEnv(process.env),
+    env: adapterEnv(process.env, { PYTHONDONTWRITEBYTECODE: '1' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -275,8 +297,25 @@ export async function startBaselineAdapter({
     stderr += chunk.toString();
     process.stderr.write(chunk);
   });
-  const ready = await waitForBaselineReady(child);
-  return { child, ready, memoryArm, stderr: () => stderr };
+  try {
+    const ready = await waitForBaselineReady(child);
+    return { child, ready, memoryArm, stderr: () => stderr };
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise((resolvePromise) => {
+        const timer = setTimeout(resolvePromise, 2_000);
+        child.once('close', () => {
+          clearTimeout(timer);
+          resolvePromise();
+        });
+        child.kill('SIGTERM');
+        setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        }, 250).unref();
+      });
+    }
+    throw error;
+  }
 }
 
 export async function readAllResults(resultsDir) {

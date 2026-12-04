@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "benchmarkVersion": "0.3.8-postrelease.1",
+  "status": "frozen",
+  "productVersion": "0.3.8",
+  "scope": "internal",
+  "official": false,
+  "taskManifest": "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json",
+  "ruleVersion": "0.3.8.1-wp4-v1",
+  "paper": "2507.7811",
+  "subtasks": [0, 1, 2],
+  "agent": "xiaomi/mimo-v2.6-flash",
+  "judge": "xiaomi/mimo-v2.6-flash",
+  "files": {
+    "bench/memoryarena/src/runtime-bridge.mjs": "69fc7edace0e8dc4ef422e5f7252cef72430f743431ea86e4a781fb5a1578d9c",
+    "bench/memoryarena/src/runtime-server.mjs": "841a0049a284a90e553661a45b8099bb126347e545b9b6e4230e7ef9cb0076b2",
+    "bench/memoryarena/scripts/subset-eval.mjs": "db2ab9c76b21e834192e5a92ddf406ae0083fde4d55afe513474263a7e3ab899",
+    "bench/memoryarena/official/valid_audit.py": "4a063eaeb1d89d6605ee85d23f246f9c2c5b97a8d52874b6ea651613cf1f0106",
+    "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json": "cec0445b2c2e811bc9ee1ed18c1bb910182cafa37e78ca8f82e1ca9a73995b6e",
+    "docs/quality/0.3.8.1-memoryarena/audit.json": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f"
+  },
+  "note": "0.3.9 semantic work may use latest product main with this frozen benchmark. Any benchmark change requires a new benchmarkVersion, regenerated hashes and a rerun baseline; do not change these files inside the semantic MR."
+}

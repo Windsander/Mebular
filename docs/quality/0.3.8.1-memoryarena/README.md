@@ -20,6 +20,7 @@ defaults, sidecar behavior, schemas, sync or the public MCP tools.
 | No-memory transport run | [`immersive-minimal/README.md`](./immersive-minimal/README.md) |
 | Host-episode immersive run | [`immersive-minimal-host/README.md`](./immersive-minimal-host/README.md) |
 | Latest-code / freeze guard | [`CI-GUARD.md`](./CI-GUARD.md) |
+| Frozen benchmark contract | [`BENCHMARK_LOCK.json`](../../../bench/memoryarena/BENCHMARK_LOCK.json) |
 
 ## Result
 

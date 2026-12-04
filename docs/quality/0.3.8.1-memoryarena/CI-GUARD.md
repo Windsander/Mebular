@@ -45,6 +45,12 @@ for a comparison. Once the benchmark PR is merged, record its adapter and task
 manifest hashes in the experiment evidence. 0.3.9 must not change the benchmark
 in the same MR as the semantic experiment.
 
+[`bench/memoryarena/BENCHMARK_LOCK.json`](../../../bench/memoryarena/BENCHMARK_LOCK.json)
+records the adapter, scoring driver, validity-audit and minimal-manifest hashes.
+`tests/memoryarena/benchmark-lock.test.mjs` fails if any locked file changes.
+Changing the benchmark therefore requires an intentional lock update, a new
+benchmark version and a rerun baseline.
+
 If the benchmark must change:
 
 1. open a separate benchmark PR;

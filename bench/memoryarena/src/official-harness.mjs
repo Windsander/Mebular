@@ -1,7 +1,7 @@
 // Shared helpers for driving the official MemoryArena harness.
 //
 // Both the full Phys smoke and the bounded subset driver need the same
-// repository probe, adapter lifecycle, readiness probing, and (for a MiMo
+// repository probe, adapter lifecycle, readiness probing, and (for an internal
 // endpoint) the same explicitly-recorded transport compatibility patch.
 
 import { spawn } from 'node:child_process';
@@ -20,7 +20,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const ADAPTER_ROOT = resolve(here, '..');
 export const REPO_ROOT = resolve(ADAPTER_ROOT, '..', '..');
 export const ADAPTER_ENTRY = join(ADAPTER_ROOT, 'bin', 'mebular-memoryarena-adapter.mjs');
-export const MIMO_COMPAT_PATCH = join(ADAPTER_ROOT, 'official', 'mimo_compat.patch');
+export const TRANSPORT_COMPAT_PATCH = join(ADAPTER_ROOT, 'official', 'transport_compat.patch');
 
 export async function ensureOfficialRepo(explicit, { cloneInto } = {}) {
   const requested = explicit ?? process.env.MEMORYARENA_REPO;
@@ -49,28 +49,28 @@ export async function repoCommit(repo) {
 }
 
 /**
- * Apply the MiMo transport patch to the official checkout.
+ * Apply the internal-endpoint transport patch to the official checkout.
  *
  * The patch only touches the agent's OpenAI client (reasoning_effort,
  * content=None, malformed tool_call, timeout/retry) and the LLM backend's
  * content handling. It does not touch `eval.py`, the environment judge, or any
  * scoring code. Returns the state so evidence can record exactly what ran.
  */
-export async function ensureCompatPatch({ repo, patchPath = MIMO_COMPAT_PATCH }) {
+export async function ensureCompatPatch({ repo, patchPath = TRANSPORT_COMPAT_PATCH }) {
   const bytes = await readFile(patchPath);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const check = await run('git', ['-C', repo, 'apply', '--check', patchPath], { timeoutMs: 30_000 });
   if (check.code === 0) {
     const apply = await run('git', ['-C', repo, 'apply', patchPath], { timeoutMs: 30_000 });
     if (apply.code !== 0) {
-      throw new Error(`failed to apply MiMo compatibility patch: ${apply.stderr.trim().slice(-800)}`);
+      throw new Error(`failed to apply transport compatibility patch: ${apply.stderr.trim().slice(-800)}`);
     }
     return { path: patchPath, sha256, state: 'applied' };
   }
   const reverse = await run('git', ['-C', repo, 'apply', '--reverse', '--check', patchPath], { timeoutMs: 30_000 });
   if (reverse.code === 0) return { path: patchPath, sha256, state: 'already-applied' };
   throw new Error(
-    'MiMo compatibility patch does not apply cleanly (official checkout changed?); '
+    'Transport compatibility patch does not apply cleanly (official checkout changed?); '
     + `git apply said: ${check.stderr.trim().slice(-800)}`,
   );
 }

@@ -35,6 +35,6 @@
     "ps": 0.0,
     "source": "official env_systems/formal_reasoning_env/eval.py -> all_results.json",
     "isMemoryQualityScore": false,
-    "note": "0.0 is the internal MiMo judge result on 1 paper / 3 subtasks. It is not a Mebular memory-quality score or an official leaderboard result."
+    "note": "0.0 is the internal judge result on 1 paper / 3 subtasks. It is not a Mebular memory-quality score or an official leaderboard result."
   }
 }

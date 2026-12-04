@@ -3,16 +3,16 @@
 // The MemoryArena harness speaks the OpenAI chat-completions protocol, but the
 // endpoint does not have to be OpenAI. Callers can point the task agent and the
 // judge at separate OpenAI-compatible endpoints (for example a local UniGate
-// gateway in front of MiMo).
+// gateway in front of an internal model).
 //
 // Scope is explicit:
 //   - official (default): the official judge path. Only the explicit
 //     MEMORYARENA_OFFICIAL_* endpoint variables are honored; OPENAI_BASE_URL is
 //     rejected so a gateway cannot be stamped as official by accident.
 //     Evidence is written under official-phys-smoke/.
-//   - internal: an internal/unofficial judge such as MiMo. It may fall back to
-//     OPENAI_* for an OpenAI-compatible gateway. Evidence is written under
-//     internal-mimo/ and is always labeled `official: false`.
+//   - internal: an internal/unofficial judge such as an internal model. It may
+//     fall back to OPENAI_* for an OpenAI-compatible gateway. Evidence is
+//     written under internal-run/ and is always labeled `official: false`.
 //
 // API keys are never copied into evidence, and every child process receives a
 // credential-scrubbed environment before exactly one role key is injected.
@@ -28,7 +28,7 @@ export const OFFICIAL_EVIDENCE_DIR = join(
   REPO_ROOT, 'docs', 'quality', '0.3.8-memoryarena', 'official-phys-smoke',
 );
 export const INTERNAL_EVIDENCE_DIR = join(
-  REPO_ROOT, 'docs', 'quality', '0.3.8-memoryarena', 'internal-mimo',
+  REPO_ROOT, 'docs', 'quality', '0.3.8-memoryarena', 'internal-run',
 );
 
 export const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
@@ -177,7 +177,7 @@ export function assertEvidenceDirAllowed({ scope, evidenceDir, repoRoot = REPO_R
   if (scope === 'internal' && isOfficialEvidenceDir(evidenceDir)) {
     throw new Error(
       `Internal scope must not write into official evidence ${relative(repoRoot, OFFICIAL_EVIDENCE_DIR)}; `
-      + 'use docs/quality/0.3.8-memoryarena/internal-mimo/ or another directory',
+      + 'use docs/quality/0.3.8-memoryarena/internal-run/ or another directory',
     );
   }
   return resolve(evidenceDir);
@@ -215,7 +215,7 @@ export function resolveSmokeConfig({ argv = [], env = process.env, repoRoot = RE
     if (firstNonEmpty(env.OPENAI_BASE_URL).length > 0) {
       throw new Error(
         'Official scope does not read OPENAI_BASE_URL; set MEMORYARENA_OFFICIAL_BASE_URL for an '
-        + 'explicit official endpoint, or use MEMORYARENA_SCOPE=internal for a gateway/MiMo',
+        + 'explicit official endpoint, or use MEMORYARENA_SCOPE=internal for a gateway/internal model',
       );
     }
   }

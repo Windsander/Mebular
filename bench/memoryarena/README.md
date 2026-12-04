@@ -99,7 +99,7 @@ decides whether a run may be labeled official:
 
 - official scope reads the endpoint only from `MEMORYARENA_OFFICIAL_BASE_URL`
   (default `https://api.openai.com/v1`) and rejects `OPENAI_BASE_URL`, so a
-  generic SDK override cannot turn a gateway/MiMo into an official run;
+  generic SDK override cannot turn a gateway/internal model into an official run;
 - internal scope may fall back to `OPENAI_*` and rejects every provider-neutral
   role override while scope is official.
 
@@ -195,21 +195,21 @@ The official `MemoryClient` is exercised unchanged by:
 node bench/memoryarena/scripts/official-phys-smoke.mjs --repo /path/to/MemoryArena
 ```
 
-## Internal run with UniGate / MiMo (unofficial)
+## Internal run with UniGate / internal model (unofficial)
 
 The same real adapter, real runtime, and unmodified official harness can be run
 against an OpenAI-compatible internal endpoint such as a local
-[UniGate](https://github.com/Windsander/UniGate) gateway in front of MiMo. This
+[UniGate](https://github.com/Windsander/UniGate) gateway in front of an internal model. This
 produces a real, reproducible run, but it is **not** an official score.
 
 ```bash
 export MEMORYARENA_SCOPE=internal
 export MEMORYARENA_AGENT_BASE_URL=http://127.0.0.1:8317/v1
 export MEMORYARENA_AGENT_API_KEY=...        # UniGate key, never written to evidence
-export MEMORYARENA_AGENT_MODEL=mimo-v2-flash
+export MEMORYARENA_AGENT_MODEL=<internal-model>
 export MEMORYARENA_JUDGE_BASE_URL=http://127.0.0.1:8317/v1
 export MEMORYARENA_JUDGE_API_KEY=...        # may be the same UniGate key
-export MEMORYARENA_JUDGE_MODEL=mimo-v2-flash
+export MEMORYARENA_JUDGE_MODEL=<internal-model>
 export MEMORYARENA_PYTHON=python3.11        # official deps must be installed
 
 node bench/memoryarena/scripts/official-phys-smoke.mjs \
@@ -223,7 +223,7 @@ Behavior:
   and `official: false` in the evidence header, together with the agent/judge
   model, provider label, and credential-free endpoint.
 - Evidence is written to
-  `docs/quality/0.3.8-memoryarena/internal-mimo/internal-phys-smoke.json`;
+  `docs/quality/0.3.8-memoryarena/internal-run/internal-phys-smoke.json`;
   internal mode refuses to write into `official-phys-smoke/`.
 - The task agent and judge can use different base URLs/models/keys. Each child
   process gets only its own role's key (`run_math.py` = agent,
@@ -236,7 +236,7 @@ Behavior:
 Internal results must not be reported as official MemoryArena numbers, compared
 with official leaderboard scores, or copied into the official evidence
 directory. An official score still requires the official judge configuration;
-internal MiMo output is a separate, clearly labeled data point.
+internal-model output is a separate, clearly labeled data point.
 
 ## Bounded internal subset evaluation (real official eval)
 
@@ -250,8 +250,9 @@ export MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python
 
 node bench/memoryarena/scripts/subset-eval.mjs \
   --repo /path/to/MemoryArena \
-  --model xiaomi/mimo-v2.6-flash \
-  --judge-model xiaomi/mimo-v2.6-flash \
+  --base-url <internal-endpoint> \
+  --model <internal-model> \
+  --judge-model <internal-model> \
   --max-papers 1 \
   --max-subtasks 3 \
   --paper-timeout 1800 \
@@ -262,6 +263,10 @@ node bench/memoryarena/scripts/subset-eval.mjs \
 
 What it does and does not do:
 
+- **requires an explicit endpoint and model**: pass `--base-url` (or set
+  `MEMORYARENA_AGENT_BASE_URL` / `UNIGATE_BASE_URL`) and `--model` (or set
+  `MEMORYARENA_AGENT_MODEL`). It fails closed instead of using a built-in
+  private endpoint or model;
 - loads the official `ZexueHe/memoryarena` config/split and slices paper and
   subtask indices; `--max-papers`, `--max-subtasks`, `--paper <index|name>`,
   `--paper-timeout`, and `--timeout-ms` bound the run;
@@ -281,7 +286,7 @@ What it does and does not do:
   `phys_subset.json`, `subset-eval.log`, `env-server.log`, the official
   `results/<memory>/<paper>/result.jsonl`, and the official
   `results/<memory>/all_results.json` under
-  `docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/`.
+  `docs/quality/0.3.8-memoryarena/internal-run/subset-eval/`.
 
 The committed `phys_subset.json` is a sanitized **record**, not a directly
 runnable file: its adapter port and output paths belonged to that run. To
@@ -291,9 +296,9 @@ which rewrites the adapter URL and output paths. The committed
 revision, request timeout/retries and reasoning-effort labels without touching
 the generated score files.
 
-### MiMo compatibility patch
+### Transport compatibility patch
 
-`official/mimo_compat.patch` is applied by the driver to the official checkout
+`official/transport_compat.patch` is applied by the driver to the official checkout
 (idempotently; the applied state and SHA-256 are recorded in evidence). It only
 touches request transport:
 
@@ -337,18 +342,18 @@ Artifacts:
   full-Phys status
 - `official-phys-smoke/adapter-artifacts/requests.jsonl` — evidence from the
   official client run
-- `internal-mimo/internal-phys-smoke.json` — internal/unofficial run status and
+- `internal-run/internal-phys-smoke.json` — internal/unofficial run status and
   key-free scope labels
-- `internal-mimo/adapter-artifacts/requests.jsonl` — evidence from the internal
+- `internal-run/adapter-artifacts/requests.jsonl` — evidence from the internal
   client run (never official evidence)
-- `internal-mimo/subset-eval/subset-eval.json` — bounded internal subset status,
+- `internal-run/subset-eval/subset-eval.json` — bounded internal subset status,
   subset ids, patch SHA, and the official score read from `all_results.json`
-- `internal-mimo/subset-eval/subset-manifest.json` — exact paper/subtask subset
-- `internal-mimo/subset-eval/provenance.json` — Mebular/official repo commits,
+- `internal-run/subset-eval/subset-manifest.json` — exact paper/subtask subset
+- `internal-run/subset-eval/provenance.json` — Mebular/official repo commits,
   dataset revision, request timeout/retries and reasoning-effort labels
-- `internal-mimo/subset-eval/results/mebular/<paper>/result.jsonl` — official
+- `internal-run/subset-eval/results/mebular/<paper>/result.jsonl` — official
   task-loop output (unmodified)
-- `internal-mimo/subset-eval/results/mebular/all_results.json` — official
+- `internal-run/subset-eval/results/mebular/all_results.json` — official
   `eval.py` output; the only source of SR/PS
 
 ## How "blocked" is decided
@@ -366,7 +371,7 @@ without substituting another judge:
   `OPENAI_API_KEY`.
 
 If any check fails, the evidence file records `status: "blocked"` and the exact
-blockers. No score is produced, and no internal/MiMo judge is used as a
+blockers. No score is produced, and no internal/internal judge is used as a
 substitute for the official judge. If all prerequisites exist, the script
 starts the official environment server and runs `run_math.py` against the
 provided `phys_mebular.json`; only the harness output is reported, labeled by
@@ -392,9 +397,9 @@ scope.
 ## Known limitations
 
 - The full 20-paper official Phys run is **not** executed here. The official
-  Python 3.11 virtualenv and internal MiMo credentials are present, so the
+  Python 3.11 virtualenv and internal-model credentials are present, so the
   bounded subset path (1 paper × 3 subtasks) runs end-to-end through official
-  `eval.py`; see `docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/`.
+  `eval.py`; see `docs/quality/0.3.8-memoryarena/internal-run/subset-eval/`.
   Those numbers are internal (`official: false`), not an official score.
 - Official memory-server baselines (`bm25`, `none`) are not wired into the
   subset driver yet; the Mebular arm is the only completed arm. No baseline
@@ -404,5 +409,5 @@ scope.
 - The adapter serializes a run into one runtime child. Per-user isolation is by
   namespace, not by separate process; this keeps the full benchmark from
   spawning hundreds of runtimes.
-- MiMo or any internal judge is absent from the product path and can only run
+- An internal model or any internal judge is absent from the product path and can only run
   with `MEMORYARENA_SCOPE=internal`. It is never labeled an official score.

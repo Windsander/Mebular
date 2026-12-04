@@ -4,14 +4,14 @@
   "scope": "internal",
   "official": false,
   "agent": {
-    "model": "xiaomi/mimo-v2.6-flash",
+    "model": "<internal-model>",
     "provider": "openai-compatible",
-    "endpoint": "http://10.10.0.1:47821/v1"
+    "endpoint": "<internal-endpoint>"
   },
   "judge": {
-    "model": "xiaomi/mimo-v2.6-flash",
+    "model": "<internal-model>",
     "provider": "openai-compatible",
-    "endpoint": "http://10.10.0.1:47821/v1"
+    "endpoint": "<internal-endpoint>"
   },
   "startedAt": "2026-12-03T04:29:44.824Z",
   "finishedAt": "2026-12-03T04:35:31.719Z",
@@ -42,13 +42,13 @@
     "durationSeconds": 338.5
   },
   "compatPatch": {
-    "path": "bench/memoryarena/official/mimo_compat.patch",
-    "sha256": "d7b03f1d62ef23ba108b56c1c2119a4c02cd16122245305e7c5eba643b727d8c",
+    "path": "bench/memoryarena/official/transport_compat.patch",
+    "sha256": "d2826ae98828305701adcac5475046e272199ecef31d9b2de1c16fd71d2204eb",
     "state": "already-applied",
     "scope": "transport only: reasoning_effort=none, content=None, malformed tool_call, timeout/retry; no scoring code"
   },
-  "manifestPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/subset-manifest.json",
-  "evalSummaryPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/all_results.json",
+  "manifestPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-run/subset-eval/subset-manifest.json",
+  "evalSummaryPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-run/subset-eval/results/mebular/all_results.json",
   "evalSummary": {
     "overall_average_passrate": 0,
     "avg_progress_score": 0,
@@ -92,9 +92,9 @@
       "detail": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
     },
     {
-      "name": "MiMo compatibility patch applied",
+      "name": "Transport compatibility patch applied",
       "ok": true,
-      "detail": "already-applied d7b03f1d62ef"
+      "detail": "already-applied d2826ae98828"
     },
     {
       "name": "Mebular adapter ready",
@@ -104,7 +104,7 @@
     {
       "name": "official env server ready (internal judge)",
       "ok": true,
-      "detail": "http://10.10.0.1:47821/v1"
+      "detail": "<internal-endpoint>"
     },
     {
       "name": "subset driver exited 0",
@@ -122,7 +122,7 @@
       "detail": "11 keys"
     }
   ],
-  "evidenceDir": "docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval",
+  "evidenceDir": "docs/quality/0.3.8-memoryarena/internal-run/subset-eval",
   "driver": {
     "status": "completed",
     "evalDurationSeconds": 0.277,
@@ -137,7 +137,7 @@
           2
         ],
         "subtask_count": 3,
-        "resultPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl",
+        "resultPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-run/subset-eval/results/mebular/0000.0001/result.jsonl",
         "status": "completed",
         "durationSeconds": 338.222,
         "error": null,

@@ -16,7 +16,7 @@ The current **published** release is **v0.3.8**: eight npm packages at `0.3.8`
 and Linux. The DSH plugin is an isolated adapter published by its own npm job, but it
 follows the unified release train; no release ships the DSH plugin alone. The 0.3.8 line
 contains lexical-first retrieval / RRF / failure-open (P0), graph-aware one-hop retrieval
-with `asOf` and provenance (P1), the MemoryArena adapter, the internal MiMo scope and a
+with `asOf` and provenance (P1), the MemoryArena adapter, the internal-model scope and a
 bounded run through the official MemoryArena scoring path. That run is **internal**
 (`official: false`) on 1 paper / 3 subtasks; its SR/PS of `0.0` is **not** a Mebular
 memory-quality score, no baseline was run, and the full 20-paper / 701-task / 4,850-subtask

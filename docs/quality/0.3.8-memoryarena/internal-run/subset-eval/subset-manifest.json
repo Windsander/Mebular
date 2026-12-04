@@ -26,15 +26,15 @@
     ]
   },
   "agent": {
-    "model": "xiaomi/mimo-v2.6-flash",
+    "model": "<internal-model>",
     "backend": "openai",
-    "base_url": "http://10.10.0.1:47821/v1",
+    "base_url": "<internal-endpoint>",
     "reasoning_effort": "none"
   },
   "judge": {
-    "model": "xiaomi/mimo-v2.6-flash",
+    "model": "<internal-model>",
     "backend": "openai",
-    "base_url": "http://10.10.0.1:47821/v1"
+    "base_url": "<internal-endpoint>"
   },
   "memory_system": "mebular",
   "startedAt": 1796272192.823607,
@@ -48,7 +48,7 @@
         2
       ],
       "subtask_count": 3,
-      "resultPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl",
+      "resultPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-run/subset-eval/results/mebular/0000.0001/result.jsonl",
       "status": "completed",
       "durationSeconds": 338.222,
       "error": null,
@@ -56,7 +56,7 @@
       "resultLines": 3
     }
   ],
-  "evalSummaryPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results/mebular/all_results.json",
+  "evalSummaryPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-run/subset-eval/results/mebular/all_results.json",
   "evalSummary": {
     "overall_average_passrate": 0,
     "avg_progress_score": 0,

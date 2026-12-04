@@ -6,7 +6,7 @@
 当前**最新已发布版本**是 v0.3.8（tag `v0.3.8`）：八个 npm 包与版本源均为
 `0.3.8`，GitHub Release、安装包、Hermes 插件与 `SHA256SUMS.txt` 已发布。0.3.8 包含
 词法优先检索 / RRF / failure-open（P0）、带 `asOf` 与 provenance 的图感知一跳召回
-（P1）、MemoryArena adapter、内部 MiMo scope，以及一次走官方评分路径的有界运行。
+（P1）、MemoryArena adapter、内部模型 scope，以及一次走官方评分路径的有界运行。
 该运行是 **internal**（`official: false`）的 1 篇 / 3 个 subtask；SR/PS `0.0`
 **不是** Mebular 记忆质量分数，没有 baseline，完整 20 篇 / 701 tasks / 4,850
 subtasks 属于 0.3.9 目标。见

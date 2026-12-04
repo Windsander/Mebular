@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  MIMO_COMPAT_PATCH,
+  TRANSPORT_COMPAT_PATCH,
   readAllResults,
 } from '../../bench/memoryarena/src/official-harness.mjs';
 import { sanitizedBaseEnv } from '../../bench/memoryarena/src/smoke-config.mjs';
@@ -123,7 +123,7 @@ describe('MemoryArena key hygiene', () => {
 
 describe('MemoryArena compatibility patch boundary', () => {
   it('touches agent/backend transport only and no scoring code', () => {
-    const patch = readFileSync(MIMO_COMPAT_PATCH, 'utf8');
+    const patch = readFileSync(TRANSPORT_COMPAT_PATCH, 'utf8');
     const files = [...patch.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((match) => match[1]);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {

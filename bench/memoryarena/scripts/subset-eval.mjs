@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Bounded, internal-only MemoryArena Phys evaluation.
 //
-// One real adapter/runtime, one official env server (the internal MiMo judge),
+// One real adapter/runtime, one official env server (the internal judge),
 // and the official `run_math` task loop + `eval.py` scoring code. The driver
 // slices the official dataset to a small paper/subtask subset so a scoring path
 // can be validated in minutes instead of a full multi-hour Phys run.
@@ -45,7 +45,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const adapterRoot = resolve(here, '..');
 const repoRoot = resolve(adapterRoot, '..', '..');
 const subsetDriver = join(adapterRoot, 'official', 'subset_eval.py');
-const compatPatch = join(adapterRoot, 'official', 'mimo_compat.patch');
+const compatPatch = join(adapterRoot, 'official', 'transport_compat.patch');
 const exampleConfig = join(adapterRoot, 'official', 'phys_mebular.example.json');
 
 function argValue(argv, name) {
@@ -91,7 +91,6 @@ const baseUrl = firstNonEmpty(
   argValue(argv, '--base-url'),
   process.env.MEMORYARENA_AGENT_BASE_URL,
   process.env.UNIGATE_BASE_URL,
-  'http://10.10.0.1:47821/v1',
 );
 const judgeBaseUrl = firstNonEmpty(
   argValue(argv, '--judge-base-url'),
@@ -101,13 +100,22 @@ const judgeBaseUrl = firstNonEmpty(
 const agentModel = firstNonEmpty(
   argValue(argv, '--model'),
   process.env.MEMORYARENA_AGENT_MODEL,
-  'xiaomi/mimo-v2.6-flash',
 );
 const judgeModel = firstNonEmpty(
   argValue(argv, '--judge-model'),
   process.env.MEMORYARENA_JUDGE_MODEL,
   agentModel,
 );
+
+// Fail closed: never silently fall back to a private endpoint or model.
+if (!baseUrl) {
+  console.error('subset-eval requires an explicit agent endpoint: pass --base-url or set MEMORYARENA_AGENT_BASE_URL (or UNIGATE_BASE_URL).');
+  process.exit(2);
+}
+if (!agentModel) {
+  console.error('subset-eval requires an explicit agent model: pass --model or set MEMORYARENA_AGENT_MODEL.');
+  process.exit(2);
+}
 const memorySystem = firstNonEmpty(argValue(argv, '--memory-system'), 'mebular');
 const maxPapers = Math.trunc(numberArg(argValue(argv, '--max-papers'), 1));
 const maxSubtasks = Math.trunc(numberArg(argValue(argv, '--max-subtasks'), 0));
@@ -212,7 +220,7 @@ async function main() {
       result.status = 'blocked';
       result.blockers.push({
         code: 'model_credentials_missing',
-        message: 'No UniGate/MiMo key: set UNIGATE_CLIENT_KEY, MEMORYARENA_*_API_KEY, or ~/.config/unigate/client-key.txt',
+        message: 'No internal model key: set UNIGATE_CLIENT_KEY, MEMORYARENA_*_API_KEY, or ~/.config/unigate/client-key.txt',
       });
       check('model credentials present', false);
       return await finish(result, evidenceDir, secretValues, checks, repoRoot);
@@ -226,12 +234,12 @@ async function main() {
 
     const patch = await ensureCompatPatch({ repo: officialRepo, patchPath: compatPatch });
     result.compatPatch = {
-      path: 'bench/memoryarena/official/mimo_compat.patch',
+      path: 'bench/memoryarena/official/transport_compat.patch',
       sha256: patch.sha256,
       state: patch.state,
       scope: 'transport only: reasoning_effort=none, content=None, malformed tool_call, timeout/retry; no scoring code',
     };
-    check('MiMo compatibility patch applied', true, `${patch.state} ${patch.sha256.slice(0, 12)}`);
+    check('Transport compatibility patch applied', true, `${patch.state} ${patch.sha256.slice(0, 12)}`);
 
     adapter = await startAdapter({ evidenceDir, runRoot });
     check('Mebular adapter ready', true, safeEndpointLabel(adapter.ready.url));

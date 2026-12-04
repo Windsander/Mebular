@@ -31,9 +31,9 @@ index e76c07c..17edde1 100644
 -            tool_calls = message.tool_calls or []
 +            raw_tool_calls = message.tool_calls or []
 +
-+            # MiMo compatibility: normalize malformed tool calls instead of
-+            # crashing the task loop. This repairs transport only; the answer
-+            # and the official scoring path are untouched.
++            # Transport compatibility: normalize malformed tool calls instead
++            # of crashing the task loop. This repairs transport only; the
++            # answer and the official scoring path are untouched.
 +            tool_calls = []
 +            assistant_tool_calls = []
 +            for call_index, tool_call in enumerate(raw_tool_calls):

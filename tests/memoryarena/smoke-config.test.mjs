@@ -117,22 +117,22 @@ describe('MemoryArena smoke config', () => {
       MEMORYARENA_SCOPE: 'internal',
       MEMORYARENA_AGENT_BASE_URL: 'https://unigate.example/agent/v1',
       MEMORYARENA_AGENT_API_KEY: 'sk-agent-secret',
-      MEMORYARENA_AGENT_MODEL: 'agent-mimo',
+      MEMORYARENA_AGENT_MODEL: 'agent-internal',
       MEMORYARENA_JUDGE_BASE_URL: 'https://unigate.example/judge/v1',
       MEMORYARENA_JUDGE_API_KEY: 'sk-judge-secret',
-      MEMORYARENA_JUDGE_MODEL: 'judge-mimo',
+      MEMORYARENA_JUDGE_MODEL: 'judge-internal',
     });
     expect(config.scope).toBe('internal');
     expect(config.official).toBe(false);
     expect(config.agent).toMatchObject({
       baseUrl: 'https://unigate.example/agent/v1',
       apiKey: 'sk-agent-secret',
-      model: 'agent-mimo',
+      model: 'agent-internal',
     });
     expect(config.judge).toMatchObject({
       baseUrl: 'https://unigate.example/judge/v1',
       apiKey: 'sk-judge-secret',
-      model: 'judge-mimo',
+      model: 'judge-internal',
     });
     expect(config.evidenceDir).toBe(INTERNAL_EVIDENCE_DIR);
     expect(config.evidenceFileName).toBe('internal-phys-smoke.json');
@@ -275,9 +275,9 @@ describe('MemoryArena smoke config', () => {
   it('allows a custom internal evidence directory', () => {
     const config = resolve(
       { MEMORYARENA_SCOPE: 'internal' },
-      ['--evidence-dir', 'docs/quality/0.3.8-memoryarena/internal-mimo/run-1'],
+      ['--evidence-dir', 'docs/quality/0.3.8-memoryarena/internal-run/run-1'],
     );
-    expect(config.evidenceDir).toBe(join(repoRoot, 'docs', 'quality', '0.3.8-memoryarena', 'internal-mimo', 'run-1'));
+    expect(config.evidenceDir).toBe(join(repoRoot, 'docs', 'quality', '0.3.8-memoryarena', 'internal-run', 'run-1'));
   });
 
   it('labels internal evidence without leaking keys', () => {
@@ -285,22 +285,22 @@ describe('MemoryArena smoke config', () => {
       MEMORYARENA_SCOPE: 'internal',
       MEMORYARENA_AGENT_BASE_URL: 'https://user:pass@unigate.example:9443/agent/v1?token=opaque',
       MEMORYARENA_AGENT_API_KEY: 'sk-agent-super-secret',
-      MEMORYARENA_AGENT_MODEL: 'agent-mimo',
+      MEMORYARENA_AGENT_MODEL: 'agent-internal',
       MEMORYARENA_JUDGE_BASE_URL: 'https://unigate.example:9443/judge/v1',
       MEMORYARENA_JUDGE_API_KEY: 'sk-judge-super-secret',
-      MEMORYARENA_JUDGE_MODEL: 'judge-mimo',
+      MEMORYARENA_JUDGE_MODEL: 'judge-internal',
     });
     const evidence = scopeEvidence(config);
     expect(evidence).toMatchObject({
       scope: 'internal',
       official: false,
       agent: {
-        model: 'agent-mimo',
+        model: 'agent-internal',
         provider: 'openai-compatible',
         endpoint: 'https://unigate.example:9443/agent/v1',
       },
       judge: {
-        model: 'judge-mimo',
+        model: 'judge-internal',
         provider: 'openai-compatible',
         endpoint: 'https://unigate.example:9443/judge/v1',
       },

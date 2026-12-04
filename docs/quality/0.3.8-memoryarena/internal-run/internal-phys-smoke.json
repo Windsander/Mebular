@@ -92,7 +92,7 @@
     }
   ],
   "fullPhys": null,
-  "evidenceDir": "docs/quality/0.3.8-memoryarena/internal-mimo",
+  "evidenceDir": "docs/quality/0.3.8-memoryarena/internal-run",
   "checks": [
     {
       "name": "official MemoryArena repo available",

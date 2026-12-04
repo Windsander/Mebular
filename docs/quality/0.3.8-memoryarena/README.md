@@ -12,28 +12,28 @@ Mebular memory-quality score:
 | Field | Value |
 |---|---|
 | Scope | `internal`, `official: false` |
-| Agent + judge | `xiaomi/mimo-v2.6-flash` (MiMo Flash), internal UniGate endpoint |
+| Agent + judge | `<internal-model>`, internal UniGate endpoint |
 | Subset | 1 paper (`0000.0001`), 3 subtasks (`[0, 1, 2]`) |
 | Official `eval.py` result | **SR 0.0 / PS 0.0** |
 | Full Phys | **not run** (20 papers / 701 tasks / 4,850 subtasks) |
 | Official judge | unavailable |
 | Baselines (`bm25`, `none`) | not implemented |
 
-Read the 0.0 as "the internal MiMo judge marked these three answers incorrect", not as
+Read the 0.0 as "the internal judge marked these three answers incorrect", not as
 "the memory system scored zero". The release target for the full benchmark and first-tier
 work is **0.3.9**.
 
 Primary evidence links:
 
-- [`subset-eval/subset-eval.json`](internal-mimo/subset-eval/subset-eval.json) — driver
+- [`subset-eval/subset-eval.json`](internal-run/subset-eval/subset-eval.json) — driver
   status, scope, subset ids, patch SHA and the verbatim official `evalSummary`
-- [`subset-eval/subset-manifest.json`](internal-mimo/subset-eval/subset-manifest.json) —
+- [`subset-eval/subset-manifest.json`](internal-run/subset-eval/subset-manifest.json) —
   exact paper/subtask subset, per-paper status and timing
-- [`subset-eval/results/mebular/all_results.json`](internal-mimo/subset-eval/results/mebular/all_results.json)
+- [`subset-eval/results/mebular/all_results.json`](internal-run/subset-eval/results/mebular/all_results.json)
   — official `eval.py` output; the only source of SR/PS
-- [`subset-eval/results/mebular/0000.0001/result.jsonl`](internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl)
+- [`subset-eval/results/mebular/0000.0001/result.jsonl`](internal-run/subset-eval/results/mebular/0000.0001/result.jsonl)
   — official task-loop output (3 lines)
-- [`subset-eval/provenance.json`](internal-mimo/subset-eval/provenance.json) — Mebular
+- [`subset-eval/provenance.json`](internal-run/subset-eval/provenance.json) — Mebular
   commit, official repo commit, dataset revision, request timeout/retries and
   reasoning-effort labels
 - [`0.3.8-release-readiness.md`](0.3.8-release-readiness.md) — release record,
@@ -48,10 +48,10 @@ The Phys runner has two explicit scopes:
 - `official` (default): the official judge path. The endpoint comes only from
   `MEMORYARENA_OFFICIAL_BASE_URL` (default `https://api.openai.com/v1`);
   `OPENAI_BASE_URL` is rejected so a generic SDK override cannot label a
-  gateway/MiMo run as official. Evidence goes to `official-phys-smoke/`.
+  gateway/internal run as official. Evidence goes to `official-phys-smoke/`.
 - `internal`: an internal/unofficial OpenAI-compatible endpoint such as a local
-  UniGate gateway in front of MiMo. It may fall back to `OPENAI_*`. Evidence
-  goes to `internal-mimo/`, is labeled `scope: "internal"` / `official: false`,
+  UniGate gateway in front of an internal model. It may fall back to `OPENAI_*`. Evidence
+  goes to `internal-run/`, is labeled `scope: "internal"` / `official: false`,
   and can never be written into `official-phys-smoke/` (including via a
   symlinked path).
 
@@ -99,16 +99,16 @@ Evidence:
 - `official-phys-smoke/official-phys-smoke.json`
 - `official-phys-smoke/adapter-artifacts/requests.jsonl`
 
-## Internal MiMo / UniGate run
+## Internal model / UniGate run
 
 ```bash
 export MEMORYARENA_SCOPE=internal
 export MEMORYARENA_AGENT_BASE_URL=http://127.0.0.1:8317/v1
 export MEMORYARENA_AGENT_API_KEY=...
-export MEMORYARENA_AGENT_MODEL=mimo-v2-flash
+export MEMORYARENA_AGENT_MODEL=<internal-model>
 export MEMORYARENA_JUDGE_BASE_URL=http://127.0.0.1:8317/v1
 export MEMORYARENA_JUDGE_API_KEY=...
-export MEMORYARENA_JUDGE_MODEL=mimo-v2-flash
+export MEMORYARENA_JUDGE_MODEL=<internal-model>
 export MEMORYARENA_PYTHON=python3.11
 
 node bench/memoryarena/scripts/official-phys-smoke.mjs \
@@ -121,17 +121,17 @@ base URL, model, and key; keys are never printed or written to evidence. If the
 endpoint is a UniGate gateway, `MEMORYARENA_*_BASE_URL` is the gateway `/v1`
 URL and the key is the UniGate key, not an upstream provider key.
 
-Committed artifact `internal-mimo/internal-phys-smoke.json` is a labeling and
-contract run, not a MiMo score: no credentials were present, so it records
+Committed artifact `internal-run/internal-phys-smoke.json` is a labeling and
+contract run, not an internal-model score: no credentials were present, so it records
 `status: "blocked"`, `scope: "internal"`, `official: false`, and the blocker
-list. Its agent/judge entries are the default model names because no MiMo
-override was set. A real MiMo run uses the export block above and writes the
+list. Its agent/judge entries are the default model names because no internal model
+override was set. A real internal run uses the export block above and writes the
 same file with `status: "completed"` only when the harness actually runs.
 
 Evidence:
 
-- `internal-mimo/internal-phys-smoke.json`
-- `internal-mimo/adapter-artifacts/requests.jsonl`
+- `internal-run/internal-phys-smoke.json`
+- `internal-run/adapter-artifacts/requests.jsonl`
 
 Internal numbers are not official MemoryArena scores. They must not be compared
 with the official leaderboard or copied into official evidence.
@@ -140,13 +140,13 @@ with the official leaderboard or copied into official evidence.
 
 This is the first run in this repository that produces a score from the official
 `eval.py` instead of a `blocked` artifact. It uses the real Mebular adapter, the
-real official task loop, and the internal MiMo judge; it is bounded to a subset
+real official task loop, and the internal judge; it is bounded to a subset
 so it fits a short window.
 
 | Field | Value |
 |---|---|
 | Scope | `internal`, `official: false` |
-| Model (agent + judge) | `xiaomi/mimo-v2.6-flash` |
+| Model (agent + judge) | `<internal-model>` |
 | Official repo commit | `6cd9de14b71915e39ac742a20dc33785e14b6aab` |
 | Memory arm | Mebular adapter over a real `mebular mcp` runtime |
 | Mebular runtime | version `0.3.7`; HEAD at run start `9fce095`; evidence committed in `efa8278` |
@@ -162,7 +162,7 @@ so it fits a short window.
 | Wall time | 338.5 s (338.2 s task loop + 0.3 s eval) |
 | Avg task time | 338.19 s |
 | Memory length (max) | 7952 tokens |
-| MiMo compat patch SHA-256 | `d7b03f1d62ef…` (`bench/memoryarena/official/mimo_compat.patch`) |
+| Transport compat patch SHA-256 | `d2826ae98828…` (`bench/memoryarena/official/transport_compat.patch`) |
 
 Command:
 
@@ -171,8 +171,9 @@ export UNIGATE_CLIENT_KEY=...        # or ~/.config/unigate/client-key.txt
 MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python \
 node bench/memoryarena/scripts/subset-eval.mjs \
   --repo /path/to/MemoryArena \
-  --model xiaomi/mimo-v2.6-flash \
-  --judge-model xiaomi/mimo-v2.6-flash \
+  --base-url <internal-endpoint> \
+  --model <internal-model> \
+  --judge-model <internal-model> \
   --max-papers 1 --max-subtasks 3 \
   --paper-timeout 1800 --timeout-ms 2400000 \
   --request-timeout 180 --request-retries 2
@@ -180,24 +181,24 @@ node bench/memoryarena/scripts/subset-eval.mjs \
 
 Evidence:
 
-- `internal-mimo/subset-eval/subset-eval.json` — status, subset ids, patch SHA,
+- `internal-run/subset-eval/subset-eval.json` — status, subset ids, patch SHA,
   verbatim `evalSummary`
-- `internal-mimo/subset-eval/subset-manifest.json` — the exact paper/subtask
+- `internal-run/subset-eval/subset-manifest.json` — the exact paper/subtask
   subset and per-paper status/timing
-- `internal-mimo/subset-eval/results/mebular/0000.0001/result.jsonl` — official
+- `internal-run/subset-eval/results/mebular/0000.0001/result.jsonl` — official
   task-loop output (3 lines)
-- `internal-mimo/subset-eval/results/mebular/all_results.json` — official
+- `internal-run/subset-eval/results/mebular/all_results.json` — official
   `eval.py` output
-- `internal-mimo/subset-eval/subset-eval.log` — driver + official eval log
-- `internal-mimo/subset-eval/phys_subset.json` — the sanitized harness config used by
+- `internal-run/subset-eval/subset-eval.log` — driver + official eval log
+- `internal-run/subset-eval/phys_subset.json` — the sanitized harness config used by
   the run (models/endpoints and evidence paths). It is a record, not a directly
   runnable file: the adapter port and output paths were specific to that run. To
   reproduce, use `bench/memoryarena/official/phys_mebular.example.json` with the
   `subset-eval.mjs` command above, which rewrites the adapter URL and output paths.
-- `internal-mimo/subset-eval/provenance.json` — Mebular commit, official repo commit,
+- `internal-run/subset-eval/provenance.json` — Mebular commit, official repo commit,
   dataset revision, request timeout/retries and reasoning-effort labels
 
-The score is `0.0` because the MiMo judge marked all three answers incorrect,
+The score is `0.0` because the internal judge marked all three answers incorrect,
 not because the scoring path was bypassed: each `result.jsonl` line has
 `is_correct: false` and a real judge feedback string. The driver never computes
 SR/PS; `subset-eval.json` copies the official `all_results.json` verbatim.
@@ -206,7 +207,7 @@ SR/PS; `subset-eval.json` copies the official `all_results.json` verbatim.
 one bounded internal run with an internal judge. It is not comparable with the
 official MemoryArena leaderboard.
 
-Residual limits: one paper is not the full Phys benchmark, MiMo is not the
+Residual limits: one paper is not the full Phys benchmark, the internal model is not the
 official judge, and no `bm25`/`none` baseline was run. The old
 `internal-phys-smoke/internal-phys-smoke.json` artifact remains a credential-free
 labeling/contract run and is separate from this completed subset run.
@@ -215,16 +216,16 @@ labeling/contract run and is separate from this completed subset run.
 
 The full 20-paper official Phys run is still not run. The older
 `official-phys-smoke/official-phys-smoke.json` and
-`internal-mimo/internal-phys-smoke.json` artifacts are credential-free
+`internal-run/internal-phys-smoke.json` artifacts are credential-free
 labeling/contract runs; the latter records `blocked` with the default
 interpreter, because that pass did not use the dedicated Python 3.11 venv or
-the internal MiMo key.
+the internal-model key.
 
 In the current environment the formal-reasoning dependencies and internal
 credentials are available, which is why the bounded subset run above completes
 through the real official `eval.py`. The full run was skipped for time, not
 replaced with a fake score. An **official** score still requires the official
-judge configuration; no internal/MiMo number is labeled official.
+judge configuration; no internal-model number is labeled official.
 
 Residual blockers for a full official run:
 
@@ -249,8 +250,13 @@ Subset coverage (`tests/memoryarena/subset-eval.test.mjs`) asserts that
 `max_papers` / `max_subtasks` / explicit paper selectors really bound the
 subset, that the score is read verbatim from official `all_results.json` (and is
 `null` when missing), that the UniGate key is scrubbed from every child env and
-redacted from evidence, and that the MiMo patch touches only agent/backend
-transport files — never `eval.py`, `run_math.py`, or `math_env.py`.
+redacted from evidence, and that the transport compatibility patch touches only
+agent/backend transport files — never `eval.py`, `run_math.py`, or `math_env.py`.
+
+A privacy regression (`tests/memoryarena/privacy-scrub.test.mjs`) scans the
+benchmark code, evidence and release docs for the old internal endpoint, model
+and artifact names, and checks that `subset-eval.mjs` fails closed without an
+explicit endpoint and model.
 
 ## What the adapter uses
 

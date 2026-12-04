@@ -14,7 +14,7 @@
 
 Current release: [v0.3.8](https://github.com/Windsander/Mebular/releases/tag/v0.3.8). The foundation below shipped across v0.3.0–v0.3.5.
 
-- **v0.3.8 Retrieval quality and MemoryArena evidence** — lexical-first retrieval with RRF and failure-open reads, graph-aware one-hop recall with `asOf` and provenance, the MemoryArena adapter, the internal MiMo scope and a bounded official scoring-path run. The 0.0 internal subset result is documented as a scoring-path smoke, not a memory-quality score.
+- **v0.3.8 Retrieval quality and MemoryArena evidence** — lexical-first retrieval with RRF and failure-open reads, graph-aware one-hop recall with `asOf` and provenance, the MemoryArena adapter, the internal-model scope and a bounded official scoring-path run. The 0.0 internal subset result is documented as a scoring-path smoke, not a memory-quality score.
 - **v0.3.7 Memory Intervention Policy** — the complete `when × how deep` intervention implementation; real host-plan evidence now covers OpenCode and Hermes, with DSH consumption and Desktop boundaries documented post-release.
 - **v0.3.5 acceptance hardening** — Runtime page redesign plus DSH route authentication, home-path minimization, CLI help and test-isolation fixes. The 29-tool MCP surface, data formats and host adapters are unchanged.
 - **Memory Runtime** — opt-in sidecar for automatic capture, recall, durable details, checkpoints and local extraction/summary.
@@ -64,9 +64,9 @@ assets are live. The line hardens the read path and adds benchmark plumbing:
   fails.
 - **P1 graph awareness** — bounded one-hop entity expansion over a relation whitelist,
   `asOf` current-fact filtering, and per-result `provenance`.
-- **MemoryArena adapter and internal MiMo scope** — a real-runtime adapter for the official
+- **MemoryArena adapter and internal-model scope** — a real-runtime adapter for the official
   three-endpoint contract, with `official` / `internal` scopes that cannot be mislabeled.
-- **Bounded official-path evidence** — 1 paper / 3 subtasks on an internal MiMo Flash agent
+- **Bounded official-path evidence** — 1 paper / 3 subtasks on an internal-model agent
   and judge; official `eval.py` SR/PS `0.0` with `scope: internal` / `official: false`.
   That 0.0 is **not** a Mebular memory-quality score, no baseline was run, and the full
   20-paper / 701-task / 4,850-subtask run is the 0.3.9 target.

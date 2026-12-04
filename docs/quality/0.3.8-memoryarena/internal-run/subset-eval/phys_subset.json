@@ -2,11 +2,11 @@
   "task_name": "phys",
   "description": "Physics reasoning with the Mebular MemoryArena adapter (real Mebular runtime)",
   "agent": {
-    "model_name": "xiaomi/mimo-v2.6-flash",
+    "model_name": "<internal-model>",
     "temperature": 0,
     "max_tokens": 8192,
     "backend": "openai",
-    "base_url": "http://10.10.0.1:47821/v1"
+    "base_url": "<internal-endpoint>"
   },
   "memory": {
     "session_wise_memory": true,
@@ -20,11 +20,11 @@
     "base_url": "http://127.0.0.1:8001",
     "timeout": 300,
     "env_config": {
-      "model_name": "xiaomi/mimo-v2.6-flash",
+      "model_name": "<internal-model>",
       "temperature": 1,
       "max_tokens": 4096,
       "backend": "openai",
-      "base_url": "http://10.10.0.1:47821/v1",
+      "base_url": "<internal-endpoint>",
       "max_steps": 10
     }
   },
@@ -38,6 +38,6 @@
     }
   },
   "output": {
-    "json_output_dir": "<repo>/docs/quality/0.3.8-memoryarena/internal-mimo/subset-eval/results"
+    "json_output_dir": "<repo>/docs/quality/0.3.8-memoryarena/internal-run/subset-eval/results"
   }
 }

@@ -108,6 +108,7 @@ temporary absolute paths, and no credentials or bearer values.
 ```bash
 export MEMORYARENA_PYTHON="$MEMORYARENA_VENV/bin/python"   # official deps
 export MEMORYARENA_SCOPE=internal
+export UNIGATE_CLIENT_KEY=...
 export MEMORYARENA_AGENT_BASE_URL=<internal-endpoint>
 export MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint>
 export MEMORYARENA_AGENT_MODEL=<internal-model>

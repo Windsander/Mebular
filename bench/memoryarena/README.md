@@ -211,6 +211,7 @@ or sync, and no product change. See
 The same bridge is available as a subset-evaluation arm:
 
 ```bash
+export UNIGATE_CLIENT_KEY=...
 export MEMORYARENA_AGENT_BASE_URL=<internal-endpoint>
 export MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint>
 export MEMORYARENA_AGENT_MODEL=<internal-model>
@@ -242,6 +243,7 @@ benchmark-only `--candidate-mode episode` (or `host`) maps each official add
 chunk verbatim as a host `episode` candidate alongside the original chunk:
 
 ```bash
+export UNIGATE_CLIENT_KEY=...
 export MEMORYARENA_AGENT_BASE_URL=<internal-endpoint>
 export MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint>
 export MEMORYARENA_AGENT_MODEL=<internal-model>

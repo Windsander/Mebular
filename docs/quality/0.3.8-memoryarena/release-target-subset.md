@@ -82,6 +82,7 @@ runner has no internal defaults.
 
 ```bash
 # none: heuristic path (no host candidate)
+export UNIGATE_CLIENT_KEY=...
 MEMORYARENA_AGENT_BASE_URL=<internal-endpoint> \
 MEMORYARENA_AGENT_MODEL=<internal-model> \
 MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint> \
@@ -98,6 +99,7 @@ node bench/memoryarena/scripts/subset-eval.mjs \
   --evidence-dir docs/quality/0.3.8-memoryarena/release-target-subset
 
 # host: explicit episode candidate path
+export UNIGATE_CLIENT_KEY=...
 MEMORYARENA_AGENT_BASE_URL=<internal-endpoint> \
 MEMORYARENA_AGENT_MODEL=<internal-model> \
 MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint> \

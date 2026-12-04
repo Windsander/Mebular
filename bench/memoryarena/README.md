@@ -386,7 +386,7 @@ What it does and does not do:
   `--task <paper:subtask>`, `--subtasks <i,j,...>`,
   `--task-manifest <path>`, `--paper-timeout`, and `--timeout-ms` bound the run;
   explicit task/subtask selectors accept arbitrary indices, not only a prefix;
-- can run the pre-registered full-valid manifest
+- can run the pre-registered 71-task self-contained subset
   (`docs/quality/0.3.9-memoryarena/full-valid-manifest.json`: 71 `valid` tasks,
   9 `valid_shared_context` kept separate, 6 `invalid` excluded) without merging
   buckets or reading answers;
@@ -433,11 +433,28 @@ touches request transport:
 It does **not** touch `run_math.py`, `eval.py`, `math_env.py`, the judge prompt,
 or any scoring formula. A test asserts the patch cannot list those files.
 
-### Baselines
+### Internal baseline controls
 
-The official memory-server baselines (`bm25`, `none`) are **not** wired in this
-pass. `--memory-system bm25` records `baseline_not_implemented` and produces no
-score; it never substitutes a fake comparison.
+Two baseline arms are separate from Mebular, MCP and immersive-runtime:
+
+- `none-control` (`memory_system_name=none`) is a **Mebular custom no-memory
+  control**, not a pre-existing official baseline. Initialization succeeds,
+  adds create no retrievable state, and `wrap_user_prompt(x)` returns exactly
+  `x` with no `<memory_context>` wrapper or history effect. Its evidence says
+  `isOfficialBaseline: false` and `semantics: bare-agent-no-memory`.
+- `bm25-official-rag` (`memory_system_name=bm25`) uses the pinned official
+  `memory/server.py` mapping to `RAGMemorySystem(retrieval_method="bm25")` in
+  `memory/memory_systems/rag.py`. A minimal HTTP/lifecycle wrapper verifies the
+  official commit and source hashes, imports that class, and passes no
+  `max_tokens` or `top_k` overrides (`2048` and `3` remain the official defaults).
+  Chunking, tokenization, ranking and prompt templates stay upstream and
+  unmodified. Its evidence says `officialSource: true` and `wrapper: minimal`.
+
+Select them with `--baseline <label>` or `--memory-arm <label>`; the default
+`mcp` arm is unchanged. Both remain `scope=internal`, `official=false`, and no
+result is an official baseline score. See
+`docs/quality/0.3.9-memoryarena/baseline-controls.md` for source pins, exact
+hashes, no-judge smoke commands and limitations.
 
 ## Evidence and smoke commands
 
@@ -537,9 +554,10 @@ scope.
   bounded subset path (1 paper × 3 subtasks) runs end-to-end through official
   `eval.py`; see `docs/quality/0.3.8-memoryarena/internal-model/subset-eval/`.
   Those numbers are internal (`official: false`), not an official score.
-- Official memory-server baselines (`bm25`, `none`) are not wired into the
-  subset driver yet; the Mebular arm is the only completed arm. No baseline
-  number is claimed or synthesized.
+- The internal baseline controls have only synthetic official-`MemoryClient`
+  smoke evidence in this prep. No baseline task set, official judge or official
+  score has been run. `officialSource: true` on `bm25-official-rag` describes the
+  retrieval implementation only, not the score or evaluation scope.
 - `wrap_user_prompt` uses Mebular's real lexical `memory_query` plus a bounded
   substring-term fallback. It does not invent a second index or call an LLM.
 - The adapter serializes a run into one runtime child. Per-user isolation is by

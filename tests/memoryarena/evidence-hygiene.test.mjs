@@ -15,6 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..');
 const evidenceRoot = join(repoRoot, 'docs', 'quality', '0.3.8-memoryarena');
 const bridgeEvidenceRoot = join(repoRoot, 'docs', 'quality', '0.3.8.1-memoryarena');
+const prepEvidenceRoot = join(repoRoot, 'docs', 'quality', '0.3.9-memoryarena');
 
 describe('MemoryArena evidence hygiene', () => {
   it('contains no local home or temporary absolute paths', async () => {
@@ -30,6 +31,13 @@ describe('MemoryArena evidence hygiene', () => {
   it('runtime-bridge evidence contains no tokens or bearer values', async () => {
     const result = await assertNoTokenEvidence(bridgeEvidenceRoot);
     expect(result.files).toBeGreaterThan(0);
+  });
+
+  it('0.3.9 prep docs and baseline evidence contain no local paths or tokens', async () => {
+    const paths = await assertEvidenceHygiene(prepEvidenceRoot);
+    expect(paths.files).toBeGreaterThan(0);
+    const tokens = await assertNoTokenEvidence(prepEvidenceRoot);
+    expect(tokens.files).toBeGreaterThan(0);
   });
 
   it('sanitizes credential keys and token-like values generically', () => {

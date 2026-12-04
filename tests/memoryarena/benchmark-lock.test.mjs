@@ -18,6 +18,8 @@ const REQUIRED_FILES = [
   'bench/memoryarena/bin/mebular-memoryarena-adapter.mjs',
   'bench/memoryarena/bin/mebular-memoryarena-runtime-adapter.mjs',
   'bench/memoryarena/fixtures/memoryarena-2507.7811.json',
+  'bench/memoryarena/official/baseline_server.py',
+  'bench/memoryarena/official/baseline_smoke.py',
   'bench/memoryarena/official/client_contract.py',
   'bench/memoryarena/official/fetch_phys_data.py',
   'bench/memoryarena/official/full_valid_manifest.py',
@@ -36,6 +38,7 @@ const REQUIRED_FILES = [
   'bench/memoryarena/scripts/subset-eval.mjs',
   'bench/memoryarena/scripts/synthetic-smoke.mjs',
   'bench/memoryarena/src/artifacts.mjs',
+  'bench/memoryarena/src/baseline-arms.mjs',
   'bench/memoryarena/src/child-process.mjs',
   'bench/memoryarena/src/config.mjs',
   'bench/memoryarena/src/errors.mjs',
@@ -55,6 +58,8 @@ const REQUIRED_FILES = [
   'docs/quality/0.3.8.1-memoryarena/audit.json',
   'docs/quality/0.3.8.1-memoryarena/minimal-manifest.json',
   'docs/quality/0.3.9-memoryarena/full-valid-manifest.json',
+  'docs/quality/0.3.9-memoryarena/baseline-smoke/none-control.json',
+  'docs/quality/0.3.9-memoryarena/baseline-smoke/bm25-official-rag.json',
 ].sort();
 
 const DISCOVERY_ROOTS = [
@@ -69,8 +74,9 @@ async function discoverFiles(directory) {
   const found = [];
   for (const entry of await readdir(join(repoRoot, directory), { withFileTypes: true })) {
     const relativePath = join(directory, entry.name);
-    if (entry.isDirectory()) found.push(...await discoverFiles(relativePath));
-    else found.push(relativePath);
+    if (entry.isDirectory()) {
+      if (entry.name !== '__pycache__') found.push(...await discoverFiles(relativePath));
+    } else if (!entry.name.endsWith('.pyc')) found.push(relativePath);
   }
   return found;
 }
@@ -83,6 +89,8 @@ async function discoverBenchmarkFiles() {
     'docs/quality/0.3.8.1-memoryarena/audit.json',
     'docs/quality/0.3.8.1-memoryarena/minimal-manifest.json',
     'docs/quality/0.3.9-memoryarena/full-valid-manifest.json',
+    'docs/quality/0.3.9-memoryarena/baseline-smoke/none-control.json',
+    'docs/quality/0.3.9-memoryarena/baseline-smoke/bm25-official-rag.json',
   );
   return found.sort();
 }
@@ -127,6 +135,52 @@ describe('MemoryArena benchmark lock', () => {
     expect(discovered).toEqual(REQUIRED_FILES);
     const lock = JSON.parse(await readFile(lockPath, 'utf8'));
     expect(Object.keys(lock.files).sort()).toEqual(discovered);
+  });
+
+  it('pins the advisor-fixed baseline semantics and official BM25 source', async () => {
+    const lock = JSON.parse(await readFile(lockPath, 'utf8'));
+    expect(lock.baselineArms['none-control']).toMatchObject({
+      scope: 'internal',
+      official: false,
+      memorySystem: 'none',
+      isOfficialBaseline: false,
+      semantics: 'bare-agent-no-memory',
+      officialSource: false,
+      wrapper: 'minimal',
+      implementation: 'bench/memoryarena/official/baseline_server.py',
+    });
+    expect(lock.baselineArms['bm25-official-rag']).toMatchObject({
+      scope: 'internal',
+      official: false,
+      memorySystem: 'bm25',
+      officialSource: true,
+      wrapper: 'minimal',
+      implementation: 'bench/memoryarena/official/baseline_server.py',
+      officialRepo: {
+        commit: '6cd9de14b71915e39ac742a20dc33785e14b6aab',
+        serverSha256: '9afd21b346ba4b70f1f6a504260f2e4cd4707d918a9040f95e2c31fd00e97211',
+        ragSha256: '241c89a951ebd56d585b9e8ea3ccd261100f61da872a5472ebad415d4f3913f5',
+      },
+      parameters: {
+        retrieval_method: 'bm25',
+        max_tokens: 2048,
+        top_k: 3,
+        defaultsUsed: { max_tokens: true, top_k: true },
+      },
+    });
+    for (const arm of Object.values(lock.baselineArms)) {
+      expect(arm.taskManifestSha256).toBe(lock.files[lock.taskManifest]);
+      expect(arm.implementationSha256).toBe(lock.files[arm.implementation]);
+      expect(lock.files[arm.implementation]).toMatch(/^[a-f0-9]{64}$/);
+      expect(lock.files[arm.smokeEvidence.path]).toMatch(/^[a-f0-9]{64}$/);
+      expect(arm.smokeEvidence.dependencies).toMatchObject({
+        python: '3.11.16',
+        requests: '2.34.2',
+        tiktoken: '0.14.0',
+        rank_bm25: '0.2.2',
+      });
+      expect(arm.credentialsIncluded).toBe(false);
+    }
   });
 
   it('points at the frozen full-valid manifest and keeps the minimal set pinned', async () => {

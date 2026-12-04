@@ -7,6 +7,7 @@ on:
       - 'tests/memoryarena/**'
       - 'docs/quality/0.3.8-memoryarena/**'
       - 'docs/quality/0.3.8.1-memoryarena/**'
+      - 'docs/quality/0.3.9-memoryarena/**'
       - 'README.md'
       - 'BOUNDARY.md'
       - 'package.json'
@@ -61,7 +62,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.8(\.1)?-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
+          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.(8(\.1)?|9)-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
           git fetch origin "${{ github.base_ref }}" --depth=1
           changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
           printf '%s\n' "$changed"
@@ -78,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.8(\.1)?-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
+          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.(8(\.1)?|9)-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
           if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.event.before }}" =~ ^0+$ ]]; then
             # First push of the orphan branch: inspect the whole tree.
             changed="$(git ls-tree -r --name-only "${{ github.sha }}")"
@@ -102,7 +103,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.8(\.1)?-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
+          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.(8(\.1)?|9)-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
           base="${{ github.event.merge_group.base_ref }}"
           base="${base#refs/heads/}"
           git fetch origin "$base" --depth=1

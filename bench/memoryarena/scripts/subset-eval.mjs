@@ -40,11 +40,16 @@ import {
   repoCommit,
   resolveMemoryArm,
   startAdapter,
+  startBaselineAdapter,
   startRuntimeAdapter,
   waitForHttp,
 } from '../src/official-harness.mjs';
 import { readUnigateKey } from '../src/unigate-key.mjs';
 import { resolveCandidateMode } from '../src/config.mjs';
+import {
+  baselineArmEvidence,
+  memoryArmSpec,
+} from '../src/baseline-arms.mjs';
 import {
   FULL_VALID_MANIFEST_PATH,
   loadAndValidateFullValidManifest,
@@ -101,10 +106,29 @@ if (requestedScope !== 'internal') {
 }
 
 let memoryArm;
+let armSpec;
 let candidateMode;
 let releaseVersion;
 try {
-  memoryArm = resolveMemoryArm(firstNonEmpty(argValue(argv, '--arm'), process.env.MEMORYARENA_MEMORY_ARM));
+  const cliArms = [
+    argValue(argv, '--arm'),
+    argValue(argv, '--memory-arm'),
+    argValue(argv, '--baseline'),
+  ].filter((value) => typeof value === 'string' && value.trim().length > 0)
+    .map((value) => value.trim().toLowerCase());
+  if (new Set(cliArms).size > 1) {
+    throw new Error('Conflicting --arm/--memory-arm/--baseline values.');
+  }
+  const requestedArm = cliArms[0] ?? firstNonEmpty(process.env.MEMORYARENA_MEMORY_ARM);
+  memoryArm = resolveMemoryArm(requestedArm);
+  armSpec = memoryArmSpec(memoryArm);
+  const requestedMemorySystem = firstNonEmpty(argValue(argv, '--memory-system'));
+  if (requestedMemorySystem && requestedMemorySystem !== armSpec.memorySystem) {
+    throw new Error(
+      `--memory-system ${requestedMemorySystem} conflicts with --baseline ${memoryArm} `
+      + `(expected ${armSpec.memorySystem}).`,
+    );
+  }
   candidateMode = resolveCandidateMode(
     firstNonEmpty(argValue(argv, '--candidate-mode'), process.env.MEMORYARENA_CANDIDATE_MODE),
   );
@@ -119,6 +143,7 @@ try {
   console.error(String(error?.message ?? error));
   process.exit(2);
 }
+const memorySystem = armSpec.memorySystem;
 const releaseCache = firstNonEmpty(
   argValue(argv, '--release-cache'),
   process.env.MEMORYARENA_RELEASE_CACHE,
@@ -167,6 +192,7 @@ if (planOnly) {
   try {
     const validated = await loadAndValidateFullValidManifest(taskManifestPath, committedAuditPath);
     const manifestBytes = await readFile(taskManifestPath);
+    const baseline = await baselineArmEvidence(memoryArm, { taskManifestPath, repoRoot });
     const checks = [
       { name: 'manifest schema/version', ok: validated.manifest.schema === 'mebular.memoryarena.full_valid_manifest.v1' },
       { name: 'dataset pin matches committed audit', ok: validated.manifest.dataset.sha256 === validated.audit.dataset.sha256 },
@@ -180,6 +206,9 @@ if (planOnly) {
       mode: 'plan-only',
       scope: 'internal',
       official: false,
+      memoryArm,
+      memorySystem,
+      baseline,
       taskManifest: evidencePathLabel(taskManifestPath, repoRoot),
       manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
       audit: evidencePathLabel(committedAuditPath, repoRoot),
@@ -213,7 +242,7 @@ if (taskManifestArg) {
     process.exit(2);
   }
 }
-const memorySystem = firstNonEmpty(argValue(argv, '--memory-system'), 'mebular');
+const baselineEvidence = await baselineArmEvidence(memoryArm, { taskManifestPath, repoRoot });
 const maxPapers = Math.trunc(numberArg(argValue(argv, '--max-papers'), 1));
 const maxSubtasks = Math.trunc(numberArg(argValue(argv, '--max-subtasks'), 0));
 const paperSelectors = argValues(argv, '--paper');
@@ -346,8 +375,9 @@ async function main() {
     officialRepo: null,
     memorySystem,
     memoryArm,
+    baseline: baselineEvidence,
     candidateMode,
-    releaseTarget: {
+    releaseTarget: armSpec.baseline ? null : {
       version: releaseVersion,
       cache: releaseCache ? '<release-cache>' : null,
     },
@@ -391,16 +421,6 @@ async function main() {
     console.log(`subset: max_papers=${maxPapers} max_subtasks=${maxSubtasks} paper=${paperSelectors.join(',') || '<first>'}`);
     console.log(`evidence: ${evidenceDir}`);
 
-    if (memorySystem !== 'mebular') {
-      result.status = 'blocked';
-      result.blockers.push({
-        code: 'baseline_not_implemented',
-        message: `memory system "${memorySystem}" is not wired in this pass; only the Mebular arm is evaluated`,
-      });
-      check('Mebular memory arm selected', false, memorySystem);
-      return await finish(result, evidenceDir, secretValues, checks, repoRoot);
-    }
-
     if (!agentKey || !judgeKey) {
       result.status = 'blocked';
       result.blockers.push({
@@ -426,7 +446,47 @@ async function main() {
     };
     check('internal model compatibility patch applied', true, `${patch.state} ${patch.sha256.slice(0, 12)}`);
 
-    if (memoryArm === 'immersive-runtime') {
+    if (armSpec.baseline) {
+      adapter = await startBaselineAdapter({
+        memoryArm,
+        officialRepo: memoryArm === 'bm25-official-rag' ? officialRepo : null,
+        python,
+      });
+      const ready = adapter.ready;
+      check('baseline lifecycle wrapper is ready on loopback',
+        typeof ready.url === 'string' && ready.url.startsWith('http://127.0.0.1:'),
+        safeEndpointLabel(ready.url));
+      check('baseline wrapper hash matches implementation evidence',
+        ready.implementation?.sha256 === baselineEvidence.implementation.sha256,
+        ready.implementation?.sha256 ?? null);
+      if (memoryArm === 'none-control') {
+        check('none-control is the custom bare-agent no-memory control',
+          ready.isOfficialBaseline === false
+          && ready.semantics === 'bare-agent-no-memory'
+          && ready.parameters?.wrap_user_prompt === 'identity'
+          && ready.parameters?.add === 'no-retrievable-state'
+          && ready.parameters?.historyAffectsFuturePrompts === false);
+      } else {
+        check('bm25-official-rag imports the pinned official RAGMemorySystem',
+          ready.officialSource === true
+          && ready.officialClass === 'memory/memory_systems/rag.py:RAGMemorySystem'
+          && ready.officialRepo?.commit === baselineEvidence.officialRepo.commit
+          && ready.officialRepo?.rag?.sha256 === baselineEvidence.officialRepo.rag.sha256,
+          ready.officialRepo?.commit ?? null);
+        check('bm25-official-rag preserves official max_tokens/top_k defaults',
+          ready.parameters?.retrieval_method === 'bm25'
+          && ready.parameters?.max_tokens === 2048
+          && ready.parameters?.top_k === 3
+          && ready.parameters?.defaultsUsed?.max_tokens === true
+          && ready.parameters?.defaultsUsed?.top_k === true,
+          ready.parameters ?? null);
+      }
+      result.baseline.runtime = {
+        dependencies: ready.dependencies ?? null,
+        officialClass: ready.officialClass ?? null,
+        sourceVerification: ready.officialRepo?.sourceDiff ?? null,
+      };
+    } else if (memoryArm === 'immersive-runtime') {
       const runId = `immersive-${Date.now().toString(36)}`;
       adapter = await startRuntimeAdapter({
         evidenceDir,
@@ -638,6 +698,7 @@ async function main() {
       '--max-papers', String(maxPapers),
       '--max-subtasks', String(maxSubtasks),
       '--timeout-seconds', String(paperTimeoutSeconds),
+      '--memory-arm', memoryArm,
       '--manifest', manifestPath,
     ];
     for (const selector of paperSelectors) driverArgs.push('--paper', selector);
@@ -674,6 +735,16 @@ async function main() {
       ),
       'utf8',
     );
+    if (armSpec.baseline && adapter.stderr().trim().length > 0) {
+      await writeFile(
+        join(evidenceDir, 'baseline-adapter.log'),
+        redactSecrets(
+          sanitizeEvidenceText(scrubPrivate(adapter.stderr()), { repoRoot }),
+          secretValues,
+        ),
+        'utf8',
+      );
+    }
     check('subset driver exited 0', driver.code === 0, `exit=${driver.code}`);
 
     if (memoryArm === 'immersive-runtime') {

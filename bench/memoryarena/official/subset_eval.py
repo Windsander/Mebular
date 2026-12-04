@@ -18,6 +18,7 @@ It never computes SR/PS, rewrites ``result.jsonl``, or invents a score.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -106,6 +107,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Full-valid manifest: run exactly its primary_valid paper:subtask set",
     )
     parser.add_argument("--timeout-seconds", type=float, default=0, help="Per-paper wall-clock budget (0 = none)")
+    parser.add_argument(
+        "--memory-arm",
+        default="mcp",
+        help="Evidence label only; the HTTP memory system remains cfg.memory.memory_system_name",
+    )
     parser.add_argument("--manifest", default=None, help="Write the subset/result manifest here")
     parser.add_argument("--plan-only", action="store_true", help="Print the planned subset and exit")
     args = parser.parse_args(argv)
@@ -142,9 +148,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     rows = _paper_rows(dataset)
     explicit_tasks = []
+    task_manifest_sha256 = None
     if args.task_manifest:
-        with open(os.path.abspath(args.task_manifest), "r", encoding="utf-8") as handle:
-            task_manifest = json.load(handle)
+        with open(os.path.abspath(args.task_manifest), "rb") as handle:
+            task_manifest_bytes = handle.read()
+        task_manifest_sha256 = hashlib.sha256(task_manifest_bytes).hexdigest()
+        task_manifest = json.loads(task_manifest_bytes.decode("utf-8"))
         if task_manifest.get("schema") != "mebular.memoryarena.full_valid_manifest.v1":
             print(
                 f"unsupported task manifest schema: {task_manifest.get('schema')}",
@@ -185,6 +194,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "task_selectors": explicit_tasks,
             "subtask_indices": explicit_subtasks,
             "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
+            "task_manifest_sha256": task_manifest_sha256,
+            "memory_arm": args.memory_arm,
         }, indent=2))
         return 0
 
@@ -208,6 +219,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "task_selectors": explicit_tasks,
             "subtask_indices": explicit_subtasks,
             "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
+            "task_manifest_sha256": task_manifest_sha256,
             "papers": planned,
         },
         "agent": {
@@ -222,6 +234,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "base_url": cfg["env"]["env_config"].get("base_url"),
         },
         "memory_system": memory_system,
+        "memoryArm": args.memory_arm,
         "startedAt": started_at,
         "papers": [],
         "evalSummaryPath": None,

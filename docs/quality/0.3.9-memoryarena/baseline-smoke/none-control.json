@@ -1,0 +1,77 @@
+{
+  "status": "ok",
+  "kind": "baseline-official-client-smoke",
+  "scope": "internal",
+  "official": false,
+  "arm": "none-control",
+  "memorySystem": "none",
+  "isOfficialBaseline": false,
+  "semantics": "bare-agent-no-memory",
+  "officialSource": false,
+  "wrapper": "minimal",
+  "implementation": {
+    "path": "bench/memoryarena/official/baseline_server.py",
+    "sha256": "64bac96412edd707b71af6903119453ff297e3e0ed2faad68c410753e37c8937",
+    "diff": "standalone benchmark-only wrapper; no upstream MemoryArena source diff"
+  },
+  "parameters": {
+    "initialize": "success",
+    "add": "no-retrievable-state",
+    "wrap_user_prompt": "identity",
+    "memoryContextWrapper": false,
+    "historyAffectsFuturePrompts": false
+  },
+  "officialRepo": {
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "client": {
+      "path": "memory/client.py",
+      "sha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
+    }
+  },
+  "dependencies": {
+    "python": "3.11.16",
+    "tiktoken": "0.14.0",
+    "rank_bm25": "0.2.2",
+    "requests": "2.34.2"
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6"
+  },
+  "taskManifest": {
+    "path": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "sha256": "f5eacefc64bd7de870df2bb4256460ebe28471936203ab0b8babc95912bb081a",
+    "primaryTaskCount": 71
+  },
+  "client": "official memory/client.py MemoryClient -> baseline HTTP wrapper",
+  "benchmarkTasksRun": 0,
+  "agentRun": false,
+  "judgeRun": false,
+  "officialScoreClaim": false,
+  "credentialsIncluded": false,
+  "checks": [
+    {
+      "name": "official MemoryClient initialize succeeds",
+      "ok": true
+    },
+    {
+      "name": "none adds report zero stored records",
+      "ok": true
+    },
+    {
+      "name": "none returns the prompt byte-for-byte unchanged",
+      "ok": true
+    },
+    {
+      "name": "none history cannot affect future prompts",
+      "ok": true
+    },
+    {
+      "name": "none emits no memory_context wrapper",
+      "ok": true
+    }
+  ]
+}

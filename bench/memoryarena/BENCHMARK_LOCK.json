@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "benchmarkVersion": "0.3.9-prep.1",
+  "benchmarkVersion": "0.3.9-prep.2",
   "status": "frozen",
   "productVersion": "0.3.8",
   "measurementStage": "0.3.9-prep",
@@ -23,19 +23,101 @@
     "valid_shared_context": 9,
     "invalid_or_excluded": 6
   },
+  "baselineArms": {
+    "none-control": {
+      "scope": "internal",
+      "official": false,
+      "memorySystem": "none",
+      "isOfficialBaseline": false,
+      "semantics": "bare-agent-no-memory",
+      "officialSource": false,
+      "wrapper": "minimal",
+      "implementation": "bench/memoryarena/official/baseline_server.py",
+      "implementationSha256": "64bac96412edd707b71af6903119453ff297e3e0ed2faad68c410753e37c8937",
+      "wrapperDiff": "standalone benchmark-only wrapper; no upstream MemoryArena source diff",
+      "parameters": {
+        "initialize": "success",
+        "add": "no-retrievable-state",
+        "wrap_user_prompt": "identity",
+        "memoryContextWrapper": false,
+        "historyAffectsFuturePrompts": false
+      },
+      "datasetSha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+      "taskManifestSha256": "f5eacefc64bd7de870df2bb4256460ebe28471936203ab0b8babc95912bb081a",
+      "smokeEvidence": {
+        "path": "docs/quality/0.3.9-memoryarena/baseline-smoke/none-control.json",
+        "dependencies": {
+          "python": "3.11.16",
+          "tiktoken": "0.14.0",
+          "rank_bm25": "0.2.2",
+          "requests": "2.34.2"
+        }
+      },
+      "credentialsIncluded": false
+    },
+    "bm25-official-rag": {
+      "scope": "internal",
+      "official": false,
+      "memorySystem": "bm25",
+      "isOfficialBaseline": false,
+      "semantics": "official-rag-bm25-internal-control",
+      "officialSource": true,
+      "wrapper": "minimal",
+      "implementation": "bench/memoryarena/official/baseline_server.py",
+      "implementationSha256": "64bac96412edd707b71af6903119453ff297e3e0ed2faad68c410753e37c8937",
+      "wrapperDiff": "standalone benchmark-only wrapper; no upstream MemoryArena source diff",
+      "officialRepo": {
+        "repository": "https://github.com/ZexueHe/MemoryArena.git",
+        "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+        "serverPath": "memory/server.py",
+        "serverSha256": "9afd21b346ba4b70f1f6a504260f2e4cd4707d918a9040f95e2c31fd00e97211",
+        "ragPath": "memory/memory_systems/rag.py",
+        "ragSha256": "241c89a951ebd56d585b9e8ea3ccd261100f61da872a5472ebad415d4f3913f5",
+        "clientPath": "memory/client.py",
+        "clientSha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
+      },
+      "parameters": {
+        "retrieval_method": "bm25",
+        "max_tokens": 2048,
+        "top_k": 3,
+        "defaultsUsed": {
+          "max_tokens": true,
+          "top_k": true
+        },
+        "chunking": "official-unmodified",
+        "tokenization": "official-unmodified",
+        "ranking": "official-unmodified",
+        "promptTemplate": "official-unmodified"
+      },
+      "datasetSha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+      "taskManifestSha256": "f5eacefc64bd7de870df2bb4256460ebe28471936203ab0b8babc95912bb081a",
+      "smokeEvidence": {
+        "path": "docs/quality/0.3.9-memoryarena/baseline-smoke/bm25-official-rag.json",
+        "dependencies": {
+          "python": "3.11.16",
+          "tiktoken": "0.14.0",
+          "rank_bm25": "0.2.2",
+          "requests": "2.34.2"
+        }
+      },
+      "credentialsIncluded": false
+    }
+  },
   "agent": "<internal-model>",
   "judge": "<internal-model>",
   "files": {
     "bench/memoryarena/bin/mebular-memoryarena-adapter.mjs": "d3cf6e003efb20642ff5450a597e50dd8eb2b613a05fb65524c1b0cb472a3722",
     "bench/memoryarena/bin/mebular-memoryarena-runtime-adapter.mjs": "40d52038449bff70da15621e3817d9b11cd112733efa51b164382b6bd770583f",
     "bench/memoryarena/fixtures/memoryarena-2507.7811.json": "0be1a69a6a9cab87a1abfeba07d9f8e555fad3fb7579730a085bc1e397194597",
+    "bench/memoryarena/official/baseline_server.py": "64bac96412edd707b71af6903119453ff297e3e0ed2faad68c410753e37c8937",
+    "bench/memoryarena/official/baseline_smoke.py": "fb2c50c06ca913391e9a158cc14aa47c766ecc6b927a24d3fb4e65bc4ee40175",
     "bench/memoryarena/official/client_contract.py": "d52a143d6e98bf65969eebd8f09497753cf292a465a5ccc5a10b3a4a78e2db67",
     "bench/memoryarena/official/fetch_phys_data.py": "681e06282e41879461fd6b5313fcd71656f283b6c41cf318d7077676184897ff",
     "bench/memoryarena/official/full_valid_manifest.py": "6dc904759659ebcb6b98a7b68d55cd71cdbee005c81896ba694cc6a9a61dfe9c",
     "bench/memoryarena/official/internal_compat.patch": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
     "bench/memoryarena/official/phys_mebular.example.json": "c92f654248ac6e8d42c828a2519b8a753fb259d7297ff9d6e1df58f633f09e0f",
     "bench/memoryarena/official/probe.py": "7f9b784c04e6732f09370035bf9b64e8bd9af605850385910f5567849ce07fca",
-    "bench/memoryarena/official/subset_eval.py": "1d12a138a0c925752695e12d906f944ed37867fb02eca36da59e868bfe093a18",
+    "bench/memoryarena/official/subset_eval.py": "226f0e9ea37985180b04c71e3393e4e0b04a356b6262545f8104cd4fba729884",
     "bench/memoryarena/official/subset_plan.py": "805cd16d9ee56251b2609d3b880a0f06c16370ee2a8081906385e78e5a489d18",
     "bench/memoryarena/official/valid_audit.py": "4a063eaeb1d89d6605ee85d23f246f9c2c5b97a8d52874b6ea651613cf1f0106",
     "bench/memoryarena/package.json": "61000dc1f81abc22b21b6411595216cc0d413179108f81c355252744aa176022",
@@ -44,9 +126,10 @@
     "bench/memoryarena/scripts/official-phys-smoke.mjs": "a05c898208fcfff894e176ed884a3a0c5b5962f701018d796503f97c45d71346",
     "bench/memoryarena/scripts/release-bridge-smoke.mjs": "605ca742c90ffd3e78ba04d010722f24a66a81331672d22c1629139dbe5a4052",
     "bench/memoryarena/scripts/runtime-bridge-smoke.mjs": "6fd73ffc7adc5b4b7dc0a5478a258ee9bfadf3f40f23e2d537aa6e59d50c0766",
-    "bench/memoryarena/scripts/subset-eval.mjs": "0e8c1df30ca805bb45dd2639ad0b8d3a9c62fb93e2cf7f879d70227aec24938b",
+    "bench/memoryarena/scripts/subset-eval.mjs": "3e1c80c9dee81c1312daddada166fbd3682e13adac2de3a4cbf36b2e74ea1d01",
     "bench/memoryarena/scripts/synthetic-smoke.mjs": "c5d86a7b1b2c2a98cf79d776c758dae91d6cf1e6d25559b104cab54db38a9081",
     "bench/memoryarena/src/artifacts.mjs": "150234defd1154baa43dbd3890a1fb80fa656863fd46422237d4d9b50a764748",
+    "bench/memoryarena/src/baseline-arms.mjs": "99e95018eaff01807c2656e85d8b8d1afaed1b6b301aa5ab8b5ce3f95cf391b4",
     "bench/memoryarena/src/child-process.mjs": "39ee9d6578590ab41403ccd6e9314efd37b90c6517b6bd0004282985313cc49f",
     "bench/memoryarena/src/config.mjs": "ba3c5851315a2f49f52abdc8e66942648749e18e956edc6f0f9e7b2c81644e34",
     "bench/memoryarena/src/errors.mjs": "b331231c7c86f985181ddf74afe2f22d057fefcad18280c4c5b227da036f6dab",
@@ -54,7 +137,7 @@
     "bench/memoryarena/src/mapping.mjs": "d4c822694e9c623866a914b0a30035d77702c242046d580e6a504026ab5c4225",
     "bench/memoryarena/src/mcp-stdio-client.mjs": "9c1449c4676a334f21d19c5239e62499c7efa2344c705194bd76ffb046777e1d",
     "bench/memoryarena/src/model-ladder.mjs": "581894ccd66b06a6ea18b07247310e027637a768e127dfc276039cb5bdd9c2fd",
-    "bench/memoryarena/src/official-harness.mjs": "192f828066f9aac5a99004b96a02d7358f8a55e5c1900eec61396d897b894036",
+    "bench/memoryarena/src/official-harness.mjs": "47bed79af5ae231c15b5ce5de88779e477ca011de01dcd4a588327f452b45e38",
     "bench/memoryarena/src/release-target.mjs": "fb73623216e04944cfac8983534c83cb992c94d061b8b45063eb518cd577c541",
     "bench/memoryarena/src/runtime-bridge.mjs": "7133c83b3fdddef84ba5bb876eb508d7a734e9eb554a2cbd4f9e28950f90f079",
     "bench/memoryarena/src/runtime-server.mjs": "51ebc08f1ddb6e7a34f40b951380f0b0a17240811624684bbb29a42c427255dc",
@@ -65,7 +148,9 @@
     "bench/memoryarena/src/unigate-key.mjs": "6d176946c9c2fc80d1947978259f5585ddf61d451690f41eea6c5d4e5dbf55de",
     "docs/quality/0.3.8.1-memoryarena/audit.json": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
     "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json": "cec0445b2c2e811bc9ee1ed18c1bb910182cafa37e78ca8f82e1ca9a73995b6e",
+    "docs/quality/0.3.9-memoryarena/baseline-smoke/bm25-official-rag.json": "1f53d2103d393eca22713459ebd902f30da36c160966d1a236b2d6c51e001607",
+    "docs/quality/0.3.9-memoryarena/baseline-smoke/none-control.json": "fe65524b03c4432a9266153643e87b1ee6cd2e680579e829cd8ba88138f06053",
     "docs/quality/0.3.9-memoryarena/full-valid-manifest.json": "f5eacefc64bd7de870df2bb4256460ebe28471936203ab0b8babc95912bb081a"
   },
-  "note": "0.3.9 measurement prep freezes the full-valid Phys manifest (71 valid tasks) in addition to the legacy 3-subtask minimal set. valid_shared_context stays a separate bucket and invalid tasks are excluded. The required file set is the full benchmark code/config/manifest surface, not a subset. Internal model/endpoint metadata is intentionally redacted from public evidence. Any benchmark change requires a new benchmarkVersion, regenerated hashes and a rerun baseline; do not change these files inside a semantic MR."
+  "note": "0.3.9 measurement prep freezes the 71-task self-contained subset in addition to the legacy 3-subtask minimal set. valid_shared_context stays a separate bucket and invalid tasks are excluded. none-control is a custom bare-agent no-memory control, not a pre-existing official baseline; bm25-official-rag uses the pinned official RAG class through a minimal verified wrapper with upstream defaults. Both are internal controls only, with synthetic official-MemoryClient smoke evidence and no official judge or score. The required file set is the full benchmark code/config/manifest/baseline-smoke surface, not a subset. Internal model/endpoint metadata is intentionally redacted from public evidence. Any benchmark change requires a new benchmarkVersion, regenerated hashes and a rerun baseline; do not change these files inside a semantic MR."
 }

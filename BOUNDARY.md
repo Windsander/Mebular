@@ -8,6 +8,7 @@ This is an orphan benchmark branch. It is not a Mebular product worktree.
 - `tests/memoryarena/**`
 - `docs/quality/0.3.8-memoryarena/**`
 - `docs/quality/0.3.8.1-memoryarena/**`
+- `docs/quality/0.3.9-memoryarena/**`
 - `.github/workflows/memoryarena-smoke.yml`
 - Root benchmark metadata only:
   - `package.json`

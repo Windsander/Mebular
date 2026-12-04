@@ -15,6 +15,11 @@ import { fileURLToPath } from 'node:url';
 
 import { adapterEnv } from './smoke-config.mjs';
 import { run } from './child-process.mjs';
+import {
+  BASELINE_SERVER_ENTRY,
+  MEMORY_ARM_SPECS,
+  memoryArmSpec,
+} from './baseline-arms.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const ADAPTER_ROOT = resolve(here, '..');
@@ -24,8 +29,9 @@ export const RUNTIME_ADAPTER_ENTRY = join(ADAPTER_ROOT, 'bin', 'mebular-memoryar
 export const INTERNAL_COMPAT_PATCH = join(ADAPTER_ROOT, 'official', 'internal_compat.patch');
 
 /** Benchmark-only memory arms. The default keeps the MCP episode baseline. */
-export const MEMORY_ARMS = ['mcp', 'immersive-runtime'];
+export const MEMORY_ARMS = Object.freeze(Object.keys(MEMORY_ARM_SPECS));
 export const DEFAULT_MEMORY_ARM = 'mcp';
+export { memoryArmSpec };
 
 export function resolveMemoryArm(raw, fallback = DEFAULT_MEMORY_ARM) {
   const value = String(raw ?? '').trim().toLowerCase();
@@ -221,6 +227,56 @@ export async function startRuntimeAdapter({
   });
   const ready = await waitForRuntimeReady(child, startupTimeoutMs);
   return { child, ready, artifactDir, stderr: () => stderr, memoryArm: 'immersive-runtime', candidateMode };
+}
+
+export async function waitForBaselineReady(child, timeoutMs = 60_000) {
+  return new Promise((resolvePromise, reject) => {
+    const timer = setTimeout(() => reject(new Error('baseline adapter readiness timeout')), timeoutMs);
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    lines.on('line', (line) => {
+      const marker = 'MEMORYARENA_BASELINE_READY ';
+      if (!line.startsWith(marker)) return;
+      clearTimeout(timer);
+      try {
+        resolvePromise(JSON.parse(line.slice(marker.length)));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`baseline adapter exited before ready (code=${code})`));
+    });
+  });
+}
+
+/** Start the minimal no-op/official-RAG lifecycle wrapper without model credentials. */
+export async function startBaselineAdapter({
+  memoryArm,
+  officialRepo,
+  python = process.env.MEMORYARENA_PYTHON || 'python3',
+}) {
+  const spec = memoryArmSpec(memoryArm);
+  if (!spec.baseline) throw new Error(`${memoryArm} is not a baseline lifecycle arm`);
+  const args = [
+    BASELINE_SERVER_ENTRY,
+    '--baseline', spec.baselineName,
+    '--host', '127.0.0.1',
+    '--port', '0',
+  ];
+  if (officialRepo) args.push('--repo', officialRepo);
+  const child = spawn(python, args, {
+    cwd: REPO_ROOT,
+    env: adapterEnv(process.env),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+    process.stderr.write(chunk);
+  });
+  const ready = await waitForBaselineReady(child);
+  return { child, ready, memoryArm, stderr: () => stderr };
 }
 
 export async function readAllResults(resultsDir) {

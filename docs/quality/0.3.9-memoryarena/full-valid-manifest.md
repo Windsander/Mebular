@@ -1,14 +1,16 @@
-# MemoryArena Phys full-valid manifest (0.3.9 prep)
+# MemoryArena Phys 71-task self-contained subset manifest (0.3.9 prep)
 
 Status: **pre-registered, not yet run**
 Scope: `ZexueHe/memoryarena` / `formal_reasoning_phys` / `test`
 Artifact: [`full-valid-manifest.json`](./full-valid-manifest.json)
 Source audit: [`../0.3.8.1-memoryarena/audit.json`](../0.3.8.1-memoryarena/audit.json)
 
-This manifest expands the frozen 3-subtask minimal set into the complete set of
-tasks that the read-only validity audit classifies as `valid`. It is a
-measurement-selection artifact only: no dataset file is changed, no `\label` is
-invented, and no model, judge or score is run to build it.
+This manifest expands the frozen 3-subtask minimal set into the **71-task
+self-contained subset**: every task that the read-only validity audit classifies
+as `valid`. The historical `full-valid-manifest` filename and schema identifier
+are retained for compatibility. This is a measurement-selection artifact only:
+no dataset file is changed, no `\label` is invented, and no model, judge or score
+is run to build it.
 
 ## 1. Rule fixed before any score
 
@@ -129,7 +131,9 @@ selects from it.
 
 ## 7. What this does not do
 
-- It does not add `bm25`/`none` baselines.
+- The `none-control` and `bm25-official-rag` arms live outside this selection
+  artifact and are documented in [`baseline-controls.md`](./baseline-controls.md);
+  they are internal controls, not official baseline scores.
 - It does not implement or substitute the official judge.
 - It does not run the full benchmark or claim any score.
 - It does not change release-target runtime semantics or product code.

@@ -129,11 +129,15 @@ describe('MemoryArena key hygiene', () => {
 });
 
 describe('MemoryArena memory arm selection', () => {
-  it('defaults to the MCP baseline and accepts the immersive runtime arm', () => {
+  it('defaults to MCP and accepts immersive plus distinctly labeled internal controls', () => {
     expect(resolveMemoryArm(undefined)).toBe('mcp');
     expect(resolveMemoryArm('')).toBe('mcp');
     expect(resolveMemoryArm('immersive-runtime')).toBe('immersive-runtime');
-    expect(MEMORY_ARMS).toEqual(expect.arrayContaining(['mcp', 'immersive-runtime']));
+    expect(resolveMemoryArm('none-control')).toBe('none-control');
+    expect(resolveMemoryArm('bm25-official-rag')).toBe('bm25-official-rag');
+    expect(MEMORY_ARMS).toEqual(expect.arrayContaining([
+      'mcp', 'immersive-runtime', 'none-control', 'bm25-official-rag',
+    ]));
   });
 
   it('rejects an unknown arm instead of silently falling back', () => {

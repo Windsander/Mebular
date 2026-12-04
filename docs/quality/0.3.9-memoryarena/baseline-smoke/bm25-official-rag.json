@@ -1,0 +1,89 @@
+{
+  "status": "ok",
+  "kind": "baseline-official-client-smoke",
+  "scope": "internal",
+  "official": false,
+  "arm": "bm25-official-rag",
+  "memorySystem": "bm25",
+  "isOfficialBaseline": false,
+  "semantics": "official-rag-bm25-internal-control",
+  "officialSource": true,
+  "wrapper": "minimal",
+  "implementation": {
+    "path": "bench/memoryarena/official/baseline_server.py",
+    "sha256": "64bac96412edd707b71af6903119453ff297e3e0ed2faad68c410753e37c8937",
+    "diff": "standalone benchmark-only wrapper; no upstream MemoryArena source diff"
+  },
+  "parameters": {
+    "retrieval_method": "bm25",
+    "max_tokens": 2048,
+    "top_k": 3,
+    "defaultsUsed": {
+      "max_tokens": true,
+      "top_k": true
+    }
+  },
+  "officialRepo": {
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "source": {
+      "repository": "https://github.com/ZexueHe/MemoryArena.git",
+      "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+      "server": {
+        "path": "memory/server.py",
+        "sha256": "9afd21b346ba4b70f1f6a504260f2e4cd4707d918a9040f95e2c31fd00e97211"
+      },
+      "rag": {
+        "path": "memory/memory_systems/rag.py",
+        "sha256": "241c89a951ebd56d585b9e8ea3ccd261100f61da872a5472ebad415d4f3913f5",
+        "class": "RAGMemorySystem"
+      },
+      "sourceDiff": "none; pinned files verified byte-for-byte"
+    },
+    "client": {
+      "path": "memory/client.py",
+      "sha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
+    }
+  },
+  "dependencies": {
+    "python": "3.11.16",
+    "tiktoken": "0.14.0",
+    "rank_bm25": "0.2.2",
+    "requests": "2.34.2"
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6"
+  },
+  "taskManifest": {
+    "path": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "sha256": "f5eacefc64bd7de870df2bb4256460ebe28471936203ab0b8babc95912bb081a",
+    "primaryTaskCount": 71
+  },
+  "client": "official memory/client.py MemoryClient -> baseline HTTP wrapper",
+  "benchmarkTasksRun": 0,
+  "agentRun": false,
+  "judgeRun": false,
+  "officialScoreClaim": false,
+  "credentialsIncluded": false,
+  "checks": [
+    {
+      "name": "official MemoryClient initialize succeeds",
+      "ok": true
+    },
+    {
+      "name": "official BM25 defaults are preserved on the instance",
+      "ok": true
+    },
+    {
+      "name": "official BM25 retrieval returns the relevant added chunk",
+      "ok": true
+    },
+    {
+      "name": "official RAG prompt template remains in use",
+      "ok": true
+    }
+  ]
+}

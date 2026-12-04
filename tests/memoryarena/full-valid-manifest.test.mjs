@@ -299,12 +299,14 @@ describe('MemoryArena full-valid manifest', () => {
 });
 
 describe('MemoryArena plan-only CLI', () => {
-  function planOnly(manifest = manifestPath) {
+  function planOnly(manifest = manifestPath, extraArgs = []) {
     const env = { ...process.env };
     for (const name of [
       'MEMORYARENA_AGENT_BASE_URL', 'MEMORYARENA_AGENT_MODEL',
       'MEMORYARENA_JUDGE_BASE_URL', 'MEMORYARENA_JUDGE_MODEL',
       'MEMORYARENA_AGENT_API_KEY', 'MEMORYARENA_JUDGE_API_KEY',
+      'MEMORYARENA_MEMORY_ARM', 'MEMORYARENA_CANDIDATE_MODE',
+      'MEMORYARENA_RELEASE_VERSION', 'MEMORYARENA_RELEASE_CACHE',
       'UNIGATE_CLIENT_KEY', 'UNIGATE_BASE_URL', 'OPENAI_API_KEY',
       'OPENAI_BASE_URL',
     ]) delete env[name];
@@ -312,6 +314,7 @@ describe('MemoryArena plan-only CLI', () => {
       subsetEval,
       '--plan-only',
       '--task-manifest', manifest,
+      ...extraArgs,
     ], { encoding: 'utf8', cwd: repoRoot, env });
   }
 
@@ -343,6 +346,39 @@ describe('MemoryArena plan-only CLI', () => {
     expect(output.plan.some((entry) => entry.paper_name === '2004.01171')).toBe(false);
     expect(output.plan.some((entry) => entry.subtask_indices.includes(0) && entry.paper_name === '0000.0001'))
       .toBe(false);
+  });
+
+  it('keeps baseline plan-only labels and evidence credential-free and score-free', () => {
+    const cases = [
+      { flag: '--baseline', arm: 'none-control', memorySystem: 'none', semantics: 'bare-agent-no-memory' },
+      { flag: '--memory-arm', arm: 'bm25-official-rag', memorySystem: 'bm25', semantics: 'official-rag-bm25-internal-control' },
+    ];
+    for (const entry of cases) {
+      const result = planOnly(manifestPath, [entry.flag, entry.arm]);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      const output = JSON.parse(result.stdout);
+      expect(output).toMatchObject({
+        status: 'ok',
+        mode: 'plan-only',
+        scope: 'internal',
+        official: false,
+        memoryArm: entry.arm,
+        memorySystem: entry.memorySystem,
+        baseline: {
+          scope: 'internal',
+          official: false,
+          arm: entry.arm,
+          semantics: entry.semantics,
+          credentialsIncluded: false,
+          taskManifest: { primaryTaskCount: 71 },
+        },
+      });
+      expect(output.baseline.implementation.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(output.baseline.taskManifest.sha256).toBe(output.manifestSha256);
+      expect(output.plan.reduce((sum, paper) => sum + paper.subtask_indices.length, 0)).toBe(71);
+      expect(output.evalSummary).toBeUndefined();
+    }
   });
 
   it('rejects a tampered manifest without running a score', () => {

@@ -77,8 +77,15 @@ correct, while the later subtasks were not.
 
 ## Commands
 
+Replace the endpoint/model placeholders with the private environment values; the
+runner has no internal defaults.
+
 ```bash
 # none: heuristic path (no host candidate)
+MEMORYARENA_AGENT_BASE_URL=<internal-endpoint> \
+MEMORYARENA_AGENT_MODEL=<internal-model> \
+MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint> \
+MEMORYARENA_JUDGE_MODEL=<internal-model> \
 MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python \
 node bench/memoryarena/scripts/subset-eval.mjs \
   --arm immersive-runtime \
@@ -91,6 +98,10 @@ node bench/memoryarena/scripts/subset-eval.mjs \
   --evidence-dir docs/quality/0.3.8-memoryarena/release-target-subset
 
 # host: explicit episode candidate path
+MEMORYARENA_AGENT_BASE_URL=<internal-endpoint> \
+MEMORYARENA_AGENT_MODEL=<internal-model> \
+MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint> \
+MEMORYARENA_JUDGE_MODEL=<internal-model> \
 MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python \
 node bench/memoryarena/scripts/subset-eval.mjs \
   --arm immersive-runtime \

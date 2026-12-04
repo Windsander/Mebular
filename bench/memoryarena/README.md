@@ -211,6 +211,11 @@ or sync, and no product change. See
 The same bridge is available as a subset-evaluation arm:
 
 ```bash
+export MEMORYARENA_AGENT_BASE_URL=<internal-endpoint>
+export MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint>
+export MEMORYARENA_AGENT_MODEL=<internal-model>
+export MEMORYARENA_JUDGE_MODEL=<internal-model>
+
 node bench/memoryarena/scripts/subset-eval.mjs \
   --arm immersive-runtime \
   --repo /path/to/MemoryArena \
@@ -237,6 +242,11 @@ benchmark-only `--candidate-mode episode` (or `host`) maps each official add
 chunk verbatim as a host `episode` candidate alongside the original chunk:
 
 ```bash
+export MEMORYARENA_AGENT_BASE_URL=<internal-endpoint>
+export MEMORYARENA_JUDGE_BASE_URL=<internal-endpoint>
+export MEMORYARENA_AGENT_MODEL=<internal-model>
+export MEMORYARENA_JUDGE_MODEL=<internal-model>
+
 node bench/memoryarena/scripts/subset-eval.mjs \
   --arm immersive-runtime \
   --candidate-mode episode \
@@ -355,6 +365,8 @@ export MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python
 
 node bench/memoryarena/scripts/subset-eval.mjs \
   --repo /path/to/MemoryArena \
+  --base-url <internal-endpoint> \
+  --judge-base-url <internal-endpoint> \
   --model <internal-model> \
   --judge-model <internal-model> \
   --max-papers 1 \

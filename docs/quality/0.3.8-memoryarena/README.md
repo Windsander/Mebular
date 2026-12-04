@@ -171,6 +171,8 @@ export UNIGATE_CLIENT_KEY=...        # or ~/.config/unigate/client-key.txt
 MEMORYARENA_PYTHON=/path/to/memoryarena-venv/bin/python \
 node bench/memoryarena/scripts/subset-eval.mjs \
   --repo /path/to/MemoryArena \
+  --base-url <internal-endpoint> \
+  --judge-base-url <internal-endpoint> \
   --model <internal-model> \
   --judge-model <internal-model> \
   --max-papers 1 --max-subtasks 3 \

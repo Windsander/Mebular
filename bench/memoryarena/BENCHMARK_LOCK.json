@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "benchmarkVersion": "0.3.8-postrelease.4",
+  "benchmarkVersion": "0.3.8-postrelease.5",
   "status": "frozen",
   "productVersion": "0.3.8",
   "scope": "internal",
@@ -33,7 +33,7 @@
     "bench/memoryarena/scripts/official-phys-smoke.mjs": "a05c898208fcfff894e176ed884a3a0c5b5962f701018d796503f97c45d71346",
     "bench/memoryarena/scripts/release-bridge-smoke.mjs": "605ca742c90ffd3e78ba04d010722f24a66a81331672d22c1629139dbe5a4052",
     "bench/memoryarena/scripts/runtime-bridge-smoke.mjs": "6fd73ffc7adc5b4b7dc0a5478a258ee9bfadf3f40f23e2d537aa6e59d50c0766",
-    "bench/memoryarena/scripts/subset-eval.mjs": "f9290080f8e911a7996e41df8d67097032cae73e15f4c71a2319f308ea10d3dc",
+    "bench/memoryarena/scripts/subset-eval.mjs": "710d2701292e3e7da9d639eb73668f8bfef33e058c8b47e35255805ea2ec88a3",
     "bench/memoryarena/scripts/synthetic-smoke.mjs": "c5d86a7b1b2c2a98cf79d776c758dae91d6cf1e6d25559b104cab54db38a9081",
     "bench/memoryarena/src/artifacts.mjs": "150234defd1154baa43dbd3890a1fb80fa656863fd46422237d4d9b50a764748",
     "bench/memoryarena/src/child-process.mjs": "39ee9d6578590ab41403ccd6e9314efd37b90c6517b6bd0004282985313cc49f",

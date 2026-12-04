@@ -539,7 +539,10 @@ async function main() {
     if (!up) {
       await writeFile(
         envLog,
-        redactSecrets(sanitizeEvidenceText(`${envStdout}\n${envStderr}`, { repoRoot }), secretValues),
+        redactSecrets(
+          sanitizeEvidenceText(scrubPrivate(`${envStdout}\n${envStderr}`), { repoRoot }),
+          secretValues,
+        ),
         'utf8',
       );
       result.status = 'blocked';

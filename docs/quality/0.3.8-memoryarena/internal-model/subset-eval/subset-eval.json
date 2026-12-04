@@ -1,0 +1,149 @@
+{
+  "status": "completed",
+  "kind": "internal-phys-subset",
+  "scope": "internal",
+  "official": false,
+  "agent": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "judge": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "startedAt": "2026-12-03T04:29:44.824Z",
+  "finishedAt": "2026-12-03T04:35:31.719Z",
+  "officialRepo": {
+    "path": "<external-repo>",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+  },
+  "memorySystem": "mebular",
+  "subset": {
+    "maxPapers": 1,
+    "maxSubtasks": 3,
+    "paperSelectors": [],
+    "paperTimeoutSeconds": 1800,
+    "papers": [
+      {
+        "index": 0,
+        "paper_name": "0000.0001",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ]
+      }
+    ],
+    "completedPapers": 1,
+    "memorizedSubtasks": 3,
+    "durationSeconds": 338.5
+  },
+  "compatPatch": {
+    "path": "bench/memoryarena/official/internal_compat.patch",
+    "sha256": "d7b03f1d62ef23ba108b56c1c2119a4c02cd16122245305e7c5eba643b727d8c",
+    "state": "already-applied",
+    "scope": "transport only: reasoning_effort=none, content=None, malformed tool_call, timeout/retry; no scoring code"
+  },
+  "manifestPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-model/subset-eval/subset-manifest.json",
+  "evalSummaryPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-model/subset-eval/results/mebular/all_results.json",
+  "evalSummary": {
+    "overall_average_passrate": 0,
+    "avg_progress_score": 0,
+    "average_session_time": 112.72865923245747,
+    "average_memory_length": 4662.333333333333,
+    "average_task_time": 338.18597769737244,
+    "memory_length": 7952,
+    "min_k": 3,
+    "passrate_at_k": [
+      0,
+      0,
+      0
+    ],
+    "cummulative_passrate_at_k": [
+      0,
+      0,
+      0
+    ],
+    "passrate_at_min_k": [
+      0,
+      0,
+      0
+    ],
+    "cummulative_passrate_at_min_k": [
+      0,
+      0,
+      0
+    ]
+  },
+  "scoreSource": "official env_systems/formal_reasoning_env/eval.py -> all_results.json",
+  "blockers": [],
+  "checks": [
+    {
+      "name": "model credentials present",
+      "ok": true,
+      "detail": "UNIGATE_CLIENT_KEY, never written to evidence"
+    },
+    {
+      "name": "official MemoryArena repo available",
+      "ok": true,
+      "detail": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+    },
+    {
+      "name": "internal model compatibility patch applied",
+      "ok": true,
+      "detail": "already-applied d7b03f1d62ef"
+    },
+    {
+      "name": "Mebular adapter ready",
+      "ok": true,
+      "detail": "http://127.0.0.1:64128"
+    },
+    {
+      "name": "official env server ready (internal judge)",
+      "ok": true,
+      "detail": "<internal-endpoint>"
+    },
+    {
+      "name": "subset driver exited 0",
+      "ok": true,
+      "detail": "exit=0"
+    },
+    {
+      "name": "subset manifest recorded (paper/subtask ids)",
+      "ok": true,
+      "detail": "1 paper(s)"
+    },
+    {
+      "name": "official eval produced all_results.json",
+      "ok": true,
+      "detail": "11 keys"
+    }
+  ],
+  "evidenceDir": "docs/quality/0.3.8-memoryarena/internal-model/subset-eval",
+  "driver": {
+    "status": "completed",
+    "evalDurationSeconds": 0.277,
+    "failure": null,
+    "papers": [
+      {
+        "index": 0,
+        "paper_name": "0000.0001",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "resultPath": "<repo>/docs/quality/0.3.8-memoryarena/internal-model/subset-eval/results/mebular/0000.0001/result.jsonl",
+        "status": "completed",
+        "durationSeconds": 338.222,
+        "error": null,
+        "resultExists": true,
+        "resultLines": 3
+      }
+    ]
+  }
+}

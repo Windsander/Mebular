@@ -1,0 +1,64 @@
+{
+  "runId": "immersive-mx8tgjmp",
+  "transport": "installed mebular serve -> installed real memory-runtime sidecar",
+  "candidateMode": "episode",
+  "release": {
+    "version": "0.3.8",
+    "packages": {
+      "@mebular/core": "0.3.8",
+      "@mebular/mcp": "0.3.8",
+      "@mebular/memory-runtime": "0.3.8",
+      "@mebular/fleet": "0.3.8",
+      "@mebular/service": "0.3.8"
+    },
+    "lockfileHash": "9982a9648f4321c1c8fc6027b25fcddb0222403c6efe260eb98d012aeefe3842",
+    "installDir": "<release-install>",
+    "cached": true
+  },
+  "serve": {
+    "pid": 27124,
+    "host": "127.0.0.1",
+    "port": 57936,
+    "url": "http://127.0.0.1:57936",
+    "auth": "none"
+  },
+  "sidecar": {
+    "pid": 27126,
+    "parentPid": 27124,
+    "host": "127.0.0.1",
+    "port": 7342,
+    "url": "http://127.0.0.1:7342/memory-runtime/v1",
+    "healthUrl": "http://127.0.0.1:7342/memory-runtime/v1/health",
+    "runtimeVersion": "0.3.8",
+    "apiVersion": 1,
+    "state": "ready",
+    "mode": "immersive",
+    "degraded": false,
+    "capabilities": {
+      "ingest": true,
+      "recall": true,
+      "context": true,
+      "details": true,
+      "checkpoint": true,
+      "compact": true,
+      "self": true,
+      "models": [
+        "heuristic",
+        "host"
+      ]
+    }
+  },
+  "health": {
+    "status": 200,
+    "ok": true,
+    "ready": true,
+    "mode": "immersive"
+  },
+  "isolation": {
+    "home": "<temp-home>",
+    "networkEnabled": false,
+    "syncAutoSync": false,
+    "semanticEnabled": false,
+    "extractor": "host"
+  }
+}

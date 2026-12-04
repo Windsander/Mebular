@@ -1,0 +1,125 @@
+name: MemoryArena smoke
+
+on:
+  pull_request:
+    paths:
+      - 'bench/memoryarena/**'
+      - 'tests/memoryarena/**'
+      - 'docs/quality/0.3.8-memoryarena/**'
+      - 'docs/quality/0.3.8.1-memoryarena/**'
+      - 'README.md'
+      - 'BOUNDARY.md'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'jest.config.mjs'
+      - '.gitignore'
+      - '.github/workflows/memoryarena-smoke.yml'
+  push:
+    branches:
+      - bench/memoryarena
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memoryarena-smoke-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  memoryarena-smoke:
+    name: MemoryArena smoke (release target)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install benchmark dependencies
+        run: npm ci
+
+      - name: Unit and boundary tests
+        run: npm test
+
+      - name: Real 0.3.8 release bridge smoke
+        run: >-
+          node bench/memoryarena/scripts/release-bridge-smoke.mjs
+          --release-version 0.3.8
+          --evidence-dir "$RUNNER_TEMP/memoryarena-release-evidence"
+
+      - name: Bench-only PR allowlist
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.8(\.1)?-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
+          git fetch origin "${{ github.base_ref }}" --depth=1
+          changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          printf '%s\n' "$changed"
+          unexpected="$(printf '%s\n' "$changed" | grep -Ev "$allowed" || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::MemoryArena branch changed paths outside the exact allowlist:"
+            printf '%s\n' "$unexpected"
+            exit 1
+          fi
+          echo "Boundary guard passed: every changed path is benchmark-only."
+
+      - name: Bench-only push / dispatch allowlist
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.8(\.1)?-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.event.before }}" =~ ^0+$ ]]; then
+            # First push of the orphan branch: inspect the whole tree.
+            changed="$(git ls-tree -r --name-only "${{ github.sha }}")"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            changed="$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}")"
+          else
+            # Manual dispatch: inspect the whole tree too.
+            changed="$(git ls-tree -r --name-only HEAD)"
+          fi
+          printf '%s\n' "$changed"
+          unexpected="$(printf '%s\n' "$changed" | grep -Ev "$allowed" || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::MemoryArena push/dispatch contains paths outside the exact allowlist:"
+            printf '%s\n' "$unexpected"
+            exit 1
+          fi
+          echo "Push/dispatch boundary guard passed."
+
+      - name: Merge-group no mixed bench/product changes
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: |
+          set -euo pipefail
+          allowed='^(bench/memoryarena/|tests/memoryarena/|docs/quality/0\.3\.8(\.1)?-memoryarena/|README\.md$|BOUNDARY\.md$|package\.json$|package-lock\.json$|jest\.config\.mjs$|\.gitignore$|\.github/workflows/memoryarena-smoke\.yml$)'
+          base="${{ github.event.merge_group.base_ref }}"
+          base="${base#refs/heads/}"
+          git fetch origin "$base" --depth=1
+          changed="$(git diff --name-only "origin/$base...HEAD")"
+          printf '%s\n' "$changed"
+          bench_only=false
+          other=false
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            if [[ "$path" =~ $allowed ]]; then
+              bench_only=true
+            else
+              other=true
+            fi
+          done <<< "$changed"
+          if [ "$bench_only" = true ] && [ "$other" = true ]; then
+            echo "::error::Merge group mixes MemoryArena bench paths with non-bench/product paths."
+            exit 1
+          fi
+          echo "Merge-group boundary guard passed."

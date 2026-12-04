@@ -1,0 +1,398 @@
+{
+  "status": "completed",
+  "kind": "internal-phys-subset",
+  "scope": "internal",
+  "official": false,
+  "agent": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "judge": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "startedAt": "2026-12-04T10:03:57.334Z",
+  "finishedAt": "2026-12-04T10:06:28.911Z",
+  "officialRepo": {
+    "path": "<external-repo>",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+  },
+  "memorySystem": "mebular",
+  "memoryArm": "immersive-runtime",
+  "candidateMode": "host",
+  "releaseTarget": {
+    "version": "0.3.8",
+    "cache": "<release-cache>"
+  },
+  "subset": {
+    "maxPapers": 1,
+    "maxSubtasks": 3,
+    "paperSelectors": [
+      "2507.7811"
+    ],
+    "paperTimeoutSeconds": 900,
+    "papers": [
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_count": 12,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ]
+      }
+    ],
+    "completedPapers": 1,
+    "memorizedSubtasks": 3,
+    "durationSeconds": 142.702
+  },
+  "compatPatch": {
+    "path": "bench/memoryarena/official/internal_compat.patch",
+    "sha256": "d7b03f1d62ef23ba108b56c1c2119a4c02cd16122245305e7c5eba643b727d8c",
+    "state": "already-applied",
+    "scope": "transport only: reasoning_effort=none, content=None, malformed tool_call, timeout/retry; no scoring code"
+  },
+  "manifestPath": "<repo>/docs/quality/0.3.8-memoryarena/release-target-subset-host/subset-manifest.json",
+  "evalSummaryPath": "<repo>/docs/quality/0.3.8-memoryarena/release-target-subset-host/results/mebular/all_results.json",
+  "evalSummary": {
+    "overall_average_passrate": 0,
+    "avg_progress_score": 0.3333333333333333,
+    "average_session_time": 47.39217519760132,
+    "average_memory_length": 61.333333333333336,
+    "average_task_time": 142.17652559280396,
+    "memory_length": 178,
+    "min_k": 3,
+    "passrate_at_k": [
+      1,
+      0,
+      0
+    ],
+    "cummulative_passrate_at_k": [
+      1,
+      0.5,
+      0.3333333333333333
+    ],
+    "passrate_at_min_k": [
+      1,
+      0,
+      0
+    ],
+    "cummulative_passrate_at_min_k": [
+      1,
+      0.5,
+      0.3333333333333333
+    ]
+  },
+  "scoreSource": "official env_systems/formal_reasoning_env/eval.py -> all_results.json",
+  "blockers": [],
+  "checks": [
+    {
+      "name": "model credentials present",
+      "ok": true,
+      "detail": "UNIGATE_CLIENT_KEY, never written to evidence"
+    },
+    {
+      "name": "official MemoryArena repo available",
+      "ok": true,
+      "detail": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+    },
+    {
+      "name": "internal model compatibility patch applied",
+      "ok": true,
+      "detail": "already-applied d7b03f1d62ef"
+    },
+    {
+      "name": "runtime adapter reports the requested exact release version",
+      "ok": true,
+      "detail": {
+        "requested": "0.3.8",
+        "reported": "0.3.8"
+      }
+    },
+    {
+      "name": "installed release packages all match the requested version",
+      "ok": true,
+      "detail": {
+        "@mebular/core": "0.3.8",
+        "@mebular/mcp": "0.3.8",
+        "@mebular/memory-runtime": "0.3.8",
+        "@mebular/fleet": "0.3.8",
+        "@mebular/service": "0.3.8"
+      }
+    },
+    {
+      "name": "release install recorded a lockfile hash",
+      "ok": true,
+      "detail": "9982a9648f43…"
+    },
+    {
+      "name": "runtime adapter emitted an HTTP URL from readiness",
+      "ok": true,
+      "detail": "http://127.0.0.1:57946"
+    },
+    {
+      "name": "runtime adapter reports the requested candidate mode",
+      "ok": true,
+      "detail": {
+        "requested": "host",
+        "effective": "episode"
+      }
+    },
+    {
+      "name": "real `mebular serve` daemon reported by discovery",
+      "ok": true,
+      "detail": {
+        "pid": 27124,
+        "host": "127.0.0.1",
+        "port": 57936,
+        "url": "http://127.0.0.1:57936",
+        "auth": "none"
+      }
+    },
+    {
+      "name": "real immersive sidecar ready from discovery",
+      "ok": true,
+      "detail": {
+        "state": "ready",
+        "mode": "immersive",
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      }
+    },
+    {
+      "name": "runtime adapter runs on a run-scoped temp root",
+      "ok": true,
+      "detail": {
+        "tempRoot": "<temp-root>",
+        "runDir": "<run-scoped-temp-home>"
+      }
+    },
+    {
+      "name": "temp home disables network, sync and semantic indexing",
+      "ok": true,
+      "detail": {
+        "networkEnabled": false,
+        "syncAutoSync": false,
+        "pushOnWrite": false,
+        "semanticEnabled": false,
+        "memoryRuntimeEnabled": true
+      }
+    },
+    {
+      "name": "GET /health 200 ready immersive runtime",
+      "ok": true,
+      "detail": {
+        "status": 200,
+        "ok": true,
+        "sidecarState": "ready"
+      }
+    },
+    {
+      "name": "official env server ready (internal judge)",
+      "ok": true,
+      "detail": "<internal-endpoint>"
+    },
+    {
+      "name": "subset driver exited 0",
+      "ok": true,
+      "detail": "exit=0"
+    },
+    {
+      "name": "production Mebular store was not written",
+      "ok": true,
+      "detail": {
+        "before": {
+          "exists": true,
+          "size": 24078,
+          "mtimeMs": 1795841501142
+        },
+        "after": {
+          "exists": true,
+          "size": 24078,
+          "mtimeMs": 1795841501142
+        }
+      }
+    },
+    {
+      "name": "runtime bridge recorded initialize/add/wrap requests",
+      "ok": true,
+      "detail": {
+        "requests": 9,
+        "paths": [
+          "/health",
+          "/memory/initialize",
+          "/memory/add",
+          "/memory/wrap_user_prompt"
+        ]
+      }
+    },
+    {
+      "name": "host episode candidates stored as records",
+      "ok": true,
+      "detail": {
+        "storedCounts": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "extractionKinds": [
+          "host"
+        ]
+      }
+    },
+    {
+      "name": "subset manifest recorded (paper/subtask ids)",
+      "ok": true,
+      "detail": "1 paper(s)"
+    },
+    {
+      "name": "official eval produced all_results.json",
+      "ok": true,
+      "detail": "11 keys"
+    }
+  ],
+  "evidenceDir": "docs/quality/0.3.8-memoryarena/release-target-subset-host",
+  "runtimeBridge": {
+    "transport": "MemoryArena three endpoints -> installed `mebular serve` -> installed memory-runtime sidecar",
+    "release": {
+      "version": "0.3.8",
+      "packages": {
+        "@mebular/core": "0.3.8",
+        "@mebular/mcp": "0.3.8",
+        "@mebular/memory-runtime": "0.3.8",
+        "@mebular/fleet": "0.3.8",
+        "@mebular/service": "0.3.8"
+      },
+      "lockfileHash": "9982a9648f4321c1c8fc6027b25fcddb0222403c6efe260eb98d012aeefe3842",
+      "installDir": "<release-install>"
+    },
+    "adapterUrl": "http://127.0.0.1:57946",
+    "runId": "immersive-mx8tgjmp",
+    "runDir": "<run-scoped-temp-home>",
+    "candidateMode": "episode",
+    "serve": {
+      "pid": 27124,
+      "host": "127.0.0.1",
+      "port": 57936,
+      "url": "http://127.0.0.1:57936",
+      "auth": "none"
+    },
+    "sidecar": {
+      "pid": 27126,
+      "parentPid": 27124,
+      "host": "127.0.0.1",
+      "port": 7342,
+      "url": "http://127.0.0.1:7342/memory-runtime/v1",
+      "healthUrl": "http://127.0.0.1:7342/memory-runtime/v1/health",
+      "runtimeVersion": "0.3.8",
+      "apiVersion": 1,
+      "state": "ready",
+      "mode": "immersive",
+      "degraded": false,
+      "capabilities": {
+        "ingest": true,
+        "recall": true,
+        "context": true,
+        "details": true,
+        "checkpoint": true,
+        "compact": true,
+        "self": true,
+        "models": [
+          "heuristic",
+          "host"
+        ]
+      }
+    },
+    "health": {
+      "status": 200,
+      "ok": true,
+      "ready": true,
+      "mode": "immersive"
+    },
+    "startupEvidence": "docs/quality/0.3.8-memoryarena/release-target-subset-host/runtime-adapter-artifacts/runtime-startup.json",
+    "requestEvidence": "docs/quality/0.3.8-memoryarena/release-target-subset-host/runtime-adapter-artifacts/requests.jsonl",
+    "retrievalQuery": {
+      "maxChars": 2000,
+      "strategy": "tail-preserving (keeps the official ### PROBLEM section)",
+      "note": "The sidecar rejects /context queries over 2000 chars; the bridge bounds only the retrieval query, not the agent prompt."
+    }
+  },
+  "isolation": {
+    "tempRoot": "<temp-root>",
+    "runtimeHome": "<temp-home>",
+    "networkEnabled": false,
+    "syncAutoSync": false,
+    "pushOnWrite": false,
+    "semanticEnabled": false,
+    "extractor": "host",
+    "candidateMode": "host",
+    "perUserThreads": true,
+    "productionStoreUntouched": true,
+    "productionStoreBefore": {
+      "exists": true,
+      "size": 24078,
+      "mtimeMs": 1795841501142
+    },
+    "productionStoreAfter": {
+      "exists": true,
+      "size": 24078,
+      "mtimeMs": 1795841501142
+    }
+  },
+  "memoryFlow": {
+    "addRequests": 4,
+    "wrapRequests": 3,
+    "storedCounts": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "blockCounts": [
+      0,
+      0,
+      1
+    ],
+    "extractionKinds": [
+      "host"
+    ]
+  },
+  "driver": {
+    "status": "completed",
+    "evalDurationSeconds": 0.294,
+    "failure": null,
+    "papers": [
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "resultPath": "<repo>/docs/quality/0.3.8-memoryarena/release-target-subset-host/results/mebular/2507.7811/result.jsonl",
+        "status": "completed",
+        "durationSeconds": 142.407,
+        "error": null,
+        "resultExists": true,
+        "resultLines": 3
+      }
+    ]
+  }
+}

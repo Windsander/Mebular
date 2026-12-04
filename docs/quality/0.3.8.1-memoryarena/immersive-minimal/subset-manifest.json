@@ -1,0 +1,97 @@
+{
+  "driver": "bench/memoryarena/official/subset_eval.py",
+  "official": false,
+  "scope": "internal",
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "paper_count": 20
+  },
+  "subset": {
+    "max_papers": 1,
+    "max_subtasks": 3,
+    "paper_selectors": [
+      "2507.7811"
+    ],
+    "papers": [
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_count": 12,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ]
+      }
+    ]
+  },
+  "agent": {
+    "model": "<internal-model>",
+    "backend": "openai",
+    "base_url": "<internal-endpoint>",
+    "reasoning_effort": "none"
+  },
+  "judge": {
+    "model": "<internal-model>",
+    "backend": "openai",
+    "base_url": "<internal-endpoint>"
+  },
+  "memory_system": "mebular",
+  "startedAt": 1796308390.010315,
+  "papers": [
+    {
+      "index": 1,
+      "paper_name": "2507.7811",
+      "subtask_indices": [
+        0,
+        1,
+        2
+      ],
+      "subtask_count": 3,
+      "resultPath": "<repo>/docs/quality/0.3.8.1-memoryarena/immersive-minimal/results/mebular/2507.7811/result.jsonl",
+      "status": "completed",
+      "durationSeconds": 306.278,
+      "error": null,
+      "resultExists": true,
+      "resultLines": 3
+    }
+  ],
+  "evalSummaryPath": "<repo>/docs/quality/0.3.8.1-memoryarena/immersive-minimal/results/mebular/all_results.json",
+  "evalSummary": {
+    "overall_average_passrate": 0,
+    "avg_progress_score": 0.3333333333333333,
+    "average_session_time": 102.0425415833791,
+    "average_memory_length": 3,
+    "average_task_time": 306.12762475013733,
+    "memory_length": 3,
+    "min_k": 3,
+    "passrate_at_k": [
+      1,
+      0,
+      0
+    ],
+    "cummulative_passrate_at_k": [
+      1,
+      0.5,
+      0.3333333333333333
+    ],
+    "passrate_at_min_k": [
+      1,
+      0,
+      0
+    ],
+    "cummulative_passrate_at_min_k": [
+      1,
+      0.5,
+      0.3333333333333333
+    ]
+  },
+  "completedPapers": 1,
+  "memorizedSubtasks": 3,
+  "evalDurationSeconds": 0.31,
+  "status": "completed",
+  "finishedAt": 1796308696.599143,
+  "durationSeconds": 306.589
+}

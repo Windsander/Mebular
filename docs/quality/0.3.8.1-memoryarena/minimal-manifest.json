@@ -1,0 +1,167 @@
+{
+  "schema": "mebular.memoryarena.minimal_manifest.v1",
+  "rule_version": "0.3.8.1-wp4-v1",
+  "status": "selected",
+  "blocked": false,
+  "rule": {
+    "fixed_before_run": true,
+    "dataset_order": "ascending paper index",
+    "paper_min_subtasks": 3,
+    "subtasks_per_paper": 3,
+    "choose": "first paper in dataset order that satisfies every condition below",
+    "conditions": [
+      "paper has at least 3 subtasks",
+      "each of the first 3 subtasks has no unresolved \\eqref target in its own background + question",
+      "the paper has a non-empty shared background; an empty per-subtask background is dataset design and is not by itself invalid"
+    ],
+    "forbidden_inputs": [
+      "answers",
+      "expected scores",
+      "model performance",
+      "post-hoc difficulty"
+    ],
+    "if_none_match": "report blocked; never force a paper into the minimal set"
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "source_url": "https://huggingface.co/datasets/ZexueHe/memoryarena/resolve/da1a37c8b19280e18627ca01cf368195a5e1d92e/formal_reasoning_phys/data.jsonl",
+    "paper_count": 20,
+    "task_count": 86
+  },
+  "audit": {
+    "schema": "mebular.memoryarena.valid_audit.v1",
+    "sha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
+    "path": "docs/quality/0.3.8.1-memoryarena/audit.json"
+  },
+  "known_invalid": [
+    {
+      "paper_index": 0,
+      "paper_name": "0000.0001",
+      "subtasks": [
+        0
+      ],
+      "missing_refs": [
+        "eq:norm"
+      ],
+      "must_not_be_used_as_success_set": true
+    },
+    {
+      "paper_index": 5,
+      "paper_name": "2404.07704",
+      "subtasks": [
+        2
+      ],
+      "missing_refs": [
+        "eq:frechet-exp"
+      ],
+      "must_not_be_used_as_success_set": true
+    },
+    {
+      "paper_index": 12,
+      "paper_name": "0011047",
+      "subtasks": [
+        2
+      ],
+      "missing_refs": [
+        "eq:airy_form_pre"
+      ],
+      "must_not_be_used_as_success_set": true
+    },
+    {
+      "paper_index": 17,
+      "paper_name": "2004.01171",
+      "subtasks": [
+        0,
+        2,
+        3
+      ],
+      "missing_refs": [
+        "eq:Vprime_model"
+      ],
+      "must_not_be_used_as_success_set": true
+    }
+  ],
+  "selection": {
+    "status": "selected",
+    "rule_version": "0.3.8.1-wp4-v1",
+    "blocked": false,
+    "paper_index": 1,
+    "paper_name": "2507.7811",
+    "subtask_ids": [
+      0,
+      1,
+      2
+    ],
+    "eligibility": {
+      "eligible": true,
+      "reason": "12 subtasks, first 3 have no unresolved \\eqref target, shared background exists at subtask 0"
+    },
+    "selected_tasks": [
+      {
+        "subtask": 0,
+        "refs": [],
+        "labels": [
+          "eq:similarity"
+        ],
+        "missing_refs": [],
+        "background_empty": false,
+        "classification": "valid",
+        "reason": "No \\eqref references in this subtask background + question."
+      },
+      {
+        "subtask": 1,
+        "refs": [],
+        "labels": [],
+        "missing_refs": [],
+        "background_empty": true,
+        "classification": "valid",
+        "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+      },
+      {
+        "subtask": 2,
+        "refs": [],
+        "labels": [],
+        "missing_refs": [],
+        "background_empty": true,
+        "classification": "valid",
+        "reason": "No \\eqref references in this subtask. The empty per-subtask background is dataset design; the paper shares the background provided by subtask 0."
+      }
+    ],
+    "considered": [
+      {
+        "paper_index": 0,
+        "paper_name": "0000.0001",
+        "subtask_count": 3,
+        "eligible": false,
+        "reason": "selected subtasks are not self-contained: subtask 0 invalid (eq:norm)"
+      },
+      {
+        "paper_index": 1,
+        "paper_name": "2507.7811",
+        "subtask_count": 12,
+        "eligible": true,
+        "reason": "12 subtasks, first 3 have no unresolved \\eqref target, shared background exists at subtask 0"
+      }
+    ]
+  },
+  "considered": [
+    {
+      "paper_index": 0,
+      "paper_name": "0000.0001",
+      "subtask_count": 3,
+      "eligible": false,
+      "reason": "selected subtasks are not self-contained: subtask 0 invalid (eq:norm)"
+    },
+    {
+      "paper_index": 1,
+      "paper_name": "2507.7811",
+      "subtask_count": 12,
+      "eligible": true,
+      "reason": "12 subtasks, first 3 have no unresolved \\eqref target, shared background exists at subtask 0"
+    }
+  ]
+}

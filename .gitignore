@@ -1,0 +1,8 @@
+node_modules/
+.memoryarena/
+.release-cache/
+coverage/
+__pycache__/
+*.pyc
+*.log
+.DS_Store

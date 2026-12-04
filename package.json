@@ -1,0 +1,19 @@
+{
+  "name": "@mebular/memoryarena-bench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone MemoryArena benchmark harness for released Mebular packages.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand tests/memoryarena",
+    "test:memoryarena": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand tests/memoryarena",
+    "smoke:release": "node bench/memoryarena/scripts/release-bridge-smoke.mjs"
+  },
+  "devDependencies": {
+    "@jest/globals": "30.5.2",
+    "jest": "30.5.2"
+  }
+}

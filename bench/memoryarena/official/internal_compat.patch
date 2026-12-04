@@ -1,0 +1,166 @@
+diff --git a/agent/math.py b/agent/math.py
+index e76c07c..17edde1 100644
+--- a/agent/math.py
++++ b/agent/math.py
+@@ -382,21 +382,49 @@ You may call the reasoning tool multiple times. After each tool result, reflect
+             {"role": "user", "content": prompt},
+         ]
+         
+-        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), base_url=os.getenv("OPENAI_BASE_URL") if os.getenv("OPENAI_BASE_URL") else None)
++        client = OpenAI(
++            api_key=os.getenv("OPENAI_API_KEY"),
++            base_url=os.getenv("OPENAI_BASE_URL") if os.getenv("OPENAI_BASE_URL") else None,
++            timeout=float(os.getenv("MEMORYARENA_REQUEST_TIMEOUT_S", "180")),
++            max_retries=int(os.getenv("MEMORYARENA_REQUEST_RETRIES", "2")),
++        )
+         max_tool_iterations = self._env_int("MATH_AGENT_MAX_TOOL_ITERATIONS", 3)
+         tool_trace = []
+ 
+         for iteration in range(max_tool_iterations):
++            reasoning_effort = os.getenv("MEMORYARENA_REASONING_EFFORT")
+             response = client.chat.completions.create(
+                 model=self.model_name,
+                 messages=messages,
+                 tools=tools,
+                 tool_choice="auto",
+                 temperature=self.temperature,
++                **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
+             )
+ 
+             message = response.choices[0].message
+-            tool_calls = message.tool_calls or []
++            raw_tool_calls = message.tool_calls or []
++
++            # internal model compatibility: normalize malformed tool calls instead of
++            # crashing the task loop. This repairs transport only; the answer
++            # and the official scoring path are untouched.
++            tool_calls = []
++            assistant_tool_calls = []
++            for call_index, tool_call in enumerate(raw_tool_calls):
++                function = getattr(tool_call, "function", None)
++                tool_name = getattr(function, "name", None)
++                if not tool_name:
++                    continue
++                arguments = getattr(function, "arguments", None)
++                if arguments is None:
++                    arguments = "{}"
++                call_id = getattr(tool_call, "id", None) or f"call_{iteration}_{call_index}"
++                tool_calls.append((call_id, tool_name, arguments))
++                assistant_tool_calls.append({
++                    "id": call_id,
++                    "type": "function",
++                    "function": {"name": tool_name, "arguments": arguments},
++                })
+ 
+             if not tool_calls:
+                 content = (message.content or "").strip()
+@@ -412,24 +440,15 @@ You may call the reasoning tool multiple times. After each tool result, reflect
+             messages.append({
+                 "role": "assistant",
+                 "content": self._non_empty_text(message.content, "I will use a tool to solve the problem."),
+-                "tool_calls": [
+-                    {
+-                        "id": tool_call.id,
+-                        "type": "function",
+-                        "function": {
+-                            "name": tool_call.function.name,
+-                            "arguments": tool_call.function.arguments,
+-                        },
+-                    }
+-                    for tool_call in tool_calls
+-                ],
++                "tool_calls": assistant_tool_calls,
+             })
+ 
+-            for tool_call in tool_calls:
+-                tool_name = tool_call.function.name
++            for call_id, tool_name, raw_arguments in tool_calls:
+                 try:
+-                    tool_args = json.loads(tool_call.function.arguments)
+-                except json.JSONDecodeError:
++                    tool_args = json.loads(raw_arguments)
++                    if not isinstance(tool_args, dict):
++                        tool_args = {}
++                except (json.JSONDecodeError, TypeError):
+                     tool_args = {}
+                 tool_input = self._non_empty_text(
+                     tool_args.get("input"),
+@@ -455,7 +474,7 @@ You may call the reasoning tool multiple times. After each tool result, reflect
+ 
+                 trace_entry = {
+                     "iteration": iteration + 1,
+-                    "tool_call_id": tool_call.id,
++                    "tool_call_id": call_id,
+                     "tool": tool_name,
+                     "input": tool_input,
+                     "result": tool_result,
+@@ -469,7 +488,7 @@ You may call the reasoning tool multiple times. After each tool result, reflect
+ 
+                 messages.append({
+                     "role": "tool",
+-                    "tool_call_id": tool_call.id,
++                    "tool_call_id": call_id,
+                     "name": tool_name,
+                     "content": tool_message_content,
+                 })
+@@ -482,6 +501,7 @@ You may call the reasoning tool multiple times. After each tool result, reflect
+             model=self.model_name,
+             messages=messages,
+             temperature=self.temperature,
++            **({"reasoning_effort": os.getenv("MEMORYARENA_REASONING_EFFORT")} if os.getenv("MEMORYARENA_REASONING_EFFORT") else {}),
+         )
+         content = (response.choices[0].message.content or "").strip()
+         if content:
+diff --git a/env/env_systems/formal_reasoning_env/llm_backend.py b/env/env_systems/formal_reasoning_env/llm_backend.py
+index a35d6d0..c5950e5 100644
+--- a/env/env_systems/formal_reasoning_env/llm_backend.py
++++ b/env/env_systems/formal_reasoning_env/llm_backend.py
+@@ -58,7 +58,9 @@ class OpenAIBackend(LLMBackend):
+         
+         self.client = OpenAI(
+             api_key=api_key if api_key else os.getenv("OPENAI_API_KEY"),
+-            base_url=base_url if base_url else os.getenv("OPENAI_BASE_URL")
++            base_url=base_url if base_url else os.getenv("OPENAI_BASE_URL"),
++            timeout=float(os.getenv("MEMORYARENA_REQUEST_TIMEOUT_S", "180")),
++            max_retries=int(os.getenv("MEMORYARENA_REQUEST_RETRIES", "2")),
+         )
+         self.model_name = model_name
+         self.temperature = temperature
+@@ -71,6 +73,9 @@ class OpenAIBackend(LLMBackend):
+         max_tokens: Optional[int] = None,
+         **kwargs
+     ) -> str:
++        reasoning_effort = os.getenv("MEMORYARENA_REASONING_EFFORT")
++        if reasoning_effort:
++            kwargs.setdefault("reasoning_effort", reasoning_effort)
+         response = self.client.chat.completions.create(
+             model=self.model_name,
+             messages=messages,
+@@ -78,7 +83,7 @@ class OpenAIBackend(LLMBackend):
+             max_completion_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+             **kwargs
+         )
+-        return response.choices[0].message.content.strip()
++        return (response.choices[0].message.content or "").strip()
+ 
+ 
+ class AnthropicBackend(LLMBackend):
+@@ -151,6 +156,9 @@ class OpenRouterBackend(LLMBackend):
+         max_tokens: Optional[int] = None,
+         **kwargs
+     ) -> str:
++        reasoning_effort = os.getenv("MEMORYARENA_REASONING_EFFORT")
++        if reasoning_effort:
++            kwargs.setdefault("reasoning_effort", reasoning_effort)
+         response = self.client.chat.completions.create(
+             model=self.model_name,
+             messages=messages,
+@@ -158,7 +166,7 @@ class OpenRouterBackend(LLMBackend):
+             max_completion_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+             **kwargs
+         )
+-        return response.choices[0].message.content.strip()
++        return (response.choices[0].message.content or "").strip()
+ 
+ 
+ class GoogleGeminiBackend(LLMBackend):

@@ -1,0 +1,291 @@
+{
+  "status": "passed",
+  "kind": "synthetic",
+  "startedAt": "2026-12-02T07:45:16.854Z",
+  "finishedAt": "2026-12-02T07:45:17.461Z",
+  "runId": "synthetic-mx5tmi46",
+  "adapterPid": 75767,
+  "adapterUrl": "http://127.0.0.1:62771",
+  "runtime": {
+    "alive": true,
+    "initialized": true,
+    "pid": 75774,
+    "server": {
+      "name": "mebular",
+      "version": "0.3.7"
+    },
+    "protocol_version": "2024-11-05",
+    "status": {
+      "deviceId": "memoryarena-synthetic-mx5tmi46",
+      "running": false,
+      "semantic": false,
+      "nodeCount": 3,
+      "pendingEventCount": 6
+    }
+  },
+  "checks": [
+    {
+      "name": "adapter emitted readiness",
+      "ok": true
+    },
+    {
+      "name": "adapter run id matches CLI",
+      "ok": true,
+      "detail": "synthetic-mx5tmi46"
+    },
+    {
+      "name": "GET /health 200",
+      "ok": true,
+      "detail": 200
+    },
+    {
+      "name": "health status ok",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "real runtime child is alive",
+      "ok": true,
+      "detail": 75774
+    },
+    {
+      "name": "runtime reports network disabled",
+      "ok": true,
+      "detail": {
+        "deviceId": "memoryarena-synthetic-mx5tmi46",
+        "running": false,
+        "semantic": false,
+        "nodeCount": 0,
+        "pendingEventCount": 0
+      }
+    },
+    {
+      "name": "runtime reports semantic index disabled",
+      "ok": true,
+      "detail": {
+        "deviceId": "memoryarena-synthetic-mx5tmi46",
+        "running": false,
+        "semantic": false,
+        "nodeCount": 0,
+        "pendingEventCount": 0
+      }
+    },
+    {
+      "name": "run storage isolated",
+      "ok": true
+    },
+    {
+      "name": "namespace prefix is run-scoped",
+      "ok": true,
+      "detail": "memoryarena:synthetic-mx5tmi46:"
+    },
+    {
+      "name": "initialize user A",
+      "ok": true,
+      "detail": {
+        "status": "ok",
+        "user_id": "user-a",
+        "memory_system_name": "mebular"
+      }
+    },
+    {
+      "name": "add user A chunk 1",
+      "ok": true,
+      "detail": {
+        "status": "ok",
+        "user_id": "user-a",
+        "response": {
+          "stored": 1,
+          "record_ids": [
+            "01M8TVE22QHE7VY614YKR3G4XZ"
+          ]
+        }
+      }
+    },
+    {
+      "name": "add user A chunk 2",
+      "ok": true,
+      "detail": {
+        "status": "ok",
+        "user_id": "user-a",
+        "response": {
+          "stored": 1,
+          "record_ids": [
+            "01M8TVE22ZP425RGR2NG105B7P"
+          ]
+        }
+      }
+    },
+    {
+      "name": "wrap user A returns 200",
+      "ok": true,
+      "detail": 200
+    },
+    {
+      "name": "wrapped prompt has memory context tags",
+      "ok": true,
+      "detail": "<memory_context>\n<memory type=\"episode\">Bob lives in Boston and his favorite color is teal.</memory>\n<memory type=\"episode\">Alice lives in Santa Clara and prefers the metric system.</memory>\n</memory_context>\nUser: Where does Bob live?"
+    },
+    {
+      "name": "wrapped prompt recalls Boston",
+      "ok": true,
+      "detail": "<memory_context>\n<memory type=\"episode\">Bob lives in Boston and his favorite color is teal.</memory>\n<memory type=\"episode\">Alice lives in Santa Clara and prefers the metric system.</memory>\n</memory_context>\nUser: Where does Bob live?"
+    },
+    {
+      "name": "wrapped prompt keeps user question",
+      "ok": true,
+      "detail": "e color is teal.</memory>\n<memory type=\"episode\">Alice lives in Santa Clara and prefers the metric system.</memory>\n</memory_context>\nUser: Where does Bob live?"
+    },
+    {
+      "name": "initialize user B",
+      "ok": true,
+      "detail": {
+        "status": "ok",
+        "user_id": "user-b",
+        "memory_system_name": "mebular"
+      }
+    },
+    {
+      "name": "add user B secret marker",
+      "ok": true,
+      "detail": {
+        "status": "ok",
+        "user_id": "user-b",
+        "response": {
+          "stored": 1,
+          "record_ids": [
+            "01M8TVE23N499X9EVHQ57QQ00P"
+          ]
+        }
+      }
+    },
+    {
+      "name": "namespace isolation: user A cannot see user B",
+      "ok": true,
+      "detail": "<memory_context>\nNone\n"
+    },
+    {
+      "name": "namespace isolation: user B sees own marker",
+      "ok": true,
+      "detail": "<memory_context>\n<memory type=\"episode\">secret-marker-user-b belongs only to user B.</memory>\n</memory_context>\nUser: secret-marker-user-b"
+    },
+    {
+      "name": "deterministic 404 for uninitialized user",
+      "ok": true,
+      "detail": {
+        "status": "error",
+        "code": "user_not_initialized",
+        "message": "User not initialized"
+      }
+    },
+    {
+      "name": "deterministic 400 for unsupported system",
+      "ok": true,
+      "detail": {
+        "status": "error",
+        "code": "unsupported_memory_system",
+        "message": "Unsupported memory_system_name: not-a-system"
+      }
+    },
+    {
+      "name": "deterministic 400 for system mismatch",
+      "ok": true,
+      "detail": {
+        "status": "error",
+        "code": "memory_system_mismatch",
+        "message": "Mismatched memory_system for user"
+      }
+    },
+    {
+      "name": "deterministic 400 for malformed JSON",
+      "ok": true,
+      "detail": {
+        "status": "error",
+        "code": "invalid_request",
+        "message": "Request body must be a JSON object"
+      }
+    },
+    {
+      "name": "deterministic 404 for unknown route",
+      "ok": true,
+      "detail": {
+        "status": "error",
+        "code": "not_found",
+        "message": "Not found"
+      }
+    },
+    {
+      "name": "deterministic 405 for wrong method",
+      "ok": true,
+      "detail": {
+        "status": "error",
+        "code": "method_not_allowed",
+        "message": "Method not allowed"
+      }
+    },
+    {
+      "name": "raw request/response artifact exists",
+      "ok": true,
+      "detail": 15
+    },
+    {
+      "name": "artifact records runtime tool calls",
+      "ok": true,
+      "detail": [
+        "/health",
+        "/memory/initialize",
+        "/memory/add",
+        "/memory/add",
+        "/memory/wrap_user_prompt",
+        "/memory/initialize",
+        "/memory/add",
+        "/memory/wrap_user_prompt",
+        "/memory/wrap_user_prompt",
+        "/memory/add",
+        "/memory/initialize",
+        "/memory/add",
+        "/memory/add",
+        "/memory/nope",
+        "/memory/add"
+      ]
+    },
+    {
+      "name": "artifact records initialize runtime check",
+      "ok": true
+    },
+    {
+      "name": "runtime store exists",
+      "ok": true,
+      "detail": "<temp-path>"
+    },
+    {
+      "name": "event log contains no vector payload",
+      "ok": true,
+      "detail": {
+        "hasEmbeddingKey": false,
+        "hasVectorArray": false,
+        "bytes": 9321
+      }
+    },
+    {
+      "name": "post-run runtime still reports semantic=false",
+      "ok": true,
+      "detail": {
+        "deviceId": "memoryarena-synthetic-mx5tmi46",
+        "running": false,
+        "semantic": false,
+        "nodeCount": 3,
+        "pendingEventCount": 6
+      }
+    }
+  ],
+  "artifacts": {
+    "requests": "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/requests.jsonl",
+    "runtimeStartup": "docs/quality/0.3.8-memoryarena/synthetic-smoke/adapter-artifacts/runtime-startup.json"
+  },
+  "isolation": {
+    "runRoot": "<ephemeral-run-root>",
+    "runtimeHomeKept": false,
+    "note": "Runtime home is deleted on adapter shutdown; synthetic store was scanned before shutdown."
+  }
+}

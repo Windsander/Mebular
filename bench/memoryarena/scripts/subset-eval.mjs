@@ -10,6 +10,7 @@
 // verbatim `all_results.json` produced by the official `eval_and_print_result`.
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -44,6 +45,10 @@ import {
 } from '../src/official-harness.mjs';
 import { readUnigateKey } from '../src/unigate-key.mjs';
 import { resolveCandidateMode } from '../src/config.mjs';
+import {
+  FULL_VALID_MANIFEST_PATH,
+  loadAndValidateFullValidManifest,
+} from '../src/task-manifest.mjs';
 import {
   DEFAULT_RELEASE_VERSION,
   validateReleaseVersion,
@@ -142,12 +147,71 @@ const judgeModel = firstNonEmpty(
   process.env.MEMORYARENA_JUDGE_MODEL,
   agentModel,
 );
+const planOnly = argv.includes('--plan-only');
+const taskManifestArg = firstNonEmpty(
+  argValue(argv, '--task-manifest'),
+  process.env.MEMORYARENA_TASK_MANIFEST,
+);
+const taskManifestPath = taskManifestArg
+  ? resolve(process.cwd(), taskManifestArg)
+  : resolve(repoRoot, FULL_VALID_MANIFEST_PATH);
+const committedAuditPath = resolve(
+  repoRoot,
+  'docs/quality/0.3.8.1-memoryarena/audit.json',
+);
+
+// Plan-only validates the committed full-valid manifest against the committed
+// audit. It needs no model credentials, no official judge and no official repo,
+// and it never runs a task or a score.
+if (planOnly) {
+  try {
+    const validated = await loadAndValidateFullValidManifest(taskManifestPath, committedAuditPath);
+    const manifestBytes = await readFile(taskManifestPath);
+    const checks = [
+      { name: 'manifest schema/version', ok: validated.manifest.schema === 'mebular.memoryarena.full_valid_manifest.v1' },
+      { name: 'dataset pin matches committed audit', ok: validated.manifest.dataset.sha256 === validated.audit.dataset.sha256 },
+      { name: 'primary set is exactly audit-valid tasks', ok: validated.counts.primary_valid === 71 },
+      { name: 'shared-context kept separate', ok: validated.counts.valid_shared_context === 9 },
+      { name: 'invalid tasks excluded', ok: validated.counts.invalid_or_excluded === 6 },
+      { name: 'no answer/score fields in selection', ok: validated.forbiddenKeys.length === 0 },
+    ];
+    console.log(JSON.stringify({
+      status: 'ok',
+      mode: 'plan-only',
+      scope: 'internal',
+      official: false,
+      taskManifest: evidencePathLabel(taskManifestPath, repoRoot),
+      manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
+      audit: evidencePathLabel(committedAuditPath, repoRoot),
+      auditSha256: validated.auditSha256,
+      counts: validated.counts,
+      papers: validated.plan.length,
+      plan: validated.plan,
+      checks,
+    }, null, 2));
+    process.exit(0);
+  } catch (error) {
+    console.error(`plan-only validation failed: ${String(error?.message ?? error)}`);
+    process.exit(2);
+  }
+}
+
 if (!baseUrl || !agentModel) {
   console.error(
     'Internal scope requires an explicit agent endpoint and model; no private endpoint/model default is provided. '
     + 'Set --base-url/--model or MEMORYARENA_AGENT_BASE_URL/MEMORYARENA_AGENT_MODEL.',
   );
   process.exit(2);
+}
+
+let fullValidManifest = null;
+if (taskManifestArg) {
+  try {
+    fullValidManifest = await loadAndValidateFullValidManifest(taskManifestPath, committedAuditPath);
+  } catch (error) {
+    console.error(`task manifest validation failed: ${String(error?.message ?? error)}`);
+    process.exit(2);
+  }
 }
 const memorySystem = firstNonEmpty(argValue(argv, '--memory-system'), 'mebular');
 const maxPapers = Math.trunc(numberArg(argValue(argv, '--max-papers'), 1));
@@ -292,6 +356,13 @@ async function main() {
       maxSubtasks,
       paperSelectors,
       paperTimeoutSeconds,
+      taskManifest: fullValidManifest
+        ? {
+          path: evidencePathLabel(taskManifestPath, repoRoot),
+          ruleVersion: fullValidManifest.manifest.rule_version,
+          counts: fullValidManifest.counts,
+        }
+        : null,
     },
     compatPatch: null,
     manifestPath: null,
@@ -570,6 +641,9 @@ async function main() {
       '--manifest', manifestPath,
     ];
     for (const selector of paperSelectors) driverArgs.push('--paper', selector);
+    if (fullValidManifest) {
+      driverArgs.push('--task-manifest', taskManifestPath);
+    }
 
     const runLog = join(evidenceDir, 'subset-eval.log');
     const driver = await run(python, driverArgs, {

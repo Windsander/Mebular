@@ -31,6 +31,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from subset_plan import plan_subset  # noqa: E402
+from full_valid_manifest import task_selectors_from_manifest  # noqa: E402
 
 logger = logging.getLogger("memoryarena.subset")
 
@@ -85,6 +86,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-papers", type=int, default=1)
     parser.add_argument("--max-subtasks", type=int, default=0, help="0 = all subtasks of the selected papers")
     parser.add_argument("--paper", action="append", default=[], help="Paper index or paper_name (repeatable/comma-separated)")
+    parser.add_argument(
+        "--task",
+        action="append",
+        default=[],
+        help=(
+            "Explicit paper:subtask selector (repeatable/comma-separated), "
+            "e.g. 2507.7811:5. Arbitrary indices, not only a prefix."
+        ),
+    )
+    parser.add_argument(
+        "--subtasks",
+        default=None,
+        help="Comma-separated explicit subtask indices applied to every selected paper",
+    )
+    parser.add_argument(
+        "--task-manifest",
+        default=None,
+        help="Full-valid manifest: run exactly its primary_valid paper:subtask set",
+    )
     parser.add_argument("--timeout-seconds", type=float, default=0, help="Per-paper wall-clock budget (0 = none)")
     parser.add_argument("--manifest", default=None, help="Write the subset/result manifest here")
     parser.add_argument("--plan-only", action="store_true", help="Print the planned subset and exit")
@@ -121,11 +141,39 @@ def main(argv: Optional[List[str]] = None) -> int:
         split=dataset_cfg["hf_split"],
     )
     rows = _paper_rows(dataset)
+    explicit_tasks = []
+    if args.task_manifest:
+        with open(os.path.abspath(args.task_manifest), "r", encoding="utf-8") as handle:
+            task_manifest = json.load(handle)
+        if task_manifest.get("schema") != "mebular.memoryarena.full_valid_manifest.v1":
+            print(
+                f"unsupported task manifest schema: {task_manifest.get('schema')}",
+                file=sys.stderr,
+            )
+            return 2
+        explicit_tasks.extend(task_selectors_from_manifest(task_manifest))
+    explicit_tasks.extend(args.task or [])
+    explicit_subtasks = None
+    if args.subtasks:
+        try:
+            explicit_subtasks = [
+                int(piece.strip())
+                for piece in str(args.subtasks).split(",")
+                if piece.strip()
+            ]
+        except ValueError:
+            print(f"invalid --subtasks value: {args.subtasks}", file=sys.stderr)
+            return 2
+        if not explicit_subtasks:
+            print("--subtasks must contain at least one index", file=sys.stderr)
+            return 2
     planned = plan_subset(
         rows,
         max_papers=args.max_papers,
         max_subtasks=args.max_subtasks,
         selectors=args.paper,
+        subtask_indices=explicit_subtasks,
+        task_selectors=explicit_tasks or None,
     )
 
     if args.plan_only:
@@ -134,6 +182,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "max_papers": args.max_papers,
             "max_subtasks": args.max_subtasks,
             "paper_selectors": args.paper,
+            "task_selectors": explicit_tasks,
+            "subtask_indices": explicit_subtasks,
+            "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
         }, indent=2))
         return 0
 
@@ -154,6 +205,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "max_papers": args.max_papers,
             "max_subtasks": args.max_subtasks,
             "paper_selectors": args.paper,
+            "task_selectors": explicit_tasks,
+            "subtask_indices": explicit_subtasks,
+            "task_manifest": os.path.abspath(args.task_manifest) if args.task_manifest else None,
             "papers": planned,
         },
         "agent": {

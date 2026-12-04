@@ -383,7 +383,16 @@ What it does and does not do:
 
 - loads the official `ZexueHe/memoryarena` config/split and slices paper and
   subtask indices; `--max-papers`, `--max-subtasks`, `--paper <index|name>`,
-  `--paper-timeout`, and `--timeout-ms` bound the run;
+  `--task <paper:subtask>`, `--subtasks <i,j,...>`,
+  `--task-manifest <path>`, `--paper-timeout`, and `--timeout-ms` bound the run;
+  explicit task/subtask selectors accept arbitrary indices, not only a prefix;
+- can run the pre-registered full-valid manifest
+  (`docs/quality/0.3.9-memoryarena/full-valid-manifest.json`: 71 `valid` tasks,
+  9 `valid_shared_context` kept separate, 6 `invalid` excluded) without merging
+  buckets or reading answers;
+- supports `--plan-only --task-manifest <path>`, which validates the manifest
+  against the committed audit and prints the plan **without** credentials, an
+  official judge, an official repo, a task run or a score;
 - calls the official `run_math.run_task_with_memory_and_env` once per selected
   paper and then the official
   `env_systems/formal_reasoning_env/eval.py:eval_and_print_result`;

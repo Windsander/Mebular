@@ -1,18 +1,28 @@
 {
   "schema": 1,
-  "benchmarkVersion": "0.3.8-postrelease.5",
+  "benchmarkVersion": "0.3.9-prep.1",
   "status": "frozen",
   "productVersion": "0.3.8",
+  "measurementStage": "0.3.9-prep",
   "scope": "internal",
   "official": false,
-  "taskManifest": "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json",
-  "ruleVersion": "0.3.8.1-wp4-v1",
-  "paper": "2507.7811",
-  "subtasks": [
-    0,
-    1,
-    2
-  ],
+  "taskManifest": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+  "minimalManifest": "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json",
+  "ruleVersion": "0.3.9-full-valid-v1",
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6"
+  },
+  "counts": {
+    "papers": 20,
+    "tasks": 86,
+    "primary_valid": 71,
+    "valid_shared_context": 9,
+    "invalid_or_excluded": 6
+  },
   "agent": "<internal-model>",
   "judge": "<internal-model>",
   "files": {
@@ -21,11 +31,12 @@
     "bench/memoryarena/fixtures/memoryarena-2507.7811.json": "0be1a69a6a9cab87a1abfeba07d9f8e555fad3fb7579730a085bc1e397194597",
     "bench/memoryarena/official/client_contract.py": "d52a143d6e98bf65969eebd8f09497753cf292a465a5ccc5a10b3a4a78e2db67",
     "bench/memoryarena/official/fetch_phys_data.py": "681e06282e41879461fd6b5313fcd71656f283b6c41cf318d7077676184897ff",
+    "bench/memoryarena/official/full_valid_manifest.py": "6dc904759659ebcb6b98a7b68d55cd71cdbee005c81896ba694cc6a9a61dfe9c",
     "bench/memoryarena/official/internal_compat.patch": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
     "bench/memoryarena/official/phys_mebular.example.json": "c92f654248ac6e8d42c828a2519b8a753fb259d7297ff9d6e1df58f633f09e0f",
     "bench/memoryarena/official/probe.py": "7f9b784c04e6732f09370035bf9b64e8bd9af605850385910f5567849ce07fca",
-    "bench/memoryarena/official/subset_eval.py": "7f1c759d39b73ec17dc04ecc67e9ef2a92237bd955809706c2e2c3e73d84a1b6",
-    "bench/memoryarena/official/subset_plan.py": "e0fe0aa2657b3c0ba4ab24bd8ef21ece79193de9dd9880ba5d1a655296cbef99",
+    "bench/memoryarena/official/subset_eval.py": "1d12a138a0c925752695e12d906f944ed37867fb02eca36da59e868bfe093a18",
+    "bench/memoryarena/official/subset_plan.py": "805cd16d9ee56251b2609d3b880a0f06c16370ee2a8081906385e78e5a489d18",
     "bench/memoryarena/official/valid_audit.py": "4a063eaeb1d89d6605ee85d23f246f9c2c5b97a8d52874b6ea651613cf1f0106",
     "bench/memoryarena/package.json": "61000dc1f81abc22b21b6411595216cc0d413179108f81c355252744aa176022",
     "bench/memoryarena/scripts/model-ladder-sweep.mjs": "17e2802bd2cd41a24cb7edb170997158eb592eec1712b2bbdab4a3b43fa41222",
@@ -33,7 +44,7 @@
     "bench/memoryarena/scripts/official-phys-smoke.mjs": "a05c898208fcfff894e176ed884a3a0c5b5962f701018d796503f97c45d71346",
     "bench/memoryarena/scripts/release-bridge-smoke.mjs": "605ca742c90ffd3e78ba04d010722f24a66a81331672d22c1629139dbe5a4052",
     "bench/memoryarena/scripts/runtime-bridge-smoke.mjs": "6fd73ffc7adc5b4b7dc0a5478a258ee9bfadf3f40f23e2d537aa6e59d50c0766",
-    "bench/memoryarena/scripts/subset-eval.mjs": "710d2701292e3e7da9d639eb73668f8bfef33e058c8b47e35255805ea2ec88a3",
+    "bench/memoryarena/scripts/subset-eval.mjs": "0e8c1df30ca805bb45dd2639ad0b8d3a9c62fb93e2cf7f879d70227aec24938b",
     "bench/memoryarena/scripts/synthetic-smoke.mjs": "c5d86a7b1b2c2a98cf79d776c758dae91d6cf1e6d25559b104cab54db38a9081",
     "bench/memoryarena/src/artifacts.mjs": "150234defd1154baa43dbd3890a1fb80fa656863fd46422237d4d9b50a764748",
     "bench/memoryarena/src/child-process.mjs": "39ee9d6578590ab41403ccd6e9314efd37b90c6517b6bd0004282985313cc49f",
@@ -50,9 +61,11 @@
     "bench/memoryarena/src/runtime.mjs": "24f467831a3822877661f1109a6b95107dbb74d724d199d1664e4b3033debb0e",
     "bench/memoryarena/src/server.mjs": "24c860ddc5db37e8ed321be87ee75f300ca3e6ff4b7bc11b67d988a191a753c4",
     "bench/memoryarena/src/smoke-config.mjs": "d82481085487685654bc8ae8f4009913e86040941b300870fa801a984a7b57c0",
+    "bench/memoryarena/src/task-manifest.mjs": "775516a401145d1fca0f4507b73f74250c030c617293d782c1d53f2786ded23d",
     "bench/memoryarena/src/unigate-key.mjs": "6d176946c9c2fc80d1947978259f5585ddf61d451690f41eea6c5d4e5dbf55de",
     "docs/quality/0.3.8.1-memoryarena/audit.json": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
-    "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json": "cec0445b2c2e811bc9ee1ed18c1bb910182cafa37e78ca8f82e1ca9a73995b6e"
+    "docs/quality/0.3.8.1-memoryarena/minimal-manifest.json": "cec0445b2c2e811bc9ee1ed18c1bb910182cafa37e78ca8f82e1ca9a73995b6e",
+    "docs/quality/0.3.9-memoryarena/full-valid-manifest.json": "f5eacefc64bd7de870df2bb4256460ebe28471936203ab0b8babc95912bb081a"
   },
-  "note": "0.3.9 semantic work may use latest product main with this frozen benchmark. The required file set is the full benchmark code/config/manifest surface, not a subset. Internal model/endpoint metadata is intentionally redacted from public evidence. Any benchmark change requires a new benchmarkVersion, regenerated hashes and a rerun baseline; do not change these files inside the semantic MR."
+  "note": "0.3.9 measurement prep freezes the full-valid Phys manifest (71 valid tasks) in addition to the legacy 3-subtask minimal set. valid_shared_context stays a separate bucket and invalid tasks are excluded. The required file set is the full benchmark code/config/manifest surface, not a subset. Internal model/endpoint metadata is intentionally redacted from public evidence. Any benchmark change requires a new benchmarkVersion, regenerated hashes and a rerun baseline; do not change these files inside a semantic MR."
 }

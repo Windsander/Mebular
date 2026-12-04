@@ -16,6 +16,7 @@ defaults, sidecar behavior, schemas, sync or the public MCP tools.
 |---|---|
 | Immersive runtime bridge | [`runtime-bridge.md`](./runtime-bridge.md) |
 | Phys task validity audit and frozen minimal set | [`valid-audit.md`](./valid-audit.md), [`audit.json`](./audit.json), [`minimal-manifest.json`](./minimal-manifest.json) |
+| Full-valid manifest for 0.3.9 measurement prep | [`../0.3.9-memoryarena/full-valid-manifest.md`](../0.3.9-memoryarena/full-valid-manifest.md), [`../0.3.9-memoryarena/full-valid-manifest.json`](../0.3.9-memoryarena/full-valid-manifest.json) |
 | Local model / thread preflight | [`model-ladder.md`](./model-ladder.md), [`model-ladder.json`](./model-ladder.json) |
 | No-memory transport run | [`immersive-minimal/README.md`](./immersive-minimal/README.md) |
 | Host-episode immersive run | [`immersive-minimal-host/README.md`](./immersive-minimal-host/README.md) |

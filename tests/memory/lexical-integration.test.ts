@@ -128,6 +128,48 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     await app.shutdown();
   });
 
+  it('search/query 契约一致：asOf 过滤先于候选窗口，过期高分 fact 不挤占当前 fact', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const now = Date.now();
+    const namespace = 'recall-p0';
+
+    for (let index = 0; index < 220; index += 1) {
+      await app.graph.createNode('fact', {
+        subject: `expired-${index}`,
+        predicate: 'status',
+        object: 'recall eligibility '.repeat(12),
+      }, undefined, {
+        namespace,
+        validFrom: now - 20_000,
+        validTo: now - 10_000,
+      });
+    }
+    const current = await app.graph.createNode('fact', {
+      subject: 'current',
+      predicate: 'status',
+      object: 'recall eligibility',
+    }, undefined, {
+      namespace,
+      validFrom: now - 1_000,
+      validTo: now + 60_000,
+    });
+
+    const request = {
+      query: 'recall eligibility',
+      asOf: now,
+      limit: 10,
+      filters: { namespace },
+    };
+    const queried = await service.query(request);
+    expect(queried.memories.map((memory) => memory.id)).toEqual([current.id]);
+
+    const searched = await service.search(request);
+    expect(searched.memories.map((memory) => memory.id)).toEqual([current.id]);
+
+    await app.shutdown();
+  });
+
   it('省略 limit：返回 offset 后全部匹配，不被候选窗口截断', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);

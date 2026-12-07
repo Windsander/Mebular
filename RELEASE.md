@@ -20,9 +20,9 @@ with `asOf` and provenance (P1), the MemoryArena adapter, the internal MiMo scop
 bounded run through the official MemoryArena scoring path. That run is **internal**
 (`official: false`) on 1 paper / 3 subtasks; its SR/PS of `0.0` is **not** a Mebular
 memory-quality score, no baseline was run, and the full 20-paper / 701-task / 4,850-subtask
-Phys run is the **0.3.9** target. See the
-[0.3.8 release record](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)
-and [MemoryArena evidence](docs/quality/0.3.8-memoryarena/README.md).
+Phys run is the **0.3.9** target. The benchmark harness and evidence are maintained on
+the [`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
+branch, outside this product tree.
 
 **v0.3.8** shipped on 2026-12-03 from tag `v0.3.8`; release workflow `47047656491`
 succeeded, and the GitHub Release includes the macOS DMG, Windows NSIS, Linux AppImage

@@ -192,11 +192,11 @@ MemoryArena adapter, and an internal MiMo run through the official MemoryArena s
 path. That run is one paper / three subtasks, `scope: internal`, `official: false`, with
 SR/PS `0.0`. The 0.0 is **not** a Mebular memory-quality score or a memory benefit: no
 official judge was available, no baseline was implemented, and the full 20-paper /
-701-task / 4,850-subtask run is the 0.3.9 target. See the
-[0.3.8 release record](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md) and
-[MemoryArena evidence](docs/quality/0.3.8-memoryarena/README.md). v0.3.7 remains the
-previous release with its Memory Intervention Policy and the documented **7/20** host
-matrix — not a 20/20 claim.
+701-task / 4,850-subtask run is the 0.3.9 target. The benchmark harness and its evidence
+are maintained outside the product tree on the
+[`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
+branch. v0.3.7 remains the previous release with its Memory Intervention Policy and the
+documented **7/20** host matrix — not a 20/20 claim.
 
 <div align="center">
 

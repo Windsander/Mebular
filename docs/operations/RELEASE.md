@@ -9,8 +9,9 @@
 （P1）、MemoryArena adapter、内部 MiMo scope，以及一次走官方评分路径的有界运行。
 该运行是 **internal**（`official: false`）的 1 篇 / 3 个 subtask；SR/PS `0.0`
 **不是** Mebular 记忆质量分数，没有 baseline，完整 20 篇 / 701 tasks / 4,850
-subtasks 属于 0.3.9 目标。见
-[`0.3.8 release record`](../quality/0.3.8-memoryarena/0.3.8-release-readiness.md)。
+subtasks 属于 0.3.9 目标。MemoryArena 测评 harness 与证据维护在产品树之外：
+[`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
+独立分支。
 
 上一发布版本线 v0.3.7（tag `v0.3.7`）。manifest、
 lock 与版本源均为 `0.3.7`，包含原 0.4.0 设计的完整实现。真实 API provider 校验**延后**；

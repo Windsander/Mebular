@@ -71,9 +71,6 @@ examples/quickstart/.data/
 .semantic-evidence/
 .cache/
 
-# MemoryArena adapter 本機執行產物（artifacts 會另外提交到 docs/quality）
-.memoryarena/
-
 # Fleet CLI 預設設備目錄（內含 0600 主密鑰；生產請用 ~/.fleet）
 .fleet/
 

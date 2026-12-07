@@ -191,10 +191,10 @@ await mebular.initialize();
 评分路径的内部 MiMo 运行。该运行是 1 篇 paper / 3 个 subtask，`scope: internal`、
 `official: false`，SR/PS 为 `0.0`。这个 0.0 **不是** Mebular 记忆质量分数，也不代表
 记忆收益：没有可用的官方 judge、没有实现 baseline，完整的 20 篇 / 701 tasks /
-4,850 subtasks 运行属于 0.3.9 目标。详见
-[0.3.8 发布记录](docs/quality/0.3.8-memoryarena/0.3.8-release-readiness.md)与
-[MemoryArena 证据](docs/quality/0.3.8-memoryarena/README.md)。v0.3.7 是上一版本，
-包含记忆介入策略与已记录的 **7/20** 宿主矩阵，不是 20/20 通过。
+4,850 subtasks 运行属于 0.3.9 目标。测评 harness 与证据维护在产品树之外：
+[`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
+独立分支。v0.3.7 是上一版本，包含记忆介入策略与已记录的 **7/20** 宿主矩阵，
+不是 20/20 通过。
 
 <div align="center">
 

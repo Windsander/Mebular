@@ -83,8 +83,9 @@ full MemoryArena run and first-tier work are the **0.3.9** target.
   `da1a37c8b19280e18627ca01cf368195a5e1d92e`.
 - Request timeout 180 s / 2 retries (driver defaults); agent `reasoning_effort=none`,
   judge unset (provider default).
-- Evidence: `docs/quality/0.3.8-memoryarena/` including the subset manifest, official
-  `all_results.json`, `result.jsonl`, provenance and the release record.
+- Evidence: maintained on the independent
+  [`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
+  branch, outside the product tree.
 
 ### Known limitations
 

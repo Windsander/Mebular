@@ -14,7 +14,7 @@
 
 当前版本：[v0.3.8](https://github.com/Windsander/Mebular/releases/tag/v0.3.8)。以下基础能力跨越 v0.3.0–v0.3.5 交付。
 
-- **v0.3.8 检索质量与 MemoryArena 证据** —— 词法优先检索 + RRF + failure-open、带 `asOf` 与 provenance 的图感知一跳召回、MemoryArena adapter、内部 MiMo scope，以及一次走官方评分路径的有界运行。0.0 是内部子集评分路径 smoke，不是记忆质量分数。
+- **v0.3.8 检索质量与 MemoryArena 证据** —— 词法优先检索 + RRF + failure-open、带 `asOf` 与 provenance 的图感知一跳召回、MemoryArena adapter、内部模型 scope，以及一次走官方评分路径的有界运行。0.0 是内部子集评分路径 smoke，不是记忆质量分数。
 - **v0.3.7 记忆介入策略** —— `when × how deep` 的完整实现；发布后 host plan 证据覆盖 OpenCode 与 Hermes，DSH 为消费证据，Desktop 边界已记录。
 - **v0.3.5 验收硬化** —— Runtime 页面重构，加上 DSH 路由鉴权、home 路径最小化、CLI 帮助与测试隔离修复。29 个 MCP 工具、数据格式与宿主适配器均未变化。
 - **Memory Runtime** —— 可选 sidecar：自动采集、召回、持久详情、检查点和本地抽取/摘要。
@@ -57,9 +57,9 @@
   tie-break，以及单路失败时 failure-open 降级。
 - **P1 图感知** —— 在白名单关系上做有界一跳实体扩展、`asOf` 当前事实过滤，以及
   每条结果的 `provenance`。
-- **MemoryArena adapter 与内部 MiMo scope** —— 面向官方三端点的真实 runtime adapter，
+- **MemoryArena adapter 与内部模型 scope** —— 面向官方三端点的真实 runtime adapter，
   `official` / `internal` scope 不可被错误标注。
-- **有界官方路径证据** —— 1 篇 paper / 3 个 subtask，agent 与 judge 均为内部 MiMo
+- **有界官方路径证据** —— 1 篇 paper / 3 个 subtask，agent 与 judge 均为内部模型
   Flash；官方 `eval.py` 给出 SR/PS `0.0`，`scope: internal` / `official: false`。
   这个 0.0 **不是** Mebular 记忆质量分数，没有运行 baseline；完整的
   20 篇 / 701 tasks / 4,850 subtasks 运行属于 0.3.9 目标。

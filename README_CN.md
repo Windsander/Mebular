@@ -188,7 +188,7 @@ await mebular.initialize();
 **发布状态。** v0.3.8 是最新已发布版本（tag `v0.3.8`、GitHub Release、八个 npm 包的
 `latest` 与桌面安装包）。0.3.8 包含词法优先检索 + RRF + 读路径 failure-open、图感知
 一跳召回（`asOf` 与 provenance）、MemoryArena adapter，以及一次走官方 MemoryArena
-评分路径的内部 MiMo 运行。该运行是 1 篇 paper / 3 个 subtask，`scope: internal`、
+评分路径的内部模型 运行。该运行是 1 篇 paper / 3 个 subtask，`scope: internal`、
 `official: false`，SR/PS 为 `0.0`。这个 0.0 **不是** Mebular 记忆质量分数，也不代表
 记忆收益：没有可用的官方 judge、没有实现 baseline，完整的 20 篇 / 701 tasks /
 4,850 subtasks 运行属于 0.3.9 目标。测评 harness 与证据维护在产品树之外：

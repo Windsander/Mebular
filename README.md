@@ -188,7 +188,7 @@ Runnable examples: [`examples/quickstart`](examples/quickstart/index.mjs) writes
 **Release status.** v0.3.8 is the latest published release (tag `v0.3.8`, GitHub Release,
 eight npm packages at `latest`, and desktop installers). It adds lexical-first retrieval
 with RRF and failure-open reads, graph-aware one-hop recall with `asOf` and provenance, a
-MemoryArena adapter, and an internal MiMo run through the official MemoryArena scoring
+MemoryArena adapter, and an internal model run through the official MemoryArena scoring
 path. That run is one paper / three subtasks, `scope: internal`, `official: false`, with
 SR/PS `0.0`. The 0.0 is **not** a Mebular memory-quality score or a memory benefit: no
 official judge was available, no baseline was implemented, and the full 20-paper /

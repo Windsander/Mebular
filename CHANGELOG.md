@@ -21,11 +21,11 @@ The GitHub Release body is extracted from this file: everything between the rele
 Retrieval quality and MemoryArena evidence. This release hardens the read path with
 lexical-first candidates, reciprocal rank fusion and failure-open behavior, then adds
 graph-aware one-hop retrieval with `asOf` and per-result provenance. It also adds an
-independent MemoryArena adapter, an explicit internal MiMo scope, and a bounded subset
+independent MemoryArena adapter, an explicit internal model scope, and a bounded subset
 run through the official MemoryArena scoring path.
 
 This is a retrieval/evidence release, **not** a MemoryArena score claim. The bounded run
-is one paper / three subtasks with an internal MiMo Flash agent and judge. The official
+is one paper / three subtasks with an internal model Flash agent and judge. The official
 `eval.py` produced **SR 0.0 / PS 0.0** with `scope: internal`, `official: false`. That 0.0
 is the internal judge's result on three answers in this subset. It is **not** a Mebular
 memory-quality score, evidence of a memory benefit, an official leaderboard result, or a
@@ -54,7 +54,7 @@ full MemoryArena run and first-tier work are the **0.3.9** target.
   three-endpoint contract, backed by a real `mebular mcp` child process with an isolated
   per-run home and run-scoped namespace. Network, sync and semantic indexing are disabled;
   raw HTTP/MCP artifacts are recorded and no vector enters the event log.
-- **Internal MiMo scope** — `official` and `internal` scopes are explicit. Official scope
+- **Internal model scope** — `official` and `internal` scopes are explicit. Official scope
   accepts only `MEMORYARENA_OFFICIAL_BASE_URL`; internal scope is labeled
   `scope: internal` / `official: false` and cannot write into official evidence, including
   through symlinks. Model keys are role-scoped and scrubbed from child processes.
@@ -76,7 +76,7 @@ full MemoryArena run and first-tier work are the **0.3.9** target.
 
 ### Evidence
 
-- 1 paper `0000.0001`, 3 subtasks `[0, 1, 2]`, agent + judge `xiaomi/mimo-v2.6-flash`.
+- 1 paper `0000.0001`, 3 subtasks `[0, 1, 2]`, agent + judge `<internal-model>`.
 - Official `eval.py`: SR `0.0`, PS `0.0`; `scope: internal`, `official: false`.
 - Mebular runtime `0.3.7` (HEAD `9fce095`; evidence committed in `efa8278`), official repo
   `6cd9de14b71915e39ac742a20dc33785e14b6aab`, dataset revision

@@ -1113,10 +1113,10 @@ export class IngestService {
     this.assertLifecycleAfterSuccess('ingest.detail.settled');
     const queued = outcome.queued || detailOutcome.queued > 0;
     const permanent = outcome.permanentFailures.length > 0
-      || detailOutcome.failures.some((failure) => !failure.retryable);
+      || (!detailOutcome.unknown && detailOutcome.failures.some((failure) => !failure.retryable));
     const extractionStatus = permanent
       ? 'failed'
-      : queued
+      : detailOutcome.unknown || queued
         ? 'pending'
         : outcome.status === 'failed' || detailOutcome.failed > 0
           ? 'failed'
@@ -1140,9 +1140,11 @@ export class IngestService {
       ...(model ? { model } : {}),
       records: outcome.records,
       detailIds: detailOutcome.ids,
-      warnings: [...warnings],
+      warnings: sanitizeUnknownDetailWarnings(warnings, detailOutcome.unknown),
       degraded: degraded || outcome.degraded,
-      ...(detailOutcome.failures.length > 0 ? { detailFailures: detailOutcome.failures } : {}),
+      ...(!detailOutcome.unknown && detailOutcome.failures.length > 0
+        ? { detailFailures: detailOutcome.failures }
+        : {}),
       ...(outcome.permanentFailures.length > 0 ? { permanentFailures: outcome.permanentFailures } : {}),
       agentId,
       ...(agentName ? { agentName } : {}),
@@ -1279,8 +1281,8 @@ export class IngestService {
       const queued = outcome.queued || detailOutcome.queued > 0;
       const permanentFailures = [...(extraction.permanentFailures ?? []), ...outcome.permanentFailures];
       const permanent = permanentFailures.length > 0 || hasPermanentDetailFailure(extraction)
-        || detailOutcome.failures.some((failure) => !failure.retryable);
-      const nextStatus = permanent ? 'failed' : queued ? 'pending'
+        || (!detailOutcome.unknown && detailOutcome.failures.some((failure) => !failure.retryable));
+      const nextStatus = permanent ? 'failed' : detailOutcome.unknown || queued ? 'pending'
         : outcome.status === 'failed' || detailOutcome.failed > 0 ? 'failed' : 'completed';
       if (nextStatus === 'completed' && outcome.records.length > 0 && !outcome.queued
         && outcome.failed === 0 && detailOutcome.queued === 0 && detailOutcome.failed === 0
@@ -1301,8 +1303,11 @@ export class IngestService {
         model: 'host-provided',
         records: outcome.records,
         detailIds: detailOutcome.ids.length > 0 ? detailOutcome.ids : extraction.detailIds,
-        warnings,
-        detailFailures: [...(extraction.detailFailures ?? []), ...detailOutcome.failures],
+        warnings: sanitizeUnknownDetailWarnings(warnings, detailOutcome.unknown),
+        detailFailures: [
+          ...(extraction.detailFailures ?? []),
+          ...(detailOutcome.unknown ? [] : detailOutcome.failures),
+        ],
         permanentFailures,
         degraded: outcome.degraded || detailOutcome.queued > 0 || detailOutcome.failed > 0,
       });
@@ -1427,8 +1432,9 @@ export class IngestService {
       await this.finalizeReplayedOutbox(item, 'retry');
       return false;
     }
-    await this.finalizeReplayedOutbox(item, 'settled');
-    if (item.meta?.stagingChunkIds && item.meta.stagingChunkIds.length > 0) {
+    const finalized = await this.finalizeReplayedOutbox(item, 'settled');
+    if (item.meta?.stagingChunkIds && item.meta.stagingChunkIds.length > 0
+      && await this.canClearSettledReplay(item, finalized)) {
       try {
         await this.clearStagingAfterReplay(item.meta.stagingChunkIds, item.id, {
           excludeExtractionIds: item.meta.extractionIds ?? [],
@@ -1510,22 +1516,29 @@ export class IngestService {
         extractionIds: item.meta?.extractionIds ?? [],
         touchLease: () => this.renewReplayLease(item).then(() => undefined),
       });
-      if (detailOutcome.ids.length > 0 || detailOutcome.failures.length > 0) {
-        const committed = await this.local.outbox.markCommitted(item.id, {
-          ...(detailOutcome.ids.length > 0
-            ? { details: detailOutcome.ids.map((id) => ({ id, status: 'created', kind: 'detail_record' })) }
-            : {}),
-        }, {
-          owner: item.replayLeaseOwner,
-          detailFailures: detailOutcome.failures,
-        }).catch(() => false);
-        if (!committed) return false;
-      }
     }
 
     if (detailOutcome.unknown) {
+      // unknown 可以披露已回读确认的 detail IDs，但绝不持久化/推断其 failure 为 permanent。
+      if (detailOutcome.ids.length > 0) {
+        const committed = await this.local.outbox.markCommitted(item.id, {
+          details: detailOutcome.ids.map((id) => ({ id, status: 'created', kind: 'detail_record' })),
+        }, { owner: item.replayLeaseOwner }).catch(() => false);
+        if (!committed) return false;
+      }
       await this.finalizeReplayedOutbox(item, 'retry');
       return false;
+    }
+    if (detailOutcome.ids.length > 0 || detailOutcome.failures.length > 0) {
+      const committed = await this.local.outbox.markCommitted(item.id, {
+        ...(detailOutcome.ids.length > 0
+          ? { details: detailOutcome.ids.map((id) => ({ id, status: 'created', kind: 'detail_record' })) }
+          : {}),
+      }, {
+        owner: item.replayLeaseOwner,
+        detailFailures: detailOutcome.failures,
+      }).catch(() => false);
+      if (!committed) return false;
     }
 
     const permanentDetail = detailOutcome.failures.find((failure) => !failure.retryable);
@@ -2794,17 +2807,12 @@ export class IngestService {
             outcome.failed += 1;
           }
         }
-        const declaredFailed = typeof data.failed === 'number' && data.failed > 0 ? data.failed : 0;
-        if (declaredFailed > 0 && outcome.failed === 0 && failedItems.length === 0) {
-          outcome.unknown = true;
-          outcome.failed = declaredFailed;
-          outcome.failures.push({ code: 'detail_write_failed', retryable: false });
-          appendWarnings(outcome.warnings, ['detail_write_result_inconsistent']);
-        }
-        if (failedItems.length > 0) {
-          // 重放必须复用原完整批次与 requestId；成功项由 capability 去重。
+        if (failedItems.length > 0 || outcome.unknown) {
+          // unknown 没有可信任的子集边界：无论是否解析出失败项，都重试原完整 Detail 批次。
           await this.enqueueDetail(
-            requestId, actor, batch, batchStagingIds, outcome, failedItems.length, extractionIds,
+            requestId, actor, batch, batchStagingIds, outcome,
+            outcome.unknown ? batch.length : failedItems.length,
+            extractionIds,
           );
         }
       } catch (error) {
@@ -3327,6 +3335,13 @@ function isFinalizeError(code: string): boolean {
   return code === 'finalize_failed'
     || code === 'finalize_exhausted'
     || code === 'finalize_cleanup_failed';
+}
+
+function sanitizeUnknownDetailWarnings(warnings: readonly string[], unknown: boolean): string[] {
+  if (!unknown) return [...warnings];
+  // 这些 warning 在旧 cache 中会被推断为 permanent；unknown 批次不得留下这种权威语义。
+  return warnings.filter((warning) => !warning.startsWith('detail_write_failed:')
+    && warning !== 'detail_record_ids_exceeded');
 }
 
 function hasPermanentDetailFailure(stored: StoredExtraction): boolean {

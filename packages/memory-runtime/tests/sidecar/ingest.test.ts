@@ -1448,7 +1448,8 @@ describe('IngestService settlements', () => {
     expect(first.status).toBe(202);
     expect(first.data.detailIds).toEqual([firstDetailId]);
     expect(first.data.extraction.status).toBe('pending');
-    expect(first.data.detail.queued).toBe(1);
+    // unknown 没有可信子集：两个 Detail 都必须保留在原批次重试。
+    expect(first.data.detail.queued).toBe(2);
     expect(await local.store.countStagingChunks()).toBe(2);
     expect(await local.outbox.stats()).toMatchObject({ items: 1 });
     const outboxItem = (await local.outbox.list())[0]!;

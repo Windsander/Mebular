@@ -125,7 +125,10 @@ export const TOOL_SPECS = [
   {
     name: 'memory_query',
     title: '查询记忆',
-    description: when('回答前需要按语义召回已有记忆，或不确定某事实是否已记录时。', '语义/关键词召回（配置向量索引时走语义）'),
+    description: when(
+      '回答前需要按语义召回已有记忆，或不确定某事实是否已记录时。',
+      '语义/关键词召回：词法 + 可选向量做 base 排序；图扩展只作后置证据，不挤占直接命中（配置向量索引时走语义）',
+    ),
     inputSchema: z.object({
       query: z.string().optional(),
       types: internalTypes.optional(),
@@ -167,7 +170,10 @@ export const TOOL_SPECS = [
   {
     name: 'memory_search',
     title: '关键词搜索',
-    description: when('已知关键词/专有名词，需要精确检索或查重时（比 memory_query 更可控）。', '关键词检索基线，可选一跳关系'),
+    description: when(
+      '已知关键词/专有名词，需要精确检索或查重时（比 memory_query 更可控）。',
+      '关键词检索基线（legacy）：有直接命中时做一跳图扩展；includeRelations 只返回关系列表，不控制扩展',
+    ),
     inputSchema: z.object({
       query: z.string(),
       types: z.array(z.string()).optional(),

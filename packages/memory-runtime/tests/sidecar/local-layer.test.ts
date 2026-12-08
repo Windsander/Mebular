@@ -592,6 +592,7 @@ describe('SidecarLocalLayer', () => {
     await first.enqueue({ id: 'ob_crash_parent', requestId: 'req_crash_parent', endpoint: '/write', body: { items: [] } });
     await first.enqueue({
       id: 'ob_crash_child', requestId: 'req_crash_child', endpoint: '/write', body: { items: [{ clientItemId: 'retry' }] },
+      meta: { kind: 'record', replacementOf: 'ob_crash_parent' },
     });
     const lease = await first.acquireReplayLease('ob_crash_parent', { now, leaseMs: 60_000 });
     const owner = lease.state === 'acquired' ? lease.item.replayLeaseOwner : undefined;
@@ -607,5 +608,58 @@ describe('SidecarLocalLayer', () => {
     expect(result).toMatchObject({ outcome: 'dead', duplicate: true, child: { id: 'ob_crash_child' } });
     expect((await restarted.list()).map((item) => item.id)).toEqual(['ob_crash_child']);
     expect(await restarted.deadCount()).toBe(1);
+  });
+
+  it('活动 deterministic child 定义或 parent lineage 不符时保持原项 retry，不 dead', async () => {
+    const outbox = new BoundedOutbox({
+      root: join(root, 'outbox'), deadRoot: join(root, 'outbox', 'dead'), maxItems: 2, now: () => now,
+    });
+    await outbox.init();
+    await outbox.enqueue({ id: 'ob_lineage_parent', requestId: 'req_lineage_parent', endpoint: '/write', body: { items: [] } });
+    await outbox.enqueue({
+      id: 'ob_lineage_child', requestId: 'req_lineage_child', endpoint: '/write',
+      body: { items: [{ clientItemId: 'retry' }] },
+      meta: { kind: 'record', replacementOf: 'ob_unrelated_parent' },
+    });
+    await expect(outbox.replaceWithRetryChild('ob_lineage_parent', {
+      id: 'ob_lineage_child', requestId: 'req_lineage_child', endpoint: '/write',
+      body: { items: [{ clientItemId: 'retry' }] },
+    }, {
+      error: 'domain_write_forbidden',
+      failure: { code: 'domain_write_forbidden', at: now, retryable: false },
+    })).rejects.toMatchObject({ code: 'outbox_conflict' });
+    expect(await outbox.get('ob_lineage_parent')).toMatchObject({ requestId: 'req_lineage_parent' });
+    expect(await outbox.getDead('ob_lineage_parent')).toBeNull();
+  });
+
+  it('无关旧 dead child 不满足重试前置条件：写入新 active generation，不伪装 duplicate', async () => {
+    const outbox = new BoundedOutbox({
+      root: join(root, 'outbox'), deadRoot: join(root, 'outbox', 'dead'), maxItems: 1, now: () => now,
+    });
+    await outbox.init();
+    await outbox.enqueue({
+      id: 'ob_dead_old_child', requestId: 'req_dead_old_child', endpoint: '/write',
+      body: { items: [{ clientItemId: 'retry' }] },
+      meta: { kind: 'record', replacementOf: 'ob_old_parent' },
+    });
+    expect(await outbox.deadLetter('ob_dead_old_child', 'retention_expired')).toBe(true);
+    await outbox.enqueue({
+      id: 'ob_dead_new_parent', requestId: 'req_dead_new_parent', endpoint: '/write', body: { items: [] },
+      createdAt: now, expiresAt: now + 10_000,
+    });
+
+    const result = await outbox.replaceWithRetryChild('ob_dead_new_parent', {
+      id: 'ob_dead_old_child', requestId: 'req_dead_old_child', endpoint: '/write',
+      body: { items: [{ clientItemId: 'retry' }] }, expiresAt: now + 10_000,
+    }, {
+      error: 'validation_failed',
+      failure: { code: 'validation_failed', at: now, retryable: false },
+    });
+    expect(result).toMatchObject({ outcome: 'dead', duplicate: false, child: { id: 'ob_dead_old_child' } });
+    expect(await outbox.get('ob_dead_old_child')).toMatchObject({
+      requestId: 'req_dead_old_child', meta: { replacementOf: 'ob_dead_new_parent' },
+    });
+    expect(await outbox.getDead('ob_dead_new_parent')).toMatchObject({ error: 'validation_failed' });
+    expect(await outbox.deadCount()).toBe(2);
   });
 });

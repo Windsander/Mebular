@@ -371,6 +371,58 @@ describe('record replay permanent-mixed settlement', () => {
     expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'pending' });
   });
 
+  it('Detail 重复/额外项或 declaredFailed 不一致均 unknown，record 原批不得 split/dead', async () => {
+    for (const scenario of ['declared_mismatch', 'duplicate', 'extra'] as const) {
+      const harness = await setup();
+      const { queued, item, bodyItems } = await queueBatch(
+        harness, [`detail ${scenario} success`, `detail ${scenario} permanent`, `detail ${scenario} retry`],
+        `req_detail_malformed_${scenario}`,
+      );
+      addFakeNode(harness, bodyItems[0]);
+      mockRecordResponses(harness, new Map([[item.requestId, {
+        results: [
+          success(bodyItems[0]),
+          failure(bodyItems[1], 'validation_failed', false),
+          failure(bodyItems[2], 'timeout', true),
+        ],
+        created: 1, failed: 2, partial: true,
+      }]]));
+      jest.spyOn(harness.client, 'detailWrite').mockImplementationOnce(async (body: any) => {
+        const detail = body.items[0];
+        const failed = {
+          clientItemId: detail.clientItemId,
+          status: 'failed', domain: detail.domain, detailKind: detail.detailKind,
+          code: 'capability_unavailable', retryable: true,
+        };
+        const results = scenario === 'declared_mismatch'
+          ? [failed]
+          : scenario === 'duplicate'
+            ? [failed, { ...failed }]
+            : [failed, {
+              ...failed, clientItemId: 'det_unexpected_extra', code: 'timeout', retryable: true,
+            }];
+        return {
+          ok: true, requestId: body.requestId, capabilityVersion: 1, status: 200,
+          degraded: false, warnings: [],
+          data: {
+            results, created: 0, duplicates: 0,
+            failed: 2, partial: true,
+          },
+        } as any;
+      });
+
+      const summary = await makeReplayer(harness).replayOnce();
+      expect(summary).toMatchObject({ settled: 0, retried: 1, dead: 0, remaining: 2 });
+      const active = await harness.local.outbox.list();
+      expect(active.find((entry) => entry.id === item.id)).toMatchObject({
+        requestId: item.requestId, body: item.body,
+      });
+      expect(active.filter((entry) => entry.meta?.kind === 'record')).toHaveLength(1);
+      expect(await harness.local.outbox.getDead(item.id)).toBeNull();
+      expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'pending' });
+    }
+  });
+
   it('markCommitted false/throw：不 dead、不 split；恢复后 committed records/details 仍完整收口', async () => {
     for (const mode of ['false', 'throw'] as const) {
       const harness = await setup({ maxOutboxItems: 2 });

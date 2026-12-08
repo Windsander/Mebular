@@ -2656,9 +2656,39 @@ export class IngestService {
         }
         const results = Array.isArray(data.results) ? data.results : [];
         const resultByClientItemId = new Map<string, Record<string, unknown>>();
+        const requestByClientItemId = new Map(batch.map((entry) => [entry.clientItemId, entry]));
+        const seen = new Set<string>();
+        let responseUnknown = !Array.isArray(data.results) || results.length !== batch.length
+          || requestByClientItemId.size !== batch.length;
+        let resultFailures = 0;
         for (const result of results) {
-          if (!isObject(result) || typeof result.clientItemId !== 'string') continue;
-          resultByClientItemId.set(result.clientItemId, result);
+          if (!isObject(result) || typeof result.clientItemId !== 'string'
+            || result.clientItemId.length === 0) {
+            responseUnknown = true;
+            continue;
+          }
+          const requestItem = requestByClientItemId.get(result.clientItemId);
+          if (!requestItem || seen.has(result.clientItemId) || result.domain !== requestItem.domain) {
+            responseUnknown = true;
+          }
+          if (!seen.has(result.clientItemId)) resultByClientItemId.set(result.clientItemId, result);
+          seen.add(result.clientItemId);
+          if (result.status === 'created' || result.status === 'duplicate') {
+            if (typeof result.id !== 'string' || result.id.length === 0) responseUnknown = true;
+          } else if (result.status === 'failed' || result.status === 'rejected') {
+            resultFailures += 1;
+            if (typeof result.code !== 'string' || result.code.trim().length === 0
+              || result.code.length > 128 || /\s/.test(result.code)
+              || typeof result.retryable !== 'boolean') responseUnknown = true;
+          } else {
+            responseUnknown = true;
+          }
+        }
+        if (typeof data.failed !== 'number' || !Number.isInteger(data.failed)
+          || data.failed < 0 || data.failed !== resultFailures) responseUnknown = true;
+        if (responseUnknown) {
+          outcome.unknown = true;
+          appendWarnings(outcome.warnings, ['detail_write_result_inconsistent']);
         }
         const failedItems: CapabilityDetailWriteItem[] = [];
         for (const item of batch) {

@@ -30,6 +30,7 @@ const SENSITIVE_FIELD_RE = /^(?:authorization|api[-_]?key|access[-_]?token|refre
 
 export type LocalLayerErrorCode =
   | 'outbox_full'
+  | 'outbox_conflict'
   | 'storage_full'
   | 'lifecycle_blocked'
   | 'invalid_outbox_item'
@@ -115,6 +116,8 @@ export interface OutboxItem {
     finalizeOutcome?: OutboxReplayCompletion;
     /** record clientItemId → 实际支撑它的 staging/message 证据。 */
     evidence?: Record<string, { stagingChunkIds: string[]; messageIds: string[] }>;
+    /** permanent-mixed retry child 的直接父项；防止同 hash 的无关项被误复用。 */
+    replacementOf?: string;
   };
 }
 
@@ -283,6 +286,18 @@ export async function ensureSidecarDirectories(paths: SidecarPaths): Promise<voi
 
 function itemBytes(item: unknown): number {
   return Buffer.byteLength(JSON.stringify(item), 'utf8');
+}
+
+/** 只用于内部 outbox 定义对账；键序不同但语义相同的 JSON 必须判等。 */
+function stableJson(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map((entry) => stableJson(entry)).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`);
+  return `{${entries.join(',')}}`;
 }
 
 /**
@@ -566,25 +581,6 @@ export class BoundedOutbox {
       if (!OUTBOX_ITEM_RE.test(childId) || childId === id) {
         throw new LocalLayerError('invalid_outbox_item', 'retry child id 格式非法或与原项相同');
       }
-      const childPath = this.pathFor(childId);
-      const existing = await readJsonFile<OutboxItem>(childPath);
-      if (isOutboxItem(existing)) {
-        if (this.deadlineOf(existing) <= now) {
-          throw new LocalLayerError('invalid_outbox_item', 'retry child 已超过原操作 deadline');
-        }
-        if (!await this.deadLetterUnlocked(parent, error, failure)) {
-          return { outcome: 'skipped', child: existing, duplicate: true };
-        }
-        return { outcome: 'dead', child: existing, duplicate: true };
-      }
-      const existingDead = await readJsonFile<OutboxItem>(this.deadPathFor(childId));
-      if (isOutboxItem(existingDead)) {
-        if (!await this.deadLetterUnlocked(parent, error, failure)) {
-          return { outcome: 'skipped', child: existingDead, duplicate: true };
-        }
-        return { outcome: 'dead', child: existingDead, duplicate: true };
-      }
-
       const createdAt = input.createdAt ?? parent.createdAt;
       const child: OutboxItem = {
         version: 1,
@@ -603,8 +599,41 @@ export class BoundedOutbox {
         attempts: 0,
         lastAttemptAt: null,
         lastError: null,
-        ...(input.meta ? { meta: minimizeOutboxValue(input.meta) as OutboxItem['meta'] } : {}),
+        meta: minimizeOutboxValue({ ...(input.meta ?? {}), replacementOf: id }) as OutboxItem['meta'],
       };
+      const sameDefinition = (entry: OutboxItem): boolean => entry.requestId === child.requestId
+        && entry.endpoint === child.endpoint && entry.method === child.method
+        && stableJson(entry.body) === stableJson(child.body);
+      const conflict = (message: string): never => {
+        throw new LocalLayerError('outbox_conflict', message);
+      };
+
+      const childPath = this.pathFor(childId);
+      const existing = await readJsonFile<OutboxItem>(childPath);
+      if (isOutboxItem(existing)) {
+        // 活动 child 只有属于同一 parent 且定义完全一致时才属于崩溃恢复幂等复用。
+        if (!sameDefinition(existing) || existing.meta?.replacementOf !== id
+          || existing.expiresAt !== child.expiresAt) {
+          conflict('retry child 与当前 parent 的定义或 lineage 不一致');
+        }
+        if (this.deadlineOf(existing) <= now) {
+          conflict('retry child 已过期；原项保持 retry，不改写真实 permanent code');
+        }
+        if (!await this.deadLetterUnlocked(parent, error, failure)) {
+          return { outcome: 'skipped', child: existing, duplicate: true };
+        }
+        return { outcome: 'dead', child: existing, duplicate: true };
+      }
+      const existingDead = await readJsonFile<OutboxItem>(this.deadPathFor(childId));
+      if (isOutboxItem(existingDead)) {
+        if (!sameDefinition(existingDead)) conflict('retry child dead 项与当前请求定义不一致');
+        // 同 parent 的 dead child 已失去有效重试，不能拿来满足 replacement 前置条件。
+        if (existingDead.meta?.replacementOf === id) {
+          conflict('retry child 已 dead；原项保持 retry/unknown');
+        }
+        // 无关旧 dead 不是复用：允许同定义的新 parent 写入新的 active generation，保留旧 dead 审计。
+      }
+
       let bytes: number;
       try {
         bytes = itemBytes(child);

@@ -75,6 +75,7 @@ import type { LexicalHit } from './lexical.js';
 import {
   entityAliasKeys,
   expandGraphCandidates,
+  nodeContainsNegatedTerm,
   type GraphExpandedHit,
 } from './graphRetrieval.js';
 import { normalizeEntityKey } from './entityKey.js';
@@ -97,6 +98,14 @@ import type {
   Relation,
 } from '../hermes/types.js';
 
+/**
+ * 内部检索图融合模式（P1c-1，不暴露为 MCP 参数）：
+ * - `off`：不做图扩展（A4 消融 arm）；
+ * - `rrf`：历史等权 RRF，graph 作为 rank list 参与融合（A5a 回归 arm）；
+ * - `post-fusion`：默认 A5b，graph 不进入 base RRF，只在 base 之后追加 graph-only。
+ */
+export type GraphFusionMode = 'off' | 'rrf' | 'post-fusion';
+
 export interface MemoryServiceOptions {
   /** 用户实体名（preference/profile 的主体锚点，缺省 'user'） */
   userId?: string;
@@ -104,6 +113,11 @@ export interface MemoryServiceOptions {
   vectorIndex?: VectorIndex;
   /** 同步等待超时（ms，缺省 30s） */
   syncTimeoutMs?: number;
+  /**
+   * @internal P1c-1 图融合模式（缺省 `post-fusion`）。
+   * 不是公共 MCP 参数，也不允许运行时按请求自由选择。
+   */
+  graphFusion?: GraphFusionMode;
 }
 
 /** 统一 MemoryRecord 语义类型（observation 始终落为 episode）。 */
@@ -513,6 +527,11 @@ export type ImportResult = AdapterImportReport;
 
 const PREFERENCE_TAG = 'preference';
 const OPEN_VALID_TO = 9999999999999;
+/**
+ * 图扩展种子的固定直接命中窗口（按通道，词法/向量各自前 N 条）。
+ * 与分页 limit/offset 解耦：翻页只影响 base 的返回窗口，不改变 graph seed/候选。
+ */
+const GRAPH_SEED_WINDOW = 200;
 /** contentHash 索引缓存上限：超过即淘汰最久未访问的 namespace / 单域条目。 */
 const MAX_CONTENT_HASH_CACHE_NAMESPACES = 64;
 const MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE = 50_000;
@@ -566,6 +585,7 @@ export class MemoryService {
   private readonly memory: MemoryStore;
   private readonly userId: string;
   private readonly syncTimeoutMs: number;
+  private readonly graphFusion: GraphFusionMode;
 
   constructor(mebular: Mebular, options: MemoryServiceOptions = {}) {
     this.mebular = mebular;
@@ -575,6 +595,10 @@ export class MemoryService {
     );
     this.userId = options.userId ?? 'user';
     this.syncTimeoutMs = options.syncTimeoutMs ?? 30_000;
+    // 内部实验开关只有三个合法值；非法/缺省一律回落到安全的 A5b 默认。
+    this.graphFusion = options.graphFusion === 'off' || options.graphFusion === 'rrf'
+      ? options.graphFusion
+      : 'post-fusion';
 
     // 同步应用远端事件后索引可能落后：标记失效，下次向量查询增量回填（G2-R）
     try {
@@ -1117,41 +1141,59 @@ export class MemoryService {
         addProvenance(hit.node, 'vector', `vector:similarity=${hit.score.toFixed(6)}`);
       }
 
-      // 图扩展：种子只取直接命中，沿实体白名单边扩一跳；任何失败都降级为空。
+      // 图扩展：种子只取固定窗口内的直接命中，沿实体白名单边扩一跳；任何失败都降级为空。
+      // 默认 post-fusion 下 graph 不进入 base RRF，只在 base 之后追加 graph-only。
       let graphHits: GraphExpandedHit[] = [];
-      try {
-        const seeds = [
-          ...lexicalHits.map((hit, rank) => ({ node: hit.node, source: 'lexical' as const, rank })),
-          ...vectorHits.map((hit, rank) => ({
-            node: hit.node,
-            source: 'vector' as const,
-            rank: lexicalHits.length + rank,
-          })),
-        ];
-        if (seeds.length > 0) {
-          const entities = (await this.memory.listByType('entity', {
-            includeArchived,
-            ...(namespace !== undefined ? { namespace } : {}),
-          })).filter((entity) => !isLifecycleInactive(entity));
-          const negatedTerms = analyzeQuery(query.query).negatedTerms;
-          const graph = await expandGraphCandidates({
-            seeds,
-            entities,
-            graph: this.mebular.graph,
-            accept,
-            negatedTerms,
-            ...(namespace !== undefined ? { namespace } : {}),
-          });
-          graphHits = graph.hits;
-          graphTruncated = graph.truncated;
+      if (this.graphFusion !== 'off') {
+        try {
+          // 种子窗口与分页 limit/offset 解耦：翻页不能改变 graph 候选或 total。
+          const lexicalSeedHits = lexicalHits.slice(0, GRAPH_SEED_WINDOW);
+          const vectorSeedHits = vectorHits.slice(0, GRAPH_SEED_WINDOW);
+          const seeds = [
+            ...lexicalSeedHits.map((hit, rank) => ({ node: hit.node, source: 'lexical' as const, rank })),
+            ...vectorSeedHits.map((hit, rank) => ({
+              node: hit.node,
+              source: 'vector' as const,
+              rank: lexicalSeedHits.length + rank,
+            })),
+          ];
+          if (seeds.length > 0) {
+            const entities = (await this.memory.listByType('entity', {
+              includeArchived,
+              ...(namespace !== undefined ? { namespace } : {}),
+            })).filter((entity) => !isLifecycleInactive(entity));
+            const negatedTerms = analyzeQuery(query.query).negatedTerms;
+            const graph = await expandGraphCandidates({
+              seeds,
+              entities,
+              graph: this.mebular.graph,
+              accept,
+              negatedTerms,
+              ...(namespace !== undefined ? { namespace } : {}),
+            });
+            // 审计要求：图候选进入排序前再次执行完整 accept（type/namespace/filters/
+            // entity/minConfidence/deleted/internal/archived/lifecycle/asOf），并保持否定词。
+            // 图模块内部已做同样的过滤，这里是防御性二次校验，不得放宽任何条件。
+            graphHits = graph.hits.filter((hit) => (
+              accept(hit.node) && !nodeContainsNegatedTerm(hit.node, negatedTerms)
+            ));
+            graphTruncated = graph.truncated;
+          }
+        } catch {
+          graphHits = [];
         }
-      } catch {
-        graphHits = [];
       }
       for (const hit of graphHits) {
         for (const reason of hit.reasons) addProvenance(hit.node, 'graph', reason);
       }
 
+      // 只把实际进入 base 候选窗口的 hits 当作 base；matchedIds 包含窗口外的
+      // 全部匹配，若拿它排除 graph-only，会丢掉“图扩展到但未进 base top-window”的候选。
+      const baseIds = new Set([
+        ...lexicalHits.map((hit) => hit.node.id),
+        ...vectorHits.map((hit) => hit.node.id),
+      ]);
+      const graphOnlyHits = graphHits.filter((hit) => !baseIds.has(hit.node.id));
       const unionTotal = new Set([
         ...lexicalIds,
         ...vectorIds,
@@ -1162,8 +1204,12 @@ export class MemoryService {
       const lists: Array<{ name: string; items: Array<{ node: Node }> }> = [];
       if (lexicalHits.length > 0) lists.push({ name: 'lexical', items: lexicalHits });
       if (vectorHits.length > 0) lists.push({ name: 'vector', items: vectorHits });
-      if (graphHits.length > 0) lists.push({ name: 'graph', items: graphHits });
+      // A5a 回归：只有 rrf 模式复现历史 equal-RRF；默认 post-fusion 不把 graph 当 rank list。
+      if (this.graphFusion === 'rrf' && graphHits.length > 0) {
+        lists.push({ name: 'graph', items: graphHits });
+      }
 
+      let baseNodes: typeof nodes;
       if (lists.length > 1) {
         // 多路命中：RRF 只使用排名，避免 BM25 与 cosine 量纲不可比。
         const fused = rrfFuse(
@@ -1186,25 +1232,39 @@ export class MemoryService {
           || left.entry.rank - right.entry.rank
           || left.entry.item.node.id.localeCompare(right.entry.item.node.id)
         ));
-        nodes = decorated.map((entry) => ({
+        baseNodes = decorated.map((entry) => ({
           node: entry.entry.item.node,
           relevance: Number((entry.entry.score / best).toFixed(4)),
           ...(entry.provenance !== undefined ? { provenance: entry.provenance } : {}),
         }));
       } else if (lexicalHits.length > 0) {
-        nodes = lexicalHits.map((hit) => ({
+        baseNodes = lexicalHits.map((hit) => ({
           node: hit.node,
           ...(provenance.has(hit.node.id) ? { provenance: provenance.get(hit.node.id)! } : {}),
         }));
       } else if (vectorHits.length > 0) {
-        nodes = vectorHits.map(({ node, score }) => ({
+        baseNodes = vectorHits.map(({ node, score }) => ({
           node,
           relevance: score,
           ...(provenance.has(node.id) ? { provenance: provenance.get(node.id)! } : {}),
         }));
       } else {
         // 两路都没有可用结果（含单路失败）：失败开放为诚实空结果，不阻塞调用方。
-        nodes = [];
+        baseNodes = [];
+      }
+
+      if (this.graphFusion === 'post-fusion') {
+        // A5b：base RRF 完成后只追加真正 graph-only 的候选；不重排、不加权、
+        // 不伪造 relevance，因此 graph 不挤占 base top-k，也不改变 base 分数。
+        nodes = [
+          ...baseNodes,
+          ...graphOnlyHits.map((hit) => ({
+            node: hit.node,
+            ...(provenance.has(hit.node.id) ? { provenance: provenance.get(hit.node.id)! } : {}),
+          })),
+        ];
+      } else {
+        nodes = baseNodes;
       }
     } else {
       const collected: Node[] = [];
@@ -1222,6 +1282,8 @@ export class MemoryService {
       !node.deletedAt
       && this.passFilters(node, query, entityFilterKeys)
       && !isInternalNode(node)
+      // 防御性收口：即使上游某个通道漏了 archived，最终 filtered 也不得放行。
+      && (includeArchived || !isArchived(node))
       && matchesMemoryTypes(node, query.types)
       // 修正/retire 后旧记录保留为历史证据，但默认不再作为“当前事实”召回。
       && isReadableAtRecall(node, includeHistory, asOf));

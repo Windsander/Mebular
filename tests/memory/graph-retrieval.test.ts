@@ -17,6 +17,7 @@ import {
   normalizeEntityKey as graphNormalizeEntityKey,
   nodeContainsNegatedTerm,
 } from '../../src/memory/graphRetrieval.js';
+import { EdgeTypes } from '../../src/memory/types.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
 
@@ -165,6 +166,29 @@ describe('MemoryService 图感知召回', () => {
       },
     }]);
     return entity!;
+  }
+
+  /**
+   * P1c-1 A5b 基础物料：`seed` 是直接命中，`direct` 是第二条 base 命中，
+   * `neighbor` 只能经 seed → Acme → neighbor 一跳得到（graph-only）。
+   */
+  async function writeFusionFixture(service: MemoryService) {
+    const entity = await writeAcmeEntity(service);
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      relatedTo: [entity.id],
+    }]);
+    const [direct] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'other', predicate: 'status', object: 'alpha haystack' },
+    }]);
+    const [neighbor] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'spoke neighbor' },
+      relatedTo: [entity.id],
+    }]);
+    return { entity, seed: seed!, direct: direct!, neighbor: neighbor! };
   }
 
   it('writeRecord 原样保留 properties；name-only 旧实体可读，派生/检索不新增边或事件', async () => {
@@ -716,6 +740,175 @@ describe('MemoryService 图感知召回', () => {
     const expanded = all.memories.find((memory) => memory.id === neighbor!.id);
     expect(expanded).toBeDefined();
     expect(expanded?.provenance?.expanded).toBe(true);
+
+    await app.shutdown();
+  });
+
+  it('A5b 默认 post-fusion：graph-only 只追加在 base 之后，不挤占 top-k、不伪造 relevance', async () => {
+    const app = await makeApp();
+    const index = new FakeVectorIndex();
+    const service = new MemoryService(app, { vectorIndex: index });
+    const { seed, direct, neighbor } = await writeFusionFixture(service);
+    // 向量只返回两条 base 命中；neighbor 只能由 graph 扩展得到。
+    index.order.push(seed.id, direct.id);
+
+    const offService = new MemoryService(app, { vectorIndex: index, graphFusion: 'off' });
+    const explicit = new MemoryService(app, { vectorIndex: index, graphFusion: 'post-fusion' });
+    const off = await offService.query({ query: 'alpha needle' });
+    const post = await service.query({ query: 'alpha needle' });
+    const explicitResult = await explicit.query({ query: 'alpha needle' });
+
+    expect(off.memories.map((memory) => memory.id)).toEqual([seed.id, direct.id]);
+    expect(post.memories.map((memory) => memory.id)).toEqual([seed.id, direct.id, neighbor.id]);
+    expect(explicitResult.memories.map((memory) => memory.id)).toEqual(
+      post.memories.map((memory) => memory.id),
+    );
+    expect(off.totalMatches).toBe(2);
+    expect(post.totalMatches).toBe(3);
+
+    // graph 不改变 base 候选的 RRF relevance，也不给 graph-only 伪造分数。
+    for (const base of off.memories) {
+      const same = post.memories.find((memory) => memory.id === base.id)!;
+      expect(same.relevance).toBe(base.relevance);
+    }
+    const appended = post.memories.find((memory) => memory.id === neighbor.id)!;
+    expect(appended.relevance).toBeUndefined();
+    expect(appended.provenance?.sources).toEqual(['graph']);
+    expect(appended.provenance?.expanded).toBe(true);
+    expect(appended.provenance?.reasons.join(' ')).toContain('acme-corp');
+
+    // limit 只截断 base top-k 之后的内容，graph 候选仍计入 total 但不挤占 top-2。
+    const top2 = await service.query({ query: 'alpha needle', limit: 2 });
+    expect(top2.memories.map((memory) => memory.id)).toEqual([seed.id, direct.id]);
+    expect(top2.totalMatches).toBe(3);
+
+    const repeat = await service.query({ query: 'alpha needle' });
+    expect(repeat.memories.map((memory) => memory.id)).toEqual(
+      post.memories.map((memory) => memory.id),
+    );
+
+    await app.shutdown();
+  });
+
+  it('A5a rrf 模式复现旧等权 RRF：graph-only 可排到部分 base 候选之前', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const { seed, direct, neighbor } = await writeFusionFixture(service);
+    const postService = new MemoryService(app, { graphFusion: 'post-fusion' });
+    const rrfService = new MemoryService(app, { graphFusion: 'rrf' });
+    const offService = new MemoryService(app, { graphFusion: 'off' });
+
+    const off = await offService.query({ query: 'alpha needle' });
+    const post = await postService.query({ query: 'alpha needle' });
+    const rrf = await rrfService.query({ query: 'alpha needle' });
+
+    expect(off.memories.map((memory) => memory.id)).toEqual([seed.id, direct.id]);
+    // A5b：graph-only 永远在 base 之后。
+    expect(post.memories.map((memory) => memory.id)).toEqual([seed.id, direct.id, neighbor.id]);
+    // A5a：graph 作为 rank list 参与等权 RRF，可与 base 交错；同分时直接命中仍优先。
+    expect(rrf.memories.map((memory) => memory.id)).toEqual([seed.id, neighbor.id, direct.id]);
+    expect(rrf.memories.find((memory) => memory.id === neighbor.id)?.relevance).toBeDefined();
+    expect(rrf.memories.find((memory) => memory.id === neighbor.id)?.provenance?.expanded).toBe(true);
+
+    await app.shutdown();
+  });
+
+  it('search legacy 图扩展不受 query graphFusion 影响', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app, { graphFusion: 'off' });
+    const { seed, direct, neighbor } = await writeFusionFixture(service);
+
+    const searched = await service.search({ query: 'alpha needle' });
+    expect(searched.memories.map((memory) => memory.id)).toEqual([seed.id, direct.id, neighbor.id]);
+    expect(searched.memories.find((memory) => memory.id === neighbor.id)?.provenance?.expanded)
+      .toBe(true);
+
+    const defaultSearched = await new MemoryService(app).search({ query: 'alpha needle' });
+    expect(defaultSearched.memories.map((memory) => memory.id)).toEqual(
+      searched.memories.map((memory) => memory.id),
+    );
+
+    await app.shutdown();
+  });
+
+  it('supersedes / conflicts_with 不进入默认图扩展', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      relatedTo: [entity.id],
+    }]);
+    const [historical] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'old', object: 'historical omega' },
+    }]);
+    const [conflict] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'other', object: 'conflicting omega' },
+    }]);
+    // 只有白名单外的边连接实体：历史/冲突不是默认语义扩展证据。
+    await app.graph.createEdge(historical!.id, entity.id, EdgeTypes.SUPERSEDES);
+    await app.graph.createEdge(conflict!.id, entity.id, EdgeTypes.CONFLICTS_WITH);
+
+    const response = await service.query({ query: 'alpha needle' });
+    expect(response.memories.map((memory) => memory.id)).toEqual([seed!.id]);
+    expect(response.totalMatches).toBe(1);
+    expect(response.memories.some((memory) => memory.provenance?.sources.includes('graph'))).toBe(false);
+
+    await app.shutdown();
+  });
+
+  it('graph-only 候选同样受 asOf / lifecycle 二次 eligibility 约束', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const entity = await writeAcmeEntity(service);
+    const now = Date.now();
+
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
+      validFrom: now - 10_000,
+      relatedTo: [entity.id],
+    }]);
+    const [expiredNeighbor] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: 'spoke expired' },
+      validFrom: now - 10_000,
+      validTo: now - 5_000,
+      relatedTo: [entity.id],
+    }]);
+
+    const current = await service.query({ query: 'alpha needle' });
+    expect(current.memories.map((memory) => memory.id)).toEqual([seed!.id]);
+
+    const during = await service.query({ query: 'alpha needle', asOf: now - 7_500 });
+    expect(during.memories.map((memory) => memory.id)).toEqual([seed!.id, expiredNeighbor!.id]);
+
+    const history = await service.query({ query: 'alpha needle', includeHistory: true });
+    expect(history.memories.map((memory) => memory.id)).toEqual([seed!.id, expiredNeighbor!.id]);
+
+    await app.shutdown();
+  });
+
+  it('post-fusion 分页/offset 不改变 graph 候选与 total', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const { seed, direct, neighbor } = await writeFusionFixture(service);
+
+    const full = await service.query({ query: 'alpha needle', limit: 10 });
+    expect(full.memories.map((memory) => memory.id)).toEqual([seed.id, direct.id, neighbor.id]);
+    expect(full.totalMatches).toBe(3);
+
+    const pages = [];
+    for (let offset = 0; offset < 3; offset += 1) {
+      const page = await service.query({ query: 'alpha needle', limit: 1, offset });
+      pages.push(page.memories.map((memory) => memory.id));
+      expect(page.totalMatches).toBe(3);
+    }
+    expect(pages).toEqual([[seed.id], [direct.id], [neighbor.id]]);
 
     await app.shutdown();
   });

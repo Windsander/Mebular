@@ -771,14 +771,16 @@ export class MemoryService {
     );
     let hits: Node[] = [];
     try {
-      hits = await this.memory.search(query.query, {
+      // 与 query 一致：eligibility 在词法候选 limit 前生效，避免过期高分记录挤占窗口。
+      const lexical = await this.memory.searchScored(query.query, {
         types: expandMemoryTypes(query.types),
         tags: query.filters?.tags,
         createdAfter: query.filters?.createdAfter,
         createdBefore: query.filters?.createdBefore,
         namespace,
         includeArchived,
-      });
+      }, { accept });
+      hits = lexical.map((hit) => hit.node);
     } catch {
       // 读路径失败开放：词法信号失败时返回诚实空结果，而不是让 search/recall 整体失败。
       hits = [];

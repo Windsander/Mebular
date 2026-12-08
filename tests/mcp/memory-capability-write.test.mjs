@@ -1710,6 +1710,65 @@ describe('记录级修正（supersedes / validTo）', () => {
     expect(expiredReplay.body.error.details.supersedesCode).toBe('already_superseded');
   });
 
+  it('sameReplay clientItemId 路径也拒绝 deleted/internal replacement', async () => {
+    const first = await createPortFact('7942');
+    const deletedClientId = unique('deleted_replacement_client');
+    const second = await post(capability('/write'), writeBody([{
+      clientItemId: deletedClientId,
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7941' },
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(second.body.data.results[0].status).toBe('created');
+    const secondId = second.body.data.results[0].id;
+    await service.delete([secondId]);
+
+    const deletedReplay = await post(capability('/write'), writeBody([{
+      clientItemId: deletedClientId,
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7941' },
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(deletedReplay.status).toBe(422);
+    expect(deletedReplay.body.error.details.supersedesCode).toBe('already_superseded');
+    expect((await app.graph.getNode(first.id)).metadata.supersededBy).toBe(secondId);
+
+    const firstInternal = await createPortFact('7952');
+    const internalClientId = unique('internal_replacement_client');
+    const internal = await app.graph.createNode('fact', {
+      subject: firstInternal.subject,
+      predicate: 'localPort',
+      object: '7951',
+    }, undefined, {
+      namespace: 'agent:opencode',
+      metadata: { internal: true, clientItemId: internalClientId, kind: 'fact' },
+    });
+    const firstInternalNode = await app.graph.getNode(firstInternal.id);
+    await app.graph.updateNode(firstInternal.id, {
+      metadata: {
+        ...(firstInternalNode.metadata ?? {}),
+        supersededBy: internal.id,
+        supersededAt: Date.now(),
+      },
+    });
+
+    const internalReplay = await post(capability('/write'), writeBody([{
+      clientItemId: internalClientId,
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: firstInternal.subject, predicate: 'localPort', object: '7951' },
+      supersedes: [firstInternal.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(internalReplay.status).toBe(422);
+    expect(internalReplay.body.error.details.supersedesCode).toBe('already_superseded');
+    expect((await app.graph.getNode(firstInternal.id)).metadata.supersededBy).toBe(internal.id);
+  });
+
 
   it('supersede 审计链：F1→F2 后 F3 不能覆盖 F1；F2→F3 正常', async () => {
     const first = await createPortFact('7552');

@@ -2788,8 +2788,11 @@ export function createMemoryCapabilityHandler({
           const replacementClientId = typeof replacementMetadata.clientItemId === 'string'
             ? replacementMetadata.clientItemId
             : null;
+          const replacementUsable = Boolean(superseding)
+            && !superseding.deletedAt
+            && !isInternalNode(superseding);
           const replacementActive = isActiveContentHashNode(superseding, now());
-          const sameReplay = Boolean(superseding)
+          const sameReplay = replacementUsable
             && (
               (replacementActive && replacementHash !== null && replacementHash === contentHash)
               || (clientItemId !== undefined && replacementClientId === clientItemId)

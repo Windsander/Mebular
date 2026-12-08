@@ -7,12 +7,16 @@ claim an official score, and the completed run is `scope: internal` /
 
 The exact published 0.3.9 release has now been exercised end-to-end through the
 installed CLI and sidecar: a 3-task smoke, the 71-task full-valid none arm, and
-the 71-task full-valid `host` arm all completed. See
+the 71-task full-valid `host` arm all completed. The two internal baseline
+controls also ran the same 71-task manifest: `bm25-official-rag` completed and
+produced an internal eval summary; `none-control` completed all 19 papers and
+71 tasks but official `eval.py` failed before scoring because its identity
+prompt semantics produce `memory_context=null`. See
 [`0.3.9-internal-run.md`](./0.3.9-internal-run.md) for results, pins and
 limitations. The none arm stored zero memory records and injected zero context
 blocks; the host arm stored all 90 adds and injected 72 context blocks, so the
-host arm is the memory-bearing run. Both are `scope: internal` / `official:
-false` and neither is an official score.
+host arm is the memory-bearing run. All arms are `scope: internal` / `official:
+false` and none is an official score.
 
 | Artifact | Purpose |
 |---|---|

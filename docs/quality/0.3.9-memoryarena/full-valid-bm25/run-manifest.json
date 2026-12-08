@@ -1,0 +1,249 @@
+{
+  "schema": "mebular.memoryarena.run_manifest.v1",
+  "runId": null,
+  "kind": "internal-phys-subset",
+  "status": "completed",
+  "scope": "internal",
+  "official": false,
+  "notAnOfficialScore": true,
+  "benchmark": {
+    "branch": "bench/memoryarena-0.3.9-run",
+    "headAtRunStart": "9965a85312553b84798631556f41c8540496ee19",
+    "codeCommit": "ebeeff3b8a3c0175a94d0e5b26a2f8482786c1b5",
+    "lock": "bench/memoryarena/BENCHMARK_LOCK.json",
+    "codeChanged": false
+  },
+  "officialRepo": {
+    "repository": "https://github.com/ZexueHe/MemoryArena.git",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "path": "<external-repo>",
+    "compatPatch": {
+      "path": "bench/memoryarena/official/internal_compat.patch",
+      "sha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+      "state": "already-applied"
+    },
+    "pinnedSource": {
+      "repository": "https://github.com/ZexueHe/MemoryArena.git",
+      "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+      "server": {
+        "path": "memory/server.py",
+        "sha256": "9afd21b346ba4b70f1f6a504260f2e4cd4707d918a9040f95e2c31fd00e97211"
+      },
+      "rag": {
+        "path": "memory/memory_systems/rag.py",
+        "sha256": "241c89a951ebd56d585b9e8ea3ccd261100f61da872a5472ebad415d4f3913f5",
+        "class": "RAGMemorySystem"
+      }
+    }
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "resolvedRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "resolutionEvidence": "Hugging Face cache refs/main and formal_reasoning_phys/data.jsonl SHA-256 observed after the run; matches the committed manifest pin."
+  },
+  "release": {
+    "requiredReleasePin": "0.3.9",
+    "releaseInstallUsed": false,
+    "note": "Baseline lifecycle arms use the pinned official Python MemoryClient/RAG and do not install a Mebular release."
+  },
+  "models": {
+    "agent": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    },
+    "judge": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    }
+  },
+  "selection": {
+    "taskManifest": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "auditSha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
+    "ruleVersion": "0.3.9-full-valid-v1",
+    "counts": {
+      "papers": 20,
+      "tasks": 86,
+      "primary_valid": 71,
+      "valid_shared_context": 9,
+      "invalid_or_excluded": 6
+    },
+    "contextPolicy": "0.3.9-paper-context-v1",
+    "contextCounts": {
+      "task_local": 18,
+      "paper_shared": 53
+    },
+    "plannedTasks": 71,
+    "plannedPapers": 19,
+    "arm": "bm25-official-rag",
+    "memorySystem": "bm25"
+  },
+  "command": "node bench/memoryarena/scripts/subset-eval.mjs --repo <external-repo> --task-manifest docs/quality/0.3.9-memoryarena/full-valid-manifest.json --release-version 0.3.9 --scope internal --arm bm25-official-rag --base-url <internal-endpoint> --model <internal-model> --judge-base-url <internal-endpoint> --judge-model <internal-model> --evidence-dir docs/quality/0.3.9-memoryarena/full-valid-bm25 --paper-timeout 7200 --timeout-ms 21600000 --request-timeout 180 --request-retries 2",
+  "timing": {
+    "startedAt": "2026-12-08T20:54:25.957Z",
+    "finishedAt": "2026-12-08T21:33:22.544Z",
+    "durationSeconds": 2328.13,
+    "evalDurationSeconds": 0.545
+  },
+  "completion": {
+    "papersPlanned": 19,
+    "papersCompleted": 19,
+    "tasksCompleted": 71,
+    "resultJsonlFiles": 19,
+    "resultJsonlLines": 71,
+    "resultSetComplete": true,
+    "allChecksPassed": true,
+    "failedChecks": []
+  },
+  "memoryFlow": {
+    "initializeRequests": 19,
+    "addRequests": 90,
+    "wrapRequests": 71,
+    "wrapsWithMemoryBlocks": 71,
+    "memoryBlocks": 141,
+    "maxMemoryBlocksPerWrap": 3,
+    "memoryCharsAverage": 5932.0,
+    "memoryCharsMax": 18170,
+    "officialMemoryLengthAverageTokens": 1997.3919590643277,
+    "officialMemoryLengthMaxTokens": 6163,
+    "retrievalMethod": "bm25",
+    "topK": 3,
+    "maxTokens": 2048,
+    "note": "Official RAGMemorySystem add API returns no stored count; block counts are parsed from the official result-line memory_context strings."
+  },
+  "results": {
+    "officialEvalSummaryPath": "docs/quality/0.3.9-memoryarena/full-valid-bm25/results/bm25/all_results.json",
+    "officialEvalSummarySha256": "f3872024d394ce38e36c460b48761c4ec421c3573f56363487ae949f38eaa2c0",
+    "officialEvalSummary": {
+      "overall_average_passrate": 0.5263157894736842,
+      "avg_progress_score": 0.5921052631578947,
+      "average_session_time": 35.96628809424868,
+      "average_memory_length": 1997.3919590643277,
+      "average_task_time": 122.4557854878275,
+      "memory_length": 6163,
+      "min_k": 1,
+      "passrate_at_k": [
+        0.6842105263157895,
+        0.5882352941176471,
+        0.5,
+        0.4,
+        0.75,
+        0.3333333333333333,
+        0.3333333333333333,
+        0.3333333333333333,
+        0.5,
+        1,
+        0,
+        1
+      ],
+      "cummulative_passrate_at_k": [
+        0.6842105263157895,
+        0.6388888888888888,
+        0.6041666666666666,
+        0.5849056603773585,
+        0.5964912280701754,
+        0.5833333333333334,
+        0.5714285714285714,
+        0.5606060606060606,
+        0.5588235294117647,
+        0.5652173913043478,
+        0.5571428571428572,
+        0.5633802816901409
+      ],
+      "passrate_at_min_k": [
+        0.6842105263157895
+      ],
+      "cummulative_passrate_at_min_k": [
+        0.6842105263157895
+      ]
+    },
+    "resultJsonlLines": 71,
+    "resultJsonlFiles": 19
+  },
+  "baseline": {
+    "scope": "internal",
+    "official": false,
+    "arm": "bm25-official-rag",
+    "label": "bm25-official-rag",
+    "memorySystem": "bm25",
+    "isOfficialBaseline": false,
+    "wrapper": "minimal",
+    "implementation": {
+      "path": "bench/memoryarena/official/baseline_server.py",
+      "sha256": "e506f08184483f44f6c85b7e1567375a8b0833f09804fa680074279b7663150d",
+      "diff": "standalone wrapper; pinned official memory server/RAG/client files unchanged"
+    },
+    "officialClient": {
+      "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+      "path": "memory/client.py",
+      "sha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
+    },
+    "dataset": {
+      "name": "ZexueHe/memoryarena",
+      "config": "formal_reasoning_phys",
+      "split": "test",
+      "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+      "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+      "pinSource": "selected-task-manifest"
+    },
+    "taskManifest": {
+      "selected": true,
+      "path": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+      "sha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+      "ruleVersion": "0.3.9-full-valid-v1",
+      "primaryTaskCount": 71
+    },
+    "credentialsIncluded": false,
+    "scoreStatus": "internal-control-only-no-official-score",
+    "semantics": "official-rag-bm25-internal-control",
+    "officialSource": true,
+    "officialRepo": {
+      "repository": "https://github.com/ZexueHe/MemoryArena.git",
+      "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+      "server": {
+        "path": "memory/server.py",
+        "sha256": "9afd21b346ba4b70f1f6a504260f2e4cd4707d918a9040f95e2c31fd00e97211"
+      },
+      "rag": {
+        "path": "memory/memory_systems/rag.py",
+        "sha256": "241c89a951ebd56d585b9e8ea3ccd261100f61da872a5472ebad415d4f3913f5",
+        "class": "RAGMemorySystem"
+      }
+    },
+    "parameters": {
+      "retrieval_method": "bm25",
+      "max_tokens": 2048,
+      "top_k": 3,
+      "defaultsUsed": {
+        "max_tokens": true,
+        "top_k": true
+      },
+      "chunking": "official-unmodified",
+      "tokenization": "official-unmodified",
+      "ranking": "official-unmodified",
+      "promptTemplate": "official-unmodified"
+    },
+    "runtime": {
+      "dependencies": {
+        "python": "3.11.16",
+        "tiktoken": "0.12.0",
+        "rank_bm25": "0.2.2"
+      },
+      "officialClass": "memory/memory_systems/rag.py:RAGMemorySystem",
+      "sourceVerification": "none; pinned files verified byte-for-byte"
+    }
+  },
+  "caveats": [
+    "scope=internal and official=false: no official score, baseline score or leaderboard number is produced.",
+    "bm25-official-rag is the pinned official RAGMemorySystem behind a minimal wrapper; officialSource=true describes the implementation only, not the score scope.",
+    "The only score is the verbatim all_results.json produced by official env_systems/formal_reasoning_env/eval.py; no SR/PS was recomputed or edited.",
+    "No timeout, skip, partial paper or missing result line occurred; 19/19 papers and 71/71 selected tasks completed.",
+    "Cross-arm differences are descriptive only: judge temperature is 1.0 and the runs are not a controlled A/B experiment."
+  ]
+}

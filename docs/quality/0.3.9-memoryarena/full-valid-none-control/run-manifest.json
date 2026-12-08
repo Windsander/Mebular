@@ -1,0 +1,180 @@
+{
+  "schema": "mebular.memoryarena.run_manifest.v1",
+  "runId": null,
+  "kind": "internal-phys-subset",
+  "status": "failed",
+  "scope": "internal",
+  "official": false,
+  "notAnOfficialScore": true,
+  "benchmark": {
+    "branch": "bench/memoryarena-0.3.9-run",
+    "headAtRunStart": "9965a85312553b84798631556f41c8540496ee19",
+    "codeCommit": "ebeeff3b8a3c0175a94d0e5b26a2f8482786c1b5",
+    "lock": "bench/memoryarena/BENCHMARK_LOCK.json",
+    "codeChanged": false
+  },
+  "officialRepo": {
+    "repository": "https://github.com/ZexueHe/MemoryArena.git",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "path": "<external-repo>",
+    "compatPatch": {
+      "path": "bench/memoryarena/official/internal_compat.patch",
+      "sha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+      "state": "already-applied"
+    }
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "resolvedRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "resolutionEvidence": "Hugging Face cache refs/main and formal_reasoning_phys/data.jsonl SHA-256 observed after the run; matches the committed manifest pin."
+  },
+  "release": {
+    "requiredReleasePin": "0.3.9",
+    "releaseInstallUsed": false,
+    "note": "Baseline lifecycle arms use the pinned official Python MemoryClient/RAG and do not install a Mebular release."
+  },
+  "models": {
+    "agent": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    },
+    "judge": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    }
+  },
+  "selection": {
+    "taskManifest": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "auditSha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
+    "ruleVersion": "0.3.9-full-valid-v1",
+    "counts": {
+      "papers": 20,
+      "tasks": 86,
+      "primary_valid": 71,
+      "valid_shared_context": 9,
+      "invalid_or_excluded": 6
+    },
+    "contextPolicy": "0.3.9-paper-context-v1",
+    "contextCounts": {
+      "task_local": 18,
+      "paper_shared": 53
+    },
+    "plannedTasks": 71,
+    "plannedPapers": 19,
+    "arm": "none-control",
+    "memorySystem": "none"
+  },
+  "command": "node bench/memoryarena/scripts/subset-eval.mjs --repo <external-repo> --task-manifest docs/quality/0.3.9-memoryarena/full-valid-manifest.json --release-version 0.3.9 --scope internal --arm none-control --base-url <internal-endpoint> --model <internal-model> --judge-base-url <internal-endpoint> --judge-model <internal-model> --evidence-dir docs/quality/0.3.9-memoryarena/full-valid-none-control --paper-timeout 7200 --timeout-ms 21600000 --request-timeout 180 --request-retries 2",
+  "timing": {
+    "startedAt": "2026-12-08T20:03:59.938Z",
+    "finishedAt": "2026-12-08T20:54:04.783Z",
+    "durationSeconds": 2997.397,
+    "evalDurationSeconds": 0.316
+  },
+  "completion": {
+    "papersPlanned": 19,
+    "papersCompleted": 19,
+    "tasksCompleted": 71,
+    "resultJsonlFiles": 19,
+    "resultJsonlLines": 71,
+    "resultSetComplete": false,
+    "allChecksPassed": false,
+    "failedChecks": [
+      "subset driver exited 0",
+      "every planned paper completed with exact official result lines",
+      "official eval produced all_results.json"
+    ]
+  },
+  "memoryFlow": {
+    "initializeRequests": 19,
+    "addRequests": 90,
+    "wrapRequests": 71,
+    "storedTotal": 0,
+    "storedSemantics": "none-control add returns stored=0 and creates no retrievable state",
+    "wrapSemantics": "identity; no <memory_context> wrapper",
+    "memoryContextNullLines": 71,
+    "resultLines": 71
+  },
+  "results": {
+    "officialEvalSummaryPath": null,
+    "officialEvalSummary": null,
+    "resultJsonlLines": 71,
+    "resultJsonlFiles": 19,
+    "allResultsExists": false
+  },
+  "failure": {
+    "status": "failed",
+    "code": "official_eval_type_error_none_memory_context",
+    "message": "official eval failed: TypeError: argument 'text': 'NoneType' object cannot be converted to 'PyString'",
+    "rootCause": "The identity none-control wrapper adds no <memory_context> marker, so official env_systems/math_env.py records memory_context=null. Official eval.py then calls tiktoken.encode(log.get(\"memory_context\",\"\"), ...) and raises TypeError because the value is None.",
+    "affectedStage": "official eval.py after all 71 tasks completed",
+    "tasksCompletedBeforeFailure": 71,
+    "papersCompletedBeforeFailure": 19
+  },
+  "baseline": {
+    "scope": "internal",
+    "official": false,
+    "arm": "none-control",
+    "label": "none-control",
+    "memorySystem": "none",
+    "isOfficialBaseline": false,
+    "wrapper": "minimal",
+    "implementation": {
+      "path": "bench/memoryarena/official/baseline_server.py",
+      "sha256": "e506f08184483f44f6c85b7e1567375a8b0833f09804fa680074279b7663150d",
+      "diff": "standalone wrapper; pinned official memory server/RAG/client files unchanged"
+    },
+    "officialClient": {
+      "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+      "path": "memory/client.py",
+      "sha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
+    },
+    "dataset": {
+      "name": "ZexueHe/memoryarena",
+      "config": "formal_reasoning_phys",
+      "split": "test",
+      "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+      "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+      "pinSource": "selected-task-manifest"
+    },
+    "taskManifest": {
+      "selected": true,
+      "path": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+      "sha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+      "ruleVersion": "0.3.9-full-valid-v1",
+      "primaryTaskCount": 71
+    },
+    "credentialsIncluded": false,
+    "scoreStatus": "internal-control-only-no-official-score",
+    "semantics": "bare-agent-no-memory",
+    "officialSource": false,
+    "parameters": {
+      "initialize": "success",
+      "add": "no-retrievable-state",
+      "wrap_user_prompt": "identity",
+      "memoryContextWrapper": false,
+      "historyAffectsFuturePrompts": false
+    },
+    "runtime": {
+      "dependencies": {
+        "python": "3.11.16",
+        "tiktoken": "0.12.0",
+        "rank_bm25": "0.2.2"
+      },
+      "officialClass": null,
+      "sourceVerification": null
+    }
+  },
+  "caveats": [
+    "scope=internal and official=false: no official score, baseline score or leaderboard number is produced.",
+    "The arm completed all 19 papers and 71 tasks, but official eval.py failed before writing all_results.json; there is no usable eval summary and no SR/PS for this arm.",
+    "No code, harness, fixture, lock or official source file was modified to work around this failure."
+  ]
+}

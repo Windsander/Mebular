@@ -1,0 +1,1763 @@
+{
+  "status": "failed",
+  "kind": "internal-phys-subset",
+  "scope": "internal",
+  "official": false,
+  "agent": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "judge": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "startedAt": "2026-12-08T20:03:59.938Z",
+  "finishedAt": "2026-12-08T20:54:04.783Z",
+  "officialRepo": {
+    "path": "<external-repo>",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+  },
+  "memorySystem": "none",
+  "memoryArm": "none-control",
+  "baseline": {
+    "scope": "internal",
+    "official": false,
+    "arm": "none-control",
+    "label": "none-control",
+    "memorySystem": "none",
+    "isOfficialBaseline": false,
+    "wrapper": "minimal",
+    "implementation": {
+      "path": "bench/memoryarena/official/baseline_server.py",
+      "sha256": "e506f08184483f44f6c85b7e1567375a8b0833f09804fa680074279b7663150d",
+      "diff": "standalone wrapper; pinned official memory server/RAG/client files unchanged"
+    },
+    "officialClient": {
+      "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+      "path": "memory/client.py",
+      "sha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
+    },
+    "dataset": {
+      "name": "ZexueHe/memoryarena",
+      "config": "formal_reasoning_phys",
+      "split": "test",
+      "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+      "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+      "pinSource": "selected-task-manifest"
+    },
+    "taskManifest": {
+      "selected": true,
+      "path": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+      "sha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+      "ruleVersion": "0.3.9-full-valid-v1",
+      "primaryTaskCount": 71
+    },
+    "credentialsIncluded": false,
+    "scoreStatus": "internal-control-only-no-official-score",
+    "semantics": "bare-agent-no-memory",
+    "officialSource": false,
+    "parameters": {
+      "initialize": "success",
+      "add": "no-retrievable-state",
+      "wrap_user_prompt": "identity",
+      "memoryContextWrapper": false,
+      "historyAffectsFuturePrompts": false
+    },
+    "runtime": {
+      "dependencies": {
+        "python": "3.11.16",
+        "tiktoken": "0.12.0",
+        "rank_bm25": "0.2.2"
+      },
+      "officialClass": null,
+      "sourceVerification": null
+    }
+  },
+  "candidateMode": "none",
+  "releaseTarget": null,
+  "subset": {
+    "maxPapers": 1,
+    "maxSubtasks": 0,
+    "paperSelectors": [],
+    "taskSelectors": [],
+    "subtaskIndices": null,
+    "paperTimeoutSeconds": 7200,
+    "taskManifest": {
+      "path": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+      "sha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+      "auditSha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
+      "ruleVersion": "0.3.9-full-valid-v1",
+      "counts": {
+        "papers": 20,
+        "tasks": 86,
+        "primary_valid": 71,
+        "valid_shared_context": 9,
+        "invalid_or_excluded": 6
+      },
+      "contextPolicy": {
+        "version": "0.3.9-paper-context-v1",
+        "task_local": "use backgrounds[subtask] when it is non-empty",
+        "paper_shared": "otherwise use the first official non-empty paper background; the pinned audit records this as backgrounds[0] for every paper",
+        "missing_shared_background": "fail-closed",
+        "applies_to": [
+          "mcp",
+          "immersive-runtime",
+          "none-control",
+          "bm25-official-rag"
+        ]
+      },
+      "contextCounts": {
+        "task_local": 18,
+        "paper_shared": 53
+      },
+      "releaseVersion": "0.3.9"
+    },
+    "papers": [
+      {
+        "index": 0,
+        "paper_name": "0000.0001",
+        "subtask_count": 3,
+        "subtask_indices": [
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 0,
+          "paper_shared": 2
+        }
+      },
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_count": 12,
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 5,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 6,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 7,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 8,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 9,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 10,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 11,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 11
+        }
+      },
+      {
+        "index": 2,
+        "paper_name": "2503.13599",
+        "subtask_count": 8,
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 5,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 6,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 7,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 7
+        }
+      },
+      {
+        "index": 3,
+        "paper_name": "2309.15922",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      },
+      {
+        "index": 4,
+        "paper_name": "2111.01267",
+        "subtask_count": 4,
+        "subtask_indices": [
+          0
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 0
+        }
+      },
+      {
+        "index": 5,
+        "paper_name": "2404.07704",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        }
+      },
+      {
+        "index": 6,
+        "paper_name": "1105.6063",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      },
+      {
+        "index": 7,
+        "paper_name": "0000.0002",
+        "subtask_count": 2,
+        "subtask_indices": [
+          0,
+          1
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        }
+      },
+      {
+        "index": 8,
+        "paper_name": "2307.08563",
+        "subtask_count": 5,
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 4
+        }
+      },
+      {
+        "index": 9,
+        "paper_name": "2505.18074",
+        "subtask_count": 4,
+        "subtask_indices": [
+          0,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        }
+      },
+      {
+        "index": 10,
+        "paper_name": "1801.04273",
+        "subtask_count": 4,
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 3
+        }
+      },
+      {
+        "index": 11,
+        "paper_name": "0000.0004",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      },
+      {
+        "index": 12,
+        "paper_name": "0011047",
+        "subtask_count": 4,
+        "subtask_indices": [
+          0
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 0
+        }
+      },
+      {
+        "index": 13,
+        "paper_name": "2310.20045",
+        "subtask_count": 9,
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 5,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 6,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 7,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 8,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 8
+        }
+      },
+      {
+        "index": 14,
+        "paper_name": "0000.0003",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      },
+      {
+        "index": 15,
+        "paper_name": "2401.09908",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      },
+      {
+        "index": 16,
+        "paper_name": "1304.1806",
+        "subtask_count": 2,
+        "subtask_indices": [
+          0,
+          1
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        }
+      },
+      {
+        "index": 18,
+        "paper_name": "2010.06947",
+        "subtask_count": 4,
+        "subtask_indices": [
+          0,
+          1,
+          3
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      },
+      {
+        "index": 19,
+        "paper_name": "0000.0000",
+        "subtask_count": 3,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      }
+    ],
+    "completedPapers": 19,
+    "memorizedSubtasks": 71,
+    "durationSeconds": 2997.397,
+    "contextPolicy": "0.3.9-paper-context-v1",
+    "contextCounts": {
+      "task_local": 18,
+      "paper_shared": 53
+    },
+    "resultSetComplete": false
+  },
+  "compatPatch": {
+    "path": "bench/memoryarena/official/internal_compat.patch",
+    "sha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+    "state": "already-applied",
+    "scope": "transport only: reasoning_effort=none, content=None, malformed tool_call, timeout/retry; no scoring code"
+  },
+  "manifestPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/subset-manifest.json",
+  "evalSummaryPath": null,
+  "evalSummary": null,
+  "scoreSource": "official env_systems/formal_reasoning_env/eval.py -> all_results.json",
+  "blockers": [],
+  "checks": [
+    {
+      "name": "model credentials present",
+      "ok": true,
+      "detail": "UNIGATE_CLIENT_KEY, never written to evidence"
+    },
+    {
+      "name": "official MemoryArena repo available",
+      "ok": true,
+      "detail": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+    },
+    {
+      "name": "internal model compatibility patch applied",
+      "ok": true,
+      "detail": "already-applied 42f192861141"
+    },
+    {
+      "name": "baseline lifecycle wrapper is ready on loopback",
+      "ok": true,
+      "detail": "http://127.0.0.1:49760"
+    },
+    {
+      "name": "baseline wrapper hash matches implementation evidence",
+      "ok": true,
+      "detail": "e506f08184483f44f6c85b7e1567375a8b0833f09804fa680074279b7663150d"
+    },
+    {
+      "name": "official MemoryClient transport is pinned and verified",
+      "ok": true,
+      "detail": {
+        "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+        "path": "memory/client.py",
+        "sha256": "9efc1c037c9b94d4b17e5d69c4ed80bd5ad7c7f982688b56903b7e0116d62bff"
+      }
+    },
+    {
+      "name": "none-control is the custom bare-agent no-memory control",
+      "ok": true
+    },
+    {
+      "name": "official env server ready (internal judge)",
+      "ok": true,
+      "detail": "<internal-endpoint>"
+    },
+    {
+      "name": "subset driver exited 0",
+      "ok": false,
+      "detail": "exit=3"
+    },
+    {
+      "name": "subset manifest recorded (paper/subtask ids)",
+      "ok": true,
+      "detail": "19 paper(s)"
+    },
+    {
+      "name": "Python evidence pins the selected manifest and committed audit",
+      "ok": true,
+      "detail": {
+        "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+        "auditSha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f"
+      }
+    },
+    {
+      "name": "every planned paper completed with exact official result lines",
+      "ok": false,
+      "detail": {
+        "planned": 19,
+        "completed": 19,
+        "resultSetComplete": false
+      }
+    },
+    {
+      "name": "official eval produced all_results.json",
+      "ok": false,
+      "detail": "withheld because the planned subset did not complete"
+    }
+  ],
+  "evidenceDir": "docs/quality/0.3.9-memoryarena/full-valid-none-control",
+  "driver": {
+    "status": "failed",
+    "releaseVersion": "0.3.9",
+    "evalDurationSeconds": 0.316,
+    "failure": "official eval failed: TypeError: argument 'text': 'NoneType' object cannot be converted to 'PyString'",
+    "papers": [
+      {
+        "index": 0,
+        "paper_name": "0000.0001",
+        "subtask_indices": [
+          1,
+          2
+        ],
+        "subtask_count": 2,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 0,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/0000.0001/result.jsonl",
+        "status": "completed",
+        "resultLines": 2,
+        "durationSeconds": 146.658,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "subtask_count": 12,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 5,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 6,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 7,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 8,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 9,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 10,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 11,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 11
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2507.7811/result.jsonl",
+        "status": "completed",
+        "resultLines": 12,
+        "durationSeconds": 367.011,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 2,
+        "paper_name": "2503.13599",
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "subtask_count": 8,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 5,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 6,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 7,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 7
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2503.13599/result.jsonl",
+        "status": "completed",
+        "resultLines": 8,
+        "durationSeconds": 223.856,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 3,
+        "paper_name": "2309.15922",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2309.15922/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 327.519,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 4,
+        "paper_name": "2111.01267",
+        "subtask_indices": [
+          0
+        ],
+        "subtask_count": 1,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 0
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2111.01267/result.jsonl",
+        "status": "completed",
+        "resultLines": 1,
+        "durationSeconds": 12.283,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 5,
+        "paper_name": "2404.07704",
+        "subtask_indices": [
+          0,
+          1
+        ],
+        "subtask_count": 2,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2404.07704/result.jsonl",
+        "status": "completed",
+        "resultLines": 2,
+        "durationSeconds": 20.446,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 6,
+        "paper_name": "1105.6063",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/1105.6063/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 33.377,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 7,
+        "paper_name": "0000.0002",
+        "subtask_indices": [
+          0,
+          1
+        ],
+        "subtask_count": 2,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/0000.0002/result.jsonl",
+        "status": "completed",
+        "resultLines": 2,
+        "durationSeconds": 185.632,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 8,
+        "paper_name": "2307.08563",
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "subtask_count": 5,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 4
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2307.08563/result.jsonl",
+        "status": "completed",
+        "resultLines": 5,
+        "durationSeconds": 60.357,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 9,
+        "paper_name": "2505.18074",
+        "subtask_indices": [
+          0,
+          2
+        ],
+        "subtask_count": 2,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2505.18074/result.jsonl",
+        "status": "completed",
+        "resultLines": 2,
+        "durationSeconds": 115.858,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 10,
+        "paper_name": "1801.04273",
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "subtask_count": 4,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 3
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/1801.04273/result.jsonl",
+        "status": "completed",
+        "resultLines": 4,
+        "durationSeconds": 358.753,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 11,
+        "paper_name": "0000.0004",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/0000.0004/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 42.035,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 12,
+        "paper_name": "0011047",
+        "subtask_indices": [
+          0
+        ],
+        "subtask_count": 1,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 0
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/0011047/result.jsonl",
+        "status": "completed",
+        "resultLines": 1,
+        "durationSeconds": 19.451,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 13,
+        "paper_name": "2310.20045",
+        "subtask_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "subtask_count": 9,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 4,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 5,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 6,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 7,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 8,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 8
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2310.20045/result.jsonl",
+        "status": "completed",
+        "resultLines": 9,
+        "durationSeconds": 278.328,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 14,
+        "paper_name": "0000.0003",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/0000.0003/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 98.227,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 15,
+        "paper_name": "2401.09908",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2401.09908/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 33.441,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 16,
+        "paper_name": "1304.1806",
+        "subtask_indices": [
+          0,
+          1
+        ],
+        "subtask_count": 2,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 1
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/1304.1806/result.jsonl",
+        "status": "completed",
+        "resultLines": 2,
+        "durationSeconds": 228.956,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 18,
+        "paper_name": "2010.06947",
+        "subtask_indices": [
+          0,
+          1,
+          3
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 3,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/2010.06947/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 42.509,
+        "error": null,
+        "resultExists": true
+      },
+      {
+        "index": 19,
+        "paper_name": "0000.0000",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/full-valid-none-control/results/none/0000.0000/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 402.368,
+        "error": null,
+        "resultExists": true
+      }
+    ]
+  },
+  "failure": "official eval failed: TypeError: argument 'text': 'NoneType' object cannot be converted to 'PyString'"
+}

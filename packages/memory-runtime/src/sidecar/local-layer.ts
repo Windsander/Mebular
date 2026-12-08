@@ -164,6 +164,13 @@ export interface OutboxEnqueueResult {
   duplicate: boolean;
 }
 
+/** permanent-mixed replacement：child 持久化/复用后才允许原项进入 dead。 */
+export interface OutboxReplacementResult {
+  outcome: 'dead' | 'skipped';
+  child: OutboxItem | null;
+  duplicate: boolean;
+}
+
 export interface OutboxStats {
   items: number;
   bytes: number;
@@ -521,6 +528,108 @@ export class BoundedOutbox {
         );
       }
       return { item, duplicate: false };
+    });
+  }
+
+  /**
+   * permanent-mixed 的原子替换边界：在同一 outbox 锁内先持久化（或复用）retry child，
+   * 再把原项移入 dead。容量计算排除将被替换的原项；中途崩溃只会留下可幂等恢复的 child。
+   */
+  async replaceWithRetryChild(
+    id: string,
+    input: OutboxEnqueueInput,
+    {
+      owner,
+      error,
+      failure,
+      now = this.now(),
+    }: {
+      owner?: string;
+      error: string;
+      failure: OutboxFailureView;
+      now?: number;
+    },
+  ): Promise<OutboxReplacementResult> {
+    return this.exclusive(async () => {
+      await this.init();
+      const parentPath = this.pathFor(id);
+      const parent = await readJsonFile<OutboxItem>(parentPath);
+      if (!isOutboxItem(parent) || !this.lifecycleAllows(parent)) {
+        return { outcome: 'skipped', child: null, duplicate: false };
+      }
+      if (owner !== undefined && (parent.replayLeaseOwner !== owner
+        || typeof parent.replayLeaseUntil !== 'number' || parent.replayLeaseUntil <= now)) {
+        return { outcome: 'skipped', child: null, duplicate: false };
+      }
+
+      const childId = input.id ?? input.requestId ?? `ob_${randomUUID()}`;
+      if (!OUTBOX_ITEM_RE.test(childId) || childId === id) {
+        throw new LocalLayerError('invalid_outbox_item', 'retry child id 格式非法或与原项相同');
+      }
+      const childPath = this.pathFor(childId);
+      const existing = await readJsonFile<OutboxItem>(childPath);
+      if (isOutboxItem(existing)) {
+        if (this.deadlineOf(existing) <= now) {
+          throw new LocalLayerError('invalid_outbox_item', 'retry child 已超过原操作 deadline');
+        }
+        if (!await this.deadLetterUnlocked(parent, error, failure)) {
+          return { outcome: 'skipped', child: existing, duplicate: true };
+        }
+        return { outcome: 'dead', child: existing, duplicate: true };
+      }
+      const existingDead = await readJsonFile<OutboxItem>(this.deadPathFor(childId));
+      if (isOutboxItem(existingDead)) {
+        if (!await this.deadLetterUnlocked(parent, error, failure)) {
+          return { outcome: 'skipped', child: existingDead, duplicate: true };
+        }
+        return { outcome: 'dead', child: existingDead, duplicate: true };
+      }
+
+      const createdAt = input.createdAt ?? parent.createdAt;
+      const child: OutboxItem = {
+        version: 1,
+        id: childId,
+        requestId: input.requestId ?? childId,
+        endpoint: input.endpoint.startsWith('/') ? input.endpoint : `/${input.endpoint}`,
+        method: input.method ?? 'POST',
+        body: minimizeOutboxValue(input.body),
+        createdAt,
+        expiresAt: Math.min(
+          createdAt + OUTBOX_MAX_QUEUE_MS,
+          typeof input.expiresAt === 'number' && input.expiresAt > 0
+            ? input.expiresAt
+            : Number.POSITIVE_INFINITY,
+        ),
+        attempts: 0,
+        lastAttemptAt: null,
+        lastError: null,
+        ...(input.meta ? { meta: minimizeOutboxValue(input.meta) as OutboxItem['meta'] } : {}),
+      };
+      let bytes: number;
+      try {
+        bytes = itemBytes(child);
+      } catch {
+        throw new LocalLayerError('invalid_outbox_item', 'retry child 请求体不可序列化');
+      }
+      const remaining = (await this.readItems()).filter((entry) => entry.id !== id && entry.id !== childId);
+      const remainingBytes = remaining.reduce((total, entry) => total + itemBytes(entry), 0);
+      if (remaining.length + 1 > this.maxItems || remainingBytes + bytes > this.maxBytes) {
+        throw new LocalLayerError('outbox_full', 'outbox 无法容纳 retry child；原项保持活动');
+      }
+
+      // 关键顺序不能反转：writeJsonAtomic 失败时原项仍在；dead 失败时 child 可供重启复用。
+      try {
+        await writeJsonAtomic(childPath, child);
+      } catch (writeError) {
+        throw new LocalLayerError(
+          'storage_full',
+          `retry child 写入失败（${(writeError as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
+        );
+      }
+      if (!await this.deadLetterUnlocked(parent, error, failure)) {
+        return { outcome: 'skipped', child, duplicate: false };
+      }
+      return { outcome: 'dead', child, duplicate: false };
     });
   }
 

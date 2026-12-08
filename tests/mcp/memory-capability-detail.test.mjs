@@ -10,11 +10,12 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { TOOL_NAMES, TOOL_SPECS } from '../../packages/mcp/src/tools.mjs';
-import { CapabilityClient } from '../../packages/memory-runtime/src/sidecar/capability-client.js';
+import { CapabilityClient, CapabilityClientError } from '../../packages/memory-runtime/src/sidecar/capability-client.js';
 import { defaultSidecarConfig } from '../../packages/memory-runtime/src/sidecar/config.js';
 import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/domains.js';
 import { IngestService } from '../../packages/memory-runtime/src/sidecar/ingest.js';
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
+import { OutboxReplayer } from '../../packages/memory-runtime/src/sidecar/outbox-replayer.js';
 
 let home;
 let cloudRoot;
@@ -1035,6 +1036,62 @@ describe('保留、过期与配额', () => {
     expect(after.some((node) => JSON.stringify(node.content ?? {}).includes(marker))).toBe(false);
     expect(await local.store.countStagingChunks()).toBe(0);
     expect(await local.outbox.stats()).toMatchObject({ items: 0 });
+  });
+
+  it('真实 capability + sidecar：record outbox 经 HTTP replay 后回收 extraction、Detail 与 staging', async () => {
+    const marker = unique('sidecar-real-capability-replay');
+    const local = new SidecarLocalLayer({ root: join(home, `sidecar-e2e-${unique('replay')}`) });
+    await local.init();
+    const client = new CapabilityClient({
+      baseUrl: `${base}/internal/memory/v1`,
+      token,
+      retries: 0,
+      retryDelayMs: 0,
+    });
+    const sidecar = new IngestService({
+      config: defaultSidecarConfig(),
+      local,
+      client,
+      identity: { cloudId: 'cl_sidecar_e2e', profileId: 'default', hostId: 'h_sidecar_e2e' },
+      policy: defaultSidecarPolicy(),
+    });
+    await sidecar.init();
+    const unavailable = jest.spyOn(client, 'write').mockRejectedValueOnce(new CapabilityClientError(
+      'capability_unavailable', 'injected offline before replay', { status: 503, retryable: true },
+    ));
+    const queued = await sidecar.ingest({
+      requestId: unique('sidecar-real-replay-request'),
+      agentId: 'opencode',
+      threadId: 'th_sidecar_real_replay',
+      extractor: 'host',
+      chunks: [{ role: 'user', text: marker, messageId: 'm_sidecar_real_replay' }],
+      candidates: [{
+        kind: 'observation', content: { content: marker }, sourceMessageIds: ['m_sidecar_real_replay'],
+      }],
+    });
+    unavailable.mockRestore();
+    expect(queued.status).toBe(202);
+    expect(await local.outbox.stats()).toMatchObject({ items: 1 });
+    expect(await local.store.countStagingChunks()).toBe(1);
+
+    const replayer = new OutboxReplayer({
+      outbox: local.outbox,
+      client,
+      onSettled: (item, data) => sidecar.applyReplayedOutbox(item, data),
+      onComplete: (item, outcome) => sidecar.finalizeReplayedOutbox(item, outcome),
+    });
+    const summary = await replayer.replayOnce();
+    expect(summary).toMatchObject({ settled: 1, dead: 0, retried: 0, remaining: 0, errors: [] });
+    const extraction = await sidecar.getExtraction(queued.data.extraction.id);
+    expect(extraction).toMatchObject({ status: 'completed' });
+    expect(extraction.records).toHaveLength(1);
+    expect(extraction.detailIds).toHaveLength(1);
+    const persisted = await app.graph.getNode(extraction.records[0].id);
+    expect(persisted.content).toMatchObject({ content: marker });
+    const detail = await app.graph.getNode(extraction.detailIds[0]);
+    expect(detail.content).toMatchObject({ text: marker, recordIds: [extraction.records[0].id] });
+    expect(await local.store.countStagingChunks()).toBe(0);
+    sidecar.stop();
   });
 
   it('过期详情：get 410、list 默认排除；user includeExpired 可见，agent 不可治理读取', async () => {

@@ -510,4 +510,102 @@ describe('SidecarLocalLayer', () => {
     });
     expect(await layer.getCachedDetail('detail-deleted')).toBeNull();
   });
+
+  it('permanent-mixed replacement 同锁先写 child 再 dead 原项，maxItems=1 容量排除原项', async () => {
+    const outbox = new BoundedOutbox({
+      root: join(root, 'outbox'),
+      deadRoot: join(root, 'outbox', 'dead'),
+      maxItems: 1,
+      now: () => now,
+    });
+    await outbox.init();
+    await outbox.enqueue({
+      id: 'ob_mixed_parent',
+      requestId: 'req_mixed_parent',
+      endpoint: '/write',
+      body: { requestId: 'req_mixed_parent', items: [{ clientItemId: 'old' }, { clientItemId: 'retry' }] },
+      createdAt: now,
+      expiresAt: now + 10_000,
+      meta: {
+        kind: 'record', domain: 'agent:opencode', extractionIds: ['ext_mixed'],
+        stagingChunkIds: ['rc_mixed'], evidence: { retry: { stagingChunkIds: ['rc_mixed'], messageIds: ['m1'] } },
+      },
+    });
+    const lease = await outbox.acquireReplayLease('ob_mixed_parent', { now, leaseMs: 60_000 });
+    const owner = lease.state === 'acquired' ? lease.item.replayLeaseOwner : undefined;
+    const result = await outbox.replaceWithRetryChild('ob_mixed_parent', {
+      id: 'ob_mixed_child', requestId: 'req_mixed_child', endpoint: '/write',
+      body: { requestId: 'req_mixed_child', items: [{ clientItemId: 'retry' }] },
+      createdAt: now, expiresAt: now + 10_000,
+      meta: {
+        kind: 'record', domain: 'agent:opencode', extractionIds: ['ext_mixed'],
+        stagingChunkIds: ['rc_mixed'], evidence: { retry: { stagingChunkIds: ['rc_mixed'], messageIds: ['m1'] } },
+      },
+    }, {
+      owner, error: 'validation_failed',
+      failure: { code: 'validation_failed', at: now, retryable: false, disposition: 'permanent' },
+    });
+
+    expect(result).toMatchObject({ outcome: 'dead', duplicate: false, child: { id: 'ob_mixed_child' } });
+    expect(await outbox.get('ob_mixed_parent')).toBeNull();
+    expect(await outbox.getDead('ob_mixed_parent')).toMatchObject({
+      error: 'validation_failed', lastFailure: { code: 'validation_failed', retryable: false },
+    });
+    expect(await outbox.get('ob_mixed_child')).toMatchObject({
+      requestId: 'req_mixed_child', expiresAt: now + 10_000,
+      body: { items: [{ clientItemId: 'retry' }] },
+      meta: { extractionIds: ['ext_mixed'], stagingChunkIds: ['rc_mixed'] },
+    });
+    expect(await outbox.stats()).toMatchObject({ items: 1 });
+  });
+
+  it('replacement 容量包含其他活动项；child 入队失败时原项绝不 dead', async () => {
+    const outbox = new BoundedOutbox({
+      root: join(root, 'outbox'),
+      deadRoot: join(root, 'outbox', 'dead'),
+      maxItems: 2,
+      now: () => now,
+    });
+    await outbox.init();
+    await outbox.enqueue({ id: 'ob_replace_full', requestId: 'req_replace_full', endpoint: '/write', body: { items: [] } });
+    await outbox.enqueue({ id: 'ob_replace_other', requestId: 'req_replace_other', endpoint: '/write', body: { items: [] } });
+    // 重启后采用更紧容量：排除 parent 后，other+child 仍超过 maxItems=1。
+    const constrained = new BoundedOutbox({
+      root: join(root, 'outbox'), deadRoot: join(root, 'outbox', 'dead'), maxItems: 1, now: () => now,
+    });
+    await constrained.init();
+    await expect(constrained.replaceWithRetryChild('ob_replace_full', {
+      id: 'ob_replace_child', requestId: 'req_replace_child', endpoint: '/write', body: { items: [{}] },
+    }, {
+      error: 'validation_failed',
+      failure: { code: 'validation_failed', at: now, retryable: false },
+    })).rejects.toMatchObject({ code: 'outbox_full' });
+    expect(await constrained.get('ob_replace_full')).not.toBeNull();
+    expect(await constrained.get('ob_replace_child')).toBeNull();
+    expect(await constrained.deadCount()).toBe(0);
+  });
+
+  it('崩溃状态为 child 已写、原项未 dead 时，重启只复用同一个确定性 child', async () => {
+    const paths = { root: join(root, 'outbox'), deadRoot: join(root, 'outbox', 'dead') };
+    const first = new BoundedOutbox({ ...paths, maxItems: 2, now: () => now });
+    await first.init();
+    await first.enqueue({ id: 'ob_crash_parent', requestId: 'req_crash_parent', endpoint: '/write', body: { items: [] } });
+    await first.enqueue({
+      id: 'ob_crash_child', requestId: 'req_crash_child', endpoint: '/write', body: { items: [{ clientItemId: 'retry' }] },
+    });
+    const lease = await first.acquireReplayLease('ob_crash_parent', { now, leaseMs: 60_000 });
+    const owner = lease.state === 'acquired' ? lease.item.replayLeaseOwner : undefined;
+
+    const restarted = new BoundedOutbox({ ...paths, maxItems: 2, now: () => now });
+    await restarted.init();
+    const result = await restarted.replaceWithRetryChild('ob_crash_parent', {
+      id: 'ob_crash_child', requestId: 'req_crash_child', endpoint: '/write', body: { items: [{ clientItemId: 'retry' }] },
+    }, {
+      owner, error: 'validation_failed',
+      failure: { code: 'validation_failed', at: now, retryable: false },
+    });
+    expect(result).toMatchObject({ outcome: 'dead', duplicate: true, child: { id: 'ob_crash_child' } });
+    expect((await restarted.list()).map((item) => item.id)).toEqual(['ob_crash_child']);
+    expect(await restarted.deadCount()).toBe(1);
+  });
 });

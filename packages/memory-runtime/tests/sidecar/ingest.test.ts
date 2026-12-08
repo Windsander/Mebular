@@ -527,7 +527,7 @@ describe('IngestService settlements', () => {
     expect(await local.store.countStagingChunks()).toBe(0);
   });
 
-  it('不可重试的记录错误不进 outbox，记录 failed/lastError 且清理无用 staging', async () => {
+  it('不可重试的记录错误不进 outbox，记录 failed/lastError 且保留 failed staging 证据', async () => {
     const { service, fake, local } = await setup();
     fake.setFailure({ status: 422, code: 'validation_failed', retryable: false });
 
@@ -538,7 +538,7 @@ describe('IngestService settlements', () => {
     expect(result.data.extraction.status).toBe('failed');
     expect(result.data.records).toEqual([]);
     expect(await local.outbox.stats()).toMatchObject({ items: 0 });
-    expect(await local.store.countStagingChunks()).toBe(0);
+    expect(await local.store.countStagingChunks()).toBe(1);
     expect(service.stats()).toMatchObject({
       failed: 1,
       degraded: true,
@@ -1487,7 +1487,7 @@ describe('IngestService settlements', () => {
     expect(await local.store.countStagingChunks()).toBe(2);
   });
 
-  it('合法重复 clientItemId 的不同 domainHint 候选也可完成重放', async () => {
+  it('重复 clientItemId 的逐项响应存在归属歧义，保持原 requestId/原批 retry', async () => {
     const { service, client, fake, local } = await setup();
     fake.setFailure({ status: 503, code: 'capability_unavailable', retryable: true });
     await service.ingest({
@@ -1511,8 +1511,12 @@ describe('IngestService settlements', () => {
       client,
       onSettled: (entry, data) => service.applyReplayedOutbox(entry, data),
     }).replayOnce();
-    expect(summary).toMatchObject({ settled: 2, remaining: 0 });
-    expect(await local.outbox.stats()).toMatchObject({ items: 0 });
+    expect(summary).toMatchObject({ settled: 0, retried: 1, remaining: 1 });
+    expect(await local.outbox.get(item.id)).toMatchObject({
+      requestId: item.requestId,
+      body: item.body,
+    });
+    expect(await local.outbox.deadCount()).toBe(0);
   });
 
   it('MemoryRecord 重放按 clientItemId 覆盖，额外成功项不能顶替缺失项', async () => {
@@ -2585,7 +2589,7 @@ describe('IngestService settlements', () => {
     });
     const extractionId = queued.data.extraction.id;
     expect(queued.status).toBe(202);
-    expect(queued.data.extraction.status).toBe('pending');
+    expect(queued.data.extraction.status).toBe('failed');
     expect(queued.data.warnings).toContain('detail_write_failed:validation_failed');
 
     fake.setFailure(null);

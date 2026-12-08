@@ -4,10 +4,10 @@
   "scope": "internal",
   "official": false,
   "baseCommit": "d608e5e365aa309828fb0070a3b064ee79f0ba4c",
-  "fixtureCommit": "7bc1c0741cdae2b397161baad80d020aca199eda",
+  "fixtureCommit": "8afaa6349c3c5fe611256e873408ea801ca1f43a",
   "fixture": {
     "version": "0.3.9-retrieval-smoke-v2",
-    "sha256": "e3db46b242858ba1d5f0c6c4141975fbfdaa1e4c6da9eb29a81933c278cd02b4",
+    "sha256": "dda034e2f2b95828e08463b1e4ff721912d090b0aa586bc6762e6ec211914fbc",
     "hashInput": "tests/memory/retrieval-quality/fixture.ts (UTF-8 bytes)"
   },
   "harness": {
@@ -1213,7 +1213,7 @@
       "split": "dev",
       "group": "d05-linlan-identity",
       "category": "no-answer",
-      "query": "木工林岚也在深圳值班吗？和产品设计师林岚是同一个值班城市吗？",
+      "query": "木工林岚的值班城市是哪里？",
       "asOf": 1749988800000,
       "namespace": "fixture.retrieval.v2.dev",
       "evidence": {

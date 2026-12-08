@@ -17,8 +17,9 @@
 ## 防泄题与运行边界
 
 - 全部 records 都是 synthetic；不读取 MemoryArena、benchmark answer，不按 task ID 分支。
-- evidence IDs、split、group、evaluator 只存在于 `tests/memory/**`。loader 在 `writeRecords` 前删除这些评测字段；产品 API 不接收 gold 或 fixture 路径。
+- evidence IDs、split、group、evaluator 只存在于 `tests/memory/**`。loader 在测试物料物化前删除这些评测字段；产品 API 不接收 gold 或 fixture 路径。
 - 固定结构化物料通过真实 `appendRemote` + `applyRemoteEvent` 路径加载，不评价 `writeRecords`。物理 `baseline-node-*` / `baseline-edge-*` 仅按加载顺序确定，不包含 gold fixture IDs；raw output 同时保留物理 IDs 和稳定 fixture IDs，提交版摘要只保留稳定 fixture IDs。
+- `appendRemote` + `applyRemoteEvent` 在这里仅是测试物料物化路径，不评价签名、信任链或 `writeRecords`，不能据此声称完整 sync 验证。
 - 不配置自定义向量索引，使用真实 `Mebular` + `MemoryService.query` 默认初始化路径。主测试还会比较两次独立 app/存储加载的完整稳定结果，防止随机 ULID/edge tie-break 改变 MRR。
 - entity relation 的语义固定为 **seed record → shared entity → related target**，不是声称存在 seed→target 直接边。
 - v2 至少一组 target 不重复 seed entity/predicate 的高权重文本；这避免完全无法区分 lexical/graph，但当前 harness 仍不是 graph 消融实验，不能把分数变化直接归因于 graph。

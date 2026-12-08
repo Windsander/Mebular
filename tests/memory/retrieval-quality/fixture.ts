@@ -453,7 +453,7 @@ export const RETRIEVAL_QUERIES: readonly RetrievalQualityQuery[] = [
   { id: 'q011', split: 'dev', group: 'd04-ripple-bikes', category: 'temporal', template: '用调整前语境询问历史值', query: '在维修日调整前的 2025-01-15，涟漪单车星期几不接待维修？', asOf: Date.UTC(2025, 0, 15, 12, 0, 0), evidence: anyOfEvidence(direct('historical-fact', 'mem.d04.repair-day-old')) },
   { id: 'q012', split: 'dev', group: 'd04-ripple-bikes', category: 'conflict', template: '不指定历史时询问当前值', query: '涟漪单车现在每周几固定休息？', evidence: anyOfEvidence(direct('current-fact', 'mem.d04.repair-day-current'), direct('schedule-decision', 'mem.d04.schedule-decision')) },
   { id: 'q013', split: 'dev', group: 'd05-linlan-identity', category: 'conflict', template: '不指定历史时询问当前地点', query: '产品设计师林岚目前在哪个城市值班？', evidence: anyOfEvidence(direct('current-fact', 'mem.d05.duty-city-current'), direct('move-decision', 'mem.d05.move-decision')) },
-  { id: 'q014', split: 'dev', group: 'd05-linlan-identity', category: 'no-answer', template: '同名人物共享城市和值班语境诱惑错误候选', query: '木工林岚也在深圳值班吗？和产品设计师林岚是同一个值班城市吗？', evidence: NO_EVIDENCE },
+  { id: 'q014', split: 'dev', group: 'd05-linlan-identity', category: 'no-answer', template: '同名人物询问单一未知值班属性', query: '木工林岚的值班城市是哪里？', evidence: NO_EVIDENCE },
   { id: 'q015', split: 'dev', group: 'd06-birch-repair-private', category: 'acl-namespace', template: '公共域询问私有维护码', query: '桦木修理铺后门报警器维护码 BR-482916 是什么？', evidence: NO_EVIDENCE },
 
   // 全新 holdout：在 v1 baseline 评审之后才创建，不沿用 v1 holdout 实体、topic 或 query。

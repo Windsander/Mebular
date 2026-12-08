@@ -1606,18 +1606,17 @@ export class IngestService {
       await this.finalizeReplayedOutbox(item, 'retry');
       return false;
     }
-    if (detailOutcome.ids.length > 0 || detailOutcome.failures.length > 0) {
-      const committed = await this.local.outbox.markCommitted(item.id, {
-        ...(detailOutcome.ids.length > 0
-          ? { details: detailOutcome.ids.map((id) => ({ id, status: 'created', kind: 'detail_record' })) }
-          : {}),
-      }, {
-        owner: item.replayLeaseOwner,
-        detailUnknown: false,
-        detailFailures: detailOutcome.failures,
-      }).catch(() => false);
-      if (!committed) return false;
-    }
+    // 每个 valid record attempt 都重置 Detail 诊断；无 Detail items 也不能留下旧 unknown。
+    const committed = await this.local.outbox.markCommitted(item.id, {
+      ...(detailOutcome.ids.length > 0
+        ? { details: detailOutcome.ids.map((id) => ({ id, status: 'created', kind: 'detail_record' })) }
+        : {}),
+    }, {
+      owner: item.replayLeaseOwner,
+      detailUnknown: false,
+      detailFailures: detailOutcome.failures,
+    }).catch(() => false);
+    if (!committed) return false;
 
     const permanentDetail = detailOutcome.failures.find((failure) => !failure.retryable);
     const permanentFailure = classified.failure ?? (permanentDetail ? {
@@ -2498,7 +2497,8 @@ export class IngestService {
           records: [...records.values()],
           detailIds: [...detailIds],
           warnings: [...warnings],
-          ...(detailUnknown
+          // unknown/valid recovery 都清除旧值；valid 当前若确有新 permanent，则保留当前诊断。
+          ...(detailUnknown || (validDetailRecovery && detailFailures.size === 0)
             ? { detailFailures: [] }
             : detailFailures.size > 0 ? { detailFailures: [...detailFailures.values()] } : {}),
           ...(permanentFailures.size > 0

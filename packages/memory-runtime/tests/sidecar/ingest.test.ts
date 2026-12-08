@@ -3148,7 +3148,7 @@ describe('IngestService settlements', () => {
     expect(await restartedLocal.outbox.listNeedsFinalize()).toHaveLength(0);
   });
 
-  it('legacy warning 兼容：http_5xx 视为暂时、validation 仍永久', async () => {
+  it('legacy pending warning 在 valid recovery 清理；真实当前 permanent 仍由 direct Detail 用例覆盖', async () => {
     for (const warning of ['detail_write_failed:http_501', 'detail_write_failed:http_505', 'detail_write_failed:http_520']) {
       const { service, fake, local } = await setup();
       fake.setFailure({ status: 503, code: 'capability_unavailable', retryable: true });
@@ -3200,7 +3200,9 @@ describe('IngestService settlements', () => {
       onSettled: (item, data) => service.applyReplayedOutbox(item, data),
       onComplete: (item, outcome) => service.finalizeReplayedOutbox(item, outcome),
     }).replayOnce();
-    expect((await service.getExtraction(extractionId))?.status).toBe('failed');
+    const recovered = await service.getExtraction(extractionId);
+    expect(recovered?.status).toBe('completed');
+    expect(recovered?.warnings).not.toContain('detail_write_failed:validation_failed');
   });
 
   it('多个 marker 独立预算：一个 exhausted 不压制另一个的重试 timer', async () => {

@@ -1276,4 +1276,51 @@ describe('legacy Detail permanent cache 在 unknown 时迁移', () => {
     expect(migrated.warnings).not.toContain('detail_write_failed:validation_failed');
     await expectUnknownDetailRetry(harness, queued.data.extraction.id, detailWrite, 1);
   });
+
+  it('第一次 replay 即 valid：旧 pending detailFailures 被显式清成 [] 且 completed', async () => {
+    const harness = await setup();
+    harness.fake.setDetailFailure({ status: 503, code: 'capability_unavailable', retryable: true });
+    const queued = await harness.service.ingest({
+      requestId: 'req_direct_first_valid_legacy',
+      agentId: 'opencode', threadId: 'th_direct_first_valid_legacy', extractor: 'host',
+      chunks: [{ role: 'user', text: 'direct first valid legacy', messageId: 'm_direct_first_valid_legacy' }],
+      candidates: [{
+        kind: 'observation', content: { content: 'direct first valid legacy' },
+        sourceMessageIds: ['m_direct_first_valid_legacy'],
+      }],
+    });
+    harness.fake.setDetailFailure(null);
+    await seedLegacyDetailCache(harness, queued.data.extraction.id);
+
+    const summary = await makeReplayer(harness).replayOnce();
+    expect(summary).toMatchObject({ settled: 1, dead: 0, retried: 0, remaining: 0 });
+    const recovered = await harness.local.cache.get<any>(`extraction:v1:${queued.data.extraction.id}`);
+    expect(recovered).toMatchObject({ status: 'completed', detailFailures: [] });
+    expect(recovered.warnings).not.toContain('detail_write_failed:validation_failed');
+    expect(await harness.local.store.countStagingChunks()).toBe(0);
+  });
+
+  it('valid candidate-only record 无 Detail items 也重置旧 detailUnknown，extraction 不停 pending', async () => {
+    const harness = await setup();
+    harness.fake.setFailure({ status: 503, code: 'capability_unavailable', retryable: true });
+    const queued = await harness.service.ingest({
+      requestId: 'req_record_valid_without_detail_items',
+      agentId: 'opencode', threadId: 'th_record_valid_without_detail_items', extractor: 'host',
+      chunks: [],
+      candidates: [{ kind: 'observation', content: { content: 'valid record without detail items' } }],
+    });
+    harness.fake.setFailure(null);
+    const item = (await harness.local.outbox.list())[0]!;
+    await harness.local.outbox.markCommitted(item.id, {}, {
+      detailUnknown: true,
+      detailFailures: [{ code: 'detail_confirmation_failed', retryable: false }],
+    });
+
+    const summary = await makeReplayer(harness).replayOnce();
+    expect(summary).toMatchObject({ settled: 1, dead: 0, retried: 0, remaining: 0 });
+    expect(await harness.local.outbox.get(item.id)).toBeNull();
+    const recovered = await harness.local.cache.get<any>(`extraction:v1:${queued.data.extraction.id}`);
+    expect(recovered).toMatchObject({ status: 'completed', detailFailures: [] });
+    expect(recovered.records).toHaveLength(1);
+  });
 });

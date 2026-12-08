@@ -43,6 +43,30 @@ describe('MemoryStore', () => {
     expect(await memory.getFact(entity.id)).toBeNull();
   });
 
+  it('Entity properties 中的 aliases/entityKey 原样读回，name-only 旧实体不回填', async () => {
+    const properties = {
+      aliases: ['  ＡＣＭＥ   Corp  ', 'Acme-Corp'],
+      entityKey: '「 ＡＣＭＥ   HQ 」',
+    };
+    const entity = await memory.addEntity({
+      entityType: 'organization',
+      name: 'Acme',
+      properties,
+    });
+    expect(entity.content.properties).toEqual(properties);
+    expect((await memory.getEntity(entity.id))?.content).toEqual({
+      entityType: 'organization',
+      name: 'Acme',
+      properties,
+    });
+
+    const legacy = await memory.addEntity({ entityType: 'organization', name: 'Legacy Only' });
+    expect((await memory.getEntity(legacy.id))?.content).toEqual({
+      entityType: 'organization',
+      name: 'Legacy Only',
+    });
+  });
+
   it('字段校验：必填缺失、枚举越界、置信度越界、时间窗倒挂均被拒', async () => {
     await expect(memory.addEntity({ entityType: 'user', name: '' })).rejects.toThrow(ValidationError);
     await expect(

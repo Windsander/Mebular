@@ -896,6 +896,91 @@ describe('统一 MemoryRecord 写路径', () => {
     expect(publicNode.content).toMatchObject({ subject: 'user', predicate: 'note', object: publicMarker });
   });
 
+  it('capability entity 原样保留 properties.aliases/entityKey 并可查询读回；public memory_write 不开放 entity', async () => {
+    const marker = unique('Acme-Entity');
+    const properties = {
+      aliases: ['  ＡＣＭＥ   Corp  ', marker],
+      entityKey: '「 ＡＣＭＥ   HQ 」',
+    };
+    const res = await writeOne({
+      domain: 'default',
+      kind: 'entity',
+      content: { entityType: 'organization', name: marker, properties },
+      provenance: { source: 'runtime', extractor: 'host' },
+    });
+    const id = res.body.data.results[0].id;
+    const node = await app.graph.getNode(id);
+    expect(node.content).toEqual({
+      entityType: 'organization',
+      name: marker,
+      properties,
+    });
+    expect(node.content.aliases).toBeUndefined();
+    expect(node.content.entityKey).toBeUndefined();
+    expect(node.metadata.mergedInto).toBeUndefined();
+    expect(node.metadata.lifecycleState).toBeUndefined();
+
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const edgeCount = (await app.graph.listEdges()).length;
+    const query = await post(capability('/query'), {
+      actor: agent,
+      query: marker,
+      types: ['entity'],
+      domains: ['default'],
+    }, { token });
+    expect(query.status).toBe(200);
+    const record = query.body.data.records.find((entry) => entry.id === id);
+    expect(record.content).toEqual(node.content);
+    expect(record.content.properties).toEqual(properties);
+    expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+    expect((await app.graph.listEdges())).toHaveLength(edgeCount);
+
+    expect(publicWrite.inputSchema.safeParse({
+      items: [{ type: 'entity', content: marker }],
+    }).success).toBe(false);
+  });
+
+  it('entity contentHash 按原始 properties 幂等；不同 alias 按现有行为产生不同 hash', async () => {
+    const marker = unique('Acme-Hash');
+    const properties = {
+      aliases: ['  ＡＣＭＥ   Corp  ', marker],
+      entityKey: '「 ＡＣＭＥ   HQ 」',
+    };
+    const item = {
+      domain: 'default',
+      kind: 'entity',
+      content: { entityType: 'organization', name: marker, properties },
+      provenance: { source: 'runtime', extractor: 'host' },
+    };
+    const first = await writeOne(item);
+    const firstId = first.body.data.results[0].id;
+    const firstNode = await app.graph.getNode(firstId);
+    const eventCount = (await app.eventLog.listEvents()).length;
+
+    const duplicate = await writeOne(item);
+    expect(duplicate.body.data).toMatchObject({ created: 0, duplicates: 1, failed: 0 });
+    expect(duplicate.body.data.results[0]).toMatchObject({
+      status: 'duplicate',
+      duplicate: true,
+      id: firstId,
+    });
+    expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+
+    const changed = await writeOne({
+      ...item,
+      content: {
+        ...item.content,
+        properties: { ...properties, aliases: ['Different Alias'] },
+      },
+    });
+    const changedId = changed.body.data.results[0].id;
+    expect(changed.body.data.results[0].status).toBe('created');
+    expect(changedId).not.toBe(firstId);
+    const changedNode = await app.graph.getNode(changedId);
+    expect(changedNode.metadata.contentHash).not.toBe(firstNode.metadata.contentHash);
+    expect(changedNode.content.properties.aliases).toEqual(['Different Alias']);
+  });
+
   it('relatedTo 统一由写入服务处理；内部对象与缺失目标不建边', async () => {
     const targetMarker = unique('related-target');
     const targetStored = await writeViaPublic([{

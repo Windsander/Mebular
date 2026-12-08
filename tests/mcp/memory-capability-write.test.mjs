@@ -940,6 +940,47 @@ describe('统一 MemoryRecord 写路径', () => {
     }).success).toBe(false);
   });
 
+  it('entity contentHash 按原始 properties 幂等；不同 alias 按现有行为产生不同 hash', async () => {
+    const marker = unique('Acme-Hash');
+    const properties = {
+      aliases: ['  ＡＣＭＥ   Corp  ', marker],
+      entityKey: '「 ＡＣＭＥ   HQ 」',
+    };
+    const item = {
+      domain: 'default',
+      kind: 'entity',
+      content: { entityType: 'organization', name: marker, properties },
+      provenance: { source: 'runtime', extractor: 'host' },
+    };
+    const first = await writeOne(item);
+    const firstId = first.body.data.results[0].id;
+    const firstNode = await app.graph.getNode(firstId);
+    const eventCount = (await app.eventLog.listEvents()).length;
+
+    const duplicate = await writeOne(item);
+    expect(duplicate.body.data).toMatchObject({ created: 0, duplicates: 1, failed: 0 });
+    expect(duplicate.body.data.results[0]).toMatchObject({
+      status: 'duplicate',
+      duplicate: true,
+      id: firstId,
+    });
+    expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+
+    const changed = await writeOne({
+      ...item,
+      content: {
+        ...item.content,
+        properties: { ...properties, aliases: ['Different Alias'] },
+      },
+    });
+    const changedId = changed.body.data.results[0].id;
+    expect(changed.body.data.results[0].status).toBe('created');
+    expect(changedId).not.toBe(firstId);
+    const changedNode = await app.graph.getNode(changedId);
+    expect(changedNode.metadata.contentHash).not.toBe(firstNode.metadata.contentHash);
+    expect(changedNode.content.properties.aliases).toEqual(['Different Alias']);
+  });
+
   it('relatedTo 统一由写入服务处理；内部对象与缺失目标不建边', async () => {
     const targetMarker = unique('related-target');
     const targetStored = await writeViaPublic([{

@@ -329,7 +329,7 @@ describe('sidecar ingest model sources', () => {
     expect(JSON.stringify({ result, status })).not.toContain(SECRET);
   });
 
-  it('api 模型 entity candidate 原样保留 properties.aliases/entityKey', async () => {
+  it('P1a-1 不接受 api 模型 entity candidate，回退且不写 entity', async () => {
     const properties = {
       aliases: ['  ＡＣＭＥ   Corp  ', 'acme-core'],
       entityKey: '「 ＡＣＭＥ   HQ 」',
@@ -352,7 +352,7 @@ describe('sidecar ingest model sources', () => {
     }), { fetch: tracker.fetch });
 
     const result = await service.ingest({
-      requestId: 'req_model_entity_properties',
+      requestId: 'req_model_entity_rejected',
       agentId: 'opencode',
       threadId: 'th_model_entity',
       extractor: 'api',
@@ -360,20 +360,15 @@ describe('sidecar ingest model sources', () => {
       chunks: [{ role: 'user', text: '记录 Acme 实体', messageId: 'm_model_entity', chunkIndex: 0 }],
     });
 
+    expect(tracker.calls).toBe(1);
     expect(result.status).toBe(200);
-    expect(result.data.warnings).toEqual([]);
-    expect(result.data.extraction).toMatchObject({ extractor: 'api', degraded: false });
-    const items = fake.writeRequests[0]!.body.items as any[];
-    expect(items).toHaveLength(1);
-    expect(items[0].kind).toBe('entity');
-    expect(items[0].content).toEqual({
-      entityType: 'organization',
-      name: 'Acme',
-      properties,
-    });
-    expect(items[0].content.aliases).toBeUndefined();
-    expect(items[0].content.entityKey).toBeUndefined();
-    expect(fake.nodes[0]?.content).toEqual(items[0].content);
+    expect(result.data.warnings).toEqual(expect.arrayContaining([
+      'model_schema_mismatch',
+      'model_unavailable',
+    ]));
+    expect(result.data.extraction).toMatchObject({ extractor: 'heuristic', degraded: true });
+    expect(fake.writeRequests).toHaveLength(0);
+    expect(fake.nodes.filter((node) => node.kind === 'entity')).toEqual([]);
   });
 
   it('api 5xx：重试一次后回退 heuristic，Raw 保留且响应体/密钥不泄漏', async () => {

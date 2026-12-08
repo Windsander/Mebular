@@ -179,7 +179,7 @@ describe('IngestService settlements', () => {
     expect(await local.store.countStagingChunks()).toBe(0);
   });
 
-  it('宿主候选：user / agent:self / default / task 域与 provenance，详情按域各写一份', async () => {
+  it('宿主候选（含 host-provided entity properties）：user / agent:self / default / task 域与 provenance', async () => {
     const { service, fake } = await setup();
     const entityProperties = {
       aliases: ['  Ｍｅｂｕｌａｒ   Core  ', 'mebular-core'],
@@ -319,6 +319,27 @@ describe('IngestService settlements', () => {
     expect(result.data.warnings).toContain('user_domain_not_allowed_downgraded');
     expect(result.data.records[0]).toMatchObject({ domain: 'agent:opencode' });
     expect(fake.details[0]!.domain).toBe('agent:opencode');
+  });
+
+  it('host entity properties 超过 16 KiB 时拒绝，且不调用 capability', async () => {
+    const { service, fake, local } = await setup();
+    await expect(service.ingest({
+      requestId: 'req_host_entity_properties_too_large',
+      agentId: 'opencode',
+      chunks: [{ role: 'user', text: '记录 Acme 实体', messageId: 'm_large_entity' }],
+      candidates: [{
+        kind: 'entity',
+        content: {
+          entityType: 'organization',
+          name: 'Acme',
+          properties: { aliases: ['x'.repeat(16 * 1024)] },
+        },
+      }],
+    })).rejects.toMatchObject({ code: 'validation_failed', status: 422 });
+
+    expect(fake.writeRequests).toHaveLength(0);
+    expect(fake.detailRequests).toHaveLength(0);
+    expect(await local.store.countStagingChunks()).toBe(0);
   });
 
   it('全非法候选返回 422，且不写 staging/不调用 capability', async () => {

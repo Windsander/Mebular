@@ -527,7 +527,7 @@ describe('IngestService settlements', () => {
     expect(await local.store.countStagingChunks()).toBe(0);
   });
 
-  it('不可重试的记录错误不进 outbox，记录 failed/lastError 且清理无用 staging', async () => {
+  it('不可重试的记录错误不进 outbox，记录 failed/lastError 且保留 failed staging 证据', async () => {
     const { service, fake, local } = await setup();
     fake.setFailure({ status: 422, code: 'validation_failed', retryable: false });
 
@@ -538,7 +538,7 @@ describe('IngestService settlements', () => {
     expect(result.data.extraction.status).toBe('failed');
     expect(result.data.records).toEqual([]);
     expect(await local.outbox.stats()).toMatchObject({ items: 0 });
-    expect(await local.store.countStagingChunks()).toBe(0);
+    expect(await local.store.countStagingChunks()).toBe(1);
     expect(service.stats()).toMatchObject({
       failed: 1,
       degraded: true,
@@ -1448,7 +1448,8 @@ describe('IngestService settlements', () => {
     expect(first.status).toBe(202);
     expect(first.data.detailIds).toEqual([firstDetailId]);
     expect(first.data.extraction.status).toBe('pending');
-    expect(first.data.detail.queued).toBe(1);
+    // unknown 没有可信子集：两个 Detail 都必须保留在原批次重试。
+    expect(first.data.detail.queued).toBe(2);
     expect(await local.store.countStagingChunks()).toBe(2);
     expect(await local.outbox.stats()).toMatchObject({ items: 1 });
     const outboxItem = (await local.outbox.list())[0]!;
@@ -1487,7 +1488,7 @@ describe('IngestService settlements', () => {
     expect(await local.store.countStagingChunks()).toBe(2);
   });
 
-  it('合法重复 clientItemId 的不同 domainHint 候选也可完成重放', async () => {
+  it('重复 clientItemId 的逐项响应存在归属歧义，保持原 requestId/原批 retry', async () => {
     const { service, client, fake, local } = await setup();
     fake.setFailure({ status: 503, code: 'capability_unavailable', retryable: true });
     await service.ingest({
@@ -1511,8 +1512,12 @@ describe('IngestService settlements', () => {
       client,
       onSettled: (entry, data) => service.applyReplayedOutbox(entry, data),
     }).replayOnce();
-    expect(summary).toMatchObject({ settled: 2, remaining: 0 });
-    expect(await local.outbox.stats()).toMatchObject({ items: 0 });
+    expect(summary).toMatchObject({ settled: 0, retried: 1, remaining: 1 });
+    expect(await local.outbox.get(item.id)).toMatchObject({
+      requestId: item.requestId,
+      body: item.body,
+    });
+    expect(await local.outbox.deadCount()).toBe(0);
   });
 
   it('MemoryRecord 重放按 clientItemId 覆盖，额外成功项不能顶替缺失项', async () => {
@@ -2585,7 +2590,7 @@ describe('IngestService settlements', () => {
     });
     const extractionId = queued.data.extraction.id;
     expect(queued.status).toBe(202);
-    expect(queued.data.extraction.status).toBe('pending');
+    expect(queued.data.extraction.status).toBe('failed');
     expect(queued.data.warnings).toContain('detail_write_failed:validation_failed');
 
     fake.setFailure(null);
@@ -3143,7 +3148,7 @@ describe('IngestService settlements', () => {
     expect(await restartedLocal.outbox.listNeedsFinalize()).toHaveLength(0);
   });
 
-  it('legacy warning 兼容：http_5xx 视为暂时、validation 仍永久', async () => {
+  it('legacy pending warning 在 valid recovery 清理；真实当前 permanent 仍由 direct Detail 用例覆盖', async () => {
     for (const warning of ['detail_write_failed:http_501', 'detail_write_failed:http_505', 'detail_write_failed:http_520']) {
       const { service, fake, local } = await setup();
       fake.setFailure({ status: 503, code: 'capability_unavailable', retryable: true });
@@ -3195,7 +3200,9 @@ describe('IngestService settlements', () => {
       onSettled: (item, data) => service.applyReplayedOutbox(item, data),
       onComplete: (item, outcome) => service.finalizeReplayedOutbox(item, outcome),
     }).replayOnce();
-    expect((await service.getExtraction(extractionId))?.status).toBe('failed');
+    const recovered = await service.getExtraction(extractionId);
+    expect(recovered?.status).toBe('completed');
+    expect(recovered?.warnings).not.toContain('detail_write_failed:validation_failed');
   });
 
   it('多个 marker 独立预算：一个 exhausted 不压制另一个的重试 timer', async () => {

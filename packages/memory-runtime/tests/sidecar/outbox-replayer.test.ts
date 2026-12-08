@@ -736,4 +736,36 @@ describe('outbox conflict diagnostics', () => {
       expect.objectContaining({ operation: 'record', endpoint: '/write', dead: 1 }),
     ]));
   });
+
+  it('onSettled 内部 dead 结果保留逐项真实 code；boolean false 仍是原批 retry', async () => {
+    const clock = 75_000;
+    const { outbox } = await setup(() => clock);
+    await outbox.enqueue({
+      id: 'ob_callback_dead', requestId: 'req_callback_dead', endpoint: '/write',
+      body: { items: [{ clientItemId: 'cand_dead' }] }, createdAt: clock,
+    });
+    const client = {
+      post: jest.fn(async () => ({ data: { results: [], created: 0, failed: 0 } })),
+    } as any;
+    const onComplete = jest.fn(async (_item: any, _outcome: any) => undefined);
+    const summary = await new OutboxReplayer({
+      outbox, client, now: () => clock,
+      onSettled: () => ({
+        outcome: 'dead',
+        failure: {
+          code: 'domain_write_forbidden', message: 'item rejected', at: clock,
+          retryable: false, disposition: 'permanent', stage: 'settle',
+        },
+      }),
+      onComplete,
+    }).replayOnce();
+
+    expect(summary).toMatchObject({ dead: 1, retried: 0, remaining: 0 });
+    expect(summary.errors[0]).toMatchObject({ code: 'domain_write_forbidden', disposition: 'permanent' });
+    expect(await outbox.getDead('ob_callback_dead')).toMatchObject({
+      requestId: 'req_callback_dead', error: 'domain_write_forbidden',
+      lastFailure: { code: 'domain_write_forbidden', stage: 'settle' },
+    });
+    expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ id: 'ob_callback_dead' }), 'dead');
+  });
 });

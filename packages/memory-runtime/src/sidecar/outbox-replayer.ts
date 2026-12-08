@@ -26,6 +26,8 @@ const RETRY_MAX_MS = 60_000;
 const REPLAY_LEASE_MARGIN_MS = 5_000;
 /** 租约冲突只能协作重试有限次；超过后必须显式 dead，不能永久占位。 */
 const MAX_LEASE_CONFLICT_ATTEMPTS = 6;
+/** replacement active/lineage 冲突最多三次，之后 replacement_conflict，不拖到 30 天。 */
+const MAX_REPLACEMENT_CONFLICT_ATTEMPTS = 3;
 
 const DIAGNOSTIC_DETAIL_KEYS = [
   'agentId',
@@ -39,6 +41,13 @@ const DIAGNOSTIC_DETAIL_KEYS = [
   'phase',
 ] as const;
 
+export interface OutboxSettlementDead {
+  outcome: 'dead';
+  failure: OutboxFailureView;
+}
+
+export type OutboxSettlementResult = void | boolean | OutboxSettlementDead;
+
 export interface OutboxReplayerOptions {
   outbox: BoundedOutbox;
   client: CapabilityClient | null;
@@ -46,10 +55,10 @@ export interface OutboxReplayerOptions {
   maxPerRun?: number;
   now?: () => number;
   onSummary?: (summary: OutboxReplaySummary) => void;
-  /** 成功写回后的对象缓存/计数回填；返回 false 表示仍需重试（部分成功）。 */
-  onSettled?: (item: OutboxItem, data: unknown) => void | boolean | Promise<void | boolean>;
+  /** false=原批 retry；{outcome:'dead'}=逐项永久失败已确认，可带真实失败诊断。 */
+  onSettled?: (item: OutboxItem, data: unknown) => OutboxSettlementResult | Promise<OutboxSettlementResult>;
   /** 一次 replay 尝试最终以 retry/dead 结束时通知；成功由 onSettled 自行收口。 */
-  onComplete?: (item: OutboxItem, outcome: OutboxReplayCompletion) => void | Promise<void>;
+  onComplete?: (item: OutboxItem, outcome: OutboxReplayCompletion) => void | boolean | Promise<void | boolean>;
   /** 跨 WP 门闩：drain 后晚到的响应只能 skipped，不得写 outbox/staging/cache。 */
   lifecycle?: LifecycleGate | null;
 }
@@ -144,13 +153,15 @@ function errorView(
     };
   }
   if (error instanceof LocalLayerError) {
-    const retryableValue = error.code !== 'invalid_outbox_item' && error.code !== 'invalid_cache_key';
+    const replacementConflict = error.code === 'outbox_conflict';
+    const retryableValue = replacementConflict
+      || (error.code !== 'invalid_outbox_item' && error.code !== 'invalid_cache_key');
     return {
       code: error.code,
       message: redactText(error.message).text.slice(0, 512),
       at,
       retryable: retryableValue,
-      disposition: retryableValue ? 'retryable' : 'permanent',
+      disposition: replacementConflict ? 'conflict' : retryableValue ? 'retryable' : 'permanent',
       stage,
       ...(afterResponse ? { possibleCommit: true } : {}),
     };
@@ -215,8 +226,14 @@ export class OutboxReplayer {
   private readonly client: CapabilityClient | null;
   private readonly now: () => number;
   private readonly onSummary?: (summary: OutboxReplaySummary) => void;
-  private readonly onSettled?: (item: OutboxItem, data: unknown) => void | boolean | Promise<void | boolean>;
-  private readonly onComplete?: (item: OutboxItem, outcome: OutboxReplayCompletion) => void | Promise<void>;
+  private readonly onSettled?: (
+    item: OutboxItem,
+    data: unknown,
+  ) => OutboxSettlementResult | Promise<OutboxSettlementResult>;
+  private readonly onComplete?: (
+    item: OutboxItem,
+    outcome: OutboxReplayCompletion,
+  ) => void | boolean | Promise<void | boolean>;
   private readonly lifecycle: LifecycleGate | null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight: Promise<OutboxReplaySummary> | null = null;
@@ -363,7 +380,29 @@ export class OutboxReplayer {
         leaseMs,
       });
       // 权威回读/必需项确认失败不能吞掉；交由同一 retry/dead/deadline 路径处理。
-      const keepForRetry = (await this.onSettled?.(leased, envelope.data)) === false;
+      const settlement = await this.onSettled?.(leased, envelope.data);
+      if (isObject(settlement) && settlement.outcome === 'dead') {
+        const failure = settlement.failure as OutboxFailureView;
+        const completion = await this.outbox.completeReplay(leased.id, {
+          outcome: 'dead',
+          owner,
+          now: this.now(),
+          error: failure.code,
+          failure,
+        });
+        await this.notifyComplete(leased.id, completion);
+        const error: ReplayErrorView = {
+          ...failure,
+          code: failure.code,
+          message: failure.message ?? '逐项永久失败',
+          at: failure.at,
+        };
+        return {
+          outcome: completion === 'skipped' ? 'skipped' : completion,
+          error,
+        };
+      }
+      const keepForRetry = settlement === false;
       if (keepForRetry) {
         const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(6, leased.attempts));
         const partialFailure: ReplayErrorView = {
@@ -406,9 +445,22 @@ export class OutboxReplayer {
       }
       const view = errorView(error, this.now(), phase, { afterResponse: phase === 'settle' });
       const conflictExhausted = leaseConflictExhausted(view, leased.attempts, this.now());
+      const replacementConflictExhausted = view.code === 'outbox_conflict'
+        && (leased.replacementConflictAttempts ?? 0) + 1 >= MAX_REPLACEMENT_CONFLICT_ATTEMPTS;
+      const retryableConflict = view.code === 'checkpoint_lease_held'
+        || (view.code === 'outbox_conflict' && !replacementConflictExhausted);
       const canRetry = !conflictExhausted
         && view.disposition !== 'permanent'
-        && (view.disposition !== 'conflict' || view.code === 'checkpoint_lease_held');
+        && (view.disposition !== 'conflict' || retryableConflict);
+      const completionView: ReplayErrorView = view.code === 'outbox_conflict' && !canRetry
+        ? {
+          ...view,
+          code: 'replacement_conflict',
+          message: 'retry child 冲突超过有界尝试，原项显式 dead',
+          retryable: false,
+          disposition: 'permanent',
+        }
+        : view;
       const until = typeof view.details?.until === 'number' ? view.details.until : null;
       const leaseWait = view.code === 'checkpoint_lease_held' && until !== null
         ? Math.max(0, until - this.now() + 100)
@@ -421,19 +473,19 @@ export class OutboxReplayer {
         outcome: canRetry ? 'retry' : 'dead',
         owner,
         now: this.now(),
-        error: view.code,
+        error: completionView.code,
         retryDelayMs: delay,
-        failure: failureOf(view),
+        failure: failureOf(completionView),
       });
       await this.notifyComplete(leased.id, completion);
       if (completion === 'retry') {
         return {
           outcome: 'retry',
-          error: view,
+          error: completionView,
         };
       }
       if (completion === 'skipped') return { outcome: 'skipped' };
-      return { outcome: 'dead', error: view };
+      return { outcome: 'dead', error: completionView };
     }
   }
 }

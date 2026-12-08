@@ -30,6 +30,7 @@ const SENSITIVE_FIELD_RE = /^(?:authorization|api[-_]?key|access[-_]?token|refre
 
 export type LocalLayerErrorCode =
   | 'outbox_full'
+  | 'outbox_conflict'
   | 'storage_full'
   | 'lifecycle_blocked'
   | 'invalid_outbox_item'
@@ -63,6 +64,11 @@ export interface OutboxFailureView {
   possibleCommit?: boolean;
 }
 
+export interface OutboxDetailFailure {
+  code: string;
+  retryable: boolean;
+}
+
 export interface OutboxItem {
   version: 1;
   id: string;
@@ -72,6 +78,8 @@ export interface OutboxItem {
   body: unknown;
   createdAt: number;
   attempts: number;
+  /** 只累计 replacement 定义/lineage 冲突；不消费普通 network/malformed retry 预算。 */
+  replacementConflictAttempts?: number;
   lastAttemptAt: number | null;
   lastError: string | null;
   /** 最近一次失败的完整脱敏诊断；保留原 revision/hostId/until。 */
@@ -99,6 +107,10 @@ export interface OutboxItem {
    * 用于 partial/dead 时如实披露，绝不因本地 staging 缺失而隐去已提交对象。
    */
   committed?: OutboxCommitted;
+  /** 当前 attempt 的 Detail 响应不可判定；finalize 据此迁移旧 cache，忽略 legacy permanent。 */
+  detailUnknown?: boolean;
+  /** replay 中已确认的逐项 Detail 结果；用于 dead/extraction 诊断，不进入 wire。 */
+  detailFailures?: OutboxDetailFailure[];
   /**
    * 本地重放元数据（不发给 capability）：
    * 成功后清理对应 staging chunk / detail cache。
@@ -115,6 +127,8 @@ export interface OutboxItem {
     finalizeOutcome?: OutboxReplayCompletion;
     /** record clientItemId → 实际支撑它的 staging/message 证据。 */
     evidence?: Record<string, { stagingChunkIds: string[]; messageIds: string[] }>;
+    /** permanent-mixed retry child 的直接父项；防止同 hash 的无关项被误复用。 */
+    replacementOf?: string;
   };
 }
 
@@ -162,6 +176,15 @@ export interface OutboxEnqueueInput {
 export interface OutboxEnqueueResult {
   item: OutboxItem;
   duplicate: boolean;
+}
+
+/** permanent-mixed replacement：child 持久化/复用后才允许原项进入 dead。 */
+export interface OutboxReplacementResult {
+  outcome: 'dead' | 'skipped';
+  child: OutboxItem | null;
+  duplicate: boolean;
+  /** 同 parent dead child 等终态可覆盖原 permanent failure，明确说明 replacement 失败原因。 */
+  failure?: OutboxFailureView;
 }
 
 export interface OutboxStats {
@@ -278,6 +301,18 @@ function itemBytes(item: unknown): number {
   return Buffer.byteLength(JSON.stringify(item), 'utf8');
 }
 
+/** 只用于内部 outbox 定义对账；键序不同但语义相同的 JSON 必须判等。 */
+function stableJson(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map((entry) => stableJson(entry)).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`);
+  return `{${entries.join(',')}}`;
+}
+
 /**
  * outbox 的最后持久化边界：保留重放所需结构，但脱敏所有字符串并覆盖显式机密字段。
  * 认证材料本应只在 Authorization 头中；若调用方误放进 body，也绝不落盘。
@@ -321,6 +356,22 @@ function mergeCommitted(
   };
 }
 
+function mergeDetailFailures(
+  existing: OutboxDetailFailure[] | undefined,
+  update: readonly OutboxDetailFailure[] | undefined,
+): OutboxDetailFailure[] | undefined {
+  if (!update || update.length === 0) return existing;
+  const merged = new Map<string, OutboxDetailFailure>();
+  for (const failure of [...(existing ?? []), ...update]) {
+    if (typeof failure.code !== 'string' || failure.code.length === 0) continue;
+    merged.set(`${failure.code}\u0000${failure.retryable}`, {
+      code: failure.code,
+      retryable: failure.retryable === true,
+    });
+  }
+  return [...merged.values()];
+}
+
 function finalizeSnapshot(source: OutboxItem): OutboxItem {
   return {
     version: 1,
@@ -338,6 +389,10 @@ function finalizeSnapshot(source: OutboxItem): OutboxItem {
     ...(source.meta ? { meta: minimizeOutboxValue(source.meta) as OutboxItem['meta'] } : {}),
     ...(source.committed
       ? { committed: minimizeOutboxValue(source.committed) as OutboxItem['committed'] }
+      : {}),
+    ...(source.detailUnknown !== undefined ? { detailUnknown: source.detailUnknown } : {}),
+    ...(source.detailFailures
+      ? { detailFailures: minimizeOutboxValue(source.detailFailures) as OutboxItem['detailFailures'] }
       : {}),
     ...(source.replayLeaseOwner ? { replayLeaseOwner: source.replayLeaseOwner } : {}),
   };
@@ -524,6 +579,134 @@ export class BoundedOutbox {
     });
   }
 
+  /**
+   * permanent-mixed 的原子替换边界：在同一 outbox 锁内先持久化（或复用）retry child，
+   * 再把原项移入 dead。容量计算排除将被替换的原项；中途崩溃只会留下可幂等恢复的 child。
+   */
+  async replaceWithRetryChild(
+    id: string,
+    input: OutboxEnqueueInput,
+    {
+      owner,
+      error,
+      failure,
+      now = this.now(),
+    }: {
+      owner?: string;
+      error: string;
+      failure: OutboxFailureView;
+      now?: number;
+    },
+  ): Promise<OutboxReplacementResult> {
+    return this.exclusive(async () => {
+      await this.init();
+      const parentPath = this.pathFor(id);
+      const parent = await readJsonFile<OutboxItem>(parentPath);
+      if (!isOutboxItem(parent) || !this.lifecycleAllows(parent)) {
+        return { outcome: 'skipped', child: null, duplicate: false };
+      }
+      if (owner !== undefined && (parent.replayLeaseOwner !== owner
+        || typeof parent.replayLeaseUntil !== 'number' || parent.replayLeaseUntil <= now)) {
+        return { outcome: 'skipped', child: null, duplicate: false };
+      }
+
+      const childId = input.id ?? input.requestId ?? `ob_${randomUUID()}`;
+      if (!OUTBOX_ITEM_RE.test(childId) || childId === id) {
+        throw new LocalLayerError('invalid_outbox_item', 'retry child id 格式非法或与原项相同');
+      }
+      const createdAt = input.createdAt ?? parent.createdAt;
+      const child: OutboxItem = {
+        version: 1,
+        id: childId,
+        requestId: input.requestId ?? childId,
+        endpoint: input.endpoint.startsWith('/') ? input.endpoint : `/${input.endpoint}`,
+        method: input.method ?? 'POST',
+        body: minimizeOutboxValue(input.body),
+        createdAt,
+        expiresAt: Math.min(
+          createdAt + OUTBOX_MAX_QUEUE_MS,
+          typeof input.expiresAt === 'number' && input.expiresAt > 0
+            ? input.expiresAt
+            : Number.POSITIVE_INFINITY,
+        ),
+        attempts: 0,
+        lastAttemptAt: null,
+        lastError: null,
+        meta: minimizeOutboxValue({ ...(input.meta ?? {}), replacementOf: id }) as OutboxItem['meta'],
+      };
+      const sameDefinition = (entry: OutboxItem): boolean => entry.requestId === child.requestId
+        && entry.endpoint === child.endpoint && entry.method === child.method
+        && stableJson(entry.body) === stableJson(child.body);
+      const conflict = (message: string): never => {
+        throw new LocalLayerError('outbox_conflict', message);
+      };
+
+      const childPath = this.pathFor(childId);
+      const existing = await readJsonFile<OutboxItem>(childPath);
+      if (isOutboxItem(existing)) {
+        // 活动 child 只有属于同一 parent 且定义完全一致时才属于崩溃恢复幂等复用。
+        if (!sameDefinition(existing) || existing.meta?.replacementOf !== id
+          || existing.expiresAt !== child.expiresAt) {
+          conflict('retry child 与当前 parent 的定义或 lineage 不一致');
+        }
+        if (this.deadlineOf(existing) <= now) {
+          conflict('retry child 已过期；原项保持 retry，不改写真实 permanent code');
+        }
+        if (!await this.deadLetterUnlocked(parent, error, failure)) {
+          return { outcome: 'skipped', child: existing, duplicate: true };
+        }
+        return { outcome: 'dead', child: existing, duplicate: true };
+      }
+      const existingDead = await readJsonFile<OutboxItem>(this.deadPathFor(childId));
+      if (isOutboxItem(existingDead)) {
+        if (!sameDefinition(existingDead)) conflict('retry child dead 项与当前请求定义不一致');
+        // 同 parent 的 dead child 是明确终态：parent 以独立 code dead，绝不冒领/覆盖 child。
+        if (existingDead.meta?.replacementOf === id) {
+          const terminalFailure: OutboxFailureView = {
+            code: 'retry_child_dead',
+            message: 'retry child 已进入 dead；原 permanent 项终止且不重排全批',
+            at: now,
+            retryable: false,
+            disposition: 'permanent',
+            stage: 'settle',
+            details: { replacementCause: error },
+          };
+          if (!await this.deadLetterUnlocked(parent, 'retry_child_dead', terminalFailure)) {
+            return { outcome: 'skipped', child: existingDead, duplicate: true };
+          }
+          return { outcome: 'dead', child: existingDead, duplicate: true, failure: terminalFailure };
+        }
+        // 无关旧 dead 不是复用：允许同定义的新 parent 写入新的 active generation，保留旧 dead 审计。
+      }
+
+      let bytes: number;
+      try {
+        bytes = itemBytes(child);
+      } catch {
+        throw new LocalLayerError('invalid_outbox_item', 'retry child 请求体不可序列化');
+      }
+      const remaining = (await this.readItems()).filter((entry) => entry.id !== id && entry.id !== childId);
+      const remainingBytes = remaining.reduce((total, entry) => total + itemBytes(entry), 0);
+      if (remaining.length + 1 > this.maxItems || remainingBytes + bytes > this.maxBytes) {
+        throw new LocalLayerError('outbox_full', 'outbox 无法容纳 retry child；原项保持活动');
+      }
+
+      // 关键顺序不能反转：writeJsonAtomic 失败时原项仍在；dead 失败时 child 可供重启复用。
+      try {
+        await writeJsonAtomic(childPath, child);
+      } catch (writeError) {
+        throw new LocalLayerError(
+          'storage_full',
+          `retry child 写入失败（${(writeError as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
+        );
+      }
+      if (!await this.deadLetterUnlocked(parent, error, failure)) {
+        return { outcome: 'skipped', child, duplicate: false };
+      }
+      return { outcome: 'dead', child, duplicate: false };
+    });
+  }
+
   async list(limit?: number): Promise<OutboxItem[]> {
     return this.exclusive(() => this.readItems(limit));
   }
@@ -576,9 +759,20 @@ export class BoundedOutbox {
   async markCommitted(
     id: string,
     committed: OutboxCommitted,
-    { owner }: { owner?: string } = {},
+    {
+      owner,
+      detailFailures,
+      detailUnknown,
+    }: {
+      owner?: string;
+      detailFailures?: readonly OutboxDetailFailure[];
+      detailUnknown?: boolean;
+    } = {},
   ): Promise<boolean> {
-    if (!committed || Object.keys(committed).length === 0) return false;
+    const hasCommitted = Boolean(committed && Object.keys(committed).length > 0);
+    const mergedFailures = mergeDetailFailures(undefined, detailFailures);
+    if (!hasCommitted && !mergedFailures?.length && detailUnknown === undefined
+      && detailFailures === undefined) return false;
     if (!this.lifecycleWorkOpen()) return false;
     return this.exclusive(async () => {
       if (!this.lifecycleWorkOpen()) return false;
@@ -589,7 +783,10 @@ export class BoundedOutbox {
         if (owner !== undefined && active.replayLeaseOwner !== owner) return false;
         const updated: OutboxItem = {
           ...active,
-          committed: mergeCommitted(active.committed, committed),
+          ...(hasCommitted ? { committed: mergeCommitted(active.committed, committed) } : {}),
+          ...(detailUnknown !== undefined ? { detailUnknown } : {}),
+          // valid attempt 传 [] 也要清除旧 attempt；undefined 才表示保留。
+          ...(detailFailures !== undefined ? { detailFailures: mergedFailures ?? [] } : {}),
         };
         await writeJsonAtomic(activePath, updated);
         return true;
@@ -601,7 +798,9 @@ export class BoundedOutbox {
       if (owner !== undefined && dead.replayLeaseOwner !== owner) return false;
       const updated: OutboxItem = {
         ...dead,
-        committed: mergeCommitted(dead.committed, committed),
+        ...(hasCommitted ? { committed: mergeCommitted(dead.committed, committed) } : {}),
+        ...(detailUnknown !== undefined ? { detailUnknown } : {}),
+        ...(detailFailures !== undefined ? { detailFailures: mergedFailures ?? [] } : {}),
       };
       await writeJsonAtomic(deadPath, updated);
       return true;
@@ -1023,6 +1222,9 @@ export class BoundedOutbox {
       const updated: OutboxItem = {
         ...item,
         attempts: item.attempts + 1,
+        ...(failure?.code === 'outbox_conflict'
+          ? { replacementConflictAttempts: (item.replacementConflictAttempts ?? 0) + 1 }
+          : {}),
         lastAttemptAt: now,
         lastError: redactText(error).text.slice(0, 128),
         ...(failure ? { lastFailure: minimizeOutboxValue(failure) as OutboxFailureView } : {}),

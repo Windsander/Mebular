@@ -191,10 +191,17 @@ await mebular.initialize();
 评分路径的内部模型 运行。该运行是 1 篇 paper / 3 个 subtask，`scope: internal`、
 `official: false`，SR/PS 为 `0.0`。这个 0.0 **不是** Mebular 记忆质量分数，也不代表
 记忆收益：没有可用的官方 judge、没有实现 baseline，完整的 20 篇 / 701 tasks /
-4,850 subtasks 运行属于 0.3.9 目标。测评 harness 与证据维护在产品树之外：
+4,850 subtasks 运行曾是 0.3.9 目标，现已推迟到 0.3.10/0.4.0。测评 harness 与证据维护
+在产品树之外：
 [`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
-独立分支。v0.3.7 是上一版本，包含记忆介入策略与已记录的 **7/20** 宿主矩阵，
-不是 20/20 通过。
+独立分支。
+
+**v0.3.9 处于 release prep，尚未发布。** 它的范围是检索与记忆物料补丁：
+`memory_query` 的图扩展改为不挤占 base 命中的 post-fusion 证据；写侧
+dedupe/NOOP、supersede、retire 形成 lifecycle 默认读面；实体过滤支持作用域与
+alias；重复的公共写入按 contentHash 幂等。它是一次内部、非官方的检索发布，
+**不包含**完整 MemoryArena 测评、官方 judge 或 `bm25` / `none` baseline。v0.3.7 是
+上一版本，包含记忆介入策略与已记录的 **7/20** 宿主矩阵，不是 20/20 通过。
 
 <div align="center">
 

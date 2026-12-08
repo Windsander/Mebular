@@ -60,6 +60,30 @@ committed.
   answer quality) and a real-host + real-model prompt-injection test are not part of the
   v0.3.2 evidence set.
 
+## v0.3.9 retrieval and lifecycle evidence
+
+- v0.3.9 is an internal retrieval/memory-material patch, **not** an official MemoryArena
+  release. There is no official judge, no `bm25` / `none` baseline, and no full 20-paper /
+  701-task / 4,850-subtask run. Do not cite the internal smoke fixture or the earlier
+  internal `0.0` as an official score or a memory benefit.
+- The internal retrieval fixture has 72 synthetic records and 30 queries. It is a
+  smoke/diagnostic baseline (`scope: internal`, `official: false`), not a quality hard
+  gate; it does not establish statistical significance, and it does not show that graph
+  post-fusion improves quality.
+- Canonical entity resolution is gated behind
+  `MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION=1` and is **off by default**. It is an
+  internal experiment, not a supported default. Record-level `MERGE` and observed-time
+  public queries are not implemented.
+- Superseded and retired records are excluded from default query/search/profile/skills
+  reads; `includeHistory` is required to see them. `asOf` is a valid-time query for
+  facts/preferences, not an observed-time query. Content-hash dedupe applies to new
+  writes only; historical records without `contentHash` are not backfilled.
+- Namespace lifecycle locks are process-local single-writer coordination. Cross-process
+  and multi-writer atomicity, P1b-2-2 sync semantics and P1b-2-3 provenance/source
+  semantics remain deferred.
+- There is no 10k-scale or 300-concurrent-client claim in 0.3.9. The manual lifecycle
+  probe is single-process, single-writer evidence only.
+
 ## Mixed versions
 
 This is a greenfield model. There is no compatibility layer and no mixed-version window.

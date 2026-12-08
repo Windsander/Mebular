@@ -192,11 +192,19 @@ MemoryArena adapter, and an internal model run through the official MemoryArena 
 path. That run is one paper / three subtasks, `scope: internal`, `official: false`, with
 SR/PS `0.0`. The 0.0 is **not** a Mebular memory-quality score or a memory benefit: no
 official judge was available, no baseline was implemented, and the full 20-paper /
-701-task / 4,850-subtask run is the 0.3.9 target. The benchmark harness and its evidence
-are maintained outside the product tree on the
+701-task / 4,850-subtask run was the 0.3.9 target; it is now deferred to 0.3.10/0.4.0.
+The benchmark harness and its evidence are maintained outside the product tree on the
 [`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
-branch. v0.3.7 remains the previous release with its Memory Intervention Policy and the
-documented **7/20** host matrix — not a 20/20 claim.
+branch.
+
+**v0.3.9 is in release prep and is not yet published.** Its scope is a retrieval and
+memory-material patch: `memory_query` graph expansion becomes post-fusion evidence that
+does not displace base hits, write-side lifecycle dedupe/NOOP, supersede and retire add a
+lifecycle-aware default read surface, entity filters become scope- and alias-aware, and
+repeated public writes become content-hash idempotent. It is an internal, non-official
+retrieval release. The full MemoryArena benchmark, official judge and `bm25` / `none`
+baselines are **not in 0.3.9**. v0.3.7 remains the previous release with its Memory
+Intervention Policy and the documented **7/20** host matrix — not a 20/20 claim.
 
 <div align="center">
 

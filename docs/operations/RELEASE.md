@@ -9,11 +9,21 @@
 （P1）、MemoryArena adapter、内部模型 scope，以及一次走官方评分路径的有界运行。
 该运行是 **internal**（`official: false`）的 1 篇 / 3 个 subtask；SR/PS `0.0`
 **不是** Mebular 记忆质量分数，没有 baseline，完整 20 篇 / 701 tasks / 4,850
-subtasks 属于 0.3.9 目标。MemoryArena 测评 harness 与证据维护在产品树之外：
+subtasks 曾是 0.3.9 目标，现已推迟到 0.3.10/0.4.0。MemoryArena 测评 harness 与证据
+维护在产品树之外：
 [`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
 独立分支。
 
-上一发布版本线 v0.3.7（tag `v0.3.7`）。manifest、
+**v0.3.9 处于 release prep，尚未发布。** 它的范围是检索/记忆物料补丁，不是完整
+MemoryArena 发布：`memory_query` 图扩展改为不挤占 base 命中的 post-fusion 证据；
+写侧 lifecycle dedupe/NOOP、supersede、retire 形成 lifecycle 默认读面；实体过滤支持
+作用域与 alias；重复公共写入按 contentHash 幂等；新增 capability `/retire`。
+canonical entity resolution 仍由显式内部开关控制（默认关闭）。0.3.9 没有公共 MCP
+schema / wire 变化；完整 20 篇 / 701 tasks / 4,850 subtasks、官方 judge 与
+`bm25` / `none` baseline **不在 0.3.9**。发布记录见
+[`0.3.9 release record`](../quality/0.3.9-retrieval/0.3.9-release-readiness.md)。
+
+更早的发布版本线 v0.3.7（tag `v0.3.7`）。manifest、
 lock 与版本源均为 `0.3.7`，包含原 0.4.0 设计的完整实现。真实 API provider 校验**延后**；
 发布后 host 证据为 OpenCode/Hermes host plan 通过、DSH anti-repeat 消费、Desktop blocked，
 当前矩阵 7/20，不是 20/20。见
@@ -45,9 +55,9 @@ v0.3.7 的发布对象：
 从 v0.2.0 起，`@mebular/dsh-plugin` 仍由独立 npm job 发布，但版本号随统一 release train
 bump，八个 npm 包同版本，并由发布 gate 校验；不存在只发布 DSH 插件的批次。
 
-> 下文的多数命令示例保留 v0.3.5 作为上一版已完成示例；插件独立验证命令已更新为当前
-> `0.3.7`。执行新的 release 时，把版本号统一替换为当前要发布的版本（当前已发布为
-> `0.3.7`）。示例中的 tag/分支/资产名不都是当前发布状态。
+> 下文的多数命令示例保留 v0.3.5 作为上一版已完成示例；插件独立验证命令已更新为
+> `0.3.9`。执行新的 release 时，把版本号统一替换为当前要发布的版本（当前最新已发布为
+> `0.3.8`；`0.3.9` 处于 release prep）。示例中的 tag/分支/资产名不都是当前发布状态。
 
 v0.3.0 新增独立的 `@mebular/memory-runtime` sidecar 包。它和 MCP daemon 是两个进程：
 MCP 提供 29 个公共工具与内部 capability API，sidecar 只在沉浸式模式由 MCP 或用户启动，
@@ -467,7 +477,7 @@ mebular-memory-runtime version
 插件独立验证（先让 App / 守护运行）：
 
 ```bash
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.9
 dsh --profile web --dump-config | grep -A3 mebular   # host row；transport 由官方 MCP client 挂载
 # DSH 会话中确认 mcp__mebular__* 可调用；侧边栏面板加载 /console/?embed=dsh
 ```
@@ -515,7 +525,7 @@ Get-Content SHA256SUMS.txt | ForEach-Object {
 - macOS 打开 DMG 后能启动；Windows NSIS 能安装并启动；Linux AppImage 可执行，deb 可安装；
 - 首次启动能进入锁定控制台，`/healthz` 正常；
 - 全部为 **unsigned** 发布：macOS Gatekeeper 与 Windows SmartScreen 会拦截，按 Release
-  notes 的绕过步骤操作。签名、公证与自动更新不在 v0.3.7 范围。
+  notes 的绕过步骤操作。签名、公证与自动更新不在 v0.3.9 范围。
 
 Hermes 插件 tarball 的离线验收（用临时 `HERMES_HOME`，不碰真实 `~/.hermes`）：
 

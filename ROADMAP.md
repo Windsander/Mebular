@@ -69,22 +69,43 @@ assets are live. The line hardens the read path and adds benchmark plumbing:
 - **Bounded official-path evidence** — 1 paper / 3 subtasks on an internal model Flash agent
   and judge; official `eval.py` SR/PS `0.0` with `scope: internal` / `official: false`.
   That 0.0 is **not** a Mebular memory-quality score, no baseline was run, and the full
-  20-paper / 701-task / 4,850-subtask run is the 0.3.9 target.
+  20-paper / 701-task / 4,850-subtask run was the original 0.3.9 target; it is now
+  deferred to 0.3.10/0.4.0.
 
-## Now — v0.3.9 and v0.4.0 verification
+## Now — v0.3.9 retrieval and memory material (release prep)
 
-The current stabilization focus after the 0.3.8 release. Priorities can move in response
-to reproducible reports and first-run feedback; v0.3.9 and v0.4.0 are not yet released.
+v0.3.9 is in release prep and is **not yet released**. It is a patch release for
+retrieval and memory material, not the full MemoryArena benchmark release.
 
-- **Full MemoryArena and first-tier work (0.3.9)** — run the full 20-paper / 701-task /
-  4,850-subtask Phys benchmark, wire the official judge and `bm25`/`none` baselines, and
-  pursue first-tier results without borrowing internal numbers.
+- **Retrieval/memory material (0.3.9)** — `memory_query` graph expansion becomes
+  post-fusion evidence that does not displace base hits (P1c-1 A5b); write-side lifecycle
+  dedupe/NOOP, supersede and retire add a lifecycle-aware default read surface;
+  entity filters become scope/alias-aware; repeated public writes become content-hash
+  idempotent; capability `/retire` is added. Canonical entity resolution stays behind an
+  explicit internal gate and is **off by default**.
+- **Internal evidence only** — a 72-record / 30-query internal smoke fixture and an
+  A4/A5a/A5b targeted ablation, both `scope: internal` / `official: false`. There is no
+  quality hard gate and no net-benefit or official-score claim.
+- **Explicitly not in 0.3.9** — the full 20-paper / 701-task / 4,850-subtask MemoryArena
+  run, the official judge, `bm25` / `none` baselines, P1c-2/A5c capped promotion,
+  P1b-2-2 sync, P1b-2-3 provenance, record-level MERGE, observed-time public queries and
+  any 10k-scale / 300-concurrent-client claim. See the
+  [0.3.9 release record](https://github.com/Windsander/Mebular/blob/main/docs/quality/0.3.9-retrieval/0.3.9-release-readiness.md).
+
+## Next — v0.3.10 / v0.4.0 verification
+
+The stabilization work after the 0.3.9 line. Priorities can move in response to
+reproducible reports and first-run feedback; v0.3.10 and v0.4.0 are not yet released.
+
+- **Full MemoryArena and first-tier work (0.3.10/0.4.0)** — run the full 20-paper /
+  701-task / 4,850-subtask Phys benchmark, wire the official judge and `bm25`/`none`
+  baselines, and pursue first-tier results without borrowing internal numbers.
 - **Data lifecycle and privacy** — keep staging, settled details, host copies, retention and deletion boundaries explicit. Tracking: [#329](https://github.com/Windsander/Mebular/issues/329).
 - **Lifecycle and recovery** — validate managed/attached/manual sidecars, offline queues, Compact/Checkpoint/SelfRecord and host fail-open behavior. Tracking: [#266](https://github.com/Windsander/Mebular/issues/266).
 - **Evidence at real scale** — maintain the 1k/2k/10k audit, real-model canary, host E2E and upgrade/rollback evidence as release gates. Tracking: [#330](https://github.com/Windsander/Mebular/issues/330).
 - **First-run and cross-platform guidance** — turn macOS, Windows and Linux first-run reports into fixes and clearer setup or recovery guidance. Tracking: [#265](https://github.com/Windsander/Mebular/issues/265).
 
-## Next — candidate themes
+## Candidate themes
 
 Known follow-up work. These themes are **not** a committed v0.3.x scope or release schedule.
 

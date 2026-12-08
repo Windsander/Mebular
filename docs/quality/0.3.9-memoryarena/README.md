@@ -6,11 +6,13 @@ claim an official score, and the completed run is `scope: internal` /
 `official: false`.
 
 The exact published 0.3.9 release has now been exercised end-to-end through the
-installed CLI and sidecar: a 3-task smoke and the 71-task full-valid manifest
-both completed. See [`0.3.9-internal-run.md`](./0.3.9-internal-run.md) for
-results, pins and limitations. In the default `candidateMode: none`, no memory
-records or context blocks were stored, so the run validates transport, task
-loop, judge and official eval, not memory quality.
+installed CLI and sidecar: a 3-task smoke, the 71-task full-valid none arm, and
+the 71-task full-valid `host` arm all completed. See
+[`0.3.9-internal-run.md`](./0.3.9-internal-run.md) for results, pins and
+limitations. The none arm stored zero memory records and injected zero context
+blocks; the host arm stored all 90 adds and injected 72 context blocks, so the
+host arm is the memory-bearing run. Both are `scope: internal` / `official:
+false` and neither is an official score.
 
 | Artifact | Purpose |
 |---|---|

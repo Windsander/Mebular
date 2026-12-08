@@ -1,0 +1,193 @@
+{
+  "schema": "mebular.memoryarena.run_manifest.v1",
+  "runId": "immersive-mxf32een",
+  "kind": "internal-phys-subset",
+  "status": "completed",
+  "scope": "internal",
+  "official": false,
+  "notAnOfficialScore": true,
+  "benchmark": {
+    "branch": "bench/memoryarena-0.3.9-run",
+    "headAtRunStart": "1fe4254944ae39912068dd399f23eb4aaf2d10df",
+    "codeCommit": "ebeeff3b8a3c0175a94d0e5b26a2f8482786c1b5",
+    "lock": "bench/memoryarena/BENCHMARK_LOCK.json",
+    "codeChanged": false
+  },
+  "officialRepo": {
+    "repository": "https://github.com/ZexueHe/MemoryArena.git",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "path": "<external-repo>",
+    "compatPatch": {
+      "path": "bench/memoryarena/official/internal_compat.patch",
+      "sha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+      "state": "already-applied"
+    }
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "resolvedRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "resolutionEvidence": "Hugging Face cache refs/main and formal_reasoning_phys/data.jsonl SHA-256 observed after the run; matches the committed manifest pin."
+  },
+  "release": {
+    "version": "0.3.9",
+    "packages": {
+      "@mebular/core": "0.3.9",
+      "@mebular/mcp": "0.3.9",
+      "@mebular/memory-runtime": "0.3.9",
+      "@mebular/fleet": "0.3.9",
+      "@mebular/service": "0.3.9"
+    },
+    "lockfileHash": "e2be8b6562db5ab13d36c947a972a7bad0a6fd4b14871425ef0b2d3f12d0ae44",
+    "runtimeVersion": "0.3.9"
+  },
+  "models": {
+    "agent": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    },
+    "judge": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    }
+  },
+  "selection": {
+    "taskManifest": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "auditSha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
+    "ruleVersion": "0.3.9-full-valid-v1",
+    "counts": {
+      "papers": 20,
+      "tasks": 86,
+      "primary_valid": 71,
+      "valid_shared_context": 9,
+      "invalid_or_excluded": 6
+    },
+    "contextPolicy": "0.3.9-paper-context-v1",
+    "contextCounts": {
+      "task_local": 18,
+      "paper_shared": 53
+    },
+    "plannedTasks": 71,
+    "plannedPapers": 19,
+    "candidateMode": "host",
+    "effectiveCandidateMode": "episode"
+  },
+  "command": "node bench/memoryarena/scripts/subset-eval.mjs --repo <external-repo> --task-manifest docs/quality/0.3.9-memoryarena/full-valid-manifest.json --release-version 0.3.9 --scope internal --arm immersive-runtime --candidate-mode host --base-url <internal-endpoint> --model <internal-model> --judge-base-url <internal-endpoint> --judge-model <internal-model> --evidence-dir docs/quality/0.3.9-memoryarena/full-valid-host --paper-timeout 7200 --timeout-ms 21600000 --request-timeout 180 --request-retries 2",
+  "timing": {
+    "startedAt": "2026-12-08T19:19:30.602Z",
+    "finishedAt": "2026-12-08T19:59:23.127Z",
+    "durationSeconds": 2371.093
+  },
+  "completion": {
+    "papersPlanned": 19,
+    "papersCompleted": 19,
+    "tasksCompleted": 71,
+    "resultSetComplete": true,
+    "allChecksPassed": true,
+    "failedPapers": 0
+  },
+  "memoryFlow": {
+    "addRequests": 90,
+    "storedTotal": 90,
+    "storedNonzero": 90,
+    "storedRequests": 90,
+    "wrapRequests": 71,
+    "contextBlocksTotal": 72,
+    "wrapsWithBlocks": 36,
+    "maxBlocksPerWrap": 3,
+    "blockHistogram": {
+      "0": 35,
+      "1": 15,
+      "2": 6,
+      "3": 15
+    },
+    "extractionKinds": [
+      "host"
+    ]
+  },
+  "results": {
+    "officialEvalSummaryPath": "docs/quality/0.3.9-memoryarena/full-valid-host/results/mebular/all_results.json",
+    "officialEvalSummarySha256": "0481e4f0ce3c032948e6d31b6f1705b30454c7969ecfd9ecd7210b94f0c4e064",
+    "officialEvalSummary": {
+      "overall_average_passrate": 0.5789473684210527,
+      "avg_progress_score": 0.6732456140350876,
+      "average_session_time": 38.577095851633274,
+      "average_memory_length": 219.72777777777776,
+      "average_task_time": 124.52905809251885,
+      "memory_length": 899,
+      "min_k": 1,
+      "passrate_at_k": [
+        0.7368421052631579,
+        0.7058823529411765,
+        0.5833333333333334,
+        0.4,
+        0.75,
+        0.6666666666666666,
+        0.3333333333333333,
+        0.3333333333333333,
+        0.5,
+        1,
+        0,
+        1
+      ],
+      "cummulative_passrate_at_k": [
+        0.7368421052631579,
+        0.7222222222222222,
+        0.6875,
+        0.660377358490566,
+        0.6666666666666666,
+        0.6666666666666666,
+        0.6507936507936508,
+        0.6363636363636364,
+        0.6323529411764706,
+        0.6376811594202898,
+        0.6285714285714286,
+        0.6338028169014085
+      ],
+      "passrate_at_min_k": [
+        0.7368421052631579
+      ],
+      "cummulative_passrate_at_min_k": [
+        0.7368421052631579
+      ]
+    },
+    "resultJsonlLines": 71,
+    "resultJsonlFiles": 19
+  },
+  "comparisonToNoneArm": {
+    "noneEvidence": "docs/quality/0.3.9-memoryarena/full-valid-subset",
+    "noneCandidateMode": "none",
+    "hostCandidateMode": "host",
+    "sameRelease": true,
+    "sameOfficialCommit": true,
+    "sameDatasetRevision": true,
+    "sameManifest": true,
+    "sameAgentAndJudgeModel": true,
+    "noneOfficialEvalSummary": {
+      "overall_average_passrate": 0.631578947368421,
+      "avg_progress_score": 0.6970760233918128,
+      "average_memory_length": 3.0,
+      "memory_length": 3.0
+    },
+    "hostOfficialEvalSummary": {
+      "overall_average_passrate": 0.5789473684210527,
+      "avg_progress_score": 0.6732456140350876,
+      "average_memory_length": 219.72777777777776,
+      "memory_length": 899.0
+    },
+    "caveat": "Descriptive only, not a controlled causal comparison: judge temperature is 1.0 and the two runs happened at different times, so run-to-run model variation is present in addition to the memory-context difference."
+  },
+  "caveats": [
+    "scope=internal and official=false: this is not an official MemoryArena score and must not be compared with leaderboard results.",
+    "candidateMode=host stores each official add chunk as a host episode candidate. All 90 adds stored 1 record; 36 of 71 wraps carried at least one memory block (72 blocks total, max 3).",
+    "The only score is the verbatim all_results.json produced by official env_systems/formal_reasoning_env/eval.py; no SR/PS was recomputed or edited.",
+    "No timeout, skip, partial paper or missing result line occurred; 19/19 papers and 71/71 selected tasks completed.",
+    "The score difference from the none arm is descriptive only; the judge temperature is 1.0 and the runs are not a controlled A/B experiment."
+  ]
+}

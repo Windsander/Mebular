@@ -10,10 +10,11 @@
   <img src="https://raw.githubusercontent.com/Windsander/Mebular/main/assets/roadmap-en.svg" alt="Mebular constellation roadmap: released foundation, current stability hardening, trusted desktop distribution and controlled updates next, protocol lifecycle topics under exploration">
 </picture>
 
-## Released — v0.3.8
+## Released — v0.3.9
 
-Current release: [v0.3.8](https://github.com/Windsander/Mebular/releases/tag/v0.3.8). The foundation below shipped across v0.3.0–v0.3.5.
+Current release: [v0.3.9](https://github.com/Windsander/Mebular/releases/tag/v0.3.9). The foundation below shipped across v0.3.0–v0.3.5.
 
+- **v0.3.9 Retrieval and memory material** — published 2026-12-09. `memory_query` graph expansion is post-fusion evidence that does not displace base hits, write-side lifecycle dedupe/NOOP/supersede/retire adds a lifecycle-aware default read surface, entity filters are scope/alias-aware, and repeated public writes are content-hash idempotent. Internal, non-official evidence only; no benchmark score claim.
 - **v0.3.8 Retrieval quality and MemoryArena evidence** — lexical-first retrieval with RRF and failure-open reads, graph-aware one-hop recall with `asOf` and provenance, the MemoryArena adapter, the internal model scope and a bounded official scoring-path run. The 0.0 internal subset result is documented as a scoring-path smoke, not a memory-quality score.
 - **v0.3.7 Memory Intervention Policy** — the complete `when × how deep` intervention implementation; real host-plan evidence now covers OpenCode and Hermes, with DSH consumption and Desktop boundaries documented post-release.
 - **v0.3.5 acceptance hardening** — Runtime page redesign plus DSH route authentication, home-path minimization, CLI help and test-isolation fixes. The 29-tool MCP surface, data formats and host adapters are unchanged.
@@ -72,10 +73,12 @@ assets are live. The line hardens the read path and adds benchmark plumbing:
   20-paper / 701-task / 4,850-subtask run was the original 0.3.9 target; it is now
   deferred to 0.3.10/0.4.0.
 
-## Now — v0.3.9 retrieval and memory material (release prep)
+## v0.3.9 — Retrieval and memory material (released)
 
-v0.3.9 is in release prep and is **not yet released**. It is a patch release for
-retrieval and memory material, not the full MemoryArena benchmark release.
+0.3.9 shipped on 2026-12-09 from tag `v0.3.9`; release workflow `48119664988` succeeded,
+and the GitHub Release includes unsigned desktop installers, Hermes plugins and checksums.
+It is a patch release for retrieval and memory material, not the full MemoryArena benchmark
+release.
 
 - **Retrieval/memory material (0.3.9)** — `memory_query` graph expansion becomes
   post-fusion evidence that does not displace base hits (P1c-1 A5b); write-side lifecycle

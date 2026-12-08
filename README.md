@@ -72,14 +72,14 @@ Memory and tasks stay on your devices; devices sync directly.
 <table width="100%">
   <thead>
     <tr>
-      <th align="left" width="30%">Desktop app · v0.3.8 (latest published)</th>
+      <th align="left" width="30%">Desktop app · v0.3.9 (latest published)</th>
       <th align="left">Download &amp; first launch</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td><strong>Unsigned release</strong><br><sub>macOS Universal · Windows x64 · Linux x64</sub></td>
-      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.8">Download from GitHub Releases</a><br><sub>Verify with <code>SHA256SUMS.txt</code>. macOS: right-click → <strong>Open</strong>. Windows: <strong>More info → Run anyway</strong>. Bundles Electron and its runtime.</sub></td>
+      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.9">Download from GitHub Releases</a><br><sub>Verify with <code>SHA256SUMS.txt</code>. macOS: right-click → <strong>Open</strong>. Windows: <strong>More info → Run anyway</strong>. Bundles Electron and its runtime.</sub></td>
     </tr>
   </tbody>
 </table>
@@ -185,29 +185,29 @@ Runnable examples: [`examples/quickstart`](examples/quickstart/index.mjs) writes
 
 </details>
 
-**Release status.** v0.3.8 is the latest published release (tag `v0.3.8`, GitHub Release,
-eight npm packages at `latest`, and desktop installers). It adds lexical-first retrieval
-with RRF and failure-open reads, graph-aware one-hop recall with `asOf` and provenance, a
-MemoryArena adapter, and an internal model run through the official MemoryArena scoring
-path. That run is one paper / three subtasks, `scope: internal`, `official: false`, with
-SR/PS `0.0`. The 0.0 is **not** a Mebular memory-quality score or a memory benefit: no
-official judge was available, no baseline was implemented, and the full 20-paper /
-701-task / 4,850-subtask run was the 0.3.9 target; it is now deferred to 0.3.10/0.4.0.
-The benchmark harness and its evidence are maintained outside the product tree on the
-[`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
-branch.
+**Release status.** v0.3.9 is the latest published release
+([tag `v0.3.9`](https://github.com/Windsander/Mebular/releases/tag/v0.3.9), GitHub
+Release, eight npm packages at `latest`, and unsigned desktop installers). It is an
+internal retrieval and memory-material patch: `memory_query` graph expansion becomes
+post-fusion evidence that does not displace base hits, write-side lifecycle dedupe/NOOP,
+supersede and retire add a lifecycle-aware default read surface, entity filters become
+scope- and alias-aware, and repeated public writes become content-hash idempotent. The
+full MemoryArena benchmark, official judge and `bm25` / `none` baselines are **not in
+0.3.9**; the full 20-paper / 701-task / 4,850-subtask run is deferred to 0.3.10/0.4.0.
 
-**v0.3.9 is in release prep and is not yet published.** Its scope is a retrieval and
-memory-material patch: `memory_query` graph expansion becomes post-fusion evidence that
-does not displace base hits, write-side lifecycle dedupe/NOOP, supersede and retire add a
-lifecycle-aware default read surface, entity filters become scope- and alias-aware, and
-repeated public writes become content-hash idempotent. It is an internal, non-official
-retrieval release. The full MemoryArena benchmark, official judge and `bm25` / `none`
-baselines are **not in 0.3.9**. v0.3.7 remains the previous release with its Memory
-Intervention Policy and the documented **7/20** host matrix — not a 20/20 claim.
+v0.3.8, the previous release, added lexical-first retrieval with RRF and failure-open
+reads, graph-aware one-hop recall with `asOf` and provenance, a MemoryArena adapter, and
+an internal model run through the official MemoryArena scoring path. That run is one
+paper / three subtasks, `scope: internal`, `official: false`, with SR/PS `0.0`. The 0.0 is
+**not** a Mebular memory-quality score or a memory benefit: no official judge was
+available, and no baseline was implemented. The benchmark harness and its evidence are
+maintained outside the product tree on the
+[`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
+branch. v0.3.7 carries the Memory Intervention Policy and the documented **7/20** host
+matrix — not a 20/20 claim.
 
 <div align="center">
 
-v0.3.8 · released · MIT · © 2026 Sobert Li
+v0.3.9 · released · MIT · © 2026 Sobert Li
 
 </div>

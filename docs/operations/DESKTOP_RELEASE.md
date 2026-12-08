@@ -1,9 +1,12 @@
 # 桌面安装包发布
 
-面向 Mebular v0.3.9（release prep；最新已发布 v0.3.8）的桌面安装包构建、验收与后续
+面向 Mebular v0.3.9（已发布；桌面安装包仍为 unsigned）的桌面安装包构建、验收与后续
 签名计划。发布流程总览见 [`RELEASE.md`](RELEASE.md)。
 
-## 0. v0.3.9 范围（release prep）
+## 0. v0.3.9 范围（已发布）
+
+0.3.9 已于 2026-12-09 从 tag `v0.3.9` 发布；GitHub Release 资产包含下列 4 个未签名
+安装包、Hermes 插件 tarball 与 `SHA256SUMS.txt`。
 
 | 平台 | 目标 | 架构 | 产物 |
 | --- | --- | --- | --- |

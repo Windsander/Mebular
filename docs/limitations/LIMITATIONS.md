@@ -62,10 +62,10 @@ committed.
 
 ## v0.3.9 retrieval and lifecycle evidence
 
-- v0.3.9 is an internal retrieval/memory-material patch, **not** an official MemoryArena
-  release. There is no official judge, no `bm25` / `none` baseline, and no full 20-paper /
-  701-task / 4,850-subtask run. Do not cite the internal smoke fixture or the earlier
-  internal `0.0` as an official score or a memory benefit.
+- v0.3.9 is published (tag `v0.3.9`) as an internal retrieval/memory-material patch,
+  **not** an official MemoryArena release. There is no official judge, no `bm25` / `none`
+  baseline, and no full 20-paper / 701-task / 4,850-subtask run. Do not cite the internal
+  smoke fixture or the earlier internal `0.0` as an official score or a memory benefit.
 - The internal retrieval fixture has 72 synthetic records and 30 queries. It is a
   smoke/diagnostic baseline (`scope: internal`, `official: false`), not a quality hard
   gate; it does not establish statistical significance, and it does not show that graph
@@ -83,6 +83,8 @@ committed.
   semantics remain deferred.
 - There is no 10k-scale or 300-concurrent-client claim in 0.3.9. The manual lifecycle
   probe is single-process, single-writer evidence only.
+- The desktop installers published with 0.3.9 remain **unsigned**; notarization, Windows
+  Authenticode and auto-update are unchanged from 0.3.8.
 
 ## Mixed versions
 

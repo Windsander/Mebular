@@ -76,7 +76,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 
 ## Quality and release evidence
 
-- [v0.3.9 release record](quality/0.3.9-retrieval/0.3.9-release-readiness.md) — release-prep scope, internal retrieval evidence, non-official boundary and deferred items
+- [v0.3.9 release record](quality/0.3.9-retrieval/0.3.9-release-readiness.md) — published release facts, internal retrieval evidence, non-official boundary and deferred items
 - [0.3.8 MemoryArena benchmark](https://github.com/Windsander/Mebular/tree/bench/memoryarena/docs/quality/0.3.8-memoryarena) — maintained on the independent `bench/memoryarena` branch, not in the product tree
 - [Adapter provisioning verification](quality/adapter-provisioning/adapter-provisioning-verification.md) — real OpenCode v2.4.1 adapter E2E, DSH/Hermes boundaries and no-UI-diff evidence
 - [Intervention implementation verification](quality/0.4.0-intervention/0.4.0-verification.md) — real sidecar + real OpenCode plugin outcome E2E, privacy and Console evidence; W7 matrix at 6/20 (evidence files keep the historical 0.4.0 design name)

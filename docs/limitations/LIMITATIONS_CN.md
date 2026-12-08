@@ -55,9 +55,10 @@ Checkpoint 的 `recordIds`、`detailIds` 和 `state.references` 图 ID 会验证
 
 ## v0.3.9 检索与生命周期证据
 
-- v0.3.9 是内部检索/记忆物料补丁，**不是**官方 MemoryArena 发布。没有官方 judge、
-  没有 `bm25` / `none` baseline，也没有完整的 20 篇 / 701 tasks / 4,850 subtasks
-  运行。不要把内部 smoke fixture 或此前的内部 `0.0` 当作官方分数或记忆收益。
+- v0.3.9 已发布（tag `v0.3.9`），是内部检索/记忆物料补丁，**不是**官方 MemoryArena
+  发布。没有官方 judge、没有 `bm25` / `none` baseline，也没有完整的 20 篇 / 701 tasks /
+  4,850 subtasks 运行。不要把内部 smoke fixture 或此前的内部 `0.0` 当作官方分数或
+  记忆收益。
 - 内部检索 fixture 为 72 条合成记录 / 30 条查询，是 smoke/诊断基线
   （`scope: internal`、`official: false`），不是质量硬门禁；不构成统计显著性，也不
   证明 graph post-fusion 提升质量。
@@ -71,6 +72,8 @@ Checkpoint 的 `recordIds`、`detailIds` 和 `state.references` 图 ID 会验证
   与 P1b-2-3 provenance/source 语义仍延后。
 - 0.3.9 没有 10k 规模或 300 并发客户端的宣称；手动 lifecycle probe 只是单进程、
   单写者证据。
+- 随 0.3.9 发布的桌面安装包仍为 **unsigned**；公证、Windows Authenticode 与自动更新
+  与 0.3.8 相同。
 
 ## 混合版本
 

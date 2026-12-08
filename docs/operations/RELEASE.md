@@ -3,25 +3,29 @@
 面向 `@mebular/*` npm 包与三平台桌面安装包的发布操作手册。核心约束：**分支名即版本号
 （SSOT）**、**先构建安装包再发 npm**、**幂等发布**、**按 ref 串行**。
 
-当前**最新已发布版本**是 v0.3.8（tag `v0.3.8`）：八个 npm 包与版本源均为
-`0.3.8`，GitHub Release、安装包、Hermes 插件与 `SHA256SUMS.txt` 已发布。0.3.8 包含
-词法优先检索 / RRF / failure-open（P0）、带 `asOf` 与 provenance 的图感知一跳召回
-（P1）、MemoryArena adapter、内部模型 scope，以及一次走官方评分路径的有界运行。
+当前**最新已发布版本**是 v0.3.9（tag `v0.3.9`，commit `8eb03145`）：八个 npm 包与
+版本源均为 `0.3.9`，GitHub Release、未签名安装包、Hermes 插件与 `SHA256SUMS.txt`
+已发布。0.3.9 是检索/记忆物料补丁：`memory_query` 图扩展改为不挤占 base 命中的
+post-fusion 证据；写侧 lifecycle dedupe/NOOP、supersede、retire 形成 lifecycle 默认
+读面；实体过滤支持作用域与 alias；重复公共写入按 contentHash 幂等；新增 capability
+`/retire`。canonical entity resolution 仍由显式内部开关控制（默认关闭）。0.3.9 没有
+公共 MCP schema / wire 变化；完整 20 篇 / 701 tasks / 4,850 subtasks、官方 judge 与
+`bm25` / `none` baseline **不在 0.3.9**，推迟到 0.3.10/0.4.0。发布记录见
+[`0.3.9 release record`](../quality/0.3.9-retrieval/0.3.9-release-readiness.md)。
+
+**v0.3.9** 已于 2026-12-09 从 tag `v0.3.9` 发布，release workflow
+[`48119664988`](https://github.com/Windsander/Mebular/actions/runs/48119664988) 全绿；
+GitHub Release 包含 macOS DMG、Windows NSIS、Linux AppImage 与 deb、Hermes 插件和
+`SHA256SUMS.txt`。签名、公证与自动更新不在本次发布内。
+
+上一版本 **v0.3.8**（tag `v0.3.8`）于 2026-12-03 从 release workflow `47047656491`
+发布：词法优先检索 / RRF / failure-open（P0）、带 `asOf` 与 provenance 的图感知一跳
+召回（P1）、MemoryArena adapter、内部模型 scope，以及一次走官方评分路径的有界运行。
 该运行是 **internal**（`official: false`）的 1 篇 / 3 个 subtask；SR/PS `0.0`
-**不是** Mebular 记忆质量分数，没有 baseline，完整 20 篇 / 701 tasks / 4,850
-subtasks 曾是 0.3.9 目标，现已推迟到 0.3.10/0.4.0。MemoryArena 测评 harness 与证据
-维护在产品树之外：
+**不是** Mebular 记忆质量分数，没有 baseline。MemoryArena 测评 harness 与证据维护在
+产品树之外：
 [`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
 独立分支。
-
-**v0.3.9 处于 release prep，尚未发布。** 它的范围是检索/记忆物料补丁，不是完整
-MemoryArena 发布：`memory_query` 图扩展改为不挤占 base 命中的 post-fusion 证据；
-写侧 lifecycle dedupe/NOOP、supersede、retire 形成 lifecycle 默认读面；实体过滤支持
-作用域与 alias；重复公共写入按 contentHash 幂等；新增 capability `/retire`。
-canonical entity resolution 仍由显式内部开关控制（默认关闭）。0.3.9 没有公共 MCP
-schema / wire 变化；完整 20 篇 / 701 tasks / 4,850 subtasks、官方 judge 与
-`bm25` / `none` baseline **不在 0.3.9**。发布记录见
-[`0.3.9 release record`](../quality/0.3.9-retrieval/0.3.9-release-readiness.md)。
 
 更早的发布版本线 v0.3.7（tag `v0.3.7`）。manifest、
 lock 与版本源均为 `0.3.7`，包含原 0.4.0 设计的完整实现。真实 API provider 校验**延后**；
@@ -57,7 +61,7 @@ bump，八个 npm 包同版本，并由发布 gate 校验；不存在只发布 D
 
 > 下文的多数命令示例保留 v0.3.5 作为上一版已完成示例；插件独立验证命令已更新为
 > `0.3.9`。执行新的 release 时，把版本号统一替换为当前要发布的版本（当前最新已发布为
-> `0.3.8`；`0.3.9` 处于 release prep）。示例中的 tag/分支/资产名不都是当前发布状态。
+> `0.3.9`）。示例中的 tag/分支/资产名不都是当前发布状态。
 
 v0.3.0 新增独立的 `@mebular/memory-runtime` sidecar 包。它和 MCP daemon 是两个进程：
 MCP 提供 29 个公共工具与内部 capability API，sidecar 只在沉浸式模式由 MCP 或用户启动，

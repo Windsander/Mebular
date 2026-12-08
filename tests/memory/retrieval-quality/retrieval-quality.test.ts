@@ -17,8 +17,9 @@ import {
   runRetrievalQualityHarness,
   validateLegacyRegressionFixture,
   validateRetrievalFixture,
+  type RetrievalHarnessContext,
 } from './harness.js';
-import { createCommittedBaselineSummary } from './summary.js';
+import { createCommittedBaselineSummary, stableQueryResult } from './summary.js';
 
 const TEST_TIMEOUT_MS = 120_000;
 const SUMMARY_PATH = 'tests/memory/retrieval-quality/baseline-summary.json';
@@ -30,9 +31,10 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
-async function withMemoryService<T>(run: (service: MemoryService) => Promise<T>): Promise<T> {
+async function withMemoryService<T>(run: (context: RetrievalHarnessContext) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'mebular-retrieval-quality-'));
   temporaryDirectories.push(dir);
+  jest.restoreAllMocks();
   jest.spyOn(Date, 'now').mockReturnValue(FIXED_AS_OF);
   const master = await new IdentityManager().generateUserMasterKey();
   const app = new Mebular({
@@ -43,7 +45,7 @@ async function withMemoryService<T>(run: (service: MemoryService) => Promise<T>)
   });
   try {
     await app.initialize();
-    return await run(new MemoryService(app));
+    return await run({ app, service: new MemoryService(app) });
   } finally {
     await app.shutdown();
   }
@@ -99,45 +101,49 @@ describe('0.3.9 retrieval quality v2', () => {
     expect(evaluateEvidenceAtK(q018.evidence, ['mem.h01.no-night-diving'], 3).sufficient).toBe(true);
   });
 
-  it('生成主 v2 确定性 raw baseline；仅显式开关写提交版摘要', async () => {
-    await withMemoryService(async (service) => {
-      const report = await runRetrievalQualityHarness(service, { fixtureCommit: fixtureCommit() });
-      await writeJson(
-        process.env.RETRIEVAL_QUALITY_OUTPUT
-          ?? 'tests/memory/retrieval-quality/__results__/baseline.json',
-        report,
-      );
+  it('独立加载结果可重放；仅显式开关写提交版摘要', async () => {
+    const runMain = (): Promise<Awaited<ReturnType<typeof runRetrievalQualityHarness>>> => (
+      withMemoryService((context) => runRetrievalQualityHarness(context, { fixtureCommit: fixtureCommit() }))
+    );
+    const report = await runMain();
+    const replay = await runMain();
+    expect(replay.summary).toEqual(report.summary);
+    expect(replay.queries.map(stableQueryResult)).toEqual(report.queries.map(stableQueryResult));
 
-      if (process.env.RETRIEVAL_QUALITY_GENERATE_SUMMARY === '1') {
-        const commit = fixtureCommit();
-        if (!/^[0-9a-f]{40}$/.test(commit)) {
-          throw new Error('Explicit summary generation requires RETRIEVAL_QUALITY_FIXTURE_COMMIT=<full commit>');
-        }
-        const summary = createCommittedBaselineSummary(report, {
-          fixtureSha256: await sha256('tests/memory/retrieval-quality/fixture.ts'),
-          harnessSha256: await sha256('tests/memory/retrieval-quality/harness.ts'),
-        });
-        await writeJson(SUMMARY_PATH, summary);
-        console.log(`[retrieval-quality] explicitly generated: ${resolve(SUMMARY_PATH)}`);
+    await writeJson(
+      process.env.RETRIEVAL_QUALITY_OUTPUT
+        ?? 'tests/memory/retrieval-quality/__results__/baseline.json',
+      report,
+    );
+    if (process.env.RETRIEVAL_QUALITY_GENERATE_SUMMARY === '1') {
+      const commit = fixtureCommit();
+      if (!/^[0-9a-f]{40}$/.test(commit)) {
+        throw new Error('Explicit summary generation requires RETRIEVAL_QUALITY_FIXTURE_COMMIT=<full commit>');
       }
+      const summary = createCommittedBaselineSummary(report, {
+        fixtureSha256: await sha256('tests/memory/retrieval-quality/fixture.ts'),
+        harnessSha256: await sha256('tests/memory/retrieval-quality/harness.ts'),
+      });
+      await writeJson(SUMMARY_PATH, summary);
+      console.log(`[retrieval-quality] explicitly generated: ${resolve(SUMMARY_PATH)}`);
+    }
 
-      console.log(`[retrieval-quality] v2 summary: ${JSON.stringify(report.summary)}`);
-      console.log(`[retrieval-quality] v2 dev: ${JSON.stringify(report.bySplit.dev)}`);
-      console.log(`[retrieval-quality] v2 new holdout: ${JSON.stringify(report.bySplit.holdout)}`);
-      expect(report.config.recordCount).toBe(72);
-      expect(report.config.queryCount).toBe(30);
-      expect(report.bySplit.dev?.queryCount).toBe(15);
-      expect(report.bySplit.holdout?.queryCount).toBe(15);
-      expect(report.queries.every((query) => query.deterministicRepeat)).toBe(true);
-      expect(report.queries.every((query) => typeof query.namespaceIsolationViolation === 'boolean')).toBe(true);
-      expect(report.summary.namespaceIsolationViolationQueryCount).toBe(0);
-      expect(report.summary.namespaceIsolationViolatingFixtureIds).toEqual([]);
-    });
+    console.log(`[retrieval-quality] v2 summary: ${JSON.stringify(report.summary)}`);
+    console.log(`[retrieval-quality] v2 dev: ${JSON.stringify(report.bySplit.dev)}`);
+    console.log(`[retrieval-quality] v2 new holdout: ${JSON.stringify(report.bySplit.holdout)}`);
+    expect(report.config.recordCount).toBe(72);
+    expect(report.config.queryCount).toBe(30);
+    expect(report.bySplit.dev?.queryCount).toBe(15);
+    expect(report.bySplit.holdout?.queryCount).toBe(15);
+    expect(report.queries.every((query) => query.deterministicRepeat)).toBe(true);
+    expect(report.queries.every((query) => typeof query.namespaceIsolationViolation === 'boolean')).toBe(true);
+    expect(report.summary.namespaceIsolationViolationQueryCount).toBe(0);
+    expect(report.summary.namespaceIsolationViolatingFixtureIds).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
   it('v1 原 holdout 只运行 legacy regression，不写主摘要', async () => {
-    await withMemoryService(async (service) => {
-      const report = await runLegacyRegressionHarness(service, { fixtureCommit: fixtureCommit() });
+    await withMemoryService(async (context) => {
+      const report = await runLegacyRegressionHarness(context, { fixtureCommit: fixtureCommit() });
       await writeJson(
         process.env.RETRIEVAL_QUALITY_LEGACY_OUTPUT
           ?? 'tests/memory/retrieval-quality/__results__/legacy-regression.json',

@@ -1,7 +1,10 @@
 // Evidence-aware deterministic retrieval evaluator v2。
 // Hit/MRR 评价相关证据；SufficientEvidence 独立评价证据是否充分，不使用 micro Recall 混算。
 
+import type { Mebular } from '../../../src/mebular.js';
 import type { MemoryService, StructuredMemoryRecord } from '../../../src/memory/MemoryService.js';
+import { applyRemoteEvent } from '../../../src/sync/apply.js';
+import type { Edge, Event, Node } from '../../../src/types/index.js';
 import {
   BASE_COMMIT,
   EXPECTED_CATEGORY_COUNTS,
@@ -14,7 +17,6 @@ import {
   NAMESPACES,
   QUERY_LIMIT,
   RETRIEVAL_QUERIES,
-  type EvaluationSplit,
   type FixtureMemoryRecord,
   type FixturePartition,
   type QueryCategory,
@@ -30,6 +32,11 @@ import {
 } from './legacy.js';
 
 export type FixtureSet = 'main' | 'legacy';
+
+export interface RetrievalHarnessContext {
+  app: Mebular;
+  service: MemoryService;
+}
 
 interface FixtureBundle {
   records: readonly FixtureMemoryRecord[];
@@ -173,6 +180,8 @@ export interface RetrievalQualityReport {
     offset: 0;
     defaultAsOf: number;
     retrievalApi: 'MemoryService.query';
+    fixtureLoader: 'appendRemote+applyRemoteEvent';
+    physicalIds: 'deterministic-load-order';
     vectorIndex: 'not-configured';
     deterministicRepeat: true;
   };
@@ -408,30 +417,116 @@ export function validateLegacyRegressionFixture(): void {
   validateBundle(LEGACY_BUNDLE, 'legacy');
 }
 
-async function loadFixtureSet(service: MemoryService, set: FixtureSet): Promise<FixtureIdMap> {
+const FIXTURE_AUTHOR = 'device-retrieval-quality';
+const OPEN_VALID_TO = 9999999999999;
+
+async function applyFixtureEvent(app: Mebular, event: Event): Promise<void> {
+  const appended = await app.eventLog.appendRemote(event);
+  const applied = await applyRemoteEvent(app.storage, event);
+  if (appended !== 'applied' || applied.status !== 'applied') {
+    throw new Error(`Fixture event was not applied exactly once: ${event.id} (${appended}/${applied.status})`);
+  }
+}
+
+/**
+ * 用真实远端事件应用路径加载固定结构化物料，而非评价 writeRecords。
+ * 通用物理 ID 只按加载顺序生成，不包含 fixture/gold ID；这样 graph edge/ULID tie-break
+ * 在独立进程中也可重放。split/group/evidence 始终不进入节点、边或事件。
+ */
+async function loadFixtureSet(app: Mebular, set: FixtureSet): Promise<FixtureIdMap> {
   const bundle = bundleOf(set);
   validateBundle(bundle, set);
   const fixtureToNode = new Map<string, string>();
   const nodeToFixture = new Map<string, string>();
   const recordByFixtureId = new Map(bundle.records.map((item) => [item.id, item]));
 
+  for (const [index, fixture] of bundle.records.entries()) {
+    const sequence = index + 1;
+    const nodeId = `baseline-node-${String(sequence).padStart(4, '0')}`;
+    const vectorClock = { [FIXTURE_AUTHOR]: sequence };
+    const timestamp = FIXED_AS_OF + sequence;
+    const nodeType: Node['type'] = fixture.kind === 'preference'
+      ? 'fact'
+      : fixture.kind === 'observation'
+        ? 'episode'
+        : fixture.kind;
+    const content = fixture.kind === 'observation'
+      ? { ...fixture.content, episodeType: 'observation' }
+      : { ...fixture.content };
+    const node: Node = {
+      id: nodeId,
+      type: nodeType,
+      content,
+      labels: [...(fixture.labels ?? [])],
+      createdBy: FIXTURE_AUTHOR,
+      signature: '',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      validFrom: fixture.validFrom ?? timestamp,
+      validTo: fixture.validTo ?? OPEN_VALID_TO,
+      tags: unique([
+        ...(fixture.tags ?? []),
+        ...(fixture.kind === 'preference' ? ['preference'] : []),
+      ]),
+      namespace: fixture.namespace ?? NAMESPACES[fixture.split],
+      ...(fixture.metadata !== undefined ? { metadata: { ...fixture.metadata } } : {}),
+      clocks: { ...vectorClock },
+      vectorClock: { ...vectorClock },
+    };
+    const event: Event = {
+      id: `baseline-event-node-${String(sequence).padStart(4, '0')}`,
+      type: 'node_created',
+      data: { node },
+      timestamp,
+      vectorClock,
+      author: FIXTURE_AUTHOR,
+      signature: '',
+      namespace: node.namespace,
+    };
+    await applyFixtureEvent(app, event);
+    fixtureToNode.set(fixture.id, nodeId);
+    nodeToFixture.set(nodeId, fixture.id);
+  }
+
+  let edgeSequence = 0;
   for (const fixture of bundle.records) {
-    const { id: _id, split: _split, group: _group, relatedFixtureIds, ...normalRecord } = fixture;
-    const relatedTo = (relatedFixtureIds ?? []).map((id) => {
-      const nodeId = fixtureToNode.get(id);
-      if (!nodeId) throw new Error(`Relation must refer to an earlier record: ${fixture.id} -> ${id}`);
-      return nodeId;
-    });
-    const [stored] = await service.writeRecords([{
-      ...normalRecord,
-      ...(relatedTo.length > 0 ? { relatedTo } : {}),
-    }]);
-    if (!stored) throw new Error(`No stored node returned for ${fixture.id}`);
-    if (stored.skippedRelatedTo.length > 0) {
-      throw new Error(`Skipped fixture relations for ${fixture.id}: ${stored.skippedRelatedTo.join(', ')}`);
+    const source = fixtureToNode.get(fixture.id)!;
+    for (const targetFixtureId of fixture.relatedFixtureIds ?? []) {
+      const target = fixtureToNode.get(targetFixtureId);
+      if (!target) throw new Error(`Unknown fixture relation: ${fixture.id} -> ${targetFixtureId}`);
+      edgeSequence += 1;
+      const sequence = bundle.records.length + edgeSequence;
+      const vectorClock = { [FIXTURE_AUTHOR]: sequence };
+      const timestamp = FIXED_AS_OF + sequence;
+      const edge: Edge = {
+        id: `baseline-edge-${String(edgeSequence).padStart(4, '0')}`,
+        type: 'edge',
+        source,
+        target,
+        relation: 'related_to',
+        createdBy: FIXTURE_AUTHOR,
+        signature: '',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        labels: [],
+        validFrom: timestamp,
+        validTo: OPEN_VALID_TO,
+        namespace: fixture.namespace ?? NAMESPACES[fixture.split],
+        clocks: { ...vectorClock },
+        vectorClock: { ...vectorClock },
+      };
+      const event: Event = {
+        id: `baseline-event-edge-${String(edgeSequence).padStart(4, '0')}`,
+        type: 'edge_created',
+        data: { edge },
+        timestamp,
+        vectorClock,
+        author: FIXTURE_AUTHOR,
+        signature: '',
+        namespace: edge.namespace,
+      };
+      await applyFixtureEvent(app, event);
     }
-    fixtureToNode.set(fixture.id, stored.id);
-    nodeToFixture.set(stored.id, fixture.id);
   }
   return { fixtureToNode, nodeToFixture, recordByFixtureId };
 }
@@ -567,12 +662,13 @@ function evaluateRow(
 }
 
 async function runFixtureSet(
-  service: MemoryService,
+  context: RetrievalHarnessContext,
   set: FixtureSet,
   options: { fixtureCommit?: string },
 ): Promise<RetrievalQualityReport> {
+  const { app, service } = context;
   const bundle = bundleOf(set);
-  const maps = await loadFixtureSet(service, set);
+  const maps = await loadFixtureSet(app, set);
   const rows: QueryMetricRow[] = [];
 
   for (const item of bundle.queries) {
@@ -620,6 +716,8 @@ async function runFixtureSet(
       offset: 0,
       defaultAsOf: FIXED_AS_OF,
       retrievalApi: 'MemoryService.query',
+      fixtureLoader: 'appendRemote+applyRemoteEvent',
+      physicalIds: 'deterministic-load-order',
       vectorIndex: 'not-configured',
       deterministicRepeat: true,
     },
@@ -647,18 +745,15 @@ async function runFixtureSet(
 }
 
 export async function runRetrievalQualityHarness(
-  service: MemoryService,
+  context: RetrievalHarnessContext,
   options: { fixtureCommit?: string } = {},
 ): Promise<RetrievalQualityReport> {
-  return runFixtureSet(service, 'main', options);
+  return runFixtureSet(context, 'main', options);
 }
 
 export async function runLegacyRegressionHarness(
-  service: MemoryService,
+  context: RetrievalHarnessContext,
   options: { fixtureCommit?: string } = {},
 ): Promise<RetrievalQualityReport> {
-  return runFixtureSet(service, 'legacy', options);
+  return runFixtureSet(context, 'legacy', options);
 }
-
-/** 供语义单元测试使用：主 split 类型仍只含 dev/holdout。 */
-export type MainEvaluationSplit = EvaluationSplit;

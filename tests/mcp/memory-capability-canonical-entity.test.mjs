@@ -1,4 +1,4 @@
-// P1a-3a：capability canonical entity resolver（显式内部 gate）与 exact-first 顺序语义。
+// P1a-3a/b：capability canonical entity resolver、exact-first 与 per-domain lookup+create queue。
 // 使用真实 Mebular + MemoryService；不启动 sidecar、网络同步或模型。
 import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -25,6 +25,16 @@ function unique(label) {
   return `${label}-${sequence}`;
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 function entityItem({
   name,
   domain = 'default',
@@ -47,7 +57,7 @@ function entityItem({
   };
 }
 
-async function callWriteResponse(currentHandler, capabilityToken, items, actor = agent) {
+async function callWriteResponse(currentHandler, capabilityToken, items, actor = agent, extra = {}) {
   const req = {
     method: 'POST',
     headers: {
@@ -73,13 +83,13 @@ async function callWriteResponse(currentHandler, capabilityToken, items, actor =
     req,
     res,
     url: new URL('http://127.0.0.1:7331/internal/memory/v1/write'),
-    body: Buffer.from(JSON.stringify({ actor, items })),
+    body: Buffer.from(JSON.stringify({ actor, ...extra, items })),
   });
   return { status: res.statusCode, body: res.body };
 }
 
-async function callWrite(currentHandler, capabilityToken, items, actor = agent) {
-  const response = await callWriteResponse(currentHandler, capabilityToken, items, actor);
+async function callWrite(currentHandler, capabilityToken, items, actor = agent, extra = {}) {
+  const response = await callWriteResponse(currentHandler, capabilityToken, items, actor, extra);
   expect(response.status).toBe(200);
   expect(response.body?.ok).toBe(true);
   return response.body.data;
@@ -103,6 +113,22 @@ async function seedEntity(item) {
 async function entitiesIn(domain) {
   return (await app.storage.listNodes({ namespace: domain }))
     .filter((node) => node.type === 'entity' && !node.deletedAt);
+}
+
+/** 在第二个请求初始全图 exact 快照完成后发信号；快照本身仍早于首个 create。 */
+function observeSecondInitialDedupeScan() {
+  const secondScan = deferred();
+  const originalListNodes = app.storage.listNodes.bind(app.storage);
+  let fullScans = 0;
+  const spy = jest.spyOn(app.storage, 'listNodes').mockImplementation(async (filter) => {
+    const nodes = await originalListNodes(filter);
+    if (filter === undefined) {
+      fullScans += 1;
+      if (fullScans === 2) secondScan.resolve();
+    }
+    return nodes;
+  });
+  return { spy, secondScan: secondScan.promise };
 }
 
 beforeAll(async () => {
@@ -341,13 +367,18 @@ describe('capability canonical entity（gate=1）', () => {
       content: { ...firstIncoming.content, description: 'same request-local client, different hash' },
     };
     const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite');
+    const listNodes = jest.spyOn(app.storage, 'listNodes');
     try {
       const result = await write([firstIncoming, secondIncoming, thirdIncoming]);
       expect(result).toMatchObject({ created: 0, duplicates: 3, failed: 0 });
       expect(result.results.map((entry) => entry.id)).toEqual([id, id, id]);
       expect(resolver).toHaveBeenCalledTimes(1);
+      // 三项共一次持锁批次；resolver 的 {type, namespace} 读取不计入 fresh exact。
+      expect(listNodes.mock.calls.filter(([filter]) =>
+        filter?.namespace === domain && filter?.type === undefined)).toHaveLength(1);
       expect(await entitiesIn(domain)).toHaveLength(1);
     } finally {
+      listNodes.mockRestore();
       resolver.mockRestore();
     }
   });
@@ -515,6 +546,399 @@ describe('capability canonical entity（gate=1）', () => {
   });
 });
 
+describe('P1a-3b per-domain canonical queue（gate=1）', () => {
+  it('同 domain 并发不同 requestId/contentHash、同 canonical key：1 created + 1 duplicate 同 ID', async () => {
+    const domain = unique('canonical-queue-same-domain');
+    const firstItem = entityItem({ domain, name: 'Queue Same Entity', description: 'first hash' });
+    const secondItem = entityItem({
+      domain,
+      name: '  ＱＵＥＵＥ   SAME   ENTITY ',
+      description: 'second hash',
+    });
+    const resolverGate = deferred();
+    const resolverEntered = deferred();
+    const originalResolve = service.resolveCanonicalEntityForWrite.bind(service);
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite').mockImplementation(async (input) => {
+      if (input.namespace !== domain) return originalResolve(input);
+      resolverEntered.resolve();
+      await resolverGate.promise;
+      return originalResolve(input);
+    });
+    const { spy: listNodes, secondScan } = observeSecondInitialDedupeScan();
+    let firstPending;
+    let secondPending;
+    try {
+      firstPending = callWrite(handler, token, [firstItem], agent, { requestId: unique('queue-first-request') });
+      await resolverEntered.promise;
+      secondPending = callWrite(handler, token, [secondItem], agent, { requestId: unique('queue-second-request') });
+      await secondScan;
+      // 第二请求已有 stale miss，但在首个 resolver 释放前不得进入 resolver。
+      expect(resolver).toHaveBeenCalledTimes(1);
+      resolverGate.resolve();
+      const [first, second] = await Promise.all([firstPending, secondPending]);
+      expect(first).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
+      expect(second).toMatchObject({ created: 0, duplicates: 1, failed: 0 });
+      expect(first.results[0].status).toBe('created');
+      expect(second.results[0]).toMatchObject({
+        status: 'duplicate', duplicate: true, id: first.results[0].id,
+      });
+      expect(resolver).toHaveBeenCalledTimes(2);
+      expect(await entitiesIn(domain)).toHaveLength(1);
+    } finally {
+      resolverGate.resolve();
+      await Promise.allSettled([firstPending, secondPending].filter(Boolean));
+      listNodes.mockRestore();
+      resolver.mockRestore();
+    }
+  });
+
+  it('第二个请求在锁内重建 fresh exact，复用首个 create，不能复用 stale miss 或再进 resolver', async () => {
+    const domain = unique('canonical-queue-fresh-exact');
+    const item = entityItem({ domain, name: 'Fresh Exact Entity' });
+    const resolverGate = deferred();
+    const resolverEntered = deferred();
+    const originalResolve = service.resolveCanonicalEntityForWrite.bind(service);
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite').mockImplementation(async (input) => {
+      if (input.namespace !== domain) return originalResolve(input);
+      resolverEntered.resolve();
+      await resolverGate.promise;
+      return originalResolve(input);
+    });
+    const { spy: listNodes, secondScan } = observeSecondInitialDedupeScan();
+    let firstPending;
+    let secondPending;
+    try {
+      firstPending = callWrite(handler, token, [item], agent, { requestId: unique('fresh-first-request') });
+      await resolverEntered.promise;
+      // 完全相同的 clientItemId/contentHash，但使用另一个 requestId 避开幂等单飞。
+      secondPending = callWrite(handler, token, [item], agent, { requestId: unique('fresh-second-request') });
+      await secondScan;
+      expect(resolver).toHaveBeenCalledTimes(1);
+      resolverGate.resolve();
+      const [first, second] = await Promise.all([firstPending, secondPending]);
+      expect(first.results[0].status).toBe('created');
+      expect(second.results[0]).toMatchObject({ status: 'duplicate', id: first.results[0].id });
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(await entitiesIn(domain)).toHaveLength(1);
+    } finally {
+      resolverGate.resolve();
+      await Promise.allSettled([firstPending, secondPending].filter(Boolean));
+      listNodes.mockRestore();
+      resolver.mockRestore();
+    }
+  });
+
+  it('不同 domain 不互相串行；同 domain 非 entity 也不进入 canonical queue', async () => {
+    const domainA = unique('canonical-queue-domain-a');
+    const domainB = unique('canonical-queue-domain-b');
+    const resolverGate = deferred();
+    const resolverEntered = deferred();
+    const originalResolve = service.resolveCanonicalEntityForWrite.bind(service);
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite').mockImplementation(async (input) => {
+      if (input.namespace === domainA) {
+        resolverEntered.resolve();
+        await resolverGate.promise;
+      }
+      return originalResolve(input);
+    });
+    let firstPending;
+    try {
+      firstPending = callWrite(handler, token, [entityItem({ domain: domainA, name: 'Blocked A' })], agent, {
+        requestId: unique('domain-a-request'),
+      });
+      await resolverEntered.promise;
+      const otherDomain = await callWrite(handler, token, [entityItem({ domain: domainB, name: 'Independent B' })], agent, {
+        requestId: unique('domain-b-request'),
+      });
+      expect(otherDomain).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
+
+      const sameDomainFact = await write([{
+        clientItemId: unique('queue-bypass-fact'),
+        domain: domainA,
+        kind: 'fact',
+        content: { subject: 'queue', predicate: 'bypass', object: 'non-entity' },
+        provenance: { source: 'runtime', extractor: 'host' },
+      }]);
+      expect(sameDomainFact).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
+      expect(resolver).toHaveBeenCalledTimes(2);
+
+      resolverGate.resolve();
+      const first = await firstPending;
+      expect(first.results[0].status).toBe('created');
+      expect(await entitiesIn(domainA)).toHaveLength(1);
+      expect(await entitiesIn(domainB)).toHaveLength(1);
+    } finally {
+      resolverGate.resolve();
+      if (firstPending) await firstPending.catch(() => undefined);
+      resolver.mockRestore();
+    }
+  });
+
+  it('多 domain batch 按原 index 顺序获取单锁，响应顺序/计数不变且每次持锁只扫一次 fresh exact', async () => {
+    const domainA = unique('canonical-queue-batch-a');
+    const domainB = unique('canonical-queue-batch-b');
+    const firstA = entityItem({ domain: domainA, name: 'Batch Entity A', description: 'created hash' });
+    const itemB = entityItem({ domain: domainB, name: 'Batch Entity B' });
+    const duplicateA = entityItem({ domain: domainA, name: 'Batch Entity A', description: 'canonical NOOP hash' });
+    const resolutionOrder = [];
+    const originalResolve = service.resolveCanonicalEntityForWrite.bind(service);
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite').mockImplementation(async (input) => {
+      if (input.namespace === domainA || input.namespace === domainB) resolutionOrder.push(input.namespace);
+      return originalResolve(input);
+    });
+    const listNodes = jest.spyOn(app.storage, 'listNodes');
+    try {
+      const result = await write([firstA, itemB, duplicateA]);
+      expect(result).toMatchObject({ created: 2, duplicates: 1, failed: 0, partial: false });
+      expect(result.results.map((entry) => entry.status)).toEqual(['created', 'created', 'duplicate']);
+      expect(result.results.map((entry) => entry.clientItemId)).toEqual([
+        firstA.clientItemId,
+        itemB.clientItemId,
+        duplicateA.clientItemId,
+      ]);
+      expect(result.results[2].id).toBe(result.results[0].id);
+      expect(result.results[1].id).not.toBe(result.results[0].id);
+      expect(resolutionOrder).toEqual([domainA, domainB, domainA]);
+      // A 的两个非连续批次各一次，B 一次；不是每 item 全图扫描。
+      for (const [domain, expected] of [[domainA, 2], [domainB, 1]]) {
+        expect(listNodes.mock.calls.filter(([filter]) =>
+          filter?.namespace === domain && filter?.type === undefined)).toHaveLength(expected);
+      }
+      expect(await entitiesIn(domainA)).toHaveLength(1);
+      expect(await entitiesIn(domainB)).toHaveLength(1);
+    } finally {
+      listNodes.mockRestore();
+      resolver.mockRestore();
+    }
+  });
+
+  it('queue 前项 resolver 失败后，后续同 domain writer 继续并创建', async () => {
+    const domain = unique('canonical-queue-tail-recovery');
+    const firstItem = entityItem({ domain, name: 'Tail Recovery Entity', description: 'fails' });
+    const secondItem = entityItem({ domain, name: 'Tail Recovery Entity', description: 'continues' });
+    const resolverGate = deferred();
+    const resolverEntered = deferred();
+    const originalResolve = service.resolveCanonicalEntityForWrite.bind(service);
+    let domainCalls = 0;
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite').mockImplementation(async (input) => {
+      if (input.namespace !== domain) return originalResolve(input);
+      domainCalls += 1;
+      if (domainCalls === 1) {
+        resolverEntered.resolve();
+        await resolverGate.promise;
+        throw new Error('synthetic first queue failure');
+      }
+      return originalResolve(input);
+    });
+    const { spy: listNodes, secondScan } = observeSecondInitialDedupeScan();
+    let firstPending;
+    let secondPending;
+    try {
+      firstPending = callWrite(handler, token, [firstItem], agent, { requestId: unique('tail-first-request') });
+      await resolverEntered.promise;
+      secondPending = callWrite(handler, token, [secondItem], agent, { requestId: unique('tail-second-request') });
+      await secondScan;
+      resolverGate.resolve();
+      const [first, second] = await Promise.all([firstPending, secondPending]);
+      expect(first).toMatchObject({ created: 0, duplicates: 0, failed: 1, partial: true });
+      expect(first.results[0]).toMatchObject({ code: 'entity_resolution_unavailable', retryable: true });
+      expect(second).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
+      expect(resolver).toHaveBeenCalledTimes(2);
+      expect(await entitiesIn(domain)).toHaveLength(1);
+    } finally {
+      resolverGate.resolve();
+      await Promise.allSettled([firstPending, secondPending].filter(Boolean));
+      listNodes.mockRestore();
+      resolver.mockRestore();
+    }
+  });
+
+  it('close/drain 期间等锁 writer 返回 mode_mismatch，resolver 后不再 create，零新增', async () => {
+    const domain = unique('canonical-queue-close');
+    const firstItem = entityItem({ domain, name: 'Queued Close Entity', description: 'active' });
+    const secondItem = entityItem({ domain, name: 'Queued Close Entity', description: 'queued' });
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const resolverGate = deferred();
+    const resolverEntered = deferred();
+    const originalResolve = service.resolveCanonicalEntityForWrite.bind(service);
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite').mockImplementation(async (input) => {
+      if (input.namespace !== domain) return originalResolve(input);
+      resolverEntered.resolve();
+      await resolverGate.promise;
+      return originalResolve(input);
+    });
+    const { spy: listNodes, secondScan } = observeSecondInitialDedupeScan();
+    const lifecycleHome = await mkdtemp(join(tmpdir(), 'memory-capability-queue-close-'));
+    const lifecycleHandler = createMemoryCapabilityHandler({
+      home: lifecycleHome,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: { [CANONICAL_FLAG]: '1' },
+    });
+    let firstPending;
+    let secondPending;
+    let closing;
+    try {
+      await lifecycleHandler.prepare();
+      const lifecycleToken = (await readCapabilityToken({ home: lifecycleHome, env: {} }))?.token;
+      firstPending = callWriteResponse(lifecycleHandler, lifecycleToken, [firstItem], agent, {
+        requestId: unique('close-active-request'),
+      });
+      await resolverEntered.promise;
+      secondPending = callWriteResponse(lifecycleHandler, lifecycleToken, [secondItem], agent, {
+        requestId: unique('close-queued-request'),
+      });
+      await secondScan;
+      expect(resolver).toHaveBeenCalledTimes(1);
+      closing = lifecycleHandler.close({ timeoutMs: 2000 });
+      resolverGate.resolve();
+      const [active, queued] = await Promise.all([firstPending, secondPending]);
+      expect(active.status).toBe(409);
+      expect(active.body?.error).toMatchObject({
+        code: 'mode_mismatch',
+        details: { operation: 'write.entity_resolution.settled' },
+      });
+      expect(queued.status).toBe(409);
+      expect(queued.body?.error).toMatchObject({
+        code: 'mode_mismatch',
+        details: { operation: 'write.entity_resolution.queued' },
+      });
+      expect((await closing).clean).toBe(true);
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(await entitiesIn(domain)).toHaveLength(0);
+      expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+    } finally {
+      resolverGate.resolve();
+      await Promise.allSettled([firstPending, secondPending].filter(Boolean));
+      if (closing) await closing.catch(() => undefined);
+      listNodes.mockRestore();
+      resolver.mockRestore();
+      await lifecycleHandler.dispose();
+      await rm(lifecycleHome, { recursive: true, force: true });
+    }
+  });
+
+  it('fresh exact 读取失败与 close/drain 重叠：409 mode_mismatch、零新增、close 不 clean', async () => {
+    const domain = unique('canonical-queue-exact-read-close');
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const edgeCount = (await app.graph.listEdges()).length;
+    const vectorCount = vectorIndexCalls.length;
+    const freshExactEntered = deferred();
+    const releaseFreshExact = deferred();
+    const originalListNodes = app.storage.listNodes.bind(app.storage);
+    let freshExactIntercepted = false;
+    const listNodes = jest.spyOn(app.storage, 'listNodes').mockImplementation(async (filter) => {
+      if (!freshExactIntercepted && filter?.namespace === domain && filter?.type === undefined) {
+        freshExactIntercepted = true;
+        // 卡住锁内 fresh exact 读取，让 close/drain 先推进 generation，再让读取失败。
+        freshExactEntered.resolve();
+        await releaseFreshExact.promise;
+        throw new Error('synthetic fresh exact read failure during close');
+      }
+      return originalListNodes(filter);
+    });
+    const lifecycleHome = await mkdtemp(join(tmpdir(), 'memory-capability-exact-read-close-'));
+    const lifecycleHandler = createMemoryCapabilityHandler({
+      home: lifecycleHome,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: { [CANONICAL_FLAG]: '1' },
+    });
+    let pending;
+    let closing;
+    try {
+      await lifecycleHandler.prepare();
+      const lifecycleToken = (await readCapabilityToken({ home: lifecycleHome, env: {} }))?.token;
+      pending = callWriteResponse(lifecycleHandler, lifecycleToken, [entityItem({
+        domain,
+        name: 'Fresh Exact Read Failure During Close',
+      })], agent, { requestId: unique('exact-read-close-request') });
+      await freshExactEntered.promise;
+      // drain 在读取仍挂起时超时；close 不得报告 clean。
+      closing = lifecycleHandler.close({ timeoutMs: 20 });
+      const closeResult = await closing;
+      expect(closeResult.clean).toBe(false);
+      expect(closeResult.active).toBeGreaterThan(0);
+      releaseFreshExact.resolve();
+      const response = await pending;
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        ok: false,
+        error: {
+          code: 'mode_mismatch',
+          retryable: false,
+          details: { operation: 'write.entity_resolution.exact' },
+        },
+      });
+      expect(response.body.error.code).not.toBe('entity_resolution_unavailable');
+      expect(await entitiesIn(domain)).toHaveLength(0);
+      expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+      expect((await app.graph.listEdges())).toHaveLength(edgeCount);
+      expect(vectorIndexCalls).toHaveLength(vectorCount);
+    } finally {
+      releaseFreshExact.resolve();
+      if (pending) await pending.catch(() => undefined);
+      if (closing) await closing.catch(() => undefined);
+      listNodes.mockRestore();
+      await lifecycleHandler.dispose();
+      await rm(lifecycleHome, { recursive: true, force: true });
+    }
+  });
+
+  it('普通 fresh exact 读取失败：同 domain 每个 entity 都 unavailable 且不创建，后续 domain 继续处理', async () => {
+    const failedDomain = unique('canonical-queue-exact-read-failed');
+    const healthyDomain = unique('canonical-queue-exact-read-healthy');
+    const failedItems = [
+      entityItem({ domain: failedDomain, name: 'Fresh Exact Failed A' }),
+      entityItem({ domain: failedDomain, name: 'Fresh Exact Failed B' }),
+    ];
+    const healthyItem = entityItem({ domain: healthyDomain, name: 'Fresh Exact Healthy' });
+    const originalListNodes = app.storage.listNodes.bind(app.storage);
+    let freshExactFailed = false;
+    const listNodes = jest.spyOn(app.storage, 'listNodes').mockImplementation(async (filter) => {
+      if (!freshExactFailed && filter?.namespace === failedDomain && filter?.type === undefined) {
+        freshExactFailed = true;
+        throw new Error('synthetic fresh exact read failure');
+      }
+      return originalListNodes(filter);
+    });
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite');
+    try {
+      const result = await write([...failedItems, healthyItem], agent);
+      expect(result).toMatchObject({ created: 1, duplicates: 0, failed: 2, partial: true });
+      expect(result.results.slice(0, 2)).toEqual([
+        expect.objectContaining({
+          status: 'failed',
+          code: 'entity_resolution_unavailable',
+          retryable: true,
+          domain: failedDomain,
+        }),
+        expect.objectContaining({
+          status: 'failed',
+          code: 'entity_resolution_unavailable',
+          retryable: true,
+          domain: failedDomain,
+        }),
+      ]);
+      expect(result.results[2]).toMatchObject({
+        status: 'created',
+        domain: healthyDomain,
+        id: expect.any(String),
+      });
+      expect(resolver.mock.calls.some(([input]) => input.namespace === failedDomain)).toBe(false);
+      expect(await entitiesIn(failedDomain)).toHaveLength(0);
+      expect(await entitiesIn(healthyDomain)).toHaveLength(1);
+    } finally {
+      listNodes.mockRestore();
+      resolver.mockRestore();
+    }
+  });
+});
+
 describe('P1a-3a 默认与公共边界', () => {
   it('没有内部 gate 时保留旧行为：不同 contentHash 的同 canonical 实体仍创建第二条', async () => {
     const offHome = await mkdtemp(join(tmpdir(), 'memory-capability-canonical-off-'));
@@ -525,10 +949,13 @@ describe('P1a-3a 默认与公共边界', () => {
       getService: () => service,
       env: {},
     });
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite');
+    const listNodes = jest.spyOn(app.storage, 'listNodes');
+    let domain;
     try {
       await offHandler.prepare();
       const offToken = (await readCapabilityToken({ home: offHome, env: {} }))?.token;
-      const domain = unique('canonical-default-off');
+      domain = unique('canonical-default-off');
       const first = await callWrite(offHandler, offToken, [entityItem({ domain, name: 'Default Off' })]);
       const second = await callWrite(offHandler, offToken, [entityItem({
         domain,
@@ -538,8 +965,14 @@ describe('P1a-3a 默认与公共边界', () => {
       expect(first.results[0].status).toBe('created');
       expect(second.results[0].status).toBe('created');
       expect(second.results[0].id).not.toBe(first.results[0].id);
+      expect(resolver).not.toHaveBeenCalled();
+      // gate-off 只有原有请求初始索引，不得增加 scoped fresh exact 扫描。
+      expect(listNodes.mock.calls.some(([filter]) =>
+        filter?.namespace === domain && filter?.type === undefined)).toBe(false);
       expect(await entitiesIn(domain)).toHaveLength(2);
     } finally {
+      listNodes.mockRestore();
+      resolver.mockRestore();
       await offHandler.dispose();
       await rm(offHome, { recursive: true, force: true });
     }

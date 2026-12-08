@@ -811,9 +811,10 @@ function dedupeKey(prefix, domain, value) {
   return `${prefix}\u0000${domain}\u0000${value}`;
 }
 
-async function buildDedupeIndex(app) {
+async function buildDedupeIndex(app, domain = null) {
   const index = { client: new Map(), hash: new Map() };
-  for (const node of await listAllNodes(app)) {
+  const nodes = domain === null ? await listAllNodes(app) : await listDomainNodes(app, domain);
+  for (const node of nodes) {
     // 墓碑不参与去重；归档仍视为已存在（避免重复创建后又出现两条）。
     if (!node || node.deletedAt || isInternalNode(node)) continue;
     const metadata = isObject(node.metadata) ? node.metadata : {};
@@ -1249,6 +1250,17 @@ async function listAllNodes(app) {
     // fall through
   }
   return [];
+}
+
+/** canonical 锁内 fresh exact 只读取当前 domain；读取失败必须向上传递，不能退化成 stale miss。 */
+async function listDomainNodes(app, domain) {
+  if (app?.storage && typeof app.storage.listNodes === 'function') {
+    return app.storage.listNodes({ namespace: domain });
+  }
+  if (app?.graph && typeof app.graph.listNodes === 'function') {
+    return app.graph.listNodes({ namespace: domain });
+  }
+  throw new Error('domain node listing unavailable');
 }
 
 async function knownDomainsFor(app, _config, actor, threadId, currentService = null) {
@@ -1999,12 +2011,14 @@ export function createMemoryCapabilityHandler({
   // 同一 composite key 的在途单飞：并发同键请求共享一次 execute，避免超时重试
   // 与原请求各写一份。条目随主请求 promise 结算在 finally 清理。
   const idempotencyInFlight = new Map();
+  // P1a-3b：只线性化同一 handler 实例内的同 domain canonical lookup+create。
+  // 不跨 handler/设备，也不覆盖 sidecar replay；tail 在空闲时删除，拒绝后由下一项接管。
+  const canonicalEntityDomainTails = new Map();
   const activeWaiters = new Set();
   let draining = false;
   let closePromise = null;
   const hostId = hostIdForHome(home);
-  // P1a-3a 尚无跨请求 lookup+create 并发串行化，也没有 P1a-3b replay/queue 收口。
-  // 因此 canonical 只在内部显式实验开关下运行，sidecar 默认路径始终保持旧行为。
+  // canonical 只在内部显式实验开关下运行，sidecar 默认路径始终保持旧行为。
   const canonicalEntityResolutionEnabled = env?.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION === '1';
 
   function finishActiveRequest() {
@@ -2067,6 +2081,23 @@ export function createMemoryCapabilityHandler({
     return error instanceof CapabilityError
       && error.status === 409
       && error.code === 'mode_mismatch';
+  }
+
+  /** domain tail 不吞掉调用方错误；下一项显式忽略前项 settlement，并在临界区入口重查 generation。 */
+  async function withCanonicalEntityDomainLock(domain, generation, execute) {
+    const previous = canonicalEntityDomainTails.get(domain) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(async () => {
+      assertRequestGeneration(generation, 'write.entity_resolution.queued');
+      return execute();
+    });
+    canonicalEntityDomainTails.set(domain, current);
+    try {
+      return await current;
+    } finally {
+      if (canonicalEntityDomainTails.get(domain) === current) {
+        canonicalEntityDomainTails.delete(domain);
+      }
+    }
   }
 
   async function ensureToken() {
@@ -2961,6 +2992,127 @@ export function createMemoryCapabilityHandler({
       });
     }
 
+    function exactWriteDuplicate(item, dedupe) {
+      return (item.clientItemId !== undefined
+        ? dedupe.client.get(dedupeKey('client', item.domain, item.clientItemId))
+        : undefined)
+        ?? dedupe.hash.get(dedupeKey('hash', item.domain, item.contentHash));
+    }
+
+    async function processWriteItem(appValue, item, generation, dedupe, {
+      canonical = false,
+      freshDedupe = null,
+    } = {}) {
+      const warnings = [...(item.supersedeWarnings ?? [])];
+      // 请求内映射优先；freshDedupe 只在锁内补当前 domain 的真实图状态。
+      const existing = exactWriteDuplicate(item, dedupe)
+        ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
+      if (existing) {
+        try {
+          const replaced = await applyWriteSupersedes(item, existing, generation);
+          for (const id of replaced.skipped) {
+            warnings.push({
+              code: 'supersedes_skipped',
+              id,
+              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+            });
+          }
+          return {
+            result: recordWriteResult('duplicate', existing, item, item.owner, replaced.superseded),
+            warnings,
+          };
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          return {
+            result: {
+              ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+              status: 'failed',
+              id: existing.id,
+              kind: item.kind,
+              domain: item.domain,
+              code: error instanceof CapabilityError ? error.code : 'supersede_failed',
+              retryable: true,
+            },
+            warnings,
+          };
+        }
+      }
+      try {
+        if (canonical) {
+          const survivor = await canonicalEntityDuplicate(item, generation);
+          if (survivor) {
+            // 纯 NOOP：不改 survivor 的 content/metadata/hash/vector，不写 event/edge。
+            rememberRequestDedupe(dedupe, item, survivor);
+            return { result: recordWriteResult('duplicate', survivor, item, item.owner), warnings };
+          }
+          // resolver none 之后、真实 create 之前再次确认；performWriteItem 入口还会再检查一次。
+          assertRequestGeneration(generation, 'write.entity_resolution.create');
+        }
+        const written = await performWriteItem(appValue, item, generation);
+        warnings.push(...written.warnings);
+        const node = written.node;
+        const replaced = await applyWriteSupersedes(item, node, generation);
+        for (const id of replaced.skipped) {
+          warnings.push({
+            code: 'supersedes_skipped',
+            id,
+            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+          });
+        }
+        const result = recordWriteResult('created', node, item, item.owner, replaced.superseded);
+        rememberRequestDedupe(dedupe, item, node);
+        return { result, warnings };
+      } catch (error) {
+        if (isLifecycleError(error)) throw error;
+        return {
+          result: {
+            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+            status: 'failed',
+            kind: item.kind,
+            domain: item.domain,
+            code: error instanceof CapabilityError ? error.code : 'internal',
+            retryable: error instanceof CapabilityError ? error.retryable : true,
+          },
+          warnings,
+        };
+      }
+    }
+
+    /** 每次持锁只构建一次 fresh domain exact view，再依次完成 exact -> resolver -> NOOP/create -> request map。 */
+    async function processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe) {
+      const domain = batch[0].domain;
+      let freshDedupe;
+      try {
+        freshDedupe = await buildDedupeIndex(appValue, domain);
+        assertRequestGeneration(generation, 'write.entity_resolution.exact');
+      } catch (error) {
+        if (isLifecycleError(error)) throw error;
+        // close/drain 可能先于 storage 读取失败到达；fail-open 前必须重查 generation，
+        // 否则会把生命周期拒绝误报成 200 partial。
+        assertRequestGeneration(generation, 'write.entity_resolution.exact');
+        // fresh exact 读取失败必须 fail-closed；不能拿请求开始时的 stale miss 继续创建。
+        return batch.map((item) => ({
+          result: {
+            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+            status: 'failed',
+            kind: item.kind,
+            domain: item.domain,
+            code: 'entity_resolution_unavailable',
+            retryable: true,
+          },
+          warnings: [...(item.supersedeWarnings ?? [])],
+        }));
+      }
+      const outcomes = [];
+      for (const item of batch) {
+        outcomes.push(await processWriteItem(appValue, item, generation, dedupe, {
+          canonical: true,
+          freshDedupe,
+        }));
+      }
+      return outcomes;
+    }
+
     async function handleWrite(payload, actor, generation) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
@@ -2988,76 +3140,35 @@ export function createMemoryCapabilityHandler({
       let created = 0;
       let duplicates = 0;
       let failed = 0;
-      for (const item of validated) {
-        warnings.push(...(item.supersedeWarnings ?? []));
-        const existing = (item.clientItemId !== undefined
-          ? dedupe.client.get(dedupeKey('client', item.domain, item.clientItemId))
-          : undefined)
-          ?? dedupe.hash.get(dedupeKey('hash', item.domain, item.contentHash));
-        if (existing) {
-          try {
-            const replaced = await applyWriteSupersedes(item, existing, generation);
-            duplicates += 1;
-            results.push(recordWriteResult('duplicate', existing, item, item.owner, replaced.superseded));
-            for (const id of replaced.skipped) {
-              warnings.push({
-                code: 'supersedes_skipped',
-                id,
-                message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-              });
-            }
-          } catch (error) {
-            if (isLifecycleError(error)) throw error;
-            failed += 1;
-            results.push({
-              ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-              status: 'failed',
-              id: existing.id,
-              kind: item.kind,
-              domain: item.domain,
-              code: error instanceof CapabilityError ? error.code : 'supersede_failed',
-              retryable: true,
-            });
+      const appendOutcome = (outcome) => {
+        results.push(outcome.result);
+        warnings.push(...outcome.warnings);
+        if (outcome.result.status === 'created') created += 1;
+        else if (outcome.result.status === 'duplicate') duplicates += 1;
+        else failed += 1;
+      };
+
+      let index = 0;
+      while (index < validated.length) {
+        const item = validated[index];
+        if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
+          // 只合并连续同 domain entity；交错 domain/非 entity 仍按原 index 处理，且不嵌套锁。
+          const batch = [item];
+          index += 1;
+          while (index < validated.length
+            && validated[index].kind === 'entity'
+            && validated[index].domain === item.domain) {
+            batch.push(validated[index]);
+            index += 1;
           }
+          const outcomes = await withCanonicalEntityDomainLock(item.domain, generation, () =>
+            processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe));
+          for (const outcome of outcomes) appendOutcome(outcome);
           continue;
         }
-        try {
-          if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
-            const survivor = await canonicalEntityDuplicate(item, generation);
-            if (survivor) {
-              // 纯 NOOP：不改 survivor 的 content/metadata/hash/vector，不写 event/edge。
-              duplicates += 1;
-              results.push(recordWriteResult('duplicate', survivor, item, item.owner));
-              rememberRequestDedupe(dedupe, item, survivor);
-              continue;
-            }
-          }
-          const written = await performWriteItem(appValue, item, generation);
-          warnings.push(...written.warnings);
-          const node = written.node;
-          const replaced = await applyWriteSupersedes(item, node, generation);
-          for (const id of replaced.skipped) {
-            warnings.push({
-              code: 'supersedes_skipped',
-              id,
-              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-            });
-          }
-          created += 1;
-          results.push(recordWriteResult('created', node, item, item.owner, replaced.superseded));
-          rememberRequestDedupe(dedupe, item, node);
-        } catch (error) {
-          if (isLifecycleError(error)) throw error;
-          failed += 1;
-          results.push({
-            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-            status: 'failed',
-            kind: item.kind,
-            domain: item.domain,
-            code: error instanceof CapabilityError ? error.code : 'internal',
-            retryable: error instanceof CapabilityError ? error.retryable : true,
-          });
-        }
+        // gate-off 与非 entity 都保持原快速路径：不进 queue，也不做 fresh domain 扫描。
+        appendOutcome(await processWriteItem(appValue, item, generation, dedupe));
+        index += 1;
       }
       return {
         data: {

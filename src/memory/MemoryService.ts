@@ -4,6 +4,7 @@
 // 复用 MemoryStore（类型化写入 + 关键词/向量检索），不重复实现。
 
 import type { Mebular } from '../mebular.js';
+import { createHash } from 'node:crypto';
 import { MemoryStore, isArchived } from './MemoryStore.js';
 import {
   EdgeTypes,
@@ -61,13 +62,13 @@ import {
 } from './detail.js';
 import { ValidationError, ErrorCodes, MebularError, SyncError } from '../errors.js';
 import type { Edge, Node, TraverseOptions, TraverseResult } from '../types/index.js';
-import { domainOfNamespace, matchesNamespace } from '../core/namespace.js';
+import { domainOfNamespace, matchesNamespace, normalizeNamespace } from '../core/namespace.js';
 import type { NamespaceFilter } from '../core/namespace.js';
 import { computeStateHash, computeStateHashByNamespace } from '../core/stateHash.js';
 import { createBuiltinAdapterRegistry } from '../exchange/index.js';
 import type { AdapterImportReport, AdapterSource } from '../exchange/adapter.js';
 import type { SyncResult } from '../sync/syncmgr/SyncManager.js';
-import { expandMemoryTypes, matchesMemoryTypes } from './semantics.js';
+import { expandMemoryTypes, matchesMemoryTypes, semanticKindOf } from './semantics.js';
 import { rrfFuse } from './fusion.js';
 import { analyzeQuery } from './lexical.js';
 import type { LexicalHit } from './lexical.js';
@@ -136,6 +137,12 @@ export interface StructuredMemoryRecord {
   relatedTo?: string[];
   /** 节点创建后合并的 metadata（kind/provenance/contentHash/clientItemId 等） */
   metadata?: Record<string, unknown>;
+  /**
+   * @internal 仅公共 `memory_write` 使用：`metadata.expiresAt` 派生的 validFrom
+   * 不是调用方显式输入，因此不得进入 contentHash（与 capability「显式 validFrom
+   * 才进 hash」完全一致）。
+   */
+  contentHashIncludesValidFrom?: boolean;
 }
 
 export interface WriteRecordsOptions {
@@ -285,6 +292,11 @@ export interface StoredStructuredMemory {
   skippedRelatedTo: string[];
   /** 配置了向量索引时是否刷新成功；未配置索引视为 true */
   vectorIndexed: boolean;
+  /**
+   * 内部写结果：同内容命中去重索引时为 duplicate（调用方保留自己的响应形状）。
+   * 公共 `memory_write` 不暴露该字段。
+   */
+  status?: 'created' | 'duplicate';
 }
 
 export interface UpdateMemoryRecordInput {
@@ -305,12 +317,31 @@ export interface SupersedeRecordsOptions {
   /** 新事实 id；写入 `supersedes` 边与 metadata.by。 */
   supersededBy: string;
   now?: number;
+  /** 审计原因（metadata.supersededReason）；不改变公共 schema。 */
+  reason?: string;
+  /** 审计 actor（metadata.supersededByActor）；不改变公共 schema。 */
+  actor?: string;
 }
 
 export interface SupersedeRecordsResult {
   /** 实际结束或已是结束状态的旧事实。 */
   superseded: string[];
-  /** 缺失、墓碑、内部对象或非 fact 的跳过项。 */
+  /** 缺失、墓碑、内部对象、非 fact、已 retired 或被其他记录 supersede 的跳过项。 */
+  skipped: string[];
+}
+
+export interface RetireRecordsOptions {
+  now?: number;
+  /** 审计原因（metadata.retiredReason）。 */
+  reason?: string;
+  /** 审计 actor（metadata.retiredBy）。 */
+  actor?: string;
+}
+
+export interface RetireRecordsResult {
+  /** 实际失效或已是 retired 的记录。 */
+  retired: string[];
+  /** 缺失、墓碑、内部对象、非 fact 或已 superseded/merged 的跳过项。 */
   skipped: string[];
 }
 
@@ -548,11 +579,16 @@ export class MemoryService {
 
   /** 批量写入（MCP 层钳制 batch ≤ 100；公共工具的唯一写入入口） */
   async write(items: MemoryInput[]): Promise<StoredMemory[]> {
-    const stored: StoredMemory[] = [];
-    for (const item of items) {
-      stored.push(await this.writeOne(item));
-    }
-    return stored;
+    if (!Array.isArray(items) || items.length === 0) return [];
+    // 先构造全部 record，再一次进入 writeRecords：去重索引/写锁只建立一次，
+    // 避免每个 item 各自全图扫描（N 次 O(graph)）。
+    const records = items.map((item) => this.buildPublicRecord(item));
+    const stored = await this.writeRecords(records);
+    return stored.map((entry, index) => ({
+      id: entry.id,
+      type: items[index]!.type,
+      createdAt: entry.createdAt,
+    }));
   }
 
   /**
@@ -560,16 +596,98 @@ export class MemoryService {
    *
    * 只通过 MemoryStore 的类型化写入方法落图；metadata 在节点创建后合并，
    * relatedTo 由服务统一跳过缺失/墓碑/内部对象，最后统一刷新向量索引。
+   *
+   * 写路径幂等下沉到 core：按 namespace 加写锁，锁内构建一次 active-only
+   * contentHash 索引（旧记录无 contentHash 不回填），同内容直接 NOOP。
    */
   async writeRecords(
     records: StructuredMemoryRecord[],
     options: WriteRecordsOptions = {},
   ): Promise<StoredStructuredMemory[]> {
-    const stored: StoredStructuredMemory[] = [];
-    for (const record of records) {
-      stored.push(await this.writeRecord(record, options));
+    if (!Array.isArray(records) || records.length === 0) return [];
+    const namespaces = [...new Set(records.map((record) => normalizeNamespace(record.namespace)))].sort();
+    return this.withWriteLocks(namespaces, async () => {
+      // entity 是 capability/canonical 专属路径（公共 memory_write 没有 entity）：
+      // 去重由 capability 的 exact/canonical 索引负责，core 不再为每条 entity 扫描全图。
+      const hashIndex = records.every((record) => record.kind === 'entity')
+        ? new Map<string, Node>()
+        : await this.buildContentHashIndex(namespaces);
+      const stored: StoredStructuredMemory[] = [];
+      for (const record of records) {
+        stored.push(await this.writeRecord(record, options, hashIndex));
+      }
+      return stored;
+    });
+  }
+
+  /** namespace 级写锁尾（只串行同 namespace 的服务内写入，不跨进程/设备）。 */
+  private readonly writeLockTails = new Map<string, Promise<void>>();
+
+  /**
+   * 依次获取多个 namespace 的写锁（排序避免死锁）；返回时按逆序释放。
+   * 锁只覆盖 `writeRecords` 的“查重索引 + 创建”，不吞掉调用方错误。
+   */
+  private async withWriteLocks<T>(namespaces: string[], fn: () => Promise<T>): Promise<T> {
+    const releases: Array<() => void> = [];
+    try {
+      for (const namespace of namespaces) {
+        releases.push(await this.acquireWriteLock(namespace));
+      }
+      return await fn();
+    } finally {
+      for (const release of releases.reverse()) release();
     }
-    return stored;
+  }
+
+  private acquireWriteLock(namespace: string): Promise<() => void> {
+    const previous = this.writeLockTails.get(namespace) ?? Promise.resolve();
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const tail = previous.then(() => gate);
+    this.writeLockTails.set(namespace, tail);
+    return previous.then(() => {
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        releaseGate();
+        if (this.writeLockTails.get(namespace) === tail) {
+          this.writeLockTails.delete(namespace);
+        }
+      };
+    });
+  }
+
+  /**
+   * 锁内一次性构建 contentHash 去重索引。
+   *
+   * 只索引“仍可被当前写入视为等价”的记录：未删除、非内部、lifecycleState 为
+   * active/缺省，且 fact 的 validTo 仍晚于当前时间。旧记录没有 metadata.contentHash
+   * 时不回填、不参与去重（M4 边界）；升级后首次同内容写入会新建一条。
+   */
+  private async buildContentHashIndex(namespaces: string[]): Promise<Map<string, Node>> {
+    const index = new Map<string, Node>();
+    if (namespaces.length === 0) return index;
+    const now = Date.now();
+    const nodes = await this.mebular.graph.listNodes({
+      namespace: namespaces.length === 1 ? namespaces[0]! : namespaces,
+    });
+    for (const node of nodes) {
+      if (!node || node.deletedAt || isInternalNode(node)) continue;
+      const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+      const contentHash = metadata.contentHash;
+      if (typeof contentHash !== 'string' || contentHash.length === 0) continue;
+      const lifecycleState = metadata.lifecycleState;
+      if (typeof lifecycleState === 'string' && lifecycleState !== 'active') continue;
+      if (node.type === 'fact') {
+        const validTo = typeof node.validTo === 'number' ? node.validTo : OPEN_VALID_TO;
+        if (validTo <= now) continue;
+      }
+      index.set(contentHashIndexKey(normalizeNamespace(node.namespace), contentHash), node);
+    }
+    return index;
   }
 
   /**
@@ -916,7 +1034,8 @@ export class MemoryService {
     }
 
     const filtered = nodes.filter(({ node }) =>
-      this.passFilters(node, query, entityFilterKeys)
+      !node.deletedAt
+      && this.passFilters(node, query, entityFilterKeys)
       && !isInternalNode(node)
       && matchesMemoryTypes(node, query.types)
       // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
@@ -1213,11 +1332,16 @@ export class MemoryService {
         internal.push(id);
         continue;
       }
+      if (node?.deletedAt) {
+        // 幂等：已墓碑的记录不重复写 node_deleted / 级联详情墓碑。
+        deleted.push(id);
+        continue;
+      }
       const ok = await this.mebular.graph.deleteNode(id);
       (ok ? deleted : notFound).push(id);
     }
     // O6 / API-34：记录删除级联墓碑其链接详情；仅当没有其他 live 记录引用该详情。
-    // Compact 只由 source 状态变 stale，不在此级联删除。
+    // 已删除项不会重复进入 deleted（上面的幂等分支），级联只针对本次新墓碑。
     const detailsDeleted = deleted.length > 0 ? await this.cascadeDetailTombstones(deleted) : [];
     const result: DeleteResult = internal.length > 0
       ? { deleted, notFound, internal }
@@ -1741,13 +1865,14 @@ export class MemoryService {
   // ---------- 内部 ----------
 
   /** 公共 `memory_write` 形状 → 统一 MemoryRecord；语义保持不变。 */
-  private async writeOne(input: MemoryInput): Promise<StoredMemory> {
+  private buildPublicRecord(input: MemoryInput): StructuredMemoryRecord {
     const tags = input.metadata?.tags;
     const validTo = input.metadata?.expiresAt;
     const validFrom = validTo !== undefined ? Math.min(Date.now(), validTo) : undefined;
     const namespace = input.metadata?.namespace;
     const relatedTo = input.metadata?.relatedTo;
     const temporal = { ...(validFrom !== undefined ? { validFrom } : {}), ...(validTo !== undefined ? { validTo } : {}) };
+    const derivedValidity = validTo !== undefined ? { contentHashIncludesValidFrom: false } : {};
 
     let record: StructuredMemoryRecord;
     switch (input.type) {
@@ -1758,6 +1883,7 @@ export class MemoryService {
           confidence: input.metadata?.confidence,
           source: input.metadata?.source,
           ...temporal,
+          ...derivedValidity,
           ...(tags !== undefined ? { tags } : {}),
           ...(namespace !== undefined ? { namespace } : {}),
           ...(relatedTo !== undefined ? { relatedTo } : {}),
@@ -1774,6 +1900,7 @@ export class MemoryService {
           confidence: input.metadata?.confidence,
           source: input.metadata?.source,
           ...temporal,
+          ...derivedValidity,
           ...(tags !== undefined ? { tags } : {}),
           ...(namespace !== undefined ? { namespace } : {}),
           ...(relatedTo !== undefined ? { relatedTo } : {}),
@@ -1816,17 +1943,13 @@ export class MemoryService {
       default:
         throw new ValidationError(`Unknown memory type: ${input.type as string}`);
     }
-
-    const [stored] = await this.writeRecords([record]);
-    if (!stored) {
-      throw new ValidationError('记忆写入未返回结果', { type: input.type });
-    }
-    return { id: stored.id, type: input.type, createdAt: stored.createdAt };
+    return record;
   }
 
   private async writeRecord(
     record: StructuredMemoryRecord,
     options: WriteRecordsOptions,
+    hashIndex?: Map<string, Node>,
   ): Promise<StoredStructuredMemory> {
     if (!isRecord(record.content)) {
       throw new ValidationError('content 必须是对象', { kind: record.kind });
@@ -1836,6 +1959,27 @@ export class MemoryService {
         validFrom: record.validFrom,
         validTo: record.validTo,
       });
+    }
+    const namespace = normalizeNamespace(record.namespace);
+    const metadata = (record.metadata ?? {}) as Record<string, unknown>;
+    const providedHash = stringValue(metadata.contentHash);
+    const contentHash = providedHash ?? structuredContentHash(record);
+    const hashValidFrom = providedHash === undefined && record.contentHashIncludesValidFrom !== false
+      ? record.validFrom
+      : undefined;
+    const key = contentHashIndexKey(namespace, contentHash);
+    const existing = hashIndex?.get(key);
+    if (existing) {
+      return {
+        id: existing.id,
+        type: existing.type,
+        kind: record.kind,
+        createdAt: existing.createdAt,
+        node: existing,
+        skippedRelatedTo: [],
+        vectorIndexed: true,
+        status: 'duplicate',
+      };
     }
     const content = record.content;
     const tags = record.tags !== undefined ? uniqueStrings(record.tags) : undefined;
@@ -1924,9 +2068,15 @@ export class MemoryService {
         throw new ValidationError(`Unknown memory kind: ${record.kind as string}`);
     }
 
-    if (record.metadata !== undefined && Object.keys(record.metadata).length > 0) {
-      node = await this.memory.mergeMetadata(node.id, record.metadata, { deferVectorIndex: true });
+    const writeMetadata: Record<string, unknown> = {
+      ...metadata,
+      contentHash,
+      ...(hashValidFrom !== undefined ? { contentHashValidFrom: hashValidFrom } : {}),
+    };
+    if (Object.keys(writeMetadata).length > 0) {
+      node = await this.memory.mergeMetadata(node.id, writeMetadata, { deferVectorIndex: true });
     }
+    hashIndex?.set(key, node);
     const skippedRelatedTo = await this.linkRelatedTo(node.id, record.relatedTo);
     const vectorIndexed = await this.memory.indexNode(node.id, {
       tolerateFailure: options.tolerateVectorIndexFailure === true,
@@ -1940,6 +2090,7 @@ export class MemoryService {
       node,
       skippedRelatedTo,
       vectorIndexed,
+      status: 'created',
     };
   }
 
@@ -2043,6 +2194,10 @@ export class MemoryService {
   /**
    * 记录级修正：结束旧 fact 的 `validTo`，并写 `supersedes` 边。
    * 旧记录、详情、墓碑语义都保留；默认 query/recall 不再把它当当前事实。
+   *
+   * 生命周期状态与 validTo 在同一条 `node_updated` 中落库；已 retired 或已被
+   * 其他记录 supersede 的目标跳过，避免覆盖审计链。同一新记录的重放只保证
+   * 幂等，不移动既有 validTo。
    */
   async supersedeRecords(
     ids: string[],
@@ -2061,28 +2216,96 @@ export class MemoryService {
         result.skipped.push(id);
         continue;
       }
+      const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+      const lifecycleState = metadata.lifecycleState;
+      const alreadyMarked = metadata.supersededBy === options.supersededBy;
+      if (lifecycleState === 'retired' || lifecycleState === 'merged' || lifecycleState === 'deleted') {
+        result.skipped.push(id);
+        continue;
+      }
+      if (typeof metadata.supersededBy === 'string' && !alreadyMarked) {
+        // 已被另一条记录替代：不覆盖旧审计链。
+        result.skipped.push(id);
+        continue;
+      }
       const currentValidTo = node.validTo ?? OPEN_VALID_TO;
       const target = Math.min(currentValidTo, options.validTo);
       if (target < (node.validFrom ?? 0)) {
         result.skipped.push(id);
         continue;
       }
-      const metadata = node.metadata ?? {};
-      const alreadyMarked = metadata.supersededBy === options.supersededBy;
-      if (currentValidTo > target || !alreadyMarked) {
-        await this.updateRecord({
-          id,
-          validTo: target,
-          metadata: {
-            supersededBy: options.supersededBy,
-            supersededAt: typeof metadata.supersededAt === 'number' ? metadata.supersededAt : now,
-          },
-        }, { tolerateVectorIndexFailure: true });
+      // 重放：同一新记录已标记过时保持原 validTo，不因重试把历史窗口提前。
+      if (!alreadyMarked) {
+        const patch: Record<string, unknown> = {
+          lifecycleState: 'superseded',
+          supersededBy: options.supersededBy,
+          supersededAt: typeof metadata.supersededAt === 'number' ? metadata.supersededAt : now,
+          previousValidTo: currentValidTo,
+          ...(options.reason !== undefined ? { supersededReason: options.reason } : {}),
+          ...(options.actor !== undefined ? { supersededByActor: options.actor } : {}),
+        };
+        await this.memory.updateFactValidity(id, target, patch);
       }
       if (newRecord) {
         await this.ensureSupersedesEdge(options.supersededBy, id);
       }
       result.superseded.push(id);
+    }
+    return result;
+  }
+
+  /**
+   * RETIRE：逻辑失效，无替代记录；只允许 fact/preference（preference 落为 fact）。
+   *
+   * - 默认召回排除（validTo=retiredAt）；`includeHistory` 或 `asOf < retiredAt`
+   *   仍可把记录作为历史证据返回；
+   * - 幂等：重复 retire 不产生新事件；已 superseded/merged 的目标跳过；
+   * - 不物理删除，不新增边。非 fact 的 retire 留待 P1b-2。
+   */
+  async retireRecords(
+    ids: string[],
+    options: RetireRecordsOptions = {},
+  ): Promise<RetireRecordsResult> {
+    const result: RetireRecordsResult = { retired: [], skipped: [] };
+    if (!Array.isArray(ids) || ids.length === 0) return result;
+    const now = options.now ?? Date.now();
+    for (const id of [...new Set(ids)]) {
+      const node = await this.mebular.graph.getNode(id);
+      if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
+        result.skipped.push(id);
+        continue;
+      }
+      const semanticKind = semanticKindOf(node);
+      if (semanticKind !== 'fact' && semanticKind !== 'preference') {
+        // legacy observation 仍可能是 fact 节点，但 RETIRE 在 P1b-1 只覆盖 fact/preference。
+        result.skipped.push(id);
+        continue;
+      }
+      const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+      const lifecycleState = metadata.lifecycleState;
+      if (lifecycleState === 'retired') {
+        // 幂等：不重复写 node_updated。
+        result.retired.push(id);
+        continue;
+      }
+      if (typeof lifecycleState === 'string' && lifecycleState !== 'active') {
+        result.skipped.push(id);
+        continue;
+      }
+      const currentValidTo = node.validTo ?? OPEN_VALID_TO;
+      const target = Math.min(currentValidTo, now);
+      if (target < (node.validFrom ?? 0)) {
+        result.skipped.push(id);
+        continue;
+      }
+      const patch: Record<string, unknown> = {
+        lifecycleState: 'retired',
+        retiredAt: now,
+        ...(options.actor !== undefined ? { retiredBy: options.actor } : {}),
+        ...(options.reason !== undefined ? { retiredReason: options.reason } : {}),
+      };
+      await this.memory.updateFactValidity(id, target, patch);
+      result.retired.push(id);
     }
     return result;
   }
@@ -2718,6 +2941,116 @@ function factContentFrom(content: Record<string, unknown>): {
     predicate: stringValue(content.predicate) ?? stringValue(content.preferenceType) ?? '',
     object: stringValue(content.object) ?? stringValue(content.value) ?? '',
   };
+}
+
+// ---------- contentHash（与 capability 的 canonicalJson/contentHashFor 完全一致） ----------
+
+function contentHashIndexKey(namespace: string, contentHash: string): string {
+  return `${namespace}\u0000${contentHash}`;
+}
+
+function canonicalize(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((entry) => canonicalize(entry));
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry !== undefined) out[key] = canonicalize(entry);
+  }
+  return out;
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonicalize(value));
+}
+
+function contentHashFor(
+  kind: StructuredMemoryKind,
+  content: Record<string, unknown>,
+  validFrom?: number,
+): string {
+  // observation 的节点正文是 episode {episodeType, content}；hash 仍只取语义正文，
+  // 与 capability 的 contentHashFor 保持逐字节一致。
+  const hashContent = kind === 'observation' && isRecord(content)
+    ? { content: content.content }
+    : content;
+  return `sha256:${createHash('sha256').update(canonicalJson({
+    kind,
+    content: hashContent,
+    ...(validFrom !== undefined ? { validFrom } : {}),
+  }), 'utf8').digest('hex')}`;
+}
+
+/** 按 capability normalizeWriteContent 的最终形状构造 hash 输入，避免形状差异造出重复。 */
+function structuredContentHash(record: StructuredMemoryRecord): string {
+  const content = record.content;
+  let hashContent: Record<string, unknown>;
+  switch (record.kind) {
+    case 'fact':
+    case 'preference': {
+      const confidence = record.confidence ?? numberValue(content.confidence);
+      const source = record.source ?? stringValue(content.source);
+      hashContent = {
+        ...factContentFrom(content),
+        ...(confidence !== undefined ? { confidence } : {}),
+        ...(source !== undefined ? { source } : {}),
+      };
+      break;
+    }
+    case 'observation':
+      hashContent = { content: stringValue(content.content) ?? '' };
+      break;
+    case 'episode': {
+      const title = stringValue(content.title);
+      const startTime = numberValue(content.startTime);
+      const endTime = numberValue(content.endTime);
+      const context = stringValue(content.context);
+      hashContent = {
+        episodeType: stringValue(content.episodeType) ?? 'other',
+        content: stringValue(content.content) ?? '',
+        ...(title !== undefined ? { title } : {}),
+        ...(startTime !== undefined ? { startTime } : {}),
+        ...(endTime !== undefined ? { endTime } : {}),
+        ...(context !== undefined ? { context } : {}),
+      };
+      break;
+    }
+    case 'skill': {
+      const steps = optionalStringArray(content.steps);
+      const commands = optionalStringArray(content.commands);
+      const toolReferences = optionalStringArray(content.toolReferences);
+      const prerequisites = optionalStringArray(content.prerequisites);
+      const relatedEntities = optionalStringArray(content.relatedEntities);
+      hashContent = {
+        name: stringValue(content.name) ?? firstLine(stringValue(content.description) ?? ''),
+        description: stringValue(content.description) ?? '',
+        category: stringValue(content.category) ?? 'general',
+        ...(steps !== undefined ? { steps: uniqueStrings(steps) } : {}),
+        ...(commands !== undefined ? { commands: uniqueStrings(commands) } : {}),
+        ...(toolReferences !== undefined ? { toolReferences: uniqueStrings(toolReferences) } : {}),
+        ...(prerequisites !== undefined ? { prerequisites: uniqueStrings(prerequisites) } : {}),
+        ...(relatedEntities !== undefined ? { relatedEntities: uniqueStrings(relatedEntities) } : {}),
+      };
+      break;
+    }
+    case 'entity': {
+      const description = stringValue(content.description);
+      hashContent = {
+        entityType: stringValue(content.entityType) ?? '',
+        name: stringValue(content.name) ?? '',
+        ...(description !== undefined ? { description } : {}),
+        ...(isRecord(content.properties) ? { properties: content.properties } : {}),
+      };
+      break;
+    }
+    default:
+      hashContent = content;
+  }
+  return contentHashFor(
+    record.kind,
+    hashContent,
+    record.contentHashIncludesValidFrom === false ? undefined : record.validFrom,
+  );
 }
 
 // ---------- 映射（与既有 provider 输出保持同形） ----------

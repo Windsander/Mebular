@@ -1,0 +1,452 @@
+// P1b-1 写生命周期：ADD/NOOP/SUPERSEDE/RETIRE + valid-time + 墓碑幂等。
+//
+// 覆盖 core 写路径（公共 memory_write 与 capability 共用的 writeRecords）：
+//  1) contentHash 去重、请求内去重与 namespace 写锁（并发同内容双写）；
+//  2) supersede/retire 的 lifecycle metadata、单事件、默认排除与历史/asOf 可见性；
+//  3) 旧记录无 contentHash 不回填；删除幂等；无文本 includeHistory 不泄漏墓碑；
+//  4) detail recordIds 在 supersede/retire 后仍可回溯；
+//  5) 乱序同步不覆盖已落库的 supersede 状态。
+
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Mebular } from '../../src/mebular.js';
+import { IdentityManager } from '../../src/crypto/IdentityManager.js';
+import { MemoryService } from '../../src/memory/MemoryService.js';
+import { applyRemoteEvent } from '../../src/sync/apply.js';
+import type { Event } from '../../src/types/event.js';
+
+jest.setTimeout(60000);
+
+const OPEN_VALID_TO = 9999999999999;
+
+describe('P1b-1 写生命周期', () => {
+  let dir: string;
+  let masterKeys: { userMasterKey: Uint8Array; userMasterPrivateKey: CryptoKey };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mebular-write-lifecycle-'));
+    const master = await new IdentityManager().generateUserMasterKey();
+    masterKeys = { userMasterKey: master.publicKey, userMasterPrivateKey: master.privateKey };
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function makeService(deviceId = 'device-A'): Promise<{ app: Mebular; service: MemoryService }> {
+    const app = new Mebular({
+      storagePath: join(dir, `${deviceId}.jsonl`),
+      deviceId,
+      encryption: masterKeys,
+      sync: { autoSync: false },
+    });
+    await app.initialize();
+    return { app, service: new MemoryService(app) };
+  }
+
+  async function countEvents(
+    app: Mebular,
+    type: string,
+    predicate: (event: Event) => boolean = () => true,
+  ): Promise<number> {
+    return (await app.eventLog.listEvents()).filter((event) => event.type === type && predicate(event)).length;
+  }
+
+  it('public ADD/NOOP：同内容两次返回同 id、一条图、无新事件/边', async () => {
+    const { app, service } = await makeService();
+    const marker = `public-noop-${Date.now()}`;
+
+    const [first] = await service.write([{ type: 'fact', content: marker }]);
+    const eventsAfterFirst = (await app.eventLog.listEvents()).length;
+    const edgesAfterFirst = (await app.graph.listEdges()).length;
+
+    const [second] = await service.write([{
+      type: 'fact',
+      content: marker,
+      // NOOP 不能因为第二次带 relatedTo 就补边。
+      metadata: { relatedTo: [first!.id] },
+    }]);
+    expect(second!.id).toBe(first!.id);
+
+    const facts = (await app.graph.listNodes({ type: 'fact' }))
+      .filter((node) => (node.content as Record<string, unknown> | undefined)?.object === marker);
+    expect(facts).toHaveLength(1);
+    expect(await app.eventLog.listEvents()).toHaveLength(eventsAfterFirst);
+    expect(await app.graph.listEdges()).toHaveLength(edgesAfterFirst);
+
+    const duplicate = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'user', predicate: 'note', object: marker },
+    }]);
+    expect(duplicate[0]).toMatchObject({ id: first!.id, status: 'duplicate' });
+
+    // expiresAt 派生的 validFrom 不是显式输入，不进入 contentHash：重写仍是 NOOP。
+    const expiringMarker = `public-expiring-${Date.now()}`;
+    const expiresAt = Date.now() + 60_000;
+    const [expiring] = await service.write([{
+      type: 'fact',
+      content: expiringMarker,
+      metadata: { expiresAt },
+    }]);
+    const [expiringAgain] = await service.write([{
+      type: 'fact',
+      content: expiringMarker,
+      metadata: { expiresAt },
+    }]);
+    expect(expiringAgain!.id).toBe(expiring!.id);
+    expect((await app.graph.getNode(expiring!.id))?.metadata?.contentHashValidFrom).toBeUndefined();
+
+    await app.shutdown();
+  });
+
+  it('旧记录无 contentHash 不回填；升级后首次同内容新建，之后稳定 NOOP', async () => {
+    const { app, service } = await makeService();
+    const marker = `legacy-no-hash-${Date.now()}`;
+    const legacy = await app.graph.createNode('fact', {
+      subject: 'user',
+      predicate: 'note',
+      object: marker,
+    }, undefined, { namespace: 'default' });
+    expect((await app.graph.getNode(legacy.id))?.metadata?.contentHash).toBeUndefined();
+
+    const [first] = await service.write([{ type: 'fact', content: marker }]);
+    expect(first!.id).not.toBe(legacy.id);
+    const [second] = await service.write([{ type: 'fact', content: marker }]);
+    expect(second!.id).toBe(first!.id);
+    expect((await app.graph.getNode(legacy.id))?.metadata?.contentHash).toBeUndefined();
+
+    await app.shutdown();
+  });
+
+  it('请求内同内容只创建一条；并发同内容由 namespace 写锁收敛为一条', async () => {
+    const { app, service } = await makeService();
+    const marker = `concurrent-${Date.now()}`;
+    const record = {
+      kind: 'fact' as const,
+      content: { subject: 'concurrent', predicate: 'value', object: marker },
+      namespace: 'agent:test',
+    };
+
+    const [one, two] = await Promise.all([
+      service.writeRecords([record]),
+      service.writeRecords([record]),
+    ]);
+    expect([one![0]!.status, two![0]!.status].sort()).toEqual(['created', 'duplicate']);
+    expect(one![0]!.id).toBe(two![0]!.id);
+    const facts = (await app.graph.listNodes({ type: 'fact', namespace: 'agent:test' }))
+      .filter((node) => (node.content as Record<string, unknown> | undefined)?.object === marker);
+    expect(facts).toHaveLength(1);
+
+    // 同一请求内的重复项：第二项直接 NOOP。
+    const batchMarker = `batch-${Date.now()}`;
+    const batch = await service.writeRecords([
+      { kind: 'fact', content: { subject: 'batch', predicate: 'value', object: batchMarker } },
+      { kind: 'fact', content: { subject: 'batch', predicate: 'value', object: batchMarker } },
+    ]);
+    expect(batch.map((entry) => entry.status)).toEqual(['created', 'duplicate']);
+    expect(batch[0]!.id).toBe(batch[1]!.id);
+
+    await app.shutdown();
+  });
+
+  it('SUPERSEDE：单条 node_updated、metadata/边完整；默认排除，includeHistory/asOf 可见；重放不移动 validTo', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [oldFact] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'project', predicate: 'port', object: '7332' },
+      validFrom: now - 10_000,
+    }]);
+    const [newFact] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'project', predicate: 'port', object: '7331' },
+      validFrom: now,
+    }]);
+    const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id);
+    const edgesBefore = (await app.graph.listEdges()).length;
+
+    const result = await service.supersedeRecords([oldFact!.id], {
+      validTo: now,
+      supersededBy: newFact!.id,
+      now,
+      reason: 'port correction',
+      actor: 'agent:test',
+    });
+    expect(result).toEqual({ superseded: [oldFact!.id], skipped: [] });
+
+    const oldNode = await app.graph.getNode(oldFact!.id);
+    expect(oldNode?.validTo).toBe(now);
+    expect(oldNode?.metadata).toMatchObject({
+      lifecycleState: 'superseded',
+      supersededBy: newFact!.id,
+      supersededAt: now,
+      previousValidTo: OPEN_VALID_TO,
+      supersededReason: 'port correction',
+      supersededByActor: 'agent:test',
+    });
+    // 生命周期 metadata 与 validTo 同一条 node_updated。
+    expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id))
+      .toBe(updatedBefore + 1);
+    expect(await app.graph.listEdges()).toHaveLength(edgesBefore + 1);
+    const edges = await app.graph.listEdges({
+      source: newFact!.id,
+      target: oldFact!.id,
+      relation: 'supersedes',
+    });
+    expect(edges).toHaveLength(1);
+
+    const current = await service.query({ query: '7332' });
+    expect(current.memories.map((memory) => memory.id)).not.toContain(oldFact!.id);
+    const history = await service.query({ query: '7332', includeHistory: true });
+    expect(history.memories.map((memory) => memory.id)).toContain(oldFact!.id);
+    const before = await service.query({ query: '7332', asOf: now - 1 });
+    expect(before.memories.map((memory) => memory.id)).toEqual([oldFact!.id]);
+
+    // 重放：同一新记录不移动 validTo，也不新增 node_updated/边。
+    const validToAfterFirst = (await app.graph.getNode(oldFact!.id))?.validTo;
+    const replay = await service.supersedeRecords([oldFact!.id], {
+      validTo: now - 5_000,
+      supersededBy: newFact!.id,
+      now: now + 1_000,
+    });
+    expect(replay.superseded).toEqual([oldFact!.id]);
+    expect((await app.graph.getNode(oldFact!.id))?.validTo).toBe(validToAfterFirst);
+    expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id))
+      .toBe(updatedBefore + 1);
+    expect(await app.graph.listEdges()).toHaveLength(edgesBefore + 1);
+
+    await app.shutdown();
+  });
+
+  it('SUPERSEDE 链：F1→F2 后不能用 F3 覆盖 F1；F2→F3 正常，F1 审计链不变', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [f1] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'chain', predicate: 'value', object: 'one' }, validFrom: now - 30_000,
+    }]);
+    const [f2] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'chain', predicate: 'value', object: 'two' }, validFrom: now - 20_000,
+    }]);
+    const [f3] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'chain', predicate: 'value', object: 'three' }, validFrom: now - 10_000,
+    }]);
+
+    expect((await service.supersedeRecords([f1!.id], {
+      validTo: now - 20_000,
+      supersededBy: f2!.id,
+      now: now - 20_000,
+    })).superseded).toEqual([f1!.id]);
+
+    const f1AfterFirst = await app.graph.getNode(f1!.id);
+    const hijack = await service.supersedeRecords([f1!.id], {
+      validTo: now - 10_000,
+      supersededBy: f3!.id,
+      now: now - 10_000,
+    });
+    expect(hijack).toEqual({ superseded: [], skipped: [f1!.id] });
+    const f1AfterHijack = await app.graph.getNode(f1!.id);
+    expect(f1AfterHijack?.validTo).toBe(f1AfterFirst?.validTo);
+    expect(f1AfterHijack?.metadata?.supersededBy).toBe(f2!.id);
+
+    expect((await service.supersedeRecords([f2!.id], {
+      validTo: now - 10_000,
+      supersededBy: f3!.id,
+      now: now - 10_000,
+    })).superseded).toEqual([f2!.id]);
+    expect((await app.graph.getNode(f2!.id))?.metadata?.supersededBy).toBe(f3!.id);
+    expect((await app.graph.getNode(f1!.id))?.metadata?.supersededBy).toBe(f2!.id);
+
+    await app.shutdown();
+  });
+
+  it('RETIRE：仅 fact/preference；默认排除，includeHistory/asOf<retiredAt 可见；重复 retire 无新事件', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [fact, preference, episode, skill] = await service.write([
+      { type: 'fact', content: `retire-fact-${now}` },
+      { type: 'preference', content: `retire-pref-${now}`, metadata: { preferenceType: 'theme' } },
+      { type: 'episode', content: `retire-episode-${now}` },
+      { type: 'skill', content: `retire-skill-${now}\nstep` },
+    ]);
+    const retiredAt = Math.max(now, Date.now());
+
+    const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === fact!.id);
+    const result = await service.retireRecords([fact!.id, preference!.id, episode!.id, skill!.id], {
+      now: retiredAt,
+      reason: 'no longer relevant',
+      actor: 'user',
+    });
+    expect(result.retired.sort()).toEqual([fact!.id, preference!.id].sort());
+    expect(result.skipped.sort()).toEqual([episode!.id, skill!.id].sort());
+
+    // legacy observation 仍是 fact 节点，但语义不是 fact/preference → P1b-1 不 retire。
+    const legacyObservation = await app.graph.createNode('fact', {
+      content: `legacy-observation-${now}`,
+    }, undefined, { namespace: 'default' });
+    await app.graph.updateNode(legacyObservation.id, {
+      metadata: { ...(legacyObservation.metadata ?? {}), kind: 'observation' },
+    });
+    const legacyRetire = await service.retireRecords([legacyObservation.id], { now: retiredAt });
+    expect(legacyRetire).toEqual({ retired: [], skipped: [legacyObservation.id] });
+
+    const factNode = await app.graph.getNode(fact!.id);
+    expect(factNode?.validTo).toBe(retiredAt);
+    expect(factNode?.metadata).toMatchObject({
+      lifecycleState: 'retired',
+      retiredAt,
+      retiredBy: 'user',
+      retiredReason: 'no longer relevant',
+    });
+    expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === fact!.id))
+      .toBe(updatedBefore + 1);
+
+    expect((await service.query({ types: ['fact'] })).memories.map((memory) => memory.id))
+      .not.toContain(fact!.id);
+    expect((await service.query({ types: ['preference'] })).memories.map((memory) => memory.id))
+      .not.toContain(preference!.id);
+    expect((await service.query({ types: ['fact'], includeHistory: true })).memories
+      .map((memory) => memory.id)).toContain(fact!.id);
+    expect((await service.query({ types: ['preference'], asOf: retiredAt - 1 })).memories
+      .map((memory) => memory.id)).toContain(preference!.id);
+    expect((await service.query({ types: ['preference'], asOf: retiredAt })).memories)
+      .toHaveLength(0);
+
+    const eventCountAfterRetire = (await app.eventLog.listEvents()).length;
+    const replay = await service.retireRecords([fact!.id, preference!.id], { now: retiredAt + 1_000 });
+    expect(replay.retired.sort()).toEqual([fact!.id, preference!.id].sort());
+    expect(await app.eventLog.listEvents()).toHaveLength(eventCountAfterRetire);
+
+    // retired 不能再被 supersede 覆盖审计状态。
+    const [replacement] = await service.write([{ type: 'fact', content: `replacement-${now}` }]);
+    const superseded = await service.supersedeRecords([fact!.id], {
+      validTo: retiredAt,
+      supersededBy: replacement!.id,
+    });
+    expect(superseded).toEqual({ superseded: [], skipped: [fact!.id] });
+    expect((await app.graph.getNode(fact!.id))?.metadata?.lifecycleState).toBe('retired');
+
+    await app.shutdown();
+  });
+
+  it('valid-time 边界：validFrom 含、validTo 不含；asOf 不改变 includeHistory 历史语义', async () => {
+    const { app, service } = await makeService();
+    const marker = `valid-window-${Date.now()}`;
+    const [fact] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'window', predicate: 'value', object: marker },
+      validFrom: 1_000,
+      validTo: 2_000,
+    }]);
+    expect((await service.query({ query: marker, asOf: 1_000 })).memories.map((memory) => memory.id))
+      .toEqual([fact!.id]);
+    expect((await service.query({ query: marker, asOf: 1_999 })).memories.map((memory) => memory.id))
+      .toEqual([fact!.id]);
+    expect((await service.query({ query: marker, asOf: 2_000 })).memories).toHaveLength(0);
+    expect((await service.query({ query: marker, asOf: 2_000, includeHistory: true })).memories
+      .map((memory) => memory.id)).toEqual([fact!.id]);
+
+    await app.shutdown();
+  });
+
+  it('无文本 includeHistory 不泄漏墓碑；delete 幂等不重复 node_deleted', async () => {
+    const { app, service } = await makeService();
+    const [fact] = await service.write([{ type: 'fact', content: `tombstone-${Date.now()}` }]);
+
+    const first = await service.delete([fact!.id]);
+    expect(first.deleted).toEqual([fact!.id]);
+    const deletedEvents = await countEvents(app, 'node_deleted', (event) => event.data?.nodeId === fact!.id);
+    expect(deletedEvents).toBe(1);
+
+    const leaked = await service.query({ types: ['fact'], includeHistory: true });
+    expect(leaked.memories.map((memory) => memory.id)).not.toContain(fact!.id);
+
+    const second = await service.delete([fact!.id]);
+    expect(second.deleted).toEqual([fact!.id]);
+    expect(await countEvents(app, 'node_deleted', (event) => event.data?.nodeId === fact!.id))
+      .toBe(1);
+
+    // superseded/retired 记录仍允许删除（墓碑传播优先）。
+    const [oldFact] = await service.write([{ type: 'fact', content: `delete-retired-${Date.now()}` }]);
+    await service.retireRecords([oldFact!.id]);
+    expect((await service.delete([oldFact!.id])).deleted).toEqual([oldFact!.id]);
+    expect(typeof (await app.graph.getNode(oldFact!.id))?.deletedAt).toBe('number');
+
+    await app.shutdown();
+  });
+
+  it('detail recordIds 在 supersede/retire 后仍可回溯', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [oldFact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'detail', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    const [newFact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'detail', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+    const detail = await service.writeDetails([{
+      domain: 'default',
+      detailKind: 'raw_chunk',
+      role: 'user',
+      text: '证据文本 old',
+      recordIds: [oldFact!.id],
+    }]);
+    expect(detail.results[0]).toMatchObject({ status: 'created' });
+    const detailId = detail.results[0]!.id;
+    const newDetail = await service.writeDetails([{
+      domain: 'default',
+      detailKind: 'raw_chunk',
+      role: 'user',
+      text: '证据文本 new',
+      recordIds: [newFact!.id],
+    }]);
+    expect(newDetail.results[0]).toMatchObject({ status: 'created' });
+    const newDetailId = newDetail.results[0]!.id;
+
+    await service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id, now });
+    const byOld = await service.listDetails({ recordIds: [oldFact!.id] });
+    expect(byOld.details.map((entry) => entry.id)).toContain(detailId);
+    expect((await service.getDetail(detailId!, { includeText: true }))?.text).toContain('证据文本');
+
+    await service.retireRecords([newFact!.id], { now: now + 1_000 });
+    const byNew = await service.listDetails({ recordIds: [newFact!.id] });
+    expect(byNew.details.map((entry) => entry.id)).toContain(newDetailId);
+    expect((await service.getDetail(newDetailId!, { includeText: true }))?.text).toContain('证据文本 new');
+
+    await app.shutdown();
+  });
+
+  it('乱序同步：落后/重复的 node_updated 不覆盖已落库的 supersede 状态', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [oldFact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'ooo', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    const events = await app.eventLog.listEvents();
+    const created = events.find((event) => event.type === 'node_created'
+      && (event.data?.node as { id?: string } | undefined)?.id === oldFact!.id);
+    expect(created).toBeDefined();
+    const beforeSupersede = created!.data.node as Record<string, unknown>;
+
+    const [newFact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'ooo', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+    await service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id, now });
+
+    const staleEvent: Event = {
+      ...created!,
+      id: `${created!.id}-stale`,
+      type: 'node_updated',
+      data: { nodeId: oldFact!.id, newVersion: beforeSupersede },
+    };
+    const applied = await applyRemoteEvent(app.storage, staleEvent);
+    expect(applied.status).not.toBe('applied');
+    const node = await app.graph.getNode(oldFact!.id);
+    expect(node?.metadata?.lifecycleState).toBe('superseded');
+    expect(node?.metadata?.supersededBy).toBe(newFact!.id);
+    expect(node?.validTo).toBe(now);
+
+    await app.shutdown();
+  });
+});

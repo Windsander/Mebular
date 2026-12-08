@@ -732,7 +732,7 @@ describe('统一 MemoryRecord 写路径', () => {
     return events.find((event) => event.type === 'node_created' && event.data?.node?.id === id);
   }
 
-  it('同一 observation：公共 memory_write 与 capability /write 都落为 episode(observation)', async () => {
+  it('同一 observation：公共 memory_write 与 capability /write 跨路径 NOOP，落为 episode(observation)', async () => {
     const marker = unique('parity-observation');
     const tags = ['parity-observation-tag'];
     const publicStored = await writeViaPublic([{
@@ -750,23 +750,30 @@ describe('统一 MemoryRecord 写路径', () => {
     const capabilityResult = capabilityWrite.body.data.results[0];
 
     expect(publicStored[0]).toMatchObject({ type: 'observation' });
-    expect(capabilityResult).toMatchObject({ type: 'episode', kind: 'observation' });
+    // core contentHash 与 capability 完全一致：capability 写同样内容命中公共写入。
+    expect(capabilityResult).toMatchObject({
+      status: 'duplicate',
+      duplicate: true,
+      id: publicStored[0].id,
+      type: 'episode',
+      kind: 'observation',
+    });
 
     const publicNode = await app.graph.getNode(publicStored[0].id);
     const capabilityNode = await app.graph.getNode(capabilityResult.id);
-    for (const node of [publicNode, capabilityNode]) {
-      expect(node.type).toBe('episode');
-      expect(node.content).toEqual({ episodeType: 'observation', content: marker });
-      expect(node.tags).toEqual(expect.arrayContaining(tags));
-      expect(node.namespace).toBe('default');
-      expect(node.metadata?.internal).toBeUndefined();
-      expect(node.deletedAt).toBeUndefined();
+    expect(capabilityNode?.id).toBe(publicNode?.id);
+    for (const node of [publicNode]) {
+      expect(node?.type).toBe('episode');
+      expect(node?.content).toEqual({ episodeType: 'observation', content: marker });
+      expect(node?.tags).toEqual(expect.arrayContaining(tags));
+      expect(node?.namespace).toBe('default');
+      expect(node?.metadata?.internal).toBeUndefined();
+      expect(node?.deletedAt).toBeUndefined();
     }
 
     // 默认可见性：普通检索与 capability 语义查询都能召回（不需要 includeInternal）。
     const found = await service.search({ query: marker });
-    expect(found.memories.map((memory) => memory.id).sort())
-      .toEqual([publicNode.id, capabilityNode.id].sort());
+    expect(found.memories.map((memory) => memory.id)).toEqual([publicNode.id]);
     const capabilityQuery = await post(capability('/query'), {
       actor: agent,
       query: marker,
@@ -775,16 +782,18 @@ describe('统一 MemoryRecord 写路径', () => {
     }, { token });
     expect(capabilityQuery.status).toBe(200);
     expect(capabilityQuery.body.data.records.map((record) => record.id))
-      .toEqual(expect.arrayContaining([publicNode.id, capabilityNode.id]));
+      .toEqual(expect.arrayContaining([publicNode.id]));
     expect(capabilityQuery.body.data.records.every((record) => record.kind === 'observation')).toBe(true);
 
-    // 同步参与：两者都经 GraphStore 产生 node_created 事件（同一事件日志/同步源）。
-    for (const node of [publicNode, capabilityNode]) {
-      const event = await nodeCreatedEvent(node.id);
-      expect(event).toBeDefined();
-      expect(event.namespace).toBe('default');
-      expect(event.author).toBe(app.deviceId);
-    }
+    // 只产生一条记录/一条 node_created；NOOP 不新增节点或事件。
+    const event = await nodeCreatedEvent(publicNode.id);
+    expect(event).toBeDefined();
+    expect(event.namespace).toBe('default');
+    expect(event.author).toBe(app.deviceId);
+    const createdEvents = (await app.eventLog.listEvents())
+      .filter((entry) => entry.type === 'node_created'
+        && entry.data?.node?.content?.content === marker);
+    expect(createdEvents).toHaveLength(1);
   });
 
   it('legacy fact observation 仍可读，并与新 episode observation 按内容去重', async () => {
@@ -822,7 +831,7 @@ describe('统一 MemoryRecord 写路径', () => {
     expect(res.body.data.results[0]).toMatchObject({ status: 'duplicate', id: legacy.id });
   });
 
-  it('同一 preference：公共工具与 capability 都是 fact + preference 标签、同一三元组', async () => {
+  it('同一 preference：公共工具与 capability 跨路径 NOOP，fact + preference 标签、同一三元组', async () => {
     const value = unique('parity-preference');
     const tags = ['parity-preference-tag'];
     const publicStored = await writeViaPublic([{
@@ -839,24 +848,28 @@ describe('统一 MemoryRecord 写路径', () => {
     });
     const capabilityResult = capability.body.data.results[0];
 
-    const publicNode = await app.graph.getNode(publicStored[0].id);
-    const capabilityNode = await app.graph.getNode(capabilityResult.id);
     expect(publicStored[0].type).toBe('preference');
-    expect(capabilityResult).toMatchObject({ type: 'fact', kind: 'preference' });
-    for (const node of [publicNode, capabilityNode]) {
-      expect(node.type).toBe('fact');
-      expect(node.content).toMatchObject({ subject: 'user', predicate: 'theme', object: value });
-      expect(node.tags).toEqual(expect.arrayContaining(['preference', ...tags]));
-      expect(node.namespace).toBe('default');
-      expect(node.metadata?.internal).toBeUndefined();
-    }
+    expect(capabilityResult).toMatchObject({
+      status: 'duplicate',
+      duplicate: true,
+      id: publicStored[0].id,
+      type: 'fact',
+      kind: 'preference',
+    });
+    const publicNode = await app.graph.getNode(publicStored[0].id);
+    expect(publicNode?.type).toBe('fact');
+    expect(publicNode?.content).toMatchObject({ subject: 'user', predicate: 'theme', object: value });
+    expect(publicNode?.tags).toEqual(expect.arrayContaining(['preference', ...tags]));
+    expect(publicNode?.namespace).toBe('default');
+    expect(publicNode?.metadata?.internal).toBeUndefined();
 
     const preferences = await service.query({
       types: ['preference'],
       filters: { namespace: 'default' },
     });
     expect(preferences.memories.map((memory) => memory.id))
-      .toEqual(expect.arrayContaining([publicNode.id, capabilityNode.id]));
+      .toEqual(expect.arrayContaining([publicNode.id]));
+    expect(preferences.memories.filter((memory) => memory.content.includes(value))).toHaveLength(1);
   });
 
   it('fact 结构化字段保留；公共 fact 仍是 userId/note/content 形状', async () => {
@@ -1191,7 +1204,7 @@ describe('POST /update', () => {
     expect(node.tags).toContain('preference');
   });
 
-  it('observation 更新后仍是 episode(observation)；正文与 kind 保持', async () => {
+  it('episode/observation 正文不可变：/update content 直接 422；非正文元数据仍可更新', async () => {
     const marker = unique('update-observation');
     const created = await writeOne({
       domain: 'default',
@@ -1205,22 +1218,36 @@ describe('POST /update', () => {
       actor: { type: 'user' },
       items: [{ id, patch: { content: { content: updatedText } } }],
     }, { token });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('immutable_content');
     const node = await app.graph.getNode(id);
     expect(node.type).toBe('episode');
-    expect(node.content).toMatchObject({ episodeType: 'observation', content: updatedText });
+    expect(node.content).toEqual({ episodeType: 'observation', content: marker });
     expect(node.metadata.kind).toBe('observation');
-    const query = await post(capability('/query'), {
-      actor: agent,
-      query: updatedText,
-      types: ['observation'],
-      domains: ['default'],
+
+    const metadataRes = await post(capability('/update'), {
+      actor: { type: 'user' },
+      items: [{ id, patch: { metadata: { note: 'governed-metadata' }, tags: ['governed-tag'] } }],
     }, { token });
-    expect(query.body.data.records.find((record) => record.id === id)).toMatchObject({
-      type: 'episode',
-      kind: 'observation',
-      text: updatedText,
+    expect(metadataRes.status).toBe(200);
+    const governed = await app.graph.getNode(id);
+    expect(governed.content).toEqual({ episodeType: 'observation', content: marker });
+    expect(governed.metadata.note).toBe('governed-metadata');
+    expect(governed.tags).toEqual(expect.arrayContaining(['governed-tag']));
+
+    const episode = await writeOne({
+      domain: 'default',
+      kind: 'episode',
+      content: { episodeType: 'conversation', content: unique('immutable-episode') },
+      provenance: { source: 'runtime', extractor: 'heuristic' },
     });
+    const episodeId = episode.body.data.results[0].id;
+    const episodeUpdate = await post(capability('/update'), {
+      actor: { type: 'user' },
+      items: [{ id: episodeId, patch: { content: { content: 'rewritten' } } }],
+    }, { token });
+    expect(episodeUpdate.status).toBe(422);
+    expect(episodeUpdate.body.error.code).toBe('immutable_content');
   });
 
   it('受保护字段与非法 patch 被拒绝（422），时间字段给出明确限制', async () => {
@@ -1310,7 +1337,7 @@ describe('POST /update', () => {
 
     const governed = await post(capability('/update'), {
       actor: { type: 'user' },
-      items: [{ id: hermesId, patch: { content: { content: 'governed' } } }],
+      items: [{ id: hermesId, patch: { metadata: { note: 'governed' } } }],
     }, { token });
     expect(governed.status).toBe(200);
   });
@@ -1374,6 +1401,9 @@ describe('记录级修正（supersedes / validTo）', () => {
     expect(oldNode.validTo).toBe(newNode.validFrom);
     expect(oldNode.metadata.supersededBy).toBe(newId);
     expect(oldNode.metadata.supersededAt).toBeGreaterThan(0);
+    expect(oldNode.metadata.lifecycleState).toBe('superseded');
+    expect(oldNode.metadata.previousValidTo).toBeGreaterThan(oldNode.validTo);
+    expect(oldNode.metadata.supersededReason).toBe('supersede');
     const edges = await app.graph.listEdges({ source: newId, target: old.id, relation: 'supersedes' });
     expect(edges).toHaveLength(1);
 
@@ -1432,6 +1462,150 @@ describe('记录级修正（supersedes / validTo）', () => {
     const oldAfterReplay = await app.graph.getNode(old.id);
     expect(oldAfterReplay.validTo).toBe(oldAfterFirst.validTo);
     expect(oldAfterReplay.deletedAt).toBeUndefined();
+  });
+
+  it('superseded / 过期 fact 再写同内容创建新 active；clientItemId 重放仍返回旧 id', async () => {
+    // superseded：contentHash 不再索引旧记录，但 clientItemId 仍索引（重放语义）。
+    const oldClient = unique('superseded_replay_old');
+    const subject = `project-${unique('supersede-replay')}`;
+    const oldWrite = await writeOne({
+      clientItemId: oldClient,
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject, predicate: 'localPort', object: '7442' },
+      provenance: { source: 'runtime', extractor: 'heuristic' },
+    });
+    const oldId = oldWrite.body.data.results[0].id;
+    const superseded = await post(capability('/write'), writeBody([{
+      clientItemId: unique('superseded_new'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject, predicate: 'localPort', object: '7441' },
+      supersedes: [oldId],
+      provenance: { source: 'runtime', extractor: 'heuristic' },
+    }]), { token });
+    const newerId = superseded.body.data.results[0].id;
+
+    const revived = await writeOne({
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject, predicate: 'localPort', object: '7442' },
+      provenance: { source: 'runtime', extractor: 'heuristic' },
+    });
+    expect(revived.body.data.created).toBe(1);
+    expect(revived.body.data.results[0].status).toBe('created');
+    expect(revived.body.data.results[0].id).not.toBe(oldId);
+    expect(revived.body.data.results[0].id).not.toBe(newerId);
+    const revivedNode = await app.graph.getNode(revived.body.data.results[0].id);
+    expect(revivedNode.metadata.lifecycleState).toBeUndefined();
+    expect(revivedNode.validTo).toBe(9999999999999);
+
+    // clientItemId replay：即使旧记录已 superseded，也返回旧 id。
+    const replayOld = await writeOne({
+      clientItemId: oldClient,
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject, predicate: 'localPort', object: '7442' },
+      provenance: { source: 'runtime', extractor: 'heuristic' },
+    });
+    expect(replayOld.body.data.results[0].status).toBe('duplicate');
+    expect(replayOld.body.data.results[0].id).toBe(oldId);
+
+    // 过期 fact：hash 相同但 validTo<=now 不进入 contentHash 索引；新写入为 active。
+    const expiredMarker = unique('expired-fact');
+    const expired = await writeOne({
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: expiredMarker, predicate: 'status', object: 'expired' },
+      validFrom: 1_000,
+      validTo: 2_000,
+      provenance: { source: 'runtime' },
+    });
+    expect(expired.body.data.results[0].status).toBe('created');
+    const active = await writeOne({
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: expiredMarker, predicate: 'status', object: 'expired' },
+      validFrom: 1_000,
+      provenance: { source: 'runtime' },
+    });
+    expect(active.body.data.results[0].status).toBe('created');
+    expect(active.body.data.results[0].id).not.toBe(expired.body.data.results[0].id);
+    expect((await app.graph.getNode(active.body.data.results[0].id)).validTo).toBe(9999999999999);
+    const activeReplay = await writeOne({
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: expiredMarker, predicate: 'status', object: 'expired' },
+      validFrom: 1_000,
+      provenance: { source: 'runtime' },
+    });
+    expect(activeReplay.body.data.results[0]).toMatchObject({
+      status: 'duplicate',
+      id: active.body.data.results[0].id,
+    });
+  });
+
+  it('supersede 审计链：F1→F2 后 F3 不能覆盖 F1；F2→F3 正常', async () => {
+    const first = await createPortFact('7552');
+    const second = await post(capability('/write'), writeBody([{
+      clientItemId: unique('chain_f2'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7551' },
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    const secondId = second.body.data.results[0].id;
+    const firstAfterSecond = await app.graph.getNode(first.id);
+
+    const hijack = await post(capability('/write'), writeBody([{
+      clientItemId: unique('chain_f3_hijack'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7550' },
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(hijack.status).toBe(422);
+    expect(hijack.body.error.details.supersedesCode).toBe('already_superseded');
+    const firstAfterHijack = await app.graph.getNode(first.id);
+    expect(firstAfterHijack.validTo).toBe(firstAfterSecond.validTo);
+    expect(firstAfterHijack.metadata.supersededBy).toBe(secondId);
+    expect((await app.eventLog.listEvents()).filter((event) => event.type === 'node_created'
+      && event.data?.node?.content?.object === '7550')).toHaveLength(0);
+
+    const third = await post(capability('/write'), writeBody([{
+      clientItemId: unique('chain_f3'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7550' },
+      supersedes: [secondId],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(third.body.data.results[0].status).toBe('created');
+    expect((await app.graph.getNode(secondId)).metadata.supersededBy).toBe(third.body.data.results[0].id);
+    expect((await app.graph.getNode(first.id)).metadata.supersededBy).toBe(secondId);
+  });
+
+  it('并发同内容 /write：core 写锁保证只创建一条，另一个返回 duplicate', async () => {
+    const marker = unique('concurrent-write');
+    const item = {
+      domain: 'agent:opencode',
+      kind: 'observation',
+      content: { content: marker },
+      provenance: { source: 'runtime', extractor: 'heuristic' },
+    };
+    const [left, right] = await Promise.all([
+      writeOne(item),
+      writeOne(item),
+    ]);
+    const leftResult = left.body.data.results[0];
+    const rightResult = right.body.data.results[0];
+    expect([leftResult.status, rightResult.status].sort()).toEqual(['created', 'duplicate']);
+    expect(leftResult.id).toBe(rightResult.id);
+    const matches = (await app.graph.listNodes({ namespace: 'agent:opencode' }))
+      .filter((node) => node.content?.content === marker);
+    expect(matches).toHaveLength(1);
   });
 
   it('supersedes 结构化校验：跨域/内部对象/不同键/同值/无权限全部拒绝且不写新记录', async () => {

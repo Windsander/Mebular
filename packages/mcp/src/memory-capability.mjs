@@ -136,6 +136,13 @@ const PROTECTED_METADATA_KEYS = new Set([
   'updatedBy',
   'supersededBy',
   'supersededAt',
+  'supersededReason',
+  'supersededByActor',
+  'previousValidTo',
+  'lifecycleState',
+  'retiredAt',
+  'retiredBy',
+  'retiredReason',
 ]);
 const PATCH_KEYS = new Set(['content', 'tags', 'validFrom', 'validTo', 'metadata']);
 
@@ -811,8 +818,28 @@ function dedupeKey(prefix, domain, value) {
   return `${prefix}\u0000${domain}\u0000${value}`;
 }
 
+/**
+ * contentHash 只索引“当前仍可等价复用”的记录：
+ * - 墓碑 / 内部对象不参与；
+ * - lifecycleState 只接受 active/缺省（superseded/retired/merged 不能再 NOOP 到旧记录）；
+ * - fact 的 validTo 必须仍晚于当前时间（过期事实再写应创建新 active）。
+ *
+ * clientItemId 不走此判定：重放仍要返回原记录 id（包含已 superseded/过期的旧记录）。
+ */
+function isActiveContentHashNode(node, now) {
+  if (!node || node.deletedAt || isInternalNode(node)) return false;
+  const lifecycleState = node.metadata?.lifecycleState;
+  if (typeof lifecycleState === 'string' && lifecycleState !== 'active') return false;
+  if (node.type === 'fact') {
+    const validTo = typeof node.validTo === 'number' ? node.validTo : OPEN_VALID_TO;
+    if (validTo <= now) return false;
+  }
+  return true;
+}
+
 async function buildDedupeIndex(app, domain = null) {
   const index = { client: new Map(), hash: new Map() };
+  const now = Date.now();
   const nodes = domain === null ? await listAllNodes(app) : await listDomainNodes(app, domain);
   for (const node of nodes) {
     // 墓碑不参与去重；归档仍视为已存在（避免重复创建后又出现两条）。
@@ -822,7 +849,7 @@ async function buildDedupeIndex(app, domain = null) {
     if (typeof metadata.clientItemId === 'string') {
       index.client.set(dedupeKey('client', domain, metadata.clientItemId), node);
     }
-    if (typeof metadata.contentHash === 'string') {
+    if (typeof metadata.contentHash === 'string' && isActiveContentHashNode(node, now)) {
       index.hash.set(dedupeKey('hash', domain, metadata.contentHash), node);
     }
   }
@@ -2737,6 +2764,39 @@ export function createMemoryCapabilityHandler({
             supersedesCode: 'kind_mismatch',
           });
         }
+        const targetMetadata = isObject(node.metadata) ? node.metadata : {};
+        if (targetMetadata.lifecycleState === 'retired' || typeof targetMetadata.retiredAt === 'number') {
+          throw validationError(index, 'supersedes', 'supersedes 目标已 retired', {
+            id,
+            supersedesCode: 'retired',
+          });
+        }
+        if (typeof targetMetadata.supersededBy === 'string') {
+          // 已由另一条记录替代：只有“该记录就是本次同内容的这次替代”的重放才允许，
+          // 其余一律拒绝，避免把审计链从 F1→F2 改写成 F1→F3。
+          const superseding = await appValue.graph.getNode(targetMetadata.supersededBy);
+          const replacement = factTriple(superseding?.content);
+          const sameReplay = Boolean(superseding)
+            && !superseding.deletedAt
+            && replacement !== null
+            && replacement.subject === incoming.subject
+            && replacement.predicate === incoming.predicate
+            && replacement.object === incoming.object;
+          if (!sameReplay) {
+            throw validationError(index, 'supersedes', 'supersedes 目标已被其他记录替代', {
+              id,
+              supersededBy: targetMetadata.supersededBy,
+              supersedesCode: 'already_superseded',
+            });
+          }
+        } else if (typeof targetMetadata.lifecycleState === 'string'
+          && targetMetadata.lifecycleState !== 'active') {
+          throw validationError(index, 'supersedes', 'supersedes 目标已不在 active 状态', {
+            id,
+            lifecycleState: targetMetadata.lifecycleState,
+            supersedesCode: 'already_superseded',
+          });
+        }
         const previous = factTriple(node.content);
         if (!previous || previous.subject !== incoming.subject || previous.predicate !== incoming.predicate) {
           throw validationError(index, 'supersedes', 'supersedes 必须同 subject/predicate', {
@@ -2977,7 +3037,7 @@ export function createMemoryCapabilityHandler({
           message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
         });
       }
-      return { node: stored.node, warnings };
+      return { node: stored.node, warnings, duplicate: stored.status === 'duplicate' };
     }
 
     async function applyWriteSupersedes(item, newNode, generation) {
@@ -2993,6 +3053,8 @@ export function createMemoryCapabilityHandler({
         validTo: typeof newNode.validFrom === 'number' ? newNode.validFrom : item.validFrom,
         supersededBy: newNode.id,
         now: now(),
+        reason: 'supersede',
+        ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
       });
     }
 
@@ -3056,6 +3118,22 @@ export function createMemoryCapabilityHandler({
         const written = await performWriteItem(appValue, item, generation);
         warnings.push(...written.warnings);
         const node = written.node;
+        if (written.duplicate) {
+          // 并发请求在 core 锁内才发现同内容：按 NOOP 返回，不能把既有记录报成 created。
+          const replaced = await applyWriteSupersedes(item, node, generation);
+          for (const id of replaced.skipped) {
+            warnings.push({
+              code: 'supersedes_skipped',
+              id,
+              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+            });
+          }
+          rememberRequestDedupe(dedupe, item, node);
+          return {
+            result: recordWriteResult('duplicate', node, item, item.owner, replaced.superseded),
+            warnings,
+          };
+        }
         // 真实 create 后立刻把新实体键并入请求级索引；NOOP 不进入这里，避免持久绑定。
         if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
         const replaced = await applyWriteSupersedes(item, node, generation);
@@ -3325,6 +3403,14 @@ export function createMemoryCapabilityHandler({
         }
         const patch = raw.patch;
         const kind = kindOf(node);
+        if (patch.content !== undefined && (kind === 'episode' || kind === 'observation')) {
+          // P1b-1：原始 episode/observation 正文不可变；修正必须写新记录 + supersede/retire。
+          throw new CapabilityError(422, 'immutable_content', 'episode/observation 正文不可变', {
+            index,
+            id: raw.id,
+            kind,
+          }, false);
+        }
         let content;
         if (patch.content !== undefined) {
           if (!isObject(patch.content)) throw validationError(index, 'patch.content', 'patch.content 必须是对象');

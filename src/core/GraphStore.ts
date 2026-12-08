@@ -121,8 +121,15 @@ export class GraphStore {
    * `validTo` 结束在新事实 `validFrom`，但同样必须经过事件日志与同步。
    * 这里是唯一允许修改 `validTo` 的入口，调用方（MemoryService）负责校验
    * 记录类型、时间窗口与权限。
+   *
+   * `metadata` 可选：与既有 metadata 合并后和 validTo 一起落库，只发一条
+   * `node_updated`（生命周期状态与失效时间必须原子传播，避免半个 SUPERSEDE）。
    */
-  async updateNodeValidity(id: string, validTo: number): Promise<Node | null> {
+  async updateNodeValidity(
+    id: string,
+    validTo: number,
+    metadata?: Record<string, unknown>,
+  ): Promise<Node | null> {
     const existing = await this.storage.getNode(id);
     if (!existing) {
       return null;
@@ -136,6 +143,9 @@ export class GraphStore {
       ...existing,
       id,
       validTo,
+      ...(metadata !== undefined
+        ? { metadata: { ...(existing.metadata ?? {}), ...metadata } }
+        : {}),
       updatedAt: now,
       updatedBy: this.author,
       createdAt: existing.createdAt,

@@ -3100,18 +3100,21 @@ export function createMemoryCapabilityHandler({
     }
 
     /**
-     * canonical 快照不可得时：非空 key 统一 retryable unavailable；空 key 仍保持
-     * exact -> duplicate / 否则 entity_key_empty。只读 exact 映射，绝不创建。
+     * canonical 快照不可得时保持 exact-first：先查 request/fresh exact，命中直接 duplicate；
+     * 未命中时非空 key 才统一 retryable unavailable，空 key 为 entity_key_empty。绝不创建。
      */
     async function canonicalSnapshotFailureOutcome(appValue, item, generation, dedupe, freshDedupe) {
-      if (canonicalEntityKeys(item.content).length > 0) {
-        return failedWriteOutcome(item, 'entity_resolution_unavailable', true);
-      }
       const existing = exactWriteDuplicate(item, dedupe)
         ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
       if (existing) {
         // canonical=false 只走 exact；existing 已命中，不可能创建。
-        return processWriteItem(appValue, item, generation, dedupe, { canonical: false });
+        return processWriteItem(appValue, item, generation, dedupe, {
+          canonical: false,
+          freshDedupe,
+        });
+      }
+      if (canonicalEntityKeys(item.content).length > 0) {
+        return failedWriteOutcome(item, 'entity_resolution_unavailable', true);
       }
       return failedWriteOutcome(item, 'entity_key_empty', false);
     }
@@ -3172,29 +3175,13 @@ export function createMemoryCapabilityHandler({
       }
 
       const outcomes = [];
-      let snapshotFailed = false;
       for (const item of batch) {
-        if (snapshotFailed) {
-          outcomes.push(await canonicalSnapshotFailureOutcome(
-            appValue,
-            item,
-            generation,
-            dedupe,
-            freshDedupe,
-          ));
-          continue;
-        }
-        const outcome = await processWriteItem(appValue, item, generation, dedupe, {
+        // 单个 item 的 resolver/entityType 失败只影响自己；不阻断同 batch 后续 item。
+        outcomes.push(await processWriteItem(appValue, item, generation, dedupe, {
           canonical: true,
           freshDedupe,
           canonicalIndex,
-        });
-        // 单个 item 在快照已加载后仍报 unavailable（例如 resolver 故障）时，本 batch 后续
-        // 非空 key item 不再尝试创建，保持统一 fail-closed。
-        if (outcome.result.status === 'failed' && outcome.result.code === 'entity_resolution_unavailable') {
-          snapshotFailed = true;
-        }
-        outcomes.push(outcome);
+        }));
       }
       return outcomes;
     }

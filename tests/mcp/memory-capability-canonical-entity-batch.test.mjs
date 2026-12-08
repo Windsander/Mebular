@@ -377,13 +377,73 @@ describe('P1a-3c-1 batch canonical resolver（gate=1）', () => {
     expect(await entitiesIn(domain)).toHaveLength(1);
   });
 
-  it('batch 快照读取失败：非空 key 统一 unavailable、空 key 保持 entity_key_empty，零创建且可重试', async () => {
+  it('单 item resolver 失败不毒化同 batch 后续 exact/unique/create', async () => {
+    const domain = unique('batch-failure-isolation');
+    const exactItem = entityItem({ domain, name: 'Failure Isolation Exact' });
+    const exact = await write([exactItem]);
+    const exactId = exact.results[0].id;
+    const uniqueTarget = await seedEntity(entityItem({
+      domain,
+      name: 'Failure Isolation Alias',
+      properties: { aliases: ['failure-isolation-alias'] },
+    }));
+
+    let domainCalls = 0;
+    const indexes = spyCanonicalEntityIndexes(service, async ({ namespace, keys, originalResolve }) => {
+      if (namespace === domain) {
+        domainCalls += 1;
+        if (domainCalls === 1) throw new Error('synthetic item resolver failure');
+      }
+      return originalResolve(keys);
+    });
+    try {
+      const result = await write([
+        entityItem({
+          domain,
+          name: 'Failure Isolation New',
+          description: 'first resolver fails',
+        }),
+        exactItem,
+        entityItem({
+          domain,
+          name: 'Other Display',
+          description: 'unique alias after failure',
+          properties: { aliases: [' FAILURE-ISOLATION-ALIAS '] },
+        }),
+        entityItem({
+          domain,
+          name: 'Failure Isolation Created',
+          description: 'create after failure',
+        }),
+      ]);
+      expect(result).toMatchObject({ created: 1, duplicates: 2, failed: 1, partial: true });
+      expect(result.results[0]).toMatchObject({
+        status: 'failed', code: 'entity_resolution_unavailable', retryable: true,
+      });
+      // exact 不依赖 resolver；unique alias 与后续 create 也不能被前一 item 的失败阻断。
+      expect(result.results[1]).toMatchObject({ status: 'duplicate', id: exactId });
+      expect(result.results[2]).toMatchObject({ status: 'duplicate', id: uniqueTarget.id });
+      expect(result.results[3]).toMatchObject({ status: 'created' });
+      expect(domainCalls).toBe(3);
+      expect(await entitiesIn(domain)).toHaveLength(3);
+    } finally {
+      indexes.restore();
+    }
+  });
+
+  it('batch 快照读取失败保持 exact-first：live/archived exact 仍 duplicate，新 key unavailable，空 key entity_key_empty，零创建且可重试', async () => {
     const domain = unique('batch-snapshot-failure');
     const exactItem = entityItem({ domain, name: 'Snapshot Exact Survivor' });
     const seeded = await write([exactItem]);
     const seededId = seeded.results[0].id;
+    const archivedItem = entityItem({ domain, name: 'Snapshot Archived Survivor' });
+    const archivedSeeded = await write([archivedItem]);
+    const archivedId = archivedSeeded.results[0].id;
+    await service.archive([archivedId], true);
+
     const batch = [
       exactItem,
+      archivedItem,
       entityItem({ domain, name: 'Snapshot New Entity' }),
       entityItem({ domain, name: '「」', properties: { aliases: ['()', '  '] } }),
     ];
@@ -399,27 +459,28 @@ describe('P1a-3c-1 batch canonical resolver（gate=1）', () => {
     });
     try {
       const failed = await write(batch);
-      expect(failed).toMatchObject({ created: 0, duplicates: 0, failed: 3, partial: true });
-      expect(failed.results[0]).toMatchObject({
-        status: 'failed', code: 'entity_resolution_unavailable', retryable: true,
-      });
-      expect(failed.results[1]).toMatchObject({
-        status: 'failed', code: 'entity_resolution_unavailable', retryable: true,
-      });
+      expect(failed).toMatchObject({ created: 0, duplicates: 2, failed: 2, partial: true });
+      // exact-first：快照失败也不得把已命中的 exact（含 archived）改写成 unavailable。
+      expect(failed.results[0]).toMatchObject({ status: 'duplicate', id: seededId });
+      expect(failed.results[1]).toMatchObject({ status: 'duplicate', id: archivedId });
       expect(failed.results[2]).toMatchObject({
+        status: 'failed', code: 'entity_resolution_unavailable', retryable: true,
+      });
+      expect(failed.results[3]).toMatchObject({
         status: 'failed', code: 'entity_key_empty', retryable: false,
       });
-      expect(await entitiesIn(domain)).toHaveLength(1);
+      expect(await entitiesIn(domain)).toHaveLength(2);
     } finally {
       spy.mockRestore();
     }
 
     const retry = await write(batch);
-    expect(retry).toMatchObject({ created: 1, duplicates: 1, failed: 1, partial: true });
+    expect(retry).toMatchObject({ created: 1, duplicates: 2, failed: 1, partial: true });
     expect(retry.results[0]).toMatchObject({ status: 'duplicate', id: seededId });
-    expect(retry.results[1]).toMatchObject({ status: 'created' });
-    expect(retry.results[2]).toMatchObject({ status: 'failed', code: 'entity_key_empty' });
-    expect(await entitiesIn(domain)).toHaveLength(2);
+    expect(retry.results[1]).toMatchObject({ status: 'duplicate', id: archivedId });
+    expect(retry.results[2]).toMatchObject({ status: 'created' });
+    expect(retry.results[3]).toMatchObject({ status: 'failed', code: 'entity_key_empty' });
+    expect(await entitiesIn(domain)).toHaveLength(3);
   });
 
   it('方法缺失回退旧 resolver：单 item 与 batch 都保持可用', async () => {

@@ -2872,7 +2872,7 @@ export function createMemoryCapabilityHandler({
     }
 
     /** exact miss 后才调用；返回唯一 survivor，none 返回 null，其余状态均 fail-closed。 */
-    async function canonicalEntityDuplicate(item, generation) {
+    async function canonicalEntityDuplicate(item, generation, canonicalIndex = null) {
       assertRequestGeneration(generation, 'write.entity_resolution');
       const keys = canonicalEntityKeys(item.content);
       if (keys.length === 0) {
@@ -2884,14 +2884,18 @@ export function createMemoryCapabilityHandler({
 
       let resolution;
       try {
-        const currentService = service();
-        if (typeof currentService.resolveCanonicalEntityForWrite !== 'function') {
-          throw new Error('canonical entity resolver unavailable');
+        if (canonicalIndex) {
+          resolution = await canonicalIndex.resolve(keys);
+        } else {
+          const currentService = service();
+          if (typeof currentService.resolveCanonicalEntityForWrite !== 'function') {
+            throw new Error('canonical entity resolver unavailable');
+          }
+          resolution = await currentService.resolveCanonicalEntityForWrite({
+            keys,
+            namespace: item.domain,
+          });
         }
-        resolution = await currentService.resolveCanonicalEntityForWrite({
-          keys,
-          namespace: item.domain,
-        });
       } catch {
         // 晚到的 resolver failure 不得覆盖 drain/close/token change 的 lifecycle 终态。
         assertRequestGeneration(generation, 'write.entity_resolution.settled');
@@ -3002,6 +3006,7 @@ export function createMemoryCapabilityHandler({
     async function processWriteItem(appValue, item, generation, dedupe, {
       canonical = false,
       freshDedupe = null,
+      canonicalIndex = null,
     } = {}) {
       const warnings = [...(item.supersedeWarnings ?? [])];
       // 请求内映射优先；freshDedupe 只在锁内补当前 domain 的真实图状态。
@@ -3039,7 +3044,7 @@ export function createMemoryCapabilityHandler({
       }
       try {
         if (canonical) {
-          const survivor = await canonicalEntityDuplicate(item, generation);
+          const survivor = await canonicalEntityDuplicate(item, generation, canonicalIndex);
           if (survivor) {
             // 纯 NOOP：不改 survivor 的 content/metadata/hash/vector，不写 event/edge。
             rememberRequestDedupe(dedupe, item, survivor);
@@ -3051,6 +3056,8 @@ export function createMemoryCapabilityHandler({
         const written = await performWriteItem(appValue, item, generation);
         warnings.push(...written.warnings);
         const node = written.node;
+        // 真实 create 后立刻把新实体键并入请求级索引；NOOP 不进入这里，避免持久绑定。
+        if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
         const replaced = await applyWriteSupersedes(item, node, generation);
         for (const id of replaced.skipped) {
           warnings.push({
@@ -3078,7 +3085,41 @@ export function createMemoryCapabilityHandler({
       }
     }
 
-    /** 每次持锁只构建一次 fresh domain exact view，再依次完成 exact -> resolver -> NOOP/create -> request map。 */
+    function failedWriteOutcome(item, code, retryable) {
+      return {
+        result: {
+          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+          status: 'failed',
+          kind: item.kind,
+          domain: item.domain,
+          code,
+          retryable,
+        },
+        warnings: [...(item.supersedeWarnings ?? [])],
+      };
+    }
+
+    /**
+     * canonical 快照不可得时：非空 key 统一 retryable unavailable；空 key 仍保持
+     * exact -> duplicate / 否则 entity_key_empty。只读 exact 映射，绝不创建。
+     */
+    async function canonicalSnapshotFailureOutcome(appValue, item, generation, dedupe, freshDedupe) {
+      if (canonicalEntityKeys(item.content).length > 0) {
+        return failedWriteOutcome(item, 'entity_resolution_unavailable', true);
+      }
+      const existing = exactWriteDuplicate(item, dedupe)
+        ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
+      if (existing) {
+        // canonical=false 只走 exact；existing 已命中，不可能创建。
+        return processWriteItem(appValue, item, generation, dedupe, { canonical: false });
+      }
+      return failedWriteOutcome(item, 'entity_key_empty', false);
+    }
+
+    /**
+     * 每次持锁只构建一次 fresh domain exact view；非全 exact 时再构建一次请求级 canonical
+     * 索引，并先完整加载快照。顺序仍是 exact -> resolver -> entityType -> NOOP/create。
+     */
     async function processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe) {
       const domain = batch[0].domain;
       let freshDedupe;
@@ -3091,24 +3132,69 @@ export function createMemoryCapabilityHandler({
         // 否则会把生命周期拒绝误报成 200 partial。
         assertRequestGeneration(generation, 'write.entity_resolution.exact');
         // fresh exact 读取失败必须 fail-closed；不能拿请求开始时的 stale miss 继续创建。
-        return batch.map((item) => ({
-          result: {
-            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-            status: 'failed',
-            kind: item.kind,
-            domain: item.domain,
-            code: 'entity_resolution_unavailable',
-            retryable: true,
-          },
-          warnings: [...(item.supersedeWarnings ?? [])],
-        }));
+        return batch.map((item) => failedWriteOutcome(item, 'entity_resolution_unavailable', true));
       }
+
+      let canonicalIndex = null;
+      try {
+        // 每个连续 domain batch 都创建一次请求级 canonical 索引；只有存在非 exact item
+        // 时才实际加载快照。全 exact batch 因此 alias/listByType 读取为 0。
+        const currentService = service();
+        if (typeof currentService.createCanonicalEntityWriteIndex === 'function') {
+          const candidate = currentService.createCanonicalEntityWriteIndex(domain);
+          if (candidate && typeof candidate.resolve === 'function') canonicalIndex = candidate;
+        }
+        const allExact = batch.every((item) =>
+          exactWriteDuplicate(item, dedupe)
+          ?? exactWriteDuplicate(item, freshDedupe));
+        if (!allExact && canonicalIndex && typeof canonicalIndex.load === 'function') {
+          // 先完整加载快照再处理任一 item：读取失败时本 domain batch 零创建。
+          await canonicalIndex.load();
+          assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
+        }
+      } catch (error) {
+        if (isLifecycleError(error)) throw error;
+        assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
+        // 快照不可得时统一 fail-closed；方法缺失（canonicalIndex 为 null）则回到旧 per-item 回退路径。
+        if (canonicalIndex) {
+          const outcomes = [];
+          for (const item of batch) {
+            outcomes.push(await canonicalSnapshotFailureOutcome(
+              appValue,
+              item,
+              generation,
+              dedupe,
+              freshDedupe,
+            ));
+          }
+          return outcomes;
+        }
+      }
+
       const outcomes = [];
+      let snapshotFailed = false;
       for (const item of batch) {
-        outcomes.push(await processWriteItem(appValue, item, generation, dedupe, {
+        if (snapshotFailed) {
+          outcomes.push(await canonicalSnapshotFailureOutcome(
+            appValue,
+            item,
+            generation,
+            dedupe,
+            freshDedupe,
+          ));
+          continue;
+        }
+        const outcome = await processWriteItem(appValue, item, generation, dedupe, {
           canonical: true,
           freshDedupe,
-        }));
+          canonicalIndex,
+        });
+        // 单个 item 在快照已加载后仍报 unavailable（例如 resolver 故障）时，本 batch 后续
+        // 非空 key item 不再尝试创建，保持统一 fail-closed。
+        if (outcome.result.status === 'failed' && outcome.result.code === 'entity_resolution_unavailable') {
+          snapshotFailed = true;
+        }
+        outcomes.push(outcome);
       }
       return outcomes;
     }
@@ -3134,7 +3220,11 @@ export function createMemoryCapabilityHandler({
       for (let index = 0; index < items.length; index += 1) {
         validated.push(await validateWriteItem(items[index], index, requestThreadId, actor, appValue));
       }
-      const dedupe = await buildDedupeIndex(appValue);
+      // 全 entity + gate=1：每个连续 domain batch 都会在锁内重建 fresh domain exact，
+      // 请求级 map 只维护本请求 NOOP/create 映射；初始全图 dedupe 扫描纯属重复成本。
+      const dedupe = canonicalEntityResolutionEnabled && validated.every((item) => item.kind === 'entity')
+        ? { client: new Map(), hash: new Map() }
+        : await buildDedupeIndex(appValue);
       const results = [];
       const warnings = [];
       let created = 0;

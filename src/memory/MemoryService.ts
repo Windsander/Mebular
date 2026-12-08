@@ -162,6 +162,118 @@ export type CanonicalEntityResolution =
   | { status: 'ambiguous'; entityIds: string[]; ambiguousKeys: string[] }
   | { status: 'unavailable' };
 
+/**
+ * @internal capability `/write` 批量 canonical entity 的请求内索引。
+ *
+ * 只对单 domain 的 eligible entity 做一次懒加载快照，之后 resolve 只查内存；
+ * 同批真实 create 后用 `add` 把新实体键并入索引。索引不持久化、不跨请求复用、不写图。
+ */
+export interface CanonicalEntityWriteIndex {
+  /** 加载快照；读取失败时抛出，调用方必须 fail-closed。多次调用共享同一次读取。 */
+  load(): Promise<void>;
+  /** 与 `resolveCanonicalEntityForWrite` 相同的 none/unique/ambiguous/empty/unavailable 语义。 */
+  resolve(keys: readonly string[]): Promise<CanonicalEntityResolution>;
+  /** 实际 create 成功后把新实体 keys 加入当前请求索引；NOOP 不得调用。 */
+  add(entity: Node): void;
+}
+
+/** 把 keys 归一化并去重；空 key 不参与解析。 */
+function normalizeCanonicalKeys(keys: readonly string[]): string[] {
+  return [...new Set(keys.map(normalizeEntityKey).filter((key) => key.length > 0))];
+}
+
+/** 用已构建的 key -> entities 映射求唯一/歧义；resolver 与批量索引共用同一实现。 */
+function resolveCanonicalKeys(
+  entitiesByKey: Map<string, Map<string, Node>>,
+  keys: readonly string[],
+): CanonicalEntityResolution {
+  const normalized = normalizeCanonicalKeys(keys);
+  if (normalized.length === 0) return { status: 'none' };
+
+  const matchedById = new Map<string, Node>();
+  const ambiguousKeys: string[] = [];
+  for (const key of normalized) {
+    const matches = entitiesByKey.get(key);
+    if (!matches) continue;
+    if (matches.size > 1) ambiguousKeys.push(key);
+    for (const [id, entity] of matches) matchedById.set(id, entity);
+  }
+  const entityIds = [...matchedById.keys()].sort();
+  if (ambiguousKeys.length > 0 || entityIds.length > 1) {
+    return { status: 'ambiguous', entityIds, ambiguousKeys };
+  }
+  if (entityIds.length === 0) return { status: 'none' };
+  const entity = matchedById.get(entityIds[0]!);
+  return entity ? { status: 'unique', entity } : { status: 'unavailable' };
+}
+
+class CanonicalEntityWriteIndexImpl implements CanonicalEntityWriteIndex {
+  private readonly namespace: string;
+  private readonly loadEntities: (namespace: string) => Promise<Node[]>;
+  private entitiesByKey: Map<string, Map<string, Node>> | null = null;
+  private loadPromise: Promise<void> | null = null;
+  /** load 前 add 的实体（正常顺序不会发生）；加载完成后并入快照。 */
+  private pending: Node[] = [];
+
+  constructor(namespace: string, loadEntities: (namespace: string) => Promise<Node[]>) {
+    this.namespace = namespace;
+    this.loadEntities = loadEntities;
+  }
+
+  async load(): Promise<void> {
+    if (this.entitiesByKey) return;
+    if (!this.loadPromise) {
+      this.loadPromise = (async () => {
+        const entities = await this.loadEntities(this.namespace);
+        const byKey = new Map<string, Map<string, Node>>();
+        for (const entity of entities) this.insert(byKey, entity);
+        for (const entity of this.pending) this.insert(byKey, entity);
+        this.pending = [];
+        this.entitiesByKey = byKey;
+      })();
+    }
+    try {
+      await this.loadPromise;
+    } catch (error) {
+      // 读取失败不保留 rejected promise，下一次显式 load 可重新尝试。
+      this.loadPromise = null;
+      throw error;
+    }
+  }
+
+  async resolve(keys: readonly string[]): Promise<CanonicalEntityResolution> {
+    const normalized = normalizeCanonicalKeys(keys);
+    if (normalized.length === 0) return { status: 'none' };
+    try {
+      await this.load();
+    } catch {
+      return { status: 'unavailable' };
+    }
+    return resolveCanonicalKeys(this.entitiesByKey!, normalized);
+  }
+
+  add(entity: Node): void {
+    if (!entity || entity.type !== 'entity') return;
+    if (entity.deletedAt || isInternalNode(entity) || isArchived(entity)) return;
+    if (!this.entitiesByKey) {
+      this.pending.push(entity);
+      return;
+    }
+    this.insert(this.entitiesByKey, entity);
+  }
+
+  private insert(byKey: Map<string, Map<string, Node>>, entity: Node): void {
+    for (const key of entityAliasKeys(entity)) {
+      let matches = byKey.get(key);
+      if (!matches) {
+        matches = new Map<string, Node>();
+        byKey.set(key, matches);
+      }
+      matches.set(entity.id, entity);
+    }
+  }
+}
+
 /** 统一写入结果；`node` 供 capability 构造响应，`type` 是实际节点类型。 */
 export interface StoredStructuredMemory {
   id: string;
@@ -466,11 +578,13 @@ export class MemoryService {
    * eligible 集合固定为单一 namespace 内未删除、非内部、未归档的 entity。每个 incoming
    * key 都独立求实体集合，再取 ID 并集；任一 key 多命中或并集多 ID 都是 ambiguous。
    * 本方法只读，不做 filter literal 折叠、创建、MERGE、事件、边或索引写入。
+   *
+   * 单条调用保留此入口；批量 capability 写入使用 `createCanonicalEntityWriteIndex` 复用一次快照。
    */
   async resolveCanonicalEntityForWrite(
     input: CanonicalEntityLookup,
   ): Promise<CanonicalEntityResolution> {
-    const keys = [...new Set(input.keys.map(normalizeEntityKey).filter((key) => key.length > 0))];
+    const keys = normalizeCanonicalKeys(input.keys);
     if (keys.length === 0) return { status: 'none' };
 
     try {
@@ -486,25 +600,23 @@ export class MemoryService {
           matches.set(entity.id, entity);
         }
       }
-
-      const matchedById = new Map<string, Node>();
-      const ambiguousKeys: string[] = [];
-      for (const key of keys) {
-        const matches = entitiesByKey.get(key);
-        if (!matches) continue;
-        if (matches.size > 1) ambiguousKeys.push(key);
-        for (const [id, entity] of matches) matchedById.set(id, entity);
-      }
-      const entityIds = [...matchedById.keys()].sort();
-      if (ambiguousKeys.length > 0 || entityIds.length > 1) {
-        return { status: 'ambiguous', entityIds, ambiguousKeys };
-      }
-      if (entityIds.length === 0) return { status: 'none' };
-      const entity = matchedById.get(entityIds[0]!);
-      return entity ? { status: 'unique', entity } : { status: 'unavailable' };
+      return resolveCanonicalKeys(entitiesByKey, keys);
     } catch {
       return { status: 'unavailable' };
     }
+  }
+
+  /**
+   * @internal capability `/write` 单 domain 批量 canonical entity 索引。
+   *
+   * 每次调用创建一个请求级索引：首次 `load`/`resolve` 才读取该 namespace 的 eligible
+   * entity 快照，之后批量 item 共享同一份 key 映射；create 后由调用方 `add`。
+   */
+  createCanonicalEntityWriteIndex(namespace: string): CanonicalEntityWriteIndex {
+    return new CanonicalEntityWriteIndexImpl(
+      namespace,
+      (domain) => this.memory.listByType('entity', { namespace: domain }),
+    );
   }
 
   /** 结构化抽取结果落图（provider 薄壳的使用路径；复用 writeRecords） */

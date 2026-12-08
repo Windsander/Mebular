@@ -271,6 +271,57 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
     return { a, b, sa: new MemoryService(a), sb: new MemoryService(b) };
   }
 
+  it('supersede/retire 跨端一致：lifecycle metadata 与 validTo 随 node_updated 传播', async () => {
+    const { a, b, sa, sb } = await makePair('-lifecycle');
+    const marker = `跨端生命周期-${Date.now()}`;
+    const [oldFact] = await sa.write([{ type: 'fact', content: marker }]);
+    expect(await waitFor(async () => (await sb.query({ query: marker })).totalMatches === 1)).toBe(true);
+
+    const [newFact] = await sa.write([{ type: 'fact', content: `${marker}-new` }]);
+    const now = Date.now();
+    const superseded = await sa.supersedeRecords([oldFact!.id], {
+      validTo: now,
+      supersededBy: newFact!.id,
+      reason: 'cross-device supersede',
+      actor: 'device-A',
+    });
+    expect(superseded.superseded).toEqual([oldFact!.id]);
+    expect(await waitFor(async () => {
+      const remote = await b.graph.getNode(oldFact!.id);
+      return remote?.metadata?.lifecycleState === 'superseded'
+        && remote?.metadata?.supersededBy === newFact!.id
+        && remote?.validTo === now
+        && remote?.metadata?.supersededReason === 'cross-device supersede';
+    })).toBe(true);
+    expect((await sb.query({ query: marker })).memories.map((memory) => memory.id))
+      .not.toContain(oldFact!.id);
+    expect((await sb.query({ query: marker, includeHistory: true })).memories.map((memory) => memory.id))
+      .toContain(oldFact!.id);
+
+    const retiredAt = Math.max(now, Date.now());
+    const retired = await sa.retireRecords([newFact!.id], {
+      now: retiredAt,
+      reason: 'cross-device retire',
+      actor: 'device-A',
+    });
+    expect(retired.retired).toEqual([newFact!.id]);
+    expect(await waitFor(async () => {
+      const remote = await b.graph.getNode(newFact!.id);
+      return remote?.metadata?.lifecycleState === 'retired'
+        && remote?.metadata?.retiredAt === retiredAt
+        && remote?.metadata?.retiredReason === 'cross-device retire'
+        && remote?.validTo === retiredAt;
+    })).toBe(true);
+    expect((await sb.query({ query: marker })).memories).toHaveLength(0);
+    const history = await sb.query({ query: marker, includeHistory: true });
+    expect(history.memories.map((memory) => memory.id)).toEqual(
+      expect.arrayContaining([oldFact!.id, newFact!.id]),
+    );
+
+    await a.shutdown();
+    await b.shutdown();
+  });
+
   it('删除跨端一致：墓碑随事件传播，对端默认不召回（两端墓碑一致）', async () => {
     const { a, b, sa, sb } = await makePair();
     const [written] = await sa.write([{ type: 'fact', content: '跨端删除对象' }]);

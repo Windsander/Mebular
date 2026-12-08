@@ -332,8 +332,17 @@ export class MemoryStore {
   /**
    * 受控结束 fact 的有效期（修正/替代路径；普通 updateNode 保持时间字段不可变）。
    * 只允许缩短窗口，不允许把已结束的事实重新打开。
+   *
+   * `metadata` 与 validTo 合并成一次写入（单条 `node_updated`）；生命周期状态
+   * （superseded/retired）与失效时间必须原子传播，不能出现半个转移。
+   * `expectedUpdatedAt` 透传 GraphStore CAS，降低锁外写者覆盖风险。
    */
-  async updateFactValidity(id: string, validTo: number): Promise<FactNode> {
+  async updateFactValidity(
+    id: string,
+    validTo: number,
+    metadata?: Record<string, unknown>,
+    expectedUpdatedAt?: number,
+  ): Promise<FactNode> {
     const existing = await this.graph.getNode(id);
     if (!existing || existing.type !== 'fact' || existing.deletedAt || isInternalNode(existing)) {
       throw new ValidationError('事实记录不存在或不可更新', { id });
@@ -353,9 +362,12 @@ export class MemoryStore {
         validTo: currentValidTo,
       });
     }
-    const node = await this.graph.updateNodeValidity(id, validTo);
+    const node = await this.graph.updateNodeValidity(id, validTo, metadata, expectedUpdatedAt);
     if (!node) {
-      throw new ValidationError('事实记录更新时间有效性失败', { id });
+      throw new ValidationError('事实记录更新时间有效性失败', {
+        id,
+        ...(expectedUpdatedAt !== undefined ? { code: 'update_conflict', expectedUpdatedAt } : {}),
+      });
     }
     return node as FactNode;
   }

@@ -71,7 +71,12 @@ import { expandMemoryTypes, matchesMemoryTypes } from './semantics.js';
 import { rrfFuse } from './fusion.js';
 import { analyzeQuery } from './lexical.js';
 import type { LexicalHit } from './lexical.js';
-import { expandGraphCandidates, type GraphExpandedHit } from './graphRetrieval.js';
+import {
+  entityAliasKeys,
+  expandGraphCandidates,
+  type GraphExpandedHit,
+} from './graphRetrieval.js';
+import { normalizeEntityKey } from './entityKey.js';
 import type {
   ConversationFilters,
   ConversationHistory,
@@ -533,6 +538,10 @@ export class MemoryService {
     const includeHistory = query.includeHistory === true;
     const asOf = resolveAsOf(query.asOf);
     const namespace = query.domains ?? query.filters?.namespace;
+    const entityFilterKeys = await this.resolveEntityFilterKeys(query.filters?.entity, {
+      includeArchived,
+      ...(namespace !== undefined ? { namespace } : {}),
+    });
 
     let totalMatchesHint: number | null = null;
     let graphTruncated = false;
@@ -551,7 +560,7 @@ export class MemoryService {
       const accept = (node: Node): boolean => (
         matchesMemoryTypes(node, query.types)
         && matchesNamespace(node.namespace, namespace)
-        && this.passFilters(node, query)
+        && this.passFilters(node, query, entityFilterKeys)
         && !node.deletedAt
         && !isInternalNode(node)
         && (includeArchived || !isArchived(node))
@@ -732,7 +741,7 @@ export class MemoryService {
     }
 
     const filtered = nodes.filter(({ node }) =>
-      this.passFilters(node, query)
+      this.passFilters(node, query, entityFilterKeys)
       && !isInternalNode(node)
       && matchesMemoryTypes(node, query.types)
       // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
@@ -760,10 +769,14 @@ export class MemoryService {
     const includeHistory = query.includeHistory === true;
     const asOf = resolveAsOf(query.asOf);
     const namespace = query.domains ?? query.filters?.namespace;
+    const entityFilterKeys = await this.resolveEntityFilterKeys(query.filters?.entity, {
+      includeArchived,
+      ...(namespace !== undefined ? { namespace } : {}),
+    });
     const accept = (node: Node): boolean => (
       matchesMemoryTypes(node, query.types)
       && matchesNamespace(node.namespace, namespace)
-      && matchesQueryRecordFilters(node, query.filters)
+      && matchesQueryRecordFilters(node, query.filters, entityFilterKeys)
       && !node.deletedAt
       && !isInternalNode(node)
       && (includeArchived || !isArchived(node))
@@ -2353,22 +2366,59 @@ export class MemoryService {
     return { nodes, edges };
   }
 
-  private passFilters(node: Node, query: MemoryQuery): boolean {
-    return matchesQueryRecordFilters(node, query.filters);
+  /**
+   * 每次 query/search 只解析一次 filters.entity，并把同一结果用于所有候选通道与最终过滤。
+   *
+   * 只在当前请求可见的 eligible entity 集合中解析 name/alias/entityKey：namespace、
+   * 墓碑、内部对象与归档规则均由 listByType 统一执行。唯一实体命中才展开全部 alias
+   * keys；无命中或歧义命中都只保留 normalized literal，绝不跨实体合并或选边。
+   */
+  private async resolveEntityFilterKeys(
+    entityFilter: string | undefined,
+    options: { includeArchived: boolean; namespace?: NamespaceFilter },
+  ): Promise<ReadonlySet<string> | undefined> {
+    if (!entityFilter) return undefined;
+    const literal = normalizeEntityKey(entityFilter);
+    // 空白/仅包围标点不能变成“匹配所有 fact”的通配符。
+    if (!literal) return new Set<string>();
+
+    let entities: Node[];
+    try {
+      entities = await this.memory.listByType('entity', {
+        includeArchived: options.includeArchived,
+        ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
+      });
+    } catch {
+      // alias 索引读取失败时稳定退回 literal，不阻断原有读路径，也不猜测实体。
+      return new Set([literal]);
+    }
+
+    const matches = entities.filter((entity) => entityAliasKeys(entity).includes(literal));
+    if (matches.length !== 1) return new Set([literal]);
+    return new Set([literal, ...entityAliasKeys(matches[0]!)]);
+  }
+
+  private passFilters(
+    node: Node,
+    query: MemoryQuery,
+    entityFilterKeys: ReadonlySet<string> | undefined,
+  ): boolean {
+    return matchesQueryRecordFilters(node, query.filters, entityFilterKeys);
   }
 }
 
 /** 读路径共用的标签/时间窗/entity/minConfidence/namespace 过滤。 */
 function matchesQueryRecordFilters(
   node: Node,
-  filters?: {
+  filters: {
     tags?: string[];
     createdAfter?: number;
     createdBefore?: number;
     entity?: string;
     minConfidence?: number;
     namespace?: string | string[];
-  },
+  } | undefined,
+  entityFilterKeys: ReadonlySet<string> | undefined,
 ): boolean {
   if (!filters) return true;
   if (!matchesNamespace(node.namespace, filters.namespace)) {
@@ -2384,7 +2434,11 @@ function matchesQueryRecordFilters(
     return false;
   }
   if (filters.entity && node.type === 'fact') {
-    if ((node as FactNode).content.subject !== filters.entity) {
+    const content = (node as FactNode).content;
+    const subject = normalizeEntityKey(content.subject);
+    const object = normalizeEntityKey(content.object);
+    // filters.entity 只约束 fact；entity/episode/skill 等节点保持既有行为。
+    if (!entityFilterKeys?.has(subject) && !entityFilterKeys?.has(object)) {
       return false;
     }
   }

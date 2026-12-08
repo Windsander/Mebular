@@ -165,6 +165,34 @@ describe('MemoryService filters.entity', () => {
     await expectPureFactFilter(service, 'mebular', [objectHit]);
   });
 
+  it('空串/空白/纯包围标点 fail-closed：拒绝全部 fact，非 fact 不受影响', async () => {
+    const service = await makeService();
+    await writeFact(service, 'any-subject', 'empty-entity-marker fact', 'empty-entity-marker');
+    const [episode] = await service.writeRecords([{
+      kind: 'episode',
+      content: {
+        episodeType: 'task',
+        title: 'Empty Entity Filter',
+        content: 'empty-entity-marker episode',
+      },
+    }]);
+
+    for (const entity of ['', '   ', '「」']) {
+      // 同一词法查询中 fact 被 empty set 拒绝，episode 仍按原有规则返回。
+      await expectQueryAndSearch(service, {
+        query: 'empty-entity-marker',
+        filters: { entity },
+      }, [episode!.id]);
+      await expectPureFactFilter(service, entity, []);
+    }
+
+    const pureEpisode = await service.query({
+      types: ['episode'],
+      filters: { entity: '' },
+    });
+    expect(pureEpisode.memories.map((memory) => memory.id)).toEqual([episode!.id]);
+  });
+
   it('唯一实体的 properties.aliases/entityKey 展开全部键；name-only 旧实体仍可匹配', async () => {
     const service = await makeService();
     await writeEntity(service, 'Acme', {
@@ -315,6 +343,24 @@ describe('MemoryService filters.entity', () => {
     };
     await expectQueryAndSearch(service, archivedRequest, []);
     await expectQueryAndSearch(service, { ...archivedRequest, includeArchived: true }, [archivedAliasFact]);
+
+    const deletedEntity = await writeEntity(service, 'Deleted Canonical', {
+      namespace: 'team-a',
+      properties: { aliases: ['deleted-alias'] },
+    });
+    await writeFact(
+      service,
+      'Deleted Canonical',
+      'deleted entity alias must not expand',
+      'deleted-scope-marker',
+      'team-a',
+    );
+    await service.delete([deletedEntity]);
+    await expectQueryAndSearch(service, {
+      query: 'deleted-scope-marker',
+      domains: ['team-a'],
+      filters: { entity: 'deleted-alias' },
+    }, []);
   });
 
   it('filters.entity 不影响非 fact 节点，也不把词法命中伪装成实体匹配', async () => {

@@ -2374,12 +2374,12 @@ export class MemoryService {
    * keys；无命中或歧义命中都只保留 normalized literal，绝不跨实体合并或选边。
    */
   private async resolveEntityFilterKeys(
-    entityFilter: string | undefined,
+    entityFilter: string | null | undefined,
     options: { includeArchived: boolean; namespace?: NamespaceFilter },
   ): Promise<ReadonlySet<string> | undefined> {
-    if (!entityFilter) return undefined;
+    if (entityFilter === undefined) return undefined;
     const literal = normalizeEntityKey(entityFilter);
-    // 空白/仅包围标点不能变成“匹配所有 fact”的通配符。
+    // 空串、空白、纯包围标点与运行时 null 都不能变成“匹配所有 fact”的通配符。
     if (!literal) return new Set<string>();
 
     let entities: Node[];
@@ -2433,12 +2433,12 @@ function matchesQueryRecordFilters(
   if (filters.createdBefore !== undefined && node.createdAt > filters.createdBefore) {
     return false;
   }
-  if (filters.entity && node.type === 'fact') {
+  if (entityFilterKeys !== undefined && node.type === 'fact') {
     const content = (node as FactNode).content;
     const subject = normalizeEntityKey(content.subject);
     const object = normalizeEntityKey(content.object);
     // filters.entity 只约束 fact；entity/episode/skill 等节点保持既有行为。
-    if (!entityFilterKeys?.has(subject) && !entityFilterKeys?.has(object)) {
+    if (!entityFilterKeys.has(subject) && !entityFilterKeys.has(object)) {
       return false;
     }
   }

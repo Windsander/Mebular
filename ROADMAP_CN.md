@@ -10,10 +10,11 @@
   <img src="https://raw.githubusercontent.com/Windsander/Mebular/main/assets/roadmap-cn.svg" alt="Mebular 星轨路线图：基础版本已发布，当前聚焦稳定性硬化，下一步候选为桌面签名与受控更新，并探索协议生命周期问题">
 </picture>
 
-## 已发布 — v0.3.8
+## 已发布 — v0.3.9
 
-当前版本：[v0.3.8](https://github.com/Windsander/Mebular/releases/tag/v0.3.8)。以下基础能力跨越 v0.3.0–v0.3.5 交付。
+当前版本：[v0.3.9](https://github.com/Windsander/Mebular/releases/tag/v0.3.9)。以下基础能力跨越 v0.3.0–v0.3.5 交付。
 
+- **v0.3.9 检索与记忆物料** —— 2026-12-09 发布。`memory_query` 的图扩展是不挤占 base 命中的 post-fusion 证据；写侧 lifecycle dedupe/NOOP、supersede、retire 形成 lifecycle 默认读面；实体过滤支持作用域与 alias；重复公共写入按 contentHash 幂等。仅内部、非官方证据，不构成基准分数宣称。
 - **v0.3.8 检索质量与 MemoryArena 证据** —— 词法优先检索 + RRF + failure-open、带 `asOf` 与 provenance 的图感知一跳召回、MemoryArena adapter、内部模型 scope，以及一次走官方评分路径的有界运行。0.0 是内部子集评分路径 smoke，不是记忆质量分数。
 - **v0.3.7 记忆介入策略** —— `when × how deep` 的完整实现；发布后 host plan 证据覆盖 OpenCode 与 Hermes，DSH 为消费证据，Desktop 边界已记录。
 - **v0.3.5 验收硬化** —— Runtime 页面重构，加上 DSH 路由鉴权、home 路径最小化、CLI 帮助与测试隔离修复。29 个 MCP 工具、数据格式与宿主适配器均未变化。
@@ -62,22 +63,42 @@
 - **有界官方路径证据** —— 1 篇 paper / 3 个 subtask，agent 与 judge 均为内部模型
   Flash；官方 `eval.py` 给出 SR/PS `0.0`，`scope: internal` / `official: false`。
   这个 0.0 **不是** Mebular 记忆质量分数，没有运行 baseline；完整的
-  20 篇 / 701 tasks / 4,850 subtasks 运行属于 0.3.9 目标。
+  20 篇 / 701 tasks / 4,850 subtasks 运行曾是 0.3.9 目标，现已推迟到 0.3.10/0.4.0。
 
-## 当前 — v0.3.9 与 v0.4.0 验证
+## v0.3.9 — 检索与记忆物料（已发布）
 
-现阶段的稳定化重点，起点为 0.3.8 发布；v0.3.9 与 v0.4.0 均未发布。优先级会根据可复现
-报告和首次运行反馈调整。
+0.3.9 已于 2026-12-09 从 tag `v0.3.9` 发布；release workflow `48119664988` 成功，
+GitHub Release 包含未签名桌面安装包、Hermes 插件与校验文件。它是检索与记忆物料的
+补丁版本，不是完整 MemoryArena 基准发布。
 
-- **完整 MemoryArena 与 first-tier 工作（0.3.9）** —— 跑完整的 20 篇 / 701 tasks /
-  4,850 subtasks Phys 基准，接入官方 judge 与 `bm25`/`none` baseline，并在不借用内部
-  数字的前提下追求 first-tier 结果。
+- **检索与记忆物料（0.3.9）** —— `memory_query` 的图扩展改为不挤占 base 命中的
+  post-fusion 证据（P1c-1 A5b）；写侧 lifecycle dedupe/NOOP、supersede、retire 形成
+  lifecycle 默认读面；实体过滤支持作用域与 alias；重复公共写入按 contentHash 幂等；
+  新增 capability `/retire`。canonical entity resolution 仍由显式内部开关控制，
+  **默认关闭**。
+- **仅内部证据** —— 72 条记录 / 30 条查询的内部 smoke fixture，以及 A4/A5a/A5b 定向
+  消融，均为 `scope: internal` / `official: false`。不设质量硬门禁，也不声称净收益或
+  官方分数。
+- **0.3.9 明确不包含** —— 完整 20 篇 / 701 tasks / 4,850 subtasks MemoryArena 运行、
+  官方 judge、`bm25` / `none` baseline、P1c-2/A5c capped promotion、P1b-2-2 sync、
+  P1b-2-3 provenance、record-level MERGE、observed-time 公共查询，以及任何 10k 规模 /
+  300 并发的宣称。见
+  [0.3.9 release record](https://github.com/Windsander/Mebular/blob/main/docs/quality/0.3.9-retrieval/0.3.9-release-readiness.md)。
+
+## 下一步 — v0.3.10 / v0.4.0 验证
+
+0.3.9 之后的稳定化工作。优先级会根据可复现报告和首次运行反馈调整；v0.3.10 与 v0.4.0
+均未发布。
+
+- **完整 MemoryArena 与 first-tier 工作（0.3.10/0.4.0）** —— 跑完整的 20 篇 / 701
+  tasks / 4,850 subtasks Phys 基准，接入官方 judge 与 `bm25`/`none` baseline，并在不
+  借用内部数字的前提下追求 first-tier 结果。
 - **数据生命周期与隐私** —— 让 staging、已沉降详情、宿主副本、保留和删除边界保持明确。跟踪：[#329](https://github.com/Windsander/Mebular/issues/329)。
 - **生命周期与恢复** —— 验证 managed/attached/manual sidecar、离线队列、Compact/Checkpoint/SelfRecord 和宿主 fail-open 行为。跟踪：[#266](https://github.com/Windsander/Mebular/issues/266)。
 - **真实规模证据** —— 把 1k/2k/10k 审计、真实模型 canary、宿主 E2E 和升级/回滚证据作为发布门禁。跟踪：[#330](https://github.com/Windsander/Mebular/issues/330)。
 - **首次运行与跨平台引导** —— 把 macOS、Windows、Linux 的首次运行报告转化为修复，以及更清晰的安装或恢复指引。跟踪：[#265](https://github.com/Windsander/Mebular/issues/265)。
 
-## 下一步 — 候选主题
+## 候选主题
 
 已经记录的后续工作。这些主题**不代表**已经承诺的 v0.3.x 范围或发布计划。
 

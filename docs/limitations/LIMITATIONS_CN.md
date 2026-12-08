@@ -53,6 +53,28 @@ Checkpoint 的 `recordIds`、`detailIds` 和 `state.references` 图 ID 会验证
 - recall@k、遗漏率、误召回轮次率、多种子答案质量，以及真实宿主 + 真实模型的注入防护测试
   都不在 v0.3.2 证据集内。
 
+## v0.3.9 检索与生命周期证据
+
+- v0.3.9 已发布（tag `v0.3.9`），是内部检索/记忆物料补丁，**不是**官方 MemoryArena
+  发布。没有官方 judge、没有 `bm25` / `none` baseline，也没有完整的 20 篇 / 701 tasks /
+  4,850 subtasks 运行。不要把内部 smoke fixture 或此前的内部 `0.0` 当作官方分数或
+  记忆收益。
+- 内部检索 fixture 为 72 条合成记录 / 30 条查询，是 smoke/诊断基线
+  （`scope: internal`、`official: false`），不是质量硬门禁；不构成统计显著性，也不
+  证明 graph post-fusion 提升质量。
+- canonical entity resolution 由
+  `MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION=1` 显式开关控制，**默认关闭**。它是
+  内部实验，不是受支持默认行为。record-level `MERGE` 与 observed-time 公共查询未实现。
+- superseded / retired 记录默认不出现在 query/search/profile/skills 读面，需要
+  `includeHistory` 才可见。`asOf` 是 fact/preference 的 valid-time 查询，不是
+  observed-time 查询。contentHash 去重只对新写入生效；旧记录不做静默回填。
+- namespace lifecycle 锁是进程内单写者协调；跨进程/多写者原子性、P1b-2-2 sync 语义
+  与 P1b-2-3 provenance/source 语义仍延后。
+- 0.3.9 没有 10k 规模或 300 并发客户端的宣称；手动 lifecycle probe 只是单进程、
+  单写者证据。
+- 随 0.3.9 发布的桌面安装包仍为 **unsigned**；公证、Windows Authenticode 与自动更新
+  与 0.3.8 相同。
+
 ## 混合版本
 
 greenfield 模型：没有兼容层、没有混跑窗口。所有设备必须同版本。旧授权事件类型会被忽略。

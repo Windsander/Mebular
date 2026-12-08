@@ -2,10 +2,11 @@
 
 [中文](OPENCHAMBER_CN.md) · [Documentation index](../README.md) · [Memory Runtime guide](../guides/MEMORY_RUNTIME.md)
 
-> **Version status:** **0.3.7** is the latest published release (tag `v0.3.7`, GitHub
-> Release and npm `latest`) and ships the complete Memory Intervention Policy implementation.
-> Real host-plan evidence covers OpenCode/OpenChamber adapter paths; OpenChamber Desktop
-> remains blocked, and the post-release matrix is 7/20, not 20/20.
+> **Version status:** **0.3.9** is the latest published release (tag `v0.3.9`, GitHub
+> Release and npm `latest`). It is the retrieval/memory-material patch; 0.3.7 shipped the
+> complete Memory Intervention Policy. Real host-plan evidence covers OpenCode/OpenChamber
+> adapter paths; OpenChamber Desktop remains blocked, and the post-release matrix is 7/20,
+> not 20/20.
 
 OpenChamber is an OpenCode-based desktop host. Mebular supports it in two layers:
 
@@ -131,13 +132,13 @@ An adapter failure never blocks the MCP connection; inspect it with
 ### Manual install (standalone / fallback)
 
 `@mebular/opencode-plugin` is a **separate npm package**; it is not part of
-`@mebular/core`. After this release is published, install it from npm, then add it (or a
+`@mebular/core`. Install the published release from npm, then add it (or a
 local checkout path) to OpenCode's global `~/.config/opencode/opencode.json` (not
 OpenChamber's `opencode.managed.json`):
 
 ```bash
-npm install @mebular/opencode-plugin
-# or: npm install -g @mebular/opencode-plugin
+npm install @mebular/opencode-plugin@0.3.9
+# or: npm install -g @mebular/opencode-plugin@0.3.9
 ```
 
 ```jsonc

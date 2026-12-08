@@ -16,6 +16,127 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The GitHub Release body is extracted from this file: everything between the release's
 `## [vX.Y.Z]` heading and the next `## [` heading. Keep that section self-contained.
 
+## [v0.3.9] - 2026-12-09
+
+Retrieval and memory-material release. This patch changes how `memory_query` combines
+graph expansion with direct hits, adds write-side lifecycle handling (dedupe/NOOP,
+supersede and retire) with a lifecycle-aware default read surface, makes entity filters
+scope-aware, and lands canonical entity/alias resolution behind an explicit internal gate.
+It also settles permanent-failure replay states in the Memory Runtime sidecar.
+
+This is **not** the MemoryArena benchmark release. The full 20-paper / 701-task /
+4,850-subtask Phys run, the official judge and the `bm25` / `none` baselines are **not in
+0.3.9**; they are deferred to 0.3.10/0.4.0. The 0.3.8 changelog described that full run as
+the then-planned 0.3.9 target; this section supersedes that plan. 0.3.9 ships an internal,
+non-official retrieval-quality smoke fixture only. The patch number is intentional:
+existing 0.3.x feature patches set the precedent, and this release does change
+user-visible behavior; it is not a drop-in, behavior-neutral patch.
+
+### Added
+
+- **Write lifecycle (P1b-1)** — core writes dedupe active `contentHash` inside per-
+  namespace write locks and return the existing record for an equivalent write (NOOP).
+  Facts and preferences can be superseded with explicit `lifecycleState` / `previousValidTo`
+  / reason / actor audit metadata, and retired with idempotent events. Episode and
+  observation content is immutable; corrections use a new record plus supersede/retire.
+  Legacy `supersededBy` / `retiredAt` shapes are treated as inactive. `delete` is
+  idempotent and `archive` shares the same namespace lifecycle lock.
+- **Lifecycle-aware retire and read visibility (P1b-2-1)** — `memory_query`,
+  `memory_search`, profile, skills, graph seeds and capability query/search record reads
+  exclude lifecycle-inactive records by default; `includeHistory` opens historical
+  evidence. `asOf` remains a valid-time query for facts/preferences, and can return a fact
+  before its `retiredAt` / `supersededAt`; non-fact lifecycle state does not roll back by
+  `asOf`.
+- **Capability `/retire`** — an internal capability endpoint (not a public MCP tool) with
+  the same governance permission as delete/archive, idempotent replay, bounded batch size
+  and generation/drain handling. Views project `lifecycleState` (including legacy shapes)
+  and `retiredAt`.
+- **Scoped entity filters (P1a)** — `filters.entity` now matches normalized `subject` and
+  `object` for facts, and alias/entityKey for eligible entities. Entity linking and alias
+  resolution stay inside the readable namespace/domain set and fail closed when that set
+  is empty.
+- **Gated canonical entity resolution** — entity key normalization and alias preservation
+  are shared between write and query paths. Canonical entity/alias resolution itself still
+  runs only with the explicit internal switch
+  `MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION=1`; it is **off by default**, and no public
+  MCP parameter or schema was added.
+- **Internal retrieval-quality fixture v2** — a test-only, evidence-aware baseline
+  (`tests/memory/retrieval-quality`) with 72 synthetic records and 30 queries split into
+  dev and new-holdout groups. It records `scope: internal`, `official: false`; it is a
+  smoke/diagnostic baseline, not a quality gate or an official benchmark.
+
+### Changed
+
+- **`memory_query` graph fusion default (P1c-1 A5b)** — graph candidates no longer enter
+  the base lexical/vector RRF list by default. Base results keep their order and scores;
+  only true graph-only hits are appended after the base order, with `graph` provenance and
+  an `expanded` marker and without fabricated relevance. Eligibility, ACL, namespace,
+  archive and `asOf` are re-checked before graph ordering. `off` and `rrf` remain internal
+  modes for A4/A5a ablation.
+- **`memory_search` stays legacy** — it still performs one-hop graph expansion when there
+  are direct hits; `includeRelations` continues to control only the returned relation
+  list, not whether expansion runs. The tool description now says this explicitly. Public
+  tool names, parameters and return shapes are unchanged.
+- **Repeated public writes are content-hash idempotent** — `memory_write` and
+  `memory_write_batch` return the existing record id/type/createdAt for an equivalent
+  write in the same namespace instead of creating a second node or event. Historical
+  records without `contentHash` are not backfilled and keep their old behavior.
+- **Release SSOT is `0.3.9`** — the eight npm packages, root and desktop locks, desktop
+  `APP_VERSION`, MCP/sidecar/OpenCode version sources and both Hermes `plugin.yaml` files
+  move together.
+
+### Fixed
+
+- **Search eligibility before candidate limits** — `MemoryService.search` now applies
+  `asOf`, namespace, lifecycle and other eligibility filters before lexical/graph
+  candidate truncation, so expired high-scoring facts can no longer displace current
+  valid facts.
+- **Lifecycle read leaks** — superseded/retired facts and entities no longer appear in
+  default query/search/profile/skills/canonical-resolver/graph-seed reads, including
+  legacy records whose only lifecycle markers are `supersededBy` or `retiredAt`.
+- **Memory Runtime replay settlement** — permanent mixed record/detail failures now
+  settle as terminal `failed` / dead states with the original request id and idempotency
+  key, instead of remaining indefinitely pending or prematurely splitting a batch.
+  Unknown/malformed responses still stay retryable, and valid replay resets stale detail
+  diagnostics.
+- **Archived filter gap** — the final query filter now re-checks archived state after all
+  candidate channels, so a graph or fallback path cannot leak archived records.
+
+### Evidence
+
+- Internal retrieval-quality fixture v2: 72 records / 30 queries, `scope: internal`,
+  `official: false`; Hit@3 `0.50`, MRR@10 `0.4697`, SufficientEvidence@3 `0.50`,
+  exact fidelity `1.0`, namespace-isolation violations `0`. This is a diagnostic smoke
+  baseline, not a quality gate, net-benefit claim or leaderboard result.
+- Targeted A4/A5a/A5b test on the same fixture asserts that A5b keeps the A4 base prefix
+  and scores unchanged, appends graph-only candidates without relevance, and that the
+  default constructor equals explicit `post-fusion`. It does not claim A5b beats A5a.
+- Write-lifecycle tests cover concurrent same-namespace writes, duplicate events,
+  out-of-order sync, legacy lifecycle shapes, immutable episode/observation content,
+  delete idempotency, archive/cache races and capability replay.
+- Release verification: `verify:release-version`, build, lint, the full Jest suite
+  (4,136 passed / 1 skipped), surface-parity/docs/i18n/deps/cleanliness checks,
+  package/MCP/OpenCode/Hermes/DSH smokes and onboarding are recorded in
+  [`docs/quality/0.3.9-retrieval/0.3.9-release-readiness.md`](docs/quality/0.3.9-retrieval/0.3.9-release-readiness.md).
+
+### Known limitations
+
+- **No official MemoryArena result in 0.3.9.** There is no official judge, no `bm25` /
+  `none` baseline, and no full 20-paper / 701-task / 4,850-subtask run. Do not cite 0.3.8's
+  internal `0.0` or this release's smoke fixture as an official score or a memory benefit.
+- **Canonical entity resolution is not default-on.** The code path is gated off; enabling
+  it is an explicit internal experiment, not a supported default. `MERGE` and observed-time
+  public queries remain deferred.
+- **P1c-2 / A5c capped promotion is deferred.** 0.3.9 ships A5b no-displacement only;
+  there is no capped top-k promotion and no claim that graph post-fusion improves quality.
+- **P1b-2-2 sync and P1b-2-3 provenance are deferred.** `sourceIds` / `extractorVersion`
+  semantics and cross-process/multi-writer atomicity are not completed; the namespace lock
+  is single-process only.
+- **No 10k-scale or 300-concurrent-client claim.** The manual lifecycle probe is
+  single-process, single-writer evidence only. The 30-query fixture is a smoke, not a
+  statistical quality gate.
+- Desktop signing, notarization and auto-update are unchanged from 0.3.8.
+
 ## [v0.3.8] - 2026-12-03
 
 Retrieval quality and MemoryArena evidence. This release hardens the read path with

@@ -2,9 +2,10 @@
 
 [中文](DSH_CN.md) · [Documentation index](../README.md)
 
-> **Version status:** **0.3.7** is the latest published release (tag `v0.3.7`, GitHub
-> Release and npm `latest`). DSH has real host-plan consumption evidence (anti-repeat),
-> not a fresh-injection cell; see the post-release matrix boundary.
+> **Version status:** **0.3.9** is the latest published release (tag `v0.3.9`, GitHub
+> Release and npm `latest`). It is the retrieval/memory-material patch; the complete Memory
+> Intervention Policy shipped in 0.3.7. DSH has real host-plan consumption evidence
+> (anti-repeat), not a fresh-injection cell; see the post-release matrix boundary.
 
 `@mebular/dsh-plugin` brings Mebular's memory and task graph into
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), and
@@ -40,7 +41,7 @@ resolve`/`supervise`) and daemon HTTP endpoints.
 Install from npm into the DSH web profile:
 
 ```bash
-dsh plugin --profile web add @mebular/dsh-plugin@0.3.7
+dsh plugin --profile web add @mebular/dsh-plugin@0.3.9
 ```
 
 For development:
@@ -403,10 +404,10 @@ panel header displays. If they differ, the header tooltip shows the runtime vers
   "runtimeMode": "reused",
   "managed": false,
   "panel": true,
-  "version": "0.3.7",
-  "pluginVersion": "0.3.7",
+  "version": "0.3.9",
+  "pluginVersion": "0.3.9",
   "profile": { "id": "default", "name": "My Cloud" },
-  "provider": { "kind": "app", "source": "registry", "version": "0.3.7" },
+  "provider": { "kind": "app", "source": "registry", "version": "0.3.9" },
   "service": { "registered": false, "running": false, "foreign": false },
   "downloadRequired": false,
   "install": { "state": "idle", "allowed": true },
@@ -515,13 +516,13 @@ single daemon, service, update locks and upgrade rollback are covered by CI and
 
 ## Release and version
 
-- Version: `0.3.7`, on the unified Mebular v0.3.7 release train (seven lockstep npm
+- Version: `0.3.9`, on the unified Mebular v0.3.9 release train (seven lockstep npm
   packages plus the isolated `dsh-plugin` share the same version).
-- npm: `@mebular/dsh-plugin@0.3.7`.
+- npm: `@mebular/dsh-plugin@0.3.9`.
 - The Plugin is an isolated adapter in `packages/dsh-plugin`, published by its
   own npm job. It reads the pinned runtime version from its own `package.json`,
   so a release bump needs no Plugin source edit.
-- Publish `@mebular/core@0.3.7` before `@mebular/dsh-plugin@0.3.7`; see
+- Publish `@mebular/core@0.3.9` before `@mebular/dsh-plugin@0.3.9`; see
   [Release SOP](../operations/RELEASE.md).
 - Listed in the `memory` category of
   [awesome-dsh-plugin](https://awesome-dsh-plugin.com/p/Windsander/Mebular--packages-dsh-plugin/).

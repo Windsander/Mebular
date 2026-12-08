@@ -11,7 +11,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 
 - [README](../README.md) · [中文 README](../README_CN.md)
 - [Quickstart](getting-started/QUICKSTART.md) · [快速上手](getting-started/QUICKSTART_CN.md)
-- [Memory Runtime guide (0.3.7)](guides/MEMORY_RUNTIME.md) · [Memory Runtime 用户指南（0.3.7）](guides/MEMORY_RUNTIME_CN.md)
+- [Memory Runtime guide (0.3.x)](guides/MEMORY_RUNTIME.md) · [Memory Runtime 用户指南（0.3.x）](guides/MEMORY_RUNTIME_CN.md)
 - [Roadmap](../ROADMAP.md) · [路线图](../ROADMAP_CN.md) — public themes, current focus and exploration
 - [Contributing & quality gates](../CONTRIBUTING.md)
 - [Security policy](../SECURITY.md)
@@ -66,6 +66,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 - [Memory Intervention Policy design](design/0.4.0-intervention-policy.md) — historical design name (shipped as 0.3.7): when × how deep, decision/outcome, shadow/canary and boundaries
 - [0.4.0 W0.5 small-model candidate inventory](design/0.4.0-w0.5-candidate-inventory.md) — license/GGUF/hardware screen, recommended shortlist and blocked candidates
 - [0.4.0 W0.5a 0.5B SFT feasibility](design/0.4.0-w0.5a-sft-feasibility.md) — Stage 0 rule-coverage gate, hybrid split, data/training/eval plan and explicit NO-GO conditions
+- [0.3.9 retrieval and memory-material design](design/0.3.9-retrieval-architecture_CN.md) — design contract, implemented P0/P1a/P1b/P1c-1 status and deferred items (Chinese)
 - [Memory Runtime 0.3.2 stability contract](design/0.3.2-stability-contract.md) · [中文](design/0.3.2-stability-contract_CN.md) — data, failure, lifecycle and acceptance target
 - [Memory Runtime 0.3.0 contract](design/0.3.0-memory-runtime-contract-v2.md) — historical sidecar and capability contract (Chinese)
 - [Memory Runtime sidecar lifecycle](design/0.3.0-memory-runtime-sidecar.md) — historical process, discovery, token and local-data design (Chinese)
@@ -75,6 +76,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 
 ## Quality and release evidence
 
+- [v0.3.9 release record](quality/0.3.9-retrieval/0.3.9-release-readiness.md) — published release facts, internal retrieval evidence, non-official boundary and deferred items
 - [0.3.8 MemoryArena benchmark](https://github.com/Windsander/Mebular/tree/bench/memoryarena/docs/quality/0.3.8-memoryarena) — maintained on the independent `bench/memoryarena` branch, not in the product tree
 - [Adapter provisioning verification](quality/adapter-provisioning/adapter-provisioning-verification.md) — real OpenCode v2.4.1 adapter E2E, DSH/Hermes boundaries and no-UI-diff evidence
 - [Intervention implementation verification](quality/0.4.0-intervention/0.4.0-verification.md) — real sidecar + real OpenCode plugin outcome E2E, privacy and Console evidence; W7 matrix at 6/20 (evidence files keep the historical 0.4.0 design name)

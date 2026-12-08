@@ -72,14 +72,14 @@ Memory and tasks stay on your devices; devices sync directly.
 <table width="100%">
   <thead>
     <tr>
-      <th align="left" width="30%">Desktop app · v0.3.8 (latest published)</th>
+      <th align="left" width="30%">Desktop app · v0.3.9 (latest published)</th>
       <th align="left">Download &amp; first launch</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td><strong>Unsigned release</strong><br><sub>macOS Universal · Windows x64 · Linux x64</sub></td>
-      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.8">Download from GitHub Releases</a><br><sub>Verify with <code>SHA256SUMS.txt</code>. macOS: right-click → <strong>Open</strong>. Windows: <strong>More info → Run anyway</strong>. Bundles Electron and its runtime.</sub></td>
+      <td><a href="https://github.com/Windsander/Mebular/releases/tag/v0.3.9">Download from GitHub Releases</a><br><sub>Verify with <code>SHA256SUMS.txt</code>. macOS: right-click → <strong>Open</strong>. Windows: <strong>More info → Run anyway</strong>. Bundles Electron and its runtime.</sub></td>
     </tr>
   </tbody>
 </table>
@@ -150,7 +150,7 @@ mebular print-config --client opencode         # MCP config
 
 <p align="center"><strong>Use with DSH</strong><br>
 Install the plugin from npm into DSH's web profile:<br>
-<code>dsh plugin --profile web add @mebular/dsh-plugin@0.3.7</code><br>
+<code>dsh plugin --profile web add @mebular/dsh-plugin@0.3.9</code><br>
 The App and the DSH Plugin are two equal entries to one local Mebular runtime: the plugin defaults to <code>attach</code> and connects to an existing App/CLI/service without starting or downloading anything. If no runtime exists, the panel explicitly offers a pinned shared-runtime install. The sidebar panel embeds the same Console through <code>?embed=dsh</code> (loopback only), and the official MCP client reaches the same graph. The plugin is an independent adapter with its code isolated in <code>packages/dsh-plugin</code>; it is published by its own npm job, while its version follows the unified release train. For plugin development, install from <code>packages/dsh-plugin</code> instead.<br>
 Listed under <code>memory</code> on <a href="https://awesome-dsh-plugin.com/p/Windsander/Mebular--packages-dsh-plugin/">awesome-dsh-plugin</a> and <a href="https://dshmarketplace.dev/plugins?q=mebular">dshmarketplace.dev</a>; every other directory is tracked in <a href="docs/community/LISTINGS.md">community listings</a>.<br>
 <a href="packages/dsh-plugin/README_EN.md">DSH plugin guide →</a> · <a href="docs/integrations/DSH.md">Integration notes →</a></p>
@@ -185,21 +185,29 @@ Runnable examples: [`examples/quickstart`](examples/quickstart/index.mjs) writes
 
 </details>
 
-**Release status.** v0.3.8 is the latest published release (tag `v0.3.8`, GitHub Release,
-eight npm packages at `latest`, and desktop installers). It adds lexical-first retrieval
-with RRF and failure-open reads, graph-aware one-hop recall with `asOf` and provenance, a
-MemoryArena adapter, and an internal model run through the official MemoryArena scoring
-path. That run is one paper / three subtasks, `scope: internal`, `official: false`, with
-SR/PS `0.0`. The 0.0 is **not** a Mebular memory-quality score or a memory benefit: no
-official judge was available, no baseline was implemented, and the full 20-paper /
-701-task / 4,850-subtask run is the 0.3.9 target. The benchmark harness and its evidence
-are maintained outside the product tree on the
+**Release status.** v0.3.9 is the latest published release
+([tag `v0.3.9`](https://github.com/Windsander/Mebular/releases/tag/v0.3.9), GitHub
+Release, eight npm packages at `latest`, and unsigned desktop installers). It is an
+internal retrieval and memory-material patch: `memory_query` graph expansion becomes
+post-fusion evidence that does not displace base hits, write-side lifecycle dedupe/NOOP,
+supersede and retire add a lifecycle-aware default read surface, entity filters become
+scope- and alias-aware, and repeated public writes become content-hash idempotent. The
+full MemoryArena benchmark, official judge and `bm25` / `none` baselines are **not in
+0.3.9**; the full 20-paper / 701-task / 4,850-subtask run is deferred to 0.3.10/0.4.0.
+
+v0.3.8, the previous release, added lexical-first retrieval with RRF and failure-open
+reads, graph-aware one-hop recall with `asOf` and provenance, a MemoryArena adapter, and
+an internal model run through the official MemoryArena scoring path. That run is one
+paper / three subtasks, `scope: internal`, `official: false`, with SR/PS `0.0`. The 0.0 is
+**not** a Mebular memory-quality score or a memory benefit: no official judge was
+available, and no baseline was implemented. The benchmark harness and its evidence are
+maintained outside the product tree on the
 [`bench/memoryarena`](https://github.com/Windsander/Mebular/tree/bench/memoryarena)
-branch. v0.3.7 remains the previous release with its Memory Intervention Policy and the
-documented **7/20** host matrix — not a 20/20 claim.
+branch. v0.3.7 carries the Memory Intervention Policy and the documented **7/20** host
+matrix — not a 20/20 claim.
 
 <div align="center">
 
-v0.3.8 · released · MIT · © 2026 Sobert Li
+v0.3.9 · released · MIT · © 2026 Sobert Li
 
 </div>

@@ -2,9 +2,10 @@
 
 [中文](HERMES_CN.md) · [Documentation index](../README.md) · [Memory Runtime guide](../guides/MEMORY_RUNTIME.md)
 
-> **Version status:** **0.3.7** is the latest published release (tag `v0.3.7`, GitHub
-> Release and npm `latest`). Real Hermes v0.21.7 host-plan two-turn evidence is available;
-> outcome remains unpersisted and is not claimed.
+> **Version status:** **0.3.9** is the latest published release (tag `v0.3.9`, GitHub
+> Release and npm `latest`). It is the retrieval/memory-material patch; the complete Memory
+> Intervention Policy shipped in 0.3.7. Real Hermes v0.21.7 host-plan two-turn evidence is
+> available; outcome remains unpersisted and is not claimed.
 
 Hermes can use Mebular in two layers, and they can run together:
 
@@ -101,14 +102,14 @@ when the MCP setting `memoryRuntime.enabled=true` (or when you start it manually
    While it is ready, `<home>/memory-runtime.json` exists and contains the sidecar URL
    plus `tokenFile` (normally `<home>/memory-runtime/host-token`).
 
-3. Install the provider from the v0.3.7 release bundle (or use the source command
+3. Install the provider from the v0.3.9 release bundle (or use the source command
    below). The provider must be installed as `plugins/mebular`, because Hermes uses the
    directory name as the value of `memory.provider`:
 
    ```bash
-   gh release download v0.3.7 -p 'mebular-hermes-plugins-*.tar.gz'
+   gh release download v0.3.9 -p 'mebular-hermes-plugins-*.tar.gz'
    mkdir -p mebular-hermes-plugins
-   tar -xzf mebular-hermes-plugins-0.3.7.tar.gz -C mebular-hermes-plugins
+   tar -xzf mebular-hermes-plugins-0.3.9.tar.gz -C mebular-hermes-plugins
    cd mebular-hermes-plugins
 
    HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}" ./install.sh

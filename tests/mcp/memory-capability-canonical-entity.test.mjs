@@ -819,6 +819,124 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
       await rm(lifecycleHome, { recursive: true, force: true });
     }
   });
+
+  it('fresh exact 读取失败与 close/drain 重叠：409 mode_mismatch、零新增、close 不 clean', async () => {
+    const domain = unique('canonical-queue-exact-read-close');
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const edgeCount = (await app.graph.listEdges()).length;
+    const vectorCount = vectorIndexCalls.length;
+    const freshExactEntered = deferred();
+    const releaseFreshExact = deferred();
+    const originalListNodes = app.storage.listNodes.bind(app.storage);
+    let freshExactIntercepted = false;
+    const listNodes = jest.spyOn(app.storage, 'listNodes').mockImplementation(async (filter) => {
+      if (!freshExactIntercepted && filter?.namespace === domain && filter?.type === undefined) {
+        freshExactIntercepted = true;
+        // 卡住锁内 fresh exact 读取，让 close/drain 先推进 generation，再让读取失败。
+        freshExactEntered.resolve();
+        await releaseFreshExact.promise;
+        throw new Error('synthetic fresh exact read failure during close');
+      }
+      return originalListNodes(filter);
+    });
+    const lifecycleHome = await mkdtemp(join(tmpdir(), 'memory-capability-exact-read-close-'));
+    const lifecycleHandler = createMemoryCapabilityHandler({
+      home: lifecycleHome,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: { [CANONICAL_FLAG]: '1' },
+    });
+    let pending;
+    let closing;
+    try {
+      await lifecycleHandler.prepare();
+      const lifecycleToken = (await readCapabilityToken({ home: lifecycleHome, env: {} }))?.token;
+      pending = callWriteResponse(lifecycleHandler, lifecycleToken, [entityItem({
+        domain,
+        name: 'Fresh Exact Read Failure During Close',
+      })], agent, { requestId: unique('exact-read-close-request') });
+      await freshExactEntered.promise;
+      // drain 在读取仍挂起时超时；close 不得报告 clean。
+      closing = lifecycleHandler.close({ timeoutMs: 20 });
+      const closeResult = await closing;
+      expect(closeResult.clean).toBe(false);
+      expect(closeResult.active).toBeGreaterThan(0);
+      releaseFreshExact.resolve();
+      const response = await pending;
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        ok: false,
+        error: {
+          code: 'mode_mismatch',
+          retryable: false,
+          details: { operation: 'write.entity_resolution.exact' },
+        },
+      });
+      expect(response.body.error.code).not.toBe('entity_resolution_unavailable');
+      expect(await entitiesIn(domain)).toHaveLength(0);
+      expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+      expect((await app.graph.listEdges())).toHaveLength(edgeCount);
+      expect(vectorIndexCalls).toHaveLength(vectorCount);
+    } finally {
+      releaseFreshExact.resolve();
+      if (pending) await pending.catch(() => undefined);
+      if (closing) await closing.catch(() => undefined);
+      listNodes.mockRestore();
+      await lifecycleHandler.dispose();
+      await rm(lifecycleHome, { recursive: true, force: true });
+    }
+  });
+
+  it('普通 fresh exact 读取失败：同 domain 每个 entity 都 unavailable 且不创建，后续 domain 继续处理', async () => {
+    const failedDomain = unique('canonical-queue-exact-read-failed');
+    const healthyDomain = unique('canonical-queue-exact-read-healthy');
+    const failedItems = [
+      entityItem({ domain: failedDomain, name: 'Fresh Exact Failed A' }),
+      entityItem({ domain: failedDomain, name: 'Fresh Exact Failed B' }),
+    ];
+    const healthyItem = entityItem({ domain: healthyDomain, name: 'Fresh Exact Healthy' });
+    const originalListNodes = app.storage.listNodes.bind(app.storage);
+    let freshExactFailed = false;
+    const listNodes = jest.spyOn(app.storage, 'listNodes').mockImplementation(async (filter) => {
+      if (!freshExactFailed && filter?.namespace === failedDomain && filter?.type === undefined) {
+        freshExactFailed = true;
+        throw new Error('synthetic fresh exact read failure');
+      }
+      return originalListNodes(filter);
+    });
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite');
+    try {
+      const result = await write([...failedItems, healthyItem], agent);
+      expect(result).toMatchObject({ created: 1, duplicates: 0, failed: 2, partial: true });
+      expect(result.results.slice(0, 2)).toEqual([
+        expect.objectContaining({
+          status: 'failed',
+          code: 'entity_resolution_unavailable',
+          retryable: true,
+          domain: failedDomain,
+        }),
+        expect.objectContaining({
+          status: 'failed',
+          code: 'entity_resolution_unavailable',
+          retryable: true,
+          domain: failedDomain,
+        }),
+      ]);
+      expect(result.results[2]).toMatchObject({
+        status: 'created',
+        domain: healthyDomain,
+        id: expect.any(String),
+      });
+      expect(resolver.mock.calls.some(([input]) => input.namespace === failedDomain)).toBe(false);
+      expect(await entitiesIn(failedDomain)).toHaveLength(0);
+      expect(await entitiesIn(healthyDomain)).toHaveLength(1);
+    } finally {
+      listNodes.mockRestore();
+      resolver.mockRestore();
+    }
+  });
 });
 
 describe('P1a-3a 默认与公共边界', () => {

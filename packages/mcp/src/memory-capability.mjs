@@ -3087,6 +3087,9 @@ export function createMemoryCapabilityHandler({
         assertRequestGeneration(generation, 'write.entity_resolution.exact');
       } catch (error) {
         if (isLifecycleError(error)) throw error;
+        // close/drain 可能先于 storage 读取失败到达；fail-open 前必须重查 generation，
+        // 否则会把生命周期拒绝误报成 200 partial。
+        assertRequestGeneration(generation, 'write.entity_resolution.exact');
         // fresh exact 读取失败必须 fail-closed；不能拿请求开始时的 stale miss 继续创建。
         return batch.map((item) => ({
           result: {

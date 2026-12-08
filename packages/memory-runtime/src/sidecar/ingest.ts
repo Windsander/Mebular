@@ -1353,10 +1353,9 @@ export class IngestService {
       this.assertLifecycleAfterSuccess('ingest.extraction.detail.settled');
       const queued = outcome.queued || detailOutcome.queued > 0;
       const permanentFailures = [...(extraction.permanentFailures ?? []), ...outcome.permanentFailures];
-      const permanent = permanentFailures.length > 0 || (!detailOutcome.unknown && (
-        hasPermanentDetailFailure(extraction)
-        || detailOutcome.failures.some((failure) => !failure.retryable)
-      ));
+      // valid 完整 Detail 响应对旧 pending Detail 诊断是 replacement，而非继续叠加 legacy permanent。
+      const permanent = permanentFailures.length > 0 || (!detailOutcome.unknown
+        && detailOutcome.failures.some((failure) => !failure.retryable));
       const nextStatus = permanent ? 'failed' : detailOutcome.unknown || queued ? 'pending'
         : outcome.status === 'failed' || detailOutcome.failed > 0 ? 'failed' : 'completed';
       if (nextStatus === 'completed' && outcome.records.length > 0 && !outcome.queued
@@ -1380,10 +1379,7 @@ export class IngestService {
         detailIds: detailOutcome.ids.length > 0 ? detailOutcome.ids : extraction.detailIds,
         warnings: sanitizeUnknownDetailWarnings(warnings, detailOutcome.unknown),
         // unknown 观察同时迁移旧 cache：清除 legacy permanent Detail 证据，等待完整重试。
-        detailFailures: detailOutcome.unknown ? [] : [
-          ...(extraction.detailFailures ?? []),
-          ...detailOutcome.failures,
-        ],
+        detailFailures: detailOutcome.unknown ? [] : [...detailOutcome.failures],
         permanentFailures,
         degraded: outcome.degraded || detailOutcome.queued > 0 || detailOutcome.failed > 0,
       });
@@ -1486,9 +1482,13 @@ export class IngestService {
         await this.cacheDetail(id, result, items, authoritative);
       }
     } catch (error) {
+      const retryable = retryableCapabilityError(error);
+      const code = error instanceof CapabilityClientError ? error.code : 'detail_confirmation_failed';
       const persisted = await this.local.outbox.markCommitted(item.id, { details: committedDetails }, {
         owner: item.replayLeaseOwner,
-        detailUnknown: true,
+        detailUnknown: retryable,
+        // 永久回读失败不是 unknown；记录真实 code，retryable readback 则保留旧诊断但不作为终态。
+        ...(retryable ? {} : { detailFailures: [{ code, retryable: false }] }),
       }).catch(() => false);
       if (!persisted) throw new Error('detail committed 持久化失败，保持原项 retry');
       throw error;
@@ -2407,29 +2407,35 @@ export class IngestService {
 
         // current 是刚完成 markCommitted 后的磁盘状态；旧 leased snapshot 不得覆盖新 valid attempt。
         const detailUnknown = current.detailUnknown === true;
-        const permanentDetailFailure = !detailUnknown && (hasPermanentDetailFailure(stored)
+        const validDetailRecovery = current.detailUnknown === false && stored.status === 'pending';
+        const permanentDetailFailure = !detailUnknown && (
+          (!validDetailRecovery && hasPermanentDetailFailure(stored))
           || [...sources.values()].some((source) =>
             source.detailFailures?.some((failure) => failure.retryable === false)));
         const permanentRecordFailure = (stored.permanentFailures?.length ?? 0) > 0;
         let status: StoredExtraction['status'];
         if (stored.status === 'completed') status = 'completed';
         else if (permanentRecordFailure) status = 'failed';
-        else if (detailUnknown) status = 'pending';
-        else if (stored.status === 'failed') status = 'failed';
+        // dead 是更高优先级终态，任何 current.detailUnknown 都不得覆盖。
         else if (hasDead || permanentDetailFailure) status = 'failed';
+        else if (stored.status === 'failed') status = 'failed';
         else if (hasActive) status = 'pending';
+        else if (detailUnknown) status = stored.status; // 无 active 时不产生新的 unknown 转移。
         else status = 'completed';
 
         const records = new Map<string, IngestRecordView>();
         for (const record of stored.records) records.set(record.id, { ...record });
         const detailIds = new Set(stored.detailIds);
         const detailFailures = new Map<string, { code: string; retryable: boolean }>();
-        if (!detailUnknown) {
+        if (!detailUnknown && !validDetailRecovery) {
           for (const failure of stored.detailFailures ?? []) {
             detailFailures.set(`${failure.code}\u0000${failure.retryable}`, { ...failure });
           }
         }
-        const warnings = new Set(sanitizeUnknownDetailWarnings(stored.warnings, detailUnknown));
+        const warnings = new Set(sanitizeUnknownDetailWarnings(
+          stored.warnings,
+          detailUnknown || validDetailRecovery,
+        ));
         for (const source of sources.values()) {
           if (!detailUnknown) {
             for (const failure of source.detailFailures ?? []) {

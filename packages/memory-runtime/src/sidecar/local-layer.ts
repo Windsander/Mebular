@@ -771,7 +771,8 @@ export class BoundedOutbox {
   ): Promise<boolean> {
     const hasCommitted = Boolean(committed && Object.keys(committed).length > 0);
     const mergedFailures = mergeDetailFailures(undefined, detailFailures);
-    if (!hasCommitted && !mergedFailures?.length && detailUnknown === undefined) return false;
+    if (!hasCommitted && !mergedFailures?.length && detailUnknown === undefined
+      && detailFailures === undefined) return false;
     if (!this.lifecycleWorkOpen()) return false;
     return this.exclusive(async () => {
       if (!this.lifecycleWorkOpen()) return false;
@@ -784,9 +785,8 @@ export class BoundedOutbox {
           ...active,
           ...(hasCommitted ? { committed: mergeCommitted(active.committed, committed) } : {}),
           ...(detailUnknown !== undefined ? { detailUnknown } : {}),
-          ...(mergedFailures?.length
-            ? { detailFailures: mergeDetailFailures(active.detailFailures, mergedFailures) }
-            : {}),
+          // valid attempt 传 [] 也要清除旧 attempt；undefined 才表示保留。
+          ...(detailFailures !== undefined ? { detailFailures: mergedFailures ?? [] } : {}),
         };
         await writeJsonAtomic(activePath, updated);
         return true;
@@ -800,9 +800,7 @@ export class BoundedOutbox {
         ...dead,
         ...(hasCommitted ? { committed: mergeCommitted(dead.committed, committed) } : {}),
         ...(detailUnknown !== undefined ? { detailUnknown } : {}),
-        ...(mergedFailures?.length
-          ? { detailFailures: mergeDetailFailures(dead.detailFailures, mergedFailures) }
-          : {}),
+        ...(detailFailures !== undefined ? { detailFailures: mergedFailures ?? [] } : {}),
       };
       await writeJsonAtomic(deadPath, updated);
       return true;

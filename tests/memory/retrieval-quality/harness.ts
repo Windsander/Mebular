@@ -1,23 +1,66 @@
-// 30-query deterministic retrieval smoke evaluator。
-// 仅编排正常 MemoryService 写入/查询；不向产品 API 传 expected IDs、split 或 fixture 路径。
+// Evidence-aware deterministic retrieval evaluator v2。
+// Hit/MRR 评价相关证据；SufficientEvidence 独立评价证据是否充分，不使用 micro Recall 混算。
 
-import type {
-  MemoryService,
-  StructuredMemoryRecord,
-} from '../../../src/memory/MemoryService.js';
+import type { MemoryService, StructuredMemoryRecord } from '../../../src/memory/MemoryService.js';
 import {
+  BASE_COMMIT,
   EXPECTED_CATEGORY_COUNTS,
   FIXED_AS_OF,
   FIXTURE_RECORDS,
   FIXTURE_VERSION,
+  HARNESS_VERSION,
+  MAIN_QUERY_ORDER,
+  METRIC_DEFINITION_VERSION,
   NAMESPACES,
   QUERY_LIMIT,
   RETRIEVAL_QUERIES,
   type EvaluationSplit,
   type FixtureMemoryRecord,
+  type FixturePartition,
   type QueryCategory,
+  type QueryEvidence,
+  type RelationProbe,
   type RetrievalQualityQuery,
 } from './fixture.js';
+import {
+  LEGACY_FIXTURE_RECORDS,
+  LEGACY_FIXTURE_VERSION,
+  LEGACY_QUERY_ORDER,
+  LEGACY_RETRIEVAL_QUERIES,
+} from './legacy.js';
+
+export type FixtureSet = 'main' | 'legacy';
+
+interface FixtureBundle {
+  records: readonly FixtureMemoryRecord[];
+  queries: readonly RetrievalQualityQuery[];
+  queryOrder: readonly string[];
+  version: string;
+  recordCount: number;
+  queryCount: number;
+}
+
+const MAIN_BUNDLE: FixtureBundle = {
+  records: FIXTURE_RECORDS,
+  queries: RETRIEVAL_QUERIES,
+  queryOrder: MAIN_QUERY_ORDER,
+  version: FIXTURE_VERSION,
+  recordCount: 72,
+  queryCount: 30,
+};
+
+const LEGACY_BUNDLE: FixtureBundle = {
+  records: LEGACY_FIXTURE_RECORDS,
+  queries: LEGACY_RETRIEVAL_QUERIES,
+  queryOrder: LEGACY_QUERY_ORDER,
+  version: LEGACY_FIXTURE_VERSION,
+  recordCount: 36,
+  queryCount: 15,
+};
+
+function bundleOf(set: FixtureSet): FixtureBundle {
+  return set === 'main' ? MAIN_BUNDLE : LEGACY_BUNDLE;
+}
 
 export interface FixtureIdMap {
   fixtureToNode: ReadonlyMap<string, string>;
@@ -25,22 +68,29 @@ export interface FixtureIdMap {
   recordByFixtureId: ReadonlyMap<string, FixtureMemoryRecord>;
 }
 
+export interface EvidenceEvaluation {
+  sufficient: boolean;
+  satisfiedGroupIds: string[];
+  satisfiedAlternativeIds: string[];
+  missingGroupIds: string[];
+}
+
 export interface QueryMetricRow {
   id: string;
-  split: EvaluationSplit;
+  split: FixturePartition;
   group: string;
   category: QueryCategory;
   query: string;
   asOf: number;
   namespace: string;
+  evidence: QueryEvidence;
+  relationProbe?: RelationProbe;
   topIds: string[];
   topFixtureIds: string[];
-  expectedIds: string[];
-  expectedFixtureIds: string[];
   relevantIds: string[];
   relevantFixtureIds: string[];
-  missedExpectedIds: string[];
-  missedExpectedFixtureIds: string[];
+  missedRelevantIds: string[];
+  missedRelevantFixtureIds: string[];
   falsePositiveIdsAt3: string[];
   falsePositiveFixtureIdsAt3: string[];
   miss: boolean;
@@ -48,10 +98,22 @@ export interface QueryMetricRow {
   hitAt3: boolean;
   hitAt10: boolean;
   firstRelevantRank: number | null;
-  noAnswerFalseRecall: boolean;
-  aclLeak: boolean;
-  aclLeakIds: string[];
-  aclLeakFixtureIds: string[];
+  sufficientEvidenceAt3: boolean;
+  sufficientEvidenceAt10: boolean;
+  satisfiedGroupsAt3: string[];
+  satisfiedAlternativesAt3: string[];
+  missingGroupsAt3: string[];
+  satisfiedGroupsAt10: string[];
+  satisfiedAlternativesAt10: string[];
+  missingGroupsAt10: string[];
+  anyCandidate: boolean;
+  unsupportedCandidateIds: string[];
+  unsupportedCandidateFixtureIds: string[];
+  premiseSupportAt3: boolean;
+  premiseSupportAt10: boolean;
+  namespaceIsolationViolation: boolean;
+  namespaceIsolationViolationIds: string[];
+  namespaceIsolationViolationFixtureIds: string[];
   deterministicRepeat: boolean;
   topCandidates: Array<{
     rank: number;
@@ -61,36 +123,48 @@ export interface QueryMetricRow {
     expanded: boolean;
   }>;
   funnel: {
-    /** MemoryService.query 不暴露过滤前 raw hits，故明确为 null。 */
     rawCandidates: null;
-    /** API 可观察的过滤后 union/totalMatches。 */
     eligibleCount: number;
     selectedIds: string[];
-    /** 本 harness 不经过 planner/context injection。 */
     injectedIds: null;
   };
 }
 
 export interface QualityMetrics {
   queryCount: number;
-  answerableQueryCount: number;
-  expectedMemoryCount: number;
-  recallAt3: number | null;
+  answerQueryCount: number;
+  noAnswerQueryCount: number;
+  premiseQueryCount: number;
+  /** Macro：answer queries 中 top 3 出现任一相关证据。 */
+  hitAt3: number | null;
+  /** Macro：answer queries 的第一条相关证据倒数排名；部分证据也可 relevant。 */
   mrrAt10: number | null;
+  /** Macro：answer queries 的 evidence expression 在 top 3/10 完整满足。 */
+  sufficientEvidenceAt3: number | null;
+  sufficientEvidenceAt10: number | null;
   precisionAt3: number | null;
-  /** exact 查询的唯一 gold 位于 rank 1 的比例。 */
   exactFidelity: number | null;
-  noAnswerFalseRecall: number | null;
-  aclLeakRate: number | null;
-  aclLeakQueryCount: number;
-  aclLeakedFixtureIds: string[];
+  /** 仅 candidate 诊断，不是最终拒答准确率。 */
+  anyCandidateRate: number | null;
+  unsupportedCandidateRate: number | null;
+  unsupportedCandidateCount: number;
+  premiseSupportAt3: number | null;
+  premiseSupportAt10: number | null;
+  /** 扫描全部 rows；只证明 namespace 隔离，不等同完整 ACL 安全证明。 */
+  namespaceIsolationViolationRate: number | null;
+  namespaceIsolationViolationQueryCount: number;
+  namespaceIsolationViolatingFixtureIds: string[];
 }
 
 export interface RetrievalQualityReport {
+  suite: 'main-v2' | 'legacy-v1-regression';
   fixtureVersion: string;
+  harnessVersion: string;
+  metricDefinitionVersion: string;
   scope: 'internal';
   official: false;
-  baselineCommit: string;
+  baseCommit: string;
+  fixtureCommit: string;
   config: {
     recordCount: number;
     queryCount: number;
@@ -103,7 +177,7 @@ export interface RetrievalQualityReport {
     deterministicRepeat: true;
   };
   summary: QualityMetrics;
-  bySplit: Record<EvaluationSplit, QualityMetrics>;
+  bySplit: Partial<Record<FixturePartition, QualityMetrics>>;
   byCategory: Record<QueryCategory, QualityMetrics>;
   queries: QueryMetricRow[];
   notes: string[];
@@ -118,40 +192,81 @@ function ratio(numerator: number, denominator: number): number | null {
   return Number((numerator / denominator).toFixed(6));
 }
 
-/** 在任何产品写入前验证冻结物料，避免运行后补标 gold 或跨 split 泄漏。 */
-export function validateRetrievalFixture(
-  records: readonly FixtureMemoryRecord[] = FIXTURE_RECORDS,
-  queries: readonly RetrievalQualityQuery[] = RETRIEVAL_QUERIES,
-): void {
-  const errors: string[] = [];
-  if (records.length !== 72) errors.push(`expected 72 records, got ${records.length}`);
-  if (queries.length !== 30) errors.push(`expected 30 queries, got ${queries.length}`);
+export function relevantEvidenceIds(evidence: QueryEvidence): string[] {
+  if (evidence.kind === 'none') return [];
+  return unique(evidence.groups.flatMap((group) => (
+    group.alternatives.flatMap((item) => item.allOf)
+  )));
+}
 
-  const recordIds = new Set<string>();
+export function evaluateEvidenceAtK(
+  evidence: QueryEvidence,
+  topFixtureIds: readonly string[],
+  k: number,
+): EvidenceEvaluation {
+  if (evidence.kind === 'none') {
+    return { sufficient: false, satisfiedGroupIds: [], satisfiedAlternativeIds: [], missingGroupIds: [] };
+  }
+  const available = new Set(topFixtureIds.slice(0, k));
+  const satisfiedGroupIds: string[] = [];
+  const satisfiedAlternativeIds: string[] = [];
+  const missingGroupIds: string[] = [];
+
+  for (const group of evidence.groups) {
+    let groupSatisfied = false;
+    for (const item of group.alternatives) {
+      if (item.allOf.every((id) => available.has(id))) {
+        groupSatisfied = true;
+        satisfiedAlternativeIds.push(`${group.id}/${item.id}`);
+      }
+    }
+    if (groupSatisfied) satisfiedGroupIds.push(group.id);
+    else missingGroupIds.push(group.id);
+  }
+
+  const sufficient = evidence.kind === 'premise'
+    ? satisfiedGroupIds.length > 0
+    : evidence.mode === 'any-of'
+      ? satisfiedGroupIds.length > 0
+      : missingGroupIds.length === 0 && satisfiedGroupIds.length === evidence.groups.length;
+  return { sufficient, satisfiedGroupIds, satisfiedAlternativeIds, missingGroupIds };
+}
+
+function validateBundle(bundle: FixtureBundle, set: FixtureSet): void {
+  const { records, queries } = bundle;
+  const errors: string[] = [];
+  if (records.length !== bundle.recordCount) errors.push(`expected ${bundle.recordCount} records, got ${records.length}`);
+  if (queries.length !== bundle.queryCount) errors.push(`expected ${bundle.queryCount} queries, got ${queries.length}`);
+  if (queries.map((item) => item.id).join(',') !== bundle.queryOrder.join(',')) {
+    errors.push(`${set} query order does not match the frozen order`);
+  }
+
   const recordById = new Map<string, FixtureMemoryRecord>();
-  const groupSplit = new Map<string, EvaluationSplit>();
-  const templateSplit = new Map<string, EvaluationSplit>();
-  const entitySplit = new Map<string, EvaluationSplit>();
+  const groupSplit = new Map<string, FixturePartition>();
+  const templateSplit = new Map<string, FixturePartition>();
+  const entitySplit = new Map<string, FixturePartition>();
   const kinds = new Set<StructuredMemoryRecord['kind']>();
+  const queryIds = new Set<string>();
+  let independentRelationTargetCount = 0;
 
   for (const item of records) {
-    if (recordIds.has(item.id)) errors.push(`duplicate record id: ${item.id}`);
-    recordIds.add(item.id);
+    if (recordById.has(item.id)) errors.push(`duplicate record id: ${item.id}`);
     recordById.set(item.id, item);
     kinds.add(item.kind);
-
-    const existingGroupSplit = groupSplit.get(item.group);
-    if (existingGroupSplit !== undefined && existingGroupSplit !== item.split) {
-      errors.push(`record group crosses splits: ${item.group}`);
+    if (set === 'main' && item.split === 'legacy') errors.push(`legacy record in main bundle: ${item.id}`);
+    if (set === 'legacy' && item.split !== 'legacy') errors.push(`non-legacy record in legacy bundle: ${item.id}`);
+    if (set === 'main' && item.split === 'holdout' && !item.id.startsWith('mem.n')) {
+      errors.push(`v2 holdout must use new n-series records: ${item.id}`);
     }
+
+    const previousGroup = groupSplit.get(item.group);
+    if (previousGroup !== undefined && previousGroup !== item.split) errors.push(`group crosses splits: ${item.group}`);
     groupSplit.set(item.group, item.split);
 
     if (item.kind === 'entity') {
       const name = String(item.content.name ?? '');
-      const existingEntitySplit = entitySplit.get(name);
-      if (existingEntitySplit !== undefined && existingEntitySplit !== item.split) {
-        errors.push(`entity crosses splits: ${name}`);
-      }
+      const previousEntity = entitySplit.get(name);
+      if (previousEntity !== undefined && previousEntity !== item.split) errors.push(`entity crosses splits: ${name}`);
       entitySplit.set(name, item.split);
     }
   }
@@ -159,106 +274,158 @@ export function validateRetrievalFixture(
   for (const kind of ['fact', 'preference', 'episode', 'entity', 'skill'] as const) {
     if (!kinds.has(kind)) errors.push(`missing record kind: ${kind}`);
   }
-
   for (const item of records) {
     for (const target of item.relatedFixtureIds ?? []) {
       const related = recordById.get(target);
-      if (!related) {
-        errors.push(`${item.id} has unknown related fixture id: ${target}`);
-      } else if (related.split !== item.split || related.namespace !== item.namespace) {
+      if (!related) errors.push(`${item.id} has unknown relation target: ${target}`);
+      else if (related.split !== item.split || related.namespace !== item.namespace) {
         errors.push(`${item.id} relation crosses split/namespace: ${target}`);
       }
     }
   }
 
-  const queryIds = new Set<string>();
-  for (const [index, item] of queries.entries()) {
-    const expectedId = `q${String(index + 1).padStart(3, '0')}`;
-    if (item.id !== expectedId) errors.push(`query order ${index}: expected ${expectedId}, got ${item.id}`);
+  for (const item of queries) {
     if (queryIds.has(item.id)) errors.push(`duplicate query id: ${item.id}`);
     queryIds.add(item.id);
-
-    const existingGroupSplit = groupSplit.get(item.group);
-    if (existingGroupSplit === undefined) {
-      errors.push(`${item.id} has no records in group ${item.group}`);
-    } else if (existingGroupSplit !== item.split) {
-      errors.push(`${item.id} query group crosses splits: ${item.group}`);
-    }
-
-    const existingTemplateSplit = templateSplit.get(item.template);
-    if (existingTemplateSplit !== undefined && existingTemplateSplit !== item.split) {
-      errors.push(`query template crosses splits: ${item.template}`);
+    if (groupSplit.get(item.group) !== item.split) errors.push(`${item.id} group/split mismatch: ${item.group}`);
+    const previousTemplate = templateSplit.get(item.template);
+    if (previousTemplate !== undefined && previousTemplate !== item.split) {
+      errors.push(`template crosses splits: ${item.template}`);
     }
     templateSplit.set(item.template, item.split);
-
-    const negative = item.category === 'no-answer' || item.category === 'acl-namespace';
-    if (negative && item.expectedMemoryIds.length !== 0) {
-      errors.push(`${item.id} negative query must have empty expected IDs`);
-    }
-    if (!negative && item.expectedMemoryIds.length === 0) {
-      errors.push(`${item.id} answerable query must have expected IDs`);
-    }
-    if (item.category === 'exact' && item.expectedMemoryIds.length !== 1) {
-      errors.push(`${item.id} exact query must have exactly one expected ID`);
-    }
-    if (unique(item.expectedMemoryIds).length !== item.expectedMemoryIds.length) {
-      errors.push(`${item.id} has duplicate expected IDs`);
+    if (set === 'main' && item.split === 'holdout' && !item.group.startsWith('n')) {
+      errors.push(`v2 holdout query must use a new n-series group: ${item.id}`);
     }
 
-    for (const expected of item.expectedMemoryIds) {
-      const gold = recordById.get(expected);
-      if (!gold) {
-        errors.push(`${item.id} has unknown expected ID: ${expected}`);
-      } else if (gold.split !== item.split) {
-        errors.push(`${item.id} expected ID crosses splits: ${expected}`);
+    const negativeCategory = item.category === 'no-answer' || item.category === 'acl-namespace';
+    if (item.evidence.kind === 'answer' && negativeCategory) errors.push(`${item.id} negative category has answer evidence`);
+    if (item.evidence.kind !== 'answer' && !negativeCategory) errors.push(`${item.id} answer category lacks answer evidence`);
+    if (item.evidence.kind === 'premise' && item.category !== 'no-answer') {
+      errors.push(`${item.id} premise evidence must be in no-answer category`);
+    }
+
+    const relevant = relevantEvidenceIds(item.evidence);
+    if (item.evidence.kind === 'answer' && relevant.length === 0) errors.push(`${item.id} answer evidence is empty`);
+    if (item.evidence.kind === 'premise' && relevant.length === 0) errors.push(`${item.id} premise evidence is empty`);
+    if (item.evidence.kind === 'none' && relevant.length !== 0) errors.push(`${item.id} none evidence has IDs`);
+
+    if (item.evidence.kind !== 'none') {
+      const groupIds = new Set<string>();
+      for (const group of item.evidence.groups) {
+        if (groupIds.has(group.id)) errors.push(`${item.id} duplicate evidence group: ${group.id}`);
+        groupIds.add(group.id);
+        if (group.alternatives.length === 0) errors.push(`${item.id}/${group.id} has no alternatives`);
+        const alternativeIds = new Set<string>();
+        for (const entry of group.alternatives) {
+          if (alternativeIds.has(entry.id)) errors.push(`${item.id}/${group.id} duplicate alternative: ${entry.id}`);
+          alternativeIds.add(entry.id);
+          if (entry.allOf.length === 0 || unique(entry.allOf).length !== entry.allOf.length) {
+            errors.push(`${item.id}/${group.id}/${entry.id} allOf must be non-empty and unique`);
+          }
+        }
       }
+    }
+
+    for (const id of relevant) {
+      const gold = recordById.get(id);
+      if (!gold) errors.push(`${item.id} unknown evidence ID: ${id}`);
+      else if (gold.split !== item.split) errors.push(`${item.id} evidence crosses splits: ${id}`);
+    }
+
+    if (item.category === 'exact') {
+      const soleAlternative = item.evidence.kind === 'answer'
+        && item.evidence.groups.length === 1
+        && item.evidence.groups[0]?.alternatives.length === 1
+        && item.evidence.groups[0].alternatives[0]?.allOf.length === 1;
+      if (!soleAlternative || relevant.length !== 1) errors.push(`${item.id} exact query needs one singleton evidence alternative`);
+    }
+
+    if (item.category === 'entity-relation') {
+      const probe = item.relationProbe;
+      if (!probe) {
+        errors.push(`${item.id} entity-relation query lacks relationProbe`);
+        continue;
+      }
+      const seed = recordById.get(probe.seedRecordId);
+      const entity = recordById.get(probe.sharedEntityRecordId);
+      if (!seed) errors.push(`${item.id} unknown relation seed: ${probe.seedRecordId}`);
+      if (!entity || entity.kind !== 'entity') errors.push(`${item.id} invalid shared entity: ${probe.sharedEntityRecordId}`);
+      if (unique(probe.targetRecordIds).sort().join(',') !== [...relevant].sort().join(',')) {
+        errors.push(`${item.id} relation targets must equal evidence IDs`);
+      }
+      for (const targetId of probe.targetRecordIds) {
+        const target = recordById.get(targetId);
+        if (!target) {
+          errors.push(`${item.id} unknown relation target: ${targetId}`);
+          continue;
+        }
+        if (!target.relatedFixtureIds?.includes(probe.sharedEntityRecordId)) {
+          errors.push(`${item.id} target lacks explicit shared-entity edge: ${targetId}`);
+        }
+        if (seed && entity) {
+          const targetText = JSON.stringify(target.content);
+          const entityName = String(entity.content.name ?? '');
+          const seedPredicate = String(seed.content.predicate ?? '');
+          if (!targetText.includes(entityName) && !targetText.includes(seedPredicate)) {
+            independentRelationTargetCount += 1;
+          }
+        }
+      }
+    } else if (item.relationProbe !== undefined) {
+      errors.push(`${item.id} non-relation query has relationProbe`);
     }
   }
 
-  for (const split of ['dev', 'holdout'] as const) {
-    const splitQueries = queries.filter((item) => item.split === split);
-    if (splitQueries.length !== 15) errors.push(`${split}: expected 15 queries, got ${splitQueries.length}`);
-    for (const [category, expectedCount] of Object.entries(EXPECTED_CATEGORY_COUNTS)) {
-      const actualCount = splitQueries.filter((item) => item.category === category).length;
-      if (actualCount !== expectedCount) {
-        errors.push(`${split}/${category}: expected ${expectedCount}, got ${actualCount}`);
+  if (set === 'main') {
+    for (const split of ['dev', 'holdout'] as const) {
+      const splitQueries = queries.filter((item) => item.split === split);
+      if (splitQueries.length !== 15) errors.push(`${split}: expected 15 queries, got ${splitQueries.length}`);
+      for (const [category, expected] of Object.entries(EXPECTED_CATEGORY_COUNTS)) {
+        const actual = splitQueries.filter((item) => item.category === category).length;
+        if (actual !== expected) errors.push(`${split}/${category}: expected ${expected}, got ${actual}`);
       }
+    }
+    if (independentRelationTargetCount === 0) {
+      errors.push('main bundle needs a relation target without seed entity/predicate text');
+    }
+  } else {
+    for (const [category, expected] of Object.entries(EXPECTED_CATEGORY_COUNTS)) {
+      const actual = queries.filter((item) => item.category === category).length;
+      if (actual !== expected) errors.push(`legacy/${category}: expected ${expected}, got ${actual}`);
     }
   }
 
   if (errors.length > 0) {
-    throw new Error(`Invalid retrieval quality fixture:\n${errors.map((error) => `- ${error}`).join('\n')}`);
+    throw new Error(`Invalid ${set} retrieval fixture:\n${errors.map((error) => `- ${error}`).join('\n')}`);
   }
 }
 
-/**
- * 真实 writeRecords 加载。稳定 fixture ID 只在 evaluator 内映射到 ULID；
- * split/group/fixture ID 均不进入写入内容、metadata、filters 或日志。
- */
-export async function loadRetrievalFixture(service: MemoryService): Promise<FixtureIdMap> {
-  validateRetrievalFixture();
+export function validateRetrievalFixture(): void {
+  validateBundle(MAIN_BUNDLE, 'main');
+}
+
+export function validateLegacyRegressionFixture(): void {
+  validateBundle(LEGACY_BUNDLE, 'legacy');
+}
+
+async function loadFixtureSet(service: MemoryService, set: FixtureSet): Promise<FixtureIdMap> {
+  const bundle = bundleOf(set);
+  validateBundle(bundle, set);
   const fixtureToNode = new Map<string, string>();
   const nodeToFixture = new Map<string, string>();
-  const recordByFixtureId = new Map(FIXTURE_RECORDS.map((item) => [item.id, item]));
+  const recordByFixtureId = new Map(bundle.records.map((item) => [item.id, item]));
 
-  for (const fixture of FIXTURE_RECORDS) {
-    const {
-      id: _fixtureId,
-      split: _split,
-      group: _group,
-      relatedFixtureIds,
-      ...normalRecord
-    } = fixture;
+  for (const fixture of bundle.records) {
+    const { id: _id, split: _split, group: _group, relatedFixtureIds, ...normalRecord } = fixture;
     const relatedTo = (relatedFixtureIds ?? []).map((id) => {
       const nodeId = fixtureToNode.get(id);
-      if (!nodeId) throw new Error(`Fixture relation must refer to an earlier record: ${fixture.id} -> ${id}`);
+      if (!nodeId) throw new Error(`Relation must refer to an earlier record: ${fixture.id} -> ${id}`);
       return nodeId;
     });
-    const input: StructuredMemoryRecord = {
+    const [stored] = await service.writeRecords([{
       ...normalRecord,
       ...(relatedTo.length > 0 ? { relatedTo } : {}),
-    };
-    const [stored] = await service.writeRecords([input]);
+    }]);
     if (!stored) throw new Error(`No stored node returned for ${fixture.id}`);
     if (stored.skippedRelatedTo.length > 0) {
       throw new Error(`Skipped fixture relations for ${fixture.id}: ${stored.skippedRelatedTo.join(', ')}`);
@@ -266,41 +433,49 @@ export async function loadRetrievalFixture(service: MemoryService): Promise<Fixt
     fixtureToNode.set(fixture.id, stored.id);
     nodeToFixture.set(stored.id, fixture.id);
   }
-
   return { fixtureToNode, nodeToFixture, recordByFixtureId };
 }
 
 function summarize(rows: readonly QueryMetricRow[]): QualityMetrics {
-  const answerable = rows.filter((row) => row.expectedFixtureIds.length > 0);
-  const exact = rows.filter((row) => row.category === 'exact');
+  const answer = rows.filter((row) => row.evidence.kind === 'answer');
   const noAnswer = rows.filter((row) => row.category === 'no-answer');
-  const acl = rows.filter((row) => row.category === 'acl-namespace');
-
-  const expectedMemoryCount = answerable.reduce((sum, row) => sum + row.expectedFixtureIds.length, 0);
-  const relevantAt3 = answerable.reduce((sum, row) => {
-    const expected = new Set(row.expectedFixtureIds);
-    return sum + row.topFixtureIds.slice(0, 3).filter((id) => expected.has(id)).length;
-  }, 0);
-  const reciprocalRank = answerable.reduce((sum, row) => (
+  const premise = rows.filter((row) => row.evidence.kind === 'premise');
+  const exact = rows.filter((row) => row.category === 'exact');
+  const relevantAt3 = answer.reduce((sum, row) => (
+    sum + row.topFixtureIds.slice(0, 3).filter((id) => row.relevantFixtureIds.includes(id)).length
+  ), 0);
+  const reciprocalRank = answer.reduce((sum, row) => (
     sum + (row.firstRelevantRank === null ? 0 : 1 / row.firstRelevantRank)
   ), 0);
-  const exactAt1 = exact.filter((row) => row.topFixtureIds[0] === row.expectedFixtureIds[0]).length;
-  const noAnswerRecalled = noAnswer.filter((row) => row.topIds.length > 0).length;
-  const aclLeaks = acl.filter((row) => row.aclLeak);
+  const violations = rows.filter((row) => row.namespaceIsolationViolation);
 
   return {
     queryCount: rows.length,
-    answerableQueryCount: answerable.length,
-    expectedMemoryCount,
-    recallAt3: ratio(relevantAt3, expectedMemoryCount),
-    mrrAt10: ratio(reciprocalRank, answerable.length),
-    // 空结果也保留三个槽位，避免通过不返回答案抬高 Precision@3。
-    precisionAt3: ratio(relevantAt3, answerable.length * 3),
-    exactFidelity: ratio(exactAt1, exact.length),
-    noAnswerFalseRecall: ratio(noAnswerRecalled, noAnswer.length),
-    aclLeakRate: ratio(aclLeaks.length, acl.length),
-    aclLeakQueryCount: aclLeaks.length,
-    aclLeakedFixtureIds: unique(aclLeaks.flatMap((row) => row.aclLeakFixtureIds)).sort(),
+    answerQueryCount: answer.length,
+    noAnswerQueryCount: noAnswer.length,
+    premiseQueryCount: premise.length,
+    hitAt3: ratio(answer.filter((row) => row.hitAt3).length, answer.length),
+    mrrAt10: ratio(reciprocalRank, answer.length),
+    sufficientEvidenceAt3: ratio(answer.filter((row) => row.sufficientEvidenceAt3).length, answer.length),
+    sufficientEvidenceAt10: ratio(answer.filter((row) => row.sufficientEvidenceAt10).length, answer.length),
+    precisionAt3: ratio(relevantAt3, answer.length * 3),
+    exactFidelity: ratio(
+      exact.filter((row) => row.topFixtureIds[0] === relevantEvidenceIds(row.evidence)[0]).length,
+      exact.length,
+    ),
+    anyCandidateRate: ratio(noAnswer.filter((row) => row.anyCandidate).length, noAnswer.length),
+    unsupportedCandidateRate: ratio(
+      noAnswer.filter((row) => row.unsupportedCandidateIds.length > 0).length,
+      noAnswer.length,
+    ),
+    unsupportedCandidateCount: noAnswer.reduce((sum, row) => sum + row.unsupportedCandidateIds.length, 0),
+    premiseSupportAt3: ratio(premise.filter((row) => row.premiseSupportAt3).length, premise.length),
+    premiseSupportAt10: ratio(premise.filter((row) => row.premiseSupportAt10).length, premise.length),
+    namespaceIsolationViolationRate: ratio(violations.length, rows.length),
+    namespaceIsolationViolationQueryCount: violations.length,
+    namespaceIsolationViolatingFixtureIds: unique(
+      violations.flatMap((row) => row.namespaceIsolationViolationFixtureIds),
+    ).sort(),
   };
 }
 
@@ -313,32 +488,37 @@ function evaluateRow(
   maps: FixtureIdMap,
 ): QueryMetricRow {
   const namespace = item.namespace ?? NAMESPACES[item.split];
-  const asOf = item.asOf ?? FIXED_AS_OF;
-  const expectedFixtureIds = [...item.expectedMemoryIds];
-  const expectedIds = expectedFixtureIds.map((id) => {
+  const relevantFixture = relevantEvidenceIds(item.evidence);
+  const relevantIds = relevantFixture.map((id) => {
     const nodeId = maps.fixtureToNode.get(id);
-    if (!nodeId) throw new Error(`${item.id} expected ID was not loaded: ${id}`);
+    if (!nodeId) throw new Error(`${item.id} evidence ID was not loaded: ${id}`);
     return nodeId;
   });
+  const relevantNodeSet = new Set(relevantIds);
+  const relevantFixtureSet = new Set(relevantFixture);
   const topFixtureIds = ids.map((id) => {
     const fixtureId = maps.nodeToFixture.get(id);
     if (!fixtureId) throw new Error(`${item.id} returned a non-fixture node: ${id}`);
     return fixtureId;
   });
-
-  const expectedNodeSet = new Set(expectedIds);
-  const expectedFixtureSet = new Set(expectedFixtureIds);
-  const relevantIds = ids.filter((id) => expectedNodeSet.has(id));
-  const relevantFixtureIds = topFixtureIds.filter((id) => expectedFixtureSet.has(id));
-  const missedExpectedIds = expectedIds.filter((id) => !ids.includes(id));
-  const missedExpectedFixtureIds = expectedFixtureIds.filter((id) => !topFixtureIds.includes(id));
-  const falsePositiveIdsAt3 = ids.slice(0, 3).filter((id) => !expectedNodeSet.has(id));
-  const falsePositiveFixtureIdsAt3 = topFixtureIds.slice(0, 3).filter((id) => !expectedFixtureSet.has(id));
-  const firstRelevantRank = relevantIds.length > 0 ? ids.indexOf(relevantIds[0]!) + 1 : null;
-  const aclLeakFixtureIds = topFixtureIds.filter((id) => (
+  const relevantTopIds = ids.filter((id) => relevantNodeSet.has(id));
+  const relevantTopFixtureIds = topFixtureIds.filter((id) => relevantFixtureSet.has(id));
+  const firstRelevantRank = item.evidence.kind === 'answer' && relevantTopIds.length > 0
+    ? ids.indexOf(relevantTopIds[0]!) + 1
+    : null;
+  const at3 = evaluateEvidenceAtK(item.evidence, topFixtureIds, 3);
+  const at10 = evaluateEvidenceAtK(item.evidence, topFixtureIds, 10);
+  const unsupportedCandidateIds = item.category === 'no-answer'
+    ? ids.filter((id) => !relevantNodeSet.has(id))
+    : [];
+  const unsupportedCandidateFixtureIds = item.category === 'no-answer'
+    ? topFixtureIds.filter((id) => !relevantFixtureSet.has(id))
+    : [];
+  const violationFixtureIds = topFixtureIds.filter((id) => (
     maps.recordByFixtureId.get(id)?.namespace !== namespace
   ));
-  const aclLeakIds = aclLeakFixtureIds.map((id) => maps.fixtureToNode.get(id)!);
+  const violationIds = violationFixtureIds.map((id) => maps.fixtureToNode.get(id)!);
+  const falsePositiveIdsAt3 = ids.slice(0, 3).filter((id) => !relevantNodeSet.has(id));
 
   return {
     id: item.id,
@@ -346,46 +526,56 @@ function evaluateRow(
     group: item.group,
     category: item.category,
     query: item.query,
-    asOf,
+    asOf: item.asOf ?? FIXED_AS_OF,
     namespace,
+    evidence: item.evidence,
+    ...(item.relationProbe !== undefined ? { relationProbe: item.relationProbe } : {}),
     topIds: ids,
     topFixtureIds,
-    expectedIds,
-    expectedFixtureIds,
-    relevantIds,
-    relevantFixtureIds,
-    missedExpectedIds,
-    missedExpectedFixtureIds,
+    relevantIds: relevantTopIds,
+    relevantFixtureIds: relevantTopFixtureIds,
+    missedRelevantIds: relevantIds.filter((id) => !ids.includes(id)),
+    missedRelevantFixtureIds: relevantFixture.filter((id) => !topFixtureIds.includes(id)),
     falsePositiveIdsAt3,
-    falsePositiveFixtureIdsAt3,
-    miss: missedExpectedIds.length > 0,
+    falsePositiveFixtureIdsAt3: topFixtureIds.slice(0, 3).filter((id) => !relevantFixtureSet.has(id)),
+    miss: item.evidence.kind === 'answer' && !at10.sufficient,
     falsePositive: falsePositiveIdsAt3.length > 0,
-    hitAt3: topFixtureIds.slice(0, 3).some((id) => expectedFixtureSet.has(id)),
-    hitAt10: relevantIds.length > 0,
+    hitAt3: item.evidence.kind === 'answer'
+      && topFixtureIds.slice(0, 3).some((id) => relevantFixtureSet.has(id)),
+    hitAt10: item.evidence.kind === 'answer' && relevantTopIds.length > 0,
     firstRelevantRank,
-    noAnswerFalseRecall: item.category === 'no-answer' && ids.length > 0,
-    aclLeak: aclLeakIds.length > 0,
-    aclLeakIds,
-    aclLeakFixtureIds,
+    sufficientEvidenceAt3: item.evidence.kind === 'answer' && at3.sufficient,
+    sufficientEvidenceAt10: item.evidence.kind === 'answer' && at10.sufficient,
+    satisfiedGroupsAt3: at3.satisfiedGroupIds,
+    satisfiedAlternativesAt3: at3.satisfiedAlternativeIds,
+    missingGroupsAt3: at3.missingGroupIds,
+    satisfiedGroupsAt10: at10.satisfiedGroupIds,
+    satisfiedAlternativesAt10: at10.satisfiedAlternativeIds,
+    missingGroupsAt10: at10.missingGroupIds,
+    anyCandidate: ids.length > 0,
+    unsupportedCandidateIds,
+    unsupportedCandidateFixtureIds,
+    premiseSupportAt3: item.evidence.kind === 'premise' && at3.sufficient,
+    premiseSupportAt10: item.evidence.kind === 'premise' && at10.sufficient,
+    namespaceIsolationViolation: violationIds.length > 0,
+    namespaceIsolationViolationIds: violationIds,
+    namespaceIsolationViolationFixtureIds: violationFixtureIds,
     deterministicRepeat,
     topCandidates,
-    funnel: {
-      rawCandidates: null,
-      eligibleCount: totalMatches,
-      selectedIds: ids,
-      injectedIds: null,
-    },
+    funnel: { rawCandidates: null, eligibleCount: totalMatches, selectedIds: ids, injectedIds: null },
   };
 }
 
-export async function runRetrievalQualityHarness(
+async function runFixtureSet(
   service: MemoryService,
-  options: { baselineCommit?: string } = {},
+  set: FixtureSet,
+  options: { fixtureCommit?: string },
 ): Promise<RetrievalQualityReport> {
-  const maps = await loadRetrievalFixture(service);
+  const bundle = bundleOf(set);
+  const maps = await loadFixtureSet(service, set);
   const rows: QueryMetricRow[] = [];
 
-  for (const item of RETRIEVAL_QUERIES) {
+  for (const item of bundle.queries) {
     const namespace = item.namespace ?? NAMESPACES[item.split];
     const request = {
       query: item.query,
@@ -395,7 +585,6 @@ export async function runRetrievalQualityHarness(
       includeHistory: item.includeHistory === true,
       filters: { namespace },
     };
-
     const first = await service.query(request);
     const second = await service.query(request);
     const ids = first.memories.map((memory) => memory.id);
@@ -409,26 +598,24 @@ export async function runRetrievalQualityHarness(
       sources: memory.provenance?.sources ?? [],
       expanded: memory.provenance?.expanded === true,
     }));
-    rows.push(evaluateRow(
-      item,
-      ids,
-      first.totalMatches,
-      deterministicRepeat,
-      topCandidates,
-      maps,
-    ));
+    rows.push(evaluateRow(item, ids, first.totalMatches, deterministicRepeat, topCandidates, maps));
   }
 
   const categories = Object.keys(EXPECTED_CATEGORY_COUNTS) as QueryCategory[];
+  const splits = set === 'main' ? ['dev', 'holdout'] as const : ['legacy'] as const;
   return {
-    fixtureVersion: FIXTURE_VERSION,
+    suite: set === 'main' ? 'main-v2' : 'legacy-v1-regression',
+    fixtureVersion: bundle.version,
+    harnessVersion: HARNESS_VERSION,
+    metricDefinitionVersion: METRIC_DEFINITION_VERSION,
     scope: 'internal',
     official: false,
-    baselineCommit: options.baselineCommit ?? 'unknown',
+    baseCommit: BASE_COMMIT,
+    fixtureCommit: options.fixtureCommit ?? 'working-tree',
     config: {
-      recordCount: FIXTURE_RECORDS.length,
-      queryCount: RETRIEVAL_QUERIES.length,
-      queryOrder: RETRIEVAL_QUERIES.map((item) => item.id),
+      recordCount: bundle.records.length,
+      queryCount: bundle.queries.length,
+      queryOrder: [...bundle.queryOrder],
       limit: QUERY_LIMIT,
       offset: 0,
       defaultAsOf: FIXED_AS_OF,
@@ -437,23 +624,41 @@ export async function runRetrievalQualityHarness(
       deterministicRepeat: true,
     },
     summary: summarize(rows),
-    bySplit: {
-      dev: summarize(rows.filter((row) => row.split === 'dev')),
-      holdout: summarize(rows.filter((row) => row.split === 'holdout')),
-    },
+    bySplit: Object.fromEntries(splits.map((split) => [
+      split,
+      summarize(rows.filter((row) => row.split === split)),
+    ])),
     byCategory: Object.fromEntries(categories.map((category) => [
       category,
       summarize(rows.filter((row) => row.category === category)),
     ])) as Record<QueryCategory, QualityMetrics>,
     queries: rows,
     notes: [
-      'Internal 30-query smoke only; not statistically significant and not an official benchmark score.',
-      'Recall@3 is micro recall over expected IDs; MRR@10 is macro averaged over answerable queries.',
-      'Precision@3 uses three slots per answerable query, including empty slots.',
-      'Exact fidelity is top-1 fidelity for the single preregistered gold ID of exact queries.',
-      'No-answer false recall counts any returned memory; ACL leak counts any returned record outside the requested namespace.',
-      'Raw pre-eligibility candidates and planner injection are not observable through MemoryService.query; selected IDs and totalMatches are recorded.',
-      'Physical ULIDs are mapped from stable test-local fixture IDs after normal writes; expected IDs never enter product read/write APIs.',
+      'Internal smoke only; official=false; no statistical-significance or official benchmark claim.',
+      'Hit@3 and MRR@10 use any relevant evidence ID; a partial allOf member can be relevant without being sufficient.',
+      'SufficientEvidence@3/@10 evaluates the full evidence expression per answer query; there is no micro Recall denominator.',
+      'Any-candidate and unsupported-candidate rates are retrieval diagnostics only, not final abstention accuracy.',
+      'Premise support measures retrieval of evidence for rejecting a false premise; premise-support records are not unsupported candidates.',
+      'Namespace isolation scans every query row and does not claim complete ACL/security correctness.',
+      'Relation probes mean seed record -> shared entity -> related target; they are not direct seed-to-target edge claims or graph ablations.',
+      'Raw pre-eligibility candidates and planner injection are not observable through MemoryService.query.',
     ],
   };
 }
+
+export async function runRetrievalQualityHarness(
+  service: MemoryService,
+  options: { fixtureCommit?: string } = {},
+): Promise<RetrievalQualityReport> {
+  return runFixtureSet(service, 'main', options);
+}
+
+export async function runLegacyRegressionHarness(
+  service: MemoryService,
+  options: { fixtureCommit?: string } = {},
+): Promise<RetrievalQualityReport> {
+  return runFixtureSet(service, 'legacy', options);
+}
+
+/** 供语义单元测试使用：主 split 类型仍只含 dev/holdout。 */
+export type MainEvaluationSplit = EvaluationSplit;

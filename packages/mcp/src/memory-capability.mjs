@@ -110,7 +110,7 @@ const CLIENT_ITEM_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const RESERVED_DOMAINS = new Set(['user', 'default', 'shared', 'system']);
 const ALLOWED_TYPES = new Set(['fact', 'preference', 'episode', 'observation', 'skill', 'entity', 'meta']);
 const DEFAULT_TYPES = ['fact', 'preference', 'episode', 'observation', 'skill', 'entity'];
-const WRITE_ENDPOINTS = new Set(['write', 'update', 'delete', 'archive', 'internal-object', 'sync']);
+const WRITE_ENDPOINTS = new Set(['write', 'update', 'retire', 'delete', 'archive', 'internal-object', 'sync']);
 const INTERNAL_OBJECT_KINDS = ['compact', 'self_record', 'context_checkpoint'];
 const WRITE_KINDS = new Set(['fact', 'preference', 'episode', 'observation', 'skill', 'entity']);
 const RECORD_NODE_TYPES = new Set(['fact', 'preference', 'episode', 'observation', 'skill', 'entity', 'meta']);
@@ -140,9 +140,15 @@ const PROTECTED_METADATA_KEYS = new Set([
   'supersededByActor',
   'previousValidTo',
   'lifecycleState',
+  'mergedInto',
+  'mergedAt',
   'retiredAt',
   'retiredBy',
   'retiredReason',
+  'sourceIds',
+  'extractorVersion',
+  'observedAt',
+  'recordedAt',
 ]);
 const PATCH_KEYS = new Set(['content', 'tags', 'validFrom', 'validTo', 'metadata']);
 
@@ -840,6 +846,23 @@ function isActiveContentHashNode(node, now) {
   return true;
 }
 
+/** P1b-2-1：lifecycle inactive（含 base/0.2 legacy supersededBy/retiredAt）。 */
+function isLifecycleInactiveNode(node) {
+  const metadata = isObject(node?.metadata) ? node.metadata : {};
+  const lifecycleState = metadata.lifecycleState;
+  if (typeof lifecycleState === 'string' && lifecycleState !== 'active') return true;
+  return typeof metadata.supersededBy === 'string' || typeof metadata.retiredAt === 'number';
+}
+
+/** 视图投影：显式 lifecycleState 优先；legacy 形状按 retiredAt/supersededBy 合成。 */
+function lifecycleStateOf(metadata) {
+  const value = isObject(metadata) ? metadata.lifecycleState : undefined;
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (typeof metadata?.retiredAt === 'number') return 'retired';
+  if (typeof metadata?.supersededBy === 'string') return 'superseded';
+  return 'active';
+}
+
 async function buildDedupeIndex(app, domain = null) {
   const index = { client: new Map(), hash: new Map() };
   const now = Date.now();
@@ -1486,6 +1509,8 @@ function recordView(memory, node, { userId = 'user', withScore = false, detailAv
     validTo: normalizeValidTo(node?.validTo ?? memory?.metadata?.validTo),
     ...(typeof metadata.supersededBy === 'string' ? { supersededBy: metadata.supersededBy } : {}),
     ...(typeof metadata.supersededAt === 'number' ? { supersededAt: metadata.supersededAt } : {}),
+    lifecycleState: lifecycleStateOf(metadata),
+    ...(typeof metadata.retiredAt === 'number' ? { retiredAt: metadata.retiredAt } : {}),
     createdAt: node?.createdAt ?? memory?.metadata?.createdAt ?? null,
     updatedAt: node?.updatedAt ?? node?.createdAt ?? memory?.metadata?.createdAt ?? null,
     // 详情是否存在是派生状态：新运行时批量查 DetailRecord；旧运行时保留 metadata 兼容。
@@ -1948,6 +1973,7 @@ function versionPayload() {
       batchWrite: true,
       idempotency: true,
       supersedes: true,
+      retire: true,
       temporalUpdates: ['validTo'],
       internalObjects: [...INTERNAL_OBJECT_KINDS],
       details: true,
@@ -1970,7 +1996,7 @@ function versionPayload() {
         'detail',
         'sync',
       ],
-      writeEndpoints: ['write', 'update', 'delete', 'archive', 'internal-object', 'detail', 'sync'],
+      writeEndpoints: ['write', 'update', 'retire', 'delete', 'archive', 'internal-object', 'detail', 'sync'],
     },
     limits: { ...CAPABILITY_LIMITS },
     domains: {
@@ -2949,7 +2975,7 @@ export function createMemoryCapabilityHandler({
     }
 
     /** exact miss 后才调用；返回唯一 survivor，none 返回 null，其余状态均 fail-closed。 */
-    async function canonicalEntityDuplicate(item, generation, canonicalIndex = null) {
+    async function canonicalEntityDuplicate(appValue, item, generation, canonicalIndex = null) {
       assertRequestGeneration(generation, 'write.entity_resolution');
       const keys = canonicalEntityKeys(item.content);
       if (keys.length === 0) {
@@ -3001,7 +3027,25 @@ export function createMemoryCapabilityHandler({
       }
 
       const survivor = resolution.entity;
-      const survivorContent = isObject(survivor.content) ? survivor.content : {};
+      // snapshot 之后可能被 archive/retire/delete/supersede：返回前复核 active。
+      // retired survivor 绝不能 NOOP；读取失败/已失效一律 fail-closed，零创建。
+      let currentSurvivor = null;
+      try {
+        currentSurvivor = await appValue.graph.getNode(survivor.id);
+      } catch {
+        currentSurvivor = null;
+      }
+      assertRequestGeneration(generation, 'write.entity_resolution.settled');
+      if (!currentSurvivor
+        || isArchivedNode(currentSurvivor)
+        || !isActiveContentHashNode(currentSurvivor, now())) {
+        throw new CapabilityError(503, 'entity_resolution_unavailable', '实体解析结果已失效，请重试', {
+          index: item.index,
+          domain: item.domain,
+          id: survivor.id,
+        }, true);
+      }
+      const survivorContent = isObject(currentSurvivor.content) ? currentSurvivor.content : {};
       if (survivorContent.entityType !== item.content.entityType) {
         throw new CapabilityError(409, 'entity_type_conflict', '唯一实体的 entityType 与写入冲突', {
           index: item.index,
@@ -3011,7 +3055,7 @@ export function createMemoryCapabilityHandler({
           actual: typeof survivorContent.entityType === 'string' ? survivorContent.entityType : null,
         }, false);
       }
-      return survivor;
+      return currentSurvivor;
     }
 
     async function performWriteItem(appValue, item, generation) {
@@ -3123,7 +3167,7 @@ export function createMemoryCapabilityHandler({
       }
       try {
         if (canonical) {
-          const survivor = await canonicalEntityDuplicate(item, generation, canonicalIndex);
+          const survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
           if (survivor) {
             // 纯 NOOP：不改 survivor 的 content/metadata/hash/vector，不写 event/edge。
             rememberRequestDedupe(dedupe, item, survivor);
@@ -3703,6 +3747,54 @@ export function createMemoryCapabilityHandler({
           partial: classified.notFound.length > 0
             || classified.forbidden.length > 0
             || classified.internal.length > 0,
+          replayed: false,
+        },
+        warnings: [],
+        degraded: false,
+      };
+    }
+
+    // ---------- /retire ----------
+
+    async function handleRetire(payload, actor, generation) {
+      if (payload.sync !== undefined) {
+        throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync 字段');
+      }
+      assertRequestGeneration(generation, 'retire');
+      const ids = parseIdList(payload);
+      const reason = optionalString(payload.reason, 'reason', undefined, 512);
+      const classified = await classifyGovernanceTargets(ids, actor);
+      assertRequestGeneration(generation, 'retire.commit');
+      let retired = [];
+      let skipped = [];
+      if (classified.allowed.length > 0) {
+        const currentService = service();
+        if (typeof currentService.retireRecords !== 'function') {
+          throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持记录 retire', undefined, true);
+        }
+        const identity = identitySnapshot();
+        const actorId = actor.type === 'agent'
+          ? actor.agentId
+          : actor.type === 'user'
+            ? identity.userId
+            : 'system';
+        const result = await currentService.retireRecords(classified.allowed, {
+          now: now(),
+          ...(reason !== undefined && reason.length > 0 ? { reason } : {}),
+          actor: actorId,
+        });
+        retired = Array.isArray(result?.retired) ? result.retired : [];
+        skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+      }
+      return {
+        data: {
+          retired,
+          skipped,
+          notFound: classified.notFound,
+          forbidden: classified.forbidden,
+          internal: classified.internal,
+          // 已 retired 的幂等重放也会进入 skipped；只有全部实际 retired 才不是 partial。
+          partial: retired.length !== ids.length,
           replayed: false,
         },
         warnings: [],
@@ -5184,6 +5276,7 @@ export function createMemoryCapabilityHandler({
         let execute;
         if (route === 'write') execute = () => handleWrite(payload, actor, requestGeneration);
         else if (route === 'update') execute = () => handleUpdate(payload, actor, requestGeneration);
+        else if (route === 'retire') execute = () => handleRetire(payload, actor, requestGeneration);
         else if (route === 'delete') execute = () => handleDelete(payload, actor, requestGeneration);
         else if (route === 'archive') execute = () => handleArchive(payload, actor, requestGeneration);
         else if (route === 'internal-object') execute = () => handleInternalObject(payload, actor, requestGeneration);
@@ -5552,6 +5645,8 @@ export function createMemoryCapabilityHandler({
             ownerId: owner.ownerId,
             provenance: buildProvenance(metadata, domain, owner, node),
             legacy: !isObject(metadata.provenance),
+            lifecycleState: lifecycleStateOf(metadata),
+            ...(typeof metadata.retiredAt === 'number' ? { retiredAt: metadata.retiredAt } : {}),
             detailAvailable: detailAvailability !== null
               ? detailAvailability.get(node?.id) === true
               : metadata.detailAvailable !== false,
@@ -5654,6 +5749,9 @@ export function createMemoryCapabilityHandler({
         if (isArchivedNode(startNode) && payload.includeArchived !== true) {
           throw new CapabilityError(404, 'not_found', '起点不存在');
         }
+        if (isLifecycleInactiveNode(startNode) && payload.includeHistory !== true) {
+          throw new CapabilityError(404, 'not_found', '起点不存在');
+        }
         const startDomain = domainOfNamespace(startNode.namespace);
         if (startDomain.startsWith('__')) {
           // `__policy__` / 其他 `__*` 不是记忆域；capability 永不读写。
@@ -5705,6 +5803,7 @@ export function createMemoryCapabilityHandler({
               ? { edgeTypes: payload.edgeTypes.filter((type) => typeof type === 'string') }
               : {}),
             ...(payload.includeArchived !== undefined ? { includeArchived: payload.includeArchived === true } : {}),
+            ...(payload.includeHistory !== undefined ? { includeHistory: payload.includeHistory === true } : {}),
             domains: resolved.domains,
           });
         } catch (error) {

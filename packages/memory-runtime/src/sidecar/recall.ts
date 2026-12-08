@@ -935,6 +935,8 @@ function skillToRecord(skill: Record<string, unknown>): Record<string, unknown> 
     },
     text: description ? `${name}：${description}` : name,
     tags: asStringArray(skill.tags),
+    ...(asString(skill.lifecycleState) ? { lifecycleState: skill.lifecycleState } : {}),
+    ...(asNumber(skill.retiredAt) !== null ? { retiredAt: skill.retiredAt } : {}),
     createdAt: skill.createdAt ?? null,
     updatedAt: skill.updatedAt ?? null,
     detailAvailable: skill.detailAvailable !== false,
@@ -1142,6 +1144,14 @@ function salienceOf(kind: string): number {
 function isStale(record: Record<string, unknown>, kind: string, now: number): boolean {
   if (record.stale === true || contentOf(record).stale === true) return true;
   if (record.deletedAt !== undefined && record.deletedAt !== null) return true;
+  // P1b-2-1：lifecycle inactive 与 legacy supersededBy/retiredAt 都视为 stale。
+  // capability recordView 把 lifecycleState/retiredAt 投影在顶层，旧记录也可能在 metadata。
+  const metadata = isObject(record.metadata) ? record.metadata : {};
+  const lifecycleState = firstString(record.lifecycleState, metadata.lifecycleState);
+  if (lifecycleState && lifecycleState !== 'active') return true;
+  const supersededBy = firstString(record.supersededBy, metadata.supersededBy);
+  const retiredAt = asNumber(record.retiredAt) ?? asNumber(metadata.retiredAt);
+  if (supersededBy || retiredAt !== null) return true;
   const validTo = asNumber(record.validTo) ?? asNumber(contentOf(record).validTo);
   if (validTo !== null && validTo > 0 && validTo <= now) return true;
   if (kind === 'compact' && asNumber(record.updatedAt) === null) return false;
@@ -3647,7 +3657,8 @@ export class RecallService {
       if (isArchived(record)) continue;
       if (record.deletedAt !== undefined && record.deletedAt !== null) continue;
       const metadata = isObject(record.metadata) ? record.metadata : {};
-      if (!request.includeHistory && typeof metadata.supersededBy === 'string') continue;
+      const supersededBy = firstString(record.supersededBy, metadata.supersededBy);
+      if (!request.includeHistory && supersededBy) continue;
       const domain = String(record.domain);
       if (domain.startsWith('__') || domain === 'system') continue;
 

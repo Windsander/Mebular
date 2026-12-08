@@ -3522,8 +3522,8 @@ describe('close 等待真实 writeRecords 完成', () => {
   }, 20000);
 });
 
-describe('drain 覆盖 update/delete/archive 写路径', () => {
-  for (const route of ['update', 'delete', 'archive']) {
+describe('drain 覆盖 update/retire/delete/archive 写路径', () => {
+  for (const route of ['update', 'retire', 'delete', 'archive']) {
     it(`${route} 在 drain 后不得提交`, async () => {
       const instance = await startHttpServer({
         home,
@@ -3567,7 +3567,9 @@ describe('drain 覆盖 update/delete/archive 写路径', () => {
       try {
         const body = route === 'update'
           ? { actor: agent, items: [{ id: recordId, patch: { tags: ['changed'] } }] }
-          : { actor: agent, ids: [recordId], ...(route === 'archive' ? { archived: true } : {}) };
+          : route === 'retire'
+            ? { actor: agent, ids: [recordId], reason: 'drain' }
+            : { actor: agent, ids: [recordId], ...(route === 'archive' ? { archived: true } : {}) };
         const pending = post(`/internal/memory/v1/${route}`, body, { token: instanceToken });
         const deadline = Date.now() + 5000;
         while (!entered && Date.now() < deadline) {

@@ -68,6 +68,24 @@ export function isArchived(node: { metadata?: Record<string, unknown> } | null |
   return typeof value === 'number';
 }
 
+/**
+ * P1b-2-1：生命周期是否已离开 active。
+ *
+ * - 显式 `metadata.lifecycleState` 非 `active`（superseded/retired/merged/deleted/未知值）；
+ * - base/0.2 legacy 形状没有 lifecycleState，只看 `metadata.supersededBy` / `metadata.retiredAt`。
+ *
+ * 归档（`archivedAt`）是正交标志，不属于 lifecycle inactive。
+ */
+export function isLifecycleInactive(
+  node: { metadata?: Record<string, unknown> } | null | undefined,
+): boolean {
+  const metadata = node?.metadata;
+  if (!metadata) return false;
+  const lifecycleState = metadata.lifecycleState;
+  if (typeof lifecycleState === 'string' && lifecycleState !== 'active') return true;
+  return typeof metadata.supersededBy === 'string' || typeof metadata.retiredAt === 'number';
+}
+
 export class MemoryStore {
   private graph: GraphStore;
   private vectorIndex: VectorIndex | null;
@@ -320,11 +338,12 @@ export class MemoryStore {
     });
   }
 
-  /** 当前仍有效的事实（validFrom <= now < validTo 且未删除） */
+  /** 当前仍有效的事实（validFrom <= now < validTo、非 lifecycle inactive 且未删除） */
   async listActiveFacts(filter: MemoryListFilter = {}): Promise<FactNode[]> {
     const now = Date.now();
     const facts = await this.listByType('fact', filter);
     return facts
+      .filter((node) => !isLifecycleInactive(node))
       .filter((node) => (node.validFrom ?? 0) <= now && (node.validTo ?? Infinity) > now)
       .map((node) => node as FactNode);
   }

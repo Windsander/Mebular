@@ -1021,6 +1021,94 @@ describe('RecallService', () => {
     });
   });
 
+  it('inactive lifecycle 默认不注入；includeHistory 保留历史；graph 通道同样', async () => {
+    const { service } = await setup({
+      filterQuery: true,
+      records: [
+        record({
+          id: '01JGRAPHENT1',
+          type: 'entity',
+          kind: 'entity',
+          domain: 'agent:opencode',
+          content: { entityType: 'organization', name: 'GraphAcme' },
+          text: 'GraphAcme 实体',
+        }),
+        record({
+          id: '01JOLDPORT1',
+          type: 'fact',
+          kind: 'fact',
+          domain: 'agent:opencode',
+          content: { subject: 'GraphAcme', predicate: 'localPort', object: '7331' },
+          text: 'GraphAcme 本地端口 7331',
+          lifecycleState: 'retired',
+          retiredAt: NOW - 1_000,
+        }),
+        record({
+          id: '01JGRAPHNBR',
+          type: 'fact',
+          kind: 'fact',
+          domain: 'agent:opencode',
+          content: { subject: 'graph', predicate: 'neighbor', object: 'old' },
+          text: 'unrelated neighbor text',
+          metadata: { graphNeighborOf: '01JGRAPHENT1', lifecycleState: 'retired', retiredAt: NOW - 1_000 },
+        }),
+      ],
+    });
+    const silent = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'GraphAcme 本地端口是多少？',
+    });
+    const silentIds = silent.data.fragments.map((fragment) => fragment.sourceIds[0]);
+    expect(silentIds).not.toContain('01JOLDPORT1');
+    expect(silentIds).not.toContain('01JGRAPHNBR');
+    expect(silent.data.fragments.every((fragment) => fragment.stale !== true)).toBe(true);
+
+    const history = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'GraphAcme 本地端口是多少？',
+      includeHistory: true,
+      anchor: 'inactive-history',
+    });
+    const historyIds = history.data.fragments.map((fragment) => fragment.sourceIds[0]);
+    expect(historyIds).toContain('01JOLDPORT1');
+    // graph 通道返回的 inactive 邻居同样必须经 includeHistory 才能进入候选。
+    expect(historyIds).toContain('01JGRAPHNBR');
+    expect(history.data.fragments.find((fragment) => fragment.sourceIds[0] === '01JOLDPORT1')?.stale)
+      .toBe(true);
+  });
+
+  it('legacy supersededBy 视为 stale：默认不注入，includeHistory 保留历史', async () => {
+    const { service } = await setup({
+      records: [record({
+        id: '01JLEGACY01',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { subject: 'GraphAcme', predicate: 'legacyPort', object: '7332' },
+        text: 'GraphAcme 本地端口 7332 legacy',
+        supersededBy: '01JNEWPORT1',
+      })],
+    });
+    const silent = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'GraphAcme 本地端口是多少？',
+    });
+    expect(silent.data.fragments).toEqual([]);
+
+    const history = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'GraphAcme 本地端口是多少？',
+      includeHistory: true,
+      anchor: 'legacy-superseded-history',
+    });
+    expect(history.data.fragments).toHaveLength(1);
+    expect(history.data.fragments[0]).toMatchObject({ kind: 'fact', stale: true });
+  });
+
   it('冲突事实成组展开、相邻呈现，不静默选边', async () => {
     const { service } = await setup({
       records: [

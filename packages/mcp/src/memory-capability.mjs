@@ -2862,12 +2862,16 @@ export function createMemoryCapabilityHandler({
           namespace: item.domain,
         });
       } catch {
+        // 晚到的 resolver failure 不得覆盖 drain/close/token change 的 lifecycle 终态。
+        assertRequestGeneration(generation, 'write.entity_resolution.settled');
         // service 获取、方法缺失与底层读取失败都不得退化成创建。
         throw new CapabilityError(503, 'entity_resolution_unavailable', '实体解析服务或读取不可用', {
           index: item.index,
           domain: item.domain,
         }, true);
       }
+      // resolver await 之后、处理 none/ambiguous/unique 之前重新确认同一代能力仍有效。
+      assertRequestGeneration(generation, 'write.entity_resolution.settled');
       if (resolution?.status === 'none') return null;
       if (resolution?.status === 'ambiguous') {
         throw new CapabilityError(409, 'entity_ambiguous', '实体键命中多个实体，未创建或合并', {

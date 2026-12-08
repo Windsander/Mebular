@@ -47,7 +47,7 @@ function entityItem({
   };
 }
 
-async function callWrite(currentHandler, capabilityToken, items, actor = agent) {
+async function callWriteResponse(currentHandler, capabilityToken, items, actor = agent) {
   const req = {
     method: 'POST',
     headers: {
@@ -75,9 +75,14 @@ async function callWrite(currentHandler, capabilityToken, items, actor = agent) 
     url: new URL('http://127.0.0.1:7331/internal/memory/v1/write'),
     body: Buffer.from(JSON.stringify({ actor, items })),
   });
-  expect(res.statusCode).toBe(200);
-  expect(res.body?.ok).toBe(true);
-  return res.body.data;
+  return { status: res.statusCode, body: res.body };
+}
+
+async function callWrite(currentHandler, capabilityToken, items, actor = agent) {
+  const response = await callWriteResponse(currentHandler, capabilityToken, items, actor);
+  expect(response.status).toBe(200);
+  expect(response.body?.ok).toBe(true);
+  return response.body.data;
 }
 
 function write(items, actor = agent) {
@@ -168,14 +173,29 @@ describe('capability canonical entity（gate=1）', () => {
       status: 'duplicate', duplicate: true, id: survivorId, clientItemId: incoming.clientItemId,
     });
 
-    // 第二个 NOOP 的 client/hash 若被错误持久化，第三次会在 exact 阶段直接返回而不再解析。
+    // 用全新 handler/home 重放相同 client/hash；新请求会重建 exact 索引，不能复用上一请求 map/账本。
+    const replayHome = await mkdtemp(join(tmpdir(), 'memory-capability-canonical-replay-'));
+    const replayHandler = createMemoryCapabilityHandler({
+      home: replayHome,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      env: { [CANONICAL_FLAG]: '1' },
+    });
     const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite');
     try {
-      const third = await write([incoming]);
-      expect(third.results[0]).toMatchObject({ status: 'duplicate', id: survivorId });
+      await replayHandler.prepare();
+      const replayToken = (await readCapabilityToken({ home: replayHome, env: {} }))?.token;
+      const replay = await callWrite(replayHandler, replayToken, [incoming]);
+      expect(replay.results[0]).toMatchObject({
+        status: 'duplicate', duplicate: true, id: survivorId, clientItemId: incoming.clientItemId,
+      });
+      // 若第二次 NOOP 持久绑定了 incoming client/hash，这次会在 resolver 前被 exact 截获。
       expect(resolver).toHaveBeenCalledTimes(1);
     } finally {
       resolver.mockRestore();
+      await replayHandler.dispose();
+      await rm(replayHome, { recursive: true, force: true });
     }
 
     expect(await app.graph.getNode(survivorId)).toEqual(before);
@@ -418,6 +438,79 @@ describe('capability canonical entity（gate=1）', () => {
     } finally {
       await unavailableHandler.dispose();
       await rm(unavailableHome, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['resolve', 'reject'])('deferred resolver %s 期间 close：返回 mode_mismatch 且零新增', async (outcome) => {
+    const domain = unique(`canonical-lifecycle-${outcome}`);
+    const survivor = await seedEntity(entityItem({
+      domain,
+      name: 'Lifecycle Survivor',
+      properties: { aliases: ['lifecycle-alias'] },
+    }));
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const edgeCount = (await app.graph.listEdges()).length;
+    const vectorCount = vectorIndexCalls.length;
+
+    let releaseResolver = () => {};
+    let markEntered = () => {};
+    const gate = new Promise((resolve) => { releaseResolver = resolve; });
+    const entered = new Promise((resolve) => { markEntered = resolve; });
+    const originalResolve = service.resolveCanonicalEntityForWrite.bind(service);
+    const resolver = jest.spyOn(service, 'resolveCanonicalEntityForWrite').mockImplementation(async (input) => {
+      const resolved = outcome === 'resolve' ? await originalResolve(input) : null;
+      markEntered();
+      await gate;
+      if (outcome === 'reject') throw new Error('late resolver failure');
+      return resolved;
+    });
+
+    const lifecycleHome = await mkdtemp(join(tmpdir(), `memory-capability-lifecycle-${outcome}-`));
+    const lifecycleHandler = createMemoryCapabilityHandler({
+      home: lifecycleHome,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      env: { [CANONICAL_FLAG]: '1' },
+    });
+    let pending;
+    let closing;
+    try {
+      await lifecycleHandler.prepare();
+      const lifecycleToken = (await readCapabilityToken({ home: lifecycleHome, env: {} }))?.token;
+      pending = callWriteResponse(lifecycleHandler, lifecycleToken, [entityItem({
+        domain,
+        name: 'Lifecycle Incoming',
+        description: 'different exact hash',
+        properties: { alias: ' LIFECYCLE-ALIAS ' },
+      })]);
+      await entered;
+      // close 先推进 draining，再释放 resolver；两条结算路径都必须重新检查 generation。
+      closing = lifecycleHandler.close({ timeoutMs: 2000 });
+      releaseResolver();
+      const response = await pending;
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        ok: false,
+        error: {
+          code: 'mode_mismatch',
+          retryable: false,
+          details: { operation: 'write.entity_resolution.settled' },
+        },
+      });
+      expect(response.body.error.code).not.toBe('entity_resolution_unavailable');
+      expect((await closing).clean).toBe(true);
+      expect(await entitiesIn(domain)).toEqual([expect.objectContaining({ id: survivor.id })]);
+      expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+      expect((await app.graph.listEdges())).toHaveLength(edgeCount);
+      expect(vectorIndexCalls).toHaveLength(vectorCount);
+    } finally {
+      releaseResolver();
+      if (pending) await pending.catch(() => undefined);
+      if (closing) await closing.catch(() => undefined);
+      resolver.mockRestore();
+      await lifecycleHandler.dispose();
+      await rm(lifecycleHome, { recursive: true, force: true });
     }
   });
 });

@@ -98,6 +98,9 @@ export interface FakeMemoryRecord {
   why?: string;
   stale?: boolean;
   metadata?: Record<string, unknown>;
+  lifecycleState?: string;
+  retiredAt?: number;
+  supersededBy?: string;
   deletedAt?: number | null;
 }
 
@@ -673,11 +676,14 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
           res.end(JSON.stringify(errorEnvelope('not_found', 'start not found', false)));
           return;
         }
+        const neighborIds = new Set(records
+          .filter((record) => record.metadata?.graphNeighborOf === start.id)
+          .map((record) => record.id));
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(envelope({
           start: recordList({ domains: [start.domain] }).find((record) => record.id === start.id),
-          nodes: [],
+          nodes: recordList({ domains: [start.domain] }).filter((record) => neighborIds.has(record.id)),
           edges: [],
           truncated: false,
         })));

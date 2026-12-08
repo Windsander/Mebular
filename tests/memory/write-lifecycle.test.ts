@@ -261,7 +261,7 @@ describe('P1b-1 写生命周期', () => {
     await app.shutdown();
   });
 
-  it('RETIRE：仅 fact/preference；默认排除，includeHistory/asOf<retiredAt 可见；重复 retire 无新事件', async () => {
+  it('RETIRE：fact/preference/episode/skill；fact 用 validTo，非 fact metadata-only；默认排除，历史/asOf 语义分离', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
     const [fact, preference, episode, skill] = await service.write([
@@ -271,25 +271,34 @@ describe('P1b-1 写生命周期', () => {
       { type: 'skill', content: `retire-skill-${now}\nstep` },
     ]);
     const retiredAt = Math.max(now, Date.now());
+    const episodeBefore = await app.graph.getNode(episode!.id);
+    const skillBefore = await app.graph.getNode(skill!.id);
 
     const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === fact!.id);
+    const episodeUpdatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === episode!.id);
+    const skillUpdatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === skill!.id);
+    const edgesBefore = (await app.graph.listEdges()).length;
     const result = await service.retireRecords([fact!.id, preference!.id, episode!.id, skill!.id], {
       now: retiredAt,
       reason: 'no longer relevant',
       actor: 'user',
     });
-    expect(result.retired.sort()).toEqual([fact!.id, preference!.id].sort());
-    expect(result.skipped.sort()).toEqual([episode!.id, skill!.id].sort());
+    expect(result.retired.sort()).toEqual([fact!.id, preference!.id, episode!.id, skill!.id].sort());
+    expect(result.skipped).toEqual([]);
 
-    // legacy observation 仍是 fact 节点，但语义不是 fact/preference → P1b-1 不 retire。
+    // legacy observation 仍是 fact 节点：走 validTo + lifecycle。
     const legacyObservation = await app.graph.createNode('fact', {
       content: `legacy-observation-${now}`,
     }, undefined, { namespace: 'default' });
     await app.graph.updateNode(legacyObservation.id, {
       metadata: { ...(legacyObservation.metadata ?? {}), kind: 'observation' },
     });
-    const legacyRetire = await service.retireRecords([legacyObservation.id], { now: retiredAt });
-    expect(legacyRetire).toEqual({ retired: [], skipped: [legacyObservation.id] });
+    const legacyRetireAt = Math.max(retiredAt, Date.now());
+    const legacyRetire = await service.retireRecords([legacyObservation.id], { now: legacyRetireAt });
+    expect(legacyRetire).toEqual({ retired: [legacyObservation.id], skipped: [] });
+    const legacyNode = await app.graph.getNode(legacyObservation.id);
+    expect(legacyNode?.validTo).toBe(legacyRetireAt);
+    expect(legacyNode?.metadata?.lifecycleState).toBe('retired');
 
     const factNode = await app.graph.getNode(fact!.id);
     expect(factNode?.validTo).toBe(retiredAt);
@@ -302,21 +311,62 @@ describe('P1b-1 写生命周期', () => {
     expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === fact!.id))
       .toBe(updatedBefore + 1);
 
+    // 非 fact：metadata-only，validTo 不变，单条 node_updated，不建边。
+    const episodeNode = await app.graph.getNode(episode!.id);
+    const skillNode = await app.graph.getNode(skill!.id);
+    expect(episodeNode?.validTo).toBe(episodeBefore?.validTo);
+    expect(skillNode?.validTo).toBe(skillBefore?.validTo);
+    expect(episodeNode?.metadata).toMatchObject({
+      lifecycleState: 'retired',
+      retiredAt,
+      retiredBy: 'user',
+      retiredReason: 'no longer relevant',
+    });
+    expect(skillNode?.metadata?.lifecycleState).toBe('retired');
+    expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === episode!.id))
+      .toBe(episodeUpdatedBefore + 1);
+    expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === skill!.id))
+      .toBe(skillUpdatedBefore + 1);
+    expect(await app.graph.listEdges()).toHaveLength(edgesBefore);
+
+    // 默认召回全部排除；includeHistory 全部可见。
     expect((await service.query({ types: ['fact'] })).memories.map((memory) => memory.id))
       .not.toContain(fact!.id);
     expect((await service.query({ types: ['preference'] })).memories.map((memory) => memory.id))
       .not.toContain(preference!.id);
-    expect((await service.query({ types: ['fact'], includeHistory: true })).memories
+    expect((await service.query({ types: ['episode'] })).memories.map((memory) => memory.id))
+      .not.toContain(episode!.id);
+    expect(await service.skills()).toHaveLength(0);
+    const history = await service.query({
+      types: ['fact', 'preference', 'episode', 'skill'],
+      includeHistory: true,
+    });
+    expect(history.memories.map((memory) => memory.id)).toEqual(
+      expect.arrayContaining([fact!.id, preference!.id, episode!.id, skill!.id]),
+    );
+
+    // fact/preference：asOf < retiredAt 仍可按 valid-time 历史返回。
+    expect((await service.query({ types: ['fact'], asOf: retiredAt - 1 })).memories
       .map((memory) => memory.id)).toContain(fact!.id);
     expect((await service.query({ types: ['preference'], asOf: retiredAt - 1 })).memories
       .map((memory) => memory.id)).toContain(preference!.id);
     expect((await service.query({ types: ['preference'], asOf: retiredAt })).memories)
       .toHaveLength(0);
+    // 非 fact：asOf 不回卷 lifecycle，历史必须显式 includeHistory。
+    expect((await service.query({ types: ['episode'], asOf: retiredAt - 1 })).memories)
+      .toHaveLength(0);
+    expect((await service.query({ types: ['skill'], asOf: retiredAt - 1 })).memories)
+      .toHaveLength(0);
 
     const eventCountAfterRetire = (await app.eventLog.listEvents()).length;
-    const replay = await service.retireRecords([fact!.id, preference!.id], { now: retiredAt + 1_000 });
+    const replay = await service.retireRecords([fact!.id, preference!.id, episode!.id, skill!.id], {
+      now: retiredAt + 1_000,
+    });
     // legacy/retired metadata 已存在：直接 skip，不新增事件。
-    expect(replay).toEqual({ retired: [], skipped: [fact!.id, preference!.id] });
+    expect(replay).toEqual({
+      retired: [],
+      skipped: [fact!.id, preference!.id, episode!.id, skill!.id],
+    });
     expect(await app.eventLog.listEvents()).toHaveLength(eventCountAfterRetire);
 
     // retired 不能再被 supersede 覆盖审计状态。

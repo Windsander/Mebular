@@ -965,6 +965,35 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
       indexes.restore();
     }
   });
+  it('retired survivor 不 NOOP：resolver 晚到的 retired 记录 fail-closed 且零创建', async () => {
+    const domain = unique('canonical-retired-survivor');
+    const first = await write([entityItem({ domain, name: 'Retired Survivor' })]);
+    const entityId = first.results[0].id;
+    await service.retireRecords([entityId], { now: Date.now(), reason: 'retired survivor' });
+    const retiredNode = await app.graph.getNode(entityId);
+    expect(retiredNode?.metadata?.lifecycleState).toBe('retired');
+
+    const indexes = spyCanonicalEntityIndexes(service, () => ({
+      status: 'unique',
+      entity: retiredNode,
+    }));
+    try {
+      const response = await callWriteResponse(handler, token, [
+        entityItem({ domain, name: 'Retired Survivor' }),
+      ]);
+      expect(response.status).toBe(200);
+      expect(response.body.data.results[0]).toMatchObject({
+        status: 'failed',
+        code: 'entity_resolution_unavailable',
+        retryable: true,
+      });
+      expect(response.body.data).toMatchObject({ created: 0, failed: 1, partial: true });
+      expect(await entitiesIn(domain)).toHaveLength(1);
+      expect((await app.graph.getNode(entityId))?.metadata?.lifecycleState).toBe('retired');
+    } finally {
+      indexes.restore();
+    }
+  });
 });
 
 describe('P1a-3a 默认与公共边界', () => {

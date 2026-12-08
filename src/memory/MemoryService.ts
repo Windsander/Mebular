@@ -5,7 +5,7 @@
 
 import type { Mebular } from '../mebular.js';
 import { createHash } from 'node:crypto';
-import { MemoryStore, isArchived } from './MemoryStore.js';
+import { MemoryStore, isArchived, isLifecycleInactive } from './MemoryStore.js';
 import {
   EdgeTypes,
   type EntityType,
@@ -261,7 +261,7 @@ class CanonicalEntityWriteIndexImpl implements CanonicalEntityWriteIndex {
 
   add(entity: Node): void {
     if (!entity || entity.type !== 'entity') return;
-    if (entity.deletedAt || isInternalNode(entity) || isArchived(entity)) return;
+    if (entity.deletedAt || isInternalNode(entity) || isArchived(entity) || isLifecycleInactive(entity)) return;
     if (!this.entitiesByKey) {
       this.pending.push(entity);
       return;
@@ -341,7 +341,7 @@ export interface RetireRecordsOptions {
 export interface RetireRecordsResult {
   /** 本次实际新写入 retired 状态的记录。 */
   retired: string[];
-  /** 缺失/墓碑/内部/非 fact，或已 retired、legacy 已转移等幂等跳过项。 */
+  /** 缺失/墓碑/内部/不支持类型，或已 retired、legacy 已转移等幂等跳过项。 */
   skipped: string[];
 }
 
@@ -359,8 +359,14 @@ export interface LifecycleOptions {
   /**
    * 评估 fact 有效性的时间点（Unix ms）；缺省当前时间。
    * 只影响“当前事实”过滤，不改变 `includeHistory` 的历史证据语义。
+   * P1b-2-1：非 fact 的 asOf 不回卷 lifecycle（retired/superseded 仍默认不可见）。
    */
   asOf?: number;
+  /**
+   * 显式历史：返回 lifecycle inactive（superseded/retired/merged）记录。
+   * 默认 false；graph 等显式历史读面也复用同一语义。
+   */
+  includeHistory?: boolean;
 }
 
 /**
@@ -395,8 +401,8 @@ export interface MemoryRecordListOptions {
   includeArchived?: boolean;
   includeInternal?: boolean;
   /**
-   * 管理面默认保留历史（包含 `validTo <= now` 的已修正事实），便于 Console/审计查看；
-   * 传 false 时只返回当前有效事实。公共 query/recall 默认排除历史，需显式 includeHistory。
+   * 显式历史：返回 lifecycle inactive（superseded/retired/merged）记录。
+   * 管理面默认仍保留 valid-time 历史（`validTo <= now`）；传 false 时只返回当前有效事实。
    */
   includeHistory?: boolean;
   namespace?: NamespaceFilter;
@@ -885,6 +891,7 @@ export class MemoryService {
       const entities = await this.memory.listByType('entity', { namespace: input.namespace });
       const entitiesByKey = new Map<string, Map<string, Node>>();
       for (const entity of entities) {
+        if (isLifecycleInactive(entity)) continue;
         for (const key of entityAliasKeys(entity)) {
           let matches = entitiesByKey.get(key);
           if (!matches) {
@@ -909,7 +916,8 @@ export class MemoryService {
   createCanonicalEntityWriteIndex(namespace: string): CanonicalEntityWriteIndex {
     return new CanonicalEntityWriteIndexImpl(
       namespace,
-      (domain) => this.memory.listByType('entity', { namespace: domain }),
+      async (domain) => (await this.memory.listByType('entity', { namespace: domain }))
+        .filter((entity) => !isLifecycleInactive(entity)),
     );
   }
 
@@ -1033,8 +1041,9 @@ export class MemoryService {
         && !node.deletedAt
         && !isInternalNode(node)
         && (includeArchived || !isArchived(node))
-        // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
-        && (includeHistory || isCurrentlyValidFact(node, asOf))
+        // 修正/retire 后旧记录保留为历史证据，但默认不再作为“当前事实”召回；
+        // fact/preference 的 asOf 只回卷 valid time，非 fact 不回卷 lifecycle。
+        && isReadableAtRecall(node, includeHistory, asOf)
       );
 
       const provenance = new Map<string, RetrievalProvenance>();
@@ -1120,10 +1129,10 @@ export class MemoryService {
           })),
         ];
         if (seeds.length > 0) {
-          const entities = await this.memory.listByType('entity', {
+          const entities = (await this.memory.listByType('entity', {
             includeArchived,
             ...(namespace !== undefined ? { namespace } : {}),
-          });
+          })).filter((entity) => !isLifecycleInactive(entity));
           const negatedTerms = analyzeQuery(query.query).negatedTerms;
           const graph = await expandGraphCandidates({
             seeds,
@@ -1214,8 +1223,8 @@ export class MemoryService {
       && this.passFilters(node, query, entityFilterKeys)
       && !isInternalNode(node)
       && matchesMemoryTypes(node, query.types)
-      // 修正后旧事实保留为历史证据，但默认不再作为“当前事实”召回。
-      && (includeHistory || isCurrentlyValidFact(node, asOf)));
+      // 修正/retire 后旧记录保留为历史证据，但默认不再作为“当前事实”召回。
+      && isReadableAtRecall(node, includeHistory, asOf));
 
     const totalMatches = query.query
       ? Math.max(filtered.length, totalMatchesHint ?? 0)
@@ -1250,7 +1259,7 @@ export class MemoryService {
       && !node.deletedAt
       && !isInternalNode(node)
       && (includeArchived || !isArchived(node))
-      && (includeHistory || isCurrentlyValidFact(node, asOf))
+      && isReadableAtRecall(node, includeHistory, asOf)
     );
     let hits: Node[] = [];
     try {
@@ -1280,10 +1289,10 @@ export class MemoryService {
     let graphTruncated = false;
     try {
       if (direct.length > 0) {
-        const entities = await this.memory.listByType('entity', {
+        const entities = (await this.memory.listByType('entity', {
           includeArchived,
           ...(namespace !== undefined ? { namespace } : {}),
-        });
+        })).filter((entity) => !isLifecycleInactive(entity));
         const graph = await expandGraphCandidates({
           seeds: direct.map((node, rank) => ({ node, source: 'lexical' as const, rank })),
           entities,
@@ -1331,7 +1340,7 @@ export class MemoryService {
             Boolean(node)
             && !isInternalNode(node)
             && (includeArchived || !isArchived(node))
-            && (includeHistory || isCurrentlyValidFact(node, asOf));
+            && isReadableAtRecall(node, includeHistory, asOf);
           if (!visible(sourceNode) || !visible(targetNode)) {
             continue;
           }
@@ -1364,12 +1373,16 @@ export class MemoryService {
    */
   async listRecords(options: MemoryRecordListOptions = {}): Promise<MemoryRecordList> {
     const nodes = await this.allStorageNodes();
+    // 管理面默认保留 valid-time 历史（旧 Console 行为），但 lifecycle inactive
+    // 必须显式 includeHistory 才返回；默认与公共 query/search 的召回口径一致。
     const includeHistory = options.includeHistory !== false;
+    const includeLifecycleHistory = options.includeHistory === true;
     const now = Date.now();
     const filtered = nodes.filter((node) => {
       if (!options.includeDeleted && node.deletedAt) return false;
       if (!options.includeArchived && isArchived(node)) return false;
       if (!options.includeInternal && isInternalNode(node)) return false;
+      if (!includeLifecycleHistory && isLifecycleInactive(node)) return false;
       if (!includeHistory && !isCurrentlyValidFact(node, now)) return false;
       if (options.namespace !== undefined && !matchesNamespace(node.namespace, options.namespace)) {
         return false;
@@ -1391,10 +1404,10 @@ export class MemoryService {
   async profile(options: LifecycleOptions & ReadScopeOptions = {}): Promise<UserProfile> {
     const includeArchived = options.includeArchived === true;
     const namespace = options.domains;
-    const entities = await this.memory.listByType('entity', {
+    const entities = (await this.memory.listByType('entity', {
       includeArchived,
       ...(namespace !== undefined ? { namespace } : {}),
-    });
+    })).filter((entity) => !isLifecycleInactive(entity));
     const userEntity = entities.find(
       (node) => (node.content as { entityType?: string }).entityType === 'user'
         && (node.content as { name?: string }).name === this.userId,
@@ -1439,6 +1452,7 @@ export class MemoryService {
       includeArchived: filter?.includeArchived === true,
       ...(namespace !== undefined ? { namespace } : {}),
     });
+    nodes = nodes.filter((node) => !isLifecycleInactive(node));
     if (filter?.category) {
       nodes = nodes.filter((node) => (node.content as { category?: string }).category === filter.category);
     }
@@ -1935,6 +1949,8 @@ export class MemoryService {
     options?: TraverseOptions & LifecycleOptions & ReadScopeOptions,
   ): Promise<TraverseResult> {
     const includeArchived = options?.includeArchived === true;
+    const includeHistory = options?.includeHistory === true;
+    const asOf = resolveAsOf(options?.asOf);
     const namespace = options?.namespace ?? options?.domains;
     const start = await this.mebular.graph.getNode(startId);
     // 内部对象不是公共记忆图的一部分；从内部 id 起遍历直接拒绝（不返回部分图）。
@@ -1946,14 +1962,18 @@ export class MemoryService {
       ...(namespace !== undefined ? { namespace } : {}),
     });
     // G-ML-1：归档默认不参与遍历（节点与边按端点过滤；起点的归档由 core 侧决定）
+    // P1b-2-1：lifecycle inactive 默认不参与；显式 includeHistory 才保留历史节点，
+    // 非 fact 的 asOf 不回卷 lifecycle（与 query/search 同口径）。
     // 内部对象无论 includeArchived 与否都不可见。
     const keep = (node: Node): boolean =>
-      !isInternalNode(node) && (includeArchived || !isArchived(node));
+      !isInternalNode(node)
+      && (includeArchived || !isArchived(node))
+      && isReadableAtRecall(node, includeHistory, asOf);
     const keptIds = new Set(result.visitedNodes.filter(keep).map((n) => n.id));
     return {
       ...result,
       visitedNodes: result.visitedNodes.filter(keep),
-      // G-ML-1r：**两端都在可见集**才保留边——否则归档/内部节点 id 会经端点泄漏
+      // G-ML-1r：**两端都在可见集**才保留边——否则归档/内部/历史节点 id 会经端点泄漏
       visitedEdges: result.visitedEdges.filter((e) => keptIds.has(e.source) && keptIds.has(e.target)),
     };
   }
@@ -2547,13 +2567,16 @@ export class MemoryService {
   }
 
   /**
-   * RETIRE：逻辑失效，无替代记录；只允许 fact/preference（preference 落为 fact）。
+   * RETIRE：逻辑失效，无替代记录。
    *
-   * - 默认召回排除（validTo=retiredAt）；`includeHistory` 或 `asOf < retiredAt`
-   *   仍可把记录作为历史证据返回；
+   * - fact/preference/legacy observation fact：`validTo=retiredAt` + lifecycle metadata；
+   * - episode/skill/entity（含新 observation episode）：metadata-only，不改 validTo，
+   *   保留 archivedAt 等既有 metadata；
+   * - 默认召回排除；`includeHistory` 可返回；fact 的 `asOf < retiredAt` 仍可按
+   *   valid-time 历史返回，非 fact 的 asOf 不回卷 lifecycle；
    * - 幂等：重复 retire（含 legacy retiredAt/supersededBy）进入 skipped，不产生新事件；
    * - 已 superseded/merged 的目标跳过；
-   * - 不物理删除，不新增边。非 fact 的 retire 留待 P1b-2。
+   * - 不物理删除，不新增边。
    */
   async retireRecords(
     ids: string[],
@@ -2571,30 +2594,14 @@ export class MemoryService {
     return this.withWriteLocks(namespaces, async () => {
       for (const id of uniqueIds) {
         const node = await this.mebular.graph.getNode(id);
-        if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
-          result.skipped.push(id);
-          continue;
-        }
-        const semanticKind = semanticKindOf(node);
-        if (semanticKind !== 'fact' && semanticKind !== 'preference') {
-          // legacy observation 仍可能是 fact 节点，但 RETIRE 在 P1b-1 只覆盖 fact/preference。
+        if (!node || node.deletedAt || isInternalNode(node) || !isRetirableNode(node)) {
           result.skipped.push(id);
           continue;
         }
         const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-        const lifecycleState = metadata.lifecycleState;
         // base/0.2 形状可能没有 lifecycleState，只带 supersededBy 或 retiredAt：
         // 只要旧 metadata 已显示转移，就视为非 active，直接 skip 且不新增事件。
-        if (typeof metadata.supersededBy === 'string'
-          || typeof metadata.retiredAt === 'number'
-          || lifecycleState === 'retired'
-          || (typeof lifecycleState === 'string' && lifecycleState !== 'active')) {
-          result.skipped.push(id);
-          continue;
-        }
-        const currentValidTo = node.validTo ?? OPEN_VALID_TO;
-        const target = Math.min(currentValidTo, now);
-        if (target < (node.validFrom ?? 0)) {
+        if (isLifecycleInactive(node)) {
           result.skipped.push(id);
           continue;
         }
@@ -2604,10 +2611,28 @@ export class MemoryService {
           ...(options.actor !== undefined ? { retiredBy: options.actor } : {}),
           ...(options.reason !== undefined ? { retiredReason: options.reason } : {}),
         };
-        const outcome = await this.applyLifecycleValidity(id, target, patch, node.updatedAt);
-        if (outcome === 'skipped') {
-          result.skipped.push(id);
-          continue;
+        if (node.type === 'fact') {
+          const currentValidTo = node.validTo ?? OPEN_VALID_TO;
+          const target = Math.min(currentValidTo, now);
+          if (target < (node.validFrom ?? 0)) {
+            result.skipped.push(id);
+            continue;
+          }
+          const outcome = await this.applyLifecycleValidity(id, target, patch, node.updatedAt);
+          if (outcome === 'skipped') {
+            result.skipped.push(id);
+            continue;
+          }
+        } else {
+          // 非 fact 没有可回卷的 valid time：只写 lifecycle metadata（单条 node_updated）。
+          // 合并当前 metadata 以保留 archivedAt 及其他审计字段；不建边。
+          const updated = await this.mebular.graph.updateNode(id, {
+            metadata: { ...metadata, ...patch },
+          });
+          if (!updated) {
+            result.skipped.push(id);
+            continue;
+          }
         }
         result.retired.push(id);
       }
@@ -3111,10 +3136,10 @@ export class MemoryService {
 
     let entities: Node[];
     try {
-      entities = await this.memory.listByType('entity', {
+      entities = (await this.memory.listByType('entity', {
         includeArchived: options.includeArchived,
         ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
-      });
+      })).filter((entity) => !isLifecycleInactive(entity));
     } catch {
       // alias 索引读取失败时稳定退回 literal，不阻断原有读路径，也不猜测实体。
       return new Set([literal]);
@@ -3193,6 +3218,43 @@ function isCurrentlyValidFact(node: Node | null | undefined, now: number): boole
   if (node.type !== 'fact') return true;
   if ((node.validFrom ?? 0) > now) return false;
   return (node.validTo ?? OPEN_VALID_TO) > now;
+}
+
+/** 生命周期失效时刻（retiredAt/supersededAt）；legacy 缺时间戳时返回 null（fail-closed）。 */
+function lifecycleInactiveSince(node: Node): number | null {
+  const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+  if (typeof metadata.retiredAt === 'number' && Number.isFinite(metadata.retiredAt)) {
+    return metadata.retiredAt;
+  }
+  if (typeof metadata.supersededAt === 'number' && Number.isFinite(metadata.supersededAt)) {
+    return metadata.supersededAt;
+  }
+  return null;
+}
+
+/**
+ * 读路径统一 lifecycle 可见性（P1b-2-1）：
+ * - active：沿用 fact valid-time 判断；
+ * - lifecycle inactive：`includeHistory` 显式返回；fact/preference 还允许
+ *   `asOf < retiredAt/supersededAt` 的 valid-time 历史；非 fact 的 asOf 不回卷。
+ */
+function isReadableAtRecall(node: Node | null | undefined, includeHistory: boolean, asOf: number): boolean {
+  if (!node) return false;
+  // 显式历史优先于 valid-time 过滤（既有 query/search includeHistory 语义）。
+  if (includeHistory) return true;
+  if (!isLifecycleInactive(node)) return isCurrentlyValidFact(node, asOf);
+  if (node.type !== 'fact') return false;
+  if (!isCurrentlyValidFact(node, asOf)) return false;
+  const inactiveSince = lifecycleInactiveSince(node);
+  return inactiveSince !== null && asOf < inactiveSince;
+}
+
+/** RETIRE 覆盖的节点类型：fact/preference/legacy observation fact + episode/skill/entity。 */
+function isRetirableNode(node: Node): boolean {
+  return node.type === 'fact'
+    || node.type === 'episode'
+    || node.type === 'skill'
+    || node.type === 'entity';
 }
 
 /**

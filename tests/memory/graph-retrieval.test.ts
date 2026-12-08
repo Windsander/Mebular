@@ -8,13 +8,14 @@ import { join } from 'path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
+import { normalizeEntityKey } from '../../src/memory/entityKey.js';
 import {
   MAX_GRAPH_EDGES_PER_ENTITY,
   MAX_GRAPH_RAW_EDGES,
   derivedEntityKeys,
   entityAliasKeys,
+  normalizeEntityKey as graphNormalizeEntityKey,
   nodeContainsNegatedTerm,
-  normalizeEntityKey,
 } from '../../src/memory/graphRetrieval.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
@@ -60,8 +61,11 @@ function asNode(partial: Partial<Node> & { type: string }): Node {
 
 describe('graphRetrieval 纯函数', () => {
   it('entityKey 归一化：NFKC / 大小写 / 空白 / 首尾标点', () => {
-    expect(normalizeEntityKey('  ACME   Corp ')).toBe('acme corp');
-    expect(normalizeEntityKey('「Acme-Corp」')).toBe('acme-corp');
+    expect(graphNormalizeEntityKey).toBe(normalizeEntityKey);
+    expect(normalizeEntityKey('  ＡＣＭＥ   Corp  ')).toBe('acme corp');
+    expect(normalizeEntityKey('「 Ｋｉｍｉ\t  Pro 」')).toBe('kimi pro');
+    expect(normalizeEntityKey('（ＡＣＭＥ）')).toBe('acme');
+    expect(normalizeEntityKey('Straße')).toBe('straße');
     expect(normalizeEntityKey(42)).toBe('');
     expect(normalizeEntityKey('')).toBe('');
   });
@@ -72,18 +76,28 @@ describe('graphRetrieval 纯函数', () => {
       content: {
         entityType: 'organization',
         name: 'Acme',
-        entityKey: 'ACME-HQ',
-        properties: { aliases: ['Acme Corp', 'acme-corp'] },
+        entityKey: 'legacy-top-level-key',
+        properties: { entityKey: 'ACME-HQ', aliases: ['Acme Corp', 'acme-corp'] },
       },
       metadata: { aliases: ['ACME 集团'] },
     });
     expect(entityAliasKeys(entity)).toEqual([
       'acme',
+      'legacy-top-level-key',
       'acme-hq',
       'acme corp',
       'acme-corp',
       'acme 集团',
     ]);
+  });
+
+  it('旧 entity 只有 name、没有 aliases/entityKey 时仍派生可读键', () => {
+    const legacy = asNode({
+      type: 'entity',
+      content: { entityType: 'organization', name: '「 ＡＣＭＥ 」' },
+    });
+    expect(entityAliasKeys(legacy)).toEqual(['acme']);
+    expect(derivedEntityKeys(legacy)).toEqual([{ key: 'acme', field: 'entity.name' }]);
   });
 
   it('fact → entity 只从 subject/object/entity/relatedEntities 派生，不猜 episode', () => {
@@ -152,6 +166,56 @@ describe('MemoryService 图感知召回', () => {
     }]);
     return entity!;
   }
+
+  it('writeRecord 原样保留 properties；name-only 旧实体可读，派生/检索不新增边或事件', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const properties = {
+      aliases: ['  ＡＣＭＥ   Corp  ', 'Acme-Corp'],
+      entityKey: '「 ＡＣＭＥ   HQ 」',
+    };
+    const [stored] = await service.writeRecords([{
+      kind: 'entity',
+      content: { entityType: 'organization', name: 'Acme', properties },
+    }]);
+    expect(stored!.node.content).toEqual({
+      entityType: 'organization',
+      name: 'Acme',
+      properties,
+    });
+
+    const readback = await app.graph.getNode(stored!.id);
+    expect(readback?.content).toEqual(stored!.node.content);
+    expect(entityAliasKeys(readback!)).toEqual([
+      'acme',
+      'acme hq',
+      'acme corp',
+      'acme-corp',
+    ]);
+
+    const [legacy] = await service.writeRecords([{
+      kind: 'entity',
+      content: { entityType: 'organization', name: 'Legacy Only' },
+    }]);
+    expect((await app.graph.getNode(legacy!.id))?.content).toEqual({
+      entityType: 'organization',
+      name: 'Legacy Only',
+    });
+
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const edgeCount = (await app.graph.listEdges()).length;
+    const entityCount = (await app.graph.listNodes({ type: 'entity' })).length;
+    expect(derivedEntityKeys(readback!)).toEqual([{ key: 'acme', field: 'entity.name' }]);
+    const result = await service.query({ query: 'Acme' });
+    expect(result.memories.map((memory) => memory.id)).toContain(stored!.id);
+    expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+    expect((await app.graph.listEdges())).toHaveLength(edgeCount);
+    expect((await app.graph.listNodes({ type: 'entity' }))).toHaveLength(entityCount);
+    expect(readback?.metadata?.mergedInto).toBeUndefined();
+    expect(readback?.metadata?.lifecycleState).toBeUndefined();
+
+    await app.shutdown();
+  });
 
   it('alias 派生事实 → 实体 → 一跳白名单扩展，并给出稳定 provenance', async () => {
     const app = await makeApp();

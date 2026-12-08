@@ -64,6 +64,11 @@ export interface OutboxFailureView {
   possibleCommit?: boolean;
 }
 
+export interface OutboxDetailFailure {
+  code: string;
+  retryable: boolean;
+}
+
 export interface OutboxItem {
   version: 1;
   id: string;
@@ -73,6 +78,8 @@ export interface OutboxItem {
   body: unknown;
   createdAt: number;
   attempts: number;
+  /** 只累计 replacement 定义/lineage 冲突；不消费普通 network/malformed retry 预算。 */
+  replacementConflictAttempts?: number;
   lastAttemptAt: number | null;
   lastError: string | null;
   /** 最近一次失败的完整脱敏诊断；保留原 revision/hostId/until。 */
@@ -100,6 +107,8 @@ export interface OutboxItem {
    * 用于 partial/dead 时如实披露，绝不因本地 staging 缺失而隐去已提交对象。
    */
   committed?: OutboxCommitted;
+  /** replay 中已确认的逐项 Detail 结果；用于 dead/extraction 诊断，不进入 wire。 */
+  detailFailures?: OutboxDetailFailure[];
   /**
    * 本地重放元数据（不发给 capability）：
    * 成功后清理对应 staging chunk / detail cache。
@@ -172,6 +181,8 @@ export interface OutboxReplacementResult {
   outcome: 'dead' | 'skipped';
   child: OutboxItem | null;
   duplicate: boolean;
+  /** 同 parent dead child 等终态可覆盖原 permanent failure，明确说明 replacement 失败原因。 */
+  failure?: OutboxFailureView;
 }
 
 export interface OutboxStats {
@@ -343,6 +354,22 @@ function mergeCommitted(
   };
 }
 
+function mergeDetailFailures(
+  existing: OutboxDetailFailure[] | undefined,
+  update: readonly OutboxDetailFailure[] | undefined,
+): OutboxDetailFailure[] | undefined {
+  if (!update || update.length === 0) return existing;
+  const merged = new Map<string, OutboxDetailFailure>();
+  for (const failure of [...(existing ?? []), ...update]) {
+    if (typeof failure.code !== 'string' || failure.code.length === 0) continue;
+    merged.set(`${failure.code}\u0000${failure.retryable}`, {
+      code: failure.code,
+      retryable: failure.retryable === true,
+    });
+  }
+  return [...merged.values()];
+}
+
 function finalizeSnapshot(source: OutboxItem): OutboxItem {
   return {
     version: 1,
@@ -360,6 +387,9 @@ function finalizeSnapshot(source: OutboxItem): OutboxItem {
     ...(source.meta ? { meta: minimizeOutboxValue(source.meta) as OutboxItem['meta'] } : {}),
     ...(source.committed
       ? { committed: minimizeOutboxValue(source.committed) as OutboxItem['committed'] }
+      : {}),
+    ...(source.detailFailures
+      ? { detailFailures: minimizeOutboxValue(source.detailFailures) as OutboxItem['detailFailures'] }
       : {}),
     ...(source.replayLeaseOwner ? { replayLeaseOwner: source.replayLeaseOwner } : {}),
   };
@@ -627,9 +657,21 @@ export class BoundedOutbox {
       const existingDead = await readJsonFile<OutboxItem>(this.deadPathFor(childId));
       if (isOutboxItem(existingDead)) {
         if (!sameDefinition(existingDead)) conflict('retry child dead 项与当前请求定义不一致');
-        // 同 parent 的 dead child 已失去有效重试，不能拿来满足 replacement 前置条件。
+        // 同 parent 的 dead child 是明确终态：parent 以独立 code dead，绝不冒领/覆盖 child。
         if (existingDead.meta?.replacementOf === id) {
-          conflict('retry child 已 dead；原项保持 retry/unknown');
+          const terminalFailure: OutboxFailureView = {
+            code: 'retry_child_dead',
+            message: 'retry child 已进入 dead；原 permanent 项终止且不重排全批',
+            at: now,
+            retryable: false,
+            disposition: 'permanent',
+            stage: 'settle',
+            details: { replacementCause: error },
+          };
+          if (!await this.deadLetterUnlocked(parent, 'retry_child_dead', terminalFailure)) {
+            return { outcome: 'skipped', child: existingDead, duplicate: true };
+          }
+          return { outcome: 'dead', child: existingDead, duplicate: true, failure: terminalFailure };
         }
         // 无关旧 dead 不是复用：允许同定义的新 parent 写入新的 active generation，保留旧 dead 审计。
       }
@@ -714,9 +756,14 @@ export class BoundedOutbox {
   async markCommitted(
     id: string,
     committed: OutboxCommitted,
-    { owner }: { owner?: string } = {},
+    {
+      owner,
+      detailFailures,
+    }: { owner?: string; detailFailures?: readonly OutboxDetailFailure[] } = {},
   ): Promise<boolean> {
-    if (!committed || Object.keys(committed).length === 0) return false;
+    const hasCommitted = Boolean(committed && Object.keys(committed).length > 0);
+    const mergedFailures = mergeDetailFailures(undefined, detailFailures);
+    if (!hasCommitted && !mergedFailures?.length) return false;
     if (!this.lifecycleWorkOpen()) return false;
     return this.exclusive(async () => {
       if (!this.lifecycleWorkOpen()) return false;
@@ -727,7 +774,10 @@ export class BoundedOutbox {
         if (owner !== undefined && active.replayLeaseOwner !== owner) return false;
         const updated: OutboxItem = {
           ...active,
-          committed: mergeCommitted(active.committed, committed),
+          ...(hasCommitted ? { committed: mergeCommitted(active.committed, committed) } : {}),
+          ...(mergedFailures?.length
+            ? { detailFailures: mergeDetailFailures(active.detailFailures, mergedFailures) }
+            : {}),
         };
         await writeJsonAtomic(activePath, updated);
         return true;
@@ -739,7 +789,10 @@ export class BoundedOutbox {
       if (owner !== undefined && dead.replayLeaseOwner !== owner) return false;
       const updated: OutboxItem = {
         ...dead,
-        committed: mergeCommitted(dead.committed, committed),
+        ...(hasCommitted ? { committed: mergeCommitted(dead.committed, committed) } : {}),
+        ...(mergedFailures?.length
+          ? { detailFailures: mergeDetailFailures(dead.detailFailures, mergedFailures) }
+          : {}),
       };
       await writeJsonAtomic(deadPath, updated);
       return true;
@@ -1161,6 +1214,9 @@ export class BoundedOutbox {
       const updated: OutboxItem = {
         ...item,
         attempts: item.attempts + 1,
+        ...(failure?.code === 'outbox_conflict'
+          ? { replacementConflictAttempts: (item.replacementConflictAttempts ?? 0) + 1 }
+          : {}),
         lastAttemptAt: now,
         lastError: redactText(error).text.slice(0, 128),
         ...(failure ? { lastFailure: minimizeOutboxValue(failure) as OutboxFailureView } : {}),

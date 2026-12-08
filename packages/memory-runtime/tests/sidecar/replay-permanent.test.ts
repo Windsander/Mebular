@@ -524,3 +524,339 @@ describe('record replay permanent-mixed settlement', () => {
     expect(await harness.local.store.countStagingChunks()).toBe(1);
   });
 });
+
+describe('P1 review: strict initial settle and terminal replay failures', () => {
+  it('P1-1 初次 malformed 五类场景均原完整批次 pending，不披露 records/permanent', async () => {
+    for (const scenario of ['failed_mismatch', 'duplicate', 'domain_mismatch', 'missing_retryable', 'extra'] as const) {
+      const harness = await setup();
+      let captured: any;
+      jest.spyOn(harness.client, 'write').mockImplementationOnce(async (body: any) => {
+        captured = body;
+        const [first, second] = body.items;
+        const successful = [success(first), success(second)];
+        let results: unknown[];
+        let declaredFailed = 0;
+        if (scenario === 'failed_mismatch') {
+          results = successful;
+          declaredFailed = 1;
+        } else if (scenario === 'duplicate') {
+          results = [success(first), success(first, 'rec-duplicate')];
+        } else if (scenario === 'domain_mismatch') {
+          results = [success(first), { ...success(second), domain: 'agent:other' }];
+        } else if (scenario === 'missing_retryable') {
+          results = [success(first), { ...failure(second, 'timeout', true), retryable: undefined }];
+          declaredFailed = 1;
+        } else {
+          results = [...successful, {
+            clientItemId: 'cand_unexpected', status: 'created', id: 'rec-extra',
+            kind: 'observation', domain: 'agent:opencode',
+          }];
+        }
+        return {
+          ok: true, requestId: body.requestId, capabilityVersion: 1, status: 200,
+          degraded: false, warnings: [],
+          data: { results, created: 2, duplicates: 0, failed: declaredFailed, partial: declaredFailed > 0 },
+        } as any;
+      });
+      const result = await harness.service.ingest({
+        requestId: `req_initial_malformed_${scenario}`,
+        agentId: 'opencode', threadId: `th_initial_${scenario}`, extractor: 'host',
+        chunks: [{ role: 'user', text: `initial ${scenario}`, messageId: `m_${scenario}` }],
+        candidates: [
+          { kind: 'observation', content: { content: `${scenario} A` }, sourceMessageIds: [`m_${scenario}`] },
+          { kind: 'observation', content: { content: `${scenario} B` }, sourceMessageIds: [`m_${scenario}`] },
+        ],
+      });
+
+      expect(result.status).toBe(202);
+      expect(result.data.records).toEqual([]);
+      expect(result.data.extraction.status).toBe('pending');
+      expect(result.data.warnings).toContain('candidate_write_result_malformed');
+      expect(result.data.warnings).not.toContain('candidate_write_result_inconsistent');
+      const active = await harness.local.outbox.list();
+      expect(active).toHaveLength(1);
+      expect(active[0]).toMatchObject({ requestId: captured.requestId });
+      expect((active[0]!.body as any).items).toEqual(captured.items);
+      const stored = await harness.local.cache.get<any>(`extraction:v1:${result.data.extraction.id}`);
+      expect(stored.records).toEqual([]);
+      expect(stored.permanentFailures).toBeUndefined();
+      expect(stored.warnings).not.toContain('candidate_write_result_inconsistent');
+    }
+  });
+
+  it('P1-4 初次 retry child 入队失败明确 503，不退化全批且保留已知 records/permanentFailures', async () => {
+    const harness = await setup();
+    jest.spyOn(harness.client, 'write').mockImplementationOnce(async (body: any) => ({
+      ok: true, requestId: body.requestId, capabilityVersion: 1, status: 200,
+      degraded: false, warnings: [],
+      data: {
+        results: [
+          success(body.items[0]),
+          failure(body.items[1], 'validation_failed', false),
+          failure(body.items[2], 'capability_unavailable', true),
+        ],
+        created: 1, duplicates: 0, failed: 2, partial: true,
+      },
+    }) as any);
+    const enqueue = jest.spyOn(harness.local.outbox, 'enqueue').mockRejectedValue(
+      new LocalLayerError('outbox_full', 'forced child enqueue failure'),
+    );
+
+    await expect(harness.service.ingest({
+      requestId: 'req_initial_child_enqueue_failure',
+      agentId: 'opencode', threadId: 'th_initial_child_enqueue_failure', extractor: 'host',
+      chunks: [{ role: 'user', text: 'initial child enqueue failure', messageId: 'm_initial_child_full' }],
+      candidates: [
+        { kind: 'observation', content: { content: 'initial child success' }, sourceMessageIds: ['m_initial_child_full'] },
+        { kind: 'observation', content: { content: 'initial child permanent' }, sourceMessageIds: ['m_initial_child_full'] },
+        { kind: 'observation', content: { content: 'initial child retry' }, sourceMessageIds: ['m_initial_child_full'] },
+      ],
+    })).rejects.toMatchObject({ code: 'outbox_full', status: 503, retryable: true });
+
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const attempted = enqueue.mock.calls[0]![0];
+    expect((attempted.body as any).items).toHaveLength(1);
+    expect((attempted.body as any).items[0].content.content).toBe('initial child retry');
+    expect(await harness.local.outbox.stats()).toMatchObject({ items: 0 });
+    const extractions = await harness.local.cache.list<any>('extraction:v1:');
+    expect(extractions).toHaveLength(1);
+    expect(extractions[0]!.value).toMatchObject({
+      status: 'failed',
+      records: [expect.objectContaining({ id: expect.stringMatching(/^rec-cand_/) })],
+      permanentFailures: [{ code: 'validation_failed', retryable: false }],
+    });
+    expect(extractions[0]!.value.warnings).toContain('retry_child_enqueue_failed');
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+  });
+
+  it('P1-2 record 全 success + Detail permanent：一次 dead、真实 code 入诊断、第二次不再 POST', async () => {
+    const harness = await setup();
+    const { queued, item, bodyItems } = await queueBatch(harness, ['detail permanent only'], 'req_detail_permanent_dead');
+    addFakeNode(harness, bodyItems[0]);
+    const post = mockRecordResponses(harness, new Map([[item.requestId, {
+      results: [success(bodyItems[0])], created: 1, duplicates: 0, failed: 0, partial: false,
+    }]]));
+    jest.spyOn(harness.client, 'detailWrite').mockImplementationOnce(async (body: any) => ({
+      ok: true, requestId: body.requestId, capabilityVersion: 1, status: 200,
+      degraded: false, warnings: [],
+      data: {
+        results: body.items.map((entry: any) => ({
+          clientItemId: entry.clientItemId, status: 'failed', domain: entry.domain,
+          detailKind: entry.detailKind, code: 'validation_failed', retryable: false,
+        })),
+        created: 0, duplicates: 0, failed: body.items.length, partial: true,
+      },
+    }) as any);
+
+    const first = await makeReplayer(harness).replayOnce();
+    expect(first).toMatchObject({ dead: 1, retried: 0, remaining: 0 });
+    expect(first.errors[0]).toMatchObject({ code: 'validation_failed', disposition: 'permanent' });
+    expect(await harness.local.outbox.getDead(item.id)).toMatchObject({
+      error: 'validation_failed',
+      detailFailures: [{ code: 'validation_failed', retryable: false }],
+      committed: { records: [expect.objectContaining({ clientItemId: bodyItems[0].clientItemId })] },
+    });
+    const stored = await harness.local.cache.get<any>(`extraction:v1:${queued.data.extraction.id}`);
+    expect(stored).toMatchObject({
+      status: 'failed', detailFailures: [{ code: 'validation_failed', retryable: false }],
+    });
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+
+    const second = await makeReplayer(harness).replayOnce();
+    expect(second).toMatchObject({ settled: 0, dead: 0, retried: 0, remaining: 0 });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(await harness.local.outbox.deadCount()).toBe(1);
+  });
+
+  it('P1-2 record success+retryable + Detail permanent：先 child 后 parent dead，child 成功仍 failed', async () => {
+    const harness = await setup();
+    const { queued, item, bodyItems } = await queueBatch(
+      harness, ['detail permanent success', 'detail permanent retry'], 'req_detail_permanent_mixed',
+    );
+    addFakeNode(harness, bodyItems[0]);
+    const childIdentity = expectedChild(item, [bodyItems[1]]);
+    const post = mockRecordResponses(harness, new Map([[item.requestId, {
+      results: [success(bodyItems[0]), failure(bodyItems[1], 'timeout', true)],
+      created: 1, duplicates: 0, failed: 1, partial: true,
+    }]]));
+    jest.spyOn(harness.client, 'detailWrite').mockImplementationOnce(async (body: any) => ({
+      ok: true, requestId: body.requestId, capabilityVersion: 1, status: 200,
+      degraded: false, warnings: [],
+      data: {
+        results: body.items.map((entry: any) => ({
+          clientItemId: entry.clientItemId, status: 'failed', domain: entry.domain,
+          detailKind: entry.detailKind, code: 'detail_association_mismatch', retryable: false,
+        })),
+        created: 0, duplicates: 0, failed: body.items.length, partial: true,
+      },
+    }) as any);
+
+    const first = await makeReplayer(harness).replayOnce();
+    expect(first).toMatchObject({ dead: 1, retried: 0, remaining: 1 });
+    expect(await harness.local.outbox.getDead(item.id)).toMatchObject({
+      error: 'detail_association_mismatch',
+      detailFailures: [{ code: 'detail_association_mismatch', retryable: false }],
+    });
+    expect(await harness.local.outbox.get(childIdentity.id)).toMatchObject({
+      body: { items: [{ clientItemId: bodyItems[1].clientItemId }] },
+    });
+    expect(post.mock.calls.filter((call) => call[2]?.idempotencyKey === item.requestId)).toHaveLength(1);
+
+    const second = await makeReplayer(harness).replayOnce();
+    expect(second).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
+    expect(post.mock.calls.filter((call) => call[2]?.idempotencyKey === item.requestId)).toHaveLength(1);
+    const stored = await harness.local.cache.get<any>(`extraction:v1:${queued.data.extraction.id}`);
+    expect(stored).toMatchObject({
+      status: 'failed', detailFailures: [{ code: 'detail_association_mismatch', retryable: false }],
+    });
+    expect(stored.records.map((record: any) => record.clientItemId)).toEqual(expect.arrayContaining([
+      bodyItems[0].clientItemId, bodyItems[1].clientItemId,
+    ]));
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+
+    const third = await makeReplayer(harness).replayOnce();
+    expect(third).toMatchObject({ settled: 0, dead: 0, retried: 0, remaining: 0 });
+    expect(post.mock.calls.filter((call) => call[2]?.idempotencyKey === item.requestId)).toHaveLength(1);
+    expect(await harness.local.outbox.deadCount()).toBe(1);
+  });
+
+  it('P1-3 同 parent dead child 使 parent 以 retry_child_dead 终止，不覆盖 child、不再 POST', async () => {
+    const harness = await setup();
+    const { queued, item, bodyItems } = await queueBatch(harness, ['dead child permanent', 'dead child retry'], 'req_retry_child_dead');
+    const childIdentity = expectedChild(item, [bodyItems[1]]);
+    await harness.local.outbox.enqueue({
+      ...childIdentity,
+      endpoint: item.endpoint,
+      body: { ...(item.body as any), requestId: childIdentity.requestId, items: [bodyItems[1]] },
+      createdAt: item.createdAt,
+      expiresAt: item.expiresAt,
+      meta: { ...item.meta, replacementOf: item.id },
+    });
+    expect(await harness.local.outbox.deadLetter(childIdentity.id, 'retention_expired')).toBe(true);
+    const post = mockRecordResponses(harness, new Map([[item.requestId, {
+      results: [failure(bodyItems[0], 'validation_failed', false), failure(bodyItems[1], 'timeout', true)],
+      created: 0, failed: 2, partial: true,
+    }]]));
+
+    const first = await makeReplayer(harness).replayOnce();
+    expect(first).toMatchObject({ dead: 1, retried: 0, remaining: 0 });
+    expect(first.errors[0]).toMatchObject({ code: 'retry_child_dead', disposition: 'permanent' });
+    expect(await harness.local.outbox.get(item.id)).toBeNull();
+    expect(await harness.local.outbox.getDead(item.id)).toMatchObject({
+      error: 'retry_child_dead',
+      lastFailure: { code: 'retry_child_dead', details: { replacementCause: 'validation_failed' } },
+    });
+    expect(await harness.local.outbox.getDead(childIdentity.id)).toMatchObject({
+      error: 'retention_expired', meta: { replacementOf: item.id },
+    });
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'failed' });
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+
+    const second = await makeReplayer(harness).replayOnce();
+    expect(second).toMatchObject({ dead: 0, retried: 0, remaining: 0 });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1-3 replacement 冲突独立计三次，不消费此前 malformed retry；无关 child 保持原样', async () => {
+    const harness = await setup();
+    const { item, bodyItems } = await queueBatch(harness, ['conflict permanent', 'conflict retry'], 'req_replacement_conflict');
+    const childIdentity = expectedChild(item, [bodyItems[1]]);
+    await harness.local.outbox.enqueue({
+      ...childIdentity,
+      endpoint: item.endpoint,
+      body: { ...(item.body as any), requestId: childIdentity.requestId, items: [bodyItems[1]] },
+      createdAt: item.createdAt,
+      expiresAt: item.expiresAt,
+      meta: { ...item.meta, extractionIds: ['ext_unrelated'], replacementOf: 'ob_unrelated_parent' },
+    });
+    await harness.local.outbox.recordAttempt(childIdentity.id, { error: 'hold', retryDelayMs: 1_000_000 });
+    let parentResponse: unknown = { results: [], created: 0, failed: 0, partial: false };
+    const post = mockRecordResponses(harness, new Map([[item.requestId, () => parentResponse]]));
+    const replayer = makeReplayer(harness);
+
+    // 两个普通 malformed retry 不得消耗 replacement-conflict 专属预算。
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await replayer.replayOnce()).toMatchObject({ dead: 0, retried: 1, remaining: 2 });
+      const active = await harness.local.outbox.get(item.id);
+      expect(active?.attempts).toBe(attempt + 1);
+      expect(active?.replacementConflictAttempts).toBeUndefined();
+      harness.advance(61_000);
+    }
+    parentResponse = {
+      results: [failure(bodyItems[0], 'validation_failed', false), failure(bodyItems[1], 'timeout', true)],
+      created: 0, failed: 2, partial: true,
+    };
+    for (let conflict = 0; conflict < 2; conflict += 1) {
+      expect(await replayer.replayOnce()).toMatchObject({ dead: 0, retried: 1, remaining: 2 });
+      expect(await harness.local.outbox.get(item.id)).toMatchObject({
+        replacementConflictAttempts: conflict + 1,
+      });
+      harness.advance(61_000);
+    }
+    expect(await replayer.replayOnce()).toMatchObject({ dead: 1, retried: 0, remaining: 1 });
+    expect(await harness.local.outbox.getDead(item.id)).toMatchObject({
+      error: 'replacement_conflict',
+      lastFailure: { code: 'replacement_conflict', retryable: false, disposition: 'permanent' },
+    });
+    expect(await harness.local.outbox.get(childIdentity.id)).toMatchObject({
+      meta: { replacementOf: 'ob_unrelated_parent' },
+      body: { items: [{ clientItemId: bodyItems[1].clientItemId }] },
+    });
+    const parentPosts = post.mock.calls.filter((call) => call[2]?.idempotencyKey === item.requestId);
+    expect(parentPosts).toHaveLength(5);
+    await replayer.replayOnce();
+    expect(post.mock.calls.filter((call) => call[2]?.idempotencyKey === item.requestId)).toHaveLength(5);
+  });
+
+  it('残留：/detail replay 的 committed 持久化 false 只能 retry，恢复后才 settled/清理', async () => {
+    const harness = await setup();
+    harness.fake.setDetailFailure({ status: 503, code: 'capability_unavailable', retryable: true });
+    const queued = await harness.service.ingest({
+      requestId: 'req_detail_commit_persistence',
+      agentId: 'opencode', threadId: 'th_detail_commit_persistence', extractor: 'host',
+      chunks: [{ role: 'user', text: 'detail commit persistence', messageId: 'm_detail_commit_persistence' }],
+      candidates: [{
+        kind: 'observation', content: { content: 'detail commit persistence' },
+        sourceMessageIds: ['m_detail_commit_persistence'],
+      }],
+    });
+    harness.fake.setDetailFailure(null);
+    const item = (await harness.local.outbox.list()).find((entry) => entry.endpoint === '/detail')!;
+    const mark = jest.spyOn(harness.local.outbox, 'markCommitted').mockResolvedValueOnce(false);
+
+    const first = await makeReplayer(harness).replayOnce();
+    expect(first).toMatchObject({ settled: 0, retried: 1, dead: 0, remaining: 1 });
+    expect(await harness.local.outbox.get(item.id)).not.toBeNull();
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'pending' });
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+    mark.mockRestore();
+    harness.advance();
+
+    const second = await makeReplayer(harness).replayOnce();
+    expect(second).toMatchObject({ settled: 1, retried: 0, remaining: 0 });
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'completed' });
+    expect(await harness.local.store.countStagingChunks()).toBe(0);
+  });
+
+  it('残留：settled record finalize 失败或 lease 失效时不得提前清 staging', async () => {
+    const harness = await setup();
+    const { queued, item, bodyItems } = await queueBatch(harness, ['settled finalize guard'], 'req_settled_finalize_guard');
+    addFakeNode(harness, bodyItems[0]);
+    mockRecordResponses(harness, new Map([[item.requestId, {
+      results: [success(bodyItems[0])], created: 1, duplicates: 0, failed: 0, partial: false,
+    }]]));
+    const cacheSet = jest.spyOn(harness.local.cache, 'set').mockRejectedValueOnce(new Error('EIO'));
+
+    const summary = await makeReplayer(harness).replayOnce();
+    expect(summary).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+    expect(await harness.local.outbox.listNeedsFinalize()).toHaveLength(1);
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'pending' });
+
+    cacheSet.mockRestore();
+    await harness.service.reconcileReplayFinalizations();
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'completed' });
+    expect(await harness.local.outbox.listNeedsFinalize()).toHaveLength(0);
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+  });
+});

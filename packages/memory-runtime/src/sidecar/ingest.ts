@@ -546,26 +546,22 @@ function retryableCapabilityError(error: unknown): boolean {
  * 只有完整、无歧义的逐项响应才能分类/拆分。任何 unknown/malformed 都返回 null，
  * 调用方必须保留原 requestId 和原批次 retry，不能用可识别的子集提前结算。
  */
-function classifyReplayedRecordResponse(
-  item: OutboxItem,
+function classifyRecordResponse(
+  items: readonly CapabilityWriteItem[],
   data: unknown,
   at: number,
 ): ReplayRecordClassification | null {
   if (!isObject(data) || !Array.isArray(data.results)) return null;
-  const body = isObject(item.body) ? item.body : {};
-  if (!Array.isArray(body.items) || body.items.length === 0
-    || data.results.length !== body.items.length) return null;
+  if (items.length === 0 || data.results.length !== items.length) return null;
   if (typeof data.failed !== 'number' || !Number.isInteger(data.failed) || data.failed < 0) return null;
 
-  const requestItems: CapabilityWriteItem[] = [];
+  const requestItems = [...items];
   const requestByClientItemId = new Map<string, CapabilityWriteItem>();
-  for (const value of body.items) {
+  for (const value of requestItems) {
     if (!isObject(value) || typeof value.clientItemId !== 'string' || value.clientItemId.length === 0
       || typeof value.domain !== 'string' || value.domain.length === 0
       || requestByClientItemId.has(value.clientItemId)) return null;
-    const requestItem = value as unknown as CapabilityWriteItem;
-    requestItems.push(requestItem);
-    requestByClientItemId.set(requestItem.clientItemId, requestItem);
+    requestByClientItemId.set(value.clientItemId, value);
   }
 
   const recordsByClientItemId = new Map<string, IngestRecordView>();
@@ -629,6 +625,17 @@ function classifyReplayedRecordResponse(
   };
 }
 
+function classifyReplayedRecordResponse(
+  item: OutboxItem,
+  data: unknown,
+  at: number,
+): ReplayRecordClassification | null {
+  const body = isObject(item.body) ? item.body : {};
+  return Array.isArray(body.items)
+    ? classifyRecordResponse(body.items as CapabilityWriteItem[], data, at)
+    : null;
+}
+
 export class IngestService {
   readonly config: SidecarConfig;
   readonly local: SidecarLocalLayer;
@@ -669,8 +676,12 @@ export class IngestService {
     // putStagingChunk 已在 ingest chain 内；只能使用 unlocked 变体避免 self-chain 死锁。
     this.local.setStagingDependencyHandler((ids) => this.expireStagingDependenciesUnlocked(ids));
     this.local.setMaintenanceDependencyHandler((ids) => this.expireStagingDependencies(ids));
-    this.local.setDeadLetterHandler((item) => this.finalizeReplayedOutbox(item, 'dead'));
-    this.local.setStagingDeadLetterHandler((item) => this.finalizeReplayedItemDirect(item, 'dead'));
+    this.local.setDeadLetterHandler(async (item) => {
+      await this.finalizeReplayedOutbox(item, 'dead');
+    });
+    this.local.setStagingDeadLetterHandler(async (item) => {
+      await this.finalizeReplayedItemDirect(item, 'dead');
+    });
   }
 
   get isDegraded(): boolean {
@@ -1399,16 +1410,18 @@ export class IngestService {
       }
     } catch (error) {
       if (committedDetails.length > 0) {
-        await this.local.outbox.markCommitted(item.id, { details: committedDetails }, {
+        const persisted = await this.local.outbox.markCommitted(item.id, { details: committedDetails }, {
           owner: item.replayLeaseOwner,
         }).catch(() => false);
+        if (!persisted) throw new Error('detail committed 持久化失败，保持原项 retry');
       }
       throw error;
     }
     if (committedDetails.length > 0) {
-      await this.local.outbox.markCommitted(item.id, { details: committedDetails }, {
+      const persisted = await this.local.outbox.markCommitted(item.id, { details: committedDetails }, {
         owner: item.replayLeaseOwner,
       }).catch(() => false);
+      if (!persisted) return false;
     }
     if (!allOk) {
       await this.finalizeReplayedOutbox(item, 'retry');
@@ -1497,10 +1510,15 @@ export class IngestService {
         extractionIds: item.meta?.extractionIds ?? [],
         touchLease: () => this.renewReplayLease(item).then(() => undefined),
       });
-      if (detailOutcome.ids.length > 0) {
+      if (detailOutcome.ids.length > 0 || detailOutcome.failures.length > 0) {
         const committed = await this.local.outbox.markCommitted(item.id, {
-          details: detailOutcome.ids.map((id) => ({ id, status: 'created', kind: 'detail_record' })),
-        }, { owner: item.replayLeaseOwner }).catch(() => false);
+          ...(detailOutcome.ids.length > 0
+            ? { details: detailOutcome.ids.map((id) => ({ id, status: 'created', kind: 'detail_record' })) }
+            : {}),
+        }, {
+          owner: item.replayLeaseOwner,
+          detailFailures: detailOutcome.failures,
+        }).catch(() => false);
         if (!committed) return false;
       }
     }
@@ -1510,7 +1528,16 @@ export class IngestService {
       return false;
     }
 
-    if (permanentFailures.length > 0 && classified.failure) {
+    const permanentDetail = detailOutcome.failures.find((failure) => !failure.retryable);
+    const permanentFailure = classified.failure ?? (permanentDetail ? {
+      code: permanentDetail.code,
+      message: 'Detail 写入永久失败',
+      at: this.now(),
+      retryable: false,
+      disposition: 'permanent',
+      stage: 'settle',
+    } satisfies OutboxFailureView : null);
+    if ((permanentFailures.length > 0 || permanentDetail) && permanentFailure) {
       if (retryableItems.length > 0) {
         const retryRequestId = this.writeRequestId(agentId, retryableItems);
         const replacement = await this.local.outbox.replaceWithRetryChild(item.id, {
@@ -1531,22 +1558,25 @@ export class IngestService {
         }, {
           owner: item.replayLeaseOwner,
           now: this.now(),
-          error: classified.failure.code,
-          failure: classified.failure,
+          error: permanentFailure.code,
+          failure: permanentFailure,
         });
         if (replacement.outcome !== 'dead') return false;
+        return { outcome: 'dead', failure: replacement.failure ?? permanentFailure };
       }
-      return { outcome: 'dead', failure: classified.failure };
+      return { outcome: 'dead', failure: permanentFailure };
     }
 
     // 纯 retryable / detail unknown 都保留原 requestId 和原批；只有无失败时才 settled。
     const settled = retryableItems.length === 0
       && detailOutcome.queued === 0 && detailOutcome.failed === 0;
     if (settled) {
-      await this.finalizeReplayedOutbox(item, 'settled');
-      await this.clearStagingAfterReplay(stagingChunkIds, item.id, {
-        excludeExtractionIds: item.meta?.extractionIds ?? [],
-      }).catch(() => 0);
+      const finalized = await this.finalizeReplayedOutbox(item, 'settled');
+      if (await this.canClearSettledReplay(item, finalized)) {
+        await this.clearStagingAfterReplay(stagingChunkIds, item.id, {
+          excludeExtractionIds: item.meta?.extractionIds ?? [],
+        }).catch(() => 0);
+      }
     } else {
       await this.finalizeReplayedOutbox(item, 'retry');
     }
@@ -2062,26 +2092,35 @@ export class IngestService {
     });
   }
 
+  /** settled 清理前再次确认同一活动项/owner/lease，旧 attempt 或收口失败不得删除证据。 */
+  private async canClearSettledReplay(item: OutboxItem, finalized: boolean): Promise<boolean> {
+    if (!finalized) return false;
+    const active = await this.local.outbox.get(item.id);
+    if (!active || active.replayLeaseOwner !== item.replayLeaseOwner) return false;
+    if (item.replayLeaseOwner === undefined) return true;
+    return typeof active.replayLeaseUntil === 'number' && active.replayLeaseUntil > this.now();
+  }
+
   /** 重放结果收口入口：与 completeExtraction 共享 chain，避免 pending/completed 读改写竞态。 */
   async finalizeReplayedOutbox(
     item: OutboxItem,
     outcome: OutboxReplayCompletion = 'settled',
-  ): Promise<void> {
-    await this.chain(() => this.finalizeReplayedItem(item, outcome));
+  ): Promise<boolean> {
+    return this.chain(() => this.finalizeReplayedItem(item, outcome));
   }
 
   /** 已在 ingest chain 内（如 putStagingChunk 依赖淘汰）时直接收口，不能再进入 chain。 */
   private finalizeReplayedItemDirect(
     item: OutboxItem,
     outcome: OutboxReplayCompletion,
-  ): Promise<void> {
+  ): Promise<boolean> {
     return this.finalizeReplayedItem(item, outcome);
   }
 
   private async finalizeReplayedItem(
     item: OutboxItem,
     outcome: OutboxReplayCompletion,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const generation = this.stopGeneration;
     if (this.stopped || (this.lifecycle && !this.lifecycle.acceptsWork())) {
       const marker = await this.local.outbox.markNeedsFinalize(item.id, true, {
@@ -2099,7 +2138,7 @@ export class IngestService {
         );
       }
       await this.refreshFinalizeState();
-      return;
+      return false;
     }
     let cleanupFailed = false;
     try {
@@ -2112,6 +2151,7 @@ export class IngestService {
         throw new Error('finalize_marker_cleanup_failed');
       }
       await this.refreshFinalizeState();
+      return true;
     } catch {
       const marker = await this.local.outbox.markNeedsFinalize(item.id, true, {
         outcome,
@@ -2132,6 +2172,7 @@ export class IngestService {
             : 'extraction 收口失败，等待重试',
       );
       await this.refreshFinalizeState();
+      return false;
     }
   }
 
@@ -2273,7 +2314,9 @@ export class IngestService {
         const hasDead = deadDeps.length > 0 || outcome === 'dead';
         const hasActive = outcome === 'retry' || otherActive.length > 0;
 
-        const permanentDetailFailure = hasPermanentDetailFailure(stored);
+        const permanentDetailFailure = hasPermanentDetailFailure(stored)
+          || [...sources.values()].some((source) =>
+            source.detailFailures?.some((failure) => failure.retryable === false));
         const permanentRecordFailure = (stored.permanentFailures?.length ?? 0) > 0;
         let status: StoredExtraction['status'];
         if (stored.status === 'completed') status = 'completed';
@@ -2285,8 +2328,15 @@ export class IngestService {
         const records = new Map<string, IngestRecordView>();
         for (const record of stored.records) records.set(record.id, { ...record });
         const detailIds = new Set(stored.detailIds);
+        const detailFailures = new Map<string, { code: string; retryable: boolean }>();
+        for (const failure of stored.detailFailures ?? []) {
+          detailFailures.set(`${failure.code}\u0000${failure.retryable}`, { ...failure });
+        }
         const warnings = new Set(stored.warnings);
         for (const source of sources.values()) {
+          for (const failure of source.detailFailures ?? []) {
+            detailFailures.set(`${failure.code}\u0000${failure.retryable}`, { ...failure });
+          }
           for (const record of source.committed?.records ?? []) {
             if (typeof record.id !== 'string' || record.id.length === 0) continue;
             const previous = records.get(record.id);
@@ -2341,6 +2391,7 @@ export class IngestService {
           records: [...records.values()],
           detailIds: [...detailIds],
           warnings: [...warnings],
+          ...(detailFailures.size > 0 ? { detailFailures: [...detailFailures.values()] } : {}),
           ...(permanentFailures.size > 0
             ? { permanentFailures: [...permanentFailures.values()] }
             : {}),
@@ -2715,9 +2766,9 @@ export class IngestService {
               // created/duplicate 都使用权威回读更新 cache；duplicate 的 recordIds 已合并。
               await this.cacheDetail(id, result, batch, authoritative);
             } catch (error) {
-              outcome.unknown = true;
               const code = error instanceof CapabilityClientError ? error.code : 'detail_confirmation_failed';
               const retryable = retryableCapabilityError(error);
+              if (retryable) outcome.unknown = true;
               appendWarnings(outcome.warnings, [`detail_write_failed:${code}`]);
               outcome.failures.push({ code, retryable });
               if (retryable) failedItems.push(item);
@@ -2757,7 +2808,6 @@ export class IngestService {
           );
         }
       } catch (error) {
-        outcome.unknown = true;
         const code = error instanceof CapabilityClientError ? error.code : 'internal';
         if ((error instanceof CapabilityClientError
             && (error.code === 'capability_disabled' || error.code === 'mode_mismatch'))
@@ -2770,6 +2820,7 @@ export class IngestService {
           );
         }
         const retryable = retryableCapabilityError(error) || code === 'detail_quota_exceeded';
+        if (retryable) outcome.unknown = true;
         appendWarnings(outcome.warnings, [`detail_write_failed:${code}`]);
         outcome.failures.push({ code, retryable });
         if (retryable) {
@@ -2926,6 +2977,7 @@ export class IngestService {
       };
     }
 
+    let data: Record<string, unknown>;
     try {
       this.lifecycle?.assertAccepting('ingest.write.request');
       const response = await this.client.write<Record<string, unknown>>(
@@ -2933,83 +2985,7 @@ export class IngestService {
         { idempotencyKey: requestId },
       );
       this.assertLifecycleAfterSuccess('ingest.write');
-      const data = isObject(response.data) ? response.data : {};
-      const results = Array.isArray(data.results) ? data.results : [];
-      const records: IngestRecordView[] = [];
-      const failedRetryable: CapabilityWriteItem[] = [];
-      const permanentFailureDetails: PermanentFailure[] = [];
-      let permanentFailures = 0;
-      const resultByClientItemId = new Map<string, Record<string, unknown>>();
-      for (const result of results) {
-        if (!isObject(result) || typeof result.clientItemId !== 'string') continue;
-        resultByClientItemId.set(result.clientItemId, result);
-      }
-      for (const item of items) {
-        const result = resultByClientItemId.get(item.clientItemId);
-        if (!result) {
-          failedRetryable.push(item);
-          warnings.push('candidate_write_result_missing');
-          continue;
-        }
-        const status = typeof result.status === 'string' ? result.status : 'failed';
-        const kind = typeof result.kind === 'string' ? result.kind : 'observation';
-        const domain = typeof result.domain === 'string' ? result.domain : '';
-        if ((status === 'created' || status === 'duplicate')
-          && typeof result.id === 'string' && result.id.length > 0) {
-          records.push({
-            id: result.id,
-            clientItemId: item.clientItemId,
-            ...(typeof result.type === 'string' ? { type: result.type } : {}),
-            kind,
-            domain,
-            status,
-            ...(status === 'duplicate' ? { duplicate: true } : {}),
-            ...(Array.isArray(result.superseded)
-              ? { superseded: result.superseded.filter((id: unknown) => typeof id === 'string') }
-              : {}),
-          });
-          continue;
-        }
-        const code = typeof result.code === 'string' ? result.code : 'candidate_write_failed';
-        warnings.push(`candidate_write_failed:${code}`);
-        if (result.retryable === true || (status !== 'failed' && status !== 'rejected')) {
-          failedRetryable.push(item);
-        } else {
-          permanentFailures += 1;
-          permanentFailureDetails.push({ code, retryable: false });
-        }
-      }
-
-      const declaredFailed = typeof data.failed === 'number' && data.failed > 0 ? data.failed : 0;
-      if (declaredFailed > 0 && failedRetryable.length === 0 && permanentFailures === 0) {
-        permanentFailures = declaredFailed;
-        permanentFailureDetails.push(...Array.from({ length: declaredFailed }, () => ({
-          code: 'candidate_write_result_inconsistent', retryable: false as const,
-        })));
-        warnings.push('candidate_write_result_inconsistent');
-      }
-      const queued = failedRetryable.length > 0;
-      if (queued) {
-        const retryRequestId = this.writeRequestId(context.agentId, failedRetryable);
-        await this.enqueueWriteSafe(retryRequestId, actor, failedRetryable, context);
-        warnings.push('queued_outbox');
-        this.noteQueued({ code: 'capability_unavailable', message: '部分候选已进入 outbox' });
-      }
-      if (permanentFailures > 0) {
-        this.noteFailed({ code: 'candidate_write_failed', message: '部分候选永久失败' });
-      }
-      if (records.length > 0 && (queued || permanentFailures > 0)) warnings.push('partial_settlement');
-      this.noteSettled(records.length);
-      if (!queued && permanentFailures === 0) await this.markHealthyIfOutboxEmpty();
-      return {
-        records,
-        queued,
-        failed: permanentFailures,
-        permanentFailures: permanentFailureDetails,
-        degraded: queued || permanentFailures > 0 || this.degraded,
-        warnings,
-        status: permanentFailures > 0 ? 'failed' : queued ? 'pending' : records.length > 0 ? 'completed' : 'failed',
-      };
+      data = isObject(response.data) ? response.data : {};
     } catch (error) {
       if (this.lifecycle && !this.lifecycle.acceptsWork()) {
         throw new SidecarSettlementError(
@@ -3053,6 +3029,73 @@ export class IngestService {
         status: 'failed',
       };
     }
+
+    const classified = classifyRecordResponse(items, data, this.now());
+    if (!classified) {
+      // 初次与 replay 共用同一严格边界：畸形响应不得披露 records/permanent 或拆子批。
+      await this.enqueueWriteSafe(requestId, actor, items, context);
+      this.noteQueued({ code: 'candidate_write_result_malformed', message: '写入响应不完整，原批次已进入 outbox' });
+      return {
+        records: [],
+        queued: true,
+        failed: 0,
+        permanentFailures: [],
+        degraded: true,
+        warnings: [...warnings, 'candidate_write_result_malformed', 'queued_outbox'],
+        status: 'pending',
+      };
+    }
+
+    const { records, retryableItems, permanentFailures } = classified;
+    for (const failure of permanentFailures) {
+      appendWarnings(warnings, [`candidate_write_failed:${failure.code}`]);
+    }
+    const queued = retryableItems.length > 0;
+    if (records.length > 0 && (queued || permanentFailures.length > 0)) warnings.push('partial_settlement');
+    if (permanentFailures.length > 0) {
+      this.noteFailed({ code: permanentFailures[0]!.code, message: '部分候选永久失败' });
+    }
+    this.noteSettled(records.length);
+    if (queued) {
+      const retryRequestId = this.writeRequestId(context.agentId, retryableItems);
+      try {
+        await this.enqueueWriteSafe(retryRequestId, actor, retryableItems, context);
+      } catch (error) {
+        // 入队错误不再落入 capability catch 重排全批；已知 permanent/records 先留审计证据。
+        this.noteSettlementError(error);
+        if (permanentFailures.length > 0 && context.extractionId) {
+          await this.saveExtraction({
+            id: context.extractionId,
+            status: 'failed',
+            extractor: context.extractor,
+            ...(context.model ? { model: context.model } : {}),
+            records,
+            detailIds: [],
+            warnings: [...warnings, 'retry_child_enqueue_failed'],
+            permanentFailures,
+            degraded: true,
+            agentId: context.agentId,
+            ...(context.agentName ? { agentName: context.agentName } : {}),
+            ...(context.threadId ? { threadId: context.threadId } : {}),
+            stagingChunkIds: context.stagingChunkIds,
+            messageIds: context.messageIds,
+          }).catch(() => undefined);
+        }
+        throw error;
+      }
+      warnings.push('queued_outbox');
+      this.noteQueued({ code: 'capability_unavailable', message: '部分候选已进入 outbox' });
+    }
+    if (!queued && permanentFailures.length === 0) await this.markHealthyIfOutboxEmpty();
+    return {
+      records,
+      queued,
+      failed: permanentFailures.length,
+      permanentFailures,
+      degraded: queued || permanentFailures.length > 0 || this.degraded,
+      warnings,
+      status: permanentFailures.length > 0 ? 'failed' : queued ? 'pending' : records.length > 0 ? 'completed' : 'failed',
+    };
   }
 
   private writeRequestId(agentId: string, items: CapabilityWriteItem[]): string {

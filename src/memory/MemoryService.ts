@@ -146,6 +146,22 @@ export interface WriteRecordsOptions {
   tolerateVectorIndexFailure?: boolean;
 }
 
+/** capability 写前 canonical entity lookup 的固定单域输入。 */
+export interface CanonicalEntityLookup {
+  keys: readonly string[];
+  namespace: string;
+}
+
+/**
+ * 写前实体解析与查询期 filter 展开刻意分离：这里绝不把无命中/歧义折叠成 literal。
+ * `unavailable` 表示 eligible entity 读取失败，调用方必须按可重试失败处理，不能创建。
+ */
+export type CanonicalEntityResolution =
+  | { status: 'none' }
+  | { status: 'unique'; entity: Node }
+  | { status: 'ambiguous'; entityIds: string[]; ambiguousKeys: string[] }
+  | { status: 'unavailable' };
+
 /** 统一写入结果；`node` 供 capability 构造响应，`type` 是实际节点类型。 */
 export interface StoredStructuredMemory {
   id: string;
@@ -442,6 +458,53 @@ export class MemoryService {
       stored.push(await this.writeRecord(record, options));
     }
     return stored;
+  }
+
+  /**
+   * @internal capability `/write` 的 canonical entity 写前解析；不是公共 memory_write 行为。
+   *
+   * eligible 集合固定为单一 namespace 内未删除、非内部、未归档的 entity。每个 incoming
+   * key 都独立求实体集合，再取 ID 并集；任一 key 多命中或并集多 ID 都是 ambiguous。
+   * 本方法只读，不做 filter literal 折叠、创建、MERGE、事件、边或索引写入。
+   */
+  async resolveCanonicalEntityForWrite(
+    input: CanonicalEntityLookup,
+  ): Promise<CanonicalEntityResolution> {
+    const keys = [...new Set(input.keys.map(normalizeEntityKey).filter((key) => key.length > 0))];
+    if (keys.length === 0) return { status: 'none' };
+
+    try {
+      const entities = await this.memory.listByType('entity', { namespace: input.namespace });
+      const entitiesByKey = new Map<string, Map<string, Node>>();
+      for (const entity of entities) {
+        for (const key of entityAliasKeys(entity)) {
+          let matches = entitiesByKey.get(key);
+          if (!matches) {
+            matches = new Map<string, Node>();
+            entitiesByKey.set(key, matches);
+          }
+          matches.set(entity.id, entity);
+        }
+      }
+
+      const matchedById = new Map<string, Node>();
+      const ambiguousKeys: string[] = [];
+      for (const key of keys) {
+        const matches = entitiesByKey.get(key);
+        if (!matches) continue;
+        if (matches.size > 1) ambiguousKeys.push(key);
+        for (const [id, entity] of matches) matchedById.set(id, entity);
+      }
+      const entityIds = [...matchedById.keys()].sort();
+      if (ambiguousKeys.length > 0 || entityIds.length > 1) {
+        return { status: 'ambiguous', entityIds, ambiguousKeys };
+      }
+      if (entityIds.length === 0) return { status: 'none' };
+      const entity = matchedById.get(entityIds[0]!);
+      return entity ? { status: 'unique', entity } : { status: 'unavailable' };
+    } catch {
+      return { status: 'unavailable' };
+    }
   }
 
   /** 结构化抽取结果落图（provider 薄壳的使用路径；复用 writeRecords） */

@@ -25,7 +25,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { domainOfNamespace, semanticKindOf } from '@mebular/core';
+import { domainOfNamespace, normalizeEntityKey, semanticKindOf } from '@mebular/core';
 import {
   DEFAULT_DETAIL_QUOTA_LIMITS,
   DETAIL_DELETE_REASONS,
@@ -793,6 +793,20 @@ function contentHashFor(kind, content, validFrom) {
   }))}`;
 }
 
+/** incoming canonical key 只取 name + properties.aliases/alias/entityKey，不改写原始 content。 */
+function canonicalEntityKeys(content) {
+  const properties = isObject(content?.properties) ? content.properties : {};
+  const raw = [content?.name, properties.aliases, properties.alias, properties.entityKey];
+  const keys = [];
+  for (const value of raw) {
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      const key = normalizeEntityKey(entry);
+      if (key.length > 0 && !keys.includes(key)) keys.push(key);
+    }
+  }
+  return keys;
+}
+
 function dedupeKey(prefix, domain, value) {
   return `${prefix}\u0000${domain}\u0000${value}`;
 }
@@ -812,6 +826,14 @@ async function buildDedupeIndex(app) {
     }
   }
   return index;
+}
+
+/** 只维护当前请求内的 exact 映射；canonical NOOP 不得把新 client/hash 持久绑定到 survivor。 */
+function rememberRequestDedupe(dedupe, item, node) {
+  if (item.clientItemId !== undefined) {
+    dedupe.client.set(dedupeKey('client', item.domain, item.clientItemId), node);
+  }
+  dedupe.hash.set(dedupeKey('hash', item.domain, item.contentHash), node);
 }
 
 function recordWriteResult(status, node, item, owner, superseded = []) {
@@ -1981,6 +2003,9 @@ export function createMemoryCapabilityHandler({
   let draining = false;
   let closePromise = null;
   const hostId = hostIdForHome(home);
+  // P1a-3a 尚无跨请求 lookup+create 并发串行化，也没有 P1a-3b replay/queue 收口。
+  // 因此 canonical 只在内部显式实验开关下运行，sidecar 默认路径始终保持旧行为。
+  const canonicalEntityResolutionEnabled = env?.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION === '1';
 
   function finishActiveRequest() {
     activeRequests = Math.max(0, activeRequests - 1);
@@ -2815,6 +2840,64 @@ export function createMemoryCapabilityHandler({
       };
     }
 
+    /** exact miss 后才调用；返回唯一 survivor，none 返回 null，其余状态均 fail-closed。 */
+    async function canonicalEntityDuplicate(item, generation) {
+      assertRequestGeneration(generation, 'write.entity_resolution');
+      const keys = canonicalEntityKeys(item.content);
+      if (keys.length === 0) {
+        throw new CapabilityError(422, 'entity_key_empty', 'entity 没有可用的规范化 name/alias/entityKey', {
+          index: item.index,
+          domain: item.domain,
+        }, false);
+      }
+
+      let resolution;
+      try {
+        const currentService = service();
+        if (typeof currentService.resolveCanonicalEntityForWrite !== 'function') {
+          throw new Error('canonical entity resolver unavailable');
+        }
+        resolution = await currentService.resolveCanonicalEntityForWrite({
+          keys,
+          namespace: item.domain,
+        });
+      } catch {
+        // service 获取、方法缺失与底层读取失败都不得退化成创建。
+        throw new CapabilityError(503, 'entity_resolution_unavailable', '实体解析服务或读取不可用', {
+          index: item.index,
+          domain: item.domain,
+        }, true);
+      }
+      if (resolution?.status === 'none') return null;
+      if (resolution?.status === 'ambiguous') {
+        throw new CapabilityError(409, 'entity_ambiguous', '实体键命中多个实体，未创建或合并', {
+          index: item.index,
+          domain: item.domain,
+          entityIds: Array.isArray(resolution.entityIds) ? [...resolution.entityIds] : [],
+          ambiguousKeys: Array.isArray(resolution.ambiguousKeys) ? [...resolution.ambiguousKeys] : [],
+        }, false);
+      }
+      if (resolution?.status !== 'unique' || !resolution.entity?.id) {
+        throw new CapabilityError(503, 'entity_resolution_unavailable', '实体解析结果不可用', {
+          index: item.index,
+          domain: item.domain,
+        }, true);
+      }
+
+      const survivor = resolution.entity;
+      const survivorContent = isObject(survivor.content) ? survivor.content : {};
+      if (survivorContent.entityType !== item.content.entityType) {
+        throw new CapabilityError(409, 'entity_type_conflict', '唯一实体的 entityType 与写入冲突', {
+          index: item.index,
+          domain: item.domain,
+          id: survivor.id,
+          expected: item.content.entityType,
+          actual: typeof survivorContent.entityType === 'string' ? survivorContent.entityType : null,
+        }, false);
+      }
+      return survivor;
+    }
+
     async function performWriteItem(appValue, item, generation) {
       assertRequestGeneration(generation, 'write');
       if (!appValue?.graph?.getNode) {
@@ -2935,6 +3018,16 @@ export function createMemoryCapabilityHandler({
           continue;
         }
         try {
+          if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
+            const survivor = await canonicalEntityDuplicate(item, generation);
+            if (survivor) {
+              // 纯 NOOP：不改 survivor 的 content/metadata/hash/vector，不写 event/edge。
+              duplicates += 1;
+              results.push(recordWriteResult('duplicate', survivor, item, item.owner));
+              rememberRequestDedupe(dedupe, item, survivor);
+              continue;
+            }
+          }
           const written = await performWriteItem(appValue, item, generation);
           warnings.push(...written.warnings);
           const node = written.node;
@@ -2948,10 +3041,7 @@ export function createMemoryCapabilityHandler({
           }
           created += 1;
           results.push(recordWriteResult('created', node, item, item.owner, replaced.superseded));
-          if (item.clientItemId !== undefined) {
-            dedupe.client.set(dedupeKey('client', item.domain, item.clientItemId), node);
-          }
-          dedupe.hash.set(dedupeKey('hash', item.domain, item.contentHash), node);
+          rememberRequestDedupe(dedupe, item, node);
         } catch (error) {
           if (isLifecycleError(error)) throw error;
           failed += 1;

@@ -21,7 +21,7 @@ OpenChamber 与 OpenCode 共用 OpenCode 的全局 Skill 目录；两者只算�
 
 在一台**已有 App runtime、未安装 Skill** 的干净机器（或临时 HOME）上：
 
-1. 安装/启动包含本次变更的 0.3.7 App。
+1. 安装/启动包含本次变更的 0.3.9 App。
 2. 确认 App/守护运行；打开 OpenChamber/OpenCode 的新会话。
 3. 检查 Skill 目录存在：
    ```bash

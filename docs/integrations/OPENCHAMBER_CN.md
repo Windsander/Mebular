@@ -2,9 +2,10 @@
 
 [English](OPENCHAMBER.md) · [返回文档索引](../README.md) · [Memory Runtime 指南](../guides/MEMORY_RUNTIME_CN.md)
 
-> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
-> `latest`），包含记忆介入策略的完整实现。真实 host plan 证据覆盖 OpenCode/OpenChamber
-> adapter 路径；OpenChamber Desktop 仍 blocked，发布后矩阵为 7/20，不是 20/20。
+> **版本状态：** **0.3.9** 是最新已发布版本（tag `v0.3.9`、GitHub Release 与 npm
+> `latest`）。它是检索/记忆物料补丁；完整的记忆介入策略在 0.3.7 发布。真实 host plan
+> 证据覆盖 OpenCode/OpenChamber adapter 路径；OpenChamber Desktop 仍 blocked，发布后
+> 矩阵为 7/20，不是 20/20。
 
 OpenChamber 是基于 OpenCode 的桌面宿主。Mebular 通过两层接入：
 
@@ -95,13 +96,13 @@ OpenCode V2 服务端插件。它只走 HTTP：不 import `@mebular/core`，不�
   MCP 不会自动下载它。自动启动属于 HTTP MCP daemon（`mebular serve`），stdio
   `mebular mcp` 不会启动 sidecar。
 
-`@mebular/opencode-plugin` 是**独立 npm 包**，不随 `@mebular/core` 安装。发布后先从 npm
-安装，再把包名（或本地 checkout 路径）加入 OpenCode global 的
+`@mebular/opencode-plugin` 是**独立 npm 包**，不随 `@mebular/core` 安装。从 npm 安装已
+发布版本，再把包名（或本地 checkout 路径）加入 OpenCode global 的
 `~/.config/opencode/opencode.json`（不要写 OpenChamber 的 `opencode.managed.json`）：
 
 ```bash
-npm install @mebular/opencode-plugin
-# 或全局安装：npm install -g @mebular/opencode-plugin
+npm install @mebular/opencode-plugin@0.3.9
+# 或全局安装：npm install -g @mebular/opencode-plugin@0.3.9
 ```
 
 ```jsonc

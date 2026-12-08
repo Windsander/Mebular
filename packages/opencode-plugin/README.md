@@ -1,6 +1,6 @@
 # @mebular/opencode-plugin
 
-> **版本状态：** **0.3.7** 是最新已发布版本（tag `v0.3.7`、GitHub Release 与 npm
+> **版本状态：** **0.3.9** 是最新已发布版本（tag `v0.3.9`、GitHub Release 与 npm
 > `latest`）。真实 OpenCode host plan 两轮证据已通过；Desktop 仍 blocked。
 
 Mebular Memory Runtime 的 OpenCode V2 服务端插件（OpenChamber 使用），**自动跟随 sidecar discovery 模式**；没有逐宿主 `enabled` / `capture` 开关。
@@ -23,16 +23,16 @@ Mebular Memory Runtime 的 OpenCode V2 服务端插件（OpenChamber 使用）�
 - `ctx.session.hook("context")` 可用；低于 2.2.0 或缺失时插件禁用并给出状态。
 - `ctx.session.generate` 缺失时插件仍可召回/采集，但当前模型抽取标记为不可用，
   不做任何伪造调用。
-- Memory Runtime HTTP 服务可用（Mebular 0.3.7）。
+- Memory Runtime HTTP 服务可用（Mebular 0.3.9）。
 
 ## 安装
 
 `@mebular/opencode-plugin` 是**独立 npm 包**，不随 `@mebular/core` 安装，也不依赖
-Mebular 的其他包。发布后从 npm 安装：
+Mebular 的其他包。从 npm 安装已发布版本：
 
 ```bash
-npm install @mebular/opencode-plugin
-# 或全局安装：npm install -g @mebular/opencode-plugin
+npm install @mebular/opencode-plugin@0.3.9
+# 或全局安装：npm install -g @mebular/opencode-plugin@0.3.9
 ```
 
 然后把包加入 OpenCode global `~/.config/opencode/opencode.json` 的 `plugins` 数组

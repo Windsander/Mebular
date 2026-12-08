@@ -11,7 +11,7 @@ main [`README.md`](../README.md); this index only describes document structure.
 
 - [README](../README.md) · [中文 README](../README_CN.md)
 - [Quickstart](getting-started/QUICKSTART.md) · [快速上手](getting-started/QUICKSTART_CN.md)
-- [Memory Runtime guide (0.3.7)](guides/MEMORY_RUNTIME.md) · [Memory Runtime 用户指南（0.3.7）](guides/MEMORY_RUNTIME_CN.md)
+- [Memory Runtime guide (0.3.x)](guides/MEMORY_RUNTIME.md) · [Memory Runtime 用户指南（0.3.x）](guides/MEMORY_RUNTIME_CN.md)
 - [Roadmap](../ROADMAP.md) · [路线图](../ROADMAP_CN.md) — public themes, current focus and exploration
 - [Contributing & quality gates](../CONTRIBUTING.md)
 - [Security policy](../SECURITY.md)

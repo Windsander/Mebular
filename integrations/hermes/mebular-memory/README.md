@@ -28,14 +28,14 @@ Hermes 侧 `MemoryProvider` 插件，把 Hermes 的每轮对话接到独立的 M
 
 前置：Mebular 0.3 Memory Runtime sidecar 已运行（桌面 App / MCP daemon 的沉浸式模式或 `mebular-memory-runtime serve`），本机存在 `~/.mebular/memory-runtime.json`（或 `MEBULAR_MEMORY_RUNTIME_HOME` 指向的 home），且 `/memory-runtime/v1/context` / `/ingest` / `/checkpoints` 可用。
 
-### 一键安装（Release 资产，发布后）
+### 一键安装（Release 资产）
 
-0.3.2 发布后，GitHub Release 提供 `mebular-hermes-plugins-<version>.tar.gz`。它同时包含 provider 和可选 companion：
+从 0.3.2 起，GitHub Release 提供 `mebular-hermes-plugins-<version>.tar.gz`；当前版本为 0.3.9。它同时包含 provider 和可选 companion：
 
 ```bash
-gh release download v0.3.2 -p 'mebular-hermes-plugins-*.tar.gz'
+gh release download v0.3.9 -p 'mebular-hermes-plugins-*.tar.gz'
 mkdir -p mebular-hermes-plugins
-tar -xzf mebular-hermes-plugins-0.3.2.tar.gz -C mebular-hermes-plugins
+tar -xzf mebular-hermes-plugins-0.3.9.tar.gz -C mebular-hermes-plugins
 cd mebular-hermes-plugins
 
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}" ./install.sh

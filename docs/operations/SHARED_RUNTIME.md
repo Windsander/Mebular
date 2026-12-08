@@ -63,10 +63,10 @@ Plugin 的可选配置（`cordis.patch.yml`）：
 
 ```bash
 # 固定版本（CLI/App 默认取 core APP_VERSION；Plugin 面板取插件 package version）
-mebular runtime install --version 0.3.7 --json
+mebular runtime install --version 0.3.9 --json
 
 # 同版本损坏/需要覆盖时
-mebular runtime reinstall --version 0.3.7 --json
+mebular runtime reinstall --version 0.3.9 --json
 ```
 
 Plugin 面板触发的安装使用**插件自身 `package.json` 的 `version`**（运行时读取，发布 bump 无需改

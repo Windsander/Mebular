@@ -7,7 +7,7 @@
 //  4) detail recordIds 在 supersede/retire 后仍可回溯；
 //  5) 乱序同步不覆盖已落库的 supersede 状态。
 
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -423,6 +423,70 @@ describe('P1b-1 写生命周期', () => {
     await app.shutdown();
   });
 
+  it('archive vs supersede：锁内合并 metadata，archivedAt 与 lifecycle/validTo 都不丢', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [fact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'archive-race', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    const [replacement] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'archive-race', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+
+    const [archived, superseded] = await Promise.all([
+      service.archive([fact!.id], true),
+      service.supersedeRecords([fact!.id], { validTo: now, supersededBy: replacement!.id, now }),
+    ]);
+    expect([...archived.archived, ...archived.skipped]).toContain(fact!.id);
+    expect(superseded.superseded).toEqual([fact!.id]);
+    const node = await app.graph.getNode(fact!.id);
+    expect(typeof node?.metadata?.archivedAt).toBe('number');
+    expect(node?.metadata?.lifecycleState).toBe('superseded');
+    expect(node?.metadata?.supersededBy).toBe(replacement!.id);
+    expect(node?.validTo).toBe(now);
+
+    await app.shutdown();
+  });
+
+  it('archive vs retire：锁内合并 metadata，终态 retired 且归档标志保留', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [fact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'archive-retire', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+
+    const [archived, retired] = await Promise.all([
+      service.archive([fact!.id], true),
+      service.retireRecords([fact!.id], { now }),
+    ]);
+    expect([...archived.archived, ...archived.skipped]).toContain(fact!.id);
+    expect(retired.retired).toEqual([fact!.id]);
+    const node = await app.graph.getNode(fact!.id);
+    expect(typeof node?.metadata?.archivedAt).toBe('number');
+    expect(node?.metadata?.lifecycleState).toBe('retired');
+    expect(node?.validTo).toBe(now);
+
+    await app.shutdown();
+  });
+
+  it('archive vs delete：删除最终优先，归档不能复活墓碑', async () => {
+    const { app, service } = await makeService();
+    const marker = `archive-delete-${Date.now()}`;
+    const [fact] = await service.write([{ type: 'fact', content: marker }]);
+    const [archived, deleted] = await Promise.all([
+      service.archive([fact!.id], true),
+      service.delete([fact!.id]),
+    ]);
+    expect(deleted.deleted).toEqual([fact!.id]);
+    expect([...archived.archived, ...archived.skipped]).toContain(fact!.id);
+    const node = await app.graph.getNode(fact!.id);
+    expect(typeof node?.deletedAt).toBe('number');
+    expect((await service.query({ query: marker, includeArchived: true })).memories
+      .map((memory) => memory.id)).not.toContain(fact!.id);
+
+    await app.shutdown();
+  });
+
   it('并发 supersede vs delete：删除最终优先，validity 更新不能复活墓碑', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
@@ -506,6 +570,247 @@ describe('P1b-1 写生命周期', () => {
       tags: ['allowed-tag'],
     });
     expect(updated?.node.metadata?.note).toBe('allowed');
+
+    await app.shutdown();
+  });
+
+  it('cache：A/B 两个 namespace 并发首次写互不覆盖；同内容后续稳定 NOOP', async () => {
+    const { app, service } = await makeService();
+    const markerA = `cache-a-${Date.now()}`;
+    const markerB = `cache-b-${Date.now()}`;
+    const recordA = {
+      kind: 'fact' as const,
+      namespace: 'agent:cache-a',
+      content: { subject: 'cache', predicate: 'value', object: markerA },
+    };
+    const recordB = {
+      kind: 'fact' as const,
+      namespace: 'agent:cache-b',
+      content: { subject: 'cache', predicate: 'value', object: markerB },
+    };
+    const [firstA, firstB] = await Promise.all([
+      service.writeRecords([recordA]),
+      service.writeRecords([recordB]),
+    ]);
+    expect(firstA[0]!.status).toBe('created');
+    expect(firstB[0]!.status).toBe('created');
+
+    const [secondA, secondB] = await Promise.all([
+      service.writeRecords([recordA]),
+      service.writeRecords([recordB]),
+    ]);
+    expect(secondA[0]).toMatchObject({ status: 'duplicate', id: firstA[0]!.id });
+    expect(secondB[0]).toMatchObject({ status: 'duplicate', id: firstB[0]!.id });
+
+    await app.shutdown();
+  });
+
+  it('cache：build 期间 invalidate 不安装旧快照，下一写重新扫描', async () => {
+    const { app, service } = await makeService();
+    const namespace = 'agent:cache-epoch';
+    const record = {
+      kind: 'fact' as const,
+      namespace,
+      content: { subject: 'cache', predicate: 'value', object: `epoch-${Date.now()}` },
+    };
+    const original = app.storage.listNodes.bind(app.storage);
+    let scans = 0;
+    const spy = jest.spyOn(app.storage, 'listNodes').mockImplementation(async (filter) => {
+      scans += 1;
+      const result = await original(filter);
+      // 前三次扫描后模拟同步失效，迫使 build 放弃旧 epoch 快照。
+      if (scans <= 3) app.sync.emit('sync-completed', {});
+      return result;
+    });
+    try {
+      const [created] = await service.writeRecords([record]);
+      expect(created!.status).toBe('created');
+      const scansAfterFirst = scans;
+      expect(scansAfterFirst).toBeGreaterThanOrEqual(4);
+
+      const [replayed] = await service.writeRecords([record]);
+      expect(replayed).toMatchObject({ status: 'duplicate', id: created!.id });
+      // 旧快照未被安装，下一写必须重新扫描后才能命中。
+      expect(scans).toBeGreaterThan(scansAfterFirst);
+    } finally {
+      spy.mockRestore();
+    }
+
+    await app.shutdown();
+  });
+
+  it('cache：all-entity 快速路径把新实体同步进已有 namespace 缓存，mixed 写不重复', async () => {
+    const { app, service } = await makeService();
+    const namespace = 'agent:entity-cache';
+    await service.writeRecords([{
+      kind: 'fact',
+      namespace,
+      content: { subject: 'cache', predicate: 'bootstrap', object: `bootstrap-${Date.now()}` },
+    }]);
+    const entityRecord = {
+      kind: 'entity' as const,
+      namespace,
+      content: {
+        entityType: 'organization' as const,
+        name: `Cache Entity ${Date.now()}`,
+        description: 'all-entity fast path',
+      },
+    };
+    const [entity] = await service.writeRecords([entityRecord]);
+    expect(entity!.status).toBe('created');
+
+    const [mixedEntity, mixedFact] = await service.writeRecords([
+      entityRecord,
+      {
+        kind: 'fact',
+        namespace,
+        content: { subject: 'cache', predicate: 'mixed', object: `mixed-${Date.now()}` },
+      },
+    ]);
+    expect(mixedEntity).toMatchObject({ status: 'duplicate', id: entity!.id });
+    expect(mixedFact!.status).toBe('created');
+
+    await app.shutdown();
+  });
+
+  it('core updateRecord 修改 content 时重算 contentHash；旧内容不复用、新内容稳定 NOOP', async () => {
+    const { app, service } = await makeService();
+    const oldText = `content-hash-old-${Date.now()}`;
+    const newText = `content-hash-new-${Date.now()}`;
+    const [fact] = await service.write([{ type: 'fact', content: oldText }]);
+    const oldHash = (await app.graph.getNode(fact!.id))?.metadata?.contentHash;
+    const updated = await service.updateRecord({
+      id: fact!.id,
+      content: { subject: 'user', predicate: 'note', object: newText },
+    });
+    expect(updated).not.toBeNull();
+    expect(updated!.node.metadata?.contentHash).toBeDefined();
+    expect(updated!.node.metadata?.contentHash).not.toBe(oldHash);
+
+    const [oldAgain] = await service.write([{ type: 'fact', content: oldText }]);
+    expect(oldAgain!.id).not.toBe(fact!.id);
+    const [newAgain] = await service.write([{ type: 'fact', content: newText }]);
+    expect(newAgain!.id).toBe(fact!.id);
+
+    await app.shutdown();
+  });
+
+  it('supersede fail-closed：replacement 缺失/墓碑/retired/superseded/过期时都不标记旧记录', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const createTarget = async (label: string) => {
+      const [node] = await service.writeRecords([{
+        kind: 'fact',
+        content: { subject: `gap-${label}`, predicate: 'value', object: 'old' },
+        validFrom: now - 10_000,
+      }]);
+      return node!;
+    };
+    const createReplacement = async (label: string) => {
+      const [node] = await service.writeRecords([{
+        kind: 'fact',
+        content: { subject: `gap-${label}`, predicate: 'value', object: 'new' },
+        validFrom: now,
+      }]);
+      return node!;
+    };
+
+    const missingTarget = await createTarget('missing');
+    expect(await service.supersedeRecords([missingTarget.id], {
+      validTo: now,
+      supersededBy: 'missing-replacement',
+    })).toEqual({ superseded: [], skipped: [missingTarget.id] });
+    expect((await app.graph.getNode(missingTarget.id))?.metadata?.supersededBy).toBeUndefined();
+
+    const deletedTarget = await createTarget('deleted');
+    const deletedReplacement = await createReplacement('deleted');
+    await service.delete([deletedReplacement.id]);
+    expect((await service.supersedeRecords([deletedTarget.id], {
+      validTo: now,
+      supersededBy: deletedReplacement.id,
+    })).skipped).toEqual([deletedTarget.id]);
+
+    const retiredTarget = await createTarget('retired');
+    const retiredReplacement = await createReplacement('retired');
+    await service.retireRecords([retiredReplacement.id], { now });
+    expect((await service.supersedeRecords([retiredTarget.id], {
+      validTo: now,
+      supersededBy: retiredReplacement.id,
+    })).skipped).toEqual([retiredTarget.id]);
+
+    const supersededTarget = await createTarget('superseded');
+    const supersededReplacement = await createReplacement('superseded');
+    const replacementOfReplacement = await createReplacement('superseded-2');
+    await service.supersedeRecords([supersededReplacement.id], {
+      validTo: now,
+      supersededBy: replacementOfReplacement.id,
+    });
+    expect((await service.supersedeRecords([supersededTarget.id], {
+      validTo: now,
+      supersededBy: supersededReplacement.id,
+    })).skipped).toEqual([supersededTarget.id]);
+
+    const expiredTarget = await createTarget('expired');
+    const [expiredReplacement] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'gap-expired', predicate: 'value', object: 'expired' },
+      validFrom: now - 10_000,
+      validTo: now - 5_000,
+    }]);
+    expect((await service.supersedeRecords([expiredTarget.id], {
+      validTo: now,
+      supersededBy: expiredReplacement!.id,
+    })).skipped).toEqual([expiredTarget.id]);
+    expect((await app.graph.listEdges()).filter((edge) => edge.relation === 'supersedes')).toHaveLength(1);
+
+    await app.shutdown();
+  });
+
+  it('supersede 状态缺口：无 supersededBy 的 superseded、未知非 active 均 skip；同 active replacement 重放幂等', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [gapTarget] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'gap-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    await app.graph.updateNode(gapTarget!.id, {
+      metadata: { ...(gapTarget!.node?.metadata ?? {}), lifecycleState: 'superseded' },
+    });
+    const [replacement] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'gap-state', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+    expect((await service.supersedeRecords([gapTarget!.id], {
+      validTo: now,
+      supersededBy: replacement!.id,
+    })).skipped).toEqual([gapTarget!.id]);
+
+    const [unknownTarget] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'unknown-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    await app.graph.updateNode(unknownTarget!.id, {
+      metadata: { lifecycleState: 'mystery' },
+    });
+    expect((await service.supersedeRecords([unknownTarget!.id], {
+      validTo: now,
+      supersededBy: replacement!.id,
+    })).skipped).toEqual([unknownTarget!.id]);
+
+    const [replayTarget] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'replay-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    const [replayReplacement] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'replay-state', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+    const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === replayTarget!.id);
+    expect((await service.supersedeRecords([replayTarget!.id], {
+      validTo: now,
+      supersededBy: replayReplacement!.id,
+    })).superseded).toEqual([replayTarget!.id]);
+    expect((await service.supersedeRecords([replayTarget!.id], {
+      validTo: now - 1_000,
+      supersededBy: replayReplacement!.id,
+    })).superseded).toEqual([replayTarget!.id]);
+    expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === replayTarget!.id))
+      .toBe(updatedBefore + 1);
 
     await app.shutdown();
   });

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // P1b-1 write-path performance probe (manual, not part of CI).
 //
+// This is single-process, single-writer evidence only. It is not a default-on
+// claim and not a 300-concurrent-client benchmark.
+//
 // Scenario: 10k same-domain legacy-shaped facts, then repeated 100-item
 // non-entity capability /write batches with requestId + Idempotency-Key.
 // Reports p50/p95/max latency, storage.listNodes scan count, and the share of

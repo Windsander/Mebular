@@ -2788,10 +2788,10 @@ export function createMemoryCapabilityHandler({
           const replacementClientId = typeof replacementMetadata.clientItemId === 'string'
             ? replacementMetadata.clientItemId
             : null;
+          const replacementActive = isActiveContentHashNode(superseding, now());
           const sameReplay = Boolean(superseding)
-            && !superseding.deletedAt
             && (
-              (replacementHash !== null && replacementHash === contentHash)
+              (replacementActive && replacementHash !== null && replacementHash === contentHash)
               || (clientItemId !== undefined && replacementClientId === clientItemId)
             );
           if (!sameReplay) {
@@ -3418,8 +3418,9 @@ export function createMemoryCapabilityHandler({
         const patch = raw.patch;
         const kind = kindOf(node);
         if (patch.content !== undefined && (kind === 'episode' || kind === 'observation')) {
-          // P1b-1：原始 episode/observation 正文不可变；修正必须写新记录 + supersede/retire。
-          throw new CapabilityError(422, 'immutable_content', 'episode/observation 正文不可变', {
+          // P1b-1：原始 episode/observation content 整体不可变（不只是正文文本）；
+          // 修正必须写新记录 + supersede/retire。
+          throw new CapabilityError(422, 'immutable_content', 'episode/observation content 不可变（整体原始 content）', {
             index,
             id: raw.id,
             kind,

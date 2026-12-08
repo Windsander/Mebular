@@ -1204,7 +1204,7 @@ describe('POST /update', () => {
     expect(node.tags).toContain('preference');
   });
 
-  it('episode/observation 正文不可变：/update content 直接 422；非正文元数据仍可更新', async () => {
+  it('episode/observation 整体 content 不可变：/update content 直接 422；非正文元数据仍可更新', async () => {
     const marker = unique('update-observation');
     const created = await writeOne({
       domain: 'default',
@@ -1609,6 +1609,107 @@ describe('记录级修正（supersedes / validTo）', () => {
     expect(fresh.body.data.results[0].status).toBe('created');
     expect(fresh.body.data.results[0].id).not.toBe(oldId);
   });
+
+  it('sameReplay fail-closed：replacement retired/superseded/expired 时不能走 hash 重放', async () => {
+    const first = await createPortFact('7912');
+    const second = await post(capability('/write'), writeBody([{
+      clientItemId: unique('inactive_f2'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7911' },
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    const secondId = second.body.data.results[0].id;
+    await service.retireRecords([secondId], { now: Date.now(), reason: 'retired replacement' });
+
+    const retiredReplay = await post(capability('/write'), writeBody([{
+      clientItemId: unique('inactive_f3_retired'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7911' },
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(retiredReplay.status).toBe(422);
+    expect(retiredReplay.body.error.details.supersedesCode).toBe('already_superseded');
+    expect((await app.graph.getNode(first.id)).metadata.supersededBy).toBe(secondId);
+
+    const first2 = await createPortFact('7922');
+    const second2 = await post(capability('/write'), writeBody([{
+      clientItemId: unique('inactive2_f2'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first2.subject, predicate: 'localPort', object: '7921' },
+      supersedes: [first2.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    const second2Id = second2.body.data.results[0].id;
+    const third2 = await post(capability('/write'), writeBody([{
+      clientItemId: unique('inactive2_f3'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first2.subject, predicate: 'localPort', object: '7920' },
+      supersedes: [second2Id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(third2.body.data.results[0].status).toBe('created');
+
+    const supersededReplay = await post(capability('/write'), writeBody([{
+      clientItemId: unique('inactive2_replay'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first2.subject, predicate: 'localPort', object: '7921' },
+      supersedes: [first2.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(supersededReplay.status).toBe(422);
+    expect(supersededReplay.body.error.details.supersedesCode).toBe('already_superseded');
+    expect((await app.graph.getNode(first2.id)).metadata.supersededBy).toBe(second2Id);
+
+    const base = Date.now() - 20_000;
+    const expiredSubject = `project-${unique('expired')}`;
+    const expiredTarget = await writeOne({
+      clientItemId: unique('expired_target'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: expiredSubject, predicate: 'localPort', object: '7932' },
+      validFrom: base,
+      provenance: { source: 'runtime' },
+    });
+    const expiredTargetId = expiredTarget.body.data.results[0].id;
+    const expiredReplacement = await writeOne({
+      clientItemId: unique('expired_replacement'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: expiredSubject, predicate: 'localPort', object: '7931' },
+      validFrom: base + 1_000,
+      validTo: base + 2_000,
+      provenance: { source: 'runtime' },
+    });
+    const expiredReplacementId = expiredReplacement.body.data.results[0].id;
+    expect((await app.graph.getNode(expiredReplacementId)).validTo).toBe(base + 2_000);
+    const expiredTargetNode = await app.graph.getNode(expiredTargetId);
+    await app.graph.updateNode(expiredTargetId, {
+      metadata: {
+        ...(expiredTargetNode.metadata ?? {}),
+        supersededBy: expiredReplacementId,
+        supersededAt: Date.now(),
+      },
+    });
+    const expiredReplay = await post(capability('/write'), writeBody([{
+      clientItemId: unique('expired_replay'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: expiredSubject, predicate: 'localPort', object: '7931' },
+      validFrom: base + 1_000,
+      supersedes: [expiredTargetId],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(expiredReplay.status).toBe(422);
+    expect(expiredReplay.body.error.details.supersedesCode).toBe('already_superseded');
+  });
+
 
   it('supersede 审计链：F1→F2 后 F3 不能覆盖 F1；F2→F3 正常', async () => {
     const first = await createPortFact('7552');

@@ -1,0 +1,160 @@
+{
+  "driver": "bench/memoryarena/official/subset_eval.py",
+  "official": false,
+  "scope": "internal",
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "paper_count": 20
+  },
+  "subset": {
+    "max_papers": 1,
+    "max_subtasks": 0,
+    "paper_selectors": [
+      "2507.7811"
+    ],
+    "task_selectors": [],
+    "subtask_indices": [
+      0,
+      1,
+      2
+    ],
+    "task_manifest": null,
+    "task_manifest_sha256": null,
+    "audit_sha256": null,
+    "context_policy": "0.3.9-paper-context-v1",
+    "context_counts": {
+      "task_local": 1,
+      "paper_shared": 2
+    },
+    "papers": [
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_count": 12,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      }
+    ]
+  },
+  "releaseVersion": "0.3.9",
+  "memoryArm": "immersive-runtime",
+  "resultSetComplete": true,
+  "agent": {
+    "model": "<internal-model>",
+    "backend": "openai",
+    "base_url": "<internal-endpoint>",
+    "reasoning_effort": "none"
+  },
+  "judge": {
+    "model": "<internal-model>",
+    "backend": "openai",
+    "base_url": "<internal-endpoint>"
+  },
+  "memory_system": "mebular",
+  "startedAt": 1796753785.011518,
+  "papers": [
+    {
+      "index": 1,
+      "paper_name": "2507.7811",
+      "subtask_indices": [
+        0,
+        1,
+        2
+      ],
+      "subtask_count": 3,
+      "contextPolicy": "0.3.9-paper-context-v1",
+      "sharedBackgroundIndex": 0,
+      "contextSources": [
+        {
+          "subtask": 0,
+          "contextSource": "task-local",
+          "backgroundIndex": 0
+        },
+        {
+          "subtask": 1,
+          "contextSource": "paper-shared",
+          "backgroundIndex": 0
+        },
+        {
+          "subtask": 2,
+          "contextSource": "paper-shared",
+          "backgroundIndex": 0
+        }
+      ],
+      "contextSourceCounts": {
+        "task_local": 1,
+        "paper_shared": 2
+      },
+      "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/results/mebular/2507.7811/result.jsonl",
+      "status": "completed",
+      "resultLines": 3,
+      "durationSeconds": 32.99,
+      "error": null,
+      "resultExists": true
+    }
+  ],
+  "evalSummaryPath": "<repo>/docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/results/mebular/all_results.json",
+  "evalSummary": {
+    "overall_average_passrate": 1,
+    "avg_progress_score": 1,
+    "average_session_time": 10.934175332387289,
+    "average_memory_length": 3,
+    "average_task_time": 32.802525997161865,
+    "memory_length": 3,
+    "min_k": 3,
+    "passrate_at_k": [
+      1,
+      1,
+      1
+    ],
+    "cummulative_passrate_at_k": [
+      1,
+      1,
+      1
+    ],
+    "passrate_at_min_k": [
+      1,
+      1,
+      1
+    ],
+    "cummulative_passrate_at_min_k": [
+      1,
+      1,
+      1
+    ]
+  },
+  "completedPapers": 1,
+  "memorizedSubtasks": 3,
+  "evalDurationSeconds": 0.307,
+  "status": "completed",
+  "finishedAt": 1796753818.309834,
+  "durationSeconds": 33.298
+}

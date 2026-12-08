@@ -1,0 +1,453 @@
+{
+  "status": "completed",
+  "kind": "internal-phys-subset",
+  "scope": "internal",
+  "official": false,
+  "agent": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "judge": {
+    "model": "<internal-model>",
+    "provider": "openai-compatible",
+    "endpoint": "<internal-endpoint>"
+  },
+  "startedAt": "2026-12-08T18:16:12.890Z",
+  "finishedAt": "2026-12-08T18:16:58.723Z",
+  "officialRepo": {
+    "path": "<external-repo>",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+  },
+  "memorySystem": "mebular",
+  "memoryArm": "immersive-runtime",
+  "baseline": null,
+  "candidateMode": "none",
+  "releaseTarget": {
+    "version": "0.3.9",
+    "cache": null
+  },
+  "subset": {
+    "maxPapers": 1,
+    "maxSubtasks": 0,
+    "paperSelectors": [
+      "2507.7811"
+    ],
+    "taskSelectors": [],
+    "subtaskIndices": [
+      0,
+      1,
+      2
+    ],
+    "paperTimeoutSeconds": 3600,
+    "taskManifest": null,
+    "papers": [
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_count": 12,
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        }
+      }
+    ],
+    "completedPapers": 1,
+    "memorizedSubtasks": 3,
+    "durationSeconds": 33.298,
+    "contextPolicy": "0.3.9-paper-context-v1",
+    "contextCounts": {
+      "task_local": 1,
+      "paper_shared": 2
+    },
+    "resultSetComplete": true
+  },
+  "compatPatch": {
+    "path": "bench/memoryarena/official/internal_compat.patch",
+    "sha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+    "state": "applied",
+    "scope": "transport only: reasoning_effort=none, content=None, malformed tool_call, timeout/retry; no scoring code"
+  },
+  "manifestPath": "<repo>/docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/subset-manifest.json",
+  "evalSummaryPath": "<repo>/docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/results/mebular/all_results.json",
+  "evalSummary": {
+    "overall_average_passrate": 1,
+    "avg_progress_score": 1,
+    "average_session_time": 10.934175332387289,
+    "average_memory_length": 3,
+    "average_task_time": 32.802525997161865,
+    "memory_length": 3,
+    "min_k": 3,
+    "passrate_at_k": [
+      1,
+      1,
+      1
+    ],
+    "cummulative_passrate_at_k": [
+      1,
+      1,
+      1
+    ],
+    "passrate_at_min_k": [
+      1,
+      1,
+      1
+    ],
+    "cummulative_passrate_at_min_k": [
+      1,
+      1,
+      1
+    ]
+  },
+  "scoreSource": "official env_systems/formal_reasoning_env/eval.py -> all_results.json",
+  "blockers": [],
+  "checks": [
+    {
+      "name": "model credentials present",
+      "ok": true,
+      "detail": "UNIGATE_CLIENT_KEY, never written to evidence"
+    },
+    {
+      "name": "official MemoryArena repo available",
+      "ok": true,
+      "detail": "6cd9de14b71915e39ac742a20dc33785e14b6aab"
+    },
+    {
+      "name": "internal model compatibility patch applied",
+      "ok": true,
+      "detail": "applied 42f192861141"
+    },
+    {
+      "name": "runtime adapter reports the requested exact release version",
+      "ok": true,
+      "detail": {
+        "requested": "0.3.9",
+        "reported": "0.3.9"
+      }
+    },
+    {
+      "name": "installed release packages all match the requested version",
+      "ok": true,
+      "detail": {
+        "@mebular/core": "0.3.9",
+        "@mebular/mcp": "0.3.9",
+        "@mebular/memory-runtime": "0.3.9",
+        "@mebular/fleet": "0.3.9",
+        "@mebular/service": "0.3.9"
+      }
+    },
+    {
+      "name": "release install recorded a lockfile hash",
+      "ok": true,
+      "detail": "713dc04a8ae9…"
+    },
+    {
+      "name": "runtime adapter emitted an HTTP URL from readiness",
+      "ok": true,
+      "detail": "http://127.0.0.1:57583"
+    },
+    {
+      "name": "runtime adapter reports the requested candidate mode",
+      "ok": true,
+      "detail": {
+        "requested": "none",
+        "effective": "none"
+      }
+    },
+    {
+      "name": "real `mebular serve` daemon reported by discovery",
+      "ok": true,
+      "detail": {
+        "pid": 18027,
+        "host": "127.0.0.1",
+        "port": 57579,
+        "url": "http://127.0.0.1:57579",
+        "auth": "none"
+      }
+    },
+    {
+      "name": "real immersive sidecar ready from discovery",
+      "ok": true,
+      "detail": {
+        "state": "ready",
+        "mode": "immersive",
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      }
+    },
+    {
+      "name": "runtime adapter runs on a run-scoped temp root",
+      "ok": true,
+      "detail": {
+        "tempRoot": "<temp-root>",
+        "runDir": "<run-scoped-temp-home>"
+      }
+    },
+    {
+      "name": "temp home disables network, sync and semantic indexing",
+      "ok": true,
+      "detail": {
+        "networkEnabled": false,
+        "syncAutoSync": false,
+        "pushOnWrite": false,
+        "semanticEnabled": false,
+        "memoryRuntimeEnabled": true
+      }
+    },
+    {
+      "name": "GET /health 200 ready immersive runtime",
+      "ok": true,
+      "detail": {
+        "status": 200,
+        "ok": true,
+        "sidecarState": "ready"
+      }
+    },
+    {
+      "name": "official env server ready (internal judge)",
+      "ok": true,
+      "detail": "<internal-endpoint>"
+    },
+    {
+      "name": "subset driver exited 0",
+      "ok": true,
+      "detail": "exit=0"
+    },
+    {
+      "name": "production Mebular store was not written",
+      "ok": true,
+      "detail": {
+        "before": {
+          "exists": true,
+          "size": 140906,
+          "mtimeMs": 1796739536668
+        },
+        "after": {
+          "exists": true,
+          "size": 140906,
+          "mtimeMs": 1796739536668
+        }
+      }
+    },
+    {
+      "name": "runtime bridge recorded initialize/add/wrap requests",
+      "ok": true,
+      "detail": {
+        "requests": 9,
+        "paths": [
+          "/health",
+          "/memory/initialize",
+          "/memory/add",
+          "/memory/wrap_user_prompt"
+        ]
+      }
+    },
+    {
+      "name": "subset manifest recorded (paper/subtask ids)",
+      "ok": true,
+      "detail": "1 paper(s)"
+    },
+    {
+      "name": "every planned paper completed with exact official result lines",
+      "ok": true,
+      "detail": {
+        "planned": 1,
+        "completed": 1,
+        "resultSetComplete": true
+      }
+    },
+    {
+      "name": "official eval produced all_results.json",
+      "ok": true,
+      "detail": "11 keys"
+    }
+  ],
+  "evidenceDir": "docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task",
+  "runtimeBridge": {
+    "transport": "MemoryArena three endpoints -> installed `mebular serve` -> installed memory-runtime sidecar",
+    "release": {
+      "version": "0.3.9",
+      "packages": {
+        "@mebular/core": "0.3.9",
+        "@mebular/mcp": "0.3.9",
+        "@mebular/memory-runtime": "0.3.9",
+        "@mebular/fleet": "0.3.9",
+        "@mebular/service": "0.3.9"
+      },
+      "lockfileHash": "713dc04a8ae93c86373fb0127cd3f13a73759bd7b6cbd785fb5a96edde2fcdaa",
+      "installDir": "<release-install>"
+    },
+    "adapterUrl": "http://127.0.0.1:57583",
+    "runId": "immersive-mxf0t02u",
+    "runDir": "<run-scoped-temp-home>",
+    "candidateMode": "none",
+    "serve": {
+      "pid": 18027,
+      "host": "127.0.0.1",
+      "port": 57579,
+      "url": "http://127.0.0.1:57579",
+      "auth": "none"
+    },
+    "sidecar": {
+      "pid": 18028,
+      "parentPid": 18027,
+      "host": "127.0.0.1",
+      "port": 7342,
+      "url": "http://127.0.0.1:7342/memory-runtime/v1",
+      "healthUrl": "http://127.0.0.1:7342/memory-runtime/v1/health",
+      "runtimeVersion": "0.3.9",
+      "apiVersion": 1,
+      "state": "ready",
+      "mode": "immersive",
+      "degraded": false,
+      "capabilities": {
+        "ingest": true,
+        "recall": true,
+        "context": true,
+        "details": true,
+        "checkpoint": true,
+        "compact": true,
+        "self": true,
+        "models": [
+          "heuristic",
+          "host"
+        ]
+      }
+    },
+    "health": {
+      "status": 200,
+      "ok": true,
+      "ready": true,
+      "mode": "immersive"
+    },
+    "startupEvidence": "docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/runtime-adapter-artifacts/runtime-startup.json",
+    "requestEvidence": "docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/runtime-adapter-artifacts/requests.jsonl",
+    "retrievalQuery": {
+      "maxChars": 2000,
+      "strategy": "tail-preserving (keeps the official ### PROBLEM section)",
+      "note": "The sidecar rejects /context queries over 2000 chars; the bridge bounds only the retrieval query, not the agent prompt."
+    }
+  },
+  "isolation": {
+    "tempRoot": "<temp-root>",
+    "runtimeHome": "<temp-home>",
+    "networkEnabled": false,
+    "syncAutoSync": false,
+    "pushOnWrite": false,
+    "semanticEnabled": false,
+    "extractor": "heuristic",
+    "candidateMode": "none",
+    "perUserThreads": true,
+    "productionStoreUntouched": true,
+    "productionStoreBefore": {
+      "exists": true,
+      "size": 140906,
+      "mtimeMs": 1796739536668
+    },
+    "productionStoreAfter": {
+      "exists": true,
+      "size": 140906,
+      "mtimeMs": 1796739536668
+    }
+  },
+  "memoryFlow": {
+    "addRequests": 4,
+    "wrapRequests": 3,
+    "storedCounts": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "blockCounts": [
+      0,
+      0,
+      0
+    ],
+    "extractionKinds": [
+      "heuristic"
+    ]
+  },
+  "driver": {
+    "status": "completed",
+    "releaseVersion": "0.3.9",
+    "evalDurationSeconds": 0.307,
+    "failure": null,
+    "papers": [
+      {
+        "index": 1,
+        "paper_name": "2507.7811",
+        "subtask_indices": [
+          0,
+          1,
+          2
+        ],
+        "subtask_count": 3,
+        "contextPolicy": "0.3.9-paper-context-v1",
+        "sharedBackgroundIndex": 0,
+        "contextSources": [
+          {
+            "subtask": 0,
+            "contextSource": "task-local",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 1,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          },
+          {
+            "subtask": 2,
+            "contextSource": "paper-shared",
+            "backgroundIndex": 0
+          }
+        ],
+        "contextSourceCounts": {
+          "task_local": 1,
+          "paper_shared": 2
+        },
+        "resultPath": "<repo>/docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/results/mebular/2507.7811/result.jsonl",
+        "status": "completed",
+        "resultLines": 3,
+        "durationSeconds": 32.99,
+        "error": null,
+        "resultExists": true
+      }
+    ]
+  }
+}

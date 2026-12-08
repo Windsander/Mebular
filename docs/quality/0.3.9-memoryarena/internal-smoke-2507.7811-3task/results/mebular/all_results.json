@@ -1,0 +1,29 @@
+{
+    "overall_average_passrate": 1.0,
+    "avg_progress_score": 1.0,
+    "average_session_time": 10.934175332387289,
+    "average_memory_length": 3.0,
+    "average_task_time": 32.802525997161865,
+    "memory_length": 3.0,
+    "min_k": 3,
+    "passrate_at_k": [
+        1.0,
+        1.0,
+        1.0
+    ],
+    "cummulative_passrate_at_k": [
+        1.0,
+        1.0,
+        1.0
+    ],
+    "passrate_at_min_k": [
+        1.0,
+        1.0,
+        1.0
+    ],
+    "cummulative_passrate_at_min_k": [
+        1.0,
+        1.0,
+        1.0
+    ]
+}

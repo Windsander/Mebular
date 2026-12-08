@@ -1,0 +1,43 @@
+{
+  "task_name": "phys",
+  "description": "Physics reasoning with the Mebular MemoryArena adapter (real Mebular runtime)",
+  "agent": {
+    "model_name": "<internal-model>",
+    "temperature": 0,
+    "max_tokens": 8192,
+    "backend": "openai",
+    "base_url": "<internal-endpoint>"
+  },
+  "memory": {
+    "session_wise_memory": true,
+    "judge_result_in_memory": false,
+    "memory_system_name": "mebular",
+    "base_url": "http://127.0.0.1:57583",
+    "timeout": 300
+  },
+  "env": {
+    "env_name": "phys",
+    "base_url": "http://127.0.0.1:8001",
+    "timeout": 300,
+    "env_config": {
+      "model_name": "<internal-model>",
+      "temperature": 1,
+      "max_tokens": 4096,
+      "backend": "openai",
+      "base_url": "<internal-endpoint>",
+      "max_steps": 10
+    }
+  },
+  "task_specific": {
+    "max_steps": 10,
+    "auto_eval_after_run": false,
+    "dataset": {
+      "hf_dataset": "ZexueHe/memoryarena",
+      "hf_config": "formal_reasoning_phys",
+      "hf_split": "test"
+    }
+  },
+  "output": {
+    "json_output_dir": "<repo>/docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/results"
+  }
+}

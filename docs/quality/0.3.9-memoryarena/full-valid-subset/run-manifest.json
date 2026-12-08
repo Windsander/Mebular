@@ -1,0 +1,156 @@
+{
+  "schema": "mebular.memoryarena.run_manifest.v1",
+  "runId": "immersive-mxf0uist",
+  "kind": "internal-phys-subset",
+  "status": "completed",
+  "scope": "internal",
+  "official": false,
+  "notAnOfficialScore": true,
+  "benchmark": {
+    "branch": "bench/memoryarena-0.3.9-run",
+    "commit": "ebeeff3b8a3c0175a94d0e5b26a2f8482786c1b5",
+    "lock": "bench/memoryarena/BENCHMARK_LOCK.json"
+  },
+  "officialRepo": {
+    "repository": "https://github.com/ZexueHe/MemoryArena.git",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "path": "<external-repo>",
+    "compatPatch": {
+      "path": "bench/memoryarena/official/internal_compat.patch",
+      "sha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+      "state": "already-applied"
+    }
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "resolvedRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "resolutionEvidence": "Hugging Face cache refs/main and formal_reasoning_phys/data.jsonl SHA-256 observed after the run; matches the committed manifest pin."
+  },
+  "release": {
+    "version": "0.3.9",
+    "packages": {
+      "@mebular/core": "0.3.9",
+      "@mebular/mcp": "0.3.9",
+      "@mebular/memory-runtime": "0.3.9",
+      "@mebular/fleet": "0.3.9",
+      "@mebular/service": "0.3.9"
+    },
+    "lockfileHash": "e217735e3ef290d0e38bbba587e6198573f7ae67e6a8b18e3cc5966104cd1cd5",
+    "runtimeVersion": "0.3.9"
+  },
+  "models": {
+    "agent": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    },
+    "judge": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    }
+  },
+  "selection": {
+    "taskManifest": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "auditSha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
+    "ruleVersion": "0.3.9-full-valid-v1",
+    "counts": {
+      "papers": 20,
+      "tasks": 86,
+      "primary_valid": 71,
+      "valid_shared_context": 9,
+      "invalid_or_excluded": 6
+    },
+    "contextPolicy": "0.3.9-paper-context-v1",
+    "contextCounts": {
+      "task_local": 18,
+      "paper_shared": 53
+    },
+    "plannedTasks": 71,
+    "plannedPapers": 19
+  },
+  "command": "node bench/memoryarena/scripts/subset-eval.mjs --repo <external-repo> --task-manifest docs/quality/0.3.9-memoryarena/full-valid-manifest.json --release-version 0.3.9 --scope internal --arm immersive-runtime --base-url <internal-endpoint> --model <internal-model> --judge-base-url <internal-endpoint> --judge-model <internal-model> --evidence-dir docs/quality/0.3.9-memoryarena/full-valid-subset --paper-timeout 7200 --timeout-ms 21600000 --request-timeout 180 --request-retries 2",
+  "timing": {
+    "startedAt": "2026-12-08T18:17:23.813Z",
+    "finishedAt": "2026-12-08T19:16:00.261Z",
+    "durationSeconds": 3503.895
+  },
+  "completion": {
+    "papersPlanned": 19,
+    "papersCompleted": 19,
+    "tasksCompleted": 71,
+    "resultSetComplete": true,
+    "allChecksPassed": true,
+    "failedPapers": 0
+  },
+  "memoryFlow": {
+    "addRequests": 90,
+    "wrapRequests": 71,
+    "storedTotal": 0,
+    "contextBlocksTotal": 0,
+    "extractionKinds": [
+      "heuristic"
+    ],
+    "candidateMode": "none"
+  },
+  "results": {
+    "officialEvalSummaryPath": "docs/quality/0.3.9-memoryarena/full-valid-subset/results/mebular/all_results.json",
+    "officialEvalSummarySha256": "d14920e58913f3c78b44b37518e018c3770de7df3b5323075a89be3ce4ee759b",
+    "officialEvalSummary": {
+      "overall_average_passrate": 0.631578947368421,
+      "avg_progress_score": 0.6970760233918128,
+      "average_session_time": 52.57019248597803,
+      "average_memory_length": 3,
+      "average_task_time": 184.20684074100694,
+      "memory_length": 3,
+      "min_k": 1,
+      "passrate_at_k": [
+        0.7894736842105263,
+        0.7058823529411765,
+        0.5833333333333334,
+        0.4,
+        0.75,
+        0.6666666666666666,
+        0.6666666666666666,
+        0.3333333333333333,
+        0.5,
+        1,
+        1,
+        1
+      ],
+      "cummulative_passrate_at_k": [
+        0.7894736842105263,
+        0.75,
+        0.7083333333333334,
+        0.6792452830188679,
+        0.6842105263157895,
+        0.6833333333333333,
+        0.6825396825396826,
+        0.6666666666666666,
+        0.6617647058823529,
+        0.6666666666666666,
+        0.6714285714285714,
+        0.676056338028169
+      ],
+      "passrate_at_min_k": [
+        0.7894736842105263
+      ],
+      "cummulative_passrate_at_min_k": [
+        0.7894736842105263
+      ]
+    },
+    "resultJsonlLines": 71,
+    "resultJsonlFiles": 19
+  },
+  "caveats": [
+    "scope=internal and official=false: this is not an official MemoryArena score and must not be compared with leaderboard results.",
+    "candidateMode=none: all 90 official add requests returned stored=0 and all 71 wrap responses returned 0 context blocks. This run validates the installed 0.3.9 immersive-runtime transport, official task loop, judge and eval; it does not demonstrate memory recall or memory quality.",
+    "The only score is the verbatim all_results.json produced by official env_systems/formal_reasoning_env/eval.py; no SR/PS was recomputed or edited.",
+    "No timeout, skip, partial paper or missing result line occurred; 19/19 papers and 71/71 selected tasks completed."
+  ]
+}

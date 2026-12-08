@@ -1,0 +1,131 @@
+{
+  "schema": "mebular.memoryarena.run_manifest.v1",
+  "runId": "immersive-mxf0t02u",
+  "kind": "internal-phys-subset",
+  "status": "completed",
+  "scope": "internal",
+  "official": false,
+  "notAnOfficialScore": true,
+  "benchmark": {
+    "branch": "bench/memoryarena-0.3.9-run",
+    "commit": "ebeeff3b8a3c0175a94d0e5b26a2f8482786c1b5",
+    "lock": "bench/memoryarena/BENCHMARK_LOCK.json"
+  },
+  "officialRepo": {
+    "repository": "https://github.com/ZexueHe/MemoryArena.git",
+    "commit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "path": "<external-repo>",
+    "compatPatch": {
+      "path": "bench/memoryarena/official/internal_compat.patch",
+      "sha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+      "state": "applied"
+    }
+  },
+  "dataset": {
+    "name": "ZexueHe/memoryarena",
+    "config": "formal_reasoning_phys",
+    "split": "test",
+    "revision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "sha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "resolvedRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "resolutionEvidence": "Hugging Face cache refs/main and formal_reasoning_phys/data.jsonl SHA-256 observed after the run; matches the committed manifest pin."
+  },
+  "release": {
+    "version": "0.3.9",
+    "packages": {
+      "@mebular/core": "0.3.9",
+      "@mebular/mcp": "0.3.9",
+      "@mebular/memory-runtime": "0.3.9",
+      "@mebular/fleet": "0.3.9",
+      "@mebular/service": "0.3.9"
+    },
+    "lockfileHash": "713dc04a8ae93c86373fb0127cd3f13a73759bd7b6cbd785fb5a96edde2fcdaa",
+    "runtimeVersion": "0.3.9"
+  },
+  "models": {
+    "agent": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    },
+    "judge": {
+      "model": "<internal-model>",
+      "endpoint": "<internal-endpoint>",
+      "provider": "openai-compatible"
+    }
+  },
+  "selection": {
+    "paper": "2507.7811",
+    "subtasks": [
+      0,
+      1,
+      2
+    ],
+    "plannedTasks": 3,
+    "plannedPapers": 1,
+    "maxPapers": 1,
+    "maxSubtasks": 0
+  },
+  "command": "node bench/memoryarena/scripts/subset-eval.mjs --repo <external-repo> --paper 2507.7811 --subtasks 0,1,2 --release-version 0.3.9 --scope internal --arm immersive-runtime --base-url <internal-endpoint> --model <internal-model> --judge-base-url <internal-endpoint> --judge-model <internal-model> --evidence-dir docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task --paper-timeout 3600 --timeout-ms 7200000 --request-timeout 180 --request-retries 2",
+  "timing": {
+    "startedAt": "2026-12-08T18:16:12.890Z",
+    "finishedAt": "2026-12-08T18:16:58.723Z",
+    "durationSeconds": 33.298
+  },
+  "completion": {
+    "papersPlanned": 1,
+    "papersCompleted": 1,
+    "tasksCompleted": 3,
+    "resultSetComplete": true,
+    "allChecksPassed": true
+  },
+  "memoryFlow": {
+    "addRequests": 4,
+    "wrapRequests": 3,
+    "storedTotal": 0,
+    "contextBlocksTotal": 0,
+    "extractionKinds": [
+      "heuristic"
+    ],
+    "candidateMode": "none"
+  },
+  "results": {
+    "officialEvalSummaryPath": "docs/quality/0.3.9-memoryarena/internal-smoke-2507.7811-3task/results/mebular/all_results.json",
+    "officialEvalSummarySha256": "916f55d80a56fe70b73050f573471bc36ad1f7684180fb7a310866409e174c41",
+    "officialEvalSummary": {
+      "overall_average_passrate": 1,
+      "avg_progress_score": 1,
+      "average_session_time": 10.934175332387289,
+      "average_memory_length": 3,
+      "average_task_time": 32.802525997161865,
+      "memory_length": 3,
+      "min_k": 3,
+      "passrate_at_k": [
+        1,
+        1,
+        1
+      ],
+      "cummulative_passrate_at_k": [
+        1,
+        1,
+        1
+      ],
+      "passrate_at_min_k": [
+        1,
+        1,
+        1
+      ],
+      "cummulative_passrate_at_min_k": [
+        1,
+        1,
+        1
+      ]
+    },
+    "resultJsonlLines": 3
+  },
+  "caveats": [
+    "scope=internal and official=false: this is not an official MemoryArena score and must not be compared with leaderboard results.",
+    "candidateMode=none: every official add was sent to the heuristic extractor; all stored counts were zero, so this smoke exercises the installed 0.3.9 transport and official task loop, not memory recall/quality.",
+    "The only score is the verbatim all_results.json produced by official env_systems/formal_reasoning_env/eval.py."
+  ]
+}

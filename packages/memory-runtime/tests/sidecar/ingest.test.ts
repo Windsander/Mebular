@@ -181,6 +181,10 @@ describe('IngestService settlements', () => {
 
   it('宿主候选：user / agent:self / default / task 域与 provenance，详情按域各写一份', async () => {
     const { service, fake } = await setup();
+    const entityProperties = {
+      aliases: ['  Ｍｅｂｕｌａｒ   Core  ', 'mebular-core'],
+      entityKey: '「 Ｍｅｂｕｌａｒ   HQ 」',
+    };
     const result = await service.ingest({
       requestId: 'req_host_domains',
       agentId: 'opencode',
@@ -199,7 +203,11 @@ describe('IngestService settlements', () => {
         },
         {
           kind: 'entity',
-          content: { entityType: 'project', name: 'Mebular' },
+          content: {
+            entityType: 'project',
+            name: 'Mebular',
+            properties: entityProperties,
+          },
         },
         {
           kind: 'episode',
@@ -216,6 +224,10 @@ describe('IngestService settlements', () => {
       'default',
       'task:th_task_1',
     ]);
+    expect(items[2].content.properties).toEqual(entityProperties);
+    expect(items[2].content.aliases).toBeUndefined();
+    expect(items[2].content.entityKey).toBeUndefined();
+    expect(fake.nodes.find((node) => node.kind === 'entity')?.content).toEqual(items[2].content);
     expect(fake.writeRequests[0]!.headers['idempotency-key']).toBe(fake.writeRequests[0]!.body.requestId);
     expect(fake.writeRequests[0]!.body.actor).toMatchObject({
       type: 'agent',

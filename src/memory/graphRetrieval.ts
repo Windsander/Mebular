@@ -16,8 +16,11 @@ import type { Edge, Node } from '../types/index.js';
 import type { GraphStore } from '../core/GraphStore.js';
 import type { NamespaceFilter } from '../core/namespace.js';
 import { matchesNamespace } from '../core/namespace.js';
+import { normalizeEntityKey } from './entityKey.js';
 import { nodeSearchText } from './text.js';
 import { EdgeTypes } from './types.js';
+
+export { normalizeEntityKey } from './entityKey.js';
 
 /** 参与一跳扩展的种子上限（防止一次查询从过多命中扩散）。 */
 export const MAX_GRAPH_SEEDS = 24;
@@ -104,18 +107,6 @@ export interface GraphExpansionResult {
    * true 时调用方不得把 `totalMatches` 当作完整总数。
    */
   truncated: boolean;
-}
-
-/** 实体键归一化：NFKC、小写、压缩空白、去掉首尾引号/括号/标点。 */
-export function normalizeEntityKey(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  return value
-    .normalize('NFKC')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .replace(/^[\s"'`「」『』()（）[\]{}<>《》]+|[\s"'`「」『』()（）[\]{}<>《》]+$/g, '')
-    .trim();
 }
 
 function stringArray(value: unknown): string[] {

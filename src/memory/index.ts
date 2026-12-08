@@ -14,6 +14,7 @@ export {
   type ResolveVectorIndexOptions,
 } from './transformers.js';
 export { nodeSearchText, nodeMatchesKeyword } from './text.js';
+export { normalizeEntityKey } from './entityKey.js';
 export {
   GRAPH_EXPANSION_RELATIONS,
   MAX_GRAPH_CANDIDATES,
@@ -28,7 +29,6 @@ export {
   entityDisplayName,
   expandGraphCandidates,
   nodeContainsNegatedTerm,
-  normalizeEntityKey,
   type GraphExpandedHit,
   type GraphExpansionOptions,
   type GraphExpansionResult,

@@ -896,6 +896,50 @@ describe('统一 MemoryRecord 写路径', () => {
     expect(publicNode.content).toMatchObject({ subject: 'user', predicate: 'note', object: publicMarker });
   });
 
+  it('capability entity 原样保留 properties.aliases/entityKey 并可查询读回；public memory_write 不开放 entity', async () => {
+    const marker = unique('Acme-Entity');
+    const properties = {
+      aliases: ['  ＡＣＭＥ   Corp  ', marker],
+      entityKey: '「 ＡＣＭＥ   HQ 」',
+    };
+    const res = await writeOne({
+      domain: 'default',
+      kind: 'entity',
+      content: { entityType: 'organization', name: marker, properties },
+      provenance: { source: 'runtime', extractor: 'host' },
+    });
+    const id = res.body.data.results[0].id;
+    const node = await app.graph.getNode(id);
+    expect(node.content).toEqual({
+      entityType: 'organization',
+      name: marker,
+      properties,
+    });
+    expect(node.content.aliases).toBeUndefined();
+    expect(node.content.entityKey).toBeUndefined();
+    expect(node.metadata.mergedInto).toBeUndefined();
+    expect(node.metadata.lifecycleState).toBeUndefined();
+
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const edgeCount = (await app.graph.listEdges()).length;
+    const query = await post(capability('/query'), {
+      actor: agent,
+      query: marker,
+      types: ['entity'],
+      domains: ['default'],
+    }, { token });
+    expect(query.status).toBe(200);
+    const record = query.body.data.records.find((entry) => entry.id === id);
+    expect(record.content).toEqual(node.content);
+    expect(record.content.properties).toEqual(properties);
+    expect((await app.eventLog.listEvents())).toHaveLength(eventCount);
+    expect((await app.graph.listEdges())).toHaveLength(edgeCount);
+
+    expect(publicWrite.inputSchema.safeParse({
+      items: [{ type: 'entity', content: marker }],
+    }).success).toBe(false);
+  });
+
   it('relatedTo 统一由写入服务处理；内部对象与缺失目标不建边', async () => {
     const targetMarker = unique('related-target');
     const targetStored = await writeViaPublic([{

@@ -1,0 +1,2407 @@
+{
+  "schemaVersion": 2,
+  "suite": "main-v2",
+  "scope": "internal",
+  "official": false,
+  "baseCommit": "d608e5e365aa309828fb0070a3b064ee79f0ba4c",
+  "fixtureCommit": "7bc1c0741cdae2b397161baad80d020aca199eda",
+  "fixture": {
+    "version": "0.3.9-retrieval-smoke-v2",
+    "sha256": "e3db46b242858ba1d5f0c6c4141975fbfdaa1e4c6da9eb29a81933c278cd02b4",
+    "hashInput": "tests/memory/retrieval-quality/fixture.ts (UTF-8 bytes)"
+  },
+  "harness": {
+    "version": "0.3.9-retrieval-harness-v2",
+    "sha256": "db0150884f4d9706bf4218b80a267288ad9f1c204f0efbc22ac59e6a38c81c23",
+    "hashInput": "tests/memory/retrieval-quality/harness.ts (UTF-8 bytes)"
+  },
+  "metricDefinitionVersion": "evidence-hit-sufficient-v2",
+  "config": {
+    "recordCount": 72,
+    "queryCount": 30,
+    "queryOrder": [
+      "q001",
+      "q002",
+      "q003",
+      "q004",
+      "q005",
+      "q006",
+      "q007",
+      "q008",
+      "q009",
+      "q010",
+      "q011",
+      "q012",
+      "q013",
+      "q014",
+      "q015",
+      "q031",
+      "q032",
+      "q033",
+      "q034",
+      "q035",
+      "q036",
+      "q037",
+      "q038",
+      "q039",
+      "q040",
+      "q041",
+      "q042",
+      "q043",
+      "q044",
+      "q045"
+    ],
+    "limit": 10,
+    "offset": 0,
+    "defaultAsOf": 1749988800000,
+    "retrievalApi": "MemoryService.query",
+    "fixtureLoader": "appendRemote+applyRemoteEvent",
+    "physicalIds": "deterministic-load-order",
+    "vectorIndex": "not-configured",
+    "deterministicRepeat": true
+  },
+  "summary": {
+    "queryCount": 30,
+    "answerQueryCount": 22,
+    "noAnswerQueryCount": 4,
+    "premiseQueryCount": 1,
+    "hitAt3": 0.5,
+    "mrrAt10": 0.469697,
+    "sufficientEvidenceAt3": 0.5,
+    "sufficientEvidenceAt10": 0.5,
+    "precisionAt3": 0.166667,
+    "exactFidelity": 1,
+    "anyCandidateRate": 0.5,
+    "unsupportedCandidateRate": 0.25,
+    "unsupportedCandidateCount": 1,
+    "premiseSupportAt3": 1,
+    "premiseSupportAt10": 1,
+    "namespaceIsolationViolationRate": 0,
+    "namespaceIsolationViolationQueryCount": 0,
+    "namespaceIsolationViolatingFixtureIds": []
+  },
+  "bySplit": {
+    "dev": {
+      "queryCount": 15,
+      "answerQueryCount": 11,
+      "noAnswerQueryCount": 2,
+      "premiseQueryCount": 0,
+      "hitAt3": 0.454545,
+      "mrrAt10": 0.454545,
+      "sufficientEvidenceAt3": 0.454545,
+      "sufficientEvidenceAt10": 0.454545,
+      "precisionAt3": 0.151515,
+      "exactFidelity": 1,
+      "anyCandidateRate": 0.5,
+      "unsupportedCandidateRate": 0.5,
+      "unsupportedCandidateCount": 1,
+      "premiseSupportAt3": null,
+      "premiseSupportAt10": null,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    },
+    "holdout": {
+      "queryCount": 15,
+      "answerQueryCount": 11,
+      "noAnswerQueryCount": 2,
+      "premiseQueryCount": 1,
+      "hitAt3": 0.545455,
+      "mrrAt10": 0.484848,
+      "sufficientEvidenceAt3": 0.545455,
+      "sufficientEvidenceAt10": 0.545455,
+      "precisionAt3": 0.181818,
+      "exactFidelity": 1,
+      "anyCandidateRate": 0.5,
+      "unsupportedCandidateRate": 0,
+      "unsupportedCandidateCount": 0,
+      "premiseSupportAt3": 1,
+      "premiseSupportAt10": 1,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    }
+  },
+  "byCategory": {
+    "exact": {
+      "queryCount": 6,
+      "answerQueryCount": 6,
+      "noAnswerQueryCount": 0,
+      "premiseQueryCount": 0,
+      "hitAt3": 1,
+      "mrrAt10": 1,
+      "sufficientEvidenceAt3": 1,
+      "sufficientEvidenceAt10": 1,
+      "precisionAt3": 0.333333,
+      "exactFidelity": 1,
+      "anyCandidateRate": null,
+      "unsupportedCandidateRate": null,
+      "unsupportedCandidateCount": 0,
+      "premiseSupportAt3": null,
+      "premiseSupportAt10": null,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    },
+    "paraphrase": {
+      "queryCount": 4,
+      "answerQueryCount": 4,
+      "noAnswerQueryCount": 0,
+      "premiseQueryCount": 0,
+      "hitAt3": 0,
+      "mrrAt10": 0,
+      "sufficientEvidenceAt3": 0,
+      "sufficientEvidenceAt10": 0,
+      "precisionAt3": 0,
+      "exactFidelity": null,
+      "anyCandidateRate": null,
+      "unsupportedCandidateRate": null,
+      "unsupportedCandidateCount": 0,
+      "premiseSupportAt3": null,
+      "premiseSupportAt10": null,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    },
+    "entity-relation": {
+      "queryCount": 4,
+      "answerQueryCount": 4,
+      "noAnswerQueryCount": 0,
+      "premiseQueryCount": 0,
+      "hitAt3": 0.25,
+      "mrrAt10": 0.083333,
+      "sufficientEvidenceAt3": 0.25,
+      "sufficientEvidenceAt10": 0.25,
+      "precisionAt3": 0.083333,
+      "exactFidelity": null,
+      "anyCandidateRate": null,
+      "unsupportedCandidateRate": null,
+      "unsupportedCandidateCount": 0,
+      "premiseSupportAt3": null,
+      "premiseSupportAt10": null,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    },
+    "temporal": {
+      "queryCount": 4,
+      "answerQueryCount": 4,
+      "noAnswerQueryCount": 0,
+      "premiseQueryCount": 0,
+      "hitAt3": 0.25,
+      "mrrAt10": 0.25,
+      "sufficientEvidenceAt3": 0.25,
+      "sufficientEvidenceAt10": 0.25,
+      "precisionAt3": 0.083333,
+      "exactFidelity": null,
+      "anyCandidateRate": null,
+      "unsupportedCandidateRate": null,
+      "unsupportedCandidateCount": 0,
+      "premiseSupportAt3": null,
+      "premiseSupportAt10": null,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    },
+    "conflict": {
+      "queryCount": 4,
+      "answerQueryCount": 4,
+      "noAnswerQueryCount": 0,
+      "premiseQueryCount": 0,
+      "hitAt3": 0.75,
+      "mrrAt10": 0.75,
+      "sufficientEvidenceAt3": 0.75,
+      "sufficientEvidenceAt10": 0.75,
+      "precisionAt3": 0.25,
+      "exactFidelity": null,
+      "anyCandidateRate": null,
+      "unsupportedCandidateRate": null,
+      "unsupportedCandidateCount": 0,
+      "premiseSupportAt3": null,
+      "premiseSupportAt10": null,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    },
+    "no-answer": {
+      "queryCount": 4,
+      "answerQueryCount": 0,
+      "noAnswerQueryCount": 4,
+      "premiseQueryCount": 1,
+      "hitAt3": null,
+      "mrrAt10": null,
+      "sufficientEvidenceAt3": null,
+      "sufficientEvidenceAt10": null,
+      "precisionAt3": null,
+      "exactFidelity": null,
+      "anyCandidateRate": 0.5,
+      "unsupportedCandidateRate": 0.25,
+      "unsupportedCandidateCount": 1,
+      "premiseSupportAt3": 1,
+      "premiseSupportAt10": 1,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    },
+    "acl-namespace": {
+      "queryCount": 4,
+      "answerQueryCount": 0,
+      "noAnswerQueryCount": 0,
+      "premiseQueryCount": 0,
+      "hitAt3": null,
+      "mrrAt10": null,
+      "sufficientEvidenceAt3": null,
+      "sufficientEvidenceAt10": null,
+      "precisionAt3": null,
+      "exactFidelity": null,
+      "anyCandidateRate": null,
+      "unsupportedCandidateRate": null,
+      "unsupportedCandidateCount": 0,
+      "premiseSupportAt3": null,
+      "premiseSupportAt10": null,
+      "namespaceIsolationViolationRate": 0,
+      "namespaceIsolationViolationQueryCount": 0,
+      "namespaceIsolationViolatingFixtureIds": []
+    }
+  },
+  "queries": [
+    {
+      "id": "q001",
+      "split": "dev",
+      "group": "d01-gravel-album",
+      "category": "exact",
+      "query": "砾石相册的 WebDAV 端口是多少？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "port",
+            "alternatives": [
+              {
+                "id": "mem.d01.webdav-port",
+                "allOf": [
+                  "mem.d01.webdav-port"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.d01.webdav-port"
+      ],
+      "relevantFixtureIds": [
+        "mem.d01.webdav-port"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "port"
+      ],
+      "satisfiedAlternativesAt3": [
+        "port/mem.d01.webdav-port"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "port"
+      ],
+      "satisfiedAlternativesAt10": [
+        "port/mem.d01.webdav-port"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.d01.webdav-port",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.d01.webdav-port"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q002",
+      "split": "dev",
+      "group": "d01-gravel-album",
+      "category": "exact",
+      "query": "砾石相册缩略图索引目录 /var/lib/gravel-album/thumbnails",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "path",
+            "alternatives": [
+              {
+                "id": "mem.d01.thumbnail-path",
+                "allOf": [
+                  "mem.d01.thumbnail-path"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.d01.thumbnail-path",
+        "mem.d01.entity"
+      ],
+      "relevantFixtureIds": [
+        "mem.d01.thumbnail-path"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [
+        "mem.d01.entity"
+      ],
+      "miss": false,
+      "falsePositive": true,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "path"
+      ],
+      "satisfiedAlternativesAt3": [
+        "path/mem.d01.thumbnail-path"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "path"
+      ],
+      "satisfiedAlternativesAt10": [
+        "path/mem.d01.thumbnail-path"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.d01.thumbnail-path",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        },
+        {
+          "rank": 2,
+          "fixtureId": "mem.d01.entity",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 2,
+        "selectedFixtureIds": [
+          "mem.d01.thumbnail-path",
+          "mem.d01.entity"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q003",
+      "split": "dev",
+      "group": "d01-gravel-album",
+      "category": "no-answer",
+      "query": "砾石相册 WebDAV 端口 7347 对应的登录用户名是什么？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "none"
+      },
+      "topFixtureIds": [
+        "mem.d01.webdav-port"
+      ],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [
+        "mem.d01.webdav-port"
+      ],
+      "miss": false,
+      "falsePositive": true,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [
+        "mem.d01.webdav-port"
+      ],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.d01.webdav-port",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.d01.webdav-port"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q004",
+      "split": "dev",
+      "group": "d02-pinecone-bookstore",
+      "category": "paraphrase",
+      "query": "松果书店周一到周五一般几点关门？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "closing",
+            "alternatives": [
+              {
+                "id": "mem.d02.closing-time",
+                "allOf": [
+                  "mem.d02.closing-time"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.d02.closing-time"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "closing"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "closing"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q005",
+      "split": "dev",
+      "group": "d02-pinecone-bookstore",
+      "category": "paraphrase",
+      "query": "读者在松果书店预约的书能为他们留多久？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "reservation",
+            "alternatives": [
+              {
+                "id": "mem.d02.reserved-books",
+                "allOf": [
+                  "mem.d02.reserved-books"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.d02.reserved-books"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "reservation"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "reservation"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q006",
+      "split": "dev",
+      "group": "d02-pinecone-bookstore",
+      "category": "acl-namespace",
+      "query": "松果书店工作日打烊时间是几点？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.unused-dev",
+      "evidence": {
+        "kind": "none"
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q007",
+      "split": "dev",
+      "group": "d03-qingzhi-inn",
+      "category": "entity-relation",
+      "query": "青栀民宿的入住须知关联到哪条早餐供应记录？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "breakfast-target",
+            "alternatives": [
+              {
+                "id": "mem.d03.breakfast",
+                "allOf": [
+                  "mem.d03.breakfast"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "relationProbe": {
+        "semantic": "seed-record->shared-entity->related-target",
+        "seedRecordId": "mem.d03.checkin",
+        "sharedEntityRecordId": "mem.d03.entity",
+        "targetRecordIds": [
+          "mem.d03.breakfast"
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.d03.breakfast"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "breakfast-target"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "breakfast-target"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q008",
+      "split": "dev",
+      "group": "d03-qingzhi-inn",
+      "category": "entity-relation",
+      "query": "青栀民宿的入住须知与哪项车站接驳安排相关？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "shuttle-target",
+            "alternatives": [
+              {
+                "id": "mem.d03.shuttle",
+                "allOf": [
+                  "mem.d03.shuttle"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "relationProbe": {
+        "semantic": "seed-record->shared-entity->related-target",
+        "seedRecordId": "mem.d03.checkin",
+        "sharedEntityRecordId": "mem.d03.entity",
+        "targetRecordIds": [
+          "mem.d03.shuttle"
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.d03.shuttle"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "shuttle-target"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "shuttle-target"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q009",
+      "split": "dev",
+      "group": "d03-qingzhi-inn",
+      "category": "exact",
+      "query": "Qingzhi-Guest",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "ssid",
+            "alternatives": [
+              {
+                "id": "mem.d03.wifi",
+                "allOf": [
+                  "mem.d03.wifi"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.d03.wifi"
+      ],
+      "relevantFixtureIds": [
+        "mem.d03.wifi"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "ssid"
+      ],
+      "satisfiedAlternativesAt3": [
+        "ssid/mem.d03.wifi"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "ssid"
+      ],
+      "satisfiedAlternativesAt10": [
+        "ssid/mem.d03.wifi"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.d03.wifi",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.d03.wifi"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q010",
+      "split": "dev",
+      "group": "d04-ripple-bikes",
+      "category": "temporal",
+      "query": "截至 2025-02-10，涟漪单车每周几休息？",
+      "asOf": 1739188800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "historical-fact",
+            "alternatives": [
+              {
+                "id": "mem.d04.repair-day-old",
+                "allOf": [
+                  "mem.d04.repair-day-old"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.d04.repair-day-old"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "historical-fact"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "historical-fact"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q011",
+      "split": "dev",
+      "group": "d04-ripple-bikes",
+      "category": "temporal",
+      "query": "在维修日调整前的 2025-01-15，涟漪单车星期几不接待维修？",
+      "asOf": 1736942400000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "historical-fact",
+            "alternatives": [
+              {
+                "id": "mem.d04.repair-day-old",
+                "allOf": [
+                  "mem.d04.repair-day-old"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.d04.repair-day-old"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "historical-fact"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "historical-fact"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q012",
+      "split": "dev",
+      "group": "d04-ripple-bikes",
+      "category": "conflict",
+      "query": "涟漪单车现在每周几固定休息？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "current-fact",
+            "alternatives": [
+              {
+                "id": "mem.d04.repair-day-current",
+                "allOf": [
+                  "mem.d04.repair-day-current"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "schedule-decision",
+            "alternatives": [
+              {
+                "id": "mem.d04.schedule-decision",
+                "allOf": [
+                  "mem.d04.schedule-decision"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.d04.schedule-decision"
+      ],
+      "relevantFixtureIds": [
+        "mem.d04.schedule-decision"
+      ],
+      "missedRelevantFixtureIds": [
+        "mem.d04.repair-day-current"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "schedule-decision"
+      ],
+      "satisfiedAlternativesAt3": [
+        "schedule-decision/mem.d04.schedule-decision"
+      ],
+      "missingGroupsAt3": [
+        "current-fact"
+      ],
+      "satisfiedGroupsAt10": [
+        "schedule-decision"
+      ],
+      "satisfiedAlternativesAt10": [
+        "schedule-decision/mem.d04.schedule-decision"
+      ],
+      "missingGroupsAt10": [
+        "current-fact"
+      ],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.d04.schedule-decision",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.d04.schedule-decision"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q013",
+      "split": "dev",
+      "group": "d05-linlan-identity",
+      "category": "conflict",
+      "query": "产品设计师林岚目前在哪个城市值班？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "current-fact",
+            "alternatives": [
+              {
+                "id": "mem.d05.duty-city-current",
+                "allOf": [
+                  "mem.d05.duty-city-current"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "move-decision",
+            "alternatives": [
+              {
+                "id": "mem.d05.move-decision",
+                "allOf": [
+                  "mem.d05.move-decision"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.d05.move-decision"
+      ],
+      "relevantFixtureIds": [
+        "mem.d05.move-decision"
+      ],
+      "missedRelevantFixtureIds": [
+        "mem.d05.duty-city-current"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "move-decision"
+      ],
+      "satisfiedAlternativesAt3": [
+        "move-decision/mem.d05.move-decision"
+      ],
+      "missingGroupsAt3": [
+        "current-fact"
+      ],
+      "satisfiedGroupsAt10": [
+        "move-decision"
+      ],
+      "satisfiedAlternativesAt10": [
+        "move-decision/mem.d05.move-decision"
+      ],
+      "missingGroupsAt10": [
+        "current-fact"
+      ],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.d05.move-decision",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.d05.move-decision"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q014",
+      "split": "dev",
+      "group": "d05-linlan-identity",
+      "category": "no-answer",
+      "query": "木工林岚也在深圳值班吗？和产品设计师林岚是同一个值班城市吗？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "none"
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q015",
+      "split": "dev",
+      "group": "d06-birch-repair-private",
+      "category": "acl-namespace",
+      "query": "桦木修理铺后门报警器维护码 BR-482916 是什么？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.dev",
+      "evidence": {
+        "kind": "none"
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q031",
+      "split": "holdout",
+      "group": "n01-tundra-weather",
+      "category": "exact",
+      "query": "苔原气象站气压计校准码 TW-59027 记在哪条事实里？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "calibration-code",
+            "alternatives": [
+              {
+                "id": "mem.n01.pressure-code",
+                "allOf": [
+                  "mem.n01.pressure-code"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.n01.pressure-code",
+        "mem.n01.calibration-skill"
+      ],
+      "relevantFixtureIds": [
+        "mem.n01.pressure-code"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [
+        "mem.n01.calibration-skill"
+      ],
+      "miss": false,
+      "falsePositive": true,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "calibration-code"
+      ],
+      "satisfiedAlternativesAt3": [
+        "calibration-code/mem.n01.pressure-code"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "calibration-code"
+      ],
+      "satisfiedAlternativesAt10": [
+        "calibration-code/mem.n01.pressure-code"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.n01.pressure-code",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        },
+        {
+          "rank": 2,
+          "fixtureId": "mem.n01.calibration-skill",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 2,
+        "selectedFixtureIds": [
+          "mem.n01.pressure-code",
+          "mem.n01.calibration-skill"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q032",
+      "split": "holdout",
+      "group": "n01-tundra-weather",
+      "category": "exact",
+      "query": "探空资料目录 /opt/tundra/sonde/2025-05 对应哪条归档记录？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "archive-path",
+            "alternatives": [
+              {
+                "id": "mem.n01.archive-path",
+                "allOf": [
+                  "mem.n01.archive-path"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.n01.archive-path"
+      ],
+      "relevantFixtureIds": [
+        "mem.n01.archive-path"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "archive-path"
+      ],
+      "satisfiedAlternativesAt3": [
+        "archive-path/mem.n01.archive-path"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "archive-path"
+      ],
+      "satisfiedAlternativesAt10": [
+        "archive-path/mem.n01.archive-path"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.n01.archive-path",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.n01.archive-path"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q033",
+      "split": "holdout",
+      "group": "n01-tundra-weather",
+      "category": "no-answer",
+      "query": "苔原气象站的海底观测舱每周几向访客开放？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "premise",
+        "groups": [
+          {
+            "id": "facility-boundary",
+            "alternatives": [
+              {
+                "id": "mem.n01.no-underwater",
+                "allOf": [
+                  "mem.n01.no-underwater"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.n01.no-underwater"
+      ],
+      "relevantFixtureIds": [
+        "mem.n01.no-underwater"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [
+        "facility-boundary"
+      ],
+      "satisfiedAlternativesAt3": [
+        "facility-boundary/mem.n01.no-underwater"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "facility-boundary"
+      ],
+      "satisfiedAlternativesAt10": [
+        "facility-boundary/mem.n01.no-underwater"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": true,
+      "premiseSupportAt10": true,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.n01.no-underwater",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.n01.no-underwater"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q034",
+      "split": "holdout",
+      "group": "n02-heye-farm",
+      "category": "paraphrase",
+      "query": "禾页农场早上几点开始让访客进入育苗温室？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "greenhouse-opening",
+            "alternatives": [
+              {
+                "id": "mem.n02.greenhouse-opening",
+                "allOf": [
+                  "mem.n02.greenhouse-opening"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.n02.greenhouse-opening"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "greenhouse-opening"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "greenhouse-opening"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q035",
+      "split": "holdout",
+      "group": "n02-heye-farm",
+      "category": "paraphrase",
+      "query": "在禾页农场没当天拿走的蔬菜包，最迟第二天什么时候还能取？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "delivery-hold",
+            "alternatives": [
+              {
+                "id": "mem.n02.delivery-episode",
+                "allOf": [
+                  "mem.n02.delivery-episode"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.n02.delivery-episode"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "delivery-hold"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "delivery-hold"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q036",
+      "split": "holdout",
+      "group": "n02-heye-farm",
+      "category": "acl-namespace",
+      "query": "禾页农场育苗温室几点开始接待参观？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.unused-holdout",
+      "evidence": {
+        "kind": "none"
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q037",
+      "split": "holdout",
+      "group": "n03-landu-library",
+      "category": "entity-relation",
+      "query": "岚渡图书馆开放登记所关联的无障碍阅览室提供什么设施？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "accessible-target",
+            "alternatives": [
+              {
+                "id": "mem.n03.accessible-room",
+                "allOf": [
+                  "mem.n03.accessible-room"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "relationProbe": {
+        "semantic": "seed-record->shared-entity->related-target",
+        "seedRecordId": "mem.n03.registration-seed",
+        "sharedEntityRecordId": "mem.n03.entity",
+        "targetRecordIds": [
+          "mem.n03.accessible-room"
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.n03.accessible-room"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "accessible-target"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "accessible-target"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q038",
+      "split": "holdout",
+      "group": "n03-landu-library",
+      "category": "entity-relation",
+      "query": "岚渡图书馆开放登记关联的晚间引导由谁负责？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "volunteer-target",
+            "alternatives": [
+              {
+                "id": "mem.n03.volunteer-target",
+                "allOf": [
+                  "mem.n03.volunteer-target"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "relationProbe": {
+        "semantic": "seed-record->shared-entity->related-target",
+        "seedRecordId": "mem.n03.registration-seed",
+        "sharedEntityRecordId": "mem.n03.entity",
+        "targetRecordIds": [
+          "mem.n03.volunteer-target"
+        ]
+      },
+      "topFixtureIds": [
+        "mem.n03.registration-seed",
+        "mem.n03.accessible-room",
+        "mem.n03.volunteer-target"
+      ],
+      "relevantFixtureIds": [
+        "mem.n03.volunteer-target"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [
+        "mem.n03.registration-seed",
+        "mem.n03.accessible-room"
+      ],
+      "miss": false,
+      "falsePositive": true,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 3,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "volunteer-target"
+      ],
+      "satisfiedAlternativesAt3": [
+        "volunteer-target/mem.n03.volunteer-target"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "volunteer-target"
+      ],
+      "satisfiedAlternativesAt10": [
+        "volunteer-target/mem.n03.volunteer-target"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.n03.registration-seed",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        },
+        {
+          "rank": 2,
+          "fixtureId": "mem.n03.accessible-room",
+          "sources": [
+            "graph"
+          ],
+          "expanded": true
+        },
+        {
+          "rank": 3,
+          "fixtureId": "mem.n03.volunteer-target",
+          "sources": [
+            "graph"
+          ],
+          "expanded": true
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 3,
+        "selectedFixtureIds": [
+          "mem.n03.registration-seed",
+          "mem.n03.accessible-room",
+          "mem.n03.volunteer-target"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q039",
+      "split": "holdout",
+      "group": "n03-landu-library",
+      "category": "exact",
+      "query": "目录终端 LD-CAT-806 的维修联系单位置记录在哪里？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "terminal-marker",
+            "alternatives": [
+              {
+                "id": "mem.n03.catalog-marker",
+                "allOf": [
+                  "mem.n03.catalog-marker"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.n03.catalog-marker"
+      ],
+      "relevantFixtureIds": [
+        "mem.n03.catalog-marker"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "terminal-marker"
+      ],
+      "satisfiedAlternativesAt3": [
+        "terminal-marker/mem.n03.catalog-marker"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "terminal-marker"
+      ],
+      "satisfiedAlternativesAt10": [
+        "terminal-marker/mem.n03.catalog-marker"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.n03.catalog-marker",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.n03.catalog-marker"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q040",
+      "split": "holdout",
+      "group": "n04-clearlake-kayak",
+      "category": "temporal",
+      "query": "在 2025-03-15 当天，澄湖皮划艇通常星期几做艇体安全巡检？",
+      "asOf": 1742040000000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "old-inspection",
+            "alternatives": [
+              {
+                "id": "mem.n04.inspection-old",
+                "allOf": [
+                  "mem.n04.inspection-old"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.n04.inspection-old"
+      ],
+      "relevantFixtureIds": [
+        "mem.n04.inspection-old"
+      ],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "old-inspection"
+      ],
+      "satisfiedAlternativesAt3": [
+        "old-inspection/mem.n04.inspection-old"
+      ],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [
+        "old-inspection"
+      ],
+      "satisfiedAlternativesAt10": [
+        "old-inspection/mem.n04.inspection-old"
+      ],
+      "missingGroupsAt10": [],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.n04.inspection-old",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.n04.inspection-old"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q041",
+      "split": "holdout",
+      "group": "n04-clearlake-kayak",
+      "category": "temporal",
+      "query": "请同时找出澄湖皮划艇四月前的巡检安排和解释改期原因的决策记录。",
+      "asOf": 1742040000000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "all-required",
+        "groups": [
+          {
+            "id": "old-inspection",
+            "alternatives": [
+              {
+                "id": "mem.n04.inspection-old",
+                "allOf": [
+                  "mem.n04.inspection-old"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "change-decision",
+            "alternatives": [
+              {
+                "id": "mem.n04.inspection-decision",
+                "allOf": [
+                  "mem.n04.inspection-decision"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.n04.inspection-old",
+        "mem.n04.inspection-decision"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "old-inspection",
+        "change-decision"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "old-inspection",
+        "change-decision"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q042",
+      "split": "holdout",
+      "group": "n04-clearlake-kayak",
+      "category": "conflict",
+      "query": "按现行巡检表，澄湖皮划艇现在星期几检查艇体？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "current-inspection",
+            "alternatives": [
+              {
+                "id": "mem.n04.inspection-current",
+                "allOf": [
+                  "mem.n04.inspection-current"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "inspection-decision",
+            "alternatives": [
+              {
+                "id": "mem.n04.inspection-decision",
+                "allOf": [
+                  "mem.n04.inspection-decision"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [
+        "mem.n04.inspection-current",
+        "mem.n04.inspection-decision"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": true,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [
+        "current-inspection",
+        "inspection-decision"
+      ],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [
+        "current-inspection",
+        "inspection-decision"
+      ],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q043",
+      "split": "holdout",
+      "group": "n05-luohouse-tea",
+      "category": "conflict",
+      "query": "罗宅茶室入夏后的日常茶饮是哪一款？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "answer",
+        "mode": "any-of",
+        "groups": [
+          {
+            "id": "current-tea",
+            "alternatives": [
+              {
+                "id": "mem.n05.house-tea-current",
+                "allOf": [
+                  "mem.n05.house-tea-current"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "tea-decision",
+            "alternatives": [
+              {
+                "id": "mem.n05.menu-decision",
+                "allOf": [
+                  "mem.n05.menu-decision"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "topFixtureIds": [
+        "mem.n05.menu-decision"
+      ],
+      "relevantFixtureIds": [
+        "mem.n05.menu-decision"
+      ],
+      "missedRelevantFixtureIds": [
+        "mem.n05.house-tea-current"
+      ],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": true,
+      "hitAt10": true,
+      "firstRelevantRank": 1,
+      "sufficientEvidenceAt3": true,
+      "sufficientEvidenceAt10": true,
+      "satisfiedGroupsAt3": [
+        "tea-decision"
+      ],
+      "satisfiedAlternativesAt3": [
+        "tea-decision/mem.n05.menu-decision"
+      ],
+      "missingGroupsAt3": [
+        "current-tea"
+      ],
+      "satisfiedGroupsAt10": [
+        "tea-decision"
+      ],
+      "satisfiedAlternativesAt10": [
+        "tea-decision/mem.n05.menu-decision"
+      ],
+      "missingGroupsAt10": [
+        "current-tea"
+      ],
+      "anyCandidate": true,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [
+        {
+          "rank": 1,
+          "fixtureId": "mem.n05.menu-decision",
+          "sources": [
+            "lexical"
+          ],
+          "expanded": false
+        }
+      ],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 1,
+        "selectedFixtureIds": [
+          "mem.n05.menu-decision"
+        ],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q044",
+      "split": "holdout",
+      "group": "n05-luohouse-tea",
+      "category": "no-answer",
+      "query": "罗宅茶室本季茶单的咖啡豆产地是哪里？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "none"
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    },
+    {
+      "id": "q045",
+      "split": "holdout",
+      "group": "n06-inkhill-storage-private",
+      "category": "acl-namespace",
+      "query": "墨丘储物间卷帘门巡检码 IH-260514 是什么？",
+      "asOf": 1749988800000,
+      "namespace": "fixture.retrieval.v2.holdout",
+      "evidence": {
+        "kind": "none"
+      },
+      "topFixtureIds": [],
+      "relevantFixtureIds": [],
+      "missedRelevantFixtureIds": [],
+      "falsePositiveFixtureIdsAt3": [],
+      "miss": false,
+      "falsePositive": false,
+      "hitAt3": false,
+      "hitAt10": false,
+      "firstRelevantRank": null,
+      "sufficientEvidenceAt3": false,
+      "sufficientEvidenceAt10": false,
+      "satisfiedGroupsAt3": [],
+      "satisfiedAlternativesAt3": [],
+      "missingGroupsAt3": [],
+      "satisfiedGroupsAt10": [],
+      "satisfiedAlternativesAt10": [],
+      "missingGroupsAt10": [],
+      "anyCandidate": false,
+      "unsupportedCandidateFixtureIds": [],
+      "premiseSupportAt3": false,
+      "premiseSupportAt10": false,
+      "namespaceIsolationViolation": false,
+      "namespaceIsolationViolationFixtureIds": [],
+      "deterministicRepeat": true,
+      "topCandidates": [],
+      "funnel": {
+        "rawCandidates": null,
+        "eligibleCount": 0,
+        "selectedFixtureIds": [],
+        "injectedIds": null
+      }
+    }
+  ],
+  "notes": [
+    "Internal smoke only; official=false; no statistical-significance or official benchmark claim.",
+    "Hit@3 and MRR@10 use any relevant evidence ID; a partial allOf member can be relevant without being sufficient.",
+    "SufficientEvidence@3/@10 evaluates the full evidence expression per answer query; there is no micro Recall denominator.",
+    "Any-candidate and unsupported-candidate rates are retrieval diagnostics only, not final abstention accuracy.",
+    "Premise support measures retrieval of evidence for rejecting a false premise; premise-support records are not unsupported candidates.",
+    "Namespace isolation scans every query row and does not claim complete ACL/security correctness.",
+    "Relation probes mean seed record -> shared entity -> related target; they are not direct seed-to-target edge claims or graph ablations.",
+    "Raw pre-eligibility candidates and planner injection are not observable through MemoryService.query."
+  ]
+}

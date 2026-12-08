@@ -315,7 +315,8 @@ describe('P1b-1 写生命周期', () => {
 
     const eventCountAfterRetire = (await app.eventLog.listEvents()).length;
     const replay = await service.retireRecords([fact!.id, preference!.id], { now: retiredAt + 1_000 });
-    expect(replay.retired.sort()).toEqual([fact!.id, preference!.id].sort());
+    // legacy/retired metadata 已存在：直接 skip，不新增事件。
+    expect(replay).toEqual({ retired: [], skipped: [fact!.id, preference!.id] });
     expect(await app.eventLog.listEvents()).toHaveLength(eventCountAfterRetire);
 
     // retired 不能再被 supersede 覆盖审计状态。
@@ -326,6 +327,185 @@ describe('P1b-1 写生命周期', () => {
     });
     expect(superseded).toEqual({ superseded: [], skipped: [fact!.id] });
     expect((await app.graph.getNode(fact!.id))?.metadata?.lifecycleState).toBe('retired');
+
+    await app.shutdown();
+  });
+
+  it('legacy superseded（无 lifecycleState、validTo 仍开放）：RETIRE skip 且同内容不复用旧记录', async () => {
+    const { app, service } = await makeService();
+    const marker = `legacy-superseded-${Date.now()}`;
+    const [replacement] = await service.write([{ type: 'fact', content: `legacy-replacement-${Date.now()}` }]);
+    const [legacy] = await service.write([{ type: 'fact', content: marker }]);
+    const legacyBefore = await app.graph.getNode(legacy!.id);
+    await app.graph.updateNode(legacy!.id, {
+      metadata: {
+        ...(legacyBefore?.metadata ?? {}),
+        supersededBy: replacement!.id,
+        supersededAt: Date.now(),
+      },
+    });
+    const legacyNode = await app.graph.getNode(legacy!.id);
+    expect(legacyNode?.metadata?.lifecycleState).toBeUndefined();
+    expect(legacyNode?.validTo).toBe(OPEN_VALID_TO);
+
+    const eventCount = (await app.eventLog.listEvents()).length;
+    const retired = await service.retireRecords([legacy!.id], { now: Date.now() });
+    expect(retired).toEqual({ retired: [], skipped: [legacy!.id] });
+    expect(await app.eventLog.listEvents()).toHaveLength(eventCount);
+
+    const [fresh] = await service.write([{ type: 'fact', content: marker }]);
+    expect(fresh!.id).not.toBe(legacy!.id);
+    const [freshReplay] = await service.write([{ type: 'fact', content: marker }]);
+    expect(freshReplay!.id).toBe(fresh!.id);
+
+    await app.shutdown();
+  });
+
+  it('并发 supersede：两个不同新记录争同一 F1，只一个成功且审计链不被覆盖', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [f1] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'race', predicate: 'value', object: 'base' }, validFrom: now - 30_000,
+    }]);
+    const [f2] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'race', predicate: 'value', object: 'two' }, validFrom: now - 20_000,
+    }]);
+    const [f3] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'race', predicate: 'value', object: 'three' }, validFrom: now - 10_000,
+    }]);
+
+    const [left, right] = await Promise.all([
+      service.supersedeRecords([f1!.id], { validTo: now, supersededBy: f2!.id }),
+      service.supersedeRecords([f1!.id], { validTo: now, supersededBy: f3!.id }),
+    ]);
+    const winners = [left, right].filter((entry) => entry.superseded.length === 1);
+    const losers = [left, right].filter((entry) => entry.skipped.length === 1);
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0]!.skipped).toEqual([f1!.id]);
+
+    const winnerNewId = left.superseded.length === 1 ? f2!.id : f3!.id;
+    const f1Node = await app.graph.getNode(f1!.id);
+    expect([f2!.id, f3!.id]).toContain(f1Node?.metadata?.supersededBy);
+    expect(f1Node?.metadata?.supersededBy).toBe(winnerNewId);
+
+    await app.shutdown();
+  });
+
+  it('并发 supersede vs retire：只能产生一个终态', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [fact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'race-kind', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    const [replacement] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'race-kind', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+
+    const [superseded, retired] = await Promise.all([
+      service.supersedeRecords([fact!.id], { validTo: now, supersededBy: replacement!.id }),
+      service.retireRecords([fact!.id], { now }),
+    ]);
+    const outcomes = [superseded.superseded.length === 1, retired.retired.length === 1];
+    expect(outcomes.filter(Boolean)).toHaveLength(1);
+
+    const node = await app.graph.getNode(fact!.id);
+    if (superseded.superseded.length === 1) {
+      expect(node?.metadata?.lifecycleState).toBe('superseded');
+      expect(node?.metadata?.supersededBy).toBe(replacement!.id);
+      expect(retired.skipped).toEqual([fact!.id]);
+    } else {
+      expect(node?.metadata?.lifecycleState).toBe('retired');
+      expect(typeof node?.metadata?.retiredAt).toBe('number');
+      expect(superseded.skipped).toEqual([fact!.id]);
+    }
+
+    await app.shutdown();
+  });
+
+  it('并发 supersede vs delete：删除最终优先，validity 更新不能复活墓碑', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [fact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'race-delete', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    const [replacement] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'race-delete', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+
+    const [deleted, superseded] = await Promise.all([
+      service.delete([fact!.id]),
+      service.supersedeRecords([fact!.id], { validTo: now, supersededBy: replacement!.id }),
+    ]);
+    expect(deleted.deleted).toEqual([fact!.id]);
+    const node = await app.graph.getNode(fact!.id);
+    expect(typeof node?.deletedAt).toBe('number');
+    // 若 supersede 先拿到锁，delete 仍会在其后写墓碑；若 delete 先，supersede 必须 skip。
+    if (superseded.superseded.length === 0) {
+      expect(superseded.skipped).toEqual([fact!.id]);
+      expect(node?.metadata?.lifecycleState).toBeUndefined();
+    }
+    // GraphStore 层再补一刀：墓碑不能被 validity 更新复活。
+    await expect(app.graph.updateNodeValidity(fact!.id, now + 1_000, {
+      lifecycleState: 'active',
+    })).resolves.toBeNull();
+    expect(typeof (await app.graph.getNode(fact!.id))?.deletedAt).toBe('number');
+
+    await app.shutdown();
+  });
+
+  it('并发 replay：同一 supersede 重放不重复 node_updated / supersedes 边', async () => {
+    const { app, service } = await makeService();
+    const now = Date.now();
+    const [oldFact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'replay-race', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
+    }]);
+    const [newFact] = await service.writeRecords([{
+      kind: 'fact', content: { subject: 'replay-race', predicate: 'value', object: 'new' }, validFrom: now,
+    }]);
+    const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id);
+    const edgesBefore = (await app.graph.listEdges()).length;
+
+    const [first, second] = await Promise.all([
+      service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id }),
+      service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id }),
+    ]);
+    expect(first.superseded).toEqual([oldFact!.id]);
+    expect(second.superseded).toEqual([oldFact!.id]);
+    expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id))
+      .toBe(updatedBefore + 1);
+    expect(await app.graph.listEdges()).toHaveLength(edgesBefore + 1);
+
+    await app.shutdown();
+  });
+
+  it('core updateRecord 与 capability 一致：episode/observation content 不可变', async () => {
+    const { app, service } = await makeService();
+    const episodeText = `immutable-${Date.now()}`;
+    const [episode] = await service.write([{ type: 'episode', content: episodeText }]);
+    await expect(service.updateRecord({
+      id: episode!.id,
+      content: { episodeType: 'other', content: 'rewritten' },
+    })).rejects.toMatchObject({ details: { code: 'immutable_content' } });
+    const episodeNode = await app.graph.getNode(episode!.id);
+    expect((episodeNode?.content as Record<string, unknown>)?.content).toBe(episodeText);
+
+    const observationText = `immutable-obs-${Date.now()}`;
+    const [observation] = await service.write([{ type: 'observation', content: observationText }]);
+    await expect(service.updateRecord({
+      id: observation!.id,
+      content: { content: 'rewritten-observation' },
+    })).rejects.toMatchObject({ details: { code: 'immutable_content' } });
+    const observationNode = await app.graph.getNode(observation!.id);
+    expect((observationNode?.content as Record<string, unknown>)?.content).toBe(observationText);
+
+    // 非正文 metadata/tags 仍可更新。
+    const updated = await service.updateRecord({
+      id: episode!.id,
+      metadata: { note: 'allowed' },
+      tags: ['allowed-tag'],
+    });
+    expect(updated?.node.metadata?.note).toBe('allowed');
 
     await app.shutdown();
   });
@@ -354,7 +534,7 @@ describe('P1b-1 写生命周期', () => {
     const { app, service } = await makeService();
     const [fact] = await service.write([{ type: 'fact', content: `tombstone-${Date.now()}` }]);
 
-    const first = await service.delete([fact!.id]);
+    const first = await service.delete([fact!.id, fact!.id]);
     expect(first.deleted).toEqual([fact!.id]);
     const deletedEvents = await countEvents(app, 'node_deleted', (event) => event.data?.nodeId === fact!.id);
     expect(deletedEvents).toBe(1);
@@ -413,6 +593,14 @@ describe('P1b-1 写生命周期', () => {
     const byNew = await service.listDetails({ recordIds: [newFact!.id] });
     expect(byNew.details.map((entry) => entry.id)).toContain(newDetailId);
     expect((await service.getDetail(newDetailId!, { includeText: true }))?.text).toContain('证据文本 new');
+
+    // 级联只针对本次 newlyDeleted；重复 delete/重复输入 id 不再重复级联。
+    const removed = await service.delete([oldFact!.id, oldFact!.id]);
+    expect(removed.deleted).toEqual([oldFact!.id]);
+    expect(removed.detailsDeleted).toEqual(expect.arrayContaining([detailId]));
+    const removedAgain = await service.delete([oldFact!.id]);
+    expect(removedAgain.deleted).toEqual([oldFact!.id]);
+    expect(removedAgain.detailsDeleted).toBeUndefined();
 
     await app.shutdown();
   });

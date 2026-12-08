@@ -1545,6 +1545,71 @@ describe('记录级修正（supersedes / validTo）', () => {
     });
   });
 
+  it('sameReplay 必须按 contentHash：三元组相同但 hash 不同时 fail-closed', async () => {
+    const first = await createPortFact('7662');
+    const firstNode = await app.graph.getNode(first.id);
+    const secondValidFrom = (firstNode?.validFrom ?? Date.now()) + 1;
+    const second = await post(capability('/write'), writeBody([{
+      clientItemId: unique('hash_replay_f2'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7661' },
+      validFrom: secondValidFrom,
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(second.body.data.results[0].status).toBe('created');
+    const secondId = second.body.data.results[0].id;
+
+    const sameTripleDifferentHash = await post(capability('/write'), writeBody([{
+      clientItemId: unique('hash_replay_f3'),
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject: first.subject, predicate: 'localPort', object: '7661' },
+      validFrom: secondValidFrom + 1,
+      supersedes: [first.id],
+      provenance: { source: 'runtime' },
+    }]), { token });
+    expect(sameTripleDifferentHash.status).toBe(422);
+    expect(sameTripleDifferentHash.body.error.details.supersedesCode).toBe('already_superseded');
+    expect((await app.graph.getNode(first.id)).metadata.supersededBy).toBe(secondId);
+    expect((await app.graph.listNodes({ namespace: 'agent:opencode' }))
+      .filter((node) => node.validFrom === secondValidFrom + 1
+        && node.content?.subject === first.subject
+        && node.content?.object === '7661'))
+      .toHaveLength(0);
+  });
+
+  it('legacy superseded（无 lifecycleState、validTo 开放）不被同内容 NOOP 复用', async () => {
+    const subject = `project-${unique('legacy-superseded')}`;
+    const old = await writeOne({
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject, predicate: 'localPort', object: '7772' },
+      provenance: { source: 'runtime' },
+    });
+    const oldId = old.body.data.results[0].id;
+    const oldNode = await app.graph.getNode(oldId);
+    await app.graph.updateNode(oldId, {
+      metadata: {
+        ...(oldNode.metadata ?? {}),
+        supersededBy: unique('legacy-new-id'),
+        supersededAt: Date.now(),
+      },
+    });
+    expect((await app.graph.getNode(oldId)).metadata.lifecycleState).toBeUndefined();
+    expect((await app.graph.getNode(oldId)).validTo).toBe(9999999999999);
+
+    const fresh = await writeOne({
+      domain: 'agent:opencode',
+      kind: 'fact',
+      content: { subject, predicate: 'localPort', object: '7772' },
+      provenance: { source: 'runtime' },
+    });
+    expect(fresh.body.data.results[0].status).toBe('created');
+    expect(fresh.body.data.results[0].id).not.toBe(oldId);
+  });
+
   it('supersede 审计链：F1→F2 后 F3 不能覆盖 F1；F2→F3 正常', async () => {
     const first = await createPortFact('7552');
     const second = await post(capability('/write'), writeBody([{

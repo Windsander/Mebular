@@ -569,7 +569,10 @@ export class MemoryService {
 
     // 同步应用远端事件后索引可能落后：标记失效，下次向量查询增量回填（G2-R）
     try {
-      mebular.sync.on('sync-completed', () => this.memory.markVectorIndexStale());
+      mebular.sync.on('sync-completed', () => {
+        this.memory.markVectorIndexStale();
+        this.invalidateContentHashIndex();
+      });
     } catch {
       // 门面未初始化时 sync 不可访问；调用方应先 initialize 再构造服务
     }
@@ -624,13 +627,33 @@ export class MemoryService {
   private readonly writeLockTails = new Map<string, Promise<void>>();
 
   /**
-   * 依次获取多个 namespace 的写锁（排序避免死锁）；返回时按逆序释放。
-   * 锁只覆盖 `writeRecords` 的“查重索引 + 创建”，不吞掉调用方错误。
+   * 请求级/进程内 contentHash 索引缓存（只在单 MemoryService 实例内共享）。
+   *
+   * 首次写入某 namespace 时扫描一次图，之后由写路径增量维护；生命周期/更新/
+   * 删除/同步会失效。命中时仍回读节点并复核 active 状态，避免旧缓存把
+   * superseded/retired/过期/已删记录错误 NOOP。
+   */
+  private contentHashIndexCache: Map<string, Node> | null = null;
+  private contentHashIndexNamespaces = new Set<string>();
+
+  private invalidateContentHashIndex(): void {
+    this.contentHashIndexCache = null;
+    this.contentHashIndexNamespaces.clear();
+  }
+
+  /**
+   * 依次获取多个 namespace 的写锁（内部归一化/排序/去重，避免死锁）；返回时按逆序释放。
+   *
+   * 单写者边界：锁只在当前 MemoryService 实例内串行同一 namespace 的
+   * `writeRecords/updateRecord/supersede/retire/delete`。跨进程并发仍由
+   * GraphStore 事件与同步规则收敛；`updateNodeValidity` 的 tombstone/CAS
+   * 检查只作为第二道保护，不承诺分布式锁。
    */
   private async withWriteLocks<T>(namespaces: string[], fn: () => Promise<T>): Promise<T> {
+    const keys = [...new Set(namespaces.map((namespace) => normalizeNamespace(namespace)))].sort();
     const releases: Array<() => void> = [];
     try {
-      for (const namespace of namespaces) {
+      for (const namespace of keys) {
         releases.push(await this.acquireWriteLock(namespace));
       }
       return await fn();
@@ -661,33 +684,75 @@ export class MemoryService {
   }
 
   /**
-   * 锁内一次性构建 contentHash 去重索引。
+   * 锁内获取 contentHash 去重索引。
    *
+   * 首次访问某 namespace 时才扫描图，之后复用进程内缓存并由写路径增量维护；
+   * 旧记录没有 metadata.contentHash 时不回填、不参与去重（M4 边界）。
    * 只索引“仍可被当前写入视为等价”的记录：未删除、非内部、lifecycleState 为
-   * active/缺省，且 fact 的 validTo 仍晚于当前时间。旧记录没有 metadata.contentHash
-   * 时不回填、不参与去重（M4 边界）；升级后首次同内容写入会新建一条。
+   * active/缺省（且无 base 形状 supersededBy/retiredAt），fact validTo 仍晚于现在。
    */
   private async buildContentHashIndex(namespaces: string[]): Promise<Map<string, Node>> {
-    const index = new Map<string, Node>();
-    if (namespaces.length === 0) return index;
-    const now = Date.now();
-    const nodes = await this.mebular.graph.listNodes({
-      namespace: namespaces.length === 1 ? namespaces[0]! : namespaces,
-    });
-    for (const node of nodes) {
-      if (!node || node.deletedAt || isInternalNode(node)) continue;
-      const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-      const contentHash = metadata.contentHash;
-      if (typeof contentHash !== 'string' || contentHash.length === 0) continue;
-      const lifecycleState = metadata.lifecycleState;
-      if (typeof lifecycleState === 'string' && lifecycleState !== 'active') continue;
-      if (node.type === 'fact') {
-        const validTo = typeof node.validTo === 'number' ? node.validTo : OPEN_VALID_TO;
-        if (validTo <= now) continue;
-      }
-      index.set(contentHashIndexKey(normalizeNamespace(node.namespace), contentHash), node);
+    const keys = [...new Set(namespaces.map((namespace) => normalizeNamespace(namespace)))].sort();
+    if (keys.length === 0) return new Map();
+    const missing = keys.filter((namespace) => !this.contentHashIndexNamespaces.has(namespace));
+    if (missing.length === 0 && this.contentHashIndexCache) {
+      return this.contentHashIndexCache;
     }
+
+    const index = this.contentHashIndexCache ?? new Map<string, Node>();
+    if (missing.length > 0) {
+      const now = Date.now();
+      const nodes = await this.mebular.graph.listNodes({
+        namespace: missing.length === 1 ? missing[0]! : missing,
+      });
+      for (const node of nodes) {
+        if (!this.isActiveContentHashNode(node, now)) continue;
+        const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+        const contentHash = metadata.contentHash;
+        if (typeof contentHash !== 'string' || contentHash.length === 0) continue;
+        index.set(contentHashIndexKey(normalizeNamespace(node.namespace), contentHash), node);
+      }
+      for (const namespace of missing) this.contentHashIndexNamespaces.add(namespace);
+    }
+    this.contentHashIndexCache = index;
     return index;
+  }
+
+  /** contentHash 索引可复用判定（含 base 形状 lifecycle metadata 兼容）。 */
+  private isActiveContentHashNode(node: Node | null | undefined, now: number): boolean {
+    if (!node || node.deletedAt || isInternalNode(node)) return false;
+    const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+    const lifecycleState = metadata.lifecycleState;
+    if (typeof lifecycleState === 'string' && lifecycleState !== 'active') return false;
+    if (hasLegacyLifecycleTransition(metadata)) return false;
+    if (node.type === 'fact') {
+      const validTo = typeof node.validTo === 'number' ? node.validTo : OPEN_VALID_TO;
+      if (validTo <= now) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 缓存命中后回读复核；任何 lifecycle/删除/内容 hash 变化都当作 miss，
+   * 并清掉旧 key，避免跨请求缓存覆盖审计链。
+   */
+  private async resolveContentHashHit(
+    index: Map<string, Node>,
+    key: string,
+    contentHash: string,
+    now: number,
+  ): Promise<Node | null> {
+    const cached = index.get(key);
+    if (!cached) return null;
+    const current = await this.mebular.graph.getNode(cached.id);
+    if (!current
+      || !this.isActiveContentHashNode(current, now)
+      || (current.metadata as Record<string, unknown> | undefined)?.contentHash !== contentHash) {
+      index.delete(key);
+      return null;
+    }
+    index.set(key, current);
+    return current;
   }
 
   /**
@@ -1321,31 +1386,50 @@ export class MemoryService {
   /**
    * 删除：复用 GraphStore 既有墓碑 API（`deleteNode` → `deletedAt` + `node_deleted` 事件）。
    * 删除后默认不参与任何召回，且**随图事件同步**到各端（D1a：墓碑传播；对端旧快照无法强制回收）。
+   *
+   * 与写生命周期共享 namespace 写锁：锁内重新读取目标再判定，删除优先于并发
+   * supersede/retire/update；已删除项幂等返回，但只有 `newlyDeleted` 参与详情级联。
    */
   async delete(ids: string[]): Promise<DeleteResult> {
-    const deleted: string[] = [];
-    const notFound: string[] = [];
-    const internal: string[] = [];
-    for (const id of ids) {
-      const node = await this.mebular.graph.getNode(id);
-      if (node && isInternalNode(node)) {
-        internal.push(id);
-        continue;
-      }
-      if (node?.deletedAt) {
-        // 幂等：已墓碑的记录不重复写 node_deleted / 级联详情墓碑。
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return { deleted: [], notFound: [] };
+
+    const initial = await Promise.all(uniqueIds.map((id) => this.mebular.graph.getNode(id)));
+    const namespaces = initial
+      .filter((node): node is Node => node !== null)
+      .map((node) => normalizeNamespace(node.namespace));
+
+    const committed = await this.withWriteLocks(namespaces, async () => {
+      const deleted: string[] = [];
+      const notFound: string[] = [];
+      const internal: string[] = [];
+      const newlyDeleted: string[] = [];
+      for (const id of uniqueIds) {
+        const node = await this.mebular.graph.getNode(id);
+        if (!node) { notFound.push(id); continue; }
+        if (isInternalNode(node)) { internal.push(id); continue; }
+        if (node.deletedAt) {
+          // 幂等：已墓碑的记录不重复写 node_deleted / 级联详情墓碑。
+          deleted.push(id);
+          continue;
+        }
+        const ok = await this.mebular.graph.deleteNode(id);
+        if (!ok) { notFound.push(id); continue; }
         deleted.push(id);
-        continue;
+        newlyDeleted.push(id);
       }
-      const ok = await this.mebular.graph.deleteNode(id);
-      (ok ? deleted : notFound).push(id);
-    }
+      return { deleted, notFound, internal, newlyDeleted };
+    });
+
     // O6 / API-34：记录删除级联墓碑其链接详情；仅当没有其他 live 记录引用该详情。
-    // 已删除项不会重复进入 deleted（上面的幂等分支），级联只针对本次新墓碑。
-    const detailsDeleted = deleted.length > 0 ? await this.cascadeDetailTombstones(deleted) : [];
-    const result: DeleteResult = internal.length > 0
-      ? { deleted, notFound, internal }
-      : { deleted, notFound };
+    // 级联只使用本次真正新墓碑的 newlyDeleted，幂等重复 delete 不重复级联。
+    if (committed.newlyDeleted.length > 0) this.invalidateContentHashIndex();
+    const detailsDeleted = committed.newlyDeleted.length > 0
+      ? await this.cascadeDetailTombstones(committed.newlyDeleted)
+      : [];
+    const result: DeleteResult = committed.internal.length > 0
+      ? { deleted: committed.deleted, notFound: committed.notFound, internal: committed.internal }
+      : { deleted: committed.deleted, notFound: committed.notFound };
     if (detailsDeleted.length > 0) result.detailsDeleted = detailsDeleted;
     return result;
   }
@@ -1968,7 +2052,9 @@ export class MemoryService {
       ? record.validFrom
       : undefined;
     const key = contentHashIndexKey(namespace, contentHash);
-    const existing = hashIndex?.get(key);
+    const existing = hashIndex
+      ? await this.resolveContentHashHit(hashIndex, key, contentHash, Date.now())
+      : null;
     if (existing) {
       return {
         id: existing.id,
@@ -2122,73 +2208,87 @@ export class MemoryService {
     input: UpdateMemoryRecordInput,
     options: WriteRecordsOptions = {},
   ): Promise<UpdatedMemoryRecord | null> {
-    const existing = await this.mebular.graph.getNode(input.id);
-    if (!existing) return null;
-    if (isInternalNode(existing)) {
-      throw new MebularError('内部对象必须通过内部对象接口更新', 'INTERNAL_OBJECT');
-    }
-    if (input.validTo !== undefined) {
-      if (typeof input.validTo !== 'number' || !Number.isFinite(input.validTo)) {
-        throw new ValidationError('validTo 必须是有限数字', { id: input.id, validTo: input.validTo });
+    const initial = await this.mebular.graph.getNode(input.id);
+    if (!initial) return null;
+    return this.withWriteLocks([normalizeNamespace(initial.namespace)], async () => {
+      const existing = await this.mebular.graph.getNode(input.id);
+      if (!existing || existing.deletedAt) return null;
+      if (isInternalNode(existing)) {
+        throw new MebularError('内部对象必须通过内部对象接口更新', 'INTERNAL_OBJECT');
       }
-      if (existing.type !== 'fact') {
-        throw new ValidationError('validTo 仅适用于 fact 记录', {
+      if (input.content !== undefined && isImmutableEpisodeContent(existing)) {
+        // P1b-1：原始 episode/observation content 整体不可变（不只是正文文本）；
+        // 修正必须写新 episode + supersede/retire。capability 422 与本入口一致。
+        throw new ValidationError('episode/observation content 不可变', {
           id: input.id,
-          type: existing.type,
-          code: 'temporal_update_unsupported',
+          kind: semanticKindOf(existing),
+          code: 'immutable_content',
         });
       }
-      const validFrom = existing.validFrom ?? 0;
-      if (input.validTo < validFrom) {
-        throw new ValidationError('validTo 早于 validFrom', {
-          id: input.id,
-          validFrom,
-          validTo: input.validTo,
-        });
+      if (input.validTo !== undefined) {
+        if (typeof input.validTo !== 'number' || !Number.isFinite(input.validTo)) {
+          throw new ValidationError('validTo 必须是有限数字', { id: input.id, validTo: input.validTo });
+        }
+        if (existing.type !== 'fact') {
+          throw new ValidationError('validTo 仅适用于 fact 记录', {
+            id: input.id,
+            type: existing.type,
+            code: 'temporal_update_unsupported',
+          });
+        }
+        const validFrom = existing.validFrom ?? 0;
+        if (input.validTo < validFrom) {
+          throw new ValidationError('validTo 早于 validFrom', {
+            id: input.id,
+            validFrom,
+            validTo: input.validTo,
+          });
+        }
+        const currentValidTo = existing.validTo ?? OPEN_VALID_TO;
+        if (currentValidTo <= Date.now() && input.validTo > currentValidTo) {
+          throw new ValidationError('已结束的事实不能重新打开', {
+            id: input.id,
+            code: 'temporal_resurrection',
+            validTo: currentValidTo,
+          });
+        }
       }
-      const currentValidTo = existing.validTo ?? OPEN_VALID_TO;
-      if (currentValidTo <= Date.now() && input.validTo > currentValidTo) {
-        throw new ValidationError('已结束的事实不能重新打开', {
-          id: input.id,
-          code: 'temporal_resurrection',
-          validTo: currentValidTo,
+      const metadata = input.metadata !== undefined
+        ? { ...(existing.metadata ?? {}), ...input.metadata }
+        : undefined;
+      let node = existing;
+      if (input.content !== undefined || metadata !== undefined) {
+        const updated = await this.mebular.graph.updateNode(input.id, {
+          ...(input.content !== undefined ? { content: input.content } : {}),
+          ...(metadata !== undefined ? { metadata } : {}),
         });
+        if (!updated) return null;
+        node = updated;
       }
-    }
-    const metadata = input.metadata !== undefined
-      ? { ...(existing.metadata ?? {}), ...input.metadata }
-      : undefined;
-    let node = existing;
-    if (input.content !== undefined || metadata !== undefined) {
-      const updated = await this.mebular.graph.updateNode(input.id, {
-        ...(input.content !== undefined ? { content: input.content } : {}),
-        ...(metadata !== undefined ? { metadata } : {}),
+      if (input.tags !== undefined) {
+        const currentTags = existing.tags ?? [];
+        const nextTags = uniqueStrings(input.tags);
+        for (const tag of currentTags) {
+          if (!nextTags.includes(tag)) {
+            node = (await this.mebular.graph.removeTag(input.id, tag)) ?? node;
+          }
+        }
+        for (const tag of nextTags) {
+          if (!currentTags.includes(tag)) {
+            node = (await this.mebular.graph.addTag(input.id, tag)) ?? node;
+          }
+        }
+      }
+      if (input.validTo !== undefined && input.validTo !== existing.validTo) {
+        node = await this.memory.updateFactValidity(input.id, input.validTo, undefined, node.updatedAt);
+      }
+      const vectorIndexed = await this.memory.indexNode(input.id, {
+        tolerateFailure: options.tolerateVectorIndexFailure === true,
       });
-      if (!updated) return null;
-      node = updated;
-    }
-    if (input.tags !== undefined) {
-      const currentTags = existing.tags ?? [];
-      const nextTags = uniqueStrings(input.tags);
-      for (const tag of currentTags) {
-        if (!nextTags.includes(tag)) {
-          node = (await this.mebular.graph.removeTag(input.id, tag)) ?? node;
-        }
-      }
-      for (const tag of nextTags) {
-        if (!currentTags.includes(tag)) {
-          node = (await this.mebular.graph.addTag(input.id, tag)) ?? node;
-        }
-      }
-    }
-    if (input.validTo !== undefined && input.validTo !== existing.validTo) {
-      node = await this.memory.updateFactValidity(input.id, input.validTo);
-    }
-    const vectorIndexed = await this.memory.indexNode(input.id, {
-      tolerateFailure: options.tolerateVectorIndexFailure === true,
+      this.invalidateContentHashIndex();
+      node = (await this.mebular.graph.getNode(input.id)) ?? node;
+      return { node, vectorIndexed };
     });
-    node = (await this.mebular.graph.getNode(input.id)) ?? node;
-    return { node, vectorIndexed };
   }
 
   /**
@@ -2208,50 +2308,66 @@ export class MemoryService {
     if (typeof options.validTo !== 'number' || !Number.isFinite(options.validTo)) {
       throw new ValidationError('validTo 必须是有限数字', { validTo: options.validTo });
     }
+    const uniqueIds = [...new Set(ids)];
     const now = options.now ?? Date.now();
-    const newRecord = await this.mebular.graph.getNode(options.supersededBy);
-    for (const id of [...new Set(ids)]) {
-      const node = await this.mebular.graph.getNode(id);
-      if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
-        result.skipped.push(id);
-        continue;
+    const initialTargets = await Promise.all(uniqueIds.map((id) => this.mebular.graph.getNode(id)));
+    const initialNewRecord = await this.mebular.graph.getNode(options.supersededBy);
+    const namespaces = [...initialTargets, initialNewRecord]
+      .filter((node): node is Node => node !== undefined && node !== null)
+      .map((node) => normalizeNamespace(node.namespace));
+
+    return this.withWriteLocks(namespaces, async () => {
+      const newRecord = await this.mebular.graph.getNode(options.supersededBy);
+      for (const id of uniqueIds) {
+        const node = await this.mebular.graph.getNode(id);
+        if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
+          result.skipped.push(id);
+          continue;
+        }
+        const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+        const lifecycleState = metadata.lifecycleState;
+        const alreadyMarked = metadata.supersededBy === options.supersededBy;
+        if (lifecycleState === 'retired' || lifecycleState === 'merged' || lifecycleState === 'deleted'
+          || typeof metadata.retiredAt === 'number') {
+          result.skipped.push(id);
+          continue;
+        }
+        if (typeof metadata.supersededBy === 'string' && !alreadyMarked) {
+          // 已被另一条记录替代：不覆盖旧审计链。
+          result.skipped.push(id);
+          continue;
+        }
+        const currentValidTo = node.validTo ?? OPEN_VALID_TO;
+        const target = Math.min(currentValidTo, options.validTo);
+        if (target < (node.validFrom ?? 0)) {
+          result.skipped.push(id);
+          continue;
+        }
+        // 重放：同一新记录已标记过时保持原 validTo，不因重试把历史窗口提前。
+        if (!alreadyMarked) {
+          const patch: Record<string, unknown> = {
+            lifecycleState: 'superseded',
+            supersededBy: options.supersededBy,
+            supersededAt: typeof metadata.supersededAt === 'number' ? metadata.supersededAt : now,
+            previousValidTo: currentValidTo,
+            ...(options.reason !== undefined ? { supersededReason: options.reason } : {}),
+            ...(options.actor !== undefined ? { supersededByActor: options.actor } : {}),
+          };
+          const outcome = await this.applyLifecycleValidity(id, target, patch, node.updatedAt);
+          if (outcome === 'skipped') {
+            result.skipped.push(id);
+            continue;
+          }
+        }
+        if (newRecord && !newRecord.deletedAt && !isInternalNode(newRecord)) {
+          await this.ensureSupersedesEdge(options.supersededBy, id);
+        }
+        result.superseded.push(id);
       }
-      const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-      const lifecycleState = metadata.lifecycleState;
-      const alreadyMarked = metadata.supersededBy === options.supersededBy;
-      if (lifecycleState === 'retired' || lifecycleState === 'merged' || lifecycleState === 'deleted') {
-        result.skipped.push(id);
-        continue;
-      }
-      if (typeof metadata.supersededBy === 'string' && !alreadyMarked) {
-        // 已被另一条记录替代：不覆盖旧审计链。
-        result.skipped.push(id);
-        continue;
-      }
-      const currentValidTo = node.validTo ?? OPEN_VALID_TO;
-      const target = Math.min(currentValidTo, options.validTo);
-      if (target < (node.validFrom ?? 0)) {
-        result.skipped.push(id);
-        continue;
-      }
-      // 重放：同一新记录已标记过时保持原 validTo，不因重试把历史窗口提前。
-      if (!alreadyMarked) {
-        const patch: Record<string, unknown> = {
-          lifecycleState: 'superseded',
-          supersededBy: options.supersededBy,
-          supersededAt: typeof metadata.supersededAt === 'number' ? metadata.supersededAt : now,
-          previousValidTo: currentValidTo,
-          ...(options.reason !== undefined ? { supersededReason: options.reason } : {}),
-          ...(options.actor !== undefined ? { supersededByActor: options.actor } : {}),
-        };
-        await this.memory.updateFactValidity(id, target, patch);
-      }
-      if (newRecord) {
-        await this.ensureSupersedesEdge(options.supersededBy, id);
-      }
-      result.superseded.push(id);
-    }
-    return result;
+      // 生命周期 metadata 变化后索引必须失效；下一批写入重新懒扫描。
+      this.invalidateContentHashIndex();
+      return result;
+    });
   }
 
   /**
@@ -2268,46 +2384,82 @@ export class MemoryService {
   ): Promise<RetireRecordsResult> {
     const result: RetireRecordsResult = { retired: [], skipped: [] };
     if (!Array.isArray(ids) || ids.length === 0) return result;
+    const uniqueIds = [...new Set(ids)];
     const now = options.now ?? Date.now();
-    for (const id of [...new Set(ids)]) {
-      const node = await this.mebular.graph.getNode(id);
-      if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
-        result.skipped.push(id);
-        continue;
-      }
-      const semanticKind = semanticKindOf(node);
-      if (semanticKind !== 'fact' && semanticKind !== 'preference') {
-        // legacy observation 仍可能是 fact 节点，但 RETIRE 在 P1b-1 只覆盖 fact/preference。
-        result.skipped.push(id);
-        continue;
-      }
-      const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-      const lifecycleState = metadata.lifecycleState;
-      if (lifecycleState === 'retired') {
-        // 幂等：不重复写 node_updated。
+    const initialTargets = await Promise.all(uniqueIds.map((id) => this.mebular.graph.getNode(id)));
+    const namespaces = initialTargets
+      .filter((node): node is Node => node !== null)
+      .map((node) => normalizeNamespace(node.namespace));
+
+    return this.withWriteLocks(namespaces, async () => {
+      for (const id of uniqueIds) {
+        const node = await this.mebular.graph.getNode(id);
+        if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
+          result.skipped.push(id);
+          continue;
+        }
+        const semanticKind = semanticKindOf(node);
+        if (semanticKind !== 'fact' && semanticKind !== 'preference') {
+          // legacy observation 仍可能是 fact 节点，但 RETIRE 在 P1b-1 只覆盖 fact/preference。
+          result.skipped.push(id);
+          continue;
+        }
+        const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+        const lifecycleState = metadata.lifecycleState;
+        // base/0.2 形状可能没有 lifecycleState，只带 supersededBy 或 retiredAt：
+        // 只要旧 metadata 已显示转移，就视为非 active，直接 skip 且不新增事件。
+        if (typeof metadata.supersededBy === 'string'
+          || typeof metadata.retiredAt === 'number'
+          || lifecycleState === 'retired'
+          || (typeof lifecycleState === 'string' && lifecycleState !== 'active')) {
+          result.skipped.push(id);
+          continue;
+        }
+        const currentValidTo = node.validTo ?? OPEN_VALID_TO;
+        const target = Math.min(currentValidTo, now);
+        if (target < (node.validFrom ?? 0)) {
+          result.skipped.push(id);
+          continue;
+        }
+        const patch: Record<string, unknown> = {
+          lifecycleState: 'retired',
+          retiredAt: now,
+          ...(options.actor !== undefined ? { retiredBy: options.actor } : {}),
+          ...(options.reason !== undefined ? { retiredReason: options.reason } : {}),
+        };
+        const outcome = await this.applyLifecycleValidity(id, target, patch, node.updatedAt);
+        if (outcome === 'skipped') {
+          result.skipped.push(id);
+          continue;
+        }
         result.retired.push(id);
-        continue;
       }
-      if (typeof lifecycleState === 'string' && lifecycleState !== 'active') {
-        result.skipped.push(id);
-        continue;
+      // 生命周期 metadata 变化后索引必须失效；下一批写入重新懒扫描。
+      this.invalidateContentHashIndex();
+      return result;
+    });
+  }
+
+  /**
+   * 生命周期 validity 写入的 CAS 收口：锁内已重读；若仍因删除/其他写者更新导致
+   * updateFactValidity 失败，则按 skip 处理（不把旧判断覆盖回去），其余错误继续抛。
+   */
+  private async applyLifecycleValidity(
+    id: string,
+    validTo: number,
+    metadata: Record<string, unknown>,
+    expectedUpdatedAt: number,
+  ): Promise<'applied' | 'skipped'> {
+    try {
+      await this.memory.updateFactValidity(id, validTo, metadata, expectedUpdatedAt);
+      return 'applied';
+    } catch (error) {
+      const current = await this.mebular.graph.getNode(id);
+      if (!current || current.deletedAt || current.updatedAt !== expectedUpdatedAt) {
+        return 'skipped';
       }
-      const currentValidTo = node.validTo ?? OPEN_VALID_TO;
-      const target = Math.min(currentValidTo, now);
-      if (target < (node.validFrom ?? 0)) {
-        result.skipped.push(id);
-        continue;
-      }
-      const patch: Record<string, unknown> = {
-        lifecycleState: 'retired',
-        retiredAt: now,
-        ...(options.actor !== undefined ? { retiredBy: options.actor } : {}),
-        ...(options.reason !== undefined ? { retiredReason: options.reason } : {}),
-      };
-      await this.memory.updateFactValidity(id, target, patch);
-      result.retired.push(id);
+      throw error;
     }
-    return result;
   }
 
   /** `SUPERSEDES` 边（new → old）；幂等，随现有边事件同步。 */
@@ -2864,6 +3016,23 @@ function isCurrentlyValidFact(node: Node | null | undefined, now: number): boole
   if (node.type !== 'fact') return true;
   if ((node.validFrom ?? 0) > now) return false;
   return (node.validTo ?? OPEN_VALID_TO) > now;
+}
+
+/**
+ * 原始 episode/observation 的整体 content 不可变（不只是正文文本）。
+ * capability `/update` 422 与 core updateRecord 共用同一语义。
+ */
+function isImmutableEpisodeContent(node: Node): boolean {
+  const kind = semanticKindOf(node);
+  return kind === 'episode' || kind === 'observation';
+}
+
+/**
+ * base/0.2 形状可能只有 supersededBy 或 retiredAt，没有 lifecycleState。
+ * 这类记录已经发生生命周期转移，不能再被当成 active 参与去重/retire。
+ */
+function hasLegacyLifecycleTransition(metadata: Record<string, unknown>): boolean {
+  return typeof metadata.supersededBy === 'string' || typeof metadata.retiredAt === 'number';
 }
 
 /** asOf 只接受有限数字；非法/缺省回落到当前时间（读取失败开放）。 */

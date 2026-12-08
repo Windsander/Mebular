@@ -828,8 +828,11 @@ function dedupeKey(prefix, domain, value) {
  */
 function isActiveContentHashNode(node, now) {
   if (!node || node.deletedAt || isInternalNode(node)) return false;
-  const lifecycleState = node.metadata?.lifecycleState;
+  const metadata = isObject(node.metadata) ? node.metadata : {};
+  const lifecycleState = metadata.lifecycleState;
   if (typeof lifecycleState === 'string' && lifecycleState !== 'active') return false;
+  // base/0.2 形状可能只有 supersededBy/retiredAt，没有 lifecycleState。
+  if (typeof metadata.supersededBy === 'string' || typeof metadata.retiredAt === 'number') return false;
   if (node.type === 'fact') {
     const validTo = typeof node.validTo === 'number' ? node.validTo : OPEN_VALID_TO;
     if (validTo <= now) return false;
@@ -2717,6 +2720,8 @@ export function createMemoryCapabilityHandler({
       kind,
       content,
       validFrom,
+      contentHash,
+      clientItemId,
       index,
     }) {
       if (ids.length === 0) return { ids: [], warnings: [] };
@@ -2772,16 +2777,23 @@ export function createMemoryCapabilityHandler({
           });
         }
         if (typeof targetMetadata.supersededBy === 'string') {
-          // 已由另一条记录替代：只有“该记录就是本次同内容的这次替代”的重放才允许，
-          // 其余一律拒绝，避免把审计链从 F1→F2 改写成 F1→F3。
+          // 已由另一条记录替代：只有“该记录就是本次同内容/同 client 的这次替代”的重放才允许。
+          // 仅三元组相同不够——不同 contentHash（例如 validFrom 不同）必须 fail-closed，
+          // 不能 created 后靠 core skip warning。
           const superseding = await appValue.graph.getNode(targetMetadata.supersededBy);
-          const replacement = factTriple(superseding?.content);
+          const replacementMetadata = isObject(superseding?.metadata) ? superseding.metadata : {};
+          const replacementHash = typeof replacementMetadata.contentHash === 'string'
+            ? replacementMetadata.contentHash
+            : null;
+          const replacementClientId = typeof replacementMetadata.clientItemId === 'string'
+            ? replacementMetadata.clientItemId
+            : null;
           const sameReplay = Boolean(superseding)
             && !superseding.deletedAt
-            && replacement !== null
-            && replacement.subject === incoming.subject
-            && replacement.predicate === incoming.predicate
-            && replacement.object === incoming.object;
+            && (
+              (replacementHash !== null && replacementHash === contentHash)
+              || (clientItemId !== undefined && replacementClientId === clientItemId)
+            );
           if (!sameReplay) {
             throw validationError(index, 'supersedes', 'supersedes 目标已被其他记录替代', {
               id,
@@ -2869,6 +2881,12 @@ export function createMemoryCapabilityHandler({
 
       const provenanceInput = parseProvenanceInput(raw.provenance, index);
       assertDomainWrite(actor, domain, provenanceInput, requestThreadId);
+      const explicitValidFrom = raw.validFrom !== undefined && raw.validFrom !== null;
+      const contentHash = contentHashFor(
+        raw.kind,
+        normalized.content,
+        explicitValidFrom ? validFrom : undefined,
+      );
       const supersedeCheck = await validateSupersedes({
         ids: supersedes,
         appValue,
@@ -2877,6 +2895,8 @@ export function createMemoryCapabilityHandler({
         kind: raw.kind,
         content: normalized.content,
         validFrom,
+        contentHash,
+        ...(clientItemId !== undefined ? { clientItemId } : {}),
         index,
       });
       const identity = identitySnapshot();
@@ -2905,12 +2925,6 @@ export function createMemoryCapabilityHandler({
           ownerId: raw.ownerId,
         });
       }
-      const explicitValidFrom = raw.validFrom !== undefined && raw.validFrom !== null;
-      const contentHash = contentHashFor(
-        raw.kind,
-        normalized.content,
-        explicitValidFrom ? validFrom : undefined,
-      );
       return {
         index,
         domain,

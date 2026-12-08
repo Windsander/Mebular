@@ -124,17 +124,29 @@ export class GraphStore {
    *
    * `metadata` 可选：与既有 metadata 合并后和 validTo 一起落库，只发一条
    * `node_updated`（生命周期状态与失效时间必须原子传播，避免半个 SUPERSEDE）。
+   *
+   * `expectedUpdatedAt` 可选 CAS：与当前 `updatedAt` 不一致时返回 null，避免
+   * 其他写者已更新后仍把旧判断结果写回。墓碑节点一律拒绝（不能靠 validity
+   * 更新复活已删除记录）。单 MemoryService 实例内的并发安全由上层 namespace
+   * 写锁保证；跨进程仍是单写者边界，最终以同步事件收敛。
    */
   async updateNodeValidity(
     id: string,
     validTo: number,
     metadata?: Record<string, unknown>,
+    expectedUpdatedAt?: number,
   ): Promise<Node | null> {
     const existing = await this.storage.getNode(id);
     if (!existing) {
       return null;
     }
+    if (existing.deletedAt) {
+      return null;
+    }
     if (typeof validTo !== 'number' || !Number.isFinite(validTo)) {
+      return null;
+    }
+    if (expectedUpdatedAt !== undefined && existing.updatedAt !== expectedUpdatedAt) {
       return null;
     }
 

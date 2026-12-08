@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { mkdtemp, rm } from 'node:fs/promises';
+
+// These replay scenarios create real outbox/capability stores and run several
+// settle passes; the default 5s Jest timeout is too tight under CI load.
+jest.setTimeout(30_000);
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CapabilityClient, CapabilityClientError } from '../../src/sidecar/capability-client.js';

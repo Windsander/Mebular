@@ -107,6 +107,8 @@ export interface OutboxItem {
    * 用于 partial/dead 时如实披露，绝不因本地 staging 缺失而隐去已提交对象。
    */
   committed?: OutboxCommitted;
+  /** 当前 attempt 的 Detail 响应不可判定；finalize 据此迁移旧 cache，忽略 legacy permanent。 */
+  detailUnknown?: boolean;
   /** replay 中已确认的逐项 Detail 结果；用于 dead/extraction 诊断，不进入 wire。 */
   detailFailures?: OutboxDetailFailure[];
   /**
@@ -388,6 +390,7 @@ function finalizeSnapshot(source: OutboxItem): OutboxItem {
     ...(source.committed
       ? { committed: minimizeOutboxValue(source.committed) as OutboxItem['committed'] }
       : {}),
+    ...(source.detailUnknown !== undefined ? { detailUnknown: source.detailUnknown } : {}),
     ...(source.detailFailures
       ? { detailFailures: minimizeOutboxValue(source.detailFailures) as OutboxItem['detailFailures'] }
       : {}),
@@ -759,11 +762,16 @@ export class BoundedOutbox {
     {
       owner,
       detailFailures,
-    }: { owner?: string; detailFailures?: readonly OutboxDetailFailure[] } = {},
+      detailUnknown,
+    }: {
+      owner?: string;
+      detailFailures?: readonly OutboxDetailFailure[];
+      detailUnknown?: boolean;
+    } = {},
   ): Promise<boolean> {
     const hasCommitted = Boolean(committed && Object.keys(committed).length > 0);
     const mergedFailures = mergeDetailFailures(undefined, detailFailures);
-    if (!hasCommitted && !mergedFailures?.length) return false;
+    if (!hasCommitted && !mergedFailures?.length && detailUnknown === undefined) return false;
     if (!this.lifecycleWorkOpen()) return false;
     return this.exclusive(async () => {
       if (!this.lifecycleWorkOpen()) return false;
@@ -775,6 +783,7 @@ export class BoundedOutbox {
         const updated: OutboxItem = {
           ...active,
           ...(hasCommitted ? { committed: mergeCommitted(active.committed, committed) } : {}),
+          ...(detailUnknown !== undefined ? { detailUnknown } : {}),
           ...(mergedFailures?.length
             ? { detailFailures: mergeDetailFailures(active.detailFailures, mergedFailures) }
             : {}),
@@ -790,6 +799,7 @@ export class BoundedOutbox {
       const updated: OutboxItem = {
         ...dead,
         ...(hasCommitted ? { committed: mergeCommitted(dead.committed, committed) } : {}),
+        ...(detailUnknown !== undefined ? { detailUnknown } : {}),
         ...(mergedFailures?.length
           ? { detailFailures: mergeDetailFailures(dead.detailFailures, mergedFailures) }
           : {}),

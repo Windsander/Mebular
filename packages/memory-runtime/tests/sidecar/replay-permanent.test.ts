@@ -1023,4 +1023,163 @@ describe('/detail replay finalize 与 staging 清理门闩', () => {
     expect(summary).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
     expect(await harness.local.store.countStagingChunks()).toBe(1);
   });
+
+  it('direct /detail extra/duplicate/domain/failed 不一致：不回读、不 settled、原批 retry', async () => {
+    for (const scenario of ['extra', 'duplicate', 'domain_mismatch', 'failed_mismatch'] as const) {
+      const harness = await setup();
+      const { queued, item } = await queueDetail(harness, `direct_detail_${scenario}`);
+      const requestItems = (item.body as any).items as any[];
+      const successful: any[] = requestItems.map((entry, index) => ({
+        clientItemId: entry.clientItemId,
+        status: 'created', id: `detail-direct-${index}`, domain: entry.domain,
+        detailKind: entry.detailKind,
+      }));
+      let results: any[] = [...successful];
+      if (scenario === 'extra') {
+        results.push({ ...successful[0], clientItemId: 'det_direct_extra' });
+      } else if (scenario === 'duplicate') {
+        results = [successful[0], successful[0]];
+      } else if (scenario === 'domain_mismatch') {
+        results[0] = { ...successful[0], domain: 'agent:other' };
+      }
+      const data = { results, created: results.length, duplicates: 0, failed: scenario === 'failed_mismatch' ? 1 : 0 };
+      const originalPost = harness.client.post.bind(harness.client);
+      const post = jest.spyOn(harness.client, 'post').mockImplementation(async (
+        endpoint: string, body: unknown, options?: { idempotencyKey?: string },
+      ) => {
+        if (endpoint === '/detail' && options?.idempotencyKey === item.requestId) return { data } as any;
+        return originalPost(endpoint as any, body, options as any);
+      });
+      const detailGet = jest.spyOn(harness.client, 'detailGet');
+
+      const summary = await makeReplayer(harness).replayOnce();
+      expect(summary).toMatchObject({ settled: 0, retried: 1, dead: 0, remaining: 1 });
+      expect(detailGet).not.toHaveBeenCalled();
+      expect(await harness.local.outbox.get(item.id)).toMatchObject({
+        requestId: item.requestId, body: item.body, detailUnknown: true,
+      });
+      expect(await harness.local.outbox.deadCount()).toBe(0);
+      expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'pending' });
+      expect(await harness.local.store.countStagingChunks()).toBe(1);
+      expect(post).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('direct /detail unknown 后 valid attempt 清除旧标记，正常 completed 并清理 staging', async () => {
+    const harness = await setup();
+    const { queued, item } = await queueDetail(harness, 'direct_detail_unknown_recovery');
+    const requestItems = (item.body as any).items as any[];
+    const malformed = {
+      results: requestItems.map((entry, index) => ({
+        clientItemId: entry.clientItemId, status: 'created', id: `detail-recovery-${index}`,
+        domain: entry.domain, detailKind: entry.detailKind,
+      })),
+      created: requestItems.length, duplicates: 0, failed: 1,
+    };
+    const post = jest.spyOn(harness.client, 'post').mockImplementationOnce(async () => ({ data: malformed }) as any);
+
+    const first = await makeReplayer(harness).replayOnce();
+    expect(first).toMatchObject({ settled: 0, retried: 1, remaining: 1 });
+    expect(await harness.local.outbox.get(item.id)).toMatchObject({ detailUnknown: true });
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'pending' });
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+    post.mockRestore();
+    harness.advance();
+
+    const second = await makeReplayer(harness).replayOnce();
+    expect(second).toMatchObject({ settled: 1, retried: 0, dead: 0, remaining: 0 });
+    expect(await harness.local.outbox.get(item.id)).toBeNull();
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'completed' });
+    expect(await harness.local.store.countStagingChunks()).toBe(0);
+  });
+
+  it('direct /detail 显式 permanent failure：保留真实 code dead，不再 POST，staging 保留', async () => {
+    const harness = await setup();
+    const { queued, item } = await queueDetail(harness, 'direct_detail_permanent');
+    const requestItems = (item.body as any).items as any[];
+    const data = {
+      results: requestItems.map((entry) => ({
+        clientItemId: entry.clientItemId, status: 'failed', domain: entry.domain,
+        detailKind: entry.detailKind, code: 'validation_failed', retryable: false,
+      })),
+      created: 0, duplicates: 0, failed: requestItems.length, partial: true,
+    };
+    const originalPost = harness.client.post.bind(harness.client);
+    const post = jest.spyOn(harness.client, 'post').mockImplementation(async (
+      endpoint: string, body: unknown, options?: { idempotencyKey?: string },
+    ) => {
+      if (endpoint === '/detail' && options?.idempotencyKey === item.requestId) return { data } as any;
+      return originalPost(endpoint as any, body, options as any);
+    });
+    const detailGet = jest.spyOn(harness.client, 'detailGet');
+
+    const first = await makeReplayer(harness).replayOnce();
+    expect(first).toMatchObject({ settled: 0, retried: 0, dead: 1, remaining: 0 });
+    expect(first.errors[0]).toMatchObject({ code: 'validation_failed', disposition: 'permanent' });
+    expect(detailGet).not.toHaveBeenCalled();
+    expect(await harness.local.outbox.getDead(item.id)).toMatchObject({
+      error: 'validation_failed', detailUnknown: false,
+      detailFailures: [{ code: 'validation_failed', retryable: false }],
+    });
+    expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'failed' });
+    expect(await harness.local.store.countStagingChunks()).toBe(1);
+
+    const second = await makeReplayer(harness).replayOnce();
+    expect(second).toMatchObject({ settled: 0, dead: 0, retried: 0, remaining: 0 });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('legacy Detail permanent cache 在 unknown 时迁移', () => {
+  async function seedLegacy(harness: Harness, extractionId: string) {
+    const key = `extraction:v1:${extractionId}`;
+    const stored = await harness.local.cache.get<any>(key);
+    stored.warnings = [...stored.warnings, 'detail_write_failed:validation_failed'];
+    stored.detailFailures = [{ code: 'validation_failed', retryable: false }];
+    await harness.local.cache.set(key, stored, {
+      ttlMs: Math.max(1, stored.expiresAt - harness.now()),
+    });
+  }
+
+  it('completeExtraction 忽略并清除已加载旧 warnings/detailFailures，保持 pending 和整批重试', async () => {
+    const harness = await setup();
+    const pending = await harness.service.ingest({
+      requestId: 'req_host_legacy_unknown_migration',
+      agentId: 'opencode', threadId: 'th_host_legacy_unknown_migration', extractor: 'host',
+      chunks: [
+        { role: 'user', text: 'legacy host A', messageId: 'm_legacy_host_a' },
+        { role: 'user', text: 'legacy host B', messageId: 'm_legacy_host_b' },
+      ],
+    });
+    await seedLegacy(harness, pending.data.extraction.id);
+    const detailWrite = mockUnknownDetailResponse(harness, 'failed_mismatch');
+
+    const result = await harness.service.completeExtraction(pending.data.extraction.id, [
+      { kind: 'observation', content: { content: 'legacy host A' }, sourceMessageIds: ['m_legacy_host_a'] },
+      { kind: 'observation', content: { content: 'legacy host B' }, sourceMessageIds: ['m_legacy_host_b'] },
+    ]);
+    expect(result).toMatchObject({ queued: true, extraction: { status: 'pending' } });
+    const migrated = await harness.local.cache.get<any>(`extraction:v1:${pending.data.extraction.id}`);
+    expect(migrated.detailFailures ?? []).toEqual([]);
+    expect(migrated.warnings).not.toContain('detail_write_failed:validation_failed');
+    await expectUnknownDetailRetry(harness, pending.data.extraction.id, detailWrite, 2);
+  });
+
+  it('replay finalize 迁移旧 cache：旧 permanent 不得锁死 failed，后续仍有原批可重试', async () => {
+    const harness = await setup();
+    const { queued, item } = await queueBatch(
+      harness, ['legacy replay A', 'legacy replay B'], 'req_replay_legacy_unknown_migration',
+    );
+    await seedLegacy(harness, queued.data.extraction.id);
+    const detailWrite = mockUnknownDetailResponse(harness, 'unknown_permanent');
+
+    const summary = await makeReplayer(harness).replayOnce();
+    expect(summary).toMatchObject({ settled: 0, retried: 1, dead: 0, remaining: 2 });
+    expect(await harness.local.outbox.get(item.id)).toMatchObject({ detailUnknown: true });
+    const migrated = await harness.local.cache.get<any>(`extraction:v1:${queued.data.extraction.id}`);
+    expect(migrated).toMatchObject({ status: 'pending' });
+    expect(migrated.detailFailures ?? []).toEqual([]);
+    expect(migrated.warnings).not.toContain('detail_write_failed:validation_failed');
+    await expectUnknownDetailRetry(harness, queued.data.extraction.id, detailWrite, 1);
+  });
 });

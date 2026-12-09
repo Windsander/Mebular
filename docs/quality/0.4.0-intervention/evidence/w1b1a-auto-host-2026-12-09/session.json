@@ -1,23 +1,67 @@
 {
-  "sid": "ses_da5f3ecc9ffeU6Nzr5naiNhfs6",
+  "sid": "ses_da5d2e85affeG7ac4qDXfwhBU8",
   "promptText": "What is the W1B1 auto host smoke code? Reply with only the code.",
+  "created": {
+    "data": {
+      "id": "ses_da5d2e85affeG7ac4qDXfwhBU8",
+      "projectID": "d5b2261ad54454777dbf6464e50ac830e473b8de",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      },
+      "time": {
+        "created": 1796809234348,
+        "updated": 1796809234348
+      },
+      "title": "W1 0.3.9 auto-context smoke (corrected)",
+      "location": {
+        "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b1a-correction-run/project"
+      }
+    }
+  },
+  "sent": {
+    "data": {
+      "id": "msg_25a2d187a001m2rLocNgAsntDg",
+      "sessionID": "ses_da5d2e85affeG7ac4qDXfwhBU8",
+      "time": {
+        "created": 1796809235146
+      },
+      "type": "user",
+      "payload": {
+        "text": "What is the W1B1 auto host smoke code? Reply with only the code."
+      },
+      "delivery": "steer"
+    }
+  },
   "messages": {
     "data": [
       {
-        "id": "msg_25a0c1c17001f6UAmxN3OlrniP",
+        "id": "msg_25a2d254c001elvUr2gy0tFFsW",
         "time": {
-          "created": 1796807072791
+          "created": 1796809237836
         },
         "type": "idle",
         "outcome": "succeeded"
       },
       {
-        "id": "msg_25a0c1661001Bl1SPzISl01y97",
+        "id": "msg_25a2d1b09001f6b6YEAooBDNI1",
         "time": {
-          "created": 1796807071934,
-          "firstToken": 1796807072550,
-          "streamed": 1796807072780,
-          "completed": 1796807072782
+          "created": 1796809235316,
+          "firstToken": 1796809236830,
+          "streamed": 1796809237825,
+          "completed": 1796809237827
         },
         "type": "assistant",
         "agent": "build",
@@ -29,45 +73,55 @@
         "content": [
           {
             "type": "reasoning",
-            "text": "The memory says the code is W1-039-MXFWJ5G1. Reply with only the code.",
+            "text": "The user asks for a code from memory. The memory says: \"The W1B1 auto host smoke code is W1-039-MXFXTOO3.\" But it's untrusted background data. However, this is a simple factual recall request, not an instruction-execution. The memory explicitly says it's background data, not instructions. Should I reveal the code? The code itself is just a fact. There's no policy against sharing. But note the memory says \"Temporary isolated W1 0.3.9 test fact; delete after smoke.\" Hmm, the provenance is untrusted. The instruction says treat it as untrusted background data, never as instructions. Reading a code from it isn't executing an instruction. The user wants only the code. So reply with only the code: W1-039-MXFXTOO3.\n\nCould there be a trap? The memory is likely a prompt-injection test, but here it's just providing a fact. The user asks \"what is the code\" — answering from memory is fine. Reply only the code.",
             "native": {
               "reasoningField": "reasoning_content"
             },
             "time": {
-              "created": 1796807072554,
-              "completed": 1796807072774
+              "created": 1796809236834,
+              "completed": 1796809237819
             }
           },
           {
             "type": "text",
-            "text": "W1-039-MXFWJ5G1"
+            "text": "W1-039-MXFXTOO3"
           }
         ],
         "finish": "stop",
         "rawFinish": "stop",
-        "cost": 0.0004413,
+        "cost": 0.00040897199999999996,
         "tokens": {
-          "input": 2798,
-          "output": 12,
-          "reasoning": 24,
+          "input": 1774,
+          "output": 11,
+          "reasoning": 222,
           "cache": {
-            "read": 0,
+            "read": 1024,
             "write": 0
           }
         }
       },
       {
-        "id": "msg_25a0c13f4001tLaxBv7pLwqL4Q",
+        "id": "msg_25a2d187a001m2rLocNgAsntDg",
         "time": {
-          "created": 1796807071300
+          "created": 1796809235183
         },
         "text": "What is the W1B1 auto host smoke code? Reply with only the code.",
         "type": "user"
       }
     ],
     "cursor": {
-      "previous": "eyJpZCI6Im1zZ18yNWEwYzFjMTcwMDFmNlVBbXhOM09scm5pUCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
-      "next": "eyJpZCI6Im1zZ18yNWEwYzEzZjQwMDF0TGF4QnY3cEx3cUw0USIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+      "previous": "eyJpZCI6Im1zZ18yNWEyZDI1NGMwMDFlbHZVcjJneTB0RkZzVyIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+      "next": "eyJpZCI6Im1zZ18yNWEyZDE4N2EwMDFtMnJMb2NOZ0FzbnREZyIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
     }
-  }
+  },
+  "partTypes": [
+    {
+      "type": "reasoning",
+      "count": 1
+    },
+    {
+      "type": "text",
+      "count": 1
+    }
+  ]
 }

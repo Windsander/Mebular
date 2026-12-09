@@ -1,0 +1,28 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "requestId": "req_6f48becf-d686-4320-8cb9-d211d1bc4c16",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D2T3TE9V7V6RWAC0S407CC",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  }
+}

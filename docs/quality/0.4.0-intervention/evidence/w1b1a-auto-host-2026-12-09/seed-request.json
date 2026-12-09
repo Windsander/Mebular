@@ -1,0 +1,20 @@
+{
+  "actor": {
+    "type": "user"
+  },
+  "items": [
+    {
+      "domain": "default",
+      "kind": "fact",
+      "content": {
+        "subject": "user",
+        "predicate": "note",
+        "object": "The W1B1 auto host smoke code is W1-039-MXFXTOO3. Temporary isolated W1 0.3.9 test fact; delete after smoke.",
+        "confidence": 0.99
+      },
+      "tags": [
+        "w1b1-039-temp"
+      ]
+    }
+  ]
+}

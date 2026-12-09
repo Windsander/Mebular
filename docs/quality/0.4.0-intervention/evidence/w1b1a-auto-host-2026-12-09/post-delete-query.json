@@ -1,0 +1,44 @@
+{
+  "code": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "requestId": "req_adbcbb59-a2b0-4698-b06f-72f98e74fae1",
+      "capabilityVersion": 1,
+      "data": {
+        "records": [],
+        "total": 0,
+        "offset": 0,
+        "limit": 10,
+        "hasMore": false,
+        "tookMs": 0,
+        "usedDomains": [
+          "default"
+        ]
+      },
+      "warnings": [],
+      "degraded": false
+    }
+  },
+  "fullPrompt": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "requestId": "req_a63445f6-a85d-4da4-b09b-681463fa3687",
+      "capabilityVersion": 1,
+      "data": {
+        "records": [],
+        "total": 0,
+        "offset": 0,
+        "limit": 10,
+        "hasMore": false,
+        "tookMs": 0,
+        "usedDomains": [
+          "default"
+        ]
+      },
+      "warnings": [],
+      "degraded": false
+    }
+  }
+}

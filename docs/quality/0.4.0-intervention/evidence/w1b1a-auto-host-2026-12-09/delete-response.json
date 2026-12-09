@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "requestId": "req_2e35d280-6bc0-4802-a8fb-5922b020c79f",
+    "capabilityVersion": 1,
+    "data": {
+      "deleted": [
+        "01M9D2T3TE9V7V6RWAC0S407CC"
+      ],
+      "notFound": [],
+      "forbidden": [],
+      "internal": [],
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  }
+}

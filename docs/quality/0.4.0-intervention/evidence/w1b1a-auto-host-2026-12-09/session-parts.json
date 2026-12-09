@@ -1,0 +1,14 @@
+{
+  "sid": "ses_da5d2e85affeG7ac4qDXfwhBU8",
+  "partTypes": [
+    {
+      "type": "reasoning",
+      "count": 1
+    },
+    {
+      "type": "text",
+      "count": 1
+    }
+  ],
+  "toolParts": []
+}

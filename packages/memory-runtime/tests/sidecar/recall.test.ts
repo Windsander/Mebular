@@ -197,6 +197,204 @@ function heuristicConfig(minConfidence = 0.55): (config: SidecarConfig) => void 
 }
 
 describe('RecallService', () => {
+  it('W1-A lexical score 只作事实：默认 relevance/final/选路与无 score 基线一致', async () => {
+    const lexicalOnly = record({
+      id: '01JLEX0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'user', predicate: 'theme', object: 'lexical score fact' },
+      text: 'unrelated text alpha',
+      score: 0.99,
+      why: 'keyword',
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:score=9.5 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const legacy = record({
+      id: '01JLEG0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'user', predicate: 'theme', object: 'legacy score fact' },
+      text: 'unrelated text beta',
+      score: 0.5,
+    });
+    const withLexicalScore = await setup({ records: [lexicalOnly, legacy] });
+    // 同一条记录去掉 W1-A 新增的 lexical score，模拟改动前的输入形状。
+    const withoutLexicalScore = await setup({
+      records: [{ ...lexicalOnly, score: undefined }, legacy],
+    });
+    const request = {
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'lexical probe request',
+    };
+    const after = await withLexicalScore.service.handleRecall(request);
+    const before = await withoutLexicalScore.service.handleRecall(request);
+
+    // fragment.id 是运行时随机 shortId；同分时排序会按随机 id 变化。这里比较
+    // “选中集合 + 同一 source 的 final/relevance”，而不是跨两次 setup 的展示顺序。
+    const bySource = (response: typeof after): Map<string, typeof response.data.fragments[number]['score']> => (
+      new Map(response.data.fragments.map((fragment) => [fragment.sourceIds[0] ?? '', fragment.score]))
+    );
+    const afterBySource = bySource(after);
+    const beforeBySource = bySource(before);
+    // 默认选路/排序、final 与 relevance 必须与“core 尚未输出 lexical relevance”的
+    // 基线逐项一致；新增 score 只能作为事实字段，不能改变默认行为。
+    expect([...afterBySource.keys()].sort()).toEqual([...beforeBySource.keys()].sort());
+    for (const [sourceId, afterScore] of afterBySource) {
+      const beforeScore = beforeBySource.get(sourceId)!;
+      expect(afterScore.final).toBe(beforeScore.final);
+      expect(afterScore.relevance).toBe(beforeScore.relevance);
+    }
+
+    const lexicalFragment = after.data.fragments.find(
+      (fragment) => fragment.sourceIds.includes('01JLEX0001'),
+    )!;
+    expect(lexicalFragment.score.lexicalRelevance).toBe(0.99);
+    expect(lexicalFragment.score.retrievalSources).toEqual(['lexical']);
+    expect(lexicalFragment.score.relevanceKind).toBe('lexical');
+    // lexical-only score 不进入默认 relevance：仍等于 channel prior floor。
+    expect(lexicalFragment.score.relevance).toBe(
+      before.data.fragments.find((fragment) => fragment.sourceIds.includes('01JLEX0001'))!
+        .score.relevance,
+    );
+  });
+
+  it('W1-A vector provenance 保持旧行为：record.score 仍进入默认 relevance', async () => {
+    const vectorRecord = record({
+      id: '01JVEC0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'user', predicate: 'theme', object: 'vector score fact' },
+      text: 'unrelated text gamma',
+      score: 0.99,
+      retrievalProvenance: { sources: ['vector'], reasons: ['vector:similarity=0.990000'] },
+    });
+    const { service } = await setup({ records: [vectorRecord] });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'lexical probe request',
+    });
+    const fragment = response.data.fragments[0]!;
+    expect(fragment.score.relevance).toBe(0.99);
+    expect(fragment.score.retrievalSources).toEqual(['vector']);
+    expect(fragment.score.lexicalRelevance).toBeUndefined();
+  });
+
+  it('W1-A rrf provenance 保持旧行为：lexical-only source 的融合分仍进入默认 relevance', async () => {
+    const rrfRecord = record({
+      id: '01JRRF0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'user', predicate: 'theme', object: 'rrf score fact' },
+      text: 'unrelated text delta',
+      score: 0.88,
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:score=4 coverage=1'],
+        relevanceKind: 'rrf',
+      },
+    });
+    const { service } = await setup({ records: [rrfRecord] });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'lexical probe request',
+    });
+    const fragment = response.data.fragments[0]!;
+    expect(fragment.score.relevance).toBe(0.88);
+    expect(fragment.score.relevanceKind).toBe('rrf');
+    expect(fragment.score.lexicalRelevance).toBeUndefined();
+  });
+
+  it('W1-A mixed lexical+vector provenance 回退旧公式：recordScore 仍进入 relevance', async () => {
+    const mixedRecord = record({
+      id: '01JMIX0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'user', predicate: 'theme', object: 'mixed score fact' },
+      text: 'unrelated text mixed',
+      score: 0.97,
+      retrievalProvenance: {
+        sources: ['lexical', 'vector'],
+        reasons: ['lexical:score=9 coverage=1', 'vector:similarity=0.970000'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const { service } = await setup({ records: [mixedRecord] });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'lexical probe request',
+    });
+    const fragment = response.data.fragments[0]!;
+    expect(fragment.score.relevance).toBe(0.97);
+    expect(fragment.score.retrievalSources).toEqual(['lexical', 'vector']);
+    expect(fragment.score.relevanceKind).toBe('lexical');
+    expect(fragment.score.lexicalRelevance).toBeUndefined();
+  });
+
+  it('W1-A provenance.sources 缺失时回退旧公式，不信任孤立 relevanceKind', async () => {
+    const missingSourcesRecord = record({
+      id: '01JNOSRC0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'user', predicate: 'theme', object: 'missing sources fact' },
+      text: 'unrelated text missing sources',
+      score: 0.76,
+      retrievalProvenance: {
+        reasons: ['lexical:score=7 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const { service } = await setup({ records: [missingSourcesRecord] });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'lexical probe request',
+    });
+    const fragment = response.data.fragments[0]!;
+    expect(fragment.score.relevance).toBe(0.76);
+    expect(fragment.score.retrievalSources).toBeUndefined();
+    expect(fragment.score.lexicalRelevance).toBeUndefined();
+  });
+
+  it('W1-A relevanceKind=lexical 但来源含 vector 时回退旧公式', async () => {
+    const vectorMixedRecord = record({
+      id: '01JVECMIX0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'user', predicate: 'theme', object: 'vector mixed fact' },
+      text: 'unrelated text vector mixed',
+      score: 0.93,
+      retrievalProvenance: {
+        sources: ['vector'],
+        reasons: ['vector:similarity=0.930000'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const { service } = await setup({ records: [vectorMixedRecord] });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'lexical probe request',
+    });
+    const fragment = response.data.fragments[0]!;
+    expect(fragment.score.relevance).toBe(0.93);
+    expect(fragment.score.retrievalSources).toEqual(['vector']);
+    expect(fragment.score.lexicalRelevance).toBeUndefined();
+  });
+
   it('宽泛 query 只返回 gist，不展开详情，保留 owner/provenance/citation', async () => {
     const { service, fake } = await setup({ records: [preferenceRecord()] });
     const response = await service.handleRecall({

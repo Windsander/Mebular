@@ -503,6 +503,94 @@ describe('POST /query', () => {
     expect(invalid.body.error.code).toBe('invalid_agent_id');
   });
 
+  it('W1-A score/why/retrievalProvenance：lexical-only 带归一化 score；graph-only 不补 score', async () => {
+    const entity = await createNode('entity', {
+      entityType: 'concept',
+      name: 'w1lexhub',
+      properties: { aliases: ['w1lexhub'] },
+    }, 'default');
+    const seedFact = await createNode('fact', {
+      subject: 'w1lexhub',
+      predicate: 'status',
+      object: 'w1lexprobe ready',
+    }, 'default');
+    const neighborFact = await createNode('fact', {
+      subject: 'w1lexhub',
+      predicate: 'spoke',
+      object: 'graph neighbor only',
+    }, 'default');
+    await app.graph.createEdge(seedFact.id, entity.id, 'related_to');
+    await app.graph.createEdge(neighborFact.id, entity.id, 'related_to');
+
+    const res = await post('/internal/memory/v1/query', {
+      actor,
+      query: 'w1lexprobe',
+    }, { token });
+    expect(res.status).toBe(200);
+    const direct = res.body.data.records.find((record) => record.id === seedFact.id);
+    const expanded = res.body.data.records.find((record) => record.id === neighborFact.id);
+    expect(direct).toMatchObject({
+      score: 1,
+      why: 'keyword',
+      retrievalProvenance: { sources: ['lexical'], relevanceKind: 'lexical' },
+    });
+    expect(direct.retrievalProvenance.reasons.join(' ')).toContain('score=');
+    expect(expanded).toBeDefined();
+    expect(expanded.score).toBeUndefined();
+    expect(expanded.why).toBe('graph');
+    expect(expanded.retrievalProvenance).toMatchObject({ sources: ['graph'], expanded: true });
+    expect(expanded.retrievalProvenance.relevanceKind).toBeUndefined();
+  });
+
+  it('W1-A why 兼容回退：无 provenance 保留旧 score 语义；graph-only 不冒充 keyword', async () => {
+    const originalQuery = service.query;
+    const runWith = async (memory) => {
+      service.query = async () => ({ memories: [memory], totalMatches: 1, queryTimeMs: 1 });
+      try {
+        return await post('/internal/memory/v1/query', { actor, query: 'why probe' }, { token });
+      } finally {
+        service.query = originalQuery;
+      }
+    };
+    const base = {
+      id: '01JWHY0000000000000000000',
+      type: 'fact',
+      content: 'why probe record',
+      metadata: { namespace: 'user', tags: [] },
+    };
+
+    // 旧 core/外部调用方：有 score、无 retrievalProvenance → vector+keyword。
+    const legacyScore = await runWith({ ...base, relevance: 0.42 });
+    expect(legacyScore.status).toBe(200);
+    expect(legacyScore.body.data.records[0]).toMatchObject({
+      score: 0.42,
+      why: 'vector+keyword',
+    });
+    expect(legacyScore.body.data.records[0].retrievalProvenance).toBeUndefined();
+
+    // 旧 core/外部调用方：无 score、无 provenance → keyword。
+    const legacyNoScore = await runWith({ ...base });
+    expect(legacyNoScore.body.data.records[0].why).toBe('keyword');
+    expect(legacyNoScore.body.data.records[0].score).toBeUndefined();
+
+    // graph-only：不补 score，也不能被展示成 keyword。
+    const graphOnly = await runWith({
+      ...base,
+      provenance: { sources: ['graph'], reasons: ['graph:entity:hop1'] },
+    });
+    expect(graphOnly.body.data.records[0].why).toBe('graph');
+    expect(graphOnly.body.data.records[0].score).toBeUndefined();
+
+    // lexical-only：真实来源为 lexical，展示为 keyword。
+    const lexical = await runWith({
+      ...base,
+      relevance: 0.8,
+      provenance: { sources: ['lexical'], reasons: ['lexical:score=4'], relevanceKind: 'lexical' },
+    });
+    expect(lexical.body.data.records[0].why).toBe('keyword');
+    expect(lexical.body.data.records[0].score).toBe(0.8);
+  });
+
   it('图扩展预算截断：truncated 独立返回，hasMore 只表示分页下一页且空页必须 false', async () => {
     const entity = await createNode('entity', {
       entityType: 'concept',
@@ -585,6 +673,15 @@ describe('POST /search', () => {
     expect(ids).toContain(seed.userEpisode.id);
     expect(ids).toContain(seed.taskEpisode.id);
     expect(ids).not.toContain(seed.hermesEpisode.id);
+    // W1-A：search direct lexical 命中带归一化 score / keyword why / 真实通道。
+    const direct = res.body.data.records.find((record) => record.id === seed.userEpisode.id);
+    expect(direct).toMatchObject({
+      why: 'keyword',
+      retrievalProvenance: { sources: ['lexical'], relevanceKind: 'lexical' },
+    });
+    expect(direct.score).toBeGreaterThan(0);
+    expect(direct.score).toBeLessThanOrEqual(1);
+    expect(Math.max(...res.body.data.records.map((record) => record.score ?? 0))).toBe(1);
     const targets = res.body.data.relations.map((relation) => relation.targetId);
     expect(targets).toContain(seed.taskEpisode.id);
     expect(targets).not.toContain(seed.hermesEpisode.id);

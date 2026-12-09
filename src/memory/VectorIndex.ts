@@ -1,7 +1,8 @@
 // 向量检索接口（phase-4-plan 4.3：接口先行、缺省关闭）
 //
 // 可插拔设计：实现方（如本地 embedding 适配器）在 MemoryStore 构造时注入；
-// 未配置时检索走关键词基线，结果不携带 relevance（诚实缺失，不伪造分数）。
+// 未配置时检索走关键词基线，并由 MemoryService 携带归一化 lexical relevance
+// （不是向量相似度；图扩展/纯图命中仍诚实缺失，不伪造分数）。
 
 import type { Node } from '../types/index.js';
 

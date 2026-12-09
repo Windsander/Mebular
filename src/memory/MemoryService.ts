@@ -1219,10 +1219,13 @@ export class MemoryService {
         );
         const best = fused[0]?.score ?? 1;
         // 同分时直接命中优先于纯图扩展（expanded 只是补充证据，不应压过直接命中）。
-        const decorated = fused.map((entry) => ({
-          entry,
-          provenance: provenance.get(entry.item.node.id),
-        }));
+        const decorated = fused.map((entry) => {
+          const entryProvenance = provenance.get(entry.item.node.id);
+          // RRF 分数与单路 lexical relevance 语义不同，必须显式标记，
+          // 避免下游把融合分误当成本次新增的 lexical-only 归一化分。
+          if (entryProvenance) entryProvenance.relevanceKind = 'rrf';
+          return { entry, provenance: entryProvenance };
+        });
         const graphOnly = (entry: typeof decorated[number]): number => (
           entry.provenance?.sources.length === 1 && entry.provenance.sources[0] === 'graph' ? 1 : 0
         );
@@ -1238,16 +1241,31 @@ export class MemoryService {
           ...(entry.provenance !== undefined ? { provenance: entry.provenance } : {}),
         }));
       } else if (lexicalHits.length > 0) {
-        baseNodes = lexicalHits.map((hit) => ({
-          node: hit.node,
-          ...(provenance.has(hit.node.id) ? { provenance: provenance.get(hit.node.id)! } : {}),
-        }));
+        // lexical-only：把真实 BM25F/exact 分数按“本次词法窗口内最高分”归一化后
+        // 写入 relevance（最高 1，其余按比例），不把无界 raw BM25 直接当 0-1，
+        // 也不截断到 1。raw score 仍保留在 provenance.reasons，可回算核对。
+        const lexicalBest = lexicalHits[0]!.score;
+        baseNodes = lexicalHits.map((hit) => {
+          const hitProvenance = provenance.get(hit.node.id);
+          if (hitProvenance) hitProvenance.relevanceKind = 'lexical';
+          return {
+            node: hit.node,
+            ...(lexicalBest > 0
+              ? { relevance: Number((hit.score / lexicalBest).toFixed(4)) }
+              : {}),
+            ...(hitProvenance !== undefined ? { provenance: hitProvenance } : {}),
+          };
+        });
       } else if (vectorHits.length > 0) {
-        baseNodes = vectorHits.map(({ node, score }) => ({
-          node,
-          relevance: score,
-          ...(provenance.has(node.id) ? { provenance: provenance.get(node.id)! } : {}),
-        }));
+        baseNodes = vectorHits.map(({ node, score }) => {
+          const nodeProvenance = provenance.get(node.id);
+          if (nodeProvenance) nodeProvenance.relevanceKind = 'vector';
+          return {
+            node,
+            relevance: score,
+            ...(nodeProvenance !== undefined ? { provenance: nodeProvenance } : {}),
+          };
+        });
       } else {
         // 两路都没有可用结果（含单路失败）：失败开放为诚实空结果，不阻塞调用方。
         baseNodes = [];
@@ -1323,7 +1341,7 @@ export class MemoryService {
       && (includeArchived || !isArchived(node))
       && isReadableAtRecall(node, includeHistory, asOf)
     );
-    let hits: Node[] = [];
+    let hits: LexicalHit[] = [];
     try {
       // 与 query 一致：eligibility 在词法候选 limit 前生效，避免过期高分记录挤占窗口。
       const lexical = await this.memory.searchScored(query.query, {
@@ -1334,16 +1352,31 @@ export class MemoryService {
         namespace,
         includeArchived,
       }, { accept });
-      hits = lexical.map((hit) => hit.node);
+      hits = lexical;
     } catch {
       // 读路径失败开放：词法信号失败时返回诚实空结果，而不是让 search/recall 整体失败。
       hits = [];
     }
-    const direct = hits.filter((node) => accept(node));
+    const direct = hits.filter((hit) => accept(hit.node));
+    // 与 query 的 lexical-only 分支同一口径：只对真实词法命中做相对最高分归一化；
+    // 图扩展结果不补 relevance。raw score 保留在 provenance.reasons。
+    // 归一化基准取“通过 accept 的直接命中窗口”最高分，而不是原始 lexical 窗口：
+    // 被 ACL/lifecycle/type 过滤掉的高分记录不能压低可见结果的 relevance。
+    const lexicalBest = direct[0]?.score ?? 0;
+    const lexicalRelevance = new Map<string, number>();
+    if (lexicalBest > 0) {
+      for (const hit of direct) {
+        lexicalRelevance.set(hit.node.id, Number((hit.score / lexicalBest).toFixed(4)));
+      }
+    }
 
     const provenance = new Map<string, RetrievalProvenance>();
-    for (const node of direct) {
-      provenance.set(node.id, { sources: ['lexical'], reasons: ['lexical:search hit'] });
+    for (const hit of direct) {
+      provenance.set(hit.node.id, {
+        sources: ['lexical'],
+        reasons: [`lexical:search hit score=${hit.score} coverage=${hit.coverage}`],
+        relevanceKind: 'lexical',
+      });
     }
 
     // 与 query 相同的图扩展：直接命中 → 派生实体 → 一跳白名单邻居。失败降级为空。
@@ -1356,7 +1389,7 @@ export class MemoryService {
           ...(namespace !== undefined ? { namespace } : {}),
         })).filter((entity) => !isLifecycleInactive(entity));
         const graph = await expandGraphCandidates({
-          seeds: direct.map((node, rank) => ({ node, source: 'lexical' as const, rank })),
+          seeds: direct.map((hit, rank) => ({ node: hit.node, source: 'lexical' as const, rank })),
           entities,
           graph: this.mebular.graph,
           accept,
@@ -1365,7 +1398,7 @@ export class MemoryService {
         });
         graphTruncated = graph.truncated;
         const graphHits = graph.hits;
-        const directIds = new Set(direct.map((node) => node.id));
+        const directIds = new Set(direct.map((hit) => hit.node.id));
         for (const hit of graphHits) {
           if (directIds.has(hit.node.id)) continue;
           const entry = provenance.get(hit.node.id) ?? { sources: [], reasons: [] };
@@ -1380,7 +1413,7 @@ export class MemoryService {
       expanded = [];
     }
 
-    const filtered = [...direct, ...expanded];
+    const filtered = [...direct.map((hit) => hit.node), ...expanded];
     const limited = query.limit !== undefined ? filtered.slice(0, query.limit) : filtered;
 
     const relations: Relation[] = [];
@@ -1418,7 +1451,11 @@ export class MemoryService {
     }
 
     return {
-      memories: limited.map((node) => toMemory(node, undefined, provenance.get(node.id))),
+      memories: limited.map((node) => toMemory(
+        node,
+        lexicalRelevance.get(node.id),
+        provenance.get(node.id),
+      )),
       relations,
       queryTimeMs: Date.now() - startedAt,
       ...(graphTruncated ? { truncated: true } : {}),
@@ -3628,6 +3665,9 @@ function toMemory(
       sources: [...provenance.sources],
       reasons: [...provenance.reasons],
       ...(provenance.expanded === true ? { expanded: true } : {}),
+      ...(provenance.relevanceKind !== undefined
+        ? { relevanceKind: provenance.relevanceKind }
+        : {}),
     };
   }
   return memory;

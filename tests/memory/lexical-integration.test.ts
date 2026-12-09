@@ -308,6 +308,8 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
 
     expect(first.memories.map((memory) => memory.id)).toEqual(second.memories.map((memory) => memory.id));
     expect(first.memories[0]?.id).toBe(both);
+    // 多路融合的 relevance 语义显式标记为 rrf，不能被误认成 lexical 单路归一化。
+    expect(first.memories.every((memory) => memory.provenance?.relevanceKind === 'rrf')).toBe(true);
     expect(first.memories.some((memory) => memory.id === vectorOnly)).toBe(true);
     expect(first.totalMatches).toBeGreaterThanOrEqual(2);
 
@@ -365,6 +367,131 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
       types: ['episode'],
     });
     expect(wrongType.memories).toEqual([]);
+
+    await app.shutdown();
+  });
+
+  it('W1-A lexical-only query：relevance 为相对最高分归一化，raw score 保留在 provenance', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const stored = await service.writeRecords([
+      {
+        kind: 'fact',
+        content: { subject: 'deploy', predicate: 'release', object: 'version v1.2.3 ready' },
+      },
+      {
+        kind: 'fact',
+        content: { subject: 'deploy', predicate: 'release', object: 'version v1.2.2 notes' },
+      },
+    ]);
+
+    const response = await service.query({ query: 'deploy release v1.2.3' });
+    expect(response.memories.map((memory) => memory.id)).toEqual([stored[0]!.id, stored[1]!.id]);
+    const top = response.memories[0]!;
+    const second = response.memories[1]!;
+
+    // 不把 raw BM25F 直接当 0-1、也不截断到 1：top 通过相对归一化为 1，
+    // 其余按 raw score 比例；顶层 raw 分数实际 > 1（exact boost）。
+    expect(top.relevance).toBe(1);
+    expect(second.relevance).toBeGreaterThan(0);
+    expect(second.relevance).toBeLessThan(1);
+    expect(top.provenance?.relevanceKind).toBe('lexical');
+    expect(second.provenance?.relevanceKind).toBe('lexical');
+    const rawScoreOf = (memory: typeof top): number => {
+      const match = /lexical:(?:exact )?score=([0-9.]+)/.exec(memory.provenance?.reasons.join(' ') ?? '');
+      expect(match).not.toBeNull();
+      return Number(match![1]);
+    };
+    const rawTop = rawScoreOf(top);
+    const rawSecond = rawScoreOf(second);
+    expect(rawTop).toBeGreaterThan(1);
+    expect(rawTop).toBeGreaterThan(rawSecond);
+    expect(second.relevance).toBeCloseTo(rawSecond / rawTop, 4);
+
+    // 归一化以完整候选窗口的最高分为基准：limit/offset 不改变同一条记录的 relevance。
+    const page = await service.query({ query: 'deploy release v1.2.3', limit: 1 });
+    expect(page.memories).toHaveLength(1);
+    expect(page.memories[0]!.relevance).toBe(1);
+    const offset = await service.query({ query: 'deploy release v1.2.3', limit: 1, offset: 1 });
+    expect(offset.memories[0]!.relevance).toBe(second.relevance);
+
+    await app.shutdown();
+  });
+
+  it('W1-A query/search lexical-only：direct 带 relevance，graph-only 不补 relevance', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const [entity] = await service.writeRecords([{
+      kind: 'entity',
+      content: { entityType: 'organization', name: 'ReleaseHub', properties: { aliases: ['release-hub'] } },
+    }]);
+    const [seed] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'release-hub', predicate: 'status', object: 'alpha launch ready' },
+      relatedTo: [entity!.id],
+    }]);
+    const [neighbor] = await service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'release-hub', predicate: 'spoke', object: 'graph neighbor only' },
+      relatedTo: [entity!.id],
+    }]);
+
+    const queried = await service.query({ query: 'alpha launch' });
+    const queryDirect = queried.memories.find((memory) => memory.id === seed!.id)!;
+    const queryExpanded = queried.memories.find((memory) => memory.id === neighbor!.id)!;
+    expect(queryDirect.relevance).toBe(1);
+    expect(queryDirect.provenance?.sources).toEqual(['lexical']);
+    expect(queryDirect.provenance?.relevanceKind).toBe('lexical');
+    expect(queryExpanded).toBeDefined();
+    expect(queryExpanded.relevance).toBeUndefined();
+    expect(queryExpanded.provenance?.sources).toEqual(['graph']);
+    expect(queryExpanded.provenance?.relevanceKind).toBeUndefined();
+    expect(queryExpanded.provenance?.expanded).toBe(true);
+
+    // search 保留 legacy 图扩展；只有 direct lexical 命中带 relevance。
+    const searched = await service.search({ query: 'alpha launch' });
+    const searchDirect = searched.memories.find((memory) => memory.id === seed!.id)!;
+    const searchExpanded = searched.memories.find((memory) => memory.id === neighbor!.id)!;
+    expect(searchDirect.relevance).toBe(1);
+    expect(searchDirect.provenance?.reasons.join(' ')).toContain('score=');
+    expect(searchDirect.provenance?.relevanceKind).toBe('lexical');
+    expect(searchExpanded).toBeDefined();
+    expect(searchExpanded.relevance).toBeUndefined();
+    expect(searchExpanded.provenance?.relevanceKind).toBeUndefined();
+    expect(searchExpanded.provenance?.expanded).toBe(true);
+    expect(searched.memories.map((memory) => memory.id).slice(0, 2)).toEqual([seed!.id, neighbor!.id]);
+
+    await app.shutdown();
+  });
+
+  it('W1-A 单条弱命中 top=1 只是相对归一化，不是绝对置信度', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const [only] = await service.writeRecords([{
+      kind: 'fact',
+      content: {
+        subject: 'solo',
+        predicate: 'note',
+        object: 'weak alpha marker buried in a long unrelated transcript without the other term',
+      },
+    }]);
+
+    // query 有两个词项，记录只覆盖其中一个（coverage=0.5，刚好过词法门槛）：
+    // 这是弱命中，但因为它是窗口内唯一/最高分，relevance 仍是 1。
+    const response = await service.query({ query: 'alpha beta' });
+    expect(response.memories).toHaveLength(1);
+    const top = response.memories[0]!;
+    expect(top.id).toBe(only!.id);
+    expect(top.relevance).toBe(1);
+    expect(top.provenance?.relevanceKind).toBe('lexical');
+    const raw = Number(
+      /lexical:score=([0-9.]+)/.exec(top.provenance?.reasons.join(' ') ?? '')?.[1],
+    );
+    expect(Number.isFinite(raw)).toBe(true);
+    // raw BM25F < 1，而 public relevance = 1：证明 1 表示“本次窗口最高”，
+    // 不是绝对相关/置信度，消费方不能把 top=1 当强相关阈值。
+    expect(raw).toBeLessThan(1);
+    expect(top.provenance?.reasons.join(' ')).toContain('coverage=0.5');
 
     await app.shutdown();
   });

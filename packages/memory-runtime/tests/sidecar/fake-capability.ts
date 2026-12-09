@@ -96,6 +96,7 @@ export interface FakeMemoryRecord {
   legacy?: boolean;
   score?: number;
   why?: string;
+  retrievalProvenance?: Record<string, unknown>;
   stale?: boolean;
   metadata?: Record<string, unknown>;
   lifecycleState?: string;

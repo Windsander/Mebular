@@ -243,6 +243,18 @@ export interface FragmentScore {
   confidence: number;
   recency: number;
   final: number;
+  /**
+   * core/capability 传来的检索通道来源（事实字段）。
+   * 默认评分不读取它；仅供证据/诊断使用。
+   */
+  retrievalSources?: string[];
+  /**
+   * core 传来的 lexical-only 归一化 relevance（事实字段）。
+   * 本步不参与默认 relevance/final 重排，避免改变默认选路。
+   */
+  lexicalRelevance?: number;
+  /** core 的 relevance 算法来源（lexical/rrf/vector；事实字段）。 */
+  relevanceKind?: string;
 }
 
 export interface FragmentDetail {
@@ -1325,13 +1337,40 @@ function hasFuzzyExactValue(record: Record<string, unknown>): boolean {
   return /(?:xx|x{2,}|\d+~+|\d+\s*左右|大概\s*\d|约\s*\d|不确定)/i.test(text);
 }
 
+/** core/capability 的 retrievalProvenance.sources；缺失/非法时返回空数组。 */
+function retrievalSourcesOf(record: Record<string, unknown>): string[] {
+  const retrieval = isObject(record.retrievalProvenance) ? record.retrievalProvenance : null;
+  const sources = retrieval && Array.isArray(retrieval.sources) ? retrieval.sources : [];
+  return dedupe(sources.filter((source): source is string => typeof source === 'string'));
+}
+
+/** core/capability 的 relevance 算法来源；缺失时返回 null（旧 core/旧 capability）。 */
+function retrievalRelevanceKindOf(record: Record<string, unknown>): string | null {
+  const retrieval = isObject(record.retrievalProvenance) ? record.retrievalProvenance : null;
+  const kind = retrieval?.relevanceKind;
+  return typeof kind === 'string' && kind.length > 0 ? kind : null;
+}
+
 function scoreCandidate(candidate: Candidate, cue: Cue, now: number): FragmentScore {
   const { record, fragment } = candidate;
   const content = contentOf(record);
   const haystack = `${fragment.gist} ${recordText(record)} ${isObject(content) ? stableJson(content) : ''}`;
   const keyword = matchRatio(haystack, cue.topics);
   const recordScore = asNumber(record.score);
-  const relevance = clamp(Math.max(recordScore ?? 0, candidate.channelScore * 0.9, keyword), 0, 1);
+  const retrievalSources = retrievalSourcesOf(record);
+  const relevanceKind = retrievalRelevanceKindOf(record);
+  // W1-A：只有 core 显式标记 relevanceKind='lexical'、来源明确只含 lexical
+  // （且未混入 vector）的新单路归一化分才作为事实字段传播；默认 relevance 仍按
+  // 既有公式（record score / channel prior / keyword）计算，不能改变默认排序/选择。
+  // mixed/缺失/错误来源（含旧 core/外部调用方）一律回退旧公式，继续使用 record score。
+  const lexicalOnlyScore = relevanceKind === 'lexical'
+    && retrievalSources.includes('lexical')
+    && !retrievalSources.includes('vector');
+  const relevance = clamp(Math.max(
+    (lexicalOnlyScore ? 0 : recordScore ?? 0),
+    candidate.channelScore * 0.9,
+    keyword,
+  ), 0, 1);
   const entity = entityMatchOf(cue, haystack);
   const time = timeMatchOf(fragment.time, cue);
   const task = taskMatchOf(record, cue);
@@ -1368,6 +1407,11 @@ function scoreCandidate(candidate: Candidate, cue: Cue, now: number): FragmentSc
     owner: Number(owner.toFixed(4)),
     confidence: Number(confidence.toFixed(4)),
     recency: Number(recency.toFixed(4)),
+    ...(retrievalSources.length > 0 ? { retrievalSources } : {}),
+    ...(relevanceKind !== null ? { relevanceKind } : {}),
+    ...(lexicalOnlyScore && recordScore !== null
+      ? { lexicalRelevance: Number(recordScore.toFixed(4)) }
+      : {}),
     final: Number(final.toFixed(4)),
   };
 }

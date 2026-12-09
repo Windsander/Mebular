@@ -129,6 +129,14 @@ export interface RetrievalProvenance {
   reasons: string[];
   /** 是否为图扩展（而非直接词法/向量）命中。 */
   expanded?: boolean;
+  /**
+   * relevance 的算法来源：
+   * - lexical：单路词法相对最高分归一化；
+   * - rrf：多路排名融合分；
+   * - vector：向量 cosine 相似度。
+   * 图扩展/纯图命中在默认 post-fusion 下没有 relevance，因此不带该字段。
+   */
+  relevanceKind?: 'lexical' | 'rrf' | 'vector';
 }
 
 export interface Memory {
@@ -146,7 +154,12 @@ export interface Memory {
     /** 记忆分区（缺失按 'default' 理解） */
     namespace?: string;
   };
-  /** 向量检索相关度；未启用向量索引时缺省（不伪造） */
+  /**
+   * 检索相关度，0-1：
+   * - 词法单路：按本次词法窗口最高分相对归一化（raw BM25F 分数保留在 provenance.reasons）；
+   * - 词法+向量/仅向量：RRF 融合分或向量 cosine 相似度；
+   * - 图扩展/纯图命中：缺省（不伪造、不补 0）。
+   */
   relevance?: number;
   /** 命中来源与解释；仅查询读路径提供，顺序稳定。 */
   provenance?: RetrievalProvenance;

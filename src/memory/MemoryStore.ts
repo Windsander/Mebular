@@ -102,7 +102,7 @@ export class MemoryStore {
     return this.graph;
   }
 
-  /** 是否配置了向量检索（未配置时检索走关键词基线，不伪造 relevance） */
+  /** 是否配置了向量检索（未配置时检索走关键词基线；lexical relevance 由 MemoryService 归一化传播） */
   hasVectorIndex(): boolean {
     return this.vectorIndex !== null;
   }

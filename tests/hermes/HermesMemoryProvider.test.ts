@@ -112,8 +112,11 @@ describe('HermesMemoryProvider', () => {
     expect(page.memories).toHaveLength(1);
     expect(page.totalMatches).toBe(2);
 
-    // 未启用向量索引 → 不携带 relevance
-    expect(coffee.memories[0]!.relevance).toBeUndefined();
+    // 未启用向量索引 → 词法单路也带归一化 relevance（W1-A）；用 provenance 区分通道。
+    expect(coffee.memories.every((memory) => typeof memory.relevance === 'number')).toBe(true);
+    expect(coffee.memories[0]!.relevance).toBe(1);
+    expect(coffee.memories[0]!.provenance?.sources).toEqual(['lexical']);
+    expect(coffee.memories[0]!.provenance?.relevanceKind).toBe('lexical');
   });
 
   it('retrieveMemory：preference 虚拟类型只命中带标签的事实', async () => {

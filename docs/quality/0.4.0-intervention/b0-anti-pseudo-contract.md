@@ -1,11 +1,12 @@
 # 0.4 W1-B0 Anti-pseudo 评测合同
 
-状态：**B0 contract written; B1 original evidence BLOCKED; corrective replay pending re-review**
+状态：**B0 contract written; B1 corrective PASS (scoped); B2/B3 not frozen**
 日期：2026-12-09
 前置：W1-F 的 scoped internal PASS 只是 interim，不是完整 W1。用户选择 B，重新打开完整 W1。
 
 **B1 original:** 真实 host/model/MCP 调用成立，但老领导/高参均 BLOCKED：原始 run 有两条临时 fact，且缺少 exact replay command；原报告标签已改为 BLOCKED。
-**B1 corrective:** 单条 fact + `XDG_CONFIG_HOME` MCP-only 配置 + exact command/config hash 已执行；见 [`b1-explicit-smoke-corrected-2026-12-09.md`](./b1-explicit-smoke-corrected-2026-12-09.md)。在独立复核接受前，B1 不签 clean PASS。
+**B1 corrective:** 单条 fact + `XDG_CONFIG_HOME` MCP-only 配置 + exact command/config hash 已执行；老领导与高参均 PASS，边界仅 host-specific explicit-assisted smoke。见 [`b1-explicit-smoke-corrected-2026-12-09.md`](./b1-explicit-smoke-corrected-2026-12-09.md)。
+**B0 revision note:** 上述修正发生在 `dad329ac`，是对 B0 的修订，不是对旧 frozen 文案的追溯性通过。
 
 ## 1. 本阶段要回答什么
 

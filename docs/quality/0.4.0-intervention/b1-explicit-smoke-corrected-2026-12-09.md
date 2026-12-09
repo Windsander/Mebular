@@ -1,9 +1,10 @@
 # 0.4 W1-B1 corrective replay
 
-状态：**CORRECTIVE REPLAY EXECUTED — pending independent re-review**
+状态：**PASS — host-specific explicit-assisted smoke only**
 日期：2026-12-09
 原始证据：`b1-explicit-smoke-2026-12-09.md`（BLOCKED / superseded）
 合同：`b0-anti-pseudo-contract.md`
+独立复核：老领导 **PASS**；高参 **PASS**（均为 2026-12-09，边界仅 B1 smoke）
 
 ## 修正目标
 
@@ -15,7 +16,7 @@
 - P1：cleanup 未进 hash 集；
 - P1：“只读工具”表述过强。
 
-本包是 corrective replay；在独立复核接受前，**不写 clean PASS**。
+本包是 corrective replay；两方独立复核后接受为 **host-specific explicit-assisted B1 PASS**。仍不升级为四臂、quality、official 或 default-on。
 
 ## Host / config
 
@@ -77,7 +78,8 @@ opencode run --standalone --format json \
 ```
 
 机器可读版本：`evidence/w1b1-corrective-2026-12-09/replay-command.json`。
-注意：该 command 使用当次临时目录；配置副本和 hash 已固定在证据目录，重放时可把 `XDG_CONFIG_HOME` 指到该配置副本。
+注意：该 command 使用当次临时目录；配置副本和 hash 已固定在证据目录，重放时可把 `XDG_CONFIG_HOME` 指到包含 `opencode/opencode.json` 的目录。
+P2 说明：`replay-command.json` 的 `--title` 写作 `W1B1-corrective-single`，实际 run title 是 `W1B1 corrective single`；该字段不影响执行语义，报告中的命令是实际命令。`host-status.txt` 是摘要，缺 isolated run 的 pre/post 时间戳；不影响 B1 工具调用与清理结论。
 
 ## 实际结果
 
@@ -134,13 +136,12 @@ e3cb2be23232e6d7108755e939b8d9ccc1c42da56d908e2b15670eda8bc87a0a  cleanup-single
 ## 判定
 
 ```text
-Corrective B1 replay: EXECUTED
-Independent re-review: pending
-Clean B1 PASS: not signed yet
+B1 corrective: PASS — host-specific explicit-assisted smoke only
+Old leader review: PASS
+High advisor review: PASS
 W1: partial
 B2/B3/four-arm: blocked
 quality / official / 300 / 10k / defaultOn: not approved
 ```
 
-仍需老领导/高参复核本 corrective 包。
 OpenCode 2.0.29 仍不能承载 auto arm；B2/B3 的下一步仍是 supported auto host（OpenCode >=2.2.0 或 Hermes 实测通过）。

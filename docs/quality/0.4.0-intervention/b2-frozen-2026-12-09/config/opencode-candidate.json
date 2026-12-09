@@ -25,6 +25,7 @@
   "agent": {
     "build": {
       "tools": {
+        "*": false,
         "bash": false,
         "edit": false,
         "write": false,
@@ -51,6 +52,7 @@
         "mebular_status": false
       },
       "permission": {
+        "*": "deny",
         "bash": "deny",
         "edit": "deny",
         "webfetch": "deny",

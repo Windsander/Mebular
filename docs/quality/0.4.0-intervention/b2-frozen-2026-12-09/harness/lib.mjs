@@ -348,6 +348,7 @@ export async function runTask({ stack, task, runDir }) {
     agent: 'build',
     model: { providerID: 'deepseek', id: 'deepseek-flash' },
     location: { directory: join(stack.root, 'project') },
+    permissions: [{ action: '*', resource: '*', effect: 'deny' }],
   };
 
   const created = await apiCall(stack, 'POST', '/api/session', createRequest, 30000);

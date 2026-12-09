@@ -57,6 +57,16 @@ A benefit claim requires **all** of:
 If the threshold is not met, report `no-signal` or `negative`. If met, report only an internal
 directional signal, not a quality/official/default-on claim.
 
+## Preflight isolation note
+
+A first synthetic preflight exposed that the build agent could still call platform tools
+(`opencode_list_mcp_resources`, `automation_list`). That preflight was marked invalid and was not
+counted. The final test config adds `agent.tools["*"] = false`, `agent.permission["*"] = "deny"`,
+and a session-level deny-all permission ruleset. A later preflight on both arms recorded zero tool
+parts and a real `/context` injection. One synthetic candidate preflight answer was a text-only
+pseudo tool-call string; it executed nothing and was not a tool retrieval, so the run was not
+invalid, only incorrect. This note documents the isolation hardening before any B2 task.
+
 ## Run
 
 - Model: `deepseek/deepseek-flash`, default variant, same on both arms.

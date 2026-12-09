@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "kind": "mebular-memory-runtime",
+  "pid": 49669,
+  "parentPid": 49667,
+  "host": "127.0.0.1",
+  "port": 7343,
+  "url": "http://127.0.0.1:7343/memory-runtime/v1",
+  "healthUrl": "http://127.0.0.1:7343/memory-runtime/v1/health",
+  "cloudId": null,
+  "profileId": null,
+  "runtimeVersion": "0.3.9",
+  "apiVersion": 1,
+  "capabilityApiVersion": 1,
+  "minMcpVersion": "0.3.0",
+  "maxMcpVersion": "0.3.x",
+  "state": "ready",
+  "mode": "immersive",
+  "degraded": false,
+  "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-candidate-2026-12-09/mebular/memory-runtime/host-token",
+  "startedAt": 1796811336972,
+  "updatedAt": 1796811337113,
+  "capabilities": {
+    "ingest": true,
+    "recall": true,
+    "context": true,
+    "details": true,
+    "checkpoint": true,
+    "compact": true,
+    "self": true,
+    "models": [
+      "heuristic",
+      "host"
+    ]
+  }
+}

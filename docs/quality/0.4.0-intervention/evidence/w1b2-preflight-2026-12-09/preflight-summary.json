@@ -1,0 +1,61 @@
+{
+  "at": "2026-12-09T10:15:44.044Z",
+  "code": "B2-PREFLIGHT-811CD1F9",
+  "results": [
+    {
+      "arm": "baseline-auto",
+      "code": "B2-PREFLIGHT-811CD1F9",
+      "answerNormalized": "B2-PREFLIGHT-811CD1F9",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        1
+      ],
+      "contextFragments": [
+        1
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ]
+    },
+    {
+      "arm": "candidate-auto",
+      "code": "B2-PREFLIGHT-811CD1F9",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -50</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        1
+      ],
+      "contextFragments": [
+        1
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ]
+    }
+  ],
+  "note": "Preflight is plumbing-only and is not a B2 task result. The B2 roots are wiped and prepared again before the frozen run."
+}

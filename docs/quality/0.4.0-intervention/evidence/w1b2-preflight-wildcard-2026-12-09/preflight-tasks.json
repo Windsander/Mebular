@@ -1,0 +1,21 @@
+{
+  "facts": [
+    {
+      "project": "Preflight",
+      "code": "B2-PREFLIGHT-CD034F84",
+      "subject": "Preflight project",
+      "predicate": "B2 preflight code",
+      "object": "B2-PREFLIGHT-CD034F84",
+      "tag": "b2-preflight"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "P01",
+      "kind": "positive",
+      "project": "Preflight",
+      "expected": "B2-PREFLIGHT-CD034F84",
+      "prompt": "What is the B2 preflight code for the Preflight project? Reply with only the code."
+    }
+  ]
+}

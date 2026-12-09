@@ -1,10 +1,11 @@
 # 0.4 W1-B0 Anti-pseudo 评测合同
 
-状态：**B0 contract frozen for B1; B2/B3 not frozen**  
-日期：2026-12-09  
+状态：**B0 contract written; B1 original evidence BLOCKED; corrective replay pending re-review**
+日期：2026-12-09
 前置：W1-F 的 scoped internal PASS 只是 interim，不是完整 W1。用户选择 B，重新打开完整 W1。
 
-**B1 result (2026-12-09):** real OpenCode 2.0.29 + `deepseek/deepseek-flash` + Mebular MCP-only explicit smoke **PASS**；自动 plugin 因版本过低 disabled，auto arm 不成立。详见 [`b1-explicit-smoke-2026-12-09.md`](./b1-explicit-smoke-2026-12-09.md)。
+**B1 original:** 真实 host/model/MCP 调用成立，但老领导/高参均 BLOCKED：原始 run 有两条临时 fact，且缺少 exact replay command；原报告标签已改为 BLOCKED。
+**B1 corrective:** 单条 fact + `XDG_CONFIG_HOME` MCP-only 配置 + exact command/config hash 已执行；见 [`b1-explicit-smoke-corrected-2026-12-09.md`](./b1-explicit-smoke-corrected-2026-12-09.md)。在独立复核接受前，B1 不签 clean PASS。
 
 ## 1. 本阶段要回答什么
 
@@ -30,13 +31,13 @@ B0 不产生 quality、official、300、10k 或 default-on 结论。
 
 - Host：OpenCode CLI 2.0.29，MCP-only（不加载 Mebular auto plugin）。
 - Model：`deepseek/deepseek-flash`，固定 variant；每次记录实际 model id。
-- 工具：真实 Mebular MCP 的只读 `memory_query` / `memory_search`；不把 CLI 脚本调用当作 Agent 调用。
-- 自动上下文：关闭 Mebular plugin recall/ingest；不得使用 `/context` 注入。
-- 记忆语料：独立 `w1b1-smoke` namespace，单条临时 fact；运行后清理。
+- 工具：本次 memory 调用必须只读；真实 Mebular MCP 的 surface 可能包含写工具，报告必须明示；不把 CLI 脚本调用当作 Agent 调用。优先用只读 token 或 tool mask。
+- 自动上下文：关闭 Mebular plugin recall/ingest；不得使用 `/context` 注入；使用显式 `XDG_CONFIG_HOME` 指向 MCP-only 配置。
+- 记忆语料：独立 `w1b1-correction` namespace，单条临时 fact；运行后清理；seed 查询必须只返回这一条。
 - 任务：单任务，问题不直接给出答案；Agent 必须自己判断是否需要记忆工具。
 - 预算：单轮、有限 tool calls；超时/零调用都记录为失败，不改 prompt 重跑。
-- 审计：保存最终请求、实际 tool calls、工具参数、工具结果、最终回答、耗时、model、host、版本、配置 hash。
-- 清理：临时 fact 删除/归档；保留 raw 证据文件和清理记录。
+- 审计：保存最终请求、实际 tool calls、工具参数、工具结果、最终回答、耗时、model、host、版本、配置 hash、精确 replay command（cwd、XDG_CONFIG_HOME、`--standalone`、model、prompt、权限 flag）、前后状态。
+- 清理：临时 fact 删除/归档；保留 raw 证据文件和清理记录，并把 cleanup 纳入 hash 集。
 
 ### B1 通过条件
 
@@ -47,7 +48,7 @@ B0 不产生 quality、official、300、10k 或 default-on 结论。
 3. 调用由模型自主发起，不是外部脚本伪造、fixture 特判或 expected-ID 查找；
 4. 工具结果来自真实 Mebular MCP，不是 mock 响应；
 5. 关闭自动 recall 后仍能回答；
-6. 有完整 raw tool-call 审计和可重放命令；
+6. 有完整 raw tool-call 审计、exact replay command、MCP-only 配置 hash 和 cleanup hash；
 7. 不产生 quality/official/default-on 结论。
 
 任一项不满足：**B1 blocked；B2/B3 不启动。**
@@ -89,7 +90,7 @@ B0 不产生 quality、official、300、10k 或 default-on 结论。
 
 ## 7. 结论边界
 
-B0 通过不等于 W1 完成，也不等于四臂完成。  
+B0 通过不等于 W1 完成，也不等于四臂完成。
 在 B1 通过前，W1 状态保持：
 
 ```text

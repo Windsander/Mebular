@@ -1,0 +1,18 @@
+# corrective replay host snapshot
+
+$ opencode --version
+opencode v2.0.29
+
+isolated config:
+/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b1-corrective/config/opencode/opencode.json
+config sha256:
+db8410ba84188ddb7a0a2fa9b6960c68d838a35b8f7adfe19f345ea82b0fcd6c
+
+global Mebular plugin status excerpt:
+{
+  "enabled": false,
+  "reason": "opencode_version_unsupported",
+  "opencode": { "version": "2.0.29", "minimum": "2.2.0", "supported": false },
+  "features": { "recall": false, "ingest": false, "checkpoints": false },
+  "counts": { "context": { "attempts": 0, "injected": 0 } }
+}

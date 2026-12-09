@@ -1,8 +1,10 @@
 # 0.4 W1-B1 真实 host/model explicit smoke
 
-状态：**PASS — host-specific explicit smoke only**  
-日期：2026-12-09  
+状态：**BLOCKED — original evidence superseded; see corrective replay**
+日期：2026-12-09
 合同：`docs/quality/0.4.0-intervention/b0-anti-pseudo-contract.md`
+复核：老领导/高参均 BLOCKED（P0/P1）；原始 run 有两条 fact、无 exact replay command。
+修正包：[`b1-explicit-smoke-corrected-2026-12-09.md`](./b1-explicit-smoke-corrected-2026-12-09.md)
 
 ## 结论
 

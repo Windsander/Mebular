@@ -1,0 +1,36 @@
+$ mebular memory_write --input ... (single item)
+{
+  "stored": [
+    {
+      "id": "01M9CYBW4AG8NAG9ZKY7JWHHV7",
+      "type": "fact",
+      "createdAt": 1796804571274
+    }
+  ]
+}
+
+$ mebular memory_search --input {"query":"KX-7341-BRAVO","limit":10}
+{
+  "memories": [
+    {
+      "id": "01M9CYBW4AG8NAG9ZKY7JWHHV7",
+      "type": "fact",
+      "content": "user note W1B1 corrective smoke access code: KX-7341-BRAVO. Single temporary test fact; delete after smoke.",
+      "metadata": {
+        "createdAt": 1796804571274,
+        "createdBy": "device-Mac-Worker-00",
+        "tags": [
+          "w1b1-smoke",
+          "temporary",
+          "single"
+        ],
+        "confidence": 0.99,
+        "source": "w1b1-b1-corrective",
+        "validFrom": 1796804571274,
+        "namespace": "w1b1-correction"
+      }
+    }
+  ],
+  "relations": [],
+  "queryTimeMs": 0
+}

@@ -1,0 +1,16 @@
+# cleanup of temporary W1B1 facts
+$ mebular memory_delete --input ...
+{
+  "deleted": [
+    "01M9CXZMMXAT2YVX6QYG7YM92N",
+    "01M9CXZNTWPSNMBKECFVYPD45F"
+  ],
+  "notFound": []
+}
+
+$ mebular memory_search --input {"query":"W1B1","limit":5}
+{
+  "memories": [],
+  "relations": [],
+  "queryTimeMs": 0
+}

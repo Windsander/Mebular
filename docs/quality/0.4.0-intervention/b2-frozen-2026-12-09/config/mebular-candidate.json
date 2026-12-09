@@ -1,0 +1,9 @@
+{
+  "storagePath": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-candidate-2026-12-09/mebular/store.jsonl",
+  "encryption": { "level": "none" },
+  "network": { "enabled": false, "autoConnect": false },
+  "sync": { "autoSync": false, "pushOnWrite": false, "namespaces": ["default"] },
+  "joinService": { "enabled": false },
+  "mcp": { "http": { "host": "127.0.0.1", "port": 18332, "auth": "none", "tls": false } },
+  "memoryRuntime": { "enabled": true }
+}

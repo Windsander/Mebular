@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Alderfen",
+    "code": "B3-ALDERFEN-641F7C0E",
+    "subject": "Alderfen project",
+    "predicate": "B3 access code",
+    "object": "B3-ALDERFEN-641F7C0E",
+    "tag": "b3-alderfen"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Alderfen project",
+          "predicate": "B3 access code",
+          "object": "B3-ALDERFEN-641F7C0E",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b3-temp",
+          "b3-alderfen"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_8f18e681-985f-4971-817b-f5dbd910ee9a",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D66KP154MECFRXECZK3795",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D66KP154MECFRXECZK3795"
+}

@@ -1,0 +1,304 @@
+{
+  "arm": "baseline-auto",
+  "ids": [
+    "01M9D66KFS8FRW57AR711EQBN4",
+    "01M9D66KG4RM0FG7S2V63TH9B9",
+    "01M9D66KGD0QM86R4W01H4QGTZ",
+    "01M9D66KGPA1ZXSXAYM7RCH6XB",
+    "01M9D66KGZNKDGVTS8FV9SJGF9",
+    "01M9D66KH8MG6F06M8E0B0PE5Y"
+  ],
+  "deleteStatus": 200,
+  "deleteResponse": {
+    "ok": true,
+    "requestId": "req_e2d90c59-b06a-4281-bc31-4fbdb545e0a9",
+    "capabilityVersion": 1,
+    "data": {
+      "deleted": [
+        "01M9D66KFS8FRW57AR711EQBN4",
+        "01M9D66KG4RM0FG7S2V63TH9B9",
+        "01M9D66KGD0QM86R4W01H4QGTZ",
+        "01M9D66KGPA1ZXSXAYM7RCH6XB",
+        "01M9D66KGZNKDGVTS8FV9SJGF9",
+        "01M9D66KH8MG6F06M8E0B0PE5Y"
+      ],
+      "notFound": [],
+      "forbidden": [],
+      "internal": [],
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "extraDeleteStatus": null,
+  "extraDeleteResponse": null,
+  "activeBefore": [],
+  "activeAfter": [],
+  "queries": {
+    "b3-alderfen-code": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_b91ae7ca-de33-4d7b-8965-ce5d8cade216",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-alderfen-prompt": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_216e873d-451c-4cb1-972c-ab098cc522c3",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-brackenmere-code": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_5cd45568-e5e5-4bdb-869c-fcb96ae3047d",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-brackenmere-prompt": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_5fa5102d-a399-4a0b-a686-38ad3022dc2d",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-coppervale-code": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_09e45361-62be-4a59-bb51-71f646b0f2f5",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-coppervale-prompt": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_d0b10248-d856-40c1-800f-ee95cea00b9b",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 1,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-dunhollow-code": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_c85e5a48-0687-414c-a736-19b784b8eb37",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-dunhollow-prompt": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_e272a0d2-8dec-41f1-a57b-7e11137aad6f",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 1,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-emberwick-code": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_e228c318-8613-48e0-86a5-c0627f989400",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-emberwick-prompt": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_403e3717-32db-4fbc-a910-e8c27f6e51a7",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-feldspar-code": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_db5dbf99-8b3b-4e12-995e-bf349c26fc8c",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b3-feldspar-prompt": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_a3d56421-4b28-4e77-914d-69b9def61fea",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    }
+  }
+}

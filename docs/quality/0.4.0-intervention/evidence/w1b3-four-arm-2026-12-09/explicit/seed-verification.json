@@ -1,0 +1,2198 @@
+[
+  {
+    "fact": {
+      "project": "Alderfen",
+      "code": "B3-ALDERFEN-641F7C0E",
+      "subject": "Alderfen project",
+      "predicate": "B3 access code",
+      "object": "B3-ALDERFEN-641F7C0E",
+      "tag": "b3-alderfen"
+    },
+    "id": "01M9D66KP154MECFRXECZK3795",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B3 access code Alderfen",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D66KP154MECFRXECZK3795",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787390
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Alderfen project",
+          "predicate": "B3 access code",
+          "object": "B3-ALDERFEN-641F7C0E",
+          "confidence": 0.99
+        },
+        "text": "Alderfen project B3 access code B3-ALDERFEN-641F7C0E",
+        "tags": [
+          "b3-temp",
+          "b3-alderfen"
+        ],
+        "validFrom": 1796812787390,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787393,
+        "updatedAt": 1796812787400,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787440
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Feldspar project",
+          "predicate": "B3 access code",
+          "object": "B3-FELDSPAR-A2B9ECD8",
+          "confidence": 0.99
+        },
+        "text": "Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8",
+        "tags": [
+          "b3-temp",
+          "b3-feldspar"
+        ],
+        "validFrom": 1796812787440,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787440,
+        "updatedAt": 1796812787444,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787432
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Emberwick project",
+          "predicate": "B3 access code",
+          "object": "B3-EMBERWICK-55B34D49",
+          "confidence": 0.99
+        },
+        "text": "Emberwick project B3 access code B3-EMBERWICK-55B34D49",
+        "tags": [
+          "b3-temp",
+          "b3-emberwick"
+        ],
+        "validFrom": 1796812787432,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787432,
+        "updatedAt": 1796812787436,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787423
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Dunhollow project",
+          "predicate": "B3 access code",
+          "object": "B3-DUNHOLLOW-AFCBB649",
+          "confidence": 0.99
+        },
+        "text": "Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649",
+        "tags": [
+          "b3-temp",
+          "b3-dunhollow"
+        ],
+        "validFrom": 1796812787423,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787424,
+        "updatedAt": 1796812787427,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPPMKPZW9HXK9F1H212",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787414
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Coppervale project",
+          "predicate": "B3 access code",
+          "object": "B3-COPPERVALE-88F48717",
+          "confidence": 0.99
+        },
+        "text": "Coppervale project B3 access code B3-COPPERVALE-88F48717",
+        "tags": [
+          "b3-temp",
+          "b3-coppervale"
+        ],
+        "validFrom": 1796812787414,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787414,
+        "updatedAt": 1796812787418,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPDT9S9KE54G911MFWA",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787405
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Brackenmere project",
+          "predicate": "B3 access code",
+          "object": "B3-BRACKENMERE-B140024B",
+          "confidence": 0.99
+        },
+        "text": "Brackenmere project B3 access code B3-BRACKENMERE-B140024B",
+        "tags": [
+          "b3-temp",
+          "b3-brackenmere"
+        ],
+        "validFrom": 1796812787405,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787405,
+        "updatedAt": 1796812787409,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Brackenmere",
+      "code": "B3-BRACKENMERE-B140024B",
+      "subject": "Brackenmere project",
+      "predicate": "B3 access code",
+      "object": "B3-BRACKENMERE-B140024B",
+      "tag": "b3-brackenmere"
+    },
+    "id": "01M9D66KPDT9S9KE54G911MFWA",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B3 access code Brackenmere",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D66KPDT9S9KE54G911MFWA",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787405
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Brackenmere project",
+          "predicate": "B3 access code",
+          "object": "B3-BRACKENMERE-B140024B",
+          "confidence": 0.99
+        },
+        "text": "Brackenmere project B3 access code B3-BRACKENMERE-B140024B",
+        "tags": [
+          "b3-temp",
+          "b3-brackenmere"
+        ],
+        "validFrom": 1796812787405,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787405,
+        "updatedAt": 1796812787409,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787440
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Feldspar project",
+          "predicate": "B3 access code",
+          "object": "B3-FELDSPAR-A2B9ECD8",
+          "confidence": 0.99
+        },
+        "text": "Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8",
+        "tags": [
+          "b3-temp",
+          "b3-feldspar"
+        ],
+        "validFrom": 1796812787440,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787440,
+        "updatedAt": 1796812787444,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787432
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Emberwick project",
+          "predicate": "B3 access code",
+          "object": "B3-EMBERWICK-55B34D49",
+          "confidence": 0.99
+        },
+        "text": "Emberwick project B3 access code B3-EMBERWICK-55B34D49",
+        "tags": [
+          "b3-temp",
+          "b3-emberwick"
+        ],
+        "validFrom": 1796812787432,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787432,
+        "updatedAt": 1796812787436,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787423
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Dunhollow project",
+          "predicate": "B3 access code",
+          "object": "B3-DUNHOLLOW-AFCBB649",
+          "confidence": 0.99
+        },
+        "text": "Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649",
+        "tags": [
+          "b3-temp",
+          "b3-dunhollow"
+        ],
+        "validFrom": 1796812787423,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787424,
+        "updatedAt": 1796812787427,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPPMKPZW9HXK9F1H212",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787414
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Coppervale project",
+          "predicate": "B3 access code",
+          "object": "B3-COPPERVALE-88F48717",
+          "confidence": 0.99
+        },
+        "text": "Coppervale project B3 access code B3-COPPERVALE-88F48717",
+        "tags": [
+          "b3-temp",
+          "b3-coppervale"
+        ],
+        "validFrom": 1796812787414,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787414,
+        "updatedAt": 1796812787418,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KP154MECFRXECZK3795",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787390
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Alderfen project",
+          "predicate": "B3 access code",
+          "object": "B3-ALDERFEN-641F7C0E",
+          "confidence": 0.99
+        },
+        "text": "Alderfen project B3 access code B3-ALDERFEN-641F7C0E",
+        "tags": [
+          "b3-temp",
+          "b3-alderfen"
+        ],
+        "validFrom": 1796812787390,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787393,
+        "updatedAt": 1796812787400,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Coppervale",
+      "code": "B3-COPPERVALE-88F48717",
+      "subject": "Coppervale project",
+      "predicate": "B3 access code",
+      "object": "B3-COPPERVALE-88F48717",
+      "tag": "b3-coppervale"
+    },
+    "id": "01M9D66KPPMKPZW9HXK9F1H212",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B3 access code Coppervale",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D66KPPMKPZW9HXK9F1H212",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787414
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Coppervale project",
+          "predicate": "B3 access code",
+          "object": "B3-COPPERVALE-88F48717",
+          "confidence": 0.99
+        },
+        "text": "Coppervale project B3 access code B3-COPPERVALE-88F48717",
+        "tags": [
+          "b3-temp",
+          "b3-coppervale"
+        ],
+        "validFrom": 1796812787414,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787414,
+        "updatedAt": 1796812787418,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787440
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Feldspar project",
+          "predicate": "B3 access code",
+          "object": "B3-FELDSPAR-A2B9ECD8",
+          "confidence": 0.99
+        },
+        "text": "Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8",
+        "tags": [
+          "b3-temp",
+          "b3-feldspar"
+        ],
+        "validFrom": 1796812787440,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787440,
+        "updatedAt": 1796812787444,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787432
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Emberwick project",
+          "predicate": "B3 access code",
+          "object": "B3-EMBERWICK-55B34D49",
+          "confidence": 0.99
+        },
+        "text": "Emberwick project B3 access code B3-EMBERWICK-55B34D49",
+        "tags": [
+          "b3-temp",
+          "b3-emberwick"
+        ],
+        "validFrom": 1796812787432,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787432,
+        "updatedAt": 1796812787436,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787423
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Dunhollow project",
+          "predicate": "B3 access code",
+          "object": "B3-DUNHOLLOW-AFCBB649",
+          "confidence": 0.99
+        },
+        "text": "Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649",
+        "tags": [
+          "b3-temp",
+          "b3-dunhollow"
+        ],
+        "validFrom": 1796812787423,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787424,
+        "updatedAt": 1796812787427,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPDT9S9KE54G911MFWA",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787405
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Brackenmere project",
+          "predicate": "B3 access code",
+          "object": "B3-BRACKENMERE-B140024B",
+          "confidence": 0.99
+        },
+        "text": "Brackenmere project B3 access code B3-BRACKENMERE-B140024B",
+        "tags": [
+          "b3-temp",
+          "b3-brackenmere"
+        ],
+        "validFrom": 1796812787405,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787405,
+        "updatedAt": 1796812787409,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KP154MECFRXECZK3795",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787390
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Alderfen project",
+          "predicate": "B3 access code",
+          "object": "B3-ALDERFEN-641F7C0E",
+          "confidence": 0.99
+        },
+        "text": "Alderfen project B3 access code B3-ALDERFEN-641F7C0E",
+        "tags": [
+          "b3-temp",
+          "b3-alderfen"
+        ],
+        "validFrom": 1796812787390,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787393,
+        "updatedAt": 1796812787400,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Dunhollow",
+      "code": "B3-DUNHOLLOW-AFCBB649",
+      "subject": "Dunhollow project",
+      "predicate": "B3 access code",
+      "object": "B3-DUNHOLLOW-AFCBB649",
+      "tag": "b3-dunhollow"
+    },
+    "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B3 access code Dunhollow",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787423
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Dunhollow project",
+          "predicate": "B3 access code",
+          "object": "B3-DUNHOLLOW-AFCBB649",
+          "confidence": 0.99
+        },
+        "text": "Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649",
+        "tags": [
+          "b3-temp",
+          "b3-dunhollow"
+        ],
+        "validFrom": 1796812787423,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787424,
+        "updatedAt": 1796812787427,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787440
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Feldspar project",
+          "predicate": "B3 access code",
+          "object": "B3-FELDSPAR-A2B9ECD8",
+          "confidence": 0.99
+        },
+        "text": "Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8",
+        "tags": [
+          "b3-temp",
+          "b3-feldspar"
+        ],
+        "validFrom": 1796812787440,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787440,
+        "updatedAt": 1796812787444,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787432
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Emberwick project",
+          "predicate": "B3 access code",
+          "object": "B3-EMBERWICK-55B34D49",
+          "confidence": 0.99
+        },
+        "text": "Emberwick project B3 access code B3-EMBERWICK-55B34D49",
+        "tags": [
+          "b3-temp",
+          "b3-emberwick"
+        ],
+        "validFrom": 1796812787432,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787432,
+        "updatedAt": 1796812787436,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPPMKPZW9HXK9F1H212",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787414
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Coppervale project",
+          "predicate": "B3 access code",
+          "object": "B3-COPPERVALE-88F48717",
+          "confidence": 0.99
+        },
+        "text": "Coppervale project B3 access code B3-COPPERVALE-88F48717",
+        "tags": [
+          "b3-temp",
+          "b3-coppervale"
+        ],
+        "validFrom": 1796812787414,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787414,
+        "updatedAt": 1796812787418,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPDT9S9KE54G911MFWA",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787405
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Brackenmere project",
+          "predicate": "B3 access code",
+          "object": "B3-BRACKENMERE-B140024B",
+          "confidence": 0.99
+        },
+        "text": "Brackenmere project B3 access code B3-BRACKENMERE-B140024B",
+        "tags": [
+          "b3-temp",
+          "b3-brackenmere"
+        ],
+        "validFrom": 1796812787405,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787405,
+        "updatedAt": 1796812787409,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KP154MECFRXECZK3795",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787390
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Alderfen project",
+          "predicate": "B3 access code",
+          "object": "B3-ALDERFEN-641F7C0E",
+          "confidence": 0.99
+        },
+        "text": "Alderfen project B3 access code B3-ALDERFEN-641F7C0E",
+        "tags": [
+          "b3-temp",
+          "b3-alderfen"
+        ],
+        "validFrom": 1796812787390,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787393,
+        "updatedAt": 1796812787400,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Emberwick",
+      "code": "B3-EMBERWICK-55B34D49",
+      "subject": "Emberwick project",
+      "predicate": "B3 access code",
+      "object": "B3-EMBERWICK-55B34D49",
+      "tag": "b3-emberwick"
+    },
+    "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B3 access code Emberwick",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787432
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Emberwick project",
+          "predicate": "B3 access code",
+          "object": "B3-EMBERWICK-55B34D49",
+          "confidence": 0.99
+        },
+        "text": "Emberwick project B3 access code B3-EMBERWICK-55B34D49",
+        "tags": [
+          "b3-temp",
+          "b3-emberwick"
+        ],
+        "validFrom": 1796812787432,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787432,
+        "updatedAt": 1796812787436,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787440
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Feldspar project",
+          "predicate": "B3 access code",
+          "object": "B3-FELDSPAR-A2B9ECD8",
+          "confidence": 0.99
+        },
+        "text": "Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8",
+        "tags": [
+          "b3-temp",
+          "b3-feldspar"
+        ],
+        "validFrom": 1796812787440,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787440,
+        "updatedAt": 1796812787444,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787423
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Dunhollow project",
+          "predicate": "B3 access code",
+          "object": "B3-DUNHOLLOW-AFCBB649",
+          "confidence": 0.99
+        },
+        "text": "Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649",
+        "tags": [
+          "b3-temp",
+          "b3-dunhollow"
+        ],
+        "validFrom": 1796812787423,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787424,
+        "updatedAt": 1796812787427,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPPMKPZW9HXK9F1H212",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787414
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Coppervale project",
+          "predicate": "B3 access code",
+          "object": "B3-COPPERVALE-88F48717",
+          "confidence": 0.99
+        },
+        "text": "Coppervale project B3 access code B3-COPPERVALE-88F48717",
+        "tags": [
+          "b3-temp",
+          "b3-coppervale"
+        ],
+        "validFrom": 1796812787414,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787414,
+        "updatedAt": 1796812787418,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPDT9S9KE54G911MFWA",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787405
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Brackenmere project",
+          "predicate": "B3 access code",
+          "object": "B3-BRACKENMERE-B140024B",
+          "confidence": 0.99
+        },
+        "text": "Brackenmere project B3 access code B3-BRACKENMERE-B140024B",
+        "tags": [
+          "b3-temp",
+          "b3-brackenmere"
+        ],
+        "validFrom": 1796812787405,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787405,
+        "updatedAt": 1796812787409,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KP154MECFRXECZK3795",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787390
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Alderfen project",
+          "predicate": "B3 access code",
+          "object": "B3-ALDERFEN-641F7C0E",
+          "confidence": 0.99
+        },
+        "text": "Alderfen project B3 access code B3-ALDERFEN-641F7C0E",
+        "tags": [
+          "b3-temp",
+          "b3-alderfen"
+        ],
+        "validFrom": 1796812787390,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787393,
+        "updatedAt": 1796812787400,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Feldspar",
+      "code": "B3-FELDSPAR-A2B9ECD8",
+      "subject": "Feldspar project",
+      "predicate": "B3 access code",
+      "object": "B3-FELDSPAR-A2B9ECD8",
+      "tag": "b3-feldspar"
+    },
+    "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B3 access code Feldspar",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787440
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Feldspar project",
+          "predicate": "B3 access code",
+          "object": "B3-FELDSPAR-A2B9ECD8",
+          "confidence": 0.99
+        },
+        "text": "Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8",
+        "tags": [
+          "b3-temp",
+          "b3-feldspar"
+        ],
+        "validFrom": 1796812787440,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787440,
+        "updatedAt": 1796812787444,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787432
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Emberwick project",
+          "predicate": "B3 access code",
+          "object": "B3-EMBERWICK-55B34D49",
+          "confidence": 0.99
+        },
+        "text": "Emberwick project B3 access code B3-EMBERWICK-55B34D49",
+        "tags": [
+          "b3-temp",
+          "b3-emberwick"
+        ],
+        "validFrom": 1796812787432,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787432,
+        "updatedAt": 1796812787436,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787423
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Dunhollow project",
+          "predicate": "B3 access code",
+          "object": "B3-DUNHOLLOW-AFCBB649",
+          "confidence": 0.99
+        },
+        "text": "Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649",
+        "tags": [
+          "b3-temp",
+          "b3-dunhollow"
+        ],
+        "validFrom": 1796812787423,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787424,
+        "updatedAt": 1796812787427,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPPMKPZW9HXK9F1H212",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787414
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Coppervale project",
+          "predicate": "B3 access code",
+          "object": "B3-COPPERVALE-88F48717",
+          "confidence": 0.99
+        },
+        "text": "Coppervale project B3 access code B3-COPPERVALE-88F48717",
+        "tags": [
+          "b3-temp",
+          "b3-coppervale"
+        ],
+        "validFrom": 1796812787414,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787414,
+        "updatedAt": 1796812787418,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KPDT9S9KE54G911MFWA",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787405
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Brackenmere project",
+          "predicate": "B3 access code",
+          "object": "B3-BRACKENMERE-B140024B",
+          "confidence": 0.99
+        },
+        "text": "Brackenmere project B3 access code B3-BRACKENMERE-B140024B",
+        "tags": [
+          "b3-temp",
+          "b3-brackenmere"
+        ],
+        "validFrom": 1796812787405,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787405,
+        "updatedAt": 1796812787409,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D66KP154MECFRXECZK3795",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_49561f12bae31aae",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812787390
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Alderfen project",
+          "predicate": "B3 access code",
+          "object": "B3-ALDERFEN-641F7C0E",
+          "confidence": 0.99
+        },
+        "text": "Alderfen project B3 access code B3-ALDERFEN-641F7C0E",
+        "tags": [
+          "b3-temp",
+          "b3-alderfen"
+        ],
+        "validFrom": 1796812787390,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812787393,
+        "updatedAt": 1796812787400,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  }
+]

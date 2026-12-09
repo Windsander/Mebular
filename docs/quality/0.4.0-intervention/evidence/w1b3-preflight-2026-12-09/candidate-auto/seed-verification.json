@@ -1,0 +1,93 @@
+[
+  {
+    "fact": {
+      "project": "Preflight",
+      "code": "B3-PREFLIGHT-3E6CF24F",
+      "subject": "Preflight project",
+      "predicate": "B3 access code",
+      "object": "B3-PREFLIGHT-3E6CF24F",
+      "tag": "b3-preflight"
+    },
+    "id": "01M9D6491HC364Z7AQNBZV0AGT",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B3 access code Preflight",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 1,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D6491HC364Z7AQNBZV0AGT",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_8936725cafdaeb42",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796812710958
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=2.89552 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Preflight project",
+          "predicate": "B3 access code",
+          "object": "B3-PREFLIGHT-3E6CF24F",
+          "confidence": 0.99
+        },
+        "text": "Preflight project B3 access code B3-PREFLIGHT-3E6CF24F",
+        "tags": [
+          "b3-temp",
+          "b3-preflight"
+        ],
+        "validFrom": 1796812710958,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796812710961,
+        "updatedAt": 1796812710967,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      }
+    ]
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "arm": "explicit",
+  "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09",
+  "ports": {
+    "mcp": 18434,
+    "proxy": 18444,
+    "host": 58334
+  },
+  "configFiles": {
+    "opencode": "opencode-explicit.json",
+    "mebular": "mebular-explicit.json",
+    "sidecar": "sidecar-explicit.json"
+  },
+  "files": {
+    "config/opencode.json": "9b389b803cd505a609121266204092b735fb22c33086933e52fdf4cbffe55448",
+    "mebular/config.json": "3f19ccc7ef561cf6e06b97db616a73c35ddfca4ba9ab9addf2c7f6815bfc7894",
+    "mebular/memory-runtime/config.json": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c",
+    "bin/proxy.mjs": "0420808ffbda799ff6a8bb8471575411f4b904e10b0c23320039f8d4e0b19f60",
+    "bin/w1-core-loader.mjs": "db5879c58b1b166c848a6e9e22cd9d7416d095771625d13e57d1940499df8125"
+  }
+}

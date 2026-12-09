@@ -1,0 +1,10 @@
+{
+  "healthUrl": "http://127.0.0.1:18441/memory-runtime/v1/health",
+  "attempts": [
+    {
+      "attempt": 0,
+      "status": 200,
+      "tookMs": 62
+    }
+  ]
+}

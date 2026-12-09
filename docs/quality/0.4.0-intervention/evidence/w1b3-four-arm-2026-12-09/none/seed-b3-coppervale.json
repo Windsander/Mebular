@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Coppervale",
+    "code": "B3-COPPERVALE-88F48717",
+    "subject": "Coppervale project",
+    "predicate": "B3 access code",
+    "object": "B3-COPPERVALE-88F48717",
+    "tag": "b3-coppervale"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Coppervale project",
+          "predicate": "B3 access code",
+          "object": "B3-COPPERVALE-88F48717",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b3-temp",
+          "b3-coppervale"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_3602feed-adee-49e3-99bf-3394d66de328",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D66KAZ4H94TN4GDA50M014",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D66KAZ4H94TN4GDA50M014"
+}

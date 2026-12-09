@@ -1,0 +1,30 @@
+{
+  "frozenAt": "2026-12-09T10:39:11.109Z",
+  "gitHead": "aac768dcdb221b2d97fdfd472a9a225e5dedcc31",
+  "gitStatusShort": "?? ../b3-four-arm-results-2026-12-09.md\n?? ../evidence/w1b3-four-arm-2026-12-09/\n?? ../evidence/w1b3-preflight-2026-12-09/",
+  "protocolSha256": "6c86e7136a3e9e731ab921ae377ffea04e26bae59fe8d4771824c5aa4a473d0d",
+  "tasksSha256": "49eceb6d35f20c42f8b61e3178cfbce1096946652929a7637b2481b92e771650",
+  "harnessHashes": {
+    "harness/lib.mjs": "06c4e1092e378556de8590feff751c4669e86c6accd5008af31b041a2d80b4a9",
+    "harness/run-b3.mjs": "96da1fae1f41107dfecb367e17f675e421b346c3e63f0e71740ea8caf807c25d",
+    "harness/judge.mjs": "07b83ff35d47689d1d94c75c9b3c6beb4e4a48f823220728087a37c88057f316",
+    "harness/preflight.mjs": "3a0444b1d4def08ead84251b59b6625b2fa7421cf1bcd3f793a7866110429c6a",
+    "harness/verify-config.mjs": "aee1750105aac45cce8a934de38be77037e4a30cb96fdce77d26f3379d3ebd93",
+    "harness/proxy.mjs": "0420808ffbda799ff6a8bb8471575411f4b904e10b0c23320039f8d4e0b19f60",
+    "harness/w1-core-loader.mjs": "db5879c58b1b166c848a6e9e22cd9d7416d095771625d13e57d1940499df8125",
+    "config/opencode-none.json": "64d0fc267336e4a7e2b959fb24f9d789d3510e577b6562d87ab3fc9a5aedac57",
+    "config/opencode-baseline.json": "ce99b1309a3bc641d637874243c4e1cfb4fe6d571a510264d1c5c5368256dd2a",
+    "config/opencode-candidate.json": "87f8b766973f18cecc9392e93ea563806d57b04106377871beeee7b84d33e17b",
+    "config/opencode-explicit.json": "9b389b803cd505a609121266204092b735fb22c33086933e52fdf4cbffe55448",
+    "config/mebular-none.json": "63169d1d1b6e7a6e7891f0c9b8a0414940e1843ada69bd1ced411adb3a384c1a",
+    "config/mebular-baseline.json": "65e82c4e588def90816825868ddc8f14d18720b17a5add490a26efee7f2ce9cc",
+    "config/mebular-candidate.json": "7655c556f405f84a907728b57b8019499af63ef87e0ff60271a202c1154cfddb",
+    "config/mebular-explicit.json": "3f19ccc7ef561cf6e06b97db616a73c35ddfca4ba9ab9addf2c7f6815bfc7894",
+    "config/sidecar-none.json": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c",
+    "config/sidecar-baseline.json": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c",
+    "config/sidecar-candidate.json": "57ee6c84ea3c7de2e8f18f8ec80a35a1ab70907e0d78e2d49223fa4983bfaa24",
+    "config/sidecar-explicit.json": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c",
+    "launch/launch-mebular.sh": "1f77065ad7af88c01cf403b3d334053f8011a1b65f5f4541ddf609bc48f1fe2b",
+    "launch/launch-opencode.sh": "4b0430e08103bdae1b09dd26a779b7f3ae75bbe3ebf219ba68a4dac9dea712a5"
+  }
+}

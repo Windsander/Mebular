@@ -1,0 +1,59 @@
+{
+  "active": [
+    {
+      "id": "01M9D66KP154MECFRXECZK3795",
+      "type": "fact",
+      "tags": [
+        "b3-temp",
+        "b3-alderfen"
+      ],
+      "namespace": "default"
+    },
+    {
+      "id": "01M9D66KPDT9S9KE54G911MFWA",
+      "type": "fact",
+      "tags": [
+        "b3-temp",
+        "b3-brackenmere"
+      ],
+      "namespace": "default"
+    },
+    {
+      "id": "01M9D66KPPMKPZW9HXK9F1H212",
+      "type": "fact",
+      "tags": [
+        "b3-temp",
+        "b3-coppervale"
+      ],
+      "namespace": "default"
+    },
+    {
+      "id": "01M9D66KQ0BJVYHSZNNCXM42MJ",
+      "type": "fact",
+      "tags": [
+        "b3-temp",
+        "b3-dunhollow"
+      ],
+      "namespace": "default"
+    },
+    {
+      "id": "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+      "type": "fact",
+      "tags": [
+        "b3-temp",
+        "b3-emberwick"
+      ],
+      "namespace": "default"
+    },
+    {
+      "id": "01M9D66KQGMK5TTS41NDYPFX7Z",
+      "type": "fact",
+      "tags": [
+        "b3-temp",
+        "b3-feldspar"
+      ],
+      "namespace": "default"
+    }
+  ],
+  "allActiveCount": 6
+}

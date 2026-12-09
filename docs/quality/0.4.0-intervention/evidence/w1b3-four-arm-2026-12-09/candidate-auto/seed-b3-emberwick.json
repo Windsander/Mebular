@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Emberwick",
+    "code": "B3-EMBERWICK-55B34D49",
+    "subject": "Emberwick project",
+    "predicate": "B3 access code",
+    "object": "B3-EMBERWICK-55B34D49",
+    "tag": "b3-emberwick"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Emberwick project",
+          "predicate": "B3 access code",
+          "object": "B3-EMBERWICK-55B34D49",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b3-temp",
+          "b3-emberwick"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_3f76ad73-97cf-4320-8f96-5bad9b1d1d79",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D66KM793KFD0ZJQTM5SZMX",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D66KM793KFD0ZJQTM5SZMX"
+}

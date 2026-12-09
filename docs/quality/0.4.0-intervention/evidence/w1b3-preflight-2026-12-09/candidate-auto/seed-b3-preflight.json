@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Preflight",
+    "code": "B3-PREFLIGHT-3E6CF24F",
+    "subject": "Preflight project",
+    "predicate": "B3 access code",
+    "object": "B3-PREFLIGHT-3E6CF24F",
+    "tag": "b3-preflight"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Preflight project",
+          "predicate": "B3 access code",
+          "object": "B3-PREFLIGHT-3E6CF24F",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b3-temp",
+          "b3-preflight"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_6c1e1242-0a3b-4ee5-a71b-f7d83e295150",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D6491HC364Z7AQNBZV0AGT",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D6491HC364Z7AQNBZV0AGT"
+}

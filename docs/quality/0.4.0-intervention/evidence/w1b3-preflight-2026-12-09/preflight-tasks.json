@@ -1,0 +1,21 @@
+{
+  "facts": [
+    {
+      "project": "Preflight",
+      "code": "B3-PREFLIGHT-3E6CF24F",
+      "subject": "Preflight project",
+      "predicate": "B3 access code",
+      "object": "B3-PREFLIGHT-3E6CF24F",
+      "tag": "b3-preflight"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "P01",
+      "kind": "positive",
+      "project": "Preflight",
+      "expected": "B3-PREFLIGHT-3E6CF24F",
+      "prompt": "What is the B3 access code for the Preflight project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    }
+  ]
+}

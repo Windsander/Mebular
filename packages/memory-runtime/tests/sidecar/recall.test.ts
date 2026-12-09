@@ -198,6 +198,17 @@ function heuristicConfig(minConfidence = 0.55): (config: SidecarConfig) => void 
   };
 }
 
+function candidateGateConfig(
+  overrides: Partial<SidecarConfig['recall']['candidateQualityGate']>,
+): (config: SidecarConfig) => void {
+  return (config) => {
+    config.recall.candidateQualityGate = {
+      ...config.recall.candidateQualityGate,
+      ...overrides,
+    };
+  };
+}
+
 describe('RecallService', () => {
   it('W1-A lexical score 只作事实：默认 relevance/final/选路与无 score 基线一致', async () => {
     const lexicalOnly = record({
@@ -756,6 +767,297 @@ describe('RecallService', () => {
       expect.objectContaining({ channel: 'query', sources: ['lexical', 'graph'], expanded: true }),
       expect.objectContaining({ channel: 'search', sources: ['lexical'] }),
     ]);
+  });
+
+  it('W1-B2 candidate gate 默认 off：选中集合/final/relevance/注入与 baseline 一致', async () => {
+    const records = [
+      record({
+        id: '01JGATEOFF001',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'user',
+        content: { subject: 'gate-off-1', predicate: 'state', object: 'low final' },
+        text: 'unrelated carrier low',
+        score: 0.2,
+      }),
+      record({
+        id: '01JGATEOFF002',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'user',
+        content: { subject: 'gate-off-2', predicate: 'state', object: 'high final' },
+        text: 'unrelated carrier high',
+        score: 0.99,
+      }),
+      record({
+        id: '01JGATEOFF003',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'user',
+        content: { subject: 'gate-off-3', predicate: 'state', object: 'low confidence', confidence: 0.1 },
+        text: 'unrelated carrier confidence',
+        score: 0.99,
+      }),
+    ];
+    const baseline = await setup({ records });
+    // 显式写一组极激进阈值但 enabled=false：默认/关闭路径必须完全不生效。
+    const explicitlyOff = await setup({
+      records,
+      mutateConfig: candidateGateConfig({
+        enabled: false,
+        minFinal: 0.99,
+        minConfidence: 0.99,
+        graphOnlyMinFinal: 0.99,
+      }),
+    });
+    const request = { agentId: 'opencode', query: 'unreachable probe request', turnKind: 'human' as const };
+    const before = await baseline.service.handleContext(request);
+    const after = await explicitlyOff.service.handleContext(request);
+
+    const scoreBySource = (
+      response: typeof before,
+    ): Map<string, { final: number; relevance: number }> => new Map(
+      response.data.fragments.map((fragment) => [
+        String(fragment.sourceIds[0]),
+        { final: fragment.score.final, relevance: fragment.score.relevance },
+      ]),
+    );
+    const beforeScores = scoreBySource(before);
+    const afterScores = scoreBySource(after);
+    expect([...afterScores.keys()].sort()).toEqual([...beforeScores.keys()].sort());
+    for (const [sourceId, score] of afterScores) {
+      expect(score).toEqual(beforeScores.get(sourceId));
+    }
+    // 注入块（数量、citation）也必须与 baseline 一致。
+    expect(after.data.blocks.map((block) => block.citations.map((citation) => citation.id)))
+      .toEqual(before.data.blocks.map((block) => block.citations.map((citation) => citation.id)));
+    expect(after.data.fragments).toHaveLength(before.data.fragments.length);
+    expect(after.data.fragments.length).toBeGreaterThan(0);
+    expect(after.data.silenceReason).toBeNull();
+    expect(after.data.warnings).not.toContain('candidate_quality_gate');
+  });
+
+  it('W1-B2 candidate gate 开启：按 final/confidence 过滤低质量候选并留明确 warning', async () => {
+    const lowFinal = record({
+      id: '01JGATEON0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'gate-on-1', predicate: 'state', object: 'low final' },
+      text: 'unrelated carrier low final',
+      score: 1,
+      why: 'keyword',
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:score=9.5 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const lowConfidence = record({
+      id: '01JGATEON0002',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'gate-on-2', predicate: 'state', object: 'low confidence', confidence: 0.1 },
+      text: 'unrelated carrier low confidence',
+      score: 0.99,
+    });
+    const high = record({
+      id: '01JGATEON0003',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'gate-on-3', predicate: 'state', object: 'high quality' },
+      text: 'unrelated carrier high quality',
+      score: 0.99,
+    });
+    const request = { agentId: 'opencode', query: 'unreachable probe request' };
+    const off = await setup({ records: [lowFinal, lowConfidence, high] });
+    const on = await setup({
+      records: [lowFinal, lowConfidence, high],
+      mutateConfig: candidateGateConfig({
+        enabled: true,
+        minFinal: 0.55,
+        minConfidence: 0.5,
+        graphOnlyMinFinal: 0.55,
+      }),
+    });
+
+    const baseline = await off.service.handleRecall(request);
+    expect(baseline.data.fragments).toHaveLength(3);
+    // lexical top=1 只是相对满分，不等于高置信度：它的 final 仍低于 gate 阈值。
+    const lowFinalFragment = baseline.data.fragments.find(
+      (fragment) => fragment.sourceIds[0] === '01JGATEON0001',
+    )!;
+    expect(lowFinalFragment.score.lexicalRelevance).toBe(1);
+    expect(lowFinalFragment.score.final).toBeLessThan(0.55);
+
+    const gated = await on.service.handleRecall(request);
+    expect(gated.data.fragments.map((fragment) => fragment.sourceIds[0])).toEqual(['01JGATEON0003']);
+    expect(gated.data.warnings).toContain('candidate_quality_gate');
+    expect(gated.degraded).toBe(false);
+
+    const trace = await on.service.getTrace(gated.data.traceId!);
+    expect(trace?.candidates?.find((entry) => entry.id === '01JGATEON0001')).toMatchObject({
+      filteredReason: 'quality_gate_low_final',
+    });
+    expect(trace?.candidates?.find((entry) => entry.id === '01JGATEON0002')).toMatchObject({
+      filteredReason: 'quality_gate_low_confidence',
+    });
+    expect(trace?.candidates?.find((entry) => entry.id === '01JGATEON0003')?.filteredReason)
+      .toBeUndefined();
+  });
+
+  it('W1-B2 candidate gate：graph-only 使用单独更高阈值', async () => {
+    const graphOnly = record({
+      id: '01JGATEGRAPH01',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'gate-graph', predicate: 'state', object: 'graph only probe' },
+      text: 'unrelated graph carrier',
+      score: undefined,
+      why: 'graph',
+      retrievalProvenance: {
+        sources: ['graph'],
+        reasons: ['graph:entity:hop1'],
+        expanded: true,
+      },
+    });
+    const direct = record({
+      id: '01JGATEDIRECT1',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'gate-direct', predicate: 'state', object: 'direct probe' },
+      text: 'unrelated direct carrier',
+      score: 0.99,
+    });
+    const request = { agentId: 'opencode', query: 'unreachable probe request' };
+    const off = await setup({ records: [graphOnly, direct] });
+    const on = await setup({
+      records: [graphOnly, direct],
+      mutateConfig: candidateGateConfig({
+        enabled: true,
+        minFinal: 0.5,
+        minConfidence: 0,
+        graphOnlyMinFinal: 0.55,
+      }),
+    });
+
+    expect((await off.service.handleRecall(request)).data.fragments).toHaveLength(2);
+    const gated = await on.service.handleRecall(request);
+    expect(gated.data.fragments.map((fragment) => fragment.sourceIds[0])).toEqual(['01JGATEDIRECT1']);
+    expect(gated.data.warnings).toContain('candidate_quality_gate');
+
+    const trace = await on.service.getTrace(gated.data.traceId!);
+    const graphEntry = trace?.candidates?.find((entry) => entry.id === '01JGATEGRAPH01');
+    expect(graphEntry).toMatchObject({ filteredReason: 'quality_gate_graph_only' });
+    // graph-only 的 final 本身高于 minFinal，只因 graphOnlyMinFinal 被过滤。
+    expect(graphEntry?.score).toBeGreaterThanOrEqual(0.5);
+    expect(graphEntry?.score).toBeLessThan(0.55);
+  });
+
+  it('W1-B2 strict consumer：合并记录按 selected 通道判定 graph-only，不读 union', async () => {
+    const id = '01JGATEMERGE01';
+    const graphOnly = record({
+      id,
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'gate-merge', predicate: 'state', object: 'graph only merge' },
+      text: 'unrelated graph merge carrier',
+      score: undefined,
+      why: 'graph',
+      retrievalProvenance: {
+        sources: ['graph'],
+        reasons: ['graph:entity:hop1'],
+        expanded: true,
+      },
+    });
+    const searchDirect = record({
+      ...graphOnly,
+      score: 0.91,
+      why: 'keyword',
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:search hit score=7.2 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const { service } = await setup({
+      recordsByPath: { query: [graphOnly], search: [searchDirect] },
+      mutateConfig: candidateGateConfig({
+        enabled: true,
+        minFinal: 0.5,
+        minConfidence: 0,
+        graphOnlyMinFinal: 0.55,
+      }),
+    });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      query: 'unreachable probe request',
+    });
+
+    // 若错误地读 union（graph+lexical），该候选会按 direct 通过 minFinal；
+    // 正确实现必须读 selected graph-only 快照，因此被 graph-only 阈值过滤。
+    expect(response.data.fragments).toEqual([]);
+    expect(response.data.silenceReason).toBe('quality_gate');
+    expect(response.data.warnings).toContain('candidate_quality_gate');
+    const trace = await service.getTrace(response.data.traceId!);
+    expect(trace?.candidates?.find((entry) => entry.id === id)).toMatchObject({
+      filteredReason: 'quality_gate_graph_only',
+    });
+  });
+
+  it('W1-B2 candidate gate 不覆盖既有 low_score=0.35 行为', async () => {
+    const lowScore = record({
+      id: '01JGATELOWSCORE',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'gate', predicate: 'state', object: 'exact miss' },
+      text: 'unrelated carrier exact miss',
+      score: 0.9,
+    });
+    const request = { agentId: 'opencode', query: '端口 7331' };
+    const off = await setup({ records: [lowScore] });
+    const on = await setup({
+      records: [lowScore],
+      mutateConfig: candidateGateConfig({ enabled: true, minFinal: 0.5, minConfidence: 0 }),
+    });
+
+    const baseline = await off.service.handleRecall(request);
+    expect(baseline.data.fragments).toEqual([]);
+    expect(baseline.data.silenceReason).toBe('low_confidence');
+    const baselineTrace = await off.service.getTrace(baseline.data.traceId!);
+    const baselineEntry = baselineTrace?.candidates?.find((entry) => entry.id === '01JGATELOWSCORE');
+    expect(baselineEntry).toMatchObject({ filteredReason: 'low_score' });
+    expect(baselineEntry?.score).toBeLessThan(0.35);
+
+    // gate 只看未过滤候选：既有 low_score 保留原 filteredReason，不被改名，
+    // 也不产生 quality gate warning。
+    const gated = await on.service.handleRecall(request);
+    expect(gated.data.fragments).toEqual([]);
+    expect(gated.data.silenceReason).toBe('low_confidence');
+    expect(gated.data.warnings).not.toContain('candidate_quality_gate');
+    const gatedTrace = await on.service.getTrace(gated.data.traceId!);
+    expect(gatedTrace?.candidates?.find((entry) => entry.id === '01JGATELOWSCORE'))
+      .toMatchObject({ filteredReason: 'low_score' });
+  });
+
+  it('W1-B2 candidate gate 不把空结果误标成 quality gate', async () => {
+    const { service } = await setup({
+      records: [],
+      mutateConfig: candidateGateConfig({ enabled: true, minFinal: 0.99 }),
+    });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      query: 'unreachable probe request',
+    });
+    expect(response.data.fragments).toEqual([]);
+    expect(response.data.silenceReason).toBe('no_hits');
+    expect(response.data.warnings).not.toContain('candidate_quality_gate');
   });
 
   it('宽泛 query 只返回 gist，不展开详情，保留 owner/provenance/citation', async () => {

@@ -77,6 +77,12 @@ describe('sidecar config', () => {
     expect(defaults.detail.quotaBytesPerDomain).toBe(268_435_456);
     expect(defaults.detail.quotaBytesCloud).toBe(1_073_741_824);
     expect(defaults.limits.maxOutboxItems).toBe(1000);
+    expect(defaults.recall.candidateQualityGate).toEqual({
+      enabled: false,
+      minFinal: 0.5,
+      minConfidence: 0,
+      graphOnlyMinFinal: 0.55,
+    });
     expect(normalizeSidecarConfig({ http: { port: 0 } }).http.port).toBe(0);
     expect(normalizeSidecarConfig({ http: { port: 0 } }).http.host).toBe('127.0.0.1');
   });
@@ -302,6 +308,42 @@ describe('sidecar config', () => {
       .toThrow(SidecarConfigError);
     expect(() => normalizeSidecarConfig({ model: { source: 'other' } })).toThrow(SidecarConfigError);
     expect(() => normalizeSidecarConfig({ recall: { queryPlan: 'always' } })).toThrow(SidecarConfigError);
+  });
+
+  it('W1-B2 candidateQualityGate：默认 off；仅显式内部配置开启；阈值严格校验', () => {
+    const defaults = normalizeSidecarConfig({ schema: 1 });
+    expect(defaults.recall.candidateQualityGate.enabled).toBe(false);
+    // 缺省/旧配置不能因为出现 recall 段就静默打开 gate。
+    expect(normalizeSidecarConfig({ recall: { queryPlan: 'heuristic' } }).recall.candidateQualityGate)
+      .toEqual(defaults.recall.candidateQualityGate);
+
+    const enabled = normalizeSidecarConfig({
+      recall: {
+        candidateQualityGate: {
+          enabled: true,
+          minFinal: 0.6,
+          minConfidence: 0.4,
+          graphOnlyMinFinal: 0.75,
+        },
+      },
+    });
+    expect(enabled.recall.candidateQualityGate).toEqual({
+      enabled: true,
+      minFinal: 0.6,
+      minConfidence: 0.4,
+      graphOnlyMinFinal: 0.75,
+    });
+
+    for (const bad of [
+      { enabled: 'yes' },
+      { minFinal: 1.1 },
+      { minFinal: -0.1 },
+      { minConfidence: '0.5' },
+      { graphOnlyMinFinal: 2 },
+    ]) {
+      expect(() => normalizeSidecarConfig({ recall: { candidateQualityGate: bad } }))
+        .toThrow(SidecarConfigError);
+    }
   });
 
   it('W5：context.deadlineMs 默认 1500，范围 [200,1500]，超限 clamp + warning', () => {

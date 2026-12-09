@@ -139,6 +139,8 @@ const MAX_OUTCOME_NOTE_CHARS = 200;
 const MAX_OUTCOME_HISTORY = 5;
 /** fragment ID → source ID 的进程内别名表上限；防止长时间运行无限增长。 */
 const MAX_FRAGMENT_ALIASES = 4096;
+/** W1-B2：candidate quality gate 实际过滤了候选时的稳定 warning。 */
+const CANDIDATE_QUALITY_GATE_WARNING = 'candidate_quality_gate';
 /** ignored 是弱信号，归因窗口至少 10 分钟。 */
 const IGNORED_OUTCOME_WINDOW_MS = 10 * 60 * 1000;
 /**
@@ -1486,6 +1488,16 @@ function mergeQuerySearchCandidate(
   };
 }
 
+/**
+ * 被选中通道的评分事实：合并记录必须读 scoring 快照，不能读 union；
+ * candidate quality gate 与默认公式共用同一事实来源。
+ */
+function scoringFactsOf(candidate: Candidate): RetrievalFacts {
+  return candidate.scoring
+    ? retrievalFactsFromProvenance(candidate.scoring.provenance)
+    : retrievalFactsOf(candidate.record);
+}
+
 function scoreCandidate(candidate: Candidate, cue: Cue, now: number): FragmentScore {
   const { record, fragment } = candidate;
   const content = contentOf(record);
@@ -1494,9 +1506,7 @@ function scoreCandidate(candidate: Candidate, cue: Cue, now: number): FragmentSc
   // W1-B：合并记录把 union 事实放在 record.retrievalProvenance 上供输出；
   // 默认公式必须只看“被选中通道”的原始事实（scoring 快照），否则 graph/lexical
   // 来源合并会改变 lexicalOnlyScore 判定，进而改变 relevance/final。
-  const scoringFacts = candidate.scoring
-    ? retrievalFactsFromProvenance(candidate.scoring.provenance)
-    : retrievalFactsOf(record);
+  const scoringFacts = scoringFactsOf(candidate);
   const recordScore = candidate.scoring ? candidate.scoring.score : asNumber(record.score);
   const retrievalSources = retrievalFactsOf(record).sources;
   const relevanceKind = scoringFacts.relevanceKind;
@@ -3285,6 +3295,9 @@ export class RecallService {
       // legacy pre-filter.
       deferInjectedToPlanner: plannerWindowFull,
     });
+    // W1-B2：内部实验 candidate quality gate。默认 off 时该方法立即返回，
+    // 不改变候选/final/relevance/selection/注入；只有显式配置开启才追加过滤。
+    this.applyCandidateQualityGate(candidates, warnings);
     run.candidates = candidates;
     const eligible = candidates.filter((candidate) => !candidate.filteredReason);
 
@@ -3429,6 +3442,12 @@ export class RecallService {
       return 'only_stale';
     }
     if (reasons.has('conflict_over_budget')) return 'conflict_over_budget';
+    // W1-B2：只有 gate 自己过滤掉全部候选时才报 quality_gate；
+    // provider/空结果/其它既有过滤不经过这里。
+    const gateReasons = [...reasons].filter(
+      (reason): reason is string => typeof reason === 'string' && reason.startsWith('quality_gate_'),
+    );
+    if (gateReasons.length > 0 && gateReasons.length === reasons.size) return 'quality_gate';
     return 'low_confidence';
   }
 
@@ -4012,6 +4031,42 @@ export class RecallService {
 
     this.assignConflictGroups(candidates, cue);
     return candidates;
+  }
+
+  /**
+   * W1-B2：内部实验 candidate quality gate。
+   *
+   * 只处理已经通过 buildCandidates 其它规则的候选（不覆盖 quarantined/
+   * already_injected/stale/low_score），只写 filteredReason；不重算 score，
+   * 不改 low_score=0.35，不碰 planner/domain policy/lifecycle/sync/outbox。
+   * 默认 off 时没有任何副作用。
+   */
+  private applyCandidateQualityGate(candidates: Candidate[], warnings: string[]): void {
+    const gate = this.config.recall.candidateQualityGate;
+    if (!gate.enabled) return;
+    const graphOnlyThreshold = Math.max(gate.minFinal, gate.graphOnlyMinFinal);
+    let filtered = 0;
+    for (const candidate of candidates) {
+      if (candidate.filteredReason) continue;
+      const final = candidate.fragment.score.final;
+      const facts = scoringFactsOf(candidate);
+      // graph-only 只按被选中通道的事实判断；query/search 合并后的 lexical 来源
+      // 不能把 selected=graph-only 的候选提升为 direct 命中。
+      const graphOnly = facts.sources.includes('graph')
+        && !facts.sources.includes('lexical')
+        && !facts.sources.includes('vector');
+      if (graphOnly && final < graphOnlyThreshold) {
+        candidate.filteredReason = 'quality_gate_graph_only';
+      } else if (final < gate.minFinal) {
+        candidate.filteredReason = 'quality_gate_low_final';
+      } else if (gate.minConfidence > 0 && candidate.fragment.confidence < gate.minConfidence) {
+        candidate.filteredReason = 'quality_gate_low_confidence';
+      } else {
+        continue;
+      }
+      filtered += 1;
+    }
+    if (filtered > 0) pushWarning(warnings, CANDIDATE_QUALITY_GATE_WARNING);
   }
 
   private assignConflictGroups(candidates: Candidate[], cue: Cue): void {

@@ -495,4 +495,35 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
 
     await app.shutdown();
   });
+
+  it('W1-B search 单条弱命中 top=1 同样只是窗口内相对归一化', async () => {
+    const app = await makeApp();
+    const service = new MemoryService(app);
+    const [only] = await service.writeRecords([{
+      kind: 'fact',
+      content: {
+        subject: 'solo',
+        predicate: 'note',
+        object: 'weak alpha marker buried in a long unrelated transcript without the other term',
+      },
+    }]);
+
+    // search 与 query 使用同一词法窗口口径：单条弱命中仍会是 relevance=1，
+    // 但 raw score < 1 且 coverage 只有一半，不能当作绝对强相关。
+    const response = await service.search({ query: 'alpha beta' });
+    expect(response.memories).toHaveLength(1);
+    const top = response.memories[0]!;
+    expect(top.id).toBe(only!.id);
+    expect(top.relevance).toBe(1);
+    expect(top.provenance?.relevanceKind).toBe('lexical');
+    expect(top.provenance?.sources).toEqual(['lexical']);
+    const reasons = top.provenance?.reasons.join(' ') ?? '';
+    expect(reasons).toContain('lexical:search hit score=');
+    const raw = Number(/lexical:search hit score=([0-9.]+)/.exec(reasons)?.[1]);
+    expect(Number.isFinite(raw)).toBe(true);
+    expect(raw).toBeLessThan(1);
+    expect(reasons).toContain('coverage=0.5');
+
+    await app.shutdown();
+  });
 });

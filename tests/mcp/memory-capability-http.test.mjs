@@ -591,6 +591,82 @@ describe('POST /query', () => {
     expect(lexical.body.data.records[0].score).toBe(0.8);
   });
 
+  it('W1-B strict consumer：缺失 score/provenance 不补 0；lexical+graph 不丢来源也不伪造 vector', async () => {
+    const originalQuery = service.query;
+    const runWith = async (memory) => {
+      service.query = async () => ({ memories: [memory], totalMatches: 1, queryTimeMs: 1 });
+      try {
+        return await post('/internal/memory/v1/query', { actor, query: 'strict consumer probe' }, { token });
+      } finally {
+        service.query = originalQuery;
+      }
+    };
+    const base = {
+      id: '01JSTRICT00000000000000000',
+      type: 'fact',
+      content: 'strict consumer probe',
+      metadata: { namespace: 'user', tags: [] },
+    };
+
+    // 旧 core：无 provenance、无 score → 不能补 0，也不能伪造 lexical keyword 通道。
+    const legacyNoScore = await runWith({ ...base });
+    expect(legacyNoScore.body.data.records[0].score).toBeUndefined();
+    expect(legacyNoScore.body.data.records[0].why).toBe('keyword');
+    expect(legacyNoScore.body.data.records[0].retrievalProvenance).toBeUndefined();
+
+    // 新 core lexical-only 但无 score：relevance 缺省，不补 0。
+    const lexicalNoScore = await runWith({
+      ...base,
+      provenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:score=2 coverage=0.5'],
+        relevanceKind: 'lexical',
+      },
+    });
+    expect(lexicalNoScore.body.data.records[0].score).toBeUndefined();
+    expect(lexicalNoScore.body.data.records[0].why).toBe('keyword');
+    expect(lexicalNoScore.body.data.records[0].retrievalProvenance).toEqual({
+      sources: ['lexical'],
+      reasons: ['lexical:score=2 coverage=0.5'],
+      relevanceKind: 'lexical',
+    });
+
+    // query 的 lexical+graph（防御性契约形状）：来源与 expanded 原样保留；
+    // why 仍是 keyword（含 lexical），不能因为 graph 就改写成 vector+keyword。
+    const lexicalGraph = await runWith({
+      ...base,
+      relevance: 0.66,
+      provenance: {
+        sources: ['lexical', 'graph'],
+        reasons: ['lexical:score=3 coverage=1', 'graph:entity:hop1'],
+        expanded: true,
+        relevanceKind: 'lexical',
+      },
+    });
+    expect(lexicalGraph.body.data.records[0]).toMatchObject({
+      score: 0.66,
+      why: 'keyword',
+      retrievalProvenance: {
+        sources: ['lexical', 'graph'],
+        reasons: ['lexical:score=3 coverage=1', 'graph:entity:hop1'],
+        expanded: true,
+        relevanceKind: 'lexical',
+      },
+    });
+
+    // 未知来源 + 有 score：回退旧 score 展示语义，不猜成 keyword/graph。
+    const unknownSource = await runWith({
+      ...base,
+      relevance: 0.31,
+      provenance: { sources: ['mystery'], reasons: ['mystery:channel'] },
+    });
+    expect(unknownSource.body.data.records[0]).toMatchObject({
+      score: 0.31,
+      why: 'vector+keyword',
+      retrievalProvenance: { sources: ['mystery'], reasons: ['mystery:channel'] },
+    });
+  });
+
   it('图扩展预算截断：truncated 独立返回，hasMore 只表示分页下一页且空页必须 false', async () => {
     const entity = await createNode('entity', {
       entityType: 'concept',

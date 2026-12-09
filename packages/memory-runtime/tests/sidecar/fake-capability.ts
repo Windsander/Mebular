@@ -72,6 +72,11 @@ export interface FakeCapabilityOptions {
    * 用于验证 sidecar 的 raw query 口径是否合并 query+search。
    */
   filterQueryPaths?: Array<'query' | 'search' | 'history' | 'skills'>;
+  /**
+   * 仅测试替身：按 endpoint 覆盖返回记录，模拟真实 capability 的不同通道
+   * 对同一 ID 给出不同 provenance（W1-B 合并契约）；缺省使用 setRecords。
+   */
+  recordsByPath?: Partial<Record<'query' | 'search' | 'history', FakeMemoryRecord[]>>;
   /** 与固定 sidecar 测试时钟对齐，避免真实墙钟误伤已生成的 expiresAt。 */
   now?: () => number;
 }
@@ -326,7 +331,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
     return null;
   };
   const inDomains = (domain: string, domains: string[] | null): boolean => !domains || domains.includes(domain);
-  const recordList = (body: any, types?: string[]) => records
+  const recordList = (body: any, types?: string[], source?: FakeMemoryRecord[]) => (source ?? records)
     .filter((record) => inDomains(record.domain, domainsOf(body)))
     .filter((record) => !types || types.length === 0 || types.includes(record.kind ?? record.type))
     .map((record) => ({
@@ -555,7 +560,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
 
       if (request.path === '/internal/memory/v1/query') {
         const body = request.body as any;
-        let result = recordList(body);
+        let result = recordList(body, undefined, options.recordsByPath?.query);
         if (shouldFilter('query') && typeof body?.query === 'string') {
           result = result.filter((record) => recordMatchesQuery(record, body.query, queryMatch));
         }
@@ -575,7 +580,7 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
 
       if (request.path === '/internal/memory/v1/search') {
         const body = request.body as any;
-        let result = recordList(body);
+        let result = recordList(body, undefined, options.recordsByPath?.search);
         if (shouldFilter('search') && typeof body?.query === 'string') {
           result = result.filter((record) => recordMatchesQuery(record, body.query, queryMatch));
         }
@@ -592,7 +597,8 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
 
       if (request.path === '/internal/memory/v1/history') {
         const body = request.body as any;
-        let episodes = recordList(body).filter((record) => record.type === 'episode' || record.kind === 'episode');
+        let episodes = recordList(body, undefined, options.recordsByPath?.history)
+          .filter((record) => record.type === 'episode' || record.kind === 'episode');
         if (shouldFilter('history') && typeof body?.topic === 'string' && body.topic.length > 0) {
           episodes = episodes.filter((record) => recordMatchesQuery(record, body.topic, queryMatch));
         }

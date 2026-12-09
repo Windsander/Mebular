@@ -71,6 +71,7 @@ async function setup(options: {
   filterQuery?: boolean;
   queryMatch?: 'terms' | 'substring';
   filterQueryPaths?: Array<'query' | 'search' | 'history' | 'skills'>;
+  recordsByPath?: Partial<Record<'query' | 'search' | 'history', FakeMemoryRecord[]>>;
 } = {}): Promise<Harness> {
   const home = await mkdtemp(join(tmpdir(), 'mebular-recall-'));
   const local = new SidecarLocalLayer({ root: join(home, 'memory-runtime'), now: () => NOW });
@@ -80,6 +81,7 @@ async function setup(options: {
     filterQuery: options.filterQuery,
     queryMatch: options.queryMatch,
     filterQueryPaths: options.filterQueryPaths,
+    ...(options.recordsByPath ? { recordsByPath: options.recordsByPath } : {}),
   });
   fake.setRecords(options.records ?? []);
   fake.setCompacts(options.compacts ?? []);
@@ -393,6 +395,367 @@ describe('RecallService', () => {
     expect(fragment.score.relevance).toBe(0.93);
     expect(fragment.score.retrievalSources).toEqual(['vector']);
     expect(fragment.score.lexicalRelevance).toBeUndefined();
+  });
+
+  it('W1-B query+search 同 ID：合并 graph/lexical 事实，默认 selected/final 不变', async () => {
+    const id = '01JMERGE0001';
+    const graphOnly = record({
+      id,
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'merge', predicate: 'status', object: 'graph only alpha' },
+      text: 'merge graph only alpha',
+      score: undefined,
+      why: 'graph',
+      retrievalProvenance: {
+        sources: ['graph'],
+        reasons: ['graph:entity:hop1'],
+        expanded: true,
+      },
+    });
+    const searchDirect = record({
+      ...graphOnly,
+      score: 0.91,
+      why: 'keyword',
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:search hit score=7.2 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    // A：同一 ID 同时来自 query（graph-only）与 search（lexical direct）。
+    const merged = await setup({ recordsByPath: { query: [graphOnly], search: [searchDirect] } });
+    // B：完全相同的 query 记录，但 search 没有重复项（合并前基线）。
+    const baseline = await setup({ recordsByPath: { query: [graphOnly], search: [] } });
+    const request = { agentId: 'opencode', threadId: 'th_recall', query: 'merge alpha probe' };
+    const withMerge = await merged.service.handleRecall(request);
+    const withoutMerge = await baseline.service.handleRecall(request);
+
+    const scoreBySource = (
+      response: typeof withMerge,
+    ): Map<string, typeof response.data.fragments[number]['score']> => new Map(
+      response.data.fragments.map((fragment) => [fragment.sourceIds[0] ?? '', fragment.score]),
+    );
+    const mergedScores = scoreBySource(withMerge);
+    const baselineScores = scoreBySource(withoutMerge);
+    // 默认 selected source 集合与注入数量不变。
+    expect([...mergedScores.keys()].sort()).toEqual([...baselineScores.keys()].sort());
+    expect(withMerge.data.fragments).toHaveLength(withoutMerge.data.fragments.length);
+    for (const [sourceId, score] of mergedScores) {
+      const base = baselineScores.get(sourceId)!;
+      expect(score.final).toBe(base.final);
+      expect(score.relevance).toBe(base.relevance);
+    }
+
+    const fragment = withMerge.data.fragments.find((entry) => entry.sourceIds.includes(id))!;
+    const baseFragment = withoutMerge.data.fragments.find((entry) => entry.sourceIds.includes(id))!;
+    // 只新增 provenance 事实：两路 sources/reasons/expanded 都在。
+    expect(fragment.score.retrievalSources).toEqual(['graph', 'lexical']);
+    expect(fragment.score.retrievalReasons).toEqual(expect.arrayContaining([
+      'graph:entity:hop1',
+      'lexical:search hit score=7.2 coverage=1',
+    ]));
+    expect(fragment.score.retrievalExpanded).toBe(true);
+    expect(fragment.score.retrievalChannels).toEqual([
+      expect.objectContaining({
+        channel: 'query',
+        sources: ['graph'],
+        reasons: ['graph:entity:hop1'],
+        expanded: true,
+      }),
+      expect.objectContaining({
+        channel: 'search',
+        sources: ['lexical'],
+        reasons: ['lexical:search hit score=7.2 coverage=1'],
+        relevanceKind: 'lexical',
+        relevance: 0.91,
+      }),
+    ]);
+    // search 的真实 lexical 分只作为逐通道事实保留在 retrievalChannels；
+    // 选中通道是 graph-only，顶层 lexicalRelevance 必须缺省，不能提升为 0.91；
+    // 默认 relevance/final 仍等于无重复项的基线。
+    expect(fragment.score.lexicalRelevance).toBeUndefined();
+    expect('lexicalRelevance' in fragment.score).toBe(false);
+    expect(fragment.score.relevanceKind).toBeUndefined();
+    expect(fragment.score.relevance).toBe(baseFragment.score.relevance);
+    expect(fragment.score.final).toBe(baseFragment.score.final);
+
+    // 没有合并的记录不补合并字段（缺失就是缺失）。
+    expect(baseFragment.score.retrievalChannels).toBeUndefined();
+    expect(baseFragment.score.retrievalReasons).toBeUndefined();
+    expect(baseFragment.score.retrievalExpanded).toBeUndefined();
+  });
+
+  it('W1-B selected graph-only + search lexical：顶层无 lexicalRelevance，逐通道保留真实分', async () => {
+    const id = '01JGRAPHLEX1';
+    const graphOnly = record({
+      id,
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'graph', predicate: 'status', object: 'graph only zephyr' },
+      text: 'graph only zephyr',
+      score: undefined,
+      why: 'graph',
+      retrievalProvenance: {
+        sources: ['graph'],
+        reasons: ['graph:entity:hop1'],
+        expanded: true,
+      },
+    });
+    const searchLexical = record({
+      ...graphOnly,
+      score: 0.91,
+      why: 'keyword',
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:search hit score=7.2 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const { service } = await setup({
+      recordsByPath: { query: [graphOnly], search: [searchLexical] },
+    });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'unreachable probe request',
+    });
+    const fragment = response.data.fragments.find((entry) => entry.sourceIds.includes(id))!;
+
+    // 选中通道仍是 query 的 graph-only：默认 relevance 是 channel prior floor，
+    // 不能被 search 的 0.91 改写。
+    expect(fragment.score.relevance).toBe(0.648);
+    expect(fragment.score.relevanceKind).toBeUndefined();
+    expect(fragment.score.retrievalSources).toEqual(['graph', 'lexical']);
+    // 顶层 lexicalRelevance 只代表被选中通道：graph-only 必须缺省。
+    expect(fragment.score.lexicalRelevance).toBeUndefined();
+    expect('lexicalRelevance' in fragment.score).toBe(false);
+    // 另一通道的真实 lexical 分只保留在 retrievalChannels。
+    const byChannel = new Map(
+      (fragment.score.retrievalChannels ?? []).map((channel) => [channel.channel, channel]),
+    );
+    expect(byChannel.get('query')).toMatchObject({ sources: ['graph'], expanded: true });
+    expect(byChannel.get('query')?.relevance).toBeUndefined();
+    expect(byChannel.get('search')).toMatchObject({
+      sources: ['lexical'],
+      relevanceKind: 'lexical',
+      relevance: 0.91,
+    });
+  });
+
+  it('W1-B optional channel 缺席时 channel 标签不随 task index 漂移', async () => {
+    const id = '01JCHANNEL001';
+    const graphOnly = record({
+      id,
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'channel', predicate: 'label', object: 'graph only channel probe' },
+      text: 'graph only channel probe',
+      score: undefined,
+      why: 'graph',
+      retrievalProvenance: {
+        sources: ['graph'],
+        reasons: ['graph:entity:hop1'],
+        expanded: true,
+      },
+    });
+    const searchLexical = record({
+      ...graphOnly,
+      score: 0.5,
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:search hit score=4 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+
+    // A) query+search+compact：history/profile/skills 都不创建 task。
+    // 返回的逐通道名称必须仍是 query/search，而不是被 compact 的位置挤错。
+    const compactOnly = await setup({
+      recordsByPath: { query: [graphOnly], search: [searchLexical] },
+    });
+    const merged = await compactOnly.service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'unreachable channel probe',
+    });
+    const fragment = merged.data.fragments.find((entry) => entry.sourceIds.includes(id))!;
+    expect(fragment.score.retrievalChannels?.map((channel) => channel.channel)).toEqual([
+      'query',
+      'search',
+    ]);
+    expect(merged.data.warnings).not.toEqual(expect.arrayContaining([
+      'history_failed',
+      'profile_failed',
+      'skills_failed',
+    ]));
+
+    // B) query+search+profile（history/skills 缺席）且 profile 失败：
+    // 告警必须叫 profile_failed；按 index 取名会错报成 history_failed。
+    const withProfile = await setup({
+      records: [record({
+        id: '01JCHANNEL002',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'user',
+        content: { subject: 'channel', predicate: 'label', object: 'profile fallback probe' },
+        text: 'profile fallback probe',
+        score: 0.8,
+        retrievalProvenance: {
+          sources: ['lexical'],
+          reasons: ['lexical:score=5 coverage=1'],
+          relevanceKind: 'lexical',
+        },
+      })],
+    });
+    withProfile.fake.setPathFailure('profile', {
+      status: 503,
+      code: 'capability_unavailable',
+      retryable: true,
+    });
+    const failed = await withProfile.service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: '偏好 channel profile probe',
+    });
+    expect(failed.data.warnings).toContain('profile_failed');
+    expect(failed.data.warnings).not.toContain('history_failed');
+    expect(failed.data.warnings).not.toContain('skills_failed');
+    // profile 失败是 failure-open：query 的候选仍正常返回。
+    expect(failed.data.fragments).toHaveLength(1);
+  });
+
+  it('W1-B strict consumer：旧 core/无 score/graph-only/search-only 不补 0 或假来源', async () => {
+    const base = {
+      id: '01JSTRICT0001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'unrelated', predicate: 'status', object: 'carrier text' },
+      text: 'unrelated carrier text',
+    };
+    const legacy = record({ ...base, score: 0.9, why: 'vector+keyword' });
+    const noScore = record({
+      ...base,
+      id: '01JSTRICT0002',
+      score: undefined,
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:score=3 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const graphOnly = record({
+      ...base,
+      id: '01JSTRICT0003',
+      score: undefined,
+      why: 'graph',
+      retrievalProvenance: {
+        sources: ['graph'],
+        reasons: ['graph:entity:hop1'],
+        expanded: true,
+      },
+    });
+    const searchDirect = record({
+      ...base,
+      id: '01JSTRICT0004',
+      score: 0.73,
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:search hit score=6 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const request = { agentId: 'opencode', threadId: 'th_recall', query: 'lexical probe request' };
+
+    const legacyResponse = await (await setup({ records: [legacy] })).service.handleRecall(request);
+    const legacyFragment = legacyResponse.data.fragments[0]!;
+    expect(legacyFragment.score.relevance).toBe(0.9);
+    expect(legacyFragment.score.retrievalSources).toBeUndefined();
+    expect(legacyFragment.score.relevanceKind).toBeUndefined();
+    expect(legacyFragment.score.lexicalRelevance).toBeUndefined();
+
+    const noScoreResponse = await (await setup({ records: [noScore] })).service.handleRecall(request);
+    const noScoreFragment = noScoreResponse.data.fragments[0]!;
+    expect(noScoreFragment.score.relevance).toBe(0.648);
+    expect(noScoreFragment.score.retrievalSources).toEqual(['lexical']);
+    expect(noScoreFragment.score.relevanceKind).toBe('lexical');
+    expect(noScoreFragment.score.lexicalRelevance).toBeUndefined();
+
+    const graphResponse = await (await setup({ records: [graphOnly] })).service.handleRecall(request);
+    const graphFragment = graphResponse.data.fragments[0]!;
+    expect(graphFragment.score.relevance).toBe(0.648);
+    expect(graphFragment.score.retrievalSources).toEqual(['graph']);
+    expect(graphFragment.score.relevanceKind).toBeUndefined();
+    expect(graphFragment.score.lexicalRelevance).toBeUndefined();
+
+    // search-only：query 通道为空，只能从 search 的 lexical direct 命中取事实。
+    const searchOnlyResponse = await (await setup({
+      recordsByPath: { query: [], search: [searchDirect] },
+    })).service.handleRecall(request);
+    const searchFragment = searchOnlyResponse.data.fragments[0]!;
+    expect(searchFragment.score.relevance).toBe(0.648);
+    expect(searchFragment.score.retrievalSources).toEqual(['lexical']);
+    expect(searchFragment.score.relevanceKind).toBe('lexical');
+    expect(searchFragment.score.lexicalRelevance).toBe(0.73);
+    // 单通路记录没有合并事实，不补空数组/空通道。
+    expect(searchFragment.score.retrievalChannels).toBeUndefined();
+    expect(searchFragment.score.retrievalReasons).toBeUndefined();
+    expect(searchFragment.score.retrievalExpanded).toBeUndefined();
+  });
+
+  it('W1-B P2 guard：relevanceKind=lexical + sources=[lexical,graph] 仍按 lexical-only 处理', async () => {
+    const guarded = record({
+      id: '01JGUARD001',
+      type: 'fact',
+      kind: 'fact',
+      domain: 'user',
+      content: { subject: 'unrelated', predicate: 'status', object: 'guard carrier' },
+      text: 'unrelated carrier guard',
+      score: 0.9,
+      retrievalProvenance: {
+        sources: ['lexical', 'graph'],
+        reasons: ['lexical:score=5 coverage=1', 'graph:entity:hop1'],
+        expanded: true,
+        relevanceKind: 'lexical',
+      },
+    });
+    // search 只带 lexical，不带 graph；合并后 graph 来源不能丢。
+    const searchCopy = record({
+      ...guarded,
+      retrievalProvenance: {
+        sources: ['lexical'],
+        reasons: ['lexical:search hit score=4.8 coverage=1'],
+        relevanceKind: 'lexical',
+      },
+    });
+    const { service } = await setup({
+      recordsByPath: { query: [guarded], search: [searchCopy] },
+    });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'lexical probe request',
+    });
+    const fragment = response.data.fragments[0]!;
+    // graph 只追加来源事实，不把 lexical-only 变成 mixed/vector；record.score
+    // 仍不进入默认 relevance，但真实 lexical 分作为事实保留。
+    expect(fragment.score.relevance).toBe(0.648);
+    expect(fragment.score.lexicalRelevance).toBe(0.9);
+    expect(fragment.score.retrievalSources).toEqual(['lexical', 'graph']);
+    expect(fragment.score.relevanceKind).toBe('lexical');
+    expect(fragment.score.retrievalExpanded).toBe(true);
+    expect(fragment.score.retrievalReasons).toEqual(expect.arrayContaining([
+      'graph:entity:hop1',
+      'lexical:search hit score=4.8 coverage=1',
+    ]));
+    expect(fragment.score.retrievalChannels).toEqual([
+      expect.objectContaining({ channel: 'query', sources: ['lexical', 'graph'], expanded: true }),
+      expect.objectContaining({ channel: 'search', sources: ['lexical'] }),
+    ]);
   });
 
   it('宽泛 query 只返回 gist，不展开详情，保留 owner/provenance/citation', async () => {

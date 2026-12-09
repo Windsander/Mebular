@@ -1,0 +1,49 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "server": {
+    "hostname": "127.0.0.1",
+    "port": 58331
+  },
+  "model": "deepseek/deepseek-flash",
+  "agent": {
+    "build": {
+      "tools": {
+        "*": false,
+        "bash": false,
+        "edit": false,
+        "write": false,
+        "read": false,
+        "grep": false,
+        "glob": false,
+        "list": false,
+        "webfetch": false,
+        "websearch": false,
+        "codesearch": false,
+        "task": false,
+        "todowrite": false,
+        "todoread": false,
+        "skill": false,
+        "question": false,
+        "patch": false,
+        "multiedit": false,
+        "lsp": false,
+        "batch": false,
+        "plan": false,
+        "apply_patch": false,
+        "execute": false,
+        "search": false,
+        "mebular_status": false
+      },
+      "permission": {
+        "*": "deny",
+        "bash": "deny",
+        "edit": "deny",
+        "webfetch": "deny",
+        "question": "deny",
+        "task": "deny",
+        "skill": "deny",
+        "websearch": "deny"
+      }
+    }
+  }
+}

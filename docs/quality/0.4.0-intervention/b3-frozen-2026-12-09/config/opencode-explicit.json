@@ -1,0 +1,32 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "server": {
+    "hostname": "127.0.0.1",
+    "port": 58334
+  },
+  "model": "deepseek/deepseek-flash",
+  "mcp": {
+    "servers": {
+      "mebular": {
+        "type": "remote",
+        "url": "http://127.0.0.1:18434/mcp",
+        "oauth": false,
+        "codemode": false
+      }
+    }
+  },
+  "agent": {
+    "build": {
+      "tools": {
+        "*": false,
+        "mebular_memory_query": true,
+        "mebular_memory_search": true
+      },
+      "permission": {
+        "*": "deny",
+        "mebular_memory_query": "allow",
+        "mebular_memory_search": "allow"
+      }
+    }
+  }
+}

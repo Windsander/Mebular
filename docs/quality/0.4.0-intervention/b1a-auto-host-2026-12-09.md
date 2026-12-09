@@ -1,6 +1,6 @@
 # 0.4 W1-B1a isolated auto-context smoke (corrected)
 
-状态：**PASS（corrected evidence；independent re-review pending）**
+状态：**PASS（老领导 + 高参复核；corrected evidence）**
 日期：2026-12-09
 范围：仅验证 **隔离 W1 0.3.9 runtime + 隔离 OpenCode 2.4.6 host** 下的自动 lexical recall/injection。
 边界：不改 live 0.3.7；不改产品代码；不 merge/push；不启动 B2/B3、四臂、quality、official、default-on。
@@ -174,7 +174,7 @@ detail_deleted
 ## 状态
 
 ```text
-B1a isolated auto lexical recall/injection: PASS (corrected; independent re-review pending)
+B1a isolated auto lexical recall/injection: PASS (old leader + high advisor; corrected evidence)
 B1a live 0.3.7:                            FAILED / not used
 B1a W1-specific improvement claim:         NOT CLAIMED
 B1 corrective (explicit-assisted):         PASS (host-specific, separate)
@@ -184,7 +184,7 @@ W1:                                        partial
 
 ## 剩余 gap
 
-1. 独立复核本次 corrected package；本报告是 worker 结果，不是 reviewer 结论。
+1. 独立复核已完成：老领导 PASS；高参 PASS。边界仍只到 B1a smoke。
 2. 本测试不是 0.3.9 vs 0.3.7 的对照，也不是 W1 特定提升证明；只证明隔离 W1 0.3.9 host 的自动 lexical recall/injection。
 3. `detail_unavailable/detail_deleted` 仍是独立 detail-availability 观察项；B2/B3 前应确认它不会影响更复杂的多事实 recall。
 4. 由于 W1 worktree 的 `node_modules` 软链到 live repo，复现需要 `w1-core-loader.mjs` 把 `@mebular/core` 指到 W1 0.3.9 `dist`；干净的 0.3.9 安装不需要该 workaround。

@@ -1,0 +1,5 @@
+(node:91401) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+server listening on http://127.0.0.1:57321
+server password w6RMM4goo3f3k6QrdOL5Z5q1IPM-76PZ6tB6Z_2ovOA
+(node:91401) ExperimentalWarning: vm.USE_MAIN_CONTEXT_DEFAULT_LOADER is an experimental feature and might change at any time

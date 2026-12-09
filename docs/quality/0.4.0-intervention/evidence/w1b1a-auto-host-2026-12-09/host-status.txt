@@ -52,3 +52,19 @@ health:
   "cloudId": null,
   "profileId": null
 }
+
+isolated host:
+  OpenCode: 2.4.6 (bundled serve.mjs; version marker in serve.mjs)
+  Mebular runtime: 0.3.9
+  endpoint: http://127.0.0.1:7342/memory-runtime/v1
+  state: ready
+  mode: immersive
+  degraded: false
+
+live comparison (read-only status; live host not modified; not an experiment rerun):
+  Mebular runtime: 0.3.7
+  endpoint: http://127.0.0.1:7341/memory-runtime/v1
+  health:
+  {"ok":true,"requestId":"req_dd0a24e7-933b-4773-9d00-07cec6510941","apiVersion":1,"state":"ready","mode":"immersive","ready":true,"degraded":true,"pid":9161,"runtimeVersion":"0.3.7","capabilityApiVersion":1,"uptimeMs":705467496,"cloudId":null,"profileId":"default"}
+
+note: this is environment status only. It is not a controlled 0.3.9-vs-0.3.7 A/B and does not change the B1a session evidence.

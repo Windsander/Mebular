@@ -11,7 +11,7 @@ P=/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b
 # 1) Start the isolated Mebular daemon/runtime.
 "$ROOT/bin/launch-mebular.sh" "$ROOT" >"$ROOT/evidence/mcp.log" 2>&1 &
 MCP_PID=$!
-# Wait for $ROOT/mebular/memory-runtime.json, read its port (this run used 7343).
+# Wait for $ROOT/mebular/memory-runtime.json, read its port (this run used 7342).
 RUNTIME_PORT=$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(d.port)' "$ROOT/mebular/memory-runtime.json")
 
 # 2) Start the logging proxy in front of the sidecar.

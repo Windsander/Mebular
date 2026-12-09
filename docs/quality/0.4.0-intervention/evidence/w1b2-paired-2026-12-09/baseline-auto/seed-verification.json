@@ -1,0 +1,2198 @@
+[
+  {
+    "fact": {
+      "project": "Northwind",
+      "code": "B2-NORTHWIND-8B828EA2",
+      "subject": "Northwind project",
+      "predicate": "B2 access code",
+      "object": "B2-NORTHWIND-8B828EA2",
+      "tag": "b2-northwind"
+    },
+    "id": "01M9D4VKG3C7X02M3HAB363HV6",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B2 access code Northwind",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D4VKG3C7X02M3HAB363HV6",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378178
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Northwind project",
+          "predicate": "B2 access code",
+          "object": "B2-NORTHWIND-8B828EA2",
+          "confidence": 0.99
+        },
+        "text": "Northwind project B2 access code B2-NORTHWIND-8B828EA2",
+        "tags": [
+          "b2-temp",
+          "b2-northwind"
+        ],
+        "validFrom": 1796811378177,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378179,
+        "updatedAt": 1796811378183,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378219
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Wildrose project",
+          "predicate": "B2 access code",
+          "object": "B2-WILDROSE-913390A6",
+          "confidence": 0.99
+        },
+        "text": "Wildrose project B2 access code B2-WILDROSE-913390A6",
+        "tags": [
+          "b2-temp",
+          "b2-wildrose"
+        ],
+        "validFrom": 1796811378219,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378219,
+        "updatedAt": 1796811378221,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKH59CDA2ZF47XS81G11",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378212
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Tinderbox project",
+          "predicate": "B2 access code",
+          "object": "B2-TINDERBOX-3E87CD20",
+          "confidence": 0.99
+        },
+        "text": "Tinderbox project B2 access code B2-TINDERBOX-3E87CD20",
+        "tags": [
+          "b2-temp",
+          "b2-tinderbox"
+        ],
+        "validFrom": 1796811378212,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378213,
+        "updatedAt": 1796811378215,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378206
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Foxglove project",
+          "predicate": "B2 access code",
+          "object": "B2-FOXGLOVE-B5F43DD1",
+          "confidence": 0.99
+        },
+        "text": "Foxglove project B2 access code B2-FOXGLOVE-B5F43DD1",
+        "tags": [
+          "b2-temp",
+          "b2-foxglove"
+        ],
+        "validFrom": 1796811378206,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378206,
+        "updatedAt": 1796811378208,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378200
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Quartzite project",
+          "predicate": "B2 access code",
+          "object": "B2-QUARTZITE-9210975A",
+          "confidence": 0.99
+        },
+        "text": "Quartzite project B2 access code B2-QUARTZITE-9210975A",
+        "tags": [
+          "b2-temp",
+          "b2-quartzite"
+        ],
+        "validFrom": 1796811378200,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378200,
+        "updatedAt": 1796811378202,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378193
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Larkspur project",
+          "predicate": "B2 access code",
+          "object": "B2-LARKSPUR-39CE96CA",
+          "confidence": 0.99
+        },
+        "text": "Larkspur project B2 access code B2-LARKSPUR-39CE96CA",
+        "tags": [
+          "b2-temp",
+          "b2-larkspur"
+        ],
+        "validFrom": 1796811378193,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378193,
+        "updatedAt": 1796811378195,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Larkspur",
+      "code": "B2-LARKSPUR-39CE96CA",
+      "subject": "Larkspur project",
+      "predicate": "B2 access code",
+      "object": "B2-LARKSPUR-39CE96CA",
+      "tag": "b2-larkspur"
+    },
+    "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B2 access code Larkspur",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378193
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Larkspur project",
+          "predicate": "B2 access code",
+          "object": "B2-LARKSPUR-39CE96CA",
+          "confidence": 0.99
+        },
+        "text": "Larkspur project B2 access code B2-LARKSPUR-39CE96CA",
+        "tags": [
+          "b2-temp",
+          "b2-larkspur"
+        ],
+        "validFrom": 1796811378193,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378193,
+        "updatedAt": 1796811378195,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378219
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Wildrose project",
+          "predicate": "B2 access code",
+          "object": "B2-WILDROSE-913390A6",
+          "confidence": 0.99
+        },
+        "text": "Wildrose project B2 access code B2-WILDROSE-913390A6",
+        "tags": [
+          "b2-temp",
+          "b2-wildrose"
+        ],
+        "validFrom": 1796811378219,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378219,
+        "updatedAt": 1796811378221,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKH59CDA2ZF47XS81G11",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378212
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Tinderbox project",
+          "predicate": "B2 access code",
+          "object": "B2-TINDERBOX-3E87CD20",
+          "confidence": 0.99
+        },
+        "text": "Tinderbox project B2 access code B2-TINDERBOX-3E87CD20",
+        "tags": [
+          "b2-temp",
+          "b2-tinderbox"
+        ],
+        "validFrom": 1796811378212,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378213,
+        "updatedAt": 1796811378215,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378206
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Foxglove project",
+          "predicate": "B2 access code",
+          "object": "B2-FOXGLOVE-B5F43DD1",
+          "confidence": 0.99
+        },
+        "text": "Foxglove project B2 access code B2-FOXGLOVE-B5F43DD1",
+        "tags": [
+          "b2-temp",
+          "b2-foxglove"
+        ],
+        "validFrom": 1796811378206,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378206,
+        "updatedAt": 1796811378208,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378200
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Quartzite project",
+          "predicate": "B2 access code",
+          "object": "B2-QUARTZITE-9210975A",
+          "confidence": 0.99
+        },
+        "text": "Quartzite project B2 access code B2-QUARTZITE-9210975A",
+        "tags": [
+          "b2-temp",
+          "b2-quartzite"
+        ],
+        "validFrom": 1796811378200,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378200,
+        "updatedAt": 1796811378202,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKG3C7X02M3HAB363HV6",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378178
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Northwind project",
+          "predicate": "B2 access code",
+          "object": "B2-NORTHWIND-8B828EA2",
+          "confidence": 0.99
+        },
+        "text": "Northwind project B2 access code B2-NORTHWIND-8B828EA2",
+        "tags": [
+          "b2-temp",
+          "b2-northwind"
+        ],
+        "validFrom": 1796811378177,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378179,
+        "updatedAt": 1796811378183,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Quartzite",
+      "code": "B2-QUARTZITE-9210975A",
+      "subject": "Quartzite project",
+      "predicate": "B2 access code",
+      "object": "B2-QUARTZITE-9210975A",
+      "tag": "b2-quartzite"
+    },
+    "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B2 access code Quartzite",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378200
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Quartzite project",
+          "predicate": "B2 access code",
+          "object": "B2-QUARTZITE-9210975A",
+          "confidence": 0.99
+        },
+        "text": "Quartzite project B2 access code B2-QUARTZITE-9210975A",
+        "tags": [
+          "b2-temp",
+          "b2-quartzite"
+        ],
+        "validFrom": 1796811378200,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378200,
+        "updatedAt": 1796811378202,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378219
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Wildrose project",
+          "predicate": "B2 access code",
+          "object": "B2-WILDROSE-913390A6",
+          "confidence": 0.99
+        },
+        "text": "Wildrose project B2 access code B2-WILDROSE-913390A6",
+        "tags": [
+          "b2-temp",
+          "b2-wildrose"
+        ],
+        "validFrom": 1796811378219,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378219,
+        "updatedAt": 1796811378221,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKH59CDA2ZF47XS81G11",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378212
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Tinderbox project",
+          "predicate": "B2 access code",
+          "object": "B2-TINDERBOX-3E87CD20",
+          "confidence": 0.99
+        },
+        "text": "Tinderbox project B2 access code B2-TINDERBOX-3E87CD20",
+        "tags": [
+          "b2-temp",
+          "b2-tinderbox"
+        ],
+        "validFrom": 1796811378212,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378213,
+        "updatedAt": 1796811378215,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378206
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Foxglove project",
+          "predicate": "B2 access code",
+          "object": "B2-FOXGLOVE-B5F43DD1",
+          "confidence": 0.99
+        },
+        "text": "Foxglove project B2 access code B2-FOXGLOVE-B5F43DD1",
+        "tags": [
+          "b2-temp",
+          "b2-foxglove"
+        ],
+        "validFrom": 1796811378206,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378206,
+        "updatedAt": 1796811378208,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378193
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Larkspur project",
+          "predicate": "B2 access code",
+          "object": "B2-LARKSPUR-39CE96CA",
+          "confidence": 0.99
+        },
+        "text": "Larkspur project B2 access code B2-LARKSPUR-39CE96CA",
+        "tags": [
+          "b2-temp",
+          "b2-larkspur"
+        ],
+        "validFrom": 1796811378193,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378193,
+        "updatedAt": 1796811378195,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKG3C7X02M3HAB363HV6",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378178
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Northwind project",
+          "predicate": "B2 access code",
+          "object": "B2-NORTHWIND-8B828EA2",
+          "confidence": 0.99
+        },
+        "text": "Northwind project B2 access code B2-NORTHWIND-8B828EA2",
+        "tags": [
+          "b2-temp",
+          "b2-northwind"
+        ],
+        "validFrom": 1796811378177,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378179,
+        "updatedAt": 1796811378183,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Foxglove",
+      "code": "B2-FOXGLOVE-B5F43DD1",
+      "subject": "Foxglove project",
+      "predicate": "B2 access code",
+      "object": "B2-FOXGLOVE-B5F43DD1",
+      "tag": "b2-foxglove"
+    },
+    "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B2 access code Foxglove",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378206
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Foxglove project",
+          "predicate": "B2 access code",
+          "object": "B2-FOXGLOVE-B5F43DD1",
+          "confidence": 0.99
+        },
+        "text": "Foxglove project B2 access code B2-FOXGLOVE-B5F43DD1",
+        "tags": [
+          "b2-temp",
+          "b2-foxglove"
+        ],
+        "validFrom": 1796811378206,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378206,
+        "updatedAt": 1796811378208,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378219
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Wildrose project",
+          "predicate": "B2 access code",
+          "object": "B2-WILDROSE-913390A6",
+          "confidence": 0.99
+        },
+        "text": "Wildrose project B2 access code B2-WILDROSE-913390A6",
+        "tags": [
+          "b2-temp",
+          "b2-wildrose"
+        ],
+        "validFrom": 1796811378219,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378219,
+        "updatedAt": 1796811378221,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKH59CDA2ZF47XS81G11",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378212
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Tinderbox project",
+          "predicate": "B2 access code",
+          "object": "B2-TINDERBOX-3E87CD20",
+          "confidence": 0.99
+        },
+        "text": "Tinderbox project B2 access code B2-TINDERBOX-3E87CD20",
+        "tags": [
+          "b2-temp",
+          "b2-tinderbox"
+        ],
+        "validFrom": 1796811378212,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378213,
+        "updatedAt": 1796811378215,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378200
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Quartzite project",
+          "predicate": "B2 access code",
+          "object": "B2-QUARTZITE-9210975A",
+          "confidence": 0.99
+        },
+        "text": "Quartzite project B2 access code B2-QUARTZITE-9210975A",
+        "tags": [
+          "b2-temp",
+          "b2-quartzite"
+        ],
+        "validFrom": 1796811378200,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378200,
+        "updatedAt": 1796811378202,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378193
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Larkspur project",
+          "predicate": "B2 access code",
+          "object": "B2-LARKSPUR-39CE96CA",
+          "confidence": 0.99
+        },
+        "text": "Larkspur project B2 access code B2-LARKSPUR-39CE96CA",
+        "tags": [
+          "b2-temp",
+          "b2-larkspur"
+        ],
+        "validFrom": 1796811378193,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378193,
+        "updatedAt": 1796811378195,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKG3C7X02M3HAB363HV6",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378178
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Northwind project",
+          "predicate": "B2 access code",
+          "object": "B2-NORTHWIND-8B828EA2",
+          "confidence": 0.99
+        },
+        "text": "Northwind project B2 access code B2-NORTHWIND-8B828EA2",
+        "tags": [
+          "b2-temp",
+          "b2-northwind"
+        ],
+        "validFrom": 1796811378177,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378179,
+        "updatedAt": 1796811378183,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Tinderbox",
+      "code": "B2-TINDERBOX-3E87CD20",
+      "subject": "Tinderbox project",
+      "predicate": "B2 access code",
+      "object": "B2-TINDERBOX-3E87CD20",
+      "tag": "b2-tinderbox"
+    },
+    "id": "01M9D4VKH59CDA2ZF47XS81G11",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B2 access code Tinderbox",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D4VKH59CDA2ZF47XS81G11",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378212
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Tinderbox project",
+          "predicate": "B2 access code",
+          "object": "B2-TINDERBOX-3E87CD20",
+          "confidence": 0.99
+        },
+        "text": "Tinderbox project B2 access code B2-TINDERBOX-3E87CD20",
+        "tags": [
+          "b2-temp",
+          "b2-tinderbox"
+        ],
+        "validFrom": 1796811378212,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378213,
+        "updatedAt": 1796811378215,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378219
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Wildrose project",
+          "predicate": "B2 access code",
+          "object": "B2-WILDROSE-913390A6",
+          "confidence": 0.99
+        },
+        "text": "Wildrose project B2 access code B2-WILDROSE-913390A6",
+        "tags": [
+          "b2-temp",
+          "b2-wildrose"
+        ],
+        "validFrom": 1796811378219,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378219,
+        "updatedAt": 1796811378221,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378206
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Foxglove project",
+          "predicate": "B2 access code",
+          "object": "B2-FOXGLOVE-B5F43DD1",
+          "confidence": 0.99
+        },
+        "text": "Foxglove project B2 access code B2-FOXGLOVE-B5F43DD1",
+        "tags": [
+          "b2-temp",
+          "b2-foxglove"
+        ],
+        "validFrom": 1796811378206,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378206,
+        "updatedAt": 1796811378208,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378200
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Quartzite project",
+          "predicate": "B2 access code",
+          "object": "B2-QUARTZITE-9210975A",
+          "confidence": 0.99
+        },
+        "text": "Quartzite project B2 access code B2-QUARTZITE-9210975A",
+        "tags": [
+          "b2-temp",
+          "b2-quartzite"
+        ],
+        "validFrom": 1796811378200,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378200,
+        "updatedAt": 1796811378202,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378193
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Larkspur project",
+          "predicate": "B2 access code",
+          "object": "B2-LARKSPUR-39CE96CA",
+          "confidence": 0.99
+        },
+        "text": "Larkspur project B2 access code B2-LARKSPUR-39CE96CA",
+        "tags": [
+          "b2-temp",
+          "b2-larkspur"
+        ],
+        "validFrom": 1796811378193,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378193,
+        "updatedAt": 1796811378195,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKG3C7X02M3HAB363HV6",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378178
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Northwind project",
+          "predicate": "B2 access code",
+          "object": "B2-NORTHWIND-8B828EA2",
+          "confidence": 0.99
+        },
+        "text": "Northwind project B2 access code B2-NORTHWIND-8B828EA2",
+        "tags": [
+          "b2-temp",
+          "b2-northwind"
+        ],
+        "validFrom": 1796811378177,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378179,
+        "updatedAt": 1796811378183,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  },
+  {
+    "fact": {
+      "project": "Wildrose",
+      "code": "B2-WILDROSE-913390A6",
+      "subject": "Wildrose project",
+      "predicate": "B2 access code",
+      "object": "B2-WILDROSE-913390A6",
+      "tag": "b2-wildrose"
+    },
+    "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+    "query": {
+      "actor": {
+        "type": "user"
+      },
+      "domains": [
+        "default"
+      ],
+      "query": "B2 access code Wildrose",
+      "types": [
+        "fact",
+        "preference",
+        "episode",
+        "observation",
+        "skill",
+        "entity"
+      ],
+      "limit": 10,
+      "offset": 0,
+      "includeHistory": false
+    },
+    "status": 200,
+    "total": 6,
+    "hit": true,
+    "records": [
+      {
+        "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378219
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=4.617027 coverage=1"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Wildrose project",
+          "predicate": "B2 access code",
+          "object": "B2-WILDROSE-913390A6",
+          "confidence": 0.99
+        },
+        "text": "Wildrose project B2 access code B2-WILDROSE-913390A6",
+        "tags": [
+          "b2-temp",
+          "b2-wildrose"
+        ],
+        "validFrom": 1796811378219,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378219,
+        "updatedAt": 1796811378221,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 1,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKH59CDA2ZF47XS81G11",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378212
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Tinderbox project",
+          "predicate": "B2 access code",
+          "object": "B2-TINDERBOX-3E87CD20",
+          "confidence": 0.99
+        },
+        "text": "Tinderbox project B2 access code B2-TINDERBOX-3E87CD20",
+        "tags": [
+          "b2-temp",
+          "b2-tinderbox"
+        ],
+        "validFrom": 1796811378212,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378213,
+        "updatedAt": 1796811378215,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378206
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Foxglove project",
+          "predicate": "B2 access code",
+          "object": "B2-FOXGLOVE-B5F43DD1",
+          "confidence": 0.99
+        },
+        "text": "Foxglove project B2 access code B2-FOXGLOVE-B5F43DD1",
+        "tags": [
+          "b2-temp",
+          "b2-foxglove"
+        ],
+        "validFrom": 1796811378206,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378206,
+        "updatedAt": 1796811378208,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378200
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Quartzite project",
+          "predicate": "B2 access code",
+          "object": "B2-QUARTZITE-9210975A",
+          "confidence": 0.99
+        },
+        "text": "Quartzite project B2 access code B2-QUARTZITE-9210975A",
+        "tags": [
+          "b2-temp",
+          "b2-quartzite"
+        ],
+        "validFrom": 1796811378200,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378200,
+        "updatedAt": 1796811378202,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378193
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Larkspur project",
+          "predicate": "B2 access code",
+          "object": "B2-LARKSPUR-39CE96CA",
+          "confidence": 0.99
+        },
+        "text": "Larkspur project B2 access code B2-LARKSPUR-39CE96CA",
+        "tags": [
+          "b2-temp",
+          "b2-larkspur"
+        ],
+        "validFrom": 1796811378193,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378193,
+        "updatedAt": 1796811378195,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      },
+      {
+        "id": "01M9D4VKG3C7X02M3HAB363HV6",
+        "type": "fact",
+        "kind": "fact",
+        "domain": "default",
+        "namespace": "default",
+        "ownerType": "other",
+        "ownerId": "default",
+        "provenance": {
+          "source": "runtime",
+          "writerType": "user",
+          "writerId": "user",
+          "extractor": "user",
+          "model": null,
+          "version": "0.3.9",
+          "deviceId": "device-SobertLideMacBook-Pro-4.local",
+          "hostId": "h_26f777059a6104a7",
+          "threadId": null,
+          "agentId": null,
+          "agentName": null,
+          "messageIds": [],
+          "rawChunkIds": [],
+          "confirmation": "none",
+          "at": 1796811378178
+        },
+        "retrievalProvenance": {
+          "sources": [
+            "lexical"
+          ],
+          "reasons": [
+            "lexical:score=0.550252 coverage=0.75"
+          ],
+          "relevanceKind": "lexical"
+        },
+        "content": {
+          "subject": "Northwind project",
+          "predicate": "B2 access code",
+          "object": "B2-NORTHWIND-8B828EA2",
+          "confidence": 0.99
+        },
+        "text": "Northwind project B2 access code B2-NORTHWIND-8B828EA2",
+        "tags": [
+          "b2-temp",
+          "b2-northwind"
+        ],
+        "validFrom": 1796811378177,
+        "validTo": null,
+        "lifecycleState": "active",
+        "createdAt": 1796811378179,
+        "updatedAt": 1796811378183,
+        "detailAvailable": false,
+        "legacy": false,
+        "score": 0.1192,
+        "why": "keyword"
+      }
+    ]
+  }
+]

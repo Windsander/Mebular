@@ -1,0 +1,16 @@
+{
+  "arm": "candidate-auto",
+  "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-candidate-2026-12-09",
+  "ports": {
+    "mcp": 18332,
+    "proxy": 18343,
+    "host": 58322
+  },
+  "files": {
+    "config/opencode.json": "0d1a7e16908d0b42f8dd18146bbe88cb5586f63bbfd5daeae2abb07e1a0308c8",
+    "mebular/config.json": "2fb12154b3704bf23390ffb40cfe0fefbf8f0c3d6b161b0b840a10bfed3e9161",
+    "mebular/memory-runtime/config.json": "57ee6c84ea3c7de2e8f18f8ec80a35a1ab70907e0d78e2d49223fa4983bfaa24",
+    "bin/proxy.mjs": "0420808ffbda799ff6a8bb8471575411f4b904e10b0c23320039f8d4e0b19f60",
+    "bin/w1-core-loader.mjs": "db5879c58b1b166c848a6e9e22cd9d7416d095771625d13e57d1940499df8125"
+  }
+}

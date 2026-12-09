@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Tinderbox",
+    "code": "B2-TINDERBOX-3E87CD20",
+    "subject": "Tinderbox project",
+    "predicate": "B2 access code",
+    "object": "B2-TINDERBOX-3E87CD20",
+    "tag": "b2-tinderbox"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Tinderbox project",
+          "predicate": "B2 access code",
+          "object": "B2-TINDERBOX-3E87CD20",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b2-temp",
+          "b2-tinderbox"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_3464fc09-df5b-4594-a8a2-c97d723d6e9b",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D4VKH59CDA2ZF47XS81G11",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D4VKH59CDA2ZF47XS81G11"
+}

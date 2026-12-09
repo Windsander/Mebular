@@ -1,0 +1,353 @@
+{
+  "arm": "baseline-auto",
+  "facts": [
+    {
+      "fact": {
+        "project": "Northwind",
+        "code": "B2-NORTHWIND-8B828EA2",
+        "subject": "Northwind project",
+        "predicate": "B2 access code",
+        "object": "B2-NORTHWIND-8B828EA2",
+        "tag": "b2-northwind"
+      },
+      "request": {
+        "actor": {
+          "type": "user"
+        },
+        "items": [
+          {
+            "domain": "default",
+            "kind": "fact",
+            "content": {
+              "subject": "Northwind project",
+              "predicate": "B2 access code",
+              "object": "B2-NORTHWIND-8B828EA2",
+              "confidence": 0.99
+            },
+            "tags": [
+              "b2-temp",
+              "b2-northwind"
+            ]
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "requestId": "req_49573684-f05b-4853-b2a1-938e71164ddb",
+        "capabilityVersion": 1,
+        "data": {
+          "results": [
+            {
+              "status": "created",
+              "id": "01M9D4VKG3C7X02M3HAB363HV6",
+              "type": "fact",
+              "kind": "fact",
+              "domain": "default",
+              "ownerType": "other",
+              "ownerId": "default"
+            }
+          ],
+          "created": 1,
+          "duplicates": 0,
+          "failed": 0,
+          "partial": false,
+          "replayed": false
+        },
+        "warnings": [],
+        "degraded": false
+      },
+      "id": "01M9D4VKG3C7X02M3HAB363HV6"
+    },
+    {
+      "fact": {
+        "project": "Larkspur",
+        "code": "B2-LARKSPUR-39CE96CA",
+        "subject": "Larkspur project",
+        "predicate": "B2 access code",
+        "object": "B2-LARKSPUR-39CE96CA",
+        "tag": "b2-larkspur"
+      },
+      "request": {
+        "actor": {
+          "type": "user"
+        },
+        "items": [
+          {
+            "domain": "default",
+            "kind": "fact",
+            "content": {
+              "subject": "Larkspur project",
+              "predicate": "B2 access code",
+              "object": "B2-LARKSPUR-39CE96CA",
+              "confidence": 0.99
+            },
+            "tags": [
+              "b2-temp",
+              "b2-larkspur"
+            ]
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "requestId": "req_60f1e730-ba81-4de8-b279-43e1fd1e94ee",
+        "capabilityVersion": 1,
+        "data": {
+          "results": [
+            {
+              "status": "created",
+              "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+              "type": "fact",
+              "kind": "fact",
+              "domain": "default",
+              "ownerType": "other",
+              "ownerId": "default"
+            }
+          ],
+          "created": 1,
+          "duplicates": 0,
+          "failed": 0,
+          "partial": false,
+          "replayed": false
+        },
+        "warnings": [],
+        "degraded": false
+      },
+      "id": "01M9D4VKGHPZJZGR4FNPDXXAAN"
+    },
+    {
+      "fact": {
+        "project": "Quartzite",
+        "code": "B2-QUARTZITE-9210975A",
+        "subject": "Quartzite project",
+        "predicate": "B2 access code",
+        "object": "B2-QUARTZITE-9210975A",
+        "tag": "b2-quartzite"
+      },
+      "request": {
+        "actor": {
+          "type": "user"
+        },
+        "items": [
+          {
+            "domain": "default",
+            "kind": "fact",
+            "content": {
+              "subject": "Quartzite project",
+              "predicate": "B2 access code",
+              "object": "B2-QUARTZITE-9210975A",
+              "confidence": 0.99
+            },
+            "tags": [
+              "b2-temp",
+              "b2-quartzite"
+            ]
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "requestId": "req_e3430caa-c1ad-4163-8963-5cf3fbb9ba39",
+        "capabilityVersion": 1,
+        "data": {
+          "results": [
+            {
+              "status": "created",
+              "id": "01M9D4VKGRPSZV2045SX7K0XJF",
+              "type": "fact",
+              "kind": "fact",
+              "domain": "default",
+              "ownerType": "other",
+              "ownerId": "default"
+            }
+          ],
+          "created": 1,
+          "duplicates": 0,
+          "failed": 0,
+          "partial": false,
+          "replayed": false
+        },
+        "warnings": [],
+        "degraded": false
+      },
+      "id": "01M9D4VKGRPSZV2045SX7K0XJF"
+    },
+    {
+      "fact": {
+        "project": "Foxglove",
+        "code": "B2-FOXGLOVE-B5F43DD1",
+        "subject": "Foxglove project",
+        "predicate": "B2 access code",
+        "object": "B2-FOXGLOVE-B5F43DD1",
+        "tag": "b2-foxglove"
+      },
+      "request": {
+        "actor": {
+          "type": "user"
+        },
+        "items": [
+          {
+            "domain": "default",
+            "kind": "fact",
+            "content": {
+              "subject": "Foxglove project",
+              "predicate": "B2 access code",
+              "object": "B2-FOXGLOVE-B5F43DD1",
+              "confidence": 0.99
+            },
+            "tags": [
+              "b2-temp",
+              "b2-foxglove"
+            ]
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "requestId": "req_a8b05d98-f711-4391-8744-21710cf0ad80",
+        "capabilityVersion": 1,
+        "data": {
+          "results": [
+            {
+              "status": "created",
+              "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+              "type": "fact",
+              "kind": "fact",
+              "domain": "default",
+              "ownerType": "other",
+              "ownerId": "default"
+            }
+          ],
+          "created": 1,
+          "duplicates": 0,
+          "failed": 0,
+          "partial": false,
+          "replayed": false
+        },
+        "warnings": [],
+        "degraded": false
+      },
+      "id": "01M9D4VKGYMGXRMMBN81WYXFPV"
+    },
+    {
+      "fact": {
+        "project": "Tinderbox",
+        "code": "B2-TINDERBOX-3E87CD20",
+        "subject": "Tinderbox project",
+        "predicate": "B2 access code",
+        "object": "B2-TINDERBOX-3E87CD20",
+        "tag": "b2-tinderbox"
+      },
+      "request": {
+        "actor": {
+          "type": "user"
+        },
+        "items": [
+          {
+            "domain": "default",
+            "kind": "fact",
+            "content": {
+              "subject": "Tinderbox project",
+              "predicate": "B2 access code",
+              "object": "B2-TINDERBOX-3E87CD20",
+              "confidence": 0.99
+            },
+            "tags": [
+              "b2-temp",
+              "b2-tinderbox"
+            ]
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "requestId": "req_3464fc09-df5b-4594-a8a2-c97d723d6e9b",
+        "capabilityVersion": 1,
+        "data": {
+          "results": [
+            {
+              "status": "created",
+              "id": "01M9D4VKH59CDA2ZF47XS81G11",
+              "type": "fact",
+              "kind": "fact",
+              "domain": "default",
+              "ownerType": "other",
+              "ownerId": "default"
+            }
+          ],
+          "created": 1,
+          "duplicates": 0,
+          "failed": 0,
+          "partial": false,
+          "replayed": false
+        },
+        "warnings": [],
+        "degraded": false
+      },
+      "id": "01M9D4VKH59CDA2ZF47XS81G11"
+    },
+    {
+      "fact": {
+        "project": "Wildrose",
+        "code": "B2-WILDROSE-913390A6",
+        "subject": "Wildrose project",
+        "predicate": "B2 access code",
+        "object": "B2-WILDROSE-913390A6",
+        "tag": "b2-wildrose"
+      },
+      "request": {
+        "actor": {
+          "type": "user"
+        },
+        "items": [
+          {
+            "domain": "default",
+            "kind": "fact",
+            "content": {
+              "subject": "Wildrose project",
+              "predicate": "B2 access code",
+              "object": "B2-WILDROSE-913390A6",
+              "confidence": 0.99
+            },
+            "tags": [
+              "b2-temp",
+              "b2-wildrose"
+            ]
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "requestId": "req_a02b150c-17c2-4f39-9b60-50e90077af07",
+        "capabilityVersion": 1,
+        "data": {
+          "results": [
+            {
+              "status": "created",
+              "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+              "type": "fact",
+              "kind": "fact",
+              "domain": "default",
+              "ownerType": "other",
+              "ownerId": "default"
+            }
+          ],
+          "created": 1,
+          "duplicates": 0,
+          "failed": 0,
+          "partial": false,
+          "replayed": false
+        },
+        "warnings": [],
+        "degraded": false
+      },
+      "id": "01M9D4VKHBB4VPK8SA6K5C6HYG"
+    }
+  ]
+}

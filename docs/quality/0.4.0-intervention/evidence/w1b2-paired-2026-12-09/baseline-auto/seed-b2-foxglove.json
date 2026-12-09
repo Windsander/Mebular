@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Foxglove",
+    "code": "B2-FOXGLOVE-B5F43DD1",
+    "subject": "Foxglove project",
+    "predicate": "B2 access code",
+    "object": "B2-FOXGLOVE-B5F43DD1",
+    "tag": "b2-foxglove"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Foxglove project",
+          "predicate": "B2 access code",
+          "object": "B2-FOXGLOVE-B5F43DD1",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b2-temp",
+          "b2-foxglove"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_a8b05d98-f711-4391-8744-21710cf0ad80",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D4VKGYMGXRMMBN81WYXFPV",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D4VKGYMGXRMMBN81WYXFPV"
+}

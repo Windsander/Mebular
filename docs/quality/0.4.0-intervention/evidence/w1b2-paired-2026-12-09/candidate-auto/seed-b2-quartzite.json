@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Quartzite",
+    "code": "B2-QUARTZITE-9210975A",
+    "subject": "Quartzite project",
+    "predicate": "B2 access code",
+    "object": "B2-QUARTZITE-9210975A",
+    "tag": "b2-quartzite"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Quartzite project",
+          "predicate": "B2 access code",
+          "object": "B2-QUARTZITE-9210975A",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b2-temp",
+          "b2-quartzite"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_03c51ef0-23e1-4019-b96c-6ee99d3b8cfc",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D4VKK7KAHYH44233333EMD",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D4VKK7KAHYH44233333EMD"
+}

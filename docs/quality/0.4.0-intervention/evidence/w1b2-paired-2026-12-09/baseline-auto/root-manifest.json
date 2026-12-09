@@ -1,0 +1,16 @@
+{
+  "arm": "baseline-auto",
+  "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-baseline-2026-12-09",
+  "ports": {
+    "mcp": 18331,
+    "proxy": 18342,
+    "host": 58321
+  },
+  "files": {
+    "config/opencode.json": "a80631280bc419f753a224cee9524135041602da4077790ea17a2199938559ec",
+    "mebular/config.json": "a758951b07b71a1c42f1785f269de821bbafada9f09a85aa06ecd5b4276ddbac",
+    "mebular/memory-runtime/config.json": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c",
+    "bin/proxy.mjs": "0420808ffbda799ff6a8bb8471575411f4b904e10b0c23320039f8d4e0b19f60",
+    "bin/w1-core-loader.mjs": "db5879c58b1b166c848a6e9e22cd9d7416d095771625d13e57d1940499df8125"
+  }
+}

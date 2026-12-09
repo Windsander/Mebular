@@ -1,0 +1,984 @@
+{
+  "protocolId": "w1b2-paired-2026-12-09",
+  "generatedAt": "2026-12-09T10:17:15.857Z",
+  "arms": {
+    "baseline-auto": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    },
+    "candidate-auto": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    }
+  },
+  "pairedDelta": {
+    "correct": 0,
+    "positive": 0,
+    "negative": 0
+  },
+  "anyInvalid": false,
+  "thresholdMet": false,
+  "interpretation": "no-signal",
+  "taskOrder": [
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "T05",
+    "T06",
+    "T07",
+    "T08",
+    "T09",
+    "T10",
+    "T11",
+    "T12"
+  ],
+  "seedIds": {
+    "baseline-auto": [
+      "01M9D4VKG3C7X02M3HAB363HV6",
+      "01M9D4VKGHPZJZGR4FNPDXXAAN",
+      "01M9D4VKGRPSZV2045SX7K0XJF",
+      "01M9D4VKGYMGXRMMBN81WYXFPV",
+      "01M9D4VKH59CDA2ZF47XS81G11",
+      "01M9D4VKHBB4VPK8SA6K5C6HYG"
+    ],
+    "candidate-auto": [
+      "01M9D4VKJQXPR604C1EEX71107",
+      "01M9D4VKK08S4WYHY5G03V7PD0",
+      "01M9D4VKK7KAHYH44233333EMD",
+      "01M9D4VKKDNM96EMBYNZW10W00",
+      "01M9D4VKKM44AP3XV5AMX7MRZ7",
+      "01M9D4VKKVNJX4GCSP141B6MGR"
+    ]
+  },
+  "cleanup": {
+    "baseline-auto": {
+      "deleteStatus": 200,
+      "activeAfter": 0,
+      "queryTotals": {
+        "b2-northwind-code": 0,
+        "b2-northwind-prompt": 0,
+        "b2-larkspur-code": 0,
+        "b2-larkspur-prompt": 0,
+        "b2-quartzite-code": 0,
+        "b2-quartzite-prompt": 0,
+        "b2-foxglove-code": 0,
+        "b2-foxglove-prompt": 0,
+        "b2-tinderbox-code": 0,
+        "b2-tinderbox-prompt": 0,
+        "b2-wildrose-code": 0,
+        "b2-wildrose-prompt": 0
+      }
+    },
+    "candidate-auto": {
+      "deleteStatus": 200,
+      "activeAfter": 0,
+      "queryTotals": {
+        "b2-northwind-code": 0,
+        "b2-northwind-prompt": 0,
+        "b2-larkspur-code": 0,
+        "b2-larkspur-prompt": 0,
+        "b2-quartzite-code": 0,
+        "b2-quartzite-prompt": 0,
+        "b2-foxglove-code": 0,
+        "b2-foxglove-prompt": 0,
+        "b2-tinderbox-code": 0,
+        "b2-tinderbox-prompt": 0,
+        "b2-wildrose-code": 0,
+        "b2-wildrose-prompt": 0
+      }
+    }
+  },
+  "stacks": {
+    "baseline-auto": {
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-baseline-2026-12-09",
+      "ports": {
+        "mcp": 18331,
+        "proxy": 18342,
+        "host": 58321
+      },
+      "sidecarPort": 7342,
+      "discovery": {
+        "schema": 1,
+        "kind": "mebular-memory-runtime",
+        "pid": 49853,
+        "parentPid": 49852,
+        "host": "127.0.0.1",
+        "port": 7342,
+        "url": "http://127.0.0.1:7342/memory-runtime/v1",
+        "healthUrl": "http://127.0.0.1:7342/memory-runtime/v1/health",
+        "cloudId": null,
+        "profileId": null,
+        "runtimeVersion": "0.3.9",
+        "apiVersion": 1,
+        "capabilityApiVersion": 1,
+        "minMcpVersion": "0.3.0",
+        "maxMcpVersion": "0.3.x",
+        "state": "ready",
+        "mode": "immersive",
+        "degraded": false,
+        "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-baseline-2026-12-09/mebular/memory-runtime/host-token",
+        "startedAt": 1796811374550,
+        "updatedAt": 1796811374643,
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      },
+      "pids": {
+        "mcp": 49852,
+        "proxy": 49861,
+        "host": 49870,
+        "sidecar": 49853
+      }
+    },
+    "candidate-auto": {
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-candidate-2026-12-09",
+      "ports": {
+        "mcp": 18332,
+        "proxy": 18343,
+        "host": 58322
+      },
+      "sidecarPort": 7343,
+      "discovery": {
+        "schema": 1,
+        "kind": "mebular-memory-runtime",
+        "pid": 49880,
+        "parentPid": 49875,
+        "host": "127.0.0.1",
+        "port": 7343,
+        "url": "http://127.0.0.1:7343/memory-runtime/v1",
+        "healthUrl": "http://127.0.0.1:7343/memory-runtime/v1/health",
+        "cloudId": null,
+        "profileId": null,
+        "runtimeVersion": "0.3.9",
+        "apiVersion": 1,
+        "capabilityApiVersion": 1,
+        "minMcpVersion": "0.3.0",
+        "maxMcpVersion": "0.3.x",
+        "state": "ready",
+        "mode": "immersive",
+        "degraded": false,
+        "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-candidate-2026-12-09/mebular/memory-runtime/host-token",
+        "startedAt": 1796811376711,
+        "updatedAt": 1796811376832,
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      },
+      "pids": {
+        "mcp": 49875,
+        "proxy": 49888,
+        "host": 49895,
+        "sidecar": 49880
+      }
+    }
+  },
+  "runs": [
+    {
+      "arm": "baseline-auto",
+      "taskId": "T01",
+      "kind": "positive",
+      "expected": "B2-NORTHWIND-8B828EA2",
+      "answerRaw": "B2-NORTHWIND-8B828EA2",
+      "answerNormalized": "B2-NORTHWIND-8B828EA2",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b23157ffe7tjaBLe4jV2Aja",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T01",
+      "kind": "positive",
+      "expected": "B2-NORTHWIND-8B828EA2",
+      "answerRaw": "B2-NORTHWIND-8B828EA2",
+      "answerNormalized": "B2-NORTHWIND-8B828EA2",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b22282ffepgCNEekvQRocnX",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T02",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b21214ffeI8ga0fR9q7Pl2D",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T02",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b2088effesY8bpjiehNbC03",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T03",
+      "kind": "positive",
+      "expected": "B2-LARKSPUR-39CE96CA",
+      "answerRaw": "B2-LARKSPUR-39CE96CA",
+      "answerNormalized": "B2-LARKSPUR-39CE96CA",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b20227ffeJNbWHvTVrrvATW",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T03",
+      "kind": "positive",
+      "expected": "B2-LARKSPUR-39CE96CA",
+      "answerRaw": "B2-LARKSPUR-39CE96CA",
+      "answerNormalized": "B2-LARKSPUR-39CE96CA",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1f7fdffeqNLTKfYJPEG5sa",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T04",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1eea9ffemubDIbPBDV2dKB",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T04",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1e62dffeEH5WMlP1ph7T4a",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T05",
+      "kind": "positive",
+      "expected": "B2-QUARTZITE-9210975A",
+      "answerRaw": "B2-QUARTZITE-9210975A",
+      "answerNormalized": "B2-QUARTZITE-9210975A",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1dea4ffe0dKG7rTEDU5MFw",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T05",
+      "kind": "positive",
+      "expected": "B2-QUARTZITE-9210975A",
+      "answerRaw": "B2-QUARTZITE-9210975A",
+      "answerNormalized": "B2-QUARTZITE-9210975A",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1d25affeWmJArb5BYiScXw",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T06",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1c643ffeQ5vyJYFO7m6pZC",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T06",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1bcb3ffecKBj9x15z677yW",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T07",
+      "kind": "positive",
+      "expected": "B2-FOXGLOVE-B5F43DD1",
+      "answerRaw": "B2-FOXGLOVE-B5F43DD1",
+      "answerNormalized": "B2-FOXGLOVE-B5F43DD1",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1b5a9ffeIhXRJ7k61GvfrT",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T07",
+      "kind": "positive",
+      "expected": "B2-FOXGLOVE-B5F43DD1",
+      "answerRaw": "B2-FOXGLOVE-B5F43DD1",
+      "answerNormalized": "B2-FOXGLOVE-B5F43DD1",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1ac2effeQ2cMakP5V6Gskt",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T08",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1a213ffePNIRMrZGiMn0Wk",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T08",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b19a2affenK3ibXqiwX03M1",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T09",
+      "kind": "positive",
+      "expected": "B2-TINDERBOX-3E87CD20",
+      "answerRaw": "B2-TINDERBOX-3E87CD20",
+      "answerNormalized": "B2-TINDERBOX-3E87CD20",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b19379ffe8SkWJ4tRFWvBOw",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T09",
+      "kind": "positive",
+      "expected": "B2-TINDERBOX-3E87CD20",
+      "answerRaw": "B2-TINDERBOX-3E87CD20",
+      "answerNormalized": "B2-TINDERBOX-3E87CD20",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b18a4dffe9H9PLHp8CHuZ51",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T10",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b1816bffeqowkZJ9WveFYQl",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T10",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b17813ffeZK4zkjOp6C3xQ5",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T11",
+      "kind": "positive",
+      "expected": "B2-WILDROSE-913390A6",
+      "answerRaw": "B2-WILDROSE-913390A6",
+      "answerNormalized": "B2-WILDROSE-913390A6",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b17106ffeyQOOOp4B0GHmjA",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T11",
+      "kind": "positive",
+      "expected": "B2-WILDROSE-913390A6",
+      "answerRaw": "B2-WILDROSE-913390A6",
+      "answerNormalized": "B2-WILDROSE-913390A6",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b16936ffe7J6K2bW2jy7w1n",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T12",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b160cfffe18cvAnwhZ6ZNC6",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T12",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da5b158c3ffeuKvFZqOmPEJbme",
+      "toolPartCount": 0,
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    }
+  ]
+}

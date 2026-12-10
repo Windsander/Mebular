@@ -32,15 +32,17 @@ entry, quality gate, 300/10k claim or default-on change. B2/B3 synthetic items w
 - **Official metric definition:** `overall_average_passrate` is the mean over the 19 papers of
   `is_paper_correct`, where `is_paper_correct` is the correctness of that paper's **last
   subtask** (baseline 11/19; candidate 10/19). It is **not** a mean of per-task pass rates.
-  `avg_progress_score` is the mean per-task progress score (baseline 0.684649; candidate
-  0.660088). The paired statistic used by McNemar is the per-task pass count (44/71 vs 42/71).
+  `avg_progress_score` is the mean over the 19 papers of each paper's progress score
+  (correct tasks / tasks in that paper; baseline 0.684649; candidate 0.660088). The paired
+  statistic used by McNemar is the per-task pass count (44/71 vs 42/71).
 - **Paired task-level delta (candidate − baseline):** **−2/71 = −0.028169**.
 - **Official `overall_average_passrate` delta (is_paper_correct means, descriptive):** −0.052632.
   The pre-registered paired statistic is the task-level delta.
 - **Discordant tasks:** candidate-only pass 6; baseline-only pass 8; both pass 36; both fail 21.
 - **Exact two-sided McNemar p:** **0.7905273438**.
 - **Signal verdict:** **NO SIGNAL** (rule: p < 0.05 and paired delta ≠ 0).
-- Secondary: `avg_progress_score` baseline 0.684649, candidate 0.660088 (descriptive);
+- Secondary: `avg_progress_score` (paper-macro task-pass: mean over papers of each paper's
+  correct tasks / tasks in that paper) baseline 0.684649, candidate 0.660088 (descriptive);
   `memory_length` baseline 841, candidate 889.
 - The candidate gate was **active**: `candidate_quality_gate` warnings on 7/71 wraps, 0/71 in
   baseline. The null result is therefore not a gate-off artifact; the gate changed some contexts
@@ -101,7 +103,8 @@ candidate-runtime write; the attempt-2 attribution check passes for both arms.
 ## Independent review and fix
 
 The pre-fix independent review is committed unchanged at
-`docs/quality/0.4.0-intervention/b4-review-old-leader.md`. It marked execution valid and
+`docs/quality/0.4.0-intervention/b4-review-old-leader.md`; the P1 fix re-review is committed
+unchanged at `docs/quality/0.4.0-intervention/b4-review-old-leader-fix.md`. It marked execution valid and
 NO SIGNAL correct, but the evidence package BLOCKED by P1: `SHA256SUMS` included 12 ignored
 `*.log` files that are absent from a clean archive. The review also required the underpowered
 disclosure and the precise `overall_average_passrate` definition. This docs/evidence-only fix:

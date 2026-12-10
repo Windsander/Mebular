@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "at": "2026-12-10T04:30:14.466Z",
+  "at": "2026-12-10T04:34:43.465Z",
   "scope": "internal",
   "official": false,
   "frozenProtocolSha256": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
   "attempt2AddendumSha256": "bd73b1d8e8ce44750fa8cfa17da21bdd4884fb0c0717aa3219862ef954a6ae46",
-  "freezeManifestSha256": "2d6698ace4d8860cc14bef2ca2a9eb90e1317192e3710b6b4a9981410c7a8e26",
+  "freezeManifestSha256": "0ad388932e47f418d116280a5298b3ff9fee1e7463eb3a83621051a677e28a71",
   "product": {
     "branch": "feat/0.4-read-governance",
     "baseCommit": "7688a581596b8812aa8235f51ca5bfb3115dd8e5",
@@ -51,7 +51,14 @@
     "sha256": "fa9668ff60e20310e54b844aab1821e92f50d52bc1eeca4aa1bfba9b9602f036",
     "date": "2026-12-10",
     "verdict": "BLOCKED (pre-fix): execution PASS, NO SIGNAL correct, evidence package P1, underpowered disclosure P1",
-    "note": "Committed unchanged as review evidence; the fix commit addresses P1-1/P1-2 and P2 clarity; review content was not edited."
+    "note": "Committed unchanged as review evidence; the fix commit addresses P1-1/P1-2 and P2 clarity; review content was not edited.",
+    "fixReview": {
+      "path": "docs/quality/0.4.0-intervention/b4-review-old-leader-fix.md",
+      "sha256": "ed8af952d216f3b4f190d54b3f49ec5d092deeebb6a5e4b313c008bc2c2cb466",
+      "date": "2026-12-10",
+      "verdict": "PASS; P1-1/P1-2 closed; P2-1/P2-2 non-blocking and fixed in this docs commit",
+      "note": "Committed unchanged; no content edits."
+    }
   },
   "archiveNote": {
     "path": "ARCHIVE-NOTE.md",

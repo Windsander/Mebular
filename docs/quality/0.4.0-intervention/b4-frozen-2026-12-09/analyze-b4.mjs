@@ -276,7 +276,7 @@ const md = [
   '',
   '## Secondary (descriptive)',
   '',
-  `- avg_progress_score (mean per-task progress score): baseline ${result.secondary.baselineAvgProgress}; candidate ${result.secondary.candidateAvgProgress}; delta ${result.secondary.progressDelta}`,
+  `- avg_progress_score (paper-macro task-pass: mean over papers of each paper's correct tasks / tasks in that paper): baseline ${result.secondary.baselineAvgProgress}; candidate ${result.secondary.candidateAvgProgress}; delta ${result.secondary.progressDelta}`,
   `- memory_length: baseline ${result.secondary.baselineMemoryLength}; candidate ${result.secondary.candidateMemoryLength}`,
   '',
   '## Limits',

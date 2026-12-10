@@ -22,7 +22,7 @@
     "protocol.json": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
     "README.md": "d7d378098bba5dd7abf1d2e3cb67a881b913fa3e5220b08cf8de84f13e4788e9",
     "run-b4.sh": "0d017d82144c004e47cfb54672d6e6a492fd62228165c5c4004f542f49d74ad6",
-    "analyze-b4.mjs": "e2a4092a5d01b3c720e9a7448e5a158997324509b886cd4a50df9cf96d41a9f9",
+    "analyze-b4.mjs": "7ca6f9526e07d4dfccde02c41a53024ee4adf298ca267e36f5f09d878cfd6ab3",
     "finalize-b4.mjs": "139e8d79d0ad05fa090458cb4f3e777b760173a4cc5a5b121d30f28680d90815",
     "ATTEMPT-2-ADDENDUM.md": "bd73b1d8e8ce44750fa8cfa17da21bdd4884fb0c0717aa3219862ef954a6ae46",
     "b4-attempt2-transport.patch": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e",
@@ -101,19 +101,29 @@
     "judgeRetryInCombinedCompatPatch": true
   },
   "postRun": {
-    "note": "presentation/packaging only; scoring and signal rule unchanged; includes review-driven official metric definition/underpowered disclosure and tracked-only SHA manifest rebuild",
+    "note": "presentation/packaging only; scoring and signal rule unchanged; includes review-driven metric wording, tracked-only SHA manifest rebuild, manifest hash check/copy, and pre-run/current run-script hashes",
     "frozenAnalysisSha256": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
-    "currentAnalysisSha256": "e2a4092a5d01b3c720e9a7448e5a158997324509b886cd4a50df9cf96d41a9f9",
+    "currentAnalysisSha256": "7ca6f9526e07d4dfccde02c41a53024ee4adf298ca267e36f5f09d878cfd6ab3",
     "frozenFinalizerSha256": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
     "currentFinalizerSha256": "139e8d79d0ad05fa090458cb4f3e777b760173a4cc5a5b121d30f28680d90815",
-    "noteFile": "POST-RUN-PRESENTATION-NOTE.md"
+    "noteFile": "POST-RUN-PRESENTATION-NOTE.md",
+    "frozenRunScriptSha256": "57118d928ba85af74740bdb387aa7594a109d46b38e68d351229a449a758bb36",
+    "currentRunScriptSha256": "0d017d82144c004e47cfb54672d6e6a492fd62228165c5c4004f542f49d74ad6",
+    "runScriptNote": "pre-run attempt-2 replay is the 9fe37ec4 hash; current adds the pinned-manifest SHA verification and local byte-identical manifest replay note only"
   },
   "review": {
     "path": "docs/quality/0.4.0-intervention/b4-review-old-leader.md",
     "sha256": "fa9668ff60e20310e54b844aab1821e92f50d52bc1eeca4aa1bfba9b9602f036",
     "date": "2026-12-10",
     "verdict": "BLOCKED (pre-fix): execution PASS, NO SIGNAL correct, evidence package P1, underpowered disclosure P1",
-    "note": "Committed unchanged as review evidence; the fix commit addresses P1-1/P1-2 and P2 clarity; review content was not edited."
+    "note": "Committed unchanged as review evidence; the fix commit addresses P1-1/P1-2 and P2 clarity; review content was not edited.",
+    "fixReview": {
+      "path": "docs/quality/0.4.0-intervention/b4-review-old-leader-fix.md",
+      "sha256": "ed8af952d216f3b4f190d54b3f49ec5d092deeebb6a5e4b313c008bc2c2cb466",
+      "date": "2026-12-10",
+      "verdict": "PASS; P1-1/P1-2 closed; P2-1/P2-2 non-blocking and fixed in this docs commit",
+      "note": "Committed unchanged; no content edits."
+    }
   },
   "archiveNote": {
     "path": "ARCHIVE-NOTE.md",

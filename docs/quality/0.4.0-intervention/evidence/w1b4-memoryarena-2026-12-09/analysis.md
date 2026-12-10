@@ -23,7 +23,7 @@
 
 ## Secondary (descriptive)
 
-- avg_progress_score (mean per-task progress score): baseline 0.6846491228070176; candidate 0.6600877192982456; delta -0.024561
+- avg_progress_score (paper-macro task-pass: mean over papers of each paper's correct tasks / tasks in that paper): baseline 0.6846491228070176; candidate 0.6600877192982456; delta -0.024561
 - memory_length: baseline 841; candidate 889
 
 ## Limits

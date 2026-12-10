@@ -101,7 +101,7 @@
     "judgeRetryInCombinedCompatPatch": true
   },
   "postRun": {
-    "note": "presentation/packaging only; scoring and signal rule unchanged; includes gate-warning vs fully-silent wording, unsupported variance-wording removal, future-quality-claim requirements, tracked-only SHA, manifest hash check/copy, and pre-run/current script hashes",
+    "note": "presentation/packaging only; scoring and signal rule unchanged; includes gate-warning vs fully-silent wording, variance-inference/wording correction, future-quality-claim requirements, tracked-only SHA, manifest hash check/copy, and pre-run/current script hashes",
     "frozenAnalysisSha256": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
     "currentAnalysisSha256": "c77d4614d8381a9560bf1ad5fb3c6954fd66b14c6ac477bc236f193df2770933",
     "frozenFinalizerSha256": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
@@ -128,7 +128,7 @@
       "path": "docs/quality/0.4.0-intervention/b4-review-kimi.md",
       "sha256": "d66506808f867fead17a629905dcf5ce240a7a43c562dd3f6758184ba7183f67",
       "date": "2026-12-10",
-      "verdict": "BLOCKED for 9fe37ec4: execution PASS, NO SIGNAL correct, evidence package P1-1/P1-2; 7/71 gate warnings vs 1 fully silent; unsupported variance-wording correction; future quality-claim requirements",
+      "verdict": "BLOCKED for 9fe37ec4: execution PASS, NO SIGNAL correct, evidence package P1-1/P1-2; 7/71 gate warnings vs 1 fully silent; variance-inference/wording correction; future quality-claim requirements",
       "note": "Committed unchanged; does not retroactively sign 9fe37ec4; the later docs fixes address the evidence package and disclosure."
     }
   },
@@ -164,6 +164,7 @@
       "overall_average_passrate": -0.0526,
       "avg_progress_score": -0.0246
     },
-    "statement": "B4 is underpowered for a quality statement. NO SIGNAL is not evidence of no effect. A powered repeated-run experiment with fresh/held-out tasks and a pre-registered design is required before any quality claim."
+    "statement": "B4 is underpowered for a quality statement. NO SIGNAL is not evidence of no effect. A powered repeated-run experiment with fresh/held-out tasks and a pre-registered design is required before any quality claim.",
+    "varianceInterpretation": "This is not a controlled variance estimate. The contributions of agent run variability, judge sampling and operational differences are unknown; estimate precision and cross-run stability are unknown."
   }
 }

@@ -57,8 +57,9 @@ holdout), with a stochastic judge at temperature 1. The attempt-1 baseline was
 baseline was **0.5789474** and **0.6846491**; attempt-2 candidate was **0.5263158** and
 **0.6600877**. The baseline moved by **+0.1579** on the official metric and **+0.0719** on
 `avg_progress_score` between attempts — larger than the attempt-2 candidate−baseline difference
-(−0.0526 and −0.0246). The judge/model variance is therefore comparable to or larger than the
-effect being tested.
+(−0.0526 and −0.0246). This is not a controlled variance estimate. The contributions of agent run
+variability, judge sampling and operational differences are unknown; estimate precision and
+cross-run stability are unknown.
 
 **B4 is underpowered for a quality statement. NO SIGNAL is not evidence of no effect.** It means
 this single paired snapshot did not meet the pre-registered significance rule. A powered

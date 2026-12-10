@@ -21,8 +21,10 @@ Changes are presentation only:
 - correct the gate-active description: 7/71 candidate wraps carried the
   `candidate_quality_gate` warning; only 1 was fully `quality_gate`-silent (0 blocks/0
   fragments); the other 6 still produced 1–3 blocks; baseline 0/71;
-- remove the unsupported variance wording and state that the effect was not statistically
-  resolved and estimate precision/cross-run stability are unknown;
+- remove the unsupported variance-magnitude inference from attempt-to-attempt observations and
+  state that this is not a controlled variance estimate: the contributions of agent run
+  variability, judge sampling and operational differences are unknown; the effect was not
+  statistically resolved and estimate precision/cross-run stability are unknown;
 - add the future-quality-claim requirements section;
 - correct evidence path names (`subset-eval.json` / `subset-manifest.json`; the current harness
   does not emit `run-manifest.json`).

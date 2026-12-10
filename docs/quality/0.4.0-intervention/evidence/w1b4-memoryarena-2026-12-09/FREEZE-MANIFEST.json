@@ -95,5 +95,13 @@
     "thresholdChanges": false,
     "combinedCompatPatchSha256": "a85c8d5c339b3655c3919f2a6586c2168633a172d59bb416cdb2bc9517453071",
     "judgeRetryInCombinedCompatPatch": true
+  },
+  "postRun": {
+    "note": "presentation/packaging only; scoring and signal rule unchanged",
+    "frozenAnalysisSha256": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
+    "currentAnalysisSha256": "9b68979272e9328be8beabee6eb2adce124aefc396235522156b97ce5c9d4fa6",
+    "frozenFinalizerSha256": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
+    "currentFinalizerSha256": "182cc23808909e356d1924a9c188f79c70bea7717ac49a312ac6f8635b781ef1",
+    "noteFile": "POST-RUN-PRESENTATION-NOTE.md"
   }
 }

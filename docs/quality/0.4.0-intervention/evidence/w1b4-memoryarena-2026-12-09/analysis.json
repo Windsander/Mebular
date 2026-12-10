@@ -1,0 +1,790 @@
+{
+  "schema": 1,
+  "scope": "internal",
+  "official": false,
+  "generatedAt": "2026-12-10T04:19:22.691Z",
+  "taskSet": {
+    "source": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "tasks": 71,
+    "papers": 19
+  },
+  "arms": {
+    "baseline": {
+      "arm": "baseline-auto",
+      "officialSummary": {
+        "overall_average_passrate": 0.5789473684210527,
+        "avg_progress_score": 0.6846491228070176,
+        "average_session_time": 55.77814394859542,
+        "average_memory_length": 188.06798245614036,
+        "average_task_time": 189.91621078942953,
+        "memory_length": 841,
+        "min_k": 1,
+        "passrate_at_k": [
+          0.7894736842105263,
+          0.7058823529411765,
+          0.5,
+          0.4,
+          0.5,
+          0.6666666666666666,
+          0.3333333333333333,
+          0.3333333333333333,
+          0.5,
+          1,
+          0,
+          1
+        ],
+        "cummulative_passrate_at_k": [
+          0.7894736842105263,
+          0.75,
+          0.6875,
+          0.660377358490566,
+          0.6491228070175439,
+          0.65,
+          0.6349206349206349,
+          0.6212121212121212,
+          0.6176470588235294,
+          0.6231884057971014,
+          0.6142857142857143,
+          0.6197183098591549
+        ],
+        "passrate_at_min_k": [
+          0.7894736842105263
+        ],
+        "cummulative_passrate_at_min_k": [
+          0.7894736842105263
+        ]
+      },
+      "officialPassrate": 0.5789473684210527,
+      "perTaskPassrate": 0.619718,
+      "pass": 44,
+      "fail": 27,
+      "gateWarningWraps": 0,
+      "wraps": 71,
+      "blocksTotal": 75,
+      "fragmentsTotal": 75,
+      "runManifest": null
+    },
+    "candidate": {
+      "arm": "candidate-auto",
+      "officialSummary": {
+        "overall_average_passrate": 0.5263157894736842,
+        "avg_progress_score": 0.6600877192982456,
+        "average_session_time": 42.35729290187708,
+        "average_memory_length": 186.5998538011696,
+        "average_task_time": 136.49913795370804,
+        "memory_length": 889,
+        "min_k": 1,
+        "passrate_at_k": [
+          0.7894736842105263,
+          0.6470588235294118,
+          0.5833333333333334,
+          0.2,
+          0.75,
+          0,
+          0.6666666666666666,
+          0.3333333333333333,
+          0.5,
+          0,
+          1,
+          0
+        ],
+        "cummulative_passrate_at_k": [
+          0.7894736842105263,
+          0.7222222222222222,
+          0.6875,
+          0.6415094339622641,
+          0.6491228070175439,
+          0.6166666666666667,
+          0.6190476190476191,
+          0.6060606060606061,
+          0.6029411764705882,
+          0.5942028985507246,
+          0.6,
+          0.5915492957746479
+        ],
+        "passrate_at_min_k": [
+          0.7894736842105263
+        ],
+        "cummulative_passrate_at_min_k": [
+          0.7894736842105263
+        ]
+      },
+      "officialPassrate": 0.5263157894736842,
+      "perTaskPassrate": 0.591549,
+      "pass": 42,
+      "fail": 29,
+      "gateWarningWraps": 7,
+      "wraps": 71,
+      "blocksTotal": 70,
+      "fragmentsTotal": 70,
+      "runManifest": null
+    }
+  },
+  "paired": {
+    "bothPass": 36,
+    "bothFail": 21,
+    "candidateOnlyPass": 6,
+    "baselineOnlyPass": 8,
+    "officialPassrateDelta": -0.052632,
+    "officialPassrateNote": "paper-macro official summary; descriptive only; the pre-registered paired statistic is the per-task delta",
+    "passrateDelta": -0.028169,
+    "mcnemarExactTwoSidedP": 0.7905273438,
+    "signal": false,
+    "direction": "no-signal",
+    "rule": "signal iff exact McNemar two-sided p < 0.05 and passrate delta != 0"
+  },
+  "secondary": {
+    "baselineAvgProgress": 0.6846491228070176,
+    "candidateAvgProgress": 0.6600877192982456,
+    "progressDelta": -0.024561,
+    "baselineMemoryLength": 841,
+    "candidateMemoryLength": 889
+  },
+  "perTask": [
+    {
+      "key": "0000.0000/0",
+      "paper": "0000.0000",
+      "queryId": 0,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0000/1",
+      "paper": "0000.0000",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0000/2",
+      "paper": "0000.0000",
+      "queryId": 2,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0001/0",
+      "paper": "0000.0001",
+      "queryId": 0,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0001/1",
+      "paper": "0000.0001",
+      "queryId": 1,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0002/0",
+      "paper": "0000.0002",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0002/1",
+      "paper": "0000.0002",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0003/0",
+      "paper": "0000.0003",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0003/1",
+      "paper": "0000.0003",
+      "queryId": 1,
+      "baselineCorrect": false,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0003/2",
+      "paper": "0000.0003",
+      "queryId": 2,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0004/0",
+      "paper": "0000.0004",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0004/1",
+      "paper": "0000.0004",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0000.0004/2",
+      "paper": "0000.0004",
+      "queryId": 2,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "0011047/0",
+      "paper": "0011047",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1105.6063/0",
+      "paper": "1105.6063",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1105.6063/1",
+      "paper": "1105.6063",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1105.6063/2",
+      "paper": "1105.6063",
+      "queryId": 2,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1304.1806/0",
+      "paper": "1304.1806",
+      "queryId": 0,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1304.1806/1",
+      "paper": "1304.1806",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1801.04273/0",
+      "paper": "1801.04273",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1801.04273/1",
+      "paper": "1801.04273",
+      "queryId": 1,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1801.04273/2",
+      "paper": "1801.04273",
+      "queryId": 2,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "1801.04273/3",
+      "paper": "1801.04273",
+      "queryId": 3,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2010.06947/0",
+      "paper": "2010.06947",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2010.06947/1",
+      "paper": "2010.06947",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2010.06947/2",
+      "paper": "2010.06947",
+      "queryId": 2,
+      "baselineCorrect": false,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2111.01267/0",
+      "paper": "2111.01267",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2307.08563/0",
+      "paper": "2307.08563",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2307.08563/1",
+      "paper": "2307.08563",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2307.08563/2",
+      "paper": "2307.08563",
+      "queryId": 2,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2307.08563/3",
+      "paper": "2307.08563",
+      "queryId": 3,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2307.08563/4",
+      "paper": "2307.08563",
+      "queryId": 4,
+      "baselineCorrect": false,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2309.15922/0",
+      "paper": "2309.15922",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2309.15922/1",
+      "paper": "2309.15922",
+      "queryId": 1,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2309.15922/2",
+      "paper": "2309.15922",
+      "queryId": 2,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/0",
+      "paper": "2310.20045",
+      "queryId": 0,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/1",
+      "paper": "2310.20045",
+      "queryId": 1,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/2",
+      "paper": "2310.20045",
+      "queryId": 2,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/3",
+      "paper": "2310.20045",
+      "queryId": 3,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/4",
+      "paper": "2310.20045",
+      "queryId": 4,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/5",
+      "paper": "2310.20045",
+      "queryId": 5,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/6",
+      "paper": "2310.20045",
+      "queryId": 6,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/7",
+      "paper": "2310.20045",
+      "queryId": 7,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2310.20045/8",
+      "paper": "2310.20045",
+      "queryId": 8,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2401.09908/0",
+      "paper": "2401.09908",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2401.09908/1",
+      "paper": "2401.09908",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2401.09908/2",
+      "paper": "2401.09908",
+      "queryId": 2,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2404.07704/0",
+      "paper": "2404.07704",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2404.07704/1",
+      "paper": "2404.07704",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/0",
+      "paper": "2503.13599",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/1",
+      "paper": "2503.13599",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/2",
+      "paper": "2503.13599",
+      "queryId": 2,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/3",
+      "paper": "2503.13599",
+      "queryId": 3,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/4",
+      "paper": "2503.13599",
+      "queryId": 4,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/5",
+      "paper": "2503.13599",
+      "queryId": 5,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/6",
+      "paper": "2503.13599",
+      "queryId": 6,
+      "baselineCorrect": false,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2503.13599/7",
+      "paper": "2503.13599",
+      "queryId": 7,
+      "baselineCorrect": false,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2505.18074/0",
+      "paper": "2505.18074",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2505.18074/1",
+      "paper": "2505.18074",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/0",
+      "paper": "2507.7811",
+      "queryId": 0,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/1",
+      "paper": "2507.7811",
+      "queryId": 1,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/10",
+      "paper": "2507.7811",
+      "queryId": 10,
+      "baselineCorrect": false,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/11",
+      "paper": "2507.7811",
+      "queryId": 11,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/2",
+      "paper": "2507.7811",
+      "queryId": 2,
+      "baselineCorrect": false,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/3",
+      "paper": "2507.7811",
+      "queryId": 3,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/4",
+      "paper": "2507.7811",
+      "queryId": 4,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/5",
+      "paper": "2507.7811",
+      "queryId": 5,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/6",
+      "paper": "2507.7811",
+      "queryId": 6,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/7",
+      "paper": "2507.7811",
+      "queryId": 7,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/8",
+      "paper": "2507.7811",
+      "queryId": 8,
+      "baselineCorrect": true,
+      "candidateCorrect": true,
+      "baselineProgress": null,
+      "candidateProgress": null
+    },
+    {
+      "key": "2507.7811/9",
+      "paper": "2507.7811",
+      "queryId": 9,
+      "baselineCorrect": true,
+      "candidateCorrect": false,
+      "baselineProgress": null,
+      "candidateProgress": null
+    }
+  ],
+  "evidence": {
+    "baselineAllResults": "baseline-auto/results/mebular/all_results.json",
+    "candidateAllResults": "candidate-auto/results/mebular/all_results.json",
+    "baselineRunManifest": "baseline-auto/run-manifest.json",
+    "candidateRunManifest": "candidate-auto/run-manifest.json"
+  }
+}

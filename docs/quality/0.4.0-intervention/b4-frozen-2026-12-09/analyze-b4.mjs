@@ -97,6 +97,15 @@ function loadArm(arm) {
     (entry.response?.body?.context?.warnings ?? []).includes('candidate_quality_gate'));
   const contextBlocks = wraps.map((entry) => entry.response?.body?.context?.blocks ?? 0);
   const contextFragments = wraps.map((entry) => entry.response?.body?.context?.fragments ?? 0);
+  const gateBlockCounts = gateWarnings.map((entry) => entry.response?.body?.context?.blocks ?? 0);
+  const gateFragmentCounts = gateWarnings.map((entry) => entry.response?.body?.context?.fragments ?? 0);
+  const gateSilentWraps = gateWarnings.filter((entry, index) => {
+    const context = entry.response?.body?.context ?? {};
+    return context.silence_reason === 'quality_gate'
+      && (gateBlockCounts[index] ?? 0) === 0
+      && (gateFragmentCounts[index] ?? 0) === 0;
+  }).length;
+  const gateWithBlocksWraps = gateBlockCounts.filter((count) => count > 0).length;
   return {
     arm,
     dir,
@@ -105,6 +114,10 @@ function loadArm(arm) {
     runManifest,
     wraps: wraps.length,
     gateWarningWraps: gateWarnings.length,
+    gateSilentWraps,
+    gateWithBlocksWraps,
+    gateBlockCounts,
+    gateFragmentCounts,
     contextBlocks,
     contextFragments,
   };
@@ -191,6 +204,15 @@ const result = {
     baseline: { correct: baselinePapers.correct, papers: baselinePapers.papers, passrate: round(baselinePaperPassrate) },
     candidate: { correct: candidatePapers.correct, papers: candidatePapers.papers, passrate: round(candidatePaperPassrate) },
   },
+  gateActivity: {
+    baselineWarningWraps: baseline.gateWarningWraps,
+    candidateWarningWraps: candidate.gateWarningWraps,
+    candidateFullySilentWraps: candidate.gateSilentWraps,
+    candidateWarningWithBlocks: candidate.gateWithBlocksWraps,
+    candidateWarningBlockCounts: candidate.gateBlockCounts,
+    candidateWarningFragmentCounts: candidate.gateFragmentCounts,
+    note: 'candidate_quality_gate warning wraps are gate-active; only a wrap with 0 blocks/0 fragments and silence_reason=quality_gate is fully silent',
+  },
   arms: {
     baseline: {
       arm: baseline.arm,
@@ -263,6 +285,8 @@ const md = [
   '|---|---:|---:|---:|---:|---:|---:|---:|',
   `| baseline-auto | ${baseline.allResults.overall_average_passrate ?? 'n/a'} | ${result.arms.baseline.perTaskPassrate} | ${baselinePass}/${n} | ${n - baselinePass}/${n} | ${baseline.gateWarningWraps}/${baseline.wraps} | ${result.arms.baseline.blocksTotal} | ${result.arms.baseline.fragmentsTotal} |`,
   `| candidate-auto | ${candidate.allResults.overall_average_passrate ?? 'n/a'} | ${result.arms.candidate.perTaskPassrate} | ${candidatePass}/${n} | ${n - candidatePass}/${n} | ${candidate.gateWarningWraps}/${candidate.wraps} | ${result.arms.candidate.blocksTotal} | ${result.arms.candidate.fragmentsTotal} |`,
+  '',
+  `**Gate activity:** ${candidate.gateWarningWraps}/71 candidate wraps carried the \`candidate_quality_gate\` warning; only ${candidate.gateSilentWraps} was fully \`quality_gate\`-silent (0 blocks / 0 fragments); the other ${candidate.gateWithBlocksWraps} still produced ${Math.min(...candidate.gateBlockCounts.filter((count) => count > 0))}–${Math.max(...candidate.gateBlockCounts)} blocks. Baseline 0/71. This is gate-active, not seven fully filtered wraps.`,
   '',
   `**Paired task-level delta (candidate − baseline):** ${result.paired.passrateDelta}`,
   '',

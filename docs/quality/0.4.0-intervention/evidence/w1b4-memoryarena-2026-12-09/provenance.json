@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "at": "2026-12-10T04:34:43.465Z",
+  "at": "2026-12-10T04:43:50.070Z",
   "scope": "internal",
   "official": false,
   "frozenProtocolSha256": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
   "attempt2AddendumSha256": "bd73b1d8e8ce44750fa8cfa17da21bdd4884fb0c0717aa3219862ef954a6ae46",
-  "freezeManifestSha256": "0ad388932e47f418d116280a5298b3ff9fee1e7463eb3a83621051a677e28a71",
+  "freezeManifestSha256": "ba659c40cbca34c8d25e0298caa896b0054ca2e2ce9d59a07d192dbc6199aad5",
   "product": {
     "branch": "feat/0.4-read-governance",
     "baseCommit": "7688a581596b8812aa8235f51ca5bfb3115dd8e5",
@@ -58,6 +58,13 @@
       "date": "2026-12-10",
       "verdict": "PASS; P1-1/P1-2 closed; P2-1/P2-2 non-blocking and fixed in this docs commit",
       "note": "Committed unchanged; no content edits."
+    },
+    "highAdvisor": {
+      "path": "docs/quality/0.4.0-intervention/b4-review-kimi.md",
+      "sha256": "d66506808f867fead17a629905dcf5ce240a7a43c562dd3f6758184ba7183f67",
+      "date": "2026-12-10",
+      "verdict": "BLOCKED for 9fe37ec4: execution PASS, NO SIGNAL correct, evidence package P1-1/P1-2; 7/71 gate warnings vs 1 fully silent; within-noise wording correction; future quality-claim requirements",
+      "note": "Committed unchanged; does not retroactively sign 9fe37ec4; the later docs fixes address the evidence package and disclosure."
     }
   },
   "archiveNote": {
@@ -624,6 +631,31 @@
     "gateWarningWraps": {
       "baseline": 0,
       "candidate": 7
+    },
+    "gateActivity": {
+      "baselineWarningWraps": 0,
+      "candidateWarningWraps": 7,
+      "candidateFullySilentWraps": 1,
+      "candidateWarningWithBlocks": 6,
+      "candidateWarningBlockCounts": [
+        1,
+        2,
+        3,
+        3,
+        3,
+        3,
+        0
+      ],
+      "candidateWarningFragmentCounts": [
+        1,
+        2,
+        3,
+        3,
+        3,
+        3,
+        0
+      ],
+      "note": "candidate_quality_gate warning wraps are gate-active; only a wrap with 0 blocks/0 fragments and silence_reason=quality_gate is fully silent"
     },
     "rule": "signal iff exact McNemar two-sided p < 0.05 and passrate delta != 0"
   },

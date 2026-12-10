@@ -44,9 +44,10 @@ entry, quality gate, 300/10k claim or default-on change. B2/B3 synthetic items w
 - Secondary: `avg_progress_score` (paper-macro task-pass: mean over papers of each paper's
   correct tasks / tasks in that paper) baseline 0.684649, candidate 0.660088 (descriptive);
   `memory_length` baseline 841, candidate 889.
-- The candidate gate was **active**: `candidate_quality_gate` warnings on 7/71 wraps, 0/71 in
-  baseline. The null result is therefore not a gate-off artifact; the gate changed some contexts
-  but produced no statistically detectable answer-quality change on this set.
+- The candidate gate was **active**: 7/71 candidate wraps carried the `candidate_quality_gate`
+  warning; only 1 was fully `quality_gate`-silent (0 blocks / 0 fragments); the other 6 still
+  produced 1–3 blocks. Baseline 0/71. The gate therefore affected contexts, but only one wrap was
+  fully silenced; this is not seven fully filtered wraps.
 
 ## Underpowered / attempt variance — do not read NO SIGNAL as no effect
 
@@ -63,6 +64,22 @@ effect being tested.
 this single paired snapshot did not meet the pre-registered significance rule. A powered
 repeated-run experiment with fresh/held-out tasks and a pre-registered design is required before
 any claim that the gate helps, harms, or is neutral.
+
+## Requirements for any future quality claim
+
+B4 cannot support a quality claim. Any future claim requires, at minimum:
+
+- a pre-registered primary endpoint;
+- pre-specified repeats;
+- a declared MDE / power target;
+- run-level and paper-cluster analysis;
+- fixed agent/judge configuration;
+- transport-failure handling;
+- an independent holdout;
+- pre-specified non-inferiority margins for any harm/equivalence claim.
+
+"Not significant" cannot substitute for any of these. The current B4 result remains **NO SIGNAL**
+and **underpowered**, not evidence of no effect.
 
 ## Judge identity and limits
 
@@ -81,8 +98,9 @@ any claim that the gate helps, harms, or is neutral.
 
 **Proves (internal, execution only):** the attempt-2 pipeline ran the existing 71-task
 MemoryArena set end-to-end with the official judge path, both arms completed 71/71 tasks with all
-checks, the candidate gate was wired and active (7/71 filtered wraps), and the pre-registered
-paired analysis did not meet its signal rule. The attempt-2 execution and isolation checks are
+checks, the candidate gate was wired and active (7/71 gate-warning wraps; 1 fully silent), and
+the pre-registered paired analysis did not meet its signal rule. The effect was not statistically
+resolved; estimate precision and cross-run stability are unknown. The attempt-2 execution and isolation checks are
 valid; the live 0.3.7 app and production store were not written by either arm.
 
 **Does not prove:** any quality benefit, harm or neutral effect from the gate. The experiment is
@@ -104,7 +122,9 @@ candidate-runtime write; the attempt-2 attribution check passes for both arms.
 
 The pre-fix independent review is committed unchanged at
 `docs/quality/0.4.0-intervention/b4-review-old-leader.md`; the P1 fix re-review is committed
-unchanged at `docs/quality/0.4.0-intervention/b4-review-old-leader-fix.md`. It marked execution valid and
+unchanged at `docs/quality/0.4.0-intervention/b4-review-old-leader-fix.md`; the high-advisor
+review of the original commit is committed unchanged at
+`docs/quality/0.4.0-intervention/b4-review-kimi.md`. It marked execution valid and
 NO SIGNAL correct, but the evidence package BLOCKED by P1: `SHA256SUMS` included 12 ignored
 `*.log` files that are absent from a clean archive. The review also required the underpowered
 disclosure and the precise `overall_average_passrate` definition. This docs/evidence-only fix:

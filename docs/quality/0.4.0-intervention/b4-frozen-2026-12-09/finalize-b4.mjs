@@ -133,6 +133,7 @@ const provenance = {
       baseline: analysis.arms.baseline.gateWarningWraps,
       candidate: analysis.arms.candidate.gateWarningWraps,
     },
+    gateActivity: analysis.gateActivity ?? null,
     rule: analysis.paired.rule,
   },
   historicalAttempt1: {

@@ -2,7 +2,7 @@
   "schema": 1,
   "scope": "internal",
   "official": false,
-  "generatedAt": "2026-12-10T04:34:43.448Z",
+  "generatedAt": "2026-12-10T04:43:50.052Z",
   "taskSet": {
     "source": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
     "tasks": 71,
@@ -20,6 +20,31 @@
       "papers": 19,
       "passrate": 0.526316
     }
+  },
+  "gateActivity": {
+    "baselineWarningWraps": 0,
+    "candidateWarningWraps": 7,
+    "candidateFullySilentWraps": 1,
+    "candidateWarningWithBlocks": 6,
+    "candidateWarningBlockCounts": [
+      1,
+      2,
+      3,
+      3,
+      3,
+      3,
+      0
+    ],
+    "candidateWarningFragmentCounts": [
+      1,
+      2,
+      3,
+      3,
+      3,
+      3,
+      0
+    ],
+    "note": "candidate_quality_gate warning wraps are gate-active; only a wrap with 0 blocks/0 fragments and silence_reason=quality_gate is fully silent"
   },
   "arms": {
     "baseline": {

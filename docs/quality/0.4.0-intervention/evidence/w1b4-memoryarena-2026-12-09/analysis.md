@@ -11,6 +11,8 @@
 | baseline-auto | 0.5789473684210527 | 0.619718 | 44/71 | 27/71 | 0/71 | 75 | 75 |
 | candidate-auto | 0.5263157894736842 | 0.591549 | 42/71 | 29/71 | 7/71 | 70 | 70 |
 
+**Gate activity:** 7/71 candidate wraps carried the `candidate_quality_gate` warning; only 1 was fully `quality_gate`-silent (0 blocks / 0 fragments); the other 6 still produced 1–3 blocks. Baseline 0/71. This is gate-active, not seven fully filtered wraps.
+
 **Paired task-level delta (candidate − baseline):** -0.028169
 
 **Official overall_average_passrate delta (is_paper_correct means, descriptive):** -0.052632

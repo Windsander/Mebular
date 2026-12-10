@@ -11,6 +11,7 @@ PYTHON="${MEMORYARENA_PYTHON:-/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw00
 EVIDENCE_ROOT="${EVIDENCE_ROOT:-$W1_ROOT/docs/quality/0.4.0-intervention/evidence/w1b4-memoryarena-2026-12-09}"
 MODEL="${MODEL:-deepseek-flash}"
 BASE_URL="${BASE_URL:-https://api.deepseek.com/v1}"
+TRANSPORT_PATCH="$W1_ROOT/docs/quality/0.4.0-intervention/b4-frozen-2026-12-09/b4-attempt2-transport.patch"
 
 if [ ! -x "$PYTHON" ]; then
   echo "B4 python venv missing: $PYTHON" >&2
@@ -19,6 +20,12 @@ fi
 if [ ! -d "$OFFICIAL_REPO/.git" ]; then
   echo "B4 official MemoryArena repo missing: $OFFICIAL_REPO" >&2
   exit 2
+fi
+if git -C "$OFFICIAL_REPO" apply --reverse --check "$TRANSPORT_PATCH" >/dev/null 2>&1; then
+  echo "[b4] judge transport retry patch already applied"
+else
+  echo "[b4] applying judge transport retry patch (both arms)"
+  git -C "$OFFICIAL_REPO" apply "$TRANSPORT_PATCH"
 fi
 
 KEY="$(python3 - <<'PY'

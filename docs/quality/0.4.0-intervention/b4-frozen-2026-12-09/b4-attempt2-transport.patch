@@ -1,0 +1,43 @@
+--- a/env/env_systems/formal_reasoning_env/llm_backend.py
++++ b/env/env_systems/formal_reasoning_env/llm_backend.py
+@@ -6,6 +6,7 @@
+ from abc import ABC, abstractmethod
+ from typing import List, Dict, Any, Optional
+ import os
++import time
+ 
+ try:
+     from openai import OpenAI
+@@ -76,14 +77,24 @@
+         reasoning_effort = os.getenv("MEMORYARENA_REASONING_EFFORT")
+         if reasoning_effort:
+             kwargs.setdefault("reasoning_effort", reasoning_effort)
+-        response = self.client.chat.completions.create(
+-            model=self.model_name,
+-            messages=messages,
+-            temperature=temperature if temperature is not None else self.temperature,
+-            max_completion_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+-            **kwargs
+-        )
+-        return (response.choices[0].message.content or "").strip()
++        retries = max(1, int(os.getenv("MEMORYARENA_JUDGE_RETRIES", "5")))
++        last_error = None
++        for attempt in range(retries):
++            try:
++                response = self.client.chat.completions.create(
++                    model=self.model_name,
++                    messages=messages,
++                    temperature=temperature if temperature is not None else self.temperature,
++                    max_completion_tokens=max_tokens if max_tokens is not None else self.max_tokens,
++                    **kwargs
++                )
++                return (response.choices[0].message.content or "").strip()
++            except Exception as error:
++                last_error = error
++                if attempt + 1 >= retries:
++                    raise
++                time.sleep(min(30, 2 ** attempt))
++        raise last_error
+ 
+ 
+ class AnthropicBackend(LLMBackend):

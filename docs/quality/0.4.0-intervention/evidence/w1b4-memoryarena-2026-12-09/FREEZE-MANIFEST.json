@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "at": "2026-12-09",
+  "status": "frozen-before-execution",
+  "product": {
+    "branch": "feat/0.4-read-governance",
+    "baseCommit": "7688a581596b8812aa8235f51ca5bfb3115dd8e5",
+    "freezeCommit": "2cc249f3d3ccb73c251647d36e5664c49da61209",
+    "version": "0.3.9",
+    "distHashes": {
+      "dist/index.js": "0c0268450ca37362a2069861145fbe67ad2c1219455f427e1b1b76c713b8de2e",
+      "packages/memory-runtime/dist/sidecar/recall.js": "b1f04322f03b6663299f0a797d7c99bcc021200911c27afe02ec795757cae5ba",
+      "packages/memory-runtime/dist/sidecar/config.js": "b110779af23450036b6de90671787b27cceed9b3f64d76e4e379509b655eaa81",
+      "packages/opencode-plugin/index.js": "b8200abbdce0dceaa88787432ef454f457585d6d53abf12c24a052a81820889f",
+      "packages/mcp/bin/mebular.mjs": "e1454aae78c49e4a6d1b0acb4f6abe5cc9e0e7fa764d27a7a052867053f3a348"
+    },
+    "analysisCommit": "d922a4778c19b9b1f917bcaec4db3f4f2eccdbdc",
+    "finalizeCommit": "9a126220",
+    "attempt2Commit": "3e5de5d702339f4deb851bf5e18c3e515737a2ce"
+  },
+  "frozenFiles": {
+    "protocol.json": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
+    "README.md": "d7d378098bba5dd7abf1d2e3cb67a881b913fa3e5220b08cf8de84f13e4788e9",
+    "run-b4.sh": "5d8823d57ae492c60eee74a03a90745d25592ac92e0be32e1d07eaf5a711d6ca",
+    "analyze-b4.mjs": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
+    "finalize-b4.mjs": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
+    "ATTEMPT-2-ADDENDUM.md": "b2cdf6a2094aa9d929065c8f6ac891430233a444891fc1b3e1d2126c257e54ff",
+    "b4-attempt2-transport.patch": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e"
+  },
+  "taskSet": {
+    "kind": "existing-internal-memoryarena-real-evaluation-set",
+    "manifest": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "datasetSha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "datasetRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "officialCommit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "tasks": 71,
+    "papers": 19,
+    "syntheticTasks": false,
+    "b2b3TasksReused": false,
+    "freshUnseenHoldout": false
+  },
+  "harness": {
+    "branch": "bench/b4-local-gate",
+    "baseCommit": "78809cbc8fc602f829dd5649af7a0d6506b4b1ca",
+    "commit": "95dd325dc8ea1a2c2bfd4887a9f40b63d7f35371",
+    "patchDiffSha256": "f13eab4ca660bf63ae59f49be2a52cdf7907148998663ab30ed0dffca8919bdb",
+    "compatPatchSha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d"
+  },
+  "judge": {
+    "model": "deepseek-flash",
+    "endpoint": "https://api.deepseek.com/v1",
+    "temperature": 1,
+    "officialJudge": false,
+    "note": "Official MemoryArena leaderboard judge/credentials unavailable; official judge prompt and eval.py used with the internal deepseek-flash judge."
+  },
+  "agent": {
+    "model": "deepseek-flash",
+    "endpoint": "https://api.deepseek.com/v1",
+    "temperature": 0
+  },
+  "runtime": {
+    "kind": "local-w1-build",
+    "reason": "Published @mebular/*@0.3.9 does not contain the candidate quality gate; the W1 0.3.9 build is required.",
+    "node": "v26.8.1",
+    "python": "3.11.16 external venv",
+    "openCodeHost": false,
+    "openCodeHostNote": "The existing MemoryArena harness is the allowed real pre-existing set; the OpenCode-host B3 harness contains only synthetic items, which the correction excludes."
+  },
+  "commands": {
+    "baseline": "run-b4.sh arm baseline-auto (gate enabled=false)",
+    "candidate": "run-b4.sh arm candidate-auto (gate enabled=true)",
+    "exactReplay": "docs/quality/0.4.0-intervention/b4-frozen-2026-12-09/run-b4.sh"
+  },
+  "boundary": {
+    "scope": "internal",
+    "official": false,
+    "qualityClaim": "internal-directional-only if signal rule fires",
+    "syntheticB4RunStarted": false,
+    "liveApp": "0.3.7 unchanged",
+    "defaultOn": false
+  },
+  "attempt2": {
+    "reason": "attempt-1 candidate aborted on judge APIConnectionError; both arms rerun fresh with identical transport hardening and refined isolation attribution",
+    "attempt1Archive": "attempt-1/",
+    "transportPatchSha256": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e",
+    "transportRetry": "5 attempts, 1/2/4/8 s backoff, official env judge call only",
+    "isolationCheck": "production-store delta attributed by namespace; run-namespace writes fail closed, live-host task:ses_ writes recorded",
+    "baselineAttempt1ValidButArchived": true,
+    "partialCandidateDiscarded": true,
+    "taskSetChanges": false,
+    "judgeModelChanges": false,
+    "scoringChanges": false,
+    "thresholdChanges": false
+  }
+}

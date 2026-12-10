@@ -16,7 +16,7 @@
     },
     "analysisCommit": "d922a4778c19b9b1f917bcaec4db3f4f2eccdbdc",
     "finalizeCommit": "9a126220",
-    "attempt2Commit": "a2ae794bf17fa5b4f879da5e44fa02790efce6fc"
+    "attempt2Commit": "96ff78bec2552612190ec4ee84b8764632f96e67"
   },
   "frozenFiles": {
     "protocol.json": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
@@ -24,7 +24,7 @@
     "run-b4.sh": "57118d928ba85af74740bdb387aa7594a109d46b38e68d351229a449a758bb36",
     "analyze-b4.mjs": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
     "finalize-b4.mjs": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
-    "ATTEMPT-2-ADDENDUM.md": "87c3f8208910c9eb14bdab4b357a34faa7c1d4fdad1b0a2a8d1823db2131f0e2",
+    "ATTEMPT-2-ADDENDUM.md": "bd73b1d8e8ce44750fa8cfa17da21bdd4884fb0c0717aa3219862ef954a6ae46",
     "b4-attempt2-transport.patch": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e"
   },
   "taskSet": {
@@ -45,7 +45,8 @@
     "baseCommit": "78809cbc8fc602f829dd5649af7a0d6506b4b1ca",
     "commit": "661bd26861bde5c31eee417b926694b237b5b4e0",
     "patchDiffSha256": "9b1e4f362d988e68073c50d59201fcd70ebd8e7dc04acae62bd94d9f9bd0bb13",
-    "compatPatchSha256": "a85c8d5c339b3655c3919f2a6586c2168633a172d59bb416cdb2bc9517453071"
+    "compatPatchSha256": "a85c8d5c339b3655c3919f2a6586c2168633a172d59bb416cdb2bc9517453071",
+    "sidecarConfigPathFixCommit": "97af1672fed5c576601fb4426dea5da1ed7d82f6"
   },
   "judge": {
     "model": "deepseek-flash",

@@ -39,7 +39,14 @@ retained only for audit.
    `b4-attempt2-transport.patch`
    (sha256 `1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e`) is retained for
    review; it is not applied separately.
-2. **Production-store attribution.** The harness check
+2. **Sidecar gate config path.** Harness commit
+   `97af1672fed5c576601fb4426dea5da1ed7d82f6` writes the requested sidecar config to
+   `<run-home>/memory-runtime/config.json`, the path the real sidecar reads, before
+   `mebular serve` starts it. The B4 preflight correction is recorded in
+   `b4-preflight-correction.md` (archived under `attempt-1/`). The attempt-1 baseline gate was
+   off by product default and was therefore unaffected; both attempt-2 arms use the corrected
+   path. This is wiring only; no task, prompt, judge, dataset, manifest or scoring change.
+3. **Production-store attribution.** The harness check
    `production Mebular store was not written by the candidate runtime` now reads the JSONL delta
    after the pre-run snapshot and fails closed only on run-namespace writes (`task:ma-…`,
    `memoryarena:…`, or a namespace containing the arm run id). A live-host `task:ses_…`

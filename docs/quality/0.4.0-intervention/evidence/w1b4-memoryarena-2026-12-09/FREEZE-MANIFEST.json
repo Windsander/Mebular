@@ -21,11 +21,12 @@
   "frozenFiles": {
     "protocol.json": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
     "README.md": "d7d378098bba5dd7abf1d2e3cb67a881b913fa3e5220b08cf8de84f13e4788e9",
-    "run-b4.sh": "57118d928ba85af74740bdb387aa7594a109d46b38e68d351229a449a758bb36",
-    "analyze-b4.mjs": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
-    "finalize-b4.mjs": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
+    "run-b4.sh": "0d017d82144c004e47cfb54672d6e6a492fd62228165c5c4004f542f49d74ad6",
+    "analyze-b4.mjs": "e2a4092a5d01b3c720e9a7448e5a158997324509b886cd4a50df9cf96d41a9f9",
+    "finalize-b4.mjs": "139e8d79d0ad05fa090458cb4f3e777b760173a4cc5a5b121d30f28680d90815",
     "ATTEMPT-2-ADDENDUM.md": "bd73b1d8e8ce44750fa8cfa17da21bdd4884fb0c0717aa3219862ef954a6ae46",
-    "b4-attempt2-transport.patch": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e"
+    "b4-attempt2-transport.patch": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e",
+    "full-valid-manifest.json": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e"
   },
   "taskSet": {
     "kind": "existing-internal-memoryarena-real-evaluation-set",
@@ -38,7 +39,10 @@
     "papers": 19,
     "syntheticTasks": false,
     "b2b3TasksReused": false,
-    "freshUnseenHoldout": false
+    "freshUnseenHoldout": false,
+    "manifestLocalCopy": "docs/quality/0.4.0-intervention/b4-frozen-2026-12-09/full-valid-manifest.json",
+    "manifestLocalCopySha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "manifestReplayNote": "The pinned manifest lives at docs/quality/0.3.9-memoryarena/full-valid-manifest.json in the bench-memoryarena worktree; the B4 worktree carries a byte-identical copy at the local path above. run-b4.sh verifies the bench copy hash before running."
   },
   "harness": {
     "branch": "bench/b4-local-gate",
@@ -97,11 +101,52 @@
     "judgeRetryInCombinedCompatPatch": true
   },
   "postRun": {
-    "note": "presentation/packaging only; scoring and signal rule unchanged",
+    "note": "presentation/packaging only; scoring and signal rule unchanged; includes review-driven official metric definition/underpowered disclosure and tracked-only SHA manifest rebuild",
     "frozenAnalysisSha256": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
-    "currentAnalysisSha256": "9b68979272e9328be8beabee6eb2adce124aefc396235522156b97ce5c9d4fa6",
+    "currentAnalysisSha256": "e2a4092a5d01b3c720e9a7448e5a158997324509b886cd4a50df9cf96d41a9f9",
     "frozenFinalizerSha256": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
-    "currentFinalizerSha256": "182cc23808909e356d1924a9c188f79c70bea7717ac49a312ac6f8635b781ef1",
+    "currentFinalizerSha256": "139e8d79d0ad05fa090458cb4f3e777b760173a4cc5a5b121d30f28680d90815",
     "noteFile": "POST-RUN-PRESENTATION-NOTE.md"
+  },
+  "review": {
+    "path": "docs/quality/0.4.0-intervention/b4-review-old-leader.md",
+    "sha256": "fa9668ff60e20310e54b844aab1821e92f50d52bc1eeca4aa1bfba9b9602f036",
+    "date": "2026-12-10",
+    "verdict": "BLOCKED (pre-fix): execution PASS, NO SIGNAL correct, evidence package P1, underpowered disclosure P1",
+    "note": "Committed unchanged as review evidence; the fix commit addresses P1-1/P1-2 and P2 clarity; review content was not edited."
+  },
+  "archiveNote": {
+    "path": "ARCHIVE-NOTE.md",
+    "sha256": "7ec225901ca01d0d0e0420d3901dc88ea58a4fd46731963e6cee59e58e0fed8b",
+    "logsExcluded": 12,
+    "logsTracked": false,
+    "note": "env-server.log / runtime-adapter.log / subset-eval.log are local-only, ignored by .gitignore, not hashed, may contain host auth material, and are not required for replay."
+  },
+  "underpowered": {
+    "runsPerArm": 1,
+    "repeats": 0,
+    "judgeTemperature": 1,
+    "freshUnseenHoldout": false,
+    "attempt1Baseline": {
+      "overall_average_passrate": 0.4210526,
+      "avg_progress_score": 0.6127193
+    },
+    "attempt2Baseline": {
+      "overall_average_passrate": 0.5789474,
+      "avg_progress_score": 0.6846491
+    },
+    "attempt2Candidate": {
+      "overall_average_passrate": 0.5263158,
+      "avg_progress_score": 0.6600877
+    },
+    "baselineShift": {
+      "overall_average_passrate": 0.1579,
+      "avg_progress_score": 0.0719
+    },
+    "candidateMinusBaseline": {
+      "overall_average_passrate": -0.0526,
+      "avg_progress_score": -0.0246
+    },
+    "statement": "B4 is underpowered for a quality statement. NO SIGNAL is not evidence of no effect. A powered repeated-run experiment with fresh/held-out tasks and a pre-registered design is required before any quality claim."
   }
 }

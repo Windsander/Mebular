@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "at": "2026-12-10T04:19:22.706Z",
+  "at": "2026-12-10T04:30:14.466Z",
   "scope": "internal",
   "official": false,
   "frozenProtocolSha256": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
   "attempt2AddendumSha256": "bd73b1d8e8ce44750fa8cfa17da21bdd4884fb0c0717aa3219862ef954a6ae46",
-  "freezeManifestSha256": "56412aca989c9592ac9f1698f638109ba65d6655fd82bd12e356c2d14bb17342",
+  "freezeManifestSha256": "2d6698ace4d8860cc14bef2ca2a9eb90e1317192e3710b6b4a9981410c7a8e26",
   "product": {
     "branch": "feat/0.4-read-governance",
     "baseCommit": "7688a581596b8812aa8235f51ca5bfb3115dd8e5",
@@ -41,7 +41,51 @@
     "papers": 19,
     "syntheticTasks": false,
     "b2b3TasksReused": false,
-    "freshUnseenHoldout": false
+    "freshUnseenHoldout": false,
+    "manifestLocalCopy": "docs/quality/0.4.0-intervention/b4-frozen-2026-12-09/full-valid-manifest.json",
+    "manifestLocalCopySha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "manifestReplayNote": "The pinned manifest lives at docs/quality/0.3.9-memoryarena/full-valid-manifest.json in the bench-memoryarena worktree; the B4 worktree carries a byte-identical copy at the local path above. run-b4.sh verifies the bench copy hash before running."
+  },
+  "review": {
+    "path": "docs/quality/0.4.0-intervention/b4-review-old-leader.md",
+    "sha256": "fa9668ff60e20310e54b844aab1821e92f50d52bc1eeca4aa1bfba9b9602f036",
+    "date": "2026-12-10",
+    "verdict": "BLOCKED (pre-fix): execution PASS, NO SIGNAL correct, evidence package P1, underpowered disclosure P1",
+    "note": "Committed unchanged as review evidence; the fix commit addresses P1-1/P1-2 and P2 clarity; review content was not edited."
+  },
+  "archiveNote": {
+    "path": "ARCHIVE-NOTE.md",
+    "sha256": "7ec225901ca01d0d0e0420d3901dc88ea58a4fd46731963e6cee59e58e0fed8b",
+    "logsExcluded": 12,
+    "logsTracked": false,
+    "note": "env-server.log / runtime-adapter.log / subset-eval.log are local-only, ignored by .gitignore, not hashed, may contain host auth material, and are not required for replay."
+  },
+  "underpowered": {
+    "runsPerArm": 1,
+    "repeats": 0,
+    "judgeTemperature": 1,
+    "freshUnseenHoldout": false,
+    "attempt1Baseline": {
+      "overall_average_passrate": 0.4210526,
+      "avg_progress_score": 0.6127193
+    },
+    "attempt2Baseline": {
+      "overall_average_passrate": 0.5789474,
+      "avg_progress_score": 0.6846491
+    },
+    "attempt2Candidate": {
+      "overall_average_passrate": 0.5263158,
+      "avg_progress_score": 0.6600877
+    },
+    "baselineShift": {
+      "overall_average_passrate": 0.1579,
+      "avg_progress_score": 0.0719
+    },
+    "candidateMinusBaseline": {
+      "overall_average_passrate": -0.0526,
+      "avg_progress_score": -0.0246
+    },
+    "statement": "B4 is underpowered for a quality statement. NO SIGNAL is not evidence of no effect. A powered repeated-run experiment with fresh/held-out tasks and a pre-registered design is required before any quality claim."
   },
   "judge": {
     "model": "deepseek-flash",
@@ -534,6 +578,19 @@
   "analysis": {
     "tasks": 71,
     "papers": 19,
+    "officialPassrateDefinition": "mean over papers of is_paper_correct, where is_paper_correct is the correctness of that paper last subtask; not a mean of per-task pass rates",
+    "officialPaperCorrect": {
+      "baseline": {
+        "correct": 11,
+        "papers": 19,
+        "passrate": 0.578947
+      },
+      "candidate": {
+        "correct": 10,
+        "papers": 19,
+        "passrate": 0.526316
+      }
+    },
     "officialPassrate": {
       "baseline": 0.5789473684210527,
       "candidate": 0.5263157894736842,

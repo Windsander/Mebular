@@ -2,11 +2,24 @@
   "schema": 1,
   "scope": "internal",
   "official": false,
-  "generatedAt": "2026-12-10T04:19:22.691Z",
+  "generatedAt": "2026-12-10T04:30:14.449Z",
   "taskSet": {
     "source": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
     "tasks": 71,
     "papers": 19
+  },
+  "officialPassrateDefinition": "mean over papers of is_paper_correct, where is_paper_correct is the correctness of that paper last subtask; not a mean of per-task pass rates",
+  "officialPaperCorrect": {
+    "baseline": {
+      "correct": 11,
+      "papers": 19,
+      "passrate": 0.578947
+    },
+    "candidate": {
+      "correct": 10,
+      "papers": 19,
+      "passrate": 0.526316
+    }
   },
   "arms": {
     "baseline": {
@@ -126,7 +139,7 @@
     "candidateOnlyPass": 6,
     "baselineOnlyPass": 8,
     "officialPassrateDelta": -0.052632,
-    "officialPassrateNote": "paper-macro official summary; descriptive only; the pre-registered paired statistic is the per-task delta",
+    "officialPassrateNote": "official overall_average_passrate (is_paper_correct mean); descriptive only; the pre-registered paired statistic is the per-task delta",
     "passrateDelta": -0.028169,
     "mcnemarExactTwoSidedP": 0.7905273438,
     "signal": false,

@@ -121,6 +121,26 @@ if (JSON.stringify(baselineKeys) !== JSON.stringify(candidateKeys)) {
   throw new Error(`task key mismatch: baseline=${baselineKeys.length} candidate=${candidateKeys.length}`);
 }
 
+/**
+ * Official overall_average_passrate is the mean over papers of is_paper_correct,
+ * where is_paper_correct is the correctness of that paper's last subtask.
+ * It is not a mean of per-task pass rates. Compute it from the result files and
+ * cross-check the official summary value.
+ */
+function paperCorrect(arm) {
+  const byPaper = new Map();
+  for (const entry of arm.tasks.values()) {
+    const previous = byPaper.get(entry.paper);
+    if (!previous || entry.index > previous.index) byPaper.set(entry.paper, entry);
+  }
+  const correct = [...byPaper.values()].filter((entry) => entry.line.is_correct === true).length;
+  return { correct, papers: byPaper.size };
+}
+const baselinePapers = paperCorrect(baseline);
+const candidatePapers = paperCorrect(candidate);
+const baselinePaperPassrate = baselinePapers.correct / baselinePapers.papers;
+const candidatePaperPassrate = candidatePapers.correct / candidatePapers.papers;
+
 let bothPass = 0;
 let bothFail = 0;
 let candidateOnlyPass = 0;
@@ -166,6 +186,11 @@ const result = {
     tasks: n,
     papers: new Set(perTask.map((entry) => entry.paper)).size,
   },
+  officialPassrateDefinition: 'mean over papers of is_paper_correct, where is_paper_correct is the correctness of that paper last subtask; not a mean of per-task pass rates',
+  officialPaperCorrect: {
+    baseline: { correct: baselinePapers.correct, papers: baselinePapers.papers, passrate: round(baselinePaperPassrate) },
+    candidate: { correct: candidatePapers.correct, papers: candidatePapers.papers, passrate: round(candidatePaperPassrate) },
+  },
   arms: {
     baseline: {
       arm: baseline.arm,
@@ -200,7 +225,7 @@ const result = {
     candidateOnlyPass,
     baselineOnlyPass,
     officialPassrateDelta: round((candidate.allResults.overall_average_passrate ?? 0) - (baseline.allResults.overall_average_passrate ?? 0)),
-    officialPassrateNote: 'paper-macro official summary; descriptive only; the pre-registered paired statistic is the per-task delta',
+    officialPassrateNote: 'official overall_average_passrate (is_paper_correct mean); descriptive only; the pre-registered paired statistic is the per-task delta',
     passrateDelta: round(delta),
     mcnemarExactTwoSidedP: mcnemarP,
     signal,
@@ -232,14 +257,16 @@ const md = [
   '',
   `**Task set:** existing pre-registered MemoryArena formal_reasoning_phys 71-task full-valid set (${n} tasks, ${result.taskSet.papers} papers).`,
   '',
-  '| Arm | Official passrate | Per-task pass | Pass | Fail | Gate-warning wraps | Blocks | Fragments |',
+  `**Official overall_average_passrate definition:** mean over ${baselinePapers.papers} papers of \`is_paper_correct\`, where \`is_paper_correct\` is that paper's last-subtask correctness (baseline ${baselinePapers.correct}/${baselinePapers.papers}; candidate ${candidatePapers.correct}/${candidatePapers.papers}). It is not a mean of per-task pass rates. The per-task pass counts (44/71 vs 42/71) are the paired statistic used by McNemar.`,
+  '',
+  '| Arm | Official overall_average_passrate | Per-task pass | Pass | Fail | Gate-warning wraps | Blocks | Fragments |',
   '|---|---:|---:|---:|---:|---:|---:|---:|',
   `| baseline-auto | ${baseline.allResults.overall_average_passrate ?? 'n/a'} | ${result.arms.baseline.perTaskPassrate} | ${baselinePass}/${n} | ${n - baselinePass}/${n} | ${baseline.gateWarningWraps}/${baseline.wraps} | ${result.arms.baseline.blocksTotal} | ${result.arms.baseline.fragmentsTotal} |`,
   `| candidate-auto | ${candidate.allResults.overall_average_passrate ?? 'n/a'} | ${result.arms.candidate.perTaskPassrate} | ${candidatePass}/${n} | ${n - candidatePass}/${n} | ${candidate.gateWarningWraps}/${candidate.wraps} | ${result.arms.candidate.blocksTotal} | ${result.arms.candidate.fragmentsTotal} |`,
   '',
   `**Paired task-level delta (candidate − baseline):** ${result.paired.passrateDelta}`,
   '',
-  `**Official paper-macro passrate delta (descriptive, not the paired statistic):** ${result.paired.officialPassrateDelta}`,
+  `**Official overall_average_passrate delta (is_paper_correct means, descriptive):** ${result.paired.officialPassrateDelta}`,
   '',
   `**Discordant tasks:** candidate-only pass ${candidateOnlyPass}; baseline-only pass ${baselineOnlyPass}; both pass ${bothPass}; both fail ${bothFail}.`,
   '',
@@ -249,7 +276,7 @@ const md = [
   '',
   '## Secondary (descriptive)',
   '',
-  `- avg_progress_score: baseline ${result.secondary.baselineAvgProgress}; candidate ${result.secondary.candidateAvgProgress}; delta ${result.secondary.progressDelta}`,
+  `- avg_progress_score (mean per-task progress score): baseline ${result.secondary.baselineAvgProgress}; candidate ${result.secondary.candidateAvgProgress}; delta ${result.secondary.progressDelta}`,
   `- memory_length: baseline ${result.secondary.baselineMemoryLength}; candidate ${result.secondary.candidateMemoryLength}`,
   '',
   '## Limits',

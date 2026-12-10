@@ -4,14 +4,16 @@
 
 **Task set:** existing pre-registered MemoryArena formal_reasoning_phys 71-task full-valid set (71 tasks, 19 papers).
 
-| Arm | Official passrate | Per-task pass | Pass | Fail | Gate-warning wraps | Blocks | Fragments |
+**Official overall_average_passrate definition:** mean over 19 papers of `is_paper_correct`, where `is_paper_correct` is that paper's last-subtask correctness (baseline 11/19; candidate 10/19). It is not a mean of per-task pass rates. The per-task pass counts (44/71 vs 42/71) are the paired statistic used by McNemar.
+
+| Arm | Official overall_average_passrate | Per-task pass | Pass | Fail | Gate-warning wraps | Blocks | Fragments |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | baseline-auto | 0.5789473684210527 | 0.619718 | 44/71 | 27/71 | 0/71 | 75 | 75 |
 | candidate-auto | 0.5263157894736842 | 0.591549 | 42/71 | 29/71 | 7/71 | 70 | 70 |
 
 **Paired task-level delta (candidate − baseline):** -0.028169
 
-**Official paper-macro passrate delta (descriptive, not the paired statistic):** -0.052632
+**Official overall_average_passrate delta (is_paper_correct means, descriptive):** -0.052632
 
 **Discordant tasks:** candidate-only pass 6; baseline-only pass 8; both pass 36; both fail 21.
 
@@ -21,7 +23,7 @@
 
 ## Secondary (descriptive)
 
-- avg_progress_score: baseline 0.6846491228070176; candidate 0.6600877192982456; delta -0.024561
+- avg_progress_score (mean per-task progress score): baseline 0.6846491228070176; candidate 0.6600877192982456; delta -0.024561
 - memory_length: baseline 841; candidate 889
 
 ## Limits

@@ -101,6 +101,9 @@ const provenance = {
   product: freeze.product,
   harness: freeze.harness,
   taskSet: freeze.taskSet,
+  review: freeze.review ?? null,
+  archiveNote: freeze.archiveNote ?? null,
+  underpowered: freeze.underpowered ?? null,
   judge: freeze.judge,
   agent: freeze.agent,
   runtime: freeze.runtime,
@@ -108,6 +111,8 @@ const provenance = {
   analysis: {
     tasks: analysis.taskSet.tasks,
     papers: analysis.taskSet.papers,
+    officialPassrateDefinition: analysis.officialPassrateDefinition ?? null,
+    officialPaperCorrect: analysis.officialPaperCorrect ?? null,
     officialPassrate: { baseline: officialBaseline, candidate: officialCandidate, delta: officialDelta },
     perTaskPassrate: {
       baseline: analysis.arms.baseline.perTaskPassrate,
@@ -140,7 +145,14 @@ const provenance = {
 };
 writeFileSync(join(ROOT, 'provenance.json'), JSON.stringify(provenance, null, 2) + '\n');
 
-const files = walk(ROOT).filter((path) => !path.endsWith('/SHA256SUMS')).sort();
+// P1: the manifest must match a clean git archive. Hash tracked files only;
+// ignored local logs are intentionally excluded (see ARCHIVE-NOTE.md).
+const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
+  .split('\0')
+  .filter(Boolean)
+  .filter((path) => path !== 'SHA256SUMS')
+  .sort();
+const files = tracked.map((path) => join(ROOT, path));
 const lines = files.map((path) => `${sha256File(path)}  ${relative(ROOT, path)}`);
 writeFileSync(join(ROOT, 'SHA256SUMS'), lines.join('\n') + '\n');
 

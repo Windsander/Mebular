@@ -9,14 +9,16 @@ Frozen pre-run `analyze-b4.mjs`: sha256
 `65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e` (commit `d922a477`).
 
 Current `analyze-b4.mjs`: sha256
-`9b68979272e9328be8beabee6eb2adce124aefc396235522156b97ce5c9d4fa6`.
+`e2a4092a5d01b3c720e9a7448e5a158997324509b886cd4a50df9cf96d41a9f9`.
 
 The only changes are presentation:
 
-- add the official **paper-macro** passrate delta as a descriptive field (the pre-registered
-  paired statistic remains the per-task delta and exact McNemar);
+- add the official `overall_average_passrate` delta as a descriptive field and define it
+  precisely as the mean of `is_paper_correct` (last-subtask correctness); the pre-registered
+  paired statistic remains the per-task delta and exact McNemar;
 - correct evidence path names (`subset-eval.json` / `subset-manifest.json`; the current harness
-  does not emit `run-manifest.json`).
+  does not emit `run-manifest.json`);
+- add the review-driven underpowered disclosure and manifest-copy replay note (docs only).
 
 The pass/fail extraction, per-task delta, discordant counts, exact McNemar implementation and
 signal rule (`p < 0.05 && delta != 0`) are byte-for-byte unchanged from the frozen script.
@@ -26,7 +28,7 @@ signal rule (`p < 0.05 && delta != 0`) are byte-for-byte unchanged from the froz
 Frozen pre-run `finalize-b4.mjs`: sha256
 `a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f`.
 
-Current `finalize-b4.mjs`: sha256 `182cc23808909e356d1924a9c188f79c70bea7717ac49a312ac6f8635b781ef1`.
+Current `finalize-b4.mjs`: sha256 `139e8d79d0ad05fa090458cb4f3e777b760173a4cc5a5b121d30f28680d90815`.
 
 The packager was updated to read the actual `subset-eval.json` / `subset-manifest.json` evidence
 shape instead of the absent `run-manifest.json`. It still requires both arms `status=completed`,

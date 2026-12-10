@@ -11,6 +11,8 @@ PYTHON="${MEMORYARENA_PYTHON:-/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw00
 EVIDENCE_ROOT="${EVIDENCE_ROOT:-$W1_ROOT/docs/quality/0.4.0-intervention/evidence/w1b4-memoryarena-2026-12-09}"
 MODEL="${MODEL:-deepseek-flash}"
 BASE_URL="${BASE_URL:-https://api.deepseek.com/v1}"
+MANIFEST="docs/quality/0.3.9-memoryarena/full-valid-manifest.json"
+MANIFEST_SHA256="5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e"
 
 if [ ! -x "$PYTHON" ]; then
   echo "B4 python venv missing: $PYTHON" >&2
@@ -18,6 +20,14 @@ if [ ! -x "$PYTHON" ]; then
 fi
 if [ ! -d "$OFFICIAL_REPO/.git" ]; then
   echo "B4 official MemoryArena repo missing: $OFFICIAL_REPO" >&2
+  exit 2
+fi
+if [ ! -f "$BENCH_ROOT/$MANIFEST" ]; then
+  echo "B4 pinned manifest missing: $BENCH_ROOT/$MANIFEST" >&2
+  exit 2
+fi
+if [ "$(shasum -a 256 "$BENCH_ROOT/$MANIFEST" | awk '{print $1}')" != "$MANIFEST_SHA256" ]; then
+  echo "B4 pinned manifest hash mismatch: $BENCH_ROOT/$MANIFEST" >&2
   exit 2
 fi
 
@@ -34,7 +44,6 @@ fi
 
 LOCK_HASH="$(shasum -a 256 "$W1_ROOT/package-lock.json" | awk '{print $1}')"
 LOADER="$W1_ROOT/docs/quality/0.4.0-intervention/b3-frozen-2026-12-09/harness/w1-core-loader.mjs"
-MANIFEST="docs/quality/0.3.9-memoryarena/full-valid-manifest.json"
 
 LOCAL_RELEASE_JSON="$(python3 - "$W1_ROOT" "$LOCK_HASH" <<'PY'
 import json, sys

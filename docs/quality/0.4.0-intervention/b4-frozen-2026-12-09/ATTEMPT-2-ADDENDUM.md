@@ -29,12 +29,16 @@ retained only for audit.
 
 ## Operational changes (identical on both arms)
 
-1. **Judge transport retry.** `b4-attempt2-transport.patch`
-   sha256 `1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e` adds a
-   transport-only retry loop around the official env judge LLM call in
-   `env/env_systems/formal_reasoning_env/llm_backend.py`: up to 5 attempts, 1/2/4/8 s backoff.
-   It does not change the judge prompt, model, temperature, max tokens, eval.py or scoring. It is
-   applied to the shared official checkout before both arms.
+1. **Judge transport retry.** The transport-only retry loop around the official env judge LLM
+   call in `env/env_systems/formal_reasoning_env/llm_backend.py` is folded into the frozen
+   `bench/memoryarena/official/internal_compat.patch`
+   (sha256 `a85c8d5c339b3655c3919f2a6586c2168633a172d59bb416cdb2bc9517453071`): up to 5
+   attempts, 1/2/4/8 s backoff. It does not change the judge prompt, model, temperature, max
+   tokens, eval.py or scoring. The harness applies this combined transport patch identically to
+   both arms through the existing `ensureCompatPatch` path. The standalone readable diff
+   `b4-attempt2-transport.patch`
+   (sha256 `1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e`) is retained for
+   review; it is not applied separately.
 2. **Production-store attribution.** The harness check
    `production Mebular store was not written by the candidate runtime` now reads the JSONL delta
    after the pre-run snapshot and fails closed only on run-namespace writes (`task:ma-…`,
@@ -43,8 +47,10 @@ retained only for audit.
    as a candidate write. This changes no task execution and no score.
 
 Harness commit for attempt 2:
-`95dd325dc8ea1a2c2bfd4887a9f40b63d7f35371` (base `78809cbc8fc602f829dd5649af7a0d6506b4b1ca`),
-diff sha256 `f13eab4ca660bf63ae59f49be2a52cdf7907148998663ab30ed0dffca8919bdb`.
+`661bd26861bde5c31eee417b926694b237b5b4e0` (base `78809cbc8fc602f829dd5649af7a0d6506b4b1ca`),
+diff sha256 `9b1e4f362d988e68073c50d59201fcd70ebd8e7dc04acae62bd94d9f9bd0bb13`.
+The combined compat patch is applied to the official `6cd9de14…` checkout; the task loop,
+env server and `eval.py` are unchanged.
 
 ## Attempt-2 run
 

@@ -23,7 +23,7 @@
 // - 本模块不 import @mebular/memory-runtime 的业务实现。
 
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { domainOfNamespace, normalizeEntityKey, semanticKindOf } from '@mebular/core';
 import {
@@ -60,6 +60,9 @@ export const CAPABILITY_API_PREFIX = '/internal/memory/v1';
 export const CAPABILITY_API_VERSION = 1;
 export const CAPABILITY_SCHEMA_VERSION = 1;
 
+// 2 MiB：/version 与 /status 已声明 maxBodyBytes；capability 批量写典型请求远小于此，
+// 上限把一次 JSON.parse 的瞬时内存（约 2–6 MiB）与请求排队内存钉死。超过即 413，
+// 不进入 JSON.parse；流式读取阶段就截断，避免先无界收集再校验。
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_QUERY_BYTES = 8 * 1024;
 const MAX_DOMAINS = 16;
@@ -96,6 +99,13 @@ const MAX_JSON_FIELD_BYTES = 16 * 1024;
 const OPEN_VALID_TO = 9999999999999;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const IDEMPOTENCY_MAX_ENTRIES = 5000;
+// 本地过渡账本的硬上限：24h 内最多 5000 条，但单条响应体没有天然上界
+// （批量写/详情等），所以再加总字节预算与单条上限，避免账本把进程内存钉住。
+// 32 MiB 覆盖 5000 条典型几 KiB 的结果仍有余量；512 KiB 远高于常见单条结果，
+// 单个异常大响应不应长期驻留。两者都只影响“是否缓存重放结果”，
+// 不影响 key/409/join/partial/malformed/TTL/LRU 与真实写入。
+const IDEMPOTENCY_MAX_BYTES = 32 * 1024 * 1024;
+const IDEMPOTENCY_MAX_ENTRY_BYTES = 512 * 1024;
 const IDEMPOTENCY_LEDGER_VERSION = 1;
 const IDEMPOTENCY_LEDGER_FILE = 'capability-idempotency.json';
 const IDEMPOTENCY_MAINTENANCE_INTERVAL_MS = 60_000;
@@ -182,6 +192,8 @@ export const CAPABILITY_LIMITS = Object.freeze({
   detailCloudQuotaBytes: DEFAULT_DETAIL_QUOTA_LIMITS.cloudBytes,
   detailThreadQuotaBytes: DEFAULT_DETAIL_QUOTA_LIMITS.threadBytes,
   idempotencyTtlMs: IDEMPOTENCY_TTL_MS,
+  idempotencyMaxBytes: IDEMPOTENCY_MAX_BYTES,
+  idempotencyMaxEntryBytes: IDEMPOTENCY_MAX_ENTRY_BYTES,
 });
 
 class CapabilityError extends Error {
@@ -2040,6 +2052,8 @@ function versionPayload() {
  *   env?: NodeJS.ProcessEnv,
  *   now?: () => number,
  *   ttlMs?: number,
+ *   idempotencyMaxBytes?: number,
+ *   idempotencyMaxEntryBytes?: number,
  *   idempotencyMaintenanceIntervalMs?: number,
  *   setIntervalFn?: typeof setInterval,
  *   clearIntervalFn?: typeof clearInterval,
@@ -2054,10 +2068,26 @@ export function createMemoryCapabilityHandler({
   env = process.env,
   now = () => Date.now(),
   ttlMs,
+  idempotencyMaxBytes = IDEMPOTENCY_MAX_BYTES,
+  idempotencyMaxEntryBytes = IDEMPOTENCY_MAX_ENTRY_BYTES,
   idempotencyMaintenanceIntervalMs = IDEMPOTENCY_MAINTENANCE_INTERVAL_MS,
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
 } = {}) {
+  const ledgerMaxBytes = Number.isFinite(idempotencyMaxBytes) && idempotencyMaxBytes > 0
+    ? Math.floor(idempotencyMaxBytes)
+    : IDEMPOTENCY_MAX_BYTES;
+  // 单条上限不得超过总预算，否则插入后必然立刻淘汰自己，语义不清晰。
+  const ledgerMaxEntryBytes = Math.min(
+    Number.isFinite(idempotencyMaxEntryBytes) && idempotencyMaxEntryBytes > 0
+      ? Math.floor(idempotencyMaxEntryBytes)
+      : IDEMPOTENCY_MAX_ENTRY_BYTES,
+    ledgerMaxBytes,
+  );
+  // 旧文件在加载时先整段 JSON.parse，无法流式淘汰；超过 2× 稳态预算的文件
+  // 按损坏处理（24h 本地过渡数据），避免升级瞬间被历史文件打爆。
+  const ledgerLoadMaxBytes = ledgerMaxBytes * 2;
+  const capabilityBodyMetrics = { rejected: 0 };
   let tokenRecord = null;
   let tokenPromise = null;
   let tokenError = null;
@@ -2286,6 +2316,18 @@ export function createMemoryCapabilityHandler({
     let ledgerLoading = null;
     let ledgerLastPersisted = null;
     let ledgerWriteTail = Promise.resolve();
+    // 只读资源指标：entries/bytes 由账本 Map 派生；evictions 只统计“总字节超预算”
+    // 触发的淘汰；oversize/rejected 统计因尺寸未进入账本的写结果（rejected 含
+    // 加载遗留条目；oversize 是其中单条超限的部分）。TTL/5000 条淘汰语义不变，
+    // 不计入 evictions。
+    const ledgerMetrics = {
+      evictions: 0,
+      oversize: 0,
+      rejected: 0,
+      loadSkipped: null,
+    };
+    let ledgerBytes = 0;
+    let ledgerSizes = new Map();
 
     function sanitizeLedgerValue(value, key = '') {
       if (typeof value === 'string') {
@@ -2322,6 +2364,57 @@ export function createMemoryCapabilityHandler({
       };
     }
 
+    /** 单条按最终持久化形态计字节；数组分隔符不计，5000 条最多引入 ~5KB 偏差。 */
+    function ledgerEntrySize(entry) {
+      return Buffer.byteLength(JSON.stringify(sanitizeLedgerEntry(entry)), 'utf8');
+    }
+
+    function forgetLedgerEntry(key, state) {
+      if (!state.has(key)) return false;
+      const size = ledgerSizes.get(key);
+      if (size !== undefined) {
+        ledgerBytes = Math.max(0, ledgerBytes - size);
+        ledgerSizes.delete(key);
+      }
+      state.delete(key);
+      return true;
+    }
+
+    function rememberLedgerEntry(key, entry, state, size = null) {
+      forgetLedgerEntry(key, state);
+      const bytes = size ?? ledgerEntrySize(entry);
+      state.set(key, entry);
+      ledgerSizes.set(key, bytes);
+      ledgerBytes += bytes;
+      return bytes;
+    }
+
+    function oldestLedgerKey(state) {
+      let oldestKey = null;
+      let oldestAt = Infinity;
+      for (const [key, entry] of state) {
+        const at = typeof entry?.at === 'number' && Number.isFinite(entry.at) ? entry.at : 0;
+        if (at < oldestAt) {
+          oldestAt = at;
+          oldestKey = key;
+        }
+      }
+      return oldestKey;
+    }
+
+    /** 总字节超预算时按最旧 at 淘汰（同 at 按账本顺序）；返回淘汰条数。 */
+    function evictLedgerToBudget(state) {
+      let removed = 0;
+      while (ledgerBytes > ledgerMaxBytes && state.size > 0) {
+        const oldest = oldestLedgerKey(state);
+        if (oldest === null) break;
+        if (!forgetLedgerEntry(oldest, state)) break;
+        removed += 1;
+      }
+      ledgerMetrics.evictions += removed;
+      return removed;
+    }
+
     async function ledgerState() {
       if (ledger) return ledger;
       if (!ledgerFile) {
@@ -2331,19 +2424,42 @@ export function createMemoryCapabilityHandler({
       if (!ledgerLoading) {
         ledgerLoading = (async () => {
           const state = new Map();
+          ledgerBytes = 0;
+          ledgerSizes = new Map();
+          ledgerMetrics.loadSkipped = null;
           try {
-            const raw = JSON.parse(await readFile(ledgerFile, 'utf-8'));
-            if (raw?.version === IDEMPOTENCY_LEDGER_VERSION && Array.isArray(raw.entries)) {
-              ledgerLastPersisted = JSON.stringify({ version: raw.version, entries: raw.entries });
-              const cutoff = now() - IDEMPOTENCY_TTL_MS;
-              for (const entry of raw.entries) {
-                if (!isObject(entry) || typeof entry.key !== 'string' || !isObject(entry.data)) continue;
-                if (typeof entry.at !== 'number' || entry.at <= cutoff) continue;
-                state.set(entry.key, sanitizeLedgerEntry(entry));
+            const info = await stat(ledgerFile);
+            if (info.size > ledgerLoadMaxBytes) {
+              // 旧格式没有字节上限；超大历史文件先整段 parse 才能淘汰，反而会 OOM。
+              // 24h 本地过渡数据按损坏处理，不阻塞 capability 启动。
+              ledgerMetrics.loadSkipped = 'file_over_load_limit';
+            } else {
+              const raw = JSON.parse(await readFile(ledgerFile, 'utf-8'));
+              if (raw?.version === IDEMPOTENCY_LEDGER_VERSION && Array.isArray(raw.entries)) {
+                ledgerLastPersisted = JSON.stringify({ version: raw.version, entries: raw.entries });
+                const cutoff = now() - IDEMPOTENCY_TTL_MS;
+                for (const entry of raw.entries) {
+                  if (!isObject(entry) || typeof entry.key !== 'string' || !isObject(entry.data)) continue;
+                  if (typeof entry.at !== 'number' || entry.at <= cutoff) continue;
+                  const sanitized = sanitizeLedgerEntry(entry);
+                  const size = ledgerEntrySize(sanitized);
+                  if (size > ledgerMaxEntryBytes) {
+                    ledgerMetrics.oversize += 1;
+                    ledgerMetrics.rejected += 1;
+                    continue;
+                  }
+                  // 统一入口记账，兼容历史文件里的重复 key。
+                  rememberLedgerEntry(entry.key, sanitized, state, size);
+                }
+                // 升级后首次加载也要把历史文件收进总预算（按最旧 at）。
+                evictLedgerToBudget(state);
               }
             }
           } catch {
             // 账本损坏/不存在：按空处理；clientItemId 与内容 hash 仍可防重。
+            state.clear();
+            ledgerSizes = new Map();
+            ledgerBytes = 0;
           }
           ledger = state;
           return state;
@@ -2358,13 +2474,15 @@ export function createMemoryCapabilityHandler({
       if (!ledgerFile || !ledgerDir) return 0;
       const cutoff = now() - IDEMPOTENCY_TTL_MS;
       for (const [key, entry] of state) {
-        if (typeof entry.at !== 'number' || entry.at <= cutoff) state.delete(key);
+        if (typeof entry.at !== 'number' || entry.at <= cutoff) forgetLedgerEntry(key, state);
       }
       while (state.size > IDEMPOTENCY_MAX_ENTRIES) {
         const oldest = state.keys().next().value;
         if (oldest === undefined) break;
-        state.delete(oldest);
+        forgetLedgerEntry(oldest, state);
       }
+      // 兜底：历史状态或并发插入后仍保证总字节预算。
+      evictLedgerToBudget(state);
       const payload = {
         version: IDEMPOTENCY_LEDGER_VERSION,
         entries: [...state.values()].map(sanitizeLedgerEntry),
@@ -2396,6 +2514,25 @@ export function createMemoryCapabilityHandler({
       );
       ledgerWriteTail = run.then(() => undefined, () => undefined);
       return run;
+    }
+
+    /** 只读快照：/status 与测试用；不触发写盘、不改变任何缓存语义。 */
+    async function ledgerSnapshot() {
+      try {
+        await ledgerState();
+      } catch {
+        // ledgerState 自身已兜底；这里只保证 status 不因账本 I/O 失败。
+      }
+      return {
+        entries: ledger?.size ?? 0,
+        bytes: ledgerBytes,
+        maxBytes: ledgerMaxBytes,
+        maxEntryBytes: ledgerMaxEntryBytes,
+        evictions: ledgerMetrics.evictions,
+        oversize: ledgerMetrics.oversize,
+        rejected: ledgerMetrics.rejected,
+        ...(ledgerMetrics.loadSkipped ? { loadSkipped: ledgerMetrics.loadSkipped } : {}),
+      };
     }
 
     function runIdempotencyMaintenance() {
@@ -2505,7 +2642,7 @@ export function createMemoryCapabilityHandler({
     }
 
 
-  const handle = async function handleMemoryCapabilityRequest({ req, res, url, body }) {
+  const handle = async function handleMemoryCapabilityRequest({ req, res, url, body, bodyError = null }) {
     const path = url?.pathname ?? '';
     if (!isMemoryCapabilityPath(path)) return false;
 
@@ -2662,7 +2799,7 @@ export function createMemoryCapabilityHandler({
         const state = await ledgerState();
         let existing = state.get(composite);
         if (existing && (typeof existing.at !== 'number' || existing.at <= now() - IDEMPOTENCY_TTL_MS)) {
-          state.delete(composite);
+          forgetLedgerEntry(composite, state);
           existing = null;
         }
         if (existing) {
@@ -2721,18 +2858,37 @@ export function createMemoryCapabilityHandler({
           warnings: jsonClone(result.warnings ?? []),
           degraded: result.degraded === true,
         };
+        const sanitizedEntry = sanitizeLedgerEntry(entry);
+        const entryBytes = ledgerEntrySize(sanitizedEntry);
+        if (entryBytes > ledgerMaxEntryBytes) {
+          // 单条超限不缓存：不把异常的单个响应长期钉在内存里；写入本身已成功，
+          // 重试仍由 clientItemId/contentHash 防重。warning 让调用方可见。
+          ledgerMetrics.oversize += 1;
+          ledgerMetrics.rejected += 1;
+          result.warnings = [
+            ...(result.warnings ?? []),
+            {
+              code: 'idempotency_entry_oversize',
+              message: `幂等结果超过单条上限 ${ledgerMaxEntryBytes} 字节，未缓存；重试会重新执行`,
+              bytes: entryBytes,
+              maxEntryBytes: ledgerMaxEntryBytes,
+            },
+          ];
+          return result;
+        }
         // LRU：同键刷新到队尾。
-        state.delete(composite);
-        state.set(composite, sanitizeLedgerEntry(entry));
+        rememberLedgerEntry(composite, sanitizedEntry, state, entryBytes);
         const cutoff = now() - IDEMPOTENCY_TTL_MS;
         for (const [entryKey, value] of state) {
-          if (typeof value.at !== 'number' || value.at <= cutoff) state.delete(entryKey);
+          if (typeof value.at !== 'number' || value.at <= cutoff) forgetLedgerEntry(entryKey, state);
         }
         while (state.size > IDEMPOTENCY_MAX_ENTRIES) {
           const oldest = state.keys().next().value;
           if (oldest === undefined) break;
-          state.delete(oldest);
+          forgetLedgerEntry(oldest, state);
         }
+        // 新增总字节预算：超预算按最旧 at 淘汰（与上面 5000 条 LRU 并存）。
+        evictLedgerToBudget(state);
         try {
           await saveLedger(state);
         } catch {
@@ -5253,9 +5409,16 @@ export function createMemoryCapabilityHandler({
         throw new CapabilityError(401, 'capability_token_invalid', '缺少或无效的 capability token');
       }
 
-      // 5) body 上限（contract §9.1）。
-      if (body && body.length > MAX_BODY_BYTES) {
-        throw new CapabilityError(413, 'payload_too_large', `请求体超过 ${MAX_BODY_BYTES} 字节`);
+      // 5) body 上限（contract §9.1）。serve 的流式读取在超限时提前拒绝并传入
+      // bodyError；这里保留二次校验，兼容直接调用 handler 的嵌入方/测试。
+      if (bodyError && bodyError.code !== 'payload_too_large') {
+        throw new CapabilityError(400, 'invalid_request', '请求体读取失败');
+      }
+      if ((body && body.length > MAX_BODY_BYTES) || bodyError?.code === 'payload_too_large') {
+        capabilityBodyMetrics.rejected += 1;
+        throw new CapabilityError(413, 'payload_too_large', `请求体超过 ${MAX_BODY_BYTES} 字节`, {
+          maxBodyBytes: MAX_BODY_BYTES,
+        });
       }
 
       const relative = path.slice(CAPABILITY_API_PREFIX.length) || '/';
@@ -5319,6 +5482,7 @@ export function createMemoryCapabilityHandler({
         const stats = await statsFor(currentService);
         const syncStatus = await syncStatusFor(currentService);
         const identity = identitySnapshot();
+        const ledger = await ledgerSnapshot();
         const data = {
           initialized: Boolean(currentService)
             && (typeof app()?.isInitialized === 'function' ? app().isInitialized() : Boolean(app())),
@@ -5337,6 +5501,11 @@ export function createMemoryCapabilityHandler({
             lastSuccessAt: idempotencyMaintenanceStatus.lastSuccessAt,
             lastError: idempotencyMaintenanceStatus.lastError,
             lastResult: idempotencyMaintenanceStatus.lastResult,
+            ledger,
+            body: {
+              maxBytes: MAX_BODY_BYTES,
+              rejected: capabilityBodyMetrics.rejected,
+            },
           },
           domains: includeCounts
             ? stats.domains.map((entry) => ({
@@ -5355,6 +5524,8 @@ export function createMemoryCapabilityHandler({
             maxBodyBytes: CAPABILITY_LIMITS.maxBodyBytes,
             maxBatchItems: CAPABILITY_LIMITS.maxBatchItems,
             maxLimit: CAPABILITY_LIMITS.maxLimit,
+            idempotencyMaxBytes: CAPABILITY_LIMITS.idempotencyMaxBytes,
+            idempotencyMaxEntryBytes: CAPABILITY_LIMITS.idempotencyMaxEntryBytes,
             maxDetailTextBytes: CAPABILITY_LIMITS.maxDetailTextBytes,
             maxDetailBatchItems: CAPABILITY_LIMITS.maxDetailBatchItems,
             maxDetailGetBytes: CAPABILITY_LIMITS.maxDetailGetBytes,

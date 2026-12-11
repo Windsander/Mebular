@@ -21,6 +21,7 @@ import { configPath } from './config.mjs';
 import { createServiceFacade } from './service-facade.mjs';
 import { createDetailMaintenance } from './detail-maintenance.mjs';
 import {
+  CAPABILITY_LIMITS,
   createMemoryCapabilityHandler,
   isMemoryCapabilityPath,
   isMemoryRuntimeEnabled,
@@ -848,12 +849,69 @@ async function persistSubscriptionNamespaces(home, next) {
   await rename(tmp, cfgFile);
 }
 
-function readBody(req) {
+function payloadTooLargeError(maxBytes, observedBytes) {
+  const error = new Error(`请求体超过 ${maxBytes} 字节`);
+  error.code = 'payload_too_large';
+  error.status = 413;
+  error.maxBodyBytes = maxBytes;
+  error.observedBytes = observedBytes;
+  return error;
+}
+
+/**
+ * 流式读取请求体；可选 maxBytes 在累计超限时立即停止收集并 resume 丢弃余量，
+ * 不再无界 Buffer.concat。超限错误 code=payload_too_large，由调用方转 413。
+ * 非 capability 路由仍传默认 Infinity，保持既有行为不变。
+ */
+function readBody(req, { maxBytes = Infinity } = {}) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const declared = Number(req.headers?.['content-length']);
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    let total = 0;
+
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+    };
+    const rejectOnce = (error) => {
+      if (settled) return;
+      settled = true;
+      // 保留 error 监听（onError 在 settled 后 no-op），避免超限后 socket
+      // 迟到的 error 成为未捕获异常；resume 丢弃剩余请求体。
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.resume();
+      reject(error);
+    };
+    const onData = (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        rejectOnce(payloadTooLargeError(maxBytes, total));
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks));
+    };
+    const onError = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    req.on('error', onError);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      rejectOnce(payloadTooLargeError(maxBytes, declared));
+      return;
+    }
+    req.on('data', onData);
+    req.on('end', onEnd);
   });
 }
 
@@ -4693,7 +4751,20 @@ export async function startHttpServer({
     try {
       const url = new URL(req.url, origin);
       const path = url.pathname;
-      const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : Buffer.alloc(0);
+      const capabilityRequest = isMemoryCapabilityPath(path);
+      let body = Buffer.alloc(0);
+      let bodyError = null;
+      if (req.method === 'POST' || req.method === 'PUT') {
+        try {
+          body = await readBody(req, {
+            // 只收紧 capability 内部面；其他路由维持原有不限长行为（不在本 MR 范围）。
+            maxBytes: capabilityRequest ? CAPABILITY_LIMITS.maxBodyBytes : Infinity,
+          });
+        } catch (error) {
+          if (!capabilityRequest || error?.code !== 'payload_too_large') throw error;
+          bodyError = error;
+        }
+      }
 
       if (path === '/healthz' && req.method === 'GET') {
         return sendJson(res, 200, {
@@ -4716,7 +4787,7 @@ export async function startHttpServer({
       // 0.3 Memory Capability API（内部）：loopback + capability token，独立于 /mcp 鉴权。
       // 轻量模式（memoryRuntime.enabled=false）返回 404 capability_disabled，不创建 token/目录。
       if (isMemoryCapabilityPath(path)) {
-        return memoryCapability({ req, res, url, body });
+        return memoryCapability({ req, res, url, body, bodyError });
       }
       if (auth === 'oauth') {
         if (path === '/.well-known/oauth-protected-resource' && req.method === 'GET') {

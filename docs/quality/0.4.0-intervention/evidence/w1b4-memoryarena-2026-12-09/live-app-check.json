@@ -1,0 +1,22 @@
+{
+  "at": "2026-12-10T11:40:00Z",
+  "ports": {
+    "mcp": {
+      "port": 7331,
+      "pid": 9158,
+      "listening": true
+    },
+    "memoryRuntime": {
+      "port": 7341,
+      "pid": 9161,
+      "listening": true
+    }
+  },
+  "runtimeVersion": "0.3.7",
+  "state": "ready",
+  "productionStore": {
+    "size": 440341,
+    "mtimeMs": 1796823677876
+  },
+  "note": "Live 0.3.7 Mebular app remains on 7331/7341; B4 used separate temp homes and dynamic ports. Production store unchanged during attempt-2 arms."
+}

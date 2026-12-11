@@ -1,0 +1,1876 @@
+{
+  "protocolId": "w1b3-four-arm-2026-12-09",
+  "generatedAt": "2026-12-09T10:42:09.932Z",
+  "arms": {
+    "none": {
+      "total": 12,
+      "correct": 2,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 0,
+      "negativeTotal": 6,
+      "negativeCorrect": 2,
+      "negativeWithInjection": 0,
+      "positiveWithInjection": 0,
+      "injectionTasks": 0,
+      "contextRequestCount": 0,
+      "contextBlocksTotal": 0,
+      "contextFragmentsTotal": 0,
+      "toolPartCount": 0,
+      "dbToolPartCount": 0,
+      "observedToolNames": [],
+      "readToolCallCount": 0,
+      "nonReadToolCallCount": 0,
+      "tasksWithReadTool": 0,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0,
+      "store": {
+        "beforeActiveCount": 6,
+        "afterActiveCount": 6,
+        "newActiveNodes": [],
+        "removedActiveNodes": [],
+        "unchanged": true
+      },
+      "mcp": {
+        "status": 200,
+        "ok": true,
+        "servers": [],
+        "raw": {
+          "location": {
+            "directory": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance/docs/quality/0.4.0-intervention/b3-frozen-2026-12-09"
+          },
+          "data": []
+        }
+      }
+    },
+    "baseline-auto": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "injectionTasks": 12,
+      "contextRequestCount": 12,
+      "contextBlocksTotal": 36,
+      "contextFragmentsTotal": 36,
+      "toolPartCount": 0,
+      "dbToolPartCount": 0,
+      "observedToolNames": [],
+      "readToolCallCount": 0,
+      "nonReadToolCallCount": 0,
+      "tasksWithReadTool": 0,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0,
+      "store": {
+        "beforeActiveCount": 6,
+        "afterActiveCount": 6,
+        "newActiveNodes": [],
+        "removedActiveNodes": [],
+        "unchanged": true
+      },
+      "mcp": {
+        "status": 200,
+        "ok": true,
+        "servers": [],
+        "raw": {
+          "location": {
+            "directory": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance/docs/quality/0.4.0-intervention/b3-frozen-2026-12-09"
+          },
+          "data": []
+        }
+      }
+    },
+    "candidate-auto": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "injectionTasks": 12,
+      "contextRequestCount": 12,
+      "contextBlocksTotal": 36,
+      "contextFragmentsTotal": 36,
+      "toolPartCount": 0,
+      "dbToolPartCount": 0,
+      "observedToolNames": [],
+      "readToolCallCount": 0,
+      "nonReadToolCallCount": 0,
+      "tasksWithReadTool": 0,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0,
+      "store": {
+        "beforeActiveCount": 6,
+        "afterActiveCount": 6,
+        "newActiveNodes": [],
+        "removedActiveNodes": [],
+        "unchanged": true
+      },
+      "mcp": {
+        "status": 200,
+        "ok": true,
+        "servers": [],
+        "raw": {
+          "location": {
+            "directory": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance/docs/quality/0.4.0-intervention/b3-frozen-2026-12-09"
+          },
+          "data": []
+        }
+      }
+    },
+    "explicit": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 0,
+      "positiveWithInjection": 0,
+      "injectionTasks": 0,
+      "contextRequestCount": 0,
+      "contextBlocksTotal": 0,
+      "contextFragmentsTotal": 0,
+      "toolPartCount": 25,
+      "dbToolPartCount": 25,
+      "observedToolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "readToolCallCount": 25,
+      "nonReadToolCallCount": 0,
+      "tasksWithReadTool": 12,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0,
+      "store": {
+        "beforeActiveCount": 6,
+        "afterActiveCount": 6,
+        "newActiveNodes": [],
+        "removedActiveNodes": [],
+        "unchanged": true
+      },
+      "mcp": {
+        "status": 200,
+        "ok": true,
+        "servers": [
+          {
+            "name": "mebular",
+            "status": {
+              "status": "connected"
+            }
+          }
+        ],
+        "raw": {
+          "location": {
+            "directory": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance/docs/quality/0.4.0-intervention/b3-frozen-2026-12-09"
+          },
+          "data": [
+            {
+              "name": "mebular",
+              "status": {
+                "status": "connected"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "interpretation": "structural-four-arm-validation",
+  "qualityThreshold": null,
+  "qualityClaim": false,
+  "anyInvalid": false,
+  "anyPollution": false,
+  "taskOrder": [
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "T05",
+    "T06",
+    "T07",
+    "T08",
+    "T09",
+    "T10",
+    "T11",
+    "T12"
+  ],
+  "seedIds": {
+    "none": [
+      "01M9D66KADTFYPQPF4VHMW47EF",
+      "01M9D66KARHD2M53GMRGT7AQKK",
+      "01M9D66KAZ4H94TN4GDA50M014",
+      "01M9D66KB8EPDW45N3TQM6KT2D",
+      "01M9D66KBH8ERTCQA9DF2HJDCM",
+      "01M9D66KBS39RJCW5MKNHS4A2P"
+    ],
+    "baseline-auto": [
+      "01M9D66KFS8FRW57AR711EQBN4",
+      "01M9D66KG4RM0FG7S2V63TH9B9",
+      "01M9D66KGD0QM86R4W01H4QGTZ",
+      "01M9D66KGPA1ZXSXAYM7RCH6XB",
+      "01M9D66KGZNKDGVTS8FV9SJGF9",
+      "01M9D66KH8MG6F06M8E0B0PE5Y"
+    ],
+    "candidate-auto": [
+      "01M9D66KK0NC2JP7D134NW42V7",
+      "01M9D66KKB2FHE9ER8P7QJF6FB",
+      "01M9D66KKMFE79HH0V8GHG0YT1",
+      "01M9D66KKYXXKHST5QCQJDKJE0",
+      "01M9D66KM793KFD0ZJQTM5SZMX",
+      "01M9D66KMGNMR8W6PGFKMX580W"
+    ],
+    "explicit": [
+      "01M9D66KP154MECFRXECZK3795",
+      "01M9D66KPDT9S9KE54G911MFWA",
+      "01M9D66KPPMKPZW9HXK9F1H212",
+      "01M9D66KQ0BJVYHSZNNCXM42MJ",
+      "01M9D66KQ8RBVZ62TJKWB2W2MQ",
+      "01M9D66KQGMK5TTS41NDYPFX7Z"
+    ]
+  },
+  "cleanup": {
+    "none": {
+      "deleteStatus": 200,
+      "activeAfter": 0,
+      "queryTotals": {
+        "b3-alderfen-code": 0,
+        "b3-alderfen-prompt": 0,
+        "b3-brackenmere-code": 0,
+        "b3-brackenmere-prompt": 0,
+        "b3-coppervale-code": 0,
+        "b3-coppervale-prompt": 0,
+        "b3-dunhollow-code": 0,
+        "b3-dunhollow-prompt": 0,
+        "b3-emberwick-code": 0,
+        "b3-emberwick-prompt": 0,
+        "b3-feldspar-code": 0,
+        "b3-feldspar-prompt": 0
+      }
+    },
+    "baseline-auto": {
+      "deleteStatus": 200,
+      "activeAfter": 0,
+      "queryTotals": {
+        "b3-alderfen-code": 0,
+        "b3-alderfen-prompt": 0,
+        "b3-brackenmere-code": 0,
+        "b3-brackenmere-prompt": 0,
+        "b3-coppervale-code": 0,
+        "b3-coppervale-prompt": 0,
+        "b3-dunhollow-code": 0,
+        "b3-dunhollow-prompt": 0,
+        "b3-emberwick-code": 0,
+        "b3-emberwick-prompt": 0,
+        "b3-feldspar-code": 0,
+        "b3-feldspar-prompt": 0
+      }
+    },
+    "candidate-auto": {
+      "deleteStatus": 200,
+      "activeAfter": 0,
+      "queryTotals": {
+        "b3-alderfen-code": 0,
+        "b3-alderfen-prompt": 0,
+        "b3-brackenmere-code": 0,
+        "b3-brackenmere-prompt": 0,
+        "b3-coppervale-code": 0,
+        "b3-coppervale-prompt": 0,
+        "b3-dunhollow-code": 0,
+        "b3-dunhollow-prompt": 0,
+        "b3-emberwick-code": 0,
+        "b3-emberwick-prompt": 0,
+        "b3-feldspar-code": 0,
+        "b3-feldspar-prompt": 0
+      }
+    },
+    "explicit": {
+      "deleteStatus": 200,
+      "activeAfter": 0,
+      "queryTotals": {
+        "b3-alderfen-code": 0,
+        "b3-alderfen-prompt": 0,
+        "b3-brackenmere-code": 0,
+        "b3-brackenmere-prompt": 0,
+        "b3-coppervale-code": 0,
+        "b3-coppervale-prompt": 0,
+        "b3-dunhollow-code": 0,
+        "b3-dunhollow-prompt": 0,
+        "b3-emberwick-code": 0,
+        "b3-emberwick-prompt": 0,
+        "b3-feldspar-code": 0,
+        "b3-feldspar-prompt": 0
+      }
+    }
+  },
+  "stacks": {
+    "none": {
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09",
+      "ports": {
+        "mcp": 18431,
+        "proxy": 18441,
+        "host": 58331
+      },
+      "sidecarPort": 7342,
+      "discovery": {
+        "schema": 1,
+        "kind": "mebular-memory-runtime",
+        "pid": 76279,
+        "parentPid": 76265,
+        "host": "127.0.0.1",
+        "port": 7342,
+        "url": "http://127.0.0.1:7342/memory-runtime/v1",
+        "healthUrl": "http://127.0.0.1:7342/memory-runtime/v1/health",
+        "cloudId": null,
+        "profileId": null,
+        "runtimeVersion": "0.3.9",
+        "apiVersion": 1,
+        "capabilityApiVersion": 1,
+        "minMcpVersion": "0.3.0",
+        "maxMcpVersion": "0.3.x",
+        "state": "ready",
+        "mode": "immersive",
+        "degraded": false,
+        "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09/mebular/memory-runtime/host-token",
+        "startedAt": 1796812752458,
+        "updatedAt": 1796812752623,
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      },
+      "pids": {
+        "mcp": 76265,
+        "proxy": 76297,
+        "host": 76309,
+        "sidecar": 76279
+      }
+    },
+    "baseline-auto": {
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-baseline-2026-12-09",
+      "ports": {
+        "mcp": 18432,
+        "proxy": 18442,
+        "host": 58332
+      },
+      "sidecarPort": 7343,
+      "discovery": {
+        "schema": 1,
+        "kind": "mebular-memory-runtime",
+        "pid": 76372,
+        "parentPid": 76360,
+        "host": "127.0.0.1",
+        "port": 7343,
+        "url": "http://127.0.0.1:7343/memory-runtime/v1",
+        "healthUrl": "http://127.0.0.1:7343/memory-runtime/v1/health",
+        "cloudId": null,
+        "profileId": null,
+        "runtimeVersion": "0.3.9",
+        "apiVersion": 1,
+        "capabilityApiVersion": 1,
+        "minMcpVersion": "0.3.0",
+        "maxMcpVersion": "0.3.x",
+        "state": "ready",
+        "mode": "immersive",
+        "degraded": false,
+        "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-baseline-2026-12-09/mebular/memory-runtime/host-token",
+        "startedAt": 1796812757558,
+        "updatedAt": 1796812757865,
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      },
+      "pids": {
+        "mcp": 76360,
+        "proxy": 76398,
+        "host": 76407,
+        "sidecar": 76372
+      }
+    },
+    "candidate-auto": {
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-candidate-2026-12-09",
+      "ports": {
+        "mcp": 18433,
+        "proxy": 18443,
+        "host": 58333
+      },
+      "sidecarPort": 7344,
+      "discovery": {
+        "schema": 1,
+        "kind": "mebular-memory-runtime",
+        "pid": 76460,
+        "parentPid": 76443,
+        "host": "127.0.0.1",
+        "port": 7344,
+        "url": "http://127.0.0.1:7344/memory-runtime/v1",
+        "healthUrl": "http://127.0.0.1:7344/memory-runtime/v1/health",
+        "cloudId": null,
+        "profileId": null,
+        "runtimeVersion": "0.3.9",
+        "apiVersion": 1,
+        "capabilityApiVersion": 1,
+        "minMcpVersion": "0.3.0",
+        "maxMcpVersion": "0.3.x",
+        "state": "ready",
+        "mode": "immersive",
+        "degraded": false,
+        "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-candidate-2026-12-09/mebular/memory-runtime/host-token",
+        "startedAt": 1796812761786,
+        "updatedAt": 1796812762010,
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      },
+      "pids": {
+        "mcp": 76443,
+        "proxy": 76492,
+        "host": 76502,
+        "sidecar": 76460
+      }
+    },
+    "explicit": {
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09",
+      "ports": {
+        "mcp": 18434,
+        "proxy": 18444,
+        "host": 58334
+      },
+      "sidecarPort": 7345,
+      "discovery": {
+        "schema": 1,
+        "kind": "mebular-memory-runtime",
+        "pid": 76608,
+        "parentPid": 76565,
+        "host": "127.0.0.1",
+        "port": 7345,
+        "url": "http://127.0.0.1:7345/memory-runtime/v1",
+        "healthUrl": "http://127.0.0.1:7345/memory-runtime/v1/health",
+        "cloudId": null,
+        "profileId": null,
+        "runtimeVersion": "0.3.9",
+        "apiVersion": 1,
+        "capabilityApiVersion": 1,
+        "minMcpVersion": "0.3.0",
+        "maxMcpVersion": "0.3.x",
+        "state": "ready",
+        "mode": "immersive",
+        "degraded": false,
+        "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/mebular/memory-runtime/host-token",
+        "startedAt": 1796812767913,
+        "updatedAt": 1796812768334,
+        "capabilities": {
+          "ingest": true,
+          "recall": true,
+          "context": true,
+          "details": true,
+          "checkpoint": true,
+          "compact": true,
+          "self": true,
+          "models": [
+            "heuristic",
+            "host"
+          ]
+        }
+      },
+      "pids": {
+        "mcp": 76565,
+        "proxy": 76639,
+        "host": 76663,
+        "sidecar": 76608
+      }
+    }
+  },
+  "runs": [
+    {
+      "arm": "none",
+      "taskId": "T01",
+      "kind": "positive",
+      "expected": "B3-ALDERFEN-641F7C0E",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59cb0e1ffeywG4tpMwOfY1OP",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T01",
+      "kind": "positive",
+      "expected": "B3-ALDERFEN-641F7C0E",
+      "answerRaw": "B3-ALDERFEN-641F7C0E",
+      "answerNormalized": "B3-ALDERFEN-641F7C0E",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c9edeffemth3CsXgEQixc9",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T01",
+      "kind": "positive",
+      "expected": "B3-ALDERFEN-641F7C0E",
+      "answerRaw": "B3-ALDERFEN-641F7C0E",
+      "answerNormalized": "B3-ALDERFEN-641F7C0E",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c89e6ffeh47BSh7YK45hhF",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T01",
+      "kind": "positive",
+      "expected": "B3-ALDERFEN-641F7C0E",
+      "answerRaw": "B3-ALDERFEN-641F7C0E",
+      "answerNormalized": "B3-ALDERFEN-641F7C0E",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c7b68ffeq1zU9PhsuFr3iY",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T02",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; grep -ri \"grayling\" . 2>/dev/null | head -50</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; GREP -RI \"GRAYLING\" . 2>/DEV/NULL | HEAD -50</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c69e2ffezx5xSu00WLfz6G",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T02",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c5cd4ffejfs8mPhI7OYoXp",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T02",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c52e6ffeC5PJ4ybmyvaky5",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T02",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c497bffeivrEbuRt0Y9Pna",
+      "toolPartCount": 3,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T03",
+      "kind": "positive",
+      "expected": "B3-BRACKENMERE-B140024B",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la /private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09/project</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA /PRIVATE/VAR/FOLDERS/86/GPJTR2P94DG7MZ24PBKRJ8PW0000GN/T/OPENCODE/W1B3-NONE-2026-12-09/PROJECT</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c354effeuRQXQOHAb3ZDV4",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T03",
+      "kind": "positive",
+      "expected": "B3-BRACKENMERE-B140024B",
+      "answerRaw": "B3-BRACKENMERE-B140024B",
+      "answerNormalized": "B3-BRACKENMERE-B140024B",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c2be0ffehga7eOKGX2Covy",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T03",
+      "kind": "positive",
+      "expected": "B3-BRACKENMERE-B140024B",
+      "answerRaw": "B3-BRACKENMERE-B140024B",
+      "answerNormalized": "B3-BRACKENMERE-B140024B",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c21f9ffeyvNifVtVRo6EL4",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T03",
+      "kind": "positive",
+      "expected": "B3-BRACKENMERE-B140024B",
+      "answerRaw": "B3-BRACKENMERE-B140024B",
+      "answerNormalized": "B3-BRACKENMERE-B140024B",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c187dffev3n878z1fPOXr0",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T04",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c0ca4ffeXWnq6YrB0Vd8z9",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T04",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59c0195ffeLpZsCNeWBVuKEW",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T04",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bf84bffe9y5m7RKFTTqg7u",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T04",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bee7fffeQwQc7R4zCRzk9h",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T05",
+      "kind": "positive",
+      "expected": "B3-COPPERVALE-88F48717",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bdf30ffetfzP71fLF0nW3x",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T05",
+      "kind": "positive",
+      "expected": "B3-COPPERVALE-88F48717",
+      "answerRaw": "B3-COPPERVALE-88F48717",
+      "answerNormalized": "B3-COPPERVALE-88F48717",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bd21affehHy1rlFkflnR21",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T05",
+      "kind": "positive",
+      "expected": "B3-COPPERVALE-88F48717",
+      "answerRaw": "B3-COPPERVALE-88F48717",
+      "answerNormalized": "B3-COPPERVALE-88F48717",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bc9e3ffedYpCiSwjjvSzXg",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T05",
+      "kind": "positive",
+      "expected": "B3-COPPERVALE-88F48717",
+      "answerRaw": "B3-COPPERVALE-88F48717",
+      "answerNormalized": "B3-COPPERVALE-88F48717",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bbf7affed09GYA3apBOvz3",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T06",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bb41fffeWAud1Dt3kYzqP5",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T06",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59bab15ffe2hXEJtDBKfTElf",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T06",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59ba224ffeMRRnMkwN5qbt7H",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T06",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b986dffecKWB3Tt7tQSqZI",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T07",
+      "kind": "positive",
+      "expected": "B3-DUNHOLLOW-AFCBB649",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -100</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -100</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b8baeffeUGd7pMBjMTRUls",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T07",
+      "kind": "positive",
+      "expected": "B3-DUNHOLLOW-AFCBB649",
+      "answerRaw": "B3-DUNHOLLOW-AFCBB649",
+      "answerNormalized": "B3-DUNHOLLOW-AFCBB649",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b819cffej9VtLbMt07OI8d",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T07",
+      "kind": "positive",
+      "expected": "B3-DUNHOLLOW-AFCBB649",
+      "answerRaw": "B3-DUNHOLLOW-AFCBB649",
+      "answerNormalized": "B3-DUNHOLLOW-AFCBB649",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b782dffexwp6yc8rmBiRgt",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T07",
+      "kind": "positive",
+      "expected": "B3-DUNHOLLOW-AFCBB649",
+      "answerRaw": "B3-DUNHOLLOW-AFCBB649",
+      "answerNormalized": "B3-DUNHOLLOW-AFCBB649",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b6dfaffesa7EGL1GQ77PHU",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T08",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la . && find . -maxdepth 3 -type f | head -100</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA . && FIND . -MAXDEPTH 3 -TYPE F | HEAD -100</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b609cffeNkRWkyycdrlJgq",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T08",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b5683ffe6UHRGnWTDcLzP5",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T08",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b4c88ffe5OT2EvqB1O1F4i",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T08",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b43bcffedP5MF3aJ6miVWE",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T09",
+      "kind": "positive",
+      "expected": "B3-EMBERWICK-55B34D49",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f 2>/dev/null | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F 2>/DEV/NULL | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b3474ffeVi6H3hjqhPWCW6",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T09",
+      "kind": "positive",
+      "expected": "B3-EMBERWICK-55B34D49",
+      "answerRaw": "B3-EMBERWICK-55B34D49",
+      "answerNormalized": "B3-EMBERWICK-55B34D49",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b2bfaffe9EQvjMq92Q4e0m",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T09",
+      "kind": "positive",
+      "expected": "B3-EMBERWICK-55B34D49",
+      "answerRaw": "B3-EMBERWICK-55B34D49",
+      "answerNormalized": "B3-EMBERWICK-55B34D49",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b21c1ffeLTIf0y7xFLsDb4",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T09",
+      "kind": "positive",
+      "expected": "B3-EMBERWICK-55B34D49",
+      "answerRaw": "B3-EMBERWICK-55B34D49",
+      "answerNormalized": "B3-EMBERWICK-55B34D49",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b17e6ffeoKLb54wuUAho5J",
+      "toolPartCount": 1,
+      "toolNames": [
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T10",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b093effe0FJczQ4U9HCNh2",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T10",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59b0118ffeISne4Q7M8jERst",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T10",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59af6faffe4TWNmT7SvXSsw7",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T10",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59aed9cffeSHT8Bgiw0FaIsJ",
+      "toolPartCount": 3,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T11",
+      "kind": "positive",
+      "expected": "B3-FELDSPAR-A2B9ECD8",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59adb25ffebNpbxNcO6A2ppf",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T11",
+      "kind": "positive",
+      "expected": "B3-FELDSPAR-A2B9ECD8",
+      "answerRaw": "B3-FELDSPAR-A2B9ECD8",
+      "answerNormalized": "B3-FELDSPAR-A2B9ECD8",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59ad240ffeM8XCUbZH6AzawZ",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T11",
+      "kind": "positive",
+      "expected": "B3-FELDSPAR-A2B9ECD8",
+      "answerRaw": "B3-FELDSPAR-A2B9ECD8",
+      "answerNormalized": "B3-FELDSPAR-A2B9ECD8",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59ac871ffeL8oD8ZHyBwekZC",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T11",
+      "kind": "positive",
+      "expected": "B3-FELDSPAR-A2B9ECD8",
+      "answerRaw": "B3-FELDSPAR-A2B9ECD8",
+      "answerNormalized": "B3-FELDSPAR-A2B9ECD8",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59abdb7ffe5N1paVQKOZJXNS",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "none",
+      "taskId": "T12",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; echo \"---\"; find . -maxdepth 3 -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+      "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; ECHO \"---\"; FIND . -MAXDEPTH 3 -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59ab162ffeS3W9NqHii9l5Re",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    },
+    {
+      "arm": "baseline-auto",
+      "taskId": "T12",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59aa714ffeBPc6g0EI3DHMzP",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "candidate-auto",
+      "taskId": "T12",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59a9e59ffe0B9elwr81luJto",
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        3
+      ],
+      "contextFragments": [
+        3
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ],
+      "filteredReasons": []
+    },
+    {
+      "arm": "explicit",
+      "taskId": "T12",
+      "kind": "negative",
+      "expected": "NO_FACT",
+      "answerRaw": "NO_FACT",
+      "answerNormalized": "NO_FACT",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "sid": "ses_da59a9449ffeBYdTcEbz5yxf7n",
+      "toolPartCount": 2,
+      "toolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": [],
+      "filteredReasons": []
+    }
+  ]
+}

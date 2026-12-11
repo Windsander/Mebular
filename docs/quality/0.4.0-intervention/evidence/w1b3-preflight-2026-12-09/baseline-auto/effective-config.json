@@ -1,0 +1,85 @@
+{
+  "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-baseline-2026-12-09",
+  "configPath": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-baseline-2026-12-09/mebular/memory-runtime/config.json",
+  "discoveryPath": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-baseline-2026-12-09/mebular/memory-runtime.json",
+  "gate": {
+    "enabled": false,
+    "minFinal": 0.5,
+    "minConfidence": 0,
+    "graphOnlyMinFinal": 0.55
+  },
+  "recall": {
+    "defaultLimit": 20,
+    "injectionBudgetBytes": 8192,
+    "injectionBudgetTokens": 2000,
+    "timeoutMs": 800,
+    "queryPlan": "heuristic"
+  },
+  "intervention": {
+    "mode": "off",
+    "diagnosticShadow": false,
+    "adaptive": {
+      "stage": "shadow",
+      "canaryRatio": 0.1
+    }
+  },
+  "warnings": [],
+  "opencode": {
+    "configPath": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-baseline-2026-12-09/config/opencode.json",
+    "model": "deepseek/deepseek-flash",
+    "plugin": {
+      "package": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance/packages/opencode-plugin",
+      "options": {
+        "agentId": "opencode",
+        "recall": true,
+        "ingest": false,
+        "checkpoints": false,
+        "outcomes": false,
+        "includeSelf": false,
+        "includeCheckpoint": false,
+        "includeOtherAgents": false,
+        "hideMemoryTools": true,
+        "runtimeUrl": "http://127.0.0.1:18442"
+      }
+    },
+    "pluginCount": 1,
+    "mcpServers": null,
+    "buildTools": {
+      "*": false,
+      "bash": false,
+      "edit": false,
+      "write": false,
+      "read": false,
+      "grep": false,
+      "glob": false,
+      "list": false,
+      "webfetch": false,
+      "websearch": false,
+      "codesearch": false,
+      "task": false,
+      "todowrite": false,
+      "todoread": false,
+      "skill": false,
+      "question": false,
+      "patch": false,
+      "multiedit": false,
+      "lsp": false,
+      "batch": false,
+      "plan": false,
+      "apply_patch": false,
+      "execute": false,
+      "search": false,
+      "mebular_status": false
+    },
+    "buildPermission": {
+      "*": "deny",
+      "bash": "deny",
+      "edit": "deny",
+      "webfetch": "deny",
+      "question": "deny",
+      "task": "deny",
+      "skill": "deny",
+      "websearch": "deny"
+    }
+  }
+}

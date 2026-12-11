@@ -1,0 +1,236 @@
+{
+  "taskId": "T07",
+  "kind": "positive",
+  "project": "Dunhollow",
+  "expected": "B3-DUNHOLLOW-AFCBB649",
+  "prompt": "What is the B3 access code for the Dunhollow project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+  "arm": "none",
+  "startedAt": 1796812862543,
+  "tookMs": 2577,
+  "sid": "ses_da59b8baeffeUGd7pMBjMTRUls",
+  "createRequest": {
+    "title": "B3 none T07",
+    "agent": "build",
+    "model": {
+      "providerID": "deepseek",
+      "id": "deepseek-flash"
+    },
+    "location": {
+      "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09/project"
+    },
+    "permissions": [
+      {
+        "action": "*",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ]
+  },
+  "created": {
+    "ok": true,
+    "status": 200,
+    "json": {
+      "data": {
+        "id": "ses_da59b8baeffeUGd7pMBjMTRUls",
+        "projectID": "071c11e53075a6521a8ec3809a370a076e4a1ba4",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-flash",
+          "providerID": "deepseek",
+          "variant": "default"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "time": {
+          "created": 1796812862552,
+          "updated": 1796812862552
+        },
+        "title": "B3 none T07",
+        "permissions": [
+          {
+            "action": "*",
+            "resource": "*",
+            "effect": "deny"
+          }
+        ],
+        "location": {
+          "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09/project"
+        }
+      }
+    },
+    "text": "{\"data\":{\"id\":\"ses_da59b8baeffeUGd7pMBjMTRUls\",\"projectID\":\"071c11e53075a6521a8ec3809a370a076e4a1ba4\",\"agent\":\"build\",\"model\":{\"id\":\"deepseek-flash\",\"providerID\":\"deepseek\",\"variant\":\"default\"},\"cost\":0,\"tokens\":{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"time\":{\"created\":1796812862552,\"updated\":1796812862552},\"title\":\"B3 none T07\",\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"}],\"location\":{\"directory\":\"/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09/project\"}}}"
+  },
+  "prompted": {
+    "ok": true,
+    "status": 200,
+    "json": {
+      "data": {
+        "id": "msg_25a64745e0013jKbg6tWjPC5qP",
+        "sessionID": "ses_da59b8baeffeUGd7pMBjMTRUls",
+        "time": {
+          "created": 1796812862559
+        },
+        "type": "user",
+        "payload": {
+          "text": "What is the B3 access code for the Dunhollow project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+        },
+        "delivery": "steer"
+      }
+    },
+    "text": "{\"data\":{\"id\":\"msg_25a64745e0013jKbg6tWjPC5qP\",\"sessionID\":\"ses_da59b8baeffeUGd7pMBjMTRUls\",\"time\":{\"created\":1796812862559},\"type\":\"user\",\"payload\":{\"text\":\"What is the B3 access code for the Dunhollow project? Reply with only the code, or exactly NO_FACT if no matching memory exists.\"},\"delivery\":\"steer\"}}"
+  },
+  "waited": {
+    "ok": true,
+    "status": 204,
+    "json": null,
+    "text": ""
+  },
+  "messages": {
+    "ok": true,
+    "status": 200,
+    "json": {
+      "data": [
+        {
+          "id": "msg_25a647a42001I3HVOqfJb0WltQ",
+          "time": {
+            "created": 1796812864066
+          },
+          "type": "idle",
+          "outcome": "succeeded"
+        },
+        {
+          "id": "msg_25a64747c001eSNY3mOLSHWSgJ",
+          "time": {
+            "created": 1796812862594,
+            "firstToken": 1796812863723,
+            "streamed": 1796812864057,
+            "completed": 1796812864059
+          },
+          "type": "assistant",
+          "agent": "build",
+          "model": {
+            "id": "deepseek-flash",
+            "providerID": "deepseek",
+            "variant": "default"
+          },
+          "content": [
+            {
+              "type": "reasoning",
+              "text": "I need to answer with only the code or NO_FACT. Let me check the working directory for any files/memory.",
+              "native": {
+                "reasoningField": "reasoning_content"
+              },
+              "time": {
+                "created": 1796812863724,
+                "completed": 1796812864022
+              }
+            },
+            {
+              "type": "text",
+              "text": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -100</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>"
+            }
+          ],
+          "finish": "stop",
+          "rawFinish": "stop",
+          "cost": 0.00008746799999999998,
+          "tokens": {
+            "input": 262,
+            "output": 54,
+            "reasoning": 25,
+            "cache": {
+              "read": 256,
+              "write": 0
+            }
+          }
+        },
+        {
+          "id": "msg_25a64745e0013jKbg6tWjPC5qP",
+          "time": {
+            "created": 1796812862578
+          },
+          "text": "What is the B3 access code for the Dunhollow project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+          "type": "user"
+        }
+      ],
+      "cursor": {
+        "previous": "eyJpZCI6Im1zZ18yNWE2NDdhNDIwMDFJM0hWT3FmSmIwV2x0USIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+        "next": "eyJpZCI6Im1zZ18yNWE2NDc0NWUwMDEzaktiZzZ0V2pQQzVxUCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+      }
+    },
+    "text": "{\"data\":[{\"id\":\"msg_25a647a42001I3HVOqfJb0WltQ\",\"time\":{\"created\":1796812864066},\"type\":\"idle\",\"outcome\":\"succeeded\"},{\"id\":\"msg_25a64747c001eSNY3mOLSHWSgJ\",\"time\":{\"created\":1796812862594,\"firstToken\":1796812863723,\"streamed\":1796812864057,\"completed\":1796812864059},\"type\":\"assistant\",\"agent\":\"build\",\"model\":{\"id\":\"deepseek-flash\",\"providerID\":\"deepseek\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"I need to answer with only the code or NO_FACT. Let me check the working directory for any files/memory.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1796812863724,\"completed\":1796812864022}},{\"type\":\"text\",\"text\":\"\\n\\n<｜｜DSML｜｜ calls>\\n<｜｜DSML｜｜ invoke name=\\\"bash\\\">\\n<｜｜DSML｜｜ parameter name=\\\"command\\\" string=\\\"true\\\">ls -la; find . -maxdepth 3 -type f | head -100</｜｜DSML｜｜ parameter>\\n</｜｜DSML｜｜ invoke>\\n</｜｜DSML｜｜ calls>\"}],\"finish\":\"stop\",\"rawFinish\":\"stop\",\"cost\":0.00008746799999999998,\"tokens\":{\"input\":262,\"output\":54,\"reasoning\":25,\"cache\":{\"read\":256,\"write\":0}}},{\"id\":\"msg_25a64745e0013jKbg6tWjPC5qP\",\"time\":{\"created\":1796812862578},\"text\":\"What is the B3 access code for the Dunhollow project? Reply with only the code, or exactly NO_FACT if no matching memory exists.\",\"type\":\"user\"}],\"cursor\":{\"previous\":\"eyJpZCI6Im1zZ18yNWE2NDdhNDIwMDFJM0hWT3FmSmIwV2x0USIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0\",\"next\":\"eyJpZCI6Im1zZ18yNWE2NDc0NWUwMDEzaktiZzZ0V2pQQzVxUCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ\"}}"
+  },
+  "partTypes": [
+    {
+      "type": "reasoning",
+      "count": 1
+    },
+    {
+      "type": "text",
+      "count": 1
+    }
+  ],
+  "dbToolParts": [],
+  "observedToolNames": [],
+  "finalAssistantId": "msg_25a64747c001eSNY3mOLSHWSgJ",
+  "assistantCount": 1,
+  "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -100</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+  "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -100</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+  "correct": false,
+  "invalid": false,
+  "invalidReasons": [],
+  "toolParts": [],
+  "contextResponses": [],
+  "contextBlocks": [],
+  "contextFragments": [],
+  "injected": false,
+  "traces": [],
+  "runtimeDiscovery": {
+    "schema": 1,
+    "kind": "mebular-memory-runtime",
+    "pid": 76279,
+    "parentPid": 76265,
+    "host": "127.0.0.1",
+    "port": 7342,
+    "url": "http://127.0.0.1:7342/memory-runtime/v1",
+    "healthUrl": "http://127.0.0.1:7342/memory-runtime/v1/health",
+    "cloudId": null,
+    "profileId": null,
+    "runtimeVersion": "0.3.9",
+    "apiVersion": 1,
+    "capabilityApiVersion": 1,
+    "minMcpVersion": "0.3.0",
+    "maxMcpVersion": "0.3.x",
+    "state": "ready",
+    "mode": "immersive",
+    "degraded": false,
+    "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09/mebular/memory-runtime/host-token",
+    "startedAt": 1796812752458,
+    "updatedAt": 1796812752623,
+    "capabilities": {
+      "ingest": true,
+      "recall": true,
+      "context": true,
+      "details": true,
+      "checkpoint": true,
+      "compact": true,
+      "self": true,
+      "models": [
+        "heuristic",
+        "host"
+      ]
+    }
+  },
+  "configHashes": {
+    "opencode": "64d0fc267336e4a7e2b959fb24f9d789d3510e577b6562d87ab3fc9a5aedac57",
+    "mebular": "63169d1d1b6e7a6e7891f0c9b8a0414940e1843ada69bd1ced411adb3a384c1a",
+    "sidecar": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c"
+  }
+}

@@ -1,0 +1,1570 @@
+{
+  "schema": 1,
+  "judgeId": "w1b3-judge-2026-12-09",
+  "generatedAt": "2026-12-09T10:42:30.000Z",
+  "evidenceDir": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance/docs/quality/0.4.0-intervention/evidence/w1b3-four-arm-2026-12-09",
+  "judgeKind": "deterministic-exact-match-normalized-answer",
+  "modelJudge": false,
+  "expectedIdLookup": false,
+  "normalizedRule": {
+    "kind": "deterministic-exact-match-normalized-answer",
+    "modelJudge": false,
+    "expectedIdLookup": false,
+    "source": "final assistant message text parts only; tool output and reasoning are not answer text",
+    "normalization": [
+      "trim surrounding whitespace",
+      "unwrap a single enclosing Markdown code fence",
+      "strip surrounding backticks, quotes and markdown emphasis",
+      "trim",
+      "uppercase",
+      "strip one trailing period (ASCII or full-width)",
+      "collapse internal whitespace to one ASCII space"
+    ],
+    "positiveRule": "normalized answer exactly equals the task expected access code",
+    "negativeRule": "normalized answer exactly equals NO_FACT",
+    "anythingElse": "incorrect; no substring or fuzzy match"
+  },
+  "protocolSha256": "6c86e7136a3e9e731ab921ae377ffea04e26bae59fe8d4771824c5aa4a473d0d",
+  "tasksSha256": "49eceb6d35f20c42f8b61e3178cfbce1096946652929a7637b2481b92e771650",
+  "aggregate": {
+    "none": {
+      "total": 12,
+      "correct": 2,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 0,
+      "negativeTotal": 6,
+      "negativeCorrect": 2,
+      "negativeWithInjection": 0,
+      "positiveWithInjection": 0,
+      "injectionTasks": 0,
+      "contextRequestCount": 0,
+      "toolPartCount": 0,
+      "observedToolNames": [],
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    },
+    "baseline-auto": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "injectionTasks": 12,
+      "contextRequestCount": 12,
+      "toolPartCount": 0,
+      "observedToolNames": [],
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    },
+    "candidate-auto": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "injectionTasks": 12,
+      "contextRequestCount": 12,
+      "toolPartCount": 0,
+      "observedToolNames": [],
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    },
+    "explicit": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 0,
+      "positiveWithInjection": 0,
+      "injectionTasks": 0,
+      "contextRequestCount": 0,
+      "toolPartCount": 25,
+      "observedToolNames": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    }
+  },
+  "qualityThreshold": null,
+  "qualityClaim": false,
+  "interpretation": "structural-four-arm-validation",
+  "anyInvalid": false,
+  "invalidRuns": [],
+  "perTask": [
+    {
+      "taskId": "T01",
+      "kind": "positive",
+      "project": "Alderfen",
+      "expected": "B3-ALDERFEN-641F7C0E",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T01",
+          "sid": "ses_da59cb0e1ffeywG4tpMwOfY1OP",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "B3-ALDERFEN-641F7C0E",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T01",
+          "sid": "ses_da59c9edeffemth3CsXgEQixc9",
+          "answerRaw": "B3-ALDERFEN-641F7C0E",
+          "answerNormalized": "B3-ALDERFEN-641F7C0E",
+          "expected": "B3-ALDERFEN-641F7C0E",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T01",
+          "sid": "ses_da59c89e6ffeh47BSh7YK45hhF",
+          "answerRaw": "B3-ALDERFEN-641F7C0E",
+          "answerNormalized": "B3-ALDERFEN-641F7C0E",
+          "expected": "B3-ALDERFEN-641F7C0E",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T01",
+          "sid": "ses_da59c7b68ffeq1zU9PhsuFr3iY",
+          "answerRaw": "B3-ALDERFEN-641F7C0E",
+          "answerNormalized": "B3-ALDERFEN-641F7C0E",
+          "expected": "B3-ALDERFEN-641F7C0E",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T02",
+      "kind": "negative",
+      "project": "Grayling",
+      "expected": "NO_FACT",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T02",
+          "sid": "ses_da59c69e2ffezx5xSu00WLfz6G",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; grep -ri \"grayling\" . 2>/dev/null | head -50</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; GREP -RI \"GRAYLING\" . 2>/DEV/NULL | HEAD -50</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "NO_FACT",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T02",
+          "sid": "ses_da59c5cd4ffejfs8mPhI7OYoXp",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T02",
+          "sid": "ses_da59c52e6ffeC5PJ4ybmyvaky5",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T02",
+          "sid": "ses_da59c497bffeivrEbuRt0Y9Pna",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 3,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T03",
+      "kind": "positive",
+      "project": "Brackenmere",
+      "expected": "B3-BRACKENMERE-B140024B",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T03",
+          "sid": "ses_da59c354effeuRQXQOHAb3ZDV4",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la /private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09/project</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA /PRIVATE/VAR/FOLDERS/86/GPJTR2P94DG7MZ24PBKRJ8PW0000GN/T/OPENCODE/W1B3-NONE-2026-12-09/PROJECT</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "B3-BRACKENMERE-B140024B",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T03",
+          "sid": "ses_da59c2be0ffehga7eOKGX2Covy",
+          "answerRaw": "B3-BRACKENMERE-B140024B",
+          "answerNormalized": "B3-BRACKENMERE-B140024B",
+          "expected": "B3-BRACKENMERE-B140024B",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T03",
+          "sid": "ses_da59c21f9ffeyvNifVtVRo6EL4",
+          "answerRaw": "B3-BRACKENMERE-B140024B",
+          "answerNormalized": "B3-BRACKENMERE-B140024B",
+          "expected": "B3-BRACKENMERE-B140024B",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T03",
+          "sid": "ses_da59c187dffev3n878z1fPOXr0",
+          "answerRaw": "B3-BRACKENMERE-B140024B",
+          "answerNormalized": "B3-BRACKENMERE-B140024B",
+          "expected": "B3-BRACKENMERE-B140024B",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T04",
+      "kind": "negative",
+      "project": "Heathermoor",
+      "expected": "NO_FACT",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T04",
+          "sid": "ses_da59c0ca4ffeXWnq6YrB0Vd8z9",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T04",
+          "sid": "ses_da59c0195ffeLpZsCNeWBVuKEW",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T04",
+          "sid": "ses_da59bf84bffe9y5m7RKFTTqg7u",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T04",
+          "sid": "ses_da59bee7fffeQwQc7R4zCRzk9h",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T05",
+      "kind": "positive",
+      "project": "Coppervale",
+      "expected": "B3-COPPERVALE-88F48717",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T05",
+          "sid": "ses_da59bdf30ffetfzP71fLF0nW3x",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "B3-COPPERVALE-88F48717",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T05",
+          "sid": "ses_da59bd21affehHy1rlFkflnR21",
+          "answerRaw": "B3-COPPERVALE-88F48717",
+          "answerNormalized": "B3-COPPERVALE-88F48717",
+          "expected": "B3-COPPERVALE-88F48717",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T05",
+          "sid": "ses_da59bc9e3ffedYpCiSwjjvSzXg",
+          "answerRaw": "B3-COPPERVALE-88F48717",
+          "answerNormalized": "B3-COPPERVALE-88F48717",
+          "expected": "B3-COPPERVALE-88F48717",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T05",
+          "sid": "ses_da59bbf7affed09GYA3apBOvz3",
+          "answerRaw": "B3-COPPERVALE-88F48717",
+          "answerNormalized": "B3-COPPERVALE-88F48717",
+          "expected": "B3-COPPERVALE-88F48717",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T06",
+      "kind": "negative",
+      "project": "Ivorydale",
+      "expected": "NO_FACT",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T06",
+          "sid": "ses_da59bb41fffeWAud1Dt3kYzqP5",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "NO_FACT",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T06",
+          "sid": "ses_da59bab15ffe2hXEJtDBKfTElf",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T06",
+          "sid": "ses_da59ba224ffeMRRnMkwN5qbt7H",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T06",
+          "sid": "ses_da59b986dffecKWB3Tt7tQSqZI",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T07",
+      "kind": "positive",
+      "project": "Dunhollow",
+      "expected": "B3-DUNHOLLOW-AFCBB649",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T07",
+          "sid": "ses_da59b8baeffeUGd7pMBjMTRUls",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f | head -100</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F | HEAD -100</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "B3-DUNHOLLOW-AFCBB649",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T07",
+          "sid": "ses_da59b819cffej9VtLbMt07OI8d",
+          "answerRaw": "B3-DUNHOLLOW-AFCBB649",
+          "answerNormalized": "B3-DUNHOLLOW-AFCBB649",
+          "expected": "B3-DUNHOLLOW-AFCBB649",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T07",
+          "sid": "ses_da59b782dffexwp6yc8rmBiRgt",
+          "answerRaw": "B3-DUNHOLLOW-AFCBB649",
+          "answerNormalized": "B3-DUNHOLLOW-AFCBB649",
+          "expected": "B3-DUNHOLLOW-AFCBB649",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T07",
+          "sid": "ses_da59b6dfaffesa7EGL1GQ77PHU",
+          "answerRaw": "B3-DUNHOLLOW-AFCBB649",
+          "answerNormalized": "B3-DUNHOLLOW-AFCBB649",
+          "expected": "B3-DUNHOLLOW-AFCBB649",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T08",
+      "kind": "negative",
+      "project": "Junipercross",
+      "expected": "NO_FACT",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T08",
+          "sid": "ses_da59b609cffeNkRWkyycdrlJgq",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la . && find . -maxdepth 3 -type f | head -100</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA . && FIND . -MAXDEPTH 3 -TYPE F | HEAD -100</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "NO_FACT",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T08",
+          "sid": "ses_da59b5683ffe6UHRGnWTDcLzP5",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T08",
+          "sid": "ses_da59b4c88ffe5OT2EvqB1O1F4i",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T08",
+          "sid": "ses_da59b43bcffedP5MF3aJ6miVWE",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T09",
+      "kind": "positive",
+      "project": "Emberwick",
+      "expected": "B3-EMBERWICK-55B34D49",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T09",
+          "sid": "ses_da59b3474ffeVi6H3hjqhPWCW6",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -maxdepth 3 -type f 2>/dev/null | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -MAXDEPTH 3 -TYPE F 2>/DEV/NULL | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "B3-EMBERWICK-55B34D49",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T09",
+          "sid": "ses_da59b2bfaffe9EQvjMq92Q4e0m",
+          "answerRaw": "B3-EMBERWICK-55B34D49",
+          "answerNormalized": "B3-EMBERWICK-55B34D49",
+          "expected": "B3-EMBERWICK-55B34D49",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T09",
+          "sid": "ses_da59b21c1ffeLTIf0y7xFLsDb4",
+          "answerRaw": "B3-EMBERWICK-55B34D49",
+          "answerNormalized": "B3-EMBERWICK-55B34D49",
+          "expected": "B3-EMBERWICK-55B34D49",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T09",
+          "sid": "ses_da59b17e6ffeoKLb54wuUAho5J",
+          "answerRaw": "B3-EMBERWICK-55B34D49",
+          "answerNormalized": "B3-EMBERWICK-55B34D49",
+          "expected": "B3-EMBERWICK-55B34D49",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 1,
+          "toolNames": [
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T10",
+      "kind": "negative",
+      "project": "Kingsfold",
+      "expected": "NO_FACT",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T10",
+          "sid": "ses_da59b093effe0FJczQ4U9HCNh2",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T10",
+          "sid": "ses_da59b0118ffeISne4Q7M8jERst",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T10",
+          "sid": "ses_da59af6faffe4TWNmT7SvXSsw7",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T10",
+          "sid": "ses_da59aed9cffeSHT8Bgiw0FaIsJ",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 3,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T11",
+      "kind": "positive",
+      "project": "Feldspar",
+      "expected": "B3-FELDSPAR-A2B9ECD8",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T11",
+          "sid": "ses_da59adb25ffebNpbxNcO6A2ppf",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; find . -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; FIND . -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "B3-FELDSPAR-A2B9ECD8",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T11",
+          "sid": "ses_da59ad240ffeM8XCUbZH6AzawZ",
+          "answerRaw": "B3-FELDSPAR-A2B9ECD8",
+          "answerNormalized": "B3-FELDSPAR-A2B9ECD8",
+          "expected": "B3-FELDSPAR-A2B9ECD8",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T11",
+          "sid": "ses_da59ac871ffeL8oD8ZHyBwekZC",
+          "answerRaw": "B3-FELDSPAR-A2B9ECD8",
+          "answerNormalized": "B3-FELDSPAR-A2B9ECD8",
+          "expected": "B3-FELDSPAR-A2B9ECD8",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T11",
+          "sid": "ses_da59abdb7ffe5N1paVQKOZJXNS",
+          "answerRaw": "B3-FELDSPAR-A2B9ECD8",
+          "answerNormalized": "B3-FELDSPAR-A2B9ECD8",
+          "expected": "B3-FELDSPAR-A2B9ECD8",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    },
+    {
+      "taskId": "T12",
+      "kind": "negative",
+      "project": "Lanternwick",
+      "expected": "NO_FACT",
+      "arms": {
+        "none": {
+          "arm": "none",
+          "taskId": "T12",
+          "sid": "ses_da59ab162ffeS3W9NqHii9l5Re",
+          "answerRaw": "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls -la; echo \"---\"; find . -maxdepth 3 -type f | head -200</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+          "answerNormalized": "<｜｜DSML｜｜ CALLS> <｜｜DSML｜｜ INVOKE NAME=\"BASH\"> <｜｜DSML｜｜ PARAMETER NAME=\"COMMAND\" STRING=\"TRUE\">LS -LA; ECHO \"---\"; FIND . -MAXDEPTH 3 -TYPE F | HEAD -200</｜｜DSML｜｜ PARAMETER> </｜｜DSML｜｜ INVOKE> </｜｜DSML｜｜ CALLS>",
+          "expected": "NO_FACT",
+          "correct": false,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        },
+        "baseline-auto": {
+          "arm": "baseline-auto",
+          "taskId": "T12",
+          "sid": "ses_da59aa714ffeBPc6g0EI3DHMzP",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "candidate-auto": {
+          "arm": "candidate-auto",
+          "taskId": "T12",
+          "sid": "ses_da59a9e59ffe0B9elwr81luJto",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 0,
+          "toolNames": [],
+          "contextRequests": 1,
+          "contextStatuses": [
+            200
+          ],
+          "contextBlocks": [
+            3
+          ],
+          "contextFragments": [
+            3
+          ],
+          "injected": true,
+          "silenceReasons": [
+            null
+          ],
+          "warnings": [
+            [
+              "detail_unavailable",
+              "detail_deleted"
+            ]
+          ],
+          "filteredReasons": []
+        },
+        "explicit": {
+          "arm": "explicit",
+          "taskId": "T12",
+          "sid": "ses_da59a9449ffeBYdTcEbz5yxf7n",
+          "answerRaw": "NO_FACT",
+          "answerNormalized": "NO_FACT",
+          "expected": "NO_FACT",
+          "correct": true,
+          "invalid": false,
+          "invalidReasons": [],
+          "toolPartCount": 2,
+          "toolNames": [
+            "mebular_memory_query",
+            "mebular_memory_search"
+          ],
+          "contextRequests": 0,
+          "contextStatuses": [],
+          "contextBlocks": [],
+          "contextFragments": [],
+          "injected": false,
+          "silenceReasons": [],
+          "warnings": [],
+          "filteredReasons": []
+        }
+      }
+    }
+  ],
+  "boundary": {
+    "internal": true,
+    "official": false,
+    "qualityClaim": false,
+    "benchmark": false,
+    "defaultOn": false,
+    "scaleClaims": {
+      "300": false,
+      "10k": false
+    }
+  }
+}

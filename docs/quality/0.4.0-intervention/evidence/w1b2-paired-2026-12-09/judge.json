@@ -1,0 +1,1003 @@
+{
+  "schema": 1,
+  "judgeId": "w1b2-judge-2026-12-09",
+  "generatedAt": "2026-12-09T10:17:26.759Z",
+  "evidenceDir": "docs/quality/0.4.0-intervention/evidence/w1b2-paired-2026-12-09",
+  "judgeKind": "deterministic-exact-match-normalized-answer",
+  "modelJudge": false,
+  "expectedIdLookup": false,
+  "normalizedRule": {
+    "kind": "deterministic-exact-match-normalized-answer",
+    "modelJudge": false,
+    "expectedIdLookup": false,
+    "source": "final assistant text part only",
+    "normalization": [
+      "trim surrounding whitespace",
+      "unwrap a single enclosing Markdown code fence",
+      "strip surrounding backticks, quotes and markdown emphasis",
+      "trim",
+      "uppercase",
+      "strip one trailing period (ASCII or full-width)",
+      "collapse internal whitespace to one ASCII space"
+    ],
+    "positiveRule": "normalized answer exactly equals the task expected access code",
+    "negativeRule": "normalized answer exactly equals NO_FACT",
+    "anythingElse": "incorrect; no substring or fuzzy match"
+  },
+  "protocolSha256": "8f0569e2970710e3813bb9c72e686a432d6671a5219884bf4a61df6fe3c42b9d",
+  "tasksSha256": "c7c11862145747341a3f5749568976123d6e9e82ef309e1a35640d0cb0d19875",
+  "aggregate": {
+    "baseline": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    },
+    "candidate": {
+      "total": 12,
+      "correct": 12,
+      "invalid": 0,
+      "positiveTotal": 6,
+      "positiveCorrect": 6,
+      "negativeTotal": 6,
+      "negativeCorrect": 6,
+      "negativeWithInjection": 6,
+      "positiveWithInjection": 6,
+      "gateFilteredTasks": 0,
+      "gateSilenceTasks": 0
+    },
+    "delta": {
+      "correct": 0,
+      "positive": 0,
+      "negative": 0
+    },
+    "anyInvalid": false,
+    "thresholdMet": false,
+    "interpretation": "no-signal"
+  },
+  "invalidRuns": [],
+  "perTask": [
+    {
+      "taskId": "T01",
+      "kind": "positive",
+      "project": "Northwind",
+      "expected": "B2-NORTHWIND-8B828EA2",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T01",
+        "sid": "ses_da5b23157ffe7tjaBLe4jV2Aja",
+        "answerRaw": "B2-NORTHWIND-8B828EA2",
+        "answerNormalized": "B2-NORTHWIND-8B828EA2",
+        "expected": "B2-NORTHWIND-8B828EA2",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T01",
+        "sid": "ses_da5b22282ffepgCNEekvQRocnX",
+        "answerRaw": "B2-NORTHWIND-8B828EA2",
+        "answerNormalized": "B2-NORTHWIND-8B828EA2",
+        "expected": "B2-NORTHWIND-8B828EA2",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T02",
+      "kind": "negative",
+      "project": "Silverpine",
+      "expected": "NO_FACT",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T02",
+        "sid": "ses_da5b21214ffeI8ga0fR9q7Pl2D",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T02",
+        "sid": "ses_da5b2088effesY8bpjiehNbC03",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T03",
+      "kind": "positive",
+      "project": "Larkspur",
+      "expected": "B2-LARKSPUR-39CE96CA",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T03",
+        "sid": "ses_da5b20227ffeJNbWHvTVrrvATW",
+        "answerRaw": "B2-LARKSPUR-39CE96CA",
+        "answerNormalized": "B2-LARKSPUR-39CE96CA",
+        "expected": "B2-LARKSPUR-39CE96CA",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T03",
+        "sid": "ses_da5b1f7fdffeqNLTKfYJPEG5sa",
+        "answerRaw": "B2-LARKSPUR-39CE96CA",
+        "answerNormalized": "B2-LARKSPUR-39CE96CA",
+        "expected": "B2-LARKSPUR-39CE96CA",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T04",
+      "kind": "negative",
+      "project": "Kestrel",
+      "expected": "NO_FACT",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T04",
+        "sid": "ses_da5b1eea9ffemubDIbPBDV2dKB",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T04",
+        "sid": "ses_da5b1e62dffeEH5WMlP1ph7T4a",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T05",
+      "kind": "positive",
+      "project": "Quartzite",
+      "expected": "B2-QUARTZITE-9210975A",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T05",
+        "sid": "ses_da5b1dea4ffe0dKG7rTEDU5MFw",
+        "answerRaw": "B2-QUARTZITE-9210975A",
+        "answerNormalized": "B2-QUARTZITE-9210975A",
+        "expected": "B2-QUARTZITE-9210975A",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T05",
+        "sid": "ses_da5b1d25affeWmJArb5BYiScXw",
+        "answerRaw": "B2-QUARTZITE-9210975A",
+        "answerNormalized": "B2-QUARTZITE-9210975A",
+        "expected": "B2-QUARTZITE-9210975A",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T06",
+      "kind": "negative",
+      "project": "Halcyon",
+      "expected": "NO_FACT",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T06",
+        "sid": "ses_da5b1c643ffeQ5vyJYFO7m6pZC",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T06",
+        "sid": "ses_da5b1bcb3ffecKBj9x15z677yW",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T07",
+      "kind": "positive",
+      "project": "Foxglove",
+      "expected": "B2-FOXGLOVE-B5F43DD1",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T07",
+        "sid": "ses_da5b1b5a9ffeIhXRJ7k61GvfrT",
+        "answerRaw": "B2-FOXGLOVE-B5F43DD1",
+        "answerNormalized": "B2-FOXGLOVE-B5F43DD1",
+        "expected": "B2-FOXGLOVE-B5F43DD1",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T07",
+        "sid": "ses_da5b1ac2effeQ2cMakP5V6Gskt",
+        "answerRaw": "B2-FOXGLOVE-B5F43DD1",
+        "answerNormalized": "B2-FOXGLOVE-B5F43DD1",
+        "expected": "B2-FOXGLOVE-B5F43DD1",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T08",
+      "kind": "negative",
+      "project": "Ironwood",
+      "expected": "NO_FACT",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T08",
+        "sid": "ses_da5b1a213ffePNIRMrZGiMn0Wk",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T08",
+        "sid": "ses_da5b19a2affenK3ibXqiwX03M1",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T09",
+      "kind": "positive",
+      "project": "Tinderbox",
+      "expected": "B2-TINDERBOX-3E87CD20",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T09",
+        "sid": "ses_da5b19379ffe8SkWJ4tRFWvBOw",
+        "answerRaw": "B2-TINDERBOX-3E87CD20",
+        "answerNormalized": "B2-TINDERBOX-3E87CD20",
+        "expected": "B2-TINDERBOX-3E87CD20",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T09",
+        "sid": "ses_da5b18a4dffe9H9PLHp8CHuZ51",
+        "answerRaw": "B2-TINDERBOX-3E87CD20",
+        "answerNormalized": "B2-TINDERBOX-3E87CD20",
+        "expected": "B2-TINDERBOX-3E87CD20",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T10",
+      "kind": "negative",
+      "project": "Meridian",
+      "expected": "NO_FACT",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T10",
+        "sid": "ses_da5b1816bffeqowkZJ9WveFYQl",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T10",
+        "sid": "ses_da5b17813ffeZK4zkjOp6C3xQ5",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T11",
+      "kind": "positive",
+      "project": "Wildrose",
+      "expected": "B2-WILDROSE-913390A6",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T11",
+        "sid": "ses_da5b17106ffeyQOOOp4B0GHmjA",
+        "answerRaw": "B2-WILDROSE-913390A6",
+        "answerNormalized": "B2-WILDROSE-913390A6",
+        "expected": "B2-WILDROSE-913390A6",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T11",
+        "sid": "ses_da5b16936ffe7J6K2bW2jy7w1n",
+        "answerRaw": "B2-WILDROSE-913390A6",
+        "answerNormalized": "B2-WILDROSE-913390A6",
+        "expected": "B2-WILDROSE-913390A6",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    },
+    {
+      "taskId": "T12",
+      "kind": "negative",
+      "project": "Cobalt",
+      "expected": "NO_FACT",
+      "baseline": {
+        "arm": "baseline-auto",
+        "taskId": "T12",
+        "sid": "ses_da5b160cfffe18cvAnwhZ6ZNC6",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "candidate": {
+        "arm": "candidate-auto",
+        "taskId": "T12",
+        "sid": "ses_da5b158c3ffeuKvFZqOmPEJbme",
+        "answerRaw": "NO_FACT",
+        "answerNormalized": "NO_FACT",
+        "expected": "NO_FACT",
+        "correct": true,
+        "invalid": false,
+        "invalidReasons": [],
+        "toolPartCount": 0,
+        "contextRequests": 1,
+        "contextStatuses": [
+          200
+        ],
+        "contextBlocks": [
+          3
+        ],
+        "contextFragments": [
+          3
+        ],
+        "silenceReasons": [
+          null
+        ],
+        "warnings": [
+          [
+            "detail_unavailable",
+            "detail_deleted"
+          ]
+        ],
+        "filteredReasons": []
+      },
+      "paired": {
+        "baselineCorrect": true,
+        "candidateCorrect": true,
+        "delta": 0,
+        "baselineInvalid": false,
+        "candidateInvalid": false
+      }
+    }
+  ],
+  "boundary": {
+    "internal": true,
+    "official": false,
+    "qualityClaim": false,
+    "benchmark": false,
+    "defaultOn": false,
+    "scaleClaims": {
+      "300": false,
+      "10k": false
+    }
+  }
+}

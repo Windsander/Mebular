@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "recall": {
+    "candidateQualityGate": {
+      "enabled": true,
+      "minFinal": 0.5,
+      "minConfidence": 0,
+      "graphOnlyMinFinal": 0.55
+    }
+  }
+}

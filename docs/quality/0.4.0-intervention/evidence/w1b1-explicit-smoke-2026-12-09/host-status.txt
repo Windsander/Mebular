@@ -1,0 +1,20 @@
+# host snapshot
+
+$ opencode --version
+opencode v2.0.29
+
+$ opencode mcp list
+✓ mebular  connected
+
+# Mebular plugin / runtime status (excerpt from mebular_status)
+{
+  "id": "mebular.memory",
+  "package": "@mebular/opencode-plugin",
+  "version": "0.3.7",
+  "enabled": false,
+  "reason": "opencode_version_unsupported",
+  "opencode": { "version": "2.0.29", "minimum": "2.2.0", "supported": false },
+  "runtime": { "url": "http://127.0.0.1:7341/memory-runtime/v1", "runtimeVersion": "0.3.7", "state": "ready" },
+  "features": { "recall": false, "ingest": false, "checkpoints": false, "fragments": false, "toolMasking": false },
+  "counts": { "context": { "attempts": 0, "injected": 0 }, "ingest": { "committed": 0 } }
+}

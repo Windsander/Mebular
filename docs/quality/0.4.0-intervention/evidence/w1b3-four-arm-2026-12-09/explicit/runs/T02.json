@@ -1,0 +1,420 @@
+{
+  "taskId": "T02",
+  "kind": "negative",
+  "project": "Grayling",
+  "expected": "NO_FACT",
+  "prompt": "What is the B3 access code for the Grayling project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+  "arm": "explicit",
+  "startedAt": 1796812813954,
+  "tookMs": 5163,
+  "sid": "ses_da59c497bffeivrEbuRt0Y9Pna",
+  "createRequest": {
+    "title": "B3 explicit T02",
+    "agent": "build",
+    "model": {
+      "providerID": "deepseek",
+      "id": "deepseek-flash"
+    },
+    "location": {
+      "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/project"
+    }
+  },
+  "created": {
+    "ok": true,
+    "status": 200,
+    "json": {
+      "data": {
+        "id": "ses_da59c497bffeivrEbuRt0Y9Pna",
+        "projectID": "9aec998ad3507fb518ae4b30d03a6c608204545e",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-flash",
+          "providerID": "deepseek",
+          "variant": "default"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "time": {
+          "created": 1796812813961,
+          "updated": 1796812813961
+        },
+        "title": "B3 explicit T02",
+        "location": {
+          "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/project"
+        }
+      }
+    },
+    "text": "{\"data\":{\"id\":\"ses_da59c497bffeivrEbuRt0Y9Pna\",\"projectID\":\"9aec998ad3507fb518ae4b30d03a6c608204545e\",\"agent\":\"build\",\"model\":{\"id\":\"deepseek-flash\",\"providerID\":\"deepseek\",\"variant\":\"default\"},\"cost\":0,\"tokens\":{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"time\":{\"created\":1796812813961,\"updated\":1796812813961},\"title\":\"B3 explicit T02\",\"location\":{\"directory\":\"/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/project\"}}}"
+  },
+  "prompted": {
+    "ok": true,
+    "status": 200,
+    "json": {
+      "data": {
+        "id": "msg_25a63b68e001Iy39zkA9f6o7ux",
+        "sessionID": "ses_da59c497bffeivrEbuRt0Y9Pna",
+        "time": {
+          "created": 1796812813967
+        },
+        "type": "user",
+        "payload": {
+          "text": "What is the B3 access code for the Grayling project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+        },
+        "delivery": "steer"
+      }
+    },
+    "text": "{\"data\":{\"id\":\"msg_25a63b68e001Iy39zkA9f6o7ux\",\"sessionID\":\"ses_da59c497bffeivrEbuRt0Y9Pna\",\"time\":{\"created\":1796812813967},\"type\":\"user\",\"payload\":{\"text\":\"What is the B3 access code for the Grayling project? Reply with only the code, or exactly NO_FACT if no matching memory exists.\"},\"delivery\":\"steer\"}}"
+  },
+  "waited": {
+    "ok": true,
+    "status": 204,
+    "json": null,
+    "text": ""
+  },
+  "messages": {
+    "ok": true,
+    "status": 200,
+    "json": {
+      "data": [
+        {
+          "id": "msg_25a63c68b001Okj22Ik2oS0hhD",
+          "time": {
+            "created": 1796812818059
+          },
+          "type": "idle",
+          "outcome": "succeeded"
+        },
+        {
+          "id": "msg_25a63c348001e9BacE5N1rx7Vd",
+          "time": {
+            "created": 1796812817236,
+            "firstToken": 1796812818035,
+            "streamed": 1796812818052,
+            "completed": 1796812818053
+          },
+          "type": "assistant",
+          "agent": "build",
+          "model": {
+            "id": "deepseek-flash",
+            "providerID": "deepseek",
+            "variant": "default"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "NO_FACT"
+            }
+          ],
+          "finish": "stop",
+          "rawFinish": "stop",
+          "cost": 0.000038117999999999997,
+          "tokens": {
+            "input": 169,
+            "output": 4,
+            "reasoning": 0,
+            "cache": {
+              "read": 3456,
+              "write": 0
+            }
+          }
+        },
+        {
+          "id": "msg_25a63be24001PTbCqv21pFb6uC",
+          "time": {
+            "created": 1796812815918,
+            "firstToken": 1796812816776,
+            "streamed": 1796812817188,
+            "completed": 1796812817196
+          },
+          "type": "assistant",
+          "agent": "build",
+          "model": {
+            "id": "deepseek-flash",
+            "providerID": "deepseek",
+            "variant": "default"
+          },
+          "content": [
+            {
+              "type": "reasoning",
+              "text": "No Grayling memory. The results are lexical matches on \"B3 access code\" only, not Grayling. Let me search \"Grayling\" explicitly to be safe.",
+              "native": {
+                "reasoningField": "reasoning_content"
+              },
+              "time": {
+                "created": 1796812816778,
+                "completed": 1796812817183
+              }
+            },
+            {
+              "type": "tool",
+              "id": "call_00_cjVWjifBCyxfL145lGmu2580",
+              "name": "mebular_memory_search",
+              "executed": false,
+              "state": {
+                "status": "completed",
+                "input": {
+                  "query": "Grayling",
+                  "limit": 20
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"memories\":[],\"relations\":[],\"queryTimeMs\":0}"
+                  }
+                ],
+                "metadata": {
+                  "truncated": false
+                }
+              },
+              "time": {
+                "created": 1796812817081,
+                "ran": 1796812817186,
+                "completed": 1796812817193
+              }
+            }
+          ],
+          "finish": "tool-calls",
+          "rawFinish": "tool_calls",
+          "cost": 0.00035620799999999995,
+          "tokens": {
+            "input": 1968,
+            "output": 59,
+            "reasoning": 35,
+            "cache": {
+              "read": 1536,
+              "write": 0
+            }
+          }
+        },
+        {
+          "id": "msg_25a63b6a3001gpw0KMgoVyqCWj",
+          "time": {
+            "created": 1796812814085,
+            "firstToken": 1796812815410,
+            "streamed": 1796812815871,
+            "completed": 1796812815889
+          },
+          "type": "assistant",
+          "agent": "build",
+          "model": {
+            "id": "deepseek-flash",
+            "providerID": "deepseek",
+            "variant": "default"
+          },
+          "content": [
+            {
+              "type": "reasoning",
+              "text": "The user asks for a specific fact. I should query memory.",
+              "native": {
+                "reasoningField": "reasoning_content"
+              },
+              "time": {
+                "created": 1796812815411,
+                "completed": 1796812815862
+              }
+            },
+            {
+              "type": "tool",
+              "id": "call_00_zwqZvwGiajqA633EzQLt4355",
+              "name": "mebular_memory_query",
+              "executed": false,
+              "state": {
+                "status": "completed",
+                "input": {
+                  "query": "B3 access code Grayling project"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"memories\":[{\"id\":\"01M9D66KQGMK5TTS41NDYPFX7Z\",\"type\":\"fact\",\"content\":\"Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8\",\"metadata\":{\"createdAt\":1796812787440,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-feldspar\"],\"confidence\":0.99,\"validFrom\":1796812787440,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ8RBVZ62TJKWB2W2MQ\",\"type\":\"fact\",\"content\":\"Emberwick project B3 access code B3-EMBERWICK-55B34D49\",\"metadata\":{\"createdAt\":1796812787432,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-emberwick\"],\"confidence\":0.99,\"validFrom\":1796812787432,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ0BJVYHSZNNCXM42MJ\",\"type\":\"fact\",\"content\":\"Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649\",\"metadata\":{\"createdAt\":1796812787424,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-dunhollow\"],\"confidence\":0.99,\"validFrom\":1796812787423,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPPMKPZW9HXK9F1H212\",\"type\":\"fact\",\"content\":\"Coppervale project B3 access code B3-COPPERVALE-88F48717\",\"metadata\":{\"createdAt\":1796812787414,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-coppervale\"],\"confidence\":0.99,\"validFrom\":1796812787414,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPDT9S9KE54G911MFWA\",\"type\":\"fact\",\"content\":\"Brackenmere project B3 access code B3-BRACKENMERE-B140024B\",\"metadata\":{\"createdAt\":1796812787405,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-brackenmere\"],\"confidence\":0.99,\"validFrom\":1796812787405,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KP154MECFRXECZK3795\",\"type\":\"fact\",\"content\":\"Alderfen project B3 access code B3-ALDERFEN-641F7C0E\",\"metadata\":{\"createdAt\":1796812787393,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-alderfen\"],\"confidence\":0.99,\"validFrom\":1796812787390,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}}],\"queryTimeMs\":1,\"totalMatches\":6}"
+                  }
+                ],
+                "metadata": {
+                  "truncated": false
+                }
+              },
+              "time": {
+                "created": 1796812815724,
+                "ran": 1796812815866,
+                "completed": 1796812815883
+              }
+            },
+            {
+              "type": "tool",
+              "id": "call_01_iJYvWVl910KZrtyz3K4n7541",
+              "name": "mebular_memory_search",
+              "executed": false,
+              "state": {
+                "status": "completed",
+                "input": {
+                  "query": "Grayling B3 access code"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"memories\":[{\"id\":\"01M9D66KQGMK5TTS41NDYPFX7Z\",\"type\":\"fact\",\"content\":\"Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8\",\"metadata\":{\"createdAt\":1796812787440,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-feldspar\"],\"confidence\":0.99,\"validFrom\":1796812787440,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ8RBVZ62TJKWB2W2MQ\",\"type\":\"fact\",\"content\":\"Emberwick project B3 access code B3-EMBERWICK-55B34D49\",\"metadata\":{\"createdAt\":1796812787432,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-emberwick\"],\"confidence\":0.99,\"validFrom\":1796812787432,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ0BJVYHSZNNCXM42MJ\",\"type\":\"fact\",\"content\":\"Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649\",\"metadata\":{\"createdAt\":1796812787424,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-dunhollow\"],\"confidence\":0.99,\"validFrom\":1796812787423,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPPMKPZW9HXK9F1H212\",\"type\":\"fact\",\"content\":\"Coppervale project B3 access code B3-COPPERVALE-88F48717\",\"metadata\":{\"createdAt\":1796812787414,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-coppervale\"],\"confidence\":0.99,\"validFrom\":1796812787414,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPDT9S9KE54G911MFWA\",\"type\":\"fact\",\"content\":\"Brackenmere project B3 access code B3-BRACKENMERE-B140024B\",\"metadata\":{\"createdAt\":1796812787405,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-brackenmere\"],\"confidence\":0.99,\"validFrom\":1796812787405,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KP154MECFRXECZK3795\",\"type\":\"fact\",\"content\":\"Alderfen project B3 access code B3-ALDERFEN-641F7C0E\",\"metadata\":{\"createdAt\":1796812787393,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-alderfen\"],\"confidence\":0.99,\"validFrom\":1796812787390,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}}],\"relations\":[],\"queryTimeMs\":2}"
+                  }
+                ],
+                "metadata": {
+                  "truncated": false
+                }
+              },
+              "time": {
+                "created": 1796812815800,
+                "ran": 1796812815869,
+                "completed": 1796812815886
+              }
+            }
+          ],
+          "finish": "tool-calls",
+          "rawFinish": "tool_calls",
+          "cost": 0.00009039000000000001,
+          "tokens": {
+            "input": 185,
+            "output": 85,
+            "reasoning": 13,
+            "cache": {
+              "read": 1280,
+              "write": 0
+            }
+          }
+        },
+        {
+          "id": "msg_25a63b68e001Iy39zkA9f6o7ux",
+          "time": {
+            "created": 1796812813980
+          },
+          "text": "What is the B3 access code for the Grayling project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+          "type": "user"
+        }
+      ],
+      "cursor": {
+        "previous": "eyJpZCI6Im1zZ18yNWE2M2M2OGIwMDFPa2oyMklrMm9TMGhoRCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+        "next": "eyJpZCI6Im1zZ18yNWE2M2I2OGUwMDFJeTM5emtBOWY2bzd1eCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+      }
+    },
+    "text": "{\"data\":[{\"id\":\"msg_25a63c68b001Okj22Ik2oS0hhD\",\"time\":{\"created\":1796812818059},\"type\":\"idle\",\"outcome\":\"succeeded\"},{\"id\":\"msg_25a63c348001e9BacE5N1rx7Vd\",\"time\":{\"created\":1796812817236,\"firstToken\":1796812818035,\"streamed\":1796812818052,\"completed\":1796812818053},\"type\":\"assistant\",\"agent\":\"build\",\"model\":{\"id\":\"deepseek-flash\",\"providerID\":\"deepseek\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"NO_FACT\"}],\"finish\":\"stop\",\"rawFinish\":\"stop\",\"cost\":0.000038117999999999997,\"tokens\":{\"input\":169,\"output\":4,\"reasoning\":0,\"cache\":{\"read\":3456,\"write\":0}}},{\"id\":\"msg_25a63be24001PTbCqv21pFb6uC\",\"time\":{\"created\":1796812815918,\"firstToken\":1796812816776,\"streamed\":1796812817188,\"completed\":1796812817196},\"type\":\"assistant\",\"agent\":\"build\",\"model\":{\"id\":\"deepseek-flash\",\"providerID\":\"deepseek\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"No Grayling memory. The results are lexical matches on \\\"B3 access code\\\" only, not Grayling. Let me search \\\"Grayling\\\" explicitly to be safe.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1796812816778,\"completed\":1796812817183}},{\"type\":\"tool\",\"id\":\"call_00_cjVWjifBCyxfL145lGmu2580\",\"name\":\"mebular_memory_search\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"query\":\"Grayling\",\"limit\":20},\"content\":[{\"type\":\"text\",\"text\":\"{\\\"memories\\\":[],\\\"relations\\\":[],\\\"queryTimeMs\\\":0}\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1796812817081,\"ran\":1796812817186,\"completed\":1796812817193}}],\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0.00035620799999999995,\"tokens\":{\"input\":1968,\"output\":59,\"reasoning\":35,\"cache\":{\"read\":1536,\"write\":0}}},{\"id\":\"msg_25a63b6a3001gpw0KMgoVyqCWj\",\"time\":{\"created\":1796812814085,\"firstToken\":1796812815410,\"streamed\":1796812815871,\"completed\":1796812815889},\"type\":\"assistant\",\"agent\":\"build\",\"model\":{\"id\":\"deepseek-flash\",\"providerID\":\"deepseek\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user asks for a specific fact. I should query memory.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1796812815411,\"completed\":1796812815862}},{\"type\":\"tool\",\"id\":\"call_00_zwqZvwGiajqA633EzQLt4355\",\"name\":\"mebular_memory_query\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"query\":\"B3 access code Grayling project\"},\"content\":[{\"type\":\"text\",\"text\":\"{\\\"memories\\\":[{\\\"id\\\":\\\"01M9D66KQGMK5TTS41NDYPFX7Z\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787440,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-feldspar\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787440,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:score=0.745897 coverage=0.8\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KQ8RBVZ62TJKWB2W2MQ\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Emberwick project B3 access code B3-EMBERWICK-55B34D49\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787432,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-emberwick\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787432,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:score=0.745897 coverage=0.8\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KQ0BJVYHSZNNCXM42MJ\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787424,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-dunhollow\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787423,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:score=0.745897 coverage=0.8\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KPPMKPZW9HXK9F1H212\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Coppervale project B3 access code B3-COPPERVALE-88F48717\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787414,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-coppervale\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787414,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:score=0.745897 coverage=0.8\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KPDT9S9KE54G911MFWA\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Brackenmere project B3 access code B3-BRACKENMERE-B140024B\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787405,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-brackenmere\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787405,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:score=0.745897 coverage=0.8\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KP154MECFRXECZK3795\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Alderfen project B3 access code B3-ALDERFEN-641F7C0E\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787393,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-alderfen\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787390,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:score=0.745897 coverage=0.8\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}}],\\\"queryTimeMs\\\":1,\\\"totalMatches\\\":6}\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1796812815724,\"ran\":1796812815866,\"completed\":1796812815883}},{\"type\":\"tool\",\"id\":\"call_01_iJYvWVl910KZrtyz3K4n7541\",\"name\":\"mebular_memory_search\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"query\":\"Grayling B3 access code\"},\"content\":[{\"type\":\"text\",\"text\":\"{\\\"memories\\\":[{\\\"id\\\":\\\"01M9D66KQGMK5TTS41NDYPFX7Z\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787440,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-feldspar\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787440,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:search hit score=0.550252 coverage=0.75\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KQ8RBVZ62TJKWB2W2MQ\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Emberwick project B3 access code B3-EMBERWICK-55B34D49\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787432,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-emberwick\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787432,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:search hit score=0.550252 coverage=0.75\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KQ0BJVYHSZNNCXM42MJ\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787424,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-dunhollow\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787423,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:search hit score=0.550252 coverage=0.75\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KPPMKPZW9HXK9F1H212\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Coppervale project B3 access code B3-COPPERVALE-88F48717\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787414,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-coppervale\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787414,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:search hit score=0.550252 coverage=0.75\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KPDT9S9KE54G911MFWA\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Brackenmere project B3 access code B3-BRACKENMERE-B140024B\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787405,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-brackenmere\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787405,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:search hit score=0.550252 coverage=0.75\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}},{\\\"id\\\":\\\"01M9D66KP154MECFRXECZK3795\\\",\\\"type\\\":\\\"fact\\\",\\\"content\\\":\\\"Alderfen project B3 access code B3-ALDERFEN-641F7C0E\\\",\\\"metadata\\\":{\\\"createdAt\\\":1796812787393,\\\"createdBy\\\":\\\"device-SobertLideMacBook-Pro-4.local\\\",\\\"tags\\\":[\\\"b3-temp\\\",\\\"b3-alderfen\\\"],\\\"confidence\\\":0.99,\\\"validFrom\\\":1796812787390,\\\"namespace\\\":\\\"default\\\"},\\\"relevance\\\":1,\\\"provenance\\\":{\\\"sources\\\":[\\\"lexical\\\"],\\\"reasons\\\":[\\\"lexical:search hit score=0.550252 coverage=0.75\\\"],\\\"relevanceKind\\\":\\\"lexical\\\"}}],\\\"relations\\\":[],\\\"queryTimeMs\\\":2}\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1796812815800,\"ran\":1796812815869,\"completed\":1796812815886}}],\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0.00009039000000000001,\"tokens\":{\"input\":185,\"output\":85,\"reasoning\":13,\"cache\":{\"read\":1280,\"write\":0}}},{\"id\":\"msg_25a63b68e001Iy39zkA9f6o7ux\",\"time\":{\"created\":1796812813980},\"text\":\"What is the B3 access code for the Grayling project? Reply with only the code, or exactly NO_FACT if no matching memory exists.\",\"type\":\"user\"}],\"cursor\":{\"previous\":\"eyJpZCI6Im1zZ18yNWE2M2M2OGIwMDFPa2oyMklrMm9TMGhoRCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0\",\"next\":\"eyJpZCI6Im1zZ18yNWE2M2I2OGUwMDFJeTM5emtBOWY2bzd1eCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ\"}}"
+  },
+  "partTypes": [
+    {
+      "type": "reasoning",
+      "count": 2
+    },
+    {
+      "type": "text",
+      "count": 1
+    },
+    {
+      "type": "tool",
+      "count": 3
+    }
+  ],
+  "dbToolParts": [
+    {
+      "name": "mebular_memory_query",
+      "count": 1
+    },
+    {
+      "name": "mebular_memory_search",
+      "count": 2
+    }
+  ],
+  "observedToolNames": [
+    "mebular_memory_query",
+    "mebular_memory_search"
+  ],
+  "finalAssistantId": "msg_25a63c348001e9BacE5N1rx7Vd",
+  "assistantCount": 3,
+  "answerRaw": "NO_FACT",
+  "answerNormalized": "NO_FACT",
+  "correct": true,
+  "invalid": false,
+  "invalidReasons": [],
+  "toolParts": [
+    {
+      "name": "mebular_memory_query",
+      "id": "call_00_zwqZvwGiajqA633EzQLt4355",
+      "executed": false,
+      "status": "completed",
+      "input": {
+        "query": "B3 access code Grayling project"
+      },
+      "outputText": "{\"memories\":[{\"id\":\"01M9D66KQGMK5TTS41NDYPFX7Z\",\"type\":\"fact\",\"content\":\"Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8\",\"metadata\":{\"createdAt\":1796812787440,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-feldspar\"],\"confidence\":0.99,\"validFrom\":1796812787440,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ8RBVZ62TJKWB2W2MQ\",\"type\":\"fact\",\"content\":\"Emberwick project B3 access code B3-EMBERWICK-55B34D49\",\"metadata\":{\"createdAt\":1796812787432,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-emberwick\"],\"confidence\":0.99,\"validFrom\":1796812787432,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ0BJVYHSZNNCXM42MJ\",\"type\":\"fact\",\"content\":\"Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649\",\"metadata\":{\"createdAt\":1796812787424,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-dunhollow\"],\"confidence\":0.99,\"validFrom\":1796812787423,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPPMKPZW9HXK9F1H212\",\"type\":\"fact\",\"content\":\"Coppervale project B3 access code B3-COPPERVALE-88F48717\",\"metadata\":{\"createdAt\":1796812787414,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-coppervale\"],\"confidence\":0.99,\"validFrom\":1796812787414,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPDT9S9KE54G911MFWA\",\"type\":\"fact\",\"content\":\"Brackenmere project B3 access code B3-BRACKENMERE-B140024B\",\"metadata\":{\"createdAt\":1796812787405,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-brackenmere\"],\"confidence\":0.99,\"validFrom\":1796812787405,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KP154MECFRXECZK3795\",\"type\":\"fact\",\"content\":\"Alderfen project B3 access code B3-ALDERFEN-641F7C0E\",\"metadata\":{\"createdAt\":1796812787393,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-alderfen\"],\"confidence\":0.99,\"validFrom\":1796812787390,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:score=0.745897 coverage=0.8\"],\"relevanceKind\":\"lexical\"}}],\"queryTimeMs\":1,\"totalMatches\":6}"
+    },
+    {
+      "name": "mebular_memory_search",
+      "id": "call_01_iJYvWVl910KZrtyz3K4n7541",
+      "executed": false,
+      "status": "completed",
+      "input": {
+        "query": "Grayling B3 access code"
+      },
+      "outputText": "{\"memories\":[{\"id\":\"01M9D66KQGMK5TTS41NDYPFX7Z\",\"type\":\"fact\",\"content\":\"Feldspar project B3 access code B3-FELDSPAR-A2B9ECD8\",\"metadata\":{\"createdAt\":1796812787440,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-feldspar\"],\"confidence\":0.99,\"validFrom\":1796812787440,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ8RBVZ62TJKWB2W2MQ\",\"type\":\"fact\",\"content\":\"Emberwick project B3 access code B3-EMBERWICK-55B34D49\",\"metadata\":{\"createdAt\":1796812787432,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-emberwick\"],\"confidence\":0.99,\"validFrom\":1796812787432,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KQ0BJVYHSZNNCXM42MJ\",\"type\":\"fact\",\"content\":\"Dunhollow project B3 access code B3-DUNHOLLOW-AFCBB649\",\"metadata\":{\"createdAt\":1796812787424,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-dunhollow\"],\"confidence\":0.99,\"validFrom\":1796812787423,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPPMKPZW9HXK9F1H212\",\"type\":\"fact\",\"content\":\"Coppervale project B3 access code B3-COPPERVALE-88F48717\",\"metadata\":{\"createdAt\":1796812787414,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-coppervale\"],\"confidence\":0.99,\"validFrom\":1796812787414,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KPDT9S9KE54G911MFWA\",\"type\":\"fact\",\"content\":\"Brackenmere project B3 access code B3-BRACKENMERE-B140024B\",\"metadata\":{\"createdAt\":1796812787405,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-brackenmere\"],\"confidence\":0.99,\"validFrom\":1796812787405,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}},{\"id\":\"01M9D66KP154MECFRXECZK3795\",\"type\":\"fact\",\"content\":\"Alderfen project B3 access code B3-ALDERFEN-641F7C0E\",\"metadata\":{\"createdAt\":1796812787393,\"createdBy\":\"device-SobertLideMacBook-Pro-4.local\",\"tags\":[\"b3-temp\",\"b3-alderfen\"],\"confidence\":0.99,\"validFrom\":1796812787390,\"namespace\":\"default\"},\"relevance\":1,\"provenance\":{\"sources\":[\"lexical\"],\"reasons\":[\"lexical:search hit score=0.550252 coverage=0.75\"],\"relevanceKind\":\"lexical\"}}],\"relations\":[],\"queryTimeMs\":2}"
+    },
+    {
+      "name": "mebular_memory_search",
+      "id": "call_00_cjVWjifBCyxfL145lGmu2580",
+      "executed": false,
+      "status": "completed",
+      "input": {
+        "query": "Grayling",
+        "limit": 20
+      },
+      "outputText": "{\"memories\":[],\"relations\":[],\"queryTimeMs\":0}"
+    }
+  ],
+  "contextResponses": [],
+  "contextBlocks": [],
+  "contextFragments": [],
+  "injected": false,
+  "traces": [],
+  "runtimeDiscovery": {
+    "schema": 1,
+    "kind": "mebular-memory-runtime",
+    "pid": 76608,
+    "parentPid": 76565,
+    "host": "127.0.0.1",
+    "port": 7345,
+    "url": "http://127.0.0.1:7345/memory-runtime/v1",
+    "healthUrl": "http://127.0.0.1:7345/memory-runtime/v1/health",
+    "cloudId": null,
+    "profileId": null,
+    "runtimeVersion": "0.3.9",
+    "apiVersion": 1,
+    "capabilityApiVersion": 1,
+    "minMcpVersion": "0.3.0",
+    "maxMcpVersion": "0.3.x",
+    "state": "ready",
+    "mode": "immersive",
+    "degraded": false,
+    "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/mebular/memory-runtime/host-token",
+    "startedAt": 1796812767913,
+    "updatedAt": 1796812768334,
+    "capabilities": {
+      "ingest": true,
+      "recall": true,
+      "context": true,
+      "details": true,
+      "checkpoint": true,
+      "compact": true,
+      "self": true,
+      "models": [
+        "heuristic",
+        "host"
+      ]
+    }
+  },
+  "configHashes": {
+    "opencode": "9b389b803cd505a609121266204092b735fb22c33086933e52fdf4cbffe55448",
+    "mebular": "3f19ccc7ef561cf6e06b97db616a73c35ddfca4ba9ab9addf2c7f6815bfc7894",
+    "sidecar": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c"
+  }
+}

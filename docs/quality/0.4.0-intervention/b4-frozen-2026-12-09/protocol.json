@@ -1,0 +1,212 @@
+{
+  "schema": 1,
+  "id": "w1b4-memoryarena-quality-2026-12-09",
+  "title": "W1-B4 internal memory-quality evaluation: baseline-auto vs candidate-auto on the existing MemoryArena 71-task full-valid set",
+  "status": "frozen-before-execution",
+  "frozenAt": "2026-12-09",
+  "scope": {
+    "internal": true,
+    "official": false,
+    "officialMemoryArena": false,
+    "qualityClaim": "internal-directional-only",
+    "benchmarkDataset": true,
+    "syntheticTasks": false,
+    "b2b3TasksReused": false,
+    "defaultOn": false,
+    "scaleClaims": {
+      "300": false,
+      "10k": false
+    }
+  },
+  "question": "On the existing pre-registered MemoryArena formal_reasoning_phys 71-task full-valid set, does the opt-in W1 candidate quality gate (shipped defaults, enabled=true) change end-to-end answer quality versus the same W1 runtime with the gate off (enabled=false)?",
+  "taskSet": {
+    "kind": "existing-internal-memoryarena-real-evaluation-set",
+    "humanAuthoredOrRealWorld": "Official MemoryArena formal_reasoning_phys test-split questions and answers derived from research papers; no generated access codes and no synthetic B4 items.",
+    "officialRepo": "https://github.com/ZexueHe/MemoryArena.git",
+    "officialCommit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "dataset": "ZexueHe/memoryarena / formal_reasoning_phys / test",
+    "datasetRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "datasetSha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "manifestPath": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "auditSha256": "fa0d4ff37b6b18972a44c5095ce1fc8b4d12d092797343ec26f7531799e5b58f",
+    "ruleVersion": "0.3.9-full-valid-v1",
+    "contextPolicy": "0.3.9-paper-context-v1",
+    "primaryTasks": 71,
+    "papers": 19,
+    "validSharedContextExcluded": 9,
+    "invalidExcluded": 6,
+    "heldOutNote": "This is the existing pre-registered internal full-valid set. It was used for the 0.3.9 none/host/bm25 transport and memory runs and is therefore not a fresh unseen holdout; it was not used to select or tune the candidate-gate thresholds. No new tasks, prompts or expected answers are created for B4.",
+    "forbiddenInputs": [
+      "answers",
+      "expected scores",
+      "model performance",
+      "post-hoc difficulty"
+    ]
+  },
+  "arms": {
+    "baseline-auto": {
+      "definition": "Same W1 0.3.9 local runtime and MemoryArena host-mode adapter; candidate quality gate enabled=false (shipped default).",
+      "candidateQualityGate": {
+        "enabled": false,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "candidateMode": "host",
+      "agentModel": "deepseek-flash",
+      "judgeModel": "deepseek-flash",
+      "evidenceDir": "docs/quality/0.4.0-intervention/evidence/w1b4-memoryarena-2026-12-09/baseline-auto"
+    },
+    "candidate-auto": {
+      "definition": "Identical to baseline-auto except candidate quality gate enabled=true. Only enabled flips; thresholds are the documented shipped defaults from docs/design/0.4.0-memory-score-contract.md section 8.1.",
+      "candidateQualityGate": {
+        "enabled": true,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "candidateMode": "host",
+      "agentModel": "deepseek-flash",
+      "judgeModel": "deepseek-flash",
+      "evidenceDir": "docs/quality/0.4.0-intervention/evidence/w1b4-memoryarena-2026-12-09/candidate-auto"
+    }
+  },
+  "notRerun": {
+    "none": "The existing 0.3.9 full-valid none arm is cited only as historical context. It is not part of the B4 paired comparison because it used the published 0.3.9 packages and a different run time.",
+    "explicit": "Not needed to interpret the candidate-gate effect; no explicit arm is run."
+  },
+  "runtime": {
+    "kind": "local-w1-build",
+    "reason": "The published @mebular/*@0.3.9 packages do not contain the W1 candidate quality gate. The W1 0.3.9 build is the exact runtime used by B2/B3 and is required for this internal gate evaluation. This is not a published release and no official claim is made.",
+    "worktree": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance",
+    "branch": "feat/0.4-read-governance",
+    "productCommit": "7688a581",
+    "version": "0.3.9",
+    "distHashes": {
+      "dist/index.js": "0c0268450ca37362a2069861145fbe67ad2c1219455f427e1b1b76c713b8de2e",
+      "packages/memory-runtime/dist/sidecar/recall.js": "b1f04322f03b6663299f0a797d7c99bcc021200911c27afe02ec795757cae5ba",
+      "packages/memory-runtime/dist/sidecar/config.js": "b110779af23450036b6de90671787b27cceed9b3f64d76e4e379509b655eaa81",
+      "packages/opencode-plugin/index.js": "b8200abbdce0dceaa88787432ef454f457585d6d53abf12c24a052a81820889f",
+      "packages/mcp/bin/mebular.mjs": "e1454aae78c49e4a6d1b0acb4f6abe5cc9e0e7fa764d27a7a052867053f3a348"
+    },
+    "releaseTarget": {
+      "version": "0.3.9",
+      "installDir": "<W1_ROOT>",
+      "runtimeEntry": "<W1_ROOT>/packages/mcp/bin/mebular.mjs",
+      "sidecarBin": "<W1_ROOT>/packages/memory-runtime/bin/mebular-memory-runtime.mjs",
+      "packages": {
+        "@mebular/core": "0.3.9",
+        "@mebular/mcp": "0.3.9",
+        "@mebular/memory-runtime": "0.3.9",
+        "@mebular/fleet": "0.3.9",
+        "@mebular/service": "0.3.9"
+      },
+      "lockfileHash": "f427097d2af6fc9a4ad0c96ac82886a96a7af298216e12e3bf7780bfbc47dc9c",
+      "cached": false
+    },
+    "loader": "w1-core-loader.mjs maps @mebular/core to <W1_ROOT>/dist/index.js; required because the local CLI/sidecar import the workspace core",
+    "node": "v26.8.1",
+    "python": "3.11.16 in an external venv with fastapi/uvicorn/tiktoken/requests"
+  },
+  "harness": {
+    "benchmarkBranch": "bench/b4-local-gate",
+    "benchmarkBaseCommit": "78809cbc8fc602f829dd5649af7a0d6506b4b1ca",
+    "benchmarkCommit": "5c6a4289a1244ca9075c3e93795dab6a836eb601",
+    "patchDiffSha256": "a4eee3dfadedd89c0aa05f5dae21ab049a9a6e6b1d64acc08b46acb2dbe756a2",
+    "patchScope": [
+      "runtime-server.mjs: accept MEMORYARENA_LOCAL_RELEASE_JSON and MEMORYARENA_SIDECAR_CONFIG_JSON for this B4 test only; record runtime source and gate config; record context warnings/fragment counts",
+      "runtime-bridge.mjs: omit the credential token-file path from sanitized evidence"
+    ],
+    "unchanged": [
+      "official MemoryArena task loop run_math.py",
+      "official env server and eval.py",
+      "official judge prompt and scoring code",
+      "dataset and 71-task manifest",
+      "Mebular product source in the W1 worktree"
+    ],
+    "compatPatchSha256": "42f192861141bfc1385a9f3a9d85640c90f5b94bed997131d0b606f2db8bae5d",
+    "compatPatchScope": "Transport-only files agent/math.py and env/env_systems/formal_reasoning_env/llm_backend.py; no run_math.py, eval.py, judge prompt or scoring change."
+  },
+  "judge": {
+    "kind": "official MemoryArena env judge via env_systems/formal_reasoning_env/eval.py",
+    "model": "deepseek-flash",
+    "endpoint": "https://api.deepseek.com/v1",
+    "provider": "openai-compatible",
+    "temperature": 1,
+    "maxTokens": 4096,
+    "officialJudge": false,
+    "note": "The official MemoryArena leaderboard judge/credentials are not available. This is the same internal judge used by the 0.3.9 internal MemoryArena runs; it is a real LLM judge with the official judge prompt and scoring code, not a fabricated or deterministic substitute. The agent and judge are the same model family; this is a stated limitation.",
+    "credentials": "Ephemeral DeepSeek API key supplied only via environment at run time; never written to evidence."
+  },
+  "agent": {
+    "model": "deepseek-flash",
+    "endpoint": "https://api.deepseek.com/v1",
+    "temperature": 0,
+    "maxTokens": 8192,
+    "maxSteps": 10,
+    "toolUse": "MemoryArena math-agent reasoning tool only; this is the benchmark task scaffold, not a host memory-retrieval tool. No external web/shell/MCP tool is exposed."
+  },
+  "run": {
+    "order": "baseline-auto first, then candidate-auto; each arm is a separate process and a separate run-scoped temp home. Wait for the previous sidecar to release the default port before starting the next arm.",
+    "tasksPerArm": 71,
+    "papersPerArm": 19,
+    "runsPerTaskPerArm": 1,
+    "repeats": "none",
+    "taskRetries": "none; a failed paper/task is recorded as failed, not rerun",
+    "transportRetries": 2,
+    "requestTimeoutSeconds": 180,
+    "paperTimeoutSeconds": 7200,
+    "totalTimeoutMs": 21600000,
+    "promptTuning": "none",
+    "sameAgentJudgeDatasetManifest": true,
+    "seeding": "No synthetic seeding; the official add/wrap task flow supplies the paper context and memory."
+  },
+  "scoring": {
+    "primary": "official all_results.json overall_average_passrate; per-task is_correct from the official result.jsonl files",
+    "primaryPairedStatistic": "candidate passrate - baseline passrate over the same 71 tasks",
+    "pairedTest": "exact two-sided McNemar on discordant task outcomes (candidate pass/baseline fail vs candidate fail/baseline pass)",
+    "secondary": [
+      "avg_progress_score delta",
+      "average_memory_length / memory_length",
+      "context blocks and wraps with memory",
+      "candidate_quality_gate warning count in the candidate arm"
+    ],
+    "signalRule": "internal directional signal only if the exact McNemar two-sided p < 0.05 and the passrate delta is non-zero; direction is the sign of the delta. Otherwise report no signal. No post-hoc threshold changes.",
+    "multipleComparisons": "The primary passrate/McNemar pair is the only signal test. Secondary metrics are descriptive and are not used to declare a signal.",
+    "officialClaim": false
+  },
+  "evidence": {
+    "root": "docs/quality/0.4.0-intervention/evidence/w1b4-memoryarena-2026-12-09",
+    "perArm": [
+      "subset-eval.json",
+      "subset-manifest.json",
+      "run-manifest.json",
+      "subset-eval.log",
+      "env-server.log",
+      "phys_subset.json",
+      "results/<memory-system>/<paper>/result.jsonl",
+      "results/<memory-system>/all_results.json when completed",
+      "runtime-adapter-artifacts/"
+    ],
+    "shared": [
+      "README.md",
+      "protocol.json",
+      "provenance.json",
+      "analysis.json",
+      "analysis.md",
+      "SHA256SUMS"
+    ],
+    "hygiene": "The harness runs evidence path and token hygiene; the candidate gate warnings/fragments are recorded in runtime-adapter-artifacts/requests.jsonl. No API key, token file or absolute local path is committed.",
+    "cleanup": "Each arm uses a run-scoped temp root and removes it on close. The production Mebular store is checked before/after and must be unchanged. The live 0.3.7 app/runtime is not touched."
+  },
+  "boundary": {
+    "qualityClaim": "internal directional only, if the pre-registered signal rule fires; otherwise no signal",
+    "official": false,
+    "300": false,
+    "10k": false,
+    "defaultOn": false,
+    "productMerge": false,
+    "liveApp": "0.3.7 unchanged"
+  }
+}

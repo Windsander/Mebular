@@ -1,0 +1,74 @@
+{
+  "arm": "candidate-auto",
+  "ids": [
+    "01M9D4TCP8ER3XXDH6PCEC4CJK"
+  ],
+  "deleteStatus": 200,
+  "deleteResponse": {
+    "ok": true,
+    "requestId": "req_019a35c1-b4c3-45b8-8766-d444279f4349",
+    "capabilityVersion": 1,
+    "data": {
+      "deleted": [
+        "01M9D4TCP8ER3XXDH6PCEC4CJK"
+      ],
+      "notFound": [],
+      "forbidden": [],
+      "internal": [],
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "extraDeleteStatus": null,
+  "extraDeleteResponse": null,
+  "activeBefore": [],
+  "activeAfter": [],
+  "queries": {
+    "b2-preflight-code": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_153161d1-b534-4836-8504-8058d4964137",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    },
+    "b2-preflight-prompt": {
+      "status": 200,
+      "total": 0,
+      "response": {
+        "ok": true,
+        "requestId": "req_c3b1635a-092a-4029-96ec-9d8f05944d18",
+        "capabilityVersion": 1,
+        "data": {
+          "records": [],
+          "total": 0,
+          "offset": 0,
+          "limit": 10,
+          "hasMore": false,
+          "tookMs": 0,
+          "usedDomains": [
+            "default"
+          ]
+        },
+        "warnings": [],
+        "degraded": false
+      }
+    }
+  }
+}

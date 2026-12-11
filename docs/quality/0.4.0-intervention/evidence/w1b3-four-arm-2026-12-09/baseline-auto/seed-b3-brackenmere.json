@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Brackenmere",
+    "code": "B3-BRACKENMERE-B140024B",
+    "subject": "Brackenmere project",
+    "predicate": "B3 access code",
+    "object": "B3-BRACKENMERE-B140024B",
+    "tag": "b3-brackenmere"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Brackenmere project",
+          "predicate": "B3 access code",
+          "object": "B3-BRACKENMERE-B140024B",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b3-temp",
+          "b3-brackenmere"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_eea0feaf-8b9b-40df-8d87-1c668f651475",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D66KG4RM0FG7S2V63TH9B9",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D66KG4RM0FG7S2V63TH9B9"
+}

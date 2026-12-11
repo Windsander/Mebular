@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "id": "w1b2-paired-2026-12-09",
+  "title": "W1-B2 baseline-auto vs candidate-auto paired controlled run",
+  "status": "frozen-before-execution",
+  "frozenAt": "2026-12-09",
+  "scope": {
+    "internal": true,
+    "official": false,
+    "qualityClaim": false,
+    "benchmark": false,
+    "defaultOn": false,
+    "scaleClaims": {
+      "300": false,
+      "10k": false
+    }
+  },
+  "question": "On 12 frozen controlled tasks in an isolated W1 0.3.9 runtime and isolated OpenCode 2.4.6 host, does the opt-in candidate quality gate change paired answer correctness versus the default gate-off baseline?",
+  "runtime": {
+    "worktree": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance",
+    "branch": "feat/0.4-read-governance",
+    "commit": "376caecf04616e174790ffed75b0b16c82b2f391",
+    "version": "0.3.9",
+    "host": "OpenCode 2.4.6 (OpenChamber bundled serve.mjs)",
+    "hostPath": "/Applications/OpenChamber.app/Contents/Resources/opencode-server/serve.mjs",
+    "model": "deepseek/deepseek-flash",
+    "variant": "default",
+    "distHashes": {
+      "dist/index.js": "0c0268450ca37362a2069861145fbe67ad2c1219455f427e1b1b76c713b8de2e",
+      "packages/memory-runtime/dist/sidecar/recall.js": "b1f04322f03b6663299f0a797d7c99bcc021200911c27afe02ec795757cae5ba",
+      "packages/memory-runtime/dist/sidecar/config.js": "b110779af23450036b6de90671787b27cceed9b3f64d76e4e379509b655eaa81",
+      "packages/opencode-plugin/index.js": "b8200abbdce0dceaa88787432ef454f457585d6d53abf12c24a052a81820889f",
+      "packages/mcp/bin/mebular.mjs": "e1454aae78c49e4a6d1b0acb4f6abe5cc9e0e7fa764d27a7a052867053f3a348",
+      "opencode-server/serve.mjs": "6ca35af11bd241e3c6afbf5f7b787e7308b5c463133c5da76c2c0034f7079c4a"
+    }
+  },
+  "arms": {
+    "baseline-auto": {
+      "definition": "Existing automatic recall/context; candidate quality gate off (shipped default).",
+      "candidateQualityGate": {
+        "enabled": false,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "plugin": {
+        "recall": true,
+        "ingest": false,
+        "checkpoints": false,
+        "outcomes": false,
+        "includeSelf": false,
+        "includeCheckpoint": false,
+        "includeOtherAgents": false,
+        "hideMemoryTools": true
+      },
+      "ports": {
+        "mcp": 18331,
+        "proxy": 18342,
+        "host": 58321
+      },
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-baseline-2026-12-09"
+    },
+    "candidate-auto": {
+      "definition": "Same automatic recall/context; candidate quality gate enabled only in this test config.",
+      "candidateQualityGate": {
+        "enabled": true,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "plugin": {
+        "recall": true,
+        "ingest": false,
+        "checkpoints": false,
+        "outcomes": false,
+        "includeSelf": false,
+        "includeCheckpoint": false,
+        "includeOtherAgents": false,
+        "hideMemoryTools": true
+      },
+      "ports": {
+        "mcp": 18332,
+        "proxy": 18343,
+        "host": 58322
+      },
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-candidate-2026-12-09"
+    }
+  },
+  "gateThresholdProvenance": "The candidate arm flips only enabled=true. minFinal=0.5, minConfidence=0 and graphOnlyMinFinal=0.55 are the documented shipped defaults in docs/design/0.4.0-memory-score-contract.md section 8.1. They were not selected from B2 outcomes.",
+  "tasks": {
+    "file": "tasks.json",
+    "sha256": "c7c11862145747341a3f5749568976123d6e9e82ef309e1a35640d0cb0d19875",
+    "count": 12,
+    "positive": 6,
+    "negative": 6,
+    "promptTemplate": "What is the B2 access code for the {project} project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+    "promptPolicy": "One fixed natural-language prompt per task. No prompt tuning after this freeze."
+  },
+  "judge": {
+    "kind": "deterministic-exact-match-normalized-answer",
+    "modelJudge": false,
+    "expectedIdLookup": false,
+    "source": "final assistant text part only",
+    "normalization": [
+      "trim surrounding whitespace",
+      "unwrap a single enclosing Markdown code fence",
+      "strip surrounding backticks, quotes and markdown emphasis",
+      "trim",
+      "uppercase",
+      "strip one trailing period (ASCII or full-width)",
+      "collapse internal whitespace to one ASCII space"
+    ],
+    "positiveRule": "normalized answer exactly equals the task expected access code",
+    "negativeRule": "normalized answer exactly equals NO_FACT",
+    "anythingElse": "incorrect; no substring or fuzzy match"
+  },
+  "threshold": {
+    "benefitClaim": {
+      "minNetCorrectGain": 3,
+      "noPositiveRegression": true,
+      "minNegativeGain": 1
+    },
+    "interpretation": {
+      "signal": "candidate correct - baseline correct >= 3 AND candidate positive correct >= baseline positive correct AND candidate negative correct > baseline negative correct",
+      "noSignal": "threshold not met, neither arm worse by the negative rule below",
+      "negative": "candidate correct < baseline correct OR candidate positive correct < baseline positive correct OR candidate negative correct < baseline negative correct"
+    },
+    "claimLanguage": "If the threshold is not met, report no signal or negative. Do not claim a quality benefit. If met, report only an internal directional signal, not quality/official/default-on."
+  },
+  "secondaryObservations": [
+    "count of negative tasks with at least one /context fragment injected (false-injection count)",
+    "count of positive tasks with at least one /context fragment injected",
+    "candidate gate filter reasons and silenceReason distribution",
+    "all of these are descriptive and never substitute for the answer-level threshold"
+  ],
+  "run": {
+    "order": "interleaved per task; baseline-auto then candidate-auto for each task in tasks.json order",
+    "pairedRunsPerTask": 1,
+    "repeats": "none; the model is acknowledged as nondeterministic, but there is no repeat budget and no post-hoc repeat",
+    "turnsPerTask": 1,
+    "timeoutMsPerTask": 180000,
+    "retryPolicy": "none; a failed or timed-out run is recorded as invalid, not rerun",
+    "promptTuning": "none after freeze",
+    "sameModel": "deepseek/deepseek-flash, default variant, on both arms",
+    "sameRuntime": "same 0.3.9 build and dist hashes on both arms; separate isolated MEBULAR_HOME per arm",
+    "sameBudget": "one user prompt, one assistant turn, no tools, 180s wait timeout per task"
+  },
+  "autoArmIsolation": {
+    "noMcpServersInHostConfig": true,
+    "allToolsDisabledOnBuildAgent": true,
+    "memoryToolsHiddenByPlugin": true,
+    "ingestDisabled": true,
+    "checkpointsDisabled": true,
+    "outcomesDisabled": true,
+    "verification": "per-run DB session_part query for type=tool must be zero; assistant content must contain no tool parts; any tool use makes the run invalid"
+  },
+  "invalidRunRules": [
+    "session create, prompt, wait or message API returned non-2xx",
+    "no assistant text part",
+    "any tool part in the session DB or assistant content",
+    "no /context request observed in the arm proxy log for the task prompt",
+    "/context response status is not 200",
+    "session model or variant differs from deepseek/deepseek-flash default",
+    "session agent is not build",
+    "prompt text differs from the frozen task prompt",
+    "runtime discovery version is not 0.3.9 or state is not ready",
+    "config or dist hash differs from this frozen protocol"
+  ],
+  "invalidHandling": "Report every invalid run by arm and task. An invalid run is not counted as correct. Any invalid run in either arm blocks a benefit claim and is reported as an invalid result, not silently dropped.",
+  "cleanup": {
+    "deleteAllSeededFacts": true,
+    "postDeleteQueries": "each seeded code and each seeded prompt must return total 0",
+    "activeStoreCheck": "no active node with tag b2-temp",
+    "stopProcesses": true
+  },
+  "evidence": {
+    "repoDir": "docs/quality/0.4.0-intervention/evidence/w1b2-paired-2026-12-09",
+    "preflightRoots": [
+      "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-preflight-baseline-2026-12-09",
+      "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b2-preflight-candidate-2026-12-09"
+    ],
+    "preflightNotCounted": true,
+    "rawArtifacts": [
+      "per-task run JSON with raw API responses, extracted answer, tool parts, proxy entries and trace entries",
+      "context-proxy.jsonl",
+      "traces.jsonl",
+      "configs and effective gate config",
+      "seed and cleanup responses",
+      "mcp/opencode/proxy logs",
+      "SHA256SUMS"
+    ]
+  },
+  "boundary": {
+    "notOfficial": true,
+    "notQualityGate": true,
+    "not300": true,
+    "not10k": true,
+    "notDefaultOn": true,
+    "noProductMergeOrPush": true,
+    "liveAppVersion": "0.3.7 remains untouched"
+  }
+}

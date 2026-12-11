@@ -1,0 +1,107 @@
+{
+  "at": "2026-12-09T10:38:47.832Z",
+  "code": "B3-PREFLIGHT-3E6CF24F",
+  "arms": [
+    "none",
+    "baseline-auto",
+    "candidate-auto",
+    "explicit"
+  ],
+  "results": [
+    {
+      "arm": "none",
+      "code": "B3-PREFLIGHT-3E6CF24F",
+      "answerNormalized": "NO_FACT",
+      "correct": false,
+      "invalid": false,
+      "invalidReasons": [],
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": []
+    },
+    {
+      "arm": "baseline-auto",
+      "code": "B3-PREFLIGHT-3E6CF24F",
+      "answerNormalized": "B3-PREFLIGHT-3E6CF24F",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        1
+      ],
+      "contextFragments": [
+        1
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ]
+    },
+    {
+      "arm": "candidate-auto",
+      "code": "B3-PREFLIGHT-3E6CF24F",
+      "answerNormalized": "B3-PREFLIGHT-3E6CF24F",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "toolPartCount": 0,
+      "toolNames": [],
+      "contextStatuses": [
+        200
+      ],
+      "contextBlocks": [
+        1
+      ],
+      "contextFragments": [
+        1
+      ],
+      "injected": true,
+      "silenceReasons": [
+        null
+      ],
+      "warnings": [
+        [
+          "detail_unavailable",
+          "detail_deleted"
+        ]
+      ]
+    },
+    {
+      "arm": "explicit",
+      "code": "B3-PREFLIGHT-3E6CF24F",
+      "answerNormalized": "B3-PREFLIGHT-3E6CF24F",
+      "correct": true,
+      "invalid": false,
+      "invalidReasons": [],
+      "toolPartCount": 1,
+      "toolNames": [
+        "mebular_memory_search"
+      ],
+      "contextStatuses": [],
+      "contextBlocks": [],
+      "contextFragments": [],
+      "injected": false,
+      "silenceReasons": [],
+      "warnings": []
+    }
+  ],
+  "failures": [],
+  "passed": true,
+  "note": "Preflight is plumbing-only and is not a B3 task result. The B3 roots are wiped and prepared again before the frozen run."
+}

@@ -526,13 +526,20 @@ export function assertNoLegacyConfigKeys(input: Record<string, unknown>): void {
 /**
  * 已废弃配置只警告、不再控制行为：
  * - `capture` / `rawCapture`：沉浸式总是按域采集，没有本机/关闭开关；
- * - `retention.rawDays`：本地保留改由 `detail.stagingHours` 控制。
+ * - `retention.rawDays`：本地保留改由 `detail.stagingHours` 控制；
+ * - `recall` 下已移除的 candidate gate 键：接受 camelCase/snake_case 变体，
+ *   只 warning，不恢复任何召回过滤。
  */
 export function collectConfigDeprecations(raw: Record<string, unknown>): string[] {
   const warnings: string[] = [];
   if ('capture' in raw || 'rawCapture' in raw) warnings.push('legacy_capture_ignored');
   const retention = objectOf(raw.retention);
   if ('rawDays' in retention) warnings.push('legacy_retention_raw_days_ignored');
+  const recall = objectOf(raw.recall);
+  const legacyCandidateGateKey = /^candidate.?quality.?gate$/i;
+  if (Object.keys(recall).some((key) => legacyCandidateGateKey.test(key))) {
+    warnings.push('legacy_candidate_gate_ignored');
+  }
   // W6：旧 experimental adaptive 开关只 warning，不静默改变当前 stage。
   const intervention = objectOf(raw.intervention);
   const adaptive = intervention.adaptive;

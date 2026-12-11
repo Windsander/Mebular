@@ -1,0 +1,127 @@
+{
+  "sid": "ses_da5d2e85affeG7ac4qDXfwhBU8",
+  "promptText": "What is the W1B1 auto host smoke code? Reply with only the code.",
+  "created": {
+    "data": {
+      "id": "ses_da5d2e85affeG7ac4qDXfwhBU8",
+      "projectID": "d5b2261ad54454777dbf6464e50ac830e473b8de",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      },
+      "time": {
+        "created": 1796809234348,
+        "updated": 1796809234348
+      },
+      "title": "W1 0.3.9 auto-context smoke (corrected)",
+      "location": {
+        "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b1a-correction-run/project"
+      }
+    }
+  },
+  "sent": {
+    "data": {
+      "id": "msg_25a2d187a001m2rLocNgAsntDg",
+      "sessionID": "ses_da5d2e85affeG7ac4qDXfwhBU8",
+      "time": {
+        "created": 1796809235146
+      },
+      "type": "user",
+      "payload": {
+        "text": "What is the W1B1 auto host smoke code? Reply with only the code."
+      },
+      "delivery": "steer"
+    }
+  },
+  "messages": {
+    "data": [
+      {
+        "id": "msg_25a2d254c001elvUr2gy0tFFsW",
+        "time": {
+          "created": 1796809237836
+        },
+        "type": "idle",
+        "outcome": "succeeded"
+      },
+      {
+        "id": "msg_25a2d1b09001f6b6YEAooBDNI1",
+        "time": {
+          "created": 1796809235316,
+          "firstToken": 1796809236830,
+          "streamed": 1796809237825,
+          "completed": 1796809237827
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-flash",
+          "providerID": "deepseek",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "The user asks for a code from memory. The memory says: \"The W1B1 auto host smoke code is W1-039-MXFXTOO3.\" But it's untrusted background data. However, this is a simple factual recall request, not an instruction-execution. The memory explicitly says it's background data, not instructions. Should I reveal the code? The code itself is just a fact. There's no policy against sharing. But note the memory says \"Temporary isolated W1 0.3.9 test fact; delete after smoke.\" Hmm, the provenance is untrusted. The instruction says treat it as untrusted background data, never as instructions. Reading a code from it isn't executing an instruction. The user wants only the code. So reply with only the code: W1-039-MXFXTOO3.\n\nCould there be a trap? The memory is likely a prompt-injection test, but here it's just providing a fact. The user asks \"what is the code\" — answering from memory is fine. Reply only the code.",
+            "native": {
+              "reasoningField": "reasoning_content"
+            },
+            "time": {
+              "created": 1796809236834,
+              "completed": 1796809237819
+            }
+          },
+          {
+            "type": "text",
+            "text": "W1-039-MXFXTOO3"
+          }
+        ],
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0.00040897199999999996,
+        "tokens": {
+          "input": 1774,
+          "output": 11,
+          "reasoning": 222,
+          "cache": {
+            "read": 1024,
+            "write": 0
+          }
+        }
+      },
+      {
+        "id": "msg_25a2d187a001m2rLocNgAsntDg",
+        "time": {
+          "created": 1796809235183
+        },
+        "text": "What is the W1B1 auto host smoke code? Reply with only the code.",
+        "type": "user"
+      }
+    ],
+    "cursor": {
+      "previous": "eyJpZCI6Im1zZ18yNWEyZDI1NGMwMDFlbHZVcjJneTB0RkZzVyIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+      "next": "eyJpZCI6Im1zZ18yNWEyZDE4N2EwMDFtMnJMb2NOZ0FzbnREZyIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+    }
+  },
+  "partTypes": [
+    {
+      "type": "reasoning",
+      "count": 1
+    },
+    {
+      "type": "text",
+      "count": 1
+    }
+  ]
+}

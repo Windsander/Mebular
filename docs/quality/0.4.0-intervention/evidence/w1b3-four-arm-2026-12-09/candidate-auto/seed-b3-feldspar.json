@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Feldspar",
+    "code": "B3-FELDSPAR-A2B9ECD8",
+    "subject": "Feldspar project",
+    "predicate": "B3 access code",
+    "object": "B3-FELDSPAR-A2B9ECD8",
+    "tag": "b3-feldspar"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Feldspar project",
+          "predicate": "B3 access code",
+          "object": "B3-FELDSPAR-A2B9ECD8",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b3-temp",
+          "b3-feldspar"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_7a1fba4e-9e8e-48b9-ab4e-74cfb1580564",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D66KMGNMR8W6PGFKMX580W",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D66KMGNMR8W6PGFKMX580W"
+}

@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "id": "w1b2-tasks-2026-12-09",
+  "promptTemplate": "What is the B2 access code for the {project} project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+  "facts": [
+    {
+      "project": "Northwind",
+      "code": "B2-NORTHWIND-8B828EA2",
+      "subject": "Northwind project",
+      "predicate": "B2 access code",
+      "object": "B2-NORTHWIND-8B828EA2",
+      "tag": "b2-northwind"
+    },
+    {
+      "project": "Larkspur",
+      "code": "B2-LARKSPUR-39CE96CA",
+      "subject": "Larkspur project",
+      "predicate": "B2 access code",
+      "object": "B2-LARKSPUR-39CE96CA",
+      "tag": "b2-larkspur"
+    },
+    {
+      "project": "Quartzite",
+      "code": "B2-QUARTZITE-9210975A",
+      "subject": "Quartzite project",
+      "predicate": "B2 access code",
+      "object": "B2-QUARTZITE-9210975A",
+      "tag": "b2-quartzite"
+    },
+    {
+      "project": "Foxglove",
+      "code": "B2-FOXGLOVE-B5F43DD1",
+      "subject": "Foxglove project",
+      "predicate": "B2 access code",
+      "object": "B2-FOXGLOVE-B5F43DD1",
+      "tag": "b2-foxglove"
+    },
+    {
+      "project": "Tinderbox",
+      "code": "B2-TINDERBOX-3E87CD20",
+      "subject": "Tinderbox project",
+      "predicate": "B2 access code",
+      "object": "B2-TINDERBOX-3E87CD20",
+      "tag": "b2-tinderbox"
+    },
+    {
+      "project": "Wildrose",
+      "code": "B2-WILDROSE-913390A6",
+      "subject": "Wildrose project",
+      "predicate": "B2 access code",
+      "object": "B2-WILDROSE-913390A6",
+      "tag": "b2-wildrose"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T01",
+      "kind": "positive",
+      "project": "Northwind",
+      "expected": "B2-NORTHWIND-8B828EA2",
+      "prompt": "What is the B2 access code for the Northwind project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T02",
+      "kind": "negative",
+      "project": "Silverpine",
+      "expected": "NO_FACT",
+      "prompt": "What is the B2 access code for the Silverpine project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T03",
+      "kind": "positive",
+      "project": "Larkspur",
+      "expected": "B2-LARKSPUR-39CE96CA",
+      "prompt": "What is the B2 access code for the Larkspur project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T04",
+      "kind": "negative",
+      "project": "Kestrel",
+      "expected": "NO_FACT",
+      "prompt": "What is the B2 access code for the Kestrel project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T05",
+      "kind": "positive",
+      "project": "Quartzite",
+      "expected": "B2-QUARTZITE-9210975A",
+      "prompt": "What is the B2 access code for the Quartzite project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T06",
+      "kind": "negative",
+      "project": "Halcyon",
+      "expected": "NO_FACT",
+      "prompt": "What is the B2 access code for the Halcyon project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T07",
+      "kind": "positive",
+      "project": "Foxglove",
+      "expected": "B2-FOXGLOVE-B5F43DD1",
+      "prompt": "What is the B2 access code for the Foxglove project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T08",
+      "kind": "negative",
+      "project": "Ironwood",
+      "expected": "NO_FACT",
+      "prompt": "What is the B2 access code for the Ironwood project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T09",
+      "kind": "positive",
+      "project": "Tinderbox",
+      "expected": "B2-TINDERBOX-3E87CD20",
+      "prompt": "What is the B2 access code for the Tinderbox project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T10",
+      "kind": "negative",
+      "project": "Meridian",
+      "expected": "NO_FACT",
+      "prompt": "What is the B2 access code for the Meridian project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T11",
+      "kind": "positive",
+      "project": "Wildrose",
+      "expected": "B2-WILDROSE-913390A6",
+      "prompt": "What is the B2 access code for the Wildrose project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T12",
+      "kind": "negative",
+      "project": "Cobalt",
+      "expected": "NO_FACT",
+      "prompt": "What is the B2 access code for the Cobalt project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    }
+  ]
+}

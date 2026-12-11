@@ -1,0 +1,20 @@
+[
+  {
+    "label": "opencode-host",
+    "pid": 49683,
+    "exitedGracefully": true,
+    "aliveAfter": false
+  },
+  {
+    "label": "context-proxy",
+    "pid": 49678,
+    "exitedGracefully": true,
+    "aliveAfter": false
+  },
+  {
+    "label": "mcp-daemon",
+    "pid": 49667,
+    "exitedGracefully": true,
+    "aliveAfter": false
+  }
+]

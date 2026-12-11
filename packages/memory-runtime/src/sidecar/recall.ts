@@ -234,6 +234,20 @@ export interface FragmentCitation {
   contentHash?: string;
 }
 
+/**
+ * W1-B：/query 与 /search 返回同一 ID 时，按通道保留的检索事实。
+ * 这些字段只用于证据/诊断，不参与默认 relevance/final 公式。
+ */
+export interface FragmentRetrievalChannel {
+  channel: string;
+  sources: string[];
+  reasons: string[];
+  expanded?: boolean;
+  relevanceKind?: string;
+  /** 该通道记录携带的真实 core relevance（record.score 镜像）；缺失则不补。 */
+  relevance?: number;
+}
+
 export interface FragmentScore {
   relevance: number;
   entity: number;
@@ -243,6 +257,30 @@ export interface FragmentScore {
   confidence: number;
   recency: number;
   final: number;
+  /**
+   * core/capability 传来的检索通道来源（事实字段）。
+   * 默认评分不读取它；仅供证据/诊断使用。
+   * W1-B：同 ID 同时出现在 query/search 时这里是两路 sources 的并集。
+   */
+  retrievalSources?: string[];
+  /**
+   * 被选中通道自己的 core lexical-only 归一化 relevance（事实字段）。
+   * 本步不参与默认 relevance/final 重排，避免改变默认选路。
+   * 只有 selected 通道本身是 lexical-only 时才产生；selected 为 graph-only 等
+   * 其它通道时顶层不出现该字段，另一通道的真实分只在 retrievalChannels[*].relevance。
+   */
+  lexicalRelevance?: number;
+  /**
+   * 选中记录的 relevance 算法来源（lexical/rrf/vector；事实字段）。
+   * 合并记录的其它通道事实见 retrievalChannels，不能用这里反推所有通道。
+   */
+  relevanceKind?: string;
+  /** W1-B：合并记录的 reasons 并集（仅 query/search 同 ID 合并时出现）。 */
+  retrievalReasons?: string[];
+  /** W1-B：任一通道标记图扩展时为 true（仅合并记录出现）。 */
+  retrievalExpanded?: boolean;
+  /** W1-B：按通道保留的 sources/reasons/expanded/relevanceKind/relevance 事实。 */
+  retrievalChannels?: FragmentRetrievalChannel[];
 }
 
 export interface FragmentDetail {
@@ -570,16 +608,45 @@ interface NormalizedRequest {
   checkpointDomain: string | null;
 }
 
+/** 选中通道的原始评分事实；合并 provenance 后仍用它保证默认 relevance/final 不变。 */
+interface CandidateScoringFacts {
+  provenance: Record<string, unknown> | null;
+  score: number | null;
+}
+
 interface RawCandidate {
   record: Record<string, unknown>;
   channelScore: number;
   sourceKind: 'record' | 'episode' | 'compact' | 'profile' | 'skill' | 'graph';
+  /** 该候选来自哪个 capability 通道（query/search/...），仅用于 provenance 事实合并。 */
+  channel?: string;
+  /** 合并记录必须保留“被选中通道”的原始评分事实，不能改用合并后的 union。 */
+  scoring?: CandidateScoringFacts;
+  /** query/search 同 ID 合并后的逐通道事实。 */
+  retrievalChannels?: FragmentRetrievalChannel[];
+}
+
+/** collectCandidates 的固定并发通道；名称随 task 创建绑定，不能靠数组 index 推断。 */
+type CandidateChannel = 'query' | 'search' | 'history' | 'profile' | 'skills' | 'compact';
+
+interface CandidateTaskResult {
+  sourceKind: RawCandidate['sourceKind'];
+  records: unknown[];
+  warnings: string[];
+  degraded: boolean;
+}
+
+interface CandidateTask {
+  channel: CandidateChannel;
+  result: Promise<CandidateTaskResult>;
 }
 
 interface Candidate {
   record: Record<string, unknown>;
   sourceKind: RawCandidate['sourceKind'];
   channelScore: number;
+  scoring?: CandidateScoringFacts;
+  retrievalChannels?: FragmentRetrievalChannel[];
   fragment: MemoryFragment;
   exactMatched: boolean;
   gistHash: string;
@@ -1325,13 +1392,134 @@ function hasFuzzyExactValue(record: Record<string, unknown>): boolean {
   return /(?:xx|x{2,}|\d+~+|\d+\s*左右|大概\s*\d|约\s*\d|不确定)/i.test(text);
 }
 
+interface RetrievalFacts {
+  sources: string[];
+  reasons: string[];
+  expanded: boolean;
+  relevanceKind: string | null;
+}
+
+/** 从 core/capability 的 retrievalProvenance 读取事实；缺失/非法时保持空值，不补 0/假来源。 */
+function retrievalFactsFromProvenance(retrieval: unknown): RetrievalFacts {
+  const value = isObject(retrieval) ? retrieval : null;
+  const rawSources = value && Array.isArray(value.sources) ? value.sources : [];
+  const rawReasons = value && Array.isArray(value.reasons) ? value.reasons : [];
+  const kind = value?.relevanceKind;
+  return {
+    sources: dedupe(rawSources.filter(
+      (source): source is string => typeof source === 'string' && source.length > 0,
+    )),
+    reasons: dedupe(rawReasons.filter(
+      (reason): reason is string => typeof reason === 'string' && reason.length > 0,
+    )),
+    expanded: value?.expanded === true,
+    relevanceKind: typeof kind === 'string' && kind.length > 0 ? kind : null,
+  };
+}
+
+function retrievalFactsOf(record: Record<string, unknown>): RetrievalFacts {
+  return retrievalFactsFromProvenance(
+    isObject(record.retrievalProvenance) ? record.retrievalProvenance : null,
+  );
+}
+
+/** 单通道事实视图；没有任何 provenance/score 事实时返回 null，避免伪造空通道。 */
+function retrievalChannelFactOf(candidate: RawCandidate): FragmentRetrievalChannel | null {
+  const facts = retrievalFactsOf(candidate.record);
+  const relevance = asNumber(candidate.record.score);
+  if (facts.sources.length === 0
+    && facts.reasons.length === 0
+    && !facts.expanded
+    && facts.relevanceKind === null
+    && relevance === null) {
+    return null;
+  }
+  return {
+    channel: candidate.channel ?? candidate.sourceKind,
+    sources: facts.sources,
+    reasons: facts.reasons,
+    ...(facts.expanded ? { expanded: true } : {}),
+    ...(facts.relevanceKind !== null ? { relevanceKind: facts.relevanceKind } : {}),
+    ...(relevance !== null ? { relevance: Number(relevance.toFixed(4)) } : {}),
+  };
+}
+
+/**
+ * W1-B：/query 与 /search 同 ID 去重时只合并 provenance/relevance 事实。
+ * 被选中记录（channelScore/内容/score）保持原样；评分快照留作默认公式输入，
+ * 因此 union 后的 sources（例如 graph + lexical）不会反过来改变 relevance/final。
+ */
+function mergeQuerySearchCandidate(
+  selected: RawCandidate,
+  other: RawCandidate,
+): RawCandidate {
+  const selectedChannel = retrievalChannelFactOf(selected);
+  const otherChannel = retrievalChannelFactOf(other);
+  if (!selectedChannel && !otherChannel) return selected;
+
+  const selectedFacts = retrievalFactsOf(selected.record);
+  const otherFacts = retrievalFactsOf(other.record);
+  const sources = dedupe([...selectedFacts.sources, ...otherFacts.sources]);
+  const reasons = dedupe([...selectedFacts.reasons, ...otherFacts.reasons]);
+  const expanded = selectedFacts.expanded || otherFacts.expanded;
+  const relevanceKind = selectedFacts.relevanceKind ?? otherFacts.relevanceKind;
+  const mergedProvenance = {
+    sources,
+    reasons,
+    ...(expanded ? { expanded: true } : {}),
+    ...(relevanceKind !== null ? { relevanceKind } : {}),
+  };
+  const channels = [
+    ...(selected.retrievalChannels ?? (selectedChannel ? [selectedChannel] : [])),
+    ...(otherChannel ? [otherChannel] : []),
+  ];
+  return {
+    ...selected,
+    record: { ...selected.record, retrievalProvenance: mergedProvenance },
+    scoring: selected.scoring ?? {
+      provenance: isObject(selected.record.retrievalProvenance)
+        ? selected.record.retrievalProvenance
+        : null,
+      score: asNumber(selected.record.score),
+    },
+    ...(channels.length > 0 ? { retrievalChannels: channels } : {}),
+  };
+}
+
+/**
+ * 被选中通道的评分事实：合并记录必须读 scoring 快照，不能读 union；
+ * 默认公式与输出事实共用同一来源。
+ */
+function scoringFactsOf(candidate: Candidate): RetrievalFacts {
+  return candidate.scoring
+    ? retrievalFactsFromProvenance(candidate.scoring.provenance)
+    : retrievalFactsOf(candidate.record);
+}
+
 function scoreCandidate(candidate: Candidate, cue: Cue, now: number): FragmentScore {
   const { record, fragment } = candidate;
   const content = contentOf(record);
   const haystack = `${fragment.gist} ${recordText(record)} ${isObject(content) ? stableJson(content) : ''}`;
   const keyword = matchRatio(haystack, cue.topics);
-  const recordScore = asNumber(record.score);
-  const relevance = clamp(Math.max(recordScore ?? 0, candidate.channelScore * 0.9, keyword), 0, 1);
+  // W1-B：合并记录把 union 事实放在 record.retrievalProvenance 上供输出；
+  // 默认公式必须只看“被选中通道”的原始事实（scoring 快照），否则 graph/lexical
+  // 来源合并会改变 lexicalOnlyScore 判定，进而改变 relevance/final。
+  const scoringFacts = scoringFactsOf(candidate);
+  const recordScore = candidate.scoring ? candidate.scoring.score : asNumber(record.score);
+  const retrievalSources = retrievalFactsOf(record).sources;
+  const relevanceKind = scoringFacts.relevanceKind;
+  // W1-A：只有 core 显式标记 relevanceKind='lexical'、来源明确只含 lexical
+  // （且未混入 vector）的新单路归一化分才作为事实字段传播；默认 relevance 仍按
+  // 既有公式（record score / channel prior / keyword）计算，不能改变默认排序/选择。
+  // mixed/缺失/错误来源（含旧 core/外部调用方）一律回退旧公式，继续使用 record score。
+  const lexicalOnlyScore = scoringFacts.relevanceKind === 'lexical'
+    && scoringFacts.sources.includes('lexical')
+    && !scoringFacts.sources.includes('vector');
+  const relevance = clamp(Math.max(
+    (lexicalOnlyScore ? 0 : recordScore ?? 0),
+    candidate.channelScore * 0.9,
+    keyword,
+  ), 0, 1);
   const entity = entityMatchOf(cue, haystack);
   const time = timeMatchOf(fragment.time, cue);
   const task = taskMatchOf(record, cue);
@@ -1360,6 +1548,15 @@ function scoreCandidate(candidate: Candidate, cue: Cue, now: number): FragmentSc
     0,
     1,
   );
+  const recordFacts = retrievalFactsOf(record);
+  const channels = candidate.retrievalChannels;
+  // W1-A/W1-B：顶层 lexicalRelevance 只代表被选中通道自己。selected=graph-only、
+  // 另一路 search 带 lexical 分时，不能把 search 的分提升到 graph-only fragment
+  // 的顶层字段；其它通道真实分只保留在 retrievalChannels[*].relevance。
+  // 这里只复制 core 真实分数，绝不把 channel prior/keyword 改名成 lexical relevance。
+  const lexicalRelevance = lexicalOnlyScore && recordScore !== null
+    ? Number(recordScore.toFixed(4))
+    : undefined;
   return {
     relevance: Number(relevance.toFixed(4)),
     entity: Number(entity.toFixed(4)),
@@ -1368,6 +1565,16 @@ function scoreCandidate(candidate: Candidate, cue: Cue, now: number): FragmentSc
     owner: Number(owner.toFixed(4)),
     confidence: Number(confidence.toFixed(4)),
     recency: Number(recency.toFixed(4)),
+    ...(retrievalSources.length > 0 ? { retrievalSources } : {}),
+    ...(relevanceKind !== null ? { relevanceKind } : {}),
+    ...(channels && channels.length > 0
+      ? {
+        ...(recordFacts.reasons.length > 0 ? { retrievalReasons: recordFacts.reasons } : {}),
+        ...(recordFacts.expanded ? { retrievalExpanded: true } : {}),
+        retrievalChannels: channels,
+      }
+      : {}),
+    ...(lexicalRelevance !== undefined ? { lexicalRelevance } : {}),
     final: Number(final.toFixed(4)),
   };
 }
@@ -3312,7 +3519,9 @@ export class RecallService {
     const client = this.client;
     if (!client) return { records: [], degraded: false };
 
-    const tasks: Array<Promise<{ sourceKind: RawCandidate['sourceKind']; records: unknown[]; warnings: string[]; degraded: boolean }>> = [];
+    // 每个 task 自带显式 channel；Promise.allSettled 后按 tasks[index].channel 取名。
+    // optional 通道（history/profile/skills）缺席时，后续通道名称不会向前漂移。
+    const tasks: CandidateTask[] = [];
     const actor = this.actor(request);
     const limit = clamp(Math.max(10, request.limit), 10, Math.max(10, this.config.limits.maxRecall));
     const includeHistory = request.includeHistory
@@ -3325,50 +3534,59 @@ export class RecallService {
     };
 
     if (query.length > 0) {
-      tasks.push(client.query<Record<string, unknown>>({
-        ...base,
-        query,
-        types: [...RECORD_TYPES],
-        limit,
-        offset: 0,
-        includeHistory: request.includeHistory,
-      }).then((response) => ({
-        sourceKind: 'record' as const,
-        records: Array.isArray(response.data.records) ? response.data.records : [],
-        warnings: response.warnings,
-        degraded: response.degraded,
-      })));
+      tasks.push({
+        channel: 'query',
+        result: client.query<Record<string, unknown>>({
+          ...base,
+          query,
+          types: [...RECORD_TYPES],
+          limit,
+          offset: 0,
+          includeHistory: request.includeHistory,
+        }).then((response) => ({
+          sourceKind: 'record' as const,
+          records: Array.isArray(response.data.records) ? response.data.records : [],
+          warnings: response.warnings,
+          degraded: response.degraded,
+        })),
+      });
 
-      tasks.push(client.search<Record<string, unknown>>({
-        ...base,
-        query,
-        types: [...RECORD_TYPES],
-        limit: Math.min(20, limit),
-        includeRelations: false,
-        includeArchived: false,
-      }).then((response) => ({
-        sourceKind: 'record' as const,
-        records: Array.isArray(response.data.records) ? response.data.records : [],
-        warnings: response.warnings,
-        degraded: response.degraded,
-      })));
+      tasks.push({
+        channel: 'search',
+        result: client.search<Record<string, unknown>>({
+          ...base,
+          query,
+          types: [...RECORD_TYPES],
+          limit: Math.min(20, limit),
+          includeRelations: false,
+          includeArchived: false,
+        }).then((response) => ({
+          sourceKind: 'record' as const,
+          records: Array.isArray(response.data.records) ? response.data.records : [],
+          warnings: response.warnings,
+          degraded: response.degraded,
+        })),
+      });
     }
 
     if (includeHistory) {
-      tasks.push(client.history<Record<string, unknown>>({
-        ...base,
-        ...(request.threadId ? { sessionIds: [request.threadId] } : {}),
-        ...(cue.topics[0] ? { topic: cue.topics[0] } : {}),
-        ...(cue.temporal.from !== undefined ? { startTime: cue.temporal.from } : {}),
-        ...(cue.temporal.to !== undefined ? { endTime: cue.temporal.to } : {}),
-        limit: Math.min(10, limit),
-        offset: 0,
-      }).then((response) => ({
-        sourceKind: 'episode' as const,
-        records: Array.isArray(response.data.episodes) ? response.data.episodes : [],
-        warnings: response.warnings,
-        degraded: response.degraded,
-      })));
+      tasks.push({
+        channel: 'history',
+        result: client.history<Record<string, unknown>>({
+          ...base,
+          ...(request.threadId ? { sessionIds: [request.threadId] } : {}),
+          ...(cue.topics[0] ? { topic: cue.topics[0] } : {}),
+          ...(cue.temporal.from !== undefined ? { startTime: cue.temporal.from } : {}),
+          ...(cue.temporal.to !== undefined ? { endTime: cue.temporal.to } : {}),
+          limit: Math.min(10, limit),
+          offset: 0,
+        }).then((response) => ({
+          sourceKind: 'episode' as const,
+          records: Array.isArray(response.data.episodes) ? response.data.episodes : [],
+          warnings: response.warnings,
+          degraded: response.degraded,
+        })),
+      });
     }
 
     const wantsProfile = domains.includes('user')
@@ -3376,50 +3594,59 @@ export class RecallService {
         || query.length === 0
         || /偏好|喜欢|主题|profile|preference/i.test(query));
     if (wantsProfile) {
-      tasks.push(client.profile<Record<string, unknown>>({
-        actor,
-        domains: domains.filter((domain) => domain === 'user' || domain === 'default' || !isAgentDomain(domain)),
-        includeArchived: false,
-      }).then((response) => ({
-        sourceKind: 'profile' as const,
-        records: Array.isArray(response.data.preferences) ? response.data.preferences : [],
-        warnings: response.warnings,
-        degraded: response.degraded,
-      })));
+      tasks.push({
+        channel: 'profile',
+        result: client.profile<Record<string, unknown>>({
+          actor,
+          domains: domains.filter((domain) => domain === 'user' || domain === 'default' || !isAgentDomain(domain)),
+          includeArchived: false,
+        }).then((response) => ({
+          sourceKind: 'profile' as const,
+          records: Array.isArray(response.data.preferences) ? response.data.preferences : [],
+          warnings: response.warnings,
+          degraded: response.degraded,
+        })),
+      });
     }
 
     const wantsSkills = cue.detailIntent.reasons.includes('command_request')
       || cue.detailIntent.reasons.includes('exact_value')
       || /技能|步骤|命令|脚本|部署|skill/i.test(query);
     if (wantsSkills) {
-      tasks.push(client.skills<Record<string, unknown>>({
-        actor,
-        domains: domains.filter((domain) => domain !== 'system'),
-        ...(query ? { search: query } : {}),
-        limit: Math.min(20, limit),
-        includeArchived: false,
-      }).then((response) => ({
-        sourceKind: 'skill' as const,
-        records: Array.isArray(response.data.skills) ? response.data.skills : [],
-        warnings: response.warnings,
-        degraded: response.degraded,
-      })));
+      tasks.push({
+        channel: 'skills',
+        result: client.skills<Record<string, unknown>>({
+          actor,
+          domains: domains.filter((domain) => domain !== 'system'),
+          ...(query ? { search: query } : {}),
+          limit: Math.min(20, limit),
+          includeArchived: false,
+        }).then((response) => ({
+          sourceKind: 'skill' as const,
+          records: Array.isArray(response.data.skills) ? response.data.skills : [],
+          warnings: response.warnings,
+          degraded: response.degraded,
+        })),
+      });
     }
 
-    tasks.push(client.internalObject<Record<string, unknown>>({
-      actor,
-      kind: 'compact',
-      op: 'list',
-      domains: domains.filter((domain) => domain !== 'system'),
-      limit: Math.min(10, limit),
-    }).then((response) => ({
-      sourceKind: 'compact' as const,
-      records: Array.isArray(response.data.objects) ? response.data.objects : [],
-      warnings: response.warnings,
-      degraded: response.degraded,
-    })));
+    tasks.push({
+      channel: 'compact',
+      result: client.internalObject<Record<string, unknown>>({
+        actor,
+        kind: 'compact',
+        op: 'list',
+        domains: domains.filter((domain) => domain !== 'system'),
+        limit: Math.min(10, limit),
+      }).then((response) => ({
+        sourceKind: 'compact' as const,
+        records: Array.isArray(response.data.objects) ? response.data.objects : [],
+        warnings: response.warnings,
+        degraded: response.degraded,
+      })),
+    });
 
-    const settled = await Promise.allSettled(tasks);
+    const settled = await Promise.allSettled(tasks.map((task) => task.result));
     if (settled.length > 0 && settled.every((result) => result.status === 'rejected')) {
       throw (settled[0] as PromiseRejectedResult).reason;
     }
@@ -3431,9 +3658,9 @@ export class RecallService {
      * 增加低相关候选，而不是补漏。
      */
     let rawQueryChannelRecords = 0;
-    const channelNames = ['query', 'search', 'history', 'profile', 'skills', 'compact'];
     settled.forEach((result, index) => {
-      const name = channelNames[index] ?? `channel_${index}`;
+      // 名称来自创建 task 时绑定的 channel，不是按 index 猜。
+      const name: string = tasks[index]?.channel ?? `channel_${index}`;
       if (result.status === 'rejected') {
         degraded = true;
         pushWarning(warnings, `${name}_failed`);
@@ -3469,6 +3696,7 @@ export class RecallService {
                   ? 0.72
                   : 0.72,
           sourceKind: result.value.sourceKind,
+          channel: name,
         });
       }
     });
@@ -3506,7 +3734,12 @@ export class RecallService {
           const normalized = normalizeRecord(isObject(record) ? record : {});
           if (!normalized) continue;
           if (topicMatchCount(normalized, topicTerms) < FALLBACK_TOPIC_MIN_MATCHES) continue;
-          records.push({ record: normalized, channelScore: 0.65, sourceKind: 'record' });
+          records.push({
+            record: normalized,
+            channelScore: 0.65,
+            sourceKind: 'record',
+            channel: 'query_fallback',
+          });
         }
       }
     }
@@ -3533,7 +3766,12 @@ export class RecallService {
         for (const node of Array.isArray(response.data.nodes) ? response.data.nodes : []) {
           const normalized = normalizeRecord(node);
           if (!normalized) continue;
-          records.push({ record: normalized, channelScore: 0.55, sourceKind: 'graph' });
+          records.push({
+            record: normalized,
+            channelScore: 0.55,
+            sourceKind: 'graph',
+            channel: 'graph',
+          });
         }
       } catch (error) {
         pushWarning(warnings, 'graph_failed');
@@ -3542,11 +3780,22 @@ export class RecallService {
     }
 
     // 同 sourceId 去重，保留通道分更高的一份；内容以先到者为准。
+    // W1-B：query 与 search 同 ID 时，选路仍是同一份，但 provenance/relevance
+    // 事实按通道合并，不能把另一路的 lexical/graph 来源静默丢掉。
     const byId = new Map<string, RawCandidate>();
     for (const entry of records) {
       const id = String(entry.record.id);
       const previous = byId.get(id);
-      if (!previous || previous.channelScore < entry.channelScore) byId.set(id, entry);
+      if (!previous) {
+        byId.set(id, entry);
+        continue;
+      }
+      const replace = previous.channelScore < entry.channelScore;
+      const selected = replace ? entry : previous;
+      const other = replace ? previous : entry;
+      const querySearchPair = (selected.channel === 'query' && other.channel === 'search')
+        || (selected.channel === 'search' && other.channel === 'query');
+      byId.set(id, querySearchPair ? mergeQuerySearchCandidate(selected, other) : selected);
     }
     return { records: [...byId.values()], degraded };
   }
@@ -3731,6 +3980,8 @@ export class RecallService {
         record,
         sourceKind: entry.sourceKind,
         channelScore: entry.channelScore,
+        ...(entry.scoring ? { scoring: entry.scoring } : {}),
+        ...(entry.retrievalChannels ? { retrievalChannels: entry.retrievalChannels } : {}),
         fragment,
         exactMatched: false,
         gistHash,

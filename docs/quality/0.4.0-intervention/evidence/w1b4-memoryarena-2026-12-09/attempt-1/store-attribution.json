@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "at": "2026-12-09T22:47:57.876Z",
+  "store": "<home>/.mebular/store.jsonl",
+  "before": {
+    "size": 426253,
+    "mtimeMs": 1796817937178
+  },
+  "after": {
+    "size": 440341,
+    "mtimeMs": 1796823677876
+  },
+  "deltaBytes": 14088,
+  "deltaEntries": [
+    {
+      "op": "putEvent",
+      "id": "sha256:af6d87221f9d398f3dac90edaa20c5aecd5e2a532e6ce197dbdea10141a01e00",
+      "type": "node_created",
+      "namespace": "task:ses_def6755c2ffePLCmuZKJ9660RV",
+      "writerId": null,
+      "threadId": null
+    },
+    {
+      "op": "putNode",
+      "id": "01M9DGJYX2P2DP6JY8Y2HX5JTY",
+      "type": "context_checkpoint",
+      "namespace": "task:ses_def6755c2ffePLCmuZKJ9660RV",
+      "writerId": null,
+      "threadId": null
+    },
+    {
+      "op": "putEvent",
+      "id": "sha256:14050b29d2a803703e0a70e4d405fefef2475b88fdee5acf20abb485ee5bc1f2",
+      "type": "node_updated",
+      "namespace": "task:ses_def6755c2ffePLCmuZKJ9660RV",
+      "writerId": null,
+      "threadId": null
+    },
+    {
+      "op": "putNode",
+      "id": "01M9DGJYX2P2DP6JY8Y2HX5JTY",
+      "type": "context_checkpoint",
+      "namespace": "task:ses_def6755c2ffePLCmuZKJ9660RV",
+      "writerId": "opencode",
+      "threadId": "ses_def6755c2ffePLCmuZKJ9660RV"
+    }
+  ],
+  "candidateRuntime": {
+    "runId": "immersive-mxg5km9z",
+    "tempHome": true,
+    "runNamespacePrefix": "task:ma-",
+    "runNamespaceWrites": 0
+  },
+  "attribution": "live OpenChamber plugin checkpoint for task:ses_def6755c2ffePLCmuZKJ9660RV (writerId opencode); not a candidate-runtime write",
+  "note": "This is the attempt-1 candidate-arm false positive. Attempt-2 both arms show productionStoreUntouched=true and deltaEntries=0."
+}

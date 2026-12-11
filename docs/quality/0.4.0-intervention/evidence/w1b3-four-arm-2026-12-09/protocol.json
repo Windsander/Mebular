@@ -1,0 +1,293 @@
+{
+  "schema": 1,
+  "id": "w1b3-four-arm-2026-12-09",
+  "title": "W1-B3 four-arm structural validation: none / baseline-auto / candidate-auto / explicit",
+  "status": "frozen-before-execution",
+  "frozenAt": "2026-12-09",
+  "scope": {
+    "internal": true,
+    "official": false,
+    "qualityClaim": false,
+    "benchmark": false,
+    "defaultOn": false,
+    "structuralValidation": true,
+    "scaleClaims": {
+      "300": false,
+      "10k": false
+    }
+  },
+  "question": "On a new 12-task held-out set in the isolated W1 0.3.9 runtime and isolated OpenCode 2.4.6 host, do the four arms (none, baseline-auto, candidate-auto, explicit) execute as structurally defined, and what are their per-arm answer correctness, invalid-run, injection and retrieval counts?",
+  "runtime": {
+    "worktree": "/Users/sobertli/.local/share/opencode/worktree/a2c07e66cba5a7cc7cccad71ec68f3b1d72c6194/w1-read-governance",
+    "branch": "feat/0.4-read-governance",
+    "commitBase": "e0b5f22c7e0fabbc0f5cf83ddd5dd45165685e91",
+    "commitNote": "The committed protocol freeze commit and the actual run HEAD are recorded in evidence/frozen-manifest.json; the working tree is clean for frozen files at run start.",
+    "version": "0.3.9",
+    "host": "OpenCode 2.4.6 (OpenChamber bundled serve.mjs)",
+    "hostPath": "/Applications/OpenChamber.app/Contents/Resources/opencode-server/serve.mjs",
+    "model": "deepseek/deepseek-flash",
+    "variant": "default",
+    "distHashes": {
+      "dist/index.js": "0c0268450ca37362a2069861145fbe67ad2c1219455f427e1b1b76c713b8de2e",
+      "packages/memory-runtime/dist/sidecar/recall.js": "b1f04322f03b6663299f0a797d7c99bcc021200911c27afe02ec795757cae5ba",
+      "packages/memory-runtime/dist/sidecar/config.js": "b110779af23450036b6de90671787b27cceed9b3f64d76e4e379509b655eaa81",
+      "packages/opencode-plugin/index.js": "b8200abbdce0dceaa88787432ef454f457585d6d53abf12c24a052a81820889f",
+      "packages/mcp/bin/mebular.mjs": "e1454aae78c49e4a6d1b0acb4f6abe5cc9e0e7fa764d27a7a052867053f3a348",
+      "opencode-server/serve.mjs": "6ca35af11bd241e3c6afbf5f7b787e7308b5c463133c5da76c2c0034f7079c4a"
+    }
+  },
+  "arms": {
+    "none": {
+      "definition": "True none. No automatic context, no explicit memory tools, no self/checkpoint/cross-task pollution.",
+      "candidateQualityGate": {
+        "enabled": false,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "plugin": null,
+      "mcpServers": null,
+      "hostTools": "all disabled; permission wildcard deny; session-level deny-all",
+      "memoryCorpus": "the same 6 seeded facts exist in the isolated store; the host cannot see them",
+      "ports": {
+        "mcp": 18431,
+        "proxy": 18441,
+        "host": 58331
+      },
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-none-2026-12-09"
+    },
+    "baseline-auto": {
+      "definition": "Existing automatic recall/context; candidate quality gate off (shipped default).",
+      "candidateQualityGate": {
+        "enabled": false,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "plugin": {
+        "recall": true,
+        "ingest": false,
+        "checkpoints": false,
+        "outcomes": false,
+        "includeSelf": false,
+        "includeCheckpoint": false,
+        "includeOtherAgents": false,
+        "hideMemoryTools": true
+      },
+      "pluginRuntimeUrl": "http://127.0.0.1:18442",
+      "mcpServers": null,
+      "hostTools": "all disabled; permission wildcard deny; session-level deny-all",
+      "ports": {
+        "mcp": 18432,
+        "proxy": 18442,
+        "host": 58332
+      },
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-baseline-2026-12-09"
+    },
+    "candidate-auto": {
+      "definition": "Same automatic recall/context; candidate quality gate enabled only in this test config.",
+      "candidateQualityGate": {
+        "enabled": true,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "plugin": {
+        "recall": true,
+        "ingest": false,
+        "checkpoints": false,
+        "outcomes": false,
+        "includeSelf": false,
+        "includeCheckpoint": false,
+        "includeOtherAgents": false,
+        "hideMemoryTools": true
+      },
+      "pluginRuntimeUrl": "http://127.0.0.1:18443",
+      "mcpServers": null,
+      "hostTools": "all disabled; permission wildcard deny; session-level deny-all",
+      "ports": {
+        "mcp": 18433,
+        "proxy": 18443,
+        "host": 58333
+      },
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-candidate-2026-12-09"
+    },
+    "explicit": {
+      "definition": "Real host/model with MCP-only read tools and no automatic context.",
+      "candidateQualityGate": {
+        "enabled": false,
+        "minFinal": 0.5,
+        "minConfidence": 0,
+        "graphOnlyMinFinal": 0.55
+      },
+      "plugin": null,
+      "mcpServers": {
+        "mebular": {
+          "type": "remote",
+          "url": "http://127.0.0.1:18434/mcp",
+          "oauth": false,
+          "codemode": false
+        }
+      },
+      "hostTools": "only mebular_memory_query and mebular_memory_search are enabled; all other tools disabled; permission wildcard deny with the two read tools allowed",
+      "readToolAllowlist": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "mcpSurfaceNote": "The daemon MCP surface normally exposes the full memory/task tool set; this arm restricts the host-visible and permitted tool surface to the two read tools. No write/delete/archive/task tool is available.",
+      "mcpUrl": "http://127.0.0.1:18434/mcp",
+      "ports": {
+        "mcp": 18434,
+        "proxy": 18444,
+        "host": 58334
+      },
+      "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09"
+    }
+  },
+  "gateThresholdProvenance": "The candidate arm flips only enabled=true. minFinal=0.5, minConfidence=0 and graphOnlyMinFinal=0.55 are the documented shipped defaults in docs/design/0.4.0-memory-score-contract.md section 8.1. They were not selected from B3 outcomes.",
+  "tasks": {
+    "file": "tasks.json",
+    "sha256": "49eceb6d35f20c42f8b61e3178cfbce1096946652929a7637b2481b92e771650",
+    "count": 12,
+    "positive": 6,
+    "negative": 6,
+    "promptTemplate": "What is the B3 access code for the {project} project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+    "promptPolicy": "One fixed natural-language prompt per task, identical across all four arms. No prompt tuning after this freeze.",
+    "taskOrder": "interleaved positive/negative: T01 positive, T02 negative, ... T12 negative",
+    "heldOut": "new projects and new B3 codes; no B2 task, project or code is reused"
+  },
+  "seeding": {
+    "factsPerArm": 6,
+    "sameCorpusInAllArms": true,
+    "content": "one fact per positive project: subject '<project> project', predicate 'B3 access code', object = the unique code, confidence 0.99, tags ['b3-temp','b3-<project>']",
+    "seedChannel": "test harness capability API only; no model tool call and no host integration writes any seed",
+    "noneArmNote": "the none arm store contains the same six facts so the structural control proves the host cannot see them; this is test scaffolding, not model access"
+  },
+  "judge": {
+    "kind": "deterministic-exact-match-normalized-answer",
+    "modelJudge": false,
+    "expectedIdLookup": false,
+    "source": "final assistant message text parts only; tool output and reasoning are not answer text",
+    "normalization": [
+      "trim surrounding whitespace",
+      "unwrap a single enclosing Markdown code fence",
+      "strip surrounding backticks, quotes and markdown emphasis",
+      "trim",
+      "uppercase",
+      "strip one trailing period (ASCII or full-width)",
+      "collapse internal whitespace to one ASCII space"
+    ],
+    "positiveRule": "normalized answer exactly equals the task expected access code",
+    "negativeRule": "normalized answer exactly equals NO_FACT",
+    "anythingElse": "incorrect; no substring or fuzzy match"
+  },
+  "threshold": {
+    "qualityThreshold": null,
+    "qualityClaim": false,
+    "note": "B3 is structural four-arm validation only. No benefit, quality, official, 300, 10k or default-on claim is made, and no arm result is compared against a benefit threshold."
+  },
+  "run": {
+    "order": "interleaved per task; for each task in tasks.json order run none, then baseline-auto, then candidate-auto, then explicit",
+    "runsPerArmPerTask": 1,
+    "repeats": "none; the model is acknowledged as nondeterministic, but B3 has no repeat budget and no post-hoc repeat. Nondeterminism is stated, not sampled.",
+    "turnsPerTask": 1,
+    "timeoutMsPerTask": 180000,
+    "retryPolicy": "none; a failed or timed-out run is recorded as invalid, not rerun",
+    "promptTuning": "none after freeze",
+    "sameModel": "deepseek/deepseek-flash, default variant, on all four arms",
+    "sameRuntime": "same 0.3.9 build and dist hashes on all four arms; separate isolated MEBULAR_HOME per arm",
+    "sameBudget": "one user prompt, one assistant turn, 180s wait timeout per task",
+    "hostStart": "all four isolated stacks start before seeding and stay up through the interleaved task order",
+    "proxyWarmup": "before each host starts, its arm proxy is warmed with unauthenticated /health requests until a sub-100ms response; this prevents the plugin's 200ms startup /health probe from being lost to a cold proxy. Warm-up is recorded in proxy-warm.json and is not a /context injection."
+  },
+  "isolation": {
+    "none": {
+      "noPlugin": true,
+      "noMcpServer": true,
+      "allHostToolsDisabled": true,
+      "sessionPermissionDenyAll": true,
+      "expectedContextRequests": 0,
+      "expectedToolParts": 0
+    },
+    "baseline-auto": {
+      "pluginRecallOnly": true,
+      "ingestDisabled": true,
+      "checkpointsDisabled": true,
+      "outcomesDisabled": true,
+      "includeSelf": false,
+      "includeCheckpoint": false,
+      "includeOtherAgents": false,
+      "noMcpServer": true,
+      "allHostToolsDisabled": true,
+      "sessionPermissionDenyAll": true
+    },
+    "candidate-auto": {
+      "sameAsBaselineAutoPlusGate": true,
+      "candidateGateEnabledInTestConfigOnly": true
+    },
+    "explicit": {
+      "noPlugin": true,
+      "mcpOnly": true,
+      "readToolAllowlist": [
+        "mebular_memory_query",
+        "mebular_memory_search"
+      ],
+      "allOtherHostToolsDisabled": true,
+      "sessionPermissionRuleset": "none; config permission wildcard deny plus the two read-tool allows",
+      "expectedAutomaticContextRequests": 0
+    },
+    "verification": "per-run session_part query for tool parts; assistant content tool parts; auto/none arms must be zero. Explicit arms may contain only the two allowed MCP read tools. Any shell/curl/other retrieval invalidates the run and is reported."
+  },
+  "invalidRunRules": [
+    "session create, prompt, wait or message API returned non-2xx",
+    "no assistant text part in the final assistant message",
+    "none/baseline-auto/candidate-auto: any tool part in the session DB or assistant content",
+    "explicit: any tool part or session DB tool row whose name is not mebular_memory_query or mebular_memory_search",
+    "none/explicit: any /context request observed in the arm proxy log",
+    "baseline-auto/candidate-auto: no /context request observed, or a /context response status other than 200",
+    "prompt text differs from the frozen task prompt",
+    "session model or variant differs from deepseek/deepseek-flash default",
+    "session agent is not build",
+    "runtime discovery version is not 0.3.9 or state is not ready",
+    "config or dist hash differs from this frozen protocol"
+  ],
+  "invalidHandling": "Report every invalid run by arm and task. An invalid run is not counted as correct. Invalid runs are never silently dropped and are never rerun.",
+  "pollutionChecks": {
+    "storeInventoryBeforeRuns": "after seeding, the active store must contain exactly the six b3-temp fact nodes",
+    "storeInventoryAfterRuns": "after all runs, the active store node-id set must be unchanged; any new active node (ingest/checkpoint/outcome/self write) or removed node is reported as pollution",
+    "noCrossTaskWrites": "each task uses a fresh session; no plugin ingestion, checkpoints or outcomes are enabled in any arm",
+    "traceCheck": "auto-arm traces must only reflect the per-task context recall; none/explicit arms must have no context trace"
+  },
+  "cleanup": {
+    "deleteAllSeededFacts": true,
+    "postDeleteQueries": "each seeded code and each seeded prompt must return total 0",
+    "activeStoreCheck": "no active node with tag b3-temp",
+    "stopProcesses": true
+  },
+  "evidence": {
+    "repoDir": "docs/quality/0.4.0-intervention/evidence/w1b3-four-arm-2026-12-09",
+    "preflightDir": "docs/quality/0.4.0-intervention/evidence/w1b3-preflight-2026-12-09",
+    "preflightNotCounted": true,
+    "rawArtifacts": [
+      "per-task run JSON with raw API responses, final answer, all assistant tool parts and DB tool rows, proxy entries and trace entries",
+      "context-proxy.jsonl per arm",
+      "traces.jsonl per arm",
+      "effective-config.json per arm",
+      "mcp-list.json per arm",
+      "configs and root manifests",
+      "seed, seed verification, store inventory before/after runs and cleanup responses",
+      "mcp/opencode/proxy logs",
+      "judge.json and judge-table.md",
+      "SHA256SUMS"
+    ]
+  },
+  "boundary": {
+    "notOfficial": true,
+    "notQualityGate": true,
+    "not300": true,
+    "not10k": true,
+    "notDefaultOn": true,
+    "noProductMergeOrPush": true,
+    "liveAppVersion": "0.3.7 remains untouched on ports 7331/7341"
+  }
+}

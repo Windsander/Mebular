@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Wildrose",
+    "code": "B2-WILDROSE-913390A6",
+    "subject": "Wildrose project",
+    "predicate": "B2 access code",
+    "object": "B2-WILDROSE-913390A6",
+    "tag": "b2-wildrose"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Wildrose project",
+          "predicate": "B2 access code",
+          "object": "B2-WILDROSE-913390A6",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b2-temp",
+          "b2-wildrose"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_a02b150c-17c2-4f39-9b60-50e90077af07",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D4VKHBB4VPK8SA6K5C6HYG",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D4VKHBB4VPK8SA6K5C6HYG"
+}

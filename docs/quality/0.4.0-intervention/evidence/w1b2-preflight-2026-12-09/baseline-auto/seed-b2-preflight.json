@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Preflight",
+    "code": "B2-PREFLIGHT-811CD1F9",
+    "subject": "Preflight project",
+    "predicate": "B2 preflight code",
+    "object": "B2-PREFLIGHT-811CD1F9",
+    "tag": "b2-preflight"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Preflight project",
+          "predicate": "B2 preflight code",
+          "object": "B2-PREFLIGHT-811CD1F9",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b2-temp",
+          "b2-preflight"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_70ed03f1-576c-4808-95cb-73c3e3eac820",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D4T6HV0ZWRVQM5DFD9BK3N",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D4T6HV0ZWRVQM5DFD9BK3N"
+}

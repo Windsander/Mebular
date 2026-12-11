@@ -1,0 +1,11 @@
+{
+  "title": "W1 0.3.9 auto-context smoke (corrected)",
+  "agent": "build",
+  "model": {
+    "providerID": "deepseek",
+    "id": "deepseek-flash"
+  },
+  "location": {
+    "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b1a-correction-run/project"
+  }
+}

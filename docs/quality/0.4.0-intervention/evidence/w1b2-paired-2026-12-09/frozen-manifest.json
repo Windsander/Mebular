@@ -1,0 +1,23 @@
+{
+  "frozenAt": "2026-12-09T10:16:13.723Z",
+  "gitHead": "aaf66b00789f17d84d6503dc6ce7b618c834649f",
+  "gitStatusShort": "?? ../evidence/w1b2-paired-2026-12-09/",
+  "protocolSha256": "8f0569e2970710e3813bb9c72e686a432d6671a5219884bf4a61df6fe3c42b9d",
+  "tasksSha256": "c7c11862145747341a3f5749568976123d6e9e82ef309e1a35640d0cb0d19875",
+  "harnessHashes": {
+    "harness/lib.mjs": "a83df93bc9b3a5fc81060bc9c5a0c18db129e5522620374fd80431baed8b38fb",
+    "harness/run-b2.mjs": "0c543c1fd6fd00f7aee651382659926e994698161f613901e41fc21dbd28bc30",
+    "harness/judge.mjs": "00de166931a32502fcf18f617ffb395e34a6a27dda46c5a6c1cd096706fedd01",
+    "harness/verify-config.mjs": "6d5a5fc41dae0ecbbce9076210eaa6215bd0b1fd788fc0843494cf640352022b",
+    "harness/proxy.mjs": "0420808ffbda799ff6a8bb8471575411f4b904e10b0c23320039f8d4e0b19f60",
+    "harness/w1-core-loader.mjs": "db5879c58b1b166c848a6e9e22cd9d7416d095771625d13e57d1940499df8125",
+    "config/opencode-baseline.json": "a80631280bc419f753a224cee9524135041602da4077790ea17a2199938559ec",
+    "config/opencode-candidate.json": "0d1a7e16908d0b42f8dd18146bbe88cb5586f63bbfd5daeae2abb07e1a0308c8",
+    "config/mebular-baseline.json": "a758951b07b71a1c42f1785f269de821bbafada9f09a85aa06ecd5b4276ddbac",
+    "config/mebular-candidate.json": "2fb12154b3704bf23390ffb40cfe0fefbf8f0c3d6b161b0b840a10bfed3e9161",
+    "config/sidecar-baseline.json": "0d1db4bc1440966dcd02d84a141f364fdd3eb381c766577c55cc590e523c904c",
+    "config/sidecar-candidate.json": "57ee6c84ea3c7de2e8f18f8ec80a35a1ab70907e0d78e2d49223fa4983bfaa24",
+    "launch/launch-mebular.sh": "1f77065ad7af88c01cf403b3d334053f8011a1b65f5f4541ddf609bc48f1fe2b",
+    "launch/launch-opencode.sh": "4b0430e08103bdae1b09dd26a779b7f3ae75bbe3ebf219ba68a4dac9dea712a5"
+  }
+}

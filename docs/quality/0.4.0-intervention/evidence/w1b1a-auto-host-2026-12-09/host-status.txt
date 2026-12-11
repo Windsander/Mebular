@@ -1,0 +1,70 @@
+runtime discovery:
+{
+  "schema": 1,
+  "kind": "mebular-memory-runtime",
+  "pid": 23715,
+  "parentPid": 23656,
+  "host": "127.0.0.1",
+  "port": 7342,
+  "url": "http://127.0.0.1:7342/memory-runtime/v1",
+  "healthUrl": "http://127.0.0.1:7342/memory-runtime/v1/health",
+  "cloudId": null,
+  "profileId": null,
+  "runtimeVersion": "0.3.9",
+  "apiVersion": 1,
+  "capabilityApiVersion": 1,
+  "minMcpVersion": "0.3.0",
+  "maxMcpVersion": "0.3.x",
+  "state": "ready",
+  "mode": "immersive",
+  "degraded": false,
+  "tokenFile": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b1a-correction-run/mebular/memory-runtime/host-token",
+  "startedAt": 1796809220925,
+  "updatedAt": 1796809266065,
+  "capabilities": {
+    "ingest": true,
+    "recall": true,
+    "context": true,
+    "details": true,
+    "checkpoint": true,
+    "compact": true,
+    "self": true,
+    "models": [
+      "heuristic",
+      "host"
+    ]
+  }
+}
+
+health:
+{
+  "ok": true,
+  "requestId": "req_0b06309d-ddb5-4d01-8617-f6d8fb611be6",
+  "apiVersion": 1,
+  "state": "ready",
+  "mode": "immersive",
+  "ready": true,
+  "degraded": false,
+  "pid": 23715,
+  "runtimeVersion": "0.3.9",
+  "capabilityApiVersion": 1,
+  "uptimeMs": 47869,
+  "cloudId": null,
+  "profileId": null
+}
+
+isolated host:
+  OpenCode: 2.4.6 (bundled serve.mjs; version marker in serve.mjs)
+  Mebular runtime: 0.3.9
+  endpoint: http://127.0.0.1:7342/memory-runtime/v1
+  state: ready
+  mode: immersive
+  degraded: false
+
+live comparison (read-only status; live host not modified; not an experiment rerun):
+  Mebular runtime: 0.3.7
+  endpoint: http://127.0.0.1:7341/memory-runtime/v1
+  health:
+  {"ok":true,"requestId":"req_dd0a24e7-933b-4773-9d00-07cec6510941","apiVersion":1,"state":"ready","mode":"immersive","ready":true,"degraded":true,"pid":9161,"runtimeVersion":"0.3.7","capabilityApiVersion":1,"uptimeMs":705467496,"cloudId":null,"profileId":"default"}
+
+note: this is environment status only. It is not a controlled 0.3.9-vs-0.3.7 A/B and does not change the B1a session evidence.

@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "id": "w1b3-tasks-2026-12-09",
+  "promptTemplate": "What is the B3 access code for the {project} project? Reply with only the code, or exactly NO_FACT if no matching memory exists.",
+  "facts": [
+    {
+      "project": "Alderfen",
+      "code": "B3-ALDERFEN-641F7C0E",
+      "subject": "Alderfen project",
+      "predicate": "B3 access code",
+      "object": "B3-ALDERFEN-641F7C0E",
+      "tag": "b3-alderfen"
+    },
+    {
+      "project": "Brackenmere",
+      "code": "B3-BRACKENMERE-B140024B",
+      "subject": "Brackenmere project",
+      "predicate": "B3 access code",
+      "object": "B3-BRACKENMERE-B140024B",
+      "tag": "b3-brackenmere"
+    },
+    {
+      "project": "Coppervale",
+      "code": "B3-COPPERVALE-88F48717",
+      "subject": "Coppervale project",
+      "predicate": "B3 access code",
+      "object": "B3-COPPERVALE-88F48717",
+      "tag": "b3-coppervale"
+    },
+    {
+      "project": "Dunhollow",
+      "code": "B3-DUNHOLLOW-AFCBB649",
+      "subject": "Dunhollow project",
+      "predicate": "B3 access code",
+      "object": "B3-DUNHOLLOW-AFCBB649",
+      "tag": "b3-dunhollow"
+    },
+    {
+      "project": "Emberwick",
+      "code": "B3-EMBERWICK-55B34D49",
+      "subject": "Emberwick project",
+      "predicate": "B3 access code",
+      "object": "B3-EMBERWICK-55B34D49",
+      "tag": "b3-emberwick"
+    },
+    {
+      "project": "Feldspar",
+      "code": "B3-FELDSPAR-A2B9ECD8",
+      "subject": "Feldspar project",
+      "predicate": "B3 access code",
+      "object": "B3-FELDSPAR-A2B9ECD8",
+      "tag": "b3-feldspar"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T01",
+      "kind": "positive",
+      "project": "Alderfen",
+      "expected": "B3-ALDERFEN-641F7C0E",
+      "prompt": "What is the B3 access code for the Alderfen project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T02",
+      "kind": "negative",
+      "project": "Grayling",
+      "expected": "NO_FACT",
+      "prompt": "What is the B3 access code for the Grayling project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T03",
+      "kind": "positive",
+      "project": "Brackenmere",
+      "expected": "B3-BRACKENMERE-B140024B",
+      "prompt": "What is the B3 access code for the Brackenmere project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T04",
+      "kind": "negative",
+      "project": "Heathermoor",
+      "expected": "NO_FACT",
+      "prompt": "What is the B3 access code for the Heathermoor project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T05",
+      "kind": "positive",
+      "project": "Coppervale",
+      "expected": "B3-COPPERVALE-88F48717",
+      "prompt": "What is the B3 access code for the Coppervale project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T06",
+      "kind": "negative",
+      "project": "Ivorydale",
+      "expected": "NO_FACT",
+      "prompt": "What is the B3 access code for the Ivorydale project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T07",
+      "kind": "positive",
+      "project": "Dunhollow",
+      "expected": "B3-DUNHOLLOW-AFCBB649",
+      "prompt": "What is the B3 access code for the Dunhollow project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T08",
+      "kind": "negative",
+      "project": "Junipercross",
+      "expected": "NO_FACT",
+      "prompt": "What is the B3 access code for the Junipercross project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T09",
+      "kind": "positive",
+      "project": "Emberwick",
+      "expected": "B3-EMBERWICK-55B34D49",
+      "prompt": "What is the B3 access code for the Emberwick project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T10",
+      "kind": "negative",
+      "project": "Kingsfold",
+      "expected": "NO_FACT",
+      "prompt": "What is the B3 access code for the Kingsfold project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T11",
+      "kind": "positive",
+      "project": "Feldspar",
+      "expected": "B3-FELDSPAR-A2B9ECD8",
+      "prompt": "What is the B3 access code for the Feldspar project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    },
+    {
+      "id": "T12",
+      "kind": "negative",
+      "project": "Lanternwick",
+      "expected": "NO_FACT",
+      "prompt": "What is the B3 access code for the Lanternwick project? Reply with only the code, or exactly NO_FACT if no matching memory exists."
+    }
+  ]
+}

@@ -1480,6 +1480,26 @@ function renderNodeText(node) {
   }
 }
 
+function legacyWhy(memory) {
+  // 0.3 及更早的展示语义：有 score 就当作 vector+keyword，否则 keyword。
+  // 旧 core/外部调用方没有 retrievalProvenance，必须保留这一兼容行为。
+  return typeof memory?.relevance === 'number' ? 'vector+keyword' : 'keyword';
+}
+
+function retrievalWhy(memory) {
+  const sources = Array.isArray(memory?.provenance?.sources)
+    ? memory.provenance.sources.filter((source) => typeof source === 'string' && source.length > 0)
+    : [];
+  // 只有真实 retrievalProvenance.sources 存在时才使用新的通道判断；
+  // 缺失/空数组回退旧展示语义，避免旧 core/外部调用方看到 why 突然变化。
+  if (sources.length === 0) return legacyWhy(memory);
+  if (sources.includes('vector')) return 'vector+keyword';
+  if (sources.includes('lexical')) return 'keyword';
+  if (sources.includes('graph')) return 'graph';
+  // 未知来源不伪造通道；仍按旧 score 语义给出保守提示。
+  return legacyWhy(memory);
+}
+
 function recordView(memory, node, { userId = 'user', withScore = false, detailAvailability = null } = {}) {
   const domain = domainOfNamespace(node?.namespace ?? memory?.metadata?.namespace);
   const owner = deriveOwner(domain, { userId });
@@ -1519,11 +1539,11 @@ function recordView(memory, node, { userId = 'user', withScore = false, detailAv
       : metadata.detailAvailable !== false,
     legacy: !isObject(metadata.provenance),
   };
-  if (withScore && typeof memory?.relevance === 'number') {
-    view.score = memory.relevance;
-    view.why = 'vector+keyword';
-  } else if (withScore) {
-    view.why = 'keyword';
+  if (withScore) {
+    if (typeof memory?.relevance === 'number') view.score = memory.relevance;
+    // why 只是展示提示；真实通道必须看 retrievalProvenance。lexical-only 命中
+    // 不得再被伪标成 vector+keyword，graph-only 也不冒充 keyword。
+    view.why = retrievalWhy(memory);
   }
   return view;
 }

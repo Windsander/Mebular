@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Dunhollow",
+    "code": "B3-DUNHOLLOW-AFCBB649",
+    "subject": "Dunhollow project",
+    "predicate": "B3 access code",
+    "object": "B3-DUNHOLLOW-AFCBB649",
+    "tag": "b3-dunhollow"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Dunhollow project",
+          "predicate": "B3 access code",
+          "object": "B3-DUNHOLLOW-AFCBB649",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b3-temp",
+          "b3-dunhollow"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_a064db7f-e3b5-4571-9f5d-e4cb45fd907d",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D66KB8EPDW45N3TQM6KT2D",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D66KB8EPDW45N3TQM6KT2D"
+}

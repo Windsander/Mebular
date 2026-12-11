@@ -1,0 +1,58 @@
+{
+  "fact": {
+    "project": "Larkspur",
+    "code": "B2-LARKSPUR-39CE96CA",
+    "subject": "Larkspur project",
+    "predicate": "B2 access code",
+    "object": "B2-LARKSPUR-39CE96CA",
+    "tag": "b2-larkspur"
+  },
+  "request": {
+    "actor": {
+      "type": "user"
+    },
+    "items": [
+      {
+        "domain": "default",
+        "kind": "fact",
+        "content": {
+          "subject": "Larkspur project",
+          "predicate": "B2 access code",
+          "object": "B2-LARKSPUR-39CE96CA",
+          "confidence": 0.99
+        },
+        "tags": [
+          "b2-temp",
+          "b2-larkspur"
+        ]
+      }
+    ]
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "requestId": "req_60f1e730-ba81-4de8-b279-43e1fd1e94ee",
+    "capabilityVersion": 1,
+    "data": {
+      "results": [
+        {
+          "status": "created",
+          "id": "01M9D4VKGHPZJZGR4FNPDXXAAN",
+          "type": "fact",
+          "kind": "fact",
+          "domain": "default",
+          "ownerType": "other",
+          "ownerId": "default"
+        }
+      ],
+      "created": 1,
+      "duplicates": 0,
+      "failed": 0,
+      "partial": false,
+      "replayed": false
+    },
+    "warnings": [],
+    "degraded": false
+  },
+  "id": "01M9D4VKGHPZJZGR4FNPDXXAAN"
+}

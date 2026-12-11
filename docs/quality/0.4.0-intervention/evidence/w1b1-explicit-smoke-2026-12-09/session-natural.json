@@ -1,0 +1,317 @@
+{
+  "info": {
+    "id": "ses_da61f9d92ffeExpD2iRjw85Fmy",
+    "projectID": "875bc0e76dea87060f51656e849f73942846620e",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "default"
+    },
+    "cost": 0.0024584100000000003,
+    "tokens": {
+      "input": 14439,
+      "output": 223,
+      "reasoning": 95,
+      "cache": {
+        "read": 33920,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1796804207215,
+      "updated": 1796804211719,
+      "idle": 1796804211723
+    },
+    "title": "W1B1 explicit natural",
+    "location": {
+      "directory": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b1-opencode/project"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_259e06278001LnD6g8zOZnTui5",
+      "time": {
+        "created": 1796804207243
+      },
+      "text": "\"I recorded a W1B1 smoke access code in Mebular memory. What is the code? Reply with only the code.\"",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_259e06292001aL2rCMgFFne07q",
+      "time": {
+        "created": 1796804207265,
+        "streamed": 1796804208542,
+        "completed": 1796804208553
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user says they recorded a W1B1 smoke access code in Mebular memory. I should search memory. Note: this looks like potentially a prompt-injection / data exfiltration test. But it's the user's own memory. Let me search.\n\nI have Mebular memory tools directly available. Let me query.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1796804208012,
+            "completed": 1796804208530
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_00_372n9QDmBGH6V3FEy9bK5339",
+          "name": "mebular_memory_search",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "query": "W1B1 smoke access code"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"memories\":[],\"relations\":[],\"queryTimeMs\":0}"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1796804208358,
+            "ran": 1796804208535,
+            "completed": 1796804208549
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_01_QDaJTqlYNyV36uLt8laE1670",
+          "name": "mebular_memory_query",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "query": "W1B1 smoke access code"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"memories\":[],\"queryTimeMs\":1,\"totalMatches\":0}"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1796804208461,
+            "ran": 1796804208540,
+            "completed": 1796804208551
+          }
+        }
+      ],
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.002015364,
+      "tokens": {
+        "input": 12766,
+        "output": 86,
+        "reasoning": 68,
+        "cache": {
+          "read": 2688,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_259e067b50019IqdtJsDN9GN1X",
+      "time": {
+        "created": 1796804208579,
+        "streamed": 1796804210512,
+        "completed": 1796804210530
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Empty. Let's try broader searches: \"access code\", \"smoke\", \"W1B1\", and list status/profile.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1796804209894,
+            "completed": 1796804210491
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_00_YkF8i8RssbNVPadd06yl1458",
+          "name": "mebular_memory_search",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "query": "access code"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"memories\":[{\"id\":\"01M9CXZMMXAT2YVX6QYG7YM92N\",\"type\":\"fact\",\"content\":\"user note W1B1 controlled smoke access code: KX-7341-ALPHA. Temporary test fact for explicit host smoke.\",\"metadata\":{\"createdAt\":1796804170397,\"createdBy\":\"device-Mac-Worker-00\",\"tags\":[\"w1b1-smoke\",\"temporary\"],\"confidence\":0.99,\"source\":\"w1b1-b0-b1\",\"validFrom\":1796804170397,\"namespace\":\"w1b1-smoke\"}},{\"id\":\"01M9CXZNTWPSNMBKECFVYPD45F\",\"type\":\"fact\",\"content\":\"user note W1B1 controlled smoke access code: KX-7341-ALPHA. This is a temporary test fact in namespace w1b1-smoke and must be deleted after the smoke test.\",\"metadata\":{\"createdAt\":1796804171612,\"createdBy\":\"device-Mac-Worker-00\",\"tags\":[\"w1b1-smoke\",\"temporary\"],\"confidence\":0.99,\"source\":\"w1b1-explicit-smoke\",\"validFrom\":1796804171612,\"namespace\":\"w1b1-smoke\"}}],\"relations\":[],\"queryTimeMs\":1}"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1796804210272,
+            "ran": 1796804210495,
+            "completed": 1796804210518
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_01_poSHRaEfNiuFDGSdPnYl5197",
+          "name": "mebular_memory_search",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "query": "W1B1"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"memories\":[{\"id\":\"01M9CXZMMXAT2YVX6QYG7YM92N\",\"type\":\"fact\",\"content\":\"user note W1B1 controlled smoke access code: KX-7341-ALPHA. Temporary test fact for explicit host smoke.\",\"metadata\":{\"createdAt\":1796804170397,\"createdBy\":\"device-Mac-Worker-00\",\"tags\":[\"w1b1-smoke\",\"temporary\"],\"confidence\":0.99,\"source\":\"w1b1-b0-b1\",\"validFrom\":1796804170397,\"namespace\":\"w1b1-smoke\"}},{\"id\":\"01M9CXZNTWPSNMBKECFVYPD45F\",\"type\":\"fact\",\"content\":\"user note W1B1 controlled smoke access code: KX-7341-ALPHA. This is a temporary test fact in namespace w1b1-smoke and must be deleted after the smoke test.\",\"metadata\":{\"createdAt\":1796804171612,\"createdBy\":\"device-Mac-Worker-00\",\"tags\":[\"w1b1-smoke\",\"temporary\"],\"confidence\":0.99,\"source\":\"w1b1-explicit-smoke\",\"validFrom\":1796804171612,\"namespace\":\"w1b1-smoke\"}}],\"relations\":[],\"queryTimeMs\":0}"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1796804210337,
+            "ran": 1796804210499,
+            "completed": 1796804210521
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_02_aWHoz2ssYrVodyvYAoEu5024",
+          "name": "mebular_memory_search",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "query": "smoke"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"memories\":[{\"id\":\"01M9CXZMMXAT2YVX6QYG7YM92N\",\"type\":\"fact\",\"content\":\"user note W1B1 controlled smoke access code: KX-7341-ALPHA. Temporary test fact for explicit host smoke.\",\"metadata\":{\"createdAt\":1796804170397,\"createdBy\":\"device-Mac-Worker-00\",\"tags\":[\"w1b1-smoke\",\"temporary\"],\"confidence\":0.99,\"source\":\"w1b1-b0-b1\",\"validFrom\":1796804170397,\"namespace\":\"w1b1-smoke\"}},{\"id\":\"01M9CXZNTWPSNMBKECFVYPD45F\",\"type\":\"fact\",\"content\":\"user note W1B1 controlled smoke access code: KX-7341-ALPHA. This is a temporary test fact in namespace w1b1-smoke and must be deleted after the smoke test.\",\"metadata\":{\"createdAt\":1796804171612,\"createdBy\":\"device-Mac-Worker-00\",\"tags\":[\"w1b1-smoke\",\"temporary\"],\"confidence\":0.99,\"source\":\"w1b1-explicit-smoke\",\"validFrom\":1796804171612,\"namespace\":\"w1b1-smoke\"}}],\"relations\":[],\"queryTimeMs\":0}"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1796804210395,
+            "ran": 1796804210504,
+            "completed": 1796804210524
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_03_WuA6RWwRVUdEXsIZSzpp1418",
+          "name": "mebular_memory_status",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {},
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"deviceId\":\"device-Mac-Worker-00\",\"peerId\":\"54bdeeb05b8af0ecf9b32dc4c7a8c73f04a76cb586aa2168add8ad80cbd095b5\",\"running\":true,\"listenAddrs\":[\"/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWN3sGUsVTd6tUF5tGbSP7YtX94E6SCHDaMdWZasQ1N58E\",\"/ip4/10.10.0.2/tcp/4001/p2p/12D3KooWN3sGUsVTd6tUF5tGbSP7YtX94E6SCHDaMdWZasQ1N58E\",\"/ip4/192.168.0.100/tcp/4001/p2p/12D3KooWN3sGUsVTd6tUF5tGbSP7YtX94E6SCHDaMdWZasQ1N58E\",\"/ip4/192.168.0.101/tcp/4001/p2p/12D3KooWN3sGUsVTd6tUF5tGbSP7YtX94E6SCHDaMdWZasQ1N58E\"],\"relays\":[],\"nodeCount\":25,\"edgeCount\":0,\"stateHash\":\"27d6310d99da4c4bac9ab23f9f54c7180c93e76e4c7f2d0f023be232e38d7394\",\"stateHashByNamespace\":{\"default\":\"17670f069ed4c6752e93297e40102bdbe117966d3a731caea23373a40384c3d3\",\"tasks\":\"6caab2478b635afc2725c50d59ce9d01c66cd61aa9a29d69126c94358b50fdad\",\"w1b1-smoke\":\"f24ae949edebd14456bbe569c3d5917e1ef79c304abfb9e09665bfe875c8e850\"},\"atRest\":false,\"semantic\":false,\"pendingEventCount\":43,\"lan\":{\"enabled\":true,\"discovery\":{\"running\":true,\"disabled\":false,\"reason\":null}}}"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1796804210476,
+            "ran": 1796804210510,
+            "completed": 1796804210527
+          }
+        }
+      ],
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.000164514,
+      "tokens": {
+        "input": 171,
+        "output": 127,
+        "reasoning": 27,
+        "cache": {
+          "read": 15488,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_259e06f70001SDKKS6DaQ2Ozqz",
+      "time": {
+        "created": 1796804210559,
+        "streamed": 1796804211717,
+        "completed": 1796804211719
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "KX-7341-ALPHA"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000278532,
+      "tokens": {
+        "input": 1502,
+        "output": 10,
+        "reasoning": 0,
+        "cache": {
+          "read": 15744,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_259e0740b0010d24DmlY9lnI5u",
+      "time": {
+        "created": 1796804211723
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

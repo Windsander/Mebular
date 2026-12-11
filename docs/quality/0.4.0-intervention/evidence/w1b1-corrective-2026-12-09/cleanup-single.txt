@@ -1,0 +1,15 @@
+# cleanup of corrective single fact
+$ mebular memory_delete --input {"ids":["01M9CYBW4AG8NAG9ZKY7JWHHV7"]}
+{
+  "deleted": [
+    "01M9CYBW4AG8NAG9ZKY7JWHHV7"
+  ],
+  "notFound": []
+}
+
+$ mebular memory_search --input {"query":"KX-7341-BRAVO","limit":10}
+{
+  "memories": [],
+  "relations": [],
+  "queryTimeMs": 0
+}

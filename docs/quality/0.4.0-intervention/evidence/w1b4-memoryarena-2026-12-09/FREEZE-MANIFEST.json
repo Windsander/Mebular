@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "at": "2026-12-09",
+  "status": "frozen-before-execution",
+  "product": {
+    "branch": "feat/0.4-read-governance",
+    "baseCommit": "7688a581596b8812aa8235f51ca5bfb3115dd8e5",
+    "freezeCommit": "2cc249f3d3ccb73c251647d36e5664c49da61209",
+    "version": "0.3.9",
+    "distHashes": {
+      "dist/index.js": "0c0268450ca37362a2069861145fbe67ad2c1219455f427e1b1b76c713b8de2e",
+      "packages/memory-runtime/dist/sidecar/recall.js": "b1f04322f03b6663299f0a797d7c99bcc021200911c27afe02ec795757cae5ba",
+      "packages/memory-runtime/dist/sidecar/config.js": "b110779af23450036b6de90671787b27cceed9b3f64d76e4e379509b655eaa81",
+      "packages/opencode-plugin/index.js": "b8200abbdce0dceaa88787432ef454f457585d6d53abf12c24a052a81820889f",
+      "packages/mcp/bin/mebular.mjs": "e1454aae78c49e4a6d1b0acb4f6abe5cc9e0e7fa764d27a7a052867053f3a348"
+    },
+    "analysisCommit": "d922a4778c19b9b1f917bcaec4db3f4f2eccdbdc",
+    "finalizeCommit": "9a126220",
+    "attempt2Commit": "96ff78bec2552612190ec4ee84b8764632f96e67"
+  },
+  "frozenFiles": {
+    "protocol.json": "d4462f6ee4eef7d19a1076ca4644649b2078924b49812f4facf42adafe983088",
+    "README.md": "d7d378098bba5dd7abf1d2e3cb67a881b913fa3e5220b08cf8de84f13e4788e9",
+    "run-b4.sh": "0d017d82144c004e47cfb54672d6e6a492fd62228165c5c4004f542f49d74ad6",
+    "analyze-b4.mjs": "c77d4614d8381a9560bf1ad5fb3c6954fd66b14c6ac477bc236f193df2770933",
+    "finalize-b4.mjs": "36f819f2f8f83ddcc8752efc346bde625fa3020d651aba0696d9272d9d3b6125",
+    "ATTEMPT-2-ADDENDUM.md": "bd73b1d8e8ce44750fa8cfa17da21bdd4884fb0c0717aa3219862ef954a6ae46",
+    "b4-attempt2-transport.patch": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e",
+    "full-valid-manifest.json": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e"
+  },
+  "taskSet": {
+    "kind": "existing-internal-memoryarena-real-evaluation-set",
+    "manifest": "docs/quality/0.3.9-memoryarena/full-valid-manifest.json",
+    "manifestSha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "datasetSha256": "580862006af2ff2bfc8c5d2d2b9a60bf33a46cbb64f27d60a2bfe039aec61cf6",
+    "datasetRevision": "da1a37c8b19280e18627ca01cf368195a5e1d92e",
+    "officialCommit": "6cd9de14b71915e39ac742a20dc33785e14b6aab",
+    "tasks": 71,
+    "papers": 19,
+    "syntheticTasks": false,
+    "b2b3TasksReused": false,
+    "freshUnseenHoldout": false,
+    "manifestLocalCopy": "docs/quality/0.4.0-intervention/b4-frozen-2026-12-09/full-valid-manifest.json",
+    "manifestLocalCopySha256": "5227fb7ede537019ed4ba9448be3159f946ef222bb0f46524c07bdf36986c87e",
+    "manifestReplayNote": "The pinned manifest lives at docs/quality/0.3.9-memoryarena/full-valid-manifest.json in the bench-memoryarena worktree; the B4 worktree carries a byte-identical copy at the local path above. run-b4.sh verifies the bench copy hash before running."
+  },
+  "harness": {
+    "branch": "bench/b4-local-gate",
+    "baseCommit": "78809cbc8fc602f829dd5649af7a0d6506b4b1ca",
+    "commit": "661bd26861bde5c31eee417b926694b237b5b4e0",
+    "patchDiffSha256": "9b1e4f362d988e68073c50d59201fcd70ebd8e7dc04acae62bd94d9f9bd0bb13",
+    "compatPatchSha256": "a85c8d5c339b3655c3919f2a6586c2168633a172d59bb416cdb2bc9517453071",
+    "sidecarConfigPathFixCommit": "97af1672fed5c576601fb4426dea5da1ed7d82f6"
+  },
+  "judge": {
+    "model": "deepseek-flash",
+    "endpoint": "https://api.deepseek.com/v1",
+    "temperature": 1,
+    "officialJudge": false,
+    "note": "Official MemoryArena leaderboard judge/credentials unavailable; official judge prompt and eval.py used with the internal deepseek-flash judge."
+  },
+  "agent": {
+    "model": "deepseek-flash",
+    "endpoint": "https://api.deepseek.com/v1",
+    "temperature": 0
+  },
+  "runtime": {
+    "kind": "local-w1-build",
+    "reason": "Published @mebular/*@0.3.9 does not contain the candidate quality gate; the W1 0.3.9 build is required.",
+    "node": "v26.8.1",
+    "python": "3.11.16 external venv",
+    "openCodeHost": false,
+    "openCodeHostNote": "The existing MemoryArena harness is the allowed real pre-existing set; the OpenCode-host B3 harness contains only synthetic items, which the correction excludes."
+  },
+  "commands": {
+    "baseline": "run-b4.sh arm baseline-auto (gate enabled=false)",
+    "candidate": "run-b4.sh arm candidate-auto (gate enabled=true)",
+    "exactReplay": "docs/quality/0.4.0-intervention/b4-frozen-2026-12-09/run-b4.sh"
+  },
+  "boundary": {
+    "scope": "internal",
+    "official": false,
+    "qualityClaim": "internal-directional-only if signal rule fires",
+    "syntheticB4RunStarted": false,
+    "liveApp": "0.3.7 unchanged",
+    "defaultOn": false
+  },
+  "attempt2": {
+    "reason": "attempt-1 candidate aborted on judge APIConnectionError; both arms rerun fresh with identical transport hardening and refined isolation attribution",
+    "attempt1Archive": "attempt-1/",
+    "transportPatchSha256": "1a878cd2ed8acd46092544cd4a1daa71e31f490221817c4e5779c11e6b540b4e",
+    "transportRetry": "5 attempts, 1/2/4/8 s backoff, official env judge call only",
+    "isolationCheck": "production-store delta attributed by namespace; run-namespace writes fail closed, live-host task:ses_ writes recorded",
+    "baselineAttempt1ValidButArchived": true,
+    "partialCandidateDiscarded": true,
+    "taskSetChanges": false,
+    "judgeModelChanges": false,
+    "scoringChanges": false,
+    "thresholdChanges": false,
+    "combinedCompatPatchSha256": "a85c8d5c339b3655c3919f2a6586c2168633a172d59bb416cdb2bc9517453071",
+    "judgeRetryInCombinedCompatPatch": true
+  },
+  "postRun": {
+    "note": "presentation/packaging only; scoring and signal rule unchanged; includes gate-warning vs fully-silent wording, variance-inference/wording correction, future-quality-claim requirements, tracked-only SHA, manifest hash check/copy, and pre-run/current script hashes",
+    "frozenAnalysisSha256": "65bb6b85030a02e2696655ee387c058261b22a3d608b708b5a18dfc87dc9cd6e",
+    "currentAnalysisSha256": "c77d4614d8381a9560bf1ad5fb3c6954fd66b14c6ac477bc236f193df2770933",
+    "frozenFinalizerSha256": "a5a8f33035a4e4a3a4ef8dc08a4354536b26837eecb6d38af5d42d1c88ad082f",
+    "currentFinalizerSha256": "36f819f2f8f83ddcc8752efc346bde625fa3020d651aba0696d9272d9d3b6125",
+    "noteFile": "POST-RUN-PRESENTATION-NOTE.md",
+    "frozenRunScriptSha256": "57118d928ba85af74740bdb387aa7594a109d46b38e68d351229a449a758bb36",
+    "currentRunScriptSha256": "0d017d82144c004e47cfb54672d6e6a492fd62228165c5c4004f542f49d74ad6",
+    "runScriptNote": "pre-run attempt-2 replay is the 9fe37ec4 hash; current adds the pinned-manifest SHA verification and local byte-identical manifest replay note only"
+  },
+  "review": {
+    "path": "docs/quality/0.4.0-intervention/b4-review-old-leader.md",
+    "sha256": "fa9668ff60e20310e54b844aab1821e92f50d52bc1eeca4aa1bfba9b9602f036",
+    "date": "2026-12-10",
+    "verdict": "BLOCKED (pre-fix): execution PASS, NO SIGNAL correct, evidence package P1, underpowered disclosure P1",
+    "note": "Committed unchanged as review evidence; the fix commit addresses P1-1/P1-2 and P2 clarity; review content was not edited.",
+    "fixReview": {
+      "path": "docs/quality/0.4.0-intervention/b4-review-old-leader-fix.md",
+      "sha256": "ed8af952d216f3b4f190d54b3f49ec5d092deeebb6a5e4b313c008bc2c2cb466",
+      "date": "2026-12-10",
+      "verdict": "PASS; P1-1/P1-2 closed; P2-1/P2-2 non-blocking and fixed in this docs commit",
+      "note": "Committed unchanged; no content edits."
+    },
+    "highAdvisor": {
+      "path": "docs/quality/0.4.0-intervention/b4-review-kimi.md",
+      "sha256": "d66506808f867fead17a629905dcf5ce240a7a43c562dd3f6758184ba7183f67",
+      "date": "2026-12-10",
+      "verdict": "BLOCKED for 9fe37ec4: execution PASS, NO SIGNAL correct, evidence package P1-1/P1-2; 7/71 gate warnings vs 1 fully silent; variance-inference/wording correction; future quality-claim requirements",
+      "note": "Committed unchanged; does not retroactively sign 9fe37ec4; the later docs fixes address the evidence package and disclosure."
+    },
+    "finalReview": {
+      "targetCommit": "431e7819157a064ea09fd4aa730f48aac1b3dbb9",
+      "oldLeader": {
+        "path": "b4-review-old-leader-final.md",
+        "sha256": "7b907e7851ad49e89725da59cdc55e3c6ca8de2d56b2e233c265c64963c03e21",
+        "date": "2026-12-11",
+        "verdict": "PASS 431e7819",
+        "note": "Signs only the 431e7819 docs-only variance fix; does not retroactively sign 9fe37ec4 or 2f6b7c68."
+      },
+      "highAdvisor": {
+        "path": "b4-review-high-advisor-final.md",
+        "sha256": "22f337d629878622de82010794b88cbbf052374f025c0727c1799ffaafe7e7b7",
+        "date": "2026-12-11",
+        "verdict": "PASS 431e7819",
+        "note": "Final sign-off; signs only 431e7819; historical BLOCKED verdicts for 9fe37ec4/2f6b7c68 remain unchanged."
+      },
+      "note": "Both final reviews target 431e7819 and PASS. Historical review fields above are unchanged; no retroactive sign of earlier commits."
+    }
+  },
+  "archiveNote": {
+    "path": "ARCHIVE-NOTE.md",
+    "sha256": "7ec225901ca01d0d0e0420d3901dc88ea58a4fd46731963e6cee59e58e0fed8b",
+    "logsExcluded": 12,
+    "logsTracked": false,
+    "note": "env-server.log / runtime-adapter.log / subset-eval.log are local-only, ignored by .gitignore, not hashed, may contain host auth material, and are not required for replay."
+  },
+  "underpowered": {
+    "runsPerArm": 1,
+    "repeats": 0,
+    "judgeTemperature": 1,
+    "freshUnseenHoldout": false,
+    "attempt1Baseline": {
+      "overall_average_passrate": 0.4210526,
+      "avg_progress_score": 0.6127193
+    },
+    "attempt2Baseline": {
+      "overall_average_passrate": 0.5789474,
+      "avg_progress_score": 0.6846491
+    },
+    "attempt2Candidate": {
+      "overall_average_passrate": 0.5263158,
+      "avg_progress_score": 0.6600877
+    },
+    "baselineShift": {
+      "overall_average_passrate": 0.1579,
+      "avg_progress_score": 0.0719
+    },
+    "candidateMinusBaseline": {
+      "overall_average_passrate": -0.0526,
+      "avg_progress_score": -0.0246
+    },
+    "statement": "B4 is underpowered for a quality statement. NO SIGNAL is not evidence of no effect. A powered repeated-run experiment with fresh/held-out tasks and a pre-registered design is required before any quality claim.",
+    "varianceInterpretation": "This is not a controlled variance estimate. The contributions of agent run variability, judge sampling and operational differences are unknown; estimate precision and cross-run stability are unknown."
+  }
+}

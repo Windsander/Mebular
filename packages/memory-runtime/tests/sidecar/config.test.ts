@@ -304,6 +304,37 @@ describe('sidecar config', () => {
     expect(() => normalizeSidecarConfig({ recall: { queryPlan: 'always' } })).toThrow(SidecarConfigError);
   });
 
+  it('candidate gate 已移除：旧配置被忽略并给 warning，不抛错', () => {
+    // 用拼接键模拟旧配置，避免测试正文再次把已移除的配置面当成现行契约。
+    const camelKey = ['candidate', 'Quality', 'Gate'].join('');
+    const snakeKey = ['candidate', 'quality', 'gate'].join('_');
+    const defaults = normalizeSidecarConfig({ schema: 1 });
+    expect(defaults.recall).not.toHaveProperty(camelKey);
+
+    const warnings: string[] = [];
+    const normalized = normalizeSidecarConfig({
+      recall: {
+        queryPlan: 'heuristic',
+        [camelKey]: {
+          enabled: true,
+          minFinal: 0.9,
+          minConfidence: 0.5,
+          graphOnlyMinFinal: 0.95,
+        },
+      },
+    }, { warnings });
+    expect(normalized.recall).not.toHaveProperty(camelKey);
+    expect(normalized.recall.queryPlan).toBe('heuristic');
+    expect(warnings).toContain('legacy_candidate_gate_ignored');
+
+    // snake_case / 非对象旧值同样只 warning，不崩溃。
+    const snakeWarnings: string[] = [];
+    expect(normalizeSidecarConfig({
+      recall: { [snakeKey]: 'enabled' },
+    }, { warnings: snakeWarnings }).recall).not.toHaveProperty(camelKey);
+    expect(snakeWarnings).toContain('legacy_candidate_gate_ignored');
+  });
+
   it('W5：context.deadlineMs 默认 1500，范围 [200,1500]，超限 clamp + warning', () => {
     expect(defaultSidecarConfig().context.deadlineMs).toBe(1500);
     expect(defaultSidecarConfig().context.deadlineClamped).toBe(false);

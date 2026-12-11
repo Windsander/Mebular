@@ -1,0 +1,51 @@
+{
+  "root": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09",
+  "configPath": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/mebular/memory-runtime/config.json",
+  "discoveryPath": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/mebular/memory-runtime.json",
+  "gate": {
+    "enabled": false,
+    "minFinal": 0.5,
+    "minConfidence": 0,
+    "graphOnlyMinFinal": 0.55
+  },
+  "recall": {
+    "defaultLimit": 20,
+    "injectionBudgetBytes": 8192,
+    "injectionBudgetTokens": 2000,
+    "timeoutMs": 800,
+    "queryPlan": "heuristic"
+  },
+  "intervention": {
+    "mode": "off",
+    "diagnosticShadow": false,
+    "adaptive": {
+      "stage": "shadow",
+      "canaryRatio": 0.1
+    }
+  },
+  "warnings": [],
+  "opencode": {
+    "configPath": "/private/var/folders/86/gpjtr2p94dg7mz24pbkrj8pw0000gn/T/opencode/w1b3-explicit-2026-12-09/config/opencode.json",
+    "model": "deepseek/deepseek-flash",
+    "plugin": null,
+    "pluginCount": 0,
+    "mcpServers": {
+      "mebular": {
+        "type": "remote",
+        "url": "http://127.0.0.1:18434/mcp",
+        "oauth": false,
+        "codemode": false
+      }
+    },
+    "buildTools": {
+      "*": false,
+      "mebular_memory_query": true,
+      "mebular_memory_search": true
+    },
+    "buildPermission": {
+      "*": "deny",
+      "mebular_memory_query": "allow",
+      "mebular_memory_search": "allow"
+    }
+  }
+}

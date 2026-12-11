@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
@@ -457,7 +457,8 @@ describe('ledger-only 受限内存', () => {
       const child = spawn(process.execPath, [
         '--max-old-space-size=64',
         '--import',
-        registerPath,
+        // --import 在 Windows 必须是 file:// URL；入口仍用平台路径（Node CLI 不接受 file: 入口）。
+        pathToFileURL(registerPath).href,
         harnessPath,
       ], {
         env: {

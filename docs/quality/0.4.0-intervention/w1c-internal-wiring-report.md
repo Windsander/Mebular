@@ -11,18 +11,22 @@ evidence: wiring-conformance
 quality: not evaluated
 officialBenchmark: false
 test-host negative-control: none-suppressed (wiring only; not product none)
-executable arms: baseline-auto, candidate-auto
+executable arms: baseline-auto, heuristic-must-speak
 diagnostic: explicit-scripted (scripted driver; includes real zero-call turn)
 blocked arm: explicit (requires real host/model session)
 ```
 
+> **2026-12-11 更新（W1-B2 removal）**：candidate quality gate 已从产品代码移除；
+> 本报告原始验收记录保留为历史。当前 harness 不再有 candidate-auto gate arm，
+> 改为 heuristic-must-speak 回归臂；原 candidate-auto 行仅作历史记录保留。
+
 ## 1. 结论
 
-- 本 harness 证明接线事实：test-host negative-control（`none-suppressed`）无自动 `/context`、无 memory tool 暴露/调用；baseline 真实注入；candidate gate 显式开启后过滤/沉默可解释；explicit-scripted 的真实读取来自 capability HTTP，且在同一 test host 内观察到真实 zero-call turn。
+- 本 harness 证明接线事实：test-host negative-control（`none-suppressed`）无自动 `/context`、无 memory tool 暴露/调用；baseline 真实注入；heuristic must_speak 在低分候选中仍进入 planner 并发言；explicit-scripted 的真实读取来自 capability HTTP，且在同一 test host 内观察到真实 zero-call turn。
 - **`none-suppressed` 是 test-host negative-control / wiring，不是真实产品 none 路径。** 本 harness 没有真实 host/model session 证据；报告不声称产品 host 的 none-suppressed 行为。
 - **不是四臂 benchmark**。真实 `explicit` 需要真实 host/model session，当前 blocked；`explicit-scripted` 只是诊断，不是 Agent 自主调用，也不提供质量收益证据。
 - 没有运行官方 MemoryArena，没有修改产品默认、planner、gate 默认、`low_score` 或 domain/lifecycle/sync/outbox/wire。
-- 默认 gate 仍为 `enabled=false`；harness 只在测试进程内给 candidate arm 传入显式配置。
+- 默认 gate 配置面已移除；baseline 使用生产默认配置，heuristic-must-speak 只显式设置 `model.source=heuristic`。
 
 ## 2. 每个 arm 的实际证据
 
@@ -33,7 +37,8 @@ blocked arm: explicit (requires real host/model session)
 | --- | --- | --- |
 | **none-suppressed（test-host negative-control / wiring）** | test-only `TestHostAdapter`：`autoRecall=false`；memory tools 从真实 `ALL_TOOL_SPECS` / `TOOL_SPECS` 按 `MEMORY_TOOL_NAMES` 过滤后暴露 0 个；sidecar HTTP 请求计数与 `runtime.recall.stats()` 前后对比 | `/context` 请求 0；`contexts` 0 → 0、`recalls` 0 → 0；dispatcher calls 0；blocks `[]`；真实 `buildContextBlock` 渲染为空 → slot `None`；memory-derived bytes 0 |
 | **baseline-auto** | 真实 sidecar `/context`，`candidateQualityGate.enabled=false` | 2 个 fragments、2 个 injected blocks；selected final `0.7325` / `0.6769`；citations 2；trace 落盘；`silenceReason=null`，`degraded=false` |
-| **candidate-auto** | 真实 sidecar `/context`，显式 `enabled=true`，`minFinal=0.8`，`graphOnlyMinFinal=0.85` | 3 个候选全部被 gate 过滤：`quality_gate_low_final`（seed `0.7325`）与 `quality_gate_graph_only`（`0.6069`、`0.6769`）；blocks 0；`silenceReason=quality_gate`；warning `candidate_quality_gate`；`degraded=false` |
+| **candidate-auto（historical；gate 已于 2026-12-11 移除）** | 真实 sidecar `/context`，显式 `enabled=true`，`minFinal=0.8`，`graphOnlyMinFinal=0.85`（旧实现） | 历史记录：3 个候选全部被 gate 过滤，blocks 0，`silenceReason=quality_gate`，warning `candidate_quality_gate`；该配置面与行为现已移除 |
+| **heuristic-must-speak** | 真实 sidecar `/context`，`model.source=heuristic`；query 显式回忆低分候选 | 低分候选无 gate 过滤（`filteredReason` 缺省、final 在 `[0.35,0.5)`）；trace decision `mustSpeak=true`、reason `must_speak:*`；真实注入该候选，`degraded=false` |
 | **explicit-scripted** | 同一 test host：先执行真实 zero-call turn（memory tools 暴露 13 个，脚本 driver 决定不调用），再脚本调用真实 capability `/query` 与 `/search` | zero-call：dispatcher calls 0、`/context` 0、sidecar counters 无增量、slot `None`、memory-derived bytes 0；正调用：`/query` 返回 3 条 / 2,714 B；`/search` 返回 3 条 / 2,725 B；均包含 seed fact；sidecar `contexts` 无增量 |
 
 补充：
@@ -44,7 +49,8 @@ blocked arm: explicit (requires real host/model session)
 - **无增量有双重证据。** sidecar `runtime.recall.stats()` 的 `contexts` / `recalls` 前后不变，且 sidecar HTTP `request` 计数没有 `/memory-runtime/v1/context` 增量；none turn 期间 host 自己的 HTTP 请求日志也为 0。
 - **explicit-scripted 的 zero-call 是真实执行分支。** 同一 host 暴露 13 个真实 memory tools，脚本 driver 决定本 turn 不调用；记录到 dispatcher calls 0、`/context` 请求 0、sidecar counters 无增量、最终 slot `None`（renderer 从空 blocks 生成）。这是 test-host / scripted-driver 的 zero-call，不是真实 Agent 自主 zero-call。
 - baseline 的 trace candidates 均为 eligible（无 `filteredReason`），selected/injected/citations 均来自真实 `/context` 响应与本地 trace。
-- candidate 的配置 requested/effective 均记录在测试 evidence 中；`baseline` 同时保持 `enabled=false`，证明 gate 没有泄漏到 baseline 或默认配置。
+- candidate 的配置 requested/effective 均记录在历史 evidence 中；当前 harness 已移除该配置面，baseline 与 heuristic arm 均不再包含 gate 键。
+- heuristic-must-speak 证明：低分候选只受既有 `low_score=0.35` 下限约束；不会被已移除 gate 的 `minFinal` 提前清空，must_speak 硬规则仍能进入 planner。
 - explicit-scripted 明确标注：`driver: scripted`、`agentAutonomy: scripted`、`qualityEvidence: false`。
 
 ## 3. explicit 仍 blocked
@@ -61,11 +67,9 @@ blocked arm: explicit (requires real host/model session)
 
 ## 4. 默认行为不变
 
-- `defaultSidecarConfig().recall.candidateQualityGate` 仍为：
-  `{ enabled: false, minFinal: 0.5, minConfidence: 0, graphOnlyMinFinal: 0.55 }`。
-- `normalizeSidecarConfig({ schema: 1 })` 仍解析为 `enabled=false`。
-- baseline arm 使用默认 gate；candidate arm 只在测试内显式开启。
-- 产品代码未改；本步只新增 test harness 与本报告。
+- candidate gate 配置面已从 `SidecarConfig` / `defaultSidecarConfig()` / `normalizeSidecarConfig()` 移除；旧配置键只产生 `legacy_candidate_gate_ignored` warning，不改变召回。
+- baseline arm 使用生产默认配置；heuristic-must-speak 只显式设置 `model.source=heuristic`。
+- 本步之后的 harness 变更只涉及测试与报告；产品移除见 W1-B2 removal 记录。
 
 ## 5. 测试命令与结果
 
@@ -79,5 +83,5 @@ node --experimental-vm-modules node_modules/jest/bin/jest.js \
 ## 6. 边界与 W1-D 建议
 
 - 本报告属于 `evidence: wiring-conformance`，不回答 quality / benchmark / 官方结果。
-- `none-suppressed` 仅代表 test-host negative-control，不代表真实产品 none 路径；`candidate-auto` 的高阈值只是 wiring 观察参数，不是预注册质量实验阈值，也不代表 gate 的产品默认或效果。
+- `none-suppressed` 仅代表 test-host negative-control，不代表真实产品 none 路径；`heuristic-must-speak` 只验证硬规则下限，不是质量收益证据。
 - 建议进入 W1-D 的前置条件：用真实 host/model session 实现并验证真实 `explicit`（只读工具、零调用、每次 call 审计、最终请求），再讨论四臂执行。W1-D 不应把本 harness 当成质量证据。

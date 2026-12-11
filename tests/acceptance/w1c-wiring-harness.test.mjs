@@ -12,7 +12,7 @@
 // quality: not evaluated
 // officialBenchmark: false
 // test-host negative-control: none-suppressed (wiring only; not product none)
-// executable arms: baseline-auto, candidate-auto
+// executable arms: baseline-auto, heuristic-must-speak
 // diagnostic: explicit-scripted (scripted driver; includes real zero-call turn)
 // blocked arm: explicit (requires real host/model session)
 //
@@ -53,7 +53,7 @@ const REPORT_LABELS = [
   'quality: not evaluated',
   'officialBenchmark: false',
   'test-host negative-control: none-suppressed (wiring only; not product none)',
-  'executable arms: baseline-auto, candidate-auto',
+  'executable arms: baseline-auto, heuristic-must-speak',
   'diagnostic: explicit-scripted (scripted driver; includes real zero-call turn)',
   'blocked arm: explicit (requires real host/model session)',
 ];
@@ -82,17 +82,17 @@ let base;
 let token;
 let client;
 let baseline;
-let candidate;
+let mustSpeak;
 let hub;
 let seedFact;
-let weakFact;
+let lowScoreFact;
 let neighborFact;
 let corpusBefore;
 let corpusAfter;
 let baselineHttpCounts;
 let noneEvidence;
 let baselineEvidence;
-let candidateEvidence;
+let mustSpeakEvidence;
 let explicitEvidence;
 
 function postJson(url, body) {
@@ -128,10 +128,6 @@ async function corpusSnapshot() {
   };
 }
 
-function gateOf(config) {
-  return { ...config.recall.candidateQualityGate };
-}
-
 function configEvidence(requested, effective) {
   return {
     requested,
@@ -142,13 +138,10 @@ function configEvidence(requested, effective) {
         source: effective.model.source,
         sourcePresent: effective.model.sourcePresent,
       },
-      recall: {
-        candidateQualityGate: gateOf(effective),
-      },
+      recall: { ...effective.recall },
       context: { ...effective.context },
       intervention: {
         mode: effective.intervention.mode,
-        planner: effective.intervention.planner,
         diagnosticShadow: effective.intervention.diagnosticShadow,
       },
       http: { ...effective.http },
@@ -416,16 +409,17 @@ beforeAll(async () => {
     },
     relatedTo: [hub.id],
   }]);
-  [weakFact] = await service.writeRecords([{
+  // 专门用于 must_speak 回归：final 落在既有 low_score=0.35 下限之上、
+  // 但低于已移除 gate 的 minFinal=0.5，且不与 hub 建立 graph 关联。
+  [lowScoreFact] = await service.writeRecords([{
     kind: 'fact',
-    namespace: 'user',
+    namespace: 'default',
     content: {
-      subject: 'W1CWireHub',
-      predicate: 'notes',
-      object: 'w1cwire spare low signal note',
-      confidence: 0.2,
+      subject: 'W1CLowSignal',
+      predicate: 'note',
+      object: 'must speak low score probe',
+      confidence: 0.05,
     },
-    relatedTo: [hub.id],
   }]);
   [neighborFact] = await service.writeRecords([{
     kind: 'fact',
@@ -467,43 +461,36 @@ beforeAll(async () => {
     retryDelayMs: 0,
   });
 
-  // baseline-auto：真实生产默认（gate 默认 off）。
+  // baseline-auto：真实生产默认（无 candidate gate；gate 配置面已移除）。
   const baselineRequested = {
     schema: 1,
     http: { host: '127.0.0.1', port: 0 },
-    recall: { candidateQualityGate: { enabled: false } },
   };
   const baselineEffective = normalizeSidecarConfig(baselineRequested);
   baseline = await startArm(baselineEffective, 'baseline');
   baseline.evidence = configEvidence(baselineRequested, baselineEffective);
   baselineHttpCounts = instrumentSidecarRequests(baseline.sidecar);
 
-  // candidate-auto：只改候选层 gate，显式开启并使用高阈值做 wiring 观察。
-  const candidateRequested = {
+  // heuristic-must-speak：显式 heuristic planner；用于回归“低分候选不被 gate
+  // 提前清空，must_speak 仍能进入 planner”的硬规则下限。
+  const mustSpeakRequested = {
     schema: 1,
     http: { host: '127.0.0.1', port: 0 },
-    recall: {
-      candidateQualityGate: {
-        enabled: true,
-        minFinal: 0.8,
-        minConfidence: 0,
-        graphOnlyMinFinal: 0.85,
-      },
-    },
+    model: { source: 'heuristic' },
   };
-  const candidateEffective = normalizeSidecarConfig(candidateRequested);
-  candidate = await startArm(candidateEffective, 'candidate');
-  candidate.evidence = configEvidence(candidateRequested, candidateEffective);
+  const mustSpeakEffective = normalizeSidecarConfig(mustSpeakRequested);
+  mustSpeak = await startArm(mustSpeakEffective, 'must-speak');
+  mustSpeak.evidence = configEvidence(mustSpeakRequested, mustSpeakEffective);
 
   noneEvidence = null;
   baselineEvidence = null;
-  candidateEvidence = null;
+  mustSpeakEvidence = null;
   explicitEvidence = null;
 });
 
 afterAll(async () => {
-  await candidate?.sidecar.close().catch(() => undefined);
-  await candidate?.runtime.stop().catch(() => undefined);
+  await mustSpeak?.sidecar.close().catch(() => undefined);
+  await mustSpeak?.runtime.stop().catch(() => undefined);
   await baseline?.sidecar.close().catch(() => undefined);
   await baseline?.runtime.stop().catch(() => undefined);
   await server?.close().catch(() => undefined);
@@ -605,14 +592,13 @@ describe('W1-C internal wiring harness (real core → capability HTTP → sideca
     expect(context.status).toBe(200);
     expect(context.body.ok).toBe(true);
     expect(context.body.data.degraded).toBe(false);
-    expect(baseline.evidence.effective.recall.candidateQualityGate.enabled).toBe(false);
+    expect(baseline.runtime.recall.effectiveIntervention.planner).toBe('off');
 
     const body = context.body.data;
     expect(body.fragments.length).toBeGreaterThan(0);
     expect(body.blocks.length).toBeGreaterThan(0);
     expect(body.applied.action).toBe('speak');
     expect(body.applied.fragments).toBeGreaterThan(0);
-    expect(body.warnings).not.toContain('candidate_quality_gate');
     expect(body.tracePersisted).toBe(true);
     expect(typeof body.traceId).toBe('string');
 
@@ -639,70 +625,59 @@ describe('W1-C internal wiring harness (real core → capability HTTP → sideca
     noneEvidence.corpusInjectedInBaseline = true;
   });
 
-  it('candidate-auto：gate 显式开启后低质量候选被 quality_gate_* 过滤并可解释地沉默', async () => {
-    const context = await postJson(`${candidate.sidecar.url}/context`, {
+  it('heuristic-must-speak：低分候选不被 gate 清空，must_speak 仍进入 planner 并发言', async () => {
+    const context = await postJson(`${mustSpeak.sidecar.url}/context`, {
       agentId: 'opencode',
-      threadId: 'th_w1c_candidate',
-      turnId: 'turn_w1c_candidate',
+      threadId: 'th_w1c_must_speak',
+      turnId: 'turn_w1c_must_speak',
       turnKind: 'human',
-      domains: DOMAINS,
-      query: QUERY,
+      domains: [...DOMAINS, 'default'],
+      query: '你还记得 must speak low score probe zephyr 吗？',
     });
 
     expect(context.status).toBe(200);
     expect(context.body.ok).toBe(true);
-    expect(candidate.evidence.requested.recall.candidateQualityGate.enabled).toBe(true);
-    expect(candidate.evidence.effective.recall.candidateQualityGate).toEqual({
-      enabled: true,
-      minFinal: 0.8,
-      minConfidence: 0,
-      graphOnlyMinFinal: 0.85,
-    });
+    expect(mustSpeak.runtime.recall.effectiveIntervention.planner).toBe('heuristic');
 
     const body = context.body.data;
-    expect(body.warnings).toContain('candidate_quality_gate');
-    expect(body.fragments).toHaveLength(0);
-    expect(body.blocks).toHaveLength(0);
-    expect(body.applied.action).toBe('silent');
-    expect(body.applied.fragments).toBe(0);
-    expect(body.silenceReason).toBe('quality_gate');
     expect(body.degraded).toBe(false);
+    expect(body.fragments.length).toBeGreaterThan(0);
+    expect(body.blocks.length).toBeGreaterThan(0);
+    expect(body.applied.action).toBe('speak');
+    expect(body.silenceReason).toBeNull();
     expect(body.tracePersisted).toBe(true);
 
-    const trace = await candidate.local.store.getTrace(body.traceId);
+    const trace = await mustSpeak.local.store.getTrace(body.traceId);
     expect(trace).not.toBeNull();
-    const reasons = [...new Set(trace.candidates
-      .map((entry) => entry.filteredReason)
-      .filter((reason) => typeof reason === 'string'))].sort();
-    expect(reasons.length).toBeGreaterThan(0);
-    expect(reasons.every((reason) => reason.startsWith('quality_gate_'))).toBe(true);
-    expect(reasons).toEqual(expect.arrayContaining(['quality_gate_low_final']));
-    expect(reasons).toContain('quality_gate_graph_only');
-    expect(trace.silenceReason).toBe('quality_gate');
-    expect(trace.candidates.length).toBeGreaterThanOrEqual(3);
-    expect(trace.candidates.map((entry) => entry.id))
-      .toEqual(expect.arrayContaining([seedFact.id, weakFact.id, neighborFact.id]));
+    expect(trace.decision).toMatchObject({ action: 'speak', mustSpeak: true });
+    expect(trace.decision.reason).toMatch(/^must_speak:/);
 
-    candidateEvidence = {
-      arm: 'candidate-auto',
-      config: candidate.evidence,
-      gate: candidate.evidence.effective.recall.candidateQualityGate,
-      filteredReasons: reasons,
-      filteredCandidates: trace.candidates
-        .filter((entry) => entry.filteredReason)
-        .map((entry) => ({
-          id: entry.id,
-          rank: entry.rank,
-          score: entry.score,
-          filteredReason: entry.filteredReason,
-        })),
+    // 该候选低于已移除 gate 的 minFinal=0.5，但高于 low_score=0.35；
+    // 没有 gate 过滤时它必须完整进入 heuristic planner，并由 must_speak 注入。
+    const lowEntry = trace.candidates.find((entry) => entry.id === lowScoreFact.id);
+    expect(lowEntry).toBeTruthy();
+    expect(lowEntry.filteredReason).toBeUndefined();
+    expect(lowEntry.score).toBeGreaterThanOrEqual(0.35);
+    expect(lowEntry.score).toBeLessThan(0.5);
+    expect(trace.injected.some((entry) => entry.sourceId === lowScoreFact.id)).toBe(true);
+
+    mustSpeakEvidence = {
+      arm: 'heuristic-must-speak',
+      config: mustSpeak.evidence,
+      decision: trace.decision,
+      lowScoreCandidate: {
+        id: lowEntry.id,
+        score: lowEntry.score,
+        filteredReason: lowEntry.filteredReason ?? null,
+      },
+      injectedSourceIds: trace.injected.map((entry) => entry.sourceId),
       silenceReason: body.silenceReason,
       warnings: body.warnings,
       traceId: body.traceId,
     };
 
-    // gate 是实验配置，不是产品默认；baseline 仍保持 off。
-    expect(baseline.evidence.effective.recall.candidateQualityGate.enabled).toBe(false);
+    // planner 是显式 heuristic，不是 0.3 baseline；baseline arm 仍保持 off。
+    expect(baseline.runtime.recall.effectiveIntervention.planner).toBe('off');
   });
 
   it('explicit-scripted：真实 capability /query + /search；同一 test host 内先执行真实 zero-call turn', async () => {
@@ -895,7 +870,7 @@ describe('W1-C internal wiring harness (real core → capability HTTP → sideca
     expect(explicitEvidence.zeroCall.sidecarRequestDelta.total).toBe(0);
   });
 
-  it('报告文件存在且关键标签/边界与实际证据一致、默认 gate 仍为 off、frozen corpus 未被 arm 改写', async () => {
+  it('报告文件存在且关键标签/边界与实际证据一致、recall 无 candidate gate 键、frozen corpus 未被 arm 改写', async () => {
     // 必须读真实报告文件；不能只比较测试文件内的常量。
     const report = await readFile(REPORT_PATH, 'utf8');
     expect(report.trim().length).toBeGreaterThan(0);
@@ -908,16 +883,13 @@ describe('W1-C internal wiring harness (real core → capability HTTP → sideca
     expect(report).toContain('packages/mcp/src/tools.mjs');
     expect(report).toContain('runtime.recall.stats()');
 
-    const defaults = defaultSidecarConfig();
-    expect(defaults.recall.candidateQualityGate).toEqual({
-      enabled: false,
-      minFinal: 0.5,
-      minConfidence: 0,
-      graphOnlyMinFinal: 0.55,
-    });
-    expect(normalizeSidecarConfig({ schema: 1 }).recall.candidateQualityGate.enabled).toBe(false);
-    expect(baseline.config.recall.candidateQualityGate.enabled).toBe(false);
-    expect(candidate.config.recall.candidateQualityGate.enabled).toBe(true);
+    const legacyKey = ['candidate', 'Quality', 'Gate'].join('');
+    expect(defaultSidecarConfig().recall).not.toHaveProperty(legacyKey);
+    expect(normalizeSidecarConfig({ schema: 1 }).recall).not.toHaveProperty(legacyKey);
+    expect(baseline.config.recall).not.toHaveProperty(legacyKey);
+    expect(mustSpeak.config.recall).not.toHaveProperty(legacyKey);
+    expect(baseline.runtime.recall.effectiveIntervention.planner).toBe('off');
+    expect(mustSpeak.runtime.recall.effectiveIntervention.planner).toBe('heuristic');
 
     corpusAfter = await corpusSnapshot();
     expect(corpusAfter).toEqual(corpusBefore);
@@ -933,8 +905,11 @@ describe('W1-C internal wiring harness (real core → capability HTTP → sideca
     });
     expect(baselineEvidence.arm).toBe('baseline-auto');
     expect(baselineEvidence.injected.length).toBeGreaterThan(0);
-    expect(candidateEvidence.arm).toBe('candidate-auto');
-    expect(candidateEvidence.silenceReason).toBe('quality_gate');
+    expect(mustSpeakEvidence.arm).toBe('heuristic-must-speak');
+    expect(mustSpeakEvidence.decision).toMatchObject({ action: 'speak', mustSpeak: true });
+    expect(mustSpeakEvidence.lowScoreCandidate.filteredReason).toBeNull();
+    expect(mustSpeakEvidence.lowScoreCandidate.score).toBeLessThan(0.5);
+    expect(mustSpeakEvidence.injectedSourceIds).toContain(lowScoreFact.id);
     expect(explicitEvidence.arm).toBe('explicit-scripted');
     expect(explicitEvidence.zeroCall.dispatcherCallCount).toBe(0);
     expect(explicitEvidence.zeroCall.finalMemorySlot).toBe(NO_MEMORY_SLOT);

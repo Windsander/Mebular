@@ -13,8 +13,12 @@ officialBenchmark: false
 arms: single-domain-auto (baseline config)
 diagnostic: auto tool-call counter + scripted memory_query (not the explicit arm)
 blocked arm: explicit (requires real host/model session)
-gate: candidateQualityGate off (default; W1-D does not enable it)
+gate: none (candidate gate removed in W1-B2 removal; W1-D uses baseline config)
 ```
+
+> **2026-12-11 更新（W1-B2 removal）**：candidate quality gate 已从产品代码移除；
+> 本报告原始验收记录保留为历史，当前 W1-D harness 只使用 baseline 配置，不再有
+> gate 配置/arm。原“默认行为不变”中的 gate 断言已改为“recall 配置不存在 gate 键”。
 
 测试文件：`tests/acceptance/w1d-single-domain-acceptance.test.mjs`。
 本报告只记录单 domain acceptance 原始证据；不启动四臂，不宣称 quality / official，
@@ -36,7 +40,7 @@ gate: candidateQualityGate off (default; W1-D does not enable it)
 | **跨域拒绝** | thread A 显式请求 `domains=[task:w1d-thread-beta]` | fragments `[]`、blocks `[]`、`silenceReason=domain_forbidden`、warning `domain_read_forbidden:task:w1d-thread-beta`、`degraded=false`、trace candidates/injected `[]` |
 | **auto 显式调用 = 0** | test-only host 暴露 13 个真实 memory tools；普通 auto turn 只发真实 `/context` | host `/context` 请求 1；`/memory-runtime/v1/context` sidecar counter +1；host tool dispatcher calls `0`；host capability calls `0`；sidecar `contexts +1 / recalls +0`；auto block 含 main marker |
 | **scripted diagnostic（非 explicit 臂）** | test-only dispatcher 调真实 `TOOL_SPECS.memory_query` handler 一次，`filters.namespace=[task:w1d-thread-alpha]` | dispatcherCallCount `1`；返回 mainSeed/supportSeed，不含 foreignSeed；sidecar request delta `0`；标记 `driver=scripted`、`agentAutonomy=scripted`、`qualityEvidence=false`、`isExplicitArm=false` |
-| **默认行为不变** | `defaultSidecarConfig()` / `normalizeSidecarConfig({schema:1})` / armed sidecar config | gate 均 `{ enabled:false, minFinal:0.5, minConfidence:0, graphOnlyMinFinal:0.55 }`；armed gate `enabled=false`；intervention mode `off`；model sourcePresent `false`；所有实际 run 无 `candidate_quality_gate` warning、无 `quality_gate_*` filteredReason |
+| **默认行为不变** | `defaultSidecarConfig()` / `normalizeSidecarConfig({schema:1})` / armed sidecar config | 三者均不含已移除的 candidate gate 配置键；intervention mode `off`；model sourcePresent `false`；所有实际 run 不出现 gate warning/filteredReason |
 
 ## 2. 原始证据字段
 

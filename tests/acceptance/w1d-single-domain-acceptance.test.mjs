@@ -14,7 +14,7 @@
 // arms: single-domain-auto (baseline config)
 // diagnostic: auto tool-call counter + scripted memory_query (not the explicit arm)
 // blocked arm: explicit (requires real host/model session)
-// gate: candidateQualityGate off (default; W1-D does not enable it)
+// gate: none (candidate gate removed in W1-B2 removal; W1-D uses baseline config)
 //
 // 不修改产品代码/默认配置/官方 eval/fixture/lock；只新增本 test 文件与测试说明。
 // 本测试不宣称 quality/official/四臂结论；scripted explicit 只作诊断，真实 explicit 仍 blocked。
@@ -53,11 +53,10 @@ const REPORT_LABELS = [
   'arms: single-domain-auto (baseline config)',
   'diagnostic: auto tool-call counter + scripted memory_query (not the explicit arm)',
   'blocked arm: explicit (requires real host/model session)',
-  'gate: candidateQualityGate off (default; W1-D does not enable it)',
+  'gate: none (candidate gate removed in W1-B2 removal; W1-D uses baseline config)',
 ];
 
 const HOST_TOKEN = 'host-token-w1d';
-const ACTOR = { type: 'agent', agentId: 'opencode' };
 
 const THREAD_A = 'w1d-thread-alpha';
 const DOMAIN_A = `task:${THREAD_A}`;
@@ -127,10 +126,6 @@ function postJson(url, body) {
     },
     body: JSON.stringify(body),
   }).then(async (response) => ({ status: response.status, body: await response.json() }));
-}
-
-function gateOf(config) {
-  return { ...config.recall.candidateQualityGate };
 }
 
 function recallStats() {
@@ -554,16 +549,14 @@ beforeAll(async () => {
     retryDelayMs: 0,
   });
 
-  // W1-D 固定 baseline：只改端口；gate 保持默认 off，不启用 planner/model。
+  // W1-D 固定 baseline：只改端口；不启用 planner/model。
   sidecarConfig = defaultSidecarConfig();
   sidecarConfig.http.port = 0;
   sidecarConfig.model.sourcePresent = false;
-  expect(sidecarConfig.recall.candidateQualityGate.enabled).toBe(false);
   evidence.config = {
     requested: {
       schema: 1,
       http: { host: '127.0.0.1', port: 0 },
-      recall: { candidateQualityGate: gateOf(sidecarConfig) },
     },
     effective: {
       schema: sidecarConfig.schema,
@@ -572,7 +565,7 @@ beforeAll(async () => {
         source: sidecarConfig.model.source,
         sourcePresent: sidecarConfig.model.sourcePresent,
       },
-      recall: { candidateQualityGate: gateOf(sidecarConfig) },
+      recall: { ...sidecarConfig.recall },
       context: { ...sidecarConfig.context },
       intervention: {
         mode: sidecarConfig.intervention.mode,
@@ -636,7 +629,6 @@ describe('W1-D single-domain /context acceptance (real core → capability HTTP 
     expect(run.body.fragments).toEqual([]);
     expect(run.body.blocks).toEqual([]);
     expect(run.body.silenceReason).toBe('no_hits');
-    expect(run.body.warnings).not.toContain('candidate_quality_gate');
     expect(run.body.tracePersisted).toBe(true);
     expect(run.trace).not.toBeNull();
     expect(run.trace.silenceReason).toBe('no_hits');
@@ -900,34 +892,20 @@ describe('W1-D single-domain /context acceptance (real core → capability HTTP 
     expect(JSON.stringify(turn.context.blocks)).toContain(MAIN_MARKER);
   });
 
-  it('默认行为不变：candidateQualityGate 默认 off，W1-D 未开启 gate，报告标签与证据一致', async () => {
+  it('默认行为不变：candidate gate 已移除，W1-D 使用 baseline 配置，报告标签与证据一致', async () => {
+    const legacyKey = ['candidate', 'Quality', 'Gate'].join('');
     const defaults = defaultSidecarConfig();
-    expect(defaults.recall.candidateQualityGate).toEqual({
-      enabled: false,
-      minFinal: 0.5,
-      minConfidence: 0,
-      graphOnlyMinFinal: 0.55,
-    });
-    expect(normalizeSidecarConfig({ schema: 1 }).recall.candidateQualityGate.enabled).toBe(false);
-    expect(sidecarConfig.recall.candidateQualityGate.enabled).toBe(false);
+    expect(defaults.recall).not.toHaveProperty(legacyKey);
+    expect(normalizeSidecarConfig({ schema: 1 }).recall).not.toHaveProperty(legacyKey);
+    expect(sidecarConfig.recall).not.toHaveProperty(legacyKey);
     expect(sidecarConfig.intervention.mode).toBe('off');
     expect(sidecarConfig.model.sourcePresent).toBe(false);
     evidence.defaults = {
-      candidateQualityGate: { ...defaults.recall.candidateQualityGate },
-      normalizedGateEnabled: normalizeSidecarConfig({ schema: 1 }).recall.candidateQualityGate.enabled,
-      armedGateEnabled: sidecarConfig.recall.candidateQualityGate.enabled,
+      recall: { ...defaults.recall },
       interventionMode: sidecarConfig.intervention.mode,
       modelSourcePresent: sidecarConfig.model.sourcePresent,
     };
     console.log('W1D_EVIDENCE', JSON.stringify(evidence, null, 2));
-
-    // 所有实际 run 都没有 gate warning / quality_gate_* 过滤。
-    for (const run of Object.values(evidence.runs)) {
-      expect(run.warnings).not.toContain('candidate_quality_gate');
-      expect(run.traceCandidates.every(
-        (candidate) => !String(candidate.filteredReason ?? '').startsWith('quality_gate_'),
-      )).toBe(true);
-    }
 
     const report = await readFile(REPORT_PATH, 'utf8');
     expect(report.trim().length).toBeGreaterThan(0);

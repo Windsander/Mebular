@@ -104,24 +104,6 @@ export interface SidecarLimitSettings {
   maxOutboxBytes: number;
 }
 
-/**
- * W1-B2 candidate quality gate 实验控制面。
- *
- * 只作用于候选层（buildCandidates 之后、selection/planner 之前），默认关闭；
- * 只有显式 `enabled: true` 的实验臂才生效。阈值基于当前候选的 final/confidence
- * 事实字段，不改变 core score、planner、domain policy、lifecycle、sync、outbox。
- */
-export interface SidecarCandidateQualityGateSettings {
-  /** 实验开关；默认 false，缺省/旧配置绝不启用。 */
-  enabled: boolean;
-  /** 所有候选的最低 final；默认 0.5（比既有 low_score=0.35 更严，但只有开 gate 才生效）。 */
-  minFinal: number;
-  /** 最低候选 confidence；0 表示不检查 confidence。 */
-  minConfidence: number;
-  /** graph-only 候选的额外最低 final；实际阈值取 max(minFinal, graphOnlyMinFinal)。 */
-  graphOnlyMinFinal: number;
-}
-
 export interface SidecarRecallSettings {
   defaultLimit: number;
   injectionBudgetBytes: number;
@@ -129,8 +111,6 @@ export interface SidecarRecallSettings {
   timeoutMs: number;
   /** heuristic（默认）| model；model 仅在模型可用时做 query plan，失败保留原 query。 */
   queryPlan: 'heuristic' | 'model';
-  /** W1-B2：内部实验 candidate quality gate；默认 off。 */
-  candidateQualityGate: SidecarCandidateQualityGateSettings;
 }
 
 export interface SidecarContextSettings {
@@ -284,12 +264,6 @@ export function defaultSidecarConfig(): SidecarConfig {
       injectionBudgetTokens: 2000,
       timeoutMs: 800,
       queryPlan: 'heuristic',
-      candidateQualityGate: {
-        enabled: false,
-        minFinal: 0.5,
-        minConfidence: 0,
-        graphOnlyMinFinal: 0.55,
-      },
     },
     context: {
       maxTokens: 12_000,
@@ -552,13 +526,20 @@ export function assertNoLegacyConfigKeys(input: Record<string, unknown>): void {
 /**
  * 已废弃配置只警告、不再控制行为：
  * - `capture` / `rawCapture`：沉浸式总是按域采集，没有本机/关闭开关；
- * - `retention.rawDays`：本地保留改由 `detail.stagingHours` 控制。
+ * - `retention.rawDays`：本地保留改由 `detail.stagingHours` 控制；
+ * - `recall` 下已移除的 candidate gate 键：接受 camelCase/snake_case 变体，
+ *   只 warning，不恢复任何召回过滤。
  */
 export function collectConfigDeprecations(raw: Record<string, unknown>): string[] {
   const warnings: string[] = [];
   if ('capture' in raw || 'rawCapture' in raw) warnings.push('legacy_capture_ignored');
   const retention = objectOf(raw.retention);
   if ('rawDays' in retention) warnings.push('legacy_retention_raw_days_ignored');
+  const recall = objectOf(raw.recall);
+  const legacyCandidateGateKey = /^candidate.?quality.?gate$/i;
+  if (Object.keys(recall).some((key) => legacyCandidateGateKey.test(key))) {
+    warnings.push('legacy_candidate_gate_ignored');
+  }
   // W6：旧 experimental adaptive 开关只 warning，不静默改变当前 stage。
   const intervention = objectOf(raw.intervention);
   const adaptive = intervention.adaptive;
@@ -592,7 +573,6 @@ export function normalizeSidecarConfig(raw: unknown, options: { warnings?: strin
   const api = objectOf(model.api);
   const limits = objectOf(raw.limits);
   const recall = objectOf(raw.recall);
-  const candidateQualityGate = objectOf(recall.candidateQualityGate);
   const context = objectOf(raw.context);
   const intervention = objectOf(raw.intervention);
   const adaptive = objectOf(intervention.adaptive);
@@ -657,31 +637,6 @@ export function normalizeSidecarConfig(raw: unknown, options: { warnings?: strin
       injectionBudgetTokens: intOf(recall, 'injectionBudgetTokens', defaults.recall.injectionBudgetTokens, { min: 1 }),
       timeoutMs: intOf(recall, 'timeoutMs', defaults.recall.timeoutMs, { min: 1 }),
       queryPlan: enumOf(recall, 'queryPlan', ['heuristic', 'model'] as const, defaults.recall.queryPlan),
-      candidateQualityGate: {
-        enabled: boolOf(
-          candidateQualityGate,
-          'enabled',
-          defaults.recall.candidateQualityGate.enabled,
-        ),
-        minFinal: numberOf(
-          candidateQualityGate,
-          'minFinal',
-          defaults.recall.candidateQualityGate.minFinal,
-          { min: 0, max: 1 },
-        ),
-        minConfidence: numberOf(
-          candidateQualityGate,
-          'minConfidence',
-          defaults.recall.candidateQualityGate.minConfidence,
-          { min: 0, max: 1 },
-        ),
-        graphOnlyMinFinal: numberOf(
-          candidateQualityGate,
-          'graphOnlyMinFinal',
-          defaults.recall.candidateQualityGate.graphOnlyMinFinal,
-          { min: 0, max: 1 },
-        ),
-      },
     },
     context: (() => {
       const configured = context.deadlineMs;

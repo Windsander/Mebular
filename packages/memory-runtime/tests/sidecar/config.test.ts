@@ -77,12 +77,6 @@ describe('sidecar config', () => {
     expect(defaults.detail.quotaBytesPerDomain).toBe(268_435_456);
     expect(defaults.detail.quotaBytesCloud).toBe(1_073_741_824);
     expect(defaults.limits.maxOutboxItems).toBe(1000);
-    expect(defaults.recall.candidateQualityGate).toEqual({
-      enabled: false,
-      minFinal: 0.5,
-      minConfidence: 0,
-      graphOnlyMinFinal: 0.55,
-    });
     expect(normalizeSidecarConfig({ http: { port: 0 } }).http.port).toBe(0);
     expect(normalizeSidecarConfig({ http: { port: 0 } }).http.host).toBe('127.0.0.1');
   });
@@ -310,40 +304,35 @@ describe('sidecar config', () => {
     expect(() => normalizeSidecarConfig({ recall: { queryPlan: 'always' } })).toThrow(SidecarConfigError);
   });
 
-  it('W1-B2 candidateQualityGate：默认 off；仅显式内部配置开启；阈值严格校验', () => {
+  it('candidate gate 已移除：旧配置被忽略并给 warning，不抛错', () => {
+    // 用拼接键模拟旧配置，避免测试正文再次把已移除的配置面当成现行契约。
+    const camelKey = ['candidate', 'Quality', 'Gate'].join('');
+    const snakeKey = ['candidate', 'quality', 'gate'].join('_');
     const defaults = normalizeSidecarConfig({ schema: 1 });
-    expect(defaults.recall.candidateQualityGate.enabled).toBe(false);
-    // 缺省/旧配置不能因为出现 recall 段就静默打开 gate。
-    expect(normalizeSidecarConfig({ recall: { queryPlan: 'heuristic' } }).recall.candidateQualityGate)
-      .toEqual(defaults.recall.candidateQualityGate);
+    expect(defaults.recall).not.toHaveProperty(camelKey);
 
-    const enabled = normalizeSidecarConfig({
+    const warnings: string[] = [];
+    const normalized = normalizeSidecarConfig({
       recall: {
-        candidateQualityGate: {
+        queryPlan: 'heuristic',
+        [camelKey]: {
           enabled: true,
-          minFinal: 0.6,
-          minConfidence: 0.4,
-          graphOnlyMinFinal: 0.75,
+          minFinal: 0.9,
+          minConfidence: 0.5,
+          graphOnlyMinFinal: 0.95,
         },
       },
-    });
-    expect(enabled.recall.candidateQualityGate).toEqual({
-      enabled: true,
-      minFinal: 0.6,
-      minConfidence: 0.4,
-      graphOnlyMinFinal: 0.75,
-    });
+    }, { warnings });
+    expect(normalized.recall).not.toHaveProperty(camelKey);
+    expect(normalized.recall.queryPlan).toBe('heuristic');
+    expect(warnings).toContain('legacy_candidate_gate_ignored');
 
-    for (const bad of [
-      { enabled: 'yes' },
-      { minFinal: 1.1 },
-      { minFinal: -0.1 },
-      { minConfidence: '0.5' },
-      { graphOnlyMinFinal: 2 },
-    ]) {
-      expect(() => normalizeSidecarConfig({ recall: { candidateQualityGate: bad } }))
-        .toThrow(SidecarConfigError);
-    }
+    // snake_case / 非对象旧值同样只 warning，不崩溃。
+    const snakeWarnings: string[] = [];
+    expect(normalizeSidecarConfig({
+      recall: { [snakeKey]: 'enabled' },
+    }, { warnings: snakeWarnings }).recall).not.toHaveProperty(camelKey);
+    expect(snakeWarnings).toContain('legacy_candidate_gate_ignored');
   });
 
   it('W5：context.deadlineMs 默认 1500，范围 [200,1500]，超限 clamp + warning', () => {

@@ -1488,7 +1488,7 @@ function mergeQuerySearchCandidate(
 
 /**
  * 被选中通道的评分事实：合并记录必须读 scoring 快照，不能读 union；
- * candidate quality gate 与默认公式共用同一事实来源。
+ * 默认公式与输出事实共用同一来源。
  */
 function scoringFactsOf(candidate: Candidate): RetrievalFacts {
   return candidate.scoring

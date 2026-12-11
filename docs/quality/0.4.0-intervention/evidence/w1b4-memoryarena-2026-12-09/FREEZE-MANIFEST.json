@@ -130,6 +130,24 @@
       "date": "2026-12-10",
       "verdict": "BLOCKED for 9fe37ec4: execution PASS, NO SIGNAL correct, evidence package P1-1/P1-2; 7/71 gate warnings vs 1 fully silent; variance-inference/wording correction; future quality-claim requirements",
       "note": "Committed unchanged; does not retroactively sign 9fe37ec4; the later docs fixes address the evidence package and disclosure."
+    },
+    "finalReview": {
+      "targetCommit": "431e7819157a064ea09fd4aa730f48aac1b3dbb9",
+      "oldLeader": {
+        "path": "b4-review-old-leader-final.md",
+        "sha256": "7b907e7851ad49e89725da59cdc55e3c6ca8de2d56b2e233c265c64963c03e21",
+        "date": "2026-12-11",
+        "verdict": "PASS 431e7819",
+        "note": "Signs only the 431e7819 docs-only variance fix; does not retroactively sign 9fe37ec4 or 2f6b7c68."
+      },
+      "highAdvisor": {
+        "path": "b4-review-high-advisor-final.md",
+        "sha256": "22f337d629878622de82010794b88cbbf052374f025c0727c1799ffaafe7e7b7",
+        "date": "2026-12-11",
+        "verdict": "PASS 431e7819",
+        "note": "Final sign-off; signs only 431e7819; historical BLOCKED verdicts for 9fe37ec4/2f6b7c68 remain unchanged."
+      },
+      "note": "Both final reviews target 431e7819 and PASS. Historical review fields above are unchanged; no retroactive sign of earlier commits."
     }
   },
   "archiveNote": {

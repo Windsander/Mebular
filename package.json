@@ -157,12 +157,14 @@
   "dependencies": {
     "@modelcontextprotocol/server": "^2.3.1",
     "bonjour": "^3.5.1",
+    "lru-cache": "10.4.3",
     "qrcode-generator": "2.0.4",
     "ulid": "^3.0.2",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
     "@chainsafe/libp2p-noise": "^17.0.0",
+    "better-sqlite3": "12.4.1",
     "@chainsafe/libp2p-yamux": "^8.0.1",
     "@libp2p/autonat": "3.0.34",
     "@libp2p/circuit-relay-v2": "^4.2.17",

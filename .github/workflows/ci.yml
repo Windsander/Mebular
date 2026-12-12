@@ -143,6 +143,70 @@ jobs:
       - name: MCP cross-node local fixture (default-deny authorization)
         run: npm run verify:mcp:cross:selftest
 
+  capability-idempotency:
+    name: capability idempotency (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MEBULAR_REQUIRE_SQLITE: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Capability idempotency v2 (real SQLite + capped heap)
+        run: >-
+          node --experimental-vm-modules node_modules/jest/bin/jest.js
+          tests/mcp/capability-idempotency-v2.test.mjs
+          tests/mcp/capability-idempotency-heap.test.mjs
+          tests/mcp/memory-capability-write.test.mjs
+          tests/mcp/memory-capability-detail.test.mjs
+          tests/mcp/detail-maintenance.test.mjs
+          --runInBand
+
+  capability-idempotency-node26-l1:
+    name: capability idempotency (node 26 L1 fallback, non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: L1-only fallback (native module/ABI unavailable is expected)
+        run: >-
+          node --experimental-vm-modules node_modules/jest/bin/jest.js
+          tests/mcp/capability-idempotency-v2.test.mjs
+          tests/mcp/capability-idempotency-heap.test.mjs
+          --runInBand
+
   wan-nat:
     name: WAN NAT isolation (docker compose, relay + 2 NAT peers)
     runs-on: ubuntu-latest

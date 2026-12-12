@@ -3,6 +3,7 @@
 import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -258,6 +259,7 @@ describe('POST /write', () => {
     const first = await post(capability('/write'), body, { token, headers: { 'idempotency-key': key } });
     expect(first.status).toBe(200);
     expect(first.body.data.replayed).toBe(false);
+    expect(first.headers['x-mebular-idempotency']).toBe('miss');
     const id = first.body.data.results[0].id;
 
     const replay = await post(capability('/write'), body, { token, headers: { 'idempotency-key': key } });
@@ -265,6 +267,7 @@ describe('POST /write', () => {
     expect(replay.body.data.replayed).toBe(true);
     expect(replay.body.data.results[0].id).toBe(id);
     expect(replay.body.data.created).toBe(1);
+    expect(replay.headers['x-mebular-idempotency']).toBe('replay');
     const count = (await app.storage.listNodes({ namespace: 'agent:opencode' }))
       .filter((node) => node.content?.content === marker).length;
     expect(count).toBe(1);
@@ -278,10 +281,14 @@ describe('POST /write', () => {
     }]), { token, headers: { 'idempotency-key': key } });
     expect(conflict.status).toBe(409);
     expect(conflict.body.error.code).toBe('idempotency_conflict');
+    expect(conflict.headers['x-mebular-idempotency']).toBe('conflict');
 
     if (process.platform !== 'win32') {
-      const ledger = await stat(join(home, 'memory-runtime', 'capability-idempotency.json'));
-      expect(ledger.mode & 0o777).toBe(0o600);
+      const dbPath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+      if (existsSync(dbPath)) {
+        const dbFile = await stat(dbPath);
+        expect(dbFile.mode & 0o777).toBe(0o600);
+      }
     }
   });
 

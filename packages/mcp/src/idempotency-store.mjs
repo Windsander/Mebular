@@ -318,12 +318,15 @@ export function createIdempotencyStore({
   let legacyMigration = null;
   let legacyAbsent = false;
   let databaseAbsent = false;
+  let databaseExists = false;
+  let lookupUnavailableReason = null;
   const stats = {
     l1Hits: 0,
     l1Writes: 0,
     l2Hits: 0,
     l2Misses: 0,
     misses: 0,
+    lookupUnavailable: 0,
     expired: 0,
     writes: 0,
     writeErrors: 0,
@@ -337,6 +340,9 @@ export function createIdempotencyStore({
     stats.lastError = code;
     if (isCorruptionError(error)) {
       degradedReason = 'corrupt_runtime';
+      databaseExists = true;
+      databaseAbsent = false;
+      lookupUnavailableReason = null;
       try { database?.close(); } catch { /* ignore */ }
       database = null;
       statements = null;
@@ -495,6 +501,36 @@ export function createIdempotencyStore({
     return legacyMigration;
   }
 
+  async function detectDatabasePresence() {
+    if (!databasePath) {
+      databaseExists = false;
+      databaseAbsent = true;
+      lookupUnavailableReason = null;
+      return false;
+    }
+    try {
+      await stat(databasePath);
+      databaseExists = true;
+      databaseAbsent = false;
+      lookupUnavailableReason = null;
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        databaseExists = false;
+        databaseAbsent = true;
+        lookupUnavailableReason = null;
+        return false;
+      }
+      // 无法判断/无权限：按“可能已有 DB”处理，lookup 必须 fail-closed。
+      databaseExists = true;
+      databaseAbsent = false;
+      lookupUnavailableReason = 'stat_failed';
+      degradedReason = 'open_failed';
+      stats.lastError = errorCode(error);
+      return true;
+    }
+  }
+
   async function open() {
     if (closed) return status();
     if (openPromise) return openPromise;
@@ -508,6 +544,8 @@ export function createIdempotencyStore({
         degradedReason = 'no_home';
         return;
       }
+      await detectDatabasePresence();
+      if (lookupUnavailableReason) return;
       let Database;
       try {
         Database = await loadDatabase();
@@ -544,7 +582,9 @@ export function createIdempotencyStore({
           await isolateCorruptFiles(now());
           try {
             await openDatabase(Database);
+            databaseExists = true;
             databaseAbsent = false;
+            lookupUnavailableReason = null;
             degradedReason = null;
             return;
           } catch (retryError) {
@@ -557,7 +597,9 @@ export function createIdempotencyStore({
         stats.lastError = errorCode(error);
         return;
       }
+      databaseExists = true;
       databaseAbsent = false;
+      lookupUnavailableReason = null;
       degradedReason = null;
     })();
     return openPromise;
@@ -577,13 +619,12 @@ export function createIdempotencyStore({
       degradedReason = 'no_home';
       return status();
     }
-    try {
-      await stat(databasePath);
-    } catch {
-      databaseAbsent = true;
+    const present = await detectDatabasePresence();
+    if (!present) {
       if (!degradedReason) degradedReason = 'not_initialized';
       return status();
     }
+    if (lookupUnavailableReason) return status();
     return open();
   }
 
@@ -614,54 +655,70 @@ export function createIdempotencyStore({
     return removed;
   }
 
-  async function get(scopeHash) {
-    if (closed || typeof scopeHash !== 'string') return null;
+  async function lookup(scopeHash) {
+    if (closed) return { state: 'unavailable_unknown', reason: 'closed', retryable: true };
+    if (typeof scopeHash !== 'string') {
+      return { state: 'unavailable_unknown', reason: 'invalid_key', retryable: true };
+    }
     const at = now();
     lastAccessAt = at;
     const cached = lru.get(scopeHash);
     if (cached) {
       if (cached.expiresAt > at && cached.schemaVersion === IDEMPOTENCY_STORE_SCHEMA_VERSION) {
         stats.l1Hits += 1;
-        return cached;
+        return { state: 'hit', record: cached };
       }
       lru.delete(scopeHash);
       stats.expired += 1;
     }
     await openExisting();
     if (!database || !statements) {
+      if (databaseExists) {
+        // 已有 DB 但 native/open/read 不可用：不能当作 miss，否则会绕过 409 重新执行。
+        stats.lookupUnavailable += 1;
+        return {
+          state: 'unavailable_unknown',
+          reason: lookupUnavailableReason ?? degradedReason ?? 'store_unavailable',
+          retryable: true,
+        };
+      }
+      // 全新 home/无 DB 的 ENOENT 或显式 L1-only：确定 miss，可执行。
       stats.misses += 1;
-      return null;
+      return { state: 'definite_miss' };
     }
     try {
       const row = statements.get.get(scopeHash);
       if (!row) {
         stats.l2Misses += 1;
         stats.misses += 1;
-        return null;
+        return { state: 'definite_miss' };
       }
       if (row.expires_at <= at || row.schema_version !== IDEMPOTENCY_STORE_SCHEMA_VERSION) {
         statements.delete.run(scopeHash);
         stats.expired += 1;
         stats.l2Misses += 1;
         stats.misses += 1;
-        return null;
+        return { state: 'definite_miss' };
       }
       const record = rowToRecord(row);
       if (!record) {
-        statements.delete.run(scopeHash);
-        stats.l2Misses += 1;
-        stats.misses += 1;
-        return null;
+        // 行存在但引用不可读：fail-closed，不删除、不 execute，等 TTL/维护处理。
+        stats.lookupUnavailable += 1;
+        return { state: 'unavailable_unknown', reason: 'row_unreadable', retryable: true };
       }
       stats.l2Hits += 1;
       l1Set(record);
-      return record;
+      return { state: 'hit', record };
     } catch (error) {
       markDbFailure(error);
-      stats.l2Misses += 1;
-      stats.misses += 1;
-      return null;
+      stats.lookupUnavailable += 1;
+      return { state: 'unavailable_unknown', reason: errorCode(error), retryable: true };
     }
+  }
+
+  async function get(scopeHash) {
+    const result = await lookup(scopeHash);
+    return result.state === 'hit' ? result.record : null;
   }
 
   function enforceBudget(reserveBytes, reserveRows = 1) {
@@ -908,6 +965,7 @@ export function createIdempotencyStore({
         maxEntryBytes: l2MaxEntryBytes,
         hits: stats.l2Hits,
         misses: stats.l2Misses,
+        unavailable: stats.lookupUnavailable,
         writes: stats.writes,
         writeErrors: stats.writeErrors,
         expiredRemoved: stats.expired,
@@ -963,6 +1021,7 @@ export function createIdempotencyStore({
     open,
     openExisting,
     reopen,
+    lookup,
     get,
     set,
     delete: remove,

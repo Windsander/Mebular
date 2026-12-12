@@ -2600,13 +2600,23 @@ export function createMemoryCapabilityHandler({
 
       const flight = { requestHash, promise: null };
       flight.promise = (async () => {
-        let storeUnavailable = false;
-        let record = null;
+        let lookup;
         try {
-          record = await idempotencyStore.get(scopeHash);
+          lookup = await idempotencyStore.lookup(scopeHash);
         } catch {
-          storeUnavailable = true;
+          lookup = { state: 'unavailable_unknown', reason: 'lookup_failed', retryable: true };
         }
+        if (lookup.state === 'unavailable_unknown') {
+          setIdempotencyHeader('unavailable');
+          throw new CapabilityError(
+            503,
+            'idempotency_store_unavailable',
+            '幂等存储不可读；为避免重复写入已拒绝执行',
+            { reason: lookup.reason },
+            true,
+          );
+        }
+        const record = lookup.state === 'hit' ? lookup.record : null;
         if (record) {
           if (record.requestHash !== requestHash) throw conflict();
           try {
@@ -2658,7 +2668,7 @@ export function createMemoryCapabilityHandler({
           built = null;
         }
         if (!built) {
-          setIdempotencyHeader(storeUnavailable ? 'unavailable' : 'miss');
+          setIdempotencyHeader('miss');
           return result;
         }
         let stored;

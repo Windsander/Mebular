@@ -86,7 +86,15 @@ function fakeResponse() {
   };
 }
 
-async function createDirectHandler({ home, deviceId = 'device-direct', now = () => Date.now(), env = {}, service, app }) {
+async function createDirectHandler({
+  home,
+  deviceId = 'device-direct',
+  now = () => Date.now(),
+  env = {},
+  service,
+  app,
+  storeOptions = {},
+}) {
   const handler = createMemoryCapabilityHandler({
     home,
     getConfig: () => ({ memoryRuntime: { enabled: true }, deviceId }),
@@ -95,6 +103,7 @@ async function createDirectHandler({ home, deviceId = 'device-direct', now = () 
     getIdentity: () => ({ userId: 'user', deviceId }),
     now,
     env: { ...process.env, ...env },
+    idempotencyStoreOptions: storeOptions,
   });
   cleanups.push(async () => { await handler.dispose(); });
   await handler.prepare();
@@ -979,6 +988,93 @@ describe('capability 幂等 v2：L1/L2 边界与降级', () => {
     }
   });
 
+  it('lookup 三态：新 home/无 DB 的 ENOENT 是 definite miss，已有 DB native 失败是 unavailable', async () => {
+    const freshHome = await mkdtemp(join(tmpdir(), 'idem-v2-lookup-fresh-'));
+    cleanups.push(async () => { await rm(freshHome, { recursive: true, force: true }); });
+    const nativeError = async () => {
+      const error = new Error('NODE_MODULE_VERSION mismatch');
+      error.code = 'ERR_DLOPEN_FAILED';
+      throw error;
+    };
+    const fresh = createIdempotencyStore({ home: freshHome, loadDatabase: nativeError });
+    cleanups.push(async () => { await fresh.close(); });
+    await fresh.open();
+    const scope = idempotencyScopeHash({ deviceId: 'd', agentId: 'a', route: 'write', idemKey: 'lookup' });
+    expect(await fresh.lookup(scope)).toMatchObject({ state: 'definite_miss' });
+    const l1Record = recordFor({ scopeHash: scope, now: Date.now(), idemKey: 'lookup' });
+    await fresh.set(l1Record);
+    expect(await fresh.lookup(scope)).toMatchObject({ state: 'hit' });
+
+    const existingHome = await mkdtemp(join(tmpdir(), 'idem-v2-lookup-existing-'));
+    cleanups.push(async () => { await rm(existingHome, { recursive: true, force: true }); });
+    const now = Date.now();
+    const seed = createIdempotencyStore({ home: existingHome, now: () => now });
+    await seed.open();
+    if (seed.status().mode !== 'sqlite') { await seed.close(); return; }
+    const stored = recordFor({ scopeHash: scope, now, idemKey: 'lookup' });
+    expect((await seed.set(stored)).stored).toBe(true);
+    await seed.close();
+
+    const broken = createIdempotencyStore({ home: existingHome, loadDatabase: nativeError, now: () => now });
+    cleanups.push(async () => { await broken.close(); });
+    await broken.open();
+    expect(await broken.lookup(scope)).toMatchObject({
+      state: 'unavailable_unknown',
+      reason: 'native_module_unavailable',
+      retryable: true,
+    });
+    expect(await broken.get(scope)).toBeNull();
+  });
+
+  it('已有 SQLite 不可读：同 key 同/异 body 都 503，零额外 execute、不写新记忆', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'idem-v2-lookup-failclosed-'));
+    cleanups.push(async () => { await rm(home, { recursive: true, force: true }); });
+    const { app, service } = await createApp(home, 'device-idem-failclosed');
+    const firstHandler = await createDirectHandler({ home, deviceId: 'device-idem-failclosed', app, service });
+    const key = unique('failclosed-key');
+    const markerA = unique('failclosed-a');
+    const bodyA = writeBody([observationItem(markerA)]);
+    const first = await callCapability(firstHandler.handler, firstHandler.token, '/write', bodyA, { key });
+    expect(first.status).toBe(200);
+    if (firstHandler.handler.idempotencyStoreStatus().mode !== 'sqlite') {
+      await firstHandler.handler.dispose();
+      return;
+    }
+    await firstHandler.handler.dispose();
+
+    const broken = await createDirectHandler({
+      home,
+      deviceId: 'device-idem-failclosed',
+      app,
+      service,
+      storeOptions: {
+        loadDatabase: async () => {
+          const error = new Error('NODE_MODULE_VERSION mismatch');
+          error.code = 'ERR_DLOPEN_FAILED';
+          throw error;
+        },
+      },
+    });
+    const spy = jest.spyOn(service, 'writeRecords');
+    try {
+      const same = await callCapability(broken.handler, broken.token, '/write', bodyA, { key });
+      expect(same.status).toBe(503);
+      expect(same.json.error.code).toBe('idempotency_store_unavailable');
+      expect(same.json.error.retryable).toBe(true);
+      expect(same.headers['x-mebular-idempotency']).toBe('unavailable');
+
+      const markerB = unique('failclosed-b');
+      const different = await callCapability(broken.handler, broken.token, '/write', writeBody([observationItem(markerB)]), { key });
+      expect(different.status).toBe(503);
+      expect(different.json.error.code).toBe('idempotency_store_unavailable');
+      expect(spy).not.toHaveBeenCalled();
+      const foundB = await service.search({ query: markerB, domains: ['agent:opencode'] });
+      expect(foundB.memories).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('L1 容量不足时直接回落 SQLite 命中（同 key 无需 execute）', async () => {
     const home = await mkdtemp(join(tmpdir(), 'idem-v2-l1miss-'));
     cleanups.push(async () => { await rm(home, { recursive: true, force: true }); });
@@ -1108,6 +1204,13 @@ describe('capability 幂等 v2：L1/L2 边界与降级', () => {
       expect(blocked.status()).toMatchObject({
         mode: 'lru',
         sqlite: { enabled: false, reason: 'open_failed' },
+      });
+      expect(await blocked.lookup(idempotencyScopeHash({
+        deviceId: 'd', agentId: 'a', route: 'write', idemKey: 'ro-db',
+      }))).toMatchObject({
+        state: 'unavailable_unknown',
+        reason: 'open_failed',
+        retryable: true,
       });
     } finally {
       await blocked.close();
@@ -1262,6 +1365,11 @@ describe('capability 幂等 v2：L1/L2 边界与降级', () => {
     expect(JSON.stringify(old)).not.toContain('LEAK_MARKER');
     expect(JSON.stringify(old)).not.toContain('sk-old-row-secret-abcdefghij');
     expect(JSON.stringify(old)).toContain('[redacted]');
+    expect(await store.lookup(badScope)).toMatchObject({
+      state: 'unavailable_unknown',
+      reason: 'row_unreadable',
+      retryable: true,
+    });
     expect(await store.get(badScope)).toBeNull();
   });
 

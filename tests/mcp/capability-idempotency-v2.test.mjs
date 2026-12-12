@@ -452,7 +452,9 @@ describe('capability 幂等 v2：HTTP 重放与重启', () => {
     expect(first.status).toBe(200);
     const sqliteBeforeClose = handler.idempotencyStoreStatus().mode === 'sqlite';
 
+    const closeStarted = Date.now();
     await handler.close({ timeoutMs: 2000 });
+    expect(Date.now() - closeStarted).toBeLessThan(5000);
     expect(handler.idempotencyMaintenance().running).toBe(false);
     expect(clearIntervalFn).toHaveBeenCalledWith(timer);
     expect(handler.idempotencyStoreStatus().sqlite.enabled).toBe(false);

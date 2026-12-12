@@ -999,7 +999,7 @@ export function createIdempotencyStore({
     closed = true;
     lru.clear();
     if (database) {
-      try { database.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
+      try { database.pragma('wal_checkpoint(PASSIVE)'); } catch { /* ignore */ }
       try { database.close(); } catch { /* ignore */ }
     }
     database = null;

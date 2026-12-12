@@ -119,6 +119,10 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // Windows teardown：afterAll 没有请求在途，先断开 keep-alive，避免 server.close
+  // 等到内部 5s deadline；hook 预算覆盖 capability close + SQLite close。
+  server?.server?.closeIdleConnections?.();
+  server?.server?.closeAllConnections?.();
   await server?.close().catch(() => undefined);
   await app?.shutdown().catch(() => undefined);
   if (savedCloudRoot === undefined) delete process.env.MEBULAR_CLOUD_ROOT;
@@ -126,7 +130,7 @@ afterAll(async () => {
   if (savedCapabilityToken === undefined) delete process.env.MEBULAR_CAPABILITY_TOKEN;
   else process.env.MEBULAR_CAPABILITY_TOKEN = savedCapabilityToken;
   if (home) await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-});
+}, 30000);
 
 describe('版本与能力探测', () => {
   it('/version 如实声明写能力、幂等、内部对象与同步', async () => {

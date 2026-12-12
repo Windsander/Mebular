@@ -2135,6 +2135,22 @@ export function createMemoryCapabilityHandler({
     return activeRequests === 0;
   }
 
+  /** close/dispose 的有界等待：维护任务不能把 teardown 拖过 hook 预算。 */
+  async function settleWithin(promise, timeoutMs) {
+    if (!promise) return true;
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), Math.max(1, timeoutMs));
+      timer.unref?.();
+    });
+    const settled = await Promise.race([
+      Promise.resolve(promise).then(() => true, () => true),
+      timeout,
+    ]);
+    if (timer) clearTimeout(timer);
+    return settled;
+  }
+
   /**
    * 关闭能力面：先进入不可准入 draining，等待已认证请求（含真实图写）完成，
    * 再撤销 token。drain 超时则报告 incomplete 且不撤销 token，调用方不得声明 clean。
@@ -2143,12 +2159,15 @@ export function createMemoryCapabilityHandler({
     if (closePromise) return closePromise;
     draining = true;
     closePromise = (async () => {
+      const startedAt = Date.now();
       // 热禁用：先停维护定时器，避免 close 后 timer 继续触碰 DB；再排空在途写。
       stopIdempotencyMaintenance();
       checkpointMaintenanceStatus.running = false;
-      await idempotencyMaintenanceRun?.catch(() => undefined);
-      await checkpointMaintenanceRun?.catch(() => undefined);
-      const clean = await drain({ timeoutMs });
+      // 维护任务只做有界等待；未完成的维护会在 DB close 后自行吞掉错误。
+      await settleWithin(idempotencyMaintenanceRun, 250);
+      await settleWithin(checkpointMaintenanceRun, 250);
+      const remaining = Math.max(250, timeoutMs - (Date.now() - startedAt));
+      const clean = await drain({ timeoutMs: remaining });
       if (clean) {
         await revoke();
         await idempotencyStore.close().catch(() => undefined);
@@ -2282,8 +2301,8 @@ export function createMemoryCapabilityHandler({
       disposed = true;
       stopIdempotencyMaintenance();
       checkpointMaintenanceStatus.running = false;
-      await idempotencyMaintenanceRun?.catch(() => undefined);
-      await checkpointMaintenanceRun?.catch(() => undefined);
+      await settleWithin(idempotencyMaintenanceRun, 250);
+      await settleWithin(checkpointMaintenanceRun, 250);
       await revoke();
       // 先等待在途请求退出；超时则保留存储连接，避免请求观察到已关闭的 DB。
       const drained = await drain({ timeoutMs: 2000 });

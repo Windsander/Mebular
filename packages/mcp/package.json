@@ -32,7 +32,11 @@
     "@mebular/core": "file:../..",
     "@mebular/memory-runtime": "file:../memory-runtime",
     "@modelcontextprotocol/server": "^2.3.1",
+    "lru-cache": "10.4.3",
     "zod": "^4.6.7",
     "@mebular/fleet": "file:../fleet"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "12.4.1"
   }
 }

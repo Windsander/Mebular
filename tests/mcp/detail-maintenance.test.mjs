@@ -208,8 +208,8 @@ describe('createDetailMaintenance', () => {
   });
 });
 
-describe('capability 幂等账本周期维护', () => {
-  it('零请求推进完整间隔：24h 账本物理过期、脱敏且保持 0600/0700', async () => {
+describe('capability 幂等存储周期维护', () => {
+  it('零请求推进完整间隔：L1/L2 24h 过期、只存引用不留正文且保持 0600/0700', async () => {
     const home = await mkdtemp(join(tmpdir(), 'mebular-capability-ledger-idle-'));
     cleanups.push(async () => { await rm(home, { recursive: true, force: true }); });
     let now = Date.UTC(2026, 0, 5);
@@ -296,26 +296,33 @@ describe('capability 幂等账本周期维护', () => {
     });
     expect(res.body).toContain('"ok":true');
     expect(res.statusCode).toBe(200);
-    const ledgerPath = join(home, 'memory-runtime', 'capability-idempotency.json');
-    const initial = await readFile(ledgerPath, 'utf8');
-    for (const sentinel of sentinels) expect(initial).not.toContain(sentinel);
-    expect(initial).toContain('[redacted]');
+    const storeStatus = handler.idempotencyStoreStatus();
+    expect(storeStatus.lru.entries).toBe(1);
+    if (storeStatus.mode === 'sqlite') {
+      expect(storeStatus.sqlite.rows).toBe(1);
+      const runtimeDir = join(home, 'memory-runtime');
+      const dbBytes = [
+        await readFile(join(runtimeDir, 'capability-idempotency.sqlite')).catch(() => Buffer.alloc(0)),
+        await readFile(join(runtimeDir, 'capability-idempotency.sqlite-wal')).catch(() => Buffer.alloc(0)),
+        await readFile(join(runtimeDir, 'capability-idempotency.sqlite-shm')).catch(() => Buffer.alloc(0)),
+      ].map((entry) => entry.toString('latin1')).join('\n');
+      for (const sentinel of sentinels) expect(dbBytes).not.toContain(sentinel);
+      if (process.platform !== 'win32') {
+        expect((await stat(join(runtimeDir, 'capability-idempotency.sqlite'))).mode & 0o777).toBe(0o600);
+        expect((await stat(runtimeDir)).mode & 0o777).toBe(0o700);
+      }
+    }
 
     now += 24 * 60 * 60 * 1000 + 1_000;
     callback();
     await handler.idempotencyIdle();
-    const expired = await readFile(ledgerPath, 'utf8');
-    expect(JSON.parse(expired).entries).toEqual([]);
-    for (const sentinel of sentinels) expect(expired).not.toContain(sentinel);
+    expect(handler.idempotencyStoreStatus().sqlite.rows).toBe(0);
+    expect(handler.idempotencyStoreStatus().lru.entries).toBe(0);
     expect(handler.idempotencyMaintenance().lastResult).toMatchObject({
       removed: 1,
       count: 0,
+      bytes: 0,
     });
-    expect(handler.idempotencyMaintenance().lastResult.bytes).toBeGreaterThan(0);
-    if (process.platform !== 'win32') {
-      expect((await stat(ledgerPath)).mode & 0o777).toBe(0o600);
-      expect((await stat(join(home, 'memory-runtime'))).mode & 0o777).toBe(0o700);
-    }
   });
 });
 

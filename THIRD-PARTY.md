@@ -14,6 +14,7 @@
 | `zod` | `^4.6.7`（legacy-range） | MIT | MCP 工具入参 schema 校验 | 无（CLI 必需） |
 | `@modelcontextprotocol/server` | `^2.3.1`（legacy-range） | Apache-2.0 | MCP server（stdio / Streamable HTTP），`mebular mcp` / `mebular serve` | 无（CLI 必需） |
 | `qrcode-generator` | `2.0.4`（**精确 pin**） | MIT | 邀请令牌/TOTP/移动配对二维码（终端/SVG；fleet/mcp 依赖 + `packages/console/qrcode.js` vendored 副本） | 编码失败 → 文本令牌/分组文本兜底 |
+| `lru-cache` | `10.4.3`（**精确 pin**） | ISC | capability 幂等 L1 内存缓存（8 MiB/24h；未命中回落 L2） | 无（幂等 L1 必需；L2 SQLite 为可选降级层） |
 
 ## 可选依赖（optionalDependencies）
 
@@ -30,6 +31,7 @@
 | `@libp2p/peer-id` | `^6.0.15`（legacy-range） | Apache-2.0 OR MIT | peerId 派生/解析 | 同上 |
 | `@libp2p/tcp` | `^11.0.32`（legacy-range） | Apache-2.0 OR MIT | TCP 传输 | 同上 |
 | `@multiformats/multiaddr` | `^13.0.3`（legacy-range） | Apache-2.0 OR MIT | multiaddr 解析 | 同上 |
+| `better-sqlite3` | `12.4.1`（**精确 pin**） | MIT | capability 幂等 L2 本地 SQLite（仅元数据/引用；32 MiB/5000 行/24h） | 原生模块缺失/ABI/权限/损坏 → L1-only；磁盘满 → 业务成功 + 5 分钟退避；不阻断记忆/同步 |
 ### 可选运行时导入（**非** package.json 依赖）
 
 | 包 | 版本 | 许可 | 用途 | 降级行为 |

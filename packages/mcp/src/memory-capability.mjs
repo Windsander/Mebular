@@ -2166,7 +2166,7 @@ export function createMemoryCapabilityHandler({
       // 维护任务只做有界等待；未完成的维护会在 DB close 后自行吞掉错误。
       await settleWithin(idempotencyMaintenanceRun, 250);
       await settleWithin(checkpointMaintenanceRun, 250);
-      const remaining = Math.max(250, timeoutMs - (Date.now() - startedAt));
+      const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
       const clean = await drain({ timeoutMs: remaining });
       if (clean) {
         await revoke();

@@ -463,7 +463,9 @@ async function diskSnapshot(home) {
     'memory-runtime/cache/details': 'memory-runtime/cache/details',
     'memory-runtime/outbox': 'memory-runtime/outbox',
     'memory-runtime/outbox/dead': 'memory-runtime/outbox/dead',
-    'memory-runtime/capability-idempotency.json': 'memory-runtime/capability-idempotency.json',
+    'memory-runtime/capability-idempotency.sqlite': 'memory-runtime/capability-idempotency.sqlite',
+    'memory-runtime/capability-idempotency.sqlite-wal': 'memory-runtime/capability-idempotency.sqlite-wal',
+    'memory-runtime/capability-idempotency.sqlite-shm': 'memory-runtime/capability-idempotency.sqlite-shm',
   };
   const byPath = {};
   for (const [label, relativePath] of Object.entries(paths)) {
@@ -524,26 +526,46 @@ function compactCapabilityStatus(data) {
   };
 }
 
-async function ledgerEntries(home) {
+function ledgerEntriesFromStatus(capabilityStatus) {
+  const store = capabilityStatus?.idempotency?.store;
+  if (!store) return null;
+  if (store.sqlite?.enabled === true) {
+    return Number.isInteger(store.sqlite.rows) ? store.sqlite.rows : null;
+  }
+  return Number.isInteger(store.lru?.entries) ? store.lru.entries : null;
+}
+
+async function ledgerEntriesFromSqlite(home) {
+  const databasePath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+  if (!(await pathExists(databasePath))) return 0;
   try {
-    const raw = JSON.parse(await readFile(
-      join(home, 'memory-runtime', 'capability-idempotency.json'),
-      'utf8',
-    ));
-    return Array.isArray(raw?.entries) ? raw.entries.length : null;
-  } catch (error) {
-    if (error?.code === 'ENOENT') return 0;
+    const module = await import('better-sqlite3');
+    const Database = module.default ?? module;
+    const database = new Database(databasePath, { readonly: true, fileMustExist: true });
+    try {
+      const row = database.prepare('SELECT COUNT(*) AS count FROM capability_idempotency').get();
+      return Number.isInteger(row?.count) ? row.count : null;
+    } finally {
+      database.close();
+    }
+  } catch {
     return null;
   }
 }
 
+async function ledgerEntries(home, capabilityStatus) {
+  const fromStatus = ledgerEntriesFromStatus(capabilityStatus);
+  if (fromStatus !== null) return fromStatus;
+  return ledgerEntriesFromSqlite(home);
+}
+
 async function snapshot({ phase, home, sidecar, sidecarVersion, capability, sidecarPid }) {
-  const [disk, status, capStatus, ledgerCount] = await Promise.all([
+  const [disk, status, capStatus] = await Promise.all([
     diskSnapshot(home),
     sidecar.status(),
     capability.status(AGENT_ID),
-    ledgerEntries(home),
   ]);
+  const ledgerCount = await ledgerEntries(home, capStatus);
   return {
     phase,
     at: nowIso(),

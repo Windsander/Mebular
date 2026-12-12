@@ -6,7 +6,7 @@
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
@@ -283,20 +283,45 @@ describe('capability 幂等 v2：HTTP 重放与重启', () => {
     expect(conflict.body.error.code).toBe('idempotency_conflict');
     expect(conflict.headers['x-mebular-idempotency']).toBe('conflict');
 
-    // 合法 opaque id（形似 secret）必须原样重放，不能被存储层脱敏改写。
-    const opaqueId = 'sk-abcdefgh';
-    const opaqueKey = unique('idem-opaque-key');
-    const opaqueBody = writeBody([observationItem(unique('opaque-marker'), { clientItemId: opaqueId })]);
-    const opaqueFirst = await httpRequest(base, '/internal/memory/v1/write', {
-      method: 'POST', token, body: opaqueBody, headers: { 'idempotency-key': opaqueKey },
+    // secret 形状的 clientItemId 可以出现在首次业务响应，但不得落 DB/WAL，
+    // 重放时必须脱敏；普通 opaque id 的重放语义不变。
+    const secretId = 'sk-idem-secret-abcdefghij';
+    const secretKey = unique('idem-secret-key');
+    const secretBody = writeBody([observationItem(unique('secret-marker'), { clientItemId: secretId })]);
+    const secretFirst = await httpRequest(base, '/internal/memory/v1/write', {
+      method: 'POST', token, body: secretBody, headers: { 'idempotency-key': secretKey },
     });
-    expect(opaqueFirst.status).toBe(200);
-    const opaqueReplay = await httpRequest(base, '/internal/memory/v1/write', {
-      method: 'POST', token, body: opaqueBody, headers: { 'idempotency-key': opaqueKey },
+    expect(secretFirst.status).toBe(200);
+    const secretReplay = await httpRequest(base, '/internal/memory/v1/write', {
+      method: 'POST', token, body: secretBody, headers: { 'idempotency-key': secretKey },
     });
-    expect(opaqueReplay.status).toBe(200);
-    expect(opaqueReplay.body.data.replayed).toBe(true);
-    expect(opaqueReplay.body.data.results[0].clientItemId).toBe(opaqueId);
+    expect(secretReplay.status).toBe(200);
+    expect(secretReplay.body.data.replayed).toBe(true);
+    expect(secretReplay.text).not.toContain(secretId);
+    expect(secretReplay.body.data.results[0].clientItemId).toBe('[redacted]');
+    const dbPath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+    if (existsSync(dbPath)) {
+      const dbBytes = [
+        await readMaybe(dbPath),
+        await readMaybe(`${dbPath}-wal`),
+        await readMaybe(`${dbPath}-shm`),
+      ].map((entry) => entry.toString('latin1')).join('\n');
+      expect(dbBytes).not.toContain(secretId);
+    }
+
+    const normalId = unique('cand_normal_idem');
+    const normalKey = unique('idem-normal-key');
+    const normalBody = writeBody([observationItem(unique('normal-marker'), { clientItemId: normalId })]);
+    const normalFirst = await httpRequest(base, '/internal/memory/v1/write', {
+      method: 'POST', token, body: normalBody, headers: { 'idempotency-key': normalKey },
+    });
+    expect(normalFirst.status).toBe(200);
+    const normalReplay = await httpRequest(base, '/internal/memory/v1/write', {
+      method: 'POST', token, body: normalBody, headers: { 'idempotency-key': normalKey },
+    });
+    expect(normalReplay.status).toBe(200);
+    expect(normalReplay.body.data.replayed).toBe(true);
+    expect(normalReplay.body.data.results[0].clientItemId).toBe(normalId);
 
     const status = await httpRequest(base, '/internal/memory/v1/status?actor=user&includeCounts=false', { token });
     expect(status.status).toBe(200);
@@ -384,6 +409,74 @@ describe('capability 幂等 v2：HTTP 重放与重启', () => {
     expect(replay.status).toBe(200);
     expect(replay.json.data.replayed).toBe(true);
     expect(replay.json.data.results[0].id).toBe(id);
+  });
+
+  it('close() 热禁用停止 maintenance timer 并关闭 SQLite；prepare() 可重开并 L2 重放', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'idem-v2-close-'));
+    cleanups.push(async () => { await rm(home, { recursive: true, force: true }); });
+    const { app, service } = await createApp(home, 'device-idem-close');
+    let callback = null;
+    const timer = { unref: jest.fn() };
+    const clearIntervalFn = jest.fn();
+    const handler = createMemoryCapabilityHandler({
+      home,
+      getConfig: () => ({ memoryRuntime: { enabled: true }, deviceId: 'device-idem-close' }),
+      getService: () => service,
+      getApp: () => app,
+      getIdentity: () => ({ userId: 'user', deviceId: 'device-idem-close' }),
+      idempotencyMaintenanceIntervalMs: 1000,
+      setIntervalFn: (fn) => {
+        callback = fn;
+        return timer;
+      },
+      clearIntervalFn,
+    });
+    cleanups.push(async () => { await handler.dispose(); });
+    await handler.prepare();
+    await handler.idempotencyIdle();
+    expect(callback).not.toBeNull();
+    expect(handler.idempotencyMaintenance().running).toBe(true);
+    const token = (await readCapabilityToken({ home, env: {} }))?.token;
+    const key = unique('close-key');
+    const body = writeBody([observationItem(unique('close-marker'))]);
+    const first = await callCapability(handler, token, '/write', body, { key });
+    expect(first.status).toBe(200);
+    const sqliteBeforeClose = handler.idempotencyStoreStatus().mode === 'sqlite';
+
+    await handler.close({ timeoutMs: 2000 });
+    expect(handler.idempotencyMaintenance().running).toBe(false);
+    expect(clearIntervalFn).toHaveBeenCalledWith(timer);
+    expect(handler.idempotencyStoreStatus().sqlite.enabled).toBe(false);
+    expect(handler.idempotencyStoreStatus().lru.entries).toBe(0);
+    expect(await readCapabilityToken({ home, env: {} })).toBeNull();
+    const dbPath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+    if (sqliteBeforeClose) {
+      // Windows-safe：close 后连接必须释放，DB 文件可重命名（EBUSY 会在此失败）。
+      const moved = `${dbPath}.close-check`;
+      await rename(dbPath, moved);
+      await rename(moved, dbPath);
+    }
+
+    await handler.prepare();
+    expect(handler.idempotencyMaintenance().running).toBe(true);
+    const token2 = (await readCapabilityToken({ home, env: {} }))?.token;
+    expect(token2).not.toBe(token);
+    const replay = await callCapability(handler, token2, '/write', body, { key });
+    expect(replay.status).toBe(200);
+    if (sqliteBeforeClose) {
+      expect(handler.idempotencyStoreStatus().mode).toBe('sqlite');
+      expect(replay.json.data.replayed).toBe(true);
+      expect(replay.json.data.results[0].id).toBe(first.json.data.results[0].id);
+    } else {
+      expect(replay.json.data.replayed).toBe(false);
+    }
+    await handler.dispose();
+    await handler.dispose();
+    if (sqliteBeforeClose) {
+      const movedAfterDispose = `${dbPath}.dispose-check`;
+      await rename(dbPath, movedAfterDispose);
+      await rename(movedAfterDispose, dbPath);
+    }
   });
 
   it('TTL 过期视为新请求；相同 key/body 会重新执行', async () => {
@@ -1153,8 +1246,8 @@ describe('capability 幂等 v2：L1/L2 边界与降级', () => {
       `);
       const marker = 'LEAK_MARKER_old_schema_row';
       insert.run(scopeHash, 'd', 'a', 'write', 'old-row', 'hash', 'receipt',
-        JSON.stringify({ data: { id: 'old-node' } }), JSON.stringify([marker]), 0,
-        now, now + DAY, 100, 1);
+        JSON.stringify({ data: { id: 'old-node', results: [{ clientItemId: 'sk-old-row-secret-abcdefghij' }] } }),
+        JSON.stringify([marker]), 0, now, now + DAY, 100, 1);
       insert.run(badScope, 'd', 'a', 'write', 'old-bad', 'hash2', 'receipt',
         JSON.stringify({ data: { content: marker } }), JSON.stringify([]), 0,
         now, now + DAY, 100, 1);
@@ -1167,6 +1260,8 @@ describe('capability 幂等 v2：L1/L2 边界与降级', () => {
     const old = await store.get(scopeHash);
     expect(old?.warnings).toEqual([]);
     expect(JSON.stringify(old)).not.toContain('LEAK_MARKER');
+    expect(JSON.stringify(old)).not.toContain('sk-old-row-secret-abcdefghij');
+    expect(JSON.stringify(old)).toContain('[redacted]');
     expect(await store.get(badScope)).toBeNull();
   });
 

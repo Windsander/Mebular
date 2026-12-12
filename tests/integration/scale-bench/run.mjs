@@ -50,6 +50,8 @@ const DIST_FILES = [
   'packages/fleet/dist/version.json',
   'packages/mcp/src/serve.mjs',
   'packages/mcp/src/memory-capability.mjs',
+  'packages/mcp/src/idempotency-store.mjs',
+  'packages/mcp/src/idempotency-replay.mjs',
   'packages/memory-runtime/bin/mebular-memory-runtime.mjs',
 ];
 

@@ -2101,6 +2101,7 @@ export function createMemoryCapabilityHandler({
   const activeWaiters = new Set();
   let draining = false;
   let closePromise = null;
+  let disposePromise = null;
   const hostId = hostIdForHome(home);
   const idempotencyStore = createIdempotencyStore({
     home,
@@ -2142,8 +2143,16 @@ export function createMemoryCapabilityHandler({
     if (closePromise) return closePromise;
     draining = true;
     closePromise = (async () => {
+      // 热禁用：先停维护定时器，避免 close 后 timer 继续触碰 DB；再排空在途写。
+      stopIdempotencyMaintenance();
+      checkpointMaintenanceStatus.running = false;
+      await idempotencyMaintenanceRun?.catch(() => undefined);
+      await checkpointMaintenanceRun?.catch(() => undefined);
       const clean = await drain({ timeoutMs });
-      if (clean) await revoke();
+      if (clean) {
+        await revoke();
+        await idempotencyStore.close().catch(() => undefined);
+      }
       return { clean, active: activeRequests };
     })();
     return closePromise;
@@ -2236,8 +2245,8 @@ export function createMemoryCapabilityHandler({
   async function prepare() {
     if (disposed) return { enabled: false, tokenId: null };
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
-    // 只打开已存在的幂等库；全新 home 不在 prepare 阶段创建 DB。
-    await idempotencyStore.openExisting().catch(() => undefined);
+    // 只打开已存在的幂等库；热禁用后重新启用时重置 close 门闩并重开连接。
+    await idempotencyStore.reopen().catch(() => undefined);
     startIdempotencyMaintenance();
     // 先让上一代 token 生成收敛，再解除 revoke/draining 门闩；只有显式 prepare 能换发。
     const pending = tokenPromise;
@@ -2268,15 +2277,19 @@ export function createMemoryCapabilityHandler({
   }
 
   async function dispose() {
-    disposed = true;
-    stopIdempotencyMaintenance();
-    checkpointMaintenanceStatus.running = false;
-    await idempotencyMaintenanceRun?.catch(() => undefined);
-    await checkpointMaintenanceRun?.catch(() => undefined);
-    await revoke();
-    // 先等待在途请求退出；超时则保留存储连接，避免请求观察到已关闭的 DB。
-    const drained = await drain({ timeoutMs: 2000 });
-    if (drained) await idempotencyStore.close().catch(() => undefined);
+    if (disposePromise) return disposePromise;
+    disposePromise = (async () => {
+      disposed = true;
+      stopIdempotencyMaintenance();
+      checkpointMaintenanceStatus.running = false;
+      await idempotencyMaintenanceRun?.catch(() => undefined);
+      await checkpointMaintenanceRun?.catch(() => undefined);
+      await revoke();
+      // 先等待在途请求退出；超时则保留存储连接，避免请求观察到已关闭的 DB。
+      const drained = await drain({ timeoutMs: 2000 });
+      if (drained) await idempotencyStore.close().catch(() => undefined);
+    })();
+    return disposePromise;
   }
 
   function identitySnapshot() {

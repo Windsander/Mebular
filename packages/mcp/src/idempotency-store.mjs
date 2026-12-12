@@ -197,7 +197,7 @@ function normalizeRecord(record) {
     idemKey: typeof record.idemKey === 'string' ? record.idemKey : '',
     requestHash: typeof record.requestHash === 'string' ? record.requestHash : '',
     resultKind,
-    resultRef: record.resultRef,
+    resultRef: sanitizeIdempotencyValue(record.resultRef),
     warnings: Array.isArray(record.warnings)
       ? record.warnings.map(sanitizeWarningValue).filter((warning) => warning !== null)
       : [],
@@ -238,6 +238,7 @@ function rowToRecord(row) {
     return null;
   }
   if (!resultRef || typeof resultRef !== 'object' || !Array.isArray(warnings)) return null;
+  resultRef = sanitizeIdempotencyValue(resultRef);
   if (!isReferenceOnly(resultRef)) return null;
   const sanitizedWarnings = warnings
     .map(sanitizeWarningValue)
@@ -947,9 +948,21 @@ export function createIdempotencyStore({
     statements = null;
   }
 
+  /** 热禁用后重新启用：重置 close 门闩并打开已存在的库（不会新建空 DB）。 */
+  async function reopen() {
+    if (!closed) return openExisting();
+    closed = false;
+    openPromise = null;
+    databaseAbsent = false;
+    backoffUntil = 0;
+    degradedReason = requestedMode === 'lru' ? 'disabled_by_env' : null;
+    return openExisting();
+  }
+
   return {
     open,
     openExisting,
+    reopen,
     get,
     set,
     delete: remove,

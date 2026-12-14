@@ -14,8 +14,8 @@
 // 不实现 ingest/recall/context/模型；不打开图/事件日志；不自动启动 MCP daemon。
 
 import { createHash, randomUUID } from 'node:crypto';
-import { rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import {
   SIDECAR_API_VERSION,
   SIDECAR_CAPABILITY_API_VERSION,
@@ -240,6 +240,31 @@ function isProcessAlive(pid: number): boolean {
 
 export function isSidecarProcessAlive(pid: number): boolean {
   return isProcessAlive(pid);
+}
+
+/** 清理本实例或死 PID 遗留的 staged ready discovery 临时文件。 */
+async function cleanupStaleReadyDiscoveryTemps(
+  discoveryPath: string,
+  startedAt: number,
+): Promise<void> {
+  const dir = dirname(discoveryPath);
+  const base = basename(discoveryPath);
+  const prefix = `${base}.ready-`;
+  const entries = await readdir(dir).catch(() => [] as string[]);
+  for (const name of entries) {
+    if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+    const rest = name.slice(prefix.length, -4);
+    const firstDash = rest.indexOf('-');
+    const secondDash = firstDash >= 0 ? rest.indexOf('-', firstDash + 1) : -1;
+    if (firstDash <= 0 || secondDash <= 0) continue;
+    const pid = Number(rest.slice(0, firstDash));
+    const tempStartedAt = Number(rest.slice(firstDash + 1, secondDash));
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(tempStartedAt)) continue;
+    const own = pid === process.pid && tempStartedAt === startedAt;
+    if (own || (pid !== process.pid && !isProcessAlive(pid))) {
+      await rm(join(dir, name), { force: true }).catch(() => undefined);
+    }
+  }
 }
 
 function startupFromConfigError(error: SidecarConfigError): SidecarStartupError {
@@ -876,6 +901,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     updatedAt: now(),
     capabilities: discoveryCapabilities(mode),
   });
+  await cleanupStaleReadyDiscoveryTemps(paths.discoveryPath, startedAt).catch(() => undefined);
   let discovery: SidecarDiscovery;
   try {
     discovery = recoveryBlockedStartup
@@ -1704,6 +1730,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
           await settleWithin(Promise.resolve().then(() => server.close()), 2500);
         } finally {
           await clearDiscovery(paths.discoveryPath, { pid: process.pid, startedAt }).catch(() => false);
+          await cleanupStaleReadyDiscoveryTemps(paths.discoveryPath, startedAt).catch(() => undefined);
           await removeHostTokenIfMatches(paths.hostTokenPath, hostToken.token).catch(() => false);
           resolveWait?.();
         }

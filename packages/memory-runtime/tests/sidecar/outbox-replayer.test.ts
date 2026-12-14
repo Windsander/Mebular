@@ -1511,3 +1511,155 @@ describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
     await replayer.waitForDrain();
   });
 });
+
+
+describe('OutboxReplayer 每代唯一 readerInstanceId 与晚到清理', () => {
+  it('P1 S1: 超时旧注册晚到 + 下一轮 activate 失败，仍清理旧 generation 为 0 readers', async () => {
+    const clock = 80_000;
+    const { outbox } = await setup(() => clock);
+    const client = successClient();
+    await outbox.enqueue({
+      id: 'ob_s1_reader',
+      requestId: 'req_s1_reader',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 100 });
+    expect(replayer.start({ deferRuntime: true })).toBe(true);
+    const originalRegister = outbox.registerReader.bind(outbox);
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => { firstStarted = resolve; });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let registerCalls = 0;
+    let firstRegistration: Promise<unknown> | null = null;
+    const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
+      registerCalls += 1;
+      if (registerCalls === 1) {
+        firstStarted();
+        await firstGate;
+        const registration = originalRegister(instanceId, options);
+        firstRegistration = registration;
+        return registration;
+      }
+      throw new Error('retry register fail');
+    });
+    const firstActivation = replayer.activate({ timeoutMs: 40 });
+    await firstStartedPromise;
+    expect(await firstActivation).toBe(false);
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    expect(await replayer.activate({ timeoutMs: 1000 })).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.post).not.toHaveBeenCalled();
+    expect(await outbox.stats()).toMatchObject({ items: 1 });
+
+    releaseFirst();
+    for (let index = 0; index < 50 && firstRegistration === null; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (firstRegistration) await firstRegistration;
+    let readers = await outbox.listReaders(clock);
+    for (let index = 0; index < 50 && readers.length > 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      readers = await outbox.listReaders(clock);
+    }
+    expect(readers).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(client.post).not.toHaveBeenCalled();
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(client.post).not.toHaveBeenCalled();
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+  });
+
+  it('P1 S2: 旧注册晚到触发旧 unregister gate 期间新 activate 成功，释放旧 gate 不删新 reader且 active 正常 replay', async () => {
+    const clock = 81_000;
+    const { outbox } = await setup(() => clock);
+    const client = successClient();
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 100 });
+    expect(replayer.start({ deferRuntime: true })).toBe(true);
+    const originalRegister = outbox.registerReader.bind(outbox);
+    const originalUnregister = outbox.unregisterReader.bind(outbox);
+    let firstRegisterStarted!: () => void;
+    const firstRegisterEntered = new Promise<void>((resolve) => { firstRegisterStarted = resolve; });
+    let releaseFirstRegister!: () => void;
+    const firstRegisterGate = new Promise<void>((resolve) => { releaseFirstRegister = resolve; });
+    let oldUnregisterEntered!: () => void;
+    const oldUnregisterGateEntered = new Promise<void>((resolve) => { oldUnregisterEntered = resolve; });
+    let releaseOldUnregister!: () => void;
+    const oldUnregisterGate = new Promise<void>((resolve) => { releaseOldUnregister = resolve; });
+    const registeredIds: string[] = [];
+    let registerCalls = 0;
+    let firstRegistration: Promise<unknown> | null = null;
+    const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
+      registerCalls += 1;
+      registeredIds.push(instanceId);
+      if (registerCalls === 1) {
+        firstRegisterStarted();
+        await firstRegisterGate;
+        const registration = originalRegister(instanceId, options);
+        firstRegistration = registration;
+        return registration;
+      }
+      return originalRegister(instanceId, options);
+    });
+    let unregisterCalls = 0;
+    const unregisterSpy = jest.spyOn(outbox, 'unregisterReader').mockImplementation(async (instanceId) => {
+      unregisterCalls += 1;
+      if (unregisterCalls === 1) {
+        oldUnregisterEntered();
+        await oldUnregisterGate;
+      }
+      return originalUnregister(instanceId);
+    });
+    const firstActivation = replayer.activate({ timeoutMs: 40 });
+    await firstRegisterEntered;
+    expect(await firstActivation).toBe(false);
+    await oldUnregisterGateEntered;
+    expect(replayer.start({ deferRuntime: true })).toBe(true);
+    releaseFirstRegister();
+    for (let index = 0; index < 50 && firstRegistration === null; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (firstRegistration) await firstRegistration;
+
+    expect(await replayer.activate({ timeoutMs: 1000 })).toBe(true);
+    expect(registeredIds).toHaveLength(2);
+    const oldId = registeredIds[0]!;
+    const newId = registeredIds[1]!;
+    expect(newId).not.toBe(oldId);
+    expect((replayer as unknown as { readerInstanceId: string }).readerInstanceId).toBe(newId);
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toContain(newId);
+
+    releaseOldUnregister();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+
+    await outbox.enqueue({
+      id: 'ob_s2_active',
+      requestId: 'req_s2_active',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    for (let index = 0; index < 50; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (client.post.mock.calls.length >= 1 && (await outbox.stats()).items === 0) break;
+    }
+    expect(client.post).toHaveBeenCalledTimes(1);
+    expect(await outbox.stats()).toMatchObject({ items: 0 });
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(unregisterSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    expect(unregisterSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+});

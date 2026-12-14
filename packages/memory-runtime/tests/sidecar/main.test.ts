@@ -1804,6 +1804,7 @@ describe('memory-runtime sidecar process', () => {
         }
       },
     });
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     const activeBefore = await readFile(activePath, 'utf8');
     const discoveryPath = join(home, 'memory-runtime.json');
@@ -1849,6 +1850,7 @@ describe('memory-runtime sidecar process', () => {
         return false;
       }
     }, 10000);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
     expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
@@ -1878,6 +1880,7 @@ describe('memory-runtime sidecar process', () => {
       },
     });
     handleRef = handle;
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     const activeBefore = await readFile(activePath, 'utf8');
     const discoveryPath = handle.paths.discoveryPath;
@@ -1923,6 +1926,7 @@ describe('memory-runtime sidecar process', () => {
         return false;
       }
     }, 10000);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
     expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
@@ -1974,6 +1978,7 @@ describe('memory-runtime sidecar process', () => {
     expect(startSpy).not.toHaveBeenCalled();
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
     const requestsBefore = capability.state.requests.length;
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     const activeBefore = await readFile(activePath, 'utf8');
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
@@ -1999,6 +2004,7 @@ describe('memory-runtime sidecar process', () => {
       }
     }, 10000);
     expect(startSpy).toHaveBeenCalled();
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
     expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
@@ -2025,6 +2031,7 @@ describe('memory-runtime sidecar process', () => {
     } else {
       capability.state.token = 'wrong-recovery-token';
     }
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     const activeBefore = await readFile(activePath, 'utf8');
     await releaseRecoveryRotationLock(outboxDir);
@@ -2069,6 +2076,7 @@ describe('memory-runtime sidecar process', () => {
       }
     }, 10000);
     expect(startSpy).toHaveBeenCalled();
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
     expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
@@ -2147,6 +2155,7 @@ describe('memory-runtime sidecar process', () => {
       },
     });
     const drainGate = gateOutboxUnregister(handle);
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     await releaseRecoveryRotationLock(outboxDir);
     await waitFor(async () => {
@@ -2276,6 +2285,7 @@ describe('memory-runtime sidecar process', () => {
     });
     handleRef = handle;
     const startSpy = jest.spyOn(handle.settlement.replayer, 'start');
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     const activeBefore = await readFile(activePath, 'utf8');
     const discoveryPath = handle.paths.discoveryPath;
@@ -2317,6 +2327,7 @@ describe('memory-runtime sidecar process', () => {
       }
     }, 10000);
     expect(startSpy.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
     expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
@@ -2732,4 +2743,34 @@ describe('memory-runtime sidecar process', () => {
       }
     }, 3000);
   }, 25000);
+
+  it('P2 staged ready discovery .ready-*.tmp：启动清死 PID 残留、stop 清本实例，保留其他活 PID', async () => {
+    const home = await temp();
+    const deadPid = 987_654_321;
+    const startedAt = Date.now();
+    const otherStartedAt = startedAt + 10_000;
+    const deadTemp = join(home, `memory-runtime.json.ready-${deadPid}-${startedAt}-dead.tmp`);
+    const otherTemp = join(home, `memory-runtime.json.ready-${process.pid}-${otherStartedAt}-other.tmp`);
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await writeFile(deadTemp, '{}', { mode: 0o600 });
+    await writeFile(otherTemp, '{}', { mode: 0o600 });
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      startedAt,
+      skipHandshake: true,
+      hostToken: 'host-token',
+      env: { MEBULAR_HOME: home },
+    });
+    handles.push(handle);
+    await expect(stat(deadTemp)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(otherTemp, 'utf8')).toBe('{}');
+    const ownTemp = join(home, `memory-runtime.json.ready-${process.pid}-${startedAt}-own.tmp`);
+    await writeFile(ownTemp, '{}', { mode: 0o600 });
+    await handle.stop();
+    handles.splice(handles.indexOf(handle), 1);
+    await expect(stat(ownTemp)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(otherTemp, 'utf8')).toBe('{}');
+    await rm(otherTemp, { force: true });
+  }, 15000);
  });

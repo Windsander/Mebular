@@ -237,7 +237,9 @@ export class OutboxReplayer {
     outcome: OutboxReplayCompletion,
   ) => void | boolean | Promise<void | boolean>;
   private readonly lifecycle: LifecycleGate | null;
-  private readonly readerInstanceId = `reader_${randomUUID()}`;
+  private readonly readerInstanceBase = `reader_${randomUUID()}`;
+  private readerInstanceId = this.readerInstanceBase;
+  private readonly readerCleanups = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private readerTimer: ReturnType<typeof setInterval> | null = null;
   private readerRegistered = false;
@@ -318,22 +320,38 @@ export class OutboxReplayer {
     return true;
   }
 
-  private resetAfterActivationFailure(): void {
-    this.activationGeneration += 1;
-    if (this.readerLifecycle === 'active' || this.readerLifecycle === 'prepared') {
-      this.readerLifecycle = 'stopped';
-      this.readerUnregistered = true;
+  private cleanupReaderInstance(instanceId: string): Promise<void> {
+    const existing = this.readerCleanups.get(instanceId);
+    if (existing) return existing;
+    const cleanup = this.outbox.unregisterReader(instanceId)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.readerCleanups.get(instanceId) === cleanup) this.readerCleanups.delete(instanceId);
+      });
+    this.readerCleanups.set(instanceId, cleanup);
+    return cleanup;
+  }
+
+  private resetAfterActivationFailure(instanceId: string, generation: number): void {
+    if (generation === this.activationGeneration) {
+      this.activationGeneration += 1;
+      if (this.readerLifecycle === 'active' || this.readerLifecycle === 'prepared') {
+        this.readerLifecycle = 'stopped';
+        this.readerUnregistered = true;
+      }
+      this.readerRegistered = false;
+      this.readerRegistration = null;
+      if (this.timer !== null) {
+        clearInterval(this.timer);
+        this.timer = null;
+      }
+      if (this.readerTimer !== null) {
+        clearInterval(this.readerTimer);
+        this.readerTimer = null;
+      }
     }
-    this.readerRegistered = false;
-    this.readerRegistration = null;
-    if (this.timer !== null) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
-    if (this.readerTimer !== null) {
-      clearInterval(this.readerTimer);
-      this.readerTimer = null;
-    }
+    // 该代使用独立 instanceId：无论是否已有更新代，清理只触碰本代 heartbeat。
+    void this.cleanupReaderInstance(instanceId);
   }
 
   /**
@@ -348,18 +366,18 @@ export class OutboxReplayer {
       return this.readerLifecycle === 'active' && this.readerRegistered;
     }
     // 注册期间保持 prepared：replayOnce/ensureReaderRegistered 均 no-op，不会提前自注册或 POST。
+    // 每代 activation 使用唯一 readerInstanceId，旧代清理只会删除自己的 heartbeat 文件。
     const generation = ++this.activationGeneration;
+    const instanceId = `${this.readerInstanceBase}_g${generation}`;
+    this.readerInstanceId = instanceId;
     this.readerLifecycle = 'prepared';
     this.readerUnregistered = false;
     const registration = (async () => {
-      await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
-      if (generation !== this.activationGeneration || this.readerLifecycle !== 'prepared') {
-        // 已超时/取消/停止：仅当没有更新一轮 activation 时清理晚到 heartbeat，避免误删
-        // 新 activation 已注册的 reader；更新轮次由它自己负责清理/启动 timer。
-        if (generation + 1 === this.activationGeneration
-          && (this.readerLifecycle === 'stopped' || this.readerLifecycle === 'prepared')) {
-          await this.outbox.unregisterReader(this.readerInstanceId).catch(() => undefined);
-        }
+      await this.outbox.registerReader(instanceId, { now: this.now() });
+      if (generation !== this.activationGeneration
+        || this.readerLifecycle !== 'prepared'
+        || this.readerInstanceId !== instanceId) {
+        await this.cleanupReaderInstance(instanceId);
         return;
       }
       this.readerRegistered = true;
@@ -385,7 +403,7 @@ export class OutboxReplayer {
     if (timedOut) ok = false;
     if (!ok || generation !== this.activationGeneration || this.readerLifecycle !== 'prepared'
       || this.outbox.recoveryBlocked || !this.readerRegistered) {
-      this.resetAfterActivationFailure();
+      this.resetAfterActivationFailure(instanceId, generation);
       return false;
     }
     // 注册成功后才一次性启动 timer 并切 active。

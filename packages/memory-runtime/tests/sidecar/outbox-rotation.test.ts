@@ -3694,4 +3694,51 @@ describe('C1.1 final re-review P1：replacement/revival/enqueue/intent/normaliza
     });
     await expect(readFile(intentPath, 'utf-8')).rejects.toThrow();
   });
+
+  it('P2 remove 遵守 recoveryBlocked/lease/执行 fence 与 lineage 写临界区', async () => {
+    const harness = await setup();
+    const now = harness.clock();
+    const blockedId = 'ob_remove_blocked';
+    const blockedPath = join(harness.outbox.root, `${blockedId}.json`);
+    await writeFile(blockedPath, JSON.stringify(legacyOutboxItem(harness, blockedId, {
+      state: 'active',
+      lineageRootId: blockedId,
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+      meta: { lineageNormalizationError: 'blocked edge' },
+    })), { mode: 0o600 });
+    expect(await harness.outbox.remove(blockedId)).toBe(false);
+    expect(await readJson(blockedPath)).toMatchObject({ id: blockedId });
+
+    const leasedId = 'ob_remove_leased';
+    const leasedPath = join(harness.outbox.root, `${leasedId}.json`);
+    await writeFile(leasedPath, JSON.stringify(legacyOutboxItem(harness, leasedId, {
+      state: 'active',
+      lineageRootId: leasedId,
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+      replayLeaseUntil: now + 60_000,
+      replayLeaseOwner: 'live-owner',
+    })), { mode: 0o600 });
+    expect(await harness.outbox.remove(leasedId)).toBe(false);
+    expect(await readJson(leasedPath)).toMatchObject({ id: leasedId });
+
+    const gatedId = 'ob_remove_recovery_gate';
+    const gatedPath = join(harness.outbox.root, `${gatedId}.json`);
+    await writeFile(gatedPath, JSON.stringify(legacyOutboxItem(harness, gatedId, {
+      state: 'active',
+      lineageRootId: gatedId,
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+    })), { mode: 0o600 });
+    harness.outbox.setRecoveryBlocked(true);
+    expect(await harness.outbox.remove(gatedId)).toBe(false);
+    expect(await readJson(gatedPath)).toMatchObject({ id: gatedId });
+    harness.outbox.setRecoveryBlocked(false);
+    expect(await harness.outbox.remove(gatedId)).toBe(true);
+    await expect(readFile(gatedPath, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
  });

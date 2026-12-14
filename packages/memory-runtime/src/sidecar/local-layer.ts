@@ -2383,12 +2383,15 @@ export class BoundedOutbox {
   }
 
   async remove(id: string): Promise<boolean> {
+    if (this.recoveryBlockedFlag) return false;
     return this.exclusive(async () => {
-      const path = this.pathFor(id);
-      const item = await readJsonFile<OutboxItem>(path);
-      if (!isOutboxItem(item)) return false;
-      await rm(path, { force: true });
-      return true;
+      if (!this.lifecycleWorkOpen()) return false;
+      const now = this.now();
+      return this.withActiveLineageItem(id, now, false, async (item, path) => {
+        if (typeof item.replayLeaseUntil === 'number' && item.replayLeaseUntil > now) return false;
+        await rm(path, { force: true });
+        return true;
+      });
     });
   }
 

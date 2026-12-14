@@ -1394,3 +1394,61 @@ describe('OutboxReplayer recoveryBlocked fail-closed gate', () => {
     expect(await local.outbox.acquireReplayLease('ob_gate_dup', { now })).toMatchObject({ state: 'blocked' });
   });
 });
+
+describe('OutboxReplayer deferred activation 与 recoveryBlocked 预检', () => {
+  it('start() 先校验 recoveryBlocked（含 timer 已存在分支），deferRuntime 不启动 timer/reader', async () => {
+    const clock = 50_000;
+    const { outbox } = await setup(() => clock);
+    const client = successClient();
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 100 });
+    expect(replayer.start({ deferRuntime: true })).toBe(true);
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+
+    outbox.setRecoveryBlocked(true);
+    expect(replayer.start({ deferRuntime: true })).toBe(false);
+    expect(replayer.start()).toBe(false);
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    outbox.setRecoveryBlocked(false);
+    expect(replayer.start()).toBe(true);
+    outbox.setRecoveryBlocked(true);
+    expect(replayer.start()).toBe(false);
+    outbox.setRecoveryBlocked(false);
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+  });
+
+  it('activate 注册 reader 失败返回 false 不启动 timer/reader，重试 activate 成功', async () => {
+    const clock = 60_000;
+    const { outbox } = await setup(() => clock);
+    const client = successClient();
+    await outbox.enqueue({
+      id: 'ob_activate_fail',
+      requestId: 'req_activate_fail',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 100 });
+    expect(replayer.start({ deferRuntime: true })).toBe(true);
+    const registerSpy = jest.spyOn(outbox, 'registerReader')
+      .mockRejectedValueOnce(new Error('EIO'));
+    expect(await replayer.activate()).toBe(false);
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(client.post).not.toHaveBeenCalled();
+    expect(await outbox.stats()).toMatchObject({ items: 1 });
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(client.post).not.toHaveBeenCalled();
+
+    expect(await replayer.activate()).toBe(true);
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(await outbox.listReaders(clock)).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(client.post).toHaveBeenCalledTimes(1);
+    expect(await outbox.stats()).toMatchObject({ items: 0 });
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+  });
+});

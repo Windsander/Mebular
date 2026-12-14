@@ -242,7 +242,7 @@ export class OutboxReplayer {
   private readerTimer: ReturnType<typeof setInterval> | null = null;
   private readerRegistered = false;
   private readerRegistration: Promise<void> | null = null;
-  private readerLifecycle: 'active' | 'stopping' | 'draining' | 'stopped' = 'active';
+  private readerLifecycle: 'active' | 'prepared' | 'stopping' | 'draining' | 'stopped' = 'active';
   private readonly readerOps = new Set<Promise<unknown>>();
   private readonly replayOps = new Set<Promise<unknown>>();
   private inFlight: Promise<OutboxReplaySummary> | null = null;
@@ -268,27 +268,16 @@ export class OutboxReplayer {
     return this.readerLifecycle === 'draining';
   }
 
-  /** true=当前没有 draining/stopping 且不是 recoveryBlocked，可安全调用 start() 进入运行态。 */
+  /** true=当前没有 draining/stopping 且不是 recoveryBlocked，可安全预检/激活。 */
   get startable(): boolean {
     return !this.outbox.recoveryBlocked
       && this.readerLifecycle !== 'stopping'
       && this.readerLifecycle !== 'draining';
   }
 
-  /** 启动定时器；返回 false 表示 recoveryBlocked 或 stop/drain 未收口，未进入运行态。 */
-  start({ registerReader = true }: { registerReader?: boolean } = {}): boolean {
-    if (this.timer !== null) {
-      if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
-      return true;
-    }
-    if (this.outbox.recoveryBlocked) return false;
-    // stopping/draining 期间 start() 不得抢占注册或启动第二次 replay；
-    // 需要等 stop/drain 完成后再显式 start（sidecar resume 会先 waitForDrain）。
-    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
-    // stop() 完成后可被后续 start() 重新激活（sidecar drain -> resume）。
+  private beginRuntimeTimers(): void {
     this.readerLifecycle = 'active';
     this.readerUnregistered = false;
-    if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
     this.readerTimer = setInterval(() => {
       if (this.readerLifecycle !== 'active') return;
       this.trackReaderOp(this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() })
@@ -299,13 +288,66 @@ export class OutboxReplayer {
       void this.replayOnce().catch(() => undefined);
     }, this.intervalMs);
     this.timer.unref?.();
+  }
+
+  /**
+   * 启动定时器；deferRuntime=true 只做不启动任何 timer/reader 的 prepared 状态预检，
+   * 真正运行必须随后调用 activate()。返回 false 表示 recoveryBlocked 或 stop/drain 未收口。
+   */
+  start({
+    registerReader = true,
+    deferRuntime = false,
+  }: { registerReader?: boolean; deferRuntime?: boolean } = {}): boolean {
+    if (this.outbox.recoveryBlocked) return false;
+    // stopping/draining 期间 start() 不得抢占注册或启动第二次 replay；
+    // 需要等 stop/drain 完成后再显式 start（sidecar resume 会先 waitForDrain）。
+    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
+    if (deferRuntime) {
+      if (this.timer !== null) return true;
+      this.readerLifecycle = 'prepared';
+      return true;
+    }
+    if (this.timer !== null) {
+      if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
+      return true;
+    }
+    // stop() 完成后可被后续 start() 重新激活（sidecar drain -> resume）。
+    this.beginRuntimeTimers();
+    if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
     return true;
   }
 
-  /** 恢复路径在 ready publish 成功后补注册 reader heartbeat（延迟注册避免失败遗留 live reader）。 */
-  async activateReaderHeartbeat(): Promise<void> {
-    if (this.readerLifecycle !== 'active') return;
-    await this.ensureReaderRegistered().catch(() => undefined);
+  /**
+   * ready publish 成功后一次性激活运行态：先注册 reader（失败则不启动任何 timer，返回 false
+   * 供调用方回滚 ready/admission），成功后再启动 readerTimer 与 replayTimer。
+   */
+  async activate(): Promise<boolean> {
+    if (this.outbox.recoveryBlocked) return false;
+    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
+    if (this.timer !== null) {
+      if (this.readerLifecycle !== 'active') return false;
+      try {
+        await this.ensureReaderRegistered();
+      } catch {
+        return false;
+      }
+      return true;
+    }
+    this.readerLifecycle = 'active';
+    this.readerUnregistered = false;
+    try {
+      await this.ensureReaderRegistered();
+    } catch {
+      // 注册未成功：不启动任何 timer，清回 stopped，由调用方回滚 ready/admission。
+      this.readerLifecycle = 'stopped';
+      this.readerUnregistered = true;
+      this.readerRegistered = false;
+      this.readerRegistration = null;
+      return false;
+    }
+    if (this.readerLifecycle !== 'active' || this.outbox.recoveryBlocked) return false;
+    this.beginRuntimeTimers();
+    return true;
   }
 
   /**

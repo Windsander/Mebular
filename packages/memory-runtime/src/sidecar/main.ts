@@ -1114,10 +1114,9 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
         }
         if (epochAtStart !== resumeEpoch) return;
 
-        // 只有 replayer 停止/非 draining 且 start 成功后才允许切 immersive 并发布 ready；
-        // reader heartbeat 延迟到 ready publish 成功后注册，publish 失败且 unregister 被 gate
-        // 时不会遗留 live reader。
-        if (!settlement.replayer.start({ registerReader: false })) {
+        // 只有 replayer 停止/非 draining 且 prepared 预检成功后才允许切 immersive 并发布 ready；
+        // deferRuntime 不启动任何 timer/reader，慢校验/慢 publish 期间不会产生 replay tick/POST。
+        if (!settlement.replayer.start({ deferRuntime: true })) {
           if (stopping) return;
           failureReason = 'recovery_replayer_unavailable';
           dormantReason = failureReason;
@@ -1128,12 +1127,12 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
 
         attemptedOpen = true;
         try {
-          lifecycleMode = 'immersive';
+          // 收口需要 lifecycle gate 短暂 resume，但 status/lifecycleMode/server admission 仍保持
+          // mcp+degraded，直到 reconcile 与二次 capability 校验全部通过。
           lifecycle.resume();
           // P2：恢复后补齐启动期被跳过的 finalize 收口，再开放 ready/replay。
           await settlement.ingest.reconcileReplayFinalizations().catch(() => 0);
-          if (stopping || epochAtStart !== resumeEpoch
-            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
+          if (stopping || epochAtStart !== resumeEpoch || !lifecycle.acceptsWork()) {
             failureReason = 'recovery_failed';
             return;
           }
@@ -1147,11 +1146,11 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             failureReason = dormantReason;
             return;
           }
-          if (epochAtStart !== resumeEpoch
-            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
+          if (epochAtStart !== resumeEpoch || !lifecycle.acceptsWork()) {
             failureReason = 'recovery_failed';
             return;
           }
+          lifecycleMode = 'immersive';
           await server.setMode('immersive');
           if (stopping || epochAtStart !== resumeEpoch
             || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
@@ -1184,11 +1183,18 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             failureReason = 'recovery_failed';
             return;
           }
-          // ready 已提交后才注册 reader heartbeat，避免失败清理受 unregister gate 阻塞时遗留 reader。
-          await settlement.replayer.activateReaderHeartbeat();
+          // ready 提交后才一次性激活 reader + readerTimer/replayTimer；激活失败必须撤销 ready 并
+          // 回滚 admission，任意耗时期间从未启动过 timer/reader。
+          const activated = await settlement.replayer.activate();
+          if (!activated) {
+            failureReason = 'recovery_activate_failed';
+            await rollbackOwnDiscovery().catch(() => false);
+            return;
+          }
           if (stopping || epochAtStart !== resumeEpoch
             || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
             failureReason = 'recovery_failed';
+            await rollbackOwnDiscovery().catch(() => false);
             return;
           }
           recoveryBlockedStartup = false;
@@ -1397,14 +1403,15 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               return;
             }
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
-            dormantReason = null;
-            dormantIncomplete = false;
-            lifecycleMode = 'immersive';
+            // 收口需要 lifecycle gate 短暂 resume，但 status/server admission 仍保持 mcp，
+            // 直到 reconcile 完成再切换 immersive。
             lifecycle.resume();
             // 恢复后先收口 drain 期间保留的 finalize marker，再开放新请求/replay。
             await settlement.ingest.reconcileReplayFinalizations().catch(() => 0);
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
-              || !lifecycle.acceptsWork()) return;
+            if (stopping || resumeEpochAtStart !== resumeEpoch || !lifecycle.acceptsWork()) return;
+            dormantReason = null;
+            dormantIncomplete = false;
+            lifecycleMode = 'immersive';
             await server.setMode('immersive');
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
               || !lifecycle.acceptsWork()) return;
@@ -1412,8 +1419,9 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
             // immersive 之后不再等待 drain：若并发 stop 使 replayer draining/不可 start，
             // 立即回到 mcp+dormant+degraded，绝不在 admission 开放时等待或继续 ready。
+            // 真正运行态延迟到 ready publish 成功后再 activate（publish 慢窗口无 timer/reader）。
             if (settlement.replayer.draining || !settlement.replayer.startable
-              || !settlement.replayer.start()) {
+              || !settlement.replayer.start({ deferRuntime: true })) {
               if (stopping || resumeEpochAtStart !== resumeEpoch) return;
               dormantReason = 'replay_drain_timeout';
               dormantIncomplete = true;
@@ -1437,6 +1445,20 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               void server.setMode('mcp', { timeoutMs: 0 });
               server.setState('degraded');
               await startDormant('resume_failed', { force: true });
+              return;
+            }
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
+              || !lifecycle.acceptsWork()) return;
+            const activated = await settlement.replayer.activate();
+            if (!activated) {
+              if (stopping || resumeEpochAtStart !== resumeEpoch) return;
+              dormantReason = 'replay_activate_failed';
+              dormantIncomplete = true;
+              lifecycleMode = 'mcp';
+              lifecycle.beginDrain('resume_failed');
+              void server.setMode('mcp', { timeoutMs: 0 });
+              server.setState('degraded');
+              await startDormant('replay_activate_failed', { force: true });
               return;
             }
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'

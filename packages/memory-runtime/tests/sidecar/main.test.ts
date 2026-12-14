@@ -2356,4 +2356,321 @@ describe('memory-runtime sidecar process', () => {
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25000);
+
+  it('recoveryBlocked 慢 reconcile gate 超过 replay interval：0 timer/reader/POST，保持 mcp+degraded/409，释放后 ready 激活并 replay', async () => {
+    const home = await temp();
+    const token = 'recovery-slow-reconcile-token';
+    const capability = await controlledCapability(token);
+    const now = Date.now();
+    const activeId = 'ob_recovery_slow_reconcile';
+    const { handle, outboxDir } = await startRecoveryBlockedSidecar({
+      home,
+      capability,
+      token,
+      activeItems: [recoveryActiveItem(activeId, now)],
+      heartbeatMs: 100,
+    });
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 150;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let releaseReconcile!: () => void;
+    const reconcileGate = new Promise<void>((resolve) => { releaseReconcile = resolve; });
+    const originalReconcile = handle.settlement.ingest.reconcileReplayFinalizations
+      .bind(handle.settlement.ingest);
+    handle.settlement.ingest.reconcileReplayFinalizations = async (...args) => {
+      enteredResolve();
+      await reconcileGate;
+      return originalReconcile(...args);
+    };
+    const activePath = join(outboxDir, `${activeId}.json`);
+    const activeBefore = await readFile(activePath, 'utf8');
+    await releaseRecoveryRotationLock(outboxDir);
+    await entered;
+    // gate 挂起 > 4 个 replay interval：旧实现 5s/短 interval tick 会注册 reader 并 POST。
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+      .then((response) => response.json()) as any;
+    expect(status.data).toMatchObject({ mode: 'mcp', degraded: true });
+    expect(handle.server.mode).toBe('mcp');
+    const discovery = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
+    expect(discovery.mode).toBe('mcp');
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(rejected.status).toBe(409);
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    const requestsBefore = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+
+    releaseReconcile();
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
+    await waitFor(async () => {
+      try {
+        await stat(activePath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 3000);
+  }, 25000);
+
+  it('recoveryBlocked 慢 publish-after-write gate 超过 replay interval：无 timer/reader/POST，失败回滚有界，释放后 ready/replay', async () => {
+    const home = await temp();
+    const token = 'recovery-slow-publish-token';
+    const capability = await controlledCapability(token);
+    const now = Date.now();
+    const activeId = 'ob_recovery_slow_publish';
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let releasePublish!: () => void;
+    const publishGate = new Promise<void>((resolve) => { releasePublish = resolve; });
+    let publishCalls = 0;
+    const { handle, outboxDir } = await startRecoveryBlockedSidecar({
+      home,
+      capability,
+      token,
+      activeItems: [recoveryActiveItem(activeId, now)],
+      heartbeatMs: 100,
+      discoveryFault: async (phase) => {
+        if (phase !== 'publish-after-write') return;
+        publishCalls += 1;
+        if (publishCalls === 1) {
+          enteredResolve();
+          await publishGate;
+          throw new Error('slow first recovery publish failure');
+        }
+      },
+    });
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 150;
+    const drainGate = gateOutboxUnregister(handle);
+    const activePath = join(outboxDir, `${activeId}.json`);
+    const activeBefore = await readFile(activePath, 'utf8');
+    await releaseRecoveryRotationLock(outboxDir);
+    await entered;
+    // 慢 publish 挂起 > 4 个 replay interval：prepared 期间不得启动 timer/reader/POST。
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    const requestsDuringHold = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsDuringHold);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+
+    releasePublish();
+    await waitFor(async () => {
+      try {
+        await stat(handle.paths.discoveryPath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 5000);
+    await waitFor(async () => {
+      const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+        .then((response) => response.json())
+        .catch(() => null) as any;
+      return status?.data?.mode === 'mcp'
+        && status?.data?.degraded === true
+        && handle.server.mode === 'mcp';
+    }, 5000);
+    // heartbeat 在 gate 下持续有界重试（version probe 继续增加）。
+    const probesAtFailure = capability.state.requests
+      .filter((request) => request.path.endsWith('/version')).length;
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/version')).length >= probesAtFailure + 2, 9000);
+    expect(handle.server.mode).toBe('mcp');
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(rejected.status).toBe(409);
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+
+    drainGate.release();
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
+    await waitFor(async () => {
+      try {
+        await stat(activePath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 3000);
+  }, 30000);
+
+  it('recovery ready publish 后 activate 注册 reader 失败：回滚 ready/admission/timers，下一轮恢复 ready 并 replay', async () => {
+    const home = await temp();
+    const token = 'recovery-activate-fail-token';
+    const capability = await controlledCapability(token);
+    const now = Date.now();
+    const activeId = 'ob_recovery_activate_fail';
+    const { handle, outboxDir } = await startRecoveryBlockedSidecar({
+      home,
+      capability,
+      token,
+      activeItems: [recoveryActiveItem(activeId, now)],
+      heartbeatMs: 100,
+    });
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 150;
+    const registerSpy = jest.spyOn(handle.local.outbox, 'registerReader')
+      .mockRejectedValueOnce(new Error('EIO'));
+    const activePath = join(outboxDir, `${activeId}.json`);
+    const activeBefore = await readFile(activePath, 'utf8');
+    await releaseRecoveryRotationLock(outboxDir);
+    await waitFor(async () => registerSpy.mock.calls.length >= 1, 5000);
+    await waitFor(async () => {
+      try {
+        await stat(handle.paths.discoveryPath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 5000);
+    await waitFor(async () => {
+      const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+        .then((response) => response.json())
+        .catch(() => null) as any;
+      return status?.data?.mode === 'mcp'
+        && status?.data?.degraded === true
+        && handle.server.mode === 'mcp';
+    }, 5000);
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    const requestsBefore = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
+    await waitFor(async () => {
+      try {
+        await stat(activePath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 3000);
+  }, 25000);
+
+  it('普通 resume 慢 publish-after-write gate 超过 replay interval：prepared 无 timer/reader/POST，释放后 ready 激活并 replay', async () => {
+    const home = await temp();
+    const dataDir = join(home, 'memory-runtime');
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const tokenPath = join(dataDir, 'capability-token');
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'resume-slow-a', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    const capability = await controlledCapability('resume-slow-a');
+    let gateArmed = false;
+    let enteredResolve!: () => void;
+    let entered: Promise<void> | null = null;
+    let releasePublish!: () => void;
+    let publishGate: Promise<void> | null = null;
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 100,
+      hostToken: 'host-token',
+      env: {
+        MEBULAR_HOME: home,
+        MEBULAR_CAPABILITY_URL: capability.url,
+        MEBULAR_CAPABILITY_TOKEN: 'resume-slow-a',
+      },
+      discoveryFault: async (phase) => {
+        if (phase !== 'publish-after-write' || !gateArmed) return;
+        gateArmed = false;
+        enteredResolve();
+        await publishGate;
+      },
+    });
+    handles.push(handle);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 15000);
+    capability.state.enabled = false;
+    await waitFor(async () => {
+      try {
+        return isDormantDiscovery(JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')));
+      } catch {
+        return false;
+      }
+    }, 15000);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length === 0, 5000);
+    const activeId = 'ob_resume_slow_publish';
+    const activePath = join(dataDir, 'outbox', `${activeId}.json`);
+    const activeItem = recoveryActiveItem(activeId, Date.now());
+    const activeBefore = JSON.stringify(activeItem);
+    await writeFile(activePath, activeBefore, { mode: 0o600 });
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 150;
+    entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    publishGate = new Promise<void>((resolve) => { releasePublish = resolve; });
+    gateArmed = true;
+    capability.state.token = 'resume-slow-b';
+    capability.state.enabled = true;
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'resume-slow-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    await entered;
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    const requestsDuringHold = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsDuringHold);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+
+    releasePublish();
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
+    await waitFor(async () => {
+      try {
+        await stat(activePath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 3000);
+  }, 25000);
  });

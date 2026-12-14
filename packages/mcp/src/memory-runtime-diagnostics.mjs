@@ -17,6 +17,7 @@ const MAX_DEPTH = 4;
 const OUTBOX_ITEM_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const OUTBOX_REPLACED_DIR = 'replaced';
 const OUTBOX_PENDING_DIR = 'pending-replacements';
+const OUTBOX_REVIVE_DIR = 'revive-intents';
 const OUTBOX_READERS_DIR = 'readers';
 const OUTBOX_ROTATION_ARM_FILE = 'rotation.armed';
 const OUTBOX_ROTATION_LOCK_FILE = 'rotation.lock';
@@ -595,6 +596,22 @@ function applyLineageProjection(items, projection) {
   });
 }
 
+async function readRevivalIntentCount(dataDir) {
+  let entries;
+  try {
+    entries = await readdir(join(dataDir, 'outbox', OUTBOX_REVIVE_DIR), { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const record = await readJson(join(dataDir, 'outbox', OUTBOX_REVIVE_DIR, entry.name));
+    if (isObject(record) && record.version === 1 && typeof record.id === 'string') count += 1;
+  }
+  return count;
+}
+
 export async function inspectMemoryRuntimeOutbox(dataDir, { now = Date.now(), includeItems = false } = {}) {
   // doctor/list 只读投影，不写盘；持久化 normalize 仅通过 mutation+lineage lock 的迁移入口。
   const rawActive = await readOutboxDir(join(dataDir, 'outbox'));
@@ -609,6 +626,7 @@ export async function inspectMemoryRuntimeOutbox(dataDir, { now = Date.now(), in
   const replaced = applyLineageProjection(rawReplaced, projection);
   const pending = applyLineageProjection(rawPending, projection);
   const summary = aggregate(active, dead, now, replaced, pending);
+  const revivalPending = await readRevivalIntentCount(dataDir);
   const oldestAt = active.reduce((oldest, item) => oldest === null ? item.createdAt : Math.min(oldest, item.createdAt), null);
   const deadOldestAt = dead.reduce((oldest, item) => {
     const at = typeof item.deadAt === 'number' ? item.deadAt : item.createdAt;
@@ -616,6 +634,7 @@ export async function inspectMemoryRuntimeOutbox(dataDir, { now = Date.now(), in
   }, null);
   return {
     ...summary,
+    revivalPending,
     oldestAgeMs: oldestAt === null ? null : Math.max(0, now - oldestAt),
     deadOldestAgeMs: deadOldestAt === null ? null : Math.max(0, now - deadOldestAt),
     ...(includeItems ? {

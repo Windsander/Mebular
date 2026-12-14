@@ -725,14 +725,21 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
 
   const stopSettlementWithoutFlush = async (timeoutMs = 2000): Promise<boolean> => {
     let clean = true;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const remaining = () => Math.max(0, deadline - Date.now());
     try {
       // 先落盘 write-behind 策略统计；失败只影响 degraded，不阻塞停止。
       if (!await settlement.flushPolicy()) clean = false;
-      await settlement.replayer.stop({ flushMs: 0 });
+      // draining 后再次 stop 会等待 waitForDrain；operator shutdown 必须受 timeoutMs 约束，
+      // 否则 gated replay/unregister 会永久卡住 HTTP/discovery/token cleanup。
+      const stopPromise = settlement.replayer.stop({ flushMs: 0 }).catch(() => {
+        clean = false;
+      });
+      if (!await settleWithin(stopPromise, remaining())) clean = false;
     } catch {
       clean = false;
     }
-    if (activeReplay && !await settleWithin(activeReplay, timeoutMs)) clean = false;
+    if (activeReplay && !await settleWithin(activeReplay, remaining())) clean = false;
     return clean;
   };
 
@@ -740,6 +747,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     || (!options.skipHandshake && !capability.reachable)
     || settlement.degraded
     || modelStatus.degraded
+    || local.recoveryBlocked
     || lifecycle.lateAmbiguous;
 
   const statusSnapshot = async (): Promise<SidecarStatusSnapshot> => {
@@ -751,6 +759,9 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     const mergedWarnings = [...configWarnings, ...warnings];
     if (dormantReason && !mergedWarnings.includes(dormantReason)) mergedWarnings.push(dormantReason);
     if (dormantIncomplete && !mergedWarnings.includes('dormant_incomplete')) mergedWarnings.push('dormant_incomplete');
+    if (local.recoveryBlocked && !mergedWarnings.includes('outbox_recovery_blocked')) {
+      mergedWarnings.push('outbox_recovery_blocked');
+    }
     if (lifecycle.lateAmbiguous && !mergedWarnings.includes('replay_late_generation_ambiguous')) {
       mergedWarnings.push('replay_late_generation_ambiguous');
     }
@@ -899,15 +910,23 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       const next = makeDiscovery(mode, state, isDegraded);
       await options.discoveryFault?.('publish-before-write');
       if (stopping || epoch !== discoveryEpoch) return false;
-      await writeDiscovery(paths.discoveryPath, next);
-      await options.discoveryFault?.('publish-after-write');
-      if (stopping || epoch !== discoveryEpoch) {
-        // 晚到 ready write：停止/新代际已开始，撤销本次 owned discovery，绝不复活。
-        await rollbackOwnDiscovery();
-        return false;
+      let written = false;
+      let committed = false;
+      try {
+        await writeDiscovery(paths.discoveryPath, next);
+        written = true;
+        await options.discoveryFault?.('publish-after-write');
+        if (stopping || epoch !== discoveryEpoch) {
+          // 晚到 ready write：停止/新代际已开始，finally rollback 撤销 owned discovery。
+          return false;
+        }
+        Object.assign(discovery, next);
+        committed = true;
+        return true;
+      } finally {
+        // 包括 post-write hook 抛错/epoch 变化：未提交的 owned discovery 必须撤销。
+        if (written && !committed) await rollbackOwnDiscovery();
       }
-      Object.assign(discovery, next);
-      return true;
     });
   };
   const touchDiscoveryGuarded = async (
@@ -918,13 +937,18 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       if (stopping || epoch !== discoveryEpoch) return false;
       await options.discoveryFault?.('touch-before-write');
       if (stopping || epoch !== discoveryEpoch) return false;
-      const touched = await touchDiscovery(paths.discoveryPath, touchOptions);
-      await options.discoveryFault?.('touch-after-write');
-      if (stopping || epoch !== discoveryEpoch) {
-        await rollbackOwnDiscovery();
-        return false;
+      let written = false;
+      let committed = false;
+      try {
+        const touched = await touchDiscovery(paths.discoveryPath, touchOptions);
+        written = touched;
+        await options.discoveryFault?.('touch-after-write');
+        if (stopping || epoch !== discoveryEpoch) return false;
+        committed = true;
+        return touched;
+      } finally {
+        if (written && !committed) await rollbackOwnDiscovery();
       }
-      return touched;
     });
   };
 
@@ -1044,6 +1068,9 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
 
   const runHeartbeat = async (): Promise<void> => {
     if (stopping) return;
+    if (local.recoveryBlocked) {
+      await local.retryBlockedRecovery().catch(() => false);
+    }
     modelStatus = await model.status().catch(() => modelStatus);
     const current = await readDiscovery(paths.discoveryPath).catch(() => null);
     if (current && !ownsDiscovery(current)) {
@@ -1098,7 +1125,11 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
               || !lifecycle.acceptsWork()) return;
-            // ready 最后提交：lifecycle/server/outbox 全部就绪后才发布 discovery；晚到/停止由
+            // replayer 必须在 ready 发布前启动：ready 与 stopped replayer 不得长期共存。
+            settlement.replayer.start();
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
+              || !lifecycle.acceptsWork()) return;
+            // ready 最后提交：lifecycle/server/replayer 全部就绪后才发布 discovery；晚到/停止由
             // discoveryEpoch gate + rollbackOwnDiscovery 撤销，绝不复活 ready。
             if (!await publishDiscovery('immersive', 'ready', nextDegraded)) {
               if (stopping || resumeEpochAtStart !== resumeEpoch) return;
@@ -1113,7 +1144,6 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             }
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
               || !lifecycle.acceptsWork()) return;
-            settlement.replayer.start();
             void diagnostics.append('info', 'runtime_resume', {
               reason: 'capability_recovered',
               degraded: nextDegraded,

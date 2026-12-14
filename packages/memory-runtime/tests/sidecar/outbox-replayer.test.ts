@@ -1251,3 +1251,51 @@ describe('outbox conflict diagnostics', () => {
     expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ id: 'ob_callback_dead' }), 'dead');
   });
 });
+
+describe('OutboxReplayer draining late-generation ambiguity', () => {
+  it('stale generation 晚到成功在 draining（acceptsWork=false）也记持久 lateAmbiguity，resume 不清除', async () => {
+    const clock = 36_000;
+    const gate = new LifecycleGate();
+    const home = await mkdtemp(join(tmpdir(), 'mebular-outbox-drain-late-'));
+    homes.push(home);
+    const layer = new SidecarLocalLayer({
+      root: join(home, 'memory-runtime'),
+      lifecycle: gate,
+      now: () => clock,
+    });
+    await layer.init();
+    await layer.outbox.enqueue({
+      id: 'ob_drain_late_success',
+      requestId: 'req_drain_late_success',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let release!: () => void;
+    const postGate = new Promise<void>((resolve) => { release = resolve; });
+    const client = {
+      post: jest.fn(async () => {
+        markStarted();
+        await postGate;
+        return { data: { created: 1, results: [] } };
+      }),
+    } as any;
+    const replayer = new OutboxReplayer({ outbox: layer.outbox, client, now: () => clock, lifecycle: gate });
+    const replay = replayer.replayOnce();
+    await started;
+    gate.beginDrain('test-drain');
+    gate.finishDrain();
+    release();
+    expect(await replay).toMatchObject({ settled: 0, retried: 0, dead: 0, remaining: 1 });
+    expect(gate.currentPhase).toBe('dormant');
+    expect(gate.lateAmbiguous).toBe(true);
+    expect(gate.lateAmbiguity).toContain('replay_late_success');
+    gate.resume();
+    expect(gate.lateAmbiguous).toBe(true);
+    expect(gate.ambiguous).toBe(true);
+    expect(gate.lateAmbiguity).toContain('replay_late_success');
+  });
+});

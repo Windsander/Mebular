@@ -1487,4 +1487,50 @@ describe('mebular memory-runtime CLI', () => {
     expect(listed.items.find((item) => item.id === 'ob_reenq_cli'))
       .not.toHaveProperty('lineageNormalizationError');
   });
-});
+
+  it('doctor 展示 revivalPending；CLI reset-lineage 对未收口 revive intent fail closed，purge 清理 intent', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'revive-intents'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    await writeFile(join(outboxDir, 'ob_revive_cli.json'), JSON.stringify({
+      version: 1,
+      id: 'ob_revive_cli',
+      requestId: 'req_revive_cli',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      state: 'active',
+      lineageRootId: 'ob_revive_cli',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+    }), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'revive-intents', 'ob_revive_cli.json'), JSON.stringify({
+      version: 1,
+      id: 'ob_revive_cli',
+    }), { mode: 0o600 });
+    const doctor = parse(runCli(envFor(home), 'doctor'));
+    expect(doctor.degraded).toBe(true);
+    expect(doctor.outbox.revivalPending).toBe(1);
+    expect(doctor.counts.revivalPending).toBe(1);
+    const rejected = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_revive_cli', '--yes');
+    expect(rejected.status).toBe(1);
+    expect(parse(rejected)).toMatchObject({ ok: false, error: { code: 'rotation_conflict' } });
+    expect(existsSync(join(outboxDir, 'revive-intents', 'ob_revive_cli.json'))).toBe(true);
+    const purged = runCli(envFor(home), 'outbox', 'purge', 'ob_revive_cli');
+    expect(purged.status).toBe(0);
+    expect(parse(purged).removed).toBeGreaterThanOrEqual(2);
+    expect(existsSync(join(outboxDir, 'revive-intents', 'ob_revive_cli.json'))).toBe(false);
+    expect(existsSync(join(outboxDir, 'ob_revive_cli.json'))).toBe(false);
+  });
+ });

@@ -603,12 +603,11 @@ export class OutboxReplayer {
       // 响应在 drain/恢复后才到达（含跨 generation）：capability 可能已提交，
       // 但旧 lease generation 的响应不得进 onSettled/本地结算，必须记 late ambiguous。
       if (this.lifecycle && (!this.lifecycle.acceptsWork() || staleLeaseGeneration())) {
-        if (staleLeaseGeneration() && this.lifecycle.acceptsWork()) {
+        if (staleLeaseGeneration()) {
+          // stale generation 的晚到成功无论是否 draining 都进入持久 lateAmbiguityReasons。
           this.lifecycle.noteLateGenerationSuccess('replay_late_success');
-        } else if (!this.lifecycle.acceptsWork()) {
-          this.lifecycle.noteAmbiguousSuccess('replay_late_success');
         } else {
-          this.lifecycle.noteLateGenerationSuccess('replay_late_success');
+          this.lifecycle.noteAmbiguousSuccess('replay_late_success');
         }
         return { outcome: 'skipped' };
       }

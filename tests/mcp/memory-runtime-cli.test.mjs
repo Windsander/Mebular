@@ -860,4 +860,78 @@ describe('mebular memory-runtime CLI', () => {
     expect(executable).toEqual([child.id]);
     expect(executable).not.toContain('ob_bodychange');
   });
+
+  it('outbox list/show/doctor 同步展示 splitDepth；reset-lineage 仍只看 generation', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const base = {
+      version: 1,
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 2 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 1,
+      lastAttemptAt: now - 500,
+      lastError: null,
+      state: 'active',
+      lineageRootId: 'ob_split_cli',
+      generation: 0,
+      splitDepth: 7,
+      parentId: 'ob_split_parent',
+    };
+    await writeFile(join(outboxDir, 'ob_split_cli.json'), JSON.stringify({
+      ...base,
+      id: 'ob_split_cli',
+      requestId: 'req_split_cli',
+    }), { mode: 0o600 });
+
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    expect(listed.items.find((item) => item.id === 'ob_split_cli')).toMatchObject({
+      lineageRootId: 'ob_split_cli',
+      generation: 0,
+      splitDepth: 7,
+      parentId: 'ob_split_parent',
+    });
+    const shown = parse(runCli(envFor(home), 'outbox', 'show', 'ob_split_cli'));
+    expect(shown.item).toMatchObject({ generation: 0, splitDepth: 7 });
+
+    const doctor = parse(runCli(envFor(home), 'doctor'));
+    expect(doctor.outbox.lineages.find((row) => row.lineageRootId === 'ob_split_cli'))
+      .toMatchObject({ generation: 0, splitDepth: 7 });
+
+    // splitDepth 不计入 5 代上限：generation<=5 时 reset-lineage 仍拒绝。
+    const rejected = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_split_cli', '--yes');
+    expect(rejected.status).toBe(1);
+    expect(parse(rejected)).toMatchObject({
+      ok: false,
+      error: { code: 'generation_reset_not_allowed' },
+    });
+
+    // generation>5 的 dead-letter 仍可按原语义 reset；splitDepth 作为正交审计保留。
+    await writeFile(join(outboxDir, 'dead', 'ob_gen_reset_cli.json'), JSON.stringify({
+      ...base,
+      id: 'ob_gen_reset_cli',
+      requestId: 'req_gen_reset_cli',
+      lineageRootId: 'ob_gen_reset_cli',
+      generation: 6,
+      splitDepth: 9,
+      state: 'dead',
+      error: 'rebuild_generation_exhausted',
+      deadAt: now - 500,
+    }), { mode: 0o600 });
+    const reset = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_gen_reset_cli', '--yes');
+    expect(reset.status).toBe(0);
+    expect(parse(reset).item).toMatchObject({
+      id: 'ob_gen_reset_cli',
+      generation: 0,
+      splitDepth: 9,
+      state: 'active',
+    });
+  });
 });

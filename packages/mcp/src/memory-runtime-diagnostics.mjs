@@ -328,6 +328,10 @@ function generationOf(item) {
   return Number.isInteger(item?.generation) && item.generation >= 0 ? item.generation : 0;
 }
 
+function splitDepthOf(item) {
+  return Number.isInteger(item?.splitDepth) && item.splitDepth >= 0 ? item.splitDepth : 0;
+}
+
 function outboxMetadata(item, { dead = false, replaced = false } = {}) {
   const body = isObject(item?.body) ? item.body : {};
   const failure = failureOf(item);
@@ -351,6 +355,7 @@ function outboxMetadata(item, { dead = false, replaced = false } = {}) {
     revision: typeof body.expectedRevision === 'number' ? body.expectedRevision : null,
     lineageRootId: lineageRootOf(item),
     generation: generationOf(item),
+    splitDepth: splitDepthOf(item),
     parentId: typeof item.parentId === 'string' ? item.parentId : null,
     ...(typeof item.replacedBy === 'string' ? { replacedBy: item.replacedBy } : {}),
     state: replaced ? 'replaced' : (typeof item.state === 'string' ? item.state : dead ? 'dead' : 'active'),
@@ -473,6 +478,7 @@ function aggregate(items, dead, now, replaced = []) {
       reconciliation: 'read_authoritative_objects',
       lineageRootId: lineageRootOf(item),
       generation: generationOf(item),
+      splitDepth: splitDepthOf(item),
       state: typeof item.state === 'string' ? item.state : 'active',
       ...(isObject(item.committed) ? {
         committedObjects: {
@@ -489,12 +495,14 @@ function aggregate(items, dead, now, replaced = []) {
     const row = lineages.get(root) ?? {
       lineageRootId: root,
       generation: generationOf(item),
+      splitDepth: splitDepthOf(item),
       active: 0,
       dead: 0,
       replaced: 0,
       ambiguous: false,
     };
     row.generation = Math.max(row.generation, generationOf(item));
+    row.splitDepth = Math.max(row.splitDepth, splitDepthOf(item));
     if (active) row.active += 1;
     if (isDead) row.dead += 1;
     if (isReplaced) row.replaced += 1;

@@ -314,6 +314,76 @@ describe('OutboxReplayer deadline 与 replay lease', () => {
   });
 });
 
+describe('OutboxReplayer reader stop 竞态', () => {
+  it('stop 完成后 replayOnce 不注册 heartbeat、不执行 outbox', async () => {
+    const clock = 5_000;
+    const { outbox } = await setup(() => clock);
+    const replayer = new OutboxReplayer({ outbox, client: null, now: () => clock });
+    await replayer.replayOnce();
+    expect(await outbox.listReaders(clock)).toHaveLength(1);
+
+    await replayer.stop({ flushMs: 0 });
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+
+    // stop 后外部仍可能调用 replayOnce：不得晚注册复活 reader，也不得无心跳执行 outbox。
+    const summary = await replayer.replayOnce();
+    expect(summary).toMatchObject({ settled: 0, retried: 0, dead: 0 });
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+
+    // 显式 start()（sidecar resume）重新激活后才恢复注册。
+    replayer.start();
+    await replayer.replayOnce();
+    expect(await outbox.listReaders(clock)).toHaveLength(1);
+    await replayer.stop({ flushMs: 0 });
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+  });
+
+  it('stop 窗口内启动的 replayOnce 晚注册不会在 unregister 后复活 reader', async () => {
+    const clock = 6_000;
+    const { outbox } = await setup(() => clock);
+    const originalRegister = outbox.registerReader.bind(outbox);
+    const originalUnregister = outbox.unregisterReader.bind(outbox);
+    let registerAttempts = 0;
+    let unregisterEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { unregisterEntered = resolve; });
+    let releaseUnregister!: () => void;
+    const unregisterGate = new Promise<void>((resolve) => { releaseUnregister = resolve; });
+    let markUnregisterCompleted!: () => void;
+    const unregisterCompleted = new Promise<void>((resolve) => {
+      markUnregisterCompleted = resolve;
+    });
+
+    outbox.unregisterReader = async (instanceId: string) => {
+      unregisterEntered();
+      await unregisterGate;
+      try {
+        return await originalUnregister(instanceId);
+      } finally {
+        markUnregisterCompleted();
+      }
+    };
+    // 旧实现的 replayOnce 会在 stop 窗口晚注册；这里把注册压到 unregister 完成之后，
+    // 确定性复现“stop 返回后 heartbeat 又被写回”的竞态。
+    outbox.registerReader = async (...args) => {
+      registerAttempts += 1;
+      await unregisterCompleted;
+      return originalRegister(...args);
+    };
+
+    const replayer = new OutboxReplayer({ outbox, client: null, now: () => clock });
+    const stopping = replayer.stop({ flushMs: 0 });
+    await entered;
+    const replay = replayer.replayOnce();
+    await Promise.resolve();
+    releaseUnregister();
+    await stopping;
+    await replay;
+
+    expect(registerAttempts).toBe(0);
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+  });
+});
+
 describe('WP1 x WP2 lifecycle gates', () => {
   async function setupLayer(now: () => number, gate: LifecycleGate) {
     const home = await mkdtemp(join(tmpdir(), 'mebular-outbox-lifecycle-'));

@@ -242,6 +242,8 @@ export class OutboxReplayer {
   private readerTimer: ReturnType<typeof setInterval> | null = null;
   private readerRegistered = false;
   private readerRegistration: Promise<void> | null = null;
+  private readerLifecycle: 'active' | 'stopping' | 'stopped' = 'active';
+  private readonly readerOps = new Set<Promise<unknown>>();
   private inFlight: Promise<OutboxReplaySummary> | null = null;
 
   constructor(options: OutboxReplayerOptions) {
@@ -258,9 +260,13 @@ export class OutboxReplayer {
 
   start(): void {
     if (this.timer !== null) return;
+    // stop() 可以被后续 start() 重新激活（sidecar drain -> resume）。
+    this.readerLifecycle = 'active';
     void this.ensureReaderRegistered().catch(() => undefined);
     this.readerTimer = setInterval(() => {
-      void this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() }).catch(() => undefined);
+      if (this.readerLifecycle !== 'active') return;
+      this.trackReaderOp(this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() })
+        .catch(() => undefined));
     }, OUTBOX_READER_HEARTBEAT_MS);
     this.readerTimer.unref?.();
     this.timer = setInterval(() => {
@@ -269,8 +275,11 @@ export class OutboxReplayer {
     this.timer.unref?.();
   }
 
-  /** 停止定时器；可选在退出前尝试一次有界 flush。 */
+  /** 停止定时器；可选在退出前尝试一次有界 flush。stop 后不得再注册 heartbeat。 */
   async stop({ flushMs = 2000 }: { flushMs?: number } = {}): Promise<void> {
+    if (this.readerLifecycle === 'stopped') return;
+    // 同步进入 stopping：这一窗口内外部 replayOnce() 只能 no-op，不能晚注册复活 reader。
+    this.readerLifecycle = 'stopping';
     if (this.timer !== null) {
       clearInterval(this.timer);
       this.timer = null;
@@ -280,7 +289,7 @@ export class OutboxReplayer {
       this.readerTimer = null;
     }
     if (flushMs > 0) {
-      const flush = this.replayOnce();
+      const flush = this.startReplay({ allowDuringStop: true });
       await Promise.race([
         flush,
         new Promise<void>((resolve) => {
@@ -289,41 +298,75 @@ export class OutboxReplayer {
         }),
       ]);
     }
-    // 先等待 start()/replayOnce() 可能在途的注册完成，再删除心跳；否则晚到的注册会复活 reader。
-    await this.readerRegistration?.catch(() => undefined);
+    // 等待所有在途注册/心跳（包括 stop 前已触发的 heartbeatReader）落盘，再删除心跳。
+    await this.drainReaderOps();
     await this.outbox.unregisterReader(this.readerInstanceId).catch(() => undefined);
     this.readerRegistered = false;
+    this.readerRegistration = null;
+    this.readerLifecycle = 'stopped';
   }
 
-  private async ensureReaderRegistered(): Promise<void> {
+  private trackReaderOp<T>(operation: Promise<T>): Promise<T> {
+    const tracked = operation.finally(() => {
+      this.readerOps.delete(tracked);
+    });
+    this.readerOps.add(tracked);
+    return tracked;
+  }
+
+  private async drainReaderOps(): Promise<void> {
+    while (this.readerOps.size > 0) {
+      await Promise.allSettled([...this.readerOps]);
+    }
+  }
+
+  private async ensureReaderRegistered({ allowDuringStop = false }: { allowDuringStop?: boolean } = {}): Promise<void> {
     if (this.readerRegistered) return;
+    if (!allowDuringStop && this.readerLifecycle !== 'active') return;
     if (!this.readerRegistration) {
-      this.readerRegistration = (async () => {
+      const registration = (async () => {
+        if (!allowDuringStop && this.readerLifecycle !== 'active') return;
         await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
         this.readerRegistered = true;
-      })().finally(() => {
-        this.readerRegistration = null;
+      })();
+      const settledRegistration = registration.finally(() => {
+        if (this.readerRegistration === settledRegistration) this.readerRegistration = null;
       });
+      this.readerRegistration = settledRegistration;
+      this.trackReaderOp(registration.catch(() => undefined));
     }
     await this.readerRegistration;
   }
 
+  private async skippedSummary(): Promise<OutboxReplaySummary> {
+    const remaining = await this.outbox.stats()
+      .then((stats) => stats.items)
+      .catch(() => 0);
+    return { settled: 0, retried: 0, dead: 0, remaining, errors: [] };
+  }
+
   replayOnce(): Promise<OutboxReplaySummary> {
+    // stop() 已开始/完成：不再注册 reader，也不在没有 heartbeat 保护时执行 outbox。
+    if (this.readerLifecycle !== 'active') return this.skippedSummary();
+    return this.startReplay({ allowDuringStop: false });
+  }
+
+  private startReplay({ allowDuringStop }: { allowDuringStop: boolean }): Promise<OutboxReplaySummary> {
     if (this.inFlight) return this.inFlight;
-    const run = this.replayUnlocked().finally(() => {
-      this.inFlight = null;
+    const run = this.replayUnlocked({ allowDuringStop }).finally(() => {
+      if (this.inFlight === run) this.inFlight = null;
     });
     this.inFlight = run;
     return run;
   }
 
-  private async replayUnlocked(): Promise<OutboxReplaySummary> {
+  private async replayUnlocked({ allowDuringStop }: { allowDuringStop: boolean }): Promise<OutboxReplaySummary> {
     const errors: ReplayErrorView[] = [];
     let settled = 0;
     let retried = 0;
     let dead = 0;
 
-    await this.ensureReaderRegistered();
+    await this.ensureReaderRegistered({ allowDuringStop });
     const now = this.now();
     // arm 窗口内新 reader 只读：不取 lease、不发送、不写 dead。
     if (await this.outbox.rotationArmActive(now)) {

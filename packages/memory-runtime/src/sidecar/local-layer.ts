@@ -149,8 +149,10 @@ export interface OutboxItem {
   detailFailures?: OutboxDetailFailure[];
   /** C1 lineage 根；缺省表示该项自身就是根（旧数据兼容）。 */
   lineageRootId?: string;
-  /** C1 lineage generation；根为 0，每次 rotation +1。 */
+  /** C1 lineage generation；根为 0，每次手动 rotation +1（封顶 5）。 */
   generation?: number;
+  /** C1.1 自动拆批深度；根为 0，每次 replaceWithRetryChild +1，不受 generation 上限约束。 */
+  splitDepth?: number;
   /** 直接父项；根为 null/缺省。 */
   parentId?: string | null;
   /** 退休父项指向接替它的 child；replaced/ 中持久化。 */
@@ -301,6 +303,54 @@ export interface OutboxRotationStatus {
   readerFloor: 'C1' | null;
   mutationLock: OutboxRotationLockRecord | null;
   startLockPid: number | null;
+}
+
+/** C2 自动 rotation 的 reader quiesce 结果；blocked 不是异常，由上层决定等待/终态。 */
+export type OutboxReaderQuiesceBlockerKind =
+  | 'c1_reader'
+  | 'pre_c1_reader'
+  | 'start_lock'
+  | 'host_lock'
+  | 'rotation_lock';
+
+export interface OutboxReaderQuiesceBlocker {
+  kind: OutboxReaderQuiesceBlockerKind;
+  pid?: number;
+  instanceId?: string;
+  version?: string;
+  leaseUntil?: number;
+}
+
+export type OutboxReaderQuiesceResult =
+  | {
+    status: 'armed';
+    arm: OutboxRotationArm;
+    /** true 表示沿用了仍在 TTL 内的已有 arm。 */
+    reused: boolean;
+    waitedMs: number;
+  }
+  | {
+    status: 'blocked';
+    code: 'rotation_blocked_reader_upgrade' | 'rotation_readers_running' | 'rotation_lock_held';
+    reason:
+      | 'pre_c1_reader'
+      | 'unattributed_lock'
+      | 'c1_readers_running'
+      | 'start_lock_active'
+      | 'rotation_lock_held';
+    message: string;
+    /** false=无法证明可以自动重试；C2 应进入明确等待/终态，而不是等人工。 */
+    retryable: boolean;
+    waitedMs: number;
+    blockers: OutboxReaderQuiesceBlocker[];
+  };
+
+export interface OutboxReaderQuiesceOptions {
+  /** 最长等待时间；默认一个 reader lease + 余量。 */
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  /** 额外 host/daemon 启动锁；默认使用构造时的 outboxHostLockPaths。 */
+  hostLockPaths?: string[];
 }
 
 export interface CacheEntry<T = unknown> {
@@ -507,6 +557,7 @@ function finalizeSnapshot(source: OutboxItem): OutboxItem {
       : {}),
     ...(source.lineageRootId ? { lineageRootId: source.lineageRootId } : {}),
     ...(source.generation !== undefined ? { generation: source.generation } : {}),
+    ...(source.splitDepth !== undefined ? { splitDepth: source.splitDepth } : {}),
     ...(source.parentId !== undefined ? { parentId: source.parentId } : {}),
     ...(source.replacedBy ? { replacedBy: source.replacedBy } : {}),
     ...(source.state ? { state: source.state } : {}),
@@ -862,6 +913,7 @@ export class BoundedOutbox {
         lastError: null,
         lineageRootId: id,
         generation: 0,
+        splitDepth: 0,
         parentId: null,
         state: 'active',
         ...(input.meta ? { meta: minimizeOutboxValue(input.meta) as OutboxItem['meta'] } : {}),
@@ -947,7 +999,9 @@ export class BoundedOutbox {
         lastAttemptAt: null,
         lastError: null,
         lineageRootId: parent.lineageRootId ?? parent.id,
-        generation: (parent.generation ?? 0) + 1,
+        // 自动拆批不是 rotation：generation 保持父项代数，只用 splitDepth 记录拆批深度。
+        generation: parent.generation ?? 0,
+        splitDepth: (parent.splitDepth ?? 0) + 1,
         parentId: id,
         state: 'active',
         meta: minimizeOutboxValue({ ...(input.meta ?? {}), replacementOf: id }) as OutboxItem['meta'],
@@ -1832,9 +1886,7 @@ export class BoundedOutbox {
     }
     const lockPaths = [join(this.root, '..', 'start.lock'), ...hostLockPaths];
     for (const path of lockPaths) {
-      const raw = await readJsonFile<Record<string, unknown>>(path);
-      const pid = typeof raw?.pid === 'number' ? raw.pid : null;
-      if (pid !== null && pidAlive(pid)) {
+      if (await this.liveLockPid(path) !== null) {
         throw new LocalLayerError(
           'rotation_readers_running',
           'sidecar/daemon 仍在运行：拒绝 arm（先停止所有旧 reader）',
@@ -1851,18 +1903,169 @@ export class BoundedOutbox {
     return arm;
   }
 
+  private async liveLockPid(path: string): Promise<number | null> {
+    const raw = await readJsonFile<Record<string, unknown>>(path);
+    if (!raw) return null;
+    const pid = typeof raw.pid === 'number' ? raw.pid : null;
+    if (pid === null || !Number.isInteger(pid) || pid <= 0) return null;
+    // C1 新锁若带 processStartTime，则按身份校验；旧 start.lock 没有该字段时退回 pidAlive。
+    const live = typeof raw.processStartTime === 'number'
+      ? processIdentityLive(pid, raw.processStartTime)
+      : pidAlive(pid);
+    return live ? pid : null;
+  }
+
+  /**
+   * C1.1 自动 quiesce：只等待可证明的 C1 reader 退出，然后自动写 arm。
+   * - pre-C1 reader 心跳或无法归属到 C1 reader 的存活启动锁：立即 blocked，绝不自动 arm；
+   * - C1 reader/start.lock/rotation.lock：有界等待其消失；超时返回 blocked 交 C2 决策；
+   * - lease 过期本身不算停止：PID+processStartTime 仍匹配时必须继续等待。
+   */
+  async quiesceReadersAndArmRotation({
+    timeoutMs = OUTBOX_READER_LEASE_MS + 5_000,
+    pollIntervalMs = 250,
+    hostLockPaths = this.hostLockPaths,
+  }: OutboxReaderQuiesceOptions = {}): Promise<OutboxReaderQuiesceResult> {
+    await this.init();
+    const startedAt = this.now();
+    const deadline = startedAt + Math.max(0, Math.floor(timeoutMs));
+    const interval = Math.max(1, Math.floor(pollIntervalMs));
+    const knownC1Pids = new Set<number>();
+    const lockTargets: Array<{ kind: 'start_lock' | 'host_lock'; path: string }> = [
+      { kind: 'start_lock', path: join(this.root, '..', 'start.lock') },
+      ...hostLockPaths.map((path) => ({ kind: 'host_lock' as const, path })),
+    ];
+
+    for (;;) {
+      const now = this.now();
+      const readers = await this.listReaders(now);
+      const preC1Readers = readers.filter((reader) => reader.version !== 'C1');
+      if (preC1Readers.length > 0) {
+        return {
+          status: 'blocked',
+          code: 'rotation_blocked_reader_upgrade',
+          reason: 'pre_c1_reader',
+          message: '存在非 C1 reader 心跳：无法证明 pre-C1 reader 已停止，拒绝自动 arm；C2 应等待或进入明确终态',
+          retryable: false,
+          waitedMs: Math.max(0, now - startedAt),
+          blockers: preC1Readers.map((reader) => ({
+            kind: 'pre_c1_reader',
+            pid: reader.pid,
+            instanceId: reader.instanceId,
+            version: reader.version,
+            leaseUntil: reader.leaseUntil,
+          })),
+        };
+      }
+
+      const c1Readers = readers.filter((reader) => reader.version === 'C1');
+      for (const reader of c1Readers) knownC1Pids.add(reader.pid);
+      const blockers: OutboxReaderQuiesceBlocker[] = c1Readers.map((reader) => ({
+        kind: 'c1_reader',
+        pid: reader.pid,
+        instanceId: reader.instanceId,
+        version: reader.version,
+        leaseUntil: reader.leaseUntil,
+      }));
+
+      const unmatchedLocks: OutboxReaderQuiesceBlocker[] = [];
+      for (const target of lockTargets) {
+        const pid = await this.liveLockPid(target.path);
+        if (pid === null) continue;
+        const blocker: OutboxReaderQuiesceBlocker = { kind: target.kind, pid };
+        blockers.push(blocker);
+        // 没有对应 C1 heartbeat 的存活启动锁可能是 pre-C1 reader：等待它退出，
+        // 但绝不据此自动 arm；超时后返回不可自动重试的 blocked。
+        if (!knownC1Pids.has(pid)) unmatchedLocks.push(blocker);
+      }
+
+      const rotationLock = lockRecordOf(await readJsonFile<unknown>(this.rotationLockPath()));
+      if (this.lockIsAlive(rotationLock, now)) {
+        blockers.push({ kind: 'rotation_lock', pid: rotationLock?.pid });
+      }
+
+      if (blockers.length === 0) {
+        const existing = await this.readRotationArm(now);
+        if (existing) {
+          return {
+            status: 'armed',
+            arm: existing,
+            reused: true,
+            waitedMs: Math.max(0, now - startedAt),
+          };
+        }
+        const arm: OutboxRotationArm = {
+          version: 1,
+          armedAt: now,
+          expiresAt: now + OUTBOX_ROTATION_ARM_TTL_MS,
+          readersStopped: true,
+        };
+        await writeJsonAtomic(this.rotationArmPath(), arm);
+        return {
+          status: 'armed',
+          arm,
+          reused: false,
+          waitedMs: Math.max(0, now - startedAt),
+        };
+      }
+
+      if (now >= deadline) {
+        const waitedMs = Math.max(0, now - startedAt);
+        if (unmatchedLocks.length > 0) {
+          return {
+            status: 'blocked',
+            code: 'rotation_blocked_reader_upgrade',
+            reason: 'unattributed_lock',
+            message: '存在无法归属到 C1 reader 的存活启动锁：无法证明 pre-C1 reader 已停止，拒绝自动 arm；C2 应等待或进入明确终态',
+            retryable: false,
+            waitedMs,
+            blockers,
+          };
+        }
+        const hasReaders = blockers.some((blocker) => blocker.kind === 'c1_reader');
+        const hasStartLock = blockers.some((blocker) => blocker.kind === 'start_lock'
+          || blocker.kind === 'host_lock');
+        const hasRotationLock = blockers.some((blocker) => blocker.kind === 'rotation_lock');
+        if (!hasReaders && !hasStartLock && hasRotationLock) {
+          return {
+            status: 'blocked',
+            code: 'rotation_lock_held',
+            reason: 'rotation_lock_held',
+            message: 'outbox rotation lock 仍由存活进程持有；等待超时，C2 应继续等待或进入明确终态',
+            retryable: true,
+            waitedMs,
+            blockers,
+          };
+        }
+        const reason = hasStartLock ? 'start_lock_active' : 'c1_readers_running';
+        return {
+          status: 'blocked',
+          code: 'rotation_readers_running',
+          reason,
+          message: hasStartLock
+            ? 'C1 reader sidecar/daemon 启动锁仍存活；等待超时，C2 应继续等待或进入明确终态'
+            : 'C1 reader 心跳仍存活；等待超时，C2 应继续等待或进入明确终态',
+          retryable: true,
+          waitedMs,
+          blockers,
+        };
+      }
+
+      await this.sleep(Math.min(interval, Math.max(1, deadline - now)));
+    }
+  }
+
   async rotationStatus(now = this.now()): Promise<OutboxRotationStatus> {
     const arm = await this.readRotationArm(now);
     const readers = await this.listReaders(now, { cleanup: false });
     const mutationLock = lockRecordOf(await readJsonFile<unknown>(this.rotationLockPath()));
-    const startLock = await readJsonFile<Record<string, unknown>>(join(this.root, '..', 'start.lock'));
     return {
       armed: arm !== null,
       arm,
       readers,
       readerFloor: this.readerFloor,
       mutationLock: this.lockIsAlive(mutationLock, now) ? mutationLock : null,
-      startLockPid: typeof startLock?.pid === 'number' && pidAlive(startLock.pid) ? startLock.pid : null,
+      startLockPid: await this.liveLockPid(join(this.root, '..', 'start.lock')),
     };
   }
 
@@ -1908,6 +2111,8 @@ export class BoundedOutbox {
       lastError: null,
       lineageRootId: parent.lineageRootId ?? parent.id,
       generation: (parent.generation ?? 0) + 1,
+      // 手动 rotation 不增加自动拆批深度；child 继承父项的 splitDepth。
+      splitDepth: parent.splitDepth ?? 0,
       parentId: parent.id,
       state: 'active',
       ...(input.meta ? { meta: minimizeOutboxValue(input.meta) as OutboxItem['meta'] } : {}),
@@ -2272,6 +2477,7 @@ export class BoundedOutbox {
       if (group.length <= 1) continue;
       const winner = [...group].sort((a, b) => (
         (b.generation ?? 0) - (a.generation ?? 0)
+        || (b.splitDepth ?? 0) - (a.splitDepth ?? 0)
         || b.createdAt - a.createdAt
         || a.id.localeCompare(b.id)
       ))[0]!;
@@ -2280,7 +2486,7 @@ export class BoundedOutbox {
         if (typeof item.replayLeaseUntil === 'number' && item.replayLeaseUntil > now) continue;
         const failure: OutboxFailureView = {
           code: 'lineage_conflict',
-          message: '同一 lineage 存在多个可执行 leaf；保留最新 generation，其余显式 dead',
+          message: '同一 lineage 存在多个可执行 leaf；保留最新 generation/splitDepth，其余显式 dead',
           at: now,
           retryable: false,
           disposition: 'permanent',

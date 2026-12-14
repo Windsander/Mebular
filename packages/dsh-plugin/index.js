@@ -3530,11 +3530,12 @@ function readInstallBody(req) {
 }
 
 /**
- * Normalize DSH's native connection service into a route guard.
+ * Normalize DSH 0.2.1's native connection service into a route guard.
  *
- * `ctx.connection.requestRejection({ headers })` applies the Host/Origin fence
- * and the signed browser/API credential check before a route dispatches. It
- * returns 401, 403, or undefined. A broken service fails closed so a malformed
+ * `connection.requestRejection({ headers })` applies the Host/Origin fence and
+ * the signed browser/API credential check before a route dispatches. It returns
+ * 401, 403, or undefined. DSH 0.2.2 removed it in favor of `connection.admit()`
+ * (see createAdmissionGuard). A broken service fails closed so a malformed
  * connection object can never open the loopback routes.
  *
  * @param {unknown} connection
@@ -3553,10 +3554,34 @@ function createConnectionGuard(connection) {
 }
 
 /**
+ * DSH 0.2.2+ route guard built on `connection.admit()`.
+ *
+ * `admit()` returns the admitted Peer or a refusal (401/403, and 503 on DSH
+ * 0.3 when no credential verifier decides). It reads the
+ * `connection.authentication` registry, so the caller must be a context that
+ * injected that service; a plain `ctx.get('connection')` cannot call it.
+ *
+ * @param {unknown} connection
+ * @returns {((req: import('node:http').IncomingMessage) => 401 | 403 | 503 | undefined) | null}
+ */
+function createAdmissionGuard(connection) {
+  if (!isObject(connection) || typeof connection.admit !== 'function') return null;
+  return (req) => {
+    try {
+      const admission = connection.admit({ headers: isObject(req?.headers) ? req.headers : {} });
+      const rejection = admission?.rejection;
+      return rejection === 401 || rejection === 403 || rejection === 503 ? rejection : undefined;
+    } catch {
+      return 403;
+    }
+  };
+}
+
+/**
  * Apply an optional guard after the loopback gate. Returns true when the
  * request was already refused, so the handler must not read state or dispatch.
  *
- * @param {((req: import('node:http').IncomingMessage) => 401 | 403 | undefined) | null} guard
+ * @param {((req: import('node:http').IncomingMessage) => 401 | 403 | 503 | undefined) | null} guard
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @returns {boolean}
@@ -3569,7 +3594,7 @@ function rejectIfUnauthorized(guard, req, res) {
   } catch {
     rejection = 403;
   }
-  if (rejection !== 401 && rejection !== 403) return false;
+  if (rejection !== 401 && rejection !== 403 && rejection !== 503) return false;
   if (res !== null && typeof res === 'object' && typeof res.end === 'function') {
     res.statusCode = rejection;
     res.setHeader('cache-control', 'no-store');
@@ -3589,7 +3614,7 @@ function rejectIfUnauthorized(guard, req, res) {
  * @param {{
  *   config?: unknown,
  *   manager: ReturnType<typeof createRuntimeInstallManager>,
- *   guard?: (req: import('node:http').IncomingMessage) => 401 | 403 | undefined,
+ *   guard?: (req: import('node:http').IncomingMessage) => 401 | 403 | 503 | undefined,
  * }} [options]
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>}
  */
@@ -3716,7 +3741,7 @@ export function createRuntimeInstallHandler(options = {}) {
  * @param {{
  *   config?: unknown,
  *   manager: ReturnType<typeof createRuntimeUpgradeManager>,
- *   guard?: (req: import('node:http').IncomingMessage) => 401 | 403 | undefined,
+ *   guard?: (req: import('node:http').IncomingMessage) => 401 | 403 | 503 | undefined,
  * }} [options]
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>}
  */
@@ -4759,7 +4784,7 @@ export function createDaemonLifecycle(options = {}) {
  *   home?: string,
  *   runtime?: unknown,
  *   pidAlive?: (pid: number) => boolean,
- *   guard?: (req: import('node:http').IncomingMessage) => 401 | 403 | undefined,
+ *   guard?: (req: import('node:http').IncomingMessage) => 401 | 403 | 503 | undefined,
  * }} [options]
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>}
  */
@@ -5724,19 +5749,9 @@ export function apply(ctx, config = {}, options = {}) {
   void lifecycleStart;
   void bridge.start();
 
-  if (typeof ctx.inject !== 'function') return;
-  ctx.inject(['webServer', 'connection'], (webCtx) => {
+  const registerWebRoutes = (webCtx, guard) => {
     const webServer = webCtx?.webServer;
     if (webServer === undefined || webServer === null) return;
-    // DSH's native guard covers the Host/Origin fence and the signed browser
-    // cookie that the same-origin panel already carries. Loopback remains the
-    // first gate inside each handler; this is the second. Without it, refuse to
-    // register the routes rather than serving them without authentication.
-    const guard = createConnectionGuard(webCtx?.connection);
-    if (guard === null) {
-      log('warn', 'connection guard unavailable; refusing to register Mebular web routes');
-      return;
-    }
     const handler = createEmbedInfoHandler({
       config: resolved,
       lifecycle,
@@ -5792,5 +5807,33 @@ export function apply(ctx, config = {}, options = {}) {
         '@mebular/dsh-plugin: panel bootstrap',
       );
     }
+  };
+
+  if (typeof ctx.inject !== 'function') return;
+  ctx.inject(['webServer', 'connection'], (webCtx) => {
+    // DSH's native guard covers the Host/Origin fence and the signed browser
+    // cookie that the same-origin panel already carries. Loopback remains the
+    // first gate inside each handler; this is the second. Without it, refuse to
+    // register the routes rather than serving them without authentication.
+    const legacyGuard = createConnectionGuard(webCtx?.connection);
+    if (legacyGuard !== null) {
+      registerWebRoutes(webCtx, legacyGuard);
+      return;
+    }
+    // DSH 0.2.2+ replaced requestRejection with admit(); admit() reads the
+    // `connection.authentication` registry, so the caller has to inject it.
+    // DSH 0.2.1 took the legacy guard above and never reaches this branch.
+    if (typeof webCtx?.connection?.admit === 'function' && typeof webCtx.inject === 'function') {
+      webCtx.inject(['connection.authentication'], (authCtx) => {
+        const guard = createAdmissionGuard(authCtx?.connection);
+        if (guard === null) {
+          log('warn', 'connection guard unavailable; refusing to register Mebular web routes');
+          return;
+        }
+        registerWebRoutes(authCtx, guard);
+      });
+      return;
+    }
+    log('warn', 'connection guard unavailable; refusing to register Mebular web routes');
   });
 }

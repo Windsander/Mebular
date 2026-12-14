@@ -153,13 +153,13 @@ check(
   String(pkg.engines?.node),
 );
 check(
-  'engines.dsh is >=0.2.1-rc.2 <0.3.0',
-  pkg.engines?.dsh === '>=0.2.1-rc.2 <0.3.0',
+  'engines.dsh is >=0.2.1-rc.2 <0.4.0-0',
+  pkg.engines?.dsh === '>=0.2.1-rc.2 <0.4.0-0',
   String(pkg.engines?.dsh),
 );
 
 const expectedPeer = {
-  '@deepseek-ai/dsh-mcp-client': '>=0.2.1-rc.2 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0',
+  '@deepseek-ai/dsh-mcp-client': '>=0.2.1-rc.2 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0',
 };
 check(
   'only the official MCP client is a peer',

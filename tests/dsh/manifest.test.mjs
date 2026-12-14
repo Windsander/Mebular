@@ -38,7 +38,7 @@ describe('P2 @mebular/dsh-plugin manifest：DSH bundle 形状', () => {
       client: { platform: 'web', inject: [] },
     });
     expect(pkg.engines.node).toBe('>=22.19');
-    expect(pkg.engines.dsh).toBe('>=0.2.1-rc.2 <0.3.0');
+    expect(pkg.engines.dsh).toBe('>=0.2.1-rc.2 <0.4.0-0');
     expect(existsSync(join(pkgDir, pkg.dsh.bundle.patch))).toBe(true);
     expect(existsSync(join(pkgDir, pkg.main))).toBe(true);
     expect(existsSync(join(pkgDir, 'client.js'))).toBe(true);
@@ -47,7 +47,7 @@ describe('P2 @mebular/dsh-plugin manifest：DSH bundle 形状', () => {
   it('零运行时/开发依赖，只声明官方 MCP client 为 peer，且不声明任何 @mebular/* 依赖', () => {
     expect(Object.keys(pkg.dependencies ?? {})).toEqual([]);
     expect(pkg.peerDependencies).toEqual({
-      '@deepseek-ai/dsh-mcp-client': '>=0.2.1-rc.2 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0',
+      '@deepseek-ai/dsh-mcp-client': '>=0.2.1-rc.2 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0',
     });
     expect(Object.keys(pkg.devDependencies ?? {})).toEqual([]);
     expect(JSON.stringify(pkg.dependencies ?? {})).not.toMatch(/@mebular\//);

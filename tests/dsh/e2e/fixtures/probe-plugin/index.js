@@ -1,7 +1,8 @@
 // Test-only DSH probe plugin.
 //
 // Jobs, all through DSH's own registry (never a direct /mcp call):
-//   1. read ctx.tools.schemas() and record the Mebular tools DSH registered;
+//   1. read the Mebular tools DSH registered (`ctx.tools.schemas()` on
+//      0.2.x, `ctx.tools.getAll()` on 0.3+, which removed `schemas()`);
 //   2. invoke one read-only Mebular tool through ctx.tools.execute() and prove
 //      the answer contains the token seeded into the temporary Mebular home;
 //   3. for the recovery scenario, record the down -> up -> down -> up
@@ -87,6 +88,37 @@ async function executeProbeTool(ctx, call) {
   return ctx.tools.execute(call);
 }
 
+/**
+ * List the tools DSH's registry exposes to this plugin.
+ *
+ * DSH 0.3 replaced `ctx.tools.schemas()` with a tool-registry root:
+ * `ctx.tools.getAll()` returns the entries the unscoped context may call.
+ * Try both so the probe keeps working on the minimum matrix (0.2.1) and on
+ * `latest`. A listing failure is reported to the state file, never thrown:
+ * a root that is still booting must not end the observation.
+ *
+ * @returns {{ ok: true, value: unknown[] } | { ok: false, error: string }}
+ */
+function listToolDefinitions(ctx) {
+  const tools = ctx?.tools;
+  if (tools === null || typeof tools !== 'object') {
+    return { ok: false, error: 'tools_service_unavailable' };
+  }
+  try {
+    if (typeof tools.schemas === 'function') {
+      const value = tools.schemas();
+      return { ok: true, value: Array.isArray(value) ? value : [] };
+    }
+    if (typeof tools.getAll === 'function') {
+      const value = tools.getAll();
+      return { ok: true, value: Array.isArray(value) ? value : [] };
+    }
+  } catch (error) {
+    return { ok: false, error: `tools_listing_failed: ${String(error?.message ?? error).slice(0, 200)}` };
+  }
+  return { ok: false, error: 'tools_listing_unavailable' };
+}
+
 function expectedMode() {
   const value = String(process.env.PROBE_EXPECT ?? 'up').trim().toLowerCase();
   return value === 'down' || value === 'recover' ? value : 'up';
@@ -139,6 +171,7 @@ export function apply(ctx, config = {}) {
     timedOut: false,
     pollCount: 0,
     schemaCount: 0,
+    toolsError: null,
     mebularToolCount: 0,
     mebularTools: [],
     schemas: [],
@@ -362,8 +395,9 @@ export function apply(ctx, config = {}) {
     pollCount += 1;
     state.pollCount = pollCount;
     try {
-      const schemas = ctx.tools.schemas();
-      const list = Array.isArray(schemas) ? schemas : [];
+      const listing = listToolDefinitions(ctx);
+      state.toolsError = listing.ok ? null : listing.error;
+      const list = listing.ok ? listing.value : [];
       const names = list
         .map((schema) => (typeof schema?.name === 'string' ? schema.name : null))
         .filter((value) => value !== null);

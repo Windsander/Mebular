@@ -334,9 +334,9 @@ host 在 `apply` 时通过 `ctx.inject(['systemPrompt'])` 注入 DSH 可选的 s
 - `@mebular/dsh-plugin@0.1.0`，独立 semver，不参与 `core` / `service` / `skill` / `mcp` /
   `fleet` 五包 lockstep；
 - `engines.node: >=22.19`；
-- `engines.dsh: >=0.2.1-rc.2 <0.3.0`；
+- `engines.dsh: >=0.2.1-rc.2 <0.4.0-0`；
 - `@deepseek-ai/dsh-mcp-client` 是 peerDependency：
-  `>=0.2.1-rc.2 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0`；
+  `>=0.2.1-rc.2 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`；
 - Console 通过 `/app/embed/info` 的 `embedProtocol` 做运行时校验，当前为 `1`；
 - DSH 的 `dsh.client` / slot / `webServer.tapIndex` 仍是 developer preview；升级 DSH 后必须
   重跑真实 E2E。

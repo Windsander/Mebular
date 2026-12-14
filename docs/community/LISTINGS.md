@@ -64,7 +64,7 @@ Memory & Context
 dsh plugin --profile web add @mebular/dsh-plugin@0.3.4
 
 ### Compatibility
-DSH >=0.2.1-rc.2 <0.3.0; Node.js >=22.19; macOS, Windows and Linux (loopback panel only).
+DSH >=0.2.1-rc.2 <0.4.0-0; Node.js >=22.19; macOS, Windows and Linux (loopback panel only).
 
 ### License
 MIT

@@ -817,7 +817,6 @@ describe('mebular memory-runtime CLI', () => {
       body: { kind: 'context_checkpoint', expectedRevision: 0 },
       state: 'replaced',
       generation: 0,
-      replacedBy: 'ob_bodychange',
       ambiguousUnresolved: { code: 'timeout', at: now - 2_000, possibleCommit: true },
       lastFailure: { code: 'timeout', at: now - 2_000, retryable: true, disposition: 'ambiguous', possibleCommit: true },
     }), { mode: 0o600 });
@@ -949,6 +948,62 @@ describe('mebular memory-runtime CLI', () => {
       generation: 0,
       splitDepth: 9,
       state: 'active',
+    });
+  });
+
+  it('legacy 58cb9910 6 次自动拆批：doctor/list normalize 为 generation0/splitDepth6，reset-lineage 拒绝', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const rootId = 'ob_legacy_cli_root';
+    const base = {
+      version: 1,
+      endpoint: '/internal-object',
+      method: 'POST',
+      createdAt: now - 10_000,
+      expiresAt: now + 60_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      lineageRootId: rootId,
+    };
+    for (let depth = 0; depth <= 6; depth += 1) {
+      const id = depth === 0 ? rootId : `${rootId}_${depth}`;
+      const parentId = depth === 0 ? null : depth === 1 ? rootId : `${rootId}_${depth - 1}`;
+      const item = {
+        ...base,
+        id,
+        requestId: `req_${id}`,
+        body: { kind: 'context_checkpoint', expectedRevision: depth + 1 },
+        generation: depth,
+        parentId,
+        state: depth === 6 ? 'active' : 'dead',
+        ...(parentId ? { meta: { replacementOf: parentId } } : {}),
+      };
+      await writeFile(
+        join(depth === 6 ? outboxDir : join(outboxDir, 'dead'), `${id}.json`),
+        JSON.stringify(item),
+        { mode: 0o600 },
+      );
+    }
+
+    const doctor = parse(runCli(envFor(home), 'doctor'));
+    const lineage = doctor.outbox.lineages.find((row) => row.lineageRootId === rootId);
+    expect(lineage).toMatchObject({ generation: 0, splitDepth: 6 });
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    expect(listed.items.find((item) => item.id === `${rootId}_6`)).toMatchObject({
+      generation: 0,
+      splitDepth: 6,
+    });
+    const rejected = runCli(envFor(home), 'outbox', 'reset-lineage', `${rootId}_6`, '--yes');
+    expect(rejected.status).toBe(1);
+    expect(parse(rejected)).toMatchObject({
+      ok: false,
+      error: { code: 'generation_reset_not_allowed' },
     });
   });
 });

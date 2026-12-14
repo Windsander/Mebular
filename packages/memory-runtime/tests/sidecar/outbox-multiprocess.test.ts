@@ -3,9 +3,10 @@
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { BoundedOutbox } from '../../src/sidecar/local-layer.js';
 
 const homes: string[] = [];
@@ -73,8 +74,7 @@ function waitChildReady(child: ChildProcess): Promise<void> {
   });
 }
 
-async function startChild(home: string, body: string): Promise<ChildProcess> {
-  const script = childScript(body).replace('"__HOME__"', JSON.stringify(home));
+async function spawnScript(script: string): Promise<ChildProcess> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= CHILD_START_ATTEMPTS; attempt += 1) {
     const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
@@ -90,6 +90,39 @@ async function startChild(home: string, body: string): Promise<ChildProcess> {
     }
   }
   throw lastError instanceof Error ? lastError : new Error('子进程启动失败');
+}
+
+async function startChild(home: string, body: string): Promise<ChildProcess> {
+  return spawnScript(childScript(body).replace('"__HOME__"', JSON.stringify(home)));
+}
+
+async function waitForJsonFile<T>(path: string, timeoutMs = 15_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return JSON.parse(await readFile(path, 'utf-8')) as T;
+    } catch {
+      if (Date.now() >= deadline) throw new Error(`等待 JSON 超时：${path}`);
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    }
+  }
+}
+
+async function waitForPath(path: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await stat(path);
+      return;
+    } catch {
+      if (Date.now() >= deadline) throw new Error(`等待文件超时：${path}`);
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    }
+  }
+}
+
+function distLocalLayerUrl(): string {
+  return pathToFileURL(resolve(process.cwd(), 'packages/memory-runtime/dist/sidecar/local-layer.js')).href;
 }
 
 async function killChild(child: ChildProcess): Promise<void> {
@@ -282,5 +315,149 @@ describe('C1.1 多进程 reader/lock', () => {
     await killChild(child);
     await expect(outbox.armRotation({ readersStopped: true })).resolves
       .toMatchObject({ readersStopped: true });
+  }, CHILD_TEST_TIMEOUT_MS);
+
+  it('真实子进程 A 暂停在 replay lease check/write 之间：B rotation 被 lineage lock 阻止，不双 leaf/不丢 pending', async () => {
+    const { home, outbox } = await setup();
+    await enqueueParent(outbox);
+    const paused = join(home, 'lease-paused');
+    const gate = join(home, 'lease-gate');
+    const result = join(home, 'lease-result.json');
+    const script = `
+import fs from 'node:fs';
+import path from 'node:path';
+const home = ${JSON.stringify(home)};
+const paused = ${JSON.stringify(paused)};
+const gate = ${JSON.stringify(gate)};
+const result = ${JSON.stringify(result)};
+process.stdout.write('READY\\n');
+const { BoundedOutbox } = await import(${JSON.stringify(distLocalLayerUrl())});
+const outbox = new BoundedOutbox({
+  root: path.join(home, 'outbox'),
+  deadRoot: path.join(home, 'outbox', 'dead'),
+  now: () => Date.now(),
+  replayLeaseFault: async (phase) => {
+    if (phase !== 'after-lineage-lock') return;
+    fs.writeFileSync(paused, '1');
+    await new Promise((resolve) => {
+      const timer = setInterval(() => {
+        if (!fs.existsSync(gate)) return;
+        clearInterval(timer);
+        resolve();
+      }, 10);
+    });
+  },
+});
+await outbox.init();
+const lease = await outbox.acquireReplayLease('ob_parent', { now: Date.now(), leaseMs: 60_000 });
+fs.writeFileSync(result, JSON.stringify({
+  state: lease.state,
+  owner: lease.state === 'acquired' ? lease.item.replayLeaseOwner : null,
+}));
+setInterval(() => {}, 1000);
+`;
+    const child = await spawnScript(script);
+    await waitForPath(paused);
+    await outbox.armRotation({ readersStopped: true, now: Date.now() });
+    await expect(outbox.rotateLineage(rotationInput('ob_child')))
+      .rejects.toMatchObject({ code: 'rotation_lock_held' });
+    expect(await outbox.list()).toHaveLength(1);
+    expect((await outbox.get('ob_parent'))?.replayLeaseOwner).toBeUndefined();
+
+    await writeFile(gate, 'go', { mode: 0o600 });
+    const lease = await waitForJsonFile<{ state: string; owner: string | null }>(result);
+    expect(lease).toMatchObject({ state: 'acquired' });
+    expect(lease.owner).toEqual(expect.any(String));
+    await killChild(child);
+
+    await expect(outbox.rotateLineage(rotationInput('ob_child')))
+      .rejects.toMatchObject({ code: 'rotation_parent_leased' });
+    expect(await outbox.get('ob_parent')).toMatchObject({ replayLeaseOwner: lease.owner });
+    expect(await outbox.list()).toHaveLength(1);
+    expect(await outbox.get('ob_child')).toBeNull();
+  }, CHILD_TEST_TIMEOUT_MS);
+
+  it('真实双进程同时回收 stale rotation.lock：guard fencing 只产生一个 owner/leaf', async () => {
+    const { home, outbox } = await setup();
+    await enqueueParent(outbox);
+    await outbox.armRotation({ readersStopped: true, now: Date.now() });
+    const staleNow = Date.now() - 60_000;
+    await writeFile(join(home, 'outbox', 'rotation.lock'), JSON.stringify({
+      version: 1,
+      owner: 'stale-owner',
+      pid: 2_147_483_647,
+      processStartTime: staleNow,
+      acquiredAt: staleNow,
+      leaseUntil: staleNow + 1_000,
+      heartbeatAt: staleNow,
+      kind: 'mutation',
+    }), { mode: 0o600 });
+
+    const gate = join(home, 'race-gate');
+    const writeScript = (childId: string) => {
+      const paused = join(home, `paused-${childId}`);
+      const result = join(home, `result-${childId}.json`);
+      return `
+import fs from 'node:fs';
+import path from 'node:path';
+const home = ${JSON.stringify(home)};
+const paused = ${JSON.stringify(paused)};
+const gate = ${JSON.stringify(gate)};
+const result = ${JSON.stringify(result)};
+process.stdout.write('READY\\n');
+const { BoundedOutbox } = await import(${JSON.stringify(distLocalLayerUrl())});
+const outbox = new BoundedOutbox({
+  root: path.join(home, 'outbox'),
+  deadRoot: path.join(home, 'outbox', 'dead'),
+  now: () => Date.now(),
+  rotationLockFault: async (phase) => {
+    if (phase !== 'stale-observed') return;
+    fs.writeFileSync(paused, '1');
+    await new Promise((resolve) => {
+      const timer = setInterval(() => {
+        if (!fs.existsSync(gate)) return;
+        clearInterval(timer);
+        resolve();
+      }, 10);
+    });
+  },
+});
+await outbox.init();
+try {
+  const rotated = await outbox.rotateLineage({
+    parentId: 'ob_parent',
+    childId: ${JSON.stringify(childId)},
+    requestId: ${JSON.stringify(`req_${childId}`)},
+    endpoint: '/internal-object',
+    body: { kind: 'context_checkpoint', expectedRevision: 2 },
+    createdAt: Date.now(),
+    maxLeaseWaitMs: 0,
+  });
+  fs.writeFileSync(result, JSON.stringify({ ok: true, childId: rotated.child.id }));
+} catch (error) {
+  fs.writeFileSync(result, JSON.stringify({ ok: false, code: error?.code ?? String(error) }));
+}
+setInterval(() => {}, 1000);
+`;
+    };
+    const childA = await spawnScript(writeScript('ob_race_a'));
+    const childB = await spawnScript(writeScript('ob_race_b'));
+    await Promise.all([waitForPath(join(home, 'paused-ob_race_a')), waitForPath(join(home, 'paused-ob_race_b'))]);
+    await writeFile(gate, 'go', { mode: 0o600 });
+    const results = await Promise.all([
+      waitForJsonFile<{ ok: boolean; childId?: string; code?: string }>(join(home, 'result-ob_race_a.json')),
+      waitForJsonFile<{ ok: boolean; childId?: string; code?: string }>(join(home, 'result-ob_race_b.json')),
+    ]);
+    const winners = results.filter((entry) => entry.ok);
+    expect(winners).toHaveLength(1);
+    expect(results.filter((entry) => !entry.ok)).toHaveLength(1);
+    const active = await outbox.list();
+    expect(active.map((item) => item.id)).toEqual([winners[0]!.childId]);
+    expect(await outbox.get('ob_parent')).toBeNull();
+    expect(await outbox.getDead('ob_parent')).toBeNull();
+    const replaced = JSON.parse(await readFile(join(home, 'outbox', 'replaced', 'ob_parent.json'), 'utf-8'));
+    expect(replaced).toMatchObject({ state: 'replaced', replacedBy: winners[0]!.childId });
+    await killChild(childA);
+    await killChild(childB);
   }, CHILD_TEST_TIMEOUT_MS);
 });

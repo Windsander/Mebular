@@ -361,6 +361,8 @@ function outboxMetadata(item, { dead = false, replaced = false } = {}) {
     state: replaced ? 'replaced' : (typeof item.state === 'string' ? item.state : dead ? 'dead' : 'active'),
     ...(Array.isArray(item.failures) ? { failureCount: item.failures.length } : {}),
     ...(typeof item.failureStage === 'string' ? { failureStage: item.failureStage } : {}),
+    ...(typeof item.meta?.lineageNormalizationError === 'string'
+      ? { lineageNormalizationError: item.meta.lineageNormalizationError } : {}),
     ...(dead && typeof item.deadAt === 'number' ? { deadAt: item.deadAt } : {}),
     ...(dead && typeof item.error === 'string' ? { reason: item.error } : {}),
     ...(failure ? { lastFailure: failure } : {}),
@@ -500,6 +502,7 @@ function aggregate(items, dead, now, replaced = []) {
       dead: 0,
       replaced: 0,
       ambiguous: false,
+      normalizationError: null,
     };
     row.generation = Math.max(row.generation, generationOf(item));
     row.splitDepth = Math.max(row.splitDepth, splitDepthOf(item));
@@ -507,6 +510,9 @@ function aggregate(items, dead, now, replaced = []) {
     if (isDead) row.dead += 1;
     if (isReplaced) row.replaced += 1;
     if (ambiguityOf(item)) row.ambiguous = true;
+    if (typeof item.meta?.lineageNormalizationError === 'string') {
+      row.normalizationError ??= item.meta.lineageNormalizationError;
+    }
     lineages.set(root, row);
   };
   for (const item of items) applyLineage(item, { active: true });
@@ -547,6 +553,7 @@ function aggregate(items, dead, now, replaced = []) {
 }
 
 export async function inspectMemoryRuntimeOutbox(dataDir, { now = Date.now(), includeItems = false } = {}) {
+  await normalizeLegacyOutboxForCli(dataDir, now);
   const active = await readOutboxDir(join(dataDir, 'outbox'));
   const dead = await readOutboxDir(join(dataDir, 'outbox', 'dead'));
   const replaced = await readOutboxDir(join(dataDir, 'outbox', OUTBOX_REPLACED_DIR));
@@ -683,6 +690,13 @@ async function readLineageClosure(dataDir, id) {
 /** possibleCommit 粘滞闩：purge/requeue/reset-lineage/body-change 一律拒绝。 */
 async function assertNoAmbiguousLineage(dataDir, id, action) {
   const items = await readLineageClosure(dataDir, id);
+  const unresolved = items.find((item) => typeof item.meta?.lineageNormalizationError === 'string');
+  if (unresolved) {
+    throw diagnosticError(
+      'lineage_normalization_blocked',
+      `outbox lineage 无法安全归一化（${action} 拒绝）：${unresolved.meta.lineageNormalizationError}`,
+    );
+  }
   const latched = items.find((item) => ambiguityOf(item));
   if (latched) {
     throw diagnosticError(
@@ -890,6 +904,7 @@ export async function resetLineageMemoryRuntimeOutboxItem(dataDir, id, {
   if (yes !== true) {
     throw diagnosticError('usage', 'reset-lineage 需要显式 --yes');
   }
+  await normalizeLegacyOutboxForCli(dataDir, now);
   await assertNoAmbiguousLineage(dataDir, id, 'reset-lineage');
   await assertOutboxMutable(dataDir, id, { now, pidAlive });
   const activePath = join(dataDir, 'outbox', `${id}.json`);
@@ -987,6 +1002,27 @@ export async function resolveAmbiguousMemoryRuntimeOutboxItem(dataDir, id, {
 
 function sha256Hex(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+async function normalizeLegacyOutboxForCli(dataDir, now) {
+  const outboxRoot = join(dataDir, 'outbox');
+  try {
+    await stat(outboxRoot);
+  } catch {
+    return;
+  }
+  try {
+    const BoundedOutbox = await loadBoundedOutboxForCli();
+    const outbox = new BoundedOutbox({
+      root: outboxRoot,
+      deadRoot: join(outboxRoot, 'dead'),
+      now: () => now,
+    });
+    await outbox.init();
+    await outbox.normalizeLineages({ now });
+  } catch {
+    // 无 dist 的只读诊断路径保持兼容；legacy 归一化由启动/CLI rotate 路径完成。
+  }
 }
 
 async function loadBoundedOutboxForCli() {

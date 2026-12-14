@@ -1013,6 +1013,9 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             await settlement.ingest.reconcileReplayFinalizations().catch(() => 0);
             await server.setMode('immersive');
             server.setState(nextDegraded ? 'degraded' : 'ready');
+            // stop 超时后仍可能在 draining（in-flight replay 未结束）；先等 heartbeat
+            // 清理完成，避免 start() 被 draining 状态忽略而丢失 resume。
+            if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
             settlement.replayer.start();
             void diagnostics.append('info', 'runtime_resume', {
               reason: 'capability_recovered',

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 
 // These replay scenarios create real outbox/capability stores and run several
 // settle passes; the default 5s Jest timeout is too tight under CI load.
@@ -258,7 +258,7 @@ describe('record replay permanent-mixed settlement', () => {
     const child = await harness.local.outbox.get(childIdentity.id);
     expect(child).toMatchObject({
       requestId: childIdentity.requestId,
-      createdAt: item.createdAt,
+      createdAt: item.createdAt + 1,
       expiresAt: item.expiresAt,
       body: { requestId: childIdentity.requestId, items: [{ clientItemId: bodyItems[1].clientItemId }] },
       meta: {
@@ -729,15 +729,26 @@ describe('P1 review: strict initial settle and terminal replay failures', () => 
     const harness = await setup();
     const { queued, item, bodyItems } = await queueBatch(harness, ['dead child permanent', 'dead child retry'], 'req_retry_child_dead');
     const childIdentity = expectedChild(item, [bodyItems[1]]);
-    await harness.local.outbox.enqueue({
+    await writeFile(join(harness.local.outbox.deadRoot, `${childIdentity.id}.json`), JSON.stringify({
       ...childIdentity,
+      version: 1,
       endpoint: item.endpoint,
+      method: item.method,
       body: { ...(item.body as any), requestId: childIdentity.requestId, items: [bodyItems[1]] },
-      createdAt: item.createdAt,
+      createdAt: item.createdAt + 1,
       expiresAt: item.expiresAt,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      lineageRootId: item.lineageRootId ?? item.id,
+      generation: item.generation ?? 0,
+      splitDepth: (item.splitDepth ?? 0) + 1,
+      parentId: item.id,
+      state: 'dead',
+      error: 'retention_expired',
+      deadAt: harness.now(),
       meta: { ...item.meta, replacementOf: item.id },
-    });
-    expect(await harness.local.outbox.deadLetter(childIdentity.id, 'retention_expired')).toBe(true);
+    }), { mode: 0o600 });
     const post = mockRecordResponses(harness, new Map([[item.requestId, {
       results: [failure(bodyItems[0], 'validation_failed', false), failure(bodyItems[1], 'timeout', true)],
       created: 0, failed: 2, partial: true,

@@ -388,6 +388,50 @@ describe('C1 outbox rotation：reader barrier / six-stage crash matrix', () => {
     expect(await executableIds(harness.outbox)).toEqual(['ob_child']);
   });
 
+  it('stale lock reclaim guard：live guard 阻止抢锁；stale guard 随 stale lock 安全回收', async () => {
+    const harness = await setup();
+    await enqueueParent(harness);
+    await arm(harness);
+    const now = harness.clock();
+    await writeFile(join(harness.home, 'outbox', 'rotation.lock'), JSON.stringify({
+      version: 1,
+      owner: 'stale-owner',
+      pid: 2_147_483_647,
+      processStartTime: now - 60_000,
+      acquiredAt: now - 60_000,
+      leaseUntil: now - 30_000,
+      heartbeatAt: now - 60_000,
+      kind: 'mutation',
+    }), { mode: 0o600 });
+    await writeFile(join(harness.home, 'outbox', 'rotation.reclaim'), JSON.stringify({
+      version: 1,
+      owner: 'live-guard',
+      pid: process.pid,
+      processStartTime: currentProcessStartTime(),
+      acquiredAt: now,
+      leaseUntil: now + 5_000,
+      heartbeatAt: now,
+    }), { mode: 0o600 });
+
+    await expect(harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', now)))
+      .rejects.toMatchObject({ code: 'rotation_lock_held' });
+    expect(await executableIds(harness.outbox)).toEqual(['ob_parent']);
+
+    // live guard 进程已死/复用后：stale guard 与 stale lock 一起被安全回收，只产生一个 owner。
+    await writeFile(join(harness.home, 'outbox', 'rotation.reclaim'), JSON.stringify({
+      version: 1,
+      owner: 'stale-guard',
+      pid: 2_147_483_647,
+      processStartTime: 1,
+      acquiredAt: now - 60_000,
+      leaseUntil: now - 50_000,
+      heartbeatAt: now - 60_000,
+    }), { mode: 0o600 });
+    const rotated = await harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', now));
+    expect(rotated.child.id).toBe('ob_child');
+    await expect(readFile(join(harness.home, 'outbox', 'rotation.reclaim'), 'utf-8')).rejects.toThrow();
+  });
+
   it('generation 边界：parent 4 -> child 5 允许；parent 5 -> child 6 拒绝并 dead-letter generation 6', async () => {
     const harness = await setup();
     await enqueueParent(harness);
@@ -743,13 +787,44 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
       readOnly: false,
     };
     await writeFile(readerPath, JSON.stringify(reader), { mode: 0o600 });
+    await writeStartLock(harness.home, process.pid, now);
     await expect(harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', now)))
       .rejects.toMatchObject({ code: 'rotation_readers_running' });
     expect(await executableIds(harness.outbox)).toEqual(['ob_parent']);
 
+    // readOnly C1 reader 不执行 outbox；其 start.lock 归属它时可安全放行。
     await writeFile(readerPath, JSON.stringify({ ...reader, readOnly: true }), { mode: 0o600 });
     const rotated = await harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', now));
     expect(rotated.child.id).toBe('ob_child');
+    expect((await readJson(join(harness.home, 'outbox', 'replaced', 'ob_parent.json')))
+      .replacedBy).toBe('ob_child');
+  });
+
+  it('readOnly C1 reader + 其 start.lock：自动 quiesce 直接 arm，随后 rotation 成功', async () => {
+    const harness = await setup({ readerFloor: 'C1' });
+    await enqueueParent(harness);
+    const now = harness.clock();
+    await writeFile(join(harness.home, 'outbox', 'readers', 'reader_readonly.json'), JSON.stringify({
+      version: 'C1',
+      instanceId: 'reader_readonly',
+      pid: process.pid,
+      processStartTime: currentProcessStartTime(),
+      startedAt: now,
+      heartbeatAt: now,
+      leaseUntil: now + 60_000,
+      readOnly: true,
+    }), { mode: 0o600 });
+    await writeStartLock(harness.home, process.pid, now);
+
+    const armed = await harness.outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 });
+    expect(armed).toMatchObject({ status: 'armed', reused: false });
+    const rotated = await harness.outbox.rotateLineage(rotationInput(
+      'ob_parent',
+      'ob_child',
+      harness.clock(),
+    ));
+    expect(rotated.child.id).toBe('ob_child');
+    expect(await executableIds(harness.outbox)).toEqual(['ob_child']);
   });
 
   it('arm 后新出现 pre-C1 reader 心跳：仍拒绝 rotation', async () => {
@@ -933,6 +1008,37 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
       .toMatchObject({ readersStopped: true });
   });
 
+  it('自动 quiesce：非 readOnly C1 reader + 其 start.lock 阻止 arm', async () => {
+    const harness = await setup({ readerFloor: 'C1' });
+    await enqueueParent(harness);
+    const now = harness.clock();
+    const readerPath = join(harness.home, 'outbox', 'readers', 'reader_active_lock.json');
+    await writeFile(readerPath, JSON.stringify({
+      version: 'C1',
+      instanceId: 'reader_active_lock',
+      pid: process.pid,
+      processStartTime: currentProcessStartTime(),
+      startedAt: now,
+      heartbeatAt: now,
+      leaseUntil: now + 60_000,
+      readOnly: false,
+    }), { mode: 0o600 });
+    await writeStartLock(harness.home, process.pid, now);
+
+    const blocked = await harness.outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 });
+    expect(blocked).toMatchObject({
+      status: 'blocked',
+      code: 'rotation_readers_running',
+      retryable: true,
+    });
+    await expect(readFile(join(harness.home, 'outbox', 'rotation.armed'), 'utf-8')).rejects.toThrow();
+
+    await rm(readerPath, { force: true });
+    await rm(join(harness.home, 'start.lock'), { force: true });
+    expect(await harness.outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 }))
+      .toMatchObject({ status: 'armed', reused: false });
+  });
+
   it('自动 quiesce：C1 reader 仍存活时等待超时 blocked；rotation.lock 也不会被绕过', async () => {
     const harness = await setup({ readerFloor: 'C1' });
     await enqueueParent(harness);
@@ -1028,5 +1134,315 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
     const result = await harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', harness.clock()));
     expect(result.child.id).toBe('ob_child');
     expect(await executableIds(harness.outbox)).toEqual(['ob_child']);
+  });
+});
+
+describe('C1.1 lineage normalization / rollback compatibility / reuse tuple', () => {
+  async function writeLegacyItem(
+    harness: RotationHarness,
+    dir: 'active' | 'dead' | 'replaced',
+    item: Record<string, unknown>,
+  ): Promise<void> {
+    const root = dir === 'active'
+      ? harness.outbox.root
+      : dir === 'dead' ? harness.outbox.deadRoot : harness.outbox.replacedRoot;
+    await writeFile(join(root, `${String(item.id)}.json`), JSON.stringify(item), { mode: 0o600 });
+  }
+
+  function legacyBase(
+    harness: RotationHarness,
+    id: string,
+    overrides: Record<string, unknown>,
+  ): Record<string, unknown> {
+    return {
+      version: 1,
+      id,
+      requestId: `req_${id}`,
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: harness.clock() - 10_000,
+      expiresAt: harness.clock() + 600_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      ...overrides,
+    };
+  }
+
+  async function writeLegacyAutoChain(
+    harness: RotationHarness,
+    rootId: string,
+    steps: number,
+  ): Promise<string> {
+    let parentId: string | null = null;
+    let lastId = rootId;
+    for (let depth = 0; depth <= steps; depth += 1) {
+      const id = depth === 0 ? rootId : `${rootId}_${depth}`;
+      const state = depth === steps ? 'active' : (depth === 0 ? 'dead' : 'dead');
+      const dir = depth === steps ? 'active' : 'dead';
+      await writeLegacyItem(harness, dir, legacyBase(harness, id, {
+        body: { kind: 'context_checkpoint', expectedRevision: depth + 1 },
+        lineageRootId: rootId,
+        // 旧 58cb9910 自动拆批错误递增 generation；splitDepth 缺省。
+        generation: depth,
+        parentId,
+        state,
+        ...(parentId ? { meta: { replacementOf: parentId } } : {}),
+      }));
+      parentId = id;
+      lastId = id;
+    }
+    return lastId;
+  }
+
+  it('旧 5 次自动拆批 normalize 后 generation=0/splitDepth=5；首次手动 rotation 得 generation=1 不 dead', async () => {
+    const harness = await setup();
+    const leafId = await writeLegacyAutoChain(harness, 'ob_legacy_root', 5);
+    const report = await harness.outbox.normalizeLineages({ now: harness.clock() });
+    expect(report.blocked).toBe(0);
+    expect(report.normalized).toBeGreaterThan(0);
+
+    expect(await harness.outbox.get(leafId)).toMatchObject({
+      generation: 0,
+      splitDepth: 5,
+      lineageRootId: 'ob_legacy_root',
+      parentId: 'ob_legacy_root_4',
+    });
+    expect(await harness.outbox.getDead('ob_legacy_root')).toMatchObject({
+      generation: 0,
+      splitDepth: 0,
+    });
+    expect(await harness.outbox.getDead('ob_legacy_root_4')).toMatchObject({
+      generation: 0,
+      splitDepth: 4,
+    });
+
+    // 幂等：再次 normalize 不产生字段变化/写入。
+    const second = await harness.outbox.normalizeLineages({ now: harness.clock() });
+    expect(second).toMatchObject({ normalized: 0, blocked: 0, errors: [] });
+
+    await arm(harness);
+    const rotated = await harness.outbox.rotateLineage(rotationInput(
+      leafId,
+      'ob_legacy_manual_child',
+      harness.clock(),
+      { kind: 'context_checkpoint', expectedRevision: 9 },
+    ));
+    expect(rotated.child).toMatchObject({
+      id: 'ob_legacy_manual_child',
+      generation: 1,
+      splitDepth: 5,
+      parentId: leafId,
+      state: 'active',
+    });
+    expect(await harness.outbox.getDead(leafId)).toBeNull();
+  });
+
+  it('旧 6 次自动拆批 normalize 后 generation=0/splitDepth=6', async () => {
+    const harness = await setup();
+    const leafId = await writeLegacyAutoChain(harness, 'ob_legacy6_root', 6);
+    const report = await harness.outbox.normalizeLineages({ now: harness.clock() });
+    expect(report.blocked).toBe(0);
+    expect(await harness.outbox.get(leafId)).toMatchObject({
+      generation: 0,
+      splitDepth: 6,
+      parentId: 'ob_legacy6_root_5',
+    });
+  });
+
+  it('mixed 自动拆批/手动 rotation 链按真实 edge 重算 generation/splitDepth', async () => {
+    const harness = await setup();
+    const now = harness.clock();
+    await writeLegacyItem(harness, 'dead', legacyBase(harness, 'ob_mix_root', {
+      lineageRootId: 'ob_mix_root', generation: 0, parentId: null, state: 'dead',
+    }));
+    await writeLegacyItem(harness, 'replaced', legacyBase(harness, 'ob_mix_auto1', {
+      lineageRootId: 'ob_mix_root', generation: 1, parentId: 'ob_mix_root',
+      meta: { replacementOf: 'ob_mix_root' }, state: 'replaced', replacedBy: 'ob_mix_rot',
+    }));
+    await writeLegacyItem(harness, 'dead', legacyBase(harness, 'ob_mix_rot', {
+      lineageRootId: 'ob_mix_root', generation: 2, parentId: 'ob_mix_auto1', state: 'dead',
+    }));
+    await writeLegacyItem(harness, 'active', legacyBase(harness, 'ob_mix_auto2', {
+      lineageRootId: 'ob_mix_root', generation: 3, parentId: 'ob_mix_rot',
+      meta: { replacementOf: 'ob_mix_rot' }, state: 'active', createdAt: now + 1,
+    }));
+
+    const report = await harness.outbox.normalizeLineages({ now });
+    expect(report.blocked).toBe(0);
+    expect(await harness.outbox.get('ob_mix_auto2')).toMatchObject({
+      generation: 1,
+      splitDepth: 2,
+    });
+    const replaced = await readJson(join(harness.outbox.replacedRoot, 'ob_mix_auto1.json'));
+    expect(replaced).toMatchObject({ generation: 0, splitDepth: 1 });
+  });
+
+  it('无法判定 edge 类型时 fail closed：写 marker 并阻止 rotation', async () => {
+    const harness = await setup();
+    await writeLegacyItem(harness, 'active', legacyBase(harness, 'ob_bad_root', {
+      lineageRootId: 'ob_bad_root', generation: 0, parentId: null, state: 'active',
+    }));
+    await writeLegacyItem(harness, 'active', legacyBase(harness, 'ob_bad_child', {
+      lineageRootId: 'ob_bad_root', generation: 1, parentId: 'ob_bad_root', state: 'active',
+    }));
+    const report = await harness.outbox.normalizeLineages({ now: harness.clock() });
+    expect(report.blocked).toBe(1);
+    expect(report.errors[0]).toMatchObject({ lineageRootId: 'ob_bad_root' });
+    expect((await harness.outbox.get('ob_bad_root'))?.meta?.lineageNormalizationError)
+      .toEqual(expect.any(String));
+    await arm(harness);
+    await expect(harness.outbox.rotateLineage(rotationInput(
+      'ob_bad_child',
+      'ob_bad_next',
+      harness.clock(),
+    ))).rejects.toMatchObject({ code: 'lineage_normalization_blocked' });
+    expect(await harness.outbox.get('ob_bad_child')).not.toBeNull();
+  });
+
+  it('自动 child.createdAt 严格大于 parent，expiresAt 保持原基准；旧 comparator 仍保留 child', async () => {
+    const harness = await setup();
+    const createdAt = harness.clock() - 1_000;
+    const expiresAt = harness.clock() + 100_000;
+    await harness.outbox.enqueue({
+      id: 'ob_created_root',
+      requestId: 'req_created_root',
+      endpoint: '/internal-object',
+      createdAt,
+      expiresAt,
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+    });
+    let parentId = 'ob_created_root';
+    let previousCreatedAt = createdAt;
+    for (let depth = 1; depth <= 3; depth += 1) {
+      const parent = await harness.outbox.get(parentId);
+      const childId = `ob_created_${depth}`;
+      const result = await harness.outbox.replaceWithRetryChild(parentId, {
+        id: childId,
+        requestId: `req_created_${depth}`,
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: depth + 1 },
+        expiresAt,
+      }, {
+        error: 'validation_failed',
+        failure: {
+          code: 'validation_failed',
+          message: 'permanent',
+          at: harness.clock(),
+          retryable: false,
+          disposition: 'permanent',
+          stage: 'settle',
+        },
+      });
+      expect(result.child?.createdAt).toBeGreaterThan(previousCreatedAt);
+      expect(result.child?.createdAt).toBeGreaterThan(parent!.createdAt);
+      expect(result.child?.expiresAt).toBe(expiresAt);
+      // 模拟回滚 58cb9910 的 comparator：同 generation 时按 createdAt 保留较新项。
+      const oldWinner = [parent!, result.child!].sort((a, b) => (
+        (b.generation ?? 0) - (a.generation ?? 0)
+        || b.createdAt - a.createdAt
+        || a.id.localeCompare(b.id)
+      ))[0]!;
+      expect(oldWinner.id).toBe(childId);
+      previousCreatedAt = result.child!.createdAt;
+      parentId = childId;
+    }
+  });
+
+  it('replaceWithRetryChild reuse 校验完整 lineage tuple；旧 generation child 先 normalize 后复用', async () => {
+    const harness = await setup();
+    const createdAt = harness.clock() - 100;
+    const expiresAt = harness.clock() + 60_000;
+    await harness.outbox.enqueue({
+      id: 'ob_tuple_parent',
+      requestId: 'req_tuple_parent',
+      endpoint: '/internal-object',
+      createdAt,
+      expiresAt,
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+    });
+    // 先完成基线 normalize，使后续错误 child 直接走 tuple 比较而不是重复触发迁移。
+    await harness.outbox.normalizeLineages({ now: harness.clock() });
+    const failure = {
+      code: 'validation_failed',
+      message: 'permanent',
+      at: harness.clock(),
+      retryable: false,
+      disposition: 'permanent' as const,
+      stage: 'settle',
+    };
+    const inputBase = {
+      requestId: 'req_tuple_child',
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 2 },
+      expiresAt,
+    };
+    const expectedChild = {
+      ...legacyBase(harness, 'ob_tuple_child', {
+        requestId: 'req_tuple_child',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 2 },
+        createdAt: createdAt + 1,
+        expiresAt,
+        lineageRootId: 'ob_tuple_parent',
+        generation: 0,
+        splitDepth: 1,
+        parentId: 'ob_tuple_parent',
+        state: 'active',
+        meta: { replacementOf: 'ob_tuple_parent' },
+      }),
+    };
+    for (const mutation of [
+      { lineageRootId: 'ob_wrong_root' },
+      { parentId: 'ob_wrong_parent' },
+      { generation: 4 },
+      { splitDepth: 9 },
+    ]) {
+      await writeFile(join(harness.outbox.root, 'ob_tuple_child.json'), JSON.stringify({
+        ...expectedChild,
+        ...mutation,
+      }), { mode: 0o600 });
+      await expect(harness.outbox.replaceWithRetryChild('ob_tuple_parent', {
+        ...inputBase,
+        id: 'ob_tuple_child',
+      }, { error: 'validation_failed', failure }))
+        .rejects.toMatchObject({ code: 'outbox_conflict' });
+      expect(await harness.outbox.get('ob_tuple_parent')).not.toBeNull();
+      expect(await harness.outbox.getDead('ob_tuple_parent')).toBeNull();
+    }
+
+    // 旧 58cb9910 crash child：generation=1 且无 splitDepth；normalize 后应正确复用。
+    await writeFile(join(harness.outbox.root, 'ob_tuple_child.json'), JSON.stringify({
+      ...expectedChild,
+      generation: 1,
+      splitDepth: undefined,
+    }), { mode: 0o600 });
+    // 显式触发旧数据 normalize，再进入 reuse 比较。
+    await harness.outbox.normalizeLineages({ now: harness.clock() });
+    const reused = await harness.outbox.replaceWithRetryChild('ob_tuple_parent', {
+      ...inputBase,
+      id: 'ob_tuple_child',
+    }, { error: 'validation_failed', failure });
+    expect(reused).toMatchObject({ outcome: 'dead', duplicate: true, child: { id: 'ob_tuple_child' } });
+    expect(await harness.outbox.get('ob_tuple_child')).toMatchObject({
+      generation: 0,
+      splitDepth: 1,
+      parentId: 'ob_tuple_parent',
+    });
+    expect(await harness.outbox.get('ob_tuple_parent')).toBeNull();
+  });
+
+  it('rotation 幂等 replaced.replacedBy 路径校验 tuple：篡改 child 时拒绝返回', async () => {
+    const harness = await setup();
+    await enqueueParent(harness);
+    await arm(harness);
+    const rotated = await harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', harness.clock()));
+    expect(rotated.child.id).toBe('ob_child');
+    const childPath = join(harness.outbox.root, 'ob_child.json');
+    const child = await readJson(childPath);
+    await writeFile(childPath, JSON.stringify({ ...child, parentId: 'ob_wrong_parent' }), { mode: 0o600 });
+    await expect(harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', harness.clock())))
+      .rejects.toMatchObject({ code: 'rotation_conflict' });
   });
 });

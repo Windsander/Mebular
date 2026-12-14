@@ -242,9 +242,11 @@ export class OutboxReplayer {
   private readerTimer: ReturnType<typeof setInterval> | null = null;
   private readerRegistered = false;
   private readerRegistration: Promise<void> | null = null;
-  private readerLifecycle: 'active' | 'stopping' | 'stopped' = 'active';
+  private readerLifecycle: 'active' | 'stopping' | 'draining' | 'stopped' = 'active';
   private readonly readerOps = new Set<Promise<unknown>>();
+  private readonly replayOps = new Set<Promise<unknown>>();
   private inFlight: Promise<OutboxReplaySummary> | null = null;
+  private drainCleanup: Promise<void> | null = null;
 
   constructor(options: OutboxReplayerOptions) {
     this.outbox = options.outbox;
@@ -258,10 +260,16 @@ export class OutboxReplayer {
     this.lifecycle = options.lifecycle ?? null;
   }
 
+  /** true=stop 已返回但 in-flight replay 尚未结束，heartbeat 会保留到 replay settle。 */
+  get draining(): boolean {
+    return this.readerLifecycle === 'draining';
+  }
+
   start(): void {
     if (this.timer !== null) return;
-    // stop() 进行中时 start() 不得抢占/留下定时器；等 stop 完成后再显式 start 恢复。
-    if (this.readerLifecycle === 'stopping') return;
+    // stopping/draining 期间 start() 不得抢占注册或启动第二次 replay；
+    // 需要等 stop/drain 完成后再显式 start（sidecar resume 会先 waitForDrain）。
+    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return;
     // stop() 完成后可被后续 start() 重新激活（sidecar drain -> resume）。
     this.readerLifecycle = 'active';
     void this.ensureReaderRegistered().catch(() => undefined);
@@ -277,9 +285,15 @@ export class OutboxReplayer {
     this.timer.unref?.();
   }
 
-  /** 停止定时器；可选在退出前尝试一次有界 flush。stop 后不得再注册 heartbeat。 */
+  /**
+   * 停止定时器；可选在退出前尝试一次有界 flush。
+   * 只要还有 in-flight replay，heartbeat 就必须保留；stop 返回时进入 draining，
+   * replay settle 后才异步删除 heartbeat。draining 期间不注册新 reader/不启动第二次 replay。
+   */
   async stop({ flushMs = 2000 }: { flushMs?: number } = {}): Promise<void> {
-    if (this.readerLifecycle === 'stopped') return;
+    if (this.readerLifecycle === 'stopped' || this.readerLifecycle === 'draining') return;
+    // 并发 stop 让第一次调用收口，避免重复 flush/清理。
+    if (this.readerLifecycle === 'stopping') return;
     // 同步进入 stopping：这一窗口内外部 replayOnce() 只能 no-op，不能晚注册复活 reader。
     this.readerLifecycle = 'stopping';
     if (this.timer !== null) {
@@ -290,22 +304,101 @@ export class OutboxReplayer {
       clearInterval(this.readerTimer);
       this.readerTimer = null;
     }
+
+    // 所有 register/heartbeat/replay 共享同一个绝对时间预算；超时后 stop 不能被挂起。
+    const deadline = Date.now() + Math.max(0, Math.floor(flushMs));
     if (flushMs > 0) {
-      const flush = this.startReplay({ allowDuringStop: true });
-      await Promise.race([
-        flush,
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, flushMs);
-          timer.unref?.();
-        }),
-      ]);
+      try {
+        const flush = this.startReplay({ allowDuringStop: true });
+        // replay 自身失败不能跳过统一收口。
+        await this.waitForPromises([flush], deadline);
+      } catch {
+        // replay 同步失败也继续走收口/保留 heartbeat 决策。
+      }
     }
-    // 等待所有在途注册/心跳（包括 stop 前已触发的 heartbeatReader）落盘，再删除心跳。
-    await this.drainReaderOps();
+
+    // 关键不变量：任一 reader/replay op 未 settle 时不能 unregisterReader，
+    // 否则 quiesce 会把 live replay 误判为 reader 已停止并提前 arm。
+    if (!await this.waitForPending(deadline)) {
+      this.beginDrainCleanup();
+      return;
+    }
+    await this.finishStopCleanup();
+  }
+
+  private pendingStopWork(): Promise<unknown>[] {
+    return [...this.readerOps, ...this.replayOps];
+  }
+
+  private async waitForPromises(promises: readonly Promise<unknown>[], deadline: number): Promise<boolean> {
+    if (promises.length === 0) return true;
+    if (!Number.isFinite(deadline)) {
+      await Promise.allSettled(promises);
+      return true;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), remaining);
+      timer.unref?.();
+    });
+    const settled = await Promise.race([
+      Promise.allSettled(promises).then(() => true as const),
+      timeout,
+    ]);
+    if (timer !== null) clearTimeout(timer);
+    return settled;
+  }
+
+  private async waitForPending(deadline: number): Promise<boolean> {
+    for (;;) {
+      const pending = this.pendingStopWork();
+      if (pending.length === 0) return true;
+      if (!await this.waitForPromises(pending, deadline)) return false;
+      // 让已 settle 的 op 的 finally 清理 inFlight/readerOps，再快照一次。
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  private beginDrainCleanup(): void {
+    this.readerLifecycle = 'draining';
+    const cleanup = (async () => {
+      try {
+        // draining 不设截止：op 完成后立即清理；若进程退出，heartbeat 由 dead PID 回收。
+        await this.waitForPending(Number.POSITIVE_INFINITY);
+      } finally {
+        await this.finishStopCleanup();
+      }
+    })();
+    this.drainCleanup = cleanup;
+    void cleanup
+      .catch(() => {
+        // 清理异常不能把状态留在 draining；heartbeat 文件即使残留也会按 PID 回收。
+        this.readerLifecycle = 'stopped';
+      })
+      .finally(() => {
+        if (this.drainCleanup === cleanup) this.drainCleanup = null;
+      });
+  }
+
+  private async finishStopCleanup(): Promise<void> {
+    if (this.pendingStopWork().length > 0) {
+      // 防御：仍有 op 在途时保持 draining，绝不提前删 heartbeat。
+      if (this.readerLifecycle !== 'draining') this.beginDrainCleanup();
+      return;
+    }
     await this.outbox.unregisterReader(this.readerInstanceId).catch(() => undefined);
     this.readerRegistered = false;
     this.readerRegistration = null;
     this.readerLifecycle = 'stopped';
+  }
+
+  /** 等待 stop() 返回后的 draining 清理完成；非 draining 时立即返回。 */
+  async waitForDrain(): Promise<void> {
+    while (this.drainCleanup) {
+      await this.drainCleanup.catch(() => undefined);
+    }
   }
 
   private trackReaderOp<T>(operation: Promise<T>): Promise<T> {
@@ -314,12 +407,6 @@ export class OutboxReplayer {
     });
     this.readerOps.add(tracked);
     return tracked;
-  }
-
-  private async drainReaderOps(): Promise<void> {
-    while (this.readerOps.size > 0) {
-      await Promise.allSettled([...this.readerOps]);
-    }
   }
 
   private async ensureReaderRegistered({ allowDuringStop = false }: { allowDuringStop?: boolean } = {}): Promise<void> {
@@ -357,8 +444,10 @@ export class OutboxReplayer {
     if (this.inFlight) return this.inFlight;
     const run = this.replayUnlocked({ allowDuringStop }).finally(() => {
       if (this.inFlight === run) this.inFlight = null;
+      this.replayOps.delete(run);
     });
     this.inFlight = run;
+    this.replayOps.add(run);
     return run;
   }
 

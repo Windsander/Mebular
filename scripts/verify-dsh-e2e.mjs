@@ -1273,7 +1273,10 @@ async function main() {
     console.log(`\n→ 安装真实 @deepseek-ai/dsh@${dshVersion} 到临时 prefix（一次）`);
     const install = await runCommand('npm install dsh', 'npm', [
       'install', '--prefix', dshInstall,
-      '--no-audit', '--no-fund', '--prefer-offline',
+      // `latest` must be resolved against fresh packument data. --prefer-offline
+      // reused a stale cached packument in CI and failed with ETARGET for a
+      // version the registry does publish.
+      '--no-audit', '--no-fund', '--prefer-online',
       `@deepseek-ai/dsh@${dshVersion}`,
     ], { timeoutMs: 900000 });
     const installOk = check(

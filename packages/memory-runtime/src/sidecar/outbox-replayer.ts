@@ -270,6 +270,7 @@ export class OutboxReplayer {
 
   start(): void {
     if (this.timer !== null) return;
+    if (this.outbox.recoveryBlocked) return;
     // stopping/draining 期间 start() 不得抢占注册或启动第二次 replay；
     // 需要等 stop/drain 完成后再显式 start（sidecar resume 会先 waitForDrain）。
     if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return;
@@ -461,6 +462,7 @@ export class OutboxReplayer {
   }
 
   private async ensureReaderRegistered({ allowDuringStop = false }: { allowDuringStop?: boolean } = {}): Promise<void> {
+    if (this.outbox.recoveryBlocked) return;
     if (this.readerRegistered) return;
     if (!allowDuringStop && this.readerLifecycle !== 'active') return;
     if (!this.readerRegistration) {
@@ -486,12 +488,15 @@ export class OutboxReplayer {
   }
 
   replayOnce(): Promise<OutboxReplaySummary> {
+    // recoveryBlocked 期间 fail-closed：不注册 reader、不取 lease、不 POST、不写 outbox。
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
     // stop() 已开始/完成：不再注册 reader，也不在没有 heartbeat 保护时执行 outbox。
     if (this.readerLifecycle !== 'active') return this.skippedSummary();
     return this.startReplay({ allowDuringStop: false });
   }
 
   private startReplay({ allowDuringStop }: { allowDuringStop: boolean }): Promise<OutboxReplaySummary> {
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
     if (this.inFlight) return this.inFlight;
     const run = this.replayUnlocked({ allowDuringStop }).finally(() => {
       if (this.inFlight === run) this.inFlight = null;
@@ -503,12 +508,14 @@ export class OutboxReplayer {
   }
 
   private async replayUnlocked({ allowDuringStop }: { allowDuringStop: boolean }): Promise<OutboxReplaySummary> {
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
     const errors: ReplayErrorView[] = [];
     let settled = 0;
     let retried = 0;
     let dead = 0;
 
     await this.ensureReaderRegistered({ allowDuringStop });
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
     // 每次 replay 前刷新 heartbeat：arm 过期后 readOnly 身份必须立即失效并回到 active，
     // 不能凭旧 arm 绑定的 readOnly heartbeat 继续 POST。
     await this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() }).catch(() => undefined);

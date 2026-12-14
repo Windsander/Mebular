@@ -1551,15 +1551,41 @@ describe('memory-runtime sidecar process', () => {
     await expect(stat(join(home, 'memory-runtime.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   }, 20000);
 
-  it('arm/readOnly 窗口 CLI rotation 持 mutation lock：sidecar 启动为 readOnly+degraded，解锁后 heartbeat 重试恢复', async () => {
+  it('arm+mutation lock 启动 recoveryBlocked：移除 arm+lock 后 heartbeat retry 前 replay 0 lease/0 POST/0 写入，恢复后 ready', async () => {
     const home = await temp();
     const dataDir = join(home, 'memory-runtime');
     const outboxDir = join(dataDir, 'outbox');
-    await mkdir(outboxDir, { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
     await writeFile(join(dataDir, 'capability-token'), JSON.stringify({
       version: 1, token: 'ro-start-token', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
     }), { mode: 0o600 });
     const now = Date.now();
+    const activeItem = {
+      version: 1,
+      id: 'ob_gate_dup',
+      requestId: 'req_gate_dup',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      state: 'active',
+      lineageRootId: 'ob_gate_dup',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+    };
+    await writeFile(join(outboxDir, 'ob_gate_dup.json'), JSON.stringify(activeItem), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'dead', 'ob_gate_dup.json'), JSON.stringify({
+      ...activeItem,
+      state: 'dead',
+      attempts: 1,
+      error: 'validation_failed',
+      deadAt: now - 500,
+    }), { mode: 0o600 });
     await writeFile(join(outboxDir, 'rotation.armed'), JSON.stringify({
       version: 1,
       id: 'arm_ro_start',
@@ -1582,7 +1608,7 @@ describe('memory-runtime sidecar process', () => {
     const handle = await startSidecar({
       home,
       port: 0,
-      heartbeatMs: 50,
+      heartbeatMs: 3_000,
       hostToken: 'host-token',
       env: {
         MEBULAR_HOME: home,
@@ -1592,20 +1618,56 @@ describe('memory-runtime sidecar process', () => {
     });
     handles.push(handle);
     expect(handle.local.recoveryBlocked).toBe(true);
-    await waitFor(async () => {
-      const readers = await handle.local.outbox.listReaders(Date.now());
-      return readers.some((reader) => reader.readOnly === true && reader.armId === 'arm_ro_start');
-    }, 15000);
+    expect(handle.local.outbox.recoveryBlocked).toBe(true);
     const blockedStatus = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
-    expect((await blockedStatus.json() as any).data).toMatchObject({ degraded: true });
-    expect((await (await fetch(`${handle.url}/status`, { headers: bearer('host-token') })).json() as any).data.warnings)
-      .toContain('outbox_recovery_blocked');
+    const blockedData = (await blockedStatus.json() as any).data;
+    expect(blockedData).toMatchObject({ mode: 'mcp', degraded: true });
+    expect(blockedData.warnings).toContain('outbox_recovery_blocked');
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(rejected.status).toBe(409);
+
+    // 模拟 CLI rotation 成功：先 rm arm 再释放 mutation lock；heartbeat retry 尚未发生。
+    await rm(join(outboxDir, 'rotation.armed'), { force: true });
     await rm(join(outboxDir, 'rotation.lock'), { force: true });
-    await waitFor(async () => handle.local.recoveryBlocked === false, 15000);
+    const activePath = join(outboxDir, 'ob_gate_dup.json');
+    const before = await readFile(activePath, 'utf8');
+    const requestsBefore = capability.state.requests.length;
+    const tick = await handle.settlement.replayer.replayOnce();
+    expect(tick).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(await readFile(activePath, 'utf8')).toBe(before);
+    expect(JSON.parse(before).meta?.lineageNormalizationError).toBeUndefined();
+    expect(await handle.local.outbox.acquireReplayLease('ob_gate_dup', { now: Date.now() }))
+      .toMatchObject({ state: 'blocked' });
+    await expect(handle.local.outbox.enqueue({
+      id: 'ob_gate_new',
+      requestId: 'req_gate_new',
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+    })).rejects.toMatchObject({ code: expect.stringMatching(/recovery_blocked|mode_mismatch/) });
+
+    // heartbeat retry 成功：不启动 replayer 直到 recovery 完成；ready publish 最后；blocked duplicate 有 marker。
+    await waitFor(async () => handle.local.recoveryBlocked === false, 10_000);
     await waitFor(async () => {
-      const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
-      const data = (await status.json() as any).data;
-      return !data.warnings?.includes('outbox_recovery_blocked');
-    }, 15000);
+      try {
+        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10_000);
+    const afterActive = JSON.parse(await readFile(activePath, 'utf8'));
+    expect(afterActive.meta?.lineageNormalizationError).toEqual(expect.any(String));
+    expect(afterActive.replayLeaseOwner).toBeUndefined();
+    const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
+    const data = (await status.json() as any).data;
+    expect(data.warnings).not.toContain('outbox_recovery_blocked');
+    const requestsAfterRecovery = capability.state.requests.length;
+    await handle.settlement.replayer.replayOnce();
+    expect(capability.state.requests.length).toBe(requestsAfterRecovery);
   }, 25000);
  });

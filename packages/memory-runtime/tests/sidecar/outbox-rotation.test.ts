@@ -3562,4 +3562,136 @@ describe('C1.1 final re-review P1：replacement/revival/enqueue/intent/normaliza
       }
     }
   });
+
+  it('P2 listNeedsFinalize 过滤 blocked lineage marker/dead needsFinalize，保留 raw audit 与正常项', async () => {
+    const harness = await setup();
+    const now = harness.clock();
+    const blockedDead = legacyOutboxItem(harness, 'ob_blocked_finalize_dead', {
+      lineageRootId: 'ob_blocked_finalize_dead',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+      state: 'dead',
+      error: 'validation_failed',
+      deadAt: now - 500,
+      meta: {
+        needsFinalize: true,
+        finalizeOutcome: 'dead',
+        lineageNormalizationError: 'blocked edge',
+      },
+    });
+    await writeFile(join(harness.outbox.deadRoot, 'ob_blocked_finalize_dead.json'), JSON.stringify(blockedDead), { mode: 0o600 });
+    const reconcilePath = join(harness.outbox.reconcileRoot, 'ob_blocked_finalize_dead.json');
+    await mkdir(harness.outbox.reconcileRoot, { recursive: true, mode: 0o700 });
+    await writeFile(reconcilePath, JSON.stringify({
+      version: 1,
+      id: 'ob_blocked_finalize_dead',
+      outcome: 'dead',
+      attempts: 1,
+      at: now,
+      item: { ...blockedDead, body: {} },
+    }), { mode: 0o600 });
+    const normalDead = legacyOutboxItem(harness, 'ob_normal_finalize_dead', {
+      lineageRootId: 'ob_normal_finalize_dead',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+      state: 'dead',
+      error: 'validation_failed',
+      deadAt: now - 500,
+      meta: { needsFinalize: true, finalizeOutcome: 'dead' },
+    });
+    await writeFile(join(harness.outbox.deadRoot, 'ob_normal_finalize_dead.json'), JSON.stringify(normalDead), { mode: 0o600 });
+    const pending = await harness.outbox.listNeedsFinalize();
+    expect(pending.map((entry) => entry.item.id)).toEqual(['ob_normal_finalize_dead']);
+    // raw audit 文件未被清理/改写。
+    expect(await readJson(reconcilePath)).toMatchObject({ id: 'ob_blocked_finalize_dead' });
+    expect(await readJson(join(harness.outbox.deadRoot, 'ob_blocked_finalize_dead.json')))
+      .toMatchObject({ meta: { lineageNormalizationError: 'blocked edge' } });
+  });
+
+  it('P2 resolveAmbiguousNotCommitted 遵守 lease/marker guard，不清理 blocked/leased ambiguous 元数据', async () => {
+    const harness = await setup();
+    const now = harness.clock();
+    const ambiguous = { code: 'timeout', at: now - 100, possibleCommit: true };
+    const blockedItem = legacyOutboxItem(harness, 'ob_resolve_blocked', {
+      lineageRootId: 'ob_resolve_blocked',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+      state: 'active',
+      ambiguousUnresolved: ambiguous,
+      meta: { lineageNormalizationError: 'blocked edge' },
+    });
+    const blockedPath = join(harness.outbox.root, 'ob_resolve_blocked.json');
+    await writeFile(blockedPath, JSON.stringify(blockedItem), { mode: 0o600 });
+    await expect(harness.outbox.resolveAmbiguousNotCommitted('ob_resolve_blocked', { now }))
+      .rejects.toMatchObject({ code: 'lineage_normalization_blocked' });
+    expect((await readJson(blockedPath)).ambiguousUnresolved).toEqual(ambiguous);
+
+    const leasedItem = legacyOutboxItem(harness, 'ob_resolve_leased', {
+      lineageRootId: 'ob_resolve_leased',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+      state: 'active',
+      ambiguousUnresolved: ambiguous,
+      replayLeaseUntil: now + 60_000,
+      replayLeaseOwner: 'live-owner',
+    });
+    const leasedPath = join(harness.outbox.root, 'ob_resolve_leased.json');
+    await writeFile(leasedPath, JSON.stringify(leasedItem), { mode: 0o600 });
+    expect(await harness.outbox.resolveAmbiguousNotCommitted('ob_resolve_leased', { now })).toBeNull();
+    expect((await readJson(leasedPath)).ambiguousUnresolved).toEqual(ambiguous);
+  });
+
+  it('P2 rollbackRevivalIntent active 分支 dead 定义/终态 fence：不覆盖已有 later dead', async () => {
+    const harness = await setup();
+    const now = harness.clock();
+    const originalDead = legacyOutboxItem(harness, 'ob_revive_active_dead_fence', {
+      lineageRootId: 'ob_revive_active_dead_fence',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+      state: 'dead',
+      error: 'validation_failed',
+      deadAt: now - 500,
+    }) as any;
+    const revived = {
+      ...originalDead,
+      state: 'active',
+      createdAt: now,
+      meta: { manualRotationRevive: true, manualRotationRevivedAt: now },
+    };
+    delete revived.deadAt;
+    delete revived.error;
+    await mkdir(harness.outbox.revivalIntentRoot, { recursive: true, mode: 0o700 });
+    const intentPath = join(harness.outbox.revivalIntentRoot, 'ob_revive_active_dead_fence.json');
+    await writeFile(intentPath, JSON.stringify({
+      version: 1,
+      id: 'ob_revive_active_dead_fence',
+      createdAt: now,
+      lineageRootId: 'ob_revive_active_dead_fence',
+      originalDead,
+      revived,
+    }), { mode: 0o600 });
+    await writeFile(join(harness.outbox.root, 'ob_revive_active_dead_fence.json'), JSON.stringify(revived), { mode: 0o600 });
+    const laterDead = {
+      ...originalDead,
+      requestId: 'req_later_dead_fence',
+      body: { kind: 'context_checkpoint', expectedRevision: 77 },
+      createdAt: now + 50,
+      error: 'later_dead_error',
+      deadAt: now + 60,
+    };
+    const deadPath = join(harness.outbox.deadRoot, 'ob_revive_active_dead_fence.json');
+    await writeFile(deadPath, JSON.stringify(laterDead), { mode: 0o600 });
+    await harness.outbox.recoverRotations({ now: now + 100 });
+    expect(await readJson(deadPath)).toMatchObject({
+      requestId: 'req_later_dead_fence',
+      error: 'later_dead_error',
+      createdAt: now + 50,
+    });
+    await expect(readFile(intentPath, 'utf-8')).rejects.toThrow();
+  });
  });

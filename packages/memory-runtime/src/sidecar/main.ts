@@ -485,6 +485,12 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
   let capabilityDetailQuota: CapabilityProbe['detailQuota'] = null;
   let warnings: string[] = [];
   let lifecycleMode: SidecarMode = 'immersive';
+  let recoveryBlockedStartup = local.recoveryBlocked;
+  if (recoveryBlockedStartup) {
+    lifecycleMode = 'mcp';
+    lifecycle.beginDrain('outbox_recovery_blocked');
+    lifecycle.finishDrain();
+  }
   let dormantReason: string | null = null;
   let dormantIncomplete = false;
   let requestDormant: ((reason: string) => Promise<boolean>) | null = null;
@@ -677,6 +683,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       diagnosticShadow,
       lifecycle,
       diagnostics,
+      ...(recoveryBlockedStartup ? { autoStartReplayer: false } : {}),
       ...(options.restartReason ? { restartReason: options.restartReason } : {}),
       now,
     });
@@ -824,6 +831,10 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     startedAt,
   });
 
+  if (recoveryBlockedStartup) {
+    await server.setMode('mcp', { timeoutMs: 0 });
+    server.setState('degraded');
+  }
   let listened;
   try {
     listened = await server.listen();
@@ -866,7 +877,9 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
   });
   let discovery: SidecarDiscovery;
   try {
-    discovery = makeDiscovery('immersive', 'ready', degraded);
+    discovery = recoveryBlockedStartup
+      ? makeDiscovery('mcp', 'degraded', true)
+      : makeDiscovery('immersive', 'ready', degraded);
     await writeDiscovery(paths.discoveryPath, discovery);
   } catch (error) {
     await stopSettlementWithoutFlush().catch(() => false);
@@ -952,6 +965,29 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     });
   };
 
+  const finishStartupRecovery = async (): Promise<void> => {
+    if (!recoveryBlockedStartup || stopping) return;
+    const recovered = await local.retryBlockedRecovery().catch(() => false);
+    if (!recovered || stopping) return;
+    // retry 成功后先在 ready 前启动 replayer，再开放 admission 并最后提交 ready。
+    settlement.replayer.start();
+    if (stopping) return;
+    lifecycleMode = 'immersive';
+    lifecycle.resume();
+    await server.setMode('immersive');
+    if (stopping) return;
+    const nextDegraded = settlement.degraded || modelStatus.degraded || lifecycle.lateAmbiguous;
+    server.setState(nextDegraded ? 'degraded' : 'ready');
+    if (!await publishDiscovery('immersive', 'ready', nextDegraded)) {
+      if (stopping) return;
+      lifecycleMode = 'mcp';
+      lifecycle.beginDrain('recovery_ready_failed');
+      void server.setMode('mcp', { timeoutMs: 0 });
+      server.setState('degraded');
+      return;
+    }
+    recoveryBlockedStartup = false;
+  };
   let heartbeatTask: Promise<void> = Promise.resolve();
   let heartbeatRunning = false;
   let dormantPromise: Promise<boolean> | null = null;
@@ -1068,6 +1104,10 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
 
   const runHeartbeat = async (): Promise<void> => {
     if (stopping) return;
+    if (recoveryBlockedStartup) {
+      await finishStartupRecovery();
+      return;
+    }
     if (local.recoveryBlocked) {
       await local.retryBlockedRecovery().catch(() => false);
     }

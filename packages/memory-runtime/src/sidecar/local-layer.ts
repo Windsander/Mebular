@@ -80,7 +80,8 @@ export type LocalLayerErrorCode =
   | 'outbox_in_flight'
   | 'outbox_not_found'
   | 'outbox_replaced'
-  | 'body_unchanged';
+  | 'body_unchanged'
+  | 'recovery_blocked';
 
 export class LocalLayerError extends Error {
   readonly code: LocalLayerErrorCode;
@@ -1181,6 +1182,7 @@ export class BoundedOutbox {
   readonly revivalIntentRoot: string;
   private readonly hostLockPaths: string[];
   private lineagesNormalized = false;
+  private recoveryBlockedFlag = false;
   private tail: Promise<void> = Promise.resolve();
 
   constructor({
@@ -1255,6 +1257,15 @@ export class BoundedOutbox {
     this.replacementIoFault = replacementIoFault;
     this.revivalFault = revivalFault;
     this.hostLockPaths = hostLockPaths;
+  }
+
+  /** 启动/重启 recovery 因并发 rotation mutation lock 尚未完成：fail-closed 执行/写入 gate。 */
+  get recoveryBlocked(): boolean {
+    return this.recoveryBlockedFlag;
+  }
+
+  setRecoveryBlocked(blocked: boolean): void {
+    this.recoveryBlockedFlag = blocked;
   }
 
   /** drain/dormant 期间任何会改写出站队列的动作都必须停止。 */
@@ -1481,7 +1492,6 @@ export class BoundedOutbox {
       const lockRoots = new Set<string>([lineageRootId]);
       for (const member of members) {
         lockRoots.add(member.lineageRootId ?? member.id);
-        lockRoots.add(member.id);
         const value = result.values.get(member.id);
         if (value) lockRoots.add(value.lineageRootId);
       }
@@ -1642,6 +1652,7 @@ export class BoundedOutbox {
     fallback: T,
     operation: (item: OutboxItem, path: string) => Promise<T>,
   ): Promise<T> {
+    if (this.recoveryBlockedFlag) return fallback;
     const initial = await readJsonFile<OutboxItem>(this.pathFor(id));
     if (!isOutboxItem(initial) || this.isNonExecutableItem(initial)) {
       return fallback;
@@ -1681,6 +1692,9 @@ export class BoundedOutbox {
 
   async enqueue(input: OutboxEnqueueInput): Promise<OutboxEnqueueResult> {
     return this.exclusive(async () => {
+      if (this.recoveryBlockedFlag) {
+        throw new LocalLayerError('recovery_blocked', 'outbox recovery 尚未完成：拒绝新增/写入');
+      }
       // mode_mismatch/drain 后绝不新增 outbox 项。
       if (!this.lifecycleWorkOpen()) {
         throw new LocalLayerError('lifecycle_blocked', 'Memory Runtime 已休眠：拒绝新增 outbox');
@@ -1894,6 +1908,7 @@ export class BoundedOutbox {
   ): Promise<OutboxReplacementResult> {
     const now = options.now ?? this.now();
     return this.exclusive(async () => {
+      if (this.recoveryBlockedFlag) return { outcome: 'skipped', child: null, duplicate: false };
       await this.init();
       const mutationOwner = `replace_mut_${randomUUID()}`;
       try {
@@ -2398,6 +2413,7 @@ export class BoundedOutbox {
     const mergedFailures = mergeDetailFailures(undefined, detailFailures);
     if (!hasCommitted && !mergedFailures?.length && detailUnknown === undefined
       && detailFailures === undefined) return false;
+    if (this.recoveryBlockedFlag) return false;
     if (!this.lifecycleWorkOpen()) return false;
     const mergeInto = (base: OutboxItem): OutboxItem => ({
       ...base,
@@ -2455,6 +2471,7 @@ export class BoundedOutbox {
       item: snapshot,
     }: { outcome?: OutboxReplayCompletion; owner?: string; item?: OutboxItem } = {},
   ): Promise<OutboxFinalizeMarker | null> {
+    if (this.recoveryBlockedFlag) return null;
     return this.exclusive(async () => {
       const active = await readJsonFile<OutboxItem>(this.pathFor(id));
       const dead = await readJsonFile<OutboxItem>(this.deadPathFor(id));
@@ -2554,6 +2571,7 @@ export class BoundedOutbox {
     id: string,
     { owner }: { owner?: string } = {},
   ): Promise<boolean> {
+    if (this.recoveryBlockedFlag) return false;
     // drain/stop 后保留可恢复 marker；只有恢复准入后才允许删除。
     if (!this.lifecycleWorkOpen()) return false;
     return this.exclusive(async () => {
@@ -2622,12 +2640,31 @@ export class BoundedOutbox {
   /** 重启/后台重试读取所有待收口项；独立 marker 优先于 active/dead 上的旧标记。 */
   async listNeedsFinalize(): Promise<OutboxFinalizeMarker[]> {
     return this.exclusive(async () => {
+      if (this.recoveryBlockedFlag) return [];
+      const activeRaw = await this.readRawItems(this.root);
+      const deadRaw = await this.readRawItems(this.deadRoot);
+      const replacedRaw = await this.readReplacedItems();
+      const blockedKeys = new Set<string>();
+      for (const item of [...activeRaw, ...deadRaw, ...replacedRaw]) {
+        if (typeof item.meta?.lineageNormalizationError !== 'string') continue;
+        blockedKeys.add(item.id);
+        blockedKeys.add(item.lineageRootId ?? item.id);
+      }
+      const isBlocked = (item: OutboxItem): boolean => (
+        typeof item.meta?.lineageNormalizationError === 'string'
+        || blockedKeys.has(item.id)
+        || blockedKeys.has(item.lineageRootId ?? item.id)
+      );
+      const currentBlockedIds = new Set(
+        [...activeRaw, ...deadRaw, ...replacedRaw].filter(isBlocked).map((item) => item.id),
+      );
       const markers = new Map<string, OutboxFinalizeMarker>();
       const entries = await readdir(this.reconcileRoot, { withFileTypes: true }).catch(() => []);
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
         const stored = await readJsonFile<StoredFinalizeMarker>(join(this.reconcileRoot, entry.name));
         if (!stored || stored.version !== 1 || !isOutboxItem(stored.item)) continue;
+        if (isBlocked(stored.item) || currentBlockedIds.has(stored.id)) continue;
         markers.set(stored.id, {
           item: stored.item,
           outcome: stored.outcome ?? 'dead',
@@ -2635,7 +2672,9 @@ export class BoundedOutbox {
           exhausted: (typeof stored.attempts === 'number' ? stored.attempts : 1) >= 3,
         });
       }
-      for (const item of [...await this.readItems(), ...await this.readDeadItems()]) {
+      const activeExecutable = activeRaw.filter((item) => !this.isNonExecutableItem(item));
+      for (const item of [...activeExecutable, ...deadRaw]) {
+        if (isBlocked(item)) continue;
         if (item.meta?.needsFinalize !== true || markers.has(item.id)) continue;
         markers.set(item.id, {
           item,
@@ -2657,6 +2696,7 @@ export class BoundedOutbox {
 
   /** 把活动 outbox 项关联到所属 extraction；重放清理时用其排除自身 pending 证据。 */
   async linkExtraction(id: string, extractionId: string): Promise<boolean> {
+    if (this.recoveryBlockedFlag) return false;
     return this.exclusive(async () => {
       const initial = await readJsonFile<OutboxItem>(this.pathFor(id));
       if (!isOutboxItem(initial) || this.isNonExecutableItem(initial)) {
@@ -2752,6 +2792,10 @@ export class BoundedOutbox {
     operation: (protectedStagingIds: ReadonlySet<string>) => Promise<T> | T,
     onDead?: (item: OutboxItem) => void | Promise<void>,
   ): Promise<{ expired: number; result: T }> {
+    if (this.recoveryBlockedFlag) {
+      const result = await operation(new Set<string>());
+      return { expired: 0, result };
+    }
     const deadItems: OutboxItem[] = [];
     const outcome = await this.exclusive(async () => {
       await this.init();
@@ -2873,6 +2917,7 @@ export class BoundedOutbox {
     { now = this.now(), leaseMs = OUTBOX_REPLAY_LEASE_MS }: { now?: number; leaseMs?: number } = {},
   ): Promise<OutboxReplayLeaseResult> {
     return this.exclusive(async () => {
+      if (this.recoveryBlockedFlag) return { state: 'blocked' };
       if (!this.lifecycleWorkOpen()) return { state: 'blocked' };
       const initial = await readJsonFile<OutboxItem>(this.pathFor(id));
       // active 缺失可能是 rotation 已把 parent 移入 replaced/dead 或已被结算：
@@ -2936,6 +2981,7 @@ export class BoundedOutbox {
     },
   ): Promise<OutboxReplayCompletion> {
     return this.exclusive(async () => {
+      if (this.recoveryBlockedFlag) return 'skipped';
       const active = await readJsonFile<OutboxItem>(this.pathFor(id));
       const dead = await readJsonFile<OutboxItem>(this.deadPathFor(id));
       const source = isOutboxItem(active) ? active : isOutboxItem(dead) ? dead : null;
@@ -4313,6 +4359,9 @@ export class BoundedOutbox {
    */
   async rotateLineage(input: OutboxRotationInput): Promise<OutboxRotationResult> {
     return this.exclusive(async () => {
+      if (this.recoveryBlockedFlag) {
+        throw new LocalLayerError('recovery_blocked', 'outbox recovery 尚未完成：拒绝 rotation');
+      }
       await this.init();
       const now = input.now ?? this.now();
       const owner = `rot_${randomUUID()}`;
@@ -4851,13 +4900,22 @@ export class BoundedOutbox {
         await rm(path, { force: true });
         return;
       }
-      try {
-        await writeJsonAtomic(deadPath, intent.originalDead);
-      } catch (error) {
-        throw new LocalLayerError(
-          'storage_full',
-          `revival rollback restore dead 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 intent 待恢复`,
-        );
+      if (!isOutboxItem(dead)) {
+        try {
+          await writeJsonAtomic(deadPath, intent.originalDead);
+        } catch (error) {
+          throw new LocalLayerError(
+            'storage_full',
+            `revival rollback restore dead 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 intent 待恢复`,
+          );
+        }
+      } else {
+        // deadPath 已有内容（原 dead / generation-exhausted 终态 / 后来同 ID 不同定义）：
+        // 绝不无条件覆盖；只在匹配原/终态定义时清理 reconcile 辅助状态。
+        const matchesDead = this.sameRevivalDefinition(dead, intent.originalDead)
+          || this.sameRevivalTerminalIdentity(dead, intent.originalDead)
+          || this.sameRevivalTerminalIdentity(dead, intent.revived);
+        if (matchesDead) await rm(reconcilePath, { force: true }).catch(() => undefined);
       }
       try {
         await this.revivalFault?.('before-remove-active');
@@ -4868,7 +4926,10 @@ export class BoundedOutbox {
           `revival rollback remove active 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 intent 待恢复`,
         );
       }
-      await rm(reconcilePath, { force: true }).catch(() => undefined);
+      if (!isOutboxItem(dead)) {
+        // dead 刚由 originalDead 恢复；清理 reconcile 辅助状态。
+        await rm(reconcilePath, { force: true }).catch(() => undefined);
+      }
       await rm(path, { force: true });
       return;
     }
@@ -5072,6 +5133,7 @@ export class BoundedOutbox {
     id: string,
     { now = this.now() }: { now?: number } = {},
   ): Promise<OutboxItem | null> {
+    if (this.recoveryBlockedFlag) return null;
     return this.exclusive(async () => {
       await this.init();
       const readPrimary = async (): Promise<OutboxItem | null> => {
@@ -5083,14 +5145,43 @@ export class BoundedOutbox {
       };
       const initial = await readPrimary();
       if (!initial) return null;
+      if (typeof initial.replayLeaseUntil === 'number' && initial.replayLeaseUntil > now) return null;
+      if (this.hasExecutionFence(initial)) {
+        if (typeof initial.meta?.lineageNormalizationError === 'string') {
+          throw new LocalLayerError(
+            'lineage_normalization_blocked',
+            'outbox lineage 无法安全归一化，拒绝 resolve 写入',
+          );
+        }
+        return null;
+      }
       const lineageRootId = initial.lineageRootId ?? initial.id;
       const lineageOwner = `resolve_${randomUUID()}`;
       try {
         return await this.withLineageLock(lineageRootId, lineageOwner, now, async () => {
           const primary = await readPrimary();
           if (!primary) return null;
+          if (typeof primary.replayLeaseUntil === 'number' && primary.replayLeaseUntil > now) return null;
+          if (this.hasExecutionFence(primary)) {
+            if (typeof primary.meta?.lineageNormalizationError === 'string') {
+              throw new LocalLayerError(
+                'lineage_normalization_blocked',
+                'outbox lineage 无法安全归一化，拒绝 resolve 写入',
+              );
+            }
+            return null;
+          }
           let updatedPrimary = primary;
           const members = await this.readLineageMembers(primary);
+          if (members.some((member) => typeof member.meta?.lineageNormalizationError === 'string')) {
+            throw new LocalLayerError(
+              'lineage_normalization_blocked',
+              'outbox lineage 无法安全归一化，拒绝 resolve 写入',
+            );
+          }
+          if (members.some((member) => (
+            typeof member.replayLeaseUntil === 'number' && member.replayLeaseUntil > now
+          ))) return null;
           for (const member of members) {
             if (!isAmbiguousItem(member)) continue;
             const path = await this.findItemPath(member.id);
@@ -5657,6 +5748,7 @@ export class BoundedOutbox {
 
   /** 清理超过保留期的 dead letter；返回删除数量。 */
   async cleanupDead(now = this.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<number> {
+    if (this.recoveryBlockedFlag) return 0;
     return this.exclusive(async () => {
       await this.init();
       return this.cleanupDeadUnlocked(now, retentionDays);
@@ -5664,6 +5756,7 @@ export class BoundedOutbox {
   }
   /** D2：活动项最长排队 30 天（或更早操作 deadline），dead 再保留 30 天。 */
   async cleanup(now = this.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<OutboxCleanupResult> {
+    if (this.recoveryBlockedFlag) return { expired: 0, deadRemoved: 0 };
     return this.exclusive(async () => {
       await this.init();
       let expired = 0;
@@ -6026,9 +6119,11 @@ export class SidecarLocalLayer {
     try {
       await this.outbox.recoverRotations({ now: this.now() });
       this.recoveryPending = false;
+      this.outbox.setRecoveryBlocked(false);
     } catch (error) {
       if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
         this.recoveryPending = true;
+        this.outbox.setRecoveryBlocked(true);
       } else {
         throw error;
       }
@@ -6049,9 +6144,13 @@ export class SidecarLocalLayer {
     try {
       await this.outbox.recoverRotations({ now: this.now() });
       this.recoveryPending = false;
+      this.outbox.setRecoveryBlocked(false);
       return true;
     } catch (error) {
-      if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') return false;
+      if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+        this.outbox.setRecoveryBlocked(true);
+        return false;
+      }
       throw error;
     }
   }

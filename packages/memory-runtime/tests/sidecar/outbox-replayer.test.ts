@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoundedOutbox, SidecarLocalLayer } from '../../src/sidecar/local-layer.js';
@@ -1297,5 +1297,100 @@ describe('OutboxReplayer draining late-generation ambiguity', () => {
     expect(gate.lateAmbiguous).toBe(true);
     expect(gate.ambiguous).toBe(true);
     expect(gate.lateAmbiguity).toContain('replay_late_success');
+  });
+});
+
+describe('OutboxReplayer recoveryBlocked fail-closed gate', () => {
+  it.each([true, false])('arm=%s + mutation lock 启动：移除 arm/lock 后在 retry 前 replay 0 lease/0 POST/0 outbox 变更', async (withArm) => {
+    const home = await mkdtemp(join(tmpdir(), 'mebular-outbox-recovery-gate-'));
+    homes.push(home);
+    const root = join(home, 'memory-runtime');
+    const outboxDir = join(root, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    const now = 40_000;
+    const activePath = join(outboxDir, 'ob_gate_dup.json');
+    const active = {
+      version: 1,
+      id: 'ob_gate_dup',
+      requestId: 'req_gate_dup',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      state: 'active',
+      lineageRootId: 'ob_gate_dup',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+    };
+    await writeFile(activePath, JSON.stringify(active), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'dead', 'ob_gate_dup.json'), JSON.stringify({
+      ...active,
+      state: 'dead',
+      attempts: 1,
+      error: 'validation_failed',
+      deadAt: now - 500,
+    }), { mode: 0o600 });
+    const nowReal = Date.now();
+    await writeFile(join(outboxDir, 'rotation.lock'), JSON.stringify({
+      version: 1,
+      owner: 'cli-rot',
+      pid: process.pid,
+      processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      acquiredAt: nowReal,
+      leaseUntil: nowReal + 30_000,
+      heartbeatAt: nowReal,
+      kind: 'mutation',
+    }), { mode: 0o600 });
+    if (withArm) {
+      await writeFile(join(outboxDir, 'rotation.armed'), JSON.stringify({
+        version: 1,
+        id: 'arm_gate',
+        generation: 0,
+        armedAt: nowReal,
+        expiresAt: nowReal + 600_000,
+        readersStopped: true,
+      }), { mode: 0o600 });
+    }
+    const local = new SidecarLocalLayer({ root, now: () => now });
+    await local.init();
+    expect(local.recoveryBlocked).toBe(true);
+    expect(local.outbox.recoveryBlocked).toBe(true);
+
+    await rm(join(outboxDir, 'rotation.lock'), { force: true });
+    await rm(join(outboxDir, 'rotation.armed'), { force: true });
+    const client = { post: jest.fn(async () => ({ data: { created: 1, results: [] } })) } as any;
+    const replayer = new OutboxReplayer({ outbox: local.outbox, client, now: () => now });
+    replayer.start();
+    const before = await readFile(activePath, 'utf8');
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(client.post).not.toHaveBeenCalled();
+    expect(await readFile(activePath, 'utf8')).toBe(before);
+    expect(await local.outbox.listReaders(now)).toHaveLength(0);
+    expect(await local.outbox.acquireReplayLease('ob_gate_dup', { now })).toMatchObject({ state: 'blocked' });
+    await expect(local.outbox.enqueue({
+      id: 'ob_gate_new',
+      requestId: 'req_gate_new',
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+    })).rejects.toMatchObject({ code: 'recovery_blocked' });
+    expect(await local.outbox.completeReplay('ob_gate_dup', { outcome: 'retry', owner: 'x', now }))
+      .toBe('skipped');
+    expect(await local.outbox.deadLetter('ob_gate_dup', 'x')).toBe(false);
+    expect(await local.outbox.recordAttempt('ob_gate_dup', { error: 'x' })).toBeNull();
+
+    expect(await local.retryBlockedRecovery()).toBe(true);
+    expect(local.recoveryBlocked).toBe(false);
+    expect(local.outbox.recoveryBlocked).toBe(false);
+    const normalized = JSON.parse(await readFile(activePath, 'utf8'));
+    expect(normalized.meta?.lineageNormalizationError).toEqual(expect.any(String));
+    expect(normalized.replayLeaseOwner).toBeUndefined();
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(client.post).not.toHaveBeenCalled();
+    expect(await local.outbox.acquireReplayLease('ob_gate_dup', { now })).toMatchObject({ state: 'blocked' });
   });
 });

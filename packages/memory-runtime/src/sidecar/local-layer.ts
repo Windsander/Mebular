@@ -2078,16 +2078,24 @@ export class BoundedOutbox {
           }
           await this.assertLineageUnambiguous(parent);
           const parentGeneration = typeof parent.generation === 'number' ? parent.generation : 0;
-          if (parentGeneration > OUTBOX_MAX_GENERATION) {
+          const childGeneration = parentGeneration + 1;
+          if (childGeneration > OUTBOX_MAX_GENERATION) {
+            // 上限是 5 代；parent=5 不得生成 child=6。dead-letter 记录尝试代 6，
+            // 这样 reset-lineage 仍按 generation>5 的既有语义放行（ambiguous 为空时）。
+            const exhaustedGeneration = Math.max(parentGeneration, OUTBOX_MAX_GENERATION + 1);
             const failure: OutboxFailureView = {
               code: 'rebuild_generation_exhausted',
-              message: `lineage generation ${parentGeneration} 超过上限 ${OUTBOX_MAX_GENERATION}`,
+              message: `lineage child generation ${childGeneration} 超过上限 ${OUTBOX_MAX_GENERATION}`,
               at: now,
               retryable: false,
               disposition: 'permanent',
               stage: 'rotation',
             };
-            await this.deadLetterUnlocked(parent, 'rebuild_generation_exhausted', failure);
+            await this.deadLetterUnlocked(
+              { ...parent, generation: exhaustedGeneration },
+              'rebuild_generation_exhausted',
+              failure,
+            );
             throw new LocalLayerError('rebuild_generation_exhausted', 'lineage generation 已耗尽');
           }
           if (isRotationIntent(parent.rotationIntent) && parent.rotationIntent.accepted !== true) {

@@ -749,6 +749,25 @@ describe('mebular memory-runtime CLI', () => {
       meta: { lineageResetFromGeneration: 6 },
     });
 
+    // generation 5->6 边界：parent 5 不得生成 child 6；dead-letter 记尝试代 6 后 reset 仍可用。
+    await writeFile(join(outboxDir, 'ob_gen5_cli.json'), JSON.stringify({
+      ...baseItem,
+      id: 'ob_gen5_cli',
+      generation: 5,
+      state: 'active',
+      ambiguousUnresolved: undefined,
+      lastFailure: undefined,
+    }), { mode: 0o600 });
+    const boundary = runCli(envFor(home), 'outbox', 'rebuild', 'ob_gen5_cli', '--expected-revision', '3');
+    expect(boundary.status).toBe(1);
+    expect(parse(boundary)).toMatchObject({ ok: false, error: { code: 'rebuild_generation_exhausted' } });
+    expect(existsSync(join(outboxDir, 'ob_gen5_cli.json'))).toBe(false);
+    const exhausted = JSON.parse(await readFile(join(outboxDir, 'dead', 'ob_gen5_cli.json'), 'utf-8'));
+    expect(exhausted).toMatchObject({ state: 'dead', generation: 6, error: 'rebuild_generation_exhausted' });
+    const resetBoundary = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_gen5_cli', '--yes');
+    expect(resetBoundary.status).toBe(0);
+    expect(parse(resetBoundary).item).toMatchObject({ id: 'ob_gen5_cli', generation: 0, state: 'active' });
+
     // list/doctor 展示 replaced 与 lineage。
     await writeFile(join(outboxDir, 'replaced', 'ob_old_cli.json'), JSON.stringify({
       ...baseItem,

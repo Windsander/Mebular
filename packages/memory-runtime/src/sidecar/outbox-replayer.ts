@@ -241,6 +241,7 @@ export class OutboxReplayer {
   private timer: ReturnType<typeof setInterval> | null = null;
   private readerTimer: ReturnType<typeof setInterval> | null = null;
   private readerRegistered = false;
+  private readerRegistration: Promise<void> | null = null;
   private inFlight: Promise<OutboxReplaySummary> | null = null;
 
   constructor(options: OutboxReplayerOptions) {
@@ -288,15 +289,23 @@ export class OutboxReplayer {
         }),
       ]);
     }
-    // 最后删除心跳：flush 期间仍算活跃 reader，rotation arm 必须等它结束。
+    // 先等待 start()/replayOnce() 可能在途的注册完成，再删除心跳；否则晚到的注册会复活 reader。
+    await this.readerRegistration?.catch(() => undefined);
     await this.outbox.unregisterReader(this.readerInstanceId).catch(() => undefined);
     this.readerRegistered = false;
   }
 
   private async ensureReaderRegistered(): Promise<void> {
     if (this.readerRegistered) return;
-    await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
-    this.readerRegistered = true;
+    if (!this.readerRegistration) {
+      this.readerRegistration = (async () => {
+        await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
+        this.readerRegistered = true;
+      })().finally(() => {
+        this.readerRegistration = null;
+      });
+    }
+    await this.readerRegistration;
   }
 
   replayOnce(): Promise<OutboxReplaySummary> {

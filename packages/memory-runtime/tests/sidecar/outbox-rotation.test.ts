@@ -388,6 +388,30 @@ describe('C1 outbox rotation：reader barrier / six-stage crash matrix', () => {
     expect(await executableIds(harness.outbox)).toEqual(['ob_child']);
   });
 
+  it('generation 边界：parent 4 -> child 5 允许；parent 5 -> child 6 拒绝并 dead-letter generation 6', async () => {
+    const harness = await setup();
+    await enqueueParent(harness);
+    const parentPath = join(harness.home, 'outbox', 'ob_parent.json');
+    const parent = await readJson(parentPath);
+    await writeFile(parentPath, JSON.stringify({ ...parent, generation: 4 }), { mode: 0o600 });
+    await arm(harness);
+
+    const fifth = await harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child5', harness.clock()));
+    expect(fifth.child).toMatchObject({ id: 'ob_child5', generation: 5, state: 'active' });
+    expect(await executableIds(harness.outbox)).toEqual(['ob_child5']);
+
+    await arm(harness);
+    await expect(harness.outbox.rotateLineage(rotationInput('ob_child5', 'ob_child6', harness.clock())))
+      .rejects.toMatchObject({ code: 'rebuild_generation_exhausted' });
+    expect(await executableIds(harness.outbox)).toEqual([]);
+    await expect(readFile(join(harness.home, 'outbox', 'ob_child6.json'), 'utf-8')).rejects.toThrow();
+    expect(await harness.outbox.getDead('ob_child5')).toMatchObject({
+      error: 'rebuild_generation_exhausted',
+      state: 'dead',
+      generation: 6,
+    });
+  });
+
   it('generation > 5 时 dead-letter rebuild_generation_exhausted；generation 不再增长', async () => {
     const harness = await setup();
     await enqueueParent(harness);

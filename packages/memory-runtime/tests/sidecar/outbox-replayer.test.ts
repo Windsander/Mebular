@@ -664,6 +664,39 @@ describe('OutboxReplayer reader stop 竞态', () => {
     expect(await outbox.listReaders(clock)).toHaveLength(0);
   });
 
+  it('draining 时再次 stop 等待同一 drain 收口，不立即 resolve', async () => {
+    const clock = 9_000;
+    const { outbox } = await setup(() => clock);
+    const originalUnregister = outbox.unregisterReader.bind(outbox);
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    outbox.unregisterReader = async (instanceId: string) => {
+      enteredResolve();
+      await gate;
+      return originalUnregister(instanceId);
+    };
+    const replayer = new OutboxReplayer({ outbox, client: null, now: () => clock });
+    await replayer.replayOnce();
+    await replayer.stop({ flushMs: 0 });
+    expect(replayer.draining).toBe(true);
+    await entered;
+
+    let secondSettled = false;
+    const second = replayer.stop({ flushMs: 0 }).then(() => { secondSettled = true; });
+    const third = replayer.stop({ flushMs: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(secondSettled).toBe(false);
+    release();
+    await Promise.all([second, third]);
+    expect(secondSettled).toBe(true);
+    expect(replayer.draining).toBe(false);
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    await expect(replayer.stop({ flushMs: 0 })).resolves.toBeUndefined();
+    outbox.unregisterReader = originalUnregister;
+  });
+
   it('stop 窗口内启动的 replayOnce 晚注册不会在 unregister 后复活 reader', async () => {
     const clock = 6_000;
     const { outbox } = await setup(() => clock);
@@ -902,6 +935,16 @@ describe('WP1 x WP2 lifecycle gates', () => {
     expect(onSettled).not.toHaveBeenCalled();
     expect(gate.ambiguous).toBe(true);
     expect(gate.ambiguity).toContain('replay_late_success');
+    // 旧 generation 歧义必须在后续 beginDrain/finishDrain/resume 后仍保持暴露，不能静默清除。
+    gate.beginDrain('next-cycle');
+    expect(gate.lateAmbiguous).toBe(true);
+    expect(gate.ambiguous).toBe(true);
+    expect(gate.ambiguity).toContain('replay_late_success');
+    gate.finishDrain();
+    gate.resume();
+    expect(gate.lateAmbiguous).toBe(true);
+    expect(gate.ambiguous).toBe(true);
+    expect(gate.lateAmbiguity).toContain('replay_late_success');
     expect(await layer.outbox.get('ob_stale_generation')).toMatchObject({
       attempts: 0,
       lastAttemptAt: null,

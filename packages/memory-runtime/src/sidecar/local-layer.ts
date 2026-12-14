@@ -9,7 +9,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { link, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   RuntimeLocalStore,
@@ -74,7 +74,12 @@ export type LocalLayerErrorCode =
   | 'rebuild_generation_exhausted'
   | 'generation_reset_not_allowed'
   | 'ambiguous_not_resolved'
-  | 'lineage_normalization_blocked';
+  | 'lineage_normalization_blocked'
+  | 'sidecar_running'
+  | 'outbox_in_flight'
+  | 'outbox_not_found'
+  | 'outbox_replaced'
+  | 'body_unchanged';
 
 export class LocalLayerError extends Error {
   readonly code: LocalLayerErrorCode;
@@ -237,6 +242,15 @@ export interface OutboxItem {
     lineageResetFromGeneration?: number;
     /** C1.1：无法安全推导 legacy lineage generation/splitDepth 时 fail closed。 */
     lineageNormalizationError?: string;
+    /** CLI 人工 rebuild/rotate/requeue 审计。 */
+    manualRebuild?: boolean;
+    rebuiltAt?: number;
+    manualExpectedRevision?: number;
+    manualRotation?: boolean;
+    manualRotationRevive?: boolean;
+    manualRotationRevivedAt?: number;
+    manualRequeue?: boolean;
+    requeuedAt?: number;
   };
 }
 
@@ -268,6 +282,28 @@ interface StoredFinalizeMarker {
   attempts: number;
   at: number;
   item: OutboxItem;
+}
+
+interface StoredRevivalIntent {
+  version: 1;
+  id: string;
+  createdAt: number;
+  lineageRootId: string;
+  originalDead: OutboxItem;
+  revived: OutboxItem;
+}
+
+function revivalIntentOf(value: unknown): StoredRevivalIntent | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const intent = value as Partial<StoredRevivalIntent>;
+  return intent.version === 1
+    && typeof intent.id === 'string'
+    && typeof intent.createdAt === 'number'
+    && typeof intent.lineageRootId === 'string'
+    && isOutboxItem(intent.originalDead)
+    && isOutboxItem(intent.revived)
+    ? intent as StoredRevivalIntent
+    : null;
 }
 
 export interface OutboxEnqueueInput {
@@ -520,6 +556,29 @@ function itemBytes(item: unknown): number {
   return Buffer.byteLength(JSON.stringify(item), 'utf8');
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function sameEnqueueDefinition(existing: OutboxItem, input: OutboxEnqueueInput, id: string): boolean {
+  const endpoint = input.endpoint.startsWith('/') ? input.endpoint : `/${input.endpoint}`;
+  return existing.id === id
+    && existing.requestId === (input.requestId ?? id)
+    && existing.endpoint === endpoint
+    && existing.method === (input.method ?? 'POST')
+    && stableJson(existing.body) === stableJson(minimizeOutboxValue(input.body));
+}
+
+function cliRotationRequestId(source: OutboxItem, expectedRevision: number, body: Record<string, unknown>): string {
+  const base = { ...body };
+  delete base.requestId;
+  return `req_${sha256Hex(`${source.requestId}\u0000${expectedRevision}\u0000${JSON.stringify(base)}`).slice(0, 40)}`;
+}
+
 /** 只用于内部 outbox 定义对账；键序不同但语义相同的 JSON 必须判等。 */
 function stableJson(value: unknown): string {
   if (value === undefined) return 'undefined';
@@ -705,6 +764,7 @@ interface NormalizedLineageValue {
   generation: number;
   splitDepth: number;
   lineageRootId: string;
+  createdAt: number;
 }
 
 interface LineageNormalizationResult {
@@ -808,6 +868,7 @@ function normalizeLineageMembers(members: readonly OutboxItem[]): LineageNormali
     generation: number;
     splitDepth: number;
     lineageRootId: string;
+    createdAt: number;
   }> = [];
   for (const rootId of roots) {
     const root = byId.get(rootId)!;
@@ -824,6 +885,7 @@ function normalizeLineageMembers(members: readonly OutboxItem[]): LineageNormali
         ? root.splitDepth
         : 0,
       lineageRootId: rootId,
+      createdAt: root.createdAt,
     });
   }
   while (queue.length > 0) {
@@ -836,15 +898,22 @@ function normalizeLineageMembers(members: readonly OutboxItem[]): LineageNormali
       generation: current.generation,
       splitDepth: current.splitDepth,
       lineageRootId: current.lineageRootId,
+      createdAt: current.createdAt,
     });
     for (const childId of children.get(current.id) ?? []) {
       const edge = parentOf.get(childId);
       if (!edge) continue;
+      const child = byId.get(childId)!;
       queue.push({
         id: childId,
         generation: current.generation + (edge.kind === 'rotation' ? 1 : 0),
         splitDepth: current.splitDepth + (edge.kind === 'replacement' ? 1 : 0),
         lineageRootId: current.lineageRootId,
+        // 真实 58cb child 与 parent 同 createdAt；自动 replacement edge 归一化为严格递增，
+        // 兼容旧 comparator 与 C1.1 tuple 复用校验。
+        createdAt: edge.kind === 'replacement'
+          ? Math.max(child.createdAt, current.createdAt + 1)
+          : child.createdAt,
       });
     }
   }
@@ -854,9 +923,24 @@ function normalizeLineageMembers(members: readonly OutboxItem[]): LineageNormali
   return { values, resetRootIds, ...(error ? { error } : {}) };
 }
 
+function hasLegacyLineageMetadata(members: readonly OutboxItem[]): boolean {
+  const byId = new Map(members.map((member) => [member.id, member]));
+  return members.some((member) => (
+    !(Number.isInteger(member.splitDepth) && (member.splitDepth as number) >= 0)
+    || typeof member.meta?.lineageNormalizationError === 'string'
+    || (typeof member.meta?.lineageResetAt === 'number'
+      && member.parentId !== null && member.parentId !== undefined)
+    || (typeof member.meta?.replacementOf === 'string'
+      && byId.get(member.meta.replacementOf)?.createdAt !== undefined
+      && member.createdAt <= byId.get(member.meta.replacementOf)!.createdAt)
+  ));
+}
+
 export interface ProjectedOutboxLineage {
   generation: number;
   splitDepth: number;
+  lineageRootId?: string;
+  createdAt?: number;
   normalizationError?: string;
 }
 
@@ -868,24 +952,28 @@ export function projectOutboxLineages(
   items: readonly OutboxItem[],
 ): Map<string, ProjectedOutboxLineage> {
   const projection = new Map<string, ProjectedOutboxLineage>();
-  const byId = new Map(items.map((item) => [item.id, item]));
-  const idCounts = new Map<string, number>();
-  for (const item of items) idCounts.set(item.id, (idCounts.get(item.id) ?? 0) + 1);
-  const duplicates = new Set([...idCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id));
   for (const item of items) {
     projection.set(item.id, {
       generation: Number.isInteger(item.generation) && (item.generation as number) >= 0
         ? item.generation as number : 0,
       splitDepth: Number.isInteger(item.splitDepth) && (item.splitDepth as number) >= 0
         ? item.splitDepth as number : 0,
+      lineageRootId: typeof item.lineageRootId === 'string' && item.lineageRootId.length > 0
+        ? item.lineageRootId : item.id,
+      createdAt: item.createdAt,
       ...(typeof item.meta?.lineageNormalizationError === 'string'
         ? { normalizationError: item.meta.lineageNormalizationError } : {}),
     });
   }
   if (items.length === 0) return projection;
+  const effectiveItems = [...items];
+  const byId = new Map(effectiveItems.map((item) => [item.id, item]));
+  const idCounts = new Map<string, number>();
+  for (const item of effectiveItems) idCounts.set(item.id, (idCounts.get(item.id) ?? 0) + 1);
+  const duplicates = new Set([...idCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id));
 
   const rootParent = new Map<string, string>();
-  for (const item of items) rootParent.set(item.id, item.id);
+  for (const item of effectiveItems) rootParent.set(item.id, item.id);
   const find = (id: string): string => {
     let current = id;
     while (rootParent.get(current) !== current) current = rootParent.get(current)!;
@@ -896,19 +984,19 @@ export function projectOutboxLineages(
     const r = find(right);
     if (l !== r) rootParent.set(r, l);
   };
-  for (const item of items) {
+  for (const item of effectiveItems) {
     const links = [
       typeof item.parentId === 'string' ? item.parentId : null,
       typeof item.meta?.replacementOf === 'string' ? item.meta.replacementOf : null,
       typeof item.replacedBy === 'string' ? item.replacedBy : null,
-      ...items.filter((candidate) => candidate.replacedBy === item.id).map((candidate) => candidate.id),
+      ...effectiveItems.filter((candidate) => candidate.replacedBy === item.id).map((candidate) => candidate.id),
     ];
     for (const link of links) {
       if (link && byId.has(link)) union(item.id, link);
     }
   }
   const components = new Map<string, OutboxItem[]>();
-  for (const item of items) {
+  for (const item of effectiveItems) {
     const key = find(item.id);
     const group = components.get(key) ?? [];
     group.push(item);
@@ -924,12 +1012,7 @@ export function projectOutboxLineages(
       }
       continue;
     }
-    const hasLegacyMetadata = members.some((member) => !(
-      Number.isInteger(member.splitDepth) && (member.splitDepth as number) >= 0
-    ) || typeof member.meta?.lineageNormalizationError === 'string'
-      || (typeof member.meta?.lineageResetAt === 'number'
-        && member.parentId !== null && member.parentId !== undefined));
-    if (!hasLegacyMetadata) continue;
+    if (!hasLegacyLineageMetadata(members)) continue;
     const result = normalizeLineageMembers(members);
     for (const member of members) {
       if (result.error) {
@@ -943,6 +1026,8 @@ export function projectOutboxLineages(
           projection.set(member.id, {
             generation: value.generation,
             splitDepth: value.splitDepth,
+            lineageRootId: value.lineageRootId,
+            createdAt: value.createdAt,
           });
         }
       }
@@ -1075,6 +1160,14 @@ export class BoundedOutbox {
   private readonly replacementFault?: (phase: OutboxReplacementPhase) => void | Promise<void>;
   private readonly replayLeaseFault?: (phase: 'after-lineage-lock') => void | Promise<void>;
   private readonly rotationLockFault?: (phase: 'stale-observed' | 'reclaim-guard-acquired') => void | Promise<void>;
+  private readonly restoreFault?: (phase: 'link' | 'fallback-read' | 'fallback-write') => void | Promise<void>;
+  private readonly replacementIoFault?: (
+    phase: 'child-write' | 'restore-parent' | 'clear-child' | 'clear-pending' | 'rename-parent'
+  ) => void | Promise<void>;
+  private readonly revivalFault?: (
+    phase: 'after-intent' | 'after-rename' | 'after-active-write' | 'after-reconcile-removed' | 'before-rollback' | 'before-remove-active'
+  ) => void | Promise<void>;
+  readonly revivalIntentRoot: string;
   private readonly hostLockPaths: string[];
   private lineagesNormalized = false;
   private tail: Promise<void> = Promise.resolve();
@@ -1095,6 +1188,9 @@ export class BoundedOutbox {
     replacementFault,
     replayLeaseFault,
     rotationLockFault,
+    restoreFault,
+    replacementIoFault,
+    revivalFault,
     hostLockPaths = [],
   }: {
     root: string;
@@ -1109,12 +1205,20 @@ export class BoundedOutbox {
     replacementFault?: (phase: OutboxReplacementPhase) => void | Promise<void>;
     replayLeaseFault?: (phase: 'after-lineage-lock') => void | Promise<void>;
     rotationLockFault?: (phase: 'stale-observed' | 'reclaim-guard-acquired') => void | Promise<void>;
+    restoreFault?: (phase: 'link' | 'fallback-read' | 'fallback-write') => void | Promise<void>;
+    replacementIoFault?: (
+      phase: 'child-write' | 'restore-parent' | 'clear-child' | 'clear-pending' | 'rename-parent'
+    ) => void | Promise<void>;
+    revivalFault?: (
+      phase: 'after-intent' | 'after-rename' | 'after-active-write' | 'after-reconcile-removed' | 'before-rollback' | 'before-remove-active'
+    ) => void | Promise<void>;
     hostLockPaths?: string[];
   }) {
     this.root = root;
     this.deadRoot = deadRoot;
     this.reconcileRoot = join(root, 'reconcile');
     this.replacementPendingRoot = join(root, 'pending-replacements');
+    this.revivalIntentRoot = join(root, 'revive-intents');
     this.replacedRoot = join(root, OUTBOX_REPLACED_DIR);
     this.readersRoot = join(root, OUTBOX_READERS_DIR);
     this.locksRoot = join(root, OUTBOX_LOCKS_DIR);
@@ -1128,6 +1232,9 @@ export class BoundedOutbox {
     this.replacementFault = replacementFault;
     this.replayLeaseFault = replayLeaseFault;
     this.rotationLockFault = rotationLockFault;
+    this.restoreFault = restoreFault;
+    this.replacementIoFault = replacementIoFault;
+    this.revivalFault = revivalFault;
     this.hostLockPaths = hostLockPaths;
   }
 
@@ -1151,6 +1258,7 @@ export class BoundedOutbox {
     await ensurePrivateDir(this.deadRoot);
     await ensurePrivateDir(this.reconcileRoot);
     await ensurePrivateDir(this.replacementPendingRoot);
+    await ensurePrivateDir(this.revivalIntentRoot);
     await ensurePrivateDir(this.replacedRoot);
     await ensurePrivateDir(this.readersRoot);
     await ensurePrivateDir(this.locksRoot);
@@ -1183,6 +1291,13 @@ export class BoundedOutbox {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
     return join(this.replacementPendingRoot, `${id}.json`);
+  }
+
+  private revivalIntentPathFor(id: string): string {
+    if (!OUTBOX_ITEM_RE.test(id)) {
+      throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
+    }
+    return join(this.revivalIntentRoot, `${id}.json`);
   }
 
   private readerPathFor(instanceId: string): string {
@@ -1306,13 +1421,8 @@ export class BoundedOutbox {
     let allApplied = true;
     const errors: Array<{ lineageRootId: string; error: string }> = [];
     for (const members of components.values()) {
-      const hasLegacyMetadata = members.some((member) => !(
-        Number.isInteger(member.splitDepth) && (member.splitDepth as number) >= 0
-      ) || typeof member.meta?.lineageNormalizationError === 'string'
-        || (typeof member.meta?.lineageResetAt === 'number'
-          && member.parentId !== null && member.parentId !== undefined));
-      if (!hasLegacyMetadata) continue;
       const hasDuplicateIds = members.some((member) => duplicateIds.has(member.id));
+      if (!hasDuplicateIds && !hasLegacyLineageMetadata(members)) continue;
       const result: LineageNormalizationResult = hasDuplicateIds
         ? {
           values: new Map(),
@@ -1353,10 +1463,17 @@ export class BoundedOutbox {
             }
             const next: OutboxItem = {
               ...current,
-              ...(desired ? { generation: desired.generation, splitDepth: desired.splitDepth } : {}),
+              ...(desired
+                ? {
+                  lineageRootId: desired.lineageRootId,
+                  generation: desired.generation,
+                  splitDepth: desired.splitDepth,
+                  createdAt: desired.createdAt,
+                }
+                : {}),
             };
             if (desired && !result.error) {
-              const root = next.lineageRootId ?? desired.lineageRootId;
+              const root = desired.lineageRootId;
               if (isRotationIntent(next.rotationIntent) && isOutboxItem(next.rotationIntent.child)) {
                 const childGeneration = desired.generation + 1;
                 next.rotationIntent = {
@@ -1392,6 +1509,8 @@ export class BoundedOutbox {
             else delete next.meta;
             const changed = next.generation !== current.generation
               || next.splitDepth !== current.splitDepth
+              || next.lineageRootId !== current.lineageRootId
+              || next.createdAt !== current.createdAt
               || JSON.stringify(next.meta ?? {}) !== JSON.stringify(current.meta ?? {})
               || JSON.stringify(next.rotationIntent ?? null) !== JSON.stringify(current.rotationIntent ?? null)
               || JSON.stringify(next.replacementIntent ?? null) !== JSON.stringify(current.replacementIntent ?? null);
@@ -1412,6 +1531,23 @@ export class BoundedOutbox {
     }
     if (allApplied) this.lineagesNormalized = true;
     return { normalized, blocked, errors };
+  }
+
+  private assertNormalizationApplied(report: {
+    errors: Array<{ lineageRootId: string; error: string }>;
+  }): void {
+    if (!report.errors || report.errors.length === 0) return;
+    const first = report.errors[0]!.error;
+    if (first === 'rotation_lock_held') {
+      throw new LocalLayerError(
+        'rotation_lock_held',
+        'outbox lineage normalize 被并发 lineage lock 阻塞，拒绝继续执行',
+      );
+    }
+    throw new LocalLayerError(
+      'lineage_normalization_blocked',
+      `outbox lineage normalize 未完成（${first}），拒绝继续执行`,
+    );
   }
 
   private async readItemAnywhere(id: string): Promise<OutboxItem | null> {
@@ -1447,7 +1583,8 @@ export class BoundedOutbox {
     operation: (item: OutboxItem, path: string) => Promise<T>,
   ): Promise<T> {
     const initial = await readJsonFile<OutboxItem>(this.pathFor(id));
-    if (!isOutboxItem(initial) || !isExecutableOutboxState(initial.state) || initial.replacedBy) {
+    if (!isOutboxItem(initial) || !isExecutableOutboxState(initial.state) || initial.replacedBy
+      || isReplacementIntent(initial.replacementIntent) || isRotationIntent(initial.rotationIntent)) {
       return fallback;
     }
     const lineageRootId = initial.lineageRootId ?? initial.id;
@@ -1455,7 +1592,8 @@ export class BoundedOutbox {
     try {
       return await this.withLineageLock(lineageRootId, lineageOwner, now, async () => {
         const current = await readJsonFile<OutboxItem>(this.pathFor(id));
-        if (!isOutboxItem(current) || !isExecutableOutboxState(current.state) || current.replacedBy) {
+        if (!isOutboxItem(current) || !isExecutableOutboxState(current.state) || current.replacedBy
+          || isReplacementIntent(current.replacementIntent) || isRotationIntent(current.rotationIntent)) {
           return fallback;
         }
         return operation(current, this.pathFor(id));
@@ -1468,7 +1606,8 @@ export class BoundedOutbox {
 
   private async readItems(limit?: number): Promise<OutboxItem[]> {
     const items = (await this.readRawItems(this.root))
-      .filter((item) => isExecutableOutboxState(item.state) && !item.replacedBy);
+      .filter((item) => isExecutableOutboxState(item.state) && !item.replacedBy
+        && !isReplacementIntent(item.replacementIntent) && !isRotationIntent(item.rotationIntent));
     return limit !== undefined ? items.slice(0, Math.max(0, limit)) : items;
   }
 
@@ -1494,94 +1633,150 @@ export class BoundedOutbox {
       if (!OUTBOX_ITEM_RE.test(id)) {
         throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
       }
-      const path = this.pathFor(id);
-      const existing = await readJsonFile<OutboxItem>(path);
-      if (isOutboxItem(existing)) {
-        if (this.deadlineOf(existing) > this.now()) return { item: existing, duplicate: true };
-        if (!await this.deadLetterUnderLineageLock(id, 'retention_expired', undefined, this.now())) {
-          throw new LocalLayerError('outbox_conflict', '过期 outbox 项状态已变化，拒绝重建');
-        }
-      } else {
-        // 已被 rotation 退休的 id 不得被重新 enqueue 成 active 父项。
-        const replacedExisting = await readJsonFile<OutboxItem>(this.replacedPathFor(id));
-        if (isOutboxItem(replacedExisting)) {
-          throw new LocalLayerError('outbox_conflict', 'outbox id 已存在于 replaced，拒绝重建父项');
-        }
-        const deadExisting = await readJsonFile<OutboxItem>(this.deadPathFor(id));
-        if (isOutboxItem(deadExisting)) {
-          // 从未进入 lineage 的简单 dead 副本（既有 C1 行为）允许同 id 重新入队；
-          // 但已有 lineage 父子/rotation 历史或已消耗 generation 的 dead parent 不得复活。
+      const now = this.now();
+      const mutationOwner = `enqueue_mut_${randomUUID()}`;
+      await this.acquireRotationLock(this.rotationLockPath(), 'mutation', mutationOwner, now);
+      try {
+        const preActive = await readJsonFile<OutboxItem>(this.pathFor(id));
+        const preDead = await readJsonFile<OutboxItem>(this.deadPathFor(id));
+        const preReplaced = await readJsonFile<OutboxItem>(this.replacedPathFor(id));
+        const prePending = await readJsonFile<OutboxItem>(this.replacementPendingPathFor(id));
+        const prePendingItems = await this.readRawItems(this.replacementPendingRoot);
+        const pendingChildParent = prePendingItems.find((entry) => (
+          isReplacementIntent(entry.replacementIntent)
+          && isOutboxItem(entry.replacementIntent.child)
+          && entry.replacementIntent.child.id === id
+        ));
+        const candidate = [preActive, preDead, preReplaced, prePending]
+          .find((entry): entry is OutboxItem => isOutboxItem(entry))
+          ?? pendingChildParent
+          ?? null;
+        const lineageRootId = candidate
+          ? (candidate.lineageRootId ?? candidate.id)
+          : id;
+        const lineageOwner = `enqueue_lineage_${randomUUID()}`;
+        return await this.withLineageLock(lineageRootId, lineageOwner, now, async () => {
+          const path = this.pathFor(id);
+          const deadPath = this.deadPathFor(id);
+          const replacedPath = this.replacedPathFor(id);
+          const pendingPath = this.replacementPendingPathFor(id);
+          const pendingItems = await this.readRawItems(this.replacementPendingRoot);
+          const pendingHit = isOutboxItem(await readJsonFile<OutboxItem>(pendingPath))
+            || pendingItems.some((entry) => entry.id === id
+              || (isReplacementIntent(entry.replacementIntent)
+                && isOutboxItem(entry.replacementIntent.child)
+                && entry.replacementIntent.child.id === id));
+          if (pendingHit) {
+            throw new LocalLayerError('outbox_conflict', 'outbox id 处于 pending replacement，拒绝同 ID 入队');
+          }
           const all = [
             ...await this.readRawItems(this.root),
             ...await this.readRawItems(this.deadRoot),
             ...await this.readRawItems(this.replacedRoot),
+            ...pendingItems,
           ];
-          const hasLineageDescendant = all.some((entry) => entry.id !== id && (
+          const hasLineageReference = all.some((entry) => entry.id !== id && (
             entry.parentId === id
             || entry.meta?.replacementOf === id
             || entry.replacedBy === id
+            || (typeof entry.lineageRootId === 'string' && entry.lineageRootId === id)
           ));
-          const hasLineageHistory = Boolean(
-            (deadExisting.lineageRootId && deadExisting.lineageRootId !== id)
-            || deadExisting.parentId
-            || deadExisting.replacedBy
-            || (typeof deadExisting.generation === 'number' && deadExisting.generation > 0)
-            || (typeof deadExisting.splitDepth === 'number' && deadExisting.splitDepth > 0)
-            || deadExisting.error === 'rebuild_generation_exhausted',
-          );
-          if (hasLineageDescendant || hasLineageHistory) {
-            throw new LocalLayerError('outbox_conflict', 'outbox id 属于已退休 lineage，拒绝重建父项');
+          if (hasLineageReference) {
+            throw new LocalLayerError('outbox_conflict', 'outbox id 属于已存在 lineage，拒绝重建父项/leaf');
           }
-        }
-      }
 
-      const createdAt = input.createdAt ?? this.now();
-      const item: OutboxItem = {
-        version: 1,
-        id,
-        requestId: input.requestId ?? id,
-        endpoint: input.endpoint.startsWith('/') ? input.endpoint : `/${input.endpoint}`,
-        method: input.method ?? 'POST',
-        body: minimizeOutboxValue(input.body),
-        createdAt,
-        expiresAt: Math.min(
-          createdAt + OUTBOX_MAX_QUEUE_MS,
-          typeof input.expiresAt === 'number' && input.expiresAt > 0
-            ? input.expiresAt
-            : Number.POSITIVE_INFINITY,
-        ),
-        attempts: 0,
-        lastAttemptAt: null,
-        lastError: null,
-        lineageRootId: id,
-        generation: 0,
-        splitDepth: 0,
-        parentId: null,
-        state: 'active',
-        ...(input.meta ? { meta: minimizeOutboxValue(input.meta) as OutboxItem['meta'] } : {}),
-      };
+          const active = await readJsonFile<OutboxItem>(path);
+          let clearSimpleDead = false;
+          if (isOutboxItem(active)) {
+            if (!isExecutableOutboxState(active.state) || active.replacedBy
+              || isReplacementIntent(active.replacementIntent) || isRotationIntent(active.rotationIntent)) {
+              throw new LocalLayerError('outbox_conflict', 'outbox id 处于 pending/intent 状态，拒绝同 ID 入队');
+            }
+            if (this.deadlineOf(active) > now) {
+              if (!sameEnqueueDefinition(active, input, id)) {
+                throw new LocalLayerError('outbox_conflict', 'outbox id 已存在但 request/body 定义不一致');
+              }
+              return { item: active, duplicate: true };
+            }
+            if (!await this.deadLetterUnlocked(active, 'retention_expired')) {
+              throw new LocalLayerError('outbox_conflict', '过期 outbox 项状态已变化，拒绝重建');
+            }
+          }
+          const replacedExisting = await readJsonFile<OutboxItem>(replacedPath);
+          if (isOutboxItem(replacedExisting)) {
+            throw new LocalLayerError('outbox_conflict', 'outbox id 已存在于 replaced，拒绝重建父项');
+          }
+          const deadExisting = await readJsonFile<OutboxItem>(deadPath);
+          if (isOutboxItem(deadExisting)) {
+            const hasLineageHistory = Boolean(
+              (deadExisting.lineageRootId && deadExisting.lineageRootId !== id)
+              || deadExisting.parentId
+              || deadExisting.replacedBy
+              || (typeof deadExisting.generation === 'number' && deadExisting.generation > 0)
+              || (typeof deadExisting.splitDepth === 'number' && deadExisting.splitDepth > 0)
+              || deadExisting.rotationIntent
+              || deadExisting.replacementIntent
+              || deadExisting.error === 'rebuild_generation_exhausted',
+            );
+            if (hasLineageHistory) {
+              throw new LocalLayerError('outbox_conflict', 'outbox id 属于已退休 lineage，拒绝重建父项');
+            }
+            clearSimpleDead = true;
+          }
 
-      let bytes: number;
-      try {
-        bytes = itemBytes(item);
-      } catch {
-        throw new LocalLayerError('invalid_outbox_item', 'outbox 请求体不可序列化');
-      }
+          const createdAt = input.createdAt ?? now;
+          const item: OutboxItem = {
+            version: 1,
+            id,
+            requestId: input.requestId ?? id,
+            endpoint: input.endpoint.startsWith('/') ? input.endpoint : `/${input.endpoint}`,
+            method: input.method ?? 'POST',
+            body: minimizeOutboxValue(input.body),
+            createdAt,
+            expiresAt: Math.min(
+              createdAt + OUTBOX_MAX_QUEUE_MS,
+              typeof input.expiresAt === 'number' && input.expiresAt > 0
+                ? input.expiresAt
+                : Number.POSITIVE_INFINITY,
+            ),
+            attempts: 0,
+            lastAttemptAt: null,
+            lastError: null,
+            lineageRootId: id,
+            generation: 0,
+            splitDepth: 0,
+            parentId: null,
+            state: 'active',
+            ...(input.meta ? { meta: minimizeOutboxValue(input.meta) as OutboxItem['meta'] } : {}),
+          };
 
-      const stats = await this.statsUnlocked();
-      if (stats.items + 1 > this.maxItems || stats.bytes + bytes > this.maxBytes) {
-        throw new LocalLayerError('outbox_full', 'outbox 已满，停止接收新写');
+          let bytes: number;
+          try {
+            bytes = itemBytes(item);
+          } catch {
+            throw new LocalLayerError('invalid_outbox_item', 'outbox 请求体不可序列化');
+          }
+          const stats = await this.statsUnlocked();
+          if (stats.items + 1 > this.maxItems || stats.bytes + bytes > this.maxBytes) {
+            throw new LocalLayerError('outbox_full', 'outbox 已满，停止接收新写');
+          }
+          try {
+            await writeJsonAtomic(path, item);
+            if (clearSimpleDead) {
+              await rm(deadPath, { force: true });
+              await rm(join(this.reconcileRoot, `${id}.json`), { force: true });
+            }
+          } catch (error) {
+            throw new LocalLayerError(
+              'storage_full',
+              `outbox 写入失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
+            );
+          }
+          return { item, duplicate: false };
+        });
+      } finally {
+        await this.releaseRotationLock(this.rotationLockPath(), mutationOwner);
       }
-
-      try {
-        await writeJsonAtomic(path, item);
-      } catch (error) {
-        throw new LocalLayerError(
-          'storage_full',
-          `outbox 写入失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
-        );
-      }
-      return { item, duplicate: false };
     });
   }
 
@@ -1602,27 +1797,44 @@ export class BoundedOutbox {
     const now = options.now ?? this.now();
     return this.exclusive(async () => {
       await this.init();
-      if (!this.lineagesNormalized) await this.normalizeLineagesUnlocked(now);
-      const initial = await readJsonFile<OutboxItem>(this.pathFor(id));
-      if (!isOutboxItem(initial) || !isExecutableOutboxState(initial.state)
-        || initial.replacedBy || !this.lifecycleAllows(initial)) {
-        return { outcome: 'skipped', child: null, duplicate: false };
-      }
-      const lineageRootId = initial.lineageRootId ?? initial.id;
-      const lineageOwner = `replace_${randomUUID()}`;
+      const mutationOwner = `replace_mut_${randomUUID()}`;
       try {
-        return await this.withLineageLock(
-          lineageRootId,
-          lineageOwner,
-          now,
-          async () => this.replaceWithRetryChildLocked(id, input, options),
-        );
+        await this.acquireRotationLock(this.rotationLockPath(), 'mutation', mutationOwner, now);
       } catch (error) {
-        // rotation 持 lineage：replacement 让位，不重建/退休 parent。
         if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
           return { outcome: 'skipped', child: null, duplicate: false };
         }
         throw error;
+      }
+      try {
+        if (!this.lineagesNormalized) {
+          const report = await this.normalizeLineagesUnlocked(now);
+          this.assertNormalizationApplied(report);
+        }
+        const initial = await readJsonFile<OutboxItem>(this.pathFor(id));
+        if (!isOutboxItem(initial) || !isExecutableOutboxState(initial.state)
+          || initial.replacedBy || isReplacementIntent(initial.replacementIntent)
+          || isRotationIntent(initial.rotationIntent) || !this.lifecycleAllows(initial)) {
+          return { outcome: 'skipped', child: null, duplicate: false };
+        }
+        const lineageRootId = initial.lineageRootId ?? initial.id;
+        const lineageOwner = `replace_${randomUUID()}`;
+        try {
+          return await this.withLineageLock(
+            lineageRootId,
+            lineageOwner,
+            now,
+            async () => this.replaceWithRetryChildLocked(id, input, options),
+          );
+        } catch (error) {
+          // rotation 持 lineage：replacement 让位，不重建/退休 parent。
+          if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+            return { outcome: 'skipped', child: null, duplicate: false };
+          }
+          throw error;
+        }
+      } finally {
+        await this.releaseRotationLock(this.rotationLockPath(), mutationOwner);
       }
     });
   }
@@ -1785,32 +1997,66 @@ export class BoundedOutbox {
         failure,
       };
       await this.replacementFault?.('before-intent');
-      await writeJsonAtomic(parentPath, { ...parent, replacementIntent: intent });
+      const parentWithIntent: OutboxItem = { ...parent, state: 'pending', replacementIntent: intent };
+      await writeJsonAtomic(parentPath, parentWithIntent);
       await this.replacementFault?.('intent-prepared');
 
       const pendingPath = this.replacementPendingPathFor(id);
       await ensurePrivateDir(this.replacementPendingRoot);
       try {
+        await this.replacementIoFault?.('rename-parent');
         await rename(parentPath, pendingPath);
       } catch (renameError) {
-        await writeJsonAtomic(parentPath, parent).catch(() => undefined);
+        // rename 失败：先恢复 active parent（无 intent），成功后才清理可能存在的 pending。
+        try {
+          await this.replacementIoFault?.('restore-parent');
+          await writeJsonAtomic(parentPath, parent);
+        } catch (restoreError) {
+          const code = (restoreError as NodeJS.ErrnoException)?.code ?? (renameError as NodeJS.ErrnoException)?.code ?? 'storage_error';
+          throw new LocalLayerError(
+            'storage_full',
+            `replacement parent restore 失败（${code}）：保留 pending/intent 待恢复`,
+          );
+        }
+        const pendingExists = await readJsonFile<OutboxItem>(pendingPath);
+        if (isOutboxItem(pendingExists)) {
+          try {
+            await this.replacementIoFault?.('clear-pending');
+            await rm(pendingPath, { force: true });
+          } catch (clearError) {
+            await this.removeExecutablePath(parentPath).catch(() => undefined);
+            throw new LocalLayerError(
+              'storage_full',
+              `replacement pending 清理失败（${(clearError as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 pending 待恢复`,
+            );
+          }
+        }
         throw renameError;
       }
       await this.replacementFault?.('parent-retired');
 
       let childWritten = false;
       try {
+        await this.replacementIoFault?.('child-write');
         await writeJsonAtomic(childPath, child);
         childWritten = true;
       } catch (writeError) {
-        // 非崩溃失败：尽力把 parent 无 intent 地放回 active，避免 dead 挂在 pending。
-        const pendingItem = await readJsonFile<OutboxItem>(pendingPath);
-        if (isOutboxItem(pendingItem)) {
-          const restored: OutboxItem = { ...pendingItem };
-          delete restored.replacementIntent;
-          await writeJsonAtomic(parentPath, restored).catch(() => undefined);
+        // 非崩溃失败：先恢复 parent 成功后再清理 child/pending；恢复失败保留 pending/child 供恢复。
+        try {
+          await this.rollbackReplacementToParent({
+            parentPath,
+            parent,
+            pendingPath,
+            childPath,
+            childWritten: false,
+          });
+        } catch (rollbackError) {
+          if (rollbackError instanceof LocalLayerError) throw rollbackError;
+          throw new LocalLayerError(
+            'storage_full',
+            `retry child 写入失败且 parent 恢复失败（${(writeError as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
+          );
         }
-        await rm(pendingPath, { force: true }).catch(() => undefined);
         throw new LocalLayerError(
           'storage_full',
           `retry child 写入失败（${(writeError as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
@@ -1818,20 +2064,96 @@ export class BoundedOutbox {
       }
       await this.replacementFault?.('child-written');
 
-      const pendingParent = await readJsonFile<OutboxItem>(pendingPath) ?? parent;
+      const pendingParent = await readJsonFile<OutboxItem>(pendingPath) ?? parentWithIntent;
       const deadParent: OutboxItem = { ...pendingParent };
       delete deadParent.replacementIntent;
       if (!await this.deadLetterUnlocked(deadParent, error, failure)) {
-        // drain/lifecycle 阻断：回滚 parent 到 active（无 intent）并撤销本次 child。
-        if (childWritten) await rm(childPath, { force: true }).catch(() => undefined);
-        await writeJsonAtomic(parentPath, deadParent).catch(() => undefined);
-        await rm(pendingPath, { force: true }).catch(() => undefined);
+        // drain/lifecycle 阻断：恢复 parent 成功后才撤销 child/pending。
+        await this.rollbackReplacementToParent({
+          parentPath,
+          parent,
+          pendingPath,
+          childPath,
+          childWritten,
+        });
         return { outcome: 'skipped', child: null, duplicate: false };
       }
       await this.replacementFault?.('parent-dead');
-      await rm(pendingPath, { force: true }).catch(() => undefined);
+      try {
+        await this.replacementIoFault?.('clear-pending');
+        await rm(pendingPath, { force: true });
+      } catch (clearError) {
+        throw new LocalLayerError(
+          'storage_full',
+          `replacement pending 清理失败（${(clearError as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：parent/child 已一致，pending 待 recovery 幂等清理`,
+        );
+      }
       await this.replacementFault?.('pending-cleared');
       return { outcome: 'dead', child, duplicate: false };
+  }
+
+  /** 原子移除可执行路径（rename 到非 .json aside 后再删），避免 rm 失败留下 active leaf。 */
+  private async removeExecutablePath(path: string): Promise<void> {
+    const aside = `${path}.removing-${process.pid}-${randomUUID()}`;
+    try {
+      await rename(path, aside);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+      throw error;
+    }
+    await rm(aside, { force: true }).catch(() => undefined);
+  }
+
+  /**
+   * replacement 回滚：先 restore parent 成功，再清 child，最后清 pending。
+   * 任意步骤失败都保留 pending/child 组合，使 recovery 仍可收口为单一 executable leaf。
+   */
+  private async rollbackReplacementToParent({
+    parentPath,
+    parent,
+    pendingPath,
+    childPath,
+    childWritten,
+  }: {
+    parentPath: string;
+    parent: OutboxItem;
+    pendingPath: string;
+    childPath: string;
+    childWritten: boolean;
+  }): Promise<void> {
+    try {
+      await this.replacementIoFault?.('restore-parent');
+      await writeJsonAtomic(parentPath, parent);
+    } catch (error) {
+      throw new LocalLayerError(
+        'storage_full',
+        `replacement rollback restore parent 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 pending/child 待恢复`,
+      );
+    }
+    if (childWritten) {
+      try {
+        await this.replacementIoFault?.('clear-child');
+        await this.removeExecutablePath(childPath);
+      } catch (error) {
+        // 避免 parent+child 双 active leaf：移除刚恢复的 parent，保留 pending+child 供 recovery 收口。
+        await this.removeExecutablePath(parentPath).catch(() => undefined);
+        throw new LocalLayerError(
+          'storage_full',
+          `replacement rollback clear child 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
+        );
+      }
+    }
+    try {
+      await this.replacementIoFault?.('clear-pending');
+      await rm(pendingPath, { force: true });
+    } catch (error) {
+      // pending 仍含 intent：移除恢复的 parent，保持 recovery 单一事实来源。
+      await this.removeExecutablePath(parentPath).catch(() => undefined);
+      throw new LocalLayerError(
+        'storage_full',
+        `replacement rollback clear pending 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
+      );
+    }
   }
 
   async list(limit?: number): Promise<OutboxItem[]> {
@@ -2375,7 +2697,8 @@ export class BoundedOutbox {
       // 一律 blocked/skipped，不能误报 expired 并触发 retention_expired。
       if (!isOutboxItem(initial)) return { state: 'blocked' };
       if (!isExecutableOutboxState(initial.state) || initial.replacedBy
-        || isRotationIntent(initial.rotationIntent)) return { state: 'blocked' };
+        || isRotationIntent(initial.rotationIntent)
+        || isReplacementIntent(initial.replacementIntent)) return { state: 'blocked' };
       const lineageRootId = initial.lineageRootId ?? initial.id;
       const lineageOwner = `replay_lease_${randomUUID()}`;
       try {
@@ -2390,7 +2713,8 @@ export class BoundedOutbox {
           const item = await readJsonFile<OutboxItem>(this.pathFor(id));
           if (!isOutboxItem(item)) return { state: 'blocked' };
           if (!isExecutableOutboxState(item.state) || item.replacedBy
-            || isRotationIntent(item.rotationIntent)) return { state: 'blocked' };
+            || isRotationIntent(item.rotationIntent)
+            || isReplacementIntent(item.replacementIntent)) return { state: 'blocked' };
           if (this.deadlineOf(item) <= now) {
             await this.deadLetterUnlocked(item, 'retention_expired');
             return { state: 'expired' };
@@ -2492,6 +2816,9 @@ export class BoundedOutbox {
       }
       return isOutboxItem(dead) ? 'dead' : outcome;
     }
+    if (isReplacementIntent(item.replacementIntent) || isRotationIntent(item.rotationIntent)) {
+      return 'skipped';
+    }
     // 所有终态（settled/dead/retry）落盘前校验同一 lifecycle generation。
     if (!this.lifecycleAllows(item)) return 'skipped';
     if (owner !== undefined) {
@@ -2564,10 +2891,14 @@ export class BoundedOutbox {
     return reclaimGuardOf(await readJsonFile<unknown>(this.reclaimGuardPath()));
   }
 
-  /** 无覆盖恢复：目标已存在（新 guard/lock）时丢弃 aside，绝不 clobber 新 owner。 */
+  /**
+   * 无覆盖恢复：目标已存在（新 guard/lock）时丢弃 aside，绝不 clobber 新 owner。
+   * 非 EEXIST 故障绝不删除 aside：保留现场供重试/人工恢复，避免丢失 live guard/lock。
+   */
   private async restoreFileNoClobber(aside: string, target: string): Promise<void> {
     try {
       // hard link 在同一目录内是原子且不覆盖已存在目标的（EEXIST）。
+      await this.restoreFault?.('link');
       await link(aside, target);
       await rm(aside, { force: true }).catch(() => undefined);
       return;
@@ -2578,8 +2909,18 @@ export class BoundedOutbox {
         return;
       }
       // 某些文件系统不支持 hard link：退回 O_EXCL 创建，同样不覆盖。
+      let content: string;
       try {
-        const content = await readFile(aside, 'utf8');
+        await this.restoreFault?.('fallback-read');
+        content = await readFile(aside, 'utf8');
+      } catch {
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          '锁文件无覆盖恢复读取 aside 失败；已保留 aside 不删除',
+        );
+      }
+      try {
+        await this.restoreFault?.('fallback-write');
         await writeFile(target, content, { mode: 0o600, flag: 'wx' });
         await rm(aside, { force: true }).catch(() => undefined);
       } catch (fallbackError) {
@@ -2587,13 +2928,36 @@ export class BoundedOutbox {
           await rm(aside, { force: true }).catch(() => undefined);
           return;
         }
-        await rm(aside, { force: true }).catch(() => undefined);
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          '锁文件无覆盖恢复写入失败；已保留 aside 不删除，拒绝覆盖目标',
+        );
       }
     }
   }
 
   private async restoreReclaimGuard(aside: string): Promise<void> {
     await this.restoreFileNoClobber(aside, this.reclaimGuardPath());
+  }
+
+  /** 原子独占创建 JSON 文件：temp + hard-link no-clobber，避免读者看到半写空文件。 */
+  private async createExclusiveJsonFile(path: string, value: unknown): Promise<void> {
+    const content = `${JSON.stringify(value)}\n`;
+    const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+    try {
+      await writeFile(tmp, content, { mode: 0o600 });
+      try {
+        await link(tmp, path);
+        return;
+      } catch (linkError) {
+        const code = (linkError as NodeJS.ErrnoException)?.code;
+        if (code === 'EEXIST') throw linkError;
+        // 文件系统不支持 hard link 时退回 O_EXCL；仍不覆盖既有 owner。
+        await writeFile(path, content, { mode: 0o600, flag: 'wx' });
+      }
+    } finally {
+      await rm(tmp, { force: true }).catch(() => undefined);
+    }
   }
 
   /** 原子 reclaim guard：只有 guard 持有者可以 rename/delete stale rotation lock。 */
@@ -2611,14 +2975,22 @@ export class BoundedOutbox {
         heartbeatAt: now,
       };
       try {
-        await writeFile(path, `${JSON.stringify(guard)}\n`, { mode: 0o600, flag: 'wx' });
+        await this.createExclusiveJsonFile(path, guard);
         return guard;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
 
       const existing = await this.readReclaimGuard();
-      if (existing && this.lockIsAlive(existing, now)) {
+      if (!existing) {
+        // guard 在 EEXIST 后被释放/轮换：等待重试，绝不 rename 可能刚写入的新 live guard。
+        if (attempt === 3) {
+          throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 状态变化，无法取得 guard');
+        }
+        await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+        continue;
+      }
+      if (this.lockIsAlive(existing, now)) {
         throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 正在被运行中的进程持有');
       }
       // 原子 claim 旧 guard；只有 rename 成功者才能继续校验/删除。
@@ -2692,7 +3064,7 @@ export class BoundedOutbox {
       }
 
       try {
-        await writeFile(path, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: 'wx' });
+        await this.createExclusiveJsonFile(path, record);
         return record;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -2700,7 +3072,7 @@ export class BoundedOutbox {
           // 目录通常已由 init 建好；避免每次取锁都 mkdir+chmod 的固定开销。
           await ensurePrivateDir(dirname(path));
           try {
-            await writeFile(path, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: 'wx' });
+            await this.createExclusiveJsonFile(path, record);
             return record;
           } catch (retryError) {
             if ((retryError as NodeJS.ErrnoException).code !== 'EEXIST') throw retryError;
@@ -2798,8 +3170,10 @@ export class BoundedOutbox {
       ...await this.readRawItems(this.root),
       ...await this.readRawItems(this.deadRoot),
       ...await this.readRawItems(this.replacedRoot),
+      ...await this.readRawItems(this.replacementPendingRoot),
     ];
     const rootOf = (entry: OutboxItem): string => entry.lineageRootId ?? entry.id;
+    const existingIds = new Set(all.map((entry) => entry.id));
     const ids = new Set<string>([item.id, rootOf(item)]);
     const roots = new Set<string>([rootOf(item)]);
     let changed = true;
@@ -2822,7 +3196,7 @@ export class BoundedOutbox {
           changed = true;
         }
         for (const link of [member.parentId, member.replacedBy, member.meta?.replacementOf]) {
-          if (typeof link === 'string' && !ids.has(link)) {
+          if (typeof link === 'string' && existingIds.has(link) && !ids.has(link)) {
             ids.add(link);
             changed = true;
           }
@@ -2849,6 +3223,30 @@ export class BoundedOutbox {
         `outbox lineage 存在 possibleCommit 未解决（${latched.id}）：拒绝新的 body-change child`,
       );
     }
+  }
+
+  /** 与 item 同一 lineage 的其他 executable active leaf/descendant。 */
+  private async otherExecutableLineageLeaves(item: OutboxItem): Promise<OutboxItem[]> {
+    const members = await this.readLineageMembers(item);
+    const memberIds = new Set(members.map((member) => member.id));
+    const root = item.lineageRootId ?? item.id;
+    const active = await this.readItems();
+    return active.filter((entry) => (
+      entry.id !== item.id
+      && (memberIds.has(entry.id) || (entry.lineageRootId ?? entry.id) === root)
+    ));
+  }
+
+  private async assertNoOtherExecutableLeaf(
+    item: OutboxItem,
+    code: 'outbox_conflict' | 'rotation_conflict' = 'outbox_conflict',
+  ): Promise<void> {
+    const others = await this.otherExecutableLineageLeaves(item);
+    if (others.length === 0) return;
+    throw new LocalLayerError(
+      code,
+      `lineage 已存在其他 executable leaf/descendant（${others.map((entry) => entry.id).join(',')}）：拒绝复活或新建 child`,
+    );
   }
 
   /** 找到 item 当前所在路径（active/dead/replaced）；不存在返回 null。 */
@@ -3567,6 +3965,9 @@ export class BoundedOutbox {
     const sameChild = (entry: OutboxItem | null, state: 'active' | 'dead'): boolean => Boolean(entry)
       && entry!.id === child.id
       && entry!.requestId === intent.childRequestId
+      && entry!.endpoint === child.endpoint
+      && entry!.method === child.method
+      && entry!.createdAt === child.createdAt
       && entry!.state === state
       && entry!.lineageRootId === child.lineageRootId
       && entry!.parentId === child.parentId
@@ -3664,186 +4065,224 @@ export class BoundedOutbox {
       const owner = `rot_${randomUUID()}`;
       await this.acquireRotationLock(this.rotationLockPath(), 'mutation', owner, now);
       try {
-        if (!this.lineagesNormalized) await this.normalizeLineagesUnlocked(now);
-        const parentPath = this.pathFor(input.parentId);
-        let parent = await readJsonFile<OutboxItem>(parentPath);
-        if (!isOutboxItem(parent)) {
-          const replaced = await readJsonFile<OutboxItem>(this.replacedPathFor(input.parentId));
-          if (isOutboxItem(replaced) && replaced.replacedBy) {
-            const existingChild = await this.readItemAnywhere(replaced.replacedBy);
-            if (existingChild && isExecutableOutboxState(existingChild.state)) {
-              const expectedRoot = replaced.lineageRootId ?? replaced.id;
-              const expectedGeneration = (replaced.generation ?? 0) + 1;
-              const expectedSplitDepth = replaced.splitDepth ?? 0;
-              const expectedEndpoint = input.endpoint.startsWith('/')
-                ? input.endpoint : `/${input.endpoint}`;
-              const expectedMethod = input.method ?? 'POST';
-              const expectedBody = minimizeOutboxValue(input.body);
-              const expectedChildCreatedAt = input.createdAt ?? now;
-              const parentExpiresAt = typeof replaced.expiresAt === 'number' && replaced.expiresAt > 0
-                ? replaced.expiresAt : Number.POSITIVE_INFINITY;
-              const expectedExpiresAt = Math.min(
-                expectedChildCreatedAt + OUTBOX_MAX_QUEUE_MS,
-                typeof input.expiresAt === 'number' && input.expiresAt > 0
-                  ? input.expiresAt : parentExpiresAt,
-              );
-              const expectedMeta = input.meta ? minimizeOutboxValue(input.meta) : undefined;
-              if ((input.childId !== undefined && existingChild.id !== input.childId)
-                || existingChild.id !== replaced.replacedBy
-                || existingChild.requestId !== input.requestId
-                || existingChild.endpoint !== expectedEndpoint
-                || existingChild.method !== expectedMethod
-                || outboxBodyHash(existingChild.body) !== outboxBodyHash(expectedBody)
-                || existingChild.expiresAt !== expectedExpiresAt
-                || existingChild.lineageRootId !== expectedRoot
-                || existingChild.parentId !== replaced.id
-                || existingChild.generation !== expectedGeneration
-                || existingChild.splitDepth !== expectedSplitDepth
-                || existingChild.state !== 'active'
-                || stableJson(existingChild.meta ?? null) !== stableJson(expectedMeta ?? null)
-                || typeof existingChild.meta?.lineageNormalizationError === 'string') {
-                throw new LocalLayerError(
-                  'rotation_conflict',
-                  'replaced.replacedBy 幂等 child 与本次 input 的完整 tuple/definition 不一致',
-                );
-              }
-              return { parent: replaced, child: existingChild };
-            }
-          }
-          throw new LocalLayerError('rotation_parent_missing', 'rotation 父项不在 active root');
-        }
-        const lineageRootId = parent.lineageRootId ?? parent.id;
-        return await this.withLineageLock(lineageRootId, owner, now, async () => {
-          parent = await readJsonFile<OutboxItem>(parentPath);
-          if (!isOutboxItem(parent)) {
-            throw new LocalLayerError('rotation_parent_missing', 'rotation 父项在加锁后消失');
-          }
-          if (!isExecutableOutboxState(parent.state) || parent.replacedBy) {
-            throw new LocalLayerError('rotation_conflict', '父项已不是 active leaf');
-          }
-          await this.assertLineageUnambiguous(parent);
-          const parentGeneration = typeof parent.generation === 'number' ? parent.generation : 0;
-          const childGeneration = parentGeneration + 1;
-          if (childGeneration > OUTBOX_MAX_GENERATION) {
-            // 上限是 5 代；parent=5 不得生成 child=6。dead-letter 记录尝试代 6，
-            // 这样 reset-lineage 仍按 generation>5 的既有语义放行（ambiguous 为空时）。
-            const exhaustedGeneration = Math.max(parentGeneration, OUTBOX_MAX_GENERATION + 1);
-            const failure: OutboxFailureView = {
-              code: 'rebuild_generation_exhausted',
-              message: `lineage child generation ${childGeneration} 超过上限 ${OUTBOX_MAX_GENERATION}`,
-              at: now,
-              retryable: false,
-              disposition: 'permanent',
-              stage: 'rotation',
-            };
-            await this.deadLetterUnlocked(
-              { ...parent, generation: exhaustedGeneration },
-              'rebuild_generation_exhausted',
-              failure,
-            );
-            throw new LocalLayerError('rebuild_generation_exhausted', 'lineage generation 已耗尽');
-          }
-          if (isRotationIntent(parent.rotationIntent) && parent.rotationIntent.accepted !== true) {
-            // 上次崩溃留下未 accepted 的 intent：没有 rename 发生，安全清除。
-            await this.clearRotationIntent(parentPath, parent);
-            parent = await readJsonFile<OutboxItem>(parentPath);
-            if (!isOutboxItem(parent)) {
-              throw new LocalLayerError('rotation_parent_missing', '清除未接受 intent 后父项消失');
-            }
-          }
-          if (isRotationIntent(parent.rotationIntent) && parent.rotationIntent.accepted === true) {
-            return this.completeRotation(parent, parent.rotationIntent, { now, inRoot: true });
-          }
-
-          await this.checkRotationBarrier(parent, now);
-          const child = this.buildRotationChild(parent, input, now);
-          let childBytes: number;
-          try {
-            childBytes = itemBytes(child);
-          } catch {
-            throw new LocalLayerError('invalid_outbox_item', 'rotation child 请求体不可序列化');
-          }
-          const remaining = (await this.readItems())
-            .filter((entry) => entry.id !== parent!.id && entry.id !== child.id);
-          const remainingBytes = remaining.reduce((total, entry) => total + itemBytes(entry), 0);
-          if (remaining.length + 1 > this.maxItems || remainingBytes + childBytes > this.maxBytes) {
-            throw new LocalLayerError('outbox_full', 'outbox 无法容纳 rotation child；父项保持 active');
-          }
-
-          const intent: OutboxRotationIntent<OutboxItem> = {
-            version: 1,
-            accepted: false,
-            reason: input.reason ?? 'body_change',
-            createdAt: now,
-            owner,
-            parentId: parent.id,
-            lineageRootId,
-            generation: child.generation ?? 0,
-            child,
-            childBodyHash: outboxBodyHash(child.body),
-            childRequestId: child.requestId,
-          };
-          await this.rotationFault?.('before-intent');
-          const prepared: OutboxItem = { ...parent, rotationIntent: intent };
-          await writeJsonAtomic(parentPath, prepared);
-          await this.rotationFault?.('intent-prepared');
-
-          // 先写 intent 再等待父项 lease：等待期间新 replay 已被 mutation lock 挡住。
-          let fresh = await readJsonFile<OutboxItem>(parentPath);
-          if (!isOutboxItem(fresh)) {
-            throw new LocalLayerError('rotation_parent_missing', '写 intent 后父项消失');
-          }
-          const leaseUntil = typeof fresh.replayLeaseUntil === 'number' ? fresh.replayLeaseUntil : 0;
-          if (leaseUntil > this.now()) {
-            const maxWait = Math.max(
-              0,
-              input.maxLeaseWaitMs ?? Math.max(OUTBOX_REPLAY_LEASE_MS, 65_000),
-            );
-            const wait = Math.min(Math.max(0, leaseUntil - this.now()), maxWait);
-            let remaining = wait;
-            while (remaining > 0) {
-              // 分片等待并持续刷新 mutation/lineage lock heartbeat；30s lock lease 不应
-              // 在 65s 父项 lease 等待期间过期。
-              const chunk = Math.min(
-                remaining,
-                Math.max(1, Math.floor(OUTBOX_ROTATION_LOCK_LEASE_MS / 3)),
-              );
-              const mutationHeld = await this.refreshRotationLock(this.rotationLockPath(), owner, this.now());
-              const lineageHeld = await this.refreshRotationLock(this.lineageLockPath(lineageRootId), owner, this.now());
-              if (!mutationHeld || !lineageHeld) {
-                throw new LocalLayerError('rotation_lock_held', '等待父项 lease 时失去 rotation lock');
-              }
-              await this.sleep(chunk);
-              remaining -= chunk;
-            }
-            const mutationHeld = await this.refreshRotationLock(this.rotationLockPath(), owner, this.now());
-            const lineageHeld = await this.refreshRotationLock(this.lineageLockPath(lineageRootId), owner, this.now());
-            if (!mutationHeld || !lineageHeld) {
-              throw new LocalLayerError('rotation_lock_held', '等待父项 lease 后失去 rotation lock');
-            }
-            fresh = await readJsonFile<OutboxItem>(parentPath);
-            if (!isOutboxItem(fresh)) {
-              throw new LocalLayerError('rotation_parent_missing', '等待 lease 后父项消失');
-            }
-            if (typeof fresh.replayLeaseUntil === 'number' && fresh.replayLeaseUntil > this.now()) {
-              // 被拒绝的 rotation 必须清除 durable intent；recovery 不得执行它。
-              await this.clearRotationIntent(parentPath, fresh);
-              throw new LocalLayerError('rotation_parent_leased', '父项 replay lease 仍有效；rotation 拒绝');
-            }
-          }
-
-          const accepted: OutboxItem = {
-            ...fresh,
-            rotationIntent: { ...intent, accepted: true },
-          };
-          await writeJsonAtomic(parentPath, accepted);
-          await this.rotationFault?.('intent-accepted');
-          return this.completeRotation(accepted, accepted.rotationIntent!, { now, inRoot: true });
-        });
+        return await this.rotateLineageWithMutationLock(input, now, owner);
       } finally {
         await this.releaseRotationLock(this.rotationLockPath(), owner);
       }
     });
+  }
+
+  private async rotateLineageWithMutationLock(
+    input: OutboxRotationInput,
+    now: number,
+    mutationOwner: string,
+  ): Promise<OutboxRotationResult> {
+    if (!this.lineagesNormalized) {
+      const report = await this.normalizeLineagesUnlocked(now);
+      this.assertNormalizationApplied(report);
+    }
+    const parentPath = this.pathFor(input.parentId);
+    const parent = await readJsonFile<OutboxItem>(parentPath);
+    if (!isOutboxItem(parent)) {
+      return this.rotateReplacedIdempotent(input, now);
+    }
+    const lineageRootId = parent.lineageRootId ?? parent.id;
+    return await this.withLineageLock(lineageRootId, mutationOwner, now, async () => (
+      this.rotateActiveParentLocked(input, now, {
+        mutationOwner,
+        lineageOwner: mutationOwner,
+      })
+    ));
+  }
+
+  private async rotateReplacedIdempotent(
+    input: OutboxRotationInput,
+    now: number,
+  ): Promise<OutboxRotationResult> {
+    const replaced = await readJsonFile<OutboxItem>(this.replacedPathFor(input.parentId));
+    if (!isOutboxItem(replaced) || !replaced.replacedBy) {
+      throw new LocalLayerError('rotation_parent_missing', 'rotation 父项不在 active root');
+    }
+    const existingChild = await readJsonFile<OutboxItem>(this.pathFor(replaced.replacedBy));
+    if (!existingChild || !isExecutableOutboxState(existingChild.state)) {
+      throw new LocalLayerError('rotation_parent_missing', 'rotation 父项不在 active root');
+    }
+    if (input.childId !== undefined && input.childId !== existingChild.id) {
+      throw new LocalLayerError(
+        'rotation_conflict',
+        'replaced.replacedBy 幂等 child 与本次 input 的完整 tuple/definition 不一致',
+      );
+    }
+    if (existingChild.id !== replaced.replacedBy) {
+      throw new LocalLayerError(
+        'rotation_conflict',
+        'replaced.replacedBy 幂等 child 与本次 input 的完整 tuple/definition 不一致',
+      );
+    }
+    const expectedChild = this.buildRotationChild({ ...replaced }, {
+      ...input,
+      childId: existingChild.id,
+    }, now);
+    const same = existingChild.requestId === expectedChild.requestId
+      && existingChild.endpoint === expectedChild.endpoint
+      && existingChild.method === expectedChild.method
+      && existingChild.createdAt === expectedChild.createdAt
+      && existingChild.expiresAt === expectedChild.expiresAt
+      && existingChild.lineageRootId === expectedChild.lineageRootId
+      && existingChild.parentId === expectedChild.parentId
+      && existingChild.generation === expectedChild.generation
+      && existingChild.splitDepth === expectedChild.splitDepth
+      && existingChild.state === 'active'
+      && stableJson(existingChild.meta ?? null) === stableJson(expectedChild.meta ?? null)
+      && outboxBodyHash(existingChild.body) === outboxBodyHash(expectedChild.body)
+      && typeof existingChild.meta?.lineageNormalizationError !== 'string';
+    if (!same) {
+      throw new LocalLayerError(
+        'rotation_conflict',
+        'replaced.replacedBy 幂等 child 与本次 input 的完整 tuple/definition 不一致',
+      );
+    }
+    return { parent: replaced, child: existingChild };
+  }
+
+  /** 调用方已持有 mutation + 当前 lineage lock。 */
+  private async rotateActiveParentLocked(
+    input: OutboxRotationInput,
+    now: number,
+    {
+      mutationOwner,
+      lineageOwner,
+    }: { mutationOwner: string; lineageOwner: string },
+  ): Promise<OutboxRotationResult> {
+    const parentPath = this.pathFor(input.parentId);
+    let parent = await readJsonFile<OutboxItem>(parentPath);
+    if (!isOutboxItem(parent)) {
+      throw new LocalLayerError('rotation_parent_missing', 'rotation 父项在加锁后消失');
+    }
+    if (!isExecutableOutboxState(parent.state) || parent.replacedBy) {
+      throw new LocalLayerError('rotation_conflict', '父项已不是 active leaf');
+    }
+    await this.assertLineageUnambiguous(parent);
+    const lineageRootId = parent.lineageRootId ?? parent.id;
+    const parentGeneration = typeof parent.generation === 'number' ? parent.generation : 0;
+    const childGeneration = parentGeneration + 1;
+    if (childGeneration > OUTBOX_MAX_GENERATION) {
+      // 上限是 5 代；parent=5 不得生成 child=6。dead-letter 记录尝试代 6，
+      // 这样 reset-lineage 仍按 generation>5 的既有语义放行（ambiguous 为空时）。
+      const exhaustedGeneration = Math.max(parentGeneration, OUTBOX_MAX_GENERATION + 1);
+      const failure: OutboxFailureView = {
+        code: 'rebuild_generation_exhausted',
+        message: `lineage child generation ${childGeneration} 超过上限 ${OUTBOX_MAX_GENERATION}`,
+        at: now,
+        retryable: false,
+        disposition: 'permanent',
+        stage: 'rotation',
+      };
+      await this.deadLetterUnlocked(
+        { ...parent, generation: exhaustedGeneration },
+        'rebuild_generation_exhausted',
+        failure,
+      );
+      throw new LocalLayerError('rebuild_generation_exhausted', 'lineage generation 已耗尽');
+    }
+    if (isRotationIntent(parent.rotationIntent) && parent.rotationIntent.accepted !== true) {
+      // 上次崩溃留下未 accepted 的 intent：没有 rename 发生，安全清除。
+      await this.clearRotationIntent(parentPath, parent);
+      parent = await readJsonFile<OutboxItem>(parentPath);
+      if (!isOutboxItem(parent)) {
+        throw new LocalLayerError('rotation_parent_missing', '清除未接受 intent 后父项消失');
+      }
+    }
+    if (isRotationIntent(parent.rotationIntent) && parent.rotationIntent.accepted === true) {
+      return this.completeRotation(parent, parent.rotationIntent, { now, inRoot: true });
+    }
+    // P1-1：同一 lineage 已有其他 executable leaf/descendant 时，绝不新建 rotation child。
+    await this.assertNoOtherExecutableLeaf(parent, 'rotation_conflict');
+
+    await this.checkRotationBarrier(parent, now);
+    const child = this.buildRotationChild(parent, input, now);
+    let childBytes: number;
+    try {
+      childBytes = itemBytes(child);
+    } catch {
+      throw new LocalLayerError('invalid_outbox_item', 'rotation child 请求体不可序列化');
+    }
+    const remaining = (await this.readItems())
+      .filter((entry) => entry.id !== parent!.id && entry.id !== child.id);
+    const remainingBytes = remaining.reduce((total, entry) => total + itemBytes(entry), 0);
+    if (remaining.length + 1 > this.maxItems || remainingBytes + childBytes > this.maxBytes) {
+      throw new LocalLayerError('outbox_full', 'outbox 无法容纳 rotation child；父项保持 active');
+    }
+
+    const intent: OutboxRotationIntent<OutboxItem> = {
+      version: 1,
+      accepted: false,
+      reason: input.reason ?? 'body_change',
+      createdAt: now,
+      owner: lineageOwner,
+      parentId: parent.id,
+      lineageRootId,
+      generation: child.generation ?? 0,
+      child,
+      childBodyHash: outboxBodyHash(child.body),
+      childRequestId: child.requestId,
+    };
+    await this.rotationFault?.('before-intent');
+    const prepared: OutboxItem = { ...parent, rotationIntent: intent };
+    await writeJsonAtomic(parentPath, prepared);
+    await this.rotationFault?.('intent-prepared');
+
+    // 先写 intent 再等待父项 lease：等待期间新 replay 已被 mutation lock 挡住。
+    let fresh = await readJsonFile<OutboxItem>(parentPath);
+    if (!isOutboxItem(fresh)) {
+      throw new LocalLayerError('rotation_parent_missing', '写 intent 后父项消失');
+    }
+    const leaseUntil = typeof fresh.replayLeaseUntil === 'number' ? fresh.replayLeaseUntil : 0;
+    if (leaseUntil > this.now()) {
+      const maxWait = Math.max(
+        0,
+        input.maxLeaseWaitMs ?? Math.max(OUTBOX_REPLAY_LEASE_MS, 65_000),
+      );
+      const wait = Math.min(Math.max(0, leaseUntil - this.now()), maxWait);
+      let remainingWait = wait;
+      while (remainingWait > 0) {
+        // 分片等待并持续刷新 mutation/lineage lock heartbeat；30s lock lease 不应
+        // 在 65s 父项 lease 等待期间过期。
+        const chunk = Math.min(
+          remainingWait,
+          Math.max(1, Math.floor(OUTBOX_ROTATION_LOCK_LEASE_MS / 3)),
+        );
+        const mutationHeld = await this.refreshRotationLock(this.rotationLockPath(), mutationOwner, this.now());
+        const lineageHeld = await this.refreshRotationLock(this.lineageLockPath(lineageRootId), lineageOwner, this.now());
+        if (!mutationHeld || !lineageHeld) {
+          throw new LocalLayerError('rotation_lock_held', '等待父项 lease 时失去 rotation lock');
+        }
+        await this.sleep(chunk);
+        remainingWait -= chunk;
+      }
+      const mutationHeld = await this.refreshRotationLock(this.rotationLockPath(), mutationOwner, this.now());
+      const lineageHeld = await this.refreshRotationLock(this.lineageLockPath(lineageRootId), lineageOwner, this.now());
+      if (!mutationHeld || !lineageHeld) {
+        throw new LocalLayerError('rotation_lock_held', '等待父项 lease 后失去 rotation lock');
+      }
+      fresh = await readJsonFile<OutboxItem>(parentPath);
+      if (!isOutboxItem(fresh)) {
+        throw new LocalLayerError('rotation_parent_missing', '等待 lease 后父项消失');
+      }
+      if (typeof fresh.replayLeaseUntil === 'number' && fresh.replayLeaseUntil > this.now()) {
+        // 被拒绝的 rotation 必须清除 durable intent；recovery 不得执行它。
+        await this.clearRotationIntent(parentPath, fresh);
+        throw new LocalLayerError('rotation_parent_leased', '父项 replay lease 仍有效；rotation 拒绝');
+      }
+    }
+
+    const accepted: OutboxItem = {
+      ...fresh,
+      rotationIntent: { ...intent, accepted: true },
+    };
+    await writeJsonAtomic(parentPath, accepted);
+    await this.rotationFault?.('intent-accepted');
+    return this.completeRotation(accepted, accepted.rotationIntent!, { now, inRoot: true });
   }
 
   /**
@@ -3855,15 +4294,18 @@ export class BoundedOutbox {
    * parent 可能仍在 active（intent-prepared 崩溃）或已在 pending-replacements；
    * 统一在 lineage lock 内恢复为 child active + parent dead，绝不留双 active leaf。
    */
-  private async recoverReplacementsUnlocked(now: number): Promise<void> {
+  private async recoverReplacementsUnlocked(now: number, blocked: ReadonlySet<string> = new Set()): Promise<void> {
     const active = await this.readRawItems(this.root);
-    const activeIntents = active.filter((item) => isReplacementIntent(item.replacementIntent));
+    const activeIntents = active.filter((item) => (
+      isReplacementIntent(item.replacementIntent) && !this.isBlockedLineageItem(item, blocked)
+    ));
     const handled = new Set<string>();
     for (const item of activeIntents) {
       const lineageRootId = item.lineageRootId ?? item.id;
       await this.withLineageLock(lineageRootId, `replace_recovery_${randomUUID()}`, now, async () => {
         const current = await readJsonFile<OutboxItem>(this.pathFor(item.id));
-        if (!isOutboxItem(current) || !isReplacementIntent(current.replacementIntent)) return;
+        if (!isOutboxItem(current) || !isReplacementIntent(current.replacementIntent)
+          || this.isBlockedLineageItem(current, blocked)) return;
         await ensurePrivateDir(this.replacementPendingRoot);
         await rename(this.pathFor(current.id), this.replacementPendingPathFor(current.id));
         await this.finishReplacementPending(current.id, now);
@@ -3878,6 +4320,7 @@ export class BoundedOutbox {
       if (handled.has(id)) continue;
       const pendingItem = await readJsonFile<OutboxItem>(this.replacementPendingPathFor(id));
       if (!isOutboxItem(pendingItem) || !isReplacementIntent(pendingItem.replacementIntent)) continue;
+      if (this.isBlockedLineageItem(pendingItem, blocked)) continue;
       const lineageRootId = pendingItem.lineageRootId ?? pendingItem.id;
       await this.withLineageLock(lineageRootId, `replace_recovery_${randomUUID()}`, now, async () => {
         await this.finishReplacementPending(id, now);
@@ -3955,69 +4398,261 @@ export class BoundedOutbox {
     await this.exclusive(async () => {
       await this.init();
       const owner = `rot_recovery_${randomUUID()}`;
+      // 不吞 rotation_lock_held：pending replacement/rotation 未恢复必须显式 blocked/retry。
+      await this.acquireRotationLock(this.rotationLockPath(), 'mutation', owner, now);
       try {
-        await this.acquireRotationLock(this.rotationLockPath(), 'mutation', owner, now);
-      } catch (error) {
-        if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') return;
-        throw error;
-      }
-      try {
-        await this.normalizeLineagesUnlocked(now);
-        const active = await this.readRawItems(this.root);
-        for (const item of active) {
-          if (!isRotationIntent(item.rotationIntent)) continue;
-          const lineageRootId = item.lineageRootId ?? item.id;
-          await this.withLineageLock(lineageRootId, owner, now, async () => {
-            const current = await readJsonFile<OutboxItem>(this.pathFor(item.id));
-            if (!isOutboxItem(current) || !isRotationIntent(current.rotationIntent)) return;
-            if (current.rotationIntent.accepted !== true) {
-              await this.clearRotationIntent(this.pathFor(current.id), current);
-              return;
-            }
-            try {
-              await this.completeRotation(current, current.rotationIntent, { now, inRoot: true });
-            } catch (error) {
-              if (!(error instanceof LocalLayerError) || error.code !== 'rotation_conflict') throw error;
-            }
-          });
-        }
-        const replaced = await this.readReplacedItems();
-        for (const item of replaced) {
-          if (!isRotationIntent(item.rotationIntent)) continue;
-          const lineageRootId = item.lineageRootId ?? item.id;
-          await this.withLineageLock(lineageRootId, owner, now, async () => {
-            const current = await readJsonFile<OutboxItem>(this.replacedPathFor(item.id));
-            if (!isOutboxItem(current) || !isRotationIntent(current.rotationIntent)) return;
-            if (current.rotationIntent.accepted !== true) {
-              await this.clearRotationIntent(this.replacedPathFor(current.id), current);
-              return;
-            }
-            try {
-              await this.completeRotation(current, current.rotationIntent, { now, inRoot: false });
-            } catch (error) {
-              if (!(error instanceof LocalLayerError) || error.code !== 'rotation_conflict') throw error;
-            }
-          });
-        }
-        await this.recoverReplacementsUnlocked(now);
-        await this.enforceSingleExecutableLeaf(now);
+        await this.recoverRotationsUnderMutationLock(now);
       } finally {
         await this.releaseRotationLock(this.rotationLockPath(), owner);
       }
     });
   }
 
-  private async enforceSingleExecutableLeaf(now: number): Promise<void> {
+  /** 调用方已持有 mutation lock。normalize 有 error 时 fail closed，绝不在 legacy generation 上继续。 */
+  private async recoverRotationsUnderMutationLock(now: number): Promise<void> {
+    const report = await this.normalizeLineagesUnlocked(now);
+    const lockError = report.errors.find((entry) => entry.error === 'rotation_lock_held');
+    if (lockError) {
+      throw new LocalLayerError(
+        'rotation_lock_held',
+        'outbox lineage normalize 被并发 lineage lock 阻塞，拒绝继续 recovery',
+      );
+    }
+    // 永久 normalization 错误已写 marker：只跳过 blocked lineage，不 winner/dead-letter。
+    const blocked = await this.blockedLineageKeys();
+    for (const error of report.errors) blocked.add(error.lineageRootId);
+    const owner = `rot_recovery_${randomUUID()}`;
+    const active = await this.readRawItems(this.root);
+    for (const item of active) {
+      if (!isRotationIntent(item.rotationIntent)) continue;
+      if (this.isBlockedLineageItem(item, blocked)) continue;
+      const lineageRootId = item.lineageRootId ?? item.id;
+      await this.withLineageLock(lineageRootId, owner, now, async () => {
+        const current = await readJsonFile<OutboxItem>(this.pathFor(item.id));
+        if (!isOutboxItem(current) || !isRotationIntent(current.rotationIntent)) return;
+        if (this.isBlockedLineageItem(current, blocked)) return;
+        if (current.rotationIntent.accepted !== true) {
+          await this.clearRotationIntent(this.pathFor(current.id), current);
+          return;
+        }
+        try {
+          await this.completeRotation(current, current.rotationIntent, { now, inRoot: true });
+        } catch (error) {
+          if (!(error instanceof LocalLayerError) || error.code !== 'rotation_conflict') throw error;
+        }
+      });
+    }
+    const replaced = await this.readReplacedItems();
+    for (const item of replaced) {
+      if (!isRotationIntent(item.rotationIntent)) continue;
+      if (this.isBlockedLineageItem(item, blocked)) continue;
+      const lineageRootId = item.lineageRootId ?? item.id;
+      await this.withLineageLock(lineageRootId, owner, now, async () => {
+        const current = await readJsonFile<OutboxItem>(this.replacedPathFor(item.id));
+        if (!isOutboxItem(current) || !isRotationIntent(current.rotationIntent)) return;
+        if (this.isBlockedLineageItem(current, blocked)) return;
+        if (current.rotationIntent.accepted !== true) {
+          await this.clearRotationIntent(this.replacedPathFor(current.id), current);
+          return;
+        }
+        try {
+          await this.completeRotation(current, current.rotationIntent, { now, inRoot: false });
+        } catch (error) {
+          if (!(error instanceof LocalLayerError) || error.code !== 'rotation_conflict') throw error;
+        }
+      });
+    }
+    await this.recoverReplacementsUnlocked(now, blocked);
+    await this.recoverRevivalIntentsUnlocked(now);
+    await this.enforceSingleExecutableLeaf(now, blocked);
+  }
+
+  private async blockedLineageKeys(): Promise<Set<string>> {
+    const all = [
+      ...await this.readRawItems(this.root),
+      ...await this.readRawItems(this.deadRoot),
+      ...await this.readReplacedItems(),
+      ...await this.readRawItems(this.replacementPendingRoot),
+    ];
+    const blocked = new Set<string>();
+    for (const item of all) {
+      if (typeof item.meta?.lineageNormalizationError !== 'string') continue;
+      blocked.add(item.id);
+      blocked.add(item.lineageRootId ?? item.id);
+    }
+    return blocked;
+  }
+
+  private isBlockedLineageItem(item: OutboxItem, blocked: ReadonlySet<string>): boolean {
+    return typeof item.meta?.lineageNormalizationError === 'string'
+      || blocked.has(item.id)
+      || blocked.has(item.lineageRootId ?? item.id);
+  }
+
+  private sameRevivalDefinition(current: OutboxItem, expected: OutboxItem): boolean {
+    const stableMeta = (item: OutboxItem): string => {
+      const meta = { ...(item.meta ?? {}) };
+      // normalize 在 partial rollback window 可能写下的诊断 marker 不属于定义 fence。
+      delete meta.lineageNormalizationError;
+      return stableJson(meta);
+    };
+    return current.id === expected.id
+      && current.requestId === expected.requestId
+      && current.endpoint === expected.endpoint
+      && current.method === expected.method
+      && stableJson(current.body) === stableJson(expected.body)
+      && current.createdAt === expected.createdAt
+      && (current.lineageRootId ?? current.id) === (expected.lineageRootId ?? expected.id)
+      && (current.parentId ?? null) === (expected.parentId ?? null)
+      && (current.generation ?? 0) === (expected.generation ?? 0)
+      && (current.splitDepth ?? 0) === (expected.splitDepth ?? 0)
+      && (current.state ?? 'active') === (expected.state ?? 'active')
+      && stableMeta(current) === stableMeta(expected);
+  }
+
+  private async recoverRevivalIntentsUnlocked(
+    now: number,
+  ): Promise<void> {
+    const entries = await readdir(this.revivalIntentRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const path = join(this.revivalIntentRoot, entry.name);
+      const intent = revivalIntentOf(await readJsonFile<unknown>(path));
+      if (!intent) continue;
+      // 即使 partial rollback 暂时产生 active+dead 同 ID duplicate，也必须先按 definition fence
+      // 收口 revival intent，避免 blocked lineage 永久阻塞唯一 parent 恢复。
+      try {
+        await this.withLineageLock(
+          intent.lineageRootId,
+          `revival_recovery_${randomUUID()}`,
+          now,
+          async () => this.rollbackRevivalIntent(path, intent),
+        );
+      } catch (error) {
+        if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') continue;
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * 幂等回滚 revival intent：先恢复原 dead，再移除 active；任一步失败保留 intent 供后续恢复。
+   * 只回滚与 intent 定义（id+请求/正文/lineage/meta）完全匹配的项，绝不删除后来同 ID 的不同定义。
+   */
+  private async rollbackRevivalIntent(path: string, intent: StoredRevivalIntent): Promise<void> {
+    const id = intent.id;
+    const activePath = this.pathFor(id);
+    const deadPath = this.deadPathFor(id);
+    const replacedPath = this.replacedPathFor(id);
+    const reconcilePath = join(this.reconcileRoot, `${id}.json`);
+    const active = await readJsonFile<OutboxItem>(activePath);
+    const dead = await readJsonFile<OutboxItem>(deadPath);
+    const replaced = await readJsonFile<OutboxItem>(replacedPath);
+
+    if (!isOutboxItem(active) && isOutboxItem(replaced)) {
+      if (!isRotationIntent(replaced.rotationIntent)
+        && (replaced.state === 'replaced' || replaced.replacedBy)) {
+        await rm(path, { force: true });
+        return;
+      }
+      // parent 已进入 replaced 且 rotationIntent 待 recovery 收口：保留 intent。
+      return;
+    }
+    if (isOutboxItem(active)) {
+      const matchesRevived = this.sameRevivalDefinition(active, intent.revived);
+      const matchesOriginal = this.sameRevivalDefinition(active, intent.originalDead);
+      if (!matchesRevived && !matchesOriginal) {
+        // 定义 fence：后来同 ID 不同定义项；不触碰 active/dead，只清理过期 intent。
+        await rm(path, { force: true });
+        return;
+      }
+      try {
+        await writeJsonAtomic(deadPath, intent.originalDead);
+      } catch (error) {
+        throw new LocalLayerError(
+          'storage_full',
+          `revival rollback restore dead 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 intent 待恢复`,
+        );
+      }
+      try {
+        await this.revivalFault?.('before-remove-active');
+        await this.removeExecutablePath(activePath);
+      } catch (error) {
+        throw new LocalLayerError(
+          'storage_full',
+          `revival rollback remove active 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 intent 待恢复`,
+        );
+      }
+      await rm(reconcilePath, { force: true }).catch(() => undefined);
+      await rm(path, { force: true });
+      return;
+    }
+    // active 缺失且没有 replaced：恢复原 dead（若尚未恢复），清理 reconcile/intent。
+    try {
+      if (!isOutboxItem(dead) || !this.sameRevivalDefinition(dead, intent.originalDead)) {
+        await writeJsonAtomic(deadPath, intent.originalDead);
+      }
+      await rm(reconcilePath, { force: true }).catch(() => undefined);
+      await rm(path, { force: true });
+    } catch (error) {
+      throw new LocalLayerError(
+        'storage_full',
+        `revival rollback restore dead 失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）：保留 intent 待恢复`,
+      );
+    }
+  }
+
+  /**
+   * 同一 lineage（含 parentId/replacementOf/replacedBy/lineageRootId 传递闭包）至多一个
+   * executable active leaf。即使非 winner 仍有 live replay lease，也必须立即转为非可执行，
+   * 绝不能等 lease 过期后出现双执行；in-flight replayer 的 renew 会因 active 消失返回 false。
+   */
+  private async enforceSingleExecutableLeaf(now: number, blocked: ReadonlySet<string> = new Set()): Promise<void> {
     const active = await this.readItems();
+    if (active.length <= 1) return;
+    const all = [
+      ...active,
+      ...await this.readRawItems(this.deadRoot),
+      ...await this.readReplacedItems(),
+      ...await this.readRawItems(this.replacementPendingRoot),
+    ];
+    const parent = new Map<string, string>();
+    const find = (key: string): string => {
+      let current = key;
+      while (parent.get(current) !== undefined && parent.get(current) !== current) {
+        current = parent.get(current)!;
+      }
+      return current;
+    };
+    const ensure = (key: string): void => {
+      if (!parent.has(key)) parent.set(key, key);
+    };
+    const union = (left: string, right: string): void => {
+      ensure(left);
+      ensure(right);
+      const l = find(left);
+      const r = find(right);
+      if (l !== r) parent.set(r, l);
+    };
+    for (const item of all) {
+      ensure(item.id);
+      if (typeof item.lineageRootId === 'string' && item.lineageRootId.length > 0) {
+        union(item.id, `root\u0000${item.lineageRootId}`);
+      }
+      if (typeof item.parentId === 'string') union(item.id, item.parentId);
+      if (typeof item.replacedBy === 'string') union(item.id, item.replacedBy);
+      if (typeof item.meta?.replacementOf === 'string') union(item.id, item.meta.replacementOf);
+    }
     const groups = new Map<string, OutboxItem[]>();
     for (const item of active) {
-      const root = item.lineageRootId ?? item.id;
+      const root = find(item.id);
       const group = groups.get(root) ?? [];
       group.push(item);
       groups.set(root, group);
     }
     for (const group of groups.values()) {
       if (group.length <= 1) continue;
+      if (group.some((item) => this.isBlockedLineageItem(item, blocked))) continue;
       const winner = [...group].sort((a, b) => (
         (b.generation ?? 0) - (a.generation ?? 0)
         || (b.splitDepth ?? 0) - (a.splitDepth ?? 0)
@@ -4026,16 +4661,29 @@ export class BoundedOutbox {
       ))[0]!;
       for (const item of group) {
         if (item.id === winner.id) continue;
-        if (typeof item.replayLeaseUntil === 'number' && item.replayLeaseUntil > now) continue;
-        const failure: OutboxFailureView = {
-          code: 'lineage_conflict',
-          message: '同一 lineage 存在多个可执行 leaf；保留最新 generation/splitDepth，其余显式 dead',
-          at: now,
-          retryable: false,
-          disposition: 'permanent',
-          stage: 'rotation',
-        };
-        await this.deadLetterUnderLineageLock(item.id, 'lineage_conflict', failure, now);
+        const lineageRootId = item.lineageRootId ?? item.id;
+        try {
+          await this.withLineageLock(lineageRootId, `enforce_leaf_${randomUUID()}`, now, async () => {
+            const currentActive = await readJsonFile<OutboxItem>(this.pathFor(item.id));
+            if (!isOutboxItem(currentActive) || !isExecutableOutboxState(currentActive.state)
+              || currentActive.replacedBy) return;
+            const winnerActive = await readJsonFile<OutboxItem>(this.pathFor(winner.id));
+            if (!isOutboxItem(winnerActive) || !isExecutableOutboxState(winnerActive.state)
+              || winnerActive.replacedBy) return;
+            const failure: OutboxFailureView = {
+              code: 'lineage_conflict',
+              message: '同一 lineage 存在多个可执行 leaf；保留最新 generation/splitDepth，其余显式 dead',
+              at: now,
+              retryable: false,
+              disposition: 'permanent',
+              stage: 'rotation',
+            };
+            await this.deadLetterUnlocked(currentActive, 'lineage_conflict', failure);
+          });
+        } catch (error) {
+          if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') continue;
+          throw error;
+        }
       }
     }
   }
@@ -4091,6 +4739,476 @@ export class BoundedOutbox {
         if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') return null;
         throw error;
       }
+    });
+  }
+
+  /** CLI 变更统一入口：exclusive + mutation lock + recovery/normalize fail-closed + enforce leaf。 */
+  private async withCliMutation<T>(
+    now: number,
+    operation: (mutationOwner: string) => Promise<T>,
+  ): Promise<T> {
+    return this.exclusive(async () => {
+      await this.init();
+      const startLockPid = await this.liveLockPid(join(this.root, '..', 'start.lock'));
+      if (startLockPid !== null) {
+        throw new LocalLayerError('sidecar_running', 'sidecar 正在运行：拒绝修改 outbox');
+      }
+      const mutationOwner = `cli_mut_${randomUUID()}`;
+      await this.acquireRotationLock(this.rotationLockPath(), 'mutation', mutationOwner, now);
+      try {
+        await this.recoverRotationsUnderMutationLock(now);
+        const result = await operation(mutationOwner);
+        await this.enforceSingleExecutableLeaf(now);
+        return result;
+      } finally {
+        await this.releaseRotationLock(this.rotationLockPath(), mutationOwner);
+      }
+    });
+  }
+
+  private async readCliItem(
+    id: string,
+  ): Promise<{ item: OutboxItem; state: 'active' | 'dead' | 'replaced' } | null> {
+    const active = await readJsonFile<OutboxItem>(this.pathFor(id));
+    if (isOutboxItem(active)) return { item: active, state: 'active' };
+    const dead = await readJsonFile<OutboxItem>(this.deadPathFor(id));
+    if (isOutboxItem(dead)) return { item: dead, state: 'dead' };
+    const replaced = await readJsonFile<OutboxItem>(this.replacedPathFor(id));
+    if (isOutboxItem(replaced)) return { item: replaced, state: 'replaced' };
+    return null;
+  }
+
+  private async withCliItemLineage<T>(
+    id: string,
+    now: number,
+    operation: (
+      entry: { item: OutboxItem; state: 'active' | 'dead' | 'replaced' },
+      lineageOwner: string,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const initial = await this.readCliItem(id);
+    if (!initial) throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+    const lineageRootId = initial.item.lineageRootId ?? initial.item.id;
+    const lineageOwner = `cli_lineage_${randomUUID()}`;
+    return await this.withLineageLock(lineageRootId, lineageOwner, now, async () => {
+      const entry = await this.readCliItem(id);
+      if (!entry) throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+      return operation(entry, lineageOwner);
+    });
+  }
+
+  private async assertCliLeaseIdle(item: OutboxItem, now: number): Promise<void> {
+    if (typeof item.replayLeaseUntil === 'number' && item.replayLeaseUntil > now) {
+      throw new LocalLayerError('outbox_in_flight', 'outbox 项正在重放：拒绝重建或清理');
+    }
+  }
+
+  async rebuildForCli(
+    id: string,
+    { expectedRevision, now = this.now() }: { expectedRevision?: number; now?: number } = {},
+  ): Promise<OutboxItem> {
+    return this.withCliMutation(now, async (mutationOwner) => {
+      const initial = await this.readCliItem(id);
+      if (!initial || initial.state === 'replaced') {
+        throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+      }
+      const currentRevision = isPlainObject(initial.item.body)
+        && typeof initial.item.body.expectedRevision === 'number'
+        ? initial.item.body.expectedRevision
+        : undefined;
+      if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+        const rotated = await this.rotateBodyChangeForCliLocked(id, expectedRevision, now, mutationOwner);
+        return rotated.child;
+      }
+      return await this.withCliItemLineage(id, now, async ({ item: source, state }) => {
+        if (state === 'replaced') throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+        await this.assertCliLeaseIdle(source, now);
+        if (state === 'dead') {
+          await this.assertLineageUnambiguous(source);
+          await this.assertNoOtherExecutableLeaf(source, 'outbox_conflict');
+        }
+        const body = isPlainObject(source.body) ? JSON.parse(JSON.stringify(source.body)) : {};
+        if (expectedRevision !== undefined) body.expectedRevision = expectedRevision;
+        const originalExpiresAt = typeof source.expiresAt === 'number'
+          && Number.isFinite(source.expiresAt)
+          && source.expiresAt > 0
+          ? source.expiresAt
+          : null;
+        const rebuiltExpiresAt = originalExpiresAt === null
+          ? now + OUTBOX_MAX_QUEUE_MS
+          : Math.min(now + OUTBOX_MAX_QUEUE_MS, originalExpiresAt);
+        const meta = { ...(isPlainObject(source.meta) ? source.meta : {}) };
+        delete meta.needsFinalize;
+        delete meta.finalizeOutcome;
+        const rebuilt: OutboxItem = {
+          ...source,
+          body,
+          state: 'active',
+          createdAt: now,
+          expiresAt: rebuiltExpiresAt,
+          attempts: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          nextAttemptAt: undefined,
+          replayLeaseUntil: undefined,
+          replayLeaseOwner: undefined,
+          replayLeaseMs: undefined,
+          replayLeaseGeneration: undefined,
+          meta: {
+            ...meta,
+            manualRebuild: true,
+            rebuiltAt: now,
+            ...(expectedRevision !== undefined ? { manualExpectedRevision: expectedRevision } : {}),
+          },
+        };
+        delete rebuilt.deadAt;
+        delete rebuilt.error;
+        delete rebuilt.lastFailure;
+        delete rebuilt.failureStage;
+        delete rebuilt.rotationIntent;
+        await writeJsonAtomic(this.pathFor(id), rebuilt);
+        await rm(this.deadPathFor(id), { force: true });
+        await rm(join(this.reconcileRoot, `${id}.json`), { force: true });
+        return rebuilt;
+      });
+    });
+  }
+
+  private async rotateBodyChangeForCliLocked(
+    id: string,
+    expectedRevision: number,
+    now: number,
+    mutationOwner: string,
+  ): Promise<OutboxRotationResult> {
+    const initial = await this.readCliItem(id);
+    if (!initial || initial.state === 'replaced') {
+      throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+    }
+    const initialRevision = isPlainObject(initial.item.body)
+      && typeof initial.item.body.expectedRevision === 'number'
+      ? initial.item.body.expectedRevision
+      : undefined;
+    if (expectedRevision === initialRevision) {
+      throw new LocalLayerError('body_unchanged', 'expectedRevision 未变化：同 body retry 请用 rebuild，body-change 用 rotate');
+    }
+    return await this.withCliItemLineage(id, now, async ({ item: source, state }, lineageOwner) => {
+      const currentRevision = isPlainObject(source.body) && typeof source.body.expectedRevision === 'number'
+        ? source.body.expectedRevision
+        : undefined;
+      if (expectedRevision === currentRevision) {
+        throw new LocalLayerError('body_unchanged', 'expectedRevision 未变化：同 body retry 请用 rebuild，body-change 用 rotate');
+      }
+      await this.assertCliLeaseIdle(source, now);
+      await this.assertLineageUnambiguous(source);
+      const body = isPlainObject(source.body) ? JSON.parse(JSON.stringify(source.body)) : {};
+      body.expectedRevision = expectedRevision;
+      const requestId = cliRotationRequestId(source, expectedRevision, body);
+      body.requestId = requestId;
+      const childId = `ob_${sha256Hex(`rotate\u0000${source.id}\u0000${requestId}`).slice(0, 40)}`;
+      const childMeta = { ...(isPlainObject(source.meta) ? source.meta : {}) };
+      delete childMeta.needsFinalize;
+      delete childMeta.finalizeOutcome;
+      delete childMeta.replacementOf;
+      childMeta.manualRotation = true;
+      childMeta.manualExpectedRevision = expectedRevision;
+      const input: OutboxRotationInput = {
+        parentId: id,
+        childId,
+        requestId,
+        endpoint: source.endpoint,
+        method: source.method,
+        body,
+        createdAt: now,
+        ...(typeof source.expiresAt === 'number' ? { expiresAt: source.expiresAt } : {}),
+        meta: childMeta,
+        reason: 'body_change_cli',
+        now,
+      };
+      if (state === 'dead' || !isExecutableOutboxState(source.state) || source.replacedBy) {
+        const arm = await this.readRotationArm(now);
+        if (!arm) {
+          throw new LocalLayerError(
+            'rotation_blocked_reader_upgrade',
+            '死信 body-change 需要先 outbox rotation arm --readers-stopped',
+          );
+        }
+        await this.assertNoOtherExecutableLeaf(source, 'outbox_conflict');
+        const stats = await this.statsUnlocked();
+        if (stats.items + 1 > this.maxItems) {
+          throw new LocalLayerError('outbox_full', 'outbox 已满：拒绝把 dead parent 复活为 active');
+        }
+        const revived: OutboxItem = {
+          ...source,
+          state: 'active',
+          attempts: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          nextAttemptAt: undefined,
+          replayLeaseUntil: undefined,
+          replayLeaseOwner: undefined,
+          replayLeaseMs: undefined,
+          replayLeaseGeneration: undefined,
+          createdAt: now,
+          meta: {
+            ...(isPlainObject(source.meta) ? source.meta : {}),
+            manualRotationRevive: true,
+            manualRotationRevivedAt: now,
+          },
+        };
+        delete revived.deadAt;
+        delete revived.error;
+        delete revived.lastFailure;
+        delete revived.failureStage;
+        delete revived.rotationIntent;
+        const intentPath = this.revivalIntentPathFor(id);
+        const intent: StoredRevivalIntent = {
+          version: 1,
+          id,
+          createdAt: now,
+          lineageRootId: source.lineageRootId ?? source.id,
+          originalDead: source,
+          revived,
+        };
+        await ensurePrivateDir(this.revivalIntentRoot);
+        let intentWritten = false;
+        try {
+          await writeJsonAtomic(intentPath, intent);
+          intentWritten = true;
+          await this.revivalFault?.('after-intent');
+          const activePath = this.pathFor(id);
+          const deadPath = this.deadPathFor(id);
+          if (isOutboxItem(await readJsonFile<OutboxItem>(activePath))) {
+            throw new LocalLayerError('outbox_conflict', 'revival active path 已存在，拒绝覆盖');
+          }
+          // 先原子 rename dead -> active（文件仍是 state:dead，旧 reader 不可执行），再写 active。
+          await rename(deadPath, activePath);
+          await this.revivalFault?.('after-rename');
+          await writeJsonAtomic(activePath, revived);
+          await this.revivalFault?.('after-active-write');
+          await rm(join(this.reconcileRoot, `${id}.json`), { force: true });
+          await this.revivalFault?.('after-reconcile-removed');
+          const rotated = await this.rotateActiveParentLocked(input, now, { mutationOwner, lineageOwner });
+          await rm(intentPath, { force: true });
+          return rotated;
+        } catch (error) {
+          if (intentWritten) {
+            await this.revivalFault?.('before-rollback');
+            try {
+              await this.rollbackRevivalIntent(intentPath, intent);
+            } catch (rollbackError) {
+              throw rollbackError instanceof LocalLayerError ? rollbackError : new LocalLayerError(
+                'storage_full',
+                `revival rollback 失败：${(rollbackError as NodeJS.ErrnoException)?.code ?? 'storage_error'}`,
+              );
+            }
+          }
+          throw error;
+        }
+      }
+      return await this.rotateActiveParentLocked(input, now, { mutationOwner, lineageOwner });
+    });
+  }
+
+  async rotateBodyChangeForCli(
+    id: string,
+    { expectedRevision, now = this.now() }: { expectedRevision: number; now?: number },
+  ): Promise<OutboxRotationResult> {
+    return this.withCliMutation(now, async (mutationOwner) => (
+      this.rotateBodyChangeForCliLocked(id, expectedRevision, now, mutationOwner)
+    ));
+  }
+
+  async purgeForCli(
+    id: string,
+    { now = this.now() }: { now?: number } = {},
+  ): Promise<{ id: string; removed: number }> {
+    return this.withCliMutation(now, async () => {
+      const initial = await this.readCliItem(id);
+      if (!initial) {
+        const pendingPath = this.replacementPendingPathFor(id);
+        const reconcilePath = join(this.reconcileRoot, `${id}.json`);
+        let removed = 0;
+        for (const path of [pendingPath, reconcilePath]) {
+          try {
+            const info = await stat(path);
+            if (!info.isFile()) continue;
+            await rm(path);
+            removed += 1;
+          } catch {
+            // 不存在即未删除。
+          }
+        }
+        return { id, removed };
+      }
+      const lineageRootId = initial.item.lineageRootId ?? initial.item.id;
+      const lineageOwner = `cli_purge_${randomUUID()}`;
+      return await this.withLineageLock(lineageRootId, lineageOwner, now, async () => {
+        const entry = await this.readCliItem(id);
+        if (entry) {
+          await this.assertCliLeaseIdle(entry.item, now);
+          await this.assertLineageUnambiguous(entry.item);
+        }
+        const paths = [
+          this.pathFor(id),
+          this.deadPathFor(id),
+          this.replacedPathFor(id),
+          join(this.reconcileRoot, `${id}.json`),
+          this.replacementPendingPathFor(id),
+        ];
+        let removed = 0;
+        for (const path of paths) {
+          try {
+            const info = await stat(path);
+            if (!info.isFile()) continue;
+            await rm(path);
+            removed += 1;
+          } catch {
+            // 不存在即未删除。
+          }
+        }
+        return { id, removed };
+      });
+    });
+  }
+
+  async requeueForCli(
+    id: string,
+    { now = this.now() }: { now?: number } = {},
+  ): Promise<OutboxItem> {
+    return this.withCliMutation(now, async () => {
+      const initial = await this.readCliItem(id);
+      if (!initial) throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+      if (initial.state === 'replaced' || initial.item.state === 'replaced') {
+        throw new LocalLayerError('outbox_replaced', 'replaced 父项不可 requeue；请针对 active child 操作');
+      }
+      return await this.withCliItemLineage(id, now, async ({ item: source, state }) => {
+        if (state === 'replaced' || source.state === 'replaced') {
+          throw new LocalLayerError('outbox_replaced', 'replaced 父项不可 requeue；请针对 active child 操作');
+        }
+        await this.assertCliLeaseIdle(source, now);
+        await this.assertLineageUnambiguous(source);
+        await this.assertNoOtherExecutableLeaf(source, 'outbox_conflict');
+        const requeued: OutboxItem = {
+          ...source,
+          state: 'active',
+          attempts: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          nextAttemptAt: undefined,
+          replayLeaseUntil: undefined,
+          replayLeaseOwner: undefined,
+          replayLeaseMs: undefined,
+          replayLeaseGeneration: undefined,
+          meta: {
+            ...(isPlainObject(source.meta) ? source.meta : {}),
+            manualRequeue: true,
+            requeuedAt: now,
+          },
+        };
+        delete requeued.deadAt;
+        delete requeued.error;
+        delete requeued.lastFailure;
+        delete requeued.failureStage;
+        delete requeued.rotationIntent;
+        await writeJsonAtomic(this.pathFor(id), requeued);
+        await rm(this.deadPathFor(id), { force: true });
+        await rm(join(this.reconcileRoot, `${id}.json`), { force: true });
+        return requeued;
+      });
+    });
+  }
+
+  async resetLineageForCli(
+    id: string,
+    { now = this.now() }: { now?: number } = {},
+  ): Promise<OutboxItem> {
+    return this.withCliMutation(now, async () => {
+      const initial = await this.readCliItem(id);
+      if (!initial || initial.state === 'replaced') {
+        throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+      }
+      return await this.withCliItemLineage(id, now, async ({ item: source, state }) => {
+        if (state === 'replaced') throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+        await this.assertCliLeaseIdle(source, now);
+        await this.assertLineageUnambiguous(source);
+        await this.assertNoOtherExecutableLeaf(source, 'outbox_conflict');
+        const generation = typeof source.generation === 'number' && Number.isInteger(source.generation) && source.generation >= 0
+          ? source.generation
+          : 0;
+        if (generation <= OUTBOX_MAX_GENERATION) {
+          throw new LocalLayerError(
+            'generation_reset_not_allowed',
+            `generation=${generation} 未超过 ${OUTBOX_MAX_GENERATION}，拒绝 reset-lineage`,
+          );
+        }
+        const reset: OutboxItem = {
+          ...source,
+          state: 'active',
+          generation: 0,
+          parentId: null,
+          lineageRootId: source.lineageRootId ?? source.id,
+          attempts: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          nextAttemptAt: undefined,
+          replayLeaseUntil: undefined,
+          replayLeaseOwner: undefined,
+          replayLeaseMs: undefined,
+          replayLeaseGeneration: undefined,
+          meta: {
+            ...(isPlainObject(source.meta) ? source.meta : {}),
+            lineageResetAt: now,
+            lineageResetFromGeneration: generation,
+          },
+        };
+        delete reset.deadAt;
+        delete reset.error;
+        delete reset.lastFailure;
+        delete reset.failureStage;
+        delete reset.rotationIntent;
+        await writeJsonAtomic(this.pathFor(id), reset);
+        await rm(this.deadPathFor(id), { force: true });
+        await rm(join(this.reconcileRoot, `${id}.json`), { force: true });
+        return reset;
+      });
+    });
+  }
+
+  async resolveAmbiguousForCli(
+    id: string,
+    { now = this.now() }: { now?: number } = {},
+  ): Promise<{ item: OutboxItem; resolvedLineageMembers: number }> {
+    return this.withCliMutation(now, async () => {
+      const initial = await this.readCliItem(id);
+      if (!initial) throw new LocalLayerError('outbox_not_found', 'outbox 项不存在');
+      return await this.withCliItemLineage(id, now, async ({ item: primary }) => {
+        let updatedPrimary = primary;
+        let cleared = 0;
+        const members = await this.readLineageMembers(primary);
+        for (const member of members) {
+          if (!isAmbiguousItem(member)) continue;
+          const path = await this.findItemPath(member.id);
+          if (!path) continue;
+          const next: OutboxItem = {
+            ...member,
+            meta: {
+              ...(member.meta ?? {}),
+              ambiguousResolvedAt: now,
+              ambiguousResolution: 'manual_not_committed',
+            },
+          };
+          delete next.ambiguousUnresolved;
+          if (next.lastFailure) {
+            const lastFailure = { ...next.lastFailure };
+            delete lastFailure.possibleCommit;
+            next.lastFailure = lastFailure;
+          }
+          await writeJsonAtomic(path, next);
+          cleared += 1;
+          if (member.id === id) updatedPrimary = next;
+        }
+        return { item: updatedPrimary, resolvedLineageMembers: cleared };
+      });
     });
   }
 

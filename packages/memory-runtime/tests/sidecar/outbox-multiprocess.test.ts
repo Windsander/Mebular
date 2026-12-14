@@ -470,6 +470,93 @@ setInterval(() => {}, 1000);
     await killChild(childB);
   }, CHILD_TEST_TIMEOUT_MS);
 
+  it('真实双进程同 childId 不同定义 rotation：仅一个 winner，另一个 rotation_conflict/held，无双 leaf', async () => {
+    const { home, outbox } = await setup();
+    await enqueueParent(outbox);
+    await outbox.armRotation({ readersStopped: true, now: Date.now() });
+    const staleNow = Date.now() - 60_000;
+    await writeFile(join(home, 'outbox', 'rotation.lock'), JSON.stringify({
+      version: 1,
+      owner: 'stale-owner',
+      pid: 2_147_483_647,
+      processStartTime: staleNow,
+      acquiredAt: staleNow,
+      leaseUntil: staleNow + 1_000,
+      heartbeatAt: staleNow,
+      kind: 'mutation',
+    }), { mode: 0o600 });
+    const gate = join(home, 'dup-gate');
+    const writeScript = (label: string, requestId: string, revision: number) => {
+      const paused = join(home, `paused-${label}`);
+      const result = join(home, `result-${label}.json`);
+      return `
+import fs from 'node:fs';
+import path from 'node:path';
+const home = ${JSON.stringify(home)};
+const paused = ${JSON.stringify(paused)};
+const gate = ${JSON.stringify(gate)};
+const result = ${JSON.stringify(result)};
+process.stdout.write('READY\\n');
+const { BoundedOutbox } = await import(${JSON.stringify(distLocalLayerUrl())});
+const outbox = new BoundedOutbox({
+  root: path.join(home, 'outbox'),
+  deadRoot: path.join(home, 'outbox', 'dead'),
+  now: () => Date.now(),
+  rotationLockFault: async (phase) => {
+    if (phase !== 'stale-observed') return;
+    fs.writeFileSync(paused, '1');
+    await new Promise((resolve) => {
+      const timer = setInterval(() => {
+        if (!fs.existsSync(gate)) return;
+        clearInterval(timer);
+        resolve();
+      }, 10);
+    });
+  },
+});
+await outbox.init();
+try {
+  const rotated = await outbox.rotateLineage({
+    parentId: 'ob_parent',
+    childId: 'ob_dup_child',
+    requestId: ${JSON.stringify(requestId)},
+    endpoint: '/internal-object',
+    body: { kind: 'context_checkpoint', expectedRevision: ${revision} },
+    createdAt: Date.now(),
+    maxLeaseWaitMs: 0,
+  });
+  fs.writeFileSync(result, JSON.stringify({ ok: true, requestId: rotated.child.requestId }));
+} catch (error) {
+  fs.writeFileSync(result, JSON.stringify({ ok: false, code: error?.code ?? String(error) }));
+}
+setInterval(() => {}, 1000);
+`;
+    };
+    const childA = await spawnScript(writeScript('a', 'req_dup_a', 2));
+    const childB = await spawnScript(writeScript('b', 'req_dup_b', 3));
+    await Promise.all([
+      waitForPath(join(home, 'paused-a')),
+      waitForPath(join(home, 'paused-b')),
+    ]);
+    await writeFile(gate, 'go', { mode: 0o600 });
+    const results = await Promise.all([
+      waitForJsonFile<{ ok: boolean; requestId?: string; code?: string }>(join(home, 'result-a.json')),
+      waitForJsonFile<{ ok: boolean; requestId?: string; code?: string }>(join(home, 'result-b.json')),
+    ]);
+    const winners = results.filter((entry) => entry.ok);
+    expect(winners).toHaveLength(1);
+    expect(['req_dup_a', 'req_dup_b']).toContain(winners[0]!.requestId);
+    for (const failed of results.filter((entry) => !entry.ok)) {
+      expect(['rotation_lock_held', 'rotation_conflict', 'rotation_parent_missing']).toContain(failed.code);
+    }
+    const active = await outbox.list();
+    expect(active.map((item) => item.id)).toEqual(['ob_dup_child']);
+    expect(active[0]!.requestId).toBe(winners[0]!.requestId);
+    expect(await outbox.getDead('ob_parent')).toBeNull();
+    await killChild(childA);
+    await killChild(childB);
+  }, CHILD_TEST_TIMEOUT_MS);
+
   it('真实子进程持 lineage lock 期间：所有 active 写入口返回 skipped/blocked，不重建父项', async () => {
     const { home, outbox } = await setup();
     await enqueueParent(outbox);

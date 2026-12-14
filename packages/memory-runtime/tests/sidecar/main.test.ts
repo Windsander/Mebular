@@ -855,6 +855,212 @@ describe('memory-runtime sidecar process', () => {
     expect((await status.json() as any).data.warnings).toContain('dormant_incomplete');
   }, 15000);
 
+  it('late generation ambiguity 暴露到 status/discovery，并在后续 resume 后保持 degraded', async () => {
+    const home = await temp();
+    const dataDir = join(home, 'memory-runtime');
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const tokenPath = join(dataDir, 'capability-token');
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'late-gen-token-a', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    const capability = await controlledCapability('late-gen-token-a');
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 50,
+      hostToken: 'host-token',
+      env: {
+        MEBULAR_HOME: home,
+        MEBULAR_CAPABILITY_URL: capability.url,
+        MEBULAR_CAPABILITY_TOKEN: 'late-gen-token-a',
+      },
+    });
+    handles.push(handle);
+    await handle.local.outbox.enqueue({
+      id: 'ob_late_generation_a',
+      requestId: 'req_late_generation_a',
+      endpoint: '/write',
+      body: { value: 'pending' },
+    });
+    let release = () => {};
+    capability.state.writeGate = new Promise<void>((resolve) => { release = resolve; });
+    capability.state.writeSuccessEvenWhenDisabled = true;
+    const replay = handle.settlement.replayer.replayOnce();
+    await waitFor(async () => capability.state.writeStarted === 1);
+    capability.state.enabled = false;
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'mcp';
+      } catch {
+        return false;
+      }
+    }, 15000);
+    release();
+    await replay;
+    await waitFor(async () => {
+      const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
+      const data = (await status.json() as any).data;
+      return data.warnings?.includes('replay_late_generation_ambiguous') === true;
+    }, 15000);
+    const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
+    expect((await status.json() as any).data).toMatchObject({ degraded: true });
+    const dormantDiscovery = JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8'));
+    expect(dormantDiscovery).toMatchObject({ mode: 'mcp', degraded: true });
+
+    // 新 capability 代际 resume 后，旧 generation 歧义不得被 lifecycle.resume 静默清除。
+    capability.state.token = 'late-gen-token-b';
+    capability.state.enabled = true;
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'late-gen-token-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 15000);
+    const resumed = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
+    const resumedData = (await resumed.json() as any).data;
+    expect(resumedData.warnings).toContain('replay_late_generation_ambiguous');
+    expect(resumedData.degraded).toBe(true);
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).degraded === true;
+      } catch {
+        return false;
+      }
+    }, 15000);
+  }, 30000);
+
+  it('resume 进行中并发 disable：先标记 drain/epoch，resume 不得切 immersive 或启动 replayer', async () => {
+    const home = await temp();
+    const dataDir = join(home, 'memory-runtime');
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const tokenPath = join(dataDir, 'capability-token');
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'resume-race-token-a', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    const capability = await controlledCapability('resume-race-token-a');
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 50,
+      hostToken: 'host-token',
+      env: {
+        MEBULAR_HOME: home,
+        MEBULAR_CAPABILITY_URL: capability.url,
+        MEBULAR_CAPABILITY_TOKEN: 'resume-race-token-a',
+      },
+    });
+    handles.push(handle);
+    capability.state.enabled = false;
+    await waitFor(async () => {
+      try {
+        return isDormantDiscovery(JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')));
+      } catch {
+        return false;
+      }
+    }, 15000);
+
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let gateUsed = false;
+    const originalReconcile = handle.settlement.ingest.reconcileReplayFinalizations.bind(handle.settlement.ingest);
+    handle.settlement.ingest.reconcileReplayFinalizations = async (...args: Parameters<typeof originalReconcile>) => {
+      if (!gateUsed) {
+        gateUsed = true;
+        enteredResolve();
+        await gate;
+      }
+      return originalReconcile(...args);
+    };
+    const setModeSpy = jest.spyOn(handle.server, 'setMode');
+    const startSpy = jest.spyOn(handle.settlement.replayer, 'start');
+
+    capability.state.token = 'resume-race-token-b';
+    capability.state.enabled = true;
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'resume-race-token-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    await entered;
+    expect(gateUsed).toBe(true);
+
+    // resume 已进入 lifecycle.resume 但被 gate 挂起：并发 disable 必须立即 epoch+drain。
+    capability.state.enabled = false;
+    await expect(handle.client!.get('/version')).rejects.toMatchObject({ code: 'capability_disabled' });
+    release();
+    await waitFor(async () => {
+      try {
+        return isDormantDiscovery(JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')));
+      } catch {
+        return false;
+      }
+    }, 15000);
+    expect(setModeSpy.mock.calls.some((call) => call[0] === 'immersive')).toBe(false);
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+  }, 30000);
+
+  it('stop 后晚到 publishDiscovery ready 被 epoch gate 回滚，不重建 discovery', async () => {
+    const home = await temp();
+    const dataDir = join(home, 'memory-runtime');
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const tokenPath = join(dataDir, 'capability-token');
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'publish-race-a', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    const capability = await controlledCapability('publish-race-a');
+    let gateArmed = false;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 50,
+      hostToken: 'host-token',
+      env: {
+        MEBULAR_HOME: home,
+        MEBULAR_CAPABILITY_URL: capability.url,
+        MEBULAR_CAPABILITY_TOKEN: 'publish-race-a',
+      },
+      discoveryFault: async (phase) => {
+        if (phase === 'publish-after-write' && gateArmed) {
+          gateArmed = false;
+          enteredResolve();
+          await gate;
+        }
+      },
+    });
+    handles.push(handle);
+    capability.state.enabled = false;
+    await waitFor(async () => {
+      try {
+        return isDormantDiscovery(JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')));
+      } catch {
+        return false;
+      }
+    }, 15000);
+
+    capability.state.token = 'publish-race-b';
+    capability.state.enabled = true;
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'publish-race-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    gateArmed = true;
+    await entered;
+    const stopping = handle.stop();
+    // stop 不等待卡住的 publish；500ms heartbeat settle 后清理 discovery 并完成。
+    await stopping;
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await expect(stat(join(home, 'memory-runtime.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 30000);
+
   it('in-flight ingest 写入在休眠后成功：返回 409、不写详情/outbox，且不发布 clean stopped', async () => {
     const home = await temp();
     const capability = await controlledCapability('ingest-late-token');

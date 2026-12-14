@@ -5,6 +5,7 @@
 
 import { describe, it, expect, afterEach } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -847,7 +848,7 @@ describe('mebular memory-runtime CLI', () => {
     const child = parse(rotated).item;
     expect(child.id).not.toBe('ob_bodychange');
     expect(child.requestId).not.toBe('req_bodychange_old');
-    expect(child).toMatchObject({ lineageRootId: 'ob_bodychange', generation: 1, state: 'active' });
+    expect(child).toMatchObject({ lineageRootId: 'ob_bodychange_ancestor', generation: 1, state: 'active' });
     const childFile = JSON.parse(await readFile(join(outboxDir, `${child.id}.json`), 'utf-8'));
     expect(childFile.body).toMatchObject({ expectedRevision: 3, requestId: child.requestId });
     expect(existsSync(join(outboxDir, 'ob_bodychange.json'))).toBe(false);
@@ -1132,4 +1133,358 @@ describe('mebular memory-runtime CLI', () => {
     const shown = parse(runCli(envFor(home), 'outbox', 'show', 'ob_dead_full_parent'));
     expect(shown.item).toMatchObject({ id: 'ob_dead_full_parent', state: 'dead' });
   }, 30_000);
+
+  it('P1-1 CLI dead parent 已有 active replacement child：rebuild/requeue/rotate/reset 拒绝且不产生双 active leaf', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const parentCreatedAt = now - 5_000;
+    const parent = {
+      version: 1,
+      id: 'ob_parent_cli_leaf',
+      requestId: 'req_parent_cli_leaf',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: parentCreatedAt,
+      expiresAt: now + 600_000,
+      attempts: 1,
+      lastAttemptAt: null,
+      lastError: 'validation_failed',
+      state: 'dead',
+      error: 'validation_failed',
+      deadAt: now - 1_000,
+      lineageRootId: 'ob_parent_cli_leaf',
+      generation: 6,
+      splitDepth: 0,
+      parentId: null,
+    };
+    const child = {
+      ...parent,
+      id: 'ob_retry_child_cli',
+      requestId: 'req_retry_child_cli',
+      body: { kind: 'context_checkpoint', expectedRevision: 2 },
+      state: 'active',
+      attempts: 0,
+      lastError: null,
+      createdAt: parentCreatedAt + 1,
+      lineageRootId: 'ob_parent_cli_leaf',
+      generation: 6,
+      splitDepth: 1,
+      parentId: 'ob_parent_cli_leaf',
+      meta: { replacementOf: 'ob_parent_cli_leaf' },
+    };
+    delete child.error;
+    delete child.deadAt;
+    await writeFile(join(outboxDir, 'dead', 'ob_parent_cli_leaf.json'), JSON.stringify(parent), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'ob_retry_child_cli.json'), JSON.stringify(child), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'rotation.armed'), JSON.stringify({
+      version: 1,
+      id: 'arm_cli_leaf',
+      generation: 0,
+      armedAt: now,
+      expiresAt: now + 600_000,
+      readersStopped: true,
+    }), { mode: 0o600 });
+
+    for (const args of [
+      ['outbox', 'rebuild', 'ob_parent_cli_leaf'],
+      ['outbox', 'rebuild', 'ob_parent_cli_leaf', '--expected-revision', '2'],
+      ['outbox', 'requeue', 'ob_parent_cli_leaf'],
+      ['outbox', 'rotate', 'ob_parent_cli_leaf', '--expected-revision', '2'],
+      ['outbox', 'reset-lineage', 'ob_parent_cli_leaf', '--yes'],
+    ]) {
+      const rejected = runCli(envFor(home), ...args);
+      expect(rejected.status).toBe(1);
+      expect(parse(rejected)).toMatchObject({ ok: false, error: { code: 'outbox_conflict' } });
+      expect(existsSync(join(outboxDir, 'ob_parent_cli_leaf.json'))).toBe(false);
+      expect(existsSync(join(outboxDir, 'dead', 'ob_parent_cli_leaf.json'))).toBe(true);
+      expect(existsSync(join(outboxDir, 'replaced', 'ob_parent_cli_leaf.json'))).toBe(false);
+    }
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    const executable = listed.items.filter((item) => item.state === 'active').map((item) => item.id);
+    expect(executable).toEqual(['ob_retry_child_cli']);
+    expect(listed.items.find((item) => item.id === 'ob_parent_cli_leaf')).toMatchObject({
+      state: 'dead',
+      reason: 'validation_failed',
+    });
+  });
+
+  it('CLI 所有 outbox 变更统一走 lineage/mutation lock：lineage lock 持有时 purge/requeue/rebuild/reset/rotate 均拒绝', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'locks', 'lineage'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const item = {
+      version: 1,
+      id: 'ob_lock_cli',
+      requestId: 'req_lock_cli',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      state: 'active',
+      lineageRootId: 'ob_lock_cli',
+      generation: 6,
+      splitDepth: 0,
+      parentId: null,
+    };
+    await writeFile(join(outboxDir, 'ob_lock_cli.json'), JSON.stringify(item), { mode: 0o600 });
+    const lockName = `${createHash('sha256').update('ob_lock_cli', 'utf8').digest('hex')}.json`;
+    await writeFile(join(outboxDir, 'locks', 'lineage', lockName), JSON.stringify({
+      version: 1,
+      owner: 'held-lineage-lock',
+      pid: process.pid,
+      processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      acquiredAt: now,
+      leaseUntil: now + 30_000,
+      heartbeatAt: now,
+      kind: 'lineage',
+      lineageRootId: 'ob_lock_cli',
+    }), { mode: 0o600 });
+
+    for (const args of [
+      ['outbox', 'purge', 'ob_lock_cli'],
+      ['outbox', 'requeue', 'ob_lock_cli'],
+      ['outbox', 'rebuild', 'ob_lock_cli'],
+      ['outbox', 'rebuild', 'ob_lock_cli', '--expected-revision', '2'],
+      ['outbox', 'reset-lineage', 'ob_lock_cli', '--yes'],
+      ['outbox', 'rotate', 'ob_lock_cli', '--expected-revision', '2'],
+    ]) {
+      const locked = runCli(envFor(home), ...args);
+      expect(locked.status).toBe(1);
+      expect(parse(locked)).toMatchObject({ ok: false, error: { code: 'rotation_lock_held' } });
+    }
+    expect(JSON.parse(await readFile(join(outboxDir, 'ob_lock_cli.json'), 'utf8'))).toMatchObject({
+      id: 'ob_lock_cli',
+      state: 'active',
+      generation: 6,
+    });
+    expect(existsSync(join(outboxDir, 'dead', 'ob_lock_cli.json'))).toBe(false);
+  });
+
+  it('pending-replacements 对 CLI list/doctor 可见；rotation lock 持有阻塞 purge，解锁后 purge/reset 走恢复再收口', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'pending-replacements'), { recursive: true, mode: 0o700 });
+    const { outboxBodyHash } = await import('../../packages/memory-runtime/dist/sidecar/outbox-rotation.js');
+    const now = Date.now();
+    const writePending = async (id, childId) => {
+      const child = {
+        version: 1,
+        id: childId,
+        requestId: `req_${childId}`,
+        endpoint: '/internal-object',
+        method: 'POST',
+        body: { kind: 'context_checkpoint', expectedRevision: 2 },
+        createdAt: now - 500,
+        expiresAt: now + 60_000,
+        attempts: 0,
+        lastAttemptAt: null,
+        lastError: null,
+        lineageRootId: id,
+        generation: 6,
+        splitDepth: 1,
+        parentId: id,
+        state: 'active',
+        meta: { replacementOf: id },
+      };
+      const parent = {
+        version: 1,
+        id,
+        requestId: `req_${id}`,
+        endpoint: '/internal-object',
+        method: 'POST',
+        body: { kind: 'context_checkpoint', expectedRevision: 1 },
+        createdAt: now - 2_000,
+        expiresAt: now + 60_000,
+        attempts: 1,
+        lastAttemptAt: null,
+        lastError: 'validation_failed',
+        state: 'active',
+        lineageRootId: id,
+        generation: 6,
+        splitDepth: 0,
+        parentId: null,
+        replacementIntent: {
+          version: 1,
+          accepted: true,
+          reason: 'permanent_mixed',
+          createdAt: now - 1_000,
+          owner: 'owner',
+          parentId: id,
+          lineageRootId: id,
+          generation: 6,
+          child,
+          childBodyHash: outboxBodyHash(child.body),
+          childRequestId: child.requestId,
+          error: 'validation_failed',
+          failure: {
+            code: 'validation_failed',
+            message: 'permanent',
+            at: now - 1_000,
+            retryable: false,
+            disposition: 'permanent',
+            stage: 'settle',
+          },
+        },
+      };
+      await writeFile(join(outboxDir, 'pending-replacements', `${id}.json`), JSON.stringify(parent), { mode: 0o600 });
+      return { parent, child };
+    };
+    await writePending('ob_pending_purge', 'ob_pending_purge_child');
+    await writePending('ob_pending_reset', 'ob_pending_reset_child');
+
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    expect(listed.pending).toBe(2);
+    expect(listed.items.find((item) => item.id === 'ob_pending_purge')).toMatchObject({
+      state: 'pending',
+      pendingReplacement: true,
+      pendingChildId: 'ob_pending_purge_child',
+    });
+    const doctor = parse(runCli(envFor(home), 'doctor'));
+    expect(doctor.degraded).toBe(true);
+    expect(doctor.counts.pending).toBe(2);
+    expect(doctor.outbox.pending).toBe(2);
+    expect(doctor.outbox.lineages.find((row) => row.lineageRootId === 'ob_pending_purge'))
+      .toMatchObject({ pending: 1 });
+
+    await writeFile(join(outboxDir, 'rotation.lock'), JSON.stringify({
+      version: 1,
+      owner: 'other-live',
+      pid: process.pid,
+      processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      acquiredAt: now,
+      leaseUntil: now + 30_000,
+      heartbeatAt: now,
+      kind: 'mutation',
+    }), { mode: 0o600 });
+    const blocked = runCli(envFor(home), 'outbox', 'purge', 'ob_pending_purge');
+    expect(blocked.status).toBe(1);
+    expect(parse(blocked)).toMatchObject({ ok: false, error: { code: 'rotation_lock_held' } });
+    expect(existsSync(join(outboxDir, 'pending-replacements', 'ob_pending_purge.json'))).toBe(true);
+    expect(existsSync(join(outboxDir, 'ob_pending_purge_child.json'))).toBe(false);
+
+    await rm(join(outboxDir, 'rotation.lock'), { force: true });
+    const purged = runCli(envFor(home), 'outbox', 'purge', 'ob_pending_purge');
+    expect(purged.status).toBe(0);
+    expect(parse(purged).removed).toBeGreaterThanOrEqual(1);
+    expect(existsSync(join(outboxDir, 'pending-replacements')) === false
+      || existsSync(join(outboxDir, 'pending-replacements', 'ob_pending_purge.json')) === false).toBe(true);
+    expect(existsSync(join(outboxDir, 'pending-replacements', 'ob_pending_purge.json'))).toBe(false);
+    expect(existsSync(join(outboxDir, 'dead', 'ob_pending_purge.json'))).toBe(false);
+    expect(existsSync(join(outboxDir, 'ob_pending_purge_child.json'))).toBe(true);
+
+    const resetRejected = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_pending_reset', '--yes');
+    expect(resetRejected.status).toBe(1);
+    expect(parse(resetRejected)).toMatchObject({ ok: false, error: { code: 'outbox_conflict' } });
+    expect(existsSync(join(outboxDir, 'pending-replacements', 'ob_pending_reset.json'))).toBe(false);
+    expect(existsSync(join(outboxDir, 'dead', 'ob_pending_reset.json'))).toBe(true);
+    expect(existsSync(join(outboxDir, 'ob_pending_reset_child.json'))).toBe(true);
+    const after = parse(runCli(envFor(home), 'outbox', 'list'));
+    expect(after.pending).toBe(0);
+    expect(after.items.filter((item) => item.state === 'active').map((item) => item.id).sort())
+      .toEqual(['ob_pending_purge_child', 'ob_pending_reset_child']);
+  }, 30_000);
+
+  it('现代 active+dead 同 ID 无条件 fail-closed：doctor durable normalizationBlocked 与 list projection 一致', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const base = {
+      version: 1,
+      id: 'ob_simple_dup_cli',
+      requestId: 'req_simple_dup_cli',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      state: 'active',
+      lineageRootId: 'ob_simple_dup_cli',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+    };
+    await writeFile(join(outboxDir, 'ob_simple_dup_cli.json'), JSON.stringify(base), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'dead', 'ob_simple_dup_cli.json'), JSON.stringify({
+      ...base,
+      state: 'dead',
+      attempts: 1,
+      error: 'validation_failed',
+      deadAt: now - 500,
+    }), { mode: 0o600 });
+
+    const doctor = parse(runCli(envFor(home), 'doctor'));
+    expect(doctor.degraded).toBe(true);
+    expect(doctor.outbox.normalizationBlocked).toBeGreaterThan(0);
+    expect(doctor.outbox.lineages.find((row) => row.lineageRootId === 'ob_simple_dup_cli'))
+      .toMatchObject({ normalizationError: expect.any(String) });
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    expect(listed.items.find((item) => item.id === 'ob_simple_dup_cli'))
+      .toMatchObject({ lineageNormalizationError: expect.any(String) });
+    // 持久化 normalize 必须同样 blocked（不能 projection 报错而 durableBlocked=0）。
+    const reset = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_simple_dup_cli', '--yes');
+    expect(reset.status).toBe(1);
+    expect(parse(reset)).toMatchObject({
+      ok: false,
+      error: { code: 'lineage_normalization_blocked' },
+    });
+  });
+
+  it('简单 dead 同 ID 重入队清除旧 dead 副本后 CLI doctor/list 不产生 normalizationError', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const { BoundedOutbox } = await import('../../packages/memory-runtime/dist/sidecar/local-layer.js');
+    const outbox = new BoundedOutbox({
+      root: outboxDir,
+      deadRoot: join(outboxDir, 'dead'),
+      now: () => Date.now(),
+    });
+    await outbox.init();
+    const input = {
+      id: 'ob_reenq_cli',
+      requestId: 'req_reenq_cli',
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+    };
+    await outbox.enqueue(input);
+    expect(await outbox.deadLetter('ob_reenq_cli', 'validation_failed')).toBe(true);
+    await outbox.enqueue(input);
+    expect(await outbox.getDead('ob_reenq_cli')).toBeNull();
+    const doctor = parse(runCli(envFor(home), 'doctor'));
+    expect(doctor.outbox.normalizationBlocked).toBe(0);
+    expect(doctor.outbox.lineages.find((row) => row.lineageRootId === 'ob_reenq_cli'))
+      .toMatchObject({ normalizationError: null });
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    expect(listed.items.find((item) => item.id === 'ob_reenq_cli'))
+      .not.toHaveProperty('lineageNormalizationError');
+  });
 });

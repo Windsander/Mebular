@@ -297,8 +297,15 @@ export class OutboxReplayer {
   stop(options: { flushMs?: number } = {}): Promise<void> {
     // 并发第二次 stop 共享同一个 stop promise，调用方 await 到同一收口语义。
     if (this.stopPromise) return this.stopPromise;
-    if (this.readerLifecycle === 'stopped' || this.readerLifecycle === 'draining') {
-      return Promise.resolve();
+    if (this.readerLifecycle === 'stopped') return Promise.resolve();
+    if (this.readerLifecycle === 'draining') {
+      // 第一次 stop 超时返回 draining 后，后续 stop 必须等待同一 drain 收口，而不是立即 resolve。
+      const pendingDrain = this.drainCleanup ?? this.waitForDrain();
+      const promise = Promise.resolve(pendingDrain).then(() => this.waitForDrain()).finally(() => {
+        if (this.stopPromise === promise) this.stopPromise = null;
+      });
+      this.stopPromise = promise;
+      return promise;
     }
     const promise = this.stopInternal(options).finally(() => {
       if (this.stopPromise === promise) this.stopPromise = null;
@@ -596,10 +603,12 @@ export class OutboxReplayer {
       // 响应在 drain/恢复后才到达（含跨 generation）：capability 可能已提交，
       // 但旧 lease generation 的响应不得进 onSettled/本地结算，必须记 late ambiguous。
       if (this.lifecycle && (!this.lifecycle.acceptsWork() || staleLeaseGeneration())) {
-        if (staleLeaseGeneration()) {
+        if (staleLeaseGeneration() && this.lifecycle.acceptsWork()) {
           this.lifecycle.noteLateGenerationSuccess('replay_late_success');
-        } else {
+        } else if (!this.lifecycle.acceptsWork()) {
           this.lifecycle.noteAmbiguousSuccess('replay_late_success');
+        } else {
+          this.lifecycle.noteLateGenerationSuccess('replay_late_success');
         }
         return { outcome: 'skipped' };
       }
@@ -670,6 +679,19 @@ export class OutboxReplayer {
     } catch (error) {
       if (revoked(error)) {
         // 撤销后晚到的失败/晚到的成功都不得改写 pending：不重试、不死信、不删除。
+        // 旧 lease generation 的晚到结果（含 CapabilityClient 抛出的 mode_mismatch 晚到成功）
+        // 必须持久记 late ambiguity；纯 capability_disabled 撤销响应保持既有 clean 语义。
+        const code = error instanceof CapabilityClientError ? error.code : null;
+        if (this.lifecycle && staleLeaseGeneration()
+          && (this.lifecycle.acceptsWork() || code === 'mode_mismatch')) {
+          this.lifecycle.noteLateGenerationSuccess(
+            code === 'mode_mismatch' ? 'replay_late_success' : 'replay_late_generation_result',
+          );
+        }
+        return { outcome: 'skipped' };
+      }
+      if (this.lifecycle && staleLeaseGeneration() && this.lifecycle.acceptsWork()) {
+        this.lifecycle.noteLateGenerationSuccess('replay_late_generation_result');
         return { outcome: 'skipped' };
       }
       if (this.lifecycle && (!this.lifecycle.acceptsWork() || staleLeaseGeneration())) {

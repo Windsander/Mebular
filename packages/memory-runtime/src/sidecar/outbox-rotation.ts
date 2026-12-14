@@ -14,7 +14,7 @@
 
 import { createHash } from 'node:crypto';
 
-export type OutboxState = 'active' | 'dead' | 'replaced';
+export type OutboxState = 'active' | 'dead' | 'replaced' | 'pending';
 
 export interface OutboxAmbiguity {
   code: string;

@@ -142,6 +142,14 @@ export interface StartSidecarOptions {
   startedAt?: number;
   /** 诊断用启动原因；不包含路径/凭据。 */
   restartReason?: string;
+  /** 测试注入：discovery publish/touch 落盘前后故障点。 */
+  discoveryFault?: (
+    phase:
+      | 'publish-before-write'
+      | 'publish-after-write'
+      | 'touch-before-write'
+      | 'touch-after-write'
+  ) => void | Promise<void>;
 }
 
 export interface SidecarHandle {
@@ -731,7 +739,8 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
   const runtimeDegraded = () => dormantIncomplete
     || (!options.skipHandshake && !capability.reachable)
     || settlement.degraded
-    || modelStatus.degraded;
+    || modelStatus.degraded
+    || lifecycle.lateAmbiguous;
 
   const statusSnapshot = async (): Promise<SidecarStatusSnapshot> => {
     try {
@@ -742,6 +751,9 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     const mergedWarnings = [...configWarnings, ...warnings];
     if (dormantReason && !mergedWarnings.includes(dormantReason)) mergedWarnings.push(dormantReason);
     if (dormantIncomplete && !mergedWarnings.includes('dormant_incomplete')) mergedWarnings.push('dormant_incomplete');
+    if (lifecycle.lateAmbiguous && !mergedWarnings.includes('replay_late_generation_ambiguous')) {
+      mergedWarnings.push('replay_late_generation_ambiguous');
+    }
     for (const warning of modelStatus.warnings) {
       if (!mergedWarnings.includes(warning)) mergedWarnings.push(warning);
     }
@@ -859,20 +871,61 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
   const ownsDiscovery = (current: SidecarDiscovery | null) => current !== null
     && current.pid === process.pid
     && current.startedAt === startedAt;
+  let discoveryEpoch = 0;
+  let discoveryTail: Promise<void> = Promise.resolve();
+  const withDiscoveryLock = <T>(operation: () => Promise<T>): Promise<T> => {
+    const run = discoveryTail.then(operation, operation);
+    discoveryTail = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const rollbackOwnDiscovery = async (): Promise<void> => {
+    const current = await readDiscovery(paths.discoveryPath).catch(() => null);
+    if (current && ownsDiscovery(current)) {
+      await clearDiscovery(paths.discoveryPath, { pid: process.pid, startedAt }).catch(() => false);
+    }
+  };
   const publishDiscovery = async (
     mode: SidecarMode,
     state: SidecarState,
     isDegraded: boolean,
     { create = true }: { create?: boolean } = {},
   ): Promise<boolean> => {
-    if (stopping) return false;
-    const current = await readDiscovery(paths.discoveryPath);
-    if (current && !ownsDiscovery(current)) return false;
-    if (!current && !create) return false;
-    const next = makeDiscovery(mode, state, isDegraded);
-    await writeDiscovery(paths.discoveryPath, next);
-    Object.assign(discovery, next);
-    return true;
+    const epoch = discoveryEpoch;
+    return await withDiscoveryLock(async () => {
+      if (stopping || epoch !== discoveryEpoch) return false;
+      const current = await readDiscovery(paths.discoveryPath);
+      if (current && !ownsDiscovery(current)) return false;
+      if (!current && !create) return false;
+      const next = makeDiscovery(mode, state, isDegraded);
+      await options.discoveryFault?.('publish-before-write');
+      if (stopping || epoch !== discoveryEpoch) return false;
+      await writeDiscovery(paths.discoveryPath, next);
+      await options.discoveryFault?.('publish-after-write');
+      if (stopping || epoch !== discoveryEpoch) {
+        // 晚到 ready write：停止/新代际已开始，撤销本次 owned discovery，绝不复活。
+        await rollbackOwnDiscovery();
+        return false;
+      }
+      Object.assign(discovery, next);
+      return true;
+    });
+  };
+  const touchDiscoveryGuarded = async (
+    touchOptions: Parameters<typeof touchDiscovery>[1],
+  ): Promise<boolean> => {
+    const epoch = discoveryEpoch;
+    return await withDiscoveryLock(async () => {
+      if (stopping || epoch !== discoveryEpoch) return false;
+      await options.discoveryFault?.('touch-before-write');
+      if (stopping || epoch !== discoveryEpoch) return false;
+      const touched = await touchDiscovery(paths.discoveryPath, touchOptions);
+      await options.discoveryFault?.('touch-after-write');
+      if (stopping || epoch !== discoveryEpoch) {
+        await rollbackOwnDiscovery();
+        return false;
+      }
+      return touched;
+    });
   };
 
   let heartbeatTask: Promise<void> = Promise.resolve();
@@ -880,12 +933,11 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
   let dormantPromise: Promise<boolean> | null = null;
   let resumingPromise: Promise<void> | null = null;
   let resumeEpoch = 0;
-  requestDormant = (reason: string): Promise<boolean> => {
+  const startDormant = (reason: string, { force = false }: { force?: boolean } = {}): Promise<boolean> => {
     if (stopping) return Promise.resolve(false);
-    if (resumingPromise) return resumingPromise.then(() => requestDormant!(reason));
     if (dormantPromise) return dormantPromise;
-    if (lifecycleMode === 'mcp') return Promise.resolve(!dormantIncomplete);
-    dormantPromise = (async () => {
+    if (!force && lifecycleMode === 'mcp') return Promise.resolve(!dormantIncomplete);
+    const running = (async () => {
       resumeEpoch += 1;
       lifecycleMode = 'mcp';
       dormantReason = reason;
@@ -944,7 +996,25 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     })().finally(() => {
       dormantPromise = null;
     });
-    return dormantPromise;
+    dormantPromise = running;
+    return running;
+  };
+  requestDormant = (reason: string): Promise<boolean> => {
+    if (stopping) return Promise.resolve(false);
+    if (resumingPromise) {
+      // 先标记待 drain/epoch 让进行中的 resume 在下一个 await 边界 abort，
+      // 绝不能先让 resume publish/start 再 drain。
+      resumeEpoch += 1;
+      if (lifecycle.currentPhase === 'immersive') {
+        lifecycle.beginDrain(reason);
+        dormantReason = reason;
+        dormantIncomplete = true;
+        server.setState('degraded');
+      }
+      const pending = resumingPromise;
+      return pending.then(() => startDormant(reason, { force: true }));
+    }
+    return startDormant(reason);
   };
 
   const refreshCapability = async (): Promise<boolean> => {
@@ -998,7 +1068,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
         }
         dormantReason = null;
         dormantIncomplete = false;
-        const nextDegraded = settlement.degraded || modelStatus.degraded;
+        const nextDegraded = settlement.degraded || modelStatus.degraded || lifecycle.lateAmbiguous;
         const resumeEpochAtStart = resumeEpoch;
         const resume = (async () => {
           try {
@@ -1006,9 +1076,8 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             // 不得被旧 resume 抢先发布 ready 或注册新 reader。
             if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
-            // 沉浸式恢复后即使仍有 outbox/model 降级也应可被 host 发现并请求；
-            // 健康细节放在 degraded 标志，避免 degraded 状态把恢复路径锁死。
-            if (!await publishDiscovery('immersive', 'ready', nextDegraded)) {
+            const preDiscovery = await readDiscovery(paths.discoveryPath).catch(() => null);
+            if (preDiscovery && !ownsDiscovery(preDiscovery)) {
               dormantReason = 'discovery_mismatch';
               dormantIncomplete = true;
               lifecycle.beginDrain('resume_failed');
@@ -1019,12 +1088,31 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             lifecycle.resume();
             // 恢复后先收口 drain 期间保留的 finalize marker，再开放新请求/replay。
             await settlement.ingest.reconcileReplayFinalizations().catch(() => 0);
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
+              || !lifecycle.acceptsWork()) return;
             await server.setMode('immersive');
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
+              || !lifecycle.acceptsWork()) return;
             server.setState(nextDegraded ? 'degraded' : 'ready');
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
             if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
+              || !lifecycle.acceptsWork()) return;
+            // ready 最后提交：lifecycle/server/outbox 全部就绪后才发布 discovery；晚到/停止由
+            // discoveryEpoch gate + rollbackOwnDiscovery 撤销，绝不复活 ready。
+            if (!await publishDiscovery('immersive', 'ready', nextDegraded)) {
+              if (stopping || resumeEpochAtStart !== resumeEpoch) return;
+              dormantReason = 'discovery_mismatch';
+              dormantIncomplete = true;
+              lifecycleMode = 'mcp';
+              lifecycle.beginDrain('resume_failed');
+              void server.setMode('mcp', { timeoutMs: 0 });
+              server.setState('degraded');
+              await startDormant('resume_failed', { force: true });
+              return;
+            }
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
+              || !lifecycle.acceptsWork()) return;
             settlement.replayer.start();
             void diagnostics.append('info', 'runtime_resume', {
               reason: 'capability_recovered',
@@ -1034,7 +1122,11 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             if (stopping || resumeEpochAtStart !== resumeEpoch) return;
             dormantReason = 'discovery_write_failed';
             dormantIncomplete = true;
+            lifecycleMode = 'mcp';
             lifecycle.beginDrain('resume_failed');
+            void server.setMode('mcp', { timeoutMs: 0 });
+            server.setState('degraded');
+            await startDormant('discovery_write_failed', { force: true });
           }
         })();
         const wrapped = resume.finally(() => {
@@ -1044,7 +1136,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
         await wrapped;
         return;
       }
-      const touched = await touchDiscovery(paths.discoveryPath, {
+      const touched = await touchDiscoveryGuarded({
         pid: process.pid,
         startedAt,
         now: now(),
@@ -1061,7 +1153,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       && lifecycleMode === 'immersive') {
       await requestDormant(capability.error);
     }
-    await touchDiscovery(paths.discoveryPath, {
+    await touchDiscoveryGuarded({
       pid: process.pid,
       startedAt,
       now: now(),
@@ -1098,6 +1190,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       stopPromise = (async () => {
         stopping = true;
         resumeEpoch += 1;
+        discoveryEpoch += 1;
         lifecycleMode = 'mcp';
         lifecycle.beginDrain('stopping');
         void diagnostics.append('info', 'runtime_stop', {

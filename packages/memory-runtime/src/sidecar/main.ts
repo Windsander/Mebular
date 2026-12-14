@@ -13,7 +13,8 @@
 //
 // 不实现 ingest/recall/context/模型；不打开图/事件日志；不自动启动 MCP daemon。
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   SIDECAR_API_VERSION,
@@ -954,6 +955,100 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       }
     });
   };
+  /**
+   * 为 immersive:ready 发布准备临时文件并运行 publish hooks/校验，但 commit 前不触碰真实
+   * discovery（外部始终看到旧 mcp 基线或缺失）。commit 仅在 activate 成功后原子 rename。
+   */
+  const stageReadyDiscovery = async (
+    isDegraded: boolean,
+    { create }: { create: boolean },
+  ): Promise<{
+    commit: () => Promise<boolean>;
+    abort: () => Promise<void>;
+  } | null> => {
+    const epoch = discoveryEpoch;
+    const staged = await withDiscoveryLock(async () => {
+      if (stopping || epoch !== discoveryEpoch) return null;
+      const current = await readDiscovery(paths.discoveryPath).catch(() => null);
+      if (current && !ownsDiscovery(current)) return null;
+      if (!current && !create) return null;
+      const initialOwned = current !== null;
+      const next = makeDiscovery('immersive', 'ready', isDegraded);
+      const tempPath = `${paths.discoveryPath}.ready-${process.pid}-${startedAt}-${randomUUID()}.tmp`;
+      let tempWritten = false;
+      let keepTemp = false;
+      try {
+        await options.discoveryFault?.('publish-before-write');
+        if (stopping || epoch !== discoveryEpoch) return null;
+        // hook 可能在等待期间删除/替换 discovery：create:false 不得重建缺失文件。
+        const beforeWrite = await readDiscovery(paths.discoveryPath).catch(() => null);
+        if (beforeWrite && !ownsDiscovery(beforeWrite)) return null;
+        if (!beforeWrite && !create) return null;
+        await writeDiscovery(tempPath, next);
+        tempWritten = true;
+        await options.discoveryFault?.('publish-after-write');
+        if (stopping || epoch !== discoveryEpoch) return null;
+        // 真实 discovery 路径在 commit 前保持基线：缺失/被替换视为撤销/失配，不提交 ready。
+        const afterWrite = await readDiscovery(paths.discoveryPath).catch(() => null);
+        if (afterWrite) {
+          if (!ownsDiscovery(afterWrite)) return null;
+        } else if (initialOwned) {
+          return null;
+        }
+        keepTemp = true;
+        return { next, tempPath, initialOwned };
+      } finally {
+        if (tempWritten && !keepTemp) {
+          await rm(tempPath, { force: true }).catch(() => undefined);
+          // 与旧 publishDiscovery 失败回滚一致：未提交的 owned discovery 撤销为空。
+          await rollbackOwnDiscovery().catch(() => false);
+        }
+      }
+    });
+    if (!staged) return null;
+    let committed = false;
+    let aborted = false;
+    const abort = async (): Promise<void> => {
+      if (committed || aborted) return;
+      aborted = true;
+      await rm(staged.tempPath, { force: true }).catch(() => undefined);
+      await rollbackOwnDiscovery().catch(() => false);
+    };
+    const commit = async (): Promise<boolean> => {
+      if (committed) return true;
+      if (aborted) return false;
+      const ok = await withDiscoveryLock(async () => {
+        if (stopping || epoch !== discoveryEpoch) {
+          await rm(staged.tempPath, { force: true }).catch(() => undefined);
+          await rollbackOwnDiscovery().catch(() => false);
+          return false;
+        }
+        const current = await readDiscovery(paths.discoveryPath).catch(() => null);
+        if (current && !ownsDiscovery(current)) {
+          await rm(staged.tempPath, { force: true }).catch(() => undefined);
+          return false;
+        }
+        if (staged.initialOwned && (!current || !ownsDiscovery(current))) {
+          await rm(staged.tempPath, { force: true }).catch(() => undefined);
+          await rollbackOwnDiscovery().catch(() => false);
+          return false;
+        }
+        try {
+          await rename(staged.tempPath, paths.discoveryPath);
+          committed = true;
+          Object.assign(discovery, staged.next);
+          return true;
+        } catch {
+          await rm(staged.tempPath, { force: true }).catch(() => undefined);
+          await rollbackOwnDiscovery().catch(() => false);
+          return false;
+        }
+      });
+      if (!ok) aborted = true;
+      return ok;
+    };
+    return { commit, abort };
+  };
   const touchDiscoveryGuarded = async (
     touchOptions: Parameters<typeof touchDiscovery>[1],
   ): Promise<boolean> => {
@@ -1027,6 +1122,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       let failureReason: string | null = null;
       let succeeded = false;
       let attemptedOpen = false;
+      let stagedReady: { commit: () => Promise<boolean>; abort: () => Promise<void> } | null = null;
       try {
         // P1-2：恢复前确认 discovery 仍存在且属于本实例；缺失/被替换视为撤销/失配，
         // 不 create=true 重建 ready。仅当缺失去由是本实例自身 publish 回滚时才允许重试。
@@ -1114,8 +1210,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
         }
         if (epochAtStart !== resumeEpoch) return;
 
-        // 只有 replayer 停止/非 draining 且 prepared 预检成功后才允许切 immersive 并发布 ready；
-        // deferRuntime 不启动任何 timer/reader，慢校验/慢 publish 期间不会产生 replay tick/POST。
+        // prepared 预检：不启动任何 timer/reader，慢校验/慢 publish 期间 replayOnce 也 no-op。
         if (!settlement.replayer.start({ deferRuntime: true })) {
           if (stopping) return;
           failureReason = 'recovery_replayer_unavailable';
@@ -1127,8 +1222,8 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
 
         attemptedOpen = true;
         try {
-          // 收口需要 lifecycle gate 短暂 resume，但 status/lifecycleMode/server admission 仍保持
-          // mcp+degraded，直到 reconcile 与二次 capability 校验全部通过。
+          // 收口需要 lifecycle gate 短暂 resume，但 lifecycleMode/server admission 仍保持
+          // mcp+degraded，直到全部校验、activate 与 ready atomic commit 成功。
           lifecycle.resume();
           // P2：恢复后补齐启动期被跳过的 finalize 收口，再开放 ready/replay。
           await settlement.ingest.reconcileReplayFinalizations().catch(() => 0);
@@ -1150,10 +1245,11 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             failureReason = 'recovery_failed';
             return;
           }
-          lifecycleMode = 'immersive';
-          await server.setMode('immersive');
-          if (stopping || epochAtStart !== resumeEpoch
-            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
+          // 校验完成后收回 lifecycle gate 为 dormant：admission/status/discovery 在 activate
+          // 与 ready commit 前保持 mcp+degraded；prepared 不启动任何 timer/reader。
+          lifecycle.beginDrain('recovery_prepare');
+          lifecycle.finishDrain();
+          if (stopping || epochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') {
             failureReason = 'recovery_failed';
             return;
           }
@@ -1161,36 +1257,46 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             || modelStatus.degraded
             || lifecycle.lateAmbiguous
             || (!options.skipHandshake && !capability.reachable);
-          server.setState(nextDegraded ? 'degraded' : 'ready');
-          if (stopping || epochAtStart !== resumeEpoch
-            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
-            failureReason = 'recovery_failed';
-            return;
-          }
-          if (!settlement.replayer.startable) {
-            failureReason = 'recovery_replayer_unavailable';
-            return;
-          }
-          const published = await publishDiscovery('immersive', 'ready', nextDegraded, {
-            create: false,
-          });
-          if (!published) {
+          // 临时文件 + hooks/校验：commit 前真实 discovery 仍是 mcp 基线，慢 publish 期间
+          // 外部看到非 ready、HTTP 仍 409、无 staging/outbox 副作用。
+          stagedReady = await stageReadyDiscovery(nextDegraded, { create: false });
+          if (!stagedReady) {
+            if (stopping) return;
             failureReason = 'discovery_mismatch';
             return;
           }
-          if (stopping || epochAtStart !== resumeEpoch
-            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
+          if (stopping || epochAtStart !== resumeEpoch) {
             failureReason = 'recovery_failed';
             return;
           }
-          // ready 提交后才一次性激活 reader + readerTimer/replayTimer；激活失败必须撤销 ready 并
-          // 回滚 admission，任意耗时期间从未启动过 timer/reader。
+          // activate 期间 admission/status 仍 mcp+degraded、gate dormant；慢注册限时且有界。
           const activated = await settlement.replayer.activate();
           if (!activated) {
             failureReason = 'recovery_activate_failed';
+            return;
+          }
+          if (stopping || epochAtStart !== resumeEpoch) {
+            failureReason = 'recovery_failed';
+            return;
+          }
+          // ready 原子提交（rename）成功后才切 admission/lifecycleMode 并对外 ready。
+          const committed = await stagedReady.commit();
+          stagedReady = null;
+          if (!committed) {
+            if (stopping) return;
+            failureReason = 'discovery_write_failed';
+            return;
+          }
+          if (stopping || epochAtStart !== resumeEpoch) {
+            failureReason = 'recovery_failed';
             await rollbackOwnDiscovery().catch(() => false);
             return;
           }
+          lifecycleMode = 'immersive';
+          lifecycle.resume();
+          const idleMode = server.setMode('immersive');
+          server.setState(nextDegraded ? 'degraded' : 'ready');
+          await idleMode;
           if (stopping || epochAtStart !== resumeEpoch
             || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
             failureReason = 'recovery_failed';
@@ -1212,6 +1318,11 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       } catch {
         failureReason = 'recovery_failed';
       } finally {
+        if (stagedReady) {
+          const pendingStage = stagedReady;
+          stagedReady = null;
+          await pendingStage.abort().catch(() => undefined);
+        }
         if (!succeeded && discoveryOwnRollbackSeq > rollbackSeqBefore) {
           recoveryDiscoveryRolledBack = true;
         }
@@ -1375,6 +1486,13 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
         const resumeEpochAtStart = resumeEpoch;
         const resumeDrainDeadline = Date.now() + REPLAYER_DRAIN_BUDGET_MS;
         const resume = (async () => {
+          let stagedReady: { commit: () => Promise<boolean>; abort: () => Promise<void> } | null = null;
+          const abortStaged = async (): Promise<void> => {
+            if (!stagedReady) return;
+            const pendingStage = stagedReady;
+            stagedReady = null;
+            await pendingStage.abort().catch(() => undefined);
+          };
           try {
             // 先有界等待上一次 stop/drain 收口（共享绝对 deadline）；期间 shutdown/drain
             // 不得被旧 resume 抢先发布 ready 或注册新 reader；超时保持 mcp+dormant+degraded。
@@ -1403,23 +1521,16 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               return;
             }
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
-            // 收口需要 lifecycle gate 短暂 resume，但 status/server admission 仍保持 mcp，
-            // 直到 reconcile 完成再切换 immersive。
+            // 收口需要 lifecycle gate 短暂 resume，但 lifecycleMode/server admission/discovery
+            // 仍保持 mcp；校验完成后收回 gate dormant，直到 activate + ready commit 成功。
             lifecycle.resume();
             // 恢复后先收口 drain 期间保留的 finalize marker，再开放新请求/replay。
             await settlement.ingest.reconcileReplayFinalizations().catch(() => 0);
             if (stopping || resumeEpochAtStart !== resumeEpoch || !lifecycle.acceptsWork()) return;
-            dormantReason = null;
-            dormantIncomplete = false;
-            lifecycleMode = 'immersive';
-            await server.setMode('immersive');
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
-              || !lifecycle.acceptsWork()) return;
-            server.setState(nextDegraded ? 'degraded' : 'ready');
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
-            // immersive 之后不再等待 drain：若并发 stop 使 replayer draining/不可 start，
-            // 立即回到 mcp+dormant+degraded，绝不在 admission 开放时等待或继续 ready。
-            // 真正运行态延迟到 ready publish 成功后再 activate（publish 慢窗口无 timer/reader）。
+            lifecycle.beginDrain('resume_prepare');
+            lifecycle.finishDrain();
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
+            // prepared 预检：不启动 timer/reader；若 draining/不可 start 回到 mcp+dormant。
             if (settlement.replayer.draining || !settlement.replayer.startable
               || !settlement.replayer.start({ deferRuntime: true })) {
               if (stopping || resumeEpochAtStart !== resumeEpoch) return;
@@ -1432,11 +1543,10 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               await startDormant('replay_drain_timeout', { force: true });
               return;
             }
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
-              || !lifecycle.acceptsWork()) return;
-            // ready 最后提交：lifecycle/server/replayer 全部就绪后才发布 discovery；晚到/停止由
-            // discoveryEpoch gate + rollbackOwnDiscovery 撤销，绝不复活 ready。
-            if (!await publishDiscovery('immersive', 'ready', nextDegraded)) {
+            // 临时文件 + hooks/校验：commit 前真实 discovery 仍为 mcp，慢 publish 期间 HTTP
+            // 保持 409、status/discovery 非 ready、无 staging/outbox 副作用。
+            stagedReady = await stageReadyDiscovery(nextDegraded, { create: true });
+            if (!stagedReady) {
               if (stopping || resumeEpochAtStart !== resumeEpoch) return;
               dormantReason = 'discovery_mismatch';
               dormantIncomplete = true;
@@ -1447,8 +1557,8 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               await startDormant('resume_failed', { force: true });
               return;
             }
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
-              || !lifecycle.acceptsWork()) return;
+            if (stopping || resumeEpochAtStart !== resumeEpoch) return;
+            // activate 在 admission/status 仍 mcp 且 gate dormant 时完成 reader/timers 激活。
             const activated = await settlement.replayer.activate();
             if (!activated) {
               if (stopping || resumeEpochAtStart !== resumeEpoch) return;
@@ -1458,16 +1568,49 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               lifecycle.beginDrain('resume_failed');
               void server.setMode('mcp', { timeoutMs: 0 });
               server.setState('degraded');
+              await abortStaged();
               await startDormant('replay_activate_failed', { force: true });
               return;
             }
+            if (stopping || resumeEpochAtStart !== resumeEpoch) return;
+            // ready 原子提交（rename）成功后才开放 admission/lifecycleMode 并对外 ready。
+            const committed = await stagedReady.commit();
+            stagedReady = null;
+            if (!committed) {
+              if (stopping || resumeEpochAtStart !== resumeEpoch) return;
+              dormantReason = 'discovery_write_failed';
+              dormantIncomplete = true;
+              lifecycleMode = 'mcp';
+              lifecycle.beginDrain('resume_failed');
+              void server.setMode('mcp', { timeoutMs: 0 });
+              server.setState('degraded');
+              await startDormant('discovery_write_failed', { force: true });
+              return;
+            }
+            if (stopping || resumeEpochAtStart !== resumeEpoch) {
+              if (!stopping) await rollbackOwnDiscovery().catch(() => false);
+              return;
+            }
+            dormantReason = null;
+            dormantIncomplete = false;
+            lifecycleMode = 'immersive';
+            lifecycle.resume();
+            const idleMode = server.setMode('immersive');
+            server.setState(nextDegraded ? 'degraded' : 'ready');
+            await idleMode;
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
-              || !lifecycle.acceptsWork()) return;
+              || !lifecycle.acceptsWork()) {
+              if (!stopping && resumeEpochAtStart === resumeEpoch) {
+                await rollbackOwnDiscovery().catch(() => false);
+              }
+              return;
+            }
             void diagnostics.append('info', 'runtime_resume', {
               reason: 'capability_recovered',
               degraded: nextDegraded,
             }).catch(() => undefined);
           } catch {
+            await abortStaged();
             if (stopping || resumeEpochAtStart !== resumeEpoch) return;
             dormantReason = 'discovery_write_failed';
             dormantIncomplete = true;
@@ -1476,6 +1619,8 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             void server.setMode('mcp', { timeoutMs: 0 });
             server.setState('degraded');
             await startDormant('discovery_write_failed', { force: true });
+          } finally {
+            await abortStaged();
           }
         })();
         const wrapped = resume.finally(() => {

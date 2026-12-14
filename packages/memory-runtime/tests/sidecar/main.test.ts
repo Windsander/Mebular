@@ -2126,12 +2126,12 @@ describe('memory-runtime sidecar process', () => {
     expect(deadAfter.meta?.needsFinalize).toBeUndefined();
   }, 20000);
 
-  it('recoveryBlocked 恢复 drain/unregister 永久 gate：heartbeat 有界、保持 mcp+degraded/409/0 readers/0 POST，释放后恢复', async () => {
+  it('recoveryBlocked prepared 失败清理跳过 unregisterReader：unregister gate 下不 draining/不阻塞，恢复 ready/replay', async () => {
     const home = await temp();
-    const token = 'recovery-drain-gate-token';
+    const token = 'recovery-prepared-stop-token';
     const capability = await controlledCapability(token);
     const now = Date.now();
-    const activeId = 'ob_recovery_drain_gate';
+    const activeId = 'ob_recovery_prepared_stop';
     let failOnce = true;
     const { handle, outboxDir } = await startRecoveryBlockedSidecar({
       home,
@@ -2147,44 +2147,8 @@ describe('memory-runtime sidecar process', () => {
       },
     });
     const drainGate = gateOutboxUnregister(handle);
-    const startSpy = jest.spyOn(handle.settlement.replayer, 'start');
-    const setModeSpy = jest.spyOn(handle.server, 'setMode');
     const activePath = join(outboxDir, `${activeId}.json`);
-    const activeBefore = await readFile(activePath, 'utf8');
     await releaseRecoveryRotationLock(outboxDir);
-    await waitFor(async () => handle.settlement.replayer.draining, 10000);
-    // 首次失败后清空 spy：后续 gated-drain 重试不得再次 setMode immersive/start。
-    setModeSpy.mockClear();
-    // 首次失败 close 有界返回后下一轮 heartbeat 必须继续探测 capability（证明没有永久卡住）。
-    const versionProbesAtFailure = capability.state.requests
-      .filter((request) => request.path.endsWith('/version')).length;
-    await waitFor(async () => capability.state.requests
-      .filter((request) => request.path.endsWith('/version')).length >= versionProbesAtFailure + 2, 9000);
-    const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
-      .then((response) => response.json()) as any;
-    expect(status.data).toMatchObject({ mode: 'mcp', degraded: true });
-    expect(handle.server.mode).toBe('mcp');
-    expect(handle.settlement.replayer.draining).toBe(true);
-    expect(setModeSpy.mock.calls.some((call) => call[0] === 'immersive')).toBe(false);
-    expect(startSpy).toHaveBeenCalledTimes(1);
-    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const discovery = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
-    expect(discovery.mode).toBe('mcp');
-    const requestsBefore = capability.state.requests.length;
-    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
-    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
-    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
-    expect(await handle.local.outbox.acquireReplayLease(activeId, { now: Date.now() }))
-      .toMatchObject({ state: 'blocked' });
-    const rejected = await fetch(`${handle.url}/ingest`, {
-      method: 'POST',
-      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
-      body: '{}',
-    });
-    expect(rejected.status).toBe(409);
-
-    drainGate.release();
     await waitFor(async () => {
       try {
         return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
@@ -2192,15 +2156,18 @@ describe('memory-runtime sidecar process', () => {
         return false;
       }
     }, 10000);
+    // prepared 失败从未注册 reader，stop 直接 stopped，不触发 unregister gate/draining。
+    expect(drainGate.calls()).toBe(0);
+    expect(handle.settlement.replayer.draining).toBe(false);
     expect(handle.server.mode).toBe('immersive');
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
-    const requestsBeforeReplay = capability.state.requests.length;
+    const requestsBefore = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
-    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+    expect(capability.state.requests.slice(requestsBefore).some((request) => request.path.endsWith('/write')))
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
-  }, 30000);
-
+    drainGate.release();
+  }, 20000);
   it('普通 resume drain-timeout：unregister gate 下不打开 immersive/不 start，有界保持 mcp+degraded，释放后恢复', async () => {
     const home = await temp();
     const dataDir = join(home, 'memory-runtime');
@@ -2428,7 +2395,7 @@ describe('memory-runtime sidecar process', () => {
     }, 3000);
   }, 25000);
 
-  it('recoveryBlocked 慢 publish-after-write gate 超过 replay interval：无 timer/reader/POST，失败回滚有界，释放后 ready/replay', async () => {
+  it('recoveryBlocked held publish-after-write gate 超过 replay interval：/ingest 409、非 ready、无 staging/outbox/readers/POST，释放后 ready/replay', async () => {
     const home = await temp();
     const token = 'recovery-slow-publish-token';
     const capability = await controlledCapability(token);
@@ -2438,7 +2405,7 @@ describe('memory-runtime sidecar process', () => {
     const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
     let releasePublish!: () => void;
     const publishGate = new Promise<void>((resolve) => { releasePublish = resolve; });
-    let publishCalls = 0;
+    let holdOnce = true;
     const { handle, outboxDir } = await startRecoveryBlockedSidecar({
       home,
       capability,
@@ -2447,11 +2414,10 @@ describe('memory-runtime sidecar process', () => {
       heartbeatMs: 100,
       discoveryFault: async (phase) => {
         if (phase !== 'publish-after-write') return;
-        publishCalls += 1;
-        if (publishCalls === 1) {
+        if (holdOnce) {
+          holdOnce = false;
           enteredResolve();
           await publishGate;
-          throw new Error('slow first recovery publish failure');
         }
       },
     });
@@ -2461,49 +2427,37 @@ describe('memory-runtime sidecar process', () => {
     const activeBefore = await readFile(activePath, 'utf8');
     await releaseRecoveryRotationLock(outboxDir);
     await entered;
-    // 慢 publish 挂起 > 4 个 replay interval：prepared 期间不得启动 timer/reader/POST。
+    // 慢 publish 挂起 > 4 个 replay interval：ready 不可见、admission 关闭、0 readers/timers/POST。
     await new Promise((resolve) => setTimeout(resolve, 650));
+    const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+      .then((response) => response.json()) as any;
+    expect(status.data).toMatchObject({ mode: 'mcp', degraded: true });
+    expect(handle.server.mode).toBe('mcp');
+    const discovery = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
+    expect(discovery.mode).toBe('mcp');
+    const stagingBefore = (await handle.local.store.stats()).stagingChunks;
+    const outboxBefore = await handle.local.outbox.stats();
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        agentId: 'opencode',
+        chunks: [{ role: 'user', text: 'held publish must not stage' }],
+        candidates: [{ kind: 'observation', content: { content: 'held publish must not stage' } }],
+      }),
+    });
+    expect(rejected.status).toBe(409);
+    expect((await handle.local.store.stats()).stagingChunks).toBe(stagingBefore);
+    expect(await handle.local.outbox.stats()).toEqual(outboxBefore);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
     const requestsDuringHold = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
     expect(capability.state.requests.length).toBe(requestsDuringHold);
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+    expect(drainGate.calls()).toBe(0);
 
     releasePublish();
-    await waitFor(async () => {
-      try {
-        await stat(handle.paths.discoveryPath);
-        return false;
-      } catch {
-        return true;
-      }
-    }, 5000);
-    await waitFor(async () => {
-      const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
-        .then((response) => response.json())
-        .catch(() => null) as any;
-      return status?.data?.mode === 'mcp'
-        && status?.data?.degraded === true
-        && handle.server.mode === 'mcp';
-    }, 5000);
-    // heartbeat 在 gate 下持续有界重试（version probe 继续增加）。
-    const probesAtFailure = capability.state.requests
-      .filter((request) => request.path.endsWith('/version')).length;
-    await waitFor(async () => capability.state.requests
-      .filter((request) => request.path.endsWith('/version')).length >= probesAtFailure + 2, 9000);
-    expect(handle.server.mode).toBe('mcp');
-    const rejected = await fetch(`${handle.url}/ingest`, {
-      method: 'POST',
-      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
-      body: '{}',
-    });
-    expect(rejected.status).toBe(409);
-    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
-    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
-
-    drainGate.release();
     await waitFor(async () => {
       try {
         return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
@@ -2511,6 +2465,7 @@ describe('memory-runtime sidecar process', () => {
         return false;
       }
     }, 10000);
+    expect(handle.server.mode).toBe('immersive');
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     await waitFor(async () => capability.state.requests
       .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
@@ -2522,7 +2477,91 @@ describe('memory-runtime sidecar process', () => {
         return true;
       }
     }, 3000);
-  }, 30000);
+    expect(drainGate.calls()).toBe(0);
+    drainGate.release();
+  }, 25000);
+  it('recovery held registerReader/activate：/ingest 409、status/discovery 非 ready、无 staging/outbox/readers/POST，释放后 ready/replay', async () => {
+    const home = await temp();
+    const token = 'recovery-held-register-token';
+    const capability = await controlledCapability(token);
+    const now = Date.now();
+    const activeId = 'ob_recovery_held_register';
+    const { handle, outboxDir } = await startRecoveryBlockedSidecar({
+      home,
+      capability,
+      token,
+      activeItems: [recoveryActiveItem(activeId, now)],
+      heartbeatMs: 100,
+    });
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 150;
+    const originalRegister = handle.local.outbox.registerReader.bind(handle.local.outbox);
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let releaseRegister!: () => void;
+    const registerGate = new Promise<void>((resolve) => { releaseRegister = resolve; });
+    let holdOnce = true;
+    handle.local.outbox.registerReader = async (instanceId, options) => {
+      if (holdOnce) {
+        holdOnce = false;
+        enteredResolve();
+        await registerGate;
+      }
+      return originalRegister(instanceId, options);
+    };
+    const activePath = join(outboxDir, `${activeId}.json`);
+    const activeBefore = await readFile(activePath, 'utf8');
+    await releaseRecoveryRotationLock(outboxDir);
+    await entered;
+    // activation 挂起 > 4 个 replay interval：admission/status 仍 mcp，无 timers/reader/POST。
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+      .then((response) => response.json()) as any;
+    expect(status.data).toMatchObject({ mode: 'mcp', degraded: true });
+    expect(handle.server.mode).toBe('mcp');
+    const discovery = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
+    expect(discovery.mode).toBe('mcp');
+    const stagingBefore = (await handle.local.store.stats()).stagingChunks;
+    const outboxBefore = await handle.local.outbox.stats();
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        agentId: 'opencode',
+        chunks: [{ role: 'user', text: 'held activate must not stage' }],
+        candidates: [{ kind: 'observation', content: { content: 'held activate must not stage' } }],
+      }),
+    });
+    expect(rejected.status).toBe(409);
+    expect((await handle.local.store.stats()).stagingChunks).toBe(stagingBefore);
+    expect(await handle.local.outbox.stats()).toEqual(outboxBefore);
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    const requestsDuringHold = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsDuringHold);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+
+    releaseRegister();
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    expect(handle.server.mode).toBe('immersive');
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
+    await waitFor(async () => {
+      try {
+        await stat(activePath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 3000);
+  }, 25000);
 
   it('recovery ready publish 后 activate 注册 reader 失败：回滚 ready/admission/timers，下一轮恢复 ready 并 replay', async () => {
     const home = await temp();
@@ -2646,6 +2685,26 @@ describe('memory-runtime sidecar process', () => {
     }), { mode: 0o600 });
     await entered;
     await new Promise((resolve) => setTimeout(resolve, 650));
+    const statusDuringHold = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+      .then((response) => response.json()) as any;
+    expect(statusDuringHold.data).toMatchObject({ mode: 'mcp', degraded: true });
+    expect(handle.server.mode).toBe('mcp');
+    const discoveryDuringHold = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
+    expect(discoveryDuringHold.mode).toBe('mcp');
+    const stagingBefore = (await handle.local.store.stats()).stagingChunks;
+    const outboxBefore = await handle.local.outbox.stats();
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        agentId: 'opencode',
+        chunks: [{ role: 'user', text: 'held resume must not stage' }],
+        candidates: [{ kind: 'observation', content: { content: 'held resume must not stage' } }],
+      }),
+    });
+    expect(rejected.status).toBe(409);
+    expect((await handle.local.store.stats()).stagingChunks).toBe(stagingBefore);
+    expect(await handle.local.outbox.stats()).toEqual(outboxBefore);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
     const requestsDuringHold = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });

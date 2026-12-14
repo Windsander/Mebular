@@ -243,6 +243,7 @@ export class OutboxReplayer {
   private readerRegistered = false;
   private readerRegistration: Promise<void> | null = null;
   private readerLifecycle: 'active' | 'prepared' | 'stopping' | 'draining' | 'stopped' = 'active';
+  private activationGeneration = 0;
   private readonly readerOps = new Set<Promise<unknown>>();
   private readonly replayOps = new Set<Promise<unknown>>();
   private inFlight: Promise<OutboxReplaySummary> | null = null;
@@ -317,35 +318,77 @@ export class OutboxReplayer {
     return true;
   }
 
-  /**
-   * ready publish 成功后一次性激活运行态：先注册 reader（失败则不启动任何 timer，返回 false
-   * 供调用方回滚 ready/admission），成功后再启动 readerTimer 与 replayTimer。
-   */
-  async activate(): Promise<boolean> {
-    if (this.outbox.recoveryBlocked) return false;
-    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
-    if (this.timer !== null) {
-      if (this.readerLifecycle !== 'active') return false;
-      try {
-        await this.ensureReaderRegistered();
-      } catch {
-        return false;
-      }
-      return true;
-    }
-    this.readerLifecycle = 'active';
-    this.readerUnregistered = false;
-    try {
-      await this.ensureReaderRegistered();
-    } catch {
-      // 注册未成功：不启动任何 timer，清回 stopped，由调用方回滚 ready/admission。
+  private resetAfterActivationFailure(): void {
+    this.activationGeneration += 1;
+    if (this.readerLifecycle === 'active' || this.readerLifecycle === 'prepared') {
       this.readerLifecycle = 'stopped';
       this.readerUnregistered = true;
-      this.readerRegistered = false;
-      this.readerRegistration = null;
+    }
+    this.readerRegistered = false;
+    this.readerRegistration = null;
+    if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.readerTimer !== null) {
+      clearInterval(this.readerTimer);
+      this.readerTimer = null;
+    }
+  }
+
+  /**
+   * ready 前一次性激活运行态：有界等待注册 reader（超时/失败/取消均统一清理为 stopped，
+   * 不启动任何 timer 并返回 false），成功后再启动 readerTimer 与 replayTimer。
+   */
+  async activate({ timeoutMs = 2000 }: { timeoutMs?: number } = {}): Promise<boolean> {
+    if (this.outbox.recoveryBlocked) return false;
+    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
+    const alreadyRunning = this.timer !== null;
+    if (alreadyRunning) {
+      return this.readerLifecycle === 'active' && this.readerRegistered;
+    }
+    // 注册期间保持 prepared：replayOnce/ensureReaderRegistered 均 no-op，不会提前自注册或 POST。
+    const generation = ++this.activationGeneration;
+    this.readerLifecycle = 'prepared';
+    this.readerUnregistered = false;
+    const registration = (async () => {
+      await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
+      if (generation !== this.activationGeneration || this.readerLifecycle !== 'prepared') {
+        // 已超时/取消/停止：仅当没有更新一轮 activation 时清理晚到 heartbeat，避免误删
+        // 新 activation 已注册的 reader；更新轮次由它自己负责清理/启动 timer。
+        if (generation + 1 === this.activationGeneration
+          && (this.readerLifecycle === 'stopped' || this.readerLifecycle === 'prepared')) {
+          await this.outbox.unregisterReader(this.readerInstanceId).catch(() => undefined);
+        }
+        return;
+      }
+      this.readerRegistered = true;
+    })();
+    this.trackReaderOp(registration.catch(() => undefined));
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ok = false;
+    try {
+      ok = await Promise.race([
+        registration.then(() => true, () => false),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(false);
+          }, Math.max(1, timeoutMs));
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (timedOut) ok = false;
+    if (!ok || generation !== this.activationGeneration || this.readerLifecycle !== 'prepared'
+      || this.outbox.recoveryBlocked || !this.readerRegistered) {
+      this.resetAfterActivationFailure();
       return false;
     }
-    if (this.readerLifecycle !== 'active' || this.outbox.recoveryBlocked) return false;
+    // 注册成功后才一次性启动 timer 并切 active。
     this.beginRuntimeTimers();
     return true;
   }
@@ -376,6 +419,9 @@ export class OutboxReplayer {
   }
 
   private async stopInternal({ flushMs = 2000 }: { flushMs?: number } = {}): Promise<void> {
+    // prepared 且从未注册 reader：直接清理为 stopped，不调用 unregisterReader，
+    // 避免无谓触发 unregister gate/draining 阻塞下一轮 recovery/resume。
+    const preparedWithoutReader = this.readerLifecycle === 'prepared' && !this.readerRegistered;
     // 同步进入 stopping：这一窗口内外部 replayOnce() 只能 no-op，不能晚注册复活 reader。
     this.readerLifecycle = 'stopping';
     if (this.timer !== null) {
@@ -385,6 +431,14 @@ export class OutboxReplayer {
     if (this.readerTimer !== null) {
       clearInterval(this.readerTimer);
       this.readerTimer = null;
+    }
+    if (preparedWithoutReader) {
+      this.activationGeneration += 1;
+      this.readerRegistered = false;
+      this.readerRegistration = null;
+      this.readerUnregistered = true;
+      this.readerLifecycle = 'stopped';
+      return;
     }
 
     // 所有 register/heartbeat/replay 共享同一个绝对时间预算；超时后 stop 不能被挂起。

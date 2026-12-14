@@ -1452,3 +1452,62 @@ describe('OutboxReplayer deferred activation 与 recoveryBlocked 预检', () => 
     await replayer.waitForDrain();
   });
 });
+
+describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
+  it('activate 注册超时有界返回 false，不启动 timer/reader/POST，晚到注册 best-effort 清理', async () => {
+    const clock = 70_000;
+    const { outbox } = await setup(() => clock);
+    const client = successClient();
+    await outbox.enqueue({
+      id: 'ob_activate_timeout',
+      requestId: 'req_activate_timeout',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 100 });
+    expect(replayer.start({ deferRuntime: true })).toBe(true);
+    const originalRegister = outbox.registerReader.bind(outbox);
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let releaseRegister!: () => void;
+    const registerGate = new Promise<void>((resolve) => { releaseRegister = resolve; });
+    let holdOnce = true;
+    let lastRegistration: Promise<unknown> | null = null;
+    const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
+      if (holdOnce) {
+        holdOnce = false;
+        enteredResolve();
+        await registerGate;
+      }
+      const registration = originalRegister(instanceId, options);
+      lastRegistration = registration;
+      return registration;
+    });
+    const started = Date.now();
+    const activation = replayer.activate({ timeoutMs: 60 });
+    await entered;
+    expect(await activation).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(client.post).not.toHaveBeenCalled();
+    expect(await outbox.stats()).toMatchObject({ items: 1 });
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(client.post).not.toHaveBeenCalled();
+
+    releaseRegister();
+    if (lastRegistration) await lastRegistration;
+    // 晚到注册完成后由 generation fence best-effort unregister，等待其清理完成。
+    for (let index = 0; index < 40; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if ((await outbox.listReaders(clock)).length === 0) break;
+    }
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    expect(client.post).not.toHaveBeenCalled();
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+  });
+});

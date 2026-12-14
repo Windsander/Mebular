@@ -51,10 +51,16 @@ export interface OutboxReaderHeartbeat {
   heartbeatAt: number;
   leaseUntil: number;
   readOnly: boolean;
+  /** readOnly 身份绑定到具体 arm；arm 过期/更换后失效。 */
+  armId?: string;
+  armGeneration?: number;
+  armExpiresAt?: number;
 }
 
 export interface OutboxRotationArm {
   version: 1;
+  id: string;
+  generation: number;
   armedAt: number;
   expiresAt: number;
   readersStopped: true;

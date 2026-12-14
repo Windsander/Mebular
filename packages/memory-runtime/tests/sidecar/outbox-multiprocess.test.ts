@@ -394,9 +394,9 @@ setInterval(() => {}, 1000);
     }), { mode: 0o600 });
 
     const gate = join(home, 'race-gate');
-    const writeScript = (childId: string) => {
-      const paused = join(home, `paused-${childId}`);
-      const result = join(home, `result-${childId}.json`);
+    const writeScript = (childId: string, label: string) => {
+      const paused = join(home, `paused-${label}`);
+      const result = join(home, `result-${label}.json`);
       return `
 import fs from 'node:fs';
 import path from 'node:path';
@@ -440,24 +440,129 @@ try {
 setInterval(() => {}, 1000);
 `;
     };
-    const childA = await spawnScript(writeScript('ob_race_a'));
-    const childB = await spawnScript(writeScript('ob_race_b'));
-    await Promise.all([waitForPath(join(home, 'paused-ob_race_a')), waitForPath(join(home, 'paused-ob_race_b'))]);
+    // 双方使用同一幂等 child 定义：时序上可能一方 owner 成功、另一方幂等成功或
+    // rotation_lock_held；不得出现不同 child/双 active leaf。
+    const childA = await spawnScript(writeScript('ob_race_child', 'a'));
+    const childB = await spawnScript(writeScript('ob_race_child', 'b'));
+    await Promise.all([
+      waitForPath(join(home, 'paused-a')),
+      waitForPath(join(home, 'paused-b')),
+    ]);
     await writeFile(gate, 'go', { mode: 0o600 });
     const results = await Promise.all([
-      waitForJsonFile<{ ok: boolean; childId?: string; code?: string }>(join(home, 'result-ob_race_a.json')),
-      waitForJsonFile<{ ok: boolean; childId?: string; code?: string }>(join(home, 'result-ob_race_b.json')),
+      waitForJsonFile<{ ok: boolean; childId?: string; code?: string }>(join(home, 'result-a.json')),
+      waitForJsonFile<{ ok: boolean; childId?: string; code?: string }>(join(home, 'result-b.json')),
     ]);
     const winners = results.filter((entry) => entry.ok);
-    expect(winners).toHaveLength(1);
-    expect(results.filter((entry) => !entry.ok)).toHaveLength(1);
+    expect(winners.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(winners.map((entry) => entry.childId))).toEqual(new Set(['ob_race_child']));
+    for (const failed of results.filter((entry) => !entry.ok)) {
+      expect(['rotation_lock_held', 'rotation_conflict', 'rotation_parent_missing'])
+        .toContain(failed.code);
+    }
     const active = await outbox.list();
-    expect(active.map((item) => item.id)).toEqual([winners[0]!.childId]);
+    expect(active.map((item) => item.id)).toEqual(['ob_race_child']);
     expect(await outbox.get('ob_parent')).toBeNull();
     expect(await outbox.getDead('ob_parent')).toBeNull();
     const replaced = JSON.parse(await readFile(join(home, 'outbox', 'replaced', 'ob_parent.json'), 'utf-8'));
-    expect(replaced).toMatchObject({ state: 'replaced', replacedBy: winners[0]!.childId });
+    expect(replaced).toMatchObject({ state: 'replaced', replacedBy: 'ob_race_child' });
     await killChild(childA);
     await killChild(childB);
+  }, CHILD_TEST_TIMEOUT_MS);
+
+  it('真实子进程持 lineage lock 期间：所有 active 写入口返回 skipped/blocked，不重建父项', async () => {
+    const { home, outbox } = await setup();
+    await enqueueParent(outbox);
+    await outbox.armRotation({ readersStopped: true, now: Date.now() });
+    const paused = join(home, 'rotate-paused');
+    const gate = join(home, 'rotate-gate');
+    const result = join(home, 'rotate-result.json');
+    const script = `
+import fs from 'node:fs';
+import path from 'node:path';
+const home = ${JSON.stringify(home)};
+const paused = ${JSON.stringify(paused)};
+const gate = ${JSON.stringify(gate)};
+const result = ${JSON.stringify(result)};
+process.stdout.write('READY\\n');
+const { BoundedOutbox } = await import(${JSON.stringify(distLocalLayerUrl())});
+const outbox = new BoundedOutbox({
+  root: path.join(home, 'outbox'),
+  deadRoot: path.join(home, 'outbox', 'dead'),
+  now: () => Date.now(),
+  rotationFault: async (phase) => {
+    if (phase !== 'before-intent') return;
+    fs.writeFileSync(paused, '1');
+    await new Promise((resolve) => {
+      const timer = setInterval(() => {
+        if (!fs.existsSync(gate)) return;
+        clearInterval(timer);
+        resolve();
+      }, 10);
+    });
+  },
+});
+await outbox.init();
+try {
+  const rotated = await outbox.rotateLineage({
+    parentId: 'ob_parent',
+    childId: 'ob_child',
+    requestId: 'req_ob_child',
+    endpoint: '/internal-object',
+    body: { kind: 'context_checkpoint', expectedRevision: 2 },
+    createdAt: Date.now(),
+    maxLeaseWaitMs: 0,
+  });
+  fs.writeFileSync(result, JSON.stringify({ ok: true, childId: rotated.child.id }));
+} catch (error) {
+  fs.writeFileSync(result, JSON.stringify({ ok: false, code: error?.code ?? String(error) }));
+}
+setInterval(() => {}, 1000);
+`;
+    const child = await spawnScript(script);
+    await waitForPath(paused);
+    const now = Date.now();
+
+    expect(await outbox.acquireReplayLease('ob_parent', { now })).toMatchObject({ state: 'blocked' });
+    expect(await outbox.renewReplayLease('ob_parent', { owner: 'old', now })).toBe(false);
+    expect(await outbox.recordAttempt('ob_parent', { error: 'x' })).toBeNull();
+    expect(await outbox.markCommitted('ob_parent', { records: [{ id: 'rec_locked' }] })).toBe(false);
+    expect(await outbox.linkExtraction('ob_parent', 'ext_locked')).toBe(false);
+    expect(await outbox.deadLetter('ob_parent', 'x')).toBe(false);
+    expect(await outbox.markNeedsFinalize('ob_parent', true, { outcome: 'dead' })).toBeNull();
+    expect(await outbox.clearFinalizeMarker('ob_parent')).toBe(false);
+    expect(await outbox.replaceWithRetryChild('ob_parent', {
+      id: 'ob_replace_locked',
+      requestId: 'req_replace_locked',
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 3 },
+    }, {
+      error: 'validation_failed',
+      failure: {
+        code: 'validation_failed',
+        message: 'permanent',
+        at: now,
+        retryable: false,
+        disposition: 'permanent',
+        stage: 'settle',
+      },
+    })).toMatchObject({ outcome: 'skipped', child: null });
+    expect(await outbox.completeReplay('ob_parent', {
+      outcome: 'retry',
+      owner: 'old',
+      now,
+    })).toBe('skipped');
+    const parentWhileLocked = await outbox.get('ob_parent');
+    expect(parentWhileLocked).toMatchObject({ attempts: 0, lastError: null });
+    expect(parentWhileLocked?.replayLeaseOwner).toBeUndefined();
+    expect(await outbox.get('ob_replace_locked')).toBeNull();
+
+    await writeFile(gate, 'go', { mode: 0o600 });
+    const rotated = await waitForJsonFile<{ ok: boolean; childId?: string }>(result);
+    expect(rotated).toMatchObject({ ok: true, childId: 'ob_child' });
+    expect(await outbox.get('ob_parent')).toBeNull();
+    expect(await outbox.getDead('ob_parent')).toBeNull();
+    expect((await outbox.list()).map((item) => item.id)).toEqual(['ob_child']);
+    await killChild(child);
   }, CHILD_TEST_TIMEOUT_MS);
 });

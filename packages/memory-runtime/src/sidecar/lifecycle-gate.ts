@@ -52,6 +52,11 @@ export class LifecycleGate {
     if (reason.length > 0) this.ambiguityReasons.add(reason);
   }
 
+  /** 旧 lease generation 的晚到成功跨越 drain/resume：即使当前已 immersive 也必须记 ambiguous。 */
+  noteLateGenerationSuccess(reason: string): void {
+    if (reason.length > 0) this.ambiguityReasons.add(reason);
+  }
+
   finishDrain(): void {
     this.phase = 'dormant';
   }

@@ -991,6 +991,10 @@ describe('mebular memory-runtime CLI', () => {
       );
     }
 
+    const leafPath = join(outboxDir, `${rootId}_6.json`);
+    const diskBefore = JSON.parse(await readFile(leafPath, 'utf-8'));
+    expect(diskBefore.splitDepth).toBeUndefined();
+
     const doctor = parse(runCli(envFor(home), 'doctor'));
     const lineage = doctor.outbox.lineages.find((row) => row.lineageRootId === rootId);
     expect(lineage).toMatchObject({ generation: 0, splitDepth: 6 });
@@ -999,6 +1003,9 @@ describe('mebular memory-runtime CLI', () => {
       generation: 0,
       splitDepth: 6,
     });
+    // doctor/list 是只读投影，不得写盘/init 迁移。
+    expect(JSON.parse(await readFile(leafPath, 'utf-8')).splitDepth).toBeUndefined();
+    expect(existsSync(join(outboxDir, 'pending-replacements'))).toBe(false);
     const rejected = runCli(envFor(home), 'outbox', 'reset-lineage', `${rootId}_6`, '--yes');
     expect(rejected.status).toBe(1);
     expect(parse(rejected)).toMatchObject({
@@ -1006,4 +1013,123 @@ describe('mebular memory-runtime CLI', () => {
       error: { code: 'generation_reset_not_allowed' },
     });
   });
+
+  it('无法安全 normalize 的 lineage：doctor 显式 degraded/error，list 不写盘，reset fail closed', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const base = {
+      version: 1,
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      lineageRootId: 'ob_broken_root',
+    };
+    await writeFile(join(outboxDir, 'ob_broken_root.json'), JSON.stringify({
+      ...base,
+      id: 'ob_broken_root',
+      requestId: 'req_broken_root',
+      state: 'active',
+      parentId: null,
+    }), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'ob_broken_child.json'), JSON.stringify({
+      ...base,
+      id: 'ob_broken_child',
+      requestId: 'req_broken_child',
+      state: 'active',
+      parentId: 'ob_broken_root',
+    }), { mode: 0o600 });
+
+    const doctor = parse(runCli(envFor(home), 'doctor'));
+    expect(doctor.degraded).toBe(true);
+    expect(doctor.outbox.normalizationBlocked).toBeGreaterThan(0);
+    expect(doctor.outbox.lineages.find((row) => row.lineageRootId === 'ob_broken_root'))
+      .toMatchObject({ normalizationError: expect.any(String) });
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    expect(listed.items.find((item) => item.id === 'ob_broken_child')).toMatchObject({
+      lineageNormalizationError: expect.any(String),
+    });
+    expect(JSON.parse(await readFile(join(outboxDir, 'ob_broken_child.json'), 'utf-8'))
+      .meta?.lineageNormalizationError).toBeUndefined();
+    const reset = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_broken_child', '--yes');
+    expect(reset.status).toBe(1);
+    expect(parse(reset)).toMatchObject({
+      ok: false,
+      error: { code: 'lineage_normalization_blocked' },
+    });
+  });
+
+  it('1000 active 满载时 dead parent body-change 返回 outbox_full，dead 不变 active/不被 replay', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const deadItem = {
+      version: 1,
+      id: 'ob_dead_full_parent',
+      requestId: 'req_dead_full_parent',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now - 10_000,
+      expiresAt: now + 60_000,
+      attempts: 1,
+      lastAttemptAt: now - 1_000,
+      lastError: 'validation_failed',
+      state: 'dead',
+      error: 'validation_failed',
+      deadAt: now - 1_000,
+      lineageRootId: 'ob_dead_full_parent',
+      generation: 0,
+      splitDepth: 0,
+      parentId: null,
+    };
+    await writeFile(join(outboxDir, 'dead', 'ob_dead_full_parent.json'), JSON.stringify(deadItem), { mode: 0o600 });
+    await Promise.all(Array.from({ length: 1000 }, (_, index) => writeFile(
+      join(outboxDir, `ob_fill_${index}.json`),
+      JSON.stringify({
+        version: 1,
+        id: `ob_fill_${index}`,
+        requestId: `req_fill_${index}`,
+        endpoint: '/internal-object',
+        method: 'POST',
+        body: { kind: 'context_checkpoint', expectedRevision: 1 },
+        createdAt: now - 5_000,
+        expiresAt: now + 60_000,
+        attempts: 0,
+        lastAttemptAt: null,
+        lastError: null,
+        state: 'active',
+        lineageRootId: `ob_fill_${index}`,
+        generation: 0,
+        splitDepth: 0,
+        parentId: null,
+      }),
+      { mode: 0o600 },
+    )));
+    expect(runCli(envFor(home), 'outbox', 'rotation', 'arm', '--readers-stopped').status).toBe(0);
+
+    const failed = runCli(envFor(home), 'outbox', 'rebuild', 'ob_dead_full_parent', '--expected-revision', '2');
+    expect(failed.status).toBe(1);
+    expect(parse(failed)).toMatchObject({ ok: false, error: { code: 'outbox_full' } });
+    expect(existsSync(join(outboxDir, 'ob_dead_full_parent.json'))).toBe(false);
+    expect(JSON.parse(await readFile(join(outboxDir, 'dead', 'ob_dead_full_parent.json'), 'utf-8')))
+      .toMatchObject({ id: 'ob_dead_full_parent', state: 'dead', error: 'validation_failed' });
+    // arm 仍保留 quiet window，但 dead parent 仍不可执行。
+    expect(existsSync(join(outboxDir, 'rotation.armed'))).toBe(true);
+    const shown = parse(runCli(envFor(home), 'outbox', 'show', 'ob_dead_full_parent'));
+    expect(shown.item).toMatchObject({ id: 'ob_dead_full_parent', state: 'dead' });
+  }, 30_000);
 });

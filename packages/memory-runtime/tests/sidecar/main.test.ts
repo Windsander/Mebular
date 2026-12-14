@@ -487,6 +487,7 @@ describe('memory-runtime sidecar process', () => {
     const extractSpy = jest.spyOn(handle.model, 'extractCandidates');
     // 停掉定时重放，确保本用例只观察“禁用后”的 replay 副作用。
     await handle.settlement.replayer.stop({ flushMs: 0 });
+    await handle.settlement.replayer.waitForDrain();
 
     capability.state.enabled = false;
     await waitFor(async () => {

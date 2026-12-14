@@ -879,12 +879,14 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
   let heartbeatRunning = false;
   let dormantPromise: Promise<boolean> | null = null;
   let resumingPromise: Promise<void> | null = null;
+  let resumeEpoch = 0;
   requestDormant = (reason: string): Promise<boolean> => {
     if (stopping) return Promise.resolve(false);
     if (resumingPromise) return resumingPromise.then(() => requestDormant!(reason));
     if (dormantPromise) return dormantPromise;
     if (lifecycleMode === 'mcp') return Promise.resolve(!dormantIncomplete);
     dormantPromise = (async () => {
+      resumeEpoch += 1;
       lifecycleMode = 'mcp';
       dormantReason = reason;
       dormantCredentialId = capabilityCredentialId;
@@ -997,8 +999,13 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
         dormantReason = null;
         dormantIncomplete = false;
         const nextDegraded = settlement.degraded || modelStatus.degraded;
+        const resumeEpochAtStart = resumeEpoch;
         const resume = (async () => {
           try {
+            // 先等上一次 stop 超时后的 replayer/lineage 收口；期间 shutdown/drain
+            // 不得被旧 resume 抢先发布 ready 或注册新 reader。
+            if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
             // 沉浸式恢复后即使仍有 outbox/model 降级也应可被 host 发现并请求；
             // 健康细节放在 degraded 标志，避免 degraded 状态把恢复路径锁死。
             if (!await publishDiscovery('immersive', 'ready', nextDegraded)) {
@@ -1007,21 +1014,24 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               lifecycle.beginDrain('resume_failed');
               return;
             }
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
             lifecycleMode = 'immersive';
             lifecycle.resume();
             // 恢复后先收口 drain 期间保留的 finalize marker，再开放新请求/replay。
             await settlement.ingest.reconcileReplayFinalizations().catch(() => 0);
             await server.setMode('immersive');
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
             server.setState(nextDegraded ? 'degraded' : 'ready');
-            // stop 超时后仍可能在 draining（in-flight replay 未结束）；先等 heartbeat
-            // 清理完成，避免 start() 被 draining 状态忽略而丢失 resume。
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
             if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
+            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
             settlement.replayer.start();
             void diagnostics.append('info', 'runtime_resume', {
               reason: 'capability_recovered',
               degraded: nextDegraded,
             }).catch(() => undefined);
           } catch {
+            if (stopping || resumeEpochAtStart !== resumeEpoch) return;
             dormantReason = 'discovery_write_failed';
             dormantIncomplete = true;
             lifecycle.beginDrain('resume_failed');
@@ -1087,6 +1097,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     if (!stopPromise) {
       stopPromise = (async () => {
         stopping = true;
+        resumeEpoch += 1;
         lifecycleMode = 'mcp';
         lifecycle.beginDrain('stopping');
         void diagnostics.append('info', 'runtime_stop', {

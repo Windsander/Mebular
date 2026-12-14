@@ -128,7 +128,7 @@ describe('OutboxReplayer deadline 与 replay lease', () => {
     expect(await outbox.deadStats()).toMatchObject({ items: 1 });
   });
 
-  it('负例：成功响应晚于 lease/cleanup 时只保留 committed，不留 dead 双态', async () => {
+  it('负例：成功响应晚于 lease/cleanup 时 renew 失败直接 skipped，不写回/不删 dead', async () => {
     let clock = 12_000;
     const { outbox } = await setup(() => clock);
     await outbox.enqueue({
@@ -158,9 +158,10 @@ describe('OutboxReplayer deadline 与 replay lease', () => {
     expect(await outbox.deadStats()).toMatchObject({ items: 1 });
 
     release();
-    expect(await replay).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
+    expect(await replay).toMatchObject({ settled: 0, dead: 0, remaining: 0 });
     expect(await outbox.stats()).toMatchObject({ items: 0 });
-    expect(await outbox.deadStats()).toMatchObject({ items: 0 });
+    // 晚到成功不能越过 renew 校验删除已清理的 dead 副本。
+    expect(await outbox.deadStats()).toMatchObject({ items: 1 });
   });
 
   it('负例：capability timeout 超过 60s 时 replay lease 覆盖整个请求，cleanup 不得提前 dead', async () => {
@@ -315,6 +316,86 @@ describe('OutboxReplayer deadline 与 replay lease', () => {
   });
 });
 
+describe('OutboxReplayer renew/onSettled 竞态', () => {
+  it('arm 过期后 replay 前 heartbeat 刷新为 active，并发出真实 POST', async () => {
+    let clock = 100_000;
+    const { outbox } = await setup(() => clock, { readerFloor: 'C1' });
+    await outbox.enqueue({
+      id: 'ob_arm_expire_post',
+      requestId: 'req_arm_expire_post',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    const arm = await outbox.armRotation({ readersStopped: true, now: clock, ttlMs: 1_000 });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const client = {
+      post: jest.fn(async () => {
+        markStarted();
+        await gate;
+        return { data: { created: 1, results: [] } };
+      }),
+    } as any;
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock });
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(client.post).not.toHaveBeenCalled();
+    const armedReader = (await outbox.listReaders(clock))[0]!;
+    expect(armedReader).toMatchObject({
+      readOnly: true,
+      armId: arm.id,
+      armGeneration: arm.generation,
+      armExpiresAt: arm.expiresAt,
+    });
+
+    clock += 2_000;
+    const replay = replayer.replayOnce();
+    await started;
+    const refreshed = (await outbox.listReaders(clock))[0]!;
+    expect(refreshed).toMatchObject({ readOnly: false });
+    expect(refreshed.armId).toBeUndefined();
+    expect(refreshed.armGeneration).toBeUndefined();
+    expect(refreshed.armExpiresAt).toBeUndefined();
+    expect(await outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 })).toMatchObject({
+      status: 'blocked',
+      code: 'rotation_blocked_reader_upgrade',
+      reason: 'external_controller_required',
+    });
+    release();
+    expect(await replay).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
+    expect(client.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('renewReplayLease=false（parent 已 retired/lease 丢失）时跳过 onSettled，不改写 outbox', async () => {
+    const clock = 4_000;
+    const { outbox } = await setup(() => clock);
+    await outbox.enqueue({
+      id: 'ob_renew_lost',
+      requestId: 'req_renew_lost',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    const onSettled = jest.fn(async () => true);
+    const replayer = new OutboxReplayer({
+      outbox,
+      client: { post: async () => ({ data: { results: [], created: 1 } }) } as any,
+      onSettled,
+      now: () => clock,
+    });
+    outbox.renewReplayLease = async () => false;
+    const summary = await replayer.replayOnce();
+    expect(summary).toMatchObject({ settled: 0, retried: 0, dead: 0, remaining: 1 });
+    expect(onSettled).not.toHaveBeenCalled();
+    expect(await outbox.get('ob_renew_lost')).toMatchObject({ attempts: 0 });
+    expect(await outbox.deadCount()).toBe(0);
+  });
+});
+
 describe('OutboxReplayer reader stop 竞态', () => {
   it('stop 完成后 replayOnce 不注册 heartbeat、不执行 outbox', async () => {
     const clock = 5_000;
@@ -324,6 +405,7 @@ describe('OutboxReplayer reader stop 竞态', () => {
     expect(await outbox.listReaders(clock)).toHaveLength(1);
 
     await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
     expect(await outbox.listReaders(clock)).toHaveLength(0);
 
     // stop 后外部仍可能调用 replayOnce：不得晚注册复活 reader，也不得无心跳执行 outbox。
@@ -336,6 +418,7 @@ describe('OutboxReplayer reader stop 竞态', () => {
     await replayer.replayOnce();
     expect(await outbox.listReaders(clock)).toHaveLength(1);
     await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
     expect(await outbox.listReaders(clock)).toHaveLength(0);
   });
 
@@ -381,7 +464,8 @@ describe('OutboxReplayer reader stop 竞态', () => {
     expect(client.post).toHaveBeenCalledTimes(1);
     expect(await outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 })).toMatchObject({
       status: 'blocked',
-      code: 'rotation_readers_running',
+      code: 'rotation_blocked_reader_upgrade',
+      reason: 'external_controller_required',
     });
     await expect(readFile(join(home, 'outbox', 'rotation.armed'), 'utf-8')).rejects.toThrow();
     await expect(outbox.rotateLineage({
@@ -408,6 +492,7 @@ describe('OutboxReplayer reader stop 竞态', () => {
     await replayer.replayOnce();
     expect(await outbox.listReaders(clock)).toHaveLength(1);
     await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
     expect(await outbox.listReaders(clock)).toHaveLength(0);
 
     // heartbeat 删除后 quiesce 才能 arm；同一 parent id 重新入队后只 rotation 一次。
@@ -488,7 +573,8 @@ describe('OutboxReplayer reader stop 竞态', () => {
     expect(await outbox.listReaders(clock)).toHaveLength(1);
     expect(await outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 })).toMatchObject({
       status: 'blocked',
-      code: 'rotation_readers_running',
+      code: 'rotation_blocked_reader_upgrade',
+      reason: 'external_controller_required',
     });
 
     releaseHeartbeat();
@@ -551,12 +637,21 @@ describe('OutboxReplayer reader stop 竞态', () => {
     await replayer.replayOnce();
     expect(await outbox.listReaders(clock)).toHaveLength(1);
 
+    const begun = Date.now();
     const stopping = replayer.stop({ flushMs: 0 });
-    await entered;
-    // stop 进行中 start() 不得抢占生命周期/留下 heartbeat 定时器。
-    replayer.start();
-    releaseUnregister();
+    const secondStop = replayer.stop({ flushMs: 0 });
+    expect(secondStop).toBe(stopping);
+    // 最后 unregisterReader 也受同一绝对 deadline 约束：stop 不得被 gate 卡住。
     await stopping;
+    expect(Date.now() - begun).toBeLessThan(1_000);
+    expect(replayer.draining).toBe(true);
+    await entered;
+    // draining 期间 start() 不得抢占生命周期/留下 heartbeat 定时器。
+    replayer.start();
+    expect(replayer.draining).toBe(true);
+    releaseUnregister();
+    await replayer.waitForDrain();
+    expect(replayer.draining).toBe(false);
     expect(await outbox.listReaders(clock)).toHaveLength(0);
 
     outbox.unregisterReader = originalUnregister;
@@ -565,6 +660,7 @@ describe('OutboxReplayer reader stop 竞态', () => {
     await replayer.replayOnce();
     expect(await outbox.listReaders(clock)).toHaveLength(1);
     await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
     expect(await outbox.listReaders(clock)).toHaveLength(0);
   });
 
@@ -607,6 +703,7 @@ describe('OutboxReplayer reader stop 竞态', () => {
     await Promise.resolve();
     releaseUnregister();
     await stopping;
+    await replayer.waitForDrain();
     await replay;
 
     expect(registerAttempts).toBe(0);
@@ -768,6 +865,48 @@ describe('WP1 x WP2 lifecycle gates', () => {
     expect(keys).toEqual(['req_resume_once', 'req_resume_once']);
     expect(await layer.outbox.get('ob_resume_once')).toBeNull();
     expect(await layer.outbox.deadCount()).toBe(0);
+  });
+
+  it('旧 lease generation 的晚到成功跨 drain/resume：记 late ambiguous，不调用 onSettled', async () => {
+    const clock = 35_000;
+    const gate = new LifecycleGate();
+    const { layer } = await setupLayer(() => clock, gate);
+    await layer.outbox.enqueue({
+      id: 'ob_stale_generation',
+      requestId: 'req_stale_generation',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    let release!: () => void;
+    const postGate = new Promise<void>((resolve) => { release = resolve; });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const client = {
+      post: jest.fn(async () => {
+        markStarted();
+        await postGate;
+        return { data: { created: 1, results: [] } };
+      }),
+    } as any;
+    const onSettled = jest.fn(async () => true);
+    const replayer = new OutboxReplayer({ outbox: layer.outbox, client, now: () => clock, lifecycle: gate, onSettled });
+    const replay = replayer.replayOnce();
+    await started;
+    gate.beginDrain('test');
+    gate.finishDrain();
+    gate.resume();
+    release();
+    expect(await replay).toMatchObject({ settled: 0, retried: 0, dead: 0, remaining: 1 });
+    expect(onSettled).not.toHaveBeenCalled();
+    expect(gate.ambiguous).toBe(true);
+    expect(gate.ambiguity).toContain('replay_late_success');
+    expect(await layer.outbox.get('ob_stale_generation')).toMatchObject({
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+    });
   });
 });
 

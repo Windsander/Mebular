@@ -2054,6 +2054,7 @@ async function runMemoryRuntime(action, args, flags) {
       if (outbox.dead > 0) next.push(`${outbox.dead} 个 dead 操作：先看 deadReasons/lastConflict，再显式 outbox rebuild/purge`);
       if (outbox.lastConflict) next.push(`最近冲突 ${outbox.lastConflict.code}（requestId=${outbox.lastConflict.requestId}）`);
       if (outbox.ambiguous.length > 0) next.push('存在超时/部分写入：结果未知，需按 committedObjects 做权威回读对账，不能当作已提交');
+      if ((outbox.normalizationBlocked ?? 0) > 0) next.push(`存在 ${outbox.normalizationBlocked} 个无法安全 normalization 的 lineage 项：rotation/reset fail closed`);
       if (runtime?.degraded) next.push(`运行时降级：${runtime.error?.code ?? 'degraded'}`);
       if (recentErrors.length === 0) next.push('最近没有日志错误');
       printMemoryRuntime({
@@ -2063,7 +2064,8 @@ async function runMemoryRuntime(action, args, flags) {
         enabled: status.enabled,
         available: status.available,
         state: status.state,
-        degraded: status.degraded === true || outbox.dead > 0 || outbox.ambiguous.length > 0 || runtime?.degraded === true,
+        degraded: status.degraded === true || outbox.dead > 0 || outbox.ambiguous.length > 0
+          || (outbox.normalizationBlocked ?? 0) > 0 || runtime?.degraded === true,
         installed: status.installed,
         restartReason,
         capability: runtime?.capability ?? null,
@@ -2088,6 +2090,8 @@ async function runMemoryRuntime(action, args, flags) {
           deadReasons: outbox.deadReasons,
           lastConflict: outbox.lastConflict,
           ambiguous: outbox.ambiguous,
+          normalizationBlocked: outbox.normalizationBlocked ?? 0,
+          normalizationErrors: outbox.normalizationErrors ?? [],
           lineages: outbox.lineages,
         },
         logs: logStatus,

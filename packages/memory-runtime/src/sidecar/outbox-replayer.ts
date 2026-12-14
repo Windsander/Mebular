@@ -268,16 +268,27 @@ export class OutboxReplayer {
     return this.readerLifecycle === 'draining';
   }
 
-  start(): void {
-    if (this.timer !== null) return;
-    if (this.outbox.recoveryBlocked) return;
+  /** true=当前没有 draining/stopping 且不是 recoveryBlocked，可安全调用 start() 进入运行态。 */
+  get startable(): boolean {
+    return !this.outbox.recoveryBlocked
+      && this.readerLifecycle !== 'stopping'
+      && this.readerLifecycle !== 'draining';
+  }
+
+  /** 启动定时器；返回 false 表示 recoveryBlocked 或 stop/drain 未收口，未进入运行态。 */
+  start({ registerReader = true }: { registerReader?: boolean } = {}): boolean {
+    if (this.timer !== null) {
+      if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
+      return true;
+    }
+    if (this.outbox.recoveryBlocked) return false;
     // stopping/draining 期间 start() 不得抢占注册或启动第二次 replay；
     // 需要等 stop/drain 完成后再显式 start（sidecar resume 会先 waitForDrain）。
-    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return;
+    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
     // stop() 完成后可被后续 start() 重新激活（sidecar drain -> resume）。
     this.readerLifecycle = 'active';
     this.readerUnregistered = false;
-    void this.ensureReaderRegistered().catch(() => undefined);
+    if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
     this.readerTimer = setInterval(() => {
       if (this.readerLifecycle !== 'active') return;
       this.trackReaderOp(this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() })
@@ -288,6 +299,13 @@ export class OutboxReplayer {
       void this.replayOnce().catch(() => undefined);
     }, this.intervalMs);
     this.timer.unref?.();
+    return true;
+  }
+
+  /** 恢复路径在 ready publish 成功后补注册 reader heartbeat（延迟注册避免失败遗留 live reader）。 */
+  async activateReaderHeartbeat(): Promise<void> {
+    if (this.readerLifecycle !== 'active') return;
+    await this.ensureReaderRegistered().catch(() => undefined);
   }
 
   /**

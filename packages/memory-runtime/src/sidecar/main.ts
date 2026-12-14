@@ -980,9 +980,26 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
   let resumingPromise: Promise<void> | null = null;
   let resumeEpoch = 0;
   let recoveryDiscoveryRolledBack = false;
+  const REPLAYER_DRAIN_BUDGET_MS = 2000;
+
+  /** 有界等待 replayer 完成 stop/drain，并确认处于可 start 状态；绝不无界 waitForDrain。 */
+  const waitForReplayerAvailable = async (deadline: number): Promise<boolean> => {
+    if (settlement.replayer.draining) {
+      const remaining = Math.max(0, deadline - Date.now());
+      if (remaining <= 0) return false;
+      const drained = await settleWithin(
+        settlement.replayer.waitForDrain().catch(() => undefined),
+        remaining,
+      );
+      if (!drained) return false;
+    }
+    return settlement.replayer.startable;
+  };
 
   /** 启动恢复失败后回到 mcp+dormant+degraded：停 replayer/reader，绝不残留 admission/replay。 */
   const closeStartupRecovery = async (reason: string): Promise<void> => {
+    const deadline = Date.now() + REPLAYER_DRAIN_BUDGET_MS;
+    const remaining = () => Math.max(0, deadline - Date.now());
     lifecycleMode = 'mcp';
     dormantReason = reason;
     dormantIncomplete = true;
@@ -990,11 +1007,14 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     lifecycle.finishDrain();
     server.setState('degraded');
     const idle = server.setMode('mcp', { timeoutMs: 0 }).catch(() => false);
+    // stop 与 waitForDrain 共享同一绝对 deadline：整体清理严格 <= 2s，不能串行 2s+2s。
     await settleWithin(
       settlement.replayer.stop({ flushMs: 0 }).catch(() => undefined),
-      2000,
+      remaining(),
     );
-    await settleWithin(settlement.replayer.waitForDrain().catch(() => undefined), 2000);
+    if (settlement.replayer.draining && remaining() > 0) {
+      await waitForReplayerAvailable(deadline);
+    }
     await idle;
     if (!stopping) server.setState('degraded');
   };
@@ -1060,7 +1080,16 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
         // 上次 ready publish-after-write 故障由本实例回滚删除了 discovery：重试时先恢复
         // 自己的 mcp/degraded 基线（仍 create:false 发布最终 ready，不覆盖外部替换）。
         if (recoveryDiscoveryRolledBack) {
-          const restored = await publishDiscovery('mcp', 'degraded', true, { create: true });
+          const restoreSeqBefore = discoveryOwnRollbackSeq;
+          let restored = false;
+          try {
+            restored = await publishDiscovery('mcp', 'degraded', true, { create: true });
+          } catch {
+            restored = false;
+          }
+          // 仅本次 restore 自身 publish 回滚清掉了自己写出的 discovery 才保留重试权；
+          // 外部 post-write 删除/替换或 restore 失败必须清标志，绝不 create:true 误重建。
+          recoveryDiscoveryRolledBack = discoveryOwnRollbackSeq > restoreSeqBefore;
           if (!restored) {
             if (stopping) return;
             failureReason = 'discovery_missing';
@@ -1072,6 +1101,30 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
           recoveryDiscoveryRolledBack = false;
         }
         if (epochAtStart !== resumeEpoch) return;
+
+        // 上一轮 stop/drain 可能仍卡在 draining（reader/replay/unregister gate）：
+        // 打开 admission/immersive 之前用绝对 deadline 有界等待，超时保持 mcp+dormant+degraded。
+        if (!await waitForReplayerAvailable(Date.now() + REPLAYER_DRAIN_BUDGET_MS)) {
+          if (stopping) return;
+          failureReason = 'replay_drain_timeout';
+          dormantReason = failureReason;
+          dormantIncomplete = true;
+          server.setState('degraded');
+          return;
+        }
+        if (epochAtStart !== resumeEpoch) return;
+
+        // 只有 replayer 停止/非 draining 且 start 成功后才允许切 immersive 并发布 ready；
+        // reader heartbeat 延迟到 ready publish 成功后注册，publish 失败且 unregister 被 gate
+        // 时不会遗留 live reader。
+        if (!settlement.replayer.start({ registerReader: false })) {
+          if (stopping) return;
+          failureReason = 'recovery_replayer_unavailable';
+          dormantReason = failureReason;
+          dormantIncomplete = true;
+          server.setState('degraded');
+          return;
+        }
 
         attemptedOpen = true;
         try {
@@ -1115,17 +1168,8 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             failureReason = 'recovery_failed';
             return;
           }
-          if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
-          if (stopping || epochAtStart !== resumeEpoch
-            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
-            failureReason = 'recovery_failed';
-            return;
-          }
-          // replayer 必须在 ready 发布前启动；publish 失败由 finally 停止回收。
-          settlement.replayer.start();
-          if (stopping || epochAtStart !== resumeEpoch
-            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
-            failureReason = 'recovery_failed';
+          if (!settlement.replayer.startable) {
+            failureReason = 'recovery_replayer_unavailable';
             return;
           }
           const published = await publishDiscovery('immersive', 'ready', nextDegraded, {
@@ -1135,6 +1179,13 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
             failureReason = 'discovery_mismatch';
             return;
           }
+          if (stopping || epochAtStart !== resumeEpoch
+            || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
+            failureReason = 'recovery_failed';
+            return;
+          }
+          // ready 已提交后才注册 reader heartbeat，避免失败清理受 unregister gate 阻塞时遗留 reader。
+          await settlement.replayer.activateReaderHeartbeat();
           if (stopping || epochAtStart !== resumeEpoch
             || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
             failureReason = 'recovery_failed';
@@ -1314,15 +1365,29 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
           || capabilityCredentialId === dormantCredentialId) {
           return;
         }
-        dormantReason = null;
-        dormantIncomplete = false;
         const nextDegraded = settlement.degraded || modelStatus.degraded || lifecycle.lateAmbiguous;
         const resumeEpochAtStart = resumeEpoch;
+        const resumeDrainDeadline = Date.now() + REPLAYER_DRAIN_BUDGET_MS;
         const resume = (async () => {
           try {
-            // 先等上一次 stop 超时后的 replayer/lineage 收口；期间 shutdown/drain
-            // 不得被旧 resume 抢先发布 ready 或注册新 reader。
-            if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
+            // 先有界等待上一次 stop/drain 收口（共享绝对 deadline）；期间 shutdown/drain
+            // 不得被旧 resume 抢先发布 ready 或注册新 reader；超时保持 mcp+dormant+degraded。
+            if (!await waitForReplayerAvailable(resumeDrainDeadline)) {
+              if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
+              dormantReason = 'replay_drain_timeout';
+              dormantIncomplete = true;
+              server.setState('degraded');
+              await touchDiscoveryGuarded({
+                pid: process.pid,
+                startedAt,
+                now: now(),
+                state: 'degraded',
+                mode: 'mcp',
+                degraded: true,
+                capabilities: discoveryCapabilities('mcp'),
+              }).catch(() => false);
+              return;
+            }
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
             const preDiscovery = await readDiscovery(paths.discoveryPath).catch(() => null);
             if (preDiscovery && !ownsDiscovery(preDiscovery)) {
@@ -1332,6 +1397,8 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               return;
             }
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'mcp') return;
+            dormantReason = null;
+            dormantIncomplete = false;
             lifecycleMode = 'immersive';
             lifecycle.resume();
             // 恢复后先收口 drain 期间保留的 finalize marker，再开放新请求/replay。
@@ -1343,11 +1410,20 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
               || !lifecycle.acceptsWork()) return;
             server.setState(nextDegraded ? 'degraded' : 'ready');
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive') return;
-            if (settlement.replayer.draining) await settlement.replayer.waitForDrain();
-            if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
-              || !lifecycle.acceptsWork()) return;
-            // replayer 必须在 ready 发布前启动：ready 与 stopped replayer 不得长期共存。
-            settlement.replayer.start();
+            // immersive 之后不再等待 drain：若并发 stop 使 replayer draining/不可 start，
+            // 立即回到 mcp+dormant+degraded，绝不在 admission 开放时等待或继续 ready。
+            if (settlement.replayer.draining || !settlement.replayer.startable
+              || !settlement.replayer.start()) {
+              if (stopping || resumeEpochAtStart !== resumeEpoch) return;
+              dormantReason = 'replay_drain_timeout';
+              dormantIncomplete = true;
+              lifecycleMode = 'mcp';
+              lifecycle.beginDrain('resume_failed');
+              void server.setMode('mcp', { timeoutMs: 0 });
+              server.setState('degraded');
+              await startDormant('replay_drain_timeout', { force: true });
+              return;
+            }
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
               || !lifecycle.acceptsWork()) return;
             // ready 最后提交：lifecycle/server/replayer 全部就绪后才发布 discovery；晚到/停止由

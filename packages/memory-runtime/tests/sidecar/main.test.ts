@@ -363,6 +363,19 @@ async function releaseRecoveryRotationLock(outboxDir: string): Promise<void> {
   await rm(join(outboxDir, 'rotation.lock'), { force: true });
 }
 
+function gateOutboxUnregister(handle: SidecarHandle): { release: () => void; calls: () => number } {
+  const original = handle.local.outbox.unregisterReader.bind(handle.local.outbox);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  handle.local.outbox.unregisterReader = async (instanceId: string) => {
+    calls += 1;
+    await gate;
+    return original(instanceId);
+  };
+  return { release: () => release(), calls: () => calls };
+}
+
 describe('memory-runtime sidecar process', () => {
   it('serve（跳过握手）写 discovery、提供 health/status、停止后清理 token 与 discovery', async () => {
     const home = await temp();
@@ -2112,4 +2125,235 @@ describe('memory-runtime sidecar process', () => {
     expect(deadAfter.error).toBe('validation_failed');
     expect(deadAfter.meta?.needsFinalize).toBeUndefined();
   }, 20000);
+
+  it('recoveryBlocked 恢复 drain/unregister 永久 gate：heartbeat 有界、保持 mcp+degraded/409/0 readers/0 POST，释放后恢复', async () => {
+    const home = await temp();
+    const token = 'recovery-drain-gate-token';
+    const capability = await controlledCapability(token);
+    const now = Date.now();
+    const activeId = 'ob_recovery_drain_gate';
+    let failOnce = true;
+    const { handle, outboxDir } = await startRecoveryBlockedSidecar({
+      home,
+      capability,
+      token,
+      activeItems: [recoveryActiveItem(activeId, now)],
+      heartbeatMs: 100,
+      discoveryFault: async (phase) => {
+        if (phase === 'publish-after-write' && failOnce) {
+          failOnce = false;
+          throw new Error('injected first recovery publish failure');
+        }
+      },
+    });
+    const drainGate = gateOutboxUnregister(handle);
+    const startSpy = jest.spyOn(handle.settlement.replayer, 'start');
+    const setModeSpy = jest.spyOn(handle.server, 'setMode');
+    const activePath = join(outboxDir, `${activeId}.json`);
+    const activeBefore = await readFile(activePath, 'utf8');
+    await releaseRecoveryRotationLock(outboxDir);
+    await waitFor(async () => handle.settlement.replayer.draining, 10000);
+    // 首次失败后清空 spy：后续 gated-drain 重试不得再次 setMode immersive/start。
+    setModeSpy.mockClear();
+    // 首次失败 close 有界返回后下一轮 heartbeat 必须继续探测 capability（证明没有永久卡住）。
+    const versionProbesAtFailure = capability.state.requests
+      .filter((request) => request.path.endsWith('/version')).length;
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/version')).length >= versionProbesAtFailure + 2, 9000);
+    const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+      .then((response) => response.json()) as any;
+    expect(status.data).toMatchObject({ mode: 'mcp', degraded: true });
+    expect(handle.server.mode).toBe('mcp');
+    expect(handle.settlement.replayer.draining).toBe(true);
+    expect(setModeSpy.mock.calls.some((call) => call[0] === 'immersive')).toBe(false);
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    const discovery = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
+    expect(discovery.mode).toBe('mcp');
+    const requestsBefore = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+    expect(await handle.local.outbox.acquireReplayLease(activeId, { now: Date.now() }))
+      .toMatchObject({ state: 'blocked' });
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(rejected.status).toBe(409);
+
+    drainGate.release();
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    expect(handle.server.mode).toBe('immersive');
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+    const requestsBeforeReplay = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
+    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+      .toBe(true);
+    await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 30000);
+
+  it('普通 resume drain-timeout：unregister gate 下不打开 immersive/不 start，有界保持 mcp+degraded，释放后恢复', async () => {
+    const home = await temp();
+    const dataDir = join(home, 'memory-runtime');
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const tokenPath = join(dataDir, 'capability-token');
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'resume-drain-a', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    const capability = await controlledCapability('resume-drain-a');
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 100,
+      hostToken: 'host-token',
+      env: {
+        MEBULAR_HOME: home,
+        MEBULAR_CAPABILITY_URL: capability.url,
+        MEBULAR_CAPABILITY_TOKEN: 'resume-drain-a',
+      },
+    });
+    handles.push(handle);
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 15000);
+    const drainGate = gateOutboxUnregister(handle);
+    capability.state.enabled = false;
+    await waitFor(async () => {
+      try {
+        return isDormantDiscovery(JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')));
+      } catch {
+        return false;
+      }
+    }, 15000);
+    expect(handle.settlement.replayer.draining).toBe(true);
+    const startSpy = jest.spyOn(handle.settlement.replayer, 'start');
+    const setModeSpy = jest.spyOn(handle.server, 'setMode');
+    capability.state.token = 'resume-drain-b';
+    capability.state.enabled = true;
+    await writeFile(tokenPath, JSON.stringify({
+      version: 1, token: 'resume-drain-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+    }), { mode: 0o600 });
+    await waitFor(async () => {
+      const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+        .then((response) => response.json())
+        .catch(() => null) as any;
+      return status?.data?.mode === 'mcp'
+        && status?.data?.degraded === true
+        && status?.data?.warnings?.includes('replay_drain_timeout');
+    }, 6000);
+    const probesBefore = capability.state.requests
+      .filter((request) => request.path.endsWith('/version')
+        && request.authorization === 'Bearer resume-drain-b').length;
+    await waitFor(async () => capability.state.requests
+      .filter((request) => request.path.endsWith('/version')
+        && request.authorization === 'Bearer resume-drain-b').length >= probesBefore + 2, 9000);
+    expect(setModeSpy.mock.calls.some((call) => call[0] === 'immersive')).toBe(false);
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(handle.server.mode).toBe('mcp');
+    expect(handle.settlement.replayer.draining).toBe(true);
+    const discovery = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
+    expect(discovery.mode).toBe('mcp');
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(rejected.status).toBe(409);
+
+    drainGate.release();
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    expect(handle.server.mode).toBe('immersive');
+    expect(setModeSpy.mock.calls.some((call) => call[0] === 'immersive')).toBe(true);
+    expect(startSpy).toHaveBeenCalled();
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+  }, 30000);
+
+  it('P2 recoveryDiscoveryRolledBack restore post-write 被外部删除后清除标志：不误 create 重建，恢复 own 后才 ready', async () => {
+    const home = await temp();
+    const token = 'recovery-rollback-flag-token';
+    const capability = await controlledCapability(token);
+    const now = Date.now();
+    const activeId = 'ob_recovery_rollback_flag';
+    let handleRef: SidecarHandle | null = null;
+    let publishPhase = 0;
+    const { handle, outboxDir } = await startRecoveryBlockedSidecar({
+      home,
+      capability,
+      token,
+      activeItems: [recoveryActiveItem(activeId, now)],
+      heartbeatMs: 100,
+      discoveryFault: async (phase) => {
+        if (phase !== 'publish-after-write') return;
+        publishPhase += 1;
+        if (publishPhase === 1) throw new Error('first recovery ready publish failure');
+        if (publishPhase === 2 && handleRef) {
+          // 模拟 restore mcp baseline 写出后被外部删除：rollbackOwnDiscovery 找不到 own，
+          // seq 不增，restore 失败后必须清除 recoveryDiscoveryRolledBack。
+          await rm(handleRef.paths.discoveryPath, { force: true });
+        }
+      },
+    });
+    handleRef = handle;
+    const startSpy = jest.spyOn(handle.settlement.replayer, 'start');
+    const activePath = join(outboxDir, `${activeId}.json`);
+    const activeBefore = await readFile(activePath, 'utf8');
+    const discoveryPath = handle.paths.discoveryPath;
+    await releaseRecoveryRotationLock(outboxDir);
+    await waitFor(async () => {
+      const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') })
+        .then((response) => response.json())
+        .catch(() => null) as any;
+      return status?.data?.mode === 'mcp'
+        && status?.data?.warnings?.includes('discovery_missing');
+    }, 10000);
+    // 再等待若干 heartbeat：标志已清，缺失不得触发 create:true 重建。
+    const phaseAtRevocation = publishPhase;
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(publishPhase).toBe(phaseAtRevocation);
+    await expect(stat(discoveryPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(handle.server.mode).toBe('mcp');
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
+    expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
+    const requestsBefore = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
+    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
+    const rejected = await fetch(`${handle.url}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer('host-token'), 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(rejected.status).toBe(409);
+
+    // 条件满足：恢复 own discovery 后才允许 ready/replay。
+    await writeFile(discoveryPath, JSON.stringify(handle.discovery), { mode: 0o600 });
+    await waitFor(async () => {
+      try {
+        return JSON.parse(await readFile(discoveryPath, 'utf8')).mode === 'immersive';
+      } catch {
+        return false;
+      }
+    }, 10000);
+    expect(startSpy.mock.calls.length).toBeGreaterThan(1);
+    const requestsBeforeReplay = capability.state.requests.length;
+    expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
+    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+      .toBe(true);
+    await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 25000);
  });

@@ -912,6 +912,23 @@ describe('mebular memory-runtime CLI', () => {
       ok: false,
       error: { code: 'generation_reset_not_allowed' },
     });
+    await writeFile(join(outboxDir, 'dead', 'ob_gen5_split_cli.json'), JSON.stringify({
+      ...base,
+      id: 'ob_gen5_split_cli',
+      requestId: 'req_gen5_split_cli',
+      lineageRootId: 'ob_gen5_split_cli',
+      generation: 5,
+      splitDepth: 11,
+      state: 'dead',
+      error: 'rebuild_generation_exhausted',
+      deadAt: now - 500,
+    }), { mode: 0o600 });
+    const boundaryRejected = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_gen5_split_cli', '--yes');
+    expect(boundaryRejected.status).toBe(1);
+    expect(parse(boundaryRejected)).toMatchObject({
+      ok: false,
+      error: { code: 'generation_reset_not_allowed' },
+    });
 
     // generation>5 的 dead-letter 仍可按原语义 reset；splitDepth 作为正交审计保留。
     await writeFile(join(outboxDir, 'dead', 'ob_gen_reset_cli.json'), JSON.stringify({

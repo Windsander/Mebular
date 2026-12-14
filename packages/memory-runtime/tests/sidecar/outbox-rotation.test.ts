@@ -710,11 +710,117 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
     expect(await executableIds(harness.outbox)).toEqual(['ob_child']);
   });
 
+  it('arm 后新出现 start.lock：checkRotationBarrier 拒绝 rotation，不生成 child', async () => {
+    const harness = await setup();
+    await enqueueParent(harness);
+    await arm(harness);
+    await writeStartLock(harness.home, process.pid, harness.clock());
+
+    await expect(harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', harness.clock())))
+      .rejects.toMatchObject({ code: 'rotation_readers_running' });
+    expect(await executableIds(harness.outbox)).toEqual(['ob_parent']);
+    await expect(readFile(join(harness.home, 'outbox', 'ob_child.json'), 'utf-8')).rejects.toThrow();
+
+    await rm(join(harness.home, 'start.lock'), { force: true });
+    const rotated = await harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', harness.clock()));
+    expect(rotated.child.id).toBe('ob_child');
+  });
+
+  it('arm 后新出现 C1 reader：非 readOnly 拒绝，readOnly 可安全放行', async () => {
+    const harness = await setup();
+    await enqueueParent(harness);
+    await arm(harness);
+    const now = harness.clock();
+    const readerPath = join(harness.home, 'outbox', 'readers', 'reader_after_arm.json');
+    const reader = {
+      version: 'C1',
+      instanceId: 'reader_after_arm',
+      pid: process.pid,
+      processStartTime: currentProcessStartTime(),
+      startedAt: now,
+      heartbeatAt: now,
+      leaseUntil: now + 60_000,
+      readOnly: false,
+    };
+    await writeFile(readerPath, JSON.stringify(reader), { mode: 0o600 });
+    await expect(harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', now)))
+      .rejects.toMatchObject({ code: 'rotation_readers_running' });
+    expect(await executableIds(harness.outbox)).toEqual(['ob_parent']);
+
+    await writeFile(readerPath, JSON.stringify({ ...reader, readOnly: true }), { mode: 0o600 });
+    const rotated = await harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', now));
+    expect(rotated.child.id).toBe('ob_child');
+  });
+
+  it('arm 后新出现 pre-C1 reader 心跳：仍拒绝 rotation', async () => {
+    const harness = await setup();
+    await enqueueParent(harness);
+    await arm(harness);
+    const now = harness.clock();
+    await writeFile(join(harness.home, 'outbox', 'readers', 'reader_pre_c1_after_arm.json'), JSON.stringify({
+      version: 'pre-C1',
+      instanceId: 'reader_pre_c1_after_arm',
+      pid: process.pid,
+      processStartTime: currentProcessStartTime(),
+      startedAt: now,
+      heartbeatAt: now,
+      leaseUntil: now + 60_000,
+      readOnly: false,
+    }), { mode: 0o600 });
+
+    await expect(harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', now)))
+      .rejects.toMatchObject({ code: 'rotation_blocked_reader_upgrade' });
+    expect(await executableIds(harness.outbox)).toEqual(['ob_parent']);
+  });
+
+  it('自动 quiesce：最后检查时新出现 start.lock 阻止 arm', async () => {
+    const harness = await setup({ readerFloor: 'C1' });
+    await enqueueParent(harness);
+    const originalListReaders = harness.outbox.listReaders.bind(harness.outbox);
+    let listCalls = 0;
+    harness.outbox.listReaders = async (...args) => {
+      listCalls += 1;
+      const readers = await originalListReaders(...args);
+      // 第 2 次是持有 rotation lock 后的最终临界区检查；此后新出现的 start.lock
+      // 必须被同一临界区再次扫描到并阻止写 arm。
+      if (listCalls === 2) await writeStartLock(harness.home, process.pid, harness.clock());
+      return readers;
+    };
+
+    const blocked = await harness.outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 });
+    expect(blocked).toMatchObject({
+      status: 'blocked',
+      code: 'rotation_blocked_reader_upgrade',
+      reason: 'unattributed_lock',
+      retryable: false,
+    });
+    await expect(readFile(join(harness.home, 'outbox', 'rotation.armed'), 'utf-8')).rejects.toThrow();
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it('自动 quiesce：readerFloor 未达到 C1 时 blocked，不写 arm', async () => {
+    const harness = await setup();
+    await enqueueParent(harness);
+
+    const blocked = await harness.outbox.quiesceReadersAndArmRotation({ timeoutMs: 0 });
+    expect(blocked).toMatchObject({
+      status: 'blocked',
+      code: 'rotation_blocked_reader_upgrade',
+      reason: 'release_gate_not_c1',
+      retryable: true,
+      blockers: [expect.objectContaining({ kind: 'release_gate' })],
+    });
+    await expect(readFile(join(harness.home, 'outbox', 'rotation.armed'), 'utf-8')).rejects.toThrow();
+    await expect(harness.outbox.rotateLineage(rotationInput('ob_parent', 'ob_child', harness.clock())))
+      .rejects.toMatchObject({ code: 'rotation_blocked_reader_upgrade' });
+  });
+
   it('自动 quiesce：C1 reader/start.lock 消失后自动 arm，无需 --readers-stopped', async () => {
     let cleaned = false;
     let sleepHome = '';
     const readerPath = (home: string) => join(home, 'outbox', 'readers', 'reader_auto.json');
     const harness = await setup({
+      readerFloor: 'C1',
       onSleep: async () => {
         if (cleaned) return;
         cleaned = true;
@@ -756,7 +862,7 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
   });
 
   it('自动 quiesce：pre-C1 reader 心跳无法证明停止时返回 blocked，不写 arm', async () => {
-    const harness = await setup();
+    const harness = await setup({ readerFloor: 'C1' });
     await enqueueParent(harness);
     const now = harness.clock();
     await writeFile(join(harness.home, 'outbox', 'readers', 'reader_legacy.json'), JSON.stringify({
@@ -784,7 +890,7 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
   });
 
   it('自动 quiesce：无法归属到 C1 reader 的存活 start.lock 等待超时后明确 blocked', async () => {
-    const harness = await setup();
+    const harness = await setup({ readerFloor: 'C1' });
     await enqueueParent(harness);
     const now = harness.clock();
     await writeStartLock(harness.home, process.pid, now);
@@ -808,6 +914,7 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
     let cleaned = false;
     let sleepHome = '';
     const harness = await setup({
+      readerFloor: 'C1',
       onSleep: async () => {
         if (cleaned) return;
         cleaned = true;
@@ -827,7 +934,7 @@ describe('C1 outbox rotation：reader heartbeat / ambiguous latch', () => {
   });
 
   it('自动 quiesce：C1 reader 仍存活时等待超时 blocked；rotation.lock 也不会被绕过', async () => {
-    const harness = await setup();
+    const harness = await setup({ readerFloor: 'C1' });
     await enqueueParent(harness);
     const now = harness.clock();
     await writeFile(join(harness.home, 'outbox', 'readers', 'reader_live.json'), JSON.stringify({

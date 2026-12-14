@@ -908,6 +908,7 @@ export async function resetLineageMemoryRuntimeOutboxItem(dataDir, id, {
   const reset = {
     ...source,
     state: 'active',
+    // 只重置手动 rotation generation；splitDepth 是自动拆批审计，保持原值。
     generation: 0,
     parentId: null,
     lineageRootId: lineageRootOf(source),

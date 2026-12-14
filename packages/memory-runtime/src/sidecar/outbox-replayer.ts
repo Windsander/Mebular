@@ -260,7 +260,9 @@ export class OutboxReplayer {
 
   start(): void {
     if (this.timer !== null) return;
-    // stop() 可以被后续 start() 重新激活（sidecar drain -> resume）。
+    // stop() 进行中时 start() 不得抢占/留下定时器；等 stop 完成后再显式 start 恢复。
+    if (this.readerLifecycle === 'stopping') return;
+    // stop() 完成后可被后续 start() 重新激活（sidecar drain -> resume）。
     this.readerLifecycle = 'active';
     void this.ensureReaderRegistered().catch(() => undefined);
     this.readerTimer = setInterval(() => {

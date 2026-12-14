@@ -307,6 +307,7 @@ export interface OutboxRotationStatus {
 
 /** C2 自动 rotation 的 reader quiesce 结果；blocked 不是异常，由上层决定等待/终态。 */
 export type OutboxReaderQuiesceBlockerKind =
+  | 'release_gate'
   | 'c1_reader'
   | 'pre_c1_reader'
   | 'start_lock'
@@ -333,6 +334,7 @@ export type OutboxReaderQuiesceResult =
     status: 'blocked';
     code: 'rotation_blocked_reader_upgrade' | 'rotation_readers_running' | 'rotation_lock_held';
     reason:
+      | 'release_gate_not_c1'
       | 'pre_c1_reader'
       | 'unattributed_lock'
       | 'c1_readers_running'
@@ -1926,6 +1928,18 @@ export class BoundedOutbox {
     pollIntervalMs = 250,
     hostLockPaths = this.hostLockPaths,
   }: OutboxReaderQuiesceOptions = {}): Promise<OutboxReaderQuiesceResult> {
+    // release gate：自动 arm 只允许 readerFloor=C1；否则无法证明不存在 pre-C1 reader。
+    if (this.readerFloor !== 'C1') {
+      return {
+        status: 'blocked',
+        code: 'rotation_blocked_reader_upgrade',
+        reason: 'release_gate_not_c1',
+        message: '自动 quiesce 需要 readerFloor=C1：当前 release gate 未满足，拒绝自动 arm',
+        retryable: true,
+        waitedMs: 0,
+        blockers: [{ kind: 'release_gate' }],
+      };
+    }
     await this.init();
     const startedAt = this.now();
     const deadline = startedAt + Math.max(0, Math.floor(timeoutMs));
@@ -1994,19 +2008,117 @@ export class BoundedOutbox {
             waitedMs: Math.max(0, now - startedAt),
           };
         }
-        const arm: OutboxRotationArm = {
-          version: 1,
-          armedAt: now,
-          expiresAt: now + OUTBOX_ROTATION_ARM_TTL_MS,
-          readersStopped: true,
-        };
-        await writeJsonAtomic(this.rotationArmPath(), arm);
-        return {
-          status: 'armed',
-          arm,
-          reused: false,
-          waitedMs: Math.max(0, now - startedAt),
-        };
+        const owner = `rot_quiesce_${randomUUID()}`;
+        let acquired = false;
+        try {
+          // 最后检查与写 arm 必须在同一 rotation 临界区；否则检查后新出现的
+          // start.lock/pre-C1 reader 会被漏掉。
+          await this.acquireRotationLock(this.rotationLockPath(), 'mutation', owner, this.now());
+          acquired = true;
+          const lockedNow = this.now();
+          const lockedReaders = await this.listReaders(lockedNow);
+          const lockedPreC1 = lockedReaders.filter((reader) => reader.version !== 'C1');
+          if (lockedPreC1.length > 0) {
+            return {
+              status: 'blocked',
+              code: 'rotation_blocked_reader_upgrade',
+              reason: 'pre_c1_reader',
+              message: '写 arm 前发现非 C1 reader 心跳：无法证明 pre-C1 reader 已停止，拒绝自动 arm',
+              retryable: false,
+              waitedMs: Math.max(0, lockedNow - startedAt),
+              blockers: lockedPreC1.map((reader) => ({
+                kind: 'pre_c1_reader',
+                pid: reader.pid,
+                instanceId: reader.instanceId,
+                version: reader.version,
+                leaseUntil: reader.leaseUntil,
+              })),
+            };
+          }
+
+          const lockedBlockers: OutboxReaderQuiesceBlocker[] = lockedReaders
+            .filter((reader) => reader.version === 'C1')
+            .map((reader) => ({
+              kind: 'c1_reader',
+              pid: reader.pid,
+              instanceId: reader.instanceId,
+              version: reader.version,
+              leaseUntil: reader.leaseUntil,
+            }));
+          const lockedUnmatchedLocks: OutboxReaderQuiesceBlocker[] = [];
+          for (const target of lockTargets) {
+            const pid = await this.liveLockPid(target.path);
+            if (pid === null) continue;
+            const blocker: OutboxReaderQuiesceBlocker = { kind: target.kind, pid };
+            lockedBlockers.push(blocker);
+            if (!knownC1Pids.has(pid)) lockedUnmatchedLocks.push(blocker);
+          }
+          if (lockedBlockers.length > 0) {
+            if (lockedUnmatchedLocks.length > 0) {
+              return {
+                status: 'blocked',
+                code: 'rotation_blocked_reader_upgrade',
+                reason: 'unattributed_lock',
+                message: '写 arm 前发现无法归属到 C1 reader 的存活启动锁：无法证明 pre-C1 reader 已停止，拒绝自动 arm',
+                retryable: false,
+                waitedMs: Math.max(0, lockedNow - startedAt),
+                blockers: lockedBlockers,
+              };
+            }
+            const hasStartLock = lockedBlockers.some((blocker) => blocker.kind === 'start_lock'
+              || blocker.kind === 'host_lock');
+            return {
+              status: 'blocked',
+              code: 'rotation_readers_running',
+              reason: hasStartLock ? 'start_lock_active' : 'c1_readers_running',
+              message: hasStartLock
+                ? '写 arm 前发现 sidecar/daemon 启动锁仍存活；拒绝自动 arm'
+                : '写 arm 前发现 C1 reader 心跳仍存活；拒绝自动 arm',
+              retryable: true,
+              waitedMs: Math.max(0, lockedNow - startedAt),
+              blockers: lockedBlockers,
+            };
+          }
+
+          const existingAfterLock = await this.readRotationArm(lockedNow);
+          if (existingAfterLock) {
+            return {
+              status: 'armed',
+              arm: existingAfterLock,
+              reused: true,
+              waitedMs: Math.max(0, lockedNow - startedAt),
+            };
+          }
+          const arm: OutboxRotationArm = {
+            version: 1,
+            armedAt: lockedNow,
+            expiresAt: lockedNow + OUTBOX_ROTATION_ARM_TTL_MS,
+            readersStopped: true,
+          };
+          await writeJsonAtomic(this.rotationArmPath(), arm);
+          return {
+            status: 'armed',
+            arm,
+            reused: false,
+            waitedMs: Math.max(0, lockedNow - startedAt),
+          };
+        } catch (error) {
+          if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+            const held = lockRecordOf(await readJsonFile<unknown>(this.rotationLockPath()));
+            return {
+              status: 'blocked',
+              code: 'rotation_lock_held',
+              reason: 'rotation_lock_held',
+              message: 'outbox rotation lock 被占用：未写 arm；C2 应等待或进入明确终态',
+              retryable: true,
+              waitedMs: Math.max(0, this.now() - startedAt),
+              blockers: held ? [{ kind: 'rotation_lock', pid: held.pid }] : [],
+            };
+          }
+          throw error;
+        } finally {
+          if (acquired) await this.releaseRotationLock(this.rotationLockPath(), owner);
+        }
       }
 
       if (now >= deadline) {
@@ -2069,13 +2181,42 @@ export class BoundedOutbox {
     };
   }
 
-  /** rotation 的 reader barrier：只允许显式 arm；readerFloor 不再自动放行。 */
+  /**
+   * rotation 的 reader barrier：arm 只是准入之一；真正 rotate 前必须再确认
+   * start.lock/host lock 与可归属的非 readOnly C1 reader 没有在 arm 后新出现。
+   * readOnly C1 reader 不执行 outbox，可安全放行。
+   */
   private async checkRotationBarrier(_parent: OutboxItem, now: number): Promise<void> {
-    if (await this.readRotationArm(now)) return;
-    throw new LocalLayerError(
-      'rotation_blocked_reader_upgrade',
-      '无法证明旧 reader 已停止：rotation 默认拒绝；请停止旧 reader 后执行 outbox rotation arm --readers-stopped',
-    );
+    if (!await this.readRotationArm(now)) {
+      throw new LocalLayerError(
+        'rotation_blocked_reader_upgrade',
+        '无法证明旧 reader 已停止：rotation 拒绝',
+      );
+    }
+
+    const readers = await this.listReaders(now);
+    const legacyReaders = readers.filter((reader) => reader.version !== 'C1');
+    if (legacyReaders.length > 0) {
+      throw new LocalLayerError(
+        'rotation_blocked_reader_upgrade',
+        'arm 后存在非 C1 reader 心跳：无法证明 pre-C1 reader 已停止',
+      );
+    }
+    const activeReaders = readers.filter((reader) => reader.version === 'C1' && reader.readOnly !== true);
+    if (activeReaders.length > 0) {
+      throw new LocalLayerError(
+        'rotation_readers_running',
+        'arm 后仍有非 readOnly C1 reader 心跳：rotation 拒绝',
+      );
+    }
+    for (const path of [join(this.root, '..', 'start.lock'), ...this.hostLockPaths]) {
+      if (await this.liveLockPid(path) !== null) {
+        throw new LocalLayerError(
+          'rotation_readers_running',
+          'arm 后 sidecar/daemon 启动锁仍存活：rotation 拒绝',
+        );
+      }
+    }
   }
 
   private buildRotationChild(

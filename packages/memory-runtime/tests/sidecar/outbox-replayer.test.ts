@@ -338,6 +338,94 @@ describe('OutboxReplayer reader stop 竞态', () => {
     expect(await outbox.listReaders(clock)).toHaveLength(0);
   });
 
+  it('stop flush 超时：in-flight replay 继续完成一次，pending 不丢，rotation 受 lease 阻止', async () => {
+    const clock = 7_000;
+    const { outbox } = await setup(() => clock);
+    await outbox.enqueue({
+      id: 'ob_stop_inflight',
+      requestId: 'req_stop_inflight',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const client = {
+      post: jest.fn(async () => {
+        markStarted();
+        await gate;
+        return { data: { created: 1, results: [] } };
+      }),
+    } as any;
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock });
+    const replay = replayer.replayOnce();
+    await started;
+
+    await replayer.stop({ flushMs: 20 });
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    expect(await outbox.get('ob_stop_inflight')).toMatchObject({ attempts: 0 });
+    expect(client.post).toHaveBeenCalledTimes(1);
+
+    // stop 后不再发起第二次 replay；旧 in-flight 仍持有 lease。
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0, remaining: 1 });
+    expect(client.post).toHaveBeenCalledTimes(1);
+    await outbox.armRotation({ readersStopped: true, now: clock });
+    await expect(outbox.rotateLineage({
+      parentId: 'ob_stop_inflight',
+      childId: 'ob_stop_child',
+      requestId: 'req_stop_child',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      maxLeaseWaitMs: 0,
+    })).rejects.toMatchObject({ code: 'rotation_parent_leased' });
+    expect(await outbox.get('ob_stop_child')).toBeNull();
+
+    release();
+    expect(await replay).toMatchObject({ settled: 1, retried: 0, dead: 0, remaining: 0 });
+    expect(await outbox.get('ob_stop_inflight')).toBeNull();
+    expect(await outbox.deadStats()).toMatchObject({ items: 0 });
+    expect(client.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('stop 期间 start() 不留下定时器；stop 完成后仍可显式 start 恢复', async () => {
+    const clock = 8_000;
+    const { outbox } = await setup(() => clock);
+    const originalUnregister = outbox.unregisterReader.bind(outbox);
+    let unregisterEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { unregisterEntered = resolve; });
+    let releaseUnregister!: () => void;
+    const unregisterGate = new Promise<void>((resolve) => { releaseUnregister = resolve; });
+    outbox.unregisterReader = async (instanceId: string) => {
+      unregisterEntered();
+      await unregisterGate;
+      return originalUnregister(instanceId);
+    };
+
+    const replayer = new OutboxReplayer({ outbox, client: null, now: () => clock });
+    await replayer.replayOnce();
+    expect(await outbox.listReaders(clock)).toHaveLength(1);
+
+    const stopping = replayer.stop({ flushMs: 0 });
+    await entered;
+    // stop 进行中 start() 不得抢占生命周期/留下 heartbeat 定时器。
+    replayer.start();
+    releaseUnregister();
+    await stopping;
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+
+    outbox.unregisterReader = originalUnregister;
+    // stop 完成后显式 start() 才恢复（sidecar resume 语义）。
+    replayer.start();
+    await replayer.replayOnce();
+    expect(await outbox.listReaders(clock)).toHaveLength(1);
+    await replayer.stop({ flushMs: 0 });
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+  });
+
   it('stop 窗口内启动的 replayOnce 晚注册不会在 unregister 后复活 reader', async () => {
     const clock = 6_000;
     const { outbox } = await setup(() => clock);

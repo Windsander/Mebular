@@ -446,7 +446,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     detailCacheBytes: config.detail.cacheBytes,
     detailCacheMaxEntries: config.detail.cacheMaxEntries,
     lifecycle,
-    // release gate 是唯一自动设置 readerFloor 的来源；普通配置/CLI 不提供开关。
+    // release gate 的 readerFloor 仅用于诊断；C1 rotation 一律要求显式 arm。
     outboxReaderFloor: env.MEBULAR_OUTBOX_READER_FLOOR === 'C1' ? 'C1' : null,
     outboxHostLockPaths: [
       join(paths.home, 'runtime', 'runtime-start.lock'),

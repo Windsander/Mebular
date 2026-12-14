@@ -542,10 +542,23 @@ describe('mebular memory-runtime CLI', () => {
       expect(unchanged.body.expectedRevision).toBe(2);
     }
 
+    const armed = runCli(envFor(home), 'outbox', 'rotation', 'arm', '--readers-stopped');
+    expect(armed.status).toBe(0);
     const valid = runCli(envFor(home), 'outbox', 'rebuild', 'ob_strict_revision', '--expected-revision', '4');
     expect(valid.status).toBe(0);
-    const active = JSON.parse(await readFile(join(dataDir, 'outbox', 'ob_strict_revision.json'), 'utf-8'));
-    expect(active.body.expectedRevision).toBe(4);
+    const child = parse(valid).item;
+    expect(child.id).not.toBe('ob_strict_revision');
+    expect(child).toMatchObject({
+      lineageRootId: 'ob_strict_revision',
+      generation: 1,
+      state: 'active',
+    });
+    expect(child.requestId).not.toBe('req_strict_revision');
+    const active = JSON.parse(await readFile(join(dataDir, 'outbox', `${child.id}.json`), 'utf-8'));
+    expect(active.body).toMatchObject({ expectedRevision: 4, requestId: child.requestId });
+    expect(existsSync(join(dataDir, 'outbox', 'ob_strict_revision.json'))).toBe(false);
+    const replaced = JSON.parse(await readFile(join(dataDir, 'outbox', 'replaced', 'ob_strict_revision.json'), 'utf-8'));
+    expect(replaced).toMatchObject({ state: 'replaced', replacedBy: child.id });
   });
 
   it('outbox 拒绝 MCP runtime 安装根、活跃 start.lock 与 in-flight lease', async () => {
@@ -664,10 +677,12 @@ describe('mebular memory-runtime CLI', () => {
     expect(parse(locked)).toMatchObject({ ok: false, error: { code: 'rotation_readers_running' } });
     await rm(join(dataDir, 'start.lock'), { force: true });
 
-    // 活跃 reader 心跳：拒绝 arm；删除后才允许。
+    // 活跃 reader（即使 lease 过期）：拒绝 arm；删除后才允许。
     await writeFile(join(outboxDir, 'readers', 'reader_test.json'), JSON.stringify({
-      version: 'C1', instanceId: 'reader_test', pid: process.pid, processStartTime: 1,
-      startedAt: now, heartbeatAt: now, leaseUntil: now + 60_000, readOnly: false,
+      // PID 仍活、heartbeat lease 已过期：仍必须视为 live reader，不能当作已停止。
+      version: 'C1', instanceId: 'reader_test', pid: process.pid,
+      processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      startedAt: now - 120_000, heartbeatAt: now - 120_000, leaseUntil: now - 60_000, readOnly: false,
     }), { mode: 0o600 });
     const readerUp = runCli(envFor(home), 'outbox', 'rotation', 'arm', '--readers-stopped');
     expect(readerUp.status).toBe(1);
@@ -755,5 +770,75 @@ describe('mebular memory-runtime CLI', () => {
       outbox: { replaced: 1 },
     });
     expect(parse(doctor).outbox.lineages.length).toBeGreaterThan(0);
+  });
+
+  it('manual resolve 后 body-change CLI 走 rotation：旧 parent 不可执行，仅 child 可执行', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'readers'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const base = {
+      version: 1,
+      endpoint: '/internal-object',
+      method: 'POST',
+      createdAt: now - 5_000,
+      expiresAt: now + 60_000,
+      attempts: 1,
+      lastAttemptAt: now - 500,
+    };
+    // 旧 replacementOf 链：replaced 祖先 ambiguous，当前 active leaf 没有自己的闩。
+    await writeFile(join(outboxDir, 'replaced', 'ob_bodychange_ancestor.json'), JSON.stringify({
+      ...base,
+      id: 'ob_bodychange_ancestor',
+      requestId: 'req_bodychange_ancestor',
+      body: { kind: 'context_checkpoint', expectedRevision: 0 },
+      state: 'replaced',
+      generation: 0,
+      replacedBy: 'ob_bodychange',
+      ambiguousUnresolved: { code: 'timeout', at: now - 2_000, possibleCommit: true },
+      lastFailure: { code: 'timeout', at: now - 2_000, retryable: true, disposition: 'ambiguous', possibleCommit: true },
+    }), { mode: 0o600 });
+    await writeFile(join(outboxDir, 'ob_bodychange.json'), JSON.stringify({
+      ...base,
+      id: 'ob_bodychange',
+      requestId: 'req_bodychange_old',
+      body: { kind: 'context_checkpoint', expectedRevision: 2 },
+      state: 'active',
+      meta: { replacementOf: 'ob_bodychange_ancestor' },
+    }), { mode: 0o600 });
+    expect(runCli(envFor(home), 'outbox', 'rotation', 'arm', '--readers-stopped').status).toBe(0);
+
+    const blocked = runCli(envFor(home), 'outbox', 'rebuild', 'ob_bodychange', '--expected-revision', '3');
+    expect(blocked.status).toBe(1);
+    expect(parse(blocked)).toMatchObject({ ok: false, error: { code: 'rebuild_blocked_ambiguous' } });
+    expect(existsSync(join(outboxDir, 'ob_bodychange.json'))).toBe(true);
+    expect(existsSync(join(outboxDir, 'replaced', 'ob_bodychange.json'))).toBe(false);
+
+    const resolved = runCli(envFor(home), 'outbox', 'resolve', 'ob_bodychange', '--not-committed', '--yes');
+    expect(resolved.status).toBe(0);
+    expect(parse(resolved).item.resolvedLineageMembers).toBeGreaterThanOrEqual(1);
+    const ancestorAfterResolve = JSON.parse(await readFile(join(outboxDir, 'replaced', 'ob_bodychange_ancestor.json'), 'utf-8'));
+    expect(ancestorAfterResolve.ambiguousUnresolved).toBeUndefined();
+
+    const rotated = runCli(envFor(home), 'outbox', 'rebuild', 'ob_bodychange', '--expected-revision', '3');
+    expect(rotated.status).toBe(0);
+    const child = parse(rotated).item;
+    expect(child.id).not.toBe('ob_bodychange');
+    expect(child.requestId).not.toBe('req_bodychange_old');
+    expect(child).toMatchObject({ lineageRootId: 'ob_bodychange', generation: 1, state: 'active' });
+    const childFile = JSON.parse(await readFile(join(outboxDir, `${child.id}.json`), 'utf-8'));
+    expect(childFile.body).toMatchObject({ expectedRevision: 3, requestId: child.requestId });
+    expect(existsSync(join(outboxDir, 'ob_bodychange.json'))).toBe(false);
+    const replaced = JSON.parse(await readFile(join(outboxDir, 'replaced', 'ob_bodychange.json'), 'utf-8'));
+    expect(replaced).toMatchObject({ state: 'replaced', replacedBy: child.id });
+
+    const listed = parse(runCli(envFor(home), 'outbox', 'list'));
+    const executable = listed.items.filter((item) => item.state === 'active').map((item) => item.id);
+    expect(executable).toEqual([child.id]);
+    expect(executable).not.toContain('ob_bodychange');
   });
 });

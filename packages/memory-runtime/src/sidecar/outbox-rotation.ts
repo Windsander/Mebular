@@ -127,8 +127,3 @@ export function isRotationIntent(value: unknown): value is OutboxRotationIntent 
     && typeof intent.childRequestId === 'string'
     && intent.child !== undefined;
 }
-
-export function isReaderVersionAtLeastC1(version: unknown): boolean {
-  // 未知/旧版本一律低于 C1；mixed-version 必须显式 arm。
-  return version === 'C1';
-}

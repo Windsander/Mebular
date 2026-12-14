@@ -6,6 +6,8 @@
 
 import { chmod, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { join, resolve, basename, sep } from 'node:path';
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
@@ -591,6 +593,35 @@ function pidAliveDefault(pid) {
   }
 }
 
+const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);
+const PROCESS_START_TOLERANCE_MS = 5_000;
+
+function processStartTimeOfPid(pid) {
+  if (pid === process.pid) return PROCESS_START_TIME;
+  if (process.platform === 'win32') return null;
+  try {
+    const output = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 1_000,
+    }).trim();
+    if (output.length === 0) return null;
+    const parsed = Date.parse(output);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** lease 参与续租/诊断，但不参与身份判定；PID+startTime 匹配的活进程永不当作停止。 */
+function processIdentityLive(pid, recordedStartTime, pidAlive = pidAliveDefault) {
+  if (!pidAlive(pid)) return false;
+  const actual = processStartTimeOfPid(pid);
+  if (actual === null) return true;
+  if (typeof recordedStartTime !== 'number') return true;
+  return Math.abs(actual - recordedStartTime) <= PROCESS_START_TOLERANCE_MS;
+}
+
 async function readOutboxAll(dataDir) {
   return [
     ...await readOutboxDir(join(dataDir, 'outbox')),
@@ -599,11 +630,20 @@ async function readOutboxAll(dataDir) {
   ];
 }
 
+async function findOutboxPath(dataDir, id) {
+  for (const root of [join(dataDir, 'outbox'), join(dataDir, 'outbox', 'dead'), join(dataDir, 'outbox', OUTBOX_REPLACED_DIR)]) {
+    const path = join(root, `${id}.json`);
+    const item = await readJson(path);
+    if (isObject(item) && item.version === 1 && typeof item.id === 'string') return path;
+  }
+  return null;
+}
+
 /** 沿 id/lineageRootId/parentId/replacedBy/replacementOf 做无环闭包；不读正文。 */
 async function readLineageClosure(dataDir, id) {
   const items = await readOutboxAll(dataDir);
   const target = items.find((item) => item.id === id) ?? null;
-  const ids = new Set([id]);
+  const ids = new Set([id, lineageRootOf(target ?? { id })]);
   const roots = new Set([lineageRootOf(target ?? { id })]);
   const seen = new Set();
   let changed = true;
@@ -620,6 +660,12 @@ async function readLineageClosure(dataDir, id) {
       seen.add(item.id);
       ids.add(item.id);
       roots.add(lineageRootOf(item));
+      for (const link of [item.parentId, item.replacedBy, item.meta?.replacementOf]) {
+        if (typeof link === 'string' && !ids.has(link)) {
+          ids.add(link);
+          changed = true;
+        }
+      }
       changed = true;
     }
   }
@@ -650,9 +696,7 @@ async function assertOutboxMutable(dataDir, id, {
   const rotationLock = await readJson(join(dataDir, 'outbox', OUTBOX_ROTATION_LOCK_FILE));
   if (isObject(rotationLock)
     && Number.isInteger(rotationLock.pid)
-    && typeof rotationLock.leaseUntil === 'number'
-    && rotationLock.leaseUntil > now
-    && pidAlive(rotationLock.pid)) {
+    && processIdentityLive(rotationLock.pid, rotationLock.processStartTime, pidAlive)) {
     throw diagnosticError('rotation_lock_held', 'outbox rotation 正在执行：拒绝修改 outbox');
   }
   const active = await readJson(join(dataDir, 'outbox', `${id}.json`));
@@ -684,17 +728,20 @@ export async function rebuildMemoryRuntimeOutboxItem(dataDir, id, {
   const currentRevision = isObject(source.body) && typeof source.body.expectedRevision === 'number'
     ? source.body.expectedRevision
     : undefined;
-  if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
-    // 同 id/同 body 的 retry 允许；只有 body-change 被 possibleCommit 粘滞闩拒绝。
-    await assertNoAmbiguousLineage(dataDir, id, 'body-change rebuild');
-  }
-  const body = isObject(source.body) ? JSON.parse(JSON.stringify(source.body)) : {};
   if (expectedRevision !== undefined) {
     if (typeof expectedRevision !== 'number'
       || !Number.isSafeInteger(expectedRevision)
       || expectedRevision < 0) {
       throw diagnosticError('usage', '--expected-revision 必须是非负安全整数');
     }
+    if (expectedRevision !== currentRevision) {
+      // body-change 不原地改写：必须走 rotateLineage（parent -> replaced/、新 id/requestId）。
+      const rotated = await rotateMemoryRuntimeOutboxItem(dataDir, id, { expectedRevision, now, pidAlive });
+      return rotated.item;
+    }
+  }
+  const body = isObject(source.body) ? JSON.parse(JSON.stringify(source.body)) : {};
+  if (expectedRevision !== undefined) {
     body.expectedRevision = expectedRevision;
   }
   const originalExpiresAt = typeof source.expiresAt === 'number'
@@ -896,17 +943,22 @@ export async function resolveAmbiguousMemoryRuntimeOutboxItem(dataDir, id, {
     throw diagnosticError('usage', 'resolve 需要显式 --not-committed --yes（确认权威回读未提交）');
   }
   await assertOutboxMutable(dataDir, id, { now, pidAlive });
-  for (const root of [join(dataDir, 'outbox'), join(dataDir, 'outbox', 'dead'), join(dataDir, 'outbox', OUTBOX_REPLACED_DIR)]) {
-    const path = join(root, `${id}.json`);
-    const item = await readJson(path);
-    if (!isObject(item) || item.version !== 1 || typeof item.id !== 'string') continue;
-    if (!ambiguityOf(item)) {
-      return { ...outboxMetadata(item), alreadyResolved: true };
-    }
+  const primaryPath = await findOutboxPath(dataDir, id);
+  if (!primaryPath) {
+    throw diagnosticError('outbox_not_found', 'outbox 项不存在');
+  }
+  const primary = await readJson(primaryPath);
+  let updatedPrimary = primary;
+  let cleared = 0;
+  const members = await readLineageClosure(dataDir, id);
+  for (const member of members) {
+    if (!ambiguityOf(member)) continue;
+    const path = await findOutboxPath(dataDir, member.id);
+    if (!path) continue;
     const resolved = {
-      ...item,
+      ...member,
       meta: {
-        ...(isObject(item.meta) ? item.meta : {}),
+        ...(isObject(member.meta) ? member.meta : {}),
         ambiguousResolvedAt: now,
         ambiguousResolution: 'manual_not_committed',
       },
@@ -918,9 +970,146 @@ export async function resolveAmbiguousMemoryRuntimeOutboxItem(dataDir, id, {
       resolved.lastFailure = lastFailure;
     }
     await writeJsonAtomic(path, resolved);
-    return outboxMetadata(resolved);
+    cleared += 1;
+    if (member.id === id) updatedPrimary = resolved;
   }
-  throw diagnosticError('outbox_not_found', 'outbox 项不存在');
+  return { ...outboxMetadata(updatedPrimary), resolvedLineageMembers: cleared };
+}
+
+function sha256Hex(value) {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+async function loadBoundedOutboxForCli() {
+  try {
+    const moduleUrl = new URL('../../memory-runtime/dist/sidecar/local-layer.js', import.meta.url);
+    const module = await import(moduleUrl.href);
+    if (typeof module.BoundedOutbox !== 'function') throw new Error('BoundedOutbox 未导出');
+    return module.BoundedOutbox;
+  } catch (error) {
+    throw diagnosticError(
+      'outbox_rotate_unavailable',
+      `body-change rotation 需要已构建的 memory-runtime dist（${error?.message ?? 'import failed'}）；本 PR 明确拒绝而不是原地改 body`,
+    );
+  }
+}
+
+function rotationRequestId(source, expectedRevision, body) {
+  const base = { ...body };
+  delete base.requestId;
+  return `req_${sha256Hex(`${source.requestId}\u0000${expectedRevision}\u0000${JSON.stringify(base)}`).slice(0, 40)}`;
+}
+
+/**
+ * 生产 body-change 入口：调用 BoundedOutbox.rotateLineage（parent -> replaced/、新 outbox ID、
+ * 新 requestId、generation+1；ambiguous/arm/lease 全部走同一协议）。同 body retry 不走这里。
+ */
+export async function rotateMemoryRuntimeOutboxItem(dataDir, id, {
+  expectedRevision,
+  now = Date.now(),
+  pidAlive = pidAliveDefault,
+} = {}) {
+  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
+    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
+  }
+  if (typeof expectedRevision !== 'number'
+    || !Number.isSafeInteger(expectedRevision)
+    || expectedRevision < 0) {
+    throw diagnosticError('usage', '--expected-revision 必须是非负安全整数');
+  }
+  await assertOutboxMutable(dataDir, id, { now, pidAlive });
+  const outboxRoot = join(dataDir, 'outbox');
+  const activePath = join(outboxRoot, `${id}.json`);
+  const deadPath = join(outboxRoot, 'dead', `${id}.json`);
+  const reconcilePath = join(outboxRoot, 'reconcile', `${id}.json`);
+  const BoundedOutbox = await loadBoundedOutboxForCli();
+  const outbox = new BoundedOutbox({
+    root: outboxRoot,
+    deadRoot: join(outboxRoot, 'dead'),
+    now: () => Date.now(),
+  });
+  await outbox.init();
+  await outbox.recoverRotations({ now });
+  const active = await readJson(activePath);
+  const dead = await readJson(deadPath);
+  const source = isObject(active) && active.version === 1 ? active : (isObject(dead) && dead.version === 1 ? dead : null);
+  if (!source) {
+    throw diagnosticError('outbox_not_found', 'outbox 项不存在');
+  }
+  const currentRevision = isObject(source.body) && typeof source.body.expectedRevision === 'number'
+    ? source.body.expectedRevision
+    : undefined;
+  if (expectedRevision === currentRevision) {
+    throw diagnosticError('body_unchanged', 'expectedRevision 未变化：同 body retry 请用 rebuild，body-change 用 rotate');
+  }
+  await assertNoAmbiguousLineage(dataDir, id, 'body-change rotation');
+
+  const body = isObject(source.body) ? JSON.parse(JSON.stringify(source.body)) : {};
+  body.expectedRevision = expectedRevision;
+  const requestId = rotationRequestId(source, expectedRevision, body);
+  body.requestId = requestId;
+  const childId = `ob_${sha256Hex(`rotate\u0000${source.id}\u0000${requestId}`).slice(0, 40)}`;
+  const childMeta = { ...(isObject(source.meta) ? source.meta : {}) };
+  delete childMeta.needsFinalize;
+  delete childMeta.finalizeOutcome;
+  delete childMeta.replacementOf;
+  childMeta.manualRotation = true;
+  childMeta.manualExpectedRevision = expectedRevision;
+
+  if (!isObject(active) || active.version !== 1) {
+    // 死信 body-change：先确认已 arm，再把同 body 原项暂时回到 active root 供 rotation 退休。
+    const arm = await readJson(join(outboxRoot, OUTBOX_ROTATION_ARM_FILE));
+    if (!isObject(arm) || typeof arm.expiresAt !== 'number' || arm.expiresAt <= now) {
+      throw diagnosticError(
+        'rotation_blocked_reader_upgrade',
+        '死信 body-change 需要先 outbox rotation arm --readers-stopped',
+      );
+    }
+    const revived = {
+      ...source,
+      state: 'active',
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      nextAttemptAt: undefined,
+      replayLeaseUntil: undefined,
+      replayLeaseOwner: undefined,
+      replayLeaseMs: undefined,
+      replayLeaseGeneration: undefined,
+      createdAt: now,
+      meta: {
+        ...(isObject(source.meta) ? source.meta : {}),
+        manualRotationRevive: true,
+        manualRotationRevivedAt: now,
+      },
+    };
+    delete revived.deadAt;
+    delete revived.error;
+    delete revived.lastFailure;
+    delete revived.failureStage;
+    delete revived.rotationIntent;
+    await writeJsonAtomic(activePath, revived);
+    await rm(deadPath, { force: true });
+    await rm(reconcilePath, { force: true });
+  }
+
+  const result = await outbox.rotateLineage({
+    parentId: id,
+    childId,
+    requestId,
+    endpoint: source.endpoint,
+    method: source.method,
+    body,
+    createdAt: now,
+    ...(typeof source.expiresAt === 'number' ? { expiresAt: source.expiresAt } : {}),
+    meta: childMeta,
+    reason: 'body_change_cli',
+    now,
+  });
+  return {
+    item: outboxMetadata(result.child),
+    parent: outboxMetadata(result.parent, { replaced: true }),
+  };
 }
 
 async function readOutboxReaders(dataDir, { now = Date.now(), pidAlive = pidAliveDefault } = {}) {
@@ -939,11 +1128,12 @@ async function readOutboxReaders(dataDir, { now = Date.now(), pidAlive = pidAliv
     if (!isObject(reader)
       || typeof reader.instanceId !== 'string'
       || typeof reader.pid !== 'number'
-      || typeof reader.leaseUntil !== 'number') {
+      || typeof reader.processStartTime !== 'number') {
       await rm(path, { force: true }).catch(() => undefined);
       continue;
     }
-    if (reader.leaseUntil <= now || !pidAlive(reader.pid)) {
+    // 过期 lease 不能把仍存活的 PID 当作停止；只有 PID 死/复用才清理。
+    if (!processIdentityLive(reader.pid, reader.processStartTime, pidAlive)) {
       await rm(path, { force: true }).catch(() => undefined);
       continue;
     }
@@ -953,18 +1143,18 @@ async function readOutboxReaders(dataDir, { now = Date.now(), pidAlive = pidAliv
       pid: reader.pid,
       startedAt: typeof reader.startedAt === 'number' ? reader.startedAt : null,
       heartbeatAt: typeof reader.heartbeatAt === 'number' ? reader.heartbeatAt : null,
-      leaseUntil: reader.leaseUntil,
+      leaseUntil: typeof reader.leaseUntil === 'number' ? reader.leaseUntil : null,
+      leaseExpired: typeof reader.leaseUntil === 'number' ? reader.leaseUntil <= now : true,
       readOnly: reader.readOnly === true,
     });
   }
   return readers.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.instanceId.localeCompare(b.instanceId));
 }
 
-function lockHolder(path, { now, pidAlive }) {
+function lockHolder(path, { pidAlive }) {
   return readJson(path).then((record) => {
     if (!isObject(record) || typeof record.pid !== 'number') return null;
     if (!pidAlive(record.pid)) return null;
-    if (typeof record.leaseUntil === 'number' && record.leaseUntil <= now) return null;
     return { pid: record.pid, leaseUntil: typeof record.leaseUntil === 'number' ? record.leaseUntil : null };
   });
 }

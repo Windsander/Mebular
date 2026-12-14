@@ -1951,7 +1951,7 @@ function printMemoryRuntime(value, exitCode = 0) {
 }
 
 async function runMemoryRuntime(action, args, flags) {
-  const usage = '用法：mebular memory-runtime <status|start|stop|restart|logs|doctor|outbox> [--json] [--home DIR] [--timeout MS] [logs --limit N|--tail N] [outbox rotation arm --readers-stopped | rotation status]';
+  const usage = '用法：mebular memory-runtime <status|start|stop|restart|logs|doctor|outbox> [--json] [--home DIR] [--timeout MS] [logs --limit N|--tail N] [outbox rotation arm --readers-stopped | rotation status | rotate ID --expected-revision N]';
   try {
     const actions = ['status', 'start', 'stop', 'restart', 'logs', 'doctor', 'outbox'];
     if (!actions.includes(action)) {
@@ -1982,6 +1982,7 @@ async function runMemoryRuntime(action, args, flags) {
       requeueMemoryRuntimeOutboxItem,
       resetLineageMemoryRuntimeOutboxItem,
       resolveAmbiguousMemoryRuntimeOutboxItem,
+      rotateMemoryRuntimeOutboxItem,
       sanitizeMemoryRuntimeEvent,
     } = await import('../src/memory-runtime-diagnostics.mjs');
     const dataDir = assertSafeMemoryRuntimeDataDir(
@@ -2138,7 +2139,7 @@ async function runMemoryRuntime(action, args, flags) {
       }
       const id = args[1];
       if (typeof id !== 'string' || id.length === 0) {
-        const error = new Error('outbox 命令需要 id：list|show|rebuild|purge|requeue|reset-lineage|resolve');
+        const error = new Error('outbox 命令需要 id：list|show|rebuild|rotate|purge|requeue|reset-lineage|resolve');
         error.code = 'USAGE';
         throw error;
       }
@@ -2184,9 +2185,38 @@ async function runMemoryRuntime(action, args, flags) {
           action,
           sub,
           item,
-          note: expectedRevision === undefined
-            ? '已按原 revision 重建；不会自动 rebase 到新 revision'
-            : '已按显式 --expected-revision 重建（人工覆盖，非自动）',
+          note: item.id !== id
+            ? 'body-change 已走 rotation：新 outbox ID/requestId，父项移入 replaced/'
+            : expectedRevision === undefined
+              ? '已按原 revision 重建；不会自动 rebase 到新 revision'
+              : '已按显式 --expected-revision 重建（人工覆盖，非自动）',
+        }, 0);
+        return;
+      }
+      if (sub === 'rotate') {
+        const revisionFlag = flags['expected-revision'];
+        if (typeof revisionFlag !== 'string' || !/^(?:0|[1-9]\d*)$/.test(revisionFlag)) {
+          const error = new Error('outbox rotate 需要显式 --expected-revision <非负整数>');
+          error.code = 'usage';
+          throw error;
+        }
+        const expectedRevision = Number(revisionFlag);
+        if (!Number.isSafeInteger(expectedRevision)) {
+          const error = new Error('--expected-revision 超出安全整数范围');
+          error.code = 'usage';
+          throw error;
+        }
+        const result = await rotateMemoryRuntimeOutboxItem(dataDir, id, {
+          expectedRevision,
+          now: Date.now(),
+        });
+        printMemoryRuntime({
+          ok: true,
+          kind: 'memory-runtime',
+          action,
+          sub,
+          ...result,
+          note: 'body-change 已走 rotation：父项移入 replaced/，active root 只保留新 child',
         }, 0);
         return;
       }
@@ -2238,7 +2268,7 @@ async function runMemoryRuntime(action, args, flags) {
         }, 0);
         return;
       }
-      const error = new Error('outbox 子命令：list|show|rebuild|purge|requeue|reset-lineage|resolve|rotation');
+      const error = new Error('outbox 子命令：list|show|rebuild|rotate|purge|requeue|reset-lineage|resolve|rotation');
       error.code = 'USAGE';
       throw error;
     }

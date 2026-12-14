@@ -582,7 +582,7 @@ const scenarios = [
       check('Console 文档已就绪并渲染主容器', consoleReady.ok);
 
       const probe = await waitProbeOrFail(world, (value) => value.done === true, 'probe 完成工具读取与调用', 90000);
-      check('probe 通过 ctx.tools.schemas() 看到工具', probe.schemaCount > 0, `count=${probe.schemaCount}`);
+      check('probe 通过 DSH 工具注册表看到工具', probe.schemaCount > 0, `count=${probe.schemaCount}`);
       check(
         '关键 Mebular 工具已注册',
         probe.required?.['mcp__mebular__memory_write'] === true
@@ -609,7 +609,7 @@ const scenarios = [
       console.log(`    Console：dataset.embed=${embedFlag.value}`);
       console.log(`    工具：schemas=${probe.schemaCount}，mebular=${probe.mebularToolCount}`);
       console.log(`    Agent：${agentSummary(probe)}（up 时文本为空）`);
-      console.log(`    真实调用：${invocation.tool} -> ${world.redact(tail(invocationText, 180))}`);
+      console.log(`    真实调用：${invocation?.tool ?? '(none)'} -> ${world.redact(tail(invocationText, 180))}`);
       console.log(`    seed：memoryId=${world.seed.memoryId} token=<redacted>（已命中）`);
     },
   },
@@ -897,7 +897,7 @@ const scenarios = [
       console.log(`    第一次恢复：状态=connected，工具=${firstUp.mebularToolCount}，iframe 已加载`);
       console.log(`    掉线：状态=offline，工具=${runtimeDown.mebularToolCount}，iframe 已移除`);
       console.log(`    掉线 Agent 文本：${tail(agentText(runtimeDown), 300) || '(empty)'}`);
-      console.log(`    第二次恢复：状态=connected，工具=${recovered.mebularToolCount}，真实调用=${invocation.tool} ok`);
+      console.log(`    第二次恢复：状态=connected，工具=${recovered.mebularToolCount}，真实调用=${invocation?.tool ?? '(none)'} ok`);
       console.log(`    恢复后 Agent：${agentSummary(recovered)}（up 时文本为空）`);
       console.log(`    DSH pid 全程=${dshPid}`);
     },

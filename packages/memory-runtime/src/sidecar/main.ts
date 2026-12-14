@@ -14,6 +14,7 @@
 // 不实现 ingest/recall/context/模型；不打开图/事件日志；不自动启动 MCP daemon。
 
 import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import {
   SIDECAR_API_VERSION,
   SIDECAR_CAPABILITY_API_VERSION,
@@ -445,6 +446,12 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
     detailCacheBytes: config.detail.cacheBytes,
     detailCacheMaxEntries: config.detail.cacheMaxEntries,
     lifecycle,
+    // release gate 是唯一自动设置 readerFloor 的来源；普通配置/CLI 不提供开关。
+    outboxReaderFloor: env.MEBULAR_OUTBOX_READER_FLOOR === 'C1' ? 'C1' : null,
+    outboxHostLockPaths: [
+      join(paths.home, 'runtime', 'runtime-start.lock'),
+      join(paths.dataDir, 'daemon.lock'),
+    ],
     now,
   };
   const local = new SidecarLocalLayer(localOptions);

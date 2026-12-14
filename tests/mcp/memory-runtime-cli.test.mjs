@@ -620,4 +620,140 @@ describe('mebular memory-runtime CLI', () => {
     expect(result.stdout).toContain('[redacted]');
     expect(json.entries[0]).toMatchObject({ event: 'legacy_leak' });
   });
+
+  it('C1 outbox rotation arm/status、ambiguous 命令拒绝与 generation reset', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const dataDir = join(home, 'memory-runtime');
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'readers'), { recursive: true, mode: 0o700 });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+
+    const baseItem = {
+      version: 1,
+      id: 'ob_parent_cli',
+      requestId: 'req_rotation_cli',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 2 },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      attempts: 1,
+      lastAttemptAt: now - 500,
+      lastError: 'timeout',
+      state: 'active',
+      lineageRootId: 'ob_parent_cli',
+      generation: 0,
+      parentId: null,
+    };
+    await writeFile(join(outboxDir, 'ob_parent_cli.json'), JSON.stringify(baseItem), { mode: 0o600 });
+
+    // 没有 --readers-stopped：usage。
+    const noConfirm = runCli(envFor(home), 'outbox', 'rotation', 'arm');
+    expect(noConfirm.status).toBe(2);
+    expect(parse(noConfirm)).toMatchObject({ ok: false, error: { code: 'usage' } });
+
+    // sidecar start.lock 存活：拒绝 arm。
+    await writeFile(join(dataDir, 'start.lock'), JSON.stringify({
+      pid: process.pid, port: 0, startedAt: now, updatedAt: now, cloudId: null, profileId: null, command: 'serve',
+    }), { mode: 0o600 });
+    const locked = runCli(envFor(home), 'outbox', 'rotation', 'arm', '--readers-stopped');
+    expect(locked.status).toBe(1);
+    expect(parse(locked)).toMatchObject({ ok: false, error: { code: 'rotation_readers_running' } });
+    await rm(join(dataDir, 'start.lock'), { force: true });
+
+    // 活跃 reader 心跳：拒绝 arm；删除后才允许。
+    await writeFile(join(outboxDir, 'readers', 'reader_test.json'), JSON.stringify({
+      version: 'C1', instanceId: 'reader_test', pid: process.pid, processStartTime: 1,
+      startedAt: now, heartbeatAt: now, leaseUntil: now + 60_000, readOnly: false,
+    }), { mode: 0o600 });
+    const readerUp = runCli(envFor(home), 'outbox', 'rotation', 'arm', '--readers-stopped');
+    expect(readerUp.status).toBe(1);
+    expect(parse(readerUp)).toMatchObject({ ok: false, error: { code: 'rotation_readers_running' } });
+    await rm(join(outboxDir, 'readers', 'reader_test.json'), { force: true });
+
+    const armed = runCli(envFor(home), 'outbox', 'rotation', 'arm', '--readers-stopped');
+    expect(armed.status).toBe(0);
+    const armedJson = parse(armed);
+    expect(armedJson.rotation).toMatchObject({ armed: true });
+    expect(armedJson.rotation.arm.expiresAt - armedJson.rotation.arm.armedAt).toBe(600_000);
+    const status = runCli(envFor(home), 'outbox', 'rotation', 'status');
+    expect(status.status).toBe(0);
+    expect(parse(status)).toMatchObject({ ok: true, rotation: { armed: true } });
+
+    // possibleCommit 粘滞：purge/requeue/reset-lineage/body-change rebuild 全部拒绝，pending 不丢。
+    await writeFile(join(outboxDir, 'ob_parent_cli.json'), JSON.stringify({
+      ...baseItem,
+      generation: 6,
+      ambiguousUnresolved: { code: 'timeout', at: now - 500, possibleCommit: true },
+      lastFailure: { code: 'timeout', at: now - 500, retryable: true, disposition: 'ambiguous', possibleCommit: true },
+    }), { mode: 0o600 });
+    for (const args of [
+      ['outbox', 'purge', 'ob_parent_cli'],
+      ['outbox', 'requeue', 'ob_parent_cli'],
+      ['outbox', 'reset-lineage', 'ob_parent_cli', '--yes'],
+      ['outbox', 'rebuild', 'ob_parent_cli', '--expected-revision', '3'],
+    ]) {
+      const rejected = runCli(envFor(home), ...args);
+      expect(rejected.status).toBe(1);
+      expect(parse(rejected)).toMatchObject({ ok: false, error: { code: 'rebuild_blocked_ambiguous' } });
+      expect(existsSync(join(outboxDir, 'ob_parent_cli.json'))).toBe(true);
+    }
+    const listed = runCli(envFor(home), 'outbox', 'list');
+    expect(listed.status).toBe(0);
+    expect(parse(listed).items.find((item) => item.id === 'ob_parent_cli')).toMatchObject({
+      lineageRootId: 'ob_parent_cli',
+      generation: 6,
+      ambiguousUnresolved: { possibleCommit: true },
+    });
+
+    const resolved = runCli(envFor(home), 'outbox', 'resolve', 'ob_parent_cli', '--not-committed', '--yes');
+    expect(resolved.status).toBe(0);
+    expect(parse(resolved).item.ambiguousUnresolved).toBeUndefined();
+    const purged = runCli(envFor(home), 'outbox', 'purge', 'ob_parent_cli');
+    expect(purged.status).toBe(0);
+    expect(parse(purged)).toMatchObject({ ok: true, removed: 1 });
+
+    // generation dead-letter + reset-lineage：只有 >5 且 ambiguous 为空才允许。
+    await writeFile(join(outboxDir, 'dead', 'ob_gen_cli.json'), JSON.stringify({
+      ...baseItem,
+      id: 'ob_gen_cli',
+      state: 'dead',
+      generation: 6,
+      error: 'rebuild_generation_exhausted',
+      deadAt: now - 500,
+    }), { mode: 0o600 });
+    const reset = runCli(envFor(home), 'outbox', 'reset-lineage', 'ob_gen_cli', '--yes');
+    expect(reset.status).toBe(0);
+    const resetItem = parse(reset).item;
+    expect(resetItem).toMatchObject({ id: 'ob_gen_cli', generation: 0, state: 'active' });
+    expect(JSON.parse(await readFile(join(outboxDir, 'ob_gen_cli.json'), 'utf-8'))).toMatchObject({
+      generation: 0,
+      meta: { lineageResetFromGeneration: 6 },
+    });
+
+    // list/doctor 展示 replaced 与 lineage。
+    await writeFile(join(outboxDir, 'replaced', 'ob_old_cli.json'), JSON.stringify({
+      ...baseItem,
+      id: 'ob_old_cli',
+      state: 'replaced',
+      generation: 1,
+      replacedBy: 'ob_gen_cli',
+    }), { mode: 0o600 });
+    const listed2 = runCli(envFor(home), 'outbox', 'list');
+    expect(parse(listed2).items.find((item) => item.id === 'ob_old_cli')).toMatchObject({
+      state: 'replaced',
+      replacedBy: 'ob_gen_cli',
+      generation: 1,
+    });
+    const doctor = runCli(envFor(home), 'doctor');
+    expect(doctor.status).toBe(0);
+    expect(parse(doctor)).toMatchObject({
+      counts: { replaced: 1 },
+      outbox: { replaced: 1 },
+    });
+    expect(parse(doctor).outbox.lineages.length).toBeGreaterThan(0);
+  });
 });

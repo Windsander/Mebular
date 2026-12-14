@@ -15,6 +15,12 @@ const MAX_STRING = 512;
 const MAX_DEPTH = 4;
 const OUTBOX_ITEM_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const OUTBOX_MAX_QUEUE_MS = 30 * 24 * 60 * 60 * 1000;
+const OUTBOX_REPLACED_DIR = 'replaced';
+const OUTBOX_READERS_DIR = 'readers';
+const OUTBOX_ROTATION_ARM_FILE = 'rotation.armed';
+const OUTBOX_ROTATION_LOCK_FILE = 'rotation.lock';
+const OUTBOX_ROTATION_ARM_TTL_MS = 10 * 60 * 1000;
+const OUTBOX_MAX_GENERATION = 5;
 const SENSITIVE_KEY_RE = /^(?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|credential|private[-_]?key|keyref|cookie)$/i;
 const BODY_KEY_RE = /^(?:body|content|contents|text|prompt|prompts|response|responses|messages|message|chunks?|items?|payload|raw|detailtext)$/i;
 const PATH_RE = /(?:\b[A-Za-z]:[\\/](?:[^\\/\s"'<>|]+[\\/])*[^\\/\s"'<>|]*|\\\\[^\\/\s"'<>|]+\\[^\s"'<>|]*|\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]*|\/(?:opt|root)(?=$|[\s"',;:]))/g;
@@ -290,9 +296,40 @@ function failureOf(item) {
   };
 }
 
-function outboxMetadata(item, { dead = false } = {}) {
+function ambiguityOf(item) {
+  const sticky = isObject(item?.ambiguousUnresolved) ? item.ambiguousUnresolved : null;
+  if (sticky?.possibleCommit === true) {
+    return {
+      code: typeof sticky.code === 'string' ? sticky.code : 'possible_commit',
+      at: typeof sticky.at === 'number' ? sticky.at : (item.lastAttemptAt ?? item.createdAt ?? 0),
+      possibleCommit: true,
+    };
+  }
+  const failure = isObject(item?.lastFailure) ? item.lastFailure : null;
+  if (failure?.possibleCommit === true) {
+    return {
+      code: typeof failure.code === 'string' ? failure.code : 'possible_commit',
+      at: typeof failure.at === 'number' ? failure.at : (item.lastAttemptAt ?? item.createdAt ?? 0),
+      possibleCommit: true,
+    };
+  }
+  return null;
+}
+
+function lineageRootOf(item) {
+  return typeof item?.lineageRootId === 'string' && item.lineageRootId.length > 0
+    ? item.lineageRootId
+    : item?.id;
+}
+
+function generationOf(item) {
+  return Number.isInteger(item?.generation) && item.generation >= 0 ? item.generation : 0;
+}
+
+function outboxMetadata(item, { dead = false, replaced = false } = {}) {
   const body = isObject(item?.body) ? item.body : {};
   const failure = failureOf(item);
+  const ambiguity = ambiguityOf(item);
   const committed = isObject(item?.committed) ? item.committed : null;
   const committedObjects = committed
     ? {
@@ -310,10 +347,17 @@ function outboxMetadata(item, { dead = false } = {}) {
     attempts: item.attempts,
     lastAttemptAt: item.lastAttemptAt ?? null,
     revision: typeof body.expectedRevision === 'number' ? body.expectedRevision : null,
+    lineageRootId: lineageRootOf(item),
+    generation: generationOf(item),
+    parentId: typeof item.parentId === 'string' ? item.parentId : null,
+    ...(typeof item.replacedBy === 'string' ? { replacedBy: item.replacedBy } : {}),
+    state: replaced ? 'replaced' : (typeof item.state === 'string' ? item.state : dead ? 'dead' : 'active'),
+    ...(Array.isArray(item.failures) ? { failureCount: item.failures.length } : {}),
     ...(typeof item.failureStage === 'string' ? { failureStage: item.failureStage } : {}),
     ...(dead && typeof item.deadAt === 'number' ? { deadAt: item.deadAt } : {}),
     ...(dead && typeof item.error === 'string' ? { reason: item.error } : {}),
     ...(failure ? { lastFailure: failure } : {}),
+    ...(ambiguity ? { ambiguousUnresolved: ambiguity } : {}),
     ...(committedObjects ? { committedObjects } : {}),
   };
 }
@@ -335,7 +379,7 @@ async function readOutboxDir(root) {
   return items;
 }
 
-function aggregate(items, dead, now) {
+function aggregate(items, dead, now, replaced = []) {
   const rows = new Map();
   const reasons = new Map();
   const apply = (item, isDead, keyOf) => {
@@ -397,8 +441,11 @@ function aggregate(items, dead, now) {
       : (item.lastFailure?.code ?? 'unknown');
     reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
   }
-  const all = [...items.map((item) => ({ item, failure: failureOf(item) })),
-    ...dead.map((item) => ({ item, failure: failureOf(item) }))];
+  const all = [
+    ...items.map((item) => ({ item, failure: failureOf(item) })),
+    ...dead.map((item) => ({ item, failure: failureOf(item) })),
+    ...replaced.map((item) => ({ item, failure: failureOf(item) })),
+  ];
   const conflicts = all
     .filter((entry) => entry.failure && (entry.failure.disposition === 'conflict'
       || entry.failure.code === 'revision_mismatch'
@@ -406,6 +453,7 @@ function aggregate(items, dead, now) {
     .sort((a, b) => b.failure.at - a.failure.at);
   const latest = conflicts[0];
   const ambiguous = all
+    .map((entry) => ({ item: entry.item, failure: ambiguityOf(entry.item) ?? entry.failure }))
     .filter((entry) => entry.failure && (entry.failure.possibleCommit === true
       || entry.failure.code === 'timeout'
       || entry.failure.code === 'network_error'
@@ -421,6 +469,9 @@ function aggregate(items, dead, now) {
       possiblyCommitted: true,
       hint: 'may_have_been_committed',
       reconciliation: 'read_authoritative_objects',
+      lineageRootId: lineageRootOf(item),
+      generation: generationOf(item),
+      state: typeof item.state === 'string' ? item.state : 'active',
       ...(isObject(item.committed) ? {
         committedObjects: {
           records: Array.isArray(item.committed.records) ? item.committed.records.map((entry) => entry?.id).filter((id) => typeof id === 'string') : [],
@@ -430,9 +481,32 @@ function aggregate(items, dead, now) {
       } : {}),
     }))
     .sort((a, b) => b.at - a.at);
+  const lineages = new Map();
+  const applyLineage = (item, { active = false, dead: isDead = false, replaced: isReplaced = false } = {}) => {
+    const root = lineageRootOf(item);
+    const row = lineages.get(root) ?? {
+      lineageRootId: root,
+      generation: generationOf(item),
+      active: 0,
+      dead: 0,
+      replaced: 0,
+      ambiguous: false,
+    };
+    row.generation = Math.max(row.generation, generationOf(item));
+    if (active) row.active += 1;
+    if (isDead) row.dead += 1;
+    if (isReplaced) row.replaced += 1;
+    if (ambiguityOf(item)) row.ambiguous = true;
+    lineages.set(root, row);
+  };
+  for (const item of items) applyLineage(item, { active: true });
+  for (const item of dead) applyLineage(item, { dead: true });
+  for (const item of replaced) applyLineage(item, { replaced: true });
   return {
     active: items.length,
     dead: dead.length,
+    replaced: replaced.length,
+    lineages: [...lineages.values()].sort((a, b) => a.lineageRootId.localeCompare(b.lineageRootId)),
     byOperation,
     byEndpoint,
     deadReasons: [...reasons.entries()].map(([reason, count]) => ({ reason, count }))
@@ -465,7 +539,8 @@ function aggregate(items, dead, now) {
 export async function inspectMemoryRuntimeOutbox(dataDir, { now = Date.now(), includeItems = false } = {}) {
   const active = await readOutboxDir(join(dataDir, 'outbox'));
   const dead = await readOutboxDir(join(dataDir, 'outbox', 'dead'));
-  const summary = aggregate(active, dead, now);
+  const replaced = await readOutboxDir(join(dataDir, 'outbox', OUTBOX_REPLACED_DIR));
+  const summary = aggregate(active, dead, now, replaced);
   const oldestAt = active.reduce((oldest, item) => oldest === null ? item.createdAt : Math.min(oldest, item.createdAt), null);
   const deadOldestAt = dead.reduce((oldest, item) => {
     const at = typeof item.deadAt === 'number' ? item.deadAt : item.createdAt;
@@ -479,6 +554,7 @@ export async function inspectMemoryRuntimeOutbox(dataDir, { now = Date.now(), in
       items: [
         ...active.map((item) => outboxMetadata(item)),
         ...dead.map((item) => outboxMetadata(item, { dead: true })),
+        ...replaced.map((item) => outboxMetadata(item, { replaced: true })),
       ],
     } : {}),
   };
@@ -515,6 +591,54 @@ function pidAliveDefault(pid) {
   }
 }
 
+async function readOutboxAll(dataDir) {
+  return [
+    ...await readOutboxDir(join(dataDir, 'outbox')),
+    ...await readOutboxDir(join(dataDir, 'outbox', 'dead')),
+    ...await readOutboxDir(join(dataDir, 'outbox', OUTBOX_REPLACED_DIR)),
+  ];
+}
+
+/** 沿 id/lineageRootId/parentId/replacedBy/replacementOf 做无环闭包；不读正文。 */
+async function readLineageClosure(dataDir, id) {
+  const items = await readOutboxAll(dataDir);
+  const target = items.find((item) => item.id === id) ?? null;
+  const ids = new Set([id]);
+  const roots = new Set([lineageRootOf(target ?? { id })]);
+  const seen = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const item of items) {
+      if (seen.has(item.id)) continue;
+      const linked = ids.has(item.id)
+        || roots.has(lineageRootOf(item))
+        || (typeof item.parentId === 'string' && ids.has(item.parentId))
+        || (typeof item.replacedBy === 'string' && ids.has(item.replacedBy))
+        || (typeof item.meta?.replacementOf === 'string' && ids.has(item.meta.replacementOf));
+      if (!linked) continue;
+      seen.add(item.id);
+      ids.add(item.id);
+      roots.add(lineageRootOf(item));
+      changed = true;
+    }
+  }
+  return items.filter((item) => seen.has(item.id) || ids.has(item.id) || roots.has(lineageRootOf(item)));
+}
+
+/** possibleCommit 粘滞闩：purge/requeue/reset-lineage/body-change 一律拒绝。 */
+async function assertNoAmbiguousLineage(dataDir, id, action) {
+  const items = await readLineageClosure(dataDir, id);
+  const latched = items.find((item) => ambiguityOf(item));
+  if (latched) {
+    throw diagnosticError(
+      'rebuild_blocked_ambiguous',
+      `outbox lineage 存在 possibleCommit 未解决（${action} 拒绝）：先完成权威回读，或用 outbox resolve --not-committed --yes`,
+    );
+  }
+  return items;
+}
+
 async function assertOutboxMutable(dataDir, id, {
   now = Date.now(),
   pidAlive = pidAliveDefault,
@@ -522,6 +646,14 @@ async function assertOutboxMutable(dataDir, id, {
   const lock = await readJson(join(dataDir, 'start.lock'));
   if (isObject(lock) && Number.isInteger(lock.pid) && pidAlive(lock.pid)) {
     throw diagnosticError('sidecar_running', 'sidecar 正在运行：拒绝修改 outbox');
+  }
+  const rotationLock = await readJson(join(dataDir, 'outbox', OUTBOX_ROTATION_LOCK_FILE));
+  if (isObject(rotationLock)
+    && Number.isInteger(rotationLock.pid)
+    && typeof rotationLock.leaseUntil === 'number'
+    && rotationLock.leaseUntil > now
+    && pidAlive(rotationLock.pid)) {
+    throw diagnosticError('rotation_lock_held', 'outbox rotation 正在执行：拒绝修改 outbox');
   }
   const active = await readJson(join(dataDir, 'outbox', `${id}.json`));
   if (isObject(active)
@@ -549,6 +681,13 @@ export async function rebuildMemoryRuntimeOutboxItem(dataDir, id, {
   if (!source) {
     throw diagnosticError('outbox_not_found', 'outbox 项不存在');
   }
+  const currentRevision = isObject(source.body) && typeof source.body.expectedRevision === 'number'
+    ? source.body.expectedRevision
+    : undefined;
+  if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+    // 同 id/同 body 的 retry 允许；只有 body-change 被 possibleCommit 粘滞闩拒绝。
+    await assertNoAmbiguousLineage(dataDir, id, 'body-change rebuild');
+  }
   const body = isObject(source.body) ? JSON.parse(JSON.stringify(source.body)) : {};
   if (expectedRevision !== undefined) {
     if (typeof expectedRevision !== 'number'
@@ -572,6 +711,7 @@ export async function rebuildMemoryRuntimeOutboxItem(dataDir, id, {
   const rebuilt = {
     ...source,
     body,
+    state: 'active',
     createdAt: now,
     expiresAt: rebuiltExpiresAt,
     attempts: 0,
@@ -593,6 +733,7 @@ export async function rebuildMemoryRuntimeOutboxItem(dataDir, id, {
   delete rebuilt.error;
   delete rebuilt.lastFailure;
   delete rebuilt.failureStage;
+  delete rebuilt.rotationIntent;
   await mkdir(join(dataDir, 'outbox'), { recursive: true, mode: 0o700 });
   await writeJsonAtomic(activePath, rebuilt);
   await rm(deadPath, { force: true });
@@ -607,10 +748,12 @@ export async function purgeMemoryRuntimeOutboxItem(dataDir, id, {
   if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
     throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
   }
+  await assertNoAmbiguousLineage(dataDir, id, 'purge');
   await assertOutboxMutable(dataDir, id, { now, pidAlive });
   const paths = [
     join(dataDir, 'outbox', `${id}.json`),
     join(dataDir, 'outbox', 'dead', `${id}.json`),
+    join(dataDir, 'outbox', OUTBOX_REPLACED_DIR, `${id}.json`),
     join(dataDir, 'outbox', 'reconcile', `${id}.json`),
   ];
   let removed = 0;
@@ -625,6 +768,289 @@ export async function purgeMemoryRuntimeOutboxItem(dataDir, id, {
     }
   }
   return { id, removed };
+}
+
+export async function requeueMemoryRuntimeOutboxItem(dataDir, id, {
+  now = Date.now(),
+  pidAlive = pidAliveDefault,
+} = {}) {
+  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
+    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
+  }
+  await assertNoAmbiguousLineage(dataDir, id, 'requeue');
+  await assertOutboxMutable(dataDir, id, { now, pidAlive });
+  const activePath = join(dataDir, 'outbox', `${id}.json`);
+  const deadPath = join(dataDir, 'outbox', 'dead', `${id}.json`);
+  const reconcilePath = join(dataDir, 'outbox', 'reconcile', `${id}.json`);
+  const active = await readJson(activePath);
+  const dead = await readJson(deadPath);
+  const source = isObject(active) && active.version === 1 ? active : (isObject(dead) && dead.version === 1 ? dead : null);
+  if (!source) {
+    throw diagnosticError('outbox_not_found', 'outbox 项不存在');
+  }
+  if (source.state === 'replaced') {
+    throw diagnosticError('outbox_replaced', 'replaced 父项不可 requeue；请针对 active child 操作');
+  }
+  const requeued = {
+    ...source,
+    state: 'active',
+    attempts: 0,
+    lastAttemptAt: null,
+    lastError: null,
+    nextAttemptAt: undefined,
+    replayLeaseUntil: undefined,
+    replayLeaseOwner: undefined,
+    replayLeaseMs: undefined,
+    replayLeaseGeneration: undefined,
+    meta: {
+      ...(isObject(source.meta) ? source.meta : {}),
+      manualRequeue: true,
+      requeuedAt: now,
+    },
+  };
+  delete requeued.deadAt;
+  delete requeued.error;
+  delete requeued.lastFailure;
+  delete requeued.failureStage;
+  delete requeued.rotationIntent;
+  await mkdir(join(dataDir, 'outbox'), { recursive: true, mode: 0o700 });
+  await writeJsonAtomic(activePath, requeued);
+  await rm(deadPath, { force: true });
+  await rm(reconcilePath, { force: true });
+  return outboxMetadata(requeued);
+}
+
+/**
+ * generation dead-letter 的人工 reset：仅当 generation>5 且 ambiguous 为空。
+ * 只重置 generation（并回到 active root），不清除 possibleCommit 闩；有闩时直接拒绝。
+ */
+export async function resetLineageMemoryRuntimeOutboxItem(dataDir, id, {
+  yes = false,
+  now = Date.now(),
+  pidAlive = pidAliveDefault,
+} = {}) {
+  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
+    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
+  }
+  if (yes !== true) {
+    throw diagnosticError('usage', 'reset-lineage 需要显式 --yes');
+  }
+  await assertNoAmbiguousLineage(dataDir, id, 'reset-lineage');
+  await assertOutboxMutable(dataDir, id, { now, pidAlive });
+  const activePath = join(dataDir, 'outbox', `${id}.json`);
+  const deadPath = join(dataDir, 'outbox', 'dead', `${id}.json`);
+  const reconcilePath = join(dataDir, 'outbox', 'reconcile', `${id}.json`);
+  const active = await readJson(activePath);
+  const dead = await readJson(deadPath);
+  const source = isObject(active) && active.version === 1 ? active : (isObject(dead) && dead.version === 1 ? dead : null);
+  if (!source) {
+    throw diagnosticError('outbox_not_found', 'outbox 项不存在');
+  }
+  const generation = generationOf(source);
+  if (generation <= OUTBOX_MAX_GENERATION) {
+    throw diagnosticError('generation_reset_not_allowed', `generation=${generation} 未超过 ${OUTBOX_MAX_GENERATION}，拒绝 reset-lineage`);
+  }
+  const reset = {
+    ...source,
+    state: 'active',
+    generation: 0,
+    parentId: null,
+    lineageRootId: lineageRootOf(source),
+    attempts: 0,
+    lastAttemptAt: null,
+    lastError: null,
+    nextAttemptAt: undefined,
+    replayLeaseUntil: undefined,
+    replayLeaseOwner: undefined,
+    replayLeaseMs: undefined,
+    replayLeaseGeneration: undefined,
+    meta: {
+      ...(isObject(source.meta) ? source.meta : {}),
+      lineageResetAt: now,
+      lineageResetFromGeneration: generation,
+    },
+  };
+  delete reset.deadAt;
+  delete reset.error;
+  delete reset.lastFailure;
+  delete reset.failureStage;
+  delete reset.rotationIntent;
+  await mkdir(join(dataDir, 'outbox'), { recursive: true, mode: 0o700 });
+  await writeJsonAtomic(activePath, reset);
+  await rm(deadPath, { force: true });
+  await rm(reconcilePath, { force: true });
+  return outboxMetadata(reset);
+}
+
+/** 人工/C2 清除 possibleCommit 粘滞闩；C1 只开放 --not-committed。 */
+export async function resolveAmbiguousMemoryRuntimeOutboxItem(dataDir, id, {
+  notCommitted = false,
+  yes = false,
+  now = Date.now(),
+  pidAlive = pidAliveDefault,
+} = {}) {
+  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
+    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
+  }
+  if (notCommitted !== true || yes !== true) {
+    throw diagnosticError('usage', 'resolve 需要显式 --not-committed --yes（确认权威回读未提交）');
+  }
+  await assertOutboxMutable(dataDir, id, { now, pidAlive });
+  for (const root of [join(dataDir, 'outbox'), join(dataDir, 'outbox', 'dead'), join(dataDir, 'outbox', OUTBOX_REPLACED_DIR)]) {
+    const path = join(root, `${id}.json`);
+    const item = await readJson(path);
+    if (!isObject(item) || item.version !== 1 || typeof item.id !== 'string') continue;
+    if (!ambiguityOf(item)) {
+      return { ...outboxMetadata(item), alreadyResolved: true };
+    }
+    const resolved = {
+      ...item,
+      meta: {
+        ...(isObject(item.meta) ? item.meta : {}),
+        ambiguousResolvedAt: now,
+        ambiguousResolution: 'manual_not_committed',
+      },
+    };
+    delete resolved.ambiguousUnresolved;
+    if (isObject(resolved.lastFailure)) {
+      const lastFailure = { ...resolved.lastFailure };
+      delete lastFailure.possibleCommit;
+      resolved.lastFailure = lastFailure;
+    }
+    await writeJsonAtomic(path, resolved);
+    return outboxMetadata(resolved);
+  }
+  throw diagnosticError('outbox_not_found', 'outbox 项不存在');
+}
+
+async function readOutboxReaders(dataDir, { now = Date.now(), pidAlive = pidAliveDefault } = {}) {
+  const root = join(dataDir, 'outbox', OUTBOX_READERS_DIR);
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const readers = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const path = join(root, entry.name);
+    const reader = await readJson(path);
+    if (!isObject(reader)
+      || typeof reader.instanceId !== 'string'
+      || typeof reader.pid !== 'number'
+      || typeof reader.leaseUntil !== 'number') {
+      await rm(path, { force: true }).catch(() => undefined);
+      continue;
+    }
+    if (reader.leaseUntil <= now || !pidAlive(reader.pid)) {
+      await rm(path, { force: true }).catch(() => undefined);
+      continue;
+    }
+    readers.push({
+      instanceId: reader.instanceId,
+      version: typeof reader.version === 'string' ? reader.version : 'pre-C1',
+      pid: reader.pid,
+      startedAt: typeof reader.startedAt === 'number' ? reader.startedAt : null,
+      heartbeatAt: typeof reader.heartbeatAt === 'number' ? reader.heartbeatAt : null,
+      leaseUntil: reader.leaseUntil,
+      readOnly: reader.readOnly === true,
+    });
+  }
+  return readers.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.instanceId.localeCompare(b.instanceId));
+}
+
+function lockHolder(path, { now, pidAlive }) {
+  return readJson(path).then((record) => {
+    if (!isObject(record) || typeof record.pid !== 'number') return null;
+    if (!pidAlive(record.pid)) return null;
+    if (typeof record.leaseUntil === 'number' && record.leaseUntil <= now) return null;
+    return { pid: record.pid, leaseUntil: typeof record.leaseUntil === 'number' ? record.leaseUntil : null };
+  });
+}
+
+export async function inspectMemoryRuntimeOutboxRotation(dataDir, {
+  home,
+  now = Date.now(),
+  pidAlive = pidAliveDefault,
+  readerFloor = null,
+} = {}) {
+  const armPath = join(dataDir, 'outbox', OUTBOX_ROTATION_ARM_FILE);
+  const arm = await readJson(armPath);
+  const activeArm = isObject(arm) && typeof arm.expiresAt === 'number' && arm.expiresAt > now ? arm : null;
+  const startLock = await lockHolder(join(dataDir, 'start.lock'), { now, pidAlive });
+  const daemonLockPaths = [join(dataDir, 'daemon.lock')];
+  if (typeof home === 'string' && home.length > 0) {
+    daemonLockPaths.push(join(home, 'runtime', 'runtime-start.lock'));
+  }
+  let daemonLock = null;
+  for (const path of daemonLockPaths) {
+    daemonLock = await lockHolder(path, { now, pidAlive });
+    if (daemonLock) break;
+  }
+  const readers = await readOutboxReaders(dataDir, { now, pidAlive });
+  return {
+    armed: activeArm !== null,
+    arm: activeArm
+      ? {
+        armedAt: activeArm.armedAt,
+        expiresAt: activeArm.expiresAt,
+        remainingMs: Math.max(0, activeArm.expiresAt - now),
+        readersStopped: activeArm.readersStopped === true,
+      }
+      : null,
+    readers,
+    readerFloor: readerFloor === 'C1' ? 'C1' : null,
+    startLock,
+    daemonLock,
+    canArm: activeArm === null && readers.length === 0 && startLock === null && daemonLock === null,
+  };
+}
+
+/**
+ * `outbox rotation arm --readers-stopped`：quiet window 内无 reader 心跳、无 sidecar/daemon
+ * 启动锁，并由操作员显式确认旧 reader 已停止。TTL 固定 10 分钟。
+ */
+export async function armMemoryRuntimeOutboxRotation(dataDir, {
+  home,
+  readersStopped = false,
+  now = Date.now(),
+  pidAlive = pidAliveDefault,
+} = {}) {
+  if (readersStopped !== true) {
+    throw diagnosticError('usage', 'rotation arm 需要显式 --readers-stopped：确认所有旧 reader 已停止');
+  }
+  const readers = await readOutboxReaders(dataDir, { now, pidAlive });
+  if (readers.length > 0) {
+    throw diagnosticError('rotation_readers_running', '仍有活跃 reader 心跳：先停止所有 sidecar/旧 reader');
+  }
+  const startLock = await lockHolder(join(dataDir, 'start.lock'), { now, pidAlive });
+  if (startLock) {
+    throw diagnosticError('rotation_readers_running', 'memory-runtime sidecar 仍在运行：拒绝 arm');
+  }
+  const daemonLockPaths = [join(dataDir, 'daemon.lock')];
+  if (typeof home === 'string' && home.length > 0) {
+    daemonLockPaths.push(join(home, 'runtime', 'runtime-start.lock'));
+  }
+  for (const path of daemonLockPaths) {
+    if (await lockHolder(path, { now, pidAlive })) {
+      throw diagnosticError('rotation_readers_running', 'MCP daemon 启动锁仍存活：拒绝 arm');
+    }
+  }
+  const armPath = join(dataDir, 'outbox', OUTBOX_ROTATION_ARM_FILE);
+  const existing = await readJson(armPath);
+  if (isObject(existing) && typeof existing.expiresAt === 'number' && existing.expiresAt > now) {
+    throw diagnosticError('rotation_already_armed', 'rotation 已完成 arm；等待过期或执行 rotation');
+  }
+  const arm = {
+    version: 1,
+    armedAt: now,
+    expiresAt: now + OUTBOX_ROTATION_ARM_TTL_MS,
+    readersStopped: true,
+  };
+  await mkdir(join(dataDir, 'outbox'), { recursive: true, mode: 0o700 });
+  await writeJsonAtomic(armPath, arm);
+  return inspectMemoryRuntimeOutboxRotation(dataDir, { home, now, pidAlive });
 }
 
 async function directoryBytes(root) {
@@ -696,13 +1122,14 @@ async function countJsonlLines(file) {
 }
 
 export async function inspectMemoryRuntimeLocalCounts(dataDir) {
-  const [stagingChunks, traces, cacheEntries, detailCacheEntries, outbox, dead] = await Promise.all([
+  const [stagingChunks, traces, cacheEntries, detailCacheEntries, outbox, dead, replaced] = await Promise.all([
     countJsonlLines(join(dataDir, 'staging', 'chunks.jsonl')),
     countJsonlLines(join(dataDir, 'traces.jsonl')),
     countJsonFiles(join(dataDir, 'cache')),
     countJsonFiles(join(dataDir, 'cache', 'details')),
     countJsonFiles(join(dataDir, 'outbox')),
     countJsonFiles(join(dataDir, 'outbox', 'dead')),
+    countJsonFiles(join(dataDir, 'outbox', OUTBOX_REPLACED_DIR)),
   ]);
   return {
     stagingChunks,
@@ -711,6 +1138,7 @@ export async function inspectMemoryRuntimeLocalCounts(dataDir) {
     detailCacheEntries,
     outboxItems: outbox,
     deadItems: dead,
+    replacedItems: replaced,
   };
 }
 

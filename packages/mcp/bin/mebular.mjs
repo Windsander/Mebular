@@ -1941,13 +1941,17 @@ function memoryRuntimeTimeout(flags) {
   return value;
 }
 
+function memoryRuntimeFlag(value) {
+  return value === true || value === 'true';
+}
+
 function printMemoryRuntime(value, exitCode = 0) {
   console.log(JSON.stringify(value, null, 2));
   process.exit(exitCode);
 }
 
 async function runMemoryRuntime(action, args, flags) {
-  const usage = '用法：mebular memory-runtime <status|start|stop|restart|logs|doctor|outbox> [--json] [--home DIR] [--timeout MS] [logs --limit N|--tail N]';
+  const usage = '用法：mebular memory-runtime <status|start|stop|restart|logs|doctor|outbox> [--json] [--home DIR] [--timeout MS] [logs --limit N|--tail N] [outbox rotation arm --readers-stopped | rotation status]';
   try {
     const actions = ['status', 'start', 'stop', 'restart', 'logs', 'doctor', 'outbox'];
     if (!actions.includes(action)) {
@@ -1966,13 +1970,18 @@ async function runMemoryRuntime(action, args, flags) {
     } = await import('../src/memory-runtime-supervisor.mjs');
     const {
       assertSafeMemoryRuntimeDataDir,
+      armMemoryRuntimeOutboxRotation,
       inspectMemoryRuntimeOutbox,
+      inspectMemoryRuntimeOutboxRotation,
       inspectMemoryRuntimeLocalCounts,
       memoryRuntimeDiskUsage,
       memoryRuntimeLogStatus,
       readMemoryRuntimeLogs,
       rebuildMemoryRuntimeOutboxItem,
       purgeMemoryRuntimeOutboxItem,
+      requeueMemoryRuntimeOutboxItem,
+      resetLineageMemoryRuntimeOutboxItem,
+      resolveAmbiguousMemoryRuntimeOutboxItem,
       sanitizeMemoryRuntimeEvent,
     } = await import('../src/memory-runtime-diagnostics.mjs');
     const dataDir = assertSafeMemoryRuntimeDataDir(
@@ -2065,10 +2074,12 @@ async function runMemoryRuntime(action, args, flags) {
           detailCache: localCounts.detailCacheEntries,
           outbox: outbox.active,
           dead: outbox.dead,
+          replaced: outbox.replaced,
         },
         outbox: {
           active: outbox.active,
           dead: outbox.dead,
+          replaced: outbox.replaced,
           oldestAgeMs: outbox.oldestAgeMs,
           deadOldestAgeMs: outbox.deadOldestAgeMs,
           byOperation: outbox.byOperation,
@@ -2076,6 +2087,7 @@ async function runMemoryRuntime(action, args, flags) {
           deadReasons: outbox.deadReasons,
           lastConflict: outbox.lastConflict,
           ambiguous: outbox.ambiguous,
+          lineages: outbox.lineages,
         },
         logs: logStatus,
         disk,
@@ -2092,9 +2104,41 @@ async function runMemoryRuntime(action, args, flags) {
         printMemoryRuntime({ ok: true, kind: 'memory-runtime', action, sub, ...summary }, 0);
         return;
       }
+      if (sub === 'rotation') {
+        const rotationSub = args[1] ?? 'status';
+        const readerFloor = process.env.MEBULAR_OUTBOX_READER_FLOOR === 'C1' ? 'C1' : null;
+        if (rotationSub === 'status') {
+          const status = await inspectMemoryRuntimeOutboxRotation(dataDir, {
+            home,
+            now: Date.now(),
+            readerFloor,
+          });
+          printMemoryRuntime({ ok: true, kind: 'memory-runtime', action, sub, rotation: status }, 0);
+          return;
+        }
+        if (rotationSub === 'arm') {
+          const rotation = await armMemoryRuntimeOutboxRotation(dataDir, {
+            home,
+            readersStopped: memoryRuntimeFlag(flags['readers-stopped']),
+            now: Date.now(),
+          });
+          printMemoryRuntime({
+            ok: true,
+            kind: 'memory-runtime',
+            action,
+            sub,
+            rotation,
+            note: '已进入 10 分钟 quiet window；rotation 成功后自动消费 arm',
+          }, 0);
+          return;
+        }
+        const error = new Error('outbox rotation 子命令：status|arm --readers-stopped');
+        error.code = 'USAGE';
+        throw error;
+      }
       const id = args[1];
       if (typeof id !== 'string' || id.length === 0) {
-        const error = new Error('outbox 命令需要 id：list|show|rebuild|purge');
+        const error = new Error('outbox 命令需要 id：list|show|rebuild|purge|requeue|reset-lineage|resolve');
         error.code = 'USAGE';
         throw error;
       }
@@ -2151,7 +2195,50 @@ async function runMemoryRuntime(action, args, flags) {
         printMemoryRuntime({ ok: true, kind: 'memory-runtime', action, sub, ...result }, 0);
         return;
       }
-      const error = new Error('outbox 子命令：list|show|rebuild|purge');
+      if (sub === 'requeue') {
+        const item = await requeueMemoryRuntimeOutboxItem(dataDir, id, { now: Date.now() });
+        printMemoryRuntime({
+          ok: true,
+          kind: 'memory-runtime',
+          action,
+          sub,
+          item,
+          note: '已回到 active root，保留原 requestId/body；不自动 rebase',
+        }, 0);
+        return;
+      }
+      if (sub === 'reset-lineage') {
+        const item = await resetLineageMemoryRuntimeOutboxItem(dataDir, id, {
+          yes: memoryRuntimeFlag(flags.yes),
+          now: Date.now(),
+        });
+        printMemoryRuntime({
+          ok: true,
+          kind: 'memory-runtime',
+          action,
+          sub,
+          item,
+          note: 'generation 已归零并回到 active root；possibleCommit 闩不会因此清除',
+        }, 0);
+        return;
+      }
+      if (sub === 'resolve') {
+        const item = await resolveAmbiguousMemoryRuntimeOutboxItem(dataDir, id, {
+          notCommitted: memoryRuntimeFlag(flags['not-committed']),
+          yes: memoryRuntimeFlag(flags.yes),
+          now: Date.now(),
+        });
+        printMemoryRuntime({
+          ok: true,
+          kind: 'memory-runtime',
+          action,
+          sub,
+          item,
+          note: '仅清除 possibleCommit 闩；未提交结论需由权威回读/人工确认',
+        }, 0);
+        return;
+      }
+      const error = new Error('outbox 子命令：list|show|rebuild|purge|requeue|reset-lineage|resolve|rotation');
       error.code = 'USAGE';
       throw error;
     }

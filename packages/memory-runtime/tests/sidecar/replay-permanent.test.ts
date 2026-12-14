@@ -792,12 +792,17 @@ describe('P1 review: strict initial settle and terminal replay failures', () => 
       created: 0, failed: 2, partial: true,
     };
     for (let conflict = 0; conflict < 2; conflict += 1) {
+      // C1：partial 结果留下 possibleCommit 粘滞闩；body-change replacement 必须
+      // 先经过 C2/人工 resolve 才允许。这里模拟人工 not-committed 放行，继续验证
+      // replacement-conflict 预算本身。
+      await harness.local.outbox.resolveAmbiguousNotCommitted(item.id, { now: harness.now() });
       expect(await replayer.replayOnce()).toMatchObject({ dead: 0, retried: 1, remaining: 2 });
       expect(await harness.local.outbox.get(item.id)).toMatchObject({
         replacementConflictAttempts: conflict + 1,
       });
       harness.advance(61_000);
     }
+    await harness.local.outbox.resolveAmbiguousNotCommitted(item.id, { now: harness.now() });
     expect(await replayer.replayOnce()).toMatchObject({ dead: 1, retried: 0, remaining: 1 });
     expect(await harness.local.outbox.getDead(item.id)).toMatchObject({
       error: 'replacement_conflict',

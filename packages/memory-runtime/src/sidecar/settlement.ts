@@ -203,6 +203,32 @@ function itemFailure(item: OutboxItem): {
   };
 }
 
+/** C1 粘滞 ambiguous 优先于 lastFailure；后续普通 retry 不得让 UI 忘记 possibleCommit。 */
+function ambiguousFailure(item: OutboxItem): {
+  code: string;
+  at: number;
+  stage?: string;
+  possibleCommit?: boolean;
+} | null {
+  const sticky = item.ambiguousUnresolved;
+  if (sticky?.possibleCommit === true) {
+    return {
+      code: sticky.code,
+      at: sticky.at,
+      ...(item.failureStage ? { stage: item.failureStage } : {}),
+      possibleCommit: true,
+    };
+  }
+  const failure = itemFailure(item);
+  if (!failure) return null;
+  return {
+    code: failure.code,
+    at: failure.at,
+    ...(failure.stage ? { stage: failure.stage } : {}),
+    ...(failure.possibleCommit ? { possibleCommit: true } : {}),
+  };
+}
+
 function operationRows(
   items: readonly OutboxItem[],
   dead: readonly OutboxItem[],
@@ -310,6 +336,9 @@ export function aggregateOutboxDiagnostics(
     hint: 'may_have_been_committed';
     reconciliation: 'read_authoritative_objects';
     committedObjects?: { records: string[]; details: string[]; objects: string[] };
+    lineageRootId?: string;
+    generation?: number;
+    state?: string;
   }>;
 } {
   const activeOldest = items.reduce<number | null>((oldest, item) => (
@@ -337,8 +366,8 @@ export function aggregateOutboxDiagnostics(
   conflicts.sort((left, right) => right.failure.at - left.failure.at);
   const latestConflict = conflicts[0];
   const ambiguous = [...items, ...dead]
-    .map((item) => ({ item, failure: itemFailure(item) }))
-    .filter((entry): entry is { item: OutboxItem; failure: NonNullable<ReturnType<typeof itemFailure>> } => (
+    .map((item) => ({ item, failure: ambiguousFailure(item) }))
+    .filter((entry): entry is { item: OutboxItem; failure: NonNullable<ReturnType<typeof ambiguousFailure>> } => (
       entry.failure !== null
       && (entry.failure.possibleCommit === true
         || entry.failure.code === 'timeout'
@@ -365,6 +394,9 @@ export function aggregateOutboxDiagnostics(
         possiblyCommitted: true as const,
         hint: 'may_have_been_committed' as const,
         reconciliation: 'read_authoritative_objects' as const,
+        ...(item.lineageRootId ? { lineageRootId: item.lineageRootId } : {}),
+        ...(item.generation !== undefined ? { generation: item.generation } : {}),
+        ...(item.state ? { state: item.state } : {}),
         ...(committedObjects ? { committedObjects } : {}),
       };
     })

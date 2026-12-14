@@ -7,10 +7,12 @@
 //
 // 本模块不 import @mebular/core，不打开图/事件日志。
 
+import { randomUUID } from 'node:crypto';
 import { CapabilityClient, CapabilityClientError } from './capability-client.js';
 import { SidecarSettlementError } from './errors.js';
 import type { IngestErrorView, OutboxReplaySummary } from './ingest.js';
 import type { LifecycleGate } from './lifecycle-gate.js';
+import { OUTBOX_READER_HEARTBEAT_MS } from './outbox-rotation.js';
 import { redactText } from './text.js';
 import {
   LocalLayerError,
@@ -235,7 +237,11 @@ export class OutboxReplayer {
     outcome: OutboxReplayCompletion,
   ) => void | boolean | Promise<void | boolean>;
   private readonly lifecycle: LifecycleGate | null;
+  private readonly readerInstanceId = `reader_${randomUUID()}`;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private readerTimer: ReturnType<typeof setInterval> | null = null;
+  private readerRegistered = false;
+  private readerRegistration: Promise<void> | null = null;
   private inFlight: Promise<OutboxReplaySummary> | null = null;
 
   constructor(options: OutboxReplayerOptions) {
@@ -252,6 +258,11 @@ export class OutboxReplayer {
 
   start(): void {
     if (this.timer !== null) return;
+    void this.ensureReaderRegistered().catch(() => undefined);
+    this.readerTimer = setInterval(() => {
+      void this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() }).catch(() => undefined);
+    }, OUTBOX_READER_HEARTBEAT_MS);
+    this.readerTimer.unref?.();
     this.timer = setInterval(() => {
       void this.replayOnce().catch(() => undefined);
     }, this.intervalMs);
@@ -264,15 +275,37 @@ export class OutboxReplayer {
       clearInterval(this.timer);
       this.timer = null;
     }
-    if (flushMs <= 0) return;
-    const flush = this.replayOnce();
-    await Promise.race([
-      flush,
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, flushMs);
-        timer.unref?.();
-      }),
-    ]);
+    if (this.readerTimer !== null) {
+      clearInterval(this.readerTimer);
+      this.readerTimer = null;
+    }
+    if (flushMs > 0) {
+      const flush = this.replayOnce();
+      await Promise.race([
+        flush,
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, flushMs);
+          timer.unref?.();
+        }),
+      ]);
+    }
+    // 先等待 start()/replayOnce() 可能在途的注册完成，再删除心跳；否则晚到的注册会复活 reader。
+    await this.readerRegistration?.catch(() => undefined);
+    await this.outbox.unregisterReader(this.readerInstanceId).catch(() => undefined);
+    this.readerRegistered = false;
+  }
+
+  private async ensureReaderRegistered(): Promise<void> {
+    if (this.readerRegistered) return;
+    if (!this.readerRegistration) {
+      this.readerRegistration = (async () => {
+        await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
+        this.readerRegistered = true;
+      })().finally(() => {
+        this.readerRegistration = null;
+      });
+    }
+    await this.readerRegistration;
   }
 
   replayOnce(): Promise<OutboxReplaySummary> {
@@ -290,12 +323,19 @@ export class OutboxReplayer {
     let retried = 0;
     let dead = 0;
 
+    await this.ensureReaderRegistered();
+    const now = this.now();
+    // arm 窗口内新 reader 只读：不取 lease、不发送、不写 dead。
+    if (await this.outbox.rotationArmActive(now)) {
+      const stats = await this.outbox.stats();
+      return { settled, retried, dead, remaining: stats.items, errors };
+    }
+
     if (!this.client) {
       const stats = await this.outbox.stats();
       return { settled, retried, dead, remaining: stats.items, errors };
     }
 
-    const now = this.now();
     const items = (await this.outbox.list())
       .filter((item) => typeof item.nextAttemptAt !== 'number' || item.nextAttemptAt <= now)
       .slice(0, this.maxPerRun);

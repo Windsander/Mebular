@@ -1932,13 +1932,20 @@ describe('AB 第四轮 P1/P2：单 batch 契约 / 413 零写 / 100 detail delete
       expect(firstResult.validTo).toBe(validTo);
 
       const rebuildSpy = jest.spyOn(IdempotencyMarkerIndex.prototype, 'rebuild');
+      const opRebuildSpy = jest.spyOn(OpIndex.prototype, 'rebuild');
+      const supRebuildSpy = jest.spyOn(SupersessionIndex.prototype, 'rebuild');
       const next = await ctx.post('/write', {
         actor: actorUser,
         items: [item(unique('tags-next-c'), 'observation', { content: unique('tags-next') })],
       }, { ...aHeaders, 'idempotency-key': unique('tags-next-key') });
       expect(next.status).toBe(200);
       expect(rebuildSpy.mock.calls.length).toBeGreaterThan(0);
+      // 仅 markerIndex 因 tag 事件 stale 重建；OpIndex/SupersessionIndex 保持增量 epoch 不重建。
+      expect(opRebuildSpy).not.toHaveBeenCalled();
+      expect(supRebuildSpy).not.toHaveBeenCalled();
       rebuildSpy.mockRestore();
+      opRebuildSpy.mockRestore();
+      supRebuildSpy.mockRestore();
 
       await ctx.server.close();
       await ctx.app.shutdown();
@@ -2069,6 +2076,105 @@ describe('AB 第四轮 P1/P2：单 batch 契约 / 413 零写 / 100 detail delete
     }
   });
 
+  it('relatedTo/supersedes 的 edge_created 不触发下一 keyed 请求重建（增量 epoch 正常推进）', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-edge-incremental-token';
+    const ctx = await startCapability();
+    try {
+      const target = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('edge-target-c'), 'fact', { subject: 'edge', predicate: 'rel', object: unique('edge-target') })],
+      }, { ...aHeaders, 'idempotency-key': unique('edge-target-key') });
+      const targetId = target.body.data.results[0].id;
+      const old = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('edge-old-c'), 'fact', { subject: 'project', predicate: 'tool', object: unique('edge-old') })],
+      }, { ...aHeaders, 'idempotency-key': unique('edge-old-key') });
+      const oldId = old.body.data.results[0].id;
+      const markerSpy = jest.spyOn(IdempotencyMarkerIndex.prototype, 'rebuild');
+      const opSpy = jest.spyOn(OpIndex.prototype, 'rebuild');
+      const supSpy = jest.spyOn(SupersessionIndex.prototype, 'rebuild');
+      const edgeWrite = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('edge-new-c'), 'fact', {
+          subject: 'project', predicate: 'tool', object: unique('edge-new'),
+        }, { relatedTo: [targetId], supersedes: [oldId] })],
+      }, { ...aHeaders, 'idempotency-key': unique('edge-new-key') });
+      expect(edgeWrite.status).toBe(200);
+      expect(edgeWrite.body.data).toMatchObject({ created: 1, failed: 0 });
+      const next = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('edge-next-c'), 'observation', { content: unique('edge-next') })],
+      }, { ...aHeaders, 'idempotency-key': unique('edge-next-key') });
+      expect(next.status).toBe(200);
+      expect(markerSpy.mock.calls.length).toBe(0);
+      expect(opSpy.mock.calls.length).toBe(0);
+      expect(supSpy.mock.calls.length).toBe(0);
+      markerSpy.mockRestore();
+      opSpy.mockRestore();
+      supSpy.mockRestore();
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('detail:delete 跨 namespace 部分 purge 清掉 primary snapshot：重启重放不永久 503，按 purge 语义落回并披露', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-detail-purge-fallback-token';
+    const ctx = await startCapability();
+    try {
+      const recA = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('dpf-rec-a'), 'observation', { content: unique('dpf-record-a') }, { domain: 'agent:alpha' })],
+      }, aHeaders);
+      const recB = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('dpf-rec-b'), 'observation', { content: unique('dpf-record-b') }, { domain: 'agent:beta' })],
+      }, aHeaders);
+      const detailA = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [detailItem(unique('dpf-det-a'), recA.body.data.results[0].id, unique('dpf-text-a'), { domain: 'agent:alpha' })],
+      }, aHeaders);
+      const detailB = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [detailItem(unique('dpf-det-b'), recB.body.data.results[0].id, unique('dpf-text-b'), { domain: 'agent:beta' })],
+      }, aHeaders);
+      const idA = detailA.body.data.results[0].id;
+      const idB = detailB.body.data.results[0].id;
+      const delKey = 'detail-partial-purge-delete-key';
+      const delBody = { actor: actorUser, op: 'delete', ids: [idA, idB] };
+      const deleted = await ctx.post('/detail', delBody, { ...aHeaders, 'idempotency-key': delKey });
+      expect(deleted.status).toBe(200);
+      expect(deleted.body.data.deleted).toEqual(expect.arrayContaining([idA, idB]));
+      // primary snapshot 在 idA 所在 namespace；purge 该 namespace 后仅 beta 保留 minimal marker。
+      const purged = await ctx.app.purgeNamespace('agent:alpha');
+      expect(purged.warning).toBe('namespace_purge_idempotency_lost');
+      expect(await ctx.app.graph.getNode(idA)).toBeNull();
+      expect((await ctx.app.graph.getNode(idB))?.deletedAt).toBeGreaterThan(0);
+
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replay = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': delKey });
+        expect(replay.status).toBe(200);
+        expect(replay.body.warnings.map((w) => (typeof w === 'string' ? w : w.code))).toContain('namespace_purge_idempotency_lost');
+        expect(replay.body.data.deleted).toEqual([]);
+        expect(replay.body.data.notFound).toEqual(expect.arrayContaining([idA, idB]));
+        expect(replay.body.data.partial).toBe(true);
+        expect(await reopened.app.graph.getNode(idA)).toBeNull();
+        expect((await reopened.app.graph.getNode(idB))?.deletedAt).toBeGreaterThan(0);
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
   it('archive 全 forbidden/notFound（partial=true 无 marker）：L2 replay_meta 快照重放不漂移', async () => {
     process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-archive-partial-replay-token';
     const ctx = await startCapability();
@@ -2096,6 +2202,237 @@ describe('AB 第四轮 P1/P2：单 batch 契约 / 413 零写 / 100 detail delete
         expect(replay.status).toBe(200);
         expect(replay.body.data).toMatchObject({
           archived: [], unarchived: [], notFound: [missingId], forbidden: [otherId], partial: true, replayed: true,
+        });
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+});
+
+describe('AB 第五轮高参补充：canonical pending 指纹 / delete 重放 / detail:delete 部分缓存', () => {
+  const aHeaders = { 'x-mebular-idempotency-scope': '2' };
+  const entityItem = (clientItemId, domain, name, extra = {}) => ({
+    clientItemId,
+    domain,
+    kind: 'entity',
+    content: { entityType: 'organization', name, ...(extra.content ?? {}) },
+    provenance: { source: 'runtime', extractor: 'heuristic' },
+    ...(extra.item ?? {}),
+  });
+  const factItem = (clientItemId, domain, object, extra = {}) => ({
+    clientItemId,
+    domain,
+    kind: 'fact',
+    content: { subject: 'project', predicate: 'tool', object },
+    provenance: { source: 'runtime', extractor: 'heuristic' },
+    ...extra,
+  });
+
+  it('gate=1 pending canonical：entityType 冲突 failed / 跨 key 并集 ambiguous / snapshot+pending 混合 ambiguous', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-canonical-pending-token';
+    const savedFlag = process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION;
+    process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION = '1';
+    const ctx = await startCapability();
+    try {
+      // a) 同请求两个同名 entity 不同 entityType -> 第二项 entity_type_conflict
+      const conflictName = unique('acme-conf');
+      const conflict = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          entityItem(unique('conf-1'), 'default', conflictName),
+          { ...entityItem(unique('conf-2'), 'default', conflictName), content: { entityType: 'project', name: conflictName } },
+        ],
+      }, aHeaders);
+      expect(conflict.status).toBe(200);
+      expect(conflict.body.data).toMatchObject({ created: 1, duplicates: 0, failed: 1, partial: true });
+      expect(conflict.body.data.results[0]).toMatchObject({ status: 'created' });
+      expect(conflict.body.data.results[1]).toMatchObject({
+        status: 'failed', code: 'entity_type_conflict', retryable: false, domain: 'default',
+      });
+
+      // b) Pending Alpha + Pending Beta + 第三项同时命中两 pending key -> entity_ambiguous
+      const alphaName = unique('pending-alpha');
+      const betaName = unique('pending-beta');
+      const ambiguous = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          entityItem(unique('amb-1'), 'default', alphaName),
+          entityItem(unique('amb-2'), 'default', betaName),
+          entityItem(unique('amb-3'), 'default', alphaName, { content: { properties: { aliases: [betaName] } } }),
+        ],
+      }, aHeaders);
+      expect(ambiguous.status).toBe(200);
+      expect(ambiguous.body.data).toMatchObject({ created: 2, duplicates: 0, failed: 1, partial: true });
+      expect(ambiguous.body.data.results[0]).toMatchObject({ status: 'created' });
+      expect(ambiguous.body.data.results[1]).toMatchObject({ status: 'created' });
+      expect(ambiguous.body.data.results[2]).toMatchObject({
+        status: 'failed', code: 'entity_ambiguous', retryable: false, domain: 'default',
+      });
+
+      // c) resolver 命中 existing survivor + pending source 混合 -> entity_ambiguous（不能误报 duplicate）
+      const survivorName = unique('mixed-survivor');
+      const existing = await ctx.post('/write', {
+        actor: actorUser,
+        items: [entityItem(unique('mix-existing-c'), 'default', survivorName)],
+      }, aHeaders);
+      expect(existing.status).toBe(200);
+      const pendingMateName = unique('pending-mate');
+      const mixed = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          entityItem(unique('mix-pending-c'), 'default', pendingMateName),
+          entityItem(unique('mix-third-c'), 'default', survivorName, {
+            content: { properties: { aliases: [pendingMateName] } },
+          }),
+        ],
+      }, aHeaders);
+      expect(mixed.status).toBe(200);
+      expect(mixed.body.data).toMatchObject({ created: 1, duplicates: 0, failed: 1, partial: true });
+      expect(mixed.body.data.results[0]).toMatchObject({ status: 'created' });
+      expect(mixed.body.data.results[1]).toMatchObject({
+        status: 'failed', code: 'entity_ambiguous', retryable: false, domain: 'default',
+      });
+    } finally {
+      if (savedFlag === undefined) delete process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION;
+      else process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION = savedFlag;
+    }
+  });
+
+  it('delete 含 forbidden/notFound/detailsDeleted：L2 保留与 L2 丢失两路径重放响应与首次一致', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-delete-replay-fields-token';
+    const ctx = await startCapability();
+    try {
+      const own = await ctx.post('/write', {
+        actor: actorAgent,
+        items: [factItem(unique('del-replay-own-c'), 'agent:opencode', unique('del-replay-own'))],
+      }, aHeaders);
+      expect(own.status).toBe(200);
+      const ownId = own.body.data.results[0].id;
+      const other = await ctx.post('/write', {
+        actor: actorUser,
+        items: [factItem(unique('del-replay-other-c'), 'agent:hermes', unique('del-replay-other'))],
+      }, aHeaders);
+      expect(other.status).toBe(200);
+      const otherId = other.body.data.results[0].id;
+      const detail = await ctx.post('/detail', {
+        actor: actorAgent,
+        op: 'write',
+        items: [{
+          clientItemId: unique('del-replay-detail-c'),
+          domain: 'agent:opencode',
+          detailKind: 'raw_chunk',
+          role: 'user',
+          text: unique('del-replay-detail'),
+          recordIds: [ownId],
+          provenance: { source: 'runtime', extractor: 'host' },
+        }],
+      }, aHeaders);
+      expect(detail.status).toBe(200);
+      const detailId = detail.body.data.results[0].id;
+      const missingId = unique('del-replay-missing');
+      const key = 'delete-replay-fields-key';
+      const body = { actor: actorAgent, ids: [ownId, otherId, missingId] };
+      const first = await ctx.post('/delete', body, { ...aHeaders, 'idempotency-key': key });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({
+        deleted: [ownId],
+        detailsDeleted: [detailId],
+        notFound: [missingId],
+        forbidden: [otherId],
+        internal: [],
+        partial: true,
+        replayed: false,
+      });
+
+      // 重启 #1：L2 保留命中 replay_meta 快照
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopenedL2 = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replay = await reopenedL2.post('/delete', body, { ...aHeaders, 'idempotency-key': key });
+        expect(replay.status).toBe(200);
+        expect(replay.body.data).toEqual({ ...first.body.data, replayed: true });
+      } finally {
+        await reopenedL2.server.close().catch(() => undefined);
+        await reopenedL2.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+      // 重启 #2：删除 L2，走 op record buildMinimalReplay 也必须保留分类/detailsDeleted
+      const sqlitePath = join(ctx.home, 'memory-runtime', 'capability-idempotency.sqlite');
+      for (const suffix of ['', '-wal', '-shm']) await rm(`${sqlitePath}${suffix}`, { force: true });
+      const reopenedOp = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replay = await reopenedOp.post('/delete', body, { ...aHeaders, 'idempotency-key': key });
+        expect(replay.status).toBe(200);
+        expect(replay.body.data).toEqual({ ...first.body.data, replayed: true });
+      } finally {
+        await reopenedOp.server.close().catch(() => undefined);
+        await reopenedOp.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('detail:delete 全 forbidden/notFound 无 marker partial：L2 replay_meta 快照重放不漂移、replayed=true', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-detail-forbidden-cache-token';
+    const ctx = await startCapability();
+    try {
+      const otherRec = await ctx.post('/write', {
+        actor: actorUser,
+        items: [entityItem(unique('dfp-rec-c'), 'agent:hermes', unique('dfp-rec'))],
+      }, aHeaders);
+      const otherDetail = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [{
+          clientItemId: unique('dfp-det-c'),
+          domain: 'agent:hermes',
+          detailKind: 'raw_chunk',
+          role: 'user',
+          text: unique('dfp-text'),
+          recordIds: [otherRec.body.data.results[0].id],
+          provenance: { source: 'runtime', extractor: 'host' },
+        }],
+      }, aHeaders);
+      const otherDetailId = otherDetail.body.data.results[0].id;
+      const missingId = unique('dfp-missing');
+      const key = 'detail-forbidden-no-marker-key';
+      const body = { actor: actorAgent, op: 'delete', ids: [otherDetailId, missingId] };
+      const first = await ctx.post('/detail', body, { ...aHeaders, 'idempotency-key': key });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({
+        deleted: [],
+        notFound: [missingId],
+        forbidden: [otherDetailId],
+        partial: true,
+        replayed: false,
+      });
+      // 无墓碑 marker（candidates 为空）
+      expect((await ctx.app.graph.getNode(otherDetailId))?.metadata?.idempotency ?? null).toBeNull();
+
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const epochAfter = await reopened.app.storage.getCommittedWriteEpoch();
+        const replay = await reopened.post('/detail', body, { ...aHeaders, 'idempotency-key': key });
+        expect(replay.status).toBe(200);
+        expect(replay.body.data).toEqual({
+          deleted: [],
+          notFound: [missingId],
+          forbidden: [otherDetailId],
+          partial: true,
+          replayed: true,
         });
         expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
       } finally {

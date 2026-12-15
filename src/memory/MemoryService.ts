@@ -35,6 +35,7 @@ import {
   detailBytes,
   detailContent,
   detailContentHash,
+  detailExpiresAt,
   detailInternalObject,
   detailListView,
   detailMatchesFilters,
@@ -703,7 +704,20 @@ export class MemoryService {
     if ((!Array.isArray(records) || records.length === 0) && extraSupersedes.length === 0) return [];
     records = Array.isArray(records) ? records : [];
     return this.withPermit(options?.permit, async (permit) => {
-      const namespaces = [...new Set(records.map((record) => normalizeNamespace(record.namespace)))].sort();
+      const namespaceSet = new Set<string>(records.map((record) => normalizeNamespace(record.namespace)));
+      // P2：extraSupersedes-only 路径也必须按 LCK-4 → namespace 锁顺序覆盖 replacement/target 所在 namespace。
+      for (const group of extraSupersedes) {
+        if (typeof group.supersededBy === 'string' && group.supersededBy.length > 0) {
+          const replacement = await this.mebular.graph.getNode(group.supersededBy);
+          if (replacement?.namespace) namespaceSet.add(normalizeNamespace(replacement.namespace));
+        }
+        for (const id of Array.isArray(group.ids) ? group.ids : []) {
+          if (typeof id !== 'string' || id.length === 0) continue;
+          const target = await this.mebular.graph.getNode(id);
+          if (target?.namespace) namespaceSet.add(normalizeNamespace(target.namespace));
+        }
+      }
+      const namespaces = [...namespaceSet].sort();
       return this.withWriteLocks(namespaces, async () => {
         const now = Date.now();
         const author = this.mebular.deviceId;
@@ -996,8 +1010,9 @@ export class MemoryService {
           }
         }
         // AB：同一记录的 supersedes 旧 fact 生命周期更新 + supersedes 边并入同一 durable batch。
-        const supersedeUpdates: Array<{ base: Node }> = [];
-        const supersedeEdges: Array<{ base: Edge }> = [];
+        const supersedeProjectionEntries: Array<
+          { kind: 'node'; base: Node } | { kind: 'edge'; base: Edge }
+        > = [];
         // P2：同一 batch 内多个新记录不得共同 supersede 同一旧事实（否则双 supersedes 边/矛盾链）。
         const claimedSupersedes = new Map<string, string>();
         const applySupersedeTargets = async (
@@ -1081,7 +1096,7 @@ export class MemoryService {
                 data: { nodeId: id, newVersion: { ...updatedBase } },
                 namespace: updatedBase.namespace,
               });
-              supersedeUpdates.push({ base: updatedBase });
+              supersedeProjectionEntries.push({ kind: 'node', base: updatedBase });
             }
             const existingEdge = claimedSameReplacement
               ? [{}]
@@ -1112,7 +1127,7 @@ export class MemoryService {
                 data: { edge: { ...edge } },
                 namespace: edge.namespace,
               });
-              supersedeEdges.push({ base: edge });
+              supersedeProjectionEntries.push({ kind: 'edge', base: edge });
             }
             superseded.push(id);
           }
@@ -1177,24 +1192,30 @@ export class MemoryService {
                 vectorClock: { ...event.vectorClock },
               };
             });
-            const supersedeNodeOffset = edgeOffset + edgeDrafts.length;
-            projectedSupersedeNodes = supersedeUpdates.map((update, index) => {
-              const event = localEvents[supersedeNodeOffset + index]!;
-              return {
-                ...update.base,
-                clocks: { ...event.vectorClock },
-                vectorClock: { ...event.vectorClock },
-              };
-            });
-            const supersedeEdgeOffset = supersedeNodeOffset + supersedeUpdates.length;
-            projectedSupersedeEdges = supersedeEdges.map((supersedeEdge, index) => {
-              const event = localEvents[supersedeEdgeOffset + index]!;
-              return {
-                ...supersedeEdge.base,
-                clocks: { ...event.vectorClock },
-                vectorClock: { ...event.vectorClock },
-              };
-            });
+            // P1：supersede node_updated/edge_created 在 eventSpecs 中按 target 交错 push；
+            // 投影必须逐事件按实际 push 顺序取 localEvents[i].vectorClock，不能按分组偏移。
+            const supersedeOffset = edgeOffset + edgeDrafts.length;
+            projectedSupersedeNodes = [];
+            projectedSupersedeEdges = [];
+            for (let entryIndex = 0; entryIndex < supersedeProjectionEntries.length; entryIndex += 1) {
+              const entry = supersedeProjectionEntries[entryIndex]!;
+              const event = localEvents[supersedeOffset + entryIndex]!;
+              if (entry.kind === 'node') {
+                const base = entry.base as Node;
+                projectedSupersedeNodes.push({
+                  ...base,
+                  clocks: { ...event.vectorClock },
+                  vectorClock: { ...event.vectorClock },
+                });
+              } else {
+                const base = entry.base as Edge;
+                projectedSupersedeEdges.push({
+                  ...base,
+                  clocks: { ...event.vectorClock },
+                  vectorClock: { ...event.vectorClock },
+                });
+              }
+            }
             return {
               puts: [...projectedNodes, ...projectedSupersedeNodes],
               edgePuts: [...projectedEdges, ...projectedSupersedeEdges],
@@ -2733,6 +2754,20 @@ export class MemoryService {
       forbidden,
       partial: notFound.length > 0 || forbidden.length > 0,
     };
+  }
+
+  /** 可观测性：当前剩余过期详情数量与最老到期时间（供 detail-maintenance 状态/续跑决策）。 */
+  async detailRetentionBacklog(options: { now?: number } = {}): Promise<{ remaining: number; oldestExpiredAt: number | null }> {
+    const now = options.now ?? Date.now();
+    const expired = (await this.detailNodes()).filter((node) => !node.deletedAt && isDetailExpired(node, now));
+    let oldestExpiredAt: number | null = null;
+    for (const node of expired) {
+      const expiresAt = detailExpiresAt(node);
+      if (typeof expiresAt === 'number' && expiresAt > 0 && (oldestExpiredAt === null || expiresAt < oldestExpiredAt)) {
+        oldestExpiredAt = expiresAt;
+      }
+    }
+    return { remaining: expired.length, oldestExpiredAt };
   }
 
   /** 维护：按 retention 过期写墓碑（不做模型摘要，不做第二套存储）。 */

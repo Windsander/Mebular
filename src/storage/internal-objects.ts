@@ -182,6 +182,30 @@ export function validateInternalObjectDeleteData(
   if (union.size !== targetIds.size) fail('internal_object_op result 未覆盖全部 targets');
   if (result.count !== deletedIds.length) fail('internal_object_op result.count 不一致');
   if (result.partial !== false) fail('internal_object_op result.partial 必须为 false');
+  const optionalIdLists: Record<string, string[]> = {};
+  for (const field of ['forbiddenIds', 'internalIds']) {
+    if (result[field] === undefined) continue;
+    const list = result[field];
+    if (!Array.isArray(list) || !list.every((id) => nonEmptyString(id))) {
+      fail(`internal_object_op ${field} 非法`);
+    }
+    const typed = list as string[];
+    if (new Set(typed).size !== typed.length) fail(`internal_object_op ${field} 重复`);
+    for (const id of typed) {
+      if (!targetIds.has(id)) fail(`internal_object_op ${field} 不在 targets`);
+    }
+    optionalIdLists[field] = [...typed];
+  }
+  let detailsDeleted: string[] | undefined;
+  if (result.detailsDeleted !== undefined) {
+    const list = result.detailsDeleted;
+    if (!Array.isArray(list) || !list.every((id) => nonEmptyString(id))) {
+      fail('internal_object_op detailsDeleted 非法');
+    }
+    const typed = list as string[];
+    if (new Set(typed).size !== typed.length) fail('internal_object_op detailsDeleted 重复');
+    detailsDeleted = [...typed];
+  }
   const computedScopeHash = computeDeleteScopeHash(data.namespace as string, data.keyHash as string);
   if (data.scopeHash !== computedScopeHash) fail('internal_object_op delete scopeHash 重算不一致');
   const computedRequestHash = computeDeleteRequestHash(
@@ -207,6 +231,9 @@ export function validateInternalObjectDeleteData(
       count: result.count as number,
       notFoundIds: [...(notFoundIds as string[])],
       partial: false,
+      ...(optionalIdLists.forbiddenIds ? { forbiddenIds: optionalIdLists.forbiddenIds } : {}),
+      ...(optionalIdLists.internalIds ? { internalIds: optionalIdLists.internalIds } : {}),
+      ...(detailsDeleted ? { detailsDeleted } : {}),
     },
   };
 }
@@ -304,6 +331,9 @@ export function internalOpResultOf(data: InternalObjectOpData): InternalOpResult
       count: data.result.count,
       notFoundIds: [...data.result.notFoundIds],
       partial: false,
+      ...(Array.isArray(data.result.forbiddenIds) ? { forbiddenIds: [...data.result.forbiddenIds] } : {}),
+      ...(Array.isArray(data.result.internalIds) ? { internalIds: [...data.result.internalIds] } : {}),
+      ...(Array.isArray(data.result.detailsDeleted) ? { detailsDeleted: [...data.result.detailsDeleted] } : {}),
     };
   }
   return {

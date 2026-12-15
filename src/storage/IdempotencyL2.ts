@@ -5,7 +5,7 @@
 // 可丢、非权威、不同步；丢失后由 graph marker / internal_object_op / event log 恢复。
 
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { acquireSafeLock, getProcessStartTime, SafeLockError } from './safe-lock.js';
 import { canonicalJson } from './canonical.js';
@@ -308,11 +308,14 @@ export class IdempotencyL2Store {
             await this.renameFile(`${this.filePath}-wal`, `${quarantine}-wal`).catch(() => undefined);
             await this.renameFile(`${this.filePath}-shm`, `${quarantine}-shm`).catch(() => undefined);
             this.warnings.add('idempotency_l2_reset');
-          } catch {
-            // 隔离失败：尝试重建（不删除原文件）；若仍失败抛错降级 L1
-            await rm(`${this.filePath}-wal`, { force: true }).catch(() => undefined);
-            await rm(`${this.filePath}-shm`, { force: true }).catch(() => undefined);
-            this.warnings.add('idempotency_l2_reset');
+          } catch (renameError) {
+            // P2：corrupt 隔离失败不得删除 live WAL/SHM 后 reopen 原 corrupt 文件；
+            // fail-closed 抛错，ensureIdempotencyStore 捕获后降级 L1-only。
+            throw new StorageError(
+              `L2 损坏隔离失败，保留原库并 fail-closed：${String((renameError as Error)?.message ?? renameError)}`,
+              'idempotency_l2_reset_failed',
+              renameError as Error,
+            );
           }
           existingStat = null;
         }

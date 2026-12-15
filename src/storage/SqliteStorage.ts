@@ -44,6 +44,7 @@ import {
   acquireSafeLock,
   SafeLockError,
   safeLockIdentityLive,
+  safeLockPidAlive,
   safeLockProcessStartTimeOf,
   type SafeLockHandle,
 } from './safe-lock.js';
@@ -924,7 +925,8 @@ export class SqliteStorage extends MemoryStorage {
   }
 
   private async writeBootState(helperPid: number, bootTokenHash: string, helperPath: string): Promise<void> {
-    const startTime = this.processStartTimeOf(helperPid);
+    // force 新鲜采样：避免新 helper 复用 PID 时写入 500ms 缓存里的旧进程 StartTime。
+    const startTime = this.processStartTimeOf(helperPid, true);
     if (typeof startTime !== 'number' || !Number.isFinite(startTime)) {
       throw new StorageError('无法读取 boot helper processStartTime', ErrorCodes.STORAGE_INIT_FAILED);
     }
@@ -1011,10 +1013,10 @@ export class SqliteStorage extends MemoryStorage {
     }
   }
 
-  private processCommandLine(pid: number, _withEnv: boolean): string | null {
+  private processCommandLine(pid: number, _withEnv: boolean, force = false): string | null {
     if (process.platform === 'win32') {
       // Windows 无 POSIX ps/env 视图：身份校验走 Win32_Process CommandLine，token hash 通过助手 argv 传递。
-      return this.sampleWindowsProcessInfo(pid)?.commandLine ?? null;
+      return this.sampleWindowsProcessInfo(pid, force)?.commandLine ?? null;
     }
     try {
       // -ww 关闭 ps 列宽截断：长 helper 路径/长 env 不被截断导致身份校验误判。
@@ -1031,13 +1033,15 @@ export class SqliteStorage extends MemoryStorage {
     }
   }
 
-  private processStartTimeOf(pid: number): number | null {
+  private processStartTimeOf(pid: number, force = false): number | null {
     if (process.platform !== 'win32') return safeLockProcessStartTimeOf(pid);
-    return this.sampleWindowsProcessInfo(pid)?.startTime ?? null;
+    return this.sampleWindowsProcessInfo(pid, force)?.startTime ?? null;
   }
 
-  private bootIdentityLive(pid: number, startTime: number): boolean {
-    return safeLockIdentityLive(pid, startTime, { startTimeOf: (candidate) => this.processStartTimeOf(candidate) });
+  private bootIdentityLive(pid: number, startTime: number, force = false): boolean {
+    return safeLockIdentityLive(pid, startTime, {
+      startTimeOf: (candidate) => this.processStartTimeOf(candidate, force),
+    });
   }
 
   private extractBootTokenHash(text: string): string | null {
@@ -1086,6 +1090,7 @@ export class SqliteStorage extends MemoryStorage {
 
   private async validateBootHelperState(
     raw: Record<string, unknown>,
+    force = false,
   ): Promise<{ kind: 'valid'; pid: number; startTime: number } | { kind: 'mismatch' } | { kind: 'corrupt' }> {
     if (!this.bootStateShapeValid(raw)) return { kind: 'corrupt' };
     const pid = raw.pid as number;
@@ -1097,10 +1102,10 @@ export class SqliteStorage extends MemoryStorage {
       || raw.homeHash !== hashes.homeHash
       || raw.dataDirHash !== hashes.dataDirHash) return { kind: 'mismatch' };
     // OS 进程表身份：pid+startTime 必须活着一致，命令行必须包含 helper/exec/args，env token hash 一致。
-    if (!this.bootIdentityLive(pid, startTime)) return { kind: 'mismatch' };
-    const cmd = this.processCommandLine(pid, false);
+    if (!this.bootIdentityLive(pid, startTime, force)) return { kind: 'mismatch' };
+    const cmd = this.processCommandLine(pid, false, force);
     if (!cmd) {
-      if (!this.bootIdentityLive(pid, startTime)) return { kind: 'mismatch' };
+      if (!this.bootIdentityLive(pid, startTime, force)) return { kind: 'mismatch' };
       throw new StorageError(
         'OS 进程表 provider 不可用：无法读取旧 boot helper 命令行，保留 boot state 并 fail-closed',
         'worker_identity_provider_unavailable',
@@ -1116,9 +1121,11 @@ export class SqliteStorage extends MemoryStorage {
       && !normalizedCmd.split(' ')[0]?.endsWith('/node')
       && normalizedCmd.split(' ')[0] !== 'node') return { kind: 'mismatch' };
     if (expectedArgs.length === 0) return { kind: 'mismatch' };
-    const envText = this.processCommandLine(pid, true);
+    const envText = process.platform === 'win32'
+      ? cmd
+      : this.processCommandLine(pid, true, force);
     if (!envText) {
-      if (!this.bootIdentityLive(pid, startTime)) return { kind: 'mismatch' };
+      if (!this.bootIdentityLive(pid, startTime, force)) return { kind: 'mismatch' };
       throw new StorageError(
         'OS 进程表 provider 不可用：无法读取旧 boot helper 环境，保留 boot state 并 fail-closed',
         'worker_identity_provider_unavailable',
@@ -1163,41 +1170,43 @@ export class SqliteStorage extends MemoryStorage {
         'storage_boot_helper_unavailable',
       );
     }
-    const pid = parsed.pid as number;
-    const startTime = parsed.processStartTime as number;
-    if (this.bootIdentityLive(pid, startTime)) {
-      const validated = await this.validateBootHelperState(parsed);
-      if (validated.kind === 'corrupt') {
-        throw new StorageError(
-          'boot helper state 校验失败（字段损坏），保留 state 并 fail-closed',
-          'storage_boot_helper_unavailable',
+    // force=true：发 SIGTERM 前必须绕过 500ms Windows 采样缓存重新读取 PID StartTime/CommandLine，
+    // 防止缓存中旧 helper 的身份掩盖 PID 复用或对复用后的新进程发信号。
+    const validated = await this.validateBootHelperState(parsed, true);
+    if (validated.kind === 'corrupt') {
+      throw new StorageError(
+        'boot helper state 校验失败（字段损坏），保留 state 并 fail-closed',
+        'storage_boot_helper_unavailable',
+      );
+    }
+    if (validated.kind === 'valid') {
+      try { process.kill(validated.pid, 'SIGTERM'); } catch { /* ignore */ }
+      // 轮询用 OS pid 存活探测（无 PowerShell spawn）；决策点强制新鲜 StartTime 采样，
+      // 避免 500ms 缓存掩盖 PID 复用或把 SIGKILL 发给复用后的新进程。
+      const waitPidGone = async (attempts: number): Promise<boolean> => {
+        for (let i = 0; i < attempts; i += 1) {
+          await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+          if (!safeLockPidAlive(validated.pid)) return true;
+        }
+        return false;
+      };
+      let gone = await waitPidGone(20);
+      if (!gone && !this.bootIdentityLive(validated.pid, validated.startTime, true)) gone = true;
+      if (!gone) {
+        try { process.kill(validated.pid, 'SIGKILL'); } catch { /* ignore */ }
+        gone = await waitPidGone(40);
+        if (!gone && !this.bootIdentityLive(validated.pid, validated.startTime, true)) gone = true;
+      }
+      if (!gone) {
+        throw new DurableBatchError(
+          'idempotency_authority_unavailable',
+          '旧 boot helper 未能确认退出，保留 boot state 并 fail-closed',
+          { pid: validated.pid },
+          true,
         );
       }
-      if (validated.kind === 'valid') {
-        try { process.kill(validated.pid, 'SIGTERM'); } catch { /* ignore */ }
-        let gone = false;
-        for (let i = 0; i < 20; i += 1) {
-          await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
-          if (!this.bootIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
-        }
-        if (!gone) {
-          try { process.kill(validated.pid, 'SIGKILL'); } catch { /* ignore */ }
-          for (let i = 0; i < 40; i += 1) {
-            await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
-            if (!this.bootIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
-          }
-        }
-        if (!gone) {
-          throw new DurableBatchError(
-            'idempotency_authority_unavailable',
-            '旧 boot helper 未能确认退出，保留 boot state 并 fail-closed',
-            { pid: validated.pid },
-            true,
-          );
-        }
-      }
-      // 明确身份不匹配：绝不杀未知/不匹配进程，仅清理旧 state；provider 不可用已由 validate 抛错保留 state。
     }
+    // 明确身份不匹配：绝不杀未知/不匹配进程，仅清理旧 state；provider 不可用已由 validate 抛错保留 state。
     await this.clearBootState();
   }
 

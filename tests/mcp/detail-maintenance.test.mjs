@@ -302,6 +302,54 @@ describe('createDetailMaintenance', () => {
     expect(maintenance.status().lastError).toBeNull();
   });
 
+  it('detailRetentionBacklog 可观测 + 同 tick 连续分片直到清空，并允许同日 force 续跑', async () => {
+    const now = Date.UTC(2026, 0, 11, 8, 0, 0);
+    const renewProgress = jest.fn();
+    const slices = [['d1'], ['d2'], []];
+    const backlogs = [
+      { remaining: 2, oldestExpiredAt: 1000 },
+      { remaining: 1, oldestExpiredAt: 1000 },
+      { remaining: 0, oldestExpiredAt: null },
+    ];
+    let sliceIndex = 0;
+    let backlogIndex = 0;
+    const prune = jest.fn(async (options) => {
+      options.onBatchCommitted();
+      const slice = slices[Math.min(sliceIndex, slices.length - 1)];
+      sliceIndex += 1;
+      return slice;
+    });
+    const backlog = jest.fn(async () => backlogs[Math.min(backlogIndex++, backlogs.length - 1)]);
+    const maintenance = createDetailMaintenance({
+      getService: () => ({
+        pruneExpiredDetails: prune,
+        detailRetentionBacklog: backlog,
+        getStorageCoordinator: () => ({
+          withWriteLock: async (fn, options) => {
+            expect(options).toMatchObject({ mode: 'progress' });
+            return fn({ permit: { test: 'continuous-tick-permit' }, renewProgress });
+          },
+        }),
+      }),
+      now: () => now,
+      setIntervalFn: jest.fn(),
+      clearIntervalFn: jest.fn(),
+      logger: { error: jest.fn() },
+    });
+    maintenance.start();
+    await maintenance.idle();
+    expect(prune).toHaveBeenCalledTimes(3);
+    expect(renewProgress.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(maintenance.status()).toMatchObject({
+      lastSuccessDay: '2026-1-11',
+      lastResult: { pruned: 2, remainingExpired: 0, oldestExpiredAt: null },
+      lastError: null,
+    });
+    // 同日显式 force 仍可续跑（不被 lastSuccessDay 跳过）。
+    await maintenance.runOnce({ reason: 'forced', force: true });
+    expect(prune).toHaveBeenCalledTimes(4);
+  });
+
   it('coordinator 缺失显式 capability_unavailable 503，不无 permit 调用 pruneExpiredDetails', async () => {
     const prune = jest.fn(async () => []);
     const maintenance = createDetailMaintenance({

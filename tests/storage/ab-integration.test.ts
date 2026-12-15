@@ -790,6 +790,8 @@ describe('AB 第三轮 P1/P2：prune bounded 分片 / L2 超限恢复 / boot cor
       const expiring = (await app.graph.listNodes({ type: 'detail_record' }))
         .filter((node) => !node.deletedAt && node.namespace === 'agent:prune');
       expect(expiring.length).toBe(130);
+      const backlogBefore = await service.detailRetentionBacklog({ now: Date.now() });
+      expect(backlogBefore).toEqual({ remaining: 130, oldestExpiredAt: expiredAt });
       const commitsBefore = jest.spyOn(app.storage, 'commitDurableBatch');
       const epochBefore = await app.storage.getCommittedWriteEpoch();
       // prune 是内部维护：每次调用只处理一个有界分片（≤100 条、≤1MiB）单 commit；
@@ -816,6 +818,8 @@ describe('AB 第三轮 P1/P2：prune bounded 分片 / L2 超限恢复 / boot cor
       const pruneCommits = commitsBefore.mock.calls.length;
       expect(onBatchCommitted).toHaveBeenCalledTimes(pruneCommits);
       expect(await app.storage.getCommittedWriteEpoch()).toBe(epochBefore + pruneCommits);
+      const backlogAfter = await service.detailRetentionBacklog({ now: Date.now() });
+      expect(backlogAfter).toEqual({ remaining: 0, oldestExpiredAt: null });
       const allPruned = (await app.graph.listNodes({ type: 'detail_record' }))
         .filter((node) => node.namespace === 'agent:prune');
       expect(allPruned).toHaveLength(130);
@@ -1004,6 +1008,128 @@ describe('AB 第四轮 P0/P1：单批 413 零写与客户端分批删除协议',
       }
       expect(events.filter((event) => event.type === 'node_deleted' && event.data?.nodeId === recordId)).toHaveLength(1);
       spy.mockRestore();
+    } finally {
+      await app.shutdown().catch(() => undefined);
+    }
+  });
+});
+
+describe('AB 第五轮 P1/P2：supersedes 投影 vectorClock 对齐 / extraSupersedes namespace 锁', () => {
+  it('单 draft 多 target / 两 drafts / extraSupersedes 多 target：每个投影 node/edge vectorClock 等于对应 event.vectorClock', async () => {
+    const { app, service } = await makeApp();
+    const coordinator = app.storage.getCoordinator();
+    const namespace = 'agent:clock';
+    try {
+      const oldIds: string[] = [];
+      await coordinator.withWriteLock(async (session) => {
+        const stored = await service.writeRecords(
+          Array.from({ length: 6 }, (_, index) => ({
+            kind: 'fact' as const,
+            content: { subject: 'clock', predicate: 'old', object: `old-${index}` },
+            namespace,
+          })),
+          { permit: session.permit },
+        );
+        oldIds.push(...stored.map((entry) => entry.id));
+      });
+      const assertNodeClock = async (id: string): Promise<void> => {
+        const node = await app.graph.getNode(id);
+        expect(node).not.toBeNull();
+        const events = await app.storage.listEvents();
+        const matching = events.filter((event) =>
+          event.type === 'node_updated'
+          && (event.data as { nodeId?: string } | undefined)?.nodeId === id);
+        expect(matching).toHaveLength(1);
+        expect(node!.vectorClock).toEqual(matching[0]!.vectorClock);
+        expect(node!.clocks).toEqual(matching[0]!.vectorClock);
+      };
+      const assertEdgeClock = async (sourceId: string, targetId: string): Promise<void> => {
+        const edges = await app.graph.listEdges({ source: sourceId, target: targetId, relation: 'supersedes' });
+        expect(edges).toHaveLength(1);
+        const edge = edges[0]!;
+        const events = await app.storage.listEvents();
+        const matching = events.filter((event) =>
+          event.type === 'edge_created'
+          && (event.data as { edge?: { id?: string } } | undefined)?.edge?.id === edge.id);
+        expect(matching).toHaveLength(1);
+        expect(edge.vectorClock).toEqual(matching[0]!.vectorClock);
+        expect(edge.clocks).toEqual(matching[0]!.vectorClock);
+      };
+
+      // 1) 单 draft supersedes 2 个 target（历史上第2个 node/第1条 edge 会错位）
+      let single: Awaited<ReturnType<typeof service.writeRecords>> = [];
+      await coordinator.withWriteLock(async (session) => {
+        single = await service.writeRecords([{
+          kind: 'fact',
+          content: { subject: 'clock', predicate: 'new', object: 'single-multi-target' },
+          namespace,
+          supersedes: [oldIds[0]!, oldIds[1]!],
+          supersedeOptions: { now: Date.now(), reason: 'supersede' },
+        }], { permit: session.permit });
+      });
+      const singleId = single[0]!.id;
+      await assertNodeClock(oldIds[0]!);
+      await assertNodeClock(oldIds[1]!);
+      await assertEdgeClock(singleId, oldIds[0]!);
+      await assertEdgeClock(singleId, oldIds[1]!);
+
+      // 2) 两 drafts 各自 supersede 不同 target
+      let multi: Awaited<ReturnType<typeof service.writeRecords>> = [];
+      await coordinator.withWriteLock(async (session) => {
+        multi = await service.writeRecords([
+          {
+            kind: 'fact',
+            content: { subject: 'clock', predicate: 'new', object: 'draft-a' },
+            namespace,
+            supersedes: [oldIds[2]!],
+            supersedeOptions: { now: Date.now(), reason: 'supersede' },
+          },
+          {
+            kind: 'fact',
+            content: { subject: 'clock', predicate: 'new', object: 'draft-b' },
+            namespace,
+            supersedes: [oldIds[3]!],
+            supersedeOptions: { now: Date.now(), reason: 'supersede' },
+          },
+        ], { permit: session.permit });
+      });
+      await assertNodeClock(oldIds[2]!);
+      await assertNodeClock(oldIds[3]!);
+      await assertEdgeClock(multi[0]!.id, oldIds[2]!);
+      await assertEdgeClock(multi[1]!.id, oldIds[3]!);
+
+      // 3) extraSupersedes-only 多 target：投影 clock 正确且 replacement/target namespace 进入 withWriteLocks
+      let replacementId = '';
+      await coordinator.withWriteLock(async (session) => {
+        const stored = await service.writeRecords([{
+          kind: 'fact',
+          content: { subject: 'clock', predicate: 'new', object: 'extra-replacement' },
+          namespace,
+        }], { permit: session.permit });
+        replacementId = stored[0]!.id;
+      });
+      const lockSpy = jest.spyOn(service as unknown as { acquireWriteLock: (ns: string) => Promise<() => void> }, 'acquireWriteLock');
+      try {
+        let extraResult: Awaited<ReturnType<typeof service.writeRecords>> = [];
+        await coordinator.withWriteLock(async (session) => {
+          extraResult = await service.writeRecords([], {
+            permit: session.permit,
+            extraSupersedes: [{
+              ids: [oldIds[4]!, oldIds[5]!],
+              supersededBy: replacementId,
+              supersedeOptions: { now: Date.now(), reason: 'supersede', actor: 'test' },
+            }],
+          });
+        });
+        expect(extraResult).toEqual([]);
+        expect(lockSpy).toHaveBeenCalledWith(namespace);
+      } finally {
+        lockSpy.mockRestore();
+      }
+      await assertNodeClock(oldIds[4]!);
+      await assertNodeClock(oldIds[5]!);
+      await assertEdgeClock(replacementId, oldIds[4]!);
+      await assertEdgeClock(replacementId, oldIds[5]!);
     } finally {
       await app.shutdown().catch(() => undefined);
     }

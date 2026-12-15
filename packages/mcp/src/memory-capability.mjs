@@ -2630,6 +2630,23 @@ export function createMemoryCapabilityHandler({
         snapshot.partial = data.partial === true;
         const encoded = JSON.stringify(snapshot);
         if (encoded.length <= 65536) replayMeta = encoded;
+      } else if (route === 'delete' || route === 'detail:delete') {
+        const arrays = route === 'delete'
+          ? ['deleted', 'notFound', 'forbidden', 'internal', 'detailsDeleted']
+          : ['deleted', 'notFound', 'forbidden'];
+        const snapshotData = {};
+        for (const field of arrays) {
+          const values = Array.isArray(data[field])
+            ? data[field].filter((value) => typeof value === 'string')
+            : [];
+          // detailsDeleted 在首次响应中仅非空时出现，快照保持同形避免重放多出空数组。
+          if (field === 'detailsDeleted' && values.length === 0) continue;
+          snapshotData[field] = values;
+        }
+        snapshotData.partial = data.partial === true;
+        if (route === 'delete' && typeof data.opId === 'string') snapshotData.opId = data.opId;
+        const encoded = JSON.stringify({ v: 1, route, data: snapshotData });
+        if (encoded.length <= 65536) replayMeta = encoded;
       }
       return {
         resultKind,
@@ -2906,14 +2923,27 @@ export function createMemoryCapabilityHandler({
         const deleted = Array.isArray(opResult?.deletedIds)
           ? [...opResult.deletedIds]
           : (id ? [id] : []);
-        const notFound = Array.isArray(opResult?.notFoundIds) ? [...opResult.notFoundIds] : [];
+        const forbidden = Array.isArray(opResult?.forbiddenIds)
+          ? opResult.forbiddenIds.filter((value) => typeof value === 'string')
+          : [];
+        const internal = Array.isArray(opResult?.internalIds)
+          ? opResult.internalIds.filter((value) => typeof value === 'string')
+          : [];
+        const detailsDeleted = Array.isArray(opResult?.detailsDeleted)
+          ? opResult.detailsDeleted.filter((value) => typeof value === 'string')
+          : [];
+        const excludedFromNotFound = new Set([...forbidden, ...internal]);
+        const notFound = Array.isArray(opResult?.notFoundIds)
+          ? opResult.notFoundIds.filter((value) => !excludedFromNotFound.has(value))
+          : [];
         return {
           deleted,
           ...(typeof opData?.opId === 'string' ? { opId: opData.opId } : {}),
+          ...(detailsDeleted.length > 0 ? { detailsDeleted } : {}),
           notFound,
-          forbidden: [],
-          internal: [],
-          partial: notFound.length > 0,
+          forbidden,
+          internal,
+          partial: notFound.length > 0 || forbidden.length > 0 || internal.length > 0,
           replayed: true,
         };
       }
@@ -3057,6 +3087,14 @@ export function createMemoryCapabilityHandler({
     function buildReplayFromReceipt(route, payload, receipt, extraMeta = null) {
       const parsedReplay = parseReplayMeta(receipt?.replay_meta);
       const hasMarkers = Array.isArray(extraMeta?.markers) && extraMeta.markers.length > 0;
+      if ((route === 'delete' || route === 'detail:delete')
+        && parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) {
+        return {
+          data: { ...jsonClone(parsedReplay.data), replayed: true },
+          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          degraded: false,
+        };
+      }
       if ((route === 'write' || route === 'detail:write') && !hasMarkers
         && parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) {
         const snapshot = jsonClone(parsedReplay.data);
@@ -3100,7 +3138,7 @@ export function createMemoryCapabilityHandler({
     }
 
     function shouldCacheResult(route, payload, result) {
-      if (result?.data?.partial === true && route !== 'archive' && route !== 'retire') return false;
+      if (result?.data?.partial === true && route !== 'archive' && route !== 'retire' && route !== 'delete' && route !== 'detail:delete') return false;
       if (typeof result?.data?.failed === 'number' && result.data.failed > 0) return false;
       if ((route === 'write' || route === 'detail:write') && Array.isArray(payload.items)) {
         const results = result?.data?.results;
@@ -3455,22 +3493,31 @@ export function createMemoryCapabilityHandler({
           return;
         }
         const slim = [];
+        let markerStale = false;
+        let staleAll = false;
         for (const event of events) {
+          const type = isObject(event) && typeof event.type === 'string' ? event.type : '';
+          // P2：edge 事件不影响 marker/op/supersession 索引，可安全忽略但本 commit 仍占一个 epoch batch。
+          if (type === 'edge_created' || type === 'edge_updated' || type === 'edge_deleted') continue;
+          // tag_added/tag_removed 推进 marker node 的 updatedAt（投影/tag 排序），仅 markerIndex 需重建。
+          if (type === 'tag_added' || type === 'tag_removed') {
+            markerStale = true;
+            continue;
+          }
           const reduced = slimIndexEvent(event);
           if (!reduced) {
-            // P2：任何无法被 slimIndexEvent 精确表达的 event（tag_added/tag_removed/edge/其他）
-            // 都可能推进 marker node 的最终 updatedAt/validTo；必须丢弃缓存并标 stale，等下个请求重建。
-            pendingIndexBatches = [];
-            pendingIndexEventCount = 0;
-            markIndexesStale();
-            return;
+            staleAll = true;
+            break;
           }
           slim.push(reduced);
         }
-        if (slim.length === 0) {
+        if (staleAll) {
+          pendingIndexBatches = [];
+          pendingIndexEventCount = 0;
           markIndexesStale();
           return;
         }
+        if (markerStale) markerIndex.builtStorageEpoch = -1;
         if (pendingIndexBatches.length >= PENDING_INDEX_MAX_BATCHES
           || pendingIndexEventCount + slim.length > PENDING_INDEX_MAX_EVENTS) {
           pendingIndexBatches = [];
@@ -3478,6 +3525,7 @@ export function createMemoryCapabilityHandler({
           markIndexesStale();
           return;
         }
+        // 即使 slim 为空（仅 edge 事件）也记录本次 commit 数，保证 op/sup 可安全推进 epoch。
         pendingIndexBatches.push(slim);
         pendingIndexEventCount += slim.length;
       });
@@ -3539,20 +3587,24 @@ export function createMemoryCapabilityHandler({
       }
     }
 
-    function applyIndexEvents(events) {
+    function applyIndexEvents(events, options = {}) {
+      const updateMarker = options.marker !== false;
+      const updateOps = options.op !== false;
       for (const event of events) {
         if (!event || typeof event !== 'object') continue;
-        if (event.type === 'node_created') {
-          const node = event.data?.node;
-          if (isObject(node)) markerIndex.noteNode(node);
-        } else if (event.type === 'node_updated') {
-          const node = event.data?.newVersion;
-          if (isObject(node)) markerIndex.noteNode(node);
-        } else if (event.type === 'node_deleted') {
-          const nodeId = event.data?.nodeId;
-          if (typeof nodeId === 'string') markerIndex.noteDeleted(nodeId);
+        if (updateMarker) {
+          if (event.type === 'node_created') {
+            const node = event.data?.node;
+            if (isObject(node)) markerIndex.noteNode(node);
+          } else if (event.type === 'node_updated') {
+            const node = event.data?.newVersion;
+            if (isObject(node)) markerIndex.noteNode(node);
+          } else if (event.type === 'node_deleted') {
+            const nodeId = event.data?.nodeId;
+            if (typeof nodeId === 'string') markerIndex.noteDeleted(nodeId);
+          }
         }
-        if (event.type === 'internal_object_op') {
+        if (updateOps && event.type === 'internal_object_op') {
           opIndex.noteEvent(event);
           supIndex.noteEvent(event);
         }
@@ -3566,15 +3618,21 @@ export function createMemoryCapabilityHandler({
       pendingIndexEventCount = 0;
       if (batches.length === 0) return;
       try {
-        if (markerIndex.builtStorageEpoch !== baselineEpoch
-          || opIndex.builtStorageEpoch !== baselineEpoch
-          || supIndex.builtStorageEpoch !== baselineEpoch) return;
+        // P2：按索引独立 epoch 推进；tag 事件只令 markerIndex stale，op/sup 仍可增量推进不重建。
+        const opOk = opIndex.builtStorageEpoch === baselineEpoch
+          && supIndex.builtStorageEpoch === baselineEpoch;
+        const markerOk = markerIndex.builtStorageEpoch === baselineEpoch;
+        if (!opOk && !markerOk) return;
         const epochAfter = await storage.getCommittedWriteEpoch();
         if (epochAfter !== baselineEpoch + batches.length) return;
-        for (const events of batches) applyIndexEvents(events);
-        markerIndex.noteBuiltEpoch(epochAfter);
-        opIndex.noteBuiltEpoch(epochAfter);
-        supIndex.noteBuiltEpoch(epochAfter);
+        for (const events of batches) {
+          applyIndexEvents(events, { marker: markerOk, op: opOk });
+        }
+        if (opOk) {
+          opIndex.noteBuiltEpoch(epochAfter);
+          supIndex.noteBuiltEpoch(epochAfter);
+        }
+        if (markerOk) markerIndex.noteBuiltEpoch(epochAfter);
       } catch {
         // 增量维护失败时保持旧 builtStorageEpoch，下一次请求按 durable fresh 重建/503。
       }
@@ -3585,6 +3643,26 @@ export function createMemoryCapabilityHandler({
       const markers = markerIndex.lookupAll(scopeHash);
       if (markers.length === 0) return { markers, complete: false, epoch };
       return { markers, complete: markerReplayComplete(route, payload, { markers }), epoch };
+    }
+
+    async function detailDeletePurgeAffected(storage, payload, markers) {
+      if (!storage || typeof storage.getNode !== 'function') return false;
+      const ids = Array.isArray(payload?.ids)
+        ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
+        : [];
+      if (ids.length === 0) return false;
+      const markerIds = new Set((Array.isArray(markers) ? markers : []).map((entry) => entry?.nodeId));
+      for (const id of ids) {
+        if (markerIds.has(id)) continue;
+        let node = null;
+        try {
+          node = await storage.getNode(id);
+        } catch {
+          return false;
+        }
+        if (!node) return true;
+      }
+      return false;
     }
 
     async function withIdempotency(route, payload, tokenId, execute) {
@@ -3677,6 +3755,7 @@ export function createMemoryCapabilityHandler({
         }
         // 3) L2
         let receiptMatched = false;
+        let purgeReplayFallback = false;
         if (l1State.l2) {
           let receipt;
           try {
@@ -3706,8 +3785,15 @@ export function createMemoryCapabilityHandler({
                   else canUseReceipt = false;
                 } else if (route === 'detail:delete') {
                   if (loaded.complete) receiptExtra = { markers: loaded.markers };
-                  else if (loaded.markers.length === 0) canUseReceipt = false;
-                  else throw new CapabilityError(503, 'idempotency_authority_unavailable', 'detail:delete marker 快照不完整，拒绝不完整重放', { route }, true);
+                  else if (loaded.markers.length === 0) {
+                    const parsedReplay = parseReplayMeta(receipt.replay_meta);
+                    if (parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) receiptExtra = {};
+                    else canUseReceipt = false;
+                  } else if (await detailDeletePurgeAffected(storage, payload, loaded.markers)) {
+                    // P2：primary snapshot 节点被 namespace purge 清掉时按 purge 语义落回 execute + warning，不永久 503。
+                    canUseReceipt = false;
+                    purgeReplayFallback = true;
+                  } else throw new CapabilityError(503, 'idempotency_authority_unavailable', 'detail:delete marker 快照不完整，拒绝不完整重放', { route }, true);
                 } else if (route === 'archive' || route === 'retire') {
                   if (loaded.complete) receiptExtra = { markers: loaded.markers };
                   else {
@@ -3771,13 +3857,17 @@ export function createMemoryCapabilityHandler({
             }
             const complete = markerReplayComplete(route, payload, { markers: markerEntries });
             if (!complete && route !== 'write' && route !== 'detail:write') {
-              throw new CapabilityError(
-                503,
-                'idempotency_authority_unavailable',
-                '幂等 marker 集不完整，拒绝不完整重放',
-                { route },
-                true,
-              );
+              if (route === 'detail:delete' && await detailDeletePurgeAffected(storage, payload, markerEntries)) {
+                purgeReplayFallback = true;
+              } else {
+                throw new CapabilityError(
+                  503,
+                  'idempotency_authority_unavailable',
+                  '幂等 marker 集不完整，拒绝不完整重放',
+                  { route },
+                  true,
+                );
+              }
             }
             if (complete) {
               const meta = {
@@ -3838,6 +3928,15 @@ export function createMemoryCapabilityHandler({
         }
         if (storage) await maintainIndexesAfterCommit(storage, baselineEpoch);
         const replayResult = jsonClone(result);
+        if (purgeReplayFallback) {
+          if (!Array.isArray(replayResult.warnings)) replayResult.warnings = [];
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'namespace_purge_idempotency_lost')) {
+            replayResult.warnings.push({
+              code: 'namespace_purge_idempotency_lost',
+              message: '命名空间 purge 后 detail:delete marker 快照不完整，已按当前 durable 状态重新执行并披露',
+            });
+          }
+        }
         if (receiptMatched && (route === 'write' || route === 'detail:write')
           && replayResult?.data?.failed === 0
           && Array.isArray(replayResult?.data?.results)
@@ -4242,7 +4341,7 @@ export function createMemoryCapabilityHandler({
     }
 
     /** exact miss 后才调用；返回唯一 survivor，none 返回 null，其余状态均 fail-closed。 */
-    async function canonicalEntityDuplicate(appValue, item, generation, canonicalIndex = null) {
+    async function canonicalEntityDuplicate(appValue, item, generation, canonicalIndex = null, options = {}) {
       assertRequestGeneration(generation, 'write.entity_resolution');
       const keys = canonicalEntityKeys(item.content);
       if (keys.length === 0) {
@@ -4313,7 +4412,7 @@ export function createMemoryCapabilityHandler({
         }, true);
       }
       const survivorContent = isObject(currentSurvivor.content) ? currentSurvivor.content : {};
-      if (survivorContent.entityType !== item.content.entityType) {
+      if (options?.deferEntityTypeConflict !== true && survivorContent.entityType !== item.content.entityType) {
         throw new CapabilityError(409, 'entity_type_conflict', '唯一实体的 entityType 与写入冲突', {
           index: item.index,
           domain: item.domain,
@@ -4430,14 +4529,15 @@ export function createMemoryCapabilityHandler({
         const hashHit = pendingExact.get(dedupeKey('hash', item.domain, item.contentHash));
         return hashHit !== undefined ? hashHit : null;
       };
-      const findPendingCanonical = (domain, item) => {
+      const findPendingCanonicalSources = (domain, item) => {
+        const sources = new Set();
         const byDomain = pendingCanonical.get(domain);
-        if (!byDomain) return null;
+        if (!byDomain) return sources;
         for (const key of canonicalEntityKeys(item.content)) {
-          const hit = byDomain.get(key);
-          if (hit !== undefined) return hit;
+          const hits = byDomain.get(key);
+          if (hits) for (const hit of hits) sources.add(hit);
         }
-        return null;
+        return sources;
       };
       const registerPendingCreate = (item, createIndex) => {
         if (item.clientItemId !== undefined) {
@@ -4451,7 +4551,12 @@ export function createMemoryCapabilityHandler({
             pendingCanonical.set(item.domain, byDomain);
           }
           for (const key of canonicalEntityKeys(item.content)) {
-            if (!byDomain.has(key)) byDomain.set(key, createIndex);
+            let hits = byDomain.get(key);
+            if (!hits) {
+              hits = new Set();
+              byDomain.set(key, hits);
+            }
+            hits.add(createIndex);
           }
         }
       };
@@ -4563,22 +4668,44 @@ export function createMemoryCapabilityHandler({
             planPendingDuplicate(item, pendingSource);
             continue;
           }
+          const pendingSources = findPendingCanonicalSources(domain, item);
+          let survivor = null;
           try {
-            const survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
-            if (survivor) {
-              rememberRequestDedupe(dedupe, item, survivor);
-              planExistingDuplicate(item, survivor);
-              continue;
-            }
+            survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex, {
+              deferEntityTypeConflict: true,
+            });
           } catch (error) {
             if (isLifecycleError(error)) throw error;
             setOutcome(item.index, failedFromError(item, error));
             continue;
           }
           assertRequestGeneration(generation, 'write.entity_resolution.create');
-          const canonicalSource = findPendingCanonical(domain, item);
-          if (canonicalSource !== null) {
-            planPendingDuplicate(item, canonicalSource);
+          // P1：pending source 集合与 resolver survivor 合并去重：
+          // >1 个不同 canonical 实体 -> entity_ambiguous；恰好 1 个 -> 校验 entityType 后 duplicate。
+          const candidateCount = pendingSources.size + (survivor ? 1 : 0);
+          if (candidateCount > 1) {
+            setOutcome(item.index, failedOutcomeFor(item, 'entity_ambiguous', false));
+            continue;
+          }
+          if (survivor) {
+            const survivorContent = isObject(survivor.content) ? survivor.content : {};
+            if (survivorContent.entityType !== item.content.entityType) {
+              setOutcome(item.index, failedOutcomeFor(item, 'entity_type_conflict', false));
+              continue;
+            }
+            rememberRequestDedupe(dedupe, item, survivor);
+            planExistingDuplicate(item, survivor);
+            continue;
+          }
+          if (pendingSources.size === 1) {
+            const sourceIndex = [...pendingSources][0];
+            const source = plannedCreates[sourceIndex];
+            const sourceContent = isObject(source?.item?.content) ? source.item.content : {};
+            if (sourceContent.entityType !== item.content.entityType) {
+              setOutcome(item.index, failedOutcomeFor(item, 'entity_type_conflict', false));
+              continue;
+            }
+            planPendingDuplicate(item, sourceIndex);
             continue;
           }
           planCreate(item, canonicalIndex);
@@ -5270,6 +5397,10 @@ export function createMemoryCapabilityHandler({
           detailsDeleted.push(detail.id);
         }
       }
+      // 重放元数据随 op record 持久化：forbidden/internal 分类与级联 detailsDeleted（仅 IDs）。
+      deleteData.result.forbiddenIds = [...classified.forbidden];
+      deleteData.result.internalIds = [...classified.internal];
+      if (detailsDeleted.length > 0) deleteData.result.detailsDeleted = [...detailsDeleted];
       let commitResult;
       try {
         commitResult = await storage.commitInternalObject({
@@ -5294,20 +5425,30 @@ export function createMemoryCapabilityHandler({
       const opResult = commitResult.result && typeof commitResult.result === 'object'
         ? commitResult.result : null;
       const finalDeleted = Array.isArray(opResult?.deletedIds) ? opResult.deletedIds : deletedIds;
+      const finalForbidden = commitResult.status === 'duplicate' && Array.isArray(opResult?.forbiddenIds)
+        ? opResult.forbiddenIds.filter((id) => typeof id === 'string')
+        : classified.forbidden;
+      const finalInternal = commitResult.status === 'duplicate' && Array.isArray(opResult?.internalIds)
+        ? opResult.internalIds.filter((id) => typeof id === 'string')
+        : classified.internal;
+      const storedDetailsDeleted = Array.isArray(opResult?.detailsDeleted)
+        ? opResult.detailsDeleted.filter((id) => typeof id === 'string') : [];
+      const finalDetailsDeleted = detailsDeleted.length > 0 ? detailsDeleted : storedDetailsDeleted;
+      const excludedFromNotFound = new Set([...finalForbidden, ...finalInternal]);
       const finalNotFound = commitResult.status === 'duplicate' && Array.isArray(opResult?.notFoundIds)
-        ? opResult.notFoundIds.filter((id) => classified.notFound.includes(id))
+        ? opResult.notFoundIds.filter((id) => !excludedFromNotFound.has(id))
         : classified.notFound;
       return {
         data: {
           deleted: finalDeleted,
           ...(commitResult.opId ? { opId: commitResult.opId } : {}),
-          ...(commitResult.status === 'committed' && detailsDeleted.length > 0 ? { detailsDeleted } : {}),
+          ...(finalDetailsDeleted.length > 0 ? { detailsDeleted: finalDetailsDeleted } : {}),
           notFound: finalNotFound,
-          forbidden: classified.forbidden,
-          internal: classified.internal,
-          partial: classified.notFound.length > 0
-            || classified.forbidden.length > 0
-            || classified.internal.length > 0,
+          forbidden: finalForbidden,
+          internal: finalInternal,
+          partial: finalNotFound.length > 0
+            || finalForbidden.length > 0
+            || finalInternal.length > 0,
           replayed: commitResult.status === 'duplicate',
         },
         warnings: [],

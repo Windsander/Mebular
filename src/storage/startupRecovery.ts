@@ -215,6 +215,10 @@ export async function scanStartupRepairPlan(
               ...data.result,
               deletedIds: data.result.deletedIds.filter((id) => activeIds.has(id)),
               notFoundIds: data.result.notFoundIds.filter((id) => activeIds.has(id)),
+              ...(Array.isArray(data.result.forbiddenIds)
+                ? { forbiddenIds: data.result.forbiddenIds.filter((id) => activeIds.has(id)) } : {}),
+              ...(Array.isArray(data.result.internalIds)
+                ? { internalIds: data.result.internalIds.filter((id) => activeIds.has(id)) } : {}),
             },
           });
         }

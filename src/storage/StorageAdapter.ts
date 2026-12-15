@@ -102,7 +102,15 @@ export interface InternalObjectDeleteData {
   targets: Array<{ id: string; namespace: string }>;
   targetCount: number;
   targetDigest: string;
-  result: { deletedIds: string[]; count: number; notFoundIds: string[]; partial: false };
+  result: {
+    deletedIds: string[];
+    count: number;
+    notFoundIds: string[];
+    partial: false;
+    forbiddenIds?: string[];
+    internalIds?: string[];
+    detailsDeleted?: string[];
+  };
 }
 
 export interface InternalObjectReintentData {
@@ -123,7 +131,15 @@ export interface InternalObjectReintentData {
 export type InternalObjectOpData = InternalObjectDeleteData | InternalObjectReintentData;
 
 export type InternalOpResult =
-  | { deletedIds: string[]; count: number; notFoundIds: string[]; partial: false }
+  | {
+      deletedIds: string[];
+      count: number;
+      notFoundIds: string[];
+      partial: false;
+      forbiddenIds?: string[];
+      internalIds?: string[];
+      detailsDeleted?: string[];
+    }
   | {
       from: { lineageRootId: string; leafId: string; requestId: string };
       to: { lineageRootId: string; id: string; requestId: string };

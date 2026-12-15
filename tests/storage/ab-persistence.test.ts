@@ -1238,6 +1238,23 @@ describe('AB 第四轮 P2：Windows boot helper provider/preflight/回收/e2e（
       expect(Number.isFinite(info.startTime)).toBe(true);
       expect(typeof info?.commandLine).toBe('string');
       expect(info.commandLine.length).toBeGreaterThan(0);
+      // 缓存命中后 force=true 必须绕过 500ms 缓存重新采样真实 StartTime/CommandLine。
+      (storage as any).processInfoCache.set(process.pid, {
+        commandLine: 'stale-cached-command', startTime: 1, sampledAt: Date.now(),
+      });
+      expect((storage as any).processCommandLine(process.pid, false)).toBe('stale-cached-command');
+      expect((storage as any).processCommandLine(process.pid, false, true)).not.toBe('stale-cached-command');
+      const freshInfo = (storage as any).sampleWindowsProcessInfo(process.pid, true);
+      expect(freshInfo.startTime).toBeGreaterThan(1);
+      expect(freshInfo.commandLine).not.toBe('stale-cached-command');
+      expect((storage as any).bootIdentityLive(process.pid, 1, true)).toBe(false);
+      const originalSample = (storage as any).sampleWindowsProcessInfo;
+      (storage as any).sampleWindowsProcessInfo = () => null;
+      try {
+        expect(() => (storage as any).assertProcessTableProvider()).toThrow(/worker_identity_provider_unavailable|OS 进程表 provider/);
+      } finally {
+        (storage as any).sampleWindowsProcessInfo = originalSample;
+      }
       const savedPath = process.env.PATH;
       try {
         process.env.PATH = '';
@@ -1247,6 +1264,43 @@ describe('AB 第四轮 P2：Windows boot helper provider/preflight/回收/e2e（
         else process.env.PATH = savedPath;
       }
     } finally {
+      await storage.close().catch(() => undefined);
+    }
+  });
+
+  itWindows('killStaleBootHelper 发 SIGTERM 前 force 绕过陈旧缓存：PID 复用/伪造 StartTime 不误杀', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'win-cache-race.sqlite');
+    const storage = await SqliteStorage.open(path);
+    let helper: ReturnType<typeof spawn> | null = null;
+    try {
+      const helperPath = (storage as any).resolveBootHelperPath() as string;
+      const tokenHash = 'd'.repeat(64);
+      helper = spawn(process.execPath, [helperPath, `--boot-token-hash=${tokenHash}`], {
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        env: { ...process.env, MEBULAR_BOOT_TOKEN_HASH: tokenHash },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(helper.exitCode).toBeNull();
+      await (storage as any).writeBootState(helper.pid!, tokenHash, helperPath);
+      const stateFile = `${path}.schema.boot-helper.json`;
+      // 构造 PID 复用/伪造场景：state 的 StartTime 篡改为 1，并故意在 500ms 缓存里放入看似匹配的样本。
+      const state = JSON.parse(await readFile(stateFile, 'utf8'));
+      state.processStartTime = 1;
+      await writeFile(stateFile, JSON.stringify(state), 'utf8');
+      const actual = (storage as any).sampleWindowsProcessInfo(helper.pid!, true);
+      (storage as any).processInfoCache.set(helper.pid!, {
+        commandLine: actual.commandLine,
+        startTime: 1,
+        sampledAt: Date.now(),
+      });
+      await (storage as any).killStaleBootHelper();
+      // force 新鲜采样识别 StartTime 不匹配：只清 state，绝不向 PID 发信号。
+      expect(helper.exitCode).toBeNull();
+      expect(helper.signalCode).toBeNull();
+      expect(existsSync(stateFile)).toBe(false);
+    } finally {
+      try { helper?.kill('SIGKILL'); } catch { /* ignore */ }
       await storage.close().catch(() => undefined);
     }
   });
@@ -1280,6 +1334,12 @@ describe('AB 第四轮 P2：Windows boot helper provider/preflight/回收/e2e（
       } finally {
         try { helper.kill('SIGKILL'); } catch { /* ignore */ }
       }
+      // 旧 helper 回收后再次 boot/migrate 成功，不残留双 helper/悬挂 state。
+      await storage.getCoordinator().withBootWriteLock(async (session) => {
+        await storage.migrateSchema(session.permit);
+      }, { mode: 'progress' });
+      expect(await SqliteStorage.inspect(path)).toMatchObject({ state: 'ready' });
+      expect(existsSync(`${path}.schema.boot-helper.json`)).toBe(false);
     } finally {
       await storage.close().catch(() => undefined);
     }
@@ -1396,5 +1456,32 @@ describe('AB 第四轮 P2：IdempotencyL2 超限隔离失败 fail-closed / ALTER
     } finally {
       await migrated.close();
     }
+  });
+});
+
+describe('AB 第五轮 P2：L2 corrupt 隔离 rename 失败 fail-closed', () => {
+  it('corrupt 库 rename 隔离失败：保留原 corrupt 文件与 live WAL/SHM，抛 idempotency_l2_reset_failed', async () => {
+    const home = await tempDir();
+    const filePath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+    await mkdir(join(home, 'memory-runtime'), { recursive: true });
+    await writeFile(filePath, 'definitely-not-a-sqlite-database');
+    const walSentinel = 'corrupt-live-wal-sentinel';
+    const shmSentinel = 'corrupt-live-shm-sentinel';
+    const baseSqlite = (process as unknown as { getBuiltinModule?: (id: string) => any }).getBuiltinModule?.('node:sqlite');
+    await expect(IdempotencyL2Store.open({
+      home,
+      filePath,
+      provider: () => ({ DatabaseSync: baseSqlite.DatabaseSync }),
+      now: () => 1000,
+      migrateLegacyJson: false,
+      renameFile: async () => {
+        await writeFile(`${filePath}-wal`, walSentinel);
+        await writeFile(`${filePath}-shm`, shmSentinel);
+        throw new Error('injected corrupt quarantine rename failure');
+      },
+    })).rejects.toMatchObject({ code: 'idempotency_l2_reset_failed' });
+    expect(await readFile(filePath, 'utf8')).toBe('definitely-not-a-sqlite-database');
+    expect(await readFile(`${filePath}-wal`, 'utf8')).toBe(walSentinel);
+    expect(await readFile(`${filePath}-shm`, 'utf8')).toBe(shmSentinel);
   });
 });

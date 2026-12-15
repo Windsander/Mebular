@@ -12,6 +12,8 @@ import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import type { Node, Event } from '../../src/types/index.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -67,8 +69,11 @@ describe('SQLite namespace 索引', () => {
 
   itIfSqlite('nodes/events 有 namespace 列与索引；缺失列的值回落 default', async () => {
     const storage = await SqliteStorage.open(file);
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putNode(makeNode('legacy'));
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putNode(makeNode('a', 'nsA'));
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putNode(makeNode('b', 'nsB'));
     const event: Event = {
       id: 'e1',
@@ -80,6 +85,7 @@ describe('SQLite namespace 索引', () => {
       signature: '',
       namespace: 'nsA',
     };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putEvent(event);
     await storage.close();
 
@@ -120,7 +126,9 @@ describe('SQLite namespace 索引', () => {
     const memory = new MemoryStorage();
     const nodes = [makeNode('legacy'), makeNode('a', 'nsA'), makeNode('b', 'nsB')];
     for (const node of nodes) {
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
       await sqlite.putNode(node);
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
       await memory.putNode(node);
     }
     for (const filter of ['nsA', 'nsB', 'default'] as const) {

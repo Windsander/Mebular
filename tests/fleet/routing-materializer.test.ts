@@ -34,7 +34,8 @@ import {
   type TaskState,
   type ToolContext,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const A = { device: 'device-A', agent: 'planner' };
 const B = { device: 'device-B', agent: 'worker' };
 const C = { device: 'device-C', agent: 'worker' };
@@ -494,6 +495,7 @@ describe('P3 task_status.plan why', () => {
       })[0]!;
       const signed = await signAgentCapabilityCard(b, draft);
       const nodeId = await appendCapabilityCard(live, signed);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await live.graph.updateNode(nodeId, { createdBy: B.device });
       const bPublicKey = b.identity.getDeviceKey(B.device)!.publicKey;
 

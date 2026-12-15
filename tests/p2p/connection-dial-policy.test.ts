@@ -13,7 +13,8 @@ import type { ConnectionProvider } from '../../src/p2p/transport/InMemoryTranspo
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { createTestIdentity, type TestIdentity } from './helpers.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 /** 脚本化 provider：按地址决定成功/失败，并记录拨号序列（确定性、无网络）。 */
 function scriptedProvider(peerId: PeerId, plan: { fail: Set<string>; dials: string[] }): ConnectionProvider {
   return {

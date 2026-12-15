@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const agent = { type: 'agent', agentId: 'opencode' };
 const hermes = { type: 'agent', agentId: 'hermes' };
 const user = { type: 'user', userId: 'u_test' };

@@ -3,7 +3,8 @@
 import { describe, it, expect } from '@jest/globals';
 import type { Node } from '../../src/types/index.js';
 import { analyzeQuery, scoreLexicalCandidates } from '../../src/memory/lexical.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 function node(
   id: string,
   content: Record<string, unknown>,

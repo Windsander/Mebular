@@ -15,7 +15,8 @@ import {
 import { EventLog } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { verifyIssuedByUser } from '../../src/sync/trust.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 async function setupChain(): Promise<{
   im: IdentityManager;
   masterPub: Uint8Array;
@@ -93,6 +94,7 @@ describe('T2 委派证书链', () => {
     const log = new EventLog(storage, 'device-B', {
       signer: { deviceId: 'device-B', privateKey: bKey.privateKey, certificate: b, certificateChain: [b, a] },
     });
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     const evt = await log.append({ type: 'node_created', data: { nodeId: 'n1' } });
     expect(evt.authorCertificate?.deviceId).toBe('device-B');
     expect(evt.authorCertificateChain?.length).toBe(2);
@@ -104,6 +106,7 @@ describe('T2 委派证书链', () => {
     const logA = new EventLog(new MemoryStorage(), 'device-A', {
       signer: { deviceId: 'device-A', privateKey: aKey.privateKey, certificate: a, certificateChain: [a] },
     });
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     const evtA = await logA.append({ type: 'node_created', data: { nodeId: 'n2' } });
     expect(evtA.authorCertificateChain).toBeUndefined();
     expect(await verifyIssuedByUser(evtA, masterPub)).toBe(true);

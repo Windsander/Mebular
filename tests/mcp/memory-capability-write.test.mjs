@@ -11,6 +11,9 @@ import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { TOOL_NAMES, TOOL_SPECS } from '../../packages/mcp/src/tools.mjs';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 let home;
 let cloudRoot;
@@ -111,6 +114,7 @@ beforeAll(async () => {
     host: '127.0.0.1',
     port: 0,
     auth: 'none',
+    manageMemoryRuntime: false,
   });
   base = `http://127.0.0.1:${server.port}`;
   token = (await readCapabilityToken({ home, env: {} }))?.token;
@@ -118,14 +122,27 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await server?.close().catch(() => undefined);
-  await app?.shutdown().catch(() => undefined);
+  const bounded = (promise, ms, label) => new Promise((resolve) => {
+    let done = false;
+    const finish = (timedOut = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (timedOut) console.error(`TEARDOWN_TIMEOUT ${label}`);
+      resolve();
+    };
+    const timer = setTimeout(() => finish(true), ms);
+    Promise.resolve(promise).then(() => finish(), () => finish());
+  });
+  server?.server?.closeAllConnections?.();
+  await bounded(server?.close(), 20000, 'server.close');
+  await bounded(app?.shutdown(), 20000, 'app.shutdown');
   if (savedCloudRoot === undefined) delete process.env.MEBULAR_CLOUD_ROOT;
   else process.env.MEBULAR_CLOUD_ROOT = savedCloudRoot;
   if (savedCapabilityToken === undefined) delete process.env.MEBULAR_CAPABILITY_TOKEN;
   else process.env.MEBULAR_CAPABILITY_TOKEN = savedCapabilityToken;
-  if (home) await rm(home, { recursive: true, force: true });
-});
+  if (home) await bounded(rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => undefined), 20000, 'rm');
+}, 90000);
 
 describe('版本与能力探测', () => {
   it('/version 如实声明写能力、幂等、内部对象与同步', async () => {
@@ -280,8 +297,10 @@ describe('POST /write', () => {
     expect(conflict.body.error.code).toBe('idempotency_conflict');
 
     if (process.platform !== 'win32') {
-      const ledger = await stat(join(home, 'memory-runtime', 'capability-idempotency.json'));
-      expect(ledger.mode & 0o777).toBe(0o600);
+      // AB-on：只保留本机 SQLite L2（0600），不再创建/读写旧 JSON 账本。
+      const l2 = await stat(join(home, 'memory-runtime', 'capability-idempotency.sqlite'));
+      expect(l2.mode & 0o777).toBe(0o600);
+      await expect(stat(join(home, 'memory-runtime', 'capability-idempotency.json'))).rejects.toThrow();
     }
   });
 
@@ -389,49 +408,64 @@ describe('POST /write', () => {
     expect(found.body.data.records).toEqual([]);
   });
 
-  it('批量落库中途失败 → partial=true，已写项保留、失败项可重放', async () => {
+  it('批量落库单 batch 失败 → 整批零写、全部 failed；重试整批成功（无半写）', async () => {
     const markerA = unique('partial-a');
     const markerB = unique('partial-b');
-    const originalCreate = app.graph.createNode;
+    const originalCommit = app.storage.commitDurableBatch.bind(app.storage);
     let calls = 0;
-    app.graph.createNode = async (...args) => {
+    const commitSpy = jest.spyOn(app.storage, 'commitDurableBatch').mockImplementation(async (...args) => {
       calls += 1;
-      if (calls === 2) throw new Error('simulated create failure');
-      return originalCreate.apply(app.graph, args);
-    };
+      if (calls === 1) throw new Error('simulated create failure');
+      return originalCommit(...args);
+    });
     try {
       const res = await post(capability('/write'), writeBody([
         {
           domain: 'agent:opencode',
           kind: 'observation',
           content: { content: markerA },
-          provenance: { source: 'runtime' },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
         },
         {
           domain: 'agent:opencode',
           kind: 'observation',
           content: { content: markerB },
-          provenance: { source: 'runtime' },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
         },
       ]), { token });
       expect(res.status).toBe(200);
-      expect(res.body.data).toMatchObject({ created: 1, failed: 1, partial: true });
-      expect(res.body.data.results.map((entry) => entry.status)).toEqual(['created', 'failed']);
-      const query = await post(capability('/query'), {
+      expect(res.body.data).toMatchObject({ created: 0, failed: 2, partial: true });
+      expect(res.body.data.results.map((entry) => entry.status)).toEqual(['failed', 'failed']);
+      expect(calls).toBe(1);
+      const queryA = await post(capability('/query'), {
         actor: agent,
         query: markerA,
         domains: ['agent:opencode'],
       }, { token });
-      expect(query.body.data.records).toHaveLength(1);
-      const retry = await post(capability('/write'), writeBody([{
-        domain: 'agent:opencode',
-        kind: 'observation',
-        content: { content: markerB },
-        provenance: { source: 'runtime' },
-      }]), { token });
-      expect(retry.body.data.created).toBe(1);
+      expect(queryA.body.data.records).toEqual([]);
+      const queryB = await post(capability('/query'), {
+        actor: agent,
+        query: markerB,
+        domains: ['agent:opencode'],
+      }, { token });
+      expect(queryB.body.data.records).toEqual([]);
+      const retry = await post(capability('/write'), writeBody([
+        {
+          domain: 'agent:opencode',
+          kind: 'observation',
+          content: { content: markerA },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        },
+        {
+          domain: 'agent:opencode',
+          kind: 'observation',
+          content: { content: markerB },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        },
+      ]), { token });
+      expect(retry.body.data).toMatchObject({ created: 2, failed: 0, partial: false });
     } finally {
-      app.graph.createNode = originalCreate;
+      commitSpy.mockRestore();
     }
   });
 
@@ -569,15 +603,15 @@ describe('幂等 in-flight 单飞', () => {
         headers: { 'idempotency-key': key },
       });
       await gate.entered;
-      const conflict = await post(capability('/write'), secondBody, {
+      // AB：LCK-4 串行化请求；第二路在锁外等待，首路释放后按已提交 receipt 判定 409，不执行第二路。
+      const conflictPending = post(capability('/write'), secondBody, {
         token,
         headers: { 'idempotency-key': key },
       });
+      gate.release();
+      const [first, conflict] = await Promise.all([firstPending, conflictPending]);
       expect(conflict.status).toBe(409);
       expect(conflict.body.error.code).toBe('idempotency_conflict');
-      expect(calls).toBe(1);
-      gate.release();
-      const first = await firstPending;
       expect(first.status).toBe(200);
       expect(first.body.data.created).toBe(1);
       expect(calls).toBe(1);
@@ -598,12 +632,12 @@ describe('幂等 in-flight 单飞', () => {
     const id = created.body.data.results[0].id;
     const key = unique('idem-throw-key');
     const body = { actor: agent, ids: [id] };
-    const originalDelete = service.delete.bind(service);
+    const originalCommit = app.storage.commitInternalObject.bind(app.storage);
     let calls = 0;
-    const spy = jest.spyOn(service, 'delete').mockImplementation(async (...args) => {
+    const spy = jest.spyOn(app.storage, 'commitInternalObject').mockImplementation(async (...args) => {
       calls += 1;
       if (calls === 1) throw new Error('synthetic execute failure');
-      return originalDelete(...args);
+      return originalCommit(...args);
     });
     try {
       const first = await post(capability('/delete'), body, {
@@ -664,20 +698,21 @@ describe('幂等 in-flight 单飞', () => {
       const [first, second] = await Promise.all([firstPending, secondPending]);
       expect(first.status).toBe(200);
       expect(second.status).toBe(200);
-      for (const response of [first, second]) {
-        expect(response.body.data).toMatchObject({ created: 0, duplicates: 0, failed: 1, partial: true });
-        expect(response.body.data.results[0].status).toBe('failed');
-        expect(response.body.data.replayed).toBe(false);
-      }
-      expect(calls).toBe(1);
+      expect(first.body.data).toMatchObject({ created: 0, duplicates: 0, failed: 1, partial: true });
+      expect(first.body.data.results[0].status).toBe('failed');
+      expect(first.body.data.replayed).toBe(false);
+      // AB：partial/failed 不入幂等缓存；第二路在 LCK-4 释放后重新执行并成功。
+      expect(second.body.data).toMatchObject({ created: 1, duplicates: 0, failed: 0, partial: false });
+      expect(calls).toBe(2);
 
-      // partial 响应不进入账本：同键重试必须重新执行并补齐。
+      // 成功后同键重试命中缓存，零新写。
       const retry = await post(capability('/write'), body, {
         token,
         headers: { 'idempotency-key': key },
       });
       expect(retry.status).toBe(200);
       expect(retry.body.data).toMatchObject({ created: 1, duplicates: 0, failed: 0, partial: false });
+      expect(retry.body.data.replayed).toBe(true);
       expect(calls).toBe(2);
       const records = (await app.storage.listNodes({ namespace: 'agent:opencode' }))
         .filter((node) => node.content?.content === marker);
@@ -1621,7 +1656,7 @@ describe('记录级修正（supersedes / validTo）', () => {
       provenance: { source: 'runtime' },
     }]), { token });
     const secondId = second.body.data.results[0].id;
-    await service.retireRecords([secondId], { now: Date.now(), reason: 'retired replacement' });
+    await withLegacyPermit(service, (permit) => service.retireRecords([secondId], { ...({ now: Date.now(), reason: 'retired replacement' }), permit }));
 
     const retiredReplay = await post(capability('/write'), writeBody([{
       clientItemId: unique('inactive_f3_retired'),
@@ -1723,7 +1758,7 @@ describe('记录级修正（supersedes / validTo）', () => {
     }]), { token });
     expect(second.body.data.results[0].status).toBe('created');
     const secondId = second.body.data.results[0].id;
-    await service.delete([secondId]);
+    await withLegacyPermit(service, (permit) => service.delete([secondId], { permit }));
 
     const deletedReplay = await post(capability('/write'), writeBody([{
       clientItemId: deletedClientId,
@@ -3330,6 +3365,7 @@ describe('GET/POST /sync', () => {
         host: '127.0.0.1',
         port: 0,
         auth: 'none',
+        manageMemoryRuntime: false,
       });
       const fakeBase = `http://127.0.0.1:${fakeServer.port}`;
       const fakeToken = (await readCapabilityToken({ home: fakeHome, env: {} }))?.token;
@@ -3467,6 +3503,7 @@ describe('close 等待真实 writeRecords 完成', () => {
       host: '127.0.0.1',
       port: 0,
       auth: 'none',
+      manageMemoryRuntime: false,
     });
     const secondBase = `http://127.0.0.1:${second.port}`;
     const savedBase = base;
@@ -3539,6 +3576,7 @@ describe('drain 覆盖 update/retire/delete/archive 写路径', () => {
         host: '127.0.0.1',
         port: 0,
         auth: 'none',
+        manageMemoryRuntime: false,
       });
       const instanceBase = `http://127.0.0.1:${instance.port}`;
       const savedBase = base;
@@ -3624,6 +3662,10 @@ describe('close 等待同键 join 的在途请求', () => {
       return originalWriteRecords(...args);
     };
     const savedBase = base;
+    const coordinator = app.storage.getCoordinator();
+    const originalCoordinatorLock = coordinator.withWriteLock.bind(coordinator);
+    let lockCalls = 0;
+    let lockSpy = null;
     try {
       instance = await startHttpServer({
         home: instanceHome,
@@ -3639,10 +3681,15 @@ describe('close 等待同键 join 的在途请求', () => {
         host: '127.0.0.1',
         port: 0,
         auth: 'none',
+        manageMemoryRuntime: false,
       });
       const instanceBase = `http://127.0.0.1:${instance.port}`;
       const instanceToken = (await readCapabilityToken({ home: instanceHome, env: {} }))?.token;
       base = instanceBase;
+      lockSpy = jest.spyOn(coordinator, 'withWriteLock').mockImplementation((fn, opts) => {
+        lockCalls += 1;
+        return originalCoordinatorLock(fn, opts);
+      });
       const secondBodyRead = new Promise((resolve) => {
         const onRequest = (req) => {
           if (!String(req.url ?? '').includes('/internal/memory/v1/write')) return;
@@ -3669,6 +3716,14 @@ describe('close 等待同键 join 的在途请求', () => {
       });
       // 等 B 的请求体读完并让 handler 进入 withIdempotency/join；A 仍在 gate 内。
       await secondBodyRead;
+      // 固定时序：等 B 已经进入 capability handler 并挂在 LCK-4 join（第二次 withWriteLock 调用），再开始 close。
+      const lockWaitDeadline = Date.now() + 5000;
+      while (lockCalls < 2 && Date.now() < lockWaitDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(lockCalls).toBeGreaterThanOrEqual(2);
+      lockSpy.mockRestore();
+      lockSpy = null;
       await new Promise((resolve) => setImmediate(resolve));
       expect(calls).toBe(1);
 
@@ -3687,12 +3742,12 @@ describe('close 等待同键 join 的在途请求', () => {
       release();
       const [first, second] = await Promise.all([firstPending, secondPending]);
       expect(first.status).toBe(200);
+      // AB：B 在 LCK-4 外等待；A 提交并释放后 B 按已持久 L1/L2 receipt 重放 200（零新写）。
       expect(second.status).toBe(200);
-      expect(first.body.data.created).toBe(1);
       expect(second.body.data.created).toBe(1);
-      expect(first.body.data.results[0].id).toBe(second.body.data.results[0].id);
-      // B 在 close 前 join 同一在途执行，得到同一结果而不是 close 后的重放。
-      expect(second.body.data.replayed).toBe(false);
+      expect(second.body.data.results[0].id).toBe(first.body.data.results[0].id);
+      expect(second.body.data.replayed).toBe(true);
+      expect(first.body.data.created).toBe(1);
       expect(calls).toBe(1);
 
       await closing;
@@ -3703,6 +3758,7 @@ describe('close 等待同键 join 的在途请求', () => {
       expect(records).toHaveLength(1);
     } finally {
       release();
+      if (lockSpy) lockSpy.mockRestore();
       base = savedBase;
       service.writeRecords = originalWriteRecords;
       await instance?.close().catch(() => undefined);
@@ -3729,11 +3785,13 @@ describe('close drain 超时', () => {
       host: '127.0.0.1',
       port: 0,
       auth: 'none',
+      manageMemoryRuntime: false,
     });
     const instanceBase = `http://127.0.0.1:${instance.port}`;
     const instanceToken = (await readCapabilityToken({ home, env: {} }))?.token;
     const originalWriteRecords = service.writeRecords.bind(service);
     let entered = false;
+    let writeFinished = false;
     let release = () => {};
     const gate = new Promise((resolve) => { release = resolve; });
     service.writeRecords = async (...args) => {
@@ -3741,7 +3799,11 @@ describe('close drain 超时', () => {
         entered = true;
         await gate;
       }
-      return originalWriteRecords(...args);
+      try {
+        return await originalWriteRecords(...args);
+      } finally {
+        writeFinished = true;
+      }
     };
     const savedBase = base;
     base = instanceBase;
@@ -3761,10 +3823,18 @@ describe('close drain 超时', () => {
       expect(instance.getState().capabilityDrain).toMatchObject({ clean: false });
       expect(await readCapabilityToken({ home, env: {} })).not.toBeNull();
       release();
+      const finishDeadline = Date.now() + 10000;
+      while (!writeFinished && Date.now() < finishDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       await pending;
     } finally {
       base = savedBase;
       service.writeRecords = originalWriteRecords;
+      const finishDeadline = Date.now() + 10000;
+      while (!writeFinished && Date.now() < finishDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       await instance.close().catch(() => undefined);
     }
   }, 20000);

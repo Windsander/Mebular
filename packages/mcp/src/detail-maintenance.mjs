@@ -31,8 +31,12 @@ function safeErrorMessage(error) {
 
 /**
  * @param {{
- *   getService: () => ({ pruneExpiredDetails?: (options?: { now?: number }) => Promise<string[]> } | null),
+ *   getService: () => ({
+ *     pruneExpiredDetails?: (options?: { now?: number; onBatchCommitted?: () => void }) => Promise<string[]>,
+ *     detailRetentionBacklog?: (options?: { now?: number }) => Promise<{ remaining: number; oldestExpiredAt: number | null }>,
+ *   } | null),
  *   intervalMs?: number,
+ *   maxSlicesPerRun?: number,
  *   now?: () => number,
  *   setIntervalFn?: typeof setInterval,
  *   clearIntervalFn?: typeof clearInterval,
@@ -42,6 +46,7 @@ function safeErrorMessage(error) {
 export function createDetailMaintenance({
   getService,
   intervalMs = DAY_MS,
+  maxSlicesPerRun = 16,
   now = Date.now,
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
@@ -84,12 +89,51 @@ export function createDetailMaintenance({
     lastAttemptAt = at;
     activeRun = (async () => {
       try {
-        const pruned = await service.pruneExpiredDetails({ now: at });
+        const coordinator = typeof service?.getStorageCoordinator === 'function'
+          ? service.getStorageCoordinator()
+          : service?.mebular?.storage?.getCoordinator?.();
+        if (!coordinator || typeof coordinator.withWriteLock !== 'function') {
+          const error = new Error('存储写协调器不可用');
+          error.code = 'capability_unavailable';
+          error.status = 503;
+          throw error;
+        }
+        const outcome = await coordinator.withWriteLock(async (session) => {
+          let totalPruned = 0;
+          let backlog = null;
+          const sliceLimit = Number.isInteger(maxSlicesPerRun) && maxSlicesPerRun > 0 ? maxSlicesPerRun : 16;
+          for (let slice = 0; slice < sliceLimit; slice += 1) {
+            const pruned = await service.pruneExpiredDetails({
+              now: at,
+              permit: session.permit,
+              onBatchCommitted: () => session.renewProgress?.(),
+            });
+            const count = Array.isArray(pruned) ? pruned.length : 0;
+            totalPruned += count;
+            if (typeof service.detailRetentionBacklog === 'function') {
+              try {
+                backlog = await service.detailRetentionBacklog({ now: at });
+              } catch {
+                backlog = null;
+              }
+            }
+            if (!Array.isArray(pruned) || count === 0) break;
+            // 无 backlog API 的旧/测试 service 保持单 slice 语义，避免无限循环。
+            if (typeof service.detailRetentionBacklog !== 'function') break;
+            if (backlog && typeof backlog.remaining === 'number' && backlog.remaining === 0) break;
+          }
+          return { totalPruned, backlog };
+        }, { mode: 'progress', inactivityMs: 30_000 });
         lastSuccessAt = at;
-        lastSuccessDay = day;
+        const remainingExpired = outcome.backlog && typeof outcome.backlog.remaining === 'number'
+          ? outcome.backlog.remaining : null;
+        lastSuccessDay = remainingExpired !== null && remainingExpired > 0 ? null : day;
         lastResult = {
           reason,
-          pruned: Array.isArray(pruned) ? pruned.length : 0,
+          pruned: outcome.totalPruned,
+          remainingExpired,
+          oldestExpiredAt: outcome.backlog && typeof outcome.backlog.oldestExpiredAt === 'number'
+            ? outcome.backlog.oldestExpiredAt : null,
           // 现有 MemoryService 维护结果不含正文统计；明确未知，不伪造零值。
           bytes: null,
           oldestAgeMs: null,

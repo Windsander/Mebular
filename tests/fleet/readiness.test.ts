@@ -19,7 +19,8 @@ import {
   validateFleetConfig,
 } from '../../packages/fleet/src/index.js';
 import { daemonConfigToFleet } from '../../packages/fleet/src/config.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'fleet-readiness-'));

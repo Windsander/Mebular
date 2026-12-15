@@ -34,7 +34,8 @@ import {
   type TaskState,
   type ToolContext,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const A = { device: 'device-A', agent: 'planner' };
 const B = { device: 'device-B', agent: 'worker' };
 const SENTINEL = { device: '__plan__', agent: '__plan__' };
@@ -185,6 +186,7 @@ describe('P2 task_submit.plan + materializer', () => {
     expect(nodes[0]!.metadata).toMatchObject({ internal: true, internalObject: { kind: 'task_plan' } });
 
     const forged = plan({ planId: 'plan-forged-author-001', owner: B });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await live.graph.createNode('task_plan', forged as unknown as Record<string, unknown>, [], {
       namespace: 'tasks',
       metadata: { internal: true, internalObject: { kind: 'task_plan' } },

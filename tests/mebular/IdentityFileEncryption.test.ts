@@ -9,6 +9,8 @@ import { Mebular } from '../../src/mebular.js';
 import { generateMasterKeyPair, masterPublicKeyBytes } from '../p2p/helpers.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -30,6 +32,10 @@ afterEach(async () => {
   for (const path of created.splice(0)) {
     await rm(path, { force: true });
     await rm(`${path}.identity.json`, { force: true });
+    await rm(`${path}.writer.lock`, { force: true });
+    await rm(`${path}.writer.epoch`, { force: true });
+    await rm(`${path}.writer.guard`, { force: true });
+    await rm(`${path}.writer.guard.records`, { recursive: true, force: true });
   }
 });
 

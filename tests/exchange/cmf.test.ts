@@ -18,6 +18,9 @@ import {
   stringifyCmfDocument,
   type CmfDocument,
 } from '../../src/exchange/cmf.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 function freshMemory(author: string): { memory: MemoryStore; graph: GraphStore } {
   const graph = new GraphStore({ storage: new MemoryStorage(), author });
@@ -27,24 +30,25 @@ function freshMemory(author: string): { memory: MemoryStore; graph: GraphStore }
 describe('CMF 五类节点全量往返', () => {
   it('导出→解析→导入后内容/标签/时间窗一致，边端点正确重映射', async () => {
     const { memory: src } = freshMemory('device-src');
-    const entity = await src.addEntity({
+    const entity = await withLegacyPermit(src, (permit) => src.addEntity({
       entityType: 'project', name: 'Mebular', description: '图式记忆',
       properties: { lang: 'ts' }, labels: ['root'], tags: ['p'],
-    });
-    const fact = await src.addFact({
+    }, { permit }));
+    const fact = await withLegacyPermit(src, (permit) => src.addFact({
       subject: 'Mebular', predicate: 'writtenIn', object: 'TypeScript',
       validFrom: 1000, validTo: 2000, confidence: 0.9, source: 'observation',
       labels: ['fact-label'],
-    });
-    await src.addEpisode({
+    }, { permit }));
+    await withLegacyPermit(src, (permit) => src.addEpisode({
       episodeType: 'decision', title: '选型', content: '选择 JSONL 存储',
       startTime: 100, endTime: 200, context: 'session-1',
-    });
-    await src.addSkill({
+    }, { permit }));
+    await withLegacyPermit(src, (permit) => src.addSkill({
       name: 'commit', description: '提交规范', category: 'git',
       steps: ['add', 'commit'], commands: ['git commit'],
-    });
-    await src.addMeta({ metaType: 'tag', name: 'favorite', value: { level: 5 } });
+    }, { permit }));
+    await withLegacyPermit(src, (permit) => src.addMeta({ metaType: 'tag', name: 'favorite', value: { level: 5 } }, { permit }));
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await src.getGraph().createEdge(entity.id, fact.id, 'related_to', ['e-label']);
 
     const doc = await exportGraphToCmf(src.getGraph(), {
@@ -92,7 +96,7 @@ describe('CMF 五类节点全量往返', () => {
 
   it('导出的内容不被原图后续修改污染（快照拷贝）', async () => {
     const { memory: src, graph } = freshMemory('device-src');
-    const entity = await src.addEntity({ entityType: 'concept', name: 'A' });
+    const entity = await withLegacyPermit(src, (permit) => src.addEntity({ entityType: 'concept', name: 'A' }, { permit }));
     const doc = await exportGraphToCmf(graph);
     (entity.content as Record<string, unknown>).name = 'MUTATED';
     expect((doc.nodes[0]!.content as Record<string, unknown>).name).toBe('A');
@@ -221,13 +225,15 @@ describe('CMF 节点指纹', () => {
 describe('CMF Runtime 内部对象过滤', () => {
   it('默认导出排除 compact/checkpoint/self；显式 includeInternal 才包含', async () => {
     const { memory, graph } = freshMemory('device-src');
-    const fact = await memory.addFact({
+    const fact = await withLegacyPermit(memory, (permit) => memory.addFact({
       subject: 'Mebular', predicate: 'writtenIn', object: 'TypeScript',
-    });
+    }, { permit }));
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const compact = await graph.createNode('compact', { summary: '内部摘要' }, undefined, {
       namespace: 'notes',
     });
     // core 只依赖通用标记；节点类型本身不再被解释为内部对象。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.updateNode(compact.id, { metadata: { internal: true } });
 
     const doc = await exportGraphToCmf(graph);

@@ -24,6 +24,8 @@ import {
 } from '../p2p/helpers.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -100,12 +102,14 @@ describe('故障注入：分区与恢复', () => {
     const a = await createDevice('device-A', master);
     const b = await createDevice('device-B', master);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'before-partition' });
     await syncOver(a, b, {}); // 正常同步一次
     expect((await b.storage.listNodes())).toHaveLength(1);
 
     // 分区：A 离线写入，同步帧全部丢失 → 会话诚实失败
     let partitioned = true;
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'during-partition' });
     await expect(
       syncOver(a, b, { isPartitioned: () => partitioned }, 400),
@@ -127,9 +131,13 @@ describe('抖动延迟下的拓扑收敛', () => {
     const c = await createDevice('ring-C', master);
 
     // 各端离线写入不同内容
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'from-A-1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'from-A-2' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await b.store.createNode('entity', { entityType: 'tool', name: 'from-B' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await c.store.createNode('episode', { episodeType: 'task', content: 'from-C' });
 
     // 抖动链路（20~70ms 随机，种子确定）
@@ -167,8 +175,11 @@ describe('抖动延迟下的拓扑收敛', () => {
     const leaf2 = await createDevice('star-leaf-2', master);
     const leaf3 = await createDevice('star-leaf-3', master);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await leaf1.store.createNode('fact', { text: 'leaf-1-data' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await leaf2.store.createNode('fact', { text: 'leaf-2-data' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await leaf3.store.createNode('fact', { text: 'leaf-3-data' });
 
     // 扇入：中心收齐三叶
@@ -193,6 +204,7 @@ describe('丢包链路的可恢复性', () => {
     const master = await generateMasterKeyPair();
     const a = await createDevice('lossy-A', master);
     const b = await createDevice('lossy-B', master);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'lossy-payload' });
 
     let converged = false;
@@ -221,6 +233,7 @@ describe('千级节点规模冒烟', () => {
 
     const writeStart = Date.now();
     for (let i = 0; i < 1000; i++) {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await a.store.createNode('fact', { text: `bulk-${i}`, seq: i });
     }
     const writeMs = Date.now() - writeStart;

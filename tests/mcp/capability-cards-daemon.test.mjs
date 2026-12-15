@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer, hashToken } from '../../packages/mcp/src/serve.mjs';
 import { ensureFleetSyncNamespaces } from '../../packages/mcp/src/config.mjs';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const fleet = await import('../../packages/fleet/src/index.ts');
 const { InMemoryHub } = await import('../../dist/index.js');
 

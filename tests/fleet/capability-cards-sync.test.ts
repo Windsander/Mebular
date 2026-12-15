@@ -16,7 +16,8 @@ import {
   type FleetConfig,
 } from '../../packages/fleet/src/index.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 useHeavyTimeout();
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

@@ -6,7 +6,8 @@ import { describe, it, expect, beforeEach } from '@jest/globals';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import type { Event } from '../../src/types/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('MemoryStorage listNodes 过滤器补全', () => {
   let storage: MemoryStorage;
   let graph: GraphStore;
@@ -17,8 +18,11 @@ describe('MemoryStorage listNodes 过滤器补全', () => {
   });
 
   it('updatedBy 过滤', async () => {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const fresh = await graph.createNode('fact', { subject: 's', predicate: 'p', object: 'o' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const updated = await graph.createNode('fact', { subject: 's2', predicate: 'p', object: 'o2' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.updateNode(updated.id, { content: { subject: 's2', predicate: 'p', object: 'o2+' } });
 
     const hits = await storage.listNodes({ updatedBy: 'author-A' });
@@ -28,8 +32,11 @@ describe('MemoryStorage listNodes 过滤器补全', () => {
   });
 
   it('deletedBy 过滤', async () => {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const kept = await graph.createNode('fact', { subject: 's', predicate: 'p', object: 'o' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const doomed = await graph.createNode('fact', { subject: 's2', predicate: 'p', object: 'o2' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(doomed.id);
 
     const hits = await storage.listNodes({ deletedBy: 'author-A' });
@@ -38,6 +45,7 @@ describe('MemoryStorage listNodes 过滤器补全', () => {
   });
 
   it('fromTime/toTime 按 createdAt 时间窗过滤', async () => {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await graph.createNode('fact', { subject: 's', predicate: 'p', object: 'o' });
     const t = node.createdAt;
 
@@ -66,8 +74,11 @@ describe('MemoryStorage 全路径覆盖', () => {
   it('listNodes：id/createdBy/author 过滤与 limit/offset 分页', async () => {
     const storage = new MemoryStorage();
     const graph = new GraphStore({ storage, author: 'author-A' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n1 = await graph.createNode('fact', { subject: 'a', predicate: 'p', object: '1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createNode('fact', { subject: 'b', predicate: 'p', object: '2' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createNode('entity', { name: 'E' });
 
     expect((await storage.listNodes({ id: n1.id })).map((n) => n.id)).toEqual([n1.id]);
@@ -82,10 +93,15 @@ describe('MemoryStorage 全路径覆盖', () => {
   it('listEdges：source/target/relation 过滤与分页', async () => {
     const storage = new MemoryStorage();
     const graph = new GraphStore({ storage, author: 'author-A' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a = await graph.createNode('entity', { name: 'A' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const b = await graph.createNode('entity', { name: 'B' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const c = await graph.createNode('entity', { name: 'C' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const e1 = await graph.createEdge(a.id, b.id, 'knows');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(b.id, c.id, 'likes');
 
     expect((await storage.listEdges({ id: e1.id })).map((e) => e.id)).toEqual([e1.id]);
@@ -96,6 +112,7 @@ describe('MemoryStorage 全路径覆盖', () => {
     expect(await storage.listEdges({ offset: 1 })).toHaveLength(1);
     // getEdge / deleteEdge 直连路径
     expect((await storage.getEdge(e1.id))?.relation).toBe('knows');
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.deleteEdge(e1.id);
     expect(await storage.getEdge(e1.id)).toBeNull();
   });
@@ -103,24 +120,31 @@ describe('MemoryStorage 全路径覆盖', () => {
   it('putEvent：无 ID 自动分配；同 ID 覆盖而非重复追加', async () => {
     const storage = new MemoryStorage();
     const event = makeEvent('');
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putEvent(event);
     expect(event.id).not.toBe('');
 
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putEvent(makeEvent('ev-1'));
     const updated = { ...makeEvent('ev-1'), signature: 'sig2' };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putEvent(updated);
 
     expect(await storage.listEvents({})).toHaveLength(2);
     expect((await storage.getEvent('ev-1'))?.signature).toBe('sig2');
 
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.deleteEvent('ev-1');
     expect(await storage.getEvent('ev-1')).toBeNull();
   });
 
   it('listEvents：id/type/author/fromTime/toTime 过滤与分页', async () => {
     const storage = new MemoryStorage();
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putEvent(makeEvent('e1', 'author-A', 1000));
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putEvent({ ...makeEvent('e2', 'author-B', 2000), type: 'node_deleted' });
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putEvent(makeEvent('e3', 'author-A', 3000));
 
     expect((await storage.listEvents({ id: 'e2' })).map((e) => e.id)).toEqual(['e2']);

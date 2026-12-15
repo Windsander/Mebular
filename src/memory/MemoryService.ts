@@ -5,9 +5,15 @@
 
 import type { Mebular } from '../mebular.js';
 import { createHash } from 'node:crypto';
+import { ulid } from 'ulid';
+import type { StorageWriteCoordinator, WritePermit } from '../storage/WritePermit.js';
+import { DurableBatchError, type InternalEventSpec } from '../storage/StorageAdapter.js';
 import { MemoryStore, isArchived, isLifecycleInactive } from './MemoryStore.js';
+import type { GraphMutationBatch } from '../core/GraphStore.js';
 import {
   EdgeTypes,
+  ENTITY_TYPES,
+  EPISODE_TYPES,
   type EntityType,
   type EpisodeNode,
   type EpisodeType,
@@ -29,6 +35,7 @@ import {
   detailBytes,
   detailContent,
   detailContentHash,
+  detailExpiresAt,
   detailInternalObject,
   detailListView,
   detailMatchesFilters,
@@ -157,14 +164,37 @@ export interface StructuredMemoryRecord {
    * 才进 hash」完全一致）。
    */
   contentHashIncludesValidFrom?: boolean;
+  /** capability `/write supersedes`：同批原子更新旧 fact + 创建 supersedes 边。 */
+  supersedes?: string[];
+  supersedeOptions?: {
+    validTo?: number;
+    reason?: string;
+    actor?: string;
+    now?: number;
+  };
+}
+
+export interface ExistingSupersedeRequest {
+  ids: string[];
+  supersededBy: string;
+  supersedeOptions?: StructuredMemoryRecord['supersedeOptions'];
+  /** commit 成功后在返回前回调（失败/回滚不回调）。 */
+  onResolved?: (result: SupersedeRecordsResult) => void;
 }
 
 export interface WriteRecordsOptions {
+  /** AB：显式 WritePermit（capability/调用方外层 LCK-4 session 必传；无 permit fail-closed）。 */
+  permit: WritePermit;
   /**
    * 向量索引刷新失败时不回滚图写入，仅在结果里标记 vectorIndexed=false。
    * 公共工具保持默认（失败即报错）；capability 用 true 保留 warning 语义。
    */
   tolerateVectorIndexFailure?: boolean;
+  /**
+   * capability /write 单批协议：将已存在 duplicate 记录的 supersedes 生命周期更新 + edge
+   * 并入本次同一个 commitDurableBatch（超 500ops/1MiB 整体 413 零写）。
+   */
+  extraSupersedes?: ExistingSupersedeRequest[];
 }
 
 /** capability 写前 canonical entity lookup 的固定单域输入。 */
@@ -311,6 +341,9 @@ export interface StoredStructuredMemory {
    * 公共 `memory_write` 不暴露该字段。
    */
   status?: 'created' | 'duplicate';
+  /** 同批已处理的 supersedes 结果（仅 capability `/write` 使用）。 */
+  superseded?: string[];
+  supersededSkipped?: string[];
 }
 
 export interface UpdateMemoryRecordInput {
@@ -326,6 +359,7 @@ export interface UpdateMemoryRecordInput {
 }
 
 export interface SupersedeRecordsOptions {
+  permit: WritePermit;
   /** 旧事实结束时间；通常等于新事实 validFrom/now。 */
   validTo: number;
   /** 新事实 id；写入 `supersedes` 边与 metadata.by。 */
@@ -345,6 +379,8 @@ export interface SupersedeRecordsResult {
 }
 
 export interface RetireRecordsOptions {
+  permit: WritePermit;
+  marker?: Record<string, unknown>;
   now?: number;
   /** 审计原因（metadata.retiredReason）。 */
   reason?: string;
@@ -363,6 +399,11 @@ export interface UpdatedMemoryRecord {
   node: Node;
   vectorIndexed: boolean;
 }
+
+/** 批量 update 的单条结果（失败项不阻断同批成功项，但全部成功项合入同一 commitDurableBatch）。 */
+export type UpdateMemoryRecordBatchItem =
+  | { ok: true; id: string; node: Node; vectorIndexed: boolean }
+  | { ok: false; id: string; notFound?: boolean; error?: unknown };
 
 /**
  * G-ML-1 生命周期选项：**默认不召回已归档**（`metadata.archivedAt`）；显式 `includeArchived: true` 才可见。
@@ -440,6 +481,8 @@ export interface NamespaceStatsOptions {
 }
 
 export interface DetailWriteOptions {
+  permit: WritePermit;
+  marker?: Record<string, unknown>;
   /** 服务端身份（owner 推导；capability 传入）。 */
   userId?: string;
   /** 测试/维护可注入的时钟。 */
@@ -449,7 +492,10 @@ export interface DetailWriteOptions {
 }
 
 export interface PruneDetailsOptions {
+  permit: WritePermit;
   now?: number;
+  /** 每完成一个有界 prune batch 提交后回调（维护循环用于 session.renewProgress）。 */
+  onBatchCommitted?: () => void;
 }
 
 export interface MemoryStats {
@@ -613,13 +659,18 @@ export class MemoryService {
 
   // ---------- 写入 ----------
 
+  /** 组合根/服务代理获取显式写锁协调器（只读访问器；不绕过显式 WritePermit 契约）。 */
+  getStorageCoordinator(): StorageWriteCoordinator {
+    return this.mebular.storage.getCoordinator();
+  }
+
   /** 批量写入（MCP 层钳制 batch ≤ 100；公共工具的唯一写入入口） */
-  async write(items: MemoryInput[]): Promise<StoredMemory[]> {
+  async write(items: MemoryInput[], options: { permit: WritePermit }): Promise<StoredMemory[]> {
     if (!Array.isArray(items) || items.length === 0) return [];
     // 先构造全部 record，再一次进入 writeRecords：去重索引/写锁只建立一次，
     // 避免每个 item 各自全图扫描（N 次 O(graph)）。
     const records = items.map((item) => this.buildPublicRecord(item));
-    const stored = await this.writeRecords(records);
+    const stored = await this.writeRecords(records, { permit: options?.permit as WritePermit });
     return stored.map((entry, index) => ({
       id: entry.id,
       type: items[index]!.type,
@@ -636,24 +687,599 @@ export class MemoryService {
    * 写路径幂等下沉到 core：按 namespace 加写锁，锁内构建一次 active-only
    * contentHash 索引（旧记录无 contentHash 不回填），同内容直接 NOOP。
    */
+  private async withPermit<T>(
+    permit: WritePermit | undefined,
+    fn: (permit: WritePermit) => Promise<T>,
+  ): Promise<T> {
+    // 显式 WritePermit 契约：无 permit fail-closed（禁止生产代码隐式 withWriteLock fallback）。
+    this.mebular.storage.getCoordinator().assertWriteLocked(permit as WritePermit);
+    return fn(permit as WritePermit);
+  }
+
   async writeRecords(
     records: StructuredMemoryRecord[],
-    options: WriteRecordsOptions = {},
+    options: WriteRecordsOptions,
   ): Promise<StoredStructuredMemory[]> {
-    if (!Array.isArray(records) || records.length === 0) return [];
-    const namespaces = [...new Set(records.map((record) => normalizeNamespace(record.namespace)))].sort();
-    return this.withWriteLocks(namespaces, async () => {
-      // entity 是 capability/canonical 专属路径（公共 memory_write 没有 entity）：
-      // 去重由 capability 的 exact/canonical 索引负责，core 不再为每条 entity 扫描全图；
-      // 若该 namespace 已有缓存，仍复用并把新实体同步回缓存，避免后续 mixed 写漏 key。
-      const hashIndex = records.every((record) => record.kind === 'entity')
-        ? this.contentHashIndexView(namespaces)
-        : await this.buildContentHashIndex(namespaces);
-      const stored: StoredStructuredMemory[] = [];
-      for (const record of records) {
-        stored.push(await this.writeRecord(record, options, hashIndex));
+    const extraSupersedes = Array.isArray(options?.extraSupersedes) ? options.extraSupersedes : [];
+    if ((!Array.isArray(records) || records.length === 0) && extraSupersedes.length === 0) return [];
+    records = Array.isArray(records) ? records : [];
+    return this.withPermit(options?.permit, async (permit) => {
+      const namespaceSet = new Set<string>(records.map((record) => normalizeNamespace(record.namespace)));
+      // P2：extraSupersedes-only 路径也必须按 LCK-4 → namespace 锁顺序覆盖 replacement/target 所在 namespace。
+      for (const group of extraSupersedes) {
+        if (typeof group.supersededBy === 'string' && group.supersededBy.length > 0) {
+          const replacement = await this.mebular.graph.getNode(group.supersededBy);
+          if (replacement?.namespace) namespaceSet.add(normalizeNamespace(replacement.namespace));
+        }
+        for (const id of Array.isArray(group.ids) ? group.ids : []) {
+          if (typeof id !== 'string' || id.length === 0) continue;
+          const target = await this.mebular.graph.getNode(id);
+          if (target?.namespace) namespaceSet.add(normalizeNamespace(target.namespace));
+        }
       }
-      return stored;
+      const namespaces = [...namespaceSet].sort();
+      return this.withWriteLocks(namespaces, async () => {
+        const now = Date.now();
+        const author = this.mebular.deviceId;
+        const eventLog = this.mebular.eventLog;
+        const storage = this.mebular.storage;
+        // P1：all-entity 快速路径也必须使用按 durable storageWriteEpoch 代际校验的索引；
+        // 缓存 miss / epoch 变化必须从 durable fresh 视图重建，避免重复/跨进程旧缓存。
+        const currentEpoch = await storage.getCommittedWriteEpoch();
+        const hashIndex = await this.buildContentHashIndex(namespaces, currentEpoch);
+        const cacheEpochBeforeCommit = new Map<string, boolean>(
+          namespaces.map((namespace) => [
+            normalizeNamespace(namespace),
+            this.contentHashIndexBuiltEpochs.get(normalizeNamespace(namespace)) === currentEpoch,
+          ]),
+        );
+
+        interface Draft {
+          recordIndex: number;
+          record: StructuredMemoryRecord;
+          baseNode: Node;
+          contentHash: string;
+          hashKey: string;
+          skippedRelatedTo: string[];
+          superseded: string[];
+          skippedSupersedes: string[];
+        }
+        const results: Array<StoredStructuredMemory | null> = new Array(records.length).fill(null);
+        const drafts: Draft[] = [];
+        const pendingByKey = new Map<string, Draft>();
+
+        const buildDraftNode = (record: StructuredMemoryRecord, contentHash: string, hashValidFrom: number | undefined): Node => {
+          if (!isRecord(record.content)) {
+            throw new ValidationError('content 必须是对象', { kind: record.kind });
+          }
+          if (record.validFrom !== undefined && record.validTo !== undefined && record.validTo < record.validFrom) {
+            throw new ValidationError('validTo 早于 validFrom', { validFrom: record.validFrom, validTo: record.validTo });
+          }
+          const content = record.content;
+          const namespace = normalizeNamespace(record.namespace);
+          const tags = record.tags !== undefined ? uniqueStrings(record.tags) : [];
+          const common = {
+            ...(tags.length > 0 ? { tags } : {}),
+            ...(record.labels !== undefined && record.labels.length > 0 ? { labels: record.labels } : {}),
+            ...(record.namespace !== undefined ? { namespace: record.namespace } : {}),
+            ...(record.validFrom !== undefined ? { validFrom: record.validFrom } : {}),
+            ...(record.validTo !== undefined ? { validTo: record.validTo } : {}),
+          };
+          let type: string;
+          let nodeContent: Record<string, unknown>;
+          let nodeTags: string[] = [...tags];
+          let validFrom: number | undefined = record.validFrom;
+          let validTo: number | undefined = record.validTo;
+          switch (record.kind) {
+            case 'fact':
+            case 'preference': {
+              const fact = factContentFrom(content);
+              if (fact.subject.trim() === '') throw new ValidationError('fact.subject 不能为空', { field: 'fact.subject' });
+              if (fact.predicate.trim() === '') throw new ValidationError('fact.predicate 不能为空', { field: 'fact.predicate' });
+              if (fact.object.trim() === '') throw new ValidationError('fact.object 不能为空', { field: 'fact.object' });
+              const confidence = record.confidence ?? numberValue(content.confidence);
+              if (confidence !== undefined && (confidence < 0 || confidence > 1)) {
+                throw new ValidationError('confidence 须在 [0,1] 区间', { confidence });
+              }
+              const source = record.source ?? stringValue(content.source);
+              validFrom = record.validFrom ?? now;
+              validTo = record.validTo ?? 9999999999999;
+              if (record.validTo !== undefined && record.validTo < validFrom) {
+                throw new ValidationError('validTo 早于 validFrom', { validFrom, validTo: record.validTo });
+              }
+              nodeContent = {
+                subject: fact.subject,
+                predicate: fact.predicate,
+                object: fact.object,
+                ...(confidence !== undefined ? { confidence } : {}),
+                ...(source !== undefined ? { source } : {}),
+              };
+              type = 'fact';
+              if (record.kind === 'preference') {
+                nodeTags = uniqueStrings([...nodeTags, PREFERENCE_TAG]);
+              }
+              break;
+            }
+            case 'episode':
+            case 'observation': {
+              const rawContent = stringValue(content.content);
+              if (rawContent === undefined || rawContent.trim() === '') {
+                throw new ValidationError('episode.content 不能为空', { field: 'episode.content' });
+              }
+              const episodeType = record.kind === 'observation'
+                ? 'observation'
+                : ((stringValue(content.episodeType) ?? 'other') as EpisodeType);
+              if (!EPISODE_TYPES.includes(episodeType)) {
+                throw new ValidationError(`非法 episodeType：${episodeType}`, { episodeType });
+              }
+              const title = stringValue(content.title);
+              const contentHash2 = stringValue(content.contentHash);
+              const startTime = numberValue(content.startTime);
+              const endTime = numberValue(content.endTime);
+              const context = stringValue(content.context);
+              nodeContent = {
+                episodeType,
+                content: rawContent,
+                ...(title !== undefined ? { title } : {}),
+                ...(contentHash2 !== undefined ? { contentHash: contentHash2 } : {}),
+                ...(startTime !== undefined ? { startTime } : {}),
+                ...(endTime !== undefined ? { endTime } : {}),
+                ...(context !== undefined ? { context } : {}),
+              };
+              type = 'episode';
+              break;
+            }
+            case 'skill': {
+              const description = stringValue(content.description) ?? '';
+              const name = stringValue(content.name) ?? firstLine(description);
+              const category = stringValue(content.category) ?? 'general';
+              if (name.trim() === '') throw new ValidationError('skill.name 不能为空', { field: 'skill.name' });
+              if (description.trim() === '') throw new ValidationError('skill.description 不能为空', { field: 'skill.description' });
+              if (category.trim() === '') throw new ValidationError('skill.category 不能为空', { field: 'skill.category' });
+              const steps = optionalStringArray(content.steps);
+              const commands = optionalStringArray(content.commands);
+              const toolReferences = optionalStringArray(content.toolReferences);
+              const prerequisites = optionalStringArray(content.prerequisites);
+              const relatedEntities = optionalStringArray(content.relatedEntities);
+              nodeContent = {
+                name,
+                description,
+                category,
+                ...(steps !== undefined ? { steps } : {}),
+                ...(commands !== undefined ? { commands } : {}),
+                ...(toolReferences !== undefined ? { toolReferences } : {}),
+                ...(prerequisites !== undefined ? { prerequisites } : {}),
+                ...(relatedEntities !== undefined ? { relatedEntities } : {}),
+              };
+              type = 'skill';
+              break;
+            }
+            case 'entity': {
+              const name = stringValue(content.name) ?? '';
+              if (name.trim() === '') throw new ValidationError('entity.name 不能为空', { field: 'entity.name' });
+              const entityType = stringValue(content.entityType) ?? '';
+              if (!ENTITY_TYPES.includes(entityType as EntityType)) {
+                throw new ValidationError(`非法 entityType：${entityType}`, { entityType });
+              }
+              const description = stringValue(content.description);
+              nodeContent = {
+                entityType,
+                name,
+                ...(description !== undefined ? { description } : {}),
+                ...(isRecord(content.properties) ? { properties: content.properties } : {}),
+              };
+              type = 'entity';
+              break;
+            }
+            default:
+              throw new ValidationError(`Unknown memory kind: ${record.kind as string}`);
+          }
+          const metadata = (record.metadata ?? {}) as Record<string, unknown>;
+          const writeMetadata: Record<string, unknown> = {
+            ...metadata,
+            contentHash,
+            ...(hashValidFrom !== undefined ? { contentHashValidFrom: hashValidFrom } : {}),
+          };
+          void common;
+          return {
+            id: ulid(),
+            type,
+            content: nodeContent,
+            labels: record.labels || [],
+            createdBy: author,
+            signature: '',
+            createdAt: now,
+            updatedAt: now,
+            validFrom: validFrom ?? now,
+            validTo: validTo ?? 9999999999999,
+            tags: nodeTags,
+            namespace,
+            metadata: writeMetadata,
+          };
+        };
+
+        for (let index = 0; index < records.length; index += 1) {
+          const record = records[index]!;
+          if (!isRecord(record.content)) {
+            throw new ValidationError('content 必须是对象', { kind: record.kind });
+          }
+          if (record.validFrom !== undefined && record.validTo !== undefined && record.validTo < record.validFrom) {
+            throw new ValidationError('validTo 早于 validFrom', { validFrom: record.validFrom, validTo: record.validTo });
+          }
+          const namespace = normalizeNamespace(record.namespace);
+          const metadata = (record.metadata ?? {}) as Record<string, unknown>;
+          const providedHash = stringValue(metadata.contentHash);
+          const contentHash = providedHash ?? structuredContentHash(record);
+          const hashValidFrom = providedHash === undefined && record.contentHashIncludesValidFrom !== false
+            ? record.validFrom
+            : undefined;
+          const key = contentHashIndexKey(namespace, contentHash);
+          const pending = pendingByKey.get(key);
+          if (pending) {
+            results[index] = {
+              id: pending.baseNode.id,
+              type: pending.baseNode.type,
+              kind: record.kind,
+              createdAt: pending.baseNode.createdAt,
+              node: pending.baseNode,
+              skippedRelatedTo: [],
+              vectorIndexed: true,
+              status: 'duplicate',
+            };
+            continue;
+          }
+          const existing = await this.resolveContentHashHit(hashIndex, namespace, key, contentHash, Date.now());
+          if (existing) {
+            results[index] = {
+              id: existing.id,
+              type: existing.type,
+              kind: record.kind,
+              createdAt: existing.createdAt,
+              node: existing,
+              skippedRelatedTo: [],
+              vectorIndexed: true,
+              status: 'duplicate',
+            };
+            continue;
+          }
+          const baseNode = buildDraftNode(record, contentHash, hashValidFrom);
+          const draft: Draft = {
+            recordIndex: index,
+            record,
+            baseNode,
+            contentHash,
+            hashKey: key,
+            skippedRelatedTo: [],
+            superseded: [],
+            skippedSupersedes: [],
+          };
+          drafts.push(draft);
+          pendingByKey.set(key, draft);
+        }
+
+        if (drafts.length === 0 && extraSupersedes.length === 0) {
+          return results.map((entry) => entry!) as StoredStructuredMemory[];
+        }
+
+        // 构造 eventSpecs / projections（单逻辑请求单 batch）
+        const eventSpecs: InternalEventSpec[] = [];
+        for (const draft of drafts) {
+          eventSpecs.push({
+            type: 'node_created',
+            data: { node: { ...draft.baseNode } },
+            namespace: draft.baseNode.namespace,
+          });
+        }
+        interface EdgeDraft {
+          draftIndex: number;
+          baseEdge: Edge;
+        }
+        const edgeDrafts: EdgeDraft[] = [];
+        for (let draftIndex = 0; draftIndex < drafts.length; draftIndex += 1) {
+          const draft = drafts[draftIndex]!;
+          const seenTargets = new Set<string>();
+          for (const targetId of draft.record.relatedTo ?? []) {
+            if (seenTargets.has(targetId)) continue;
+            seenTargets.add(targetId);
+            const target = await this.mebular.graph.getNode(targetId);
+            if (!target || target.deletedAt || isInternalNode(target)) {
+              draft.skippedRelatedTo.push(targetId);
+              continue;
+            }
+            const edge: Edge = {
+              id: ulid(),
+              type: 'edge',
+              source: draft.baseNode.id,
+              target: targetId,
+              relation: EdgeTypes.RELATED_TO,
+              createdBy: author,
+              signature: '',
+              createdAt: now,
+              updatedAt: now,
+              labels: [],
+              validFrom: now,
+              validTo: 9999999999999,
+              namespace: normalizeNamespace(draft.baseNode.namespace),
+            };
+            edgeDrafts.push({ draftIndex, baseEdge: edge });
+            eventSpecs.push({
+              type: 'edge_created',
+              data: { edge: { ...edge } },
+              namespace: edge.namespace,
+            });
+          }
+        }
+        // AB：同一记录的 supersedes 旧 fact 生命周期更新 + supersedes 边并入同一 durable batch。
+        const supersedeProjectionEntries: Array<
+          { kind: 'node'; base: Node } | { kind: 'edge'; base: Edge }
+        > = [];
+        // P2：同一 batch 内多个新记录不得共同 supersede 同一旧事实（否则双 supersedes 边/矛盾链）。
+        const claimedSupersedes = new Map<string, string>();
+        const applySupersedeTargets = async (
+          targetIdsRaw: string[],
+          replacement: Node,
+          opts: NonNullable<StructuredMemoryRecord['supersedeOptions']>,
+          sNow: number,
+          sValidTo: number,
+        ): Promise<{ superseded: string[]; skipped: string[] }> => {
+          const superseded: string[] = [];
+          const skipped: string[] = [];
+          const targetIds = [...new Set(targetIdsRaw)];
+          const replacementActive = !replacement.deletedAt
+            && !isInternalNode(replacement)
+            && replacement.type === 'fact'
+            && this.isActiveContentHashNode(replacement, sNow);
+          if (!replacementActive) {
+            skipped.push(...targetIds);
+            return { superseded, skipped };
+          }
+          for (const id of targetIds) {
+            const claimedBy = claimedSupersedes.get(id);
+            if (claimedBy !== undefined && claimedBy !== replacement.id) {
+              skipped.push(id);
+              continue;
+            }
+            const node = await this.mebular.graph.getNode(id);
+            if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
+              skipped.push(id);
+              continue;
+            }
+            const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+            const lifecycleState = metadata.lifecycleState;
+            const claimedSameReplacement = claimedBy === replacement.id;
+            const alreadyMarked = metadata.supersededBy === replacement.id || claimedSameReplacement;
+            if (lifecycleState === 'retired' || lifecycleState === 'merged' || lifecycleState === 'deleted'
+              || typeof metadata.retiredAt === 'number') {
+              skipped.push(id);
+              continue;
+            }
+            if (lifecycleState === 'superseded') {
+              if (!alreadyMarked) { skipped.push(id); continue; }
+            } else if (typeof lifecycleState === 'string' && lifecycleState !== 'active') {
+              skipped.push(id);
+              continue;
+            }
+            if (typeof metadata.supersededBy === 'string' && !alreadyMarked) {
+              skipped.push(id);
+              continue;
+            }
+            const currentValidTo = node.validTo ?? OPEN_VALID_TO;
+            const target = Math.min(currentValidTo, sValidTo);
+            if (target < (node.validFrom ?? 0)) {
+              skipped.push(id);
+              continue;
+            }
+            claimedSupersedes.set(id, replacement.id);
+            if (!alreadyMarked) {
+              const patch: Record<string, unknown> = {
+                lifecycleState: 'superseded',
+                supersededBy: replacement.id,
+                supersededAt: typeof metadata.supersededAt === 'number' ? metadata.supersededAt : sNow,
+                previousValidTo: currentValidTo,
+                ...(opts.reason !== undefined ? { supersededReason: opts.reason } : {}),
+                ...(opts.actor !== undefined ? { supersededByActor: opts.actor } : {}),
+              };
+              const updatedBase: Node = {
+                ...node,
+                validTo: target,
+                metadata: { ...(node.metadata ?? {}), ...patch },
+                updatedAt: now,
+                updatedBy: author,
+                createdAt: node.createdAt,
+                validFrom: node.validFrom,
+                tags: node.tags,
+              };
+              delete updatedBase.clocks;
+              delete updatedBase.vectorClock;
+              eventSpecs.push({
+                type: 'node_updated',
+                data: { nodeId: id, newVersion: { ...updatedBase } },
+                namespace: updatedBase.namespace,
+              });
+              supersedeProjectionEntries.push({ kind: 'node', base: updatedBase });
+            }
+            const existingEdge = claimedSameReplacement
+              ? [{}]
+              : await this.mebular.graph.listEdges({
+                source: replacement.id,
+                target: id,
+                relation: EdgeTypes.SUPERSEDES,
+                limit: 1,
+              });
+            if (existingEdge.length === 0) {
+              const edge: Edge = {
+                id: ulid(),
+                type: 'edge',
+                source: replacement.id,
+                target: id,
+                relation: EdgeTypes.SUPERSEDES,
+                createdBy: author,
+                signature: '',
+                createdAt: now,
+                updatedAt: now,
+                labels: [],
+                validFrom: now,
+                validTo: 9999999999999,
+                namespace: normalizeNamespace(replacement.namespace),
+              };
+              eventSpecs.push({
+                type: 'edge_created',
+                data: { edge: { ...edge } },
+                namespace: edge.namespace,
+              });
+              supersedeProjectionEntries.push({ kind: 'edge', base: edge });
+            }
+            superseded.push(id);
+          }
+          return { superseded, skipped };
+        };
+        for (const draft of drafts) {
+          const targetIds = [...new Set(draft.record.supersedes ?? [])];
+          if (targetIds.length === 0) continue;
+          const opts = draft.record.supersedeOptions ?? {};
+          const sNow = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : now;
+          const sValidTo = typeof opts.validTo === 'number' && Number.isFinite(opts.validTo)
+            ? opts.validTo
+            : (typeof draft.baseNode.validFrom === 'number' ? draft.baseNode.validFrom : now);
+          const applied = await applySupersedeTargets(targetIds, draft.baseNode, opts, sNow, sValidTo);
+          draft.superseded.push(...applied.superseded);
+          draft.skippedSupersedes.push(...applied.skipped);
+        }
+        const extraSupersedeResults: SupersedeRecordsResult[] = [];
+        for (const group of extraSupersedes) {
+          const ids = Array.isArray(group.ids) ? group.ids : [];
+          const uniqueIds = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+          const opts = group.supersedeOptions ?? {};
+          const sNow = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : now;
+          const replacement = await this.mebular.graph.getNode(group.supersededBy);
+          if (!replacement) {
+            extraSupersedeResults.push({ superseded: [], skipped: uniqueIds });
+            continue;
+          }
+          const sValidTo = typeof opts.validTo === 'number' && Number.isFinite(opts.validTo)
+            ? opts.validTo
+            : (typeof replacement.validFrom === 'number' ? replacement.validFrom : now);
+          const applied = await applySupersedeTargets(uniqueIds, replacement, opts, sNow, sValidTo);
+          extraSupersedeResults.push(applied);
+        }
+        if (drafts.length === 0 && eventSpecs.length === 0) {
+          for (let groupIndex = 0; groupIndex < extraSupersedes.length; groupIndex += 1) {
+            extraSupersedes[groupIndex]!.onResolved?.(extraSupersedeResults[groupIndex]!);
+          }
+          return results.map((entry) => entry!) as StoredStructuredMemory[];
+        }
+        let projectedNodes: Node[] = [];
+        let projectedEdges: Edge[] = [];
+        let projectedSupersedeNodes: Node[] = [];
+        let projectedSupersedeEdges: Edge[] = [];
+        const result = await storage.commitDurableBatch({
+          eventSpecs,
+          author: eventLog.getDeviceId(),
+          materializer: eventLog.getMaterializer(),
+          operation: 'memory_write_records',
+          prepareProjections: ({ localEvents }) => {
+            projectedNodes = drafts.map((draft, index) => ({
+              ...draft.baseNode,
+              clocks: { ...localEvents[index]!.vectorClock },
+              vectorClock: { ...localEvents[index]!.vectorClock },
+            }));
+            const edgeOffset = drafts.length;
+            projectedEdges = edgeDrafts.map((edgeDraft, index) => {
+              const event = localEvents[edgeOffset + index]!;
+              return {
+                ...edgeDraft.baseEdge,
+                clocks: { ...event.vectorClock },
+                vectorClock: { ...event.vectorClock },
+              };
+            });
+            // P1：supersede node_updated/edge_created 在 eventSpecs 中按 target 交错 push；
+            // 投影必须逐事件按实际 push 顺序取 localEvents[i].vectorClock，不能按分组偏移。
+            const supersedeOffset = edgeOffset + edgeDrafts.length;
+            projectedSupersedeNodes = [];
+            projectedSupersedeEdges = [];
+            for (let entryIndex = 0; entryIndex < supersedeProjectionEntries.length; entryIndex += 1) {
+              const entry = supersedeProjectionEntries[entryIndex]!;
+              const event = localEvents[supersedeOffset + entryIndex]!;
+              if (entry.kind === 'node') {
+                const base = entry.base as Node;
+                projectedSupersedeNodes.push({
+                  ...base,
+                  clocks: { ...event.vectorClock },
+                  vectorClock: { ...event.vectorClock },
+                });
+              } else {
+                const base = entry.base as Edge;
+                projectedSupersedeEdges.push({
+                  ...base,
+                  clocks: { ...event.vectorClock },
+                  vectorClock: { ...event.vectorClock },
+                });
+              }
+            }
+            return {
+              puts: [...projectedNodes, ...projectedSupersedeNodes],
+              edgePuts: [...projectedEdges, ...projectedSupersedeEdges],
+            };
+          },
+        }, permit);
+        if (projectedNodes.length !== drafts.length) {
+          throw new ValidationError('writeRecords 投影结果缺失');
+        }
+        for (let groupIndex = 0; groupIndex < extraSupersedes.length; groupIndex += 1) {
+          extraSupersedes[groupIndex]!.onResolved?.(extraSupersedeResults[groupIndex]!);
+        }
+        const draftById = new Map<string, { index: number; draft: Draft }>();
+        drafts.forEach((draft, index) => draftById.set(draft.baseNode.id, { index, draft }));
+        for (let draftIndex = 0; draftIndex < drafts.length; draftIndex += 1) {
+          const draft = drafts[draftIndex]!;
+          const node = projectedNodes[draftIndex]!;
+          const skippedRelatedTo = [...draft.skippedRelatedTo];
+          const vectorIndexed = await this.memory.indexNode(node.id, {
+            tolerateFailure: options.tolerateVectorIndexFailure === true,
+          });
+          hashIndex.set(draft.hashKey, node);
+          const committedEpoch = typeof result.storageWriteEpoch === 'number'
+            ? result.storageWriteEpoch
+            : await storage.getCommittedWriteEpoch();
+          const draftNs = normalizeNamespace(draft.baseNode.namespace);
+          // 仅当 commit 前该 namespace 的缓存已按当前 durable epoch 有效时才增量维护；
+          // 冷/失效/构建失败状态留待下一次写从 durable fresh 重建，绝不安装残缺缓存。
+          if (cacheEpochBeforeCommit.get(draftNs) === true) {
+            this.rememberContentHashNode(draftNs, draft.hashKey, node, committedEpoch);
+          }
+          results[draft.recordIndex] = {
+            id: node.id,
+            type: node.type,
+            kind: draft.record.kind,
+            createdAt: node.createdAt,
+            node,
+            skippedRelatedTo,
+            vectorIndexed,
+            status: 'created',
+            superseded: [...draft.superseded],
+            supersededSkipped: [...draft.skippedSupersedes],
+          };
+        }
+        // 同批 duplicate 指向已创建的 draft：回填其最终节点（含 event clock）
+        for (let index = 0; index < records.length; index += 1) {
+          const entry = results[index];
+          if (!entry) continue;
+          if (entry.status === 'duplicate') {
+            const created = draftById.get(entry.id);
+            if (created) {
+              const node = projectedNodes[created.index]!;
+              results[index] = {
+                ...entry,
+                node,
+                createdAt: node.createdAt,
+                type: node.type,
+              };
+            }
+          }
+        }
+        void result;
+        return results.map((entry) => entry!) as StoredStructuredMemory[];
+      });
     });
   }
 
@@ -676,6 +1302,7 @@ export class MemoryService {
    */
   private readonly contentHashIndexCaches = new Map<string, Map<string, Node>>();
   private readonly contentHashIndexBuilds = new Map<string, Promise<Map<string, Node>>>();
+  private readonly contentHashIndexBuiltEpochs = new Map<string, number>();
   /** 全局 epoch：任何 invalidate 都会递增；build 捕获旧 epoch 时不安装缓存。 */
   private contentHashIndexEpoch = 0;
 
@@ -684,12 +1311,14 @@ export class MemoryService {
     if (namespaces === undefined) {
       this.contentHashIndexCaches.clear();
       this.contentHashIndexBuilds.clear();
+      this.contentHashIndexBuiltEpochs.clear();
       return;
     }
     for (const namespace of namespaces) {
       const key = normalizeNamespace(namespace);
       this.contentHashIndexCaches.delete(key);
       this.contentHashIndexBuilds.delete(key);
+      this.contentHashIndexBuiltEpochs.delete(key);
     }
   }
 
@@ -742,10 +1371,11 @@ export class MemoryService {
    * 返回合并视图（写入缓存的维护仍由 rememberContentHashNode 负责）。旧记录没有
    * metadata.contentHash 时不回填、不参与去重（M4 边界）。
    */
-  private async buildContentHashIndex(namespaces: string[]): Promise<Map<string, Node>> {
+  private async buildContentHashIndex(namespaces: string[], epoch?: number): Promise<Map<string, Node>> {
     const keys = [...new Set(namespaces.map((namespace) => normalizeNamespace(namespace)))].sort();
     if (keys.length === 0) return new Map();
-    const maps = await Promise.all(keys.map((namespace) => this.getNamespaceContentHashIndex(namespace)));
+    const currentEpoch = epoch ?? await this.mebular.storage.getCommittedWriteEpoch();
+    const maps = await Promise.all(keys.map((namespace) => this.getNamespaceContentHashIndex(namespace, currentEpoch)));
     if (keys.length === 1) return maps[0]!;
     const merged = new Map<string, Node>();
     for (const map of maps) {
@@ -754,31 +1384,23 @@ export class MemoryService {
     return merged;
   }
 
-  /** all-entity 快速路径：只复用已经存在的 namespace 缓存，不触发全图扫描。 */
-  private contentHashIndexView(namespaces: string[]): Map<string, Node> {
-    const keys = [...new Set(namespaces.map((namespace) => normalizeNamespace(namespace)))].sort();
-    if (keys.length === 0) return new Map();
-    if (keys.length === 1) return this.contentHashIndexCaches.get(keys[0]!) ?? new Map();
-    const merged = new Map<string, Node>();
-    for (const namespace of keys) {
-      const cached = this.contentHashIndexCaches.get(namespace);
-      if (!cached) continue;
-      for (const [key, node] of cached) merged.set(key, node);
-    }
-    return merged;
-  }
-
-  private async getNamespaceContentHashIndex(namespace: string): Promise<Map<string, Node>> {
+  private async getNamespaceContentHashIndex(namespace: string, currentEpoch: number): Promise<Map<string, Node>> {
     const cached = this.contentHashIndexCaches.get(namespace);
-    if (cached) {
-      // Map insertion order 近似 LRU：命中刷新到队尾。
+    if (cached && this.contentHashIndexBuiltEpochs.get(namespace) === currentEpoch) {
       this.contentHashIndexCaches.delete(namespace);
       this.contentHashIndexCaches.set(namespace, cached);
       return cached;
     }
+    if (cached) {
+      this.contentHashIndexCaches.delete(namespace);
+      this.contentHashIndexBuiltEpochs.delete(namespace);
+    }
     const inflight = this.contentHashIndexBuilds.get(namespace);
-    if (inflight) return inflight;
-    const build = this.buildNamespaceContentHashIndex(namespace);
+    if (inflight) {
+      const map = await inflight;
+      if (this.contentHashIndexBuiltEpochs.get(namespace) === currentEpoch) return map;
+    }
+    const build = this.buildNamespaceContentHashIndex(namespace, currentEpoch);
     this.contentHashIndexBuilds.set(namespace, build);
     void build.then(
       () => {
@@ -795,43 +1417,79 @@ export class MemoryService {
     return build;
   }
 
-  private async buildNamespaceContentHashIndex(namespace: string): Promise<Map<string, Node>> {
-    // epoch 在扫描前后一致才允许安装；invalidate 交错时重扫（有限次），
+  private async buildNamespaceContentHashIndex(namespace: string, expectedEpoch: number): Promise<Map<string, Node>> {
+    // epoch 在扫描前后一致才允许安装；invalidate/durable epoch 交错时重扫（有限次），
     // 仍不稳定则返回不安装的临时视图，保证下一写重新扫描。
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const epoch = this.contentHashIndexEpoch;
-      const nodes = await this.mebular.graph.listNodes({ namespace });
-      if (epoch !== this.contentHashIndexEpoch) continue;
-      const now = Date.now();
-      const index = new Map<string, Node>();
-      for (const node of nodes) {
-        if (!this.isActiveContentHashNode(node, now)) continue;
-        const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-        const contentHash = metadata.contentHash;
-        if (typeof contentHash !== 'string' || contentHash.length === 0) continue;
-        index.set(contentHashIndexKey(namespace, contentHash), node);
-      }
-      if (index.size > MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE) {
-        // 超限不安装；调用方仍可用本次临时索引，下一写重新扫描。
-        this.contentHashIndexCaches.delete(namespace);
+      const generation = this.contentHashIndexEpoch;
+      const view = await this.mebular.storage.beginConsistentRead();
+      try {
+        const meta = await view.getStorageMeta();
+        const metaEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+        if (metaEpoch !== view.frozenEpoch) {
+          await view.end().catch(() => undefined);
+          continue;
+        }
+        const nodes = await view.listNodes({ namespace });
+        const end = await view.end();
+        if (!end.consistent || end.epoch !== view.frozenEpoch) continue;
+        if (generation !== this.contentHashIndexEpoch) continue;
+        const now = Date.now();
+        const index = new Map<string, Node>();
+        for (const node of nodes) {
+          if (!this.isActiveContentHashNode(node, now)) continue;
+          const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+          const contentHash = metadata.contentHash;
+          if (typeof contentHash !== 'string' || contentHash.length === 0) continue;
+          index.set(contentHashIndexKey(namespace, contentHash), node);
+        }
+        if (index.size > MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE) {
+          this.contentHashIndexCaches.delete(namespace);
+          this.contentHashIndexBuiltEpochs.delete(namespace);
+          return index;
+        }
+        this.contentHashIndexCaches.set(namespace, index);
+        this.contentHashIndexBuiltEpochs.set(namespace, view.frozenEpoch);
+        this.evictContentHashNamespaces();
         return index;
+      } catch (error) {
+        try { await view.end(); } catch { /* ignore */ }
+        throw error;
       }
-      this.contentHashIndexCaches.set(namespace, index);
-      this.evictContentHashNamespaces();
-      return index;
     }
-
-    const nodes = await this.mebular.graph.listNodes({ namespace });
-    const now = Date.now();
-    const fallback = new Map<string, Node>();
-    for (const node of nodes) {
-      if (!this.isActiveContentHashNode(node, now)) continue;
-      const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-      const contentHash = metadata.contentHash;
-      if (typeof contentHash !== 'string' || contentHash.length === 0) continue;
-      fallback.set(contentHashIndexKey(namespace, contentHash), node);
+    // 回退路径不得使用未校验快照：必须再次校验 metaEpoch/end consistent/epoch，否则 fail-closed。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const snapshot = await this.mebular.storage.beginConsistentRead();
+      try {
+        const meta = await snapshot.getStorageMeta();
+        const metaEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+        if (metaEpoch !== snapshot.frozenEpoch) {
+          await snapshot.end().catch(() => undefined);
+          continue;
+        }
+        const nodes = await snapshot.listNodes({ namespace });
+        const end = await snapshot.end();
+        if (!end.consistent || end.epoch !== snapshot.frozenEpoch) continue;
+        const now = Date.now();
+        const fallback = new Map<string, Node>();
+        for (const node of nodes) {
+          if (!this.isActiveContentHashNode(node, now)) continue;
+          const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+          const contentHash = metadata.contentHash;
+          if (typeof contentHash !== 'string' || contentHash.length === 0) continue;
+          fallback.set(contentHashIndexKey(namespace, contentHash), node);
+        }
+        void expectedEpoch;
+        return fallback;
+      } catch (error) {
+        try { await snapshot.end(); } catch { /* ignore */ }
+        throw error;
+      }
     }
-    return fallback;
+    throw new DurableBatchError('idempotency_authority_unavailable', 'contentHash 索引重建期间 storage 持续变化', {
+      namespace,
+      attempts: 3,
+    }, true);
   }
 
   private evictContentHashNamespaces(): void {
@@ -839,16 +1497,22 @@ export class MemoryService {
       const oldest = this.contentHashIndexCaches.keys().next().value;
       if (oldest === undefined) return;
       this.contentHashIndexCaches.delete(oldest);
+      this.contentHashIndexBuiltEpochs.delete(oldest);
     }
   }
 
-  private rememberContentHashNode(namespace: string, key: string, node: Node): void {
-    const cached = this.contentHashIndexCaches.get(namespace);
-    if (!cached) return;
+  private rememberContentHashNode(namespace: string, key: string, node: Node, epoch?: number): void {
+    let cached = this.contentHashIndexCaches.get(namespace);
+    if (!cached) {
+      cached = new Map();
+      this.contentHashIndexCaches.set(namespace, cached);
+    }
     cached.set(key, node);
+    if (typeof epoch === 'number') this.contentHashIndexBuiltEpochs.set(namespace, epoch);
     if (cached.size > MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE) {
       this.contentHashIndexCaches.delete(namespace);
       this.contentHashIndexBuilds.delete(namespace);
+      this.contentHashIndexBuiltEpochs.delete(namespace);
     }
   }
 
@@ -946,7 +1610,7 @@ export class MemoryService {
   }
 
   /** 结构化抽取结果落图（provider 薄壳的使用路径；复用 writeRecords） */
-  async storeExtraction(result: ExtractionResult): Promise<StoredMemory[]> {
+  async storeExtraction(result: ExtractionResult, options: { permit: WritePermit }): Promise<StoredMemory[]> {
     const records: StructuredMemoryRecord[] = [];
     for (const fact of result.facts) {
       records.push({
@@ -1023,7 +1687,10 @@ export class MemoryService {
         ...(observation.tags !== undefined ? { tags: observation.tags } : {}),
       });
     }
-    return (await this.writeRecords(records)).map((stored) => ({
+    // 显式 WritePermit 契约：无 permit fail-closed（不隐式开启写锁）。
+    this.mebular.storage.getCoordinator().assertWriteLocked(options?.permit as WritePermit);
+    const storedList = await this.writeRecords(records, { permit: options?.permit as WritePermit });
+    return storedList.map((stored) => ({
       id: stored.id,
       type: stored.kind,
       createdAt: stored.createdAt,
@@ -1614,7 +2281,11 @@ export class MemoryService {
    * 与写生命周期共享 namespace 写锁：锁内重新读取目标再判定，删除优先于并发
    * supersede/retire/update；已删除项幂等返回，但只有 `newlyDeleted` 参与详情级联。
    */
-  async delete(ids: string[]): Promise<DeleteResult> {
+  async delete(ids: string[], options: { permit: WritePermit }): Promise<DeleteResult> {
+    return this.withPermit(options?.permit, (permit) => this.deleteAuthorized(ids, permit));
+  }
+
+  private async deleteAuthorized(ids: string[], permit: WritePermit): Promise<DeleteResult> {
     const uniqueIds = [...new Set(ids)];
     if (uniqueIds.length === 0) return { deleted: [], notFound: [] };
 
@@ -1624,37 +2295,71 @@ export class MemoryService {
       .map((node) => normalizeNamespace(node.namespace));
 
     const committed = await this.withWriteLocks(namespaces, async () => {
+      // 单逻辑写单 commit：记录删除 + 全部 linked detail 级联墓碑必须同一 commitDurableBatch。
+      // 超过 500 ops/1MiB 时整体 DURABLE_BATCH_TOO_LARGE (413) 零写；调用方需先分批删除详情，
+      // 再删除记录（每批独立幂等键），不得请求内静默分批。
+      const batch = this.mebular.graph.createMutationBatch();
       const deleted: string[] = [];
       const notFound: string[] = [];
       const internal: string[] = [];
       const newlyDeleted: string[] = [];
+      const detailsDeleted: string[] = [];
       for (const id of uniqueIds) {
         const node = await this.mebular.graph.getNode(id);
         if (!node) { notFound.push(id); continue; }
         if (isInternalNode(node)) { internal.push(id); continue; }
         if (node.deletedAt) {
-          // 幂等：已墓碑的记录不重复写 node_deleted / 级联详情墓碑。
           deleted.push(id);
           continue;
         }
-        const ok = await this.mebular.graph.deleteNode(id);
+        const ok = await batch.deleteNode(id);
         if (!ok) { notFound.push(id); continue; }
         deleted.push(id);
         newlyDeleted.push(id);
       }
-      return { deleted, notFound, internal, newlyDeleted };
+      if (newlyDeleted.length > 0) {
+        const newlyDeletedSet = new Set(newlyDeleted);
+        for (const detail of await this.detailNodes()) {
+          if (detail.deletedAt) continue;
+          const refs = detailRecordIds(detail);
+          if (!refs.some((id) => newlyDeletedSet.has(id))) continue;
+          let hasLiveOther = false;
+          for (const otherId of refs) {
+            if (newlyDeletedSet.has(otherId)) continue;
+            const other = await this.mebular.graph.getNode(otherId);
+            if (!other || other.deletedAt) continue;
+            const internalKind = other.metadata?.internalObject && typeof other.metadata.internalObject === 'object'
+              ? (other.metadata.internalObject as { kind?: unknown }).kind
+              : null;
+            if (!isInternalNode(other)
+              || internalKind === 'context_checkpoint'
+              || internalKind === 'detail_record') {
+              hasLiveOther = true;
+              break;
+            }
+          }
+          if (hasLiveOther) continue;
+          const currentDetail = (await batch.getNode(detail.id)) ?? detail;
+          const metadata = {
+            ...(isRecord(currentDetail.metadata) ? currentDetail.metadata : {}),
+            deletedReason: 'record_deleted',
+          };
+          await batch.updateNode(detail.id, { metadata });
+          if (await batch.deleteNode(detail.id)) detailsDeleted.push(detail.id);
+        }
+      }
+      if (!batch.isEmpty) {
+        batch.precheckLimits();
+        await batch.commit(permit, 'memory_delete_records');
+      }
+      return { deleted, notFound, internal, newlyDeleted, detailsDeleted };
     });
 
-    // O6 / API-34：记录删除级联墓碑其链接详情；仅当没有其他 live 记录引用该详情。
-    // 级联只使用本次真正新墓碑的 newlyDeleted，幂等重复 delete 不重复级联。
     if (committed.newlyDeleted.length > 0) this.invalidateContentHashIndex(namespaces);
-    const detailsDeleted = committed.newlyDeleted.length > 0
-      ? await this.cascadeDetailTombstones(committed.newlyDeleted)
-      : [];
     const result: DeleteResult = committed.internal.length > 0
       ? { deleted: committed.deleted, notFound: committed.notFound, internal: committed.internal }
       : { deleted: committed.deleted, notFound: committed.notFound };
-    if (detailsDeleted.length > 0) result.detailsDeleted = detailsDeleted;
+    if (committed.detailsDeleted.length > 0) result.detailsDeleted = committed.detailsDeleted;
     return result;
   }
 
@@ -1668,7 +2373,11 @@ export class MemoryService {
    * 避免并发 supersede/retire 的 lifecycle/validTo 被旧快照擦掉；delete 优先时
    * 归档只进入 skipped，不会复活墓碑。
    */
-  async archive(ids: string[], archived = true): Promise<ArchiveResult> {
+  async archive(ids: string[], archived: boolean, options: { permit: WritePermit; marker?: Record<string, unknown> }): Promise<ArchiveResult> {
+    return this.withPermit(options?.permit, (permit) => this.archiveAuthorized(ids, archived, permit, options?.marker));
+  }
+
+  private async archiveAuthorized(ids: string[], archived: boolean, permit: WritePermit, marker?: Record<string, unknown>): Promise<ArchiveResult> {
     const uniqueIds = [...new Set(ids)];
     if (uniqueIds.length === 0) {
       return { archived: [], unarchived: [], notFound: [], skipped: [] };
@@ -1679,6 +2388,7 @@ export class MemoryService {
       .map((node) => normalizeNamespace(node.namespace));
 
     const committed = await this.withWriteLocks(namespaces, async () => {
+      const batch = this.mebular.graph.createMutationBatch();
       const archivedIds: string[] = [];
       const unarchivedIds: string[] = [];
       const notFound: string[] = [];
@@ -1691,10 +2401,15 @@ export class MemoryService {
         if (node.deletedAt) { skipped.push(id); continue; }
         const raw = (node.metadata ?? {}) as Record<string, unknown>;
         const { archivedAt: _drop, ...rest } = raw;
-        const metadata = archived ? { ...rest, archivedAt: Date.now() } : rest;
-        await this.mebular.graph.updateNode(id, { metadata });
+        const metadata = {
+          ...(archived ? { ...rest, archivedAt: Date.now() } : rest),
+          ...(marker ? { idempotency: marker } : {}),
+        };
+        const updated = await batch.updateNode(id, { metadata });
+        if (!updated) { skipped.push(id); continue; }
         (archived ? archivedIds : unarchivedIds).push(id);
       }
+      if (!batch.isEmpty) await batch.commit(permit, 'memory_archive_records');
       return { archivedIds, unarchivedIds, notFound, skipped, internal };
     });
     if (committed.archivedIds.length > 0 || committed.unarchivedIds.length > 0) {
@@ -1729,19 +2444,22 @@ export class MemoryService {
 
   async writeDetails(
     inputs: DetailWriteInput[],
-    options: DetailWriteOptions = {},
+    options: DetailWriteOptions,
   ): Promise<DetailWriteBatchResult> {
-    const run = this.detailWriteTail.then(
-      () => this.writeDetailsLocked(inputs, options),
-      () => this.writeDetailsLocked(inputs, options),
-    );
-    this.detailWriteTail = run.then(() => undefined, () => undefined);
-    return run;
+    return this.withPermit(options?.permit, async (permit) => {
+      const run = this.detailWriteTail.then(
+        () => this.writeDetailsLocked(inputs, options, permit),
+        () => this.writeDetailsLocked(inputs, options, permit),
+      );
+      this.detailWriteTail = run.then(() => undefined, () => undefined);
+      return run;
+    });
   }
 
   private async writeDetailsLocked(
     inputs: DetailWriteInput[],
-    options: DetailWriteOptions = {},
+    options: DetailWriteOptions,
+    permit: WritePermit,
   ): Promise<DetailWriteBatchResult> {
     if (!Array.isArray(inputs) || inputs.length === 0) {
       throw new ValidationError('items 必须是非空数组', { field: 'items' });
@@ -1787,6 +2505,13 @@ export class MemoryService {
     let created = 0;
     let duplicates = 0;
     let failed = 0;
+    const batch = this.mebular.graph.createMutationBatch();
+
+    const removeDedupeFor = (id: string): void => {
+      for (const [key, node] of [...dedupe.entries()]) {
+        if (node.id === id) dedupe.delete(key);
+      }
+    };
 
     for (const plan of plans) {
       const contentKey = detailDedupeKey(plan);
@@ -1820,15 +2545,16 @@ export class MemoryService {
             });
             continue;
           }
-          const updated = await this.mebular.graph.updateNode(existing.id, {
+          const current = (await batch.getNode(existing.id)) ?? existing;
+          const updated = await batch.updateNode(existing.id, {
             content: {
-              ...detailContent(existing),
+              ...detailContent(current),
               recordIds,
             },
             metadata: {
-              ...(isRecord(existing.metadata) ? existing.metadata : {}),
+              ...(isRecord(current.metadata) ? current.metadata : {}),
               internalObject: {
-                ...detailInternalObject(existing),
+                ...detailInternalObject(current),
                 recordIds,
               },
             },
@@ -1851,35 +2577,12 @@ export class MemoryService {
         results.push(detailResultEntry('duplicate', plan, existing.id));
         continue;
       }
-      let createdNode: Node | null = null;
+      let evictedNodes: Node[];
       try {
-        const evictedForItem = await this.ensureDetailQuota(plan, live, limits);
-        evicted.push(...evictedForItem);
-        createdNode = await this.mebular.graph.createNode(DETAIL_NODE_TYPE, plan.content, undefined, {
-          namespace: plan.domain,
-        });
-        const node = await this.mebular.graph.updateNode(createdNode.id, {
-          metadata: this.detailMetadata(plan),
-        });
-        if (!node) {
-          throw new ValidationError('详情写入后读取失败', { index: plan.index, id: createdNode.id });
-        }
-        live.push(node);
-        dedupe.set(contentKey, node);
-        if (clientKey !== null) dedupe.set(clientKey, node);
-        created += 1;
-        results.push(detailResultEntry('created', plan, node.id));
+        // 先在内存中验证配额可满足并选中淘汰项；失败项不改动共享 batch。
+        evictedNodes = this.planDetailQuota(plan, live, limits);
       } catch (error) {
-        if (createdNode) {
-          // 元数据合并失败时不要把半成品暴露给列表/召回；写墓碑后按失败项返回。
-          await this.mebular.graph.deleteNode(createdNode.id).catch(() => undefined);
-        }
         if (error instanceof DetailQuotaError) {
-          if (Array.isArray(error.details?.evicted)) {
-            for (const id of error.details.evicted) {
-              if (typeof id === 'string' && !evicted.includes(id)) evicted.push(id);
-            }
-          }
           failed += 1;
           results.push({
             ...(plan.clientItemId !== undefined ? { clientItemId: plan.clientItemId } : {}),
@@ -1896,21 +2599,46 @@ export class MemoryService {
           });
           continue;
         }
-        failed += 1;
-        results.push({
-          ...(plan.clientItemId !== undefined ? { clientItemId: plan.clientItemId } : {}),
-          status: 'failed',
-          domain: plan.domain,
-          detailKind: plan.detailKind,
-          contentHash: plan.contentHash,
-          ownerType: plan.ownerType,
-          ownerId: plan.ownerId,
-          code: 'internal',
-          retryable: true,
-        });
+        throw error;
       }
+      // 单逻辑写单 commit：配额淘汰墓碑与新 create 必须同一 GraphMutationBatch；
+      // 超过 500 ops/1MiB 时由 precheckLimits/commit 整体 DURABLE_BATCH_TOO_LARGE (413) 零写，
+      // 不得内部静默分批。客户端需拆成有界批次 + 独立幂等键提交。
+      for (const evictedNode of evictedNodes) {
+        const ok = await this.tombstoneDetailInBatch(batch, evictedNode, 'quota_evicted');
+        if (ok) {
+          evicted.push(evictedNode.id);
+          removeDedupeFor(evictedNode.id);
+        }
+      }
+      const marker = options.marker ? {
+        ...options.marker,
+        ...(plan.clientItemId !== undefined ? { clientItemId: plan.clientItemId } : {}),
+        contentHash: plan.contentHash,
+        domain: plan.domain,
+        detailKind: plan.detailKind,
+        ownerType: plan.ownerType,
+        ownerId: plan.ownerId,
+      } : undefined;
+      const detailMetadata = {
+        ...this.detailMetadata(plan),
+        ...(marker ? { idempotency: marker } : {}),
+      };
+      const node = await batch.createNode(DETAIL_NODE_TYPE, plan.content, undefined, {
+        namespace: plan.domain,
+        metadata: detailMetadata,
+      });
+      live.push(node);
+      dedupe.set(contentKey, node);
+      if (clientKey !== null) dedupe.set(clientKey, node);
+      created += 1;
+      results.push(detailResultEntry('created', plan, node.id));
     }
 
+    if (!batch.isEmpty) {
+      batch.precheckLimits();
+      await batch.commit(permit, 'memory_write_details');
+    }
     return {
       results,
       created,
@@ -1965,7 +2693,11 @@ export class MemoryService {
    * capability `/detail op=delete`：写墓碑，不删除 MemoryRecord。
    * agent 只能删除自己域内、自己写入的详情；user/system 可治理全部。
    */
-  async deleteDetails(ids: string[], options: DetailDeleteOptions = {}): Promise<DetailDeleteResult> {
+  async deleteDetails(ids: string[], options: DetailDeleteOptions & { permit: WritePermit }): Promise<DetailDeleteResult> {
+    return this.withPermit(options?.permit, (permit) => this.deleteDetailsAuthorized(ids, options, permit));
+  }
+
+  private async deleteDetailsAuthorized(ids: string[], options: DetailDeleteOptions, permit: WritePermit): Promise<DetailDeleteResult> {
     if (!Array.isArray(ids) || ids.length === 0) {
       throw new ValidationError('ids 必须是非空数组', { field: 'ids' });
     }
@@ -1976,19 +2708,72 @@ export class MemoryService {
     const actorType = options.actorType ?? 'system';
     const deleted: string[] = [];
     const notFound: string[] = [];
+    const notFoundPresent: string[] = [];
     const forbidden: string[] = [];
-    for (const id of [...new Set(ids)]) {
+    const batch = this.mebular.graph.createMutationBatch();
+    const markerBase = (options as { marker?: Record<string, unknown> }).marker;
+    const uniqueIds = [...new Set(ids)];
+    const candidates: Node[] = [];
+    for (const id of uniqueIds) {
       const node = await this.mebular.graph.getNode(id);
       if (!isDetailNode(node) || node.deletedAt) {
         notFound.push(id);
+        // 记录原本存在节点（墓碑/非详情）的 notFound ID，便于后续识别 namespace purge 物理清除。
+        if (node) notFoundPresent.push(id);
         continue;
       }
       if (!this.canGovernDetail(actorType, options.agentId, node)) {
         forbidden.push(id);
         continue;
       }
-      const ok = await this.tombstoneDetailNode(node, reason);
-      (ok ? deleted : notFound).push(id);
+      candidates.push(node);
+    }
+    // P1：detail:delete marker 必须携带完整请求分类快照，才能在同 key 重放时
+    // 重建 deleted/notFound/forbidden/partial，而不是落回 execute 篡改响应。
+    // P2：完整快照只保存到首个实际墓碑节点（primary），其余 tombstone 仅保留最小
+    // scope/request 映射，避免 100 条批量 delete 把完整 ID 数组复制 100 份超 1MiB。
+    // P1-3：只持久化无法由 marker 节点集/payload 推导的分类字段（notFound/forbidden）；
+    // deleted ID 由墓碑 marker 推导、requested IDs 由 payload 复核，避免 100 条 ULID 批量复制放大。
+    // P2：新格式 marker 带 snapshotVersion + snapshotNodeId + snapshotDigest；primary snapshot 节点被 purge 后，
+    // 其余 minimal marker 仍能证明快照曾存在并定位被清掉的 primary；摘要同时防篡改 notFound/forbidden 分类。
+    // 旧版本 marker 缺能力字段/摘要一律 fail-closed。
+    const snapshotDigest = createHash('sha256').update(canonicalJson({
+      notFoundIds: notFound,
+      forbiddenIds: forbidden,
+      notFoundPresentIds: notFoundPresent,
+    }), 'utf8').digest('hex');
+    let wroteSnapshot = false;
+    let primarySnapshotId: string | null = null;
+    for (const node of candidates) {
+      let marker: Record<string, unknown> | undefined;
+      if (markerBase) {
+        marker = wroteSnapshot
+          ? {
+            ...markerBase,
+            snapshotVersion: 2,
+            snapshotNodeId: primarySnapshotId ?? node.id,
+            snapshotDigest,
+          }
+          : {
+            ...markerBase,
+            snapshotVersion: 2,
+            snapshotNodeId: node.id,
+            snapshotDigest,
+            notFoundIds: [...notFound],
+            forbiddenIds: [...forbidden],
+            notFoundPresentIds: [...notFoundPresent],
+          };
+      }
+      const ok = await this.tombstoneDetailInBatch(batch, node, reason, marker);
+      if (ok) {
+        if (!wroteSnapshot) primarySnapshotId = node.id;
+        wroteSnapshot = true;
+      }
+      (ok ? deleted : notFound).push(node.id);
+    }
+    if (!batch.isEmpty) {
+      batch.precheckLimits();
+      await batch.commit(permit, 'memory_delete_details');
     }
     return {
       deleted,
@@ -1998,15 +2783,59 @@ export class MemoryService {
     };
   }
 
+  /** 可观测性：当前剩余过期详情数量与最老到期时间（供 detail-maintenance 状态/续跑决策）。 */
+  async detailRetentionBacklog(options: { now?: number } = {}): Promise<{ remaining: number; oldestExpiredAt: number | null }> {
+    const now = options.now ?? Date.now();
+    const expired = (await this.detailNodes()).filter((node) => !node.deletedAt && isDetailExpired(node, now));
+    let oldestExpiredAt: number | null = null;
+    for (const node of expired) {
+      const expiresAt = detailExpiresAt(node);
+      if (typeof expiresAt === 'number' && expiresAt > 0 && (oldestExpiredAt === null || expiresAt < oldestExpiredAt)) {
+        oldestExpiredAt = expiresAt;
+      }
+    }
+    return { remaining: expired.length, oldestExpiredAt };
+  }
+
   /** 维护：按 retention 过期写墓碑（不做模型摘要，不做第二套存储）。 */
-  async pruneExpiredDetails(options: PruneDetailsOptions = {}): Promise<string[]> {
+  async pruneExpiredDetails(options: PruneDetailsOptions): Promise<string[]> {
+    return this.withPermit(options?.permit, (permit) => this.pruneExpiredDetailsAuthorized(options, permit));
+  }
+
+  private async pruneExpiredDetailsAuthorized(options: PruneDetailsOptions, permit: WritePermit): Promise<string[]> {
     const now = options.now ?? Date.now();
     const pruned: string[] = [];
-    for (const node of await this.detailNodes()) {
-      if (node.deletedAt || !isDetailExpired(node, now)) continue;
-      if (await this.tombstoneDetailNode(node, 'retention_expired')) {
+    // P1：内部维护每次调用只处理一个有界分片（最旧 ≤100 条且估算 ≤1MiB），单 commit；
+    // 完整 backlog 由调用方/detail-maintenance 在后续 tick 继续续跑，不在单次调用内 while 吞完。
+    const pruneMaxItems = 100;
+    const pruneMaxBytes = 900 * 1024;
+    const expired = (await this.detailNodes())
+      .filter((node) => !node.deletedAt && isDetailExpired(node, now))
+      .sort((a, b) => {
+        const aExp = typeof (a.content as { expiresAt?: unknown })?.expiresAt === 'number'
+          ? (a.content as { expiresAt: number }).expiresAt : a.createdAt ?? 0;
+        const bExp = typeof (b.content as { expiresAt?: unknown })?.expiresAt === 'number'
+          ? (b.content as { expiresAt: number }).expiresAt : b.createdAt ?? 0;
+        if (aExp !== bExp) return aExp - bExp;
+        return (a.createdAt ?? 0) - (b.createdAt ?? 0) || String(a.id).localeCompare(String(b.id));
+      });
+    const batch = this.mebular.graph.createMutationBatch();
+    let batchCount = 0;
+    let batchEstimate = 0;
+    for (const node of expired) {
+      if (batchCount >= pruneMaxItems) break;
+      const estimate = Buffer.byteLength(JSON.stringify(node), 'utf8') * 3 + 1024;
+      if (batchCount > 0 && batchEstimate + estimate > pruneMaxBytes) break;
+      if (await this.tombstoneDetailInBatch(batch, node, 'retention_expired')) {
         pruned.push(node.id);
       }
+      batchCount += 1;
+      batchEstimate += estimate;
+    }
+    if (!batch.isEmpty) {
+      batch.precheckLimits();
+      await batch.commit(permit, 'memory_prune_details');
+      options.onBatchCommitted?.();
     }
     return pruned;
   }
@@ -2287,174 +3116,6 @@ export class MemoryService {
     return record;
   }
 
-  private async writeRecord(
-    record: StructuredMemoryRecord,
-    options: WriteRecordsOptions,
-    hashIndex?: Map<string, Node>,
-  ): Promise<StoredStructuredMemory> {
-    if (!isRecord(record.content)) {
-      throw new ValidationError('content 必须是对象', { kind: record.kind });
-    }
-    if (record.validFrom !== undefined && record.validTo !== undefined && record.validTo < record.validFrom) {
-      throw new ValidationError('validTo 早于 validFrom', {
-        validFrom: record.validFrom,
-        validTo: record.validTo,
-      });
-    }
-    const namespace = normalizeNamespace(record.namespace);
-    const metadata = (record.metadata ?? {}) as Record<string, unknown>;
-    const providedHash = stringValue(metadata.contentHash);
-    const contentHash = providedHash ?? structuredContentHash(record);
-    const hashValidFrom = providedHash === undefined && record.contentHashIncludesValidFrom !== false
-      ? record.validFrom
-      : undefined;
-    const key = contentHashIndexKey(namespace, contentHash);
-    const existing = hashIndex
-      ? await this.resolveContentHashHit(hashIndex, namespace, key, contentHash, Date.now())
-      : null;
-    if (existing) {
-      return {
-        id: existing.id,
-        type: existing.type,
-        kind: record.kind,
-        createdAt: existing.createdAt,
-        node: existing,
-        skippedRelatedTo: [],
-        vectorIndexed: true,
-        status: 'duplicate',
-      };
-    }
-    const content = record.content;
-    const tags = record.tags !== undefined ? uniqueStrings(record.tags) : undefined;
-    const common = {
-      ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
-      ...(record.labels !== undefined && record.labels.length > 0 ? { labels: record.labels } : {}),
-      ...(record.namespace !== undefined ? { namespace: record.namespace } : {}),
-      ...(record.validFrom !== undefined ? { validFrom: record.validFrom } : {}),
-      ...(record.validTo !== undefined ? { validTo: record.validTo } : {}),
-    };
-
-    let node: Node;
-    switch (record.kind) {
-      case 'fact':
-      case 'preference': {
-        const fact = factContentFrom(content);
-        const confidence = record.confidence ?? numberValue(content.confidence);
-        const source = record.source ?? stringValue(content.source);
-        node = await this.memory.addFact({
-          ...fact,
-          ...(confidence !== undefined ? { confidence } : {}),
-          ...(source !== undefined ? { source } : {}),
-          ...common,
-          ...(record.kind === 'preference'
-            ? { tags: uniqueStrings([...(tags ?? []), PREFERENCE_TAG]) }
-            : {}),
-        }, { deferVectorIndex: true });
-        break;
-      }
-      case 'episode':
-      case 'observation': {
-        const episodeType = record.kind === 'observation'
-          ? 'observation'
-          : ((stringValue(content.episodeType) ?? 'other') as EpisodeType);
-        const title = stringValue(content.title);
-        const contentHash = stringValue(content.contentHash);
-        const startTime = numberValue(content.startTime);
-        const endTime = numberValue(content.endTime);
-        const context = stringValue(content.context);
-        node = await this.memory.addEpisode({
-          episodeType,
-          content: stringValue(content.content) ?? '',
-          ...(title !== undefined ? { title } : {}),
-          ...(contentHash !== undefined ? { contentHash } : {}),
-          ...(startTime !== undefined ? { startTime } : {}),
-          ...(endTime !== undefined ? { endTime } : {}),
-          ...(context !== undefined ? { context } : {}),
-          ...common,
-        }, { deferVectorIndex: true });
-        break;
-      }
-      case 'skill': {
-        const description = stringValue(content.description) ?? '';
-        const name = stringValue(content.name) ?? firstLine(description);
-        const category = stringValue(content.category) ?? 'general';
-        const steps = optionalStringArray(content.steps);
-        const commands = optionalStringArray(content.commands);
-        const toolReferences = optionalStringArray(content.toolReferences);
-        const prerequisites = optionalStringArray(content.prerequisites);
-        const relatedEntities = optionalStringArray(content.relatedEntities);
-        node = await this.memory.addSkill({
-          name,
-          description,
-          category,
-          ...(steps !== undefined ? { steps } : {}),
-          ...(commands !== undefined ? { commands } : {}),
-          ...(toolReferences !== undefined ? { toolReferences } : {}),
-          ...(prerequisites !== undefined ? { prerequisites } : {}),
-          ...(relatedEntities !== undefined ? { relatedEntities } : {}),
-          ...common,
-        }, { deferVectorIndex: true });
-        break;
-      }
-      case 'entity': {
-        const description = stringValue(content.description);
-        node = await this.memory.addEntity({
-          entityType: (stringValue(content.entityType) ?? '') as EntityType,
-          name: stringValue(content.name) ?? '',
-          ...(description !== undefined ? { description } : {}),
-          ...(isRecord(content.properties) ? { properties: content.properties } : {}),
-          ...common,
-        }, { deferVectorIndex: true });
-        break;
-      }
-      default:
-        throw new ValidationError(`Unknown memory kind: ${record.kind as string}`);
-    }
-
-    const writeMetadata: Record<string, unknown> = {
-      ...metadata,
-      contentHash,
-      ...(hashValidFrom !== undefined ? { contentHashValidFrom: hashValidFrom } : {}),
-    };
-    if (Object.keys(writeMetadata).length > 0) {
-      node = await this.memory.mergeMetadata(node.id, writeMetadata, { deferVectorIndex: true });
-    }
-    hashIndex?.set(key, node);
-    this.rememberContentHashNode(namespace, key, node);
-    const skippedRelatedTo = await this.linkRelatedTo(node.id, record.relatedTo);
-    const vectorIndexed = await this.memory.indexNode(node.id, {
-      tolerateFailure: options.tolerateVectorIndexFailure === true,
-    });
-
-    return {
-      id: node.id,
-      type: node.type,
-      kind: record.kind,
-      createdAt: node.createdAt,
-      node,
-      skippedRelatedTo,
-      vectorIndexed,
-      status: 'created',
-    };
-  }
-
-  /** relatedTo：只链接已存在、未删除且非内部的节点；返回被跳过目标。 */
-  private async linkRelatedTo(sourceId: string, relatedTo?: string[]): Promise<string[]> {
-    const skipped: string[] = [];
-    const seen = new Set<string>();
-    for (const targetId of relatedTo ?? []) {
-      if (seen.has(targetId)) continue;
-      seen.add(targetId);
-      const target = await this.mebular.graph.getNode(targetId);
-      if (!target || target.deletedAt || isInternalNode(target)) {
-        skipped.push(targetId);
-        continue;
-      }
-      await this.mebular.graph.createEdge(sourceId, targetId, EdgeTypes.RELATED_TO);
-    }
-    return skipped;
-  }
-
   /**
    * 更新普通 MemoryRecord（capability `/update` 统一入口）。
    * 内部对象仍必须走内部对象接口；标签按差量同步；向量索引统一刷新。
@@ -2464,7 +3125,197 @@ export class MemoryService {
    */
   async updateRecord(
     input: UpdateMemoryRecordInput,
-    options: WriteRecordsOptions = {},
+    options: WriteRecordsOptions,
+  ): Promise<UpdatedMemoryRecord | null> {
+    return this.withPermit(options?.permit, (permit) => this.updateRecordAuthorized(input, options, permit));
+  }
+
+  /**
+   * 批量更新普通 MemoryRecord：所有成功项合入同一 GraphMutationBatch/commitDurableBatch；
+   * 校验/并发冲突项按项返回失败，不产生半写。
+   */
+  async updateRecords(
+    inputs: UpdateMemoryRecordInput[],
+    options: WriteRecordsOptions,
+  ): Promise<UpdateMemoryRecordBatchItem[]> {
+    if (!Array.isArray(inputs) || inputs.length === 0) return [];
+    return this.withPermit(options?.permit, async (permit) => {
+      const initial = await Promise.all(inputs.map((input) => this.mebular.graph.getNode(input.id)));
+      const namespaces = initial
+        .filter((node): node is Node => node !== null && node !== undefined)
+        .map((node) => normalizeNamespace(node.namespace));
+      return this.withWriteLocks(namespaces, async () => {
+        const batch = this.mebular.graph.createMutationBatch();
+        const outcomes: Array<UpdateMemoryRecordBatchItem> = new Array(inputs.length);
+        const stagedIds: string[] = [];
+        try {
+          for (let index = 0; index < inputs.length; index += 1) {
+            const input = inputs[index]!;
+            let staged = false;
+            try {
+              const existing = await batch.getNode(input.id);
+              if (!existing || existing.deletedAt) {
+                outcomes[index] = { ok: false, id: input.id, notFound: true };
+                continue;
+              }
+              if (isInternalNode(existing)) {
+                throw new MebularError('内部对象必须通过内部对象接口更新', 'INTERNAL_OBJECT');
+              }
+              if (input.content !== undefined && isImmutableEpisodeContent(existing)) {
+                throw new ValidationError('episode/observation content 不可变', {
+                  id: input.id,
+                  kind: semanticKindOf(existing),
+                  code: 'immutable_content',
+                });
+              }
+              if (input.validTo !== undefined) {
+                if (typeof input.validTo !== 'number' || !Number.isFinite(input.validTo)) {
+                  throw new ValidationError('validTo 必须是有限数字', { id: input.id, validTo: input.validTo });
+                }
+                if (existing.type !== 'fact') {
+                  throw new ValidationError('validTo 仅适用于 fact 记录', {
+                    id: input.id,
+                    type: existing.type,
+                    code: 'temporal_update_unsupported',
+                  });
+                }
+                const validFrom = existing.validFrom ?? 0;
+                if (input.validTo < validFrom) {
+                  throw new ValidationError('validTo 早于 validFrom', {
+                    id: input.id,
+                    validFrom,
+                    validTo: input.validTo,
+                  });
+                }
+                const currentValidTo = existing.validTo ?? OPEN_VALID_TO;
+                if (currentValidTo <= Date.now() && input.validTo > currentValidTo) {
+                  throw new ValidationError('已结束的事实不能重新打开', {
+                    id: input.id,
+                    code: 'temporal_resurrection',
+                    validTo: currentValidTo,
+                  });
+                }
+              }
+              const providedContentHash = typeof input.metadata?.contentHash === 'string'
+                ? input.metadata.contentHash
+                : undefined;
+              let metadata = input.metadata !== undefined
+                ? { ...(existing.metadata ?? {}), ...input.metadata }
+                : undefined;
+              if (input.content !== undefined && providedContentHash === undefined) {
+                const contentHash = contentHashForUpdatedNode(existing, input.content);
+                if (contentHash !== undefined) {
+                  metadata = { ...(metadata ?? existing.metadata ?? {}), contentHash };
+                }
+              }
+              let node = existing;
+              if (input.content !== undefined || metadata !== undefined) {
+                const updated = await batch.updateNode(input.id, {
+                  ...(input.content !== undefined ? { content: input.content } : {}),
+                  ...(metadata !== undefined ? { metadata } : {}),
+                });
+                if (!updated) {
+                  outcomes[index] = { ok: false, id: input.id, notFound: true };
+                  continue;
+                }
+                staged = true;
+                node = updated;
+              }
+              if (input.tags !== undefined) {
+                const current = (await batch.getNode(input.id)) ?? node;
+                const currentTags = current.tags ?? existing.tags ?? [];
+                const nextTags = uniqueStrings(input.tags);
+                for (const tag of currentTags) {
+                  if (!nextTags.includes(tag)) {
+                    node = (await batch.removeTag(input.id, tag)) ?? node;
+                    staged = true;
+                  }
+                }
+                for (const tag of nextTags) {
+                  if (!currentTags.includes(tag)) {
+                    node = (await batch.addTag(input.id, tag)) ?? node;
+                    staged = true;
+                  }
+                }
+              }
+              if (input.validTo !== undefined && input.validTo !== existing.validTo) {
+                const current = (await batch.getNode(input.id)) ?? node;
+                const updated = await batch.updateNodeValidity(
+                  input.id,
+                  input.validTo,
+                  undefined,
+                  current.updatedAt,
+                );
+                if (!updated) {
+                  if (staged) {
+                    throw new ValidationError('更新 validTo 时发生并发修改', {
+                      id: input.id,
+                      currentUpdatedAt: current.updatedAt,
+                    });
+                  }
+                  const currentStored = await this.mebular.graph.getNode(input.id);
+                  if (!currentStored || currentStored.deletedAt) {
+                    outcomes[index] = { ok: false, id: input.id, notFound: true };
+                    continue;
+                  }
+                  throw new ValidationError('更新 validTo 时发生并发修改', {
+                    id: input.id,
+                    currentUpdatedAt: currentStored.updatedAt,
+                  });
+                }
+                staged = true;
+                node = updated;
+              }
+              outcomes[index] = { ok: true, id: input.id, node, vectorIndexed: true };
+              if (staged) stagedIds.push(input.id);
+            } catch (error) {
+              if (staged) throw error;
+              outcomes[index] = { ok: false, id: input.id, error };
+            }
+          }
+          if (!batch.isEmpty) {
+            batch.precheckLimits();
+            const committed = await batch.commit(permit, 'memory_update_records');
+            const committedById = new Map(committed.nodes.map((node) => [node.id, node]));
+            for (const id of stagedIds) {
+              const committedNode = committedById.get(id);
+              if (!committedNode) continue;
+              for (let index = 0; index < outcomes.length; index += 1) {
+                const outcome = outcomes[index];
+                if (outcome && outcome.ok && outcome.id === id) {
+                  outcomes[index] = { ...outcome, node: committedNode };
+                }
+              }
+            }
+          }
+          for (let index = 0; index < outcomes.length; index += 1) {
+            const outcome = outcomes[index];
+            if (!outcome || !outcome.ok) continue;
+            let vectorIndexed = true;
+            try {
+              vectorIndexed = await this.memory.indexNode(outcome.id, {
+                tolerateFailure: options.tolerateVectorIndexFailure === true,
+              });
+            } catch (error) {
+              if (options.tolerateVectorIndexFailure !== true) throw error;
+              vectorIndexed = false;
+            }
+            const finalNode = (await this.mebular.graph.getNode(outcome.id)) ?? outcome.node;
+            outcomes[index] = { ...outcome, node: finalNode, vectorIndexed };
+          }
+          return outcomes;
+        } finally {
+          // contentHash / metadata 或索引异常时也必须失效，避免旧缓存残留。
+          this.invalidateContentHashIndex(namespaces);
+        }
+      });
+    });
+  }
+
+  private async updateRecordAuthorized(
+    input: UpdateMemoryRecordInput,
+    options: WriteRecordsOptions,
+    permit: WritePermit,
   ): Promise<UpdatedMemoryRecord | null> {
     const initial = await this.mebular.graph.getNode(input.id);
     if (!initial) return null;
@@ -2527,9 +3378,11 @@ export class MemoryService {
             metadata = { ...(metadata ?? existing.metadata ?? {}), contentHash };
           }
         }
+        // AB：单条记录更新的内容/metadata/tags/validTo 全部合入同一 commitDurableBatch。
+        const batch = this.mebular.graph.createMutationBatch();
         let node = existing;
         if (input.content !== undefined || metadata !== undefined) {
-          const updated = await this.mebular.graph.updateNode(input.id, {
+          const updated = await batch.updateNode(input.id, {
             ...(input.content !== undefined ? { content: input.content } : {}),
             ...(metadata !== undefined ? { metadata } : {}),
           });
@@ -2537,21 +3390,40 @@ export class MemoryService {
           node = updated;
         }
         if (input.tags !== undefined) {
-          const currentTags = existing.tags ?? [];
+          const currentTags = (await batch.getNode(input.id))?.tags ?? existing.tags ?? [];
           const nextTags = uniqueStrings(input.tags);
           for (const tag of currentTags) {
             if (!nextTags.includes(tag)) {
-              node = (await this.mebular.graph.removeTag(input.id, tag)) ?? node;
+              node = (await batch.removeTag(input.id, tag)) ?? node;
             }
           }
           for (const tag of nextTags) {
             if (!currentTags.includes(tag)) {
-              node = (await this.mebular.graph.addTag(input.id, tag)) ?? node;
+              node = (await batch.addTag(input.id, tag)) ?? node;
             }
           }
         }
         if (input.validTo !== undefined && input.validTo !== existing.validTo) {
-          node = await this.memory.updateFactValidity(input.id, input.validTo, undefined, node.updatedAt);
+          const current = await batch.getNode(input.id);
+          const updated = await batch.updateNodeValidity(
+            input.id,
+            input.validTo,
+            undefined,
+            current?.updatedAt ?? node.updatedAt,
+          );
+          if (!updated) {
+            const currentStored = await this.mebular.graph.getNode(input.id);
+            if (!currentStored || currentStored.deletedAt) return null;
+            throw new ValidationError('更新 validTo 时发生并发修改', {
+              id: input.id,
+              currentUpdatedAt: currentStored.updatedAt,
+            });
+          }
+          node = updated;
+        }
+        if (!batch.isEmpty) {
+          const committed = await batch.commit(permit, 'memory_update_record');
+          node = committed.nodes.find((entry) => entry.id === input.id) ?? node;
         }
         const vectorIndexed = await this.memory.indexNode(input.id, {
           tolerateFailure: options.tolerateVectorIndexFailure === true,
@@ -2576,6 +3448,14 @@ export class MemoryService {
   async supersedeRecords(
     ids: string[],
     options: SupersedeRecordsOptions,
+  ): Promise<SupersedeRecordsResult> {
+    return this.withPermit(options?.permit, (permit) => this.supersedeRecordsAuthorized(ids, options, permit));
+  }
+
+  private async supersedeRecordsAuthorized(
+    ids: string[],
+    options: SupersedeRecordsOptions,
+    permit: WritePermit,
   ): Promise<SupersedeRecordsResult> {
     const result: SupersedeRecordsResult = { superseded: [], skipped: [] };
     if (!Array.isArray(ids) || ids.length === 0) return result;
@@ -2604,6 +3484,9 @@ export class MemoryService {
         this.invalidateContentHashIndex(namespaces);
         return result;
       }
+      // AB：全部 old fact 生命周期更新 + supersedes 边合入同一 commitDurableBatch。
+      const batch = this.mebular.graph.createMutationBatch();
+      const supersededIds: string[] = [];
       for (const id of uniqueIds) {
         const node = await this.mebular.graph.getNode(id);
         if (!node || node.deletedAt || isInternalNode(node) || node.type !== 'fact') {
@@ -2619,8 +3502,6 @@ export class MemoryService {
           continue;
         }
         if (lifecycleState === 'superseded') {
-          // 已是 superseded 但缺少 supersededBy（状态缺口），或由其他记录替代，一律 skip；
-          // 只有同一 active replacement 的重放继续走幂等路径。
           if (!alreadyMarked) {
             result.skipped.push(id);
             continue;
@@ -2630,7 +3511,6 @@ export class MemoryService {
           continue;
         }
         if (typeof metadata.supersededBy === 'string' && !alreadyMarked) {
-          // 已被另一条记录替代：不覆盖旧审计链。
           result.skipped.push(id);
           continue;
         }
@@ -2640,7 +3520,6 @@ export class MemoryService {
           result.skipped.push(id);
           continue;
         }
-        // 重放：同一新记录已标记过时保持原 validTo，不因重试把历史窗口提前。
         if (!alreadyMarked) {
           const patch: Record<string, unknown> = {
             lifecycleState: 'superseded',
@@ -2650,15 +3529,34 @@ export class MemoryService {
             ...(options.reason !== undefined ? { supersededReason: options.reason } : {}),
             ...(options.actor !== undefined ? { supersededByActor: options.actor } : {}),
           };
-          const outcome = await this.applyLifecycleValidity(id, target, patch, node.updatedAt);
-          if (outcome === 'skipped') {
-            result.skipped.push(id);
-            continue;
+          const updated = await batch.updateNodeValidity(id, target, patch, node.updatedAt);
+          if (!updated) {
+            const current = await this.mebular.graph.getNode(id);
+            if (!current || current.deletedAt || current.updatedAt !== node.updatedAt) {
+              result.skipped.push(id);
+              continue;
+            }
+            throw new ValidationError('supersede 更新 validTo 时发生并发修改', {
+              id,
+              currentUpdatedAt: current.updatedAt,
+            });
           }
         }
-        await this.ensureSupersedesEdge(options.supersededBy, id);
-        result.superseded.push(id);
+        const existingEdge = await this.mebular.graph.listEdges({
+          source: options.supersededBy,
+          target: id,
+          relation: EdgeTypes.SUPERSEDES,
+          limit: 1,
+        });
+        if (existingEdge.length === 0) {
+          await batch.createEdge(options.supersededBy, id, EdgeTypes.SUPERSEDES);
+        }
+        supersededIds.push(id);
       }
+      if (!batch.isEmpty) {
+        await batch.commit(permit, 'memory_supersede_records');
+      }
+      result.superseded.push(...supersededIds);
       // 生命周期 metadata 变化后索引必须失效；下一批写入重新懒扫描。
       this.invalidateContentHashIndex(namespaces);
       return result;
@@ -2679,7 +3577,15 @@ export class MemoryService {
    */
   async retireRecords(
     ids: string[],
-    options: RetireRecordsOptions = {},
+    options: RetireRecordsOptions,
+  ): Promise<RetireRecordsResult> {
+    return this.withPermit(options?.permit, (permit) => this.retireRecordsAuthorized(ids, options, permit));
+  }
+
+  private async retireRecordsAuthorized(
+    ids: string[],
+    options: RetireRecordsOptions,
+    permit: WritePermit,
   ): Promise<RetireRecordsResult> {
     const result: RetireRecordsResult = { retired: [], skipped: [] };
     if (!Array.isArray(ids) || ids.length === 0) return result;
@@ -2691,6 +3597,9 @@ export class MemoryService {
       .map((node) => normalizeNamespace(node.namespace));
 
     return this.withWriteLocks(namespaces, async () => {
+      // AB：多 id retire 合入同一 commitDurableBatch。
+      const batch = this.mebular.graph.createMutationBatch();
+      const retiredIds: string[] = [];
       for (const id of uniqueIds) {
         const node = await this.mebular.graph.getNode(id);
         if (!node || node.deletedAt || isInternalNode(node) || !isRetirableNode(node)) {
@@ -2698,8 +3607,6 @@ export class MemoryService {
           continue;
         }
         const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-        // base/0.2 形状可能没有 lifecycleState，只带 supersededBy 或 retiredAt：
-        // 只要旧 metadata 已显示转移，就视为非 active，直接 skip 且不新增事件。
         if (isLifecycleInactive(node)) {
           result.skipped.push(id);
           continue;
@@ -2709,6 +3616,7 @@ export class MemoryService {
           retiredAt: now,
           ...(options.actor !== undefined ? { retiredBy: options.actor } : {}),
           ...(options.reason !== undefined ? { retiredReason: options.reason } : {}),
+          ...(options.marker ? { idempotency: options.marker } : {}),
         };
         if (node.type === 'fact') {
           const currentValidTo = node.validTo ?? OPEN_VALID_TO;
@@ -2717,25 +3625,29 @@ export class MemoryService {
             result.skipped.push(id);
             continue;
           }
-          const outcome = await this.applyLifecycleValidity(id, target, patch, node.updatedAt);
-          if (outcome === 'skipped') {
-            result.skipped.push(id);
-            continue;
+          const updated = await batch.updateNodeValidity(id, target, patch, node.updatedAt);
+          if (!updated) {
+            const current = await this.mebular.graph.getNode(id);
+            if (!current || current.deletedAt || current.updatedAt !== node.updatedAt) {
+              result.skipped.push(id);
+              continue;
+            }
+            throw new ValidationError('retire 更新 validTo 时发生并发修改', {
+              id,
+              currentUpdatedAt: current.updatedAt,
+            });
           }
         } else {
-          // 非 fact 没有可回卷的 valid time：只写 lifecycle metadata（单条 node_updated）。
-          // 合并当前 metadata 以保留 archivedAt 及其他审计字段；不建边。
-          const updated = await this.mebular.graph.updateNode(id, {
-            metadata: { ...metadata, ...patch },
-          });
+          const updated = await batch.updateNode(id, { metadata: { ...metadata, ...patch } });
           if (!updated) {
             result.skipped.push(id);
             continue;
           }
         }
-        result.retired.push(id);
+        retiredIds.push(id);
       }
-      // 生命周期 metadata 变化后索引必须失效；下一批写入重新懒扫描。
+      if (!batch.isEmpty) await batch.commit(permit, 'memory_retire_records');
+      result.retired.push(...retiredIds);
       this.invalidateContentHashIndex(namespaces);
       return result;
     });
@@ -2750,9 +3662,10 @@ export class MemoryService {
     validTo: number,
     metadata: Record<string, unknown>,
     expectedUpdatedAt: number,
+    permit: WritePermit,
   ): Promise<'applied' | 'skipped'> {
     try {
-      await this.memory.updateFactValidity(id, validTo, metadata, expectedUpdatedAt);
+      await this.memory.updateFactValidity(id, validTo, metadata, expectedUpdatedAt, permit);
       return 'applied';
     } catch (error) {
       const current = await this.mebular.graph.getNode(id);
@@ -2764,7 +3677,7 @@ export class MemoryService {
   }
 
   /** `SUPERSEDES` 边（new → old）；幂等，随现有边事件同步。 */
-  private async ensureSupersedesEdge(sourceId: string, targetId: string): Promise<void> {
+  private async ensureSupersedesEdge(sourceId: string, targetId: string, permit: WritePermit): Promise<void> {
     const existing = await this.mebular.graph.listEdges({
       source: sourceId,
       target: targetId,
@@ -2772,7 +3685,7 @@ export class MemoryService {
       limit: 1,
     });
     if (existing.length > 0) return;
-    await this.mebular.graph.createEdge(sourceId, targetId, EdgeTypes.SUPERSEDES);
+    await this.mebular.graph.createEdge(sourceId, targetId, EdgeTypes.SUPERSEDES, undefined, undefined, permit);
   }
 
   private async validateDetailWrite(
@@ -3054,15 +3967,16 @@ export class MemoryService {
     return out;
   }
 
-  private async ensureDetailQuota(
+  private planDetailQuota(
     plan: DetailWritePlan,
     live: Node[],
     limits: DetailQuotaLimits,
-  ): Promise<string[]> {
+  ): Node[] {
     const incoming = detailTextBytes(plan.text);
-    const evicted: string[] = [];
+    const remaining = [...live];
+    const evictedNodes: Node[] = [];
     const usageWhere = (predicate: (node: Node) => boolean): number =>
-      live.reduce((sum, node) => sum + (predicate(node) ? detailBytes(node) : 0), 0);
+      remaining.reduce((sum, node) => sum + (predicate(node) ? detailBytes(node) : 0), 0);
     const domainUsage = (domain: string): number =>
       usageWhere((node) => domainOfNamespace(node.namespace) === domain);
     const threadUsage = (threadId: string): number =>
@@ -3077,22 +3991,22 @@ export class MemoryService {
       return 2;
     };
 
-    const evictOldest = async (
+    const evictOldest = (
       scope: 'domain' | 'cloud' | 'thread',
       limit: number,
       used: () => number,
       matcher: (node: Node) => boolean,
       extra: Record<string, unknown>,
-    ): Promise<void> => {
+    ): void => {
       while (used() + incoming > limit) {
         const domainBytes = new Map<string, number>();
         if (scope === 'cloud') {
-          for (const node of live) {
+          for (const node of remaining) {
             const domain = domainOfNamespace(node.namespace);
             domainBytes.set(domain, (domainBytes.get(domain) ?? 0) + detailBytes(node));
           }
         }
-        const candidates = live
+        const candidates = remaining
           .filter((node) => !node.deletedAt && matcher(node) && evictionPriority(node) < 2)
           .sort((a, b) => {
             if (scope === 'cloud') {
@@ -3113,24 +4027,23 @@ export class MemoryService {
             limitBytes: limit,
             usedBytes: used(),
             requiredBytes: used() + incoming,
-            evicted: [...evicted],
+            evicted: [],
           });
         }
-        const ok = await this.tombstoneDetailNode(candidate, 'quota_evicted');
-        const position = live.indexOf(candidate);
-        if (position >= 0) live.splice(position, 1);
-        if (ok) evicted.push(candidate.id);
+        const position = remaining.indexOf(candidate);
+        if (position >= 0) remaining.splice(position, 1);
+        evictedNodes.push(candidate);
       }
     };
 
-    await evictOldest(
+    evictOldest(
       'domain',
       limits.domainBytes,
       () => domainUsage(plan.domain),
       (node) => domainOfNamespace(node.namespace) === plan.domain,
       { scope: 'domain', domain: plan.domain },
     );
-    await evictOldest(
+    evictOldest(
       'cloud',
       limits.cloudBytes,
       () => usageWhere(() => true),
@@ -3138,7 +4051,7 @@ export class MemoryService {
       { scope: 'cloud' },
     );
     if (plan.threadId !== null) {
-      await evictOldest(
+      evictOldest(
         'thread',
         limits.threadBytes,
         () => threadUsage(plan.threadId!),
@@ -3149,17 +4062,25 @@ export class MemoryService {
         { scope: 'thread', threadId: plan.threadId },
       );
     }
-    return evicted;
+    live.splice(0, live.length, ...remaining);
+    return evictedNodes;
   }
 
-  private async tombstoneDetailNode(node: Node, reason: DetailDeleteReason): Promise<boolean> {
-    if (node.deletedAt) return false;
+  private async tombstoneDetailInBatch(
+    batch: GraphMutationBatch,
+    node: Node,
+    reason: DetailDeleteReason,
+    marker?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const current = (await batch.getNode(node.id)) ?? node;
+    if (current.deletedAt) return false;
     const metadata = {
-      ...(isRecord(node.metadata) ? node.metadata : {}),
+      ...(isRecord(current.metadata) ? current.metadata : {}),
       deletedReason: reason,
+      ...(marker ? { idempotency: marker } : {}),
     };
-    await this.mebular.graph.updateNode(node.id, { metadata });
-    return this.mebular.graph.deleteNode(node.id);
+    await batch.updateNode(node.id, { metadata });
+    return batch.deleteNode(node.id);
   }
 
   private canGovernDetail(
@@ -3174,9 +4095,10 @@ export class MemoryService {
     return provenance.writerId === agentId;
   }
 
-  private async cascadeDetailTombstones(recordIds: string[]): Promise<string[]> {
+  private async cascadeDetailTombstones(recordIds: string[], permit: WritePermit): Promise<string[]> {
     const deletedIds = new Set(recordIds);
     if (deletedIds.size === 0) return [];
+    const batch = this.mebular.graph.createMutationBatch();
     const detailsDeleted: string[] = [];
     for (const detail of await this.detailNodes()) {
       if (detail.deletedAt) continue;
@@ -3198,9 +4120,13 @@ export class MemoryService {
         }
       }
       if (hasLiveOther) continue;
-      if (await this.tombstoneDetailNode(detail, 'record_deleted')) {
+      if (await this.tombstoneDetailInBatch(batch, detail, 'record_deleted')) {
         detailsDeleted.push(detail.id);
       }
+    }
+    if (!batch.isEmpty) {
+      batch.precheckLimits();
+      await batch.commit(permit, 'memory_cascade_detail_tombstones');
     }
     return detailsDeleted;
   }

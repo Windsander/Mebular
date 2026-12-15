@@ -13,6 +13,9 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { CapabilityClient } from '../../packages/memory-runtime/src/sidecar/capability-client.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 const CANONICAL_FLAG = 'MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION';
 const CLIENT_TIMEOUT_MS = 5000;
@@ -76,8 +79,9 @@ async function entitiesIn(domain) {
 /** fixture seeding：只建真实 entity 节点/事件，不经过测量中的 capability 写入路径。 */
 async function seedEntities(domain, targetCount) {
   const startedAt = performance.now();
-  for (let from = 0; from < targetCount; from += 500) {
-    const chunk = Math.min(500, targetCount - from);
+  // AB durable batch 上限：500 ops；每条 entity record = event + projection 2 ops。
+  for (let from = 0; from < targetCount; from += 200) {
+    const chunk = Math.min(200, targetCount - from);
     const records = Array.from({ length: chunk }, (_, offset) => {
       const index = from + offset;
       return {
@@ -97,7 +101,7 @@ async function seedEntities(domain, targetCount) {
         },
       };
     });
-    await service.writeRecords(records);
+    await withLegacyPermit(service, (permit) => service.writeRecords(records, { permit }));
   }
   const entities = await entitiesIn(domain);
   if (entities.length !== targetCount) {

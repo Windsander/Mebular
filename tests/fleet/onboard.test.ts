@@ -28,7 +28,8 @@ import {
 import { daemonConfigToFleet, loadToolConfig } from '../../packages/fleet/src/config.js';
 import { mkEvent } from './helpers.js';
 import { IdentityManager } from '@mebular/core';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'fleet-onboard-'));
@@ -270,6 +271,7 @@ describe('doctor：peer/同步/身份链 与注册表/选项', () => {
     const write = async (author: string): Promise<void> => {
       const m = new Mebular({ storagePath: cfg.storagePath, deviceId: cfg.device, encryption: enc, network: { enabled: false } } as never);
       await m.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await m.graph.createNode('task_event', { actor: { device: author } } as never, [], { namespace: 'tasks' });
       await m.shutdown();
     };

@@ -96,6 +96,9 @@ import {
   type EncryptedKeyMaterial,
 } from './crypto/KeyProtector.js';
 import { StorageCipher } from './crypto/StorageCipher.js';
+import { runStartupRecovery } from './storage/startupRecovery.js';
+import { IdempotencyL2Store, namespaceHashOf } from './storage/IdempotencyL2.js';
+import { stat as statFile } from 'node:fs/promises';
 
 /**
  * 口令提供者接缝（操作系统 keychain / 用户交互等）：
@@ -381,6 +384,17 @@ export class Mebular {
 
   // ---------- 生命周期 ----------
 
+  private async appendLocalEvent(
+    event: Parameters<EventLog['append']>[0],
+  ): Promise<Event> {
+    const coordinator = this.storageImpl?.getCoordinator();
+    if (!coordinator) throw new MebularError('Mebular 尚未初始化', ErrorCodes.MEBULAR_NOT_INITIALIZED);
+    return coordinator.withWriteLock(async (session) => {
+      const log = this.assertReady(this.eventLogImpl, 'eventLog');
+      return log.append(event, session.permit);
+    });
+  }
+
   async initialize(): Promise<void> {
     if (this.initialized) {
       return;
@@ -405,6 +419,14 @@ export class Mebular {
         );
       }
 
+      // 1.5 AB boot：取得 LCK-4 boot 锁执行 schema bootstrap/recovery（空/缺 schema DB 不能走 ensureFreshView）
+      {
+        const bootCoordinator = this.storageImpl.getCoordinator();
+        await bootCoordinator.withBootWriteLock(async (session) => {
+          await this.storageImpl!.migrateSchema(session.permit);
+        }, { mode: 'progress' });
+      }
+
       // 2. 身份
       const deviceIdentity = await this.loadOrCreateIdentity();
 
@@ -417,6 +439,20 @@ export class Mebular {
           ...(deviceIdentity.certificateChain !== undefined ? { certificateChain: deviceIdentity.certificateChain } : {}),
         },
       });
+
+      // 3.5 注入事件 materializer（签名/内容寻址）与本地 author 到存储适配器
+      {
+        const configurable = this.storageImpl as unknown as { configure?: (options: { author?: string; materializer?: unknown }) => void };
+        configurable.configure?.({
+          author: this.config.deviceId,
+          materializer: this.eventLogImpl.getMaterializer(),
+        });
+      }
+
+      // 3.6 AB startup recovery：阶段1只读严格 scan/validate → 阶段2幂等 apply（持 LCK-4 progressWatchdog）
+      {
+        await runStartupRecovery(this.storageImpl, this.storageImpl.getCoordinator());
+      }
 
       // 4. 图存储（事件化接线；实体时钟由事件时钟驱动）
       this.graphImpl = new GraphStore({
@@ -648,10 +684,15 @@ export class Mebular {
     }
     this.convergenceMonitorImpl?.stop();
     this.convergenceMonitorImpl = null;
+    const syncShutdown = this.syncImpl;
+    syncShutdown?.beginShutdown();
     if (this.nodeImpl?.isRunning()) {
       await this.nodeImpl.stop();
     }
     this.nodeImpl = null;
+    if (syncShutdown) {
+      await syncShutdown.drainShutdown();
+    }
     if (this.libp2pProvider) {
       await this.libp2pProvider.stop();
       this.libp2pProvider = null;
@@ -733,7 +774,7 @@ export class Mebular {
       ...(input.cosign !== undefined ? { cosign: input.cosign } : {}),
       ...(input.breakGlass !== undefined ? { breakGlass: input.breakGlass } : {}),
     };
-    return this.eventLog.append({
+    return this.appendLocalEvent({
       type: NAMESPACE_SUBSCRIPTION_EVENT,
       data: { subscription },
       namespace: POLICY_NAMESPACE,
@@ -797,7 +838,7 @@ export class Mebular {
       issuedAt: Date.now(),
       ...(input.note !== undefined ? { note: input.note } : {}),
     };
-    return this.eventLog.append({
+    return this.appendLocalEvent({
       type: NAMESPACE_DECLARE_EVENT,
       data: { declaration },
       namespace: POLICY_NAMESPACE,
@@ -859,7 +900,7 @@ export class Mebular {
       );
     }
     const cloudName: CloudNameRecord = { v: 1, name, issuedAt: Date.now() };
-    return this.eventLog.append({
+    return this.appendLocalEvent({
       type: CLOUD_NAME_EVENT,
       data: { cloudName },
       namespace: POLICY_NAMESPACE,
@@ -896,7 +937,7 @@ export class Mebular {
       name,
       issuedAt: Date.now(),
     };
-    return this.eventLog.append({
+    return this.appendLocalEvent({
       type: DEVICE_NAME_EVENT,
       data: { deviceName },
       namespace: POLICY_NAMESPACE,
@@ -935,7 +976,7 @@ export class Mebular {
       ...(input.cosign !== undefined ? { cosign: input.cosign } : {}),
       ...(input.breakGlass !== undefined ? { breakGlass: input.breakGlass } : {}),
     };
-    return this.eventLog.append({
+    return this.appendLocalEvent({
       type: DEVICE_REVOKE_EVENT,
       data: { deviceRevoke },
       namespace: POLICY_NAMESPACE,
@@ -962,7 +1003,7 @@ export class Mebular {
       ...(input.cosign !== undefined ? { cosign: input.cosign } : {}),
       ...(input.breakGlass !== undefined ? { breakGlass: input.breakGlass } : {}),
     };
-    return this.eventLog.append({
+    return this.appendLocalEvent({
       type: DEVICE_RESTORE_EVENT,
       data: { deviceRestore },
       namespace: POLICY_NAMESPACE,
@@ -995,7 +1036,7 @@ export class Mebular {
       ...(input.cosign !== undefined ? { cosign: input.cosign } : {}),
       ...(input.breakGlass !== undefined ? { breakGlass: input.breakGlass } : {}),
     };
-    return this.eventLog.append({
+    return this.appendLocalEvent({
       type: SECURITY_TIER_EVENT,
       data: { securityTier },
       namespace: POLICY_NAMESPACE,
@@ -1125,15 +1166,49 @@ export class Mebular {
   }
 
   /** 2b：物理删除某分区的全部事件/节点/边（**绝不触碰 `__policy__`**）；幂等可续跑。 */
-  private async purgeNamespace(ns: string): Promise<{ events: number; nodes: number; edges: number; eventIds: string[] }> {
+  private readonly namespacePurgeListeners = new Set<(namespace: string) => void | Promise<void>>();
+
+  /** 注册 namespace purge 监听（供 capability 清 L1/索引/通知；返回 unsubscribe）。 */
+  onNamespacePurged(listener: (namespace: string) => void | Promise<void>): () => void {
+    this.namespacePurgeListeners.add(listener);
+    return () => { this.namespacePurgeListeners.delete(listener); };
+  }
+
+  private async purgeNamespace(ns: string): Promise<{ events: number; nodes: number; edges: number; eventIds: string[]; warning?: string }> {
     if (ns === POLICY_NAMESPACE) throw new MebularError('拒绝清理保留策略分区 __policy__', ErrorCodes.VALIDATION_INVALID_ARGUMENT);
-    const events = await this.storage.listEvents({ namespace: ns });
-    const nodes = await this.storage.listNodes({ namespace: ns });
-    const edges = await this.storage.listEdges({ namespace: ns });
-    for (const event of events) await this.storage.deleteEvent(event.id);
-    for (const node of nodes) await this.storage.deleteNode(node.id);
-    for (const edge of edges) await this.storage.deleteEdge(edge.id);
-    return { events: events.length, nodes: nodes.length, edges: edges.length, eventIds: events.map((e) => e.id) };
+    const storage = this.assertReady(this.storageImpl, 'storage');
+    const coordinator = storage.getCoordinator();
+    const purged = await coordinator.withWriteLock(async (session) => {
+      const result = await storage.purgeNamespace(ns, session.permit);
+      return {
+        events: result.eventsDeleted,
+        nodes: result.nodesDeleted,
+        edges: result.edgesDeleted,
+        eventIds: result.eventIds ?? [],
+      };
+    }, { mode: 'progress' });
+    for (const listener of this.namespacePurgeListeners) {
+      try { await listener(ns); } catch { /* listener failure must not resurrect purged data */ }
+    }
+    let warning: string | undefined;
+    // L2 本机幂等缓存：best-effort 清理该 namespace_hash（不存在则不创建/不触碰）
+    try {
+      const homeDir = dirname(this.config.storagePath);
+      const l2File = `${homeDir}/memory-runtime/capability-idempotency.sqlite`;
+      const l2Stat = await statFile(l2File).catch(() => null);
+      if (l2Stat && l2Stat.size > 0) {
+        const store = await IdempotencyL2Store.open({ home: homeDir, filePath: l2File });
+        try {
+          const cleared = await store.deleteByNamespaceHash(namespaceHashOf(ns));
+          if (cleared.warning) warning = cleared.warning;
+        } finally {
+          await store.close();
+        }
+      }
+    } catch {
+      warning = 'namespace_purge_idempotency_lost';
+    }
+    return warning ? { ...purged, warning } : purged;
   }
 
   /**
@@ -1226,7 +1301,7 @@ export class Mebular {
       issuedAt: Date.now(),
       ...(input.note !== undefined ? { note: input.note } : {}),
     };
-    const event = await this.eventLog.append({
+    const event = await this.appendLocalEvent({
       type: NAMESPACE_HANDOFF_EVENT,
       data: { handoff },
       namespace: POLICY_NAMESPACE,
@@ -1325,7 +1400,7 @@ export class Mebular {
     });
     const key = JSON.stringify({ e: payload.endpoints, r: payload.relayCapable });
     if (key === this.lastBroadcastKey) return null; // 无变化不重复广播
-    await this.assertReady(this.eventLogImpl, 'eventLog').append({
+    await this.appendLocalEvent({
       type: NET_ENDPOINTS_EVENT,
       data: payload as unknown as Record<string, unknown>,
       namespace: NET_NAMESPACE,

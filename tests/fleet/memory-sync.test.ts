@@ -24,6 +24,8 @@ import {
 import { mkEvent } from './helpers.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -135,12 +137,15 @@ describe('M3 任务经记忆同步（两节点 + 授权）', () => {
     expect(await store.append(valid)).toBe(false); // 同 eventId 重复 append 拒绝
 
     // 噪音：非同分区 / 非对象内容 / schema 不合法 → 一律忽略
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await m.graph.createNode('task_event', valid as unknown as Record<string, unknown>, [], {
       namespace: 'other',
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await m.graph.createNode('task_event', 'not-an-object' as unknown as Record<string, unknown>, [], {
       namespace: 'tasks',
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await m.graph.createNode('task_event', { nonsense: true }, [], { namespace: 'tasks' });
     expect(await store.all()).toHaveLength(1);
 
@@ -148,9 +153,11 @@ describe('M3 任务经记忆同步（两节点 + 授权）', () => {
     const t = 't-store-dup';
     const doneA = mkEvent('done', t, { eventId: `${t}#dup`, payloadRef: 'payload-A' });
     const doneB = mkEvent('done', t, { eventId: `${t}#dup`, payloadRef: 'payload-B' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await m.graph.createNode('task_event', doneA as unknown as Record<string, unknown>, [], {
       namespace: 'tasks',
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await m.graph.createNode('task_event', doneB as unknown as Record<string, unknown>, [], {
       namespace: 'tasks',
     });

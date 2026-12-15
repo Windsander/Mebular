@@ -15,7 +15,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { DEVICE_NAME_EVENT, POLICY_NAMESPACE } from '../../src/sync/grantPolicy.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 useHeavyTimeout();
 
 function libp2pPackagesInstalled(): boolean {
@@ -136,6 +137,7 @@ describe('两守护真实 loopback · 展示名同步', () => {
     await expect(b.setDeviceName({ name: '被移出后改名' })).rejects.toThrow(/不能改名/);
     await expect(b.setCloudName({ name: '被移出后改忆云名' })).rejects.toThrow(/不能改名/);
 
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await b.eventLog.append({
       type: DEVICE_NAME_EVENT,
       data: { deviceName: { v: 1, subject: 'device-B', name: '绕过 API 的名字', issuedAt: Date.now() } },

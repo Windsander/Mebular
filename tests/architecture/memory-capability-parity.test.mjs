@@ -12,6 +12,9 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { toolByName as mcpToolByName } from '../../packages/mcp/src/tools.mjs';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 let home;
 let app;
@@ -80,15 +83,15 @@ beforeAll(async () => {
   service = new MemoryService(app);
 
   const [userFact, userPreference, userObservation, oldObservation, userEpisode, sharedSkill, agentFact, agentPreference, agentEpisode] = await Promise.all([
-    service.write([{ type: 'fact', content: 'parity fact alpha', metadata: { namespace: 'user' } }]),
-    service.write([{ type: 'preference', content: 'parity dark', metadata: { preferenceType: 'theme', namespace: 'user' } }]),
-    service.write([{ type: 'observation', content: 'parity observation alpha', metadata: { namespace: 'user' } }]),
-    service.write([{ type: 'fact', content: 'parity legacy observation alpha', metadata: { namespace: 'default' } }]),
-    service.write([{ type: 'episode', content: 'parity conversation alpha', metadata: { episodeType: 'conversation', namespace: 'user' } }]),
-    service.write([{ type: 'skill', content: 'parity deploy\nrun parity skill', metadata: { category: 'ops', namespace: 'shared' } }]),
-    service.write([{ type: 'fact', content: 'parity hermes fact', metadata: { namespace: 'agent:hermes' } }]),
-    service.write([{ type: 'preference', content: 'parity light', metadata: { preferenceType: 'theme', namespace: 'agent:hermes' } }]),
-    service.write([{ type: 'episode', content: 'parity hermes episode', metadata: { episodeType: 'conversation', namespace: 'agent:hermes' } }]),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'parity fact alpha', metadata: { namespace: 'user' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'preference', content: 'parity dark', metadata: { preferenceType: 'theme', namespace: 'user' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'observation', content: 'parity observation alpha', metadata: { namespace: 'user' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'parity legacy observation alpha', metadata: { namespace: 'default' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'episode', content: 'parity conversation alpha', metadata: { episodeType: 'conversation', namespace: 'user' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'skill', content: 'parity deploy\nrun parity skill', metadata: { category: 'ops', namespace: 'shared' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'parity hermes fact', metadata: { namespace: 'agent:hermes' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'preference', content: 'parity light', metadata: { preferenceType: 'theme', namespace: 'agent:hermes' } }], { permit })),
+    withLegacyPermit(service, (permit) => service.write([{ type: 'episode', content: 'parity hermes episode', metadata: { episodeType: 'conversation', namespace: 'agent:hermes' } }], { permit })),
   ]);
 
   // legacy fact observation（升级前 capability 的写入形状）。
@@ -103,8 +106,8 @@ beforeAll(async () => {
     object: 'parity internal alpha',
   }, undefined, { namespace: 'user' });
   await app.graph.updateNode(internal.id, { metadata: { internal: true } });
-  const archived = await service.write([{ type: 'fact', content: 'parity archived alpha', metadata: { namespace: 'user' } }]);
-  await service.archive([archived[0].id]);
+  const archived = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'parity archived alpha', metadata: { namespace: 'user' } }], { permit }));
+  await withLegacyPermit(service, (permit) => service.archive([archived[0].id], true, { permit }));
 
   const userEntity = await app.graph.createNode('entity', {
     entityType: 'user',

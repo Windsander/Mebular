@@ -21,7 +21,8 @@ import {
   loadFleetConfig,
   fleetConfigPath,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const AGENTS = [{ name: 'echo', kind: 'echo' as const }];
 
 describe('fleet 订阅语义', () => {

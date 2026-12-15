@@ -30,7 +30,8 @@ import {
   type TaskPlan,
 } from '../../packages/fleet/src/index.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // 覆盖率插桩 + 并行负载下，三机反熵/路由用例可能超过默认 15s；仍保持有界。
 // 用例内有三段收敛等待（每段 60s，见 `waitFor`）；外层预算必须覆盖「三段之和 + 物化/执行」，
 // 否则慢收敛会先撞上 jest 的 `Exceeded timeout`，看不到具体是哪一段没收敛。

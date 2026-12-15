@@ -11,7 +11,8 @@ import { join } from 'path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('HermesMemoryProvider', () => {
   let dir: string;
   let mebular: Mebular;
@@ -147,6 +148,7 @@ describe('HermesMemoryProvider', () => {
   });
 
   it('getUserProfile：聚合用户实体属性与活跃偏好', async () => {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await mebular.graph.createNode('entity', {
       entityType: 'user', name: 'windsander', properties: { timezone: 'Asia/Shanghai' },
     });

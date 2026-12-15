@@ -14,6 +14,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withWritePermit } from './lib/write-permit.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
@@ -46,7 +47,7 @@ try {
     sync: { autoSync: false },
   });
   await app.initialize();
-  const node = await app.graph.createNode('fact', { text: marker });
+  const node = await withWritePermit(app, (permit) => app.graph.createNode('fact', { text: marker }, [], undefined, permit));
   await app.shutdown();
 
   // 扫描

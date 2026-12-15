@@ -21,6 +21,9 @@ import {
   issueCertificate,
   masterPublicKeyBytes,
 } from '../p2p/helpers.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 interface End {
   deviceId: string;
@@ -102,7 +105,7 @@ describe('syncedByPeer 持久化（6.4）', () => {
   it('重启恢复：新实例懒加载同一状态文件，已确认事件不再算待同步', async () => {
     const statePath = join(dir, 'sync-state.json');
     const end = await createEnd('dev-a', master);
-    await end.memory.addFact({ subject: 's', predicate: 'p', object: 'o' });
+    await withLegacyPermit(end.memory, (permit) => end.memory.addFact({ subject: 's', predicate: 'p', object: 'o' }, { permit }));
     const [event] = await end.eventLog.listEvents();
 
     const first = new SyncManager({
@@ -140,7 +143,7 @@ describe('syncedByPeer 持久化（6.4）', () => {
         ...(path !== undefined ? { syncStatePath: path } : {}),
       });
 
-    await endA.memory.addFact({ subject: '甲', predicate: '说', object: '你好' });
+    await withLegacyPermit(endA.memory, (permit) => endA.memory.addFact({ subject: '甲', predicate: '说', object: '你好' }, { permit }));
     const smA1 = mk(endA, statePathA);
     const smB1 = mk(endB);
     const [resultA] = await syncPair(smA1, smB1, endA, endB);
@@ -265,7 +268,7 @@ describe('syncedByPeer 持久化（6.4）', () => {
       storage: end.storage,
       deviceId: end.deviceId,
     });
-    await end.memory.addFact({ subject: 's', predicate: 'p', object: 'o' });
+    await withLegacyPermit(end.memory, (permit) => end.memory.addFact({ subject: 's', predicate: 'p', object: 'o' }, { permit }));
     expect(await fresh.getPendingEvents('dev-b')).toHaveLength(1);
   });
 });

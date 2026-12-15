@@ -10,7 +10,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('namespace 配置装配', () => {
   let dir: string;
   let masterKeys: { userMasterKey: Uint8Array; userMasterPrivateKey: CryptoKey };
@@ -48,7 +49,9 @@ describe('namespace 配置装配', () => {
     const b = makeFacade('device-B', hub, { namespaces: ['nsA'] });
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'a' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'b' }, [], { namespace: 'nsB' });
 
     await syncBetween(a, b);
@@ -64,7 +67,9 @@ describe('namespace 配置装配', () => {
     const b = makeFacade('device-B', hub);
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'a' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'b' }, [], { namespace: 'nsB' });
 
     await syncBetween(a, b);
@@ -84,8 +89,11 @@ describe('namespace 配置装配', () => {
     });
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'a-nsA' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'a-nsB' }, [], { namespace: 'nsB' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await b.graph.createNode('fact', { text: 'b-nsA' }, [], { namespace: 'nsA' });
 
     const [resultA, resultB] = await syncBetween(a, b);
@@ -107,6 +115,7 @@ describe('namespace 配置装配', () => {
     const b = makeFacade('device-B', hub);
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'x' });
     await syncBetween(a, b);
 

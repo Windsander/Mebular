@@ -41,7 +41,8 @@ import {
   masterPublicKeyBytes,
   type TestIdentity,
 } from '../p2p/helpers.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 type Entries = Parameters<typeof derivePolicyState>[0];
 type Entry = Entries[number];
 type EntryInput = Omit<Entry, 'seq' | 'logical'>;
@@ -1009,6 +1010,7 @@ async function append(
   data: Record<string, unknown>,
 ): Promise<void> {
   const log = await EventLog.restore(storage, device.id, { signer: device.signer });
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
   await log.append({ type, data, namespace: POLICY_NAMESPACE });
 }
 

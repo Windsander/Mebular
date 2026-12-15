@@ -15,6 +15,8 @@ import { ErrorCodes } from '../../src/errors.js';
 import type { Node } from '../../src/types/index.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -65,6 +67,7 @@ describe('SQLite 静态加密（复用 G1 落点）', () => {
   itIfSqlite('SqliteStorage：密文落盘、可解密重开、缺/错密钥诚实报错', async () => {
     const cipher = await StorageCipher.fromUserMasterPrivateKey(master.privateKey);
     const storage = await SqliteStorage.open(file, { cipher });
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.putNode(makeNode('n1', MARKER));
     await storage.close();
 
@@ -99,6 +102,7 @@ describe('SQLite 静态加密（复用 G1 落点）', () => {
       sync: { autoSync: false },
     });
     await first.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await first.graph.createNode('fact', { text: MARKER });
     await first.shutdown();
 

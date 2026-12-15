@@ -9,7 +9,6 @@ import { randomUUID } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 
 import { createCluster, startCapabilityGate, waitFor } from './lib/cluster.mjs';
-
 jest.setTimeout(180_000);
 
 const RUN = randomUUID().slice(0, 8);

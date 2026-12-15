@@ -9,7 +9,9 @@
 import { EventEmitter } from 'events';
 import type { Event, EventFilter } from '../types/event.js';
 import { VectorClock } from '../sync/vectorclock/index.js';
-import type { StorageAdapter } from '../storage/StorageAdapter.js';
+import type { StorageAdapter, EventMaterializer } from '../storage/StorageAdapter.js';
+import { StorageError, ErrorCodes } from '../errors.js';
+import type { WritePermit, StorageWriteCoordinator } from '../storage/WritePermit.js';
 import { bytesToHex, hexToBytes, bytesToBase64, base64ToBytes } from '../p2p/handshake/AuthenticationHandshake.js';
 
 export type { Event, EventFilter, EventType } from '../types/event.js';
@@ -27,6 +29,7 @@ export interface EventSigner {
 export interface EventLogOptions {
   signer?: EventSigner;
   initialClock?: Record<string, number>;
+  coordinator?: StorageWriteCoordinator;
 }
 
 export class EventLog extends EventEmitter {
@@ -34,14 +37,91 @@ export class EventLog extends EventEmitter {
   private clock: VectorClock;
   private deviceId: string;
   private signer: EventSigner | null;
+  readonly coordinator: StorageWriteCoordinator;
+  private readonly materializer: EventMaterializer;
+  private disposers: Array<() => void> = [];
 
   constructor(storage: StorageAdapter, deviceId: string, options: EventLogOptions = {}) {
     super();
     this.storage = storage;
     this.deviceId = deviceId;
-
     this.signer = options.signer ?? null;
     this.clock = new VectorClock(options.initialClock);
+    this.coordinator = options.coordinator ?? storage.getCoordinator();
+    this.materializer = {
+      materializeLocal: (spec, alloc) => this.materializeEvent(spec, alloc),
+    };
+    // coordinator 显式回调接线：本地事件提交成功后由唯一发射点触发 event-appended
+    this.disposers.push(this.coordinator.onCommittedVectorClock((clock) => {
+      try {
+        this.clock.merge(VectorClock.fromJSON(clock));
+      } catch {
+        // ignore malformed listener payload
+      }
+    }));
+    this.disposers.push(this.coordinator.onCommittedLocalEvents((events, source) => {
+      this.emitLocalsCommitted(events, source);
+    }));
+  }
+
+  private async materializeEvent(
+    spec: { type: string; data: Record<string, unknown>; namespace?: string },
+    alloc: { author: string; counter: number; vectorClock: Record<string, number>; timestamp: number },
+  ): Promise<Event> {
+    const unsigned: Omit<Event, 'id' | 'signature'> = {
+      type: spec.type,
+      data: spec.data ?? {},
+      timestamp: alloc.timestamp,
+      vectorClock: { ...alloc.vectorClock },
+      author: alloc.author,
+      ...(spec.namespace !== undefined ? { namespace: spec.namespace } : {}),
+    };
+    const id = await computeEventId(unsigned);
+    const signature = this.signer ? await signEvent(unsigned, this.signer.privateKey) : '';
+    const fullEvent: Event = {
+      ...unsigned,
+      id,
+      signature,
+      ...(this.signer?.certificate ? { authorCertificate: this.signer.certificate } : {}),
+      ...(this.signer?.certificateChain && this.signer.certificateChain.length > 1
+        ? { authorCertificateChain: this.signer.certificateChain }
+        : {}),
+    };
+    return fullEvent;
+  }
+
+  /** 本地事件唯一发射点：按顺序对每个事件发射一次 event-appended，监听器异常隔离。 */
+  emitLocalsCommitted(
+    events: readonly Event[],
+    _source: { batchId?: string; operation: string },
+  ): void {
+    if (!Array.isArray(events) || events.length === 0) return;
+    for (const event of events) {
+      const listeners = this.rawListeners('event-appended');
+      for (const listener of listeners) {
+        try {
+          listener.call(this, event);
+        } catch {
+          // 监听器异常隔离，不影响其他监听器与已提交数据
+        }
+      }
+    }
+  }
+
+  /** 从 durable storage meta + 全部事件合并时钟（只增不减）。 */
+  async syncClockFromStorage(): Promise<void> {
+    try {
+      if (typeof this.storage.getAuthorClock === 'function') {
+        const metaClock = await this.storage.getAuthorClock();
+        this.clock.merge(VectorClock.fromJSON(metaClock.vectorClock ?? {}));
+      }
+    } catch {
+      // meta 读取失败不阻断事件重建；listEvents 继续兜底
+    }
+    const events = await this.storage.listEvents();
+    for (const event of events) {
+      this.clock.merge(VectorClock.fromJSON(event.vectorClock ?? {}));
+    }
   }
 
   /** 从存储中的既有事件重建向量时钟（重启恢复路径，保证计数器单调不回退） */
@@ -51,41 +131,44 @@ export class EventLog extends EventEmitter {
     options?: EventLogOptions,
   ): Promise<EventLog> {
     const log = new EventLog(storage, deviceId, options);
-    const events = await storage.listEvents();
-    for (const event of events) {
-      log.clock.merge(VectorClock.fromJSON(event.vectorClock ?? {}));
-    }
+    await log.syncClockFromStorage();
     return log;
   }
 
-  /** 追加本地事件：自增时钟、内容寻址 ID、（配置签名者后）签名 */
-  async append(event: Omit<Event, 'id' | 'timestamp' | 'vectorClock' | 'author' | 'signature'>): Promise<Event> {
-    const timestamp = Date.now();
-    this.clock.increment(this.deviceId);
-
-    const unsigned: Omit<Event, 'id' | 'signature'> = {
-      ...event,
-      timestamp,
-      vectorClock: this.clock.toJSON(),
+  /** 追加本地事件：由 adapter durable batch 事务内分配 counter/vectorClock 并 materialize。 */
+  async append(
+    event: Omit<Event, 'id' | 'timestamp' | 'vectorClock' | 'author' | 'signature'>,
+    permit: WritePermit,
+  ): Promise<Event> {
+    const result = await this.storage.commitDurableBatch({
+      eventSpecs: [{
+        type: event.type,
+        data: event.data ?? {},
+        ...(event.namespace !== undefined ? { namespace: event.namespace } : {}),
+      }],
       author: this.deviceId,
-    };
-
-    const fullEvent: Event = {
-      ...unsigned,
-      id: await computeEventId(unsigned),
-      signature: this.signer ? await signEvent(unsigned, this.signer.privateKey) : '',
-      // 证书链字段不参与内容寻址与签名（canonicalEventData 字段集固定）
-      ...(this.signer?.certificate ? { authorCertificate: this.signer.certificate } : {}),
-      ...(this.signer?.certificateChain && this.signer.certificateChain.length > 1
-        ? { authorCertificateChain: this.signer.certificateChain }
-        : {}),
-    };
-
-    await this.storage.putEvent(fullEvent);
-    // 本地写入即广播（push-on-write 的信号源）：仅本地 append 触发，
-    // appendRemote 不触发，避免收到远端事件后回弹造成风暴。
-    this.emit('event-appended', fullEvent);
+      materializer: this.materializer,
+      operation: 'event_append',
+    }, permit);
+    const localEvents = result.localEvents ?? [];
+    const fullEvent = localEvents[0];
+    if (!fullEvent) {
+      throw new StorageError('EventLog.append 未返回 materialized localEvent', ErrorCodes.STORAGE_WRITE_FAILED);
+    }
+    this.clock.merge(VectorClock.fromJSON(fullEvent.vectorClock ?? {}));
     return fullEvent;
+  }
+
+  /** 追加远端事件（exact event，不改写字段、不递增 authorCounter、按 ID 去重）。 */
+  async appendRemote(event: Event, permit: WritePermit): Promise<'applied' | 'duplicate'> {
+    const result = await this.storage.commitDurableBatch({
+      exactEvents: [event],
+      author: this.deviceId,
+      materializer: this.materializer,
+      operation: 'event_append_remote',
+    }, permit);
+    this.clock.merge(VectorClock.fromJSON(event.vectorClock ?? {}));
+    return result.status === 'duplicate' ? 'duplicate' : 'applied';
   }
 
   /**
@@ -93,17 +176,6 @@ export class EventLog extends EventEmitter {
    * 不签名、不改写内容；同 ID 去重；合并向量时钟。
    * 验签由调用方（SyncManager）在调用前完成。
    */
-  async appendRemote(event: Event): Promise<'applied' | 'duplicate'> {
-    const existing = await this.storage.getEvent(event.id);
-    if (existing) {
-      this.clock.merge(VectorClock.fromJSON(event.vectorClock ?? {}));
-      return 'duplicate';
-    }
-    await this.storage.putEvent(event);
-    this.clock.merge(VectorClock.fromJSON(event.vectorClock ?? {}));
-    return 'applied';
-  }
-
   /** 计算对端缺失的事件：按作者维度的时钟高水位比较，按因果序返回 */
   async missingEvents(remoteClock: Record<string, number>): Promise<Event[]> {
     const all = await this.storage.listEvents();
@@ -174,6 +246,14 @@ export class EventLog extends EventEmitter {
 
   getDeviceId(): string {
     return this.deviceId;
+  }
+
+  getMaterializer(): EventMaterializer {
+    return this.materializer;
+  }
+
+  getCoordinator(): StorageWriteCoordinator {
+    return this.coordinator;
   }
 
   hasSigner(): boolean {

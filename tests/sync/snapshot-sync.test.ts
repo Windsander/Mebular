@@ -14,6 +14,8 @@ import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -48,9 +50,12 @@ describe('G4 初始同步快照', () => {
   }
 
   async function seed(app: Mebular, count: number): Promise<void> {
-    for (let i = 0; i < count; i++) {
-      await app.graph.createNode('fact', { text: `m${i}` });
-    }
+    // AB：单次 batchAddNodes（count<=120 → 240 ops）避免逐条写锁/fsync。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
+    await app.graph.batchAddNodes(Array.from({ length: count }, (_, i) => ({
+      type: 'fact',
+      content: { text: `m${i}` },
+    })));
   }
 
   async function syncBetween(a: Mebular, b: Mebular): Promise<{ aResult: SyncResult; bResult: SyncResult }> {

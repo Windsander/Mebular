@@ -17,7 +17,8 @@ import {
   fleetConfigPath,
   verifyJoinToken,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const AGENTS = [{ name: 'echo', kind: 'echo' as const }];
 
 describe('加入令牌安全矩阵', () => {

@@ -6,7 +6,8 @@ import {
   renderSvgQr as fleetSvg,
   renderTerminalQr as fleetTerminal,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const repoRoot = process.cwd();
 const token = 'eyJ2IjoxLCJraW5kIjoibWVidWxhci1mbGVldC1qb2luLXRva2VuIn0=';
 

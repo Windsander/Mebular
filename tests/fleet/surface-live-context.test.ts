@@ -5,7 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolByName, onboardDevice } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 jest.setTimeout(30000);
 
 const AGENTS = [{ name: 'echo', kind: 'echo' as const }];
@@ -27,6 +28,9 @@ function fakeLiveApp() {
   const nodes: FakeNode[] = [];
   const calls = { declared: [] as string[], subscribed: [] as string[] };
   const graph = {
+    getCoordinator: () => ({
+      withWriteLock: async <T>(fn: (session: { permit: unknown }) => Promise<T>): Promise<T> => fn({ permit: {} }),
+    }),
     listNodes: async (filter?: { type?: string }) => nodes.filter((node) => !filter?.type || node.type === filter.type),
     createNode: async (type: string, content: Record<string, unknown>, _edges: unknown[], options?: { namespace?: string }) => {
       nodes.push({ type, content, ...(options?.namespace !== undefined ? { namespace: options.namespace } : {}) });

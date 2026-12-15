@@ -12,7 +12,8 @@ import { EchoExecutor, ExecutorRegistry } from '../../packages/fleet/src/index.j
 import type { FleetMessage, TaskTransport } from '../../packages/fleet/src/transport/types.js';
 import type { TaskEvent } from '../../packages/fleet/src/protocol/events.js';
 import type { TaskBudget, TaskDispatch } from '../../packages/fleet/src/protocol/envelope.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 class QueueTransport implements TaskTransport {
   private queue: FleetMessage[] = [];
   async publish(message: FleetMessage): Promise<void> {

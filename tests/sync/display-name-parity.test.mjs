@@ -2,7 +2,8 @@
 import { describe, it, expect } from '@jest/globals';
 import { normalizeDisplayName } from '../../src/core/displayName.js';
 import { normalizeProfileName } from '../../packages/mcp/src/profiles.mjs';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const normalizeOrNull = (raw) => {
   try {
     return normalizeProfileName(raw);

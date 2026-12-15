@@ -40,7 +40,8 @@ import {
   type TaskPlanWriteStore,
   type ToolContext,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const A = { device: 'device-A', agent: 'planner' };
 const B = { device: 'device-B', agent: 'worker' };
 const SENTINEL = { device: '__plan__', agent: '__plan__' };
@@ -342,10 +343,12 @@ describe('P6 角色卡读时隐私与自由文本边界', () => {
     await app.initialize();
     try {
       const legacy = roleCard({ summary: 'RAW DIALOGUE: full transcript + TOKEN=sk-live' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const node = await app.graph.createNode(ROLE_CARD_KIND, legacy as unknown as Record<string, unknown>, [], {
         namespace: AGENT_NAMESPACE,
         metadata: { internal: true, internalObject: { kind: ROLE_CARD_KIND } },
       });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.updateNode(node.id, { createdBy: 'device-A' });
       const cards = await listAgentRoleCards(app);
       const read = cards.find((entry) => entry.device === 'device-A' && entry.agent === 'worker')!;

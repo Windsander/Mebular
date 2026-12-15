@@ -10,7 +10,8 @@ import { importWithAdapter } from '../../src/exchange/adapter.js';
 import { HermesAdapter } from '../../src/exchange/hermes-adapter.js';
 import { JsonMemoAdapter } from '../../src/exchange/json-memo-adapter.js';
 import { createBuiltinAdapterRegistry } from '../../src/exchange/builtin-adapters.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const HERMES_DIR = join(__dirname, 'fixtures', 'hermes');
 
 function freshMemory(author = 'device-test'): MemoryStore {

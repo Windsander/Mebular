@@ -4,7 +4,8 @@ import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { DaemonTaskEventStore } from '../../packages/fleet/src/index.js';
 import type { TaskEvent } from '../../packages/fleet/src/protocol/events.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 jest.setTimeout(30000);
 
 const evt = (taskId: string): TaskEvent => ({

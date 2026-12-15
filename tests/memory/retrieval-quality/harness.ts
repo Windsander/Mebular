@@ -3,7 +3,7 @@
 
 import type { Mebular } from '../../../src/mebular.js';
 import type { MemoryService, StructuredMemoryRecord } from '../../../src/memory/MemoryService.js';
-import { applyRemoteEvent } from '../../../src/sync/apply.js';
+import { legacyApplyRemoteEvent as applyRemoteEvent } from '../../helpers/legacy-permit.js';
 import type { Edge, Event, Node } from '../../../src/types/index.js';
 import {
   BASE_COMMIT,
@@ -30,7 +30,8 @@ import {
   LEGACY_QUERY_ORDER,
   LEGACY_RETRIEVAL_QUERIES,
 } from './legacy.js';
-
+import { installLegacyWriteCompat } from '../../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 export type FixtureSet = 'main' | 'legacy';
 
 export interface RetrievalHarnessContext {
@@ -421,6 +422,7 @@ const FIXTURE_AUTHOR = 'device-retrieval-quality';
 const OPEN_VALID_TO = 9999999999999;
 
 async function applyFixtureEvent(app: Mebular, event: Event): Promise<void> {
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
   const appended = await app.eventLog.appendRemote(event);
   const applied = await applyRemoteEvent(app.storage, event);
   if (appended !== 'applied' || applied.status !== 'applied') {

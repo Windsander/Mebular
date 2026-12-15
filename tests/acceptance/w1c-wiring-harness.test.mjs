@@ -41,6 +41,7 @@ import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { SettlementRuntime } from '../../packages/memory-runtime/src/sidecar/settlement.js';
 import { SidecarServer } from '../../packages/memory-runtime/src/sidecar/server.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
 
 const REPORT_PATH = fileURLToPath(new URL(
   '../../docs/quality/0.4.0-intervention/w1c-internal-wiring-report.md',
@@ -389,7 +390,7 @@ beforeAll(async () => {
   service = new MemoryService(app);
 
   // 共享 frozen corpus：四个 arm 都读同一份真实 core 记录。
-  [hub] = await service.writeRecords([{
+  [hub] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'entity',
     namespace: 'user',
     content: {
@@ -397,8 +398,8 @@ beforeAll(async () => {
       name: 'W1CWireHub',
       properties: { aliases: ['w1cwirehub'] },
     },
-  }]);
-  [seedFact] = await service.writeRecords([{
+  }], { permit }));
+  [seedFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: 'user',
     content: {
@@ -408,10 +409,10 @@ beforeAll(async () => {
       confidence: 0.9,
     },
     relatedTo: [hub.id],
-  }]);
+  }], { permit }));
   // 专门用于 must_speak 回归：final 落在既有 low_score=0.35 下限之上、
   // 但低于已移除 gate 的 minFinal=0.5，且不与 hub 建立 graph 关联。
-  [lowScoreFact] = await service.writeRecords([{
+  [lowScoreFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: 'default',
     content: {
@@ -420,8 +421,8 @@ beforeAll(async () => {
       object: 'must speak low score probe',
       confidence: 0.05,
     },
-  }]);
-  [neighborFact] = await service.writeRecords([{
+  }], { permit }));
+  [neighborFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: 'user',
     content: {
@@ -431,7 +432,7 @@ beforeAll(async () => {
       confidence: 0.9,
     },
     relatedTo: [hub.id],
-  }]);
+  }], { permit }));
   corpusBefore = await corpusSnapshot();
 
   server = await startHttpServer({

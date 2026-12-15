@@ -11,7 +11,8 @@ import { SyncManager, computeAntiEntropyDelay } from '../../src/sync/syncmgr/Syn
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('computeAntiEntropyDelay', () => {
   it('jitter 落界内（±jitterRatio）', () => {
     expect(computeAntiEntropyDelay(1000, 0.2, () => 0)).toBe(800);
@@ -55,15 +56,18 @@ describe('anti-entropy（C）', () => {
     sm.setSubscriptionNamespaces(['nsA']);
     expect(await sm.shouldAntiEntropySync('device-B')).toBe(false); // 无事件
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'x' }, [], { namespace: 'nsB' }); // 未订阅分区
     expect(await sm.shouldAntiEntropySync('device-B')).toBe(false);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'y' }, [], { namespace: 'nsA' }); // 已订阅
     expect(await sm.shouldAntiEntropySync('device-B')).toBe(true);
   });
 
   it('会话在途 → 跳过', async () => {
     const sm = makeManager({ enabled: true, intervalMs: 1_000_000 });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'y' }, [], { namespace: 'nsA' });
     (sm as unknown as { syncing: boolean }).syncing = true;
     expect(await sm.shouldAntiEntropySync('device-B')).toBe(false);
@@ -71,6 +75,7 @@ describe('anti-entropy（C）', () => {
 
   it('失败退避：连续失败后跳过，成功后复位', async () => {
     const sm = makeManager({ enabled: true, intervalMs: 1_000_000 });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'y' }, [], { namespace: 'nsA' });
     expect(await sm.shouldAntiEntropySync('device-B')).toBe(true);
 
@@ -100,6 +105,7 @@ describe('anti-entropy（C）', () => {
     await jest.advanceTimersByTimeAsync(1000);
     expect(trigger).not.toHaveBeenCalled(); // 无 pending → 不发起
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'y' }, [], { namespace: 'nsA' });
     await jest.advanceTimersByTimeAsync(1000);
     expect(trigger).toHaveBeenCalledTimes(1);
@@ -188,6 +194,7 @@ describe('常驻响应方空闲不计入「会话在途」', () => {
 
       // B 写入（响应方只能靠 nudge 通知 A 来拉）：写入仍应经既有推送到达，
       // 且空闲响应方不再把 anti-entropy 门永久关死（上一断言已覆盖 isSyncing）。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const node = await b.graph.createNode('fact', { text: 'responder-push' }, [], { namespace: 'task' });
       await waitFor(async () => (await a.graph.getNode(node.id)) !== null, 5000);
       expect(await a.graph.getNode(node.id)).not.toBeNull();

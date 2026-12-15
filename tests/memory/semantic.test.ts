@@ -25,6 +25,9 @@ import {
 } from '../../src/memory/transformers.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import { ErrorCodes } from '../../src/errors.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 // ---------- 确定性「语义」embedding：同义詞映射到同一概念维 ----------
 
@@ -69,8 +72,8 @@ describe('LocalVectorIndex 语义召回', () => {
 
   it('写入建索引、查询按餘弦排序返回带分数命中', async () => {
     const memory = new MemoryStore(graph, vectorIndex);
-    const dark = await memory.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' });
-    await memory.addFact({ subject: 'user', predicate: 'drinks', object: '咖啡' });
+    const dark = await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' }, { permit }));
+    await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 'user', predicate: 'drinks', object: '咖啡' }, { permit }));
 
     const hits = await vectorIndex.query('夜間模式', 5);
     expect(hits[0]?.nodeId).toBe(dark.id);
@@ -80,7 +83,7 @@ describe('LocalVectorIndex 语义召回', () => {
 
   it('同义不同词：关键词漏召，向量命中', async () => {
     const memory = new MemoryStore(graph, vectorIndex);
-    await memory.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' });
+    await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' }, { permit }));
 
     const keywordOnly = new MemoryStore(graph);
     expect(await keywordOnly.search('夜間模式')).toHaveLength(0);
@@ -92,7 +95,7 @@ describe('LocalVectorIndex 语义召回', () => {
 
   it('reindexVectorIndex 回填已存在节点（重开存储后恢复语义召回）', async () => {
     const writer = new MemoryStore(graph);
-    await writer.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' });
+    await withLegacyPermit(writer, (permit) => writer.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' }, { permit }));
 
     // 新会话：索引为空，直接查无命中
     const index = new LocalVectorIndex(fakeProvider);
@@ -236,7 +239,7 @@ describe('G2-R 向量索引生命周期', () => {
   it('新会话索引为空时，首次向量查询自动回填既有节点（重启恢复）', async () => {
     const { graph } = makeStore();
     const writer = new MemoryStore(graph, new LocalVectorIndex(fakeProvider));
-    await writer.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' });
+    await withLegacyPermit(writer, (permit) => writer.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' }, { permit }));
 
     const freshIndex = new LocalVectorIndex(fakeProvider);
     const reopened = new MemoryStore(graph, freshIndex);
@@ -250,9 +253,10 @@ describe('G2-R 向量索引生命周期', () => {
     const graph = new GraphStore({ storage: new MemoryStorage(), author: 'device-A' });
     const index = new LocalVectorIndex(fakeProvider);
     const memory = new MemoryStore(graph, index);
-    const node = await memory.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' });
+    const node = await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' }, { permit }));
     expect(await memory.vectorQuery('夜間模式')).toHaveLength(1);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(node.id);
     expect(await memory.vectorQuery('夜間模式')).toHaveLength(0);
     expect(index.ids()).not.toContain(node.id);
@@ -262,7 +266,7 @@ describe('G2-R 向量索引生命周期', () => {
     const graph = new GraphStore({ storage: new MemoryStorage(), author: 'device-A' });
     const index = new LocalVectorIndex(fakeProvider, { minScore: 0.5 });
     const memory = new MemoryStore(graph, index);
-    await memory.addFact({ subject: 'user', predicate: 'drinks', object: '咖啡' });
+    await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 'user', predicate: 'drinks', object: '咖啡' }, { permit }));
 
     expect(await memory.vectorQuery('夜間模式')).toHaveLength(0);
   });

@@ -18,7 +18,8 @@ import {
   readMasterKeyFile,
   fleetConfigPath,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 jest.setTimeout(90000);
 
 const AGENTS = [{ name: 'echo', kind: 'echo' as const }];

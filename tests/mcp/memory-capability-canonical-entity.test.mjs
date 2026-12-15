@@ -8,6 +8,9 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { TOOL_SPECS } from '../../packages/mcp/src/tools.mjs';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 const CANONICAL_FLAG = 'MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION';
 const agent = { type: 'agent', agentId: 'opencode' };
@@ -19,7 +22,6 @@ let handler;
 let token;
 let sequence = 0;
 let vectorIndexCalls;
-let identityCalls = 0;
 
 function unique(label) {
   sequence += 1;
@@ -64,17 +66,6 @@ function spyCanonicalEntityIndexes(targetService = service, intercept = null) {
       spy.mockRestore();
     },
   };
-}
-
-/** 等到 capability 已为第 target 次 item 校验读取 identity，确认请求已通过入口校验。 */
-async function waitForIdentityCalls(target) {
-  const deadline = Date.now() + 2000;
-  while (identityCalls < target) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for identity call');
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  // 校验后到 domain 锁排队只剩微任务；让出一轮 macrotask 再断言。
-  await new Promise((resolve) => setImmediate(resolve));
 }
 
 function entityItem({
@@ -142,12 +133,12 @@ function write(items, actor = agent) {
 }
 
 async function seedEntity(item) {
-  const [stored] = await service.writeRecords([{
+  const [stored] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'entity',
     content: item.content,
     namespace: item.domain,
     metadata: { kind: 'entity', seeded: true },
-  }]);
+  }], { permit }));
   expect(stored?.node).toBeDefined();
   return stored.node;
 }
@@ -182,7 +173,6 @@ beforeAll(async () => {
     getApp: () => app,
     getService: () => service,
     getIdentity: () => {
-      identityCalls += 1;
       return { userId: 'user', deviceId: app.deviceId };
     },
     env: { [CANONICAL_FLAG]: '1' },
@@ -282,7 +272,7 @@ describe('capability canonical entity（gate=1）', () => {
       expect(exactClientNewHash.results[0]).toMatchObject({ status: 'duplicate', id });
       expect(indexes.calls).toHaveLength(0);
 
-      await service.archive([id], true);
+      await withLegacyPermit(service, (permit) => service.archive([id], true, { permit }));
       const archivedExact = await write([original]);
       expect(archivedExact.results[0]).toMatchObject({ status: 'duplicate', id });
       expect(indexes.calls).toHaveLength(0);
@@ -447,7 +437,7 @@ describe('capability canonical entity（gate=1）', () => {
       metadata: { ...(await app.graph.getNode(internal.id)).metadata, internal: true },
     });
     const deleted = await seedEntity(entityItem({ domain: lifecycleDomain, name: 'Deleted Only' }));
-    await service.delete([deleted.id]);
+    await withLegacyPermit(service, (permit) => service.delete([deleted.id], { permit }));
     const internalResult = await write([entityItem({ domain: lifecycleDomain, name: 'Internal Only' })]);
     const deletedResult = await write([entityItem({ domain: lifecycleDomain, name: 'Deleted Only' })]);
     expect(internalResult.results[0].id).not.toBe(internal.id);
@@ -591,15 +581,14 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
       await resolverGate.promise;
       return originalResolve(keys);
     });
-    const identityBefore = identityCalls;
     let firstPending;
     let secondPending;
     try {
       firstPending = callWrite(handler, token, [firstItem], agent, { requestId: unique('queue-first-request') });
       await resolverEntered.promise;
       secondPending = callWrite(handler, token, [secondItem], agent, { requestId: unique('queue-second-request') });
-      await waitForIdentityCalls(identityBefore + 2);
-      // 第二请求已有 stale miss，但在首个 resolver 释放前不得进入 resolver。
+      // AB：LCK-4 串行化请求，第二路在锁外等待；首个 resolver 释放前不得进入 resolver。
+      await new Promise((resolve) => setImmediate(resolve));
       expect(indexes.callsIn(domain)).toHaveLength(1);
       resolverGate.resolve();
       const [first, second] = await Promise.all([firstPending, secondPending]);
@@ -629,7 +618,6 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
       await resolverGate.promise;
       return originalResolve(keys);
     });
-    const identityBefore = identityCalls;
     let firstPending;
     let secondPending;
     try {
@@ -637,7 +625,8 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
       await resolverEntered.promise;
       // 完全相同的 clientItemId/contentHash，但使用另一个 requestId 避开幂等单飞。
       secondPending = callWrite(handler, token, [item], agent, { requestId: unique('fresh-second-request') });
-      await waitForIdentityCalls(identityBefore + 2);
+      // AB：第二路等 LCK-4；释放后按 fresh exact 命中 duplicate，不再进入 resolver。
+      await new Promise((resolve) => setImmediate(resolve));
       expect(indexes.callsIn(domain)).toHaveLength(1);
       resolverGate.resolve();
       const [first, second] = await Promise.all([firstPending, secondPending]);
@@ -653,7 +642,7 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
     }
   });
 
-  it('不同 domain 不互相串行；同 domain 非 entity 也不进入 canonical queue', async () => {
+  it('不同 domain 不跨域合并；同 domain 非 entity 不进入 canonical resolver（AB 下请求在 LCK-4 串行）', async () => {
     const domainA = unique('canonical-queue-domain-a');
     const domainB = unique('canonical-queue-domain-b');
     const resolverGate = deferred();
@@ -671,24 +660,24 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
         requestId: unique('domain-a-request'),
       });
       await resolverEntered.promise;
-      const otherDomain = await callWrite(handler, token, [entityItem({ domain: domainB, name: 'Independent B' })], agent, {
+      const otherPending = callWrite(handler, token, [entityItem({ domain: domainB, name: 'Independent B' })], agent, {
         requestId: unique('domain-b-request'),
       });
-      expect(otherDomain).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
-
-      const sameDomainFact = await write([{
+      const factPending = write([{
         clientItemId: unique('queue-bypass-fact'),
         domain: domainA,
         kind: 'fact',
         content: { subject: 'queue', predicate: 'bypass', object: 'non-entity' },
         provenance: { source: 'runtime', extractor: 'host' },
       }]);
-      expect(sameDomainFact).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
-      expect(indexes.calls).toHaveLength(2);
-
+      await new Promise((resolve) => setImmediate(resolve));
       resolverGate.resolve();
-      const first = await firstPending;
+      const [first, otherDomain, sameDomainFact] = await Promise.all([firstPending, otherPending, factPending]);
       expect(first.results[0].status).toBe('created');
+      expect(otherDomain).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
+      expect(sameDomainFact).toMatchObject({ created: 1, duplicates: 0, failed: 0 });
+      // 仅两个 entity domain 进入 canonical resolver；fact 快速路径不入队/不解析。
+      expect(indexes.calls).toHaveLength(2);
       expect(await entitiesIn(domainA)).toHaveLength(1);
       expect(await entitiesIn(domainB)).toHaveLength(1);
     } finally {
@@ -752,14 +741,13 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
       }
       return originalResolve(keys);
     });
-    const identityBefore = identityCalls;
     let firstPending;
     let secondPending;
     try {
       firstPending = callWrite(handler, token, [firstItem], agent, { requestId: unique('tail-first-request') });
       await resolverEntered.promise;
       secondPending = callWrite(handler, token, [secondItem], agent, { requestId: unique('tail-second-request') });
-      await waitForIdentityCalls(identityBefore + 2);
+      await new Promise((resolve) => setImmediate(resolve));
       resolverGate.resolve();
       const [first, second] = await Promise.all([firstPending, secondPending]);
       expect(first).toMatchObject({ created: 0, duplicates: 0, failed: 1, partial: true });
@@ -787,17 +775,13 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
       await resolverGate.promise;
       return originalResolve(keys);
     });
-    let lifecycleIdentityCalls = 0;
     const lifecycleHome = await mkdtemp(join(tmpdir(), 'memory-capability-queue-close-'));
     const lifecycleHandler = createMemoryCapabilityHandler({
       home: lifecycleHome,
       getConfig: () => ({ memoryRuntime: { enabled: true } }),
       getApp: () => app,
       getService: () => service,
-      getIdentity: () => {
-        lifecycleIdentityCalls += 1;
-        return { userId: 'user', deviceId: app.deviceId };
-      },
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
       env: { [CANONICAL_FLAG]: '1' },
     });
     let firstPending;
@@ -810,18 +794,12 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
         requestId: unique('close-active-request'),
       });
       await resolverEntered.promise;
-      const identityBefore = lifecycleIdentityCalls;
       secondPending = callWriteResponse(lifecycleHandler, lifecycleToken, [secondItem], agent, {
         requestId: unique('close-queued-request'),
       });
-      const deadline = Date.now() + 2000;
-      while (lifecycleIdentityCalls < identityBefore + 1) {
-        if (Date.now() > deadline) throw new Error('timed out waiting for queued request');
-        await new Promise((resolve) => setImmediate(resolve));
-      }
       await new Promise((resolve) => setImmediate(resolve));
       expect(indexes.callsIn(domain)).toHaveLength(1);
-      closing = lifecycleHandler.close({ timeoutMs: 2000 });
+      closing = lifecycleHandler.close({ timeoutMs: 3000 });
       resolverGate.resolve();
       const [active, queued] = await Promise.all([firstPending, secondPending]);
       expect(active.status).toBe(409);
@@ -829,10 +807,10 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
         code: 'mode_mismatch',
         details: { operation: 'write.entity_resolution.settled' },
       });
+      // AB：等待 LCK-4 的第二路在 drain 开始后获锁即被 generation 校验拒绝，零新增。
       expect(queued.status).toBe(409);
       expect(queued.body?.error).toMatchObject({
         code: 'mode_mismatch',
-        details: { operation: 'write.entity_resolution.queued' },
       });
       expect((await closing).clean).toBe(true);
       expect(indexes.callsIn(domain)).toHaveLength(1);
@@ -969,7 +947,7 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
     const domain = unique('canonical-retired-survivor');
     const first = await write([entityItem({ domain, name: 'Retired Survivor' })]);
     const entityId = first.results[0].id;
-    await service.retireRecords([entityId], { now: Date.now(), reason: 'retired survivor' });
+    await withLegacyPermit(service, (permit) => service.retireRecords([entityId], { ...({ now: Date.now(), reason: 'retired survivor' }), permit }));
     const retiredNode = await app.graph.getNode(entityId);
     expect(retiredNode?.metadata?.lifecycleState).toBe('retired');
 

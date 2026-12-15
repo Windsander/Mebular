@@ -11,7 +11,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { POLICY_NAMESPACE } from '../../src/sync/grantPolicy.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('订阅自主（订阅即读 + 域公告 + 热生效）', () => {
   let dir: string;
   let masterKeys: { userMasterKey: Uint8Array; userMasterPrivateKey: CryptoKey };
@@ -93,10 +94,12 @@ describe('订阅自主（订阅即读 + 域公告 + 热生效）', () => {
       await a.subscribeNamespace('notes');
       await b.subscribeNamespace('notes');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const fromA = await a.graph.createNode('fact', { text: 'from-A' }, [], { namespace: 'notes' });
       await syncBetween(a, b);
       expect((await b.graph.getNode(fromA.id))?.content).toEqual({ text: 'from-A' });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const fromB = await b.graph.createNode('fact', { text: 'from-B' }, [], { namespace: 'notes' });
       await syncBetween(a, b);
       expect((await a.graph.getNode(fromB.id))?.content).toEqual({ text: 'from-B' });
@@ -124,6 +127,7 @@ describe('订阅自主（订阅即读 + 域公告 + 热生效）', () => {
       await syncBetween(a, b);
 
       await a.subscribeNamespace('ledger');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const node = await a.graph.createNode('fact', { text: 'ledger-1' }, [], { namespace: 'ledger' });
       await a.declareNamespace({ namespace: 'ledger', note: 'new domain' });
       await syncBetween(a, b);

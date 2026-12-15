@@ -11,14 +11,15 @@ import { GraphStore } from '../../src/core/GraphStore.js';
 import { EventLog, type EventSigner } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { SyncManager, type SyncPeer, type SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
-import { applyRemoteEvent } from '../../src/sync/apply.js';
+import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-permit.js';
 import type { Event } from '../../src/types/event.js';
 import { SecureChannelSyncTransport } from '../../src/sync/protocol.js';
 import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PeerId } from '../../src/p2p/P2PNetwork.js';
 import type { Node } from '../../src/types/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 interface TestDevice {
   deviceId: string;
   storage: MemoryStorage;
@@ -92,8 +93,11 @@ describe('选择性同步（供给端强制）', () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsA'] });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
 
     const [resultA, resultB] = await runSync(a, b);
@@ -108,7 +112,9 @@ describe('选择性同步（供给端强制）', () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
 
     const [resultA] = await runSync(a, b);
@@ -123,9 +129,11 @@ describe('选择性同步（供给端强制）', () => {
     const b = await createDevice('device-B');
 
     for (let i = 0; i < 3; i++) {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await a.store.createNode('fact', { text: `a${i}` }, [], { namespace: 'nsA' });
     }
     for (let i = 0; i < 3; i++) {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await a.store.createNode('fact', { text: `b${i}` }, [], { namespace: 'nsB' });
     }
 
@@ -142,7 +150,9 @@ describe('选择性同步（供给端强制）', () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
 
     const [resultA, resultB] = await runSync(a, b);
@@ -156,7 +166,9 @@ describe('选择性同步（供给端强制）', () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsB'] });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
 
     const [resultA] = await runSync(a, b);
@@ -170,7 +182,9 @@ describe('选择性同步（供给端强制）', () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsB'] });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
 
     const [resultA, resultB] = await runSync(a, b);
@@ -185,7 +199,9 @@ describe('选择性同步（供给端强制）', () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
 
     const [resultA] = await runSync(a, b);
@@ -200,7 +216,9 @@ describe('变更可观测性', () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n1 = await a.store.createNode('fact', { text: 'a1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n2 = await a.store.createNode('fact', { text: 'a2' });
     const sentIds = (await a.eventLog.listEvents()).map((e) => e.id).sort();
 
@@ -214,7 +232,9 @@ describe('变更可观测性', () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsA'] });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
 
     const applied = new Promise<{ eventIds: string[]; namespaces: string[] }>((resolve) =>
@@ -254,6 +274,7 @@ describe('变更可观测性', () => {
     b.syncManager.on('events-applied', () => { appliedFired = true; });
 
     for (let i = 0; i < 6; i++) {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await a.store.createNode('fact', { text: `a${i}` });
     }
 

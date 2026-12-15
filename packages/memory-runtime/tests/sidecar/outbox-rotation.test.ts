@@ -2304,21 +2304,12 @@ describe('C1.1 final review：58cb 兼容 / normalize fail-closed / lease 冲突
     await expect(readFile(pendingPath, 'utf-8')).rejects.toThrow();
   });
 
-  // Windows 不支持 hard-link 的文件系统同样走该 EPERM/ENOTSUP fallback 分支：此用例在全部平台
-  // 通过 restoreFault 显式覆盖 fallback 读写/EEXIST/aside 保留，不依赖宿主 FS 能力。
-  it('restoreFileNoClobber：EEXIST/三方交错 no-clobber/非 EEXIST 失败保留 aside（含 hard-link 不支持 fallback）', async () => {
+  // P2-2：restoreFileNoClobber 禁止 wx 半写 fallback；link EEXIST/不支持均保留 aside 并 fail-closed。
+  it('restoreFileNoClobber：EEXIST/link 不支持均保留 aside 且 fail-closed，目标不被覆盖；恢复后清理 aside', async () => {
     let linkError: any = null;
-    let readError: any = null;
-    let writeError: any = null;
-    let beforeWrite: (() => Promise<void>) | null = null;
     const harness = await setup({
       restoreFault: async (phase) => {
         if (phase === 'link' && linkError) throw linkError;
-        if (phase === 'fallback-read' && readError) throw readError;
-        if (phase === 'fallback-write') {
-          if (beforeWrite) await beforeWrite();
-          if (writeError) throw writeError;
-        }
       },
     });
     const base = join(harness.home, 'restore-test');
@@ -2327,42 +2318,25 @@ describe('C1.1 final review：58cb 兼容 / normalize fail-closed / lease 冲突
     const aside = join(base, 'aside.lock');
     const restore = (harness.outbox as any).restoreFileNoClobber.bind(harness.outbox);
 
-    // link EEXIST：新 owner 已存在，aside 丢弃，目标不被覆盖。
+    // link EEXIST：新 owner 已存在，保留 aside、不覆盖目标、显式 fail-closed。
     await writeFile(target, 'new-owner', { mode: 0o600 });
     await writeFile(aside, 'old-owner', { mode: 0o600 });
-    await restore(aside, target);
+    await expect(restore(aside, target)).rejects.toMatchObject({ code: 'rotation_lock_held' });
     expect(await readFile(target, 'utf8')).toBe('new-owner');
-    await expect(readFile(aside, 'utf8')).rejects.toThrow();
+    expect(await readFile(aside, 'utf8')).toBe('old-owner');
 
-    // link 不支持 + 三方交错：fallback write 前目标被第三 owner 创建，wx EEXIST 不覆盖。
+    // link 不支持（EPERM）：无 wx fallback；保留 aside 与现场，目标不被创建。
     linkError = Object.assign(new Error('link unsupported'), { code: 'EPERM' });
     await rm(target, { force: true });
     await writeFile(aside, 'second-owner', { mode: 0o600 });
-    beforeWrite = async () => { await writeFile(target, 'third-owner', { mode: 0o600 }); };
-    await restore(aside, target);
-    expect(await readFile(target, 'utf8')).toBe('third-owner');
-    await expect(readFile(aside, 'utf8')).rejects.toThrow();
-    beforeWrite = null;
-
-    // 非 EEXIST fallback 失败：aside 必须保留，绝不删除 live guard/lock 或覆盖目标。
-    await rm(target, { force: true });
-    await writeFile(aside, 'live-guard', { mode: 0o600 });
-    writeError = Object.assign(new Error('write denied'), { code: 'EACCES' });
     await expect(restore(aside, target)).rejects.toMatchObject({ code: 'rotation_lock_held' });
-    expect(await readFile(aside, 'utf8')).toBe('live-guard');
     await expect(readFile(target, 'utf8')).rejects.toThrow();
-
-    // fallback read 失败同样保留 aside。
-    writeError = null;
-    readError = Object.assign(new Error('read io'), { code: 'EIO' });
-    await expect(restore(aside, target)).rejects.toMatchObject({ code: 'rotation_lock_held' });
-    expect(await readFile(aside, 'utf8')).toBe('live-guard');
+    expect(await readFile(aside, 'utf8')).toBe('second-owner');
 
     // 故障解除后重试成功恢复 target 并清理 aside。
     linkError = null;
-    readError = null;
     await restore(aside, target);
-    expect(await readFile(target, 'utf8')).toBe('live-guard');
+    expect(await readFile(target, 'utf8')).toBe('second-owner');
     await expect(readFile(aside, 'utf8')).rejects.toThrow();
   });
 
@@ -3675,3 +3649,30 @@ describe('C1.1 final re-review P1：replacement/revival/enqueue/intent/normaliza
     await expect(readFile(gatedPath, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
  });
+
+describe('sidecar rotation safe-lock 迁移：link 发布/恢复后 fsync 父目录', () => {
+  it('restoreFileNoClobber 与 createExclusiveJsonFile 走 sidecar safe-lock 并 fsync parent', async () => {
+    const harness = await setup();
+    const base = join(harness.home, 'rotation-fsync');
+    await mkdir(base, { recursive: true, mode: 0o700 });
+    const { setSafeLockTestHooks } = await import('../../src/sidecar/safe-lock.js');
+    const fsynced: string[] = [];
+    setSafeLockTestHooks({ fsyncDir: (path: string) => { fsynced.push(path); } });
+    try {
+      const target = join(base, 'target.lock');
+      const aside = join(base, 'aside.lock');
+      await writeFile(aside, 'old-owner', { mode: 0o600 });
+      await (harness.outbox as any).restoreFileNoClobber(aside, target);
+      expect(await readFile(target, 'utf8')).toBe('old-owner');
+      expect(fsynced).toContain(base);
+
+      fsynced.length = 0;
+      const exclusive = join(base, 'exclusive.lock');
+      await (harness.outbox as any).createExclusiveJsonFile(exclusive, { owner: 'fsync' });
+      expect(JSON.parse(await readFile(exclusive, 'utf8'))).toEqual({ owner: 'fsync' });
+      expect(fsynced).toContain(base);
+    } finally {
+      setSafeLockTestHooks(null);
+    }
+  });
+});

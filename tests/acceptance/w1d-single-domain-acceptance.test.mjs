@@ -39,6 +39,7 @@ import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { SettlementRuntime } from '../../packages/memory-runtime/src/sidecar/settlement.js';
 import { SidecarServer } from '../../packages/memory-runtime/src/sidecar/server.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
 
 const REPORT_PATH = fileURLToPath(new URL(
   '../../docs/quality/0.4.0-intervention/w1d-single-domain-acceptance-report.md',
@@ -431,7 +432,7 @@ beforeAll(async () => {
   // frozen fixture：单 domain 主 seed + 同任务 support seed + 另一任务 foreign seed
   // + archive/retire/delete 生命周期 seed。所有 seed 都是真实 core 记录。
   // -------------------------------------------------------------------------
-  [mainSeed] = await service.writeRecords([{
+  [mainSeed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: DOMAIN_A,
     content: {
@@ -440,8 +441,8 @@ beforeAll(async () => {
       object: `${MAIN_MARKER} w1d alpha aurora release build ready`,
       confidence: 0.92,
     },
-  }]);
-  [supportSeed] = await service.writeRecords([{
+  }], { permit }));
+  [supportSeed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: DOMAIN_A,
     content: {
@@ -450,8 +451,8 @@ beforeAll(async () => {
       object: `${SUPPORT_MARKER} w1d alpha aurora release build checklist`,
       confidence: 0.66,
     },
-  }]);
-  [foreignSeed] = await service.writeRecords([{
+  }], { permit }));
+  [foreignSeed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: DOMAIN_B,
     content: {
@@ -460,8 +461,8 @@ beforeAll(async () => {
       object: `${FOREIGN_MARKER} w1d beta aurora release build secret`,
       confidence: 0.93,
     },
-  }]);
-  [archiveSeed] = await service.writeRecords([{
+  }], { permit }));
+  [archiveSeed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: DOMAIN_A,
     content: {
@@ -470,8 +471,8 @@ beforeAll(async () => {
       object: 'w1d archive zephyrus deadend should disappear after archive',
       confidence: 0.9,
     },
-  }]);
-  [retireSeed] = await service.writeRecords([{
+  }], { permit }));
+  [retireSeed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: DOMAIN_A,
     content: {
@@ -480,8 +481,8 @@ beforeAll(async () => {
       object: 'w1d retire yarrow deadend should disappear after retire',
       confidence: 0.9,
     },
-  }]);
-  [deleteSeed] = await service.writeRecords([{
+  }], { permit }));
+  [deleteSeed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: DOMAIN_A,
     content: {
@@ -490,25 +491,25 @@ beforeAll(async () => {
       object: 'w1d delete xenon deadend should disappear after delete',
       confidence: 0.9,
     },
-  }]);
+  }], { permit }));
 
   // 真实 detail：main 在 task A，foreign 在 task B；用于验证 detail 不跨域泄漏。
-  const mainDetail = await service.writeDetails([{
+  const mainDetail = await withLegacyPermit(service, (permit) => service.writeDetails([{
     domain: DOMAIN_A,
     detailKind: 'raw_chunk',
     role: 'user',
     text: `${MAIN_DETAIL_MARKER} w1d alpha verbatim detail body`,
     recordIds: [mainSeed.id],
     provenance: { source: 'runtime', writerType: 'system', writerId: 'system', at: Date.now() },
-  }]);
-  const foreignDetail = await service.writeDetails([{
+  }], { permit }));
+  const foreignDetail = await withLegacyPermit(service, (permit) => service.writeDetails([{
     domain: DOMAIN_B,
     detailKind: 'raw_chunk',
     role: 'user',
     text: `${FOREIGN_DETAIL_MARKER} w1d beta verbatim detail body`,
     recordIds: [foreignSeed.id],
     provenance: { source: 'runtime', writerType: 'system', writerId: 'system', at: Date.now() },
-  }]);
+  }], { permit }));
   evidence.fixture = {
     domainA: DOMAIN_A,
     domainB: DOMAIN_B,
@@ -537,6 +538,8 @@ beforeAll(async () => {
     host: '127.0.0.1',
     port: 0,
     auth: 'none',
+    // 本 acceptance 自行创建真实 SidecarServer；避免 MCP 另起 sidecar supervisor 争用资源。
+    manageMemoryRuntime: false,
   });
   base = `http://127.0.0.1:${server.port}`;
   token = (await readCapabilityToken({ home, env: {} }))?.token;
@@ -780,19 +783,19 @@ describe('W1-D single-domain /context acceptance (real core → capability HTTP 
 
     // archive：未撤销前可注入；archive 后连续两轮 no-hits。
     await expectInjected('archive-before', archiveSeed, ARCHIVE_QUERY);
-    const archived = await service.archive([archiveSeed.id], true);
+    const archived = await withLegacyPermit(service, (permit) => service.archive([archiveSeed.id], true, { permit }));
     expect(archived.archived).toContain(archiveSeed.id);
     await expectSilentAfterRevocation('archive', archiveSeed, ARCHIVE_QUERY, ['no_hits']);
 
     // retire：未撤销前可注入；retire 后连续两轮 no-hits。
     await expectInjected('retire-before', retireSeed, RETIRE_QUERY);
-    const retired = await service.retireRecords([retireSeed.id], { reason: 'w1d-acceptance' });
+    const retired = await withLegacyPermit(service, (permit) => service.retireRecords([retireSeed.id], { ...({ reason: 'w1d-acceptance' }), permit }));
     expect(retired.retired).toContain(retireSeed.id);
     await expectSilentAfterRevocation('retire', retireSeed, RETIRE_QUERY, ['no_hits', 'only_stale']);
 
     // delete：未撤销前可注入；delete 后连续两轮 no-hits。
     await expectInjected('delete-before', deleteSeed, DELETE_QUERY);
-    const deleted = await service.delete([deleteSeed.id]);
+    const deleted = await withLegacyPermit(service, (permit) => service.delete([deleteSeed.id], { permit }));
     expect(deleted.deleted).toContain(deleteSeed.id);
     await expectSilentAfterRevocation('delete', deleteSeed, DELETE_QUERY, ['no_hits']);
 

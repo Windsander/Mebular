@@ -39,7 +39,8 @@ import {
   type ControllerPairRequestProofInput,
 } from '../../packages/fleet/src/controller-grant.js';
 import type { PolicyEvent, SecurityApp } from '../../packages/fleet/src/security.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const DAY_MS = 24 * 60 * 60_000;
 
 function memoryApp(deviceId = 'device-A'): SecurityApp & { events: PolicyEvent[] } {

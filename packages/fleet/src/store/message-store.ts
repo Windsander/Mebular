@@ -50,9 +50,20 @@ export class MebularMessageStore<T> {
   async append(message: T): Promise<boolean> {
     const id = this.idOf(message);
     if ((await this.all()).some((m) => this.idOf(m) === id)) return false;
-    await this.mebular.graph.createNode(this.type, message as unknown as Record<string, unknown>, [], {
-      namespace: this.namespace,
-    });
+    const graph = this.mebular.graph as typeof this.mebular.graph & {
+      getCoordinator?: () => { withWriteLock: <T>(fn: (session: { permit: unknown }) => Promise<T>) => Promise<T> };
+    };
+    if (typeof graph.getCoordinator === 'function') {
+      await graph.getCoordinator().withWriteLock((session) => graph.createNode(
+        this.type,
+        message as unknown as Record<string, unknown>,
+        [],
+        { namespace: this.namespace },
+        session.permit as never,
+      ));
+    } else {
+      throw new Error('图存储未注入 StorageWriteCoordinator，拒绝未授权写入');
+    }
     return true;
   }
 

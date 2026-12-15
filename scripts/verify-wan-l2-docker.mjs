@@ -22,13 +22,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readJson = (f, d = null) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return d; } };
 const waitFor = async (fn, ms, poll = 300) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(poll); } return fn(); };
 const compose = (args, opts = {}) => spawnSync('docker', ['compose', '-f', composeFile, ...args], { encoding: 'utf8', cwd: root, ...opts });
+// 容器默认以 root 写 bind mount 的 .wan-nat；host 可能无权 rm。失败时用容器自身清掉再重试。
+const removeStateDir = () => {
+  try {
+    rmSync(state, { recursive: true, force: true });
+    return;
+  } catch { /* fall through to container cleanup */ }
+  spawnSync('docker', ['run', '--rm', '-v', `${root}:/app`, 'node:24', 'rm', '-rf', '/app/.wan-nat'], { encoding: 'utf8' });
+  try { rmSync(state, { recursive: true, force: true }); } catch { /* best effort */ }
+};
 
 const hasDocker = (() => { try { return compose(['version']).status === 0; } catch { return false; } })();
 
 if (!hasDocker) {
   skip('L2 docker NAT 隔离', '本机/CI 无 `docker compose`（可用性优先以 CI ubuntu 为准）；relay-only 断言由 verify:wan:l2 本机仿真覆盖');
 } else {
-  rmSync(state, { recursive: true, force: true });
+  removeStateDir();
   mkdirSync(state, { recursive: true });
   try {
     const master = await Mebular.generateUserMasterKey();
@@ -63,7 +72,7 @@ if (!hasDocker) {
     const logs = compose(['logs', '--tail', '60']);
     if (results.some((r) => !r.ok)) console.error(logs.stdout || logs.stderr || '');
     compose(['down', '-v', '--remove-orphans']);
-    rmSync(state, { recursive: true, force: true });
+    removeStateDir();
   }
 }
 

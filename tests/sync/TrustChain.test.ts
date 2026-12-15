@@ -20,7 +20,8 @@ import {
   issueCertificate,
   masterPublicKeyBytes,
 } from '../p2p/helpers.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 interface TrustDevice {
   deviceId: string;
   storage: MemoryStorage;
@@ -93,6 +94,7 @@ describe('事件证书链字段', () => {
     const master = await generateMasterKeyPair();
     const a = await createTrustDevice('device-A', master);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'chain' });
     const events = await a.eventLog.listEvents();
     expect(events).toHaveLength(1);
@@ -114,6 +116,7 @@ describe('事件证书链字段', () => {
       signer: { deviceId: 'device-plain', privateKey: keyPair.privateKey },
     });
     const store = new GraphStore({ storage, author: 'device-plain', eventLog });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'plain' });
     const events = await eventLog.listEvents();
     expect(events[0]!.authorCertificate).toBeUndefined();
@@ -127,6 +130,7 @@ describe('中继路径信任链验签', () => {
     const b = await createTrustDevice('device-B', master);
     const c = await createTrustDevice('device-C', master);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.store.createNode('fact', { text: 'relayed-fact' });
     await runSync(a, b); // A↔B 直连：快路径
     expect((await b.store.getNode(node.id))?.content).toEqual({ text: 'relayed-fact' });
@@ -147,6 +151,7 @@ describe('中继路径信任链验签', () => {
     const b = await createTrustDevice('device-B', master);
     const c = await createTrustDevice('device-C', master, { withMasterKey: false });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'relayed-fact' });
     await runSync(a, b);
 
@@ -161,12 +166,14 @@ describe('中继路径信任链验签', () => {
     const b = await createTrustDevice('device-B', master);
     const c = await createTrustDevice('device-C', master);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.store.createNode('fact', { text: 'honest' });
     await runSync(a, b);
 
     // B 扮演恶意中继：篡改 A 的事件内容后放进自己的日志存储
     const honest = (await b.eventLog.listEvents())[0]!;
     const forged: Event = { ...honest, data: { ...honest.data, nodeType: 'fact', tampered: true } };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await b.storage.putEvent(forged);
 
     await expect(runSync(b, c)).rejects.toThrow('Event signature verification failed');
@@ -179,12 +186,14 @@ describe('中继路径信任链验签', () => {
     const b = await createTrustDevice('device-B', master);
     const c = await createTrustDevice('device-C', master);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'honest' });
     await runSync(a, b);
 
     // B 把 A 的事件换上 B 自己的证书（deviceId 与 author 不符）
     const honest = (await b.eventLog.listEvents())[0]!;
     const mismatched: Event = { ...honest, authorCertificate: b.certificate };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await b.storage.putEvent(mismatched);
 
     await expect(runSync(b, c)).rejects.toThrow('Event signature verification failed');
@@ -197,6 +206,7 @@ describe('中继路径信任链验签', () => {
     const b = await createTrustDevice('device-B', master);
     const c = await createTrustDevice('device-C', master);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'honest' });
     await runSync(a, b);
 
@@ -205,6 +215,7 @@ describe('中继路径信任链验签', () => {
     const evilCert = await issueCertificate(evilMaster.privateKey, evilIdentity);
     const honest = (await b.eventLog.listEvents())[0]!;
     const forged: Event = { ...honest, authorCertificate: evilCert };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await b.storage.putEvent(forged);
 
     await expect(runSync(b, c)).rejects.toThrow('Event signature verification failed');

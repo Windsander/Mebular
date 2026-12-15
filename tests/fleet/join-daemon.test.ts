@@ -14,7 +14,8 @@ import {
   loadFleetConfig,
   masterKeyFingerprint,
 } from '../../packages/fleet/src/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 jest.setTimeout(60000);
 
 function freePort(): Promise<number> {

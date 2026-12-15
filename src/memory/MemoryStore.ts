@@ -5,6 +5,7 @@
 // Fact 的时间有效性语义（validFrom/validTo）与 Phase 3 冲突规则贯通。
 
 import type { GraphStore } from '../core/GraphStore.js';
+import type { WritePermit } from '../storage/WritePermit.js';
 import type { Node, NodeFilter } from '../types/index.js';
 import type { NamespaceFilter } from '../core/namespace.js';
 import { ValidationError } from '../errors.js';
@@ -40,6 +41,8 @@ import {
  */
 export interface MemoryWriteOptions {
   deferVectorIndex?: boolean;
+  /** AB：所有 MemoryStore 写面必须显式传入外层 LCK-4 permit（无隐式 withWriteLock fallback）。 */
+  permit: WritePermit;
 }
 
 export interface MemoryListFilter {
@@ -97,6 +100,12 @@ export class MemoryStore {
     this.vectorIndex = vectorIndex ?? null;
   }
 
+  private requirePermit(options?: MemoryWriteOptions): WritePermit {
+    const permit = options?.permit;
+    this.graph.getCoordinator().assertWriteLocked(permit as WritePermit);
+    return permit as WritePermit;
+  }
+
   /** 底层 GraphStore（边操作、traverse 等直接使用） */
   getGraph(): GraphStore {
     return this.graph;
@@ -109,7 +118,8 @@ export class MemoryStore {
 
   // ---------- 写入 ----------
 
-  async addEntity(input: EntityInput, options: MemoryWriteOptions = {}): Promise<EntityNode> {
+  async addEntity(input: EntityInput, options: MemoryWriteOptions): Promise<EntityNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.name, 'entity.name');
     if (!ENTITY_TYPES.includes(input.entityType)) {
       throw new ValidationError(`非法 entityType：${input.entityType}`, { entityType: input.entityType });
@@ -124,16 +134,17 @@ export class MemoryStore {
       ...(input.validFrom !== undefined ? { validFrom: input.validFrom } : {}),
       ...(input.validTo !== undefined ? { validTo: input.validTo } : {}),
       ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
-    });
+    }, permit);
     if (input.tags?.length) {
       for (const tag of input.tags) {
-        await this.graph.addTag(node.id, tag);
+        await this.graph.addTag(node.id, tag, permit);
       }
     }
     return this.finishWrite<EntityNode>(node.id, options);
   }
 
-  async addFact(input: FactInput, options: MemoryWriteOptions = {}): Promise<FactNode> {
+  async addFact(input: FactInput, options: MemoryWriteOptions): Promise<FactNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.subject, 'fact.subject');
     requireNonEmpty(input.predicate, 'fact.predicate');
     requireNonEmpty(input.object, 'fact.object');
@@ -158,16 +169,17 @@ export class MemoryStore {
       validFrom,
       validTo,
       ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
-    });
+    }, permit);
     if (input.tags?.length) {
       for (const tag of input.tags) {
-        await this.graph.addTag(node.id, tag);
+        await this.graph.addTag(node.id, tag, permit);
       }
     }
     return this.finishWrite<FactNode>(node.id, options);
   }
 
-  async addEpisode(input: EpisodeInput, options: MemoryWriteOptions = {}): Promise<EpisodeNode> {
+  async addEpisode(input: EpisodeInput, options: MemoryWriteOptions): Promise<EpisodeNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.content, 'episode.content');
     if (!EPISODE_TYPES.includes(input.episodeType)) {
       throw new ValidationError(`非法 episodeType：${input.episodeType}`, { episodeType: input.episodeType });
@@ -185,16 +197,17 @@ export class MemoryStore {
       ...(input.validFrom !== undefined ? { validFrom: input.validFrom } : {}),
       ...(input.validTo !== undefined ? { validTo: input.validTo } : {}),
       ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
-    });
+    }, permit);
     if (input.tags?.length) {
       for (const tag of input.tags) {
-        await this.graph.addTag(node.id, tag);
+        await this.graph.addTag(node.id, tag, permit);
       }
     }
     return this.finishWrite<EpisodeNode>(node.id, options);
   }
 
-  async addSkill(input: SkillInput, options: MemoryWriteOptions = {}): Promise<SkillNode> {
+  async addSkill(input: SkillInput, options: MemoryWriteOptions): Promise<SkillNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.name, 'skill.name');
     requireNonEmpty(input.description, 'skill.description');
     requireNonEmpty(input.category, 'skill.category');
@@ -212,16 +225,17 @@ export class MemoryStore {
       ...(input.validFrom !== undefined ? { validFrom: input.validFrom } : {}),
       ...(input.validTo !== undefined ? { validTo: input.validTo } : {}),
       ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
-    });
+    }, permit);
     if (input.tags?.length) {
       for (const tag of input.tags) {
-        await this.graph.addTag(node.id, tag);
+        await this.graph.addTag(node.id, tag, permit);
       }
     }
     return this.finishWrite<SkillNode>(node.id, options);
   }
 
-  async addMeta(input: MetaInput): Promise<MetaNode> {
+  async addMeta(input: MetaInput, options: MemoryWriteOptions): Promise<MetaNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.name, 'meta.name');
     if (!META_TYPES.includes(input.metaType)) {
       throw new ValidationError(`非法 metaType：${input.metaType}`, { metaType: input.metaType });
@@ -230,13 +244,13 @@ export class MemoryStore {
     if (input.value !== undefined) content.value = input.value;
     const node = await this.graph.createNode('meta', content, input.labels, {
       ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
-    });
+    }, permit);
     if (input.tags?.length) {
       for (const tag of input.tags) {
-        await this.graph.addTag(node.id, tag);
+        await this.graph.addTag(node.id, tag, permit);
       }
     }
-    return this.finishWrite<MetaNode>(node.id);
+    return this.finishWrite<MetaNode>(node.id, options);
   }
 
   /**
@@ -246,14 +260,15 @@ export class MemoryStore {
   async mergeMetadata(
     id: string,
     metadata: Record<string, unknown>,
-    options: MemoryWriteOptions = {},
+    options: MemoryWriteOptions,
   ): Promise<Node> {
+    const permit = this.requirePermit(options);
     const existing = await this.graph.getNode(id);
     if (!existing) {
       throw new ValidationError('节点写入后读取失败', { id });
     }
     const merged = { ...(existing.metadata ?? {}), ...metadata };
-    await this.graph.updateNode(id, { metadata: merged });
+    await this.graph.updateNode(id, { metadata: merged }, permit);
     return this.finishWrite<Node>(id, options);
   }
 
@@ -359,9 +374,11 @@ export class MemoryStore {
   async updateFactValidity(
     id: string,
     validTo: number,
-    metadata?: Record<string, unknown>,
-    expectedUpdatedAt?: number,
+    metadata: Record<string, unknown> | undefined,
+    expectedUpdatedAt: number | undefined,
+    permit: WritePermit,
   ): Promise<FactNode> {
+    this.graph.getCoordinator().assertWriteLocked(permit);
     const existing = await this.graph.getNode(id);
     if (!existing || existing.type !== 'fact' || existing.deletedAt || isInternalNode(existing)) {
       throw new ValidationError('事实记录不存在或不可更新', { id });
@@ -381,7 +398,7 @@ export class MemoryStore {
         validTo: currentValidTo,
       });
     }
-    const node = await this.graph.updateNodeValidity(id, validTo, metadata, expectedUpdatedAt);
+    const node = await this.graph.updateNodeValidity(id, validTo, metadata, expectedUpdatedAt, permit);
     if (!node) {
       throw new ValidationError('事实记录更新时间有效性失败', {
         id,
@@ -607,7 +624,7 @@ export class MemoryStore {
   }
 
   /** 写入收尾：读回节点、（配置后）更新向量索引 */
-  private async finishWrite<T extends Node>(id: string, options: MemoryWriteOptions = {}): Promise<T> {
+  private async finishWrite<T extends Node>(id: string, options: MemoryWriteOptions): Promise<T> {
     const node = await this.graph.getNode(id);
     if (!node) {
       throw new ValidationError('节点写入后读取失败');

@@ -13,7 +13,8 @@ import {
   type TaskExecutor,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent, endpoint } from './helpers.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'fleet-infra-'));

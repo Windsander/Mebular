@@ -88,6 +88,16 @@ const memoryInputSchema = z.object({
 /** namespace 过滤：单分区或分区列表，均可选（缺省不过滤） */
 const namespaceFilter = z.union([z.string(), z.array(z.string())]).optional();
 
+async function serviceWrite(service, fn) {
+  const coordinator = typeof service?.getStorageCoordinator === 'function'
+    ? service.getStorageCoordinator()
+    : service?.mebular?.storage?.getCoordinator?.();
+  if (coordinator && typeof coordinator.withWriteLock === 'function') {
+    return coordinator.withWriteLock((session) => fn(session.permit), { mode: 'default' });
+  }
+  return fn(undefined);
+}
+
 const internalTypes = z.array(z.enum(['fact', 'episode', 'skill', 'preference', 'observation']));
 
 /** 工具描述首行 = 首要路由信号「何时用」；原始语义/约束保留在第二行。 */
@@ -102,7 +112,7 @@ export const TOOL_SPECS = [
     inputSchema: z.object({ items: z.array(memoryInputSchema).min(1) }),
     handler: async (service, { items }) => {
       try {
-        return json({ stored: await service.write(items) });
+        return json({ stored: await serviceWrite(service, (permit) => service.write(items, permit ? { permit } : {})) });
       } catch (error) {
         return fail(String(error?.message ?? error));
       }
@@ -116,7 +126,7 @@ export const TOOL_SPECS = [
     handler: async (service, { items }) => {
       if (items.length > MAX_BATCH) return fail(`批量写入超过上限：${items.length} > ${MAX_BATCH}`);
       try {
-        return json({ stored: await service.write(items) });
+        return json({ stored: await serviceWrite(service, (permit) => service.write(items, permit ? { permit } : {})) });
       } catch (error) {
         return fail(String(error?.message ?? error));
       }
@@ -353,7 +363,7 @@ export const TOOL_SPECS = [
     inputSchema: z.object({ ids: z.array(z.string()).min(1) }),
     handler: async (service, args) => {
       try {
-        return json(await service.delete(args.ids));
+        return json(await serviceWrite(service, (permit) => service.delete(args.ids, permit ? { permit } : {})));
       } catch (error) {
         return fail(String(error?.message ?? error));
       }
@@ -366,7 +376,7 @@ export const TOOL_SPECS = [
     inputSchema: z.object({ ids: z.array(z.string()).min(1), archived: z.boolean().optional() }),
     handler: async (service, args) => {
       try {
-        return json(await service.archive(args.ids, args.archived !== false));
+        return json(await serviceWrite(service, (permit) => service.archive(args.ids, args.archived !== false, permit ? { permit } : {})));
       } catch (error) {
         return fail(String(error?.message ?? error));
       }

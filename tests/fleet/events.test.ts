@@ -9,7 +9,8 @@ import {
   TASK_EVENT_TYPES,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('任务事件校验', () => {
   const base = mkEvent('claimed', 't1', { eventId: 'e1' });
 

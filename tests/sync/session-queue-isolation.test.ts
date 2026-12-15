@@ -15,7 +15,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 useHeavyTimeout();
 
 describe('N4 · 会话队列按连接隔离（多对端不互相饿死）', () => {
@@ -81,6 +82,7 @@ describe('N4 · 会话队列按连接隔离（多对端不互相饿死）', () =
     await connectAndSettle(c, b);
 
     // B 写入：C 应即时收到（不得被 A 的常驻 responder 饿死）
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await b.graph.createNode('fact', { text: 'push-to-C' }, [], { namespace: 'task' });
     const deadline = Date.now() + 5000;
     let received = null;

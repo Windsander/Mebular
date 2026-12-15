@@ -24,14 +24,18 @@
 // 避免共享信道上的帧序交错。
 
 import { EventEmitter } from 'events';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { StorageAdapter } from '../../storage/StorageAdapter.js';
+import type { StorageWriteCoordinator } from '../../storage/WritePermit.js';
 import { EventLog } from '../../eventlog/EventLog.js';
 import { VectorClock } from '../vectorclock/index.js';
 import { ErrorCodes, StorageError, SyncError } from '../../errors.js';
 import type { Event } from '../../types/event.js';
+import type { Node, Edge } from '../../types/index.js';
 import { applyRemoteEvent, isApplyableEventType, type SyncConflict } from '../apply.js';
+import { eventScopeNamespaces } from '../../storage/IdempotencyIndex.js';
 import {
   EmptySubscriptionPolicy,
   type NamespaceSubscriptionPolicy,
@@ -147,6 +151,8 @@ export interface SyncManagerOptions {
   eventLog: EventLog;
   storage: StorageAdapter;
   deviceId: string;
+  /** AB：组合根构造注入的同一 StorageWriteCoordinator（缺省取 storage 注入实例） */
+  coordinator?: StorageWriteCoordinator;
   /** attachToNode 后是否在认证完成时自动同步（默认 true） */
   autoSync?: boolean;
   /** 允许自动同步的对端设备 ID 白名单；缺省不过滤 */
@@ -337,6 +343,7 @@ function parseNamespaceClocks(value: unknown, label: string, filePath: string): 
 
 export class SyncManager extends EventEmitter {
   private readonly eventLog: EventLog;
+  private readonly coordinator: StorageWriteCoordinator;
   private readonly storage: StorageAdapter;
   private readonly deviceId: string;
   private readonly autoSync: boolean;
@@ -370,6 +377,8 @@ export class SyncManager extends EventEmitter {
   private readonly onlinePeers = new Map<string, OnlinePeer>();
   /** push-on-write 节流计时器，key = peerId.id（连续写入合并为一次推送） */
   private readonly pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private shuttingDown = false;
+  private readonly backgroundLoops = new Set<Promise<void>>();
 
   /** 每个对端已确认（ack）的事件 ID 集合——离线队列的持久依据 */
   private readonly syncedByPeer = new Map<string, Set<string>>();
@@ -418,6 +427,7 @@ export class SyncManager extends EventEmitter {
     super();
     this.eventLog = options.eventLog;
     this.storage = options.storage;
+    this.coordinator = options.coordinator ?? options.storage.getCoordinator();
     this.deviceId = options.deviceId;
     this.autoSync = options.autoSync ?? true;
     this.peerWhitelist = options.peerWhitelist;
@@ -504,6 +514,7 @@ export class SyncManager extends EventEmitter {
 
   /** 节流合并触发（50ms）；同一对端同一时刻只有一个计时器 = per-peer 在途上限 1 */
   private scheduleSyncTrigger(entry: OnlinePeer): void {
+    if (this.shuttingDown) return;
     const key = entry.peerId.id;
     if (this.pushTimers.has(key)) return; // 节流窗口内：合并
     const timer = setTimeout(() => {
@@ -662,11 +673,14 @@ export class SyncManager extends EventEmitter {
     if (sentEvents && sentEvents.length > 0) {
       const ackedSet = new Set(eventIds);
       const watermarks = this.peerWatermarks.get(peerDeviceId) ?? {};
+      const filters = await this.effectiveOpPurgeFilters();
       for (const event of sentEvents) {
         if (!ackedSet.has(event.id)) continue;
-        mergeClockInto(watermarks, normalizeNamespace(event.namespace), {
-          [event.author]: event.vectorClock?.[event.author] ?? 0,
-        });
+        for (const scope of eventScopeNamespaces(event, filters)) {
+          mergeClockInto(watermarks, normalizeNamespace(scope), {
+            [event.author]: event.vectorClock?.[event.author] ?? 0,
+          });
+        }
       }
       this.peerWatermarks.set(peerDeviceId, watermarks);
     }
@@ -781,40 +795,58 @@ export class SyncManager extends EventEmitter {
     }
   }
 
-  /** 原子落盘：tmp + rename，避免半写状态文件（v2：ack 集合 + 分区水位） */
+  /**
+   * 旁路 sync-state 文件写入：经 coordinator 授权 + verifyOwner + temp+fsync+rename
+   * 原子替换；不计入 storageWriteEpoch。
+   */
   private async persistSyncState(): Promise<void> {
     if (!this.syncStatePath) return;
-    await this.ensureSyncStateLoaded(); // 避免部分加载时覆盖其他对端的状态
+    await this.ensureSyncStateLoaded();
     const filePath = this.syncStatePath;
     const peers: Record<string, string[]> = {};
     for (const [peerId, ids] of this.syncedByPeer) {
-      peers[peerId] = [...ids].sort(); // 排序保证输出确定，便于审计与测试
+      peers[peerId] = [...ids].sort();
     }
     const peerWatermarks: Record<string, NamespaceClocks> = {};
     for (const [peerId, clocks] of this.peerWatermarks) {
       peerWatermarks[peerId] = sortNamespaceClocks(clocks);
     }
-    const tmpPath = `${filePath}.tmp`;
-    try {
-      await mkdir(dirname(filePath), { recursive: true });
-      await writeFile(
-        tmpPath,
-        JSON.stringify({
-          version: 2,
-          peers,
-          peerWatermarks,
-          localSnapshotClocks: sortNamespaceClocks(this.localSnapshotClocks),
-        }),
-        'utf-8',
-      );
-      await rename(tmpPath, filePath);
-    } catch (error) {
-      throw new StorageError(
-        `同步状态写入失败：${filePath}`,
-        ErrorCodes.STORAGE_WRITE_FAILED,
-        error as Error,
-      );
-    }
+    const payload = JSON.stringify({
+      version: 2,
+      peers,
+      peerWatermarks,
+      localSnapshotClocks: sortNamespaceClocks(this.localSnapshotClocks),
+    });
+    await this.coordinator.withWriteLock(async (session) => {
+      await this.coordinator.runAuthorizedTransaction(session.permit, async (txn) => {
+        await txn.commit(async () => {
+          const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+          try {
+            await mkdir(dirname(filePath), { recursive: true, mode: 0o700 }).catch(() => undefined);
+            const handle = await open(tmpPath, 'wx', 0o600);
+            try {
+              await handle.writeFile(payload, 'utf8');
+              await handle.sync();
+            } finally {
+              await handle.close();
+            }
+            await rename(tmpPath, filePath);
+            await chmod(filePath, 0o600).catch(() => undefined);
+            try {
+              const dirHandle = await open(dirname(filePath), 'r');
+              try { await dirHandle.sync(); } finally { await dirHandle.close(); }
+            } catch { /* ignore */ }
+          } catch (error) {
+            await rm(tmpPath, { force: true }).catch(() => undefined);
+            throw new StorageError(
+              `同步状态写入失败：${filePath}`,
+              ErrorCodes.STORAGE_WRITE_FAILED,
+              error as Error,
+            );
+          }
+        });
+      });
+    });
   }
 
   async hasPendingEvents(peerDeviceId?: string): Promise<boolean> {
@@ -919,7 +951,7 @@ export class SyncManager extends EventEmitter {
           const allow = await this.resolveOutgoingAllowList(peer, hello);
           let outgoing = direction === 'pull'
             ? []
-            : this.filterEventsForAllow(await this.missingEventsForPeer(peer.deviceId), allow);
+            : await this.filterEventsForAllow(await this.missingEventsForPeer(peer.deviceId), allow);
           const snapshotThreshold = options.snapshotThreshold ?? this.snapshotThreshold;
           let snapshot: SyncSnapshot | undefined;
           // R2：快照**只发给自报分区水位为空的对端**——`applySnapshot` 是物化
@@ -964,7 +996,7 @@ export class SyncManager extends EventEmitter {
             applied = offer.events.length > 0
               ? await this.applyOffer(offer.events, peer)
               : { ackedIds: [], received: 0, duplicates: 0, conflicts: [] };
-            snapshotApplied = await this.applySnapshot(offer.snapshot);
+            snapshotApplied = await this.applySnapshot(offer.snapshot, peer.deviceId);
           } else {
             applied = await this.applyOffer(offer.events, peer);
           }
@@ -1055,7 +1087,7 @@ export class SyncManager extends EventEmitter {
         applied = offer.events.length > 0
           ? await this.applyOffer(offer.events, peer)
           : { ackedIds: [], received: 0, duplicates: 0, conflicts: [] };
-        snapshotApplied = await this.applySnapshot(offer.snapshot);
+        snapshotApplied = await this.applySnapshot(offer.snapshot, peer.deviceId);
       } else {
         applied = await this.applyOffer(offer.events, peer);
       }
@@ -1073,7 +1105,7 @@ export class SyncManager extends EventEmitter {
       const justReceived = new Set(applied.ackedIds);
       const outgoing = direction === 'push'
         ? []
-        : this.filterEventsForAllow(await this.missingEventsForPeer(peer.deviceId), allow)
+        : (await this.filterEventsForAllow(await this.missingEventsForPeer(peer.deviceId), allow))
             .filter((event) => !justReceived.has(event.id));
       await transport.send({ type: 'sync-offer', events: outgoing });
       const ack = await nextSyncMessage(iterator, 'sync-ack', timeout);
@@ -1230,7 +1262,7 @@ export class SyncManager extends EventEmitter {
       const realtime = this.pushOnWrite || this.antiEntropy.enabled;
       if (!this.autoSync && !realtime) return; // 旧行为：无动作
 
-      void (async () => {
+      const backgroundLoop = (async () => {
         try {
           // N1/N2：按「连接代际」取信道——同设备新连接认证后信道按归属替换，
           // 这里绝不会命中旧连接的信道（旧信道随旧连接关闭自然收束）。
@@ -1273,7 +1305,29 @@ export class SyncManager extends EventEmitter {
           this.emit('sync-failed', { peerDeviceId, error });
         }
       })();
+      this.backgroundLoops.add(backgroundLoop);
+      void backgroundLoop.finally(() => { this.backgroundLoops.delete(backgroundLoop); });
     });
+  }
+
+  /** 关闭前置：停止定时器、标记不再触发新同步（不阻塞等网络）。 */
+  beginShutdown(): void {
+    this.shuttingDown = true;
+    if (this.antiEntropyTimer) {
+      clearTimeout(this.antiEntropyTimer);
+      this.antiEntropyTimer = null;
+    }
+    for (const timer of this.pushTimers.values()) clearTimeout(timer);
+    this.pushTimers.clear();
+    for (const entry of this.onlinePeers.values()) {
+      entry.triggerResolve?.();
+      entry.triggerResolve = undefined;
+    }
+  }
+
+  /** 等待后台会话循环落定（在 P2PNode.stop 关闭连接之后调用）。 */
+  async drainShutdown(): Promise<void> {
+    await Promise.allSettled([...this.backgroundLoops, ...this.sessionQueues.values()]);
   }
 
   /**
@@ -1390,10 +1444,15 @@ export class SyncManager extends EventEmitter {
    */
   private async buildLocalNamespaceClocks(): Promise<NamespaceClocks> {
     const derived: NamespaceClocks = {};
+    const filters = await this.effectiveOpPurgeFilters();
     for (const event of await this.eventLog.listEvents()) {
-      mergeClockInto(derived, normalizeNamespace(event.namespace), {
-        [event.author]: event.vectorClock?.[event.author] ?? 0,
-      });
+      const scopes = eventScopeNamespaces(event, filters);
+      for (const scope of scopes) {
+        if (scope === '__internal__' && !this.subscriptionNamespaces.includes('__internal__')) continue;
+        mergeClockInto(derived, normalizeNamespace(scope), {
+          [event.author]: event.vectorClock?.[event.author] ?? 0,
+        });
+      }
     }
     // R2：**显式声明重置**的分区即使为空也上报（空时钟）——据此触发对端**向下修正**与从 0
     // 重新 offer。普通空订阅不上报（避免无谓修正）；该集合由门面依据图外标记注入。
@@ -1420,16 +1479,26 @@ export class SyncManager extends EventEmitter {
     const helloWants = (ns: string): boolean => helloSub === null || helloSub.includes(ns);
     const localAll = this.subscriptionNamespaces.length === 0;
     const candidates = new Set<string>();
+    const internalOptIn = this.subscriptionNamespaces.includes('__internal__')
+      || normalizeNamespaceList(hello.namespaces).includes('__internal__');
     if (localAll) {
+      const filters = await this.effectiveOpPurgeFilters();
       for (const event of await this.eventLog.listEvents()) {
-        const ns = normalizeNamespace(event.namespace);
-        if (ns !== POLICY_NAMESPACE) candidates.add(ns);
+        for (const scope of eventScopeNamespaces(event, filters)) {
+          const ns = normalizeNamespace(scope);
+          if (ns === '__internal__' && !internalOptIn) continue;
+          if (ns !== POLICY_NAMESPACE) candidates.add(ns);
+        }
       }
       for (const ns of normalizeNamespaceList(hello.namespaces)) {
+        if (ns === '__internal__' && !internalOptIn) continue;
         if (ns !== POLICY_NAMESPACE) candidates.add(ns);
       }
     } else {
-      for (const ns of this.subscriptionNamespaces) candidates.add(ns);
+      for (const ns of this.subscriptionNamespaces) {
+        if (ns === '__internal__' && !internalOptIn) continue;
+        candidates.add(ns);
+      }
     }
 
     const allowed: string[] = [];
@@ -1458,12 +1527,42 @@ export class SyncManager extends EventEmitter {
    * 记录是签发者签名的元数据，不是用户数据；让已认证设备总能读到它，才能解开
    * 「默认拒绝 + 策略在图上」的 bootstrap 鸡生蛋（写入/生效仍只认签发者）。
    */
-  private filterEventsForAllow(events: Event[], allow: string[]): Event[] {
-    return events.filter(
-      (event) =>
-        normalizeNamespace(event.namespace) === POLICY_NAMESPACE ||
-        isNamespaceAllowed(event.namespace, allow),
-    );
+  private async effectiveOpPurgeFilters(): Promise<Record<string, { purgedNamespaces?: string[] }>> {
+    try {
+      if (typeof this.storage.getStorageMeta !== 'function') return {};
+      const meta = await this.storage.getStorageMeta();
+      const filters = meta.opPurgeFilters;
+      return filters && typeof filters === 'object' && !Array.isArray(filters)
+        ? filters as Record<string, { purgedNamespaces?: string[] }>
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private eventAllowedByScope(
+    event: Event,
+    allow: string[],
+    filters: Record<string, { purgedNamespaces?: string[] }>,
+  ): boolean {
+    if (event.type !== 'internal_object_op' && normalizeNamespace(event.namespace) === POLICY_NAMESPACE) {
+      return true;
+    }
+    const scopes = eventScopeNamespaces(event, filters);
+    if (scopes.size === 0) return false;
+    for (const ns of scopes) {
+      if (ns === '__internal__') {
+        if (!Array.isArray(allow) || !allow.includes('__internal__')) return false;
+        continue;
+      }
+      if (!Array.isArray(allow) || !allow.includes(normalizeNamespace(ns))) return false;
+    }
+    return true;
+  }
+
+  private async filterEventsForAllow(events: Event[], allow: string[]): Promise<Event[]> {
+    const filters = await this.effectiveOpPurgeFilters();
+    return events.filter((event) => this.eventAllowedByScope(event, allow, filters));
   }
 
   /**
@@ -1474,9 +1573,15 @@ export class SyncManager extends EventEmitter {
   private async missingEventsForPeer(peerDeviceId: string): Promise<Event[]> {
     const watermarks = this.peerWatermarks.get(peerDeviceId) ?? {};
     const all = await this.eventLog.listEvents();
+    const filters = await this.effectiveOpPurgeFilters();
     const missing = all.filter((event) => {
-      const remoteHas = namespaceClockOf(watermarks, normalizeNamespace(event.namespace))[event.author] ?? 0;
-      return (event.vectorClock?.[event.author] ?? 0) > remoteHas;
+      const scopes = eventScopeNamespaces(event, filters);
+      if (scopes.size === 0) return false;
+      const localCounter = event.vectorClock?.[event.author] ?? 0;
+      return [...scopes].some((scope) => {
+        const remoteHas = namespaceClockOf(watermarks, normalizeNamespace(scope))[event.author] ?? 0;
+        return localCounter > remoteHas;
+      });
     });
     // 因果序：作者计数器为主键，时间戳与 ID 兜底，保证确定性
     return missing.sort((a, b) => {
@@ -1507,7 +1612,7 @@ export class SyncManager extends EventEmitter {
   }
 
   private scheduleAntiEntropy(): void {
-    if (!this.antiEntropy.enabled || this.antiEntropyTimer) return;
+    if (this.shuttingDown || !this.antiEntropy.enabled || this.antiEntropyTimer) return;
     const delay = computeAntiEntropyDelay(this.antiEntropy.intervalMs, this.antiEntropy.jitterRatio);
     const timer = setTimeout(() => {
       this.antiEntropyTimer = null;
@@ -1603,42 +1708,45 @@ export class SyncManager extends EventEmitter {
       : undefined;
 
     for (const event of events) {
-      // 已持有 = 幂等重复：内容寻址 ID 已绑定内容，收到同 ID 即同一事件，
-      // 无需再次验签。R1 起对端不再据自报抑制发送，会把本机已有事件（含回弹
-      // 的本机事件）作为反熵冗余重发；此处去重即可，绝不能因此中止会话。
-      if (await this.eventLog.getEvent(event.id)) {
-        await this.eventLog.appendRemote(event); // 仍合并/推进时钟
-        ackedIds.push(event.id);
-        duplicates += 1;
-        continue;
+      const alreadyHeld = Boolean(await this.eventLog.getEvent(event.id));
+      if (!alreadyHeld) {
+        const valid = await this.verifyEventTrust(event, peer);
+        if (!valid) {
+          throw new SyncError(`Event signature verification failed: ${event.id}`, ErrorCodes.SYNC_INVALID_EVENT);
+        }
+        if (revoked?.has(event.author)) {
+          continue;
+        }
       }
-
-      const valid = await this.verifyEventTrust(event, peer);
-      if (!valid) {
-        throw new SyncError(`Event signature verification failed: ${event.id}`, ErrorCodes.SYNC_INVALID_EVENT);
-      }
-
-      // 被吊销设备署名的事件：不应用、不入库、不 ack（隔离；发送方重试亦无效）
-      if (revoked?.has(event.author)) {
-        continue;
-      }
-
       // 验签通过即确认（重复/冲突落败也已入日志，重收时为幂等重复）
       ackedIds.push(event.id);
 
-      const appended = await this.eventLog.appendRemote(event);
-      if (appended === 'duplicate') {
+      // 每次远端事件应用恰好一个 durable batch（exactEvents + projections/index repair）
+      const outcome = await this.coordinator.withWriteLock(async (session) => {
+        const existed = Boolean(await this.storage.getEvent(event.id));
+        const applied = await applyRemoteEvent(this.storage, event, session.permit);
+        return { existed, applied };
+      }, { mode: 'default' });
+
+      if (alreadyHeld) {
+        // 已持有重复：仍执行 projection/index repair（applyRemoteEvent duplicate 路径）
+        duplicates += 1;
+        if (outcome.applied.conflict) {
+          conflicts.push(outcome.applied.conflict);
+          this.emit('conflict', outcome.applied.conflict);
+        }
+        continue;
+      }
+      if (outcome.existed) {
         duplicates += 1;
         continue;
       }
-
-      const result = await applyRemoteEvent(this.storage, event);
+      const result = outcome.applied;
       if (result.status === 'applied') {
         received += 1;
         appliedIds.push(event.id);
         appliedNamespaces.add(normalizeNamespace(event.namespace));
       } else if (result.status === 'stale' && !isApplyableEventType(event.type)) {
-        // 未知事件类型：入日志但不物化（前向兼容设计）——计数发声（P3/S9）
         unknownEventTypes += 1;
       }
       if (result.conflict) {
@@ -1693,20 +1801,52 @@ export class SyncManager extends EventEmitter {
    * 已同步，之后即便扩权也永久缺失。
    */
   private async buildSnapshot(allow: string[]): Promise<SyncSnapshot> {
-    const nodes = (await this.storage.listNodes()).filter((node) =>
-      isNamespaceAllowed(node.namespace, allow),
-    );
-    const edges = (await this.storage.listEdges()).filter((edge) =>
-      isNamespaceAllowed(edge.namespace, allow),
-    );
-    const namespaceClocks: NamespaceClocks = {};
-    for (const event of await this.eventLog.listEvents()) {
-      if (!isNamespaceAllowed(event.namespace, allow)) continue;
-      mergeClockInto(namespaceClocks, normalizeNamespace(event.namespace), {
-        [event.author]: event.vectorClock?.[event.author] ?? 0,
-      });
+    // AB：使用同一 consistent read frozen snapshot 读取 nodes/edges/events/meta，
+    // 结束 end() 复核 epoch；期间有并发写则重试，绝不拼旧/新混合快照。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const view = await this.storage.beginConsistentRead();
+      try {
+        const rawNodes = await view.listNodes();
+        const rawEdges = await view.listEdges();
+        const events = await view.listEvents();
+        const meta = await view.getStorageMeta();
+        const metaEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+        if (metaEpoch !== view.frozenEpoch) {
+          await view.end().catch(() => undefined);
+          continue;
+        }
+        const filters = (meta.opPurgeFilters && typeof meta.opPurgeFilters === 'object'
+          ? meta.opPurgeFilters : {}) as Record<string, { purgedNamespaces?: string[] }>;
+        const nodes = rawNodes.filter((node) => isNamespaceAllowed(node.namespace, allow));
+        const edges = rawEdges.filter((edge) => isNamespaceAllowed(edge.namespace, allow));
+        const namespaceClocks: NamespaceClocks = {};
+        for (const event of events) {
+          const scopes = eventScopeNamespaces(event, filters);
+          if (scopes.size === 0) continue;
+          let allAllowed = true;
+          for (const scope of scopes) {
+            if (scope === '__internal__') {
+              if (!allow.includes('__internal__')) { allAllowed = false; break; }
+              continue;
+            }
+            if (!allow.includes(normalizeNamespace(scope))) { allAllowed = false; break; }
+          }
+          if (!allAllowed) continue;
+          for (const scope of scopes) {
+            mergeClockInto(namespaceClocks, normalizeNamespace(scope), {
+              [event.author]: event.vectorClock?.[event.author] ?? 0,
+            });
+          }
+        }
+        const end = await view.end();
+        if (!end.consistent || end.epoch !== view.frozenEpoch) continue;
+        return { nodes, edges, namespaceClocks, namespaces: [...allow] };
+      } catch (error) {
+        try { await view.end(); } catch { /* ignore */ }
+        throw error;
+      }
     }
-    return { nodes, edges, namespaceClocks, namespaces: [...allow] };
+    throw new StorageError('构建同步快照期间 storage 持续并发变化', ErrorCodes.STORAGE_READ_FAILED);
   }
 
   /**
@@ -1723,30 +1863,95 @@ export class SyncManager extends EventEmitter {
    *
    * 快照仅来自已认证对端；不做逐事件验签（fast-start 取舍，见 protocol.ts）。
    */
-  private async applySnapshot(snapshot: SyncSnapshot): Promise<number> {
-    // 按当前移出集合过滤实体（createdBy/updatedBy 命中即拒绝）。
-    // 快照是旁路——直接推送的事件已在 applyOffer 被隔离，这里必须补上同样的边界。
+  private async applySnapshot(snapshot: SyncSnapshot, peerDeviceId?: string): Promise<number> {
     const revoked = this.subscriptionPolicy.getBlockedDevices
       ? await this.subscriptionPolicy.getBlockedDevices()
       : undefined;
     let applied = 0;
-    for (const node of snapshot.nodes) {
+    const peerId = peerDeviceId ?? 'unknown';
+    const { canonicalJson, sha256Hex } = await import('../../storage/canonical.js');
+    const sortedNodes = [...snapshot.nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const sortedEdges = [...snapshot.edges].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const snapshotDigest = sha256Hex(canonicalJson({
+      v: 1,
+      kind: 'applySnapshot',
+      peer: peerId,
+      nodes: sortedNodes,
+      edges: sortedEdges,
+      namespaceClocks: snapshot.namespaceClocks ?? {},
+    }));
+    const operationId = `snap_${snapshotDigest}`;
+    const candidates: Array<{ kind: 'node'; value: Node } | { kind: 'edge'; value: Edge }> = [];
+    // candidates 与 digest 使用同一确定性顺序（sortedNodes/sortedEdges），避免乱序输入产生不同 payloadHash。
+    for (const node of sortedNodes) {
       if (isEntityAuthoredByRevoked(node, revoked)) continue;
-      if (!shouldApplySnapshotEntity(await this.storage.getNode(node.id), node)) continue;
-      await this.storage.putNode(node);
-      applied += 1;
+      candidates.push({ kind: 'node', value: node });
     }
-    for (const edge of snapshot.edges) {
+    for (const edge of sortedEdges) {
       if (isEntityAuthoredByRevoked(edge, revoked)) continue;
-      if (!shouldApplySnapshotEntity(await this.storage.getEdge(edge.id), edge)) continue;
-      await this.storage.putEdge(edge);
-      applied += 1;
+      candidates.push({ kind: 'edge', value: edge });
+    }
+    const batchSize = 250; // node/edge puts ≤ 500 ops 上限；单批 ≤1MiB 由 adapter 复核
+    const totalBatches = Math.max(1, Math.ceil(candidates.length / batchSize));
+    for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
+      const slice = candidates.slice(batchIndex * batchSize, (batchIndex + 1) * batchSize);
+      const final = batchIndex === totalBatches - 1;
+      const payloadHash = sha256Hex(canonicalJson({
+        v: 1,
+        operationId,
+        ops: slice.map((entry) => ({ kind: entry.kind, value: entry.value })),
+      }));
+      const subOpKey = sha256Hex(canonicalJson({ v: 1, operationId, index: batchIndex }));
+      let appliedInBatch = 0;
+      const result = await this.coordinator.withWriteLock(async (session) => {
+        const puts: Node[] = [];
+        const edgePuts: Edge[] = [];
+        const finalOnly = slice.length === 0;
+        const effectivePayloadHash = finalOnly
+          ? sha256Hex(canonicalJson({ v: 1, operationId, index: batchIndex, kind: 'final', watermark: null, final: true }))
+          : payloadHash;
+        return this.storage.commitDurableBatch({
+          puts,
+          edgePuts,
+          author: this.deviceId,
+          operation: 'apply_snapshot',
+          progress: {
+            operationId,
+            subOpKey,
+            index: batchIndex,
+            payloadHash: effectivePayloadHash,
+            nextCursor: null,
+            watermark: null,
+            final,
+          },
+          prepareProjections: async () => {
+            // 在 durable 事务内读取当前状态做回退保护（R3）
+            const projectedPuts: Node[] = [];
+            const projectedEdges: Edge[] = [];
+            appliedInBatch = 0;
+            for (const entry of slice) {
+              if (entry.kind === 'node') {
+                if (!shouldApplySnapshotEntity(await this.storage.getNode(entry.value.id), entry.value)) continue;
+                projectedPuts.push(entry.value);
+                appliedInBatch += 1;
+              } else {
+                if (!shouldApplySnapshotEntity(await this.storage.getEdge(entry.value.id), entry.value)) continue;
+                projectedEdges.push(entry.value);
+                appliedInBatch += 1;
+              }
+            }
+            return { puts: projectedPuts, edgePuts: projectedEdges };
+          },
+        }, session.permit);
+      }, { mode: 'default' });
+      if (result.status === 'committed') {
+        applied += appliedInBatch;
+      }
     }
     const clocks = snapshot.namespaceClocks ?? {};
     for (const [ns, clock] of Object.entries(clocks)) {
       mergeClockInto(this.localSnapshotClocks, ns, clock);
     }
-    // 全局时钟合流：sync-done 与既有「双端时钟一致」断言依赖
     const global = this.eventLog.getClock();
     for (const clock of Object.values(clocks)) {
       global.merge(VectorClock.fromJSON(clock));

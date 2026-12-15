@@ -11,6 +11,9 @@ import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import { EdgeTypes } from '../../src/memory/types.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
 import type { Node } from '../../src/types/index.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 describe('GraphStore.traverse', () => {
   let graph: GraphStore;
@@ -22,15 +25,25 @@ describe('GraphStore.traverse', () => {
 
   /** 造一条链 a→b→c→d 和一条支路 a→e，及一条环边 c→a */
   async function buildGraph() {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a = await graph.createNode('entity', { name: 'a' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const b = await graph.createNode('entity', { name: 'b' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const c = await graph.createNode('entity', { name: 'c' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const d = await graph.createNode('entity', { name: 'd' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const e = await graph.createNode('entity', { name: 'e' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(a.id, b.id, EdgeTypes.KNOWS);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(b.id, c.id, EdgeTypes.KNOWS);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(c.id, d.id, EdgeTypes.WORKS_ON);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(a.id, e.id, EdgeTypes.USES);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(c.id, a.id, EdgeTypes.KNOWS); // 环
     return { a, b, c, d, e };
   }
@@ -68,6 +81,7 @@ describe('GraphStore.traverse', () => {
 
   it('默认不含已删除节点，includeDeleted 时包含', async () => {
     const { a, b } = await buildGraph();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(b.id);
     const without = await graph.traverse(a.id);
     expect(without.visitedNodes.map((n) => n.id)).not.toContain(b.id);
@@ -78,6 +92,7 @@ describe('GraphStore.traverse', () => {
   it('起点不存在或被删除时返回空结果', async () => {
     const { a } = await buildGraph();
     expect((await graph.traverse('ghost')).visitedNodes).toHaveLength(0);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(a.id);
     expect((await graph.traverse(a.id)).visitedNodes).toHaveLength(0);
   });
@@ -103,9 +118,9 @@ describe('MemoryStore 检索', () => {
   });
 
   it('关键词大小写不敏感子串匹配（名称/正文/标签）', async () => {
-    await memory.addEntity({ entityType: 'tool', name: 'Kimi', description: 'AI 助手' });
-    await memory.addFact({ subject: 'user', predicate: 'likes', object: 'Coffee' });
-    await memory.addEntity({ entityType: 'concept', name: 'rust', tags: ['Language'] });
+    await withLegacyPermit(memory, (permit) => memory.addEntity({ entityType: 'tool', name: 'Kimi', description: 'AI 助手' }, { permit }));
+    await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 'user', predicate: 'likes', object: 'Coffee' }, { permit }));
+    await withLegacyPermit(memory, (permit) => memory.addEntity({ entityType: 'concept', name: 'rust', tags: ['Language'] }, { permit }));
 
     expect((await memory.search('kimi')).length).toBe(1);
     expect((await memory.search('COFFEE')).length).toBe(1);
@@ -114,8 +129,8 @@ describe('MemoryStore 检索', () => {
   });
 
   it('检索支持类型与时间窗过滤', async () => {
-    await memory.addEntity({ entityType: 'tool', name: 'alpha' });
-    await memory.addSkill({ name: 'alpha 技能', description: 'd', category: 'ops' });
+    await withLegacyPermit(memory, (permit) => memory.addEntity({ entityType: 'tool', name: 'alpha' }, { permit }));
+    await withLegacyPermit(memory, (permit) => memory.addSkill({ name: 'alpha 技能', description: 'd', category: 'ops' }, { permit }));
 
     expect((await memory.search('alpha', { types: ['skill'] })).length).toBe(1);
     expect((await memory.search('alpha', { types: ['entity'] })).length).toBe(1);
@@ -139,7 +154,7 @@ describe('MemoryStore 检索', () => {
       },
     };
     const withVector = new MemoryStore(graph, fakeIndex);
-    const entity = await withVector.addEntity({ entityType: 'concept', name: 'mebular' });
+    const entity = await withLegacyPermit(withVector, (permit) => withVector.addEntity({ entityType: 'concept', name: 'mebular' }, { permit }));
 
     expect(withVector.hasVectorIndex()).toBe(true);
     expect(indexed).toContain(entity.id);

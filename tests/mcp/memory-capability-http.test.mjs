@@ -8,6 +8,9 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { TOOL_NAMES } from '../../packages/mcp/src/tools.mjs';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 let home;
 let cloudRoot;
@@ -111,17 +114,17 @@ beforeAll(async () => {
   });
 
   // 0.2 legacy：default 里的用户偏好，无 provenance。
-  const legacyPreference = await service.write([{
+  const legacyPreference = await withLegacyPermit(service, (permit) => service.write([{
     type: 'preference',
     content: 'vim',
     metadata: { preferenceType: 'editor', namespace: 'default' },
-  }]);
+  }], { permit }));
 
-  const [userPreference] = await service.write([{
+  const [userPreference] = await withLegacyPermit(service, (permit) => service.write([{
     type: 'preference',
     content: 'dark',
     metadata: { preferenceType: 'theme', namespace: 'user' },
-  }]);
+  }], { permit }));
   await addProvenance(userPreference.id, {
     source: 'runtime',
     writerType: 'user',
@@ -212,16 +215,16 @@ beforeAll(async () => {
     at: now,
   });
 
-  const [sharedSkill] = await service.write([{
+  const [sharedSkill] = await withLegacyPermit(service, (permit) => service.write([{
     type: 'skill',
     content: 'deploy\nrelease flow',
     metadata: { namespace: 'shared', category: 'ops' },
-  }]);
-  const [hermesSkill] = await service.write([{
+  }], { permit }));
+  const [hermesSkill] = await withLegacyPermit(service, (permit) => service.write([{
     type: 'skill',
     content: 'hermes deploy\nhermes release flow',
     metadata: { namespace: 'agent:hermes', category: 'ops' },
-  }]);
+  }], { permit }));
   await addProvenance(hermesSkill.id, {
     source: 'runtime',
     writerType: 'agent',
@@ -232,11 +235,11 @@ beforeAll(async () => {
     at: now,
   });
 
-  const agentPreference = await service.write([{
+  const agentPreference = await withLegacyPermit(service, (permit) => service.write([{
     type: 'preference',
     content: 'light',
     metadata: { preferenceType: 'theme', namespace: 'agent:hermes' },
-  }]);
+  }], { permit }));
 
   const compact = await createNode('compact', { summary: 'internal alpha compact' }, 'notes');
   await app.graph.updateNode(compact.id, {
@@ -679,14 +682,19 @@ describe('POST /query', () => {
       object: 'truncateprobe alpha',
     }, 'default');
     await app.graph.createEdge(seedFact.id, entity.id, 'related_to');
-    for (let index = 0; index < 260; index += 1) {
-      const neighbor = await createNode('fact', {
-        subject: 'trunc-hub',
-        predicate: 'spoke',
-        object: `bulk ${index}`,
-      }, 'default');
-      await app.graph.createEdge(neighbor.id, entity.id, 'related_to');
-    }
+    const neighborSpecs = Array.from({ length: 260 }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'trunc-hub', predicate: 'spoke', object: `bulk ${index}` },
+    }));
+    const neighbors = [
+      ...await app.graph.batchAddNodes(neighborSpecs.slice(0, 200)),
+      ...await app.graph.batchAddNodes(neighborSpecs.slice(200)),
+    ];
+    const neighborEdges = neighbors.map((node) => ({
+      source: node.id, target: entity.id, relation: 'related_to',
+    }));
+    await app.graph.batchAddEdges(neighborEdges.slice(0, 200));
+    await app.graph.batchAddEdges(neighborEdges.slice(200));
 
     const withinBudgetPage = await post('/internal/memory/v1/query', {
       actor,

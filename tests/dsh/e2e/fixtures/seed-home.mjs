@@ -96,11 +96,12 @@ export async function seedHome(home, options = {}) {
     } catch {
       // Naming is cosmetic for the fixture; the memory/tool path is what matters.
     }
-    stored = await new MemoryService(app).write([{
+    const service = new MemoryService(app);
+    stored = await app.storage.getCoordinator().withWriteLock((session) => service.write([{
       type: 'fact',
       content: memoryContent,
       metadata: { tags: ['dsh-e2e'], namespace },
-    }]);
+    }], { permit: session.permit }));
   } finally {
     await app.shutdown().catch(() => undefined);
   }

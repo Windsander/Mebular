@@ -23,9 +23,22 @@
 // - 本模块不 import @mebular/memory-runtime 的业务实现。
 
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { domainOfNamespace, normalizeEntityKey, semanticKindOf } from '@mebular/core';
+import {
+  domainOfNamespace,
+  normalizeEntityKey,
+  semanticKindOf,
+  IdempotencyL2Store,
+  l2ScopeHash,
+  namespaceHashOf,
+  normalizeNamespace,
+  computeDeleteScopeHash,
+  computeDeleteRequestHash,
+  computeDeleteTargetDigest,
+  IdempotencyMarkerIndex,
+  OpIndex,
+  SupersessionIndex,
+} from '@mebular/core';
 import {
   DEFAULT_DETAIL_QUOTA_LIMITS,
   DETAIL_DELETE_REASONS,
@@ -95,9 +108,6 @@ const MAX_MESSAGE_IDS = 64;
 const MAX_JSON_FIELD_BYTES = 16 * 1024;
 const OPEN_VALID_TO = 9999999999999;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
-const IDEMPOTENCY_MAX_ENTRIES = 5000;
-const IDEMPOTENCY_LEDGER_VERSION = 1;
-const IDEMPOTENCY_LEDGER_FILE = 'capability-idempotency.json';
 const IDEMPOTENCY_MAINTENANCE_INTERVAL_MS = 60_000;
 const MAX_SYNC_WAIT_MS = 30_000;
 
@@ -2086,10 +2096,6 @@ export function createMemoryCapabilityHandler({
   let activeRequests = 0;
   // 同一 composite key 的在途单飞：并发同键请求共享一次 execute，避免超时重试
   // 与原请求各写一份。条目随主请求 promise 结算在 finally 清理。
-  const idempotencyInFlight = new Map();
-  // P1a-3b：只线性化同一 handler 实例内的同 domain canonical lookup+create。
-  // 不跨 handler/设备，也不覆盖 sidecar replay；tail 在空闲时删除，拒绝后由下一项接管。
-  const canonicalEntityDomainTails = new Map();
   const activeWaiters = new Set();
   let draining = false;
   let closePromise = null;
@@ -2159,23 +2165,6 @@ export function createMemoryCapabilityHandler({
       && error.code === 'mode_mismatch';
   }
 
-  /** domain tail 不吞掉调用方错误；下一项显式忽略前项 settlement，并在临界区入口重查 generation。 */
-  async function withCanonicalEntityDomainLock(domain, generation, execute) {
-    const previous = canonicalEntityDomainTails.get(domain) ?? Promise.resolve();
-    const current = previous.catch(() => undefined).then(async () => {
-      assertRequestGeneration(generation, 'write.entity_resolution.queued');
-      return execute();
-    });
-    canonicalEntityDomainTails.set(domain, current);
-    try {
-      return await current;
-    } finally {
-      if (canonicalEntityDomainTails.get(domain) === current) {
-        canonicalEntityDomainTails.delete(domain);
-      }
-    }
-  }
-
   async function ensureToken() {
     if (disposed) {
       throw new CapabilityError(503, 'capability_unavailable', '能力接口已关闭', undefined, true);
@@ -2221,7 +2210,11 @@ export function createMemoryCapabilityHandler({
   /** daemon 启动时/显式恢复时调用（仅 enabled）：准备 token 文件，sidecar 才能发现。 */
   async function prepare() {
     if (disposed) return { enabled: false, tokenId: null };
+    ensurePurgeListener();
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
+    if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
+      await ensureIdempotencyStore().catch(() => null);
+    }
     startIdempotencyMaintenance();
     // 先让上一代 token 生成收敛，再解除 revoke/draining 门闩；只有显式 prepare 能换发。
     const pending = tokenPromise;
@@ -2253,12 +2246,28 @@ export function createMemoryCapabilityHandler({
 
   async function dispose() {
     disposed = true;
+    if (purgeUnsubscribe) {
+      try { purgeUnsubscribe(); } catch { /* ignore */ }
+      purgeUnsubscribe = null;
+    }
+    if (indexListenerUnsubscribe) {
+      try { indexListenerUnsubscribe(); } catch { /* ignore */ }
+      indexListenerUnsubscribe = null;
+      indexListenerCoordinator = null;
+    }
+    pendingIndexBatches = [];
+    pendingIndexEventCount = 0;
+    activeKeyedWindows = 0;
     stopIdempotencyMaintenance();
     checkpointMaintenanceStatus.running = false;
     await idempotencyMaintenanceRun?.catch(() => undefined);
     await checkpointMaintenanceRun?.catch(() => undefined);
     await revoke();
     await drain({ timeoutMs: 2000 });
+    if (l1State.l2) {
+      await l1State.l2.close().catch(() => undefined);
+      l1State.l2 = null;
+    }
   }
 
   function identitySnapshot() {
@@ -2278,124 +2287,922 @@ export function createMemoryCapabilityHandler({
     };
   }
 
-    // ---------- 写路径：幂等账本（24h，本地过渡数据，不进入图/同步） ----------
-
-    const ledgerDir = typeof home === 'string' && home.length > 0 ? join(home, 'memory-runtime') : null;
-    const ledgerFile = ledgerDir ? join(ledgerDir, IDEMPOTENCY_LEDGER_FILE) : null;
-    let ledger = null;
-    let ledgerLoading = null;
-    let ledgerLastPersisted = null;
-    let ledgerWriteTail = Promise.resolve();
-
-    function sanitizeLedgerValue(value, key = '') {
-      if (typeof value === 'string') {
-        if (/^(?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|credential|private[-_]?key)$/i.test(key)) {
-          return '[redacted]';
+    // [internal-object-write] 内部对象允许直接 GraphStore 写入；普通 MemoryRecord 禁止。
+    function runCheckpointMaintenance() {
+      if (checkpointMaintenanceRun) return checkpointMaintenanceRun;
+      const at = now();
+      checkpointMaintenanceStatus.lastAttemptAt = at;
+      checkpointMaintenanceRun = (async () => {
+        try {
+          const appValue = getApp?.() ?? null;
+          if (!appValue) {
+            const result = { removed: 0, scanned: 0, checkedAt: at, skipped: 'capability_unavailable' };
+            checkpointMaintenanceStatus.lastResult = result;
+            return result;
+          }
+          const nodes = await listNodesOfType(appValue, 'context_checkpoint');
+          const expired = nodes
+            .filter((node) => node && !node.deletedAt
+              && isV2CheckpointNode(node)
+              && internalObjectKind(node) === 'context_checkpoint'
+              && checkpointExpired(node, at))
+            .slice(0, checkpointMaintenanceStatus.batchSize);
+          let removed = 0;
+          const coordinator = appValue.storage?.getCoordinator?.() ?? null;
+          for (const node of expired) {
+            if (!coordinator) {
+              throw new CapabilityError(503, 'capability_unavailable', '存储写协调器不可用', undefined, true);
+            }
+            await coordinator.withWriteLock(async (session) => {
+              await appValue.graph.deleteNode(node.id, session.permit);
+            });
+            removed += 1;
+          }
+          const result = {
+            removed,
+            scanned: nodes.length,
+            remainingExpired: Math.max(0, nodes.filter((node) => node && !node.deletedAt
+              && isV2CheckpointNode(node)
+              && internalObjectKind(node) === 'context_checkpoint'
+              && checkpointExpired(node, at)).length - removed),
+            checkedAt: at,
+          };
+          checkpointMaintenanceStatus.lastSuccessAt = at;
+          checkpointMaintenanceStatus.lastError = null;
+          checkpointMaintenanceStatus.lastResult = result;
+          return result;
+        } catch (error) {
+          const code = typeof error?.code === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(error.code)
+            ? error.code
+            : 'checkpoint_maintenance_failed';
+          checkpointMaintenanceStatus.lastError = { code, at };
+          return checkpointMaintenanceStatus.lastError;
+        } finally {
+          checkpointMaintenanceRun = null;
         }
-        return value
-          .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[redacted]')
-          .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi, 'Bearer [redacted]')
-          .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-          .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, '[redacted]')
-          .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[redacted]')
-          .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]')
-          .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[redacted]')
-          .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization)\b(\s*[:=]\s*)(["']?)[^\s"',;]{4,}\3/gi, '$1$2$3[redacted]$3');
+      })();
+      return checkpointMaintenanceRun;
+    }
+
+
+
+    // ---------- 写路径：L2 SQLite 幂等元数据 + L1 内存缓存 + graph marker / opRecord ----------
+    //
+    // 固定顺序（同一请求 LCK-4 session 内）：SupersessionIndex 检查 → L1 → L2 →
+    // graph marker / opRecord → execute → 成功后才写 L1/L2（图提交失败绝不写 receipt）。
+    // L2 仅本机缓存、只存 IDs/hashes/enums；AB-off graph-only 不创建/打开 L2，
+    // 不读写旧 JSON 账本。
+
+    const L1_MAX_ENTRIES = 5000;
+    const L1_MAX_BYTES = 8 * 1024 * 1024;
+    const l1Cache = new Map();
+    const markerIndex = new IdempotencyMarkerIndex();
+    const opIndex = new OpIndex();
+    const supIndex = new SupersessionIndex();
+    let purgeUnsubscribe = null;
+    let indexListenerUnsubscribe = null;
+    let indexListenerCoordinator = null;
+    let pendingIndexBatches = [];
+    let pendingIndexEventCount = 0;
+    let activeKeyedWindows = 0;
+    const PENDING_INDEX_MAX_BATCHES = 32;
+    const PENDING_INDEX_MAX_EVENTS = 1024;
+    const syncInFlight = new Map();
+    const l1State = {
+      bytes: 0,
+      storeMode: 'l1-only',
+      l2: null,
+      l2Opening: null,
+      l2Error: null,
+      warnings: new Set(),
+    };
+    const idempotencyInternalMode = () => {
+      const raw = String(env?.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL ?? '').trim();
+      if (raw === 'graph-only') return 'graph-only';
+      if (raw === 'l1-only' || env?.MEBULAR_CAPABILITY_IDEMPOTENCY_FORCE_L1 === '1') return 'l1-only';
+      return 'ab-on';
+    };
+    const graphOnlyMode = () => idempotencyInternalMode() === 'graph-only';
+    const currentStoreMode = () => {
+      if (graphOnlyMode()) return 'graph-only';
+      if (idempotencyInternalMode() === 'l1-only') return 'l1-only';
+      return l1State.l2 ? 'sqlite' : 'l1-only';
+    };
+    const l2Path = () => (typeof home === 'string' && home.length > 0
+      ? join(home, 'memory-runtime', 'capability-idempotency.sqlite')
+      : null);
+
+    async function ensureIdempotencyStore() {
+      if (graphOnlyMode() || idempotencyInternalMode() === 'l1-only') {
+        l1State.storeMode = currentStoreMode();
+        return null;
       }
-      if (value === null || typeof value !== 'object') return value;
-      if (Array.isArray(value)) return value.map((entry) => sanitizeLedgerValue(entry));
-      const out = {};
-      for (const [entryKey, entryValue] of Object.entries(value)) {
-        if (entryValue !== undefined) out[entryKey] = sanitizeLedgerValue(entryValue, entryKey);
+      if (l1State.l2) return l1State.l2;
+      if (!home) {
+        l1State.storeMode = 'l1-only';
+        return null;
+      }
+      if (l1State.l2Opening) return l1State.l2Opening;
+      l1State.l2Opening = (async () => {
+        try {
+          const store = await IdempotencyL2Store.open({
+            home,
+            filePath: l2Path(),
+            now: () => now(),
+          });
+          for (const warning of store.getWarnings()) l1State.warnings.add(warning);
+          // 旧 JSON 账本迁移后：仅用 sanitize 元数据填充 L1（不保留旧响应正文）
+          for (const migrated of store.getMigratedLegacyEntries()) {
+            const raw = migrated.entry;
+            const data = isObject(raw.data) ? raw.data : {};
+            const results = Array.isArray(data.results) ? data.results : [];
+            const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string');
+            const nodeId = typeof first?.id === 'string' ? first.id
+              : (typeof data.id === 'string' ? data.id : null);
+            const route = String(data.kind ?? '');
+            l1CacheSet(migrated.scopeHash, {
+              requestHash: typeof raw.requestHash === 'string' ? raw.requestHash : '',
+              createdAt: typeof raw.at === 'number' ? raw.at : now(),
+              expiresAt: (typeof raw.at === 'number' ? raw.at : now()) + IDEMPOTENCY_TTL_MS,
+              requestKind: route,
+              nodeId,
+              resultRef: nodeId,
+              revision: null,
+              namespaceHash: null,
+              data: null,
+              warnings: Array.isArray(raw.warnings) ? jsonClone(raw.warnings) : [],
+              degraded: raw.degraded === true,
+              migratedOnly: true,
+            });
+          }
+          l1State.l2 = store;
+          l1State.l2Error = null;
+          l1State.storeMode = 'sqlite';
+          return store;
+        } catch (error) {
+          l1State.l2 = null;
+          l1State.l2Error = {
+            code: typeof error?.code === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(error.code)
+              ? error.code : 'native_module_unavailable',
+            retryable: false,
+          };
+          l1State.storeMode = 'l1-only';
+          l1State.warnings.add('idempotency_l1_only');
+          return null;
+        } finally {
+          l1State.l2Opening = null;
+        }
+      })();
+      return l1State.l2Opening;
+    }
+
+    function l1Prune(at = now()) {
+      for (const [scope, entry] of l1Cache) {
+        if (typeof entry.expiresAt === 'number' && entry.expiresAt <= at) {
+          l1State.bytes = Math.max(0, l1State.bytes - entry.bytes);
+          l1Cache.delete(scope);
+        }
+      }
+      while (l1Cache.size > L1_MAX_ENTRIES || l1State.bytes > L1_MAX_BYTES) {
+        const oldest = l1Cache.keys().next().value;
+        if (oldest === undefined) break;
+        const entry = l1Cache.get(oldest);
+        l1Cache.delete(oldest);
+        l1State.bytes = Math.max(0, l1State.bytes - (entry?.bytes ?? 0));
+      }
+    }
+
+    function ensurePurgeListener() {
+      if (purgeUnsubscribe) return;
+      const appValue = getApp?.() ?? null;
+      if (!appValue || typeof appValue.onNamespacePurged !== 'function') return;
+      purgeUnsubscribe = appValue.onNamespacePurged(async (namespace) => {
+        const hash = namespaceHashOf(normalizeNamespace(namespace));
+        for (const [scope, entry] of [...l1Cache.entries()]) {
+          if (!entry?.namespaceHash || entry.namespaceHash === hash) {
+            l1Cache.delete(scope);
+            l1State.bytes = Math.max(0, l1State.bytes - (entry?.bytes ?? 0));
+          }
+        }
+        markerIndex.clear();
+        opIndex.byScopeHash.clear();
+        opIndex.builtStorageEpoch = -1;
+        supIndex.byOldScopeHash.clear();
+        supIndex.byOldRequestId.clear();
+        supIndex.builtStorageEpoch = -1;
+        l1State.warnings.add('namespace_purge_idempotency_lost');
+        if (l1State.l2) {
+          await l1State.l2.deleteByNamespaceHash(hash).catch(() => undefined);
+        }
+      });
+    }
+
+    function l1CacheGet(scopeHash, requestHash) {
+      l1Prune();
+      const entry = l1Cache.get(scopeHash);
+      if (!entry) return null;
+      if (entry.requestHash !== requestHash) {
+        throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
+          key: entry.key,
+        });
+      }
+      // 刷新 LRU
+      l1Cache.delete(scopeHash);
+      l1Cache.set(scopeHash, entry);
+      return entry;
+    }
+
+    function l1CacheSet(scopeHash, value) {
+      const existing = l1Cache.get(scopeHash);
+      if (existing) l1State.bytes = Math.max(0, l1State.bytes - existing.bytes);
+      const bytes = Math.max(1, Buffer.byteLength(JSON.stringify(value.data ?? null), 'utf8') + 512);
+      if (bytes > L1_MAX_BYTES) return;
+      l1Cache.delete(scopeHash);
+      l1Cache.set(scopeHash, { ...value, bytes });
+      l1State.bytes += bytes;
+      l1Prune();
+    }
+
+    function sanitizeReceiptWarnings(warnings) {
+      const out = [];
+      for (const warning of Array.isArray(warnings) ? warnings : []) {
+        const code = typeof warning === 'string'
+          ? warning
+          : (isObject(warning) && typeof warning.code === 'string' ? warning.code : null);
+        if (!code || !/^[A-Za-z0-9_.:-]{1,64}$/.test(code)) continue;
+        if (!out.includes(code)) out.push(code);
+        if (out.length >= 16) break;
       }
       return out;
     }
 
-    function sanitizeLedgerEntry(entry) {
-      return {
-        key: entry.key,
-        requestHash: entry.requestHash,
-        at: entry.at,
-        data: sanitizeLedgerValue(entry.data),
-        warnings: sanitizeLedgerValue(entry.warnings ?? []),
-        degraded: entry.degraded === true,
-      };
-    }
-
-    async function ledgerState() {
-      if (ledger) return ledger;
-      if (!ledgerFile) {
-        ledger = new Map();
-        return ledger;
+    function receiptMetaFor(route, payload, result) {
+      const data = isObject(result?.data) ? result.data : {};
+      let resultKind = route;
+      let resultRef = null;
+      let nodeId = null;
+      let revision = null;
+      let namespace = null;
+      if (route === 'write' || route === 'detail:write') {
+        const results = Array.isArray(data.results) ? data.results : [];
+        const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string' && entry.id.length > 0);
+        nodeId = first?.id ?? null;
+        resultRef = nodeId;
+        resultKind = route === 'write'
+          ? (first?.status === 'duplicate' || data.duplicates === payload?.items?.length ? 'duplicate' : 'created')
+          : (first?.status === 'duplicate' ? 'duplicate' : 'detail');
+      } else if (route === 'update') {
+        const results = Array.isArray(data.results) ? data.results : [];
+        const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string');
+        nodeId = first?.id ?? null;
+        resultRef = nodeId;
+        resultKind = 'updated';
+      } else if (route === 'delete') {
+        const deleted = Array.isArray(data.deleted) ? data.deleted : [];
+        nodeId = deleted[0] ?? null;
+        resultRef = nodeId ?? (typeof data.opId === 'string' ? data.opId : null);
+        resultKind = 'deleted';
+      } else if (route === 'archive') {
+        const archived = Array.isArray(data.archived) ? data.archived : [];
+        nodeId = archived[0] ?? null;
+        resultRef = nodeId;
+        resultKind = archived.length > 0 ? 'archived' : 'unarchived';
+      } else if (route === 'retire') {
+        const retired = Array.isArray(data.retired) ? data.retired : [];
+        nodeId = retired[0] ?? null;
+        resultRef = nodeId;
+        resultKind = 'retired';
+      } else if (route === 'internal-object') {
+        const object = isObject(data.object) ? data.object : null;
+        nodeId = typeof object?.id === 'string' ? object.id : null;
+        resultRef = nodeId;
+        resultKind = 'internal_object';
+        namespace = typeof object?.domain === 'string' ? object.domain : null;
+      } else if (route === 'sync') {
+        resultKind = 'sync';
+        const peerId = typeof data.peerId === 'string' ? data.peerId : (typeof payload?.peerId === 'string' ? payload.peerId : '');
+        const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+        resultRef = `sync:${num(data.applied)}:${num(data.pushed)}:${num(data.duplicates)}:${num(data.conflicts)}:${num(data.tookMs)}`.slice(0, 256);
+        void peerId;
       }
-      if (!ledgerLoading) {
-        ledgerLoading = (async () => {
-          const state = new Map();
-          try {
-            const raw = JSON.parse(await readFile(ledgerFile, 'utf-8'));
-            if (raw?.version === IDEMPOTENCY_LEDGER_VERSION && Array.isArray(raw.entries)) {
-              ledgerLastPersisted = JSON.stringify({ version: raw.version, entries: raw.entries });
-              const cutoff = now() - IDEMPOTENCY_TTL_MS;
-              for (const entry of raw.entries) {
-                if (!isObject(entry) || typeof entry.key !== 'string' || !isObject(entry.data)) continue;
-                if (typeof entry.at !== 'number' || entry.at <= cutoff) continue;
-                state.set(entry.key, sanitizeLedgerEntry(entry));
-              }
-            }
-          } catch {
-            // 账本损坏/不存在：按空处理；clientItemId 与内容 hash 仍可防重。
+      const warnings = sanitizeReceiptWarnings(result?.warnings);
+      let replayMeta = null;
+      if (route === 'write' || route === 'detail:write') {
+        const results = Array.isArray(data.results) ? data.results.map((entry) => {
+          if (!isObject(entry)) return null;
+          const picked = {};
+          for (const field of [
+            'status', 'id', 'type', 'kind', 'domain',
+            'ownerType', 'ownerId', 'detailKind', 'contentHash', 'duplicate',
+          ]) {
+            if (entry[field] !== undefined) picked[field] = jsonClone(entry[field]);
           }
-          ledger = state;
-          return state;
-        })().finally(() => {
-          ledgerLoading = null;
-        });
+          if (Array.isArray(entry.superseded)) picked.superseded = entry.superseded.filter((v) => typeof v === 'string');
+          return picked;
+        }).filter((entry) => entry !== null) : [];
+        const snapshot = {
+          v: 1,
+          route,
+          data: {
+            results,
+            created: typeof data.created === 'number' ? data.created : 0,
+            duplicates: typeof data.duplicates === 'number' ? data.duplicates : 0,
+            failed: typeof data.failed === 'number' ? data.failed : 0,
+            partial: data.partial === true,
+            ...(route === 'detail:write' ? {
+              evicted: Array.isArray(data.evicted) ? data.evicted.filter((id) => typeof id === 'string') : [],
+              degraded: data.degraded === true,
+            } : {}),
+          },
+        };
+        const encoded = JSON.stringify(snapshot);
+        if (encoded.length <= 65536) replayMeta = encoded;
+      } else if (route === 'archive' || route === 'retire') {
+        const arrays = route === 'archive'
+          ? ['archived', 'unarchived', 'notFound', 'skipped', 'forbidden', 'internal']
+          : ['retired', 'skipped', 'notFound', 'forbidden', 'internal'];
+        const snapshot = { v: 1, route };
+        for (const field of arrays) {
+          snapshot[field] = Array.isArray(data[field])
+            ? data[field].filter((value) => typeof value === 'string')
+            : [];
+        }
+        snapshot.partial = data.partial === true;
+        const encoded = JSON.stringify(snapshot);
+        if (encoded.length <= 65536) replayMeta = encoded;
+      } else if (route === 'delete' || route === 'detail:delete') {
+        const arrays = route === 'delete'
+          ? ['deleted', 'notFound', 'forbidden', 'internal', 'detailsDeleted']
+          : ['deleted', 'notFound', 'forbidden'];
+        const snapshotData = {};
+        for (const field of arrays) {
+          const values = Array.isArray(data[field])
+            ? data[field].filter((value) => typeof value === 'string')
+            : [];
+          // detailsDeleted 在首次响应中仅非空时出现，快照保持同形避免重放多出空数组。
+          if (field === 'detailsDeleted' && values.length === 0) continue;
+          snapshotData[field] = values;
+        }
+        snapshotData.partial = data.partial === true;
+        if (route === 'delete' && typeof data.opId === 'string') snapshotData.opId = data.opId;
+        const encoded = JSON.stringify({ v: 1, route, data: snapshotData });
+        if (encoded.length <= 65536) replayMeta = encoded;
       }
-      return ledgerLoading;
-    }
-
-    async function saveLedgerUnlocked(state) {
-      if (!ledgerFile || !ledgerDir) return 0;
-      const cutoff = now() - IDEMPOTENCY_TTL_MS;
-      for (const [key, entry] of state) {
-        if (typeof entry.at !== 'number' || entry.at <= cutoff) state.delete(key);
-      }
-      while (state.size > IDEMPOTENCY_MAX_ENTRIES) {
-        const oldest = state.keys().next().value;
-        if (oldest === undefined) break;
-        state.delete(oldest);
-      }
-      const payload = {
-        version: IDEMPOTENCY_LEDGER_VERSION,
-        entries: [...state.values()].map(sanitizeLedgerEntry),
+      return {
+        resultKind,
+        resultRef: typeof resultRef === 'string' ? resultRef.slice(0, 256) : null,
+        nodeId: typeof nodeId === 'string' ? nodeId.slice(0, 256) : null,
+        revision,
+        namespaceHash: typeof namespace === 'string' && namespace.length > 0
+          ? namespaceHashOf(normalizeNamespace(namespace)) : null,
+        warnings,
+        replayMeta,
       };
-      // 空账本且从未存在文件时不创建目录/文件（env-only token 与轻量启动保持零副作用）。
-      if (state.size === 0 && ledgerLastPersisted === null) return 0;
-      const serialized = JSON.stringify(payload);
-      if (serialized === ledgerLastPersisted) return Buffer.byteLength(serialized, 'utf8');
-      await mkdir(ledgerDir, { recursive: true, mode: 0o700 });
-      await chmod(ledgerDir, 0o700);
-      const tmp = `${ledgerFile}.tmp-${process.pid}-${randomUUID()}`;
+    }
+
+    function parseReplayMeta(raw) {
+      if (typeof raw !== 'string' || raw.length === 0 || raw.length > 65536) return null;
       try {
-        await writeFile(tmp, serialized, { encoding: 'utf-8', mode: 0o600 });
-        await chmod(tmp, 0o600);
-        await rename(tmp, ledgerFile);
-        await chmod(ledgerFile, 0o600);
-        ledgerLastPersisted = serialized;
-        return Buffer.byteLength(serialized, 'utf8');
-      } catch (error) {
-        await rm(tmp, { force: true }).catch(() => undefined);
-        throw error;
+        const parsed = JSON.parse(raw);
+        return isObject(parsed) && parsed.v === 1 ? parsed : null;
+      } catch {
+        return null;
       }
     }
 
-    function saveLedger(state) {
-      const run = ledgerWriteTail.then(
-        () => saveLedgerUnlocked(state),
-        () => saveLedgerUnlocked(state),
-      );
-      ledgerWriteTail = run.then(() => undefined, () => undefined);
-      return run;
+    function replayMetaFromData(route, data) {
+      if (route !== 'archive' && route !== 'retire') return null;
+      if (!isObject(data)) return null;
+      const arrays = route === 'archive'
+        ? ['archived', 'unarchived', 'notFound', 'skipped', 'forbidden', 'internal']
+        : ['retired', 'skipped', 'notFound', 'forbidden', 'internal'];
+      const snapshot = { v: 1, route };
+      for (const field of arrays) {
+        snapshot[field] = Array.isArray(data[field])
+          ? data[field].filter((value) => typeof value === 'string')
+          : [];
+      }
+      snapshot.partial = data.partial === true;
+      const encoded = JSON.stringify(snapshot);
+      return encoded.length <= 65536 ? encoded : null;
+    }
+
+    function markerList(meta) {
+      return Array.isArray(meta?.markers)
+        ? meta.markers.filter((entry) => isObject(entry) && typeof entry.nodeId === 'string' && entry.nodeId.length > 0)
+        : [];
+    }
+
+    function markerBody(entry) {
+      return isObject(entry?.marker) ? entry.marker : {};
+    }
+
+    function markerIdList(entry, field) {
+      const value = markerBody(entry)[field];
+      return Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id.length > 0) : [];
+    }
+
+    function mapWriteItemsToMarkers(items, markers, route = null) {
+      const used = new Set();
+      const mapped = new Array(items.length).fill(null);
+      let complete = markers.length > 0 && markers.length === items.length;
+      for (let index = 0; index < items.length; index += 1) {
+        const item = isObject(items[index]) ? items[index] : {};
+        const matches = (predicate) => markers.filter((entry) => !used.has(entry.nodeId) && predicate(entry));
+        let candidates = [];
+        if (typeof item.clientItemId === 'string') {
+          candidates = matches((entry) => markerBody(entry).clientItemId === item.clientItemId);
+        }
+        const itemContentHash = typeof item.contentHash === 'string'
+          ? item.contentHash
+          : (route === 'detail:write' && typeof item.text === 'string' ? detailContentHash(item.text) : null);
+        if (candidates.length !== 1 && itemContentHash !== null) {
+          candidates = matches((entry) => markerBody(entry).contentHash === itemContentHash);
+        }
+        if (candidates.length !== 1) {
+          complete = false;
+          continue;
+        }
+        used.add(candidates[0].nodeId);
+        mapped[index] = candidates[0];
+      }
+      if (used.size !== markers.length) complete = false;
+      return { mapped, complete };
+    }
+
+    function detailDeleteSnapshotDigest(body) {
+      if (!isObject(body) || !Array.isArray(body.notFoundIds) || !Array.isArray(body.forbiddenIds)
+        || !Array.isArray(body.notFoundPresentIds)) return null;
+      if (!body.notFoundIds.every((value) => typeof value === 'string')
+        || !body.forbiddenIds.every((value) => typeof value === 'string')
+        || !body.notFoundPresentIds.every((value) => typeof value === 'string')) return null;
+      return sha256Hex(canonicalJson({
+        notFoundIds: body.notFoundIds,
+        forbiddenIds: body.forbiddenIds,
+        notFoundPresentIds: body.notFoundPresentIds,
+      }));
+    }
+
+    function detailDeleteMarkerSnapshot(markers) {
+      const entries = Array.isArray(markers) ? markers : [];
+      if (entries.length === 0) return null;
+      let snapshotNodeId = null;
+      let snapshotDigest = null;
+      let snapshotBody = null;
+      for (const entry of entries) {
+        if (!isObject(entry)) return null;
+        const body = markerBody(entry);
+        if (body.snapshotVersion !== 2) return null;
+        if (typeof body.snapshotNodeId !== 'string' || body.snapshotNodeId.length === 0) return null;
+        if (typeof body.snapshotDigest !== 'string' || !/^[0-9a-f]{64}$/.test(body.snapshotDigest)) return null;
+        if (snapshotNodeId === null) snapshotNodeId = body.snapshotNodeId;
+        else if (snapshotNodeId !== body.snapshotNodeId) return null;
+        if (snapshotDigest === null) snapshotDigest = body.snapshotDigest;
+        else if (snapshotDigest !== body.snapshotDigest) return null;
+        if (body.notFoundIds !== undefined || body.forbiddenIds !== undefined
+          || body.notFoundPresentIds !== undefined) {
+          const digest = detailDeleteSnapshotDigest(body);
+          if (!digest || digest !== body.snapshotDigest) return null;
+          if (snapshotBody === null) snapshotBody = body;
+          else if (detailDeleteSnapshotDigest(snapshotBody) !== digest) return null;
+        }
+      }
+      return { snapshotNodeId, snapshotDigest, snapshotBody };
+    }
+
+    function findDetailDeleteSnapshot(markers) {
+      const snapshot = detailDeleteMarkerSnapshot(markers);
+      return snapshot?.snapshotBody ?? null;
+    }
+
+    function markerReplayComplete(route, payload, meta) {
+      const markers = markerList(meta);
+      if (markers.length === 0) return false;
+      if (route === 'write' || route === 'detail:write') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        return mapWriteItemsToMarkers(items, markers, route).complete;
+      }
+      if (route === 'update') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        if (items.length === 0 || markers.length !== items.length) return false;
+        const markerIds = new Set(markers.map((entry) => entry.nodeId));
+        if (markerIds.size !== markers.length) return false;
+        return items.every((item) => isObject(item) && typeof item.id === 'string' && markerIds.has(item.id));
+      }
+      if (route === 'detail:delete') {
+        const ids = Array.isArray(payload?.ids)
+          ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
+          : [];
+        if (ids.length === 0) return false;
+        const successList = markers.map((entry) => entry.nodeId);
+        const success = new Set(successList);
+        if (success.size !== successList.length) return false;
+        // 旧版本或摘要不匹配 marker 明确 fail-closed（不伪完整重放）。
+        const snapshot = detailDeleteMarkerSnapshot(markers);
+        if (!snapshot?.snapshotBody) return false;
+        const body = snapshot.snapshotBody;
+        const idsSet = new Set(ids);
+        if (!successList.every((id) => idsSet.has(id))) return false;
+        const snapshotNotFound = body.notFoundIds;
+        const snapshotForbidden = body.forbiddenIds;
+        const covered = new Set([...successList, ...snapshotNotFound, ...snapshotForbidden]);
+        return ids.every((id) => covered.has(id));
+      }
+      if (route === 'archive' || route === 'retire') {
+        const ids = Array.isArray(payload?.ids)
+          ? [...new Set(payload.ids.filter((id) => typeof id === 'string'))]
+          : [];
+        if (ids.length === 0) return false;
+        const success = new Set(markers.map((entry) => entry.nodeId));
+        const covered = new Set(success);
+        const first = markerBody(markers[0]);
+        for (const field of ['notFoundIds', 'forbiddenIds', 'internalIds', 'skippedIds']) {
+          const list = Array.isArray(first[field]) ? first[field] : [];
+          for (const id of list) if (typeof id === 'string') covered.add(id);
+        }
+        if (route === 'retire') {
+          const requested = Array.isArray(first.requestedIds) ? first.requestedIds : [];
+          for (const id of requested) if (typeof id === 'string') covered.add(id);
+        }
+        return ids.every((id) => covered.has(id));
+      }
+      return markers.length > 0;
+    }
+
+    function buildMinimalReplay(route, payload, meta) {
+      const id = meta.nodeId ?? meta.resultRef ?? null;
+      const markers = markerList(meta);
+      const firstItem = Array.isArray(payload?.items) && isObject(payload.items[0]) ? payload.items[0] : null;
+      const domain = firstItem?.domain ?? payload?.domain ?? 'default';
+      if (route === 'write' || route === 'detail:write') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        const { mapped } = mapWriteItemsToMarkers(items, markers, route);
+        if (route === 'detail:write') {
+          const ownerDefaults = deriveOwner(domain, { userId: identitySnapshot().userId });
+          const results = items.map((item, index) => {
+            const marker = markers.length > 0 ? mapped[index] : null;
+            const body = marker ? markerBody(marker) : {};
+            const resultId = markers.length > 0
+              ? (marker?.nodeId ?? null)
+              : (index === 0 ? id : null);
+            const itemDomain = typeof item?.domain === 'string' ? item.domain : (typeof body.domain === 'string' ? body.domain : domain);
+            const itemDetailKind = typeof item?.detailKind === 'string' ? item.detailKind : body.detailKind;
+            const contentHash = typeof item?.contentHash === 'string'
+              ? item.contentHash
+              : (typeof body.contentHash === 'string'
+                ? body.contentHash
+                : (typeof item?.text === 'string' ? detailContentHash(item.text) : undefined));
+            return {
+              ...(typeof item?.clientItemId === 'string'
+                ? { clientItemId: item.clientItemId }
+                : (typeof body.clientItemId === 'string' ? { clientItemId: body.clientItemId } : {})),
+              status: 'duplicate',
+              id: resultId,
+              type: 'detail_record',
+              kind: 'detail_record',
+              domain: itemDomain,
+              detailKind: itemDetailKind,
+              ...(typeof contentHash === 'string' ? { contentHash } : {}),
+              ownerType: typeof body.ownerType === 'string' ? body.ownerType : ownerDefaults.ownerType,
+              ownerId: typeof body.ownerId === 'string' ? body.ownerId : ownerDefaults.ownerId,
+              duplicate: true,
+            };
+          });
+          return {
+            results,
+            created: 0,
+            duplicates: results.length,
+            failed: 0,
+            partial: false,
+            evicted: [],
+            degraded: false,
+            replayed: true,
+          };
+        }
+        const ownerDefaults = deriveOwner(domain, { userId: identitySnapshot().userId });
+        const defaultNodeType = (kind) => {
+          if (kind === 'episode' || kind === 'observation') return 'episode';
+          if (kind === 'fact' || kind === 'preference') return 'fact';
+          if (kind === 'skill') return 'skill';
+          if (kind === 'entity') return 'entity';
+          return 'fact';
+        };
+        const results = items.map((item, index) => {
+          const marker = markers.length > 0 ? mapped[index] : null;
+          const body = marker ? markerBody(marker) : {};
+          const resultId = markers.length > 0
+            ? (marker?.nodeId ?? null)
+            : (index === 0 ? id : null);
+          const itemDomain = item?.domain ?? body.domain ?? domain;
+          const itemOwner = deriveOwner(itemDomain, { userId: identitySnapshot().userId });
+          return {
+            ...(typeof item?.clientItemId === 'string' ? { clientItemId: item.clientItemId } : {}),
+            status: 'duplicate',
+            id: resultId,
+            type: typeof body.nodeType === 'string' ? body.nodeType : defaultNodeType(item?.kind),
+            kind: item?.kind,
+            domain: itemDomain,
+            ownerType: typeof body.ownerType === 'string' ? body.ownerType : itemOwner.ownerType ?? ownerDefaults.ownerType,
+            ownerId: typeof body.ownerId === 'string' ? body.ownerId : itemOwner.ownerId ?? ownerDefaults.ownerId,
+            duplicate: true,
+          };
+        });
+        return {
+          results,
+          created: 0,
+          duplicates: results.length,
+          failed: 0,
+          partial: false,
+          replayed: true,
+        };
+      }
+      if (route === 'update') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        if (markers.length > 0) {
+          const byId = new Map(markers.map((entry) => [entry.nodeId, entry]));
+          const results = items.map((item) => {
+            const entry = byId.get(item?.id);
+            const body = markerBody(entry);
+            const updatedAt = typeof body.updatedAt === 'number'
+              ? body.updatedAt
+              : (typeof entry?.nodeUpdatedAt === 'number' ? entry.nodeUpdatedAt : null);
+            const validTo = typeof body.validTo === 'number'
+              ? body.validTo
+              : normalizeValidTo(entry?.nodeValidTo);
+            return {
+              id: typeof item?.id === 'string' ? item.id : null,
+              status: 'updated',
+              domain: typeof body.domain === 'string' ? body.domain : domain,
+              ownerType: typeof body.ownerType === 'string' ? body.ownerType : 'other',
+              ownerId: typeof body.ownerId === 'string' ? body.ownerId : domain,
+              updatedAt,
+              validTo,
+            };
+          });
+          const updated = results.filter((entry) => entry.status === 'updated').length;
+          return {
+            results,
+            updated,
+            failed: results.length - updated,
+            partial: results.length - updated > 0,
+            replayed: true,
+          };
+        }
+        return {
+          results: [{ id, status: 'duplicate', duplicate: true, domain }],
+          updated: 0, failed: 0, partial: false, replayed: true,
+        };
+      }
+      if (route === 'delete') {
+        const opData = isObject(meta.opData) ? meta.opData : null;
+        const opResult = opData && isObject(opData.result) ? opData.result : null;
+        const deleted = Array.isArray(opResult?.deletedIds)
+          ? [...opResult.deletedIds]
+          : (id ? [id] : []);
+        const forbidden = Array.isArray(opResult?.forbiddenIds)
+          ? opResult.forbiddenIds.filter((value) => typeof value === 'string')
+          : [];
+        const internal = Array.isArray(opResult?.internalIds)
+          ? opResult.internalIds.filter((value) => typeof value === 'string')
+          : [];
+        const detailsDeleted = Array.isArray(opResult?.detailsDeleted)
+          ? opResult.detailsDeleted.filter((value) => typeof value === 'string')
+          : [];
+        const excludedFromNotFound = new Set([...forbidden, ...internal]);
+        const notFound = Array.isArray(opResult?.notFoundIds)
+          ? opResult.notFoundIds.filter((value) => !excludedFromNotFound.has(value))
+          : [];
+        return {
+          deleted,
+          ...(typeof opData?.opId === 'string' ? { opId: opData.opId } : {}),
+          ...(detailsDeleted.length > 0 ? { detailsDeleted } : {}),
+          notFound,
+          forbidden,
+          internal,
+          partial: notFound.length > 0 || forbidden.length > 0 || internal.length > 0,
+          replayed: true,
+        };
+      }
+      if (route === 'archive') {
+        if (isObject(meta.replay)) {
+          return {
+            archived: Array.isArray(meta.replay.archived) ? [...meta.replay.archived] : [],
+            unarchived: Array.isArray(meta.replay.unarchived) ? [...meta.replay.unarchived] : [],
+            notFound: Array.isArray(meta.replay.notFound) ? [...meta.replay.notFound] : [],
+            skipped: Array.isArray(meta.replay.skipped) ? [...meta.replay.skipped] : [],
+            forbidden: Array.isArray(meta.replay.forbidden) ? [...meta.replay.forbidden] : [],
+            internal: Array.isArray(meta.replay.internal) ? [...meta.replay.internal] : [],
+            partial: meta.replay.partial === true,
+            replayed: true,
+          };
+        }
+        if (markers.length > 0) {
+          const body = markerBody(markers[0]);
+          const archived = markers.filter((entry) => markerBody(entry).kind !== 'unarchive').map((entry) => entry.nodeId);
+          const unarchived = markers.filter((entry) => markerBody(entry).kind === 'unarchive').map((entry) => entry.nodeId);
+          const notFound = markerIdList(markers[0], 'notFoundIds');
+          const forbidden = markerIdList(markers[0], 'forbiddenIds');
+          const internal = markerIdList(markers[0], 'internalIds');
+          const skipped = markerIdList(markers[0], 'skippedIds');
+          const payloadIds = Array.isArray(payload?.ids) ? [...new Set(payload.ids.filter((x) => typeof x === 'string'))] : [];
+          const known = new Set([...archived, ...unarchived, ...notFound, ...forbidden, ...internal, ...skipped]);
+          for (const idValue of payloadIds) {
+            if (!known.has(idValue)) skipped.push(idValue);
+          }
+          void body;
+          return {
+            archived, unarchived, notFound, skipped, forbidden, internal,
+            partial: notFound.length > 0 || forbidden.length > 0 || internal.length > 0,
+            replayed: true,
+          };
+        }
+        return {
+          archived: id ? [id] : [], unarchived: [], notFound: [], skipped: [], forbidden: [], internal: [],
+          partial: false, replayed: true,
+        };
+      }
+      if (route === 'retire') {
+        if (isObject(meta.replay)) {
+          return {
+            retired: Array.isArray(meta.replay.retired) ? [...meta.replay.retired] : [],
+            skipped: Array.isArray(meta.replay.skipped) ? [...meta.replay.skipped] : [],
+            notFound: Array.isArray(meta.replay.notFound) ? [...meta.replay.notFound] : [],
+            forbidden: Array.isArray(meta.replay.forbidden) ? [...meta.replay.forbidden] : [],
+            internal: Array.isArray(meta.replay.internal) ? [...meta.replay.internal] : [],
+            partial: meta.replay.partial === true,
+            replayed: true,
+          };
+        }
+        if (markers.length > 0) {
+          const retired = markers.map((entry) => entry.nodeId);
+          const notFound = markerIdList(markers[0], 'notFoundIds');
+          const forbidden = markerIdList(markers[0], 'forbiddenIds');
+          const internal = markerIdList(markers[0], 'internalIds');
+          const payloadIds = Array.isArray(payload?.ids)
+            ? [...new Set(payload.ids.filter((x) => typeof x === 'string'))]
+            : (Array.isArray(markerBody(markers[0]).requestedIds)
+              ? [...new Set(markerBody(markers[0]).requestedIds.filter((x) => typeof x === 'string'))]
+              : []);
+          const retiredSet = new Set(retired);
+          const known = new Set([...retired, ...notFound, ...forbidden, ...internal]);
+          const skipped = payloadIds.filter((idValue) => !known.has(idValue) && !retiredSet.has(idValue));
+          const partial = retired.length !== payloadIds.length;
+          return {
+            retired, skipped, notFound, forbidden, internal,
+            partial,
+            replayed: true,
+          };
+        }
+        return {
+          retired: id ? [id] : [], skipped: [], notFound: [], forbidden: [], internal: [],
+          partial: false, replayed: true,
+        };
+      }
+      if (route === 'detail:delete') {
+        if (markers.length > 0) {
+          const body = findDetailDeleteSnapshot(markers) ?? markerBody(markers[0]);
+          const requested = Array.isArray(payload?.ids)
+            ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
+            : [];
+          const successSet = new Set(markers.map((entry) => entry.nodeId));
+          const deleted = requested.filter((value) => successSet.has(value));
+          const notFound = Array.isArray(body.notFoundIds)
+            ? body.notFoundIds.filter((value) => typeof value === 'string')
+            : [];
+          const forbidden = Array.isArray(body.forbiddenIds)
+            ? body.forbiddenIds.filter((value) => typeof value === 'string')
+            : [];
+          return {
+            deleted,
+            notFound,
+            forbidden,
+            partial: notFound.length > 0 || forbidden.length > 0,
+            replayed: true,
+          };
+        }
+        return {
+          deleted: id ? [id] : [],
+          notFound: [],
+          forbidden: [],
+          partial: false,
+          replayed: true,
+        };
+      }
+      if (route === 'internal-object') {
+        return {
+          data: { object: id ? { id, domain } : null, replayed: true },
+          warnings: [],
+          degraded: false,
+        };
+      }
+      if (route === 'sync') {
+        return { ...syncReplayDefaults(payload, meta.resultRef ?? null), replayed: true };
+      }
+      return { replayed: true, id };
+    }
+
+    function syncReplayDefaults(payload, resultRef = null) {
+      const base = {
+        synced: true,
+        peerId: typeof payload?.peerId === 'string' ? payload.peerId : null,
+        applied: 0,
+        pushed: 0,
+        duplicates: 0,
+        conflicts: 0,
+        tookMs: 0,
+      };
+      if (typeof resultRef === 'string' && resultRef.startsWith('sync:')) {
+        const parts = resultRef.slice('sync:'.length).split(':');
+        if (parts.length === 5 && parts.every((part) => /^[0-9]+$/.test(part))) {
+          [base.applied, base.pushed, base.duplicates, base.conflicts, base.tookMs] = parts.map((part) => Number(part));
+        }
+      }
+      return base;
+    }
+
+    function buildReplayFromReceipt(route, payload, receipt, extraMeta = null) {
+      const parsedReplay = parseReplayMeta(receipt?.replay_meta);
+      const hasMarkers = Array.isArray(extraMeta?.markers) && extraMeta.markers.length > 0;
+      if ((route === 'delete' || route === 'detail:delete')
+        && parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) {
+        return {
+          data: { ...jsonClone(parsedReplay.data), replayed: true },
+          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          degraded: false,
+        };
+      }
+      if ((route === 'write' || route === 'detail:write') && !hasMarkers
+        && parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) {
+        const snapshot = jsonClone(parsedReplay.data);
+        if (Array.isArray(snapshot.results) && Array.isArray(payload?.items)) {
+          for (let index = 0; index < snapshot.results.length; index += 1) {
+            const entry = snapshot.results[index];
+            const payloadItem = payload.items[index];
+            if (isObject(entry) && typeof payloadItem?.clientItemId === 'string') {
+              entry.clientItemId = payloadItem.clientItemId;
+            }
+          }
+        }
+        return {
+          data: { ...snapshot, replayed: true },
+          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          degraded: false,
+        };
+      }
+      const meta = {
+        resultKind: receipt.result_kind,
+        resultRef: receipt.result_ref,
+        nodeId: receipt.node_id,
+        revision: receipt.revision,
+        warnings: receipt.warnings,
+        ...(parsedReplay && parsedReplay.route === route ? { replay: parsedReplay } : {}),
+        ...(isObject(extraMeta) ? extraMeta : {}),
+      };
+      const replay = buildMinimalReplay(route, payload, meta);
+      if (route === 'internal-object' && isObject(replay)) {
+        return {
+          data: replay.data,
+          warnings: [],
+          degraded: false,
+        };
+      }
+      return {
+        data: replay,
+        warnings: receipt.warnings.map((code) => ({ code, message: code })),
+        degraded: false,
+      };
+    }
+
+    function shouldCacheResult(route, payload, result) {
+      if (result?.data?.partial === true && route !== 'archive' && route !== 'retire' && route !== 'delete' && route !== 'detail:delete') return false;
+      if (typeof result?.data?.failed === 'number' && result.data.failed > 0) return false;
+      if ((route === 'write' || route === 'detail:write') && Array.isArray(payload.items)) {
+        const results = result?.data?.results;
+        const expectedIds = payload.items.map((item) => item?.clientItemId).filter((id) => typeof id === 'string');
+        const actualIds = Array.isArray(results)
+          ? results.map((entry) => entry?.clientItemId).filter((id) => typeof id === 'string')
+          : [];
+        const allHaveClientItemIds = expectedIds.length === payload.items.length;
+        const hasUnexpected = allHaveClientItemIds && actualIds.some((id) => !expectedIds.includes(id));
+        const hasMissing = allHaveClientItemIds && expectedIds.some((id) => !actualIds.includes(id));
+        const hasFailedResult = Array.isArray(results) && results.some((entry) =>
+          entry?.status !== 'created' && entry?.status !== 'duplicate');
+        const hasMalformedSuccess = Array.isArray(results) && results.some((entry) => {
+          if (!isObject(entry) || (entry.status !== 'created' && entry.status !== 'duplicate')) return false;
+          if (typeof entry.id !== 'string' || entry.id.trim().length === 0) return true;
+          if ((route === 'write' || route === 'detail:write')
+            && (typeof entry.domain !== 'string' || entry.domain.trim().length === 0)) return true;
+          if (route === 'detail:write'
+            && (typeof entry.detailKind !== 'string' || entry.detailKind.trim().length === 0)) return true;
+          return false;
+        });
+        if (!Array.isArray(results)
+          || results.length !== payload.items.length
+          || hasUnexpected || hasMissing || hasFailedResult || hasMalformedSuccess) {
+          return false;
+        }
+      }
+      return true;
     }
 
     function runIdempotencyMaintenance() {
@@ -2404,18 +3211,28 @@ export function createMemoryCapabilityHandler({
       idempotencyMaintenanceStatus.lastAttemptAt = at;
       idempotencyMaintenanceRun = (async () => {
         try {
-          const state = await ledgerState();
-          const before = state.size;
-          const bytes = await saveLedger(state);
-          const oldestAt = state.size > 0 ? Math.min(...[...state.values()].map((entry) => entry.at)) : null;
+          l1Prune(at);
+          let removed = 0;
+          let count = l1Cache.size;
+          let bytes = l1State.bytes;
+          if (l1State.l2) {
+            const result = await l1State.l2.maintenance();
+            removed = result.removed;
+            count = result.count;
+            bytes = result.bytes;
+            for (const warning of l1State.l2.getWarnings()) l1State.warnings.add(warning);
+          }
+          const oldestAt = l1Cache.size > 0
+            ? Math.min(...[...l1Cache.values()].map((entry) => entry.createdAt ?? at)) : null;
           idempotencyMaintenanceStatus.lastSuccessAt = at;
           idempotencyMaintenanceStatus.lastError = null;
           idempotencyMaintenanceStatus.lastResult = {
-            removed: Math.max(0, before - state.size),
-            count: state.size,
+            removed,
+            count,
             bytes,
             oldestAgeMs: oldestAt === null ? null : Math.max(0, at - oldestAt),
             at,
+            storeMode: currentStoreMode(),
           };
           return idempotencyMaintenanceStatus.lastResult;
         } catch (error) {
@@ -2452,58 +3269,80 @@ export function createMemoryCapabilityHandler({
       idempotencyMaintenanceStatus.running = false;
     }
 
-
-    // [internal-object-write] 内部对象允许直接 GraphStore 写入；普通 MemoryRecord 禁止。
-    function runCheckpointMaintenance() {
-      if (checkpointMaintenanceRun) return checkpointMaintenanceRun;
-      const at = now();
-      checkpointMaintenanceStatus.lastAttemptAt = at;
-      checkpointMaintenanceRun = (async () => {
+    async function idempotencyStatusData() {
+      if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only' && !l1State.l2 && !l1State.l2Error) {
+        await ensureIdempotencyStore();
+      }
+      const mode = currentStoreMode();
+      let l2Stats = null;
+      if (l1State.l2) {
         try {
-          const appValue = getApp?.() ?? null;
-          if (!appValue) {
-            const result = { removed: 0, scanned: 0, checkedAt: at, skipped: 'capability_unavailable' };
-            checkpointMaintenanceStatus.lastResult = result;
-            return result;
-          }
-          const nodes = await listNodesOfType(appValue, 'context_checkpoint');
-          const expired = nodes
-            .filter((node) => node && !node.deletedAt
-              && isV2CheckpointNode(node)
-              && internalObjectKind(node) === 'context_checkpoint'
-              && checkpointExpired(node, at))
-            .slice(0, checkpointMaintenanceStatus.batchSize);
-          let removed = 0;
-          for (const node of expired) {
-            await appValue.graph.deleteNode(node.id);
-            removed += 1;
-          }
-          const result = {
-            removed,
-            scanned: nodes.length,
-            remainingExpired: Math.max(0, nodes.filter((node) => node && !node.deletedAt
-              && isV2CheckpointNode(node)
-              && internalObjectKind(node) === 'context_checkpoint'
-              && checkpointExpired(node, at)).length - removed),
-            checkedAt: at,
-          };
-          checkpointMaintenanceStatus.lastSuccessAt = at;
-          checkpointMaintenanceStatus.lastError = null;
-          checkpointMaintenanceStatus.lastResult = result;
-          return result;
-        } catch (error) {
-          const code = typeof error?.code === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(error.code)
-            ? error.code
-            : 'checkpoint_maintenance_failed';
-          checkpointMaintenanceStatus.lastError = { code, at };
-          return checkpointMaintenanceStatus.lastError;
-        } finally {
-          checkpointMaintenanceRun = null;
+          l2Stats = await l1State.l2.stats();
+          for (const warning of l2Stats.warnings) l1State.warnings.add(warning);
+        } catch {
+          l2Stats = null;
         }
-      })();
-      return checkpointMaintenanceRun;
+      }
+      return {
+        running: idempotencyMaintenanceStatus.running,
+        intervalMs: idempotencyMaintenanceStatus.intervalMs,
+        lastAttemptAt: idempotencyMaintenanceStatus.lastAttemptAt,
+        lastSuccessAt: idempotencyMaintenanceStatus.lastSuccessAt,
+        lastError: idempotencyMaintenanceStatus.lastError,
+        lastResult: idempotencyMaintenanceStatus.lastResult,
+        ready: true,
+        store: {
+          mode,
+          sqlite: {
+            available: mode === 'sqlite',
+            ...(l1State.l2Error
+              ? { reason: l1State.l2Error.code }
+              : mode === 'l1-only' ? { reason: 'native_module_unavailable' } : {}),
+            ...(l2Stats ? { count: l2Stats.count, logicalBytes: l2Stats.logicalBytes, walBytes: l2Stats.walBytes } : {}),
+          },
+          l1: { entries: l1Cache.size, bytes: l1State.bytes, maxEntries: L1_MAX_ENTRIES, maxBytes: L1_MAX_BYTES },
+        },
+        warnings: [...l1State.warnings],
+      };
     }
 
+    async function storageMetaStatusData() {
+      const appValue = getApp?.() ?? null;
+      const storage = appValue?.storage ?? null;
+      if (!storage || typeof storage.getStorageMeta !== 'function') {
+        return { meta: null, warnings: [] };
+      }
+      try {
+        const meta = await storage.getStorageMeta();
+        const filters = isObject(meta.opPurgeFilters) ? meta.opPurgeFilters : {};
+        const count = Object.keys(filters).length;
+        const bytes = Buffer.byteLength(canonicalJson(filters), 'utf8');
+        const limit = 128 * 1024;
+        const state = bytes >= limit ? 'full' : bytes >= Math.floor(limit * 0.8) ? 'near' : 'ok';
+        const progressKeys = Object.keys(meta).filter((key) => key.startsWith('progress:'));
+        const requestKeys = Object.keys(meta).filter((key) => key.startsWith('request:'));
+        const progressBytes = progressKeys.reduce((sum, key) => sum + Buffer.byteLength(canonicalJson(meta[key]), 'utf8'), 0);
+        const requestBytes = requestKeys.reduce((sum, key) => sum + Buffer.byteLength(canonicalJson(meta[key]), 'utf8'), 0);
+        const totalBytes = Buffer.byteLength(canonicalJson(meta), 'utf8');
+        const warnings = [];
+        if (state === 'near') warnings.push('op_purge_filters_near_full');
+        if (state === 'full') warnings.push('op_purge_filters_full');
+        return {
+          meta: {
+            storageWriteEpoch: typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0,
+            authorCounter: typeof meta.authorCounter === 'number' ? meta.authorCounter : 0,
+            opPurgeFilters: { count, bytes, limit, state },
+            progress: { count: progressKeys.length, bytes: progressBytes, limitBytes: 256 * 1024, limitCount: 1000 },
+            requestMarkers: { count: requestKeys.length, bytes: requestBytes, limitBytes: 64 * 1024, limitCount: 1000 },
+            totalBytes,
+            limitBytes: 512 * 1024,
+          },
+          warnings,
+        };
+      } catch {
+        return { meta: null, warnings: ['storage_meta_unavailable'] };
+      }
+    }
 
   const handle = async function handleMemoryCapabilityRequest({ req, res, url, body }) {
     const path = url?.pathname ?? '';
@@ -2637,119 +3476,708 @@ export function createMemoryCapabilityHandler({
       return null;
     }
 
-    async function withIdempotency(route, payload, tokenId, execute) {
-      const key = idempotencyKeyOf(req, payload);
-      if (key === null) return execute();
-      const composite = `${tokenId ?? 'none'}\u0000${route}\u0000${key}`;
-      const requestHash = sha256Hex(canonicalJson(payload));
+    async function deleteOpDataForReplay(storage, payload, tokenId, key, opIndex) {
+      if (typeof key !== 'string' || key.length === 0) return null;
+      let ids;
+      try {
+        ids = parseIdList(payload, { max: 512 });
+      } catch {
+        return null;
+      }
+      if (ids.length > 128) return null;
+      const requestedDomain = typeof payload?.domain === 'string' && payload.domain.trim().length > 0
+        ? normalizeNamespace(payload.domain) : 'default';
+      const targetById = new Map();
+      for (const id of ids) {
+        let node = null;
+        try {
+          node = await storage.getNode(id);
+        } catch {
+          return null;
+        }
+        targetById.set(id, node?.namespace ? normalizeNamespace(node.namespace) : requestedDomain);
+      }
+      const sortedTargets = ids
+        .map((id) => ({ id, namespace: targetById.get(id) }))
+        .sort((a, b) => (a.id !== b.id ? (a.id < b.id ? -1 : 1) : (a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : 0)));
+      const namespaces = [...new Set(sortedTargets.map((target) => target.namespace))].sort();
+      const primaryNamespace = namespaces[0] ?? requestedDomain;
+      const keyHash = sha256Hex(canonicalJson({ tokenId, route: 'delete', key }));
+      const scopeHash = computeDeleteScopeHash(primaryNamespace, keyHash);
+      const requestHash = computeDeleteRequestHash(primaryNamespace, keyHash, sortedTargets);
+      const opEntry = opIndex.lookup(scopeHash);
+      if (!opEntry || opEntry.op !== 'delete' || opEntry.requestHash !== requestHash) return null;
+      return opEntry.data;
+    }
 
-      const joinFlight = (flight) => {
-        if (flight.requestHash !== requestHash) {
-          throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
+    function ensureIndexListener(appValue) {
+      const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
+      if (!coordinator || typeof coordinator.onCommittedLocalEvents !== 'function') return;
+      if (indexListenerCoordinator === coordinator && indexListenerUnsubscribe) return;
+      if (indexListenerUnsubscribe) {
+        try { indexListenerUnsubscribe(); } catch { /* ignore */ }
+        indexListenerUnsubscribe = null;
+      }
+      indexListenerCoordinator = coordinator;
+      pendingIndexBatches = [];
+      pendingIndexEventCount = 0;
+      indexListenerUnsubscribe = coordinator.onCommittedLocalEvents((events) => {
+        if (!Array.isArray(events) || events.length === 0) return;
+        // P2：仅 active keyed 请求窗口内缓冲必要索引事件；窗口外丢弃并令索引 stale（下次按 durable 重建）。
+        if (activeKeyedWindows <= 0) {
+          markIndexesStale();
+          return;
+        }
+        const slim = [];
+        let markerStale = false;
+        let staleAll = false;
+        for (const event of events) {
+          const type = isObject(event) && typeof event.type === 'string' ? event.type : '';
+          // P2：edge 事件不影响 marker/op/supersession 索引，可安全忽略但本 commit 仍占一个 epoch batch。
+          if (type === 'edge_created' || type === 'edge_updated' || type === 'edge_deleted') continue;
+          // tag_added/tag_removed 推进 marker node 的 updatedAt（投影/tag 排序），仅 markerIndex 需重建。
+          if (type === 'tag_added' || type === 'tag_removed') {
+            markerStale = true;
+            continue;
+          }
+          const reduced = slimIndexEvent(event);
+          if (!reduced) {
+            staleAll = true;
+            break;
+          }
+          slim.push(reduced);
+        }
+        if (staleAll) {
+          pendingIndexBatches = [];
+          pendingIndexEventCount = 0;
+          markIndexesStale();
+          return;
+        }
+        if (markerStale) markerIndex.builtStorageEpoch = -1;
+        if (pendingIndexBatches.length >= PENDING_INDEX_MAX_BATCHES
+          || pendingIndexEventCount + slim.length > PENDING_INDEX_MAX_EVENTS) {
+          pendingIndexBatches = [];
+          pendingIndexEventCount = 0;
+          markIndexesStale();
+          return;
+        }
+        // 即使 slim 为空（仅 edge 事件）也记录本次 commit 数，保证 op/sup 可安全推进 epoch。
+        pendingIndexBatches.push(slim);
+        pendingIndexEventCount += slim.length;
+      });
+    }
+
+    function slimIndexEvent(event) {
+      if (!isObject(event) || typeof event.type !== 'string') return null;
+      if (event.type === 'node_created' || event.type === 'node_updated') {
+        const node = event.type === 'node_created' ? event.data?.node : event.data?.newVersion;
+        if (!isObject(node)) return null;
+        const marker = isObject(node.metadata?.idempotency) ? node.metadata.idempotency : null;
+        const reducedNode = {
+          id: node.id,
+          ...(typeof node.deletedAt === 'number' ? { deletedAt: node.deletedAt } : {}),
+          ...(typeof node.updatedAt === 'number' ? { updatedAt: node.updatedAt } : {}),
+          ...(typeof node.validTo === 'number' ? { validTo: node.validTo } : {}),
+          ...(marker ? { metadata: { idempotency: jsonClone(marker) } } : {}),
+        };
+        return event.type === 'node_created'
+          ? { type: 'node_created', data: { node: reducedNode } }
+          : { type: 'node_updated', data: { newVersion: reducedNode } };
+      }
+      if (event.type === 'node_deleted') {
+        const nodeId = event.data?.nodeId;
+        return typeof nodeId === 'string' ? { type: 'node_deleted', data: { nodeId } } : null;
+      }
+      if (event.type === 'internal_object_op') {
+        return { type: 'internal_object_op', data: jsonClone(event.data ?? {}) };
+      }
+      return null;
+    }
+
+    function markIndexesStale() {
+      markerIndex.builtStorageEpoch = -1;
+      opIndex.builtStorageEpoch = -1;
+      supIndex.builtStorageEpoch = -1;
+    }
+
+    async function ensureIndexesCurrent(storage) {
+      try {
+        const targetEpoch = await storage.getCommittedWriteEpoch();
+        await opIndex.refreshIfStale(storage, targetEpoch);
+        await supIndex.refreshIfStale(storage, targetEpoch);
+        await markerIndex.refreshIfStale(storage, targetEpoch);
+        const currentEpoch = await storage.getCommittedWriteEpoch();
+        if (opIndex.builtStorageEpoch !== currentEpoch
+          || supIndex.builtStorageEpoch !== currentEpoch
+          || markerIndex.builtStorageEpoch !== currentEpoch) {
+          throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等索引尚未与 durable epoch 一致', undefined, true);
+        }
+        pendingIndexBatches = [];
+        pendingIndexEventCount = 0;
+        return currentEpoch;
+      } catch (error) {
+        if (error instanceof CapabilityError) throw error;
+        const mapped = mapStorageDomainError(error);
+        if (mapped) throw mapped;
+        throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等索引读取失败', undefined, true);
+      }
+    }
+
+    function applyIndexEvents(events, options = {}) {
+      const updateMarker = options.marker !== false;
+      const updateOps = options.op !== false;
+      for (const event of events) {
+        if (!event || typeof event !== 'object') continue;
+        if (updateMarker) {
+          if (event.type === 'node_created') {
+            const node = event.data?.node;
+            if (isObject(node)) markerIndex.noteNode(node);
+          } else if (event.type === 'node_updated') {
+            const node = event.data?.newVersion;
+            if (isObject(node)) markerIndex.noteNode(node);
+          } else if (event.type === 'node_deleted') {
+            const nodeId = event.data?.nodeId;
+            if (typeof nodeId === 'string') markerIndex.noteDeleted(nodeId);
+          }
+        }
+        if (updateOps && event.type === 'internal_object_op') {
+          opIndex.noteEvent(event);
+          supIndex.noteEvent(event);
+        }
+      }
+    }
+
+    async function maintainIndexesAfterCommit(storage, baselineEpoch) {
+      if (!storage || baselineEpoch < 0) return;
+      const batches = pendingIndexBatches;
+      pendingIndexBatches = [];
+      pendingIndexEventCount = 0;
+      if (batches.length === 0) return;
+      try {
+        // P2：按索引独立 epoch 推进；tag 事件只令 markerIndex stale，op/sup 仍可增量推进不重建。
+        const opOk = opIndex.builtStorageEpoch === baselineEpoch
+          && supIndex.builtStorageEpoch === baselineEpoch;
+        const markerOk = markerIndex.builtStorageEpoch === baselineEpoch;
+        if (!opOk && !markerOk) return;
+        const epochAfter = await storage.getCommittedWriteEpoch();
+        if (epochAfter !== baselineEpoch + batches.length) return;
+        for (const events of batches) {
+          applyIndexEvents(events, { marker: markerOk, op: opOk });
+        }
+        if (opOk) {
+          opIndex.noteBuiltEpoch(epochAfter);
+          supIndex.noteBuiltEpoch(epochAfter);
+        }
+        if (markerOk) markerIndex.noteBuiltEpoch(epochAfter);
+      } catch {
+        // 增量维护失败时保持旧 builtStorageEpoch，下一次请求按 durable fresh 重建/503。
+      }
+    }
+
+    async function loadReplayMarkers(storage, scopeHash, route, payload) {
+      const epoch = await ensureIndexesCurrent(storage);
+      const markers = markerIndex.lookupAll(scopeHash);
+      if (markers.length === 0) return { markers, complete: false, epoch };
+      return { markers, complete: markerReplayComplete(route, payload, { markers }), epoch };
+    }
+
+    async function detailDeleteSnapshotPurgeAffected(storage, snapshotBody) {
+      if (!storage || typeof storage.getNode !== 'function' || !isObject(snapshotBody)) return false;
+      const ids = new Set();
+      for (const field of ['forbiddenIds', 'notFoundPresentIds']) {
+        const list = snapshotBody[field];
+        if (!Array.isArray(list)) continue;
+        for (const id of list) if (typeof id === 'string') ids.add(id);
+      }
+      for (const id of ids) {
+        try {
+          if ((await storage.getNode(id)) === null) return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    }
+
+    async function detailDeletePurgeAffected(storage, payload, markers) {
+      if (!storage || typeof storage.getNode !== 'function') return false;
+      const entries = Array.isArray(markers) ? markers : [];
+      const snapshot = detailDeleteMarkerSnapshot(entries);
+      if (!snapshot) return false;
+      const ids = Array.isArray(payload?.ids)
+        ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
+        : [];
+      if (ids.length === 0) return false;
+      const markerIds = new Set(entries.map((entry) => entry?.nodeId));
+      const missingIds = ids.filter((id) => !markerIds.has(id));
+      if (missingIds.length === 0) return false;
+      const nodeGone = async (id) => {
+        try { return (await storage.getNode(id)) === null; } catch { return false; }
+      };
+      if (snapshot.snapshotBody) {
+        // 摘要已认证：missing ID 若不在 notFound/forbidden 快照，只可能是被 purge 清掉的 tombstone。
+        const snapshotNotFound = new Set(snapshot.snapshotBody.notFoundIds);
+        const snapshotForbidden = new Set(snapshot.snapshotBody.forbiddenIds);
+        let confirmed = false;
+        for (const id of missingIds) {
+          if (snapshotNotFound.has(id) || snapshotForbidden.has(id)) continue;
+          if (!(await nodeGone(id))) return false;
+          confirmed = true;
+        }
+        return confirmed;
+      }
+      // 快照 primary 被 purge：仅当 marker 集一致指向的 snapshotNodeId 不在 marker 集且节点已物理清除时确认。
+      if (markerIds.has(snapshot.snapshotNodeId)) return false;
+      if (!ids.includes(snapshot.snapshotNodeId)) return false;
+      return nodeGone(snapshot.snapshotNodeId);
+    }
+
+    async function withIdempotency(route, payload, tokenId, execute) {
+      ensurePurgeListener();
+      const appValue = app();
+      const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
+      ensureIndexListener(appValue);
+      if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
+        await ensureIdempotencyStore();
+      }
+      const key = idempotencyKeyOf(req, payload);
+      const scopeHeader = String(req?.headers?.['x-mebular-idempotency-scope'] ?? '').trim();
+      const v2 = scopeHeader === '2';
+      if (v2) res.setHeader('x-mebular-idempotency-scope', '2');
+      const modeForHeader = currentStoreMode();
+      if (route !== 'sync' && route !== 'internal-object') {
+        if (modeForHeader === 'graph-only') res.setHeader('x-mebular-idempotency', 'l1-only');
+        else if (modeForHeader === 'l1-only') res.setHeader('x-mebular-idempotency', 'unavailable');
+      }
+      const run = async (session) => {
+        const permit = session?.permit;
+        if (key === null) {
+          const result = await execute({ permit, idempotency: null });
+          // P2：keyless 请求不持有索引缓冲；清理残留并确保 next keyed 请求按 durable 重建。
+          pendingIndexBatches = [];
+          pendingIndexEventCount = 0;
+          return result;
+        }
+        const keyToken = tokenId ?? 'none';
+        const requestHash = sha256Hex(canonicalJson(payload));
+        const scopeHash = l2ScopeHash(keyToken, route, key);
+        const context = {
+          permit,
+          idempotency: {
             key,
             route,
-          });
+            tokenId: keyToken,
+            scopeHash,
+            requestHash,
+            v2,
+            storeMode: modeForHeader,
+          },
+        };
+        const storage = appValue?.storage;
+        let baselineEpoch = -1;
+        // 1) 统一索引（durable epoch 一致性 + frozen consistent read 重建；失败抛 503 保留原错误码）
+        if (storage) {
+          baselineEpoch = await ensureIndexesCurrent(storage);
+          const superseded = supIndex.lookup(scopeHash, key);
+          if (superseded) {
+            throw new CapabilityError(409, 'idempotency_superseded', '该幂等键已被 re-intent 新 operation 替代', {
+              oldScopeHash: superseded.oldScopeHash,
+              reintentOpId: superseded.reintentOpId,
+              newId: superseded.newId,
+            }, false);
+          }
+          // delete 的 inner scopeHash 由 namespace+keyHash 派生（core 契约），与 outer L2 scope 域不同；
+          // 该路由的重复由 handleDelete->commitInternalObject(opRecord) 权威去重，不走 outer opIndex 命中分支。
+          const opEntry = route === 'delete' ? null : opIndex.lookup(scopeHash);
+          if (opEntry) {
+            if (opEntry.requestHash === requestHash) {
+              const replay = buildMinimalReplay(route, payload, {
+                nodeId: null,
+                resultRef: opEntry.opId,
+                resultKind: 'op_record',
+                warnings: [],
+                ...(opEntry.op === 'delete' ? { opData: opEntry.data } : {}),
+              });
+              return {
+                data: { ...replay, replayed: true },
+                warnings: [],
+                degraded: false,
+              };
+            }
+            throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+          }
         }
-        // 等待同一在途执行，返回等价的深拷贝，避免两个响应共享可变对象。
-        return flight.promise.then((result) => jsonClone(result));
-      };
-
-      const inFlight = idempotencyInFlight.get(composite);
-      if (inFlight) return joinFlight(inFlight);
-
-      const flight = { requestHash, promise: null };
-      flight.promise = (async () => {
-        const state = await ledgerState();
-        let existing = state.get(composite);
-        if (existing && (typeof existing.at !== 'number' || existing.at <= now() - IDEMPOTENCY_TTL_MS)) {
-          state.delete(composite);
-          existing = null;
-        }
-        if (existing) {
-          if (existing.requestHash !== requestHash) {
-            throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
-              key,
-              route,
-            });
+        // 2) L1
+        const l1Entry = l1CacheGet(scopeHash, requestHash);
+        if (l1Entry) {
+          if (l1Entry.migratedOnly || l1Entry.data === null) {
+            const replay = buildMinimalReplay(route, payload, l1Entry);
+            return { data: { ...replay, replayed: true }, warnings: jsonClone(l1Entry.warnings ?? []), degraded: l1Entry.degraded === true };
           }
           return {
-            data: { ...jsonClone(existing.data), replayed: true },
-            warnings: jsonClone(existing.warnings ?? []),
-            degraded: existing.degraded === true,
+            data: { ...jsonClone(l1Entry.data), replayed: true },
+            warnings: jsonClone(l1Entry.warnings ?? []),
+            degraded: l1Entry.degraded === true,
           };
         }
-        const result = await execute();
-        // 空/缺项/部分响应不进入幂等缓存：同一 outbox 键必须能重新执行未确认项。
-        // 已成功项仍由 clientItemId/contentHash 去重，不会重复写。
-        if ((route === 'write' || route === 'detail:write') && Array.isArray(payload.items)) {
-          const results = result?.data?.results;
-          const expectedIds = payload.items.map((item) => item?.clientItemId).filter((id) => typeof id === 'string');
-          const actualIds = Array.isArray(results)
-            ? results.map((entry) => entry?.clientItemId).filter((id) => typeof id === 'string')
-            : [];
-          const allHaveClientItemIds = expectedIds.length === payload.items.length;
-          const hasUnexpected = allHaveClientItemIds && actualIds.some((id) => !expectedIds.includes(id));
-          const hasMissing = allHaveClientItemIds && expectedIds.some((id) => !actualIds.includes(id));
-          const hasFailedResult = Array.isArray(results) && results.some((entry) =>
-            entry?.status !== 'created' && entry?.status !== 'duplicate');
-          // 成功状态也必须带可重放的权威字段；malformed 成功响应不得进入永久账本。
-          const hasMalformedSuccess = Array.isArray(results) && results.some((entry) => {
-            if (!isObject(entry) || (entry.status !== 'created' && entry.status !== 'duplicate')) return false;
-            if (typeof entry.id !== 'string' || entry.id.trim().length === 0) return true;
-            if ((route === 'write' || route === 'detail:write')
-              && (typeof entry.domain !== 'string' || entry.domain.trim().length === 0)) return true;
-            if (route === 'detail:write'
-              && (typeof entry.detailKind !== 'string' || entry.detailKind.trim().length === 0)) return true;
-            return false;
-          });
-          if (result?.data?.partial === true
-            || (typeof result?.data?.failed === 'number' && result.data.failed > 0)
-            || !Array.isArray(results)
-            || results.length !== payload.items.length
-            || hasUnexpected
-            || hasMissing
-            || hasFailedResult
-            || hasMalformedSuccess) {
-            return result;
+        // 3) L2
+        let receiptMatched = false;
+        let purgeReplayFallback = false;
+        if (l1State.l2) {
+          let receipt;
+          try {
+            receipt = await l1State.l2.lookup(scopeHash);
+          } catch {
+            receipt = null;
+          }
+          if (receipt) {
+            receiptMatched = true;
+            if (receipt.request_hash !== requestHash) {
+              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+            }
+            // L2 receipt 只保存最小幂等元数据；所有带 marker 的写路由 lookupAll 重建完整响应。
+            let receiptExtra = null;
+            let canUseReceipt = true;
+            if (storage) {
+              if (route === 'write' || route === 'detail:write' || route === 'update' || route === 'archive' || route === 'retire' || route === 'detail:delete') {
+                const loaded = await loadReplayMarkers(storage, scopeHash, route, payload);
+                baselineEpoch = loaded.epoch;
+                if (route === 'write' || route === 'detail:write') {
+                  // P1/P2：完整 marker 用 marker 重建；marker 不完整（含混合 duplicate+create）时
+                  // 若 receipt 带有完整结果快照 replay_meta 优先按快照重放（保留 created/duplicate 状态），
+                  // 否则（如零 marker 全 duplicate 新 key 无快照）落回 execute 做 zero-new 补齐。
+                  const parsedReplay = parseReplayMeta(receipt.replay_meta);
+                  if (loaded.complete) receiptExtra = { markers: loaded.markers };
+                  else if (parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) receiptExtra = {};
+                  else canUseReceipt = false;
+                } else if (route === 'detail:delete') {
+                  if (loaded.complete) {
+                    const snapshot = detailDeleteMarkerSnapshot(loaded.markers);
+                    if (snapshot?.snapshotBody
+                      && await detailDeleteSnapshotPurgeAffected(storage, snapshot.snapshotBody)) {
+                      canUseReceipt = false;
+                      purgeReplayFallback = true;
+                    } else receiptExtra = { markers: loaded.markers };
+                  } else if (loaded.markers.length === 0) {
+                    const parsedReplay = parseReplayMeta(receipt.replay_meta);
+                    if (parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) receiptExtra = {};
+                    else canUseReceipt = false;
+                  } else if (await detailDeletePurgeAffected(storage, payload, loaded.markers)) {
+                    // P2：primary snapshot 节点被 namespace purge 清掉时按 purge 语义落回 execute + warning，不永久 503。
+                    canUseReceipt = false;
+                    purgeReplayFallback = true;
+                  } else throw new CapabilityError(503, 'idempotency_authority_unavailable', 'detail:delete marker 快照不完整，拒绝不完整重放', { route }, true);
+                } else if (route === 'archive' || route === 'retire') {
+                  if (loaded.complete) receiptExtra = { markers: loaded.markers };
+                  else {
+                    const replay = parseReplayMeta(receipt.replay_meta);
+                    if (replay && replay.route === route) {
+                      receiptExtra = { replay };
+                    } else {
+                      throw new CapabilityError(
+                        503,
+                        'idempotency_authority_unavailable',
+                        '幂等 marker 集不完整，拒绝不完整重放',
+                        { route },
+                        true,
+                      );
+                    }
+                  }
+                } else if (!loaded.complete) {
+                  throw new CapabilityError(
+                    503,
+                    'idempotency_authority_unavailable',
+                    '幂等 marker 集不完整，拒绝不完整重放',
+                    { route },
+                    true,
+                  );
+                } else {
+                  receiptExtra = { markers: loaded.markers };
+                }
+              } else if (route === 'delete') {
+                const opData = await deleteOpDataForReplay(storage, payload, keyToken, key, opIndex);
+                if (opData) receiptExtra = { opData };
+              }
+            }
+            if (canUseReceipt) {
+              const replay = buildReplayFromReceipt(route, payload, receipt, receiptExtra);
+              l1CacheSet(scopeHash, {
+                requestHash,
+                createdAt: receipt.created_at,
+                expiresAt: receipt.expires_at,
+                resultKind: receipt.result_kind,
+                resultRef: receipt.result_ref,
+                nodeId: receipt.node_id,
+                revision: receipt.revision,
+                namespaceHash: receipt.namespace_hash,
+                data: replay.data,
+                warnings: jsonClone(replay.warnings),
+                degraded: replay.degraded === true,
+              });
+              return replay;
+            }
           }
         }
-        const entry = {
-          key: composite,
-          requestHash,
-          at: now(),
-          data: jsonClone({ ...(result.data ?? {}), replayed: false }),
-          warnings: jsonClone(result.warnings ?? []),
-          degraded: result.degraded === true,
-        };
-        // LRU：同键刷新到队尾。
-        state.delete(composite);
-        state.set(composite, sanitizeLedgerEntry(entry));
-        const cutoff = now() - IDEMPOTENCY_TTL_MS;
-        for (const [entryKey, value] of state) {
-          if (typeof value.at !== 'number' || value.at <= cutoff) state.delete(entryKey);
+        // 4) graph marker（L2 丢失/驱逐后的权威零新恢复；不完整 marker 不返回伪完整结果）
+        if (storage) {
+          const currentEpoch = await ensureIndexesCurrent(storage);
+          baselineEpoch = currentEpoch;
+          const markerEntries = markerIndex.lookupAll(scopeHash);
+          const markerEntry = markerEntries[0] ?? null;
+          if (markerEntry) {
+            if (markerEntries.some((entry) => entry.requestHash !== requestHash)) {
+              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+            }
+            let complete = markerReplayComplete(route, payload, { markers: markerEntries });
+            if (route === 'detail:delete' && complete) {
+              const snapshot = detailDeleteMarkerSnapshot(markerEntries);
+              if (snapshot?.snapshotBody
+                && await detailDeleteSnapshotPurgeAffected(storage, snapshot.snapshotBody)) {
+                complete = false;
+                purgeReplayFallback = true;
+              }
+            }
+            if (!complete && route !== 'write' && route !== 'detail:write') {
+              if (route === 'detail:delete'
+                && (purgeReplayFallback || await detailDeletePurgeAffected(storage, payload, markerEntries))) {
+                purgeReplayFallback = true;
+              } else {
+                throw new CapabilityError(
+                  503,
+                  'idempotency_authority_unavailable',
+                  '幂等 marker 集不完整，拒绝不完整重放',
+                  { route },
+                  true,
+                );
+              }
+            }
+            if (complete) {
+              const meta = {
+                nodeId: markerEntry.nodeId,
+                resultRef: markerEntry.nodeId,
+                resultKind: typeof markerEntry.marker.kind === 'string' ? markerEntry.marker.kind : 'idempotency',
+                revision: null,
+                namespaceHash: null,
+                warnings: [],
+                markers: markerEntries,
+              };
+              const replay = buildMinimalReplay(route, payload, meta);
+              l1CacheSet(scopeHash, {
+                requestHash,
+                createdAt: now(),
+                expiresAt: now() + IDEMPOTENCY_TTL_MS,
+                resultKind: meta.resultKind,
+                resultRef: meta.resultRef,
+                nodeId: meta.nodeId,
+                revision: meta.revision,
+                namespaceHash: meta.namespaceHash,
+                data: replay,
+                warnings: [],
+                degraded: false,
+              });
+              if (l1State.l2) {
+                await l1State.l2.upsert({
+                  scopeHash,
+                  namespaceHash: meta.namespaceHash,
+                  requestHash,
+                  resultKind: meta.resultKind,
+                  resultRef: meta.resultRef,
+                  nodeId: meta.nodeId,
+                  revision: meta.revision,
+                  warnings: [],
+                  createdAt: now(),
+                  updatedAt: now(),
+                  expiresAt: now() + IDEMPOTENCY_TTL_MS,
+                  replayMeta: replayMetaFromData(route, replay),
+                }).catch(() => false);
+              }
+              return { data: replay, warnings: [], degraded: false };
+            }
+            // write/detail:write 的 marker 不完整：不得伪完整重放，继续 execute 零新补齐/duplicate。
+          }
         }
-        while (state.size > IDEMPOTENCY_MAX_ENTRIES) {
-          const oldest = state.keys().next().value;
-          if (oldest === undefined) break;
-          state.delete(oldest);
-        }
+        // 5) execute（图提交；仅 keyed 窗口内缓冲本地事件用于增量索引维护）
+        activeKeyedWindows += 1;
+        let result;
         try {
-          await saveLedger(state);
-        } catch {
-          result.warnings = [
-            ...(result.warnings ?? []),
-            { code: 'idempotency_ledger_unavailable', message: '幂等账本写入失败；仍可依赖内容 hash 防重' },
-          ];
+          result = await execute(context);
+        } catch (error) {
+          pendingIndexBatches = [];
+          pendingIndexEventCount = 0;
+          throw error;
+        } finally {
+          activeKeyedWindows = Math.max(0, activeKeyedWindows - 1);
         }
-        return result;
-      })();
-      idempotencyInFlight.set(composite, flight);
-      try {
-        return await flight.promise;
-      } finally {
-        // 只清理自己的条目；主请求失败时也要释放，后续同键请求可重试。
-        if (idempotencyInFlight.get(composite) === flight) idempotencyInFlight.delete(composite);
+        if (storage) await maintainIndexesAfterCommit(storage, baselineEpoch);
+        const replayResult = jsonClone(result);
+        if (purgeReplayFallback) {
+          if (!Array.isArray(replayResult.warnings)) replayResult.warnings = [];
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'namespace_purge_idempotency_lost')) {
+            replayResult.warnings.push({
+              code: 'namespace_purge_idempotency_lost',
+              message: '命名空间 purge 后 detail:delete marker 快照不完整或受影响，已按当前 durable 状态重新执行并披露',
+            });
+          }
+        }
+        if (receiptMatched && (route === 'write' || route === 'detail:write')
+          && replayResult?.data?.failed === 0
+          && Array.isArray(replayResult?.data?.results)
+          && replayResult.data.results.length > 0
+          && replayResult.data.results.every((entry) => entry?.status === 'duplicate')) {
+          replayResult.data.replayed = true;
+        }
+        if (!shouldCacheResult(route, payload, replayResult)) return replayResult;
+        const meta = receiptMetaFor(route, payload, replayResult);
+        if (typeof result?.receiptNamespaceHash === 'string') meta.namespaceHash = result.receiptNamespaceHash;
+        const entry = {
+          requestHash,
+          createdAt: now(),
+          expiresAt: now() + IDEMPOTENCY_TTL_MS,
+          resultKind: meta.resultKind,
+          resultRef: meta.resultRef,
+          nodeId: meta.nodeId,
+          revision: meta.revision,
+          namespaceHash: meta.namespaceHash,
+          data: jsonClone({ ...(replayResult.data ?? {}), replayed: false }),
+          warnings: jsonClone(replayResult.warnings ?? []),
+          degraded: replayResult.degraded === true,
+        };
+        l1CacheSet(scopeHash, entry);
+        if (l1State.l2) {
+          const stored = await l1State.l2.upsert({
+            scopeHash,
+            namespaceHash: meta.namespaceHash,
+            requestHash,
+            resultKind: meta.resultKind,
+            resultRef: meta.resultRef,
+            nodeId: meta.nodeId,
+            revision: meta.revision,
+            warnings: meta.warnings,
+            createdAt: entry.createdAt,
+            updatedAt: now(),
+            expiresAt: entry.expiresAt,
+            replayMeta: meta.replayMeta ?? null,
+          }).catch(() => false);
+          if (!stored) {
+            l1State.warnings.add('idempotency_l2_full');
+            if (!Array.isArray(replayResult.warnings)) replayResult.warnings = [];
+            if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l2_full')) {
+              replayResult.warnings.push({
+                code: 'idempotency_l2_full',
+                message: 'L2 幂等缓存已满，已跳过新增 receipt；graph marker/op record 仍保留幂等证据',
+              });
+            }
+          }
+        }
+        if (graphOnlyMode() && route !== 'sync' && route !== 'internal-object') {
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) {
+            replayResult.warnings.push({
+              code: 'idempotency_l1_only',
+              message: 'graph-only 模式：非内部对象降级为仅内存 L1 幂等',
+            });
+          }
+        } else if (currentStoreMode() === 'l1-only') {
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) {
+            replayResult.warnings.push({
+              code: 'idempotency_l1_only',
+              message: 'L2 不可用，仅使用进程内 L1 幂等缓存',
+            });
+          }
+        }
+        if (!v2 && (route === 'write' || route === 'update' || route === 'delete'
+          || route === 'archive' || route === 'retire' || route === 'internal-object' || route === 'detail:write')) {
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'legacy_at_least_once')) {
+            replayResult.warnings.push({
+              code: 'legacy_at_least_once',
+              message: '未携带 x-mebular-idempotency-scope: 2，按 legacy at-least-once 语义处理',
+            });
+          }
+        }
+        return replayResult;
+      };
+      if (coordinator && route !== 'sync') {
+        return coordinator.withWriteLock(run, { mode: 'default' });
       }
+      if (route === 'sync' && key !== null) {
+        const keyToken = tokenId ?? 'none';
+        const requestHash = sha256Hex(canonicalJson(payload));
+        const scopeHash = l2ScopeHash(keyToken, route, key);
+        const existing = syncInFlight.get(scopeHash);
+        if (existing) {
+          if (existing.requestHash !== requestHash) {
+            throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+          }
+          const result = await existing.promise;
+          return {
+            data: { ...jsonClone(result.data ?? {}), replayed: true },
+            warnings: jsonClone(result.warnings ?? []),
+            degraded: result.degraded === true,
+          };
+        }
+        const entry = { requestHash, promise: null };
+        entry.promise = run(null);
+        syncInFlight.set(scopeHash, entry);
+        try {
+          return await entry.promise;
+        } finally {
+          if (syncInFlight.get(scopeHash) === entry) syncInFlight.delete(scopeHash);
+        }
+      }
+      // P1-1：sync POST 等网络不得持 LCK-4；SyncManager 内部事件/快照/旁路写各自短锁提交。
+      return run(null);
+    }
+
+    function mapStorageDomainError(error) {
+      if (error instanceof CapabilityError) return error;
+      const code = typeof error?.code === 'string' ? error.code : '';
+      const details = isObject(error?.details) ? error.details : undefined;
+      if (code === 'DURABLE_BATCH_TOO_LARGE') {
+        return new CapabilityError(413, 'payload_too_large', 'durable batch 超过上限', {
+          ...(details ?? {}),
+          code: 'DURABLE_BATCH_TOO_LARGE',
+          maxOps: 500,
+          maxBytes: 1048576,
+        }, false);
+      }
+      if (code === 'internal_op_targets_exceeded') {
+        return new CapabilityError(413, 'internal_op_targets_exceeded', 'internal_object_op delete 目标超过 128', details, false);
+      }
+      if (code === 'validation_failed') {
+        return new CapabilityError(400, 'validation_failed', String(error?.message ?? 'validation failed'), details, false);
+      }
+      if (code === 'internal_op_record_corrupt') {
+        return new CapabilityError(503, 'internal_op_record_corrupt', 'internal_object_op 记录损坏', details, false);
+      }
+      if (code === 'progress_conflict' || code === 'progress_missing' || code === 'progress_expired') {
+        return new CapabilityError(409, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'operation_id_required' || code === 'invalid_operation_id') {
+        return new CapabilityError(400, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'progress_capacity_exceeded' || code === 'STORAGE_META_FULL' || code === 'op_purge_filters_full') {
+        return new CapabilityError(413, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'COMPACT_META_TOO_LARGE') {
+        return new CapabilityError(507, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'SAFE_LOCK_UNSUPPORTED') {
+        return new CapabilityError(503, 'storage_lock_unsupported', '存储锁原语不可用', details, false);
+      }
+      if (code === 'STORAGE_BUSY' || code === 'STORAGE_WRITE_LOCK_LOST') {
+        return new CapabilityError(503, code === 'STORAGE_BUSY' ? 'storage_busy' : 'storage_write_lock_lost', '存储写锁忙/失锁，请重试', details, true);
+      }
+      if (code === 'idempotency_authority_unavailable' || code === 'storage_boot_helper_unavailable' || code === 'worker_identity_provider_unavailable' || code === 'STORAGE_SQLITE_CORRUPT' || code === 'native_module_unavailable') {
+        const mappedCode = code === 'storage_boot_helper_unavailable'
+          ? 'storage_boot_helper_unavailable'
+          : code === 'worker_identity_provider_unavailable'
+            ? 'worker_identity_provider_unavailable'
+            : 'idempotency_authority_unavailable';
+        return new CapabilityError(503, mappedCode, String(error?.message ?? code), details, code === 'idempotency_authority_unavailable');
+      }
+      if (code === 'STORAGE_WRITE_UNGUARDED' || code === 'STORAGE_WRITE_PERMIT_REVOKED' || code === 'STORAGE_WRITE_REENTRANT') {
+        return new CapabilityError(500, 'internal', '存储写授权无效', undefined, false);
+      }
+      return null;
     }
 
     // ---------- /write ----------
@@ -2995,7 +4423,7 @@ export function createMemoryCapabilityHandler({
     }
 
     /** exact miss 后才调用；返回唯一 survivor，none 返回 null，其余状态均 fail-closed。 */
-    async function canonicalEntityDuplicate(appValue, item, generation, canonicalIndex = null) {
+    async function canonicalEntityDuplicate(appValue, item, generation, canonicalIndex = null, options = {}) {
       assertRequestGeneration(generation, 'write.entity_resolution');
       const keys = canonicalEntityKeys(item.content);
       if (keys.length === 0) {
@@ -3066,7 +4494,7 @@ export function createMemoryCapabilityHandler({
         }, true);
       }
       const survivorContent = isObject(currentSurvivor.content) ? currentSurvivor.content : {};
-      if (survivorContent.entityType !== item.content.entityType) {
+      if (options?.deferEntityTypeConflict !== true && survivorContent.entityType !== item.content.entityType) {
         throw new CapabilityError(409, 'entity_type_conflict', '唯一实体的 entityType 与写入冲突', {
           index: item.index,
           domain: item.domain,
@@ -3078,274 +4506,7 @@ export function createMemoryCapabilityHandler({
       return currentSurvivor;
     }
 
-    async function performWriteItem(appValue, item, generation) {
-      assertRequestGeneration(generation, 'write');
-      if (!appValue?.graph?.getNode) {
-        throw new CapabilityError(503, 'capability_unavailable', '图存储不可用', undefined, true);
-      }
-      const currentService = service();
-      if (typeof currentService.writeRecords !== 'function') {
-        throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一写入', undefined, true);
-      }
-      const metadata = {
-        kind: item.kind,
-        provenance: item.provenance,
-        contentHash: item.contentHash,
-        ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
-        ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-      };
-      const [stored] = await currentService.writeRecords([{
-        kind: item.kind,
-        content: item.content,
-        namespace: item.domain,
-        tags: item.tags,
-        validFrom: item.validFrom,
-        validTo: item.validTo,
-        relatedTo: item.relatedTo,
-        metadata,
-      }], { tolerateVectorIndexFailure: true });
-      if (!stored?.node) {
-        throw new CapabilityError(503, 'capability_unavailable', '节点写入后读取失败', undefined, true);
-      }
-      const warnings = [];
-      if (!stored.vectorIndexed) {
-        warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
-      }
-      for (const targetId of stored.skippedRelatedTo ?? []) {
-        warnings.push({
-          code: 'related_to_skipped',
-          id: targetId,
-          message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
-        });
-      }
-      return { node: stored.node, warnings, duplicate: stored.status === 'duplicate' };
-    }
-
-    async function applyWriteSupersedes(item, newNode, generation) {
-      if (!Array.isArray(item.supersedes) || item.supersedes.length === 0) {
-        return { superseded: [], skipped: [] };
-      }
-      assertRequestGeneration(generation, 'write.supersede');
-      const currentService = service();
-      if (typeof currentService.supersedeRecords !== 'function') {
-        throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持记录替代', undefined, true);
-      }
-      return currentService.supersedeRecords(item.supersedes, {
-        validTo: typeof newNode.validFrom === 'number' ? newNode.validFrom : item.validFrom,
-        supersededBy: newNode.id,
-        now: now(),
-        reason: 'supersede',
-        ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
-      });
-    }
-
-    function exactWriteDuplicate(item, dedupe) {
-      return (item.clientItemId !== undefined
-        ? dedupe.client.get(dedupeKey('client', item.domain, item.clientItemId))
-        : undefined)
-        ?? dedupe.hash.get(dedupeKey('hash', item.domain, item.contentHash));
-    }
-
-    async function processWriteItem(appValue, item, generation, dedupe, {
-      canonical = false,
-      freshDedupe = null,
-      canonicalIndex = null,
-    } = {}) {
-      const warnings = [...(item.supersedeWarnings ?? [])];
-      // 请求内映射优先；freshDedupe 只在锁内补当前 domain 的真实图状态。
-      const existing = exactWriteDuplicate(item, dedupe)
-        ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
-      if (existing) {
-        try {
-          const replaced = await applyWriteSupersedes(item, existing, generation);
-          for (const id of replaced.skipped) {
-            warnings.push({
-              code: 'supersedes_skipped',
-              id,
-              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-            });
-          }
-          return {
-            result: recordWriteResult('duplicate', existing, item, item.owner, replaced.superseded),
-            warnings,
-          };
-        } catch (error) {
-          if (isLifecycleError(error)) throw error;
-          return {
-            result: {
-              ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-              status: 'failed',
-              id: existing.id,
-              kind: item.kind,
-              domain: item.domain,
-              code: error instanceof CapabilityError ? error.code : 'supersede_failed',
-              retryable: true,
-            },
-            warnings,
-          };
-        }
-      }
-      try {
-        if (canonical) {
-          const survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
-          if (survivor) {
-            // 纯 NOOP：不改 survivor 的 content/metadata/hash/vector，不写 event/edge。
-            rememberRequestDedupe(dedupe, item, survivor);
-            return { result: recordWriteResult('duplicate', survivor, item, item.owner), warnings };
-          }
-          // resolver none 之后、真实 create 之前再次确认；performWriteItem 入口还会再检查一次。
-          assertRequestGeneration(generation, 'write.entity_resolution.create');
-        }
-        const written = await performWriteItem(appValue, item, generation);
-        warnings.push(...written.warnings);
-        const node = written.node;
-        if (written.duplicate) {
-          // 并发请求在 core 锁内才发现同内容：按 NOOP 返回，不能把既有记录报成 created。
-          const replaced = await applyWriteSupersedes(item, node, generation);
-          for (const id of replaced.skipped) {
-            warnings.push({
-              code: 'supersedes_skipped',
-              id,
-              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-            });
-          }
-          rememberRequestDedupe(dedupe, item, node);
-          return {
-            result: recordWriteResult('duplicate', node, item, item.owner, replaced.superseded),
-            warnings,
-          };
-        }
-        // 真实 create 后立刻把新实体键并入请求级索引；NOOP 不进入这里，避免持久绑定。
-        if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
-        const replaced = await applyWriteSupersedes(item, node, generation);
-        for (const id of replaced.skipped) {
-          warnings.push({
-            code: 'supersedes_skipped',
-            id,
-            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-          });
-        }
-        const result = recordWriteResult('created', node, item, item.owner, replaced.superseded);
-        rememberRequestDedupe(dedupe, item, node);
-        return { result, warnings };
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        return {
-          result: {
-            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-            status: 'failed',
-            kind: item.kind,
-            domain: item.domain,
-            code: error instanceof CapabilityError ? error.code : 'internal',
-            retryable: error instanceof CapabilityError ? error.retryable : true,
-          },
-          warnings,
-        };
-      }
-    }
-
-    function failedWriteOutcome(item, code, retryable) {
-      return {
-        result: {
-          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-          status: 'failed',
-          kind: item.kind,
-          domain: item.domain,
-          code,
-          retryable,
-        },
-        warnings: [...(item.supersedeWarnings ?? [])],
-      };
-    }
-
-    /**
-     * canonical 快照不可得时保持 exact-first：先查 request/fresh exact，命中直接 duplicate；
-     * 未命中时非空 key 才统一 retryable unavailable，空 key 为 entity_key_empty。绝不创建。
-     */
-    async function canonicalSnapshotFailureOutcome(appValue, item, generation, dedupe, freshDedupe) {
-      const existing = exactWriteDuplicate(item, dedupe)
-        ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
-      if (existing) {
-        // canonical=false 只走 exact；existing 已命中，不可能创建。
-        return processWriteItem(appValue, item, generation, dedupe, {
-          canonical: false,
-          freshDedupe,
-        });
-      }
-      if (canonicalEntityKeys(item.content).length > 0) {
-        return failedWriteOutcome(item, 'entity_resolution_unavailable', true);
-      }
-      return failedWriteOutcome(item, 'entity_key_empty', false);
-    }
-
-    /**
-     * 每次持锁只构建一次 fresh domain exact view；非全 exact 时再构建一次请求级 canonical
-     * 索引，并先完整加载快照。顺序仍是 exact -> resolver -> entityType -> NOOP/create。
-     */
-    async function processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe) {
-      const domain = batch[0].domain;
-      let freshDedupe;
-      try {
-        freshDedupe = await buildDedupeIndex(appValue, domain);
-        assertRequestGeneration(generation, 'write.entity_resolution.exact');
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        // close/drain 可能先于 storage 读取失败到达；fail-open 前必须重查 generation，
-        // 否则会把生命周期拒绝误报成 200 partial。
-        assertRequestGeneration(generation, 'write.entity_resolution.exact');
-        // fresh exact 读取失败必须 fail-closed；不能拿请求开始时的 stale miss 继续创建。
-        return batch.map((item) => failedWriteOutcome(item, 'entity_resolution_unavailable', true));
-      }
-
-      let canonicalIndex = null;
-      try {
-        // 每个连续 domain batch 都创建一次请求级 canonical 索引；只有存在非 exact item
-        // 时才实际加载快照。全 exact batch 因此 alias/listByType 读取为 0。
-        const currentService = service();
-        if (typeof currentService.createCanonicalEntityWriteIndex === 'function') {
-          const candidate = currentService.createCanonicalEntityWriteIndex(domain);
-          if (candidate && typeof candidate.resolve === 'function') canonicalIndex = candidate;
-        }
-        const allExact = batch.every((item) =>
-          exactWriteDuplicate(item, dedupe)
-          ?? exactWriteDuplicate(item, freshDedupe));
-        if (!allExact && canonicalIndex && typeof canonicalIndex.load === 'function') {
-          // 先完整加载快照再处理任一 item：读取失败时本 domain batch 零创建。
-          await canonicalIndex.load();
-          assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
-        }
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
-        // 快照不可得时统一 fail-closed；方法缺失（canonicalIndex 为 null）则回到旧 per-item 回退路径。
-        if (canonicalIndex) {
-          const outcomes = [];
-          for (const item of batch) {
-            outcomes.push(await canonicalSnapshotFailureOutcome(
-              appValue,
-              item,
-              generation,
-              dedupe,
-              freshDedupe,
-            ));
-          }
-          return outcomes;
-        }
-      }
-
-      const outcomes = [];
-      for (const item of batch) {
-        // 单个 item 的 resolver/entityType 失败只影响自己；不阻断同 batch 后续 item。
-        outcomes.push(await processWriteItem(appValue, item, generation, dedupe, {
-          canonical: true,
-          freshDedupe,
-          canonicalIndex,
-        }));
-      }
-      return outcomes;
-    }
-
-    async function handleWrite(payload, actor, generation) {
+    async function handleWrite(payload, actor, generation, ctx = null) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
         throw new CapabilityError(400, 'invalid_request', 'items 必须是非空数组');
@@ -3361,51 +4522,453 @@ export function createMemoryCapabilityHandler({
       const requestThreadId = parseThreadId(payload.threadId);
       const appValue = app();
       if (!appValue) throw new CapabilityError(503, 'capability_unavailable', '图存储尚未初始化', undefined, true);
-      // 校验原子：先全部校验，再逐项落库。
+      // 校验原子：先全部校验，再统一规划；整请求只调用一次 core writeRecords（单 commit）。
       const validated = [];
       for (let index = 0; index < items.length; index += 1) {
         validated.push(await validateWriteItem(items[index], index, requestThreadId, actor, appValue));
       }
-      // 全 entity + gate=1：每个连续 domain batch 都会在锁内重建 fresh domain exact，
-      // 请求级 map 只维护本请求 NOOP/create 映射；初始全图 dedupe 扫描纯属重复成本。
       const dedupe = canonicalEntityResolutionEnabled && validated.every((item) => item.kind === 'entity')
         ? { client: new Map(), hash: new Map() }
         : await buildDedupeIndex(appValue);
-      const results = [];
-      const warnings = [];
-      let created = 0;
-      let duplicates = 0;
-      let failed = 0;
-      const appendOutcome = (outcome) => {
-        results.push(outcome.result);
-        warnings.push(...outcome.warnings);
-        if (outcome.result.status === 'created') created += 1;
-        else if (outcome.result.status === 'duplicate') duplicates += 1;
-        else failed += 1;
+      const exactWriteDuplicate = (candidate, indexView) => (candidate.clientItemId !== undefined
+        ? indexView.client.get(dedupeKey('client', candidate.domain, candidate.clientItemId))
+        : undefined)
+        ?? indexView.hash.get(dedupeKey('hash', candidate.domain, candidate.contentHash));
+
+      const outcomes = new Array(validated.length);
+      const plannedCreates = [];
+      const pendingExact = new Map();
+      const pendingCanonical = new Map();
+      const pendingDuplicates = [];
+      const extraEntries = [];
+      const extraSupersedes = [];
+      const markerBase = ctx?.idempotency ? {
+        v: 2,
+        scopeHash: ctx.idempotency.scopeHash,
+        requestHash: ctx.idempotency.requestHash,
+      } : null;
+
+      const setOutcome = (batchIndex, outcome) => {
+        outcomes[batchIndex] = outcome;
+      };
+      const failedOutcomeFor = (item, code, retryable, extra = {}) => ({
+        result: {
+          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+          status: 'failed',
+          ...(typeof extra.id === 'string' ? { id: extra.id } : {}),
+          kind: item.kind,
+          domain: item.domain,
+          code,
+          retryable,
+        },
+        warnings: [...(item.supersedeWarnings ?? [])],
+      });
+      const failedFromError = (item, error, fallbackCode = 'internal') => {
+        const code = error instanceof CapabilityError ? error.code : fallbackCode;
+        const retryable = error instanceof CapabilityError ? error.retryable : true;
+        return failedOutcomeFor(item, code, retryable);
+      };
+      const recordForWrite = (item) => ({
+        kind: item.kind,
+        content: item.content,
+        namespace: item.domain,
+        tags: item.tags,
+        validFrom: item.validFrom,
+        validTo: item.validTo,
+        relatedTo: item.relatedTo,
+        metadata: {
+          kind: item.kind,
+          provenance: item.provenance,
+          contentHash: item.contentHash,
+          ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
+          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+          ...(markerBase ? { idempotency: {
+            ...markerBase,
+            kind: item.kind,
+            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+            ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
+            domain: item.domain,
+            nodeType: item.nodeType,
+            ownerType: item.owner?.ownerType,
+            ownerId: item.owner?.ownerId,
+            at: now(),
+          } } : {}),
+        },
+        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
+          supersedes: [...item.supersedes],
+          supersedeOptions: {
+            reason: 'supersede',
+            now: now(),
+            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+          },
+        } : {}),
+      });
+      const findPendingExact = (item) => {
+        if (item.clientItemId !== undefined) {
+          const hit = pendingExact.get(dedupeKey('client', item.domain, item.clientItemId));
+          if (hit !== undefined) return hit;
+        }
+        const hashHit = pendingExact.get(dedupeKey('hash', item.domain, item.contentHash));
+        return hashHit !== undefined ? hashHit : null;
+      };
+      const findPendingCanonicalSources = (domain, item) => {
+        const sources = new Set();
+        const byDomain = pendingCanonical.get(domain);
+        if (!byDomain) return sources;
+        for (const key of canonicalEntityKeys(item.content)) {
+          const hits = byDomain.get(key);
+          if (hits) for (const hit of hits) sources.add(hit);
+        }
+        return sources;
+      };
+      const registerPendingCreate = (item, createIndex) => {
+        if (item.clientItemId !== undefined) {
+          pendingExact.set(dedupeKey('client', item.domain, item.clientItemId), createIndex);
+        }
+        pendingExact.set(dedupeKey('hash', item.domain, item.contentHash), createIndex);
+        if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
+          let byDomain = pendingCanonical.get(item.domain);
+          if (!byDomain) {
+            byDomain = new Map();
+            pendingCanonical.set(item.domain, byDomain);
+          }
+          for (const key of canonicalEntityKeys(item.content)) {
+            let hits = byDomain.get(key);
+            if (!hits) {
+              hits = new Set();
+              byDomain.set(key, hits);
+            }
+            hits.add(createIndex);
+          }
+        }
+      };
+      const planCreate = (item, canonicalIndex = null) => {
+        const createIndex = plannedCreates.length;
+        plannedCreates.push({ item, record: recordForWrite(item), canonicalIndex });
+        registerPendingCreate(item, createIndex);
+      };
+      const planPendingDuplicate = (item, sourceIndex) => {
+        // P1：同批 pending duplicate 仅登记 clientItemId -> origin plannedCreate 的请求内映射；
+        // 不得把未落盘重复项的内容 hash 映射到 origin（否则另一 client 写相同内容会被吞掉）。
+        // source 自身 contentHash 已由 registerPendingCreate 登记，canonical 等价后续项由 pendingCanonical 命中。
+        if (item.clientItemId !== undefined) {
+          pendingExact.set(dedupeKey('client', item.domain, item.clientItemId), sourceIndex);
+        }
+        const source = plannedCreates[sourceIndex];
+        let mergedSupersedes = false;
+        if (source && Array.isArray(item.supersedes) && item.supersedes.length > 0) {
+          const existingSupersedes = Array.isArray(source.record.supersedes) ? source.record.supersedes : [];
+          source.record.supersedes = [...new Set([...existingSupersedes, ...item.supersedes])];
+          if (!source.record.supersedeOptions) {
+            source.record.supersedeOptions = {
+              reason: 'supersede',
+              now: now(),
+              ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+            };
+          }
+          mergedSupersedes = true;
+        }
+        pendingDuplicates.push({ item, batchIndex: item.index, sourceIndex, mergedSupersedes });
+      };
+      const planExistingDuplicate = (item, node) => {
+        rememberRequestDedupe(dedupe, item, node);
+        if (Array.isArray(item.supersedes) && item.supersedes.length > 0) {
+          const entry = { item, batchIndex: item.index, node, result: null, error: null };
+          extraEntries.push(entry);
+          extraSupersedes.push({
+            ids: [...item.supersedes],
+            supersededBy: node.id,
+            supersedeOptions: {
+              reason: 'supersede',
+              now: now(),
+              ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+            },
+            onResolved: (result) => {
+              entry.result = result;
+            },
+          });
+          return;
+        }
+        setOutcome(item.index, {
+          result: recordWriteResult('duplicate', node, item, item.owner),
+          warnings: [...(item.supersedeWarnings ?? [])],
+        });
+      };
+
+      const planSnapshotFailure = (item, freshDedupe) => {
+        const existing = exactWriteDuplicate(item, dedupe) ?? exactWriteDuplicate(item, freshDedupe);
+        if (existing) {
+          planExistingDuplicate(item, existing);
+          return;
+        }
+        if (canonicalEntityKeys(item.content).length > 0) {
+          setOutcome(item.index, failedOutcomeFor(item, 'entity_resolution_unavailable', true));
+        } else {
+          setOutcome(item.index, failedOutcomeFor(item, 'entity_key_empty', false));
+        }
+      };
+
+      const planCanonicalSegment = async (segment) => {
+        const domain = segment[0].domain;
+        let freshDedupe;
+        try {
+          freshDedupe = await buildDedupeIndex(appValue, domain);
+          assertRequestGeneration(generation, 'write.entity_resolution.exact');
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          assertRequestGeneration(generation, 'write.entity_resolution.exact');
+          for (const item of segment) {
+            setOutcome(item.index, failedOutcomeFor(item, 'entity_resolution_unavailable', true));
+          }
+          return;
+        }
+        let canonicalIndex = null;
+        try {
+          const currentService = service();
+          if (typeof currentService.createCanonicalEntityWriteIndex === 'function') {
+            const candidate = currentService.createCanonicalEntityWriteIndex(domain);
+            if (candidate && typeof candidate.resolve === 'function') canonicalIndex = candidate;
+          }
+          const allExact = segment.every((item) =>
+            exactWriteDuplicate(item, dedupe)
+            ?? exactWriteDuplicate(item, freshDedupe));
+          if (!allExact && canonicalIndex && typeof canonicalIndex.load === 'function') {
+            await canonicalIndex.load();
+            assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
+          }
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
+          if (canonicalIndex) {
+            for (const item of segment) planSnapshotFailure(item, freshDedupe);
+            return;
+          }
+        }
+        for (const item of segment) {
+          const existingExact = exactWriteDuplicate(item, dedupe)
+            ?? exactWriteDuplicate(item, freshDedupe);
+          if (existingExact) {
+            planExistingDuplicate(item, existingExact);
+            continue;
+          }
+          const pendingSource = findPendingExact(item);
+          if (pendingSource !== null) {
+            planPendingDuplicate(item, pendingSource);
+            continue;
+          }
+          const pendingSources = findPendingCanonicalSources(domain, item);
+          let survivor = null;
+          try {
+            survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex, {
+              deferEntityTypeConflict: true,
+            });
+          } catch (error) {
+            if (isLifecycleError(error)) throw error;
+            setOutcome(item.index, failedFromError(item, error));
+            continue;
+          }
+          assertRequestGeneration(generation, 'write.entity_resolution.create');
+          // P1：pending source 集合与 resolver survivor 合并去重：
+          // >1 个不同 canonical 实体 -> entity_ambiguous；恰好 1 个 -> 校验 entityType 后 duplicate。
+          const candidateCount = pendingSources.size + (survivor ? 1 : 0);
+          if (candidateCount > 1) {
+            setOutcome(item.index, failedOutcomeFor(item, 'entity_ambiguous', false));
+            continue;
+          }
+          if (survivor) {
+            const survivorContent = isObject(survivor.content) ? survivor.content : {};
+            if (survivorContent.entityType !== item.content.entityType) {
+              setOutcome(item.index, failedOutcomeFor(item, 'entity_type_conflict', false));
+              continue;
+            }
+            rememberRequestDedupe(dedupe, item, survivor);
+            planExistingDuplicate(item, survivor);
+            continue;
+          }
+          if (pendingSources.size === 1) {
+            const sourceIndex = [...pendingSources][0];
+            const source = plannedCreates[sourceIndex];
+            const sourceContent = isObject(source?.item?.content) ? source.item.content : {};
+            if (sourceContent.entityType !== item.content.entityType) {
+              setOutcome(item.index, failedOutcomeFor(item, 'entity_type_conflict', false));
+              continue;
+            }
+            planPendingDuplicate(item, sourceIndex);
+            continue;
+          }
+          planCreate(item, canonicalIndex);
+        }
+      };
+
+      const planNonEntitySegment = (segment) => {
+        for (const item of segment) {
+          const existingExact = exactWriteDuplicate(item, dedupe);
+          if (existingExact) {
+            planExistingDuplicate(item, existingExact);
+            continue;
+          }
+          const pendingSource = findPendingExact(item);
+          if (pendingSource !== null) {
+            planPendingDuplicate(item, pendingSource);
+            continue;
+          }
+          planCreate(item, null);
+        }
       };
 
       let index = 0;
       while (index < validated.length) {
         const item = validated[index];
         if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
-          // 只合并连续同 domain entity；交错 domain/非 entity 仍按原 index 处理，且不嵌套锁。
-          const batch = [item];
+          const segment = [item];
           index += 1;
           while (index < validated.length
             && validated[index].kind === 'entity'
             && validated[index].domain === item.domain) {
-            batch.push(validated[index]);
+            segment.push(validated[index]);
             index += 1;
           }
-          const outcomes = await withCanonicalEntityDomainLock(item.domain, generation, () =>
-            processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe));
-          for (const outcome of outcomes) appendOutcome(outcome);
+          await planCanonicalSegment(segment);
           continue;
         }
-        // gate-off 与非 entity 都保持原快速路径：不进 queue，也不做 fresh domain 扫描。
-        appendOutcome(await processWriteItem(appValue, item, generation, dedupe));
-        index += 1;
+        const segment = [];
+        while (index < validated.length) {
+          const next = validated[index];
+          if (canonicalEntityResolutionEnabled && next.kind === 'entity') break;
+          segment.push(next);
+          index += 1;
+        }
+        planNonEntitySegment(segment);
       }
+
+      let storedList = [];
+      let commitFailed = false;
+      if (plannedCreates.length > 0 || extraSupersedes.length > 0) {
+        const records = plannedCreates.map((entry) => entry.record);
+        try {
+          assertRequestGeneration(generation, 'write.batch');
+          const currentService = service();
+          storedList = await currentService.writeRecords(records, {
+            tolerateVectorIndexFailure: true,
+            ...(ctx?.permit ? { permit: ctx.permit } : {}),
+            ...(extraSupersedes.length > 0 ? { extraSupersedes } : {}),
+          });
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          const mapped = mapStorageDomainError(error);
+          if (mapped) throw mapped;
+          const code = error instanceof CapabilityError ? error.code : 'internal';
+          const retryable = error instanceof CapabilityError ? error.retryable : true;
+          for (const entry of plannedCreates) {
+            setOutcome(entry.item.index, failedOutcomeFor(entry.item, code, retryable));
+          }
+          for (const entry of pendingDuplicates) {
+            setOutcome(entry.item.index, failedOutcomeFor(entry.item, code, retryable));
+          }
+          for (const entry of extraEntries) {
+            setOutcome(entry.item.index, failedOutcomeFor(entry.item, code, retryable, { id: entry.node.id }));
+          }
+          storedList = [];
+          commitFailed = true;
+        }
+        if (!commitFailed) {
+          // 只为实际成功返回的规划的 create 结果落地（commit 失败时 storedList 为空走 failed 分支）。
+          for (let createIndex = 0; createIndex < plannedCreates.length; createIndex += 1) {
+            const { item, canonicalIndex } = plannedCreates[createIndex];
+            const stored = storedList[createIndex];
+            if (!stored?.node) {
+              if (!outcomes[item.index]) setOutcome(item.index, failedOutcomeFor(item, 'internal', true));
+              continue;
+            }
+            const node = stored.node;
+            if (stored.status === 'duplicate') {
+              // core 同批 duplicate 仍按 capability 逐项语义返回 duplicate。
+            }
+            if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
+            rememberRequestDedupe(dedupe, item, node);
+            const warnings = [...(item.supersedeWarnings ?? [])];
+            if (!stored.vectorIndexed) {
+              warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
+            }
+            for (const targetId of stored.skippedRelatedTo ?? []) {
+              warnings.push({
+                code: 'related_to_skipped',
+                id: targetId,
+                message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
+              });
+            }
+            const superseded = Array.isArray(stored.superseded) ? stored.superseded : [];
+            for (const id of stored.supersededSkipped ?? []) {
+              warnings.push({
+                code: 'supersedes_skipped',
+                id,
+                message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+              });
+            }
+            setOutcome(item.index, {
+              result: recordWriteResult(stored.status === 'duplicate' ? 'duplicate' : 'created', node, item, item.owner, superseded),
+              warnings,
+            });
+          }
+          for (const entry of pendingDuplicates) {
+            const source = plannedCreates[entry.sourceIndex];
+            const stored = source ? storedList[entry.sourceIndex] : null;
+            if (!stored?.node) {
+              if (!outcomes[entry.item.index]) setOutcome(entry.item.index, failedOutcomeFor(entry.item, 'internal', true));
+              continue;
+            }
+            const sourceOutcome = outcomes[source.item.index];
+            const superseded = entry.mergedSupersedes && Array.isArray(sourceOutcome?.result?.superseded)
+              ? sourceOutcome.result.superseded : [];
+            const warnings = [...(entry.item.supersedeWarnings ?? [])];
+            setOutcome(entry.item.index, {
+              result: recordWriteResult('duplicate', stored.node, entry.item, entry.item.owner, superseded),
+              warnings,
+            });
+          }
+        }
+        if (!commitFailed) {
+          for (const entry of extraEntries) {
+            const replaced = entry.result ?? { superseded: [], skipped: [] };
+            const warnings = [...(entry.item.supersedeWarnings ?? [])];
+            for (const id of replaced.skipped ?? []) {
+              warnings.push({
+                code: 'supersedes_skipped',
+                id,
+                message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+              });
+            }
+            setOutcome(entry.item.index, {
+              result: recordWriteResult('duplicate', entry.node, entry.item, entry.item.owner, replaced.superseded ?? []),
+              warnings,
+            });
+          }
+        }
+      }
+
+      const results = [];
+      const warnings = [];
+      let created = 0;
+      let duplicates = 0;
+      let failed = 0;
+      for (let itemIndex = 0; itemIndex < validated.length; itemIndex += 1) {
+        const outcome = outcomes[itemIndex] ?? {
+          result: {
+            status: 'failed',
+            kind: validated[itemIndex].kind,
+            domain: validated[itemIndex].domain,
+            code: 'internal',
+            retryable: true,
+          },
+          warnings: [],
+        };
+        results.push(outcome.result);
+        warnings.push(...outcome.warnings);
+        if (outcome.result.status === 'created') created += 1;
+        else if (outcome.result.status === 'duplicate') duplicates += 1;
+        else failed += 1;
+      }
+      const writeDomains = new Set(validated.map((item) => normalizeNamespace(item.domain)));
       return {
         data: {
           results,
@@ -3417,6 +4980,7 @@ export function createMemoryCapabilityHandler({
         },
         warnings,
         degraded: false,
+        ...(writeDomains.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...writeDomains][0]) } : {}),
       };
     }
 
@@ -3436,7 +5000,7 @@ export function createMemoryCapabilityHandler({
       return raw;
     }
 
-    async function handleUpdate(payload, actor, generation) {
+    async function handleUpdate(payload, actor, generation, ctx = null) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
         throw new CapabilityError(400, 'invalid_request', 'items 必须是非空数组');
@@ -3470,6 +5034,7 @@ export function createMemoryCapabilityHandler({
             domain: domainOfNamespace(node.namespace),
           });
         }
+        let legacyMarkerBootstrap = false;
         if (hasValue(raw.expectedUpdatedAt)) {
           if (typeof raw.expectedUpdatedAt !== 'number' || !Number.isFinite(raw.expectedUpdatedAt)) {
             throw validationError(index, 'expectedUpdatedAt', 'expectedUpdatedAt 必须是数字');
@@ -3481,6 +5046,15 @@ export function createMemoryCapabilityHandler({
               currentUpdatedAt: node.updatedAt,
             }, true);
           }
+        }
+        if (ctx?.idempotency?.v2 && !isObject(node.metadata?.idempotency)) {
+          if (!hasValue(raw.expectedUpdatedAt)) {
+            throw new CapabilityError(409, 'idempotency_state_unknown', 'v2 更新缺少 graph marker 且未提供 CAS expectedUpdatedAt', {
+              id: raw.id,
+              currentUpdatedAt: node.updatedAt,
+            }, false);
+          }
+          legacyMarkerBootstrap = true;
         }
         const patch = raw.patch;
         const kind = kindOf(node);
@@ -3582,6 +5156,7 @@ export function createMemoryCapabilityHandler({
           contentHash,
           ...(validTo !== undefined ? { validTo } : {}),
           actorId: actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? identity.userId : 'system',
+          ...(legacyMarkerBootstrap ? { legacyMarkerBootstrap: true } : {}),
         });
       }
 
@@ -3589,72 +5164,126 @@ export function createMemoryCapabilityHandler({
       const warnings = [];
       let updated = 0;
       let failed = 0;
-      for (const plan of plans) {
-        try {
-          assertRequestGeneration(generation, 'update');
-          const currentService = service();
-          if (typeof currentService.updateRecord !== 'function') {
-            throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一更新', undefined, true);
-          }
-          const metadata = {
-            ...(plan.metadata ?? (isObject(plan.node.metadata) ? plan.node.metadata : {})),
-            ...(plan.contentHash !== undefined ? { contentHash: plan.contentHash } : {}),
-            updatedBy: { actorType: actor.type, actorId: plan.actorId, at: now() },
-          };
-          const updatedRecord = await currentService.updateRecord({
-            id: plan.id,
-            ...(plan.content !== undefined ? { content: plan.content } : {}),
-            ...(plan.tags !== undefined ? { tags: plan.tags } : {}),
-            metadata,
-            ...(plan.validTo !== undefined ? { validTo: plan.validTo } : {}),
-          }, { tolerateVectorIndexFailure: true });
-          if (!updatedRecord?.node) {
-            throw new CapabilityError(404, 'not_found', '节点不存在', { id: plan.id });
-          }
-          const node = updatedRecord.node;
-          if (!updatedRecord.vectorIndexed) {
-            warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已更新' });
-          }
-          updated += 1;
-          const domain = domainOfNamespace(node.namespace);
+      if (plans.length > 0) {
+        const currentService = service();
+        if (typeof currentService.updateRecords !== 'function') {
+          throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一批量更新', undefined, true);
+        }
+        const prepared = plans.map((plan) => {
+          const domain = domainOfNamespace(plan.node.namespace);
           const owner = deriveOwner(domain, { userId: identity.userId });
-          results.push({
-            id: plan.id,
-            status: 'updated',
+          const marker = ctx?.idempotency ? {
+            v: 2,
+            scopeHash: ctx.idempotency.scopeHash,
+            requestHash: ctx.idempotency.requestHash,
+            kind: 'update',
+            at: now(),
             domain,
             ownerType: owner.ownerType,
             ownerId: owner.ownerId,
-            updatedAt: node.updatedAt,
-            validTo: normalizeValidTo(node.validTo),
+          } : null;
+          const metadata = {
+            ...(plan.node.metadata ?? {}),
+            ...(plan.metadata ?? {}),
+            ...(plan.contentHash !== undefined ? { contentHash: plan.contentHash } : {}),
+            updatedBy: { actorType: actor.type, actorId: plan.actorId, at: now() },
+            ...(marker ? { idempotency: marker } : {}),
+          };
+          return {
+            plan,
+            domain,
+            owner,
+            input: {
+              id: plan.id,
+              ...(plan.content !== undefined ? { content: plan.content } : {}),
+              ...(plan.tags !== undefined ? { tags: plan.tags } : {}),
+              metadata,
+              ...(plan.validTo !== undefined ? { validTo: plan.validTo } : {}),
+            },
+          };
+        });
+        let outcomes;
+        try {
+          assertRequestGeneration(generation, 'update');
+          outcomes = await currentService.updateRecords(prepared.map((entry) => entry.input), {
+            tolerateVectorIndexFailure: true,
+            ...(ctx?.permit ? { permit: ctx.permit } : {}),
           });
         } catch (error) {
           if (isLifecycleError(error)) throw error;
-          failed += 1;
-          results.push({
-            id: plan.id,
-            status: 'failed',
-            code: error instanceof CapabilityError ? error.code : 'internal',
-            retryable: error instanceof CapabilityError ? error.retryable : true,
-          });
+          const mapped = mapStorageDomainError(error);
+          if (mapped) throw mapped;
+          const code = error instanceof CapabilityError ? error.code : 'internal';
+          const retryable = error instanceof CapabilityError ? error.retryable : true;
+          for (const { plan } of prepared) {
+            failed += 1;
+            results.push({ id: plan.id, status: 'failed', code, retryable });
+          }
+          outcomes = null;
+        }
+        if (Array.isArray(outcomes)) {
+          for (let index = 0; index < prepared.length; index += 1) {
+            const { plan, domain, owner, input } = prepared[index];
+            const outcome = outcomes[index];
+            if (outcome?.ok && outcome.node) {
+              const node = outcome.node;
+              if (outcome.vectorIndexed === false) {
+                warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已更新' });
+              }
+              if (plan.legacyMarkerBootstrap) {
+                warnings.push({
+                  code: 'legacy_marker_bootstrap',
+                  id: plan.id,
+                  message: 'markerless 旧节点首次 v2 升级写：已写入 graph marker（一次性 bootstrap）',
+                });
+              }
+              updated += 1;
+              results.push({
+                id: plan.id,
+                status: 'updated',
+                domain,
+                ownerType: owner.ownerType,
+                ownerId: owner.ownerId,
+                updatedAt: node.updatedAt,
+                validTo: normalizeValidTo(node.validTo),
+              });
+              continue;
+            }
+            failed += 1;
+            if (outcome?.notFound) {
+              results.push({ id: plan.id, status: 'failed', code: 'not_found', retryable: false });
+              continue;
+            }
+            const error = outcome?.error;
+            results.push({
+              id: plan.id,
+              status: 'failed',
+              code: error instanceof CapabilityError ? error.code : 'internal',
+              retryable: error instanceof CapabilityError ? error.retryable : true,
+            });
+            void input;
+          }
         }
       }
+      const updateNamespaces = new Set(plans.map((plan) => normalizeNamespace(plan.node.namespace)));
       return {
         data: { results, updated, failed, partial: failed > 0, replayed: false },
         warnings,
         degraded: false,
+        ...(updateNamespaces.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...updateNamespaces][0]) } : {}),
       };
     }
 
     // ---------- /delete /archive ----------
 
-    function parseIdList(payload) {
+    function parseIdList(payload, { max = MAX_BATCH_ITEMS } = {}) {
       const ids = payload.ids;
       if (!Array.isArray(ids) || ids.length === 0) {
         throw new CapabilityError(400, 'invalid_request', 'ids 必须是非空数组');
       }
-      if (ids.length > MAX_BATCH_ITEMS) {
-        throw new CapabilityError(413, 'payload_too_large', `ids 最多 ${MAX_BATCH_ITEMS} 个`, {
-          maxBatchItems: MAX_BATCH_ITEMS,
+      if (ids.length > max) {
+        throw new CapabilityError(413, 'payload_too_large', `ids 最多 ${max} 个`, {
+          maxBatchItems: max,
         });
       }
       for (const id of ids) {
@@ -3693,41 +5322,233 @@ export function createMemoryCapabilityHandler({
       return { appValue, nodes, allowed, notFound, forbidden, internal };
     }
 
-    async function handleDelete(payload, actor, generation) {
+    async function handleDelete(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync 字段');
       }
       assertRequestGeneration(generation, 'delete');
-      const ids = parseIdList(payload);
+      const ids = parseIdList(payload, { max: 512 });
+      if (ids.length > 128) {
+        throw new CapabilityError(413, 'internal_op_targets_exceeded', 'delete targets 最多 128 个', {
+          targetCount: ids.length,
+          max: 128,
+        }, false);
+      }
       const classified = await classifyGovernanceTargets(ids, actor);
       assertRequestGeneration(generation, 'delete.commit');
-      const deleted = [];
-      let detailsDeleted = [];
-      if (classified.allowed.length > 0) {
-        const result = await service().delete(classified.allowed);
-        deleted.push(...(result?.deleted ?? []));
-        detailsDeleted = Array.isArray(result?.detailsDeleted) ? result.detailsDeleted : [];
-        classified.notFound.push(...(result?.notFound ?? []));
-        classified.internal.push(...(result?.internal ?? []));
+      const appValue = app();
+      const storage = appValue?.storage;
+      if (!storage || typeof storage.commitInternalObject !== 'function') {
+        throw new CapabilityError(503, 'capability_unavailable', '存储不支持条件提交', undefined, true);
       }
+      const requestedDomain = typeof payload.domain === 'string' && payload.domain.trim().length > 0
+        ? normalizeNamespace(payload.domain) : 'default';
+      const targetById = new Map();
+      for (const id of ids) {
+        const node = classified.nodes.get(id);
+        targetById.set(id, node?.namespace ? normalizeNamespace(node.namespace) : requestedDomain);
+      }
+      const sortedTargets = ids
+        .map((id) => ({ id, namespace: targetById.get(id) }))
+        .sort((a, b) => (a.id !== b.id ? (a.id < b.id ? -1 : 1) : (a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : 0)));
+      const namespaces = [...new Set(sortedTargets.map((target) => target.namespace))].sort();
+      const primaryNamespace = namespaces[0] ?? requestedDomain;
+      const idem = ctx?.idempotency ?? null;
+      const keyToken = idem?.tokenId ?? 'none';
+      const keyValue = idem?.key ?? '';
+      const targetDigest = computeDeleteTargetDigest(sortedTargets);
+      // 无 Idempotency-Key 的 legacy delete：按 targetDigest 派生 keyHash，避免不同请求共享 scopeHash 冲突，
+      // 同时同一请求重复调用仍可按 op record 零新写。
+      const keyHash = idem === null
+        ? sha256Hex(canonicalJson({
+          tokenId: keyToken,
+          route: 'delete',
+          keyless: true,
+          namespace: primaryNamespace,
+          targetDigest,
+        }))
+        : sha256Hex(canonicalJson({ tokenId: keyToken, route: 'delete', key: keyValue }));
+      const scopeHash = computeDeleteScopeHash(primaryNamespace, keyHash);
+      const requestHash = computeDeleteRequestHash(primaryNamespace, keyHash, sortedTargets);
+      const at = now();
+      const deletedIds = [...classified.allowed];
+      const deletedSet = new Set(deletedIds);
+      const newlyDeletedIds = classified.allowed.filter((id) => {
+        const node = classified.nodes.get(id);
+        return Boolean(node) && !node.deletedAt;
+      });
+      const newlyDeletedSet = new Set(newlyDeletedIds);
+      const targetIdSet = new Set(sortedTargets.map((target) => target.id));
+      const notFoundIdsForOp = sortedTargets.map((target) => target.id).filter((id) => !deletedSet.has(id));
+      const deleteData = {
+        v: 1,
+        opId: `op_${randomUUID()}`,
+        op: 'delete',
+        scopeHash,
+        requestHash,
+        at,
+        namespace: primaryNamespace,
+        keyHash,
+        targets: sortedTargets,
+        targetCount: sortedTargets.length,
+        targetDigest,
+        result: {
+          deletedIds,
+          count: deletedIds.length,
+          notFoundIds: notFoundIdsForOp,
+          partial: false,
+        },
+      };
+      const eventSpecs = [{
+        type: 'internal_object_op',
+        data: deleteData,
+        namespace: primaryNamespace,
+      }];
+      const tombstones = [];
+      const deletedBy = actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? 'user' : 'system';
+      for (const id of newlyDeletedIds) {
+        const node = classified.nodes.get(id);
+        if (!node) continue;
+        const namespace = normalizeNamespace(node.namespace);
+        eventSpecs.push({
+          type: 'node_deleted',
+          data: { nodeId: id, deletionTime: at },
+          namespace,
+        });
+        tombstones.push({
+          ...node,
+          deletedAt: at,
+          deletedBy,
+          validTo: at,
+          updatedAt: at,
+          metadata: {
+            ...(isObject(node.metadata) ? node.metadata : {}),
+          },
+        });
+      }
+      // 记录删除级联墓碑其链接详情（仅本次真正新墓碑的记录；无其他 live 记录引用）。
+      // 单请求单 commit：全部 eventSpecs+tombstones+opRecord 同一 commitInternalObject；
+      // 超过 500 ops/1MiB 整体 413 DURABLE_BATCH_TOO_LARGE 零写，由调用方先分批删详情再删记录。
+      const detailsDeleted = [];
+      if (newlyDeletedSet.size > 0 && typeof storage.listNodes === 'function') {
+        let allNodes = [];
+        try {
+          allNodes = await storage.listNodes();
+        } catch {
+          allNodes = [];
+        }
+        const nodeById = new Map(allNodes.map((node) => [node?.id, node]).filter(([id]) => typeof id === 'string'));
+        for (const detail of allNodes) {
+          if (!detail || detail.type !== 'detail_record' || detail.deletedAt) continue;
+          const meta = isObject(detail.metadata) ? detail.metadata : {};
+          const internalObject = isObject(meta.internalObject) ? meta.internalObject : null;
+          if (meta.internal !== true || !internalObject || internalObject.kind !== 'detail_record') continue;
+          const content = isObject(detail.content) ? detail.content : {};
+          const refs = Array.isArray(content.recordIds)
+            ? content.recordIds.filter((id) => typeof id === 'string') : [];
+          if (!refs.some((id) => newlyDeletedSet.has(id))) continue;
+          let hasLiveOther = false;
+          for (const otherId of refs) {
+            if (newlyDeletedSet.has(otherId)) continue;
+            const other = nodeById.get(otherId) ?? await appValue.graph.getNode(otherId);
+            if (!other || other.deletedAt) continue;
+            const otherMeta = isObject(other.metadata) ? other.metadata : {};
+            const otherInternalObject = isObject(otherMeta.internalObject) ? otherMeta.internalObject : null;
+            const otherInternalKind = otherInternalObject && typeof otherInternalObject.kind === 'string'
+              ? otherInternalObject.kind : null;
+            const otherIsInternal = otherMeta.internal === true || typeof other.namespace === 'string' && (other.namespace === '__internal__' || other.namespace.startsWith('__'));
+            if (!otherIsInternal || otherInternalKind === 'context_checkpoint' || otherInternalKind === 'detail_record') {
+              hasLiveOther = true;
+              break;
+            }
+          }
+          if (hasLiveOther) continue;
+          const detailNs = normalizeNamespace(detail.namespace);
+          const updatedMetadata = { ...meta, deletedReason: 'record_deleted' };
+          eventSpecs.push({
+            type: 'node_updated',
+            data: { nodeId: detail.id, newVersion: { ...detail, metadata: updatedMetadata } },
+            namespace: detailNs,
+          });
+          eventSpecs.push({
+            type: 'node_deleted',
+            data: { nodeId: detail.id, deletionTime: at },
+            namespace: detailNs,
+          });
+          tombstones.push({
+            ...detail,
+            deletedAt: at,
+            deletedBy,
+            validTo: at,
+            updatedAt: at,
+            metadata: updatedMetadata,
+          });
+          // P2：op result 集合不变量要求 detailsDeleted 与 targets 不相交；若调用方把详情 ID
+          // 也放进 targets（会归类为 internal/forbidden），级联墓碑仍执行但不重复报告为 detailsDeleted。
+          if (!targetIdSet.has(detail.id)) detailsDeleted.push(detail.id);
+        }
+      }
+      // 重放元数据随 op record 持久化：forbidden/internal 分类与级联 detailsDeleted（仅 IDs）。
+      deleteData.result.forbiddenIds = [...classified.forbidden];
+      deleteData.result.internalIds = [...classified.internal];
+      if (detailsDeleted.length > 0) deleteData.result.detailsDeleted = [...detailsDeleted];
+      let commitResult;
+      try {
+        commitResult = await storage.commitInternalObject({
+          eventSpecs,
+          puts: [],
+          tombstones,
+          opRecord: { scopeHash, requestHash },
+          expect: { marker: null },
+        }, ctx?.permit);
+      } catch (error) {
+        throw mapStorageDomainError(error);
+      }
+      if (commitResult.status === 'conflict') {
+        throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
+          key: keyValue,
+          route: 'delete',
+        });
+      }
+      if (commitResult.status === 'not_found') {
+        throw new CapabilityError(409, 'idempotency_state_unknown', 'delete 幂等状态未知', undefined, false);
+      }
+      const opResult = commitResult.result && typeof commitResult.result === 'object'
+        ? commitResult.result : null;
+      const finalDeleted = Array.isArray(opResult?.deletedIds) ? opResult.deletedIds : deletedIds;
+      const finalForbidden = commitResult.status === 'duplicate' && Array.isArray(opResult?.forbiddenIds)
+        ? opResult.forbiddenIds.filter((id) => typeof id === 'string')
+        : classified.forbidden;
+      const finalInternal = commitResult.status === 'duplicate' && Array.isArray(opResult?.internalIds)
+        ? opResult.internalIds.filter((id) => typeof id === 'string')
+        : classified.internal;
+      const storedDetailsDeleted = Array.isArray(opResult?.detailsDeleted)
+        ? opResult.detailsDeleted.filter((id) => typeof id === 'string') : [];
+      const finalDetailsDeleted = detailsDeleted.length > 0 ? detailsDeleted : storedDetailsDeleted;
+      const excludedFromNotFound = new Set([...finalForbidden, ...finalInternal]);
+      const finalNotFound = commitResult.status === 'duplicate' && Array.isArray(opResult?.notFoundIds)
+        ? opResult.notFoundIds.filter((id) => !excludedFromNotFound.has(id))
+        : classified.notFound;
       return {
         data: {
-          deleted,
-          ...(detailsDeleted.length > 0 ? { detailsDeleted } : {}),
-          notFound: classified.notFound,
-          forbidden: classified.forbidden,
-          internal: classified.internal,
-          partial: classified.notFound.length > 0
-            || classified.forbidden.length > 0
-            || classified.internal.length > 0,
-          replayed: false,
+          deleted: finalDeleted,
+          ...(commitResult.opId ? { opId: commitResult.opId } : {}),
+          ...(finalDetailsDeleted.length > 0 ? { detailsDeleted: finalDetailsDeleted } : {}),
+          notFound: finalNotFound,
+          forbidden: finalForbidden,
+          internal: finalInternal,
+          partial: finalNotFound.length > 0
+            || finalForbidden.length > 0
+            || finalInternal.length > 0,
+          replayed: commitResult.status === 'duplicate',
         },
         warnings: [],
         degraded: false,
+        ...(namespaces.length === 1 ? { receiptNamespaceHash: namespaceHashOf(primaryNamespace) } : {}),
       };
     }
 
-    async function handleArchive(payload, actor, generation) {
+    async function handleArchive(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync 字段');
       }
@@ -3749,13 +5570,30 @@ export function createMemoryCapabilityHandler({
       let archivedIds = [];
       let unarchivedIds = [];
       if (allowed.length > 0) {
-        const result = await service().archive(allowed, archived);
+        const markerSnapshot = {
+          notFoundIds: [...classified.notFound],
+          forbiddenIds: [...classified.forbidden],
+          internalIds: [...classified.internal],
+          skippedIds: [...skipped],
+        };
+        const result = await service().archive(allowed, archived, {
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: archived ? 'archive' : 'unarchive', at: now(),
+            ...markerSnapshot,
+          } } : {}),
+        });
         archivedIds = result?.archived ?? [];
         unarchivedIds = result?.unarchived ?? [];
         classified.notFound.push(...(result?.notFound ?? []));
         skipped.push(...(result?.skipped ?? []));
         classified.internal.push(...(result?.internal ?? []));
       }
+      const targetNamespaces = new Set(classified.allowed.map((id) => {
+        const node = classified.nodes.get(id);
+        return normalizeNamespace(node?.namespace);
+      }));
       return {
         data: {
           archived: archivedIds,
@@ -3771,12 +5609,13 @@ export function createMemoryCapabilityHandler({
         },
         warnings: [],
         degraded: false,
+        ...(targetNamespaces.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...targetNamespaces][0]) } : {}),
       };
     }
 
     // ---------- /retire ----------
 
-    async function handleRetire(payload, actor, generation) {
+    async function handleRetire(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync 字段');
       }
@@ -3798,14 +5637,27 @@ export function createMemoryCapabilityHandler({
           : actor.type === 'user'
             ? identity.userId
             : 'system';
+        const markerSnapshot = {
+          requestedIds: [...ids],
+          notFoundIds: [...classified.notFound],
+          forbiddenIds: [...classified.forbidden],
+          internalIds: [...classified.internal],
+        };
         const result = await currentService.retireRecords(classified.allowed, {
           now: now(),
           ...(reason !== undefined && reason.length > 0 ? { reason } : {}),
           actor: actorId,
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: 'retire', at: now(),
+            ...markerSnapshot,
+          } } : {}),
         });
         retired = Array.isArray(result?.retired) ? result.retired : [];
         skipped = Array.isArray(result?.skipped) ? result.skipped : [];
       }
+      const retireNamespaces = new Set(classified.allowed.map((id) => normalizeNamespace(classified.nodes.get(id)?.namespace)));
       return {
         data: {
           retired,
@@ -3819,6 +5671,7 @@ export function createMemoryCapabilityHandler({
         },
         warnings: [],
         degraded: false,
+        ...(retireNamespaces.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...retireNamespaces][0]) } : {}),
       };
     }
 
@@ -3852,7 +5705,7 @@ export function createMemoryCapabilityHandler({
         && internalObjectMetadata(node).identityKey === identityKey) ?? null;
     }
 
-    async function handleCompactObject(payload, actor) {      const op = payload.op;
+    async function handleCompactObject(payload, actor, ctx = null) {      const op = payload.op;
       if (!['upsert', 'get', 'list', 'delete'].includes(op)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'compact op 必须是 upsert/get/list/delete');
       }
@@ -3984,8 +5837,8 @@ export function createMemoryCapabilityHandler({
           ...(tokenCount !== undefined ? { tokenCount } : {}),
           ...(model !== undefined ? { model } : {}),
         };
-        const created = await appValue.graph.createNode('compact', content, undefined, { namespace: domain });
-        const node = await appValue.graph.updateNode(created.id, {
+        const node = await appValue.graph.createNode('compact', content, undefined, {
+          namespace: domain,
           metadata: {
             internal: true,
             internalObject: {
@@ -3997,8 +5850,15 @@ export function createMemoryCapabilityHandler({
               sourceHashes: effectiveSourceHashes,
             },
             provenance,
+            ...(ctx?.idempotency ? { idempotency: {
+              v: 2,
+              scopeHash: ctx.idempotency.scopeHash,
+              requestHash: ctx.idempotency.requestHash,
+              kind: 'internal_object',
+              at: now(),
+            } } : {}),
           },
-        });
+        }, ctx?.permit);
         if (!node) throw new CapabilityError(503, 'capability_unavailable', 'compact 写入后读取失败', undefined, true);
         return {
           data: {
@@ -4073,7 +5933,7 @@ export function createMemoryCapabilityHandler({
       if (!node || node.deletedAt || !isInternalNode(node) || internalObjectKind(node) !== 'compact') {
         throw new CapabilityError(404, 'not_found', 'compact 不存在', { id: payload.id });
       }
-      await appValue.graph.deleteNode(payload.id);
+      await appValue.graph.deleteNode(payload.id, ctx?.permit);
       return {
         data: { deleted: true, id: payload.id, replayed: false },
         warnings: [],
@@ -4081,7 +5941,7 @@ export function createMemoryCapabilityHandler({
       };
     }
 
-    async function handleSelfRecordObject(payload, actor) {
+    async function handleSelfRecordObject(payload, actor, ctx = null) {
       const op = payload.op;
       if (!['upsert', 'get'].includes(op)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'self_record op 必须是 upsert/get');
@@ -4139,18 +5999,25 @@ export function createMemoryCapabilityHandler({
         now: now(),
       });
       const revision = currentRevision + 1;
-      const created = await appValue.graph.createNode('self_record', {
+      const node = await appValue.graph.createNode('self_record', {
         agentId,
         revision,
         record,
-      }, undefined, { namespace: domain });
-      const node = await appValue.graph.updateNode(created.id, {
+      }, undefined, {
+        namespace: domain,
         metadata: {
           internal: true,
           internalObject: { schema: 1, kind: 'self_record', agentId, revision },
           provenance,
+          ...(ctx?.idempotency ? { idempotency: {
+            v: 2,
+            scopeHash: ctx.idempotency.scopeHash,
+            requestHash: ctx.idempotency.requestHash,
+            kind: 'internal_object',
+            at: now(),
+          } } : {}),
         },
-      });
+      }, ctx?.permit);
       if (!node) throw new CapabilityError(503, 'capability_unavailable', 'SelfRecord 写入后读取失败', undefined, true);
       return {
         data: { object: selfRecordView(node, { userId: identity.userId }), conflict: null, replayed: false },
@@ -4235,7 +6102,7 @@ export function createMemoryCapabilityHandler({
       return referenceDomain;
     }
 
-    async function handleCheckpointObject(payload, actor) {
+    async function handleCheckpointObject(payload, actor, ctx = null) {
       const op = payload.op;
       if (!['upsert', 'get', 'list', 'delete'].includes(op)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'context_checkpoint op 必须是 upsert/get/list/delete');
@@ -4365,7 +6232,7 @@ export function createMemoryCapabilityHandler({
             ? await allCheckpoints(appValue, revisionAgentId, revisionThreadId)
             : [node];
           for (const revision of revisions) {
-            await appValue.graph.deleteNode(revision.id);
+            await appValue.graph.deleteNode(revision.id, ctx?.permit);
           }
           return {
             data: { deleted: true, id: payload.id, count: revisions.length, replayed: false },
@@ -4378,7 +6245,7 @@ export function createMemoryCapabilityHandler({
         const nodes = (await allCheckpoints(appValue, agentId, threadId))
           .filter((node) => (readDomain ? domainOfNamespace(node.namespace) === readDomain : true));
         for (const node of nodes) {
-          await appValue.graph.deleteNode(node.id);
+          await appValue.graph.deleteNode(node.id, ctx?.permit);
         }
         return {
           data: { deleted: nodes.length > 0, count: nodes.length, replayed: false },
@@ -4546,8 +6413,8 @@ export function createMemoryCapabilityHandler({
         updatedBy,
         expiresAt,
       };
-      const created = await appValue.graph.createNode('context_checkpoint', content, undefined, { namespace: domain });
-      const node = await appValue.graph.updateNode(created.id, {
+      const node = await appValue.graph.createNode('context_checkpoint', content, undefined, {
+        namespace: domain,
         metadata: {
           internal: true,
           internalObject: {
@@ -4563,8 +6430,15 @@ export function createMemoryCapabilityHandler({
             cloudId: identity.cloudId ?? null,
           },
           provenance,
+          ...(ctx?.idempotency ? { idempotency: {
+            v: 2,
+            scopeHash: ctx.idempotency.scopeHash,
+            requestHash: ctx.idempotency.requestHash,
+            kind: 'internal_object',
+            at: now(),
+          } } : {}),
         },
-      });
+      }, ctx?.permit);
       if (!node) {
         throw new CapabilityError(503, 'capability_unavailable', 'checkpoint 写入后读取失败', undefined, true);
       }
@@ -4579,7 +6453,7 @@ export function createMemoryCapabilityHandler({
 
 
     // [/internal-object-write]
-    async function handleInternalObject(payload, actor, generation) {
+    async function handleInternalObject(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined || payload['self.sync'] !== undefined || payload['checkpoint.sync'] !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync/self.sync/checkpoint.sync 字段');
       }
@@ -4588,9 +6462,9 @@ export function createMemoryCapabilityHandler({
       if (!INTERNAL_OBJECT_KINDS.includes(kind)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'kind 必须是 compact | self_record | context_checkpoint');
       }
-      if (kind === 'compact') return handleCompactObject(payload, actor);
-      if (kind === 'self_record') return handleSelfRecordObject(payload, actor);
-      return handleCheckpointObject(payload, actor);
+      if (kind === 'compact') return handleCompactObject(payload, actor, ctx);
+      if (kind === 'self_record') return handleSelfRecordObject(payload, actor, ctx);
+      return handleCheckpointObject(payload, actor, ctx);
     }
 
     // ---------- /detail ----------
@@ -4617,6 +6491,8 @@ export function createMemoryCapabilityHandler({
 
     function detailCoreError(error, index) {
       if (error instanceof CapabilityError) return error;
+      const mapped = mapStorageDomainError(error);
+      if (mapped) return mapped;
       if (error?.code === 'DETAIL_QUOTA_EXCEEDED') {
         return new CapabilityError(413, 'detail_quota_exceeded', '详情配额超限且无法淘汰', {
           ...(Number.isInteger(index) ? { index } : {}),
@@ -4877,7 +6753,7 @@ export function createMemoryCapabilityHandler({
       };
     }
 
-    async function handleDetailWrite(payload, actor, generation) {
+    async function handleDetailWrite(payload, actor, generation, ctx = null) {
       assertRequestGeneration(generation, 'detail.write');
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
@@ -4901,6 +6777,11 @@ export function createMemoryCapabilityHandler({
         result = await currentService.writeDetails(validated, {
           userId: identitySnapshot().userId,
           detailLimits: detailLimitsForConfig(),
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: 'detail', at: now(),
+          } } : {}),
         });
       } catch (error) {
         throw detailCoreError(error);
@@ -4920,6 +6801,7 @@ export function createMemoryCapabilityHandler({
           message: '详情配额淘汰了最旧 tool_output/conversation；记录保留',
         });
       }
+      const detailDomains = new Set(validated.map((item) => normalizeNamespace(item.domain)));
       return {
         data: {
           results: result.results,
@@ -4932,6 +6814,7 @@ export function createMemoryCapabilityHandler({
         },
         warnings,
         degraded: false,
+        ...(detailDomains.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...detailDomains][0]) } : {}),
       };
     }
 
@@ -5054,7 +6937,7 @@ export function createMemoryCapabilityHandler({
       return { data: result, warnings: resolved.warnings, degraded: false };
     }
 
-    async function handleDetailDelete(payload, actor, generation) {
+    async function handleDetailDelete(payload, actor, generation, ctx = null) {
       assertRequestGeneration(generation, 'detail.delete');
       const ids = parseIdList(payload);
       const reason = payload.reason === undefined ? 'user_requested' : payload.reason;
@@ -5069,6 +6952,11 @@ export function createMemoryCapabilityHandler({
           actorType: actor.type,
           ...(actor.type === 'agent' ? { agentId: actor.agentId } : {}),
           userId: identitySnapshot().userId,
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: 'detail', at: now(),
+          } } : {}),
         });
       } catch (error) {
         throw detailCoreError(error);
@@ -5108,7 +6996,7 @@ export function createMemoryCapabilityHandler({
       return defaults.includes(domain);
     }
 
-    async function handleDetail(payload, actor, generation) {
+    async function handleDetail(payload, actor, generation, ctx = null) {
       const op = payload.op;
       if (!['write', 'get', 'list', 'delete'].includes(op)) {
         throw new CapabilityError(400, 'invalid_request', 'detail op 必须是 write/get/list/delete');
@@ -5116,10 +7004,10 @@ export function createMemoryCapabilityHandler({
       if (payload.sync !== undefined || payload['self.sync'] !== undefined || payload['checkpoint.sync'] !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync/self.sync/checkpoint.sync 字段');
       }
-      if (op === 'write') return handleDetailWrite(payload, actor, generation);
+      if (op === 'write') return handleDetailWrite(payload, actor, generation, ctx);
       if (op === 'get') return handleDetailGet(payload, actor);
       if (op === 'list') return handleDetailList(payload, actor);
-      return handleDetailDelete(payload, actor, generation);
+      return handleDetailDelete(payload, actor, generation, ctx);
     }
 
     // ---------- /sync ----------
@@ -5272,7 +7160,7 @@ export function createMemoryCapabilityHandler({
         if (!isPost) throw new CapabilityError(405, 'method_not_allowed', 'sync 仅接受 GET/POST');
         const payload = requireObjectBody();
         assertRequestGeneration(requestGeneration, 'sync');
-        const result = await withIdempotency('sync', payload, record.tokenId, () => handleSyncPost(payload));
+        const result = await withIdempotency('sync', payload, record.tokenId, (ctx) => handleSyncPost(payload, ctx));
         return sendOk(result.data, result.warnings, 200, result.degraded);
       }
 
@@ -5281,7 +7169,7 @@ export function createMemoryCapabilityHandler({
         const payload = requireObjectBody();
         const actor = parseActor(payload.actor);
         const op = payload.op;
-        const execute = () => handleDetail(payload, actor, requestGeneration);
+        const execute = (ctx) => handleDetail(payload, actor, requestGeneration, ctx);
         if (op === 'write' || op === 'delete') assertRequestGeneration(requestGeneration, `detail.${String(op)}`);
         const result = (op === 'write' || op === 'delete')
           ? await withIdempotency(`detail:${op}`, payload, record.tokenId, execute)
@@ -5294,12 +7182,12 @@ export function createMemoryCapabilityHandler({
         const payload = requireObjectBody();
         const actor = parseActor(payload.actor);
         let execute;
-        if (route === 'write') execute = () => handleWrite(payload, actor, requestGeneration);
-        else if (route === 'update') execute = () => handleUpdate(payload, actor, requestGeneration);
-        else if (route === 'retire') execute = () => handleRetire(payload, actor, requestGeneration);
-        else if (route === 'delete') execute = () => handleDelete(payload, actor, requestGeneration);
-        else if (route === 'archive') execute = () => handleArchive(payload, actor, requestGeneration);
-        else if (route === 'internal-object') execute = () => handleInternalObject(payload, actor, requestGeneration);
+        if (route === 'write') execute = (ctx) => handleWrite(payload, actor, requestGeneration, ctx);
+        else if (route === 'update') execute = (ctx) => handleUpdate(payload, actor, requestGeneration, ctx);
+        else if (route === 'retire') execute = (ctx) => handleRetire(payload, actor, requestGeneration, ctx);
+        else if (route === 'delete') execute = (ctx) => handleDelete(payload, actor, requestGeneration, ctx);
+        else if (route === 'archive') execute = (ctx) => handleArchive(payload, actor, requestGeneration, ctx);
+        else if (route === 'internal-object') execute = (ctx) => handleInternalObject(payload, actor, requestGeneration, ctx);
         else throw new CapabilityError(404, 'not_found', '未知能力端点', { path: relative });
         assertRequestGeneration(requestGeneration, route);
         const result = await withIdempotency(route, payload, record.tokenId, execute);
@@ -5330,14 +7218,7 @@ export function createMemoryCapabilityHandler({
           counts: includeCounts ? stats.counts : null,
           detailQuota: detailLimitsForConfig(),
           detailRetentionDays: { ...DETAIL_RETENTION_DAYS, pinned: 0 },
-          idempotency: {
-            running: idempotencyMaintenanceStatus.running,
-            intervalMs: idempotencyMaintenanceStatus.intervalMs,
-            lastAttemptAt: idempotencyMaintenanceStatus.lastAttemptAt,
-            lastSuccessAt: idempotencyMaintenanceStatus.lastSuccessAt,
-            lastError: idempotencyMaintenanceStatus.lastError,
-            lastResult: idempotencyMaintenanceStatus.lastResult,
-          },
+          idempotency: await idempotencyStatusData(),
           domains: includeCounts
             ? stats.domains.map((entry) => ({
               domain: entry.domain,
@@ -5361,6 +7242,7 @@ export function createMemoryCapabilityHandler({
             maxDetailListLimit: CAPABILITY_LIMITS.maxDetailListLimit,
           },
           actor: { type: actor.type, ...(actor.agentId ? { agentId: actor.agentId } : {}) },
+          storage: await storageMetaStatusData(),
         };
         return sendOk(data);
       }
@@ -5868,6 +7750,10 @@ export function createMemoryCapabilityHandler({
     } catch (error) {
       if (error instanceof CapabilityError) {
         return sendError(error.status, error.code, error.message, error.details, error.retryable);
+      }
+      const mappedStorageError = mapStorageDomainError(error);
+      if (mappedStorageError) {
+        return sendError(mappedStorageError.status, mappedStorageError.code, mappedStorageError.message, mappedStorageError.details, mappedStorageError.retryable);
       }
       // 不把内部错误细节（含路径/内容）回给调用方；不记录 token。
       return sendError(500, 'internal', '能力接口内部错误', undefined, true);

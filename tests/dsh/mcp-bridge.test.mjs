@@ -7,7 +7,8 @@ import { createServer } from 'node:http';
 import { Context } from '@deepseek-ai/cordis';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { mountMcp } from '../../packages/dsh-plugin/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 let httpServer;
 let mcpHandler;
 let baseUrl;

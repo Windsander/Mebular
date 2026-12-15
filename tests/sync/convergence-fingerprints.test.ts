@@ -18,7 +18,8 @@ import { compareStateFingerprints, hashPolicyState, type SyncFingerprintEvent } 
 import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PolicyState } from '../../src/sync/grantPolicy.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const H = (c: string) => c.repeat(64);
 
 describe('stateFingerprints · 协议形状（C3 A 类可选字段）', () => {
@@ -191,6 +192,7 @@ describe('stateFingerprints · 会话交换', () => {
     const report = async (): Promise<SyncStateFingerprints> => ({ graphs: { default: H('a') }, policy: H('p') });
     const a = await createDevice('device-A', { fingerprints: { report } });
     const b = await createDevice('device-B', { fingerprints: { report } });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' });
 
     const eventsA: SyncFingerprintEvent[] = [];
@@ -232,6 +234,7 @@ describe('stateFingerprints · 会话交换', () => {
   it('未知事件类型：入日志不物化，计数 unknownEventTypes=1', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await a.eventLog.append({ type: 'future_thing', data: { x: 1 }, namespace: 'default' });
     const [, resB] = await runSync(a, b);
     expect(resB.unknownEventTypes).toBe(1);
@@ -240,6 +243,7 @@ describe('stateFingerprints · 会话交换', () => {
   it('水位向下修正计数：对端自报低于本机记录 → watermarkDownCorrections≥1', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' });
     // 先正常同步一轮，建立水位
     await runSync(a, b);

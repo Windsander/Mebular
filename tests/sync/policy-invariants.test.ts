@@ -9,7 +9,8 @@
 
 import { describe, it, expect } from '@jest/globals';
 import { derivePolicyState, hashPolicyState } from '../../src/sync/index.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 type Entries = Parameters<typeof derivePolicyState>[0];
 type Entry = Entries[number];
 

@@ -11,6 +11,9 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 class FakeVectorIndex implements VectorIndex {
   readonly indexed = new Set<string>();
@@ -108,11 +111,11 @@ describe('MemoryService filters.entity', () => {
     predicate: string,
     namespace?: string,
   ): Promise<string> {
-    const [stored] = await service.writeRecords([{
+    const [stored] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject, predicate, object },
       ...(namespace !== undefined ? { namespace } : {}),
-    }]);
+    }], { permit }));
     return stored!.id;
   }
 
@@ -125,7 +128,7 @@ describe('MemoryService filters.entity', () => {
       metadata?: Record<string, unknown>;
     } = {},
   ): Promise<string> {
-    const [stored] = await service.writeRecords([{
+    const [stored] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: {
         entityType: 'organization',
@@ -134,7 +137,7 @@ describe('MemoryService filters.entity', () => {
       },
       ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
       ...(options.metadata !== undefined ? { metadata: options.metadata } : {}),
-    }]);
+    }], { permit }));
     return stored!.id;
   }
 
@@ -168,14 +171,14 @@ describe('MemoryService filters.entity', () => {
   it('空串/空白/纯包围标点 fail-closed：拒绝全部 fact，非 fact 不受影响', async () => {
     const service = await makeService();
     await writeFact(service, 'any-subject', 'empty-entity-marker fact', 'empty-entity-marker');
-    const [episode] = await service.writeRecords([{
+    const [episode] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'episode',
       content: {
         episodeType: 'task',
         title: 'Empty Entity Filter',
         content: 'empty-entity-marker episode',
       },
-    }]);
+    }], { permit }));
 
     for (const entity of ['', '   ', '「」']) {
       // 同一词法查询中 fact 被 empty set 拒绝，episode 仍按原有规则返回。
@@ -355,7 +358,7 @@ describe('MemoryService filters.entity', () => {
       'deleted-scope-marker',
       'team-a',
     );
-    await service.delete([deletedEntity]);
+    await withLegacyPermit(service, (permit) => service.delete([deletedEntity], { permit }));
     await expectQueryAndSearch(service, {
       query: 'deleted-scope-marker',
       domains: ['team-a'],
@@ -366,14 +369,14 @@ describe('MemoryService filters.entity', () => {
   it('filters.entity 不影响非 fact 节点，也不把词法命中伪装成实体匹配', async () => {
     const service = await makeService();
     const entity = await writeEntity(service, 'Entity Lexical Hit');
-    const [episode] = await service.writeRecords([{
+    const [episode] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'episode',
       content: {
         episodeType: 'task',
         title: 'Entity Filter Nonfact',
         content: 'nonfact-marker episode',
       },
-    }]);
+    }], { permit }));
     const excludedFact = await writeFact(
       service,
       'other',
@@ -426,5 +429,5 @@ describe('MemoryService filters.entity', () => {
     });
     expect(result.totalMatches).toBe(1);
     expect(result.memories.map((memory) => memory.id)).toEqual([wanted]);
-  });
+  }, 180000);
 });

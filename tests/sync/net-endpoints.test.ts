@@ -9,7 +9,8 @@ import {
   orderedNetEndpointAddresses,
   parseNetEndpointsPayload,
 } from '../../src/sync/netEndpoints.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const LAN = '/ip4/192.168.9.20/tcp/4001/p2p/peerX';
 const PUBLIC = '/ip4/198.51.100.20/tcp/4001/p2p/peerX';
 const RELAY = '/ip4/203.0.113.20/tcp/4001/p2p/relayY/p2p-circuit/p2p/peerX';

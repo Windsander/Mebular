@@ -195,8 +195,8 @@ async function checkMemoryCapabilityWritePath(errors) {
   if (!text.includes('currentService.writeRecords(')) {
     errors.push('packages/mcp/src/memory-capability.mjs 的 /write 必须委托 MemoryService.writeRecords');
   }
-  if (!text.includes('currentService.updateRecord(')) {
-    errors.push('packages/mcp/src/memory-capability.mjs 的 /update 必须委托 MemoryService.updateRecord');
+  if (!text.includes('currentService.updateRecord(') && !text.includes('currentService.updateRecords(')) {
+    errors.push('packages/mcp/src/memory-capability.mjs 的 /update 必须委托 MemoryService.updateRecord(s)');
   }
 }
 

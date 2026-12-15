@@ -3,7 +3,8 @@
 
 import { describe, it, expect } from '@jest/globals';
 import { MebularMessageStore } from '../../packages/fleet/src/store/message-store.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 interface Msg {
   messageId: string;
   topic?: string;
@@ -16,6 +17,13 @@ function fakeMebular(initial: Array<{ type: string; namespace?: string; content:
   const nodes = [...initial];
   const mebular = {
     graph: {
+      getCoordinator() {
+        return {
+          async withWriteLock<T>(fn: (session: { permit: unknown }) => Promise<T>): Promise<T> {
+            return fn({ permit: {} });
+          },
+        };
+      },
       async listNodes({ type }: { type: string }) {
         return nodes.filter((n) => n.type === type).map((n, i) => ({ id: `n${i}`, ...n }));
       },

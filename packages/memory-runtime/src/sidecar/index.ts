@@ -6,6 +6,24 @@
 export * from './config.js';
 export * from './discovery.js';
 export * from './start-lock.js';
+export {
+  acquireSafeLock,
+  readSafeLock,
+  normalizeSafeLockRecord,
+  publishSafeLockNoClobber,
+  gcSafeLockRecords,
+  safeLockIdentityLive,
+  safeLockPidAlive,
+  safeLockProcessStartTimeOf,
+  SafeLockError,
+  SafeLockUnsupportedError,
+  SafeLockTimeoutError,
+  SafeLockBusyError,
+  SAFE_LOCK_RECORD_MAX_BYTES,
+  type SafeLockRecord,
+  type SafeLockHandle,
+  type ObservedSafeLock,
+} from './safe-lock.js';
 export * from './token.js';
 export * from './capability-client.js';
 export * from './domains.js';

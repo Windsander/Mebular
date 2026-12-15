@@ -147,7 +147,8 @@ describe('轻量模式（默认）', () => {
     const status = await request(base, '/internal/memory/v1/status?agentId=opencode');
     expect(status.status).toBe(404);
     expect(status.body.error.code).toBe('capability_disabled');
-    await expect(stat(capabilityTokenDir(home))).rejects.toThrow();
+    // AB：L2 缓存可创建 memory-runtime 目录；env 覆盖仍不得创建 token 文件。
+    await expect(stat(capabilityTokenPath(home))).rejects.toThrow();
     await expect(stat(capabilityTokenPath(home))).rejects.toThrow();
   });
 
@@ -161,7 +162,8 @@ describe('轻量模式（默认）', () => {
     const res = await request(base, '/internal/memory/v1/version');
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe('capability_disabled');
-    await expect(stat(capabilityTokenDir(home))).rejects.toThrow();
+    // AB：L2 缓存可创建 memory-runtime 目录；env 覆盖仍不得创建 token 文件。
+    await expect(stat(capabilityTokenPath(home))).rejects.toThrow();
   });
 });
 
@@ -219,7 +221,8 @@ describe('启用后的 token 与鉴权', () => {
       },
       env: { MEBULAR_CAPABILITY_TOKEN: override },
     });
-    await expect(stat(capabilityTokenDir(home))).rejects.toThrow();
+    // AB：L2 缓存可创建 memory-runtime 目录；env 覆盖仍不得创建 token 文件。
+    await expect(stat(capabilityTokenPath(home))).rejects.toThrow();
     const res = await request(base, '/internal/memory/v1/version', { token: override });
     expect(res.status).toBe(200);
   });

@@ -10,6 +10,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withWritePermit } from './lib/write-permit.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
@@ -54,9 +55,12 @@ console.log('====================================');
 
 const seed = async (app) => {
   const start = Date.now();
-  for (let i = 0; i < N; i++) {
-    await app.graph.createNode('fact', { text: `memory-${i}` });
-  }
+  await withWritePermit(app, async (permit, session) => {
+    for (let i = 0; i < N; i++) {
+      await app.graph.createNode('fact', { text: `memory-${i}` }, [], undefined, permit);
+      if ((i + 1) % 25 === 0) session.renewProgress();
+    }
+  }, { mode: 'progress' });
   return Date.now() - start;
 };
 

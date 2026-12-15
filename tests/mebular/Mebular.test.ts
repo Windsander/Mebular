@@ -17,6 +17,8 @@ import { bytesToHex } from '../../src/p2p/handshake/AuthenticationHandshake.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -106,7 +108,9 @@ describe('Mebular 门面', () => {
       encryption: { userMasterKey: master.publicKey, userMasterPrivateKey: master.privateKey },
     });
     await first.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await first.graph.createNode('fact', { text: 'x' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await first.graph.createNode('fact', { text: 'y' });
     await first.shutdown();
 
@@ -116,6 +120,7 @@ describe('Mebular 门面', () => {
       encryption: { userMasterKey: master.publicKey },
     });
     await second.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await second.graph.createNode('fact', { text: 'z' });
     expect(node.vectorClock?.['device-A']).toBe(3); // 事件时钟驱动（D10 收口）
     await second.shutdown();
@@ -146,6 +151,7 @@ describe('Mebular 门面', () => {
       encryption: { userMasterKey: master.publicKey, userMasterPrivateKey: master.privateKey },
     });
     await first.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await first.graph.createNode('fact', { text: 'keep-me' });
     await first.shutdown();
     await rm(`${storagePath}.identity.json`, { force: true });
@@ -173,6 +179,7 @@ describe('Mebular 门面', () => {
     });
     await m.initialize();
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await m.graph.createNode('fact', { text: 'hello' });
     const events = await m.eventLog.listEvents();
     expect(events).toHaveLength(1);
@@ -210,6 +217,7 @@ describe('Mebular 门面', () => {
     // 离线写入（网络未启动）
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n1 = await a.graph.createNode('fact', { text: 'from-A' });
 
     const syncedA = new Promise<SyncResult>((resolve) => a.sync.once('sync-completed', resolve));

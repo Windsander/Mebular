@@ -13,7 +13,8 @@ import { EventLog, type EventSigner } from '../../src/eventlog/EventLog.js';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { SyncManager } from '../../src/sync/syncmgr/SyncManager.js';
 import type { Event } from '../../src/types/event.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('保留策略约束：未 ack 的事件不可被裁剪', () => {
   let dir: string;
 
@@ -35,15 +36,18 @@ describe('保留策略约束：未 ack 的事件不可被裁剪', () => {
     const sync = new SyncManager({ eventLog, storage, deviceId: 'device-A' });
 
     // 第一个事件：已同步并 ack
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'acked' });
     const ackedIds = (await eventLog.listEvents()).map((e) => e.id);
     await sync.markEventsSynced('device-B', ackedIds);
 
     // 第二个事件：本地新增，尚未被对端 ack
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await store.createNode('fact', { text: 'unacked' });
     const before = (await eventLog.listEvents()).map((e) => e.id).sort();
     expect(before).toHaveLength(2);
 
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.compact();
 
     const after = (await eventLog.listEvents()).map((e) => e.id).sort();

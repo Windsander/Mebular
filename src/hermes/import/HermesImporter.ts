@@ -78,6 +78,11 @@ export class HermesImporter {
     this.userId = options.userId ?? 'user';
   }
 
+  private async withMemoryPermit<T>(fn: (permit: import('../../storage/WritePermit.js').WritePermit) => Promise<T>): Promise<T> {
+    const coordinator = this.memory.getGraph().getCoordinator();
+    return coordinator.withWriteLock((session) => fn(session.permit));
+  }
+
   // ---------- 单文件导入 ----------
 
   /** MEMORY.md / USER.md → 文档实体 + 条目事实 */
@@ -95,14 +100,14 @@ export class HermesImporter {
     let entity = await this.findByLabel(entityLabel);
     let entityCreated = false;
     if (!entity) {
-      entity = await this.memory.addEntity({
+      entity = await this.withMemoryPermit((permit) => this.memory.addEntity({
         entityType,
         name: entityName,
         ...(parsed.description !== undefined ? { description: parsed.description } : {}),
         properties: { source: filePath, format: 'markdown' },
         tags: ['hermes-import'],
         labels: [entityLabel],
-      });
+      }, { permit }));
       entityCreated = true;
     }
     report.entities.push({ id: entity.id, created: entityCreated });
@@ -116,14 +121,14 @@ export class HermesImporter {
         let fact = await this.findByLabel(factLabel);
         let factCreated = false;
         if (!fact) {
-          fact = await this.memory.addFact({
+          fact = await this.withMemoryPermit((permit) => this.memory.addFact({
             subject: entityName,
             predicate,
             object: itemText,
             source: filePath,
             tags: ['hermes-import'],
             labels: [factLabel],
-          });
+          }, { permit }));
           factCreated = true;
         }
         report.facts.push({ id: fact.id, created: factCreated });
@@ -131,7 +136,20 @@ export class HermesImporter {
           report.skipped += 1;
         } else {
           // 出处边只在事实新建时补（既有事实的边在首次导入时已建）
-          await this.memory.getGraph().createEdge(entity.id, fact.id, EdgeTypes.SOURCE_OF);
+          const graph = this.memory.getGraph();
+          const coordinator = typeof graph.getCoordinator === 'function' ? graph.getCoordinator() : null;
+          if (coordinator) {
+            await coordinator.withWriteLock((session) => graph.createEdge(
+              entity.id,
+              fact.id,
+              EdgeTypes.SOURCE_OF,
+              undefined,
+              undefined,
+              session.permit,
+            ));
+          } else {
+            throw new ValidationError('图存储未注入 StorageWriteCoordinator，拒绝未授权边写入');
+          }
         }
       }
     }
@@ -173,7 +191,7 @@ export class HermesImporter {
       }
       const steps = parsed.sections.flatMap((s) => s.items);
       const commands = parsed.codeBlocks.map((block) => block.trim()).filter((c) => c !== '');
-      const skill = await this.memory.addSkill({
+      const skill = await this.withMemoryPermit((permit) => this.memory.addSkill({
         name: parsed.title ?? fallbackName,
         description: parsed.description ?? (parsed.title ?? fallbackName),
         category: 'imported',
@@ -181,7 +199,7 @@ export class HermesImporter {
         ...(commands.length ? { commands } : {}),
         tags: ['hermes-import'],
         labels: [skillLabel],
-      });
+      }, { permit }));
       report.skills.push({ id: skill.id, created: true });
     }
     return report;
@@ -199,7 +217,7 @@ export class HermesImporter {
       report.skipped += 1;
       return report;
     }
-    const episode = await this.memory.addEpisode({
+    const episode = await this.withMemoryPermit((permit) => this.memory.addEpisode({
       episodeType: 'conversation',
       title: `会话 ${session.sessionId}`,
       content: transcript,
@@ -209,7 +227,7 @@ export class HermesImporter {
       context: session.sessionId,
       tags: ['hermes-import'],
       labels: [episodeLabel],
-    });
+    }, { permit }));
     report.episodes.push({ id: episode.id, created: true });
     return report;
   }

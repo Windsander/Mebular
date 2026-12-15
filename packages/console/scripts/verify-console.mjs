@@ -65,42 +65,44 @@ async function seedHome(home) {
   });
   await app.initialize();
   const service = new MemoryService(app);
-  await service.write([
+  await app.storage.getCoordinator().withWriteLock((session) => service.write([
     { type: 'fact', content: 'alpha', metadata: { namespace: 'notes' } },
     { type: 'fact', content: 'beta', metadata: { namespace: 'notes' } },
     { type: 'fact', content: 'gamma', metadata: { namespace: 'work' } },
-  ]);
+  ], { permit: session.permit }));
   await app.declareNamespace({ namespace: 'notes', note: 'seed' });
   await app.declareNamespace({ namespace: 'work', note: 'seed' });
   await app.subscribeNamespace('notes');
   await app.revokeDevice({ subject: 'device-bad' });
   // 2b：预置交接审计事件（审计渲染与 API 结构防回归）
-  await app.eventLog.append({
-    type: 'namespace_handoff',
-    data: { handoff: { handoffId: 'handoff-1', namespace: 'work', successor: 'device-peer', forced: false, pendingCount: 0, issuedAt: Date.now() } },
-    namespace: POLICY_NAMESPACE,
-  });
   // S3：审计安全行（低 → 中 → 低；动态码导入留痕）——不改变最终档位，避免影响后续写端点断言
   const secNow = Date.now();
-  await app.eventLog.append({
-    type: 'security_tier',
-    data: { securityTier: { level: 'medium', nonce: 'seed-tier-medium', issuedAt: secNow - 120_000 } },
-    namespace: POLICY_NAMESPACE,
-  });
-  await app.eventLog.append({
-    type: 'security_tier',
-    data: { securityTier: { level: 'low', nonce: 'seed-tier-low', issuedAt: secNow - 60_000 } },
-    namespace: POLICY_NAMESPACE,
-  });
-  await app.eventLog.append({
-    type: 'security_totp',
-    data: { securityTotp: { device: 'device-console', fingerprint: 'a1b2c3d4', issuedAt: secNow - 30_000, note: 'seed' } },
-    namespace: POLICY_NAMESPACE,
-  });
-  await app.eventLog.append({
-    type: 'namespace_handoff',
-    data: { handoff: { handoffId: 'handoff-1', namespace: 'work', successor: 'device-peer', forced: false, pendingCount: 0, issuedAt: Date.now() } },
-    namespace: POLICY_NAMESPACE,
+  await app.storage.getCoordinator().withWriteLock(async (session) => {
+    await app.eventLog.append({
+      type: 'namespace_handoff',
+      data: { handoff: { handoffId: 'handoff-1', namespace: 'work', successor: 'device-peer', forced: false, pendingCount: 0, issuedAt: Date.now() } },
+      namespace: POLICY_NAMESPACE,
+    }, session.permit);
+    await app.eventLog.append({
+      type: 'security_tier',
+      data: { securityTier: { level: 'medium', nonce: 'seed-tier-medium', issuedAt: secNow - 120_000 } },
+      namespace: POLICY_NAMESPACE,
+    }, session.permit);
+    await app.eventLog.append({
+      type: 'security_tier',
+      data: { securityTier: { level: 'low', nonce: 'seed-tier-low', issuedAt: secNow - 60_000 } },
+      namespace: POLICY_NAMESPACE,
+    }, session.permit);
+    await app.eventLog.append({
+      type: 'security_totp',
+      data: { securityTotp: { device: 'device-console', fingerprint: 'a1b2c3d4', issuedAt: secNow - 30_000, note: 'seed' } },
+      namespace: POLICY_NAMESPACE,
+    }, session.permit);
+    await app.eventLog.append({
+      type: 'namespace_handoff',
+      data: { handoff: { handoffId: 'handoff-1', namespace: 'work', successor: 'device-peer', forced: false, pendingCount: 0, issuedAt: Date.now() } },
+      namespace: POLICY_NAMESPACE,
+    }, session.permit);
   });
   await app.shutdown();
   await writeFile(

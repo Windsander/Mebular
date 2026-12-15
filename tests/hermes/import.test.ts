@@ -15,7 +15,8 @@ import { EdgeTypes, type EntityContent, type EpisodeContent, type FactNode, type
 import { HermesImporter } from '../../src/hermes/import/HermesImporter.js';
 import { ValidationError } from '../../src/errors.js';
 import type { HermesSessionData } from '../../src/hermes/types.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const MEMORY_MD = `# 长期记忆
 
 用户的基本偏好与事实。

@@ -24,6 +24,9 @@ import {
   issueCertificate,
   masterPublicKeyBytes,
 } from '../p2p/helpers.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 const HERMES_DIR = join(__dirname, 'fixtures', 'hermes');
 
@@ -103,8 +106,8 @@ describe('三端互通：Hermes + json-memo + 纯 Mebular', () => {
       memoEnd.memory,
     );
 
-    await mebularEnd.memory.addEntity({ entityType: 'concept', name: 'Mebular 本体' });
-    await mebularEnd.memory.addFact({ subject: 'Mebular 本体', predicate: 'kind', object: 'graph-memory' });
+    await withLegacyPermit(mebularEnd.memory, (permit) => mebularEnd.memory.addEntity({ entityType: 'concept', name: 'Mebular 本体' }, { permit }));
+    await withLegacyPermit(mebularEnd.memory, (permit) => mebularEnd.memory.addFact({ subject: 'Mebular 本体', predicate: 'kind', object: 'graph-memory' }, { permit }));
 
     // 全互联两两双向同步（H↔M、J↔M 后 M 成为中继；再 H↔J 直接互通）
     await syncPair(hermesEnd, memoEnd);

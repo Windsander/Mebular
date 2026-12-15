@@ -2730,14 +2730,49 @@ export function createMemoryCapabilityHandler({
       return { mapped, complete };
     }
 
-    function findDetailDeleteSnapshot(markers) {
-      for (const entry of markers) {
+    function detailDeleteSnapshotDigest(body) {
+      if (!isObject(body) || !Array.isArray(body.notFoundIds) || !Array.isArray(body.forbiddenIds)
+        || !Array.isArray(body.notFoundPresentIds)) return null;
+      if (!body.notFoundIds.every((value) => typeof value === 'string')
+        || !body.forbiddenIds.every((value) => typeof value === 'string')
+        || !body.notFoundPresentIds.every((value) => typeof value === 'string')) return null;
+      return sha256Hex(canonicalJson({
+        notFoundIds: body.notFoundIds,
+        forbiddenIds: body.forbiddenIds,
+        notFoundPresentIds: body.notFoundPresentIds,
+      }));
+    }
+
+    function detailDeleteMarkerSnapshot(markers) {
+      const entries = Array.isArray(markers) ? markers : [];
+      if (entries.length === 0) return null;
+      let snapshotNodeId = null;
+      let snapshotDigest = null;
+      let snapshotBody = null;
+      for (const entry of entries) {
+        if (!isObject(entry)) return null;
         const body = markerBody(entry);
-        if (Array.isArray(body.notFoundIds) && Array.isArray(body.forbiddenIds)) {
-          return body;
+        if (body.snapshotVersion !== 2) return null;
+        if (typeof body.snapshotNodeId !== 'string' || body.snapshotNodeId.length === 0) return null;
+        if (typeof body.snapshotDigest !== 'string' || !/^[0-9a-f]{64}$/.test(body.snapshotDigest)) return null;
+        if (snapshotNodeId === null) snapshotNodeId = body.snapshotNodeId;
+        else if (snapshotNodeId !== body.snapshotNodeId) return null;
+        if (snapshotDigest === null) snapshotDigest = body.snapshotDigest;
+        else if (snapshotDigest !== body.snapshotDigest) return null;
+        if (body.notFoundIds !== undefined || body.forbiddenIds !== undefined
+          || body.notFoundPresentIds !== undefined) {
+          const digest = detailDeleteSnapshotDigest(body);
+          if (!digest || digest !== body.snapshotDigest) return null;
+          if (snapshotBody === null) snapshotBody = body;
+          else if (detailDeleteSnapshotDigest(snapshotBody) !== digest) return null;
         }
       }
-      return null;
+      return { snapshotNodeId, snapshotDigest, snapshotBody };
+    }
+
+    function findDetailDeleteSnapshot(markers) {
+      const snapshot = detailDeleteMarkerSnapshot(markers);
+      return snapshot?.snapshotBody ?? null;
     }
 
     function markerReplayComplete(route, payload, meta) {
@@ -2762,13 +2797,14 @@ export function createMemoryCapabilityHandler({
         const successList = markers.map((entry) => entry.nodeId);
         const success = new Set(successList);
         if (success.size !== successList.length) return false;
-        // 旧版本 marker 无 notFound/forbidden 快照字段：明确 fail-closed（不伪完整重放）。
-        const body = findDetailDeleteSnapshot(markers);
-        if (!body) return false;
+        // 旧版本或摘要不匹配 marker 明确 fail-closed（不伪完整重放）。
+        const snapshot = detailDeleteMarkerSnapshot(markers);
+        if (!snapshot?.snapshotBody) return false;
+        const body = snapshot.snapshotBody;
         const idsSet = new Set(ids);
         if (!successList.every((id) => idsSet.has(id))) return false;
-        const snapshotNotFound = body.notFoundIds.filter((value) => typeof value === 'string');
-        const snapshotForbidden = body.forbiddenIds.filter((value) => typeof value === 'string');
+        const snapshotNotFound = body.notFoundIds;
+        const snapshotForbidden = body.forbiddenIds;
         const covered = new Set([...successList, ...snapshotNotFound, ...snapshotForbidden]);
         return ids.every((id) => covered.has(id));
       }
@@ -3645,25 +3681,29 @@ export function createMemoryCapabilityHandler({
       return { markers, complete: markerReplayComplete(route, payload, { markers }), epoch };
     }
 
+    async function detailDeleteSnapshotPurgeAffected(storage, snapshotBody) {
+      if (!storage || typeof storage.getNode !== 'function' || !isObject(snapshotBody)) return false;
+      const ids = new Set();
+      for (const field of ['forbiddenIds', 'notFoundPresentIds']) {
+        const list = snapshotBody[field];
+        if (!Array.isArray(list)) continue;
+        for (const id of list) if (typeof id === 'string') ids.add(id);
+      }
+      for (const id of ids) {
+        try {
+          if ((await storage.getNode(id)) === null) return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    }
+
     async function detailDeletePurgeAffected(storage, payload, markers) {
       if (!storage || typeof storage.getNode !== 'function') return false;
       const entries = Array.isArray(markers) ? markers : [];
-      if (entries.length === 0) return false;
-      // P2：仅新格式 detail:delete marker（snapshotVersion=2 + snapshotNodeId）才允许 purge fallback；
-      // 旧版本缺快照字段的 marker 一律 fail-closed 503，不能因任意 notFound ID 节点不存在而误判 purge。
-      let snapshotNodeId = null;
-      let snapshotBody = null;
-      for (const entry of entries) {
-        const body = markerBody(entry);
-        if (body.snapshotVersion !== 2
-          || typeof body.snapshotNodeId !== 'string'
-          || body.snapshotNodeId.length === 0) return false;
-        if (snapshotNodeId === null) snapshotNodeId = body.snapshotNodeId;
-        else if (snapshotNodeId !== body.snapshotNodeId) return false;
-        if (!snapshotBody && Array.isArray(body.notFoundIds) && Array.isArray(body.forbiddenIds)) {
-          snapshotBody = body;
-        }
-      }
+      const snapshot = detailDeleteMarkerSnapshot(entries);
+      if (!snapshot) return false;
       const ids = Array.isArray(payload?.ids)
         ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
         : [];
@@ -3674,10 +3714,10 @@ export function createMemoryCapabilityHandler({
       const nodeGone = async (id) => {
         try { return (await storage.getNode(id)) === null; } catch { return false; }
       };
-      if (snapshotBody) {
-        // 全新格式快照仍在：missing ID 若不在 notFound/forbidden 快照，只可能是被 purge 清掉的 tombstone。
-        const snapshotNotFound = new Set(snapshotBody.notFoundIds.filter((value) => typeof value === 'string'));
-        const snapshotForbidden = new Set(snapshotBody.forbiddenIds.filter((value) => typeof value === 'string'));
+      if (snapshot.snapshotBody) {
+        // 摘要已认证：missing ID 若不在 notFound/forbidden 快照，只可能是被 purge 清掉的 tombstone。
+        const snapshotNotFound = new Set(snapshot.snapshotBody.notFoundIds);
+        const snapshotForbidden = new Set(snapshot.snapshotBody.forbiddenIds);
         let confirmed = false;
         for (const id of missingIds) {
           if (snapshotNotFound.has(id) || snapshotForbidden.has(id)) continue;
@@ -3687,9 +3727,9 @@ export function createMemoryCapabilityHandler({
         return confirmed;
       }
       // 快照 primary 被 purge：仅当 marker 集一致指向的 snapshotNodeId 不在 marker 集且节点已物理清除时确认。
-      if (markerIds.has(snapshotNodeId)) return false;
-      if (!ids.includes(snapshotNodeId)) return false;
-      return nodeGone(snapshotNodeId);
+      if (markerIds.has(snapshot.snapshotNodeId)) return false;
+      if (!ids.includes(snapshot.snapshotNodeId)) return false;
+      return nodeGone(snapshot.snapshotNodeId);
     }
 
     async function withIdempotency(route, payload, tokenId, execute) {
@@ -3811,8 +3851,14 @@ export function createMemoryCapabilityHandler({
                   else if (parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) receiptExtra = {};
                   else canUseReceipt = false;
                 } else if (route === 'detail:delete') {
-                  if (loaded.complete) receiptExtra = { markers: loaded.markers };
-                  else if (loaded.markers.length === 0) {
+                  if (loaded.complete) {
+                    const snapshot = detailDeleteMarkerSnapshot(loaded.markers);
+                    if (snapshot?.snapshotBody
+                      && await detailDeleteSnapshotPurgeAffected(storage, snapshot.snapshotBody)) {
+                      canUseReceipt = false;
+                      purgeReplayFallback = true;
+                    } else receiptExtra = { markers: loaded.markers };
+                  } else if (loaded.markers.length === 0) {
                     const parsedReplay = parseReplayMeta(receipt.replay_meta);
                     if (parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) receiptExtra = {};
                     else canUseReceipt = false;
@@ -3882,9 +3928,18 @@ export function createMemoryCapabilityHandler({
             if (markerEntries.some((entry) => entry.requestHash !== requestHash)) {
               throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
             }
-            const complete = markerReplayComplete(route, payload, { markers: markerEntries });
+            let complete = markerReplayComplete(route, payload, { markers: markerEntries });
+            if (route === 'detail:delete' && complete) {
+              const snapshot = detailDeleteMarkerSnapshot(markerEntries);
+              if (snapshot?.snapshotBody
+                && await detailDeleteSnapshotPurgeAffected(storage, snapshot.snapshotBody)) {
+                complete = false;
+                purgeReplayFallback = true;
+              }
+            }
             if (!complete && route !== 'write' && route !== 'detail:write') {
-              if (route === 'detail:delete' && await detailDeletePurgeAffected(storage, payload, markerEntries)) {
+              if (route === 'detail:delete'
+                && (purgeReplayFallback || await detailDeletePurgeAffected(storage, payload, markerEntries))) {
                 purgeReplayFallback = true;
               } else {
                 throw new CapabilityError(
@@ -3960,7 +4015,7 @@ export function createMemoryCapabilityHandler({
           if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'namespace_purge_idempotency_lost')) {
             replayResult.warnings.push({
               code: 'namespace_purge_idempotency_lost',
-              message: '命名空间 purge 后 detail:delete marker 快照不完整，已按当前 durable 状态重新执行并披露',
+              message: '命名空间 purge 后 detail:delete marker 快照不完整或受影响，已按当前 durable 状态重新执行并披露',
             });
           }
         }
@@ -4593,12 +4648,12 @@ export function createMemoryCapabilityHandler({
         registerPendingCreate(item, createIndex);
       };
       const planPendingDuplicate = (item, sourceIndex) => {
-        // P1：同批 canonical pending duplicate 的客户端/哈希映射必须登记到 origin plannedCreate，
-        // 同请求后续 item 复用同一 clientItemId/contentHash（即使内容不同）仍命中 duplicate、零新写。
+        // P1：同批 pending duplicate 仅登记 clientItemId -> origin plannedCreate 的请求内映射；
+        // 不得把未落盘重复项的内容 hash 映射到 origin（否则另一 client 写相同内容会被吞掉）。
+        // source 自身 contentHash 已由 registerPendingCreate 登记，canonical 等价后续项由 pendingCanonical 命中。
         if (item.clientItemId !== undefined) {
           pendingExact.set(dedupeKey('client', item.domain, item.clientItemId), sourceIndex);
         }
-        pendingExact.set(dedupeKey('hash', item.domain, item.contentHash), sourceIndex);
         const source = plannedCreates[sourceIndex];
         let mergedSupersedes = false;
         if (source && Array.isArray(item.supersedes) && item.supersedes.length > 0) {

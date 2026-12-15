@@ -2708,6 +2708,7 @@ export class MemoryService {
     const actorType = options.actorType ?? 'system';
     const deleted: string[] = [];
     const notFound: string[] = [];
+    const notFoundPresent: string[] = [];
     const forbidden: string[] = [];
     const batch = this.mebular.graph.createMutationBatch();
     const markerBase = (options as { marker?: Record<string, unknown> }).marker;
@@ -2717,6 +2718,8 @@ export class MemoryService {
       const node = await this.mebular.graph.getNode(id);
       if (!isDetailNode(node) || node.deletedAt) {
         notFound.push(id);
+        // 记录原本存在节点（墓碑/非详情）的 notFound ID，便于后续识别 namespace purge 物理清除。
+        if (node) notFoundPresent.push(id);
         continue;
       }
       if (!this.canGovernDetail(actorType, options.agentId, node)) {
@@ -2731,8 +2734,14 @@ export class MemoryService {
     // scope/request 映射，避免 100 条批量 delete 把完整 ID 数组复制 100 份超 1MiB。
     // P1-3：只持久化无法由 marker 节点集/payload 推导的分类字段（notFound/forbidden）；
     // deleted ID 由墓碑 marker 推导、requested IDs 由 payload 复核，避免 100 条 ULID 批量复制放大。
-    // P2：新格式 marker 带 snapshotVersion + snapshotNodeId；primary snapshot 节点被 purge 后，
-    // 其余 minimal marker 仍能证明快照曾存在并定位被清掉的 primary，旧版本 marker 缺能力字段一律 fail-closed。
+    // P2：新格式 marker 带 snapshotVersion + snapshotNodeId + snapshotDigest；primary snapshot 节点被 purge 后，
+    // 其余 minimal marker 仍能证明快照曾存在并定位被清掉的 primary；摘要同时防篡改 notFound/forbidden 分类。
+    // 旧版本 marker 缺能力字段/摘要一律 fail-closed。
+    const snapshotDigest = createHash('sha256').update(canonicalJson({
+      notFoundIds: notFound,
+      forbiddenIds: forbidden,
+      notFoundPresentIds: notFoundPresent,
+    }), 'utf8').digest('hex');
     let wroteSnapshot = false;
     let primarySnapshotId: string | null = null;
     for (const node of candidates) {
@@ -2743,13 +2752,16 @@ export class MemoryService {
             ...markerBase,
             snapshotVersion: 2,
             snapshotNodeId: primarySnapshotId ?? node.id,
+            snapshotDigest,
           }
           : {
             ...markerBase,
             snapshotVersion: 2,
             snapshotNodeId: node.id,
+            snapshotDigest,
             notFoundIds: [...notFound],
             forbiddenIds: [...forbidden],
+            notFoundPresentIds: [...notFoundPresent],
           };
       }
       const ok = await this.tombstoneDetailInBatch(batch, node, reason, marker);

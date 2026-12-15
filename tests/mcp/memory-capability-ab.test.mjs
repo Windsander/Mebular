@@ -2584,3 +2584,261 @@ describe('AB 第六轮高参补充：pending canonical 同批 dedupe / detail:de
     }
   });
 });
+
+describe('AB 第七轮高参补充：pending duplicate 不伪造 hash / detail:delete 摘要与 complete purge', () => {
+  const aHeaders = { 'x-mebular-idempotency-scope': '2' };
+  const obs = (clientItemId, domain, content) => ({
+    clientItemId,
+    domain,
+    kind: 'observation',
+    content: { content },
+    provenance: { source: 'runtime', extractor: 'heuristic' },
+  });
+  const detailWrite = (clientItemId, domain, recordId, text) => ({
+    clientItemId,
+    domain,
+    detailKind: 'raw_chunk',
+    role: 'user',
+    text,
+    recordIds: [recordId],
+    provenance: { source: 'runtime', extractor: 'host' },
+  });
+
+  it('同 client 不同内容重复后，另一 client 写相同后项内容仍 created，零丢数据', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-pending-hash-nofake-token';
+    const ctx = await startCapability();
+    try {
+      const c1 = unique('ph-c1');
+      const c2 = unique('ph-c2');
+      const alpha = unique('alpha-body');
+      const beta = unique('beta-body');
+      const result = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          obs(c1, 'default', alpha),
+          obs(c1, 'default', beta),
+          obs(c2, 'default', beta),
+        ],
+      }, aHeaders);
+      expect(result.status).toBe(200);
+      expect(result.body.data).toMatchObject({
+        created: 2, duplicates: 1, failed: 0, partial: false,
+      });
+      const results = result.body.data.results;
+      expect(results.map((entry) => entry.status)).toEqual(['created', 'duplicate', 'created']);
+      expect(results[0].id).toBe(results[1].id);
+      expect(results[2].id).not.toBe(results[0].id);
+      const nodeA = await ctx.app.graph.getNode(results[0].id);
+      const nodeB = await ctx.app.graph.getNode(results[2].id);
+      expect(nodeA).not.toBeNull();
+      expect(nodeB).not.toBeNull();
+      expect(JSON.stringify(nodeA.content)).toContain(alpha);
+      expect(JSON.stringify(nodeB.content)).toContain(beta);
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('新格式 detail:delete marker 篡改 notFoundIds/forbiddenIds（清空/删项）摘要不匹配：重启后 fail-closed 503', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-detail-marker-tamper-token';
+    const ctx = await startCapability();
+    try {
+      const rec = await ctx.post('/write', {
+        actor: actorUser,
+        items: [obs(unique('tamper-rec-c'), 'agent:tamper', unique('tamper-record'))],
+      }, aHeaders);
+      const recordId = rec.body.data.results[0].id;
+      const written = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [detailWrite(unique('tamper-d-c'), 'agent:tamper', recordId, unique('tamper-text'))],
+      }, aHeaders);
+      const detailId = written.body.data.results[0].id;
+      const missing1 = unique('tamper-missing-1');
+      const missing2 = unique('tamper-missing-2');
+      const key = 'detail-marker-tamper-key';
+      const delBody = { actor: actorUser, op: 'delete', ids: [detailId, missing1, missing2] };
+      const first = await ctx.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({
+        deleted: [detailId],
+        notFound: [missing1, missing2],
+        forbidden: [],
+        partial: true,
+      });
+      const patchMarker = async (app, patch) => {
+        await app.storage.getCoordinator().withWriteLock(async (session) => {
+          const node = await app.graph.getNode(detailId);
+          const metadata = { ...(node.metadata ?? {}) };
+          const idem = { ...(metadata.idempotency ?? {}), ...patch };
+          metadata.idempotency = idem;
+          await app.graph.updateNode(detailId, { metadata }, session.permit);
+        });
+      };
+      // 篡改为空数组（保留 snapshotVersion/snapshotNodeId/snapshotDigest）
+      await patchMarker(ctx.app, { notFoundIds: [], forbiddenIds: [] });
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replayEmpty = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+        expect(replayEmpty.status).toBe(503);
+        expect(replayEmpty.body.error).toMatchObject({
+          code: 'idempotency_authority_unavailable', retryable: true,
+        });
+        expect(JSON.stringify(replayEmpty.body)).not.toContain('namespace_purge_idempotency_lost');
+        // 篡改为删掉一项的 notFoundIds
+        await patchMarker(reopened.app, { notFoundIds: [missing1], forbiddenIds: [] });
+        const replayPartial = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+        expect(replayPartial.status).toBe(503);
+        expect(replayPartial.body.error).toMatchObject({
+          code: 'idempotency_authority_unavailable', retryable: true,
+        });
+        expect(JSON.stringify(replayPartial.body)).not.toContain('namespace_purge_idempotency_lost');
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('新格式 complete marker 的 snapshot forbidden 节点被 purge 清除：L2 清空后重放披露 warning 并重新分类', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-detail-complete-purge-forbidden-token';
+    const ctx = await startCapability();
+    try {
+      const actorAgent = { type: 'agent', agentId: 'opencode' };
+      const ownRec = await ctx.post('/write', {
+        actor: actorUser,
+        items: [obs(unique('cpf-own-rec-c'), 'agent:opencode', unique('cpf-own-rec'))],
+      }, aHeaders);
+      const otherRec = await ctx.post('/write', {
+        actor: actorUser,
+        items: [obs(unique('cpf-other-rec-c'), 'agent:hermes', unique('cpf-other-rec'))],
+      }, aHeaders);
+      const ownDetail = await ctx.post('/detail', {
+        actor: actorAgent,
+        op: 'write',
+        items: [detailWrite(unique('cpf-own-det-c'), 'agent:opencode', ownRec.body.data.results[0].id, unique('cpf-own-text'))],
+      }, aHeaders);
+      const otherDetail = await ctx.post('/detail', {
+        actor: { type: 'agent', agentId: 'hermes' },
+        op: 'write',
+        items: [detailWrite(unique('cpf-other-det-c'), 'agent:hermes', otherRec.body.data.results[0].id, unique('cpf-other-text'))],
+      }, aHeaders);
+      const ownDetailId = ownDetail.body.data.results[0].id;
+      const otherDetailId = otherDetail.body.data.results[0].id;
+      const key = 'complete-purge-forbidden-key';
+      const delBody = { actor: actorAgent, op: 'delete', ids: [ownDetailId, otherDetailId] };
+      const first = await ctx.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({
+        deleted: [ownDetailId],
+        notFound: [],
+        forbidden: [otherDetailId],
+        partial: true,
+        replayed: false,
+      });
+      const purged = await ctx.app.purgeNamespace('agent:hermes');
+      expect(purged.warning).toBe('namespace_purge_idempotency_lost');
+      expect(await ctx.app.graph.getNode(otherDetailId)).toBeNull();
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replay = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+        expect(replay.status).toBe(200);
+        expect(replay.body.warnings.map((w) => (typeof w === 'string' ? w : w.code)))
+          .toContain('namespace_purge_idempotency_lost');
+        expect(replay.body.data).toMatchObject({
+          deleted: [],
+          notFound: expect.arrayContaining([ownDetailId, otherDetailId]),
+          forbidden: [],
+          partial: true,
+        });
+        expect(await reopened.app.graph.getNode(otherDetailId)).toBeNull();
+        expect((await reopened.app.graph.getNode(ownDetailId))?.deletedAt).toBeGreaterThan(0);
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('新格式 complete marker 的 snapshot notFound 原墓碑节点被 purge 清除：重放同样披露 warning', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-detail-complete-purge-notfound-token';
+    const ctx = await startCapability();
+    try {
+      const recA = await ctx.post('/write', {
+        actor: actorUser,
+        items: [obs(unique('cpn-rec-a-c'), 'agent:keep', unique('cpn-rec-a'))],
+      }, aHeaders);
+      const recB = await ctx.post('/write', {
+        actor: actorUser,
+        items: [obs(unique('cpn-rec-b-c'), 'agent:gone', unique('cpn-rec-b'))],
+      }, aHeaders);
+      const detailA = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [detailWrite(unique('cpn-det-a-c'), 'agent:keep', recA.body.data.results[0].id, unique('cpn-text-a'))],
+      }, aHeaders);
+      const detailB = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [detailWrite(unique('cpn-det-b-c'), 'agent:gone', recB.body.data.results[0].id, unique('cpn-text-b'))],
+      }, aHeaders);
+      const detailAId = detailA.body.data.results[0].id;
+      const detailBId = detailB.body.data.results[0].id;
+      const preDelete = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'delete',
+        ids: [detailBId],
+      }, aHeaders);
+      expect(preDelete.status).toBe(200);
+      expect(preDelete.body.data.deleted).toEqual([detailBId]);
+      const key = 'complete-purge-notfound-key';
+      const delBody = { actor: actorUser, op: 'delete', ids: [detailAId, detailBId] };
+      const first = await ctx.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({
+        deleted: [detailAId],
+        notFound: [detailBId],
+        forbidden: [],
+        partial: true,
+        replayed: false,
+      });
+      const purged = await ctx.app.purgeNamespace('agent:gone');
+      expect(purged.warning).toBe('namespace_purge_idempotency_lost');
+      expect(await ctx.app.graph.getNode(detailBId)).toBeNull();
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replay = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+        expect(replay.status).toBe(200);
+        expect(replay.body.warnings.map((w) => (typeof w === 'string' ? w : w.code)))
+          .toContain('namespace_purge_idempotency_lost');
+        expect(replay.body.data).toMatchObject({
+          deleted: [],
+          notFound: expect.arrayContaining([detailAId, detailBId]),
+          forbidden: [],
+          partial: true,
+        });
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+});

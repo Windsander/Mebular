@@ -93,7 +93,14 @@ export function createDetailMaintenance({
           error.status = 503;
           throw error;
         }
-        const pruned = await coordinator.withWriteLock((session) => service.pruneExpiredDetails({ now: at, permit: session.permit }), { mode: 'default' });
+        const pruned = await coordinator.withWriteLock(
+          (session) => service.pruneExpiredDetails({
+            now: at,
+            permit: session.permit,
+            onBatchCommitted: () => session.renewProgress?.(),
+          }),
+          { mode: 'progress', inactivityMs: 30_000 },
+        );
         lastSuccessAt = at;
         lastSuccessDay = day;
         lastResult = {

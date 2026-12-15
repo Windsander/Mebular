@@ -2096,9 +2096,6 @@ export function createMemoryCapabilityHandler({
   let activeRequests = 0;
   // 同一 composite key 的在途单飞：并发同键请求共享一次 execute，避免超时重试
   // 与原请求各写一份。条目随主请求 promise 结算在 finally 清理。
-  // P1a-3b：只线性化同一 handler 实例内的同 domain canonical lookup+create。
-  // 不跨 handler/设备，也不覆盖 sidecar replay；tail 在空闲时删除，拒绝后由下一项接管。
-  const canonicalEntityDomainTails = new Map();
   const activeWaiters = new Set();
   let draining = false;
   let closePromise = null;
@@ -2166,23 +2163,6 @@ export function createMemoryCapabilityHandler({
     return error instanceof CapabilityError
       && error.status === 409
       && error.code === 'mode_mismatch';
-  }
-
-  /** domain tail 不吞掉调用方错误；下一项显式忽略前项 settlement，并在临界区入口重查 generation。 */
-  async function withCanonicalEntityDomainLock(domain, generation, execute) {
-    const previous = canonicalEntityDomainTails.get(domain) ?? Promise.resolve();
-    const current = previous.catch(() => undefined).then(async () => {
-      assertRequestGeneration(generation, 'write.entity_resolution.queued');
-      return execute();
-    });
-    canonicalEntityDomainTails.set(domain, current);
-    try {
-      return await current;
-    } finally {
-      if (canonicalEntityDomainTails.get(domain) === current) {
-        canonicalEntityDomainTails.delete(domain);
-      }
-    }
   }
 
   async function ensureToken() {
@@ -2607,7 +2587,37 @@ export function createMemoryCapabilityHandler({
       }
       const warnings = sanitizeReceiptWarnings(result?.warnings);
       let replayMeta = null;
-      if (route === 'archive' || route === 'retire') {
+      if (route === 'write' || route === 'detail:write') {
+        const results = Array.isArray(data.results) ? data.results.map((entry) => {
+          if (!isObject(entry)) return null;
+          const picked = {};
+          for (const field of [
+            'status', 'id', 'type', 'kind', 'domain',
+            'ownerType', 'ownerId', 'detailKind', 'contentHash', 'duplicate',
+          ]) {
+            if (entry[field] !== undefined) picked[field] = jsonClone(entry[field]);
+          }
+          if (Array.isArray(entry.superseded)) picked.superseded = entry.superseded.filter((v) => typeof v === 'string');
+          return picked;
+        }).filter((entry) => entry !== null) : [];
+        const snapshot = {
+          v: 1,
+          route,
+          data: {
+            results,
+            created: typeof data.created === 'number' ? data.created : 0,
+            duplicates: typeof data.duplicates === 'number' ? data.duplicates : 0,
+            failed: typeof data.failed === 'number' ? data.failed : 0,
+            partial: data.partial === true,
+            ...(route === 'detail:write' ? {
+              evicted: Array.isArray(data.evicted) ? data.evicted.filter((id) => typeof id === 'string') : [],
+              degraded: data.degraded === true,
+            } : {}),
+          },
+        };
+        const encoded = JSON.stringify(snapshot);
+        if (encoded.length <= 65536) replayMeta = encoded;
+      } else if (route === 'archive' || route === 'retire') {
         const arrays = route === 'archive'
           ? ['archived', 'unarchived', 'notFound', 'skipped', 'forbidden', 'internal']
           : ['retired', 'skipped', 'notFound', 'forbidden', 'internal'];
@@ -2619,7 +2629,7 @@ export function createMemoryCapabilityHandler({
         }
         snapshot.partial = data.partial === true;
         const encoded = JSON.stringify(snapshot);
-        if (encoded.length <= 32768) replayMeta = encoded;
+        if (encoded.length <= 65536) replayMeta = encoded;
       }
       return {
         resultKind,
@@ -2634,7 +2644,7 @@ export function createMemoryCapabilityHandler({
     }
 
     function parseReplayMeta(raw) {
-      if (typeof raw !== 'string' || raw.length === 0 || raw.length > 32768) return null;
+      if (typeof raw !== 'string' || raw.length === 0 || raw.length > 65536) return null;
       try {
         const parsed = JSON.parse(raw);
         return isObject(parsed) && parsed.v === 1 ? parsed : null;
@@ -2657,7 +2667,7 @@ export function createMemoryCapabilityHandler({
       }
       snapshot.partial = data.partial === true;
       const encoded = JSON.stringify(snapshot);
-      return encoded.length <= 32768 ? encoded : null;
+      return encoded.length <= 65536 ? encoded : null;
     }
 
     function markerList(meta) {
@@ -2703,6 +2713,16 @@ export function createMemoryCapabilityHandler({
       return { mapped, complete };
     }
 
+    function findDetailDeleteSnapshot(markers) {
+      for (const entry of markers) {
+        const body = markerBody(entry);
+        if (Array.isArray(body.notFoundIds) && Array.isArray(body.forbiddenIds)) {
+          return body;
+        }
+      }
+      return null;
+    }
+
     function markerReplayComplete(route, payload, meta) {
       const markers = markerList(meta);
       if (markers.length === 0) return false;
@@ -2725,21 +2745,15 @@ export function createMemoryCapabilityHandler({
         const successList = markers.map((entry) => entry.nodeId);
         const success = new Set(successList);
         if (success.size !== successList.length) return false;
-        const body = markerBody(markers[0]);
-        const snapshotRequested = Array.isArray(body.requestedIds)
-          ? [...new Set(body.requestedIds.filter((value) => typeof value === 'string'))]
-          : null;
-        const snapshotNotFound = Array.isArray(body.notFoundIds)
-          ? body.notFoundIds.filter((value) => typeof value === 'string')
-          : null;
-        const snapshotForbidden = Array.isArray(body.forbiddenIds)
-          ? body.forbiddenIds.filter((value) => typeof value === 'string')
-          : null;
-        if (!snapshotRequested || !snapshotNotFound || !snapshotForbidden) return false;
-        const requestedSet = new Set(snapshotRequested);
-        if (snapshotRequested.length !== ids.length || !ids.every((id) => requestedSet.has(id))) return false;
+        // 旧版本 marker 无 notFound/forbidden 快照字段：明确 fail-closed（不伪完整重放）。
+        const body = findDetailDeleteSnapshot(markers);
+        if (!body) return false;
+        const idsSet = new Set(ids);
+        if (!successList.every((id) => idsSet.has(id))) return false;
+        const snapshotNotFound = body.notFoundIds.filter((value) => typeof value === 'string');
+        const snapshotForbidden = body.forbiddenIds.filter((value) => typeof value === 'string');
         const covered = new Set([...successList, ...snapshotNotFound, ...snapshotForbidden]);
-        return ids.every((id) => covered.has(id)) && successList.every((id) => requestedSet.has(id));
+        return ids.every((id) => covered.has(id));
       }
       if (route === 'archive' || route === 'retire') {
         const ids = Array.isArray(payload?.ids)
@@ -2980,21 +2994,15 @@ export function createMemoryCapabilityHandler({
       }
       if (route === 'detail:delete') {
         if (markers.length > 0) {
-          const body = markerBody(markers[0]);
-          const deleted = Array.isArray(body.deletedIds)
-            ? body.deletedIds.filter((value) => typeof value === 'string')
-            : markers.map((entry) => entry.nodeId);
-          const requested = Array.isArray(body.requestedIds)
-            ? [...new Set(body.requestedIds.filter((value) => typeof value === 'string'))]
-            : (Array.isArray(payload?.ids)
-              ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
-              : []);
+          const body = findDetailDeleteSnapshot(markers) ?? markerBody(markers[0]);
+          const requested = Array.isArray(payload?.ids)
+            ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
+            : [];
+          const successSet = new Set(markers.map((entry) => entry.nodeId));
+          const deleted = requested.filter((value) => successSet.has(value));
           const notFound = Array.isArray(body.notFoundIds)
             ? body.notFoundIds.filter((value) => typeof value === 'string')
-            : (() => {
-              const deletedSet = new Set(deleted);
-              return requested.filter((value) => !deletedSet.has(value));
-            })();
+            : [];
           const forbidden = Array.isArray(body.forbiddenIds)
             ? body.forbiddenIds.filter((value) => typeof value === 'string')
             : [];
@@ -3048,6 +3056,25 @@ export function createMemoryCapabilityHandler({
 
     function buildReplayFromReceipt(route, payload, receipt, extraMeta = null) {
       const parsedReplay = parseReplayMeta(receipt?.replay_meta);
+      const hasMarkers = Array.isArray(extraMeta?.markers) && extraMeta.markers.length > 0;
+      if ((route === 'write' || route === 'detail:write') && !hasMarkers
+        && parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) {
+        const snapshot = jsonClone(parsedReplay.data);
+        if (Array.isArray(snapshot.results) && Array.isArray(payload?.items)) {
+          for (let index = 0; index < snapshot.results.length; index += 1) {
+            const entry = snapshot.results[index];
+            const payloadItem = payload.items[index];
+            if (isObject(entry) && typeof payloadItem?.clientItemId === 'string') {
+              entry.clientItemId = payloadItem.clientItemId;
+            }
+          }
+        }
+        return {
+          data: { ...snapshot, replayed: true },
+          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          degraded: false,
+        };
+      }
       const meta = {
         resultKind: receipt.result_kind,
         resultRef: receipt.result_ref,
@@ -3073,7 +3100,7 @@ export function createMemoryCapabilityHandler({
     }
 
     function shouldCacheResult(route, payload, result) {
-      if (result?.data?.partial === true) return false;
+      if (result?.data?.partial === true && route !== 'archive' && route !== 'retire') return false;
       if (typeof result?.data?.failed === 'number' && result.data.failed > 0) return false;
       if ((route === 'write' || route === 'detail:write') && Array.isArray(payload.items)) {
         const results = result?.data?.results;
@@ -3430,9 +3457,20 @@ export function createMemoryCapabilityHandler({
         const slim = [];
         for (const event of events) {
           const reduced = slimIndexEvent(event);
-          if (reduced) slim.push(reduced);
+          if (!reduced) {
+            // P2：任何无法被 slimIndexEvent 精确表达的 event（tag_added/tag_removed/edge/其他）
+            // 都可能推进 marker node 的最终 updatedAt/validTo；必须丢弃缓存并标 stale，等下个请求重建。
+            pendingIndexBatches = [];
+            pendingIndexEventCount = 0;
+            markIndexesStale();
+            return;
+          }
+          slim.push(reduced);
         }
-        if (slim.length === 0) return;
+        if (slim.length === 0) {
+          markIndexesStale();
+          return;
+        }
         if (pendingIndexBatches.length >= PENDING_INDEX_MAX_BATCHES
           || pendingIndexEventCount + slim.length > PENDING_INDEX_MAX_EVENTS) {
           pendingIndexBatches = [];
@@ -3659,9 +3697,12 @@ export function createMemoryCapabilityHandler({
                 const loaded = await loadReplayMarkers(storage, scopeHash, route, payload);
                 baselineEpoch = loaded.epoch;
                 if (route === 'write' || route === 'detail:write') {
-                  // P1：只要 marker 不完整（含 0 marker：多 item 全 duplicate 新 key）不得使用 minimal receipt，
-                  // 落回 execute 做 zero-new duplicate 补齐完整 results，再重写 receipt。
+                  // P1/P2：完整 marker 用 marker 重建；marker 不完整（含混合 duplicate+create）时
+                  // 若 receipt 带有完整结果快照 replay_meta 优先按快照重放（保留 created/duplicate 状态），
+                  // 否则（如零 marker 全 duplicate 新 key 无快照）落回 execute 做 zero-new 补齐。
+                  const parsedReplay = parseReplayMeta(receipt.replay_meta);
                   if (loaded.complete) receiptExtra = { markers: loaded.markers };
+                  else if (parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) receiptExtra = {};
                   else canUseReceipt = false;
                 } else if (route === 'detail:delete') {
                   if (loaded.complete) receiptExtra = { markers: loaded.markers };
@@ -4284,668 +4325,6 @@ export function createMemoryCapabilityHandler({
       return currentSurvivor;
     }
 
-    async function performWriteItem(appValue, item, generation, ctx = null) {
-      assertRequestGeneration(generation, 'write');
-      if (!appValue?.graph?.getNode) {
-        throw new CapabilityError(503, 'capability_unavailable', '图存储不可用', undefined, true);
-      }
-      const currentService = service();
-      if (typeof currentService.writeRecords !== 'function') {
-        throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一写入', undefined, true);
-      }
-      const marker = ctx?.idempotency ? {
-        v: 2,
-        scopeHash: ctx.idempotency.scopeHash,
-        requestHash: ctx.idempotency.requestHash,
-        kind: item.kind,
-        nodeType: item.nodeType,
-        ownerType: item.owner?.ownerType,
-        ownerId: item.owner?.ownerId,
-        ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-        ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
-        domain: item.domain,
-        at: now(),
-      } : null;
-      const metadata = {
-        kind: item.kind,
-        provenance: item.provenance,
-        contentHash: item.contentHash,
-        ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
-        ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-        ...(marker ? { idempotency: marker } : {}),
-      };
-      const [stored] = await currentService.writeRecords([{
-        kind: item.kind,
-        content: item.content,
-        namespace: item.domain,
-        tags: item.tags,
-        validFrom: item.validFrom,
-        validTo: item.validTo,
-        relatedTo: item.relatedTo,
-        metadata,
-        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
-          supersedes: item.supersedes,
-          supersedeOptions: {
-            reason: 'supersede',
-            now: now(),
-            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
-          },
-        } : {}),
-      }], {
-        tolerateVectorIndexFailure: true,
-        ...(ctx?.permit ? { permit: ctx.permit } : {}),
-      });
-      if (!stored?.node) {
-        throw new CapabilityError(503, 'capability_unavailable', '节点写入后读取失败', undefined, true);
-      }
-      const warnings = [];
-      if (!stored.vectorIndexed) {
-        warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
-      }
-      for (const targetId of stored.skippedRelatedTo ?? []) {
-        warnings.push({
-          code: 'related_to_skipped',
-          id: targetId,
-          message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
-        });
-      }
-      return {
-        node: stored.node,
-        warnings,
-        duplicate: stored.status === 'duplicate',
-        ...(stored.superseded !== undefined ? { superseded: stored.superseded } : {}),
-        ...(stored.supersededSkipped !== undefined ? { supersededSkipped: stored.supersededSkipped } : {}),
-      };
-    }
-
-    async function applyWriteSupersedes(item, newNode, generation, ctx = null) {
-      if (!Array.isArray(item.supersedes) || item.supersedes.length === 0) {
-        return { superseded: [], skipped: [] };
-      }
-      assertRequestGeneration(generation, 'write.supersede');
-      const currentService = service();
-      if (typeof currentService.supersedeRecords !== 'function') {
-        throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持记录替代', undefined, true);
-      }
-      return currentService.supersedeRecords(item.supersedes, {
-        validTo: typeof newNode.validFrom === 'number' ? newNode.validFrom : item.validFrom,
-        supersededBy: newNode.id,
-        now: now(),
-        reason: 'supersede',
-        ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
-        ...(ctx?.permit ? { permit: ctx.permit } : {}),
-      });
-    }
-
-    function exactWriteDuplicate(item, dedupe) {
-      return (item.clientItemId !== undefined
-        ? dedupe.client.get(dedupeKey('client', item.domain, item.clientItemId))
-        : undefined)
-        ?? dedupe.hash.get(dedupeKey('hash', item.domain, item.contentHash));
-    }
-
-    async function processWriteItem(appValue, item, generation, dedupe, {
-      canonical = false,
-      freshDedupe = null,
-      canonicalIndex = null,
-      ctx = null,
-    } = {}) {
-      const warnings = [...(item.supersedeWarnings ?? [])];
-      // 请求内映射优先；freshDedupe 只在锁内补当前 domain 的真实图状态。
-      const existing = exactWriteDuplicate(item, dedupe)
-        ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
-      if (existing) {
-        try {
-          const replaced = await applyWriteSupersedes(item, existing, generation, ctx);
-          for (const id of replaced.skipped) {
-            warnings.push({
-              code: 'supersedes_skipped',
-              id,
-              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-            });
-          }
-          return {
-            result: recordWriteResult('duplicate', existing, item, item.owner, replaced.superseded),
-            warnings,
-          };
-        } catch (error) {
-          if (isLifecycleError(error)) throw error;
-          return {
-            result: {
-              ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-              status: 'failed',
-              id: existing.id,
-              kind: item.kind,
-              domain: item.domain,
-              code: error instanceof CapabilityError ? error.code : 'supersede_failed',
-              retryable: true,
-            },
-            warnings,
-          };
-        }
-      }
-      try {
-        if (canonical) {
-          const survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
-          if (survivor) {
-            // 纯 NOOP：不改 survivor 的 content/metadata/hash/vector，不写 event/edge。
-            rememberRequestDedupe(dedupe, item, survivor);
-            return { result: recordWriteResult('duplicate', survivor, item, item.owner), warnings };
-          }
-          // resolver none 之后、真实 create 之前再次确认；performWriteItem 入口还会再检查一次。
-          assertRequestGeneration(generation, 'write.entity_resolution.create');
-        }
-        const written = await performWriteItem(appValue, item, generation, ctx);
-        warnings.push(...written.warnings);
-        const node = written.node;
-        if (written.duplicate) {
-          // 并发请求在 core 锁内才发现同内容：按 NOOP 返回，不能把既有记录报成 created。
-          let superseded = written.superseded;
-          let skippedSupersedes = written.supersededSkipped;
-          if (superseded === undefined) {
-            const replaced = await applyWriteSupersedes(item, node, generation, ctx);
-            superseded = replaced.superseded;
-            skippedSupersedes = replaced.skipped;
-          }
-          for (const id of skippedSupersedes) {
-            warnings.push({
-              code: 'supersedes_skipped',
-              id,
-              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-            });
-          }
-          rememberRequestDedupe(dedupe, item, node);
-          return {
-            result: recordWriteResult('duplicate', node, item, item.owner, superseded),
-            warnings,
-          };
-        }
-        // 真实 create 后立刻把新实体键并入请求级索引；NOOP 不进入这里，避免持久绑定。
-        if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
-        let superseded = written.superseded;
-        let skippedSupersedes = written.supersededSkipped;
-        if (superseded === undefined) {
-          const replaced = await applyWriteSupersedes(item, node, generation, ctx);
-          superseded = replaced.superseded;
-          skippedSupersedes = replaced.skipped;
-        }
-        for (const id of skippedSupersedes) {
-          warnings.push({
-            code: 'supersedes_skipped',
-            id,
-            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-          });
-        }
-        const result = recordWriteResult('created', node, item, item.owner, superseded);
-        rememberRequestDedupe(dedupe, item, node);
-        return { result, warnings };
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        return {
-          result: {
-            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-            status: 'failed',
-            kind: item.kind,
-            domain: item.domain,
-            code: error instanceof CapabilityError ? error.code : 'internal',
-            retryable: error instanceof CapabilityError ? error.retryable : true,
-          },
-          warnings,
-        };
-      }
-    }
-
-    function failedWriteOutcome(item, code, retryable) {
-      return {
-        result: {
-          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-          status: 'failed',
-          kind: item.kind,
-          domain: item.domain,
-          code,
-          retryable,
-        },
-        warnings: [...(item.supersedeWarnings ?? [])],
-      };
-    }
-
-    /**
-     * canonical 快照不可得时保持 exact-first：先查 request/fresh exact，命中直接 duplicate；
-     * 未命中时非空 key 才统一 retryable unavailable，空 key 为 entity_key_empty。绝不创建。
-     */
-    async function canonicalSnapshotFailureOutcome(appValue, item, generation, dedupe, freshDedupe, ctx = null) {
-      const existing = exactWriteDuplicate(item, dedupe)
-        ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
-      if (existing) {
-        // canonical=false 只走 exact；existing 已命中，不可能创建。
-        return processWriteItem(appValue, item, generation, dedupe, {
-          canonical: false,
-          freshDedupe,
-          ctx,
-        });
-      }
-      if (canonicalEntityKeys(item.content).length > 0) {
-        return failedWriteOutcome(item, 'entity_resolution_unavailable', true);
-      }
-      return failedWriteOutcome(item, 'entity_key_empty', false);
-    }
-
-    /**
-     * AB 批量 fast path：同域 canonical entity batch 的 resolver 结果全部在内存判定后，
-     * 把需创建的条目合并为一次 service.writeRecords（单 durable batch / 单 fsync），
-     * 同时保持固定顺序结果与 per-item 失败/duplicate 语义。非纯 entity 创建请求退回逐项路径。
-     */
-    async function batchCanonicalEntityCreates(appValue, batch, generation, dedupe, freshDedupe, canonicalIndex, ctx = null) {
-      if (!canonicalIndex || batch.length < 2) return null;
-      const seenKeys = new Set();
-      for (const item of batch) {
-        const keys = canonicalEntityKeys(item.content);
-        if (keys.length === 0) return null;
-        for (const key of keys) {
-          if (seenKeys.has(key)) return null;
-          seenKeys.add(key);
-        }
-      }
-      const outcomes = new Array(batch.length);
-      const toCreate = [];
-      for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
-        const item = batch[batchIndex];
-        const existingExact = exactWriteDuplicate(item, dedupe) ?? exactWriteDuplicate(item, freshDedupe);
-        if (existingExact) {
-          outcomes[batchIndex] = await processWriteItem(appValue, item, generation, dedupe, {
-            canonical: false,
-            freshDedupe,
-            ctx,
-          });
-          continue;
-        }
-        let survivor = null;
-        try {
-          survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
-        } catch (error) {
-          if (isLifecycleError(error)) throw error;
-          outcomes[batchIndex] = {
-            result: {
-              ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-              status: 'failed',
-              kind: item.kind,
-              domain: item.domain,
-              code: error instanceof CapabilityError ? error.code : 'internal',
-              retryable: error instanceof CapabilityError ? error.retryable : true,
-            },
-            warnings: [...item.supersedeWarnings],
-          };
-          continue;
-        }
-        if (survivor) {
-          rememberRequestDedupe(dedupe, item, survivor);
-          outcomes[batchIndex] = {
-            result: recordWriteResult('duplicate', survivor, item, item.owner),
-            warnings: [...item.supersedeWarnings],
-          };
-          continue;
-        }
-        toCreate.push({ item, batchIndex });
-      }
-      if (toCreate.length === 0) return outcomes;
-      const marker = ctx?.idempotency ? {
-        v: 2,
-        scopeHash: ctx.idempotency.scopeHash,
-        requestHash: ctx.idempotency.requestHash,
-      } : null;
-      const records = toCreate.map(({ item }) => ({
-        kind: item.kind,
-        content: item.content,
-        namespace: item.domain,
-        tags: item.tags,
-        validFrom: item.validFrom,
-        validTo: item.validTo,
-        relatedTo: item.relatedTo,
-        metadata: {
-          kind: item.kind,
-          provenance: item.provenance,
-          contentHash: item.contentHash,
-          ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
-          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-          ...(marker ? { idempotency: {
-            ...marker,
-            kind: item.kind,
-            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-            ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
-            domain: item.domain,
-            nodeType: item.nodeType,
-            ownerType: item.owner?.ownerType,
-            ownerId: item.owner?.ownerId,
-            at: now(),
-          } } : {}),
-        },
-        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
-          supersedes: item.supersedes,
-          supersedeOptions: {
-            reason: 'supersede',
-            now: now(),
-            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
-          },
-        } : {}),
-      }));
-      let storedList;
-      try {
-        storedList = await service().writeRecords(records, {
-          tolerateVectorIndexFailure: true,
-          ...(ctx?.permit ? { permit: ctx.permit } : {}),
-        });
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        const code = error instanceof CapabilityError ? error.code : 'internal';
-        const retryable = error instanceof CapabilityError ? error.retryable : true;
-        for (const { item, batchIndex } of toCreate) {
-          outcomes[batchIndex] = failedWriteOutcome(item, code, retryable);
-        }
-        return outcomes;
-      }
-      for (let createIndex = 0; createIndex < toCreate.length; createIndex += 1) {
-        const { item, batchIndex } = toCreate[createIndex];
-        const stored = storedList?.[createIndex];
-        if (!stored?.node) {
-          outcomes[batchIndex] = failedWriteOutcome(item, 'internal', true);
-          continue;
-        }
-        const node = stored.node;
-        if (stored.status === 'duplicate') {
-          let replaced = { superseded: [], skipped: [] };
-          if (Array.isArray(item.supersedes) && item.supersedes.length > 0) {
-            replaced = await applyWriteSupersedes(item, node, generation, ctx);
-          }
-          rememberRequestDedupe(dedupe, item, node);
-          const warnings = [...(item.supersedeWarnings ?? [])];
-          for (const id of replaced.skipped ?? []) {
-            warnings.push({
-              code: 'supersedes_skipped',
-              id,
-              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-            });
-          }
-          outcomes[batchIndex] = {
-            result: recordWriteResult('duplicate', node, item, item.owner, replaced.superseded ?? []),
-            warnings,
-          };
-          continue;
-        }
-        if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
-        rememberRequestDedupe(dedupe, item, node);
-        const warnings = [...(item.supersedeWarnings ?? [])];
-        if (!stored.vectorIndexed) {
-          warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
-        }
-        for (const targetId of stored.skippedRelatedTo ?? []) {
-          warnings.push({
-            code: 'related_to_skipped',
-            id: targetId,
-            message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
-          });
-        }
-        const superseded = Array.isArray(stored.superseded) ? stored.superseded : [];
-        for (const id of stored.supersededSkipped ?? []) {
-          warnings.push({
-            code: 'supersedes_skipped',
-            id,
-            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-          });
-        }
-        outcomes[batchIndex] = {
-          result: recordWriteResult('created', node, item, item.owner, superseded),
-          warnings,
-        };
-      }
-      return outcomes;
-    }
-
-    /**
-     * 每次持锁只构建一次 fresh domain exact view；非全 exact 时再构建一次请求级 canonical
-     * 索引，并先完整加载快照。顺序仍是 exact -> resolver -> entityType -> NOOP/create。
-     */
-    async function processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe, ctx = null) {
-      const domain = batch[0].domain;
-      let freshDedupe;
-      try {
-        freshDedupe = await buildDedupeIndex(appValue, domain);
-        assertRequestGeneration(generation, 'write.entity_resolution.exact');
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        // close/drain 可能先于 storage 读取失败到达；fail-open 前必须重查 generation，
-        // 否则会把生命周期拒绝误报成 200 partial。
-        assertRequestGeneration(generation, 'write.entity_resolution.exact');
-        // fresh exact 读取失败必须 fail-closed；不能拿请求开始时的 stale miss 继续创建。
-        return batch.map((item) => failedWriteOutcome(item, 'entity_resolution_unavailable', true));
-      }
-
-      let canonicalIndex = null;
-      try {
-        // 每个连续 domain batch 都创建一次请求级 canonical 索引；只有存在非 exact item
-        // 时才实际加载快照。全 exact batch 因此 alias/listByType 读取为 0。
-        const currentService = service();
-        if (typeof currentService.createCanonicalEntityWriteIndex === 'function') {
-          const candidate = currentService.createCanonicalEntityWriteIndex(domain);
-          if (candidate && typeof candidate.resolve === 'function') canonicalIndex = candidate;
-        }
-        const allExact = batch.every((item) =>
-          exactWriteDuplicate(item, dedupe)
-          ?? exactWriteDuplicate(item, freshDedupe));
-        if (!allExact && canonicalIndex && typeof canonicalIndex.load === 'function') {
-          // 先完整加载快照再处理任一 item：读取失败时本 domain batch 零创建。
-          await canonicalIndex.load();
-          assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
-        }
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
-        // 快照不可得时统一 fail-closed；方法缺失（canonicalIndex 为 null）则回到旧 per-item 回退路径。
-        if (canonicalIndex) {
-          const outcomes = [];
-          for (const item of batch) {
-            outcomes.push(await canonicalSnapshotFailureOutcome(
-              appValue,
-              item,
-              generation,
-              dedupe,
-              freshDedupe,
-              ctx,
-            ));
-          }
-          return outcomes;
-        }
-      }
-
-      const batched = await batchCanonicalEntityCreates(
-        appValue,
-        batch,
-        generation,
-        dedupe,
-        freshDedupe,
-        canonicalIndex,
-        ctx,
-      );
-      if (batched) return batched;
-      const outcomes = [];
-      for (const item of batch) {
-        // 单个 item 的 resolver/entityType 失败只影响自己；不阻断同 batch 后续 item。
-        outcomes.push(await processWriteItem(appValue, item, generation, dedupe, {
-          canonical: true,
-          freshDedupe,
-          canonicalIndex,
-          ctx,
-        }));
-      }
-      return outcomes;
-    }
-
-    async function batchProcessWriteItems(appValue, items, generation, dedupe, ctx = null) {
-      if (items.length === 0) return [];
-      if (items.length === 1) {
-        return [await processWriteItem(appValue, items[0], generation, dedupe, { ctx })];
-      }
-      const outcomes = new Array(items.length);
-      const toCreate = [];
-      const pendingKeys = new Map();
-      const deferred = [];
-      for (let batchIndex = 0; batchIndex < items.length; batchIndex += 1) {
-        const item = items[batchIndex];
-        if (exactWriteDuplicate(item, dedupe)) {
-          // 明确例外：已存在 exact duplicate 若带 supersedes，由 processWriteItem -> MemoryService.supersedeRecords
-          // 单独 commit（服务于重复写入修复生命周期）；无 supersedes 的 duplicate 不产生写。
-          outcomes[batchIndex] = await processWriteItem(appValue, item, generation, dedupe, { ctx });
-          continue;
-        }
-        const keys = [];
-        if (item.clientItemId !== undefined) keys.push(dedupeKey('client', item.domain, item.clientItemId));
-        keys.push(dedupeKey('hash', item.domain, item.contentHash));
-        let duplicateIndex = null;
-        for (const key of keys) {
-          if (pendingKeys.has(key)) {
-            duplicateIndex = pendingKeys.get(key);
-            break;
-          }
-        }
-        if (duplicateIndex !== null) {
-          deferred.push({ batchIndex, sourceIndex: duplicateIndex, item });
-          continue;
-        }
-        const createIndex = toCreate.length;
-        toCreate.push({ item, batchIndex });
-        for (const key of keys) pendingKeys.set(key, createIndex);
-      }
-      if (toCreate.length === 0) return outcomes;
-      const marker = ctx?.idempotency ? {
-        v: 2,
-        scopeHash: ctx.idempotency.scopeHash,
-        requestHash: ctx.idempotency.requestHash,
-      } : null;
-      const records = toCreate.map(({ item }) => ({
-        kind: item.kind,
-        content: item.content,
-        namespace: item.domain,
-        tags: item.tags,
-        validFrom: item.validFrom,
-        validTo: item.validTo,
-        relatedTo: item.relatedTo,
-        metadata: {
-          kind: item.kind,
-          provenance: item.provenance,
-          contentHash: item.contentHash,
-          ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
-          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-          ...(marker ? { idempotency: {
-            ...marker,
-            kind: item.kind,
-            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-            ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
-            domain: item.domain,
-            nodeType: item.nodeType,
-            ownerType: item.owner?.ownerType,
-            ownerId: item.owner?.ownerId,
-            at: now(),
-          } } : {}),
-        },
-        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
-          supersedes: item.supersedes,
-          supersedeOptions: {
-            reason: 'supersede',
-            now: now(),
-            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
-          },
-        } : {}),
-      }));
-      let storedList;
-      try {
-        assertRequestGeneration(generation, 'write.batch');
-        storedList = await service().writeRecords(records, {
-          tolerateVectorIndexFailure: true,
-          ...(ctx?.permit ? { permit: ctx.permit } : {}),
-        });
-      } catch (error) {
-        if (isLifecycleError(error)) throw error;
-        const mapped = mapStorageDomainError(error);
-        if (mapped) throw mapped;
-        const code = error instanceof CapabilityError ? error.code : 'internal';
-        const retryable = error instanceof CapabilityError ? error.retryable : true;
-        for (const { item, batchIndex } of toCreate) {
-          outcomes[batchIndex] = failedWriteOutcome(item, code, retryable);
-        }
-        for (const entry of deferred) {
-          outcomes[entry.batchIndex] = failedWriteOutcome(entry.item, code, retryable);
-        }
-        return outcomes;
-      }
-      const createdNodes = new Array(toCreate.length).fill(null);
-      for (let createIndex = 0; createIndex < toCreate.length; createIndex += 1) {
-        const { item, batchIndex } = toCreate[createIndex];
-        const stored = storedList?.[createIndex];
-        if (!stored?.node) {
-          outcomes[batchIndex] = failedWriteOutcome(item, 'internal', true);
-          continue;
-        }
-        const node = stored.node;
-        createdNodes[createIndex] = node;
-        const warnings = [...(item.supersedeWarnings ?? [])];
-        if (stored.vectorIndexed === false) {
-          warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
-        }
-        for (const targetId of stored.skippedRelatedTo ?? []) {
-          warnings.push({
-            code: 'related_to_skipped',
-            id: targetId,
-            message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
-          });
-        }
-        let superseded = stored.superseded;
-        let skippedSupersedes = stored.supersededSkipped;
-        if (superseded === undefined && Array.isArray(item.supersedes) && item.supersedes.length > 0) {
-          const replaced = await applyWriteSupersedes(item, node, generation, ctx);
-          superseded = replaced.superseded;
-          skippedSupersedes = replaced.skipped;
-        }
-        for (const id of skippedSupersedes ?? []) {
-          warnings.push({
-            code: 'supersedes_skipped',
-            id,
-            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-          });
-        }
-        rememberRequestDedupe(dedupe, item, node);
-        const duplicate = stored.status === 'duplicate';
-        outcomes[batchIndex] = {
-          result: recordWriteResult(duplicate ? 'duplicate' : 'created', node, item, item.owner, superseded ?? []),
-          warnings,
-        };
-      }
-      for (const entry of deferred) {
-        const source = createdNodes[entry.sourceIndex];
-        if (!source) {
-          outcomes[entry.batchIndex] = failedWriteOutcome(entry.item, 'internal', true);
-          continue;
-        }
-        const warnings = [...(entry.item.supersedeWarnings ?? [])];
-        let replaced = { superseded: [], skipped: [] };
-        if (Array.isArray(entry.item.supersedes) && entry.item.supersedes.length > 0) {
-          const result = await applyWriteSupersedes(entry.item, source, generation, ctx);
-          replaced = { superseded: result.superseded ?? [], skipped: result.skipped ?? [] };
-        }
-        for (const id of replaced.skipped) {
-          warnings.push({
-            code: 'supersedes_skipped',
-            id,
-            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
-          });
-        }
-        rememberRequestDedupe(dedupe, entry.item, source);
-        outcomes[entry.batchIndex] = {
-          result: recordWriteResult('duplicate', source, entry.item, entry.item.owner, replaced.superseded),
-          warnings,
-        };
-      }
-      return outcomes;
-    }
-
     async function handleWrite(payload, actor, generation, ctx = null) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
@@ -4962,62 +4341,417 @@ export function createMemoryCapabilityHandler({
       const requestThreadId = parseThreadId(payload.threadId);
       const appValue = app();
       if (!appValue) throw new CapabilityError(503, 'capability_unavailable', '图存储尚未初始化', undefined, true);
-      // 校验原子：先全部校验，再逐项落库。
+      // 校验原子：先全部校验，再统一规划；整请求只调用一次 core writeRecords（单 commit）。
       const validated = [];
       for (let index = 0; index < items.length; index += 1) {
         validated.push(await validateWriteItem(items[index], index, requestThreadId, actor, appValue));
       }
-      // 全 entity + gate=1：每个连续 domain batch 都会在锁内重建 fresh domain exact，
-      // 请求级 map 只维护本请求 NOOP/create 映射；初始全图 dedupe 扫描纯属重复成本。
       const dedupe = canonicalEntityResolutionEnabled && validated.every((item) => item.kind === 'entity')
         ? { client: new Map(), hash: new Map() }
         : await buildDedupeIndex(appValue);
+      const exactWriteDuplicate = (candidate, indexView) => (candidate.clientItemId !== undefined
+        ? indexView.client.get(dedupeKey('client', candidate.domain, candidate.clientItemId))
+        : undefined)
+        ?? indexView.hash.get(dedupeKey('hash', candidate.domain, candidate.contentHash));
+
+      const outcomes = new Array(validated.length);
+      const plannedCreates = [];
+      const pendingExact = new Map();
+      const pendingCanonical = new Map();
+      const pendingDuplicates = [];
+      const extraEntries = [];
+      const extraSupersedes = [];
+      const markerBase = ctx?.idempotency ? {
+        v: 2,
+        scopeHash: ctx.idempotency.scopeHash,
+        requestHash: ctx.idempotency.requestHash,
+      } : null;
+
+      const setOutcome = (batchIndex, outcome) => {
+        outcomes[batchIndex] = outcome;
+      };
+      const failedOutcomeFor = (item, code, retryable, extra = {}) => ({
+        result: {
+          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+          status: 'failed',
+          ...(typeof extra.id === 'string' ? { id: extra.id } : {}),
+          kind: item.kind,
+          domain: item.domain,
+          code,
+          retryable,
+        },
+        warnings: [...(item.supersedeWarnings ?? [])],
+      });
+      const failedFromError = (item, error, fallbackCode = 'internal') => {
+        const code = error instanceof CapabilityError ? error.code : fallbackCode;
+        const retryable = error instanceof CapabilityError ? error.retryable : true;
+        return failedOutcomeFor(item, code, retryable);
+      };
+      const recordForWrite = (item) => ({
+        kind: item.kind,
+        content: item.content,
+        namespace: item.domain,
+        tags: item.tags,
+        validFrom: item.validFrom,
+        validTo: item.validTo,
+        relatedTo: item.relatedTo,
+        metadata: {
+          kind: item.kind,
+          provenance: item.provenance,
+          contentHash: item.contentHash,
+          ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
+          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+          ...(markerBase ? { idempotency: {
+            ...markerBase,
+            kind: item.kind,
+            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+            ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
+            domain: item.domain,
+            nodeType: item.nodeType,
+            ownerType: item.owner?.ownerType,
+            ownerId: item.owner?.ownerId,
+            at: now(),
+          } } : {}),
+        },
+        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
+          supersedes: [...item.supersedes],
+          supersedeOptions: {
+            reason: 'supersede',
+            now: now(),
+            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+          },
+        } : {}),
+      });
+      const findPendingExact = (item) => {
+        if (item.clientItemId !== undefined) {
+          const hit = pendingExact.get(dedupeKey('client', item.domain, item.clientItemId));
+          if (hit !== undefined) return hit;
+        }
+        const hashHit = pendingExact.get(dedupeKey('hash', item.domain, item.contentHash));
+        return hashHit !== undefined ? hashHit : null;
+      };
+      const findPendingCanonical = (domain, item) => {
+        const byDomain = pendingCanonical.get(domain);
+        if (!byDomain) return null;
+        for (const key of canonicalEntityKeys(item.content)) {
+          const hit = byDomain.get(key);
+          if (hit !== undefined) return hit;
+        }
+        return null;
+      };
+      const registerPendingCreate = (item, createIndex) => {
+        if (item.clientItemId !== undefined) {
+          pendingExact.set(dedupeKey('client', item.domain, item.clientItemId), createIndex);
+        }
+        pendingExact.set(dedupeKey('hash', item.domain, item.contentHash), createIndex);
+        if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
+          let byDomain = pendingCanonical.get(item.domain);
+          if (!byDomain) {
+            byDomain = new Map();
+            pendingCanonical.set(item.domain, byDomain);
+          }
+          for (const key of canonicalEntityKeys(item.content)) {
+            if (!byDomain.has(key)) byDomain.set(key, createIndex);
+          }
+        }
+      };
+      const planCreate = (item, canonicalIndex = null) => {
+        const createIndex = plannedCreates.length;
+        plannedCreates.push({ item, record: recordForWrite(item), canonicalIndex });
+        registerPendingCreate(item, createIndex);
+      };
+      const planPendingDuplicate = (item, sourceIndex) => {
+        const source = plannedCreates[sourceIndex];
+        let mergedSupersedes = false;
+        if (source && Array.isArray(item.supersedes) && item.supersedes.length > 0) {
+          const existingSupersedes = Array.isArray(source.record.supersedes) ? source.record.supersedes : [];
+          source.record.supersedes = [...new Set([...existingSupersedes, ...item.supersedes])];
+          if (!source.record.supersedeOptions) {
+            source.record.supersedeOptions = {
+              reason: 'supersede',
+              now: now(),
+              ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+            };
+          }
+          mergedSupersedes = true;
+        }
+        pendingDuplicates.push({ item, batchIndex: item.index, sourceIndex, mergedSupersedes });
+      };
+      const planExistingDuplicate = (item, node) => {
+        rememberRequestDedupe(dedupe, item, node);
+        if (Array.isArray(item.supersedes) && item.supersedes.length > 0) {
+          const entry = { item, batchIndex: item.index, node, result: null, error: null };
+          extraEntries.push(entry);
+          extraSupersedes.push({
+            ids: [...item.supersedes],
+            supersededBy: node.id,
+            supersedeOptions: {
+              reason: 'supersede',
+              now: now(),
+              ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+            },
+            onResolved: (result) => {
+              entry.result = result;
+            },
+          });
+          return;
+        }
+        setOutcome(item.index, {
+          result: recordWriteResult('duplicate', node, item, item.owner),
+          warnings: [...(item.supersedeWarnings ?? [])],
+        });
+      };
+
+      const planSnapshotFailure = (item, freshDedupe) => {
+        const existing = exactWriteDuplicate(item, dedupe) ?? exactWriteDuplicate(item, freshDedupe);
+        if (existing) {
+          planExistingDuplicate(item, existing);
+          return;
+        }
+        if (canonicalEntityKeys(item.content).length > 0) {
+          setOutcome(item.index, failedOutcomeFor(item, 'entity_resolution_unavailable', true));
+        } else {
+          setOutcome(item.index, failedOutcomeFor(item, 'entity_key_empty', false));
+        }
+      };
+
+      const planCanonicalSegment = async (segment) => {
+        const domain = segment[0].domain;
+        let freshDedupe;
+        try {
+          freshDedupe = await buildDedupeIndex(appValue, domain);
+          assertRequestGeneration(generation, 'write.entity_resolution.exact');
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          assertRequestGeneration(generation, 'write.entity_resolution.exact');
+          for (const item of segment) {
+            setOutcome(item.index, failedOutcomeFor(item, 'entity_resolution_unavailable', true));
+          }
+          return;
+        }
+        let canonicalIndex = null;
+        try {
+          const currentService = service();
+          if (typeof currentService.createCanonicalEntityWriteIndex === 'function') {
+            const candidate = currentService.createCanonicalEntityWriteIndex(domain);
+            if (candidate && typeof candidate.resolve === 'function') canonicalIndex = candidate;
+          }
+          const allExact = segment.every((item) =>
+            exactWriteDuplicate(item, dedupe)
+            ?? exactWriteDuplicate(item, freshDedupe));
+          if (!allExact && canonicalIndex && typeof canonicalIndex.load === 'function') {
+            await canonicalIndex.load();
+            assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
+          }
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          assertRequestGeneration(generation, 'write.entity_resolution.snapshot');
+          if (canonicalIndex) {
+            for (const item of segment) planSnapshotFailure(item, freshDedupe);
+            return;
+          }
+        }
+        for (const item of segment) {
+          const existingExact = exactWriteDuplicate(item, dedupe)
+            ?? exactWriteDuplicate(item, freshDedupe);
+          if (existingExact) {
+            planExistingDuplicate(item, existingExact);
+            continue;
+          }
+          const pendingSource = findPendingExact(item);
+          if (pendingSource !== null) {
+            planPendingDuplicate(item, pendingSource);
+            continue;
+          }
+          try {
+            const survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
+            if (survivor) {
+              rememberRequestDedupe(dedupe, item, survivor);
+              planExistingDuplicate(item, survivor);
+              continue;
+            }
+          } catch (error) {
+            if (isLifecycleError(error)) throw error;
+            setOutcome(item.index, failedFromError(item, error));
+            continue;
+          }
+          assertRequestGeneration(generation, 'write.entity_resolution.create');
+          const canonicalSource = findPendingCanonical(domain, item);
+          if (canonicalSource !== null) {
+            planPendingDuplicate(item, canonicalSource);
+            continue;
+          }
+          planCreate(item, canonicalIndex);
+        }
+      };
+
+      const planNonEntitySegment = (segment) => {
+        for (const item of segment) {
+          const existingExact = exactWriteDuplicate(item, dedupe);
+          if (existingExact) {
+            planExistingDuplicate(item, existingExact);
+            continue;
+          }
+          const pendingSource = findPendingExact(item);
+          if (pendingSource !== null) {
+            planPendingDuplicate(item, pendingSource);
+            continue;
+          }
+          planCreate(item, null);
+        }
+      };
+
+      let index = 0;
+      while (index < validated.length) {
+        const item = validated[index];
+        if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
+          const segment = [item];
+          index += 1;
+          while (index < validated.length
+            && validated[index].kind === 'entity'
+            && validated[index].domain === item.domain) {
+            segment.push(validated[index]);
+            index += 1;
+          }
+          await planCanonicalSegment(segment);
+          continue;
+        }
+        const segment = [];
+        while (index < validated.length) {
+          const next = validated[index];
+          if (canonicalEntityResolutionEnabled && next.kind === 'entity') break;
+          segment.push(next);
+          index += 1;
+        }
+        planNonEntitySegment(segment);
+      }
+
+      let storedList = [];
+      let commitFailed = false;
+      if (plannedCreates.length > 0 || extraSupersedes.length > 0) {
+        const records = plannedCreates.map((entry) => entry.record);
+        try {
+          assertRequestGeneration(generation, 'write.batch');
+          const currentService = service();
+          storedList = await currentService.writeRecords(records, {
+            tolerateVectorIndexFailure: true,
+            ...(ctx?.permit ? { permit: ctx.permit } : {}),
+            ...(extraSupersedes.length > 0 ? { extraSupersedes } : {}),
+          });
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          const mapped = mapStorageDomainError(error);
+          if (mapped) throw mapped;
+          const code = error instanceof CapabilityError ? error.code : 'internal';
+          const retryable = error instanceof CapabilityError ? error.retryable : true;
+          for (const entry of plannedCreates) {
+            setOutcome(entry.item.index, failedOutcomeFor(entry.item, code, retryable));
+          }
+          for (const entry of pendingDuplicates) {
+            setOutcome(entry.item.index, failedOutcomeFor(entry.item, code, retryable));
+          }
+          for (const entry of extraEntries) {
+            setOutcome(entry.item.index, failedOutcomeFor(entry.item, code, retryable, { id: entry.node.id }));
+          }
+          storedList = [];
+          commitFailed = true;
+        }
+        if (!commitFailed) {
+          // 只为实际成功返回的规划的 create 结果落地（commit 失败时 storedList 为空走 failed 分支）。
+          for (let createIndex = 0; createIndex < plannedCreates.length; createIndex += 1) {
+            const { item, canonicalIndex } = plannedCreates[createIndex];
+            const stored = storedList[createIndex];
+            if (!stored?.node) {
+              if (!outcomes[item.index]) setOutcome(item.index, failedOutcomeFor(item, 'internal', true));
+              continue;
+            }
+            const node = stored.node;
+            if (stored.status === 'duplicate') {
+              // core 同批 duplicate 仍按 capability 逐项语义返回 duplicate。
+            }
+            if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
+            rememberRequestDedupe(dedupe, item, node);
+            const warnings = [...(item.supersedeWarnings ?? [])];
+            if (!stored.vectorIndexed) {
+              warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
+            }
+            for (const targetId of stored.skippedRelatedTo ?? []) {
+              warnings.push({
+                code: 'related_to_skipped',
+                id: targetId,
+                message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
+              });
+            }
+            const superseded = Array.isArray(stored.superseded) ? stored.superseded : [];
+            for (const id of stored.supersededSkipped ?? []) {
+              warnings.push({
+                code: 'supersedes_skipped',
+                id,
+                message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+              });
+            }
+            setOutcome(item.index, {
+              result: recordWriteResult(stored.status === 'duplicate' ? 'duplicate' : 'created', node, item, item.owner, superseded),
+              warnings,
+            });
+          }
+          for (const entry of pendingDuplicates) {
+            const source = plannedCreates[entry.sourceIndex];
+            const stored = source ? storedList[entry.sourceIndex] : null;
+            if (!stored?.node) {
+              if (!outcomes[entry.item.index]) setOutcome(entry.item.index, failedOutcomeFor(entry.item, 'internal', true));
+              continue;
+            }
+            const sourceOutcome = outcomes[source.item.index];
+            const superseded = entry.mergedSupersedes && Array.isArray(sourceOutcome?.result?.superseded)
+              ? sourceOutcome.result.superseded : [];
+            const warnings = [...(entry.item.supersedeWarnings ?? [])];
+            setOutcome(entry.item.index, {
+              result: recordWriteResult('duplicate', stored.node, entry.item, entry.item.owner, superseded),
+              warnings,
+            });
+          }
+        }
+        if (!commitFailed) {
+          for (const entry of extraEntries) {
+            const replaced = entry.result ?? { superseded: [], skipped: [] };
+            const warnings = [...(entry.item.supersedeWarnings ?? [])];
+            for (const id of replaced.skipped ?? []) {
+              warnings.push({
+                code: 'supersedes_skipped',
+                id,
+                message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+              });
+            }
+            setOutcome(entry.item.index, {
+              result: recordWriteResult('duplicate', entry.node, entry.item, entry.item.owner, replaced.superseded ?? []),
+              warnings,
+            });
+          }
+        }
+      }
+
       const results = [];
       const warnings = [];
       let created = 0;
       let duplicates = 0;
       let failed = 0;
-      const appendOutcome = (outcome) => {
+      for (let itemIndex = 0; itemIndex < validated.length; itemIndex += 1) {
+        const outcome = outcomes[itemIndex] ?? {
+          result: {
+            status: 'failed',
+            kind: validated[itemIndex].kind,
+            domain: validated[itemIndex].domain,
+            code: 'internal',
+            retryable: true,
+          },
+          warnings: [],
+        };
         results.push(outcome.result);
         warnings.push(...outcome.warnings);
         if (outcome.result.status === 'created') created += 1;
         else if (outcome.result.status === 'duplicate') duplicates += 1;
         else failed += 1;
-      };
-
-      let index = 0;
-      // 单请求单 commit 的明确例外（设计 §2.3 batch 口径）：canonical entity 需要按连续同 domain
-      // 解析（entity 与非 entity 混排或跨 domain entity 会被分段），每段内部仍各自单 commit；
-      // 响应保持请求顺序与逐项 duplicate/failed 语义，不跨段合并。纯同域 entity/纯非 entity
-      // 请求仍分别走单 canonical batch / 单 batchProcessWriteItems commit。
-      while (index < validated.length) {
-        const item = validated[index];
-        if (canonicalEntityResolutionEnabled && item.kind === 'entity') {
-          // 只合并连续同 domain entity；交错 domain/非 entity 仍按原 index 处理，且不嵌套锁。
-          const batch = [item];
-          index += 1;
-          while (index < validated.length
-            && validated[index].kind === 'entity'
-            && validated[index].domain === item.domain) {
-            batch.push(validated[index]);
-            index += 1;
-          }
-          const outcomes = await withCanonicalEntityDomainLock(item.domain, generation, () =>
-            processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe, ctx));
-          for (const outcome of outcomes) appendOutcome(outcome);
-          continue;
-        }
-        // 非 entity（含 gate-off entity）按连续批次合并一次 writeRecords/commitDurableBatch，
-        // 同时保持请求顺序与 duplicate/failed 逐项语义。
-        const batch = [];
-        while (index < validated.length) {
-          const next = validated[index];
-          if (canonicalEntityResolutionEnabled && next.kind === 'entity') break;
-          batch.push(next);
-          index += 1;
-        }
-        const outcomes = await batchProcessWriteItems(appValue, batch, generation, dedupe, ctx);
-        for (const outcome of outcomes) appendOutcome(outcome);
       }
       const writeDomains = new Set(validated.map((item) => normalizeNamespace(item.domain)));
       return {
@@ -5477,8 +5211,9 @@ export function createMemoryCapabilityHandler({
         });
       }
       // 记录删除级联墓碑其链接详情（仅本次真正新墓碑的记录；无其他 live 记录引用）。
+      // 单请求单 commit：全部 eventSpecs+tombstones+opRecord 同一 commitInternalObject；
+      // 超过 500 ops/1MiB 整体 413 DURABLE_BATCH_TOO_LARGE 零写，由调用方先分批删详情再删记录。
       const detailsDeleted = [];
-      const cascadeDetails = [];
       if (newlyDeletedSet.size > 0 && typeof storage.listNodes === 'function') {
         let allNodes = [];
         try {
@@ -5514,21 +5249,6 @@ export function createMemoryCapabilityHandler({
           if (hasLiveOther) continue;
           const detailNs = normalizeNamespace(detail.namespace);
           const updatedMetadata = { ...meta, deletedReason: 'record_deleted' };
-          cascadeDetails.push({ detail, detailNs, updatedMetadata });
-        }
-      }
-      // P2 运维边界：链接详情过多/正文过大时，op record + 记录墓碑保持主 commit，
-      // 级联详情分有界批次提交（避免 >500 ops/1MiB 导致 delete 永久 413）。
-      const detailEstimate = (entry) => Buffer.byteLength(JSON.stringify({
-        ...entry.detail, metadata: entry.updatedMetadata,
-      }), 'utf8') * 2 + 1024;
-      const opEstimate = Buffer.byteLength(JSON.stringify({ eventSpecs, tombstones }), 'utf8');
-      const cascadeBytes = cascadeDetails.reduce((sum, entry) => sum + detailEstimate(entry), 0);
-      const splitCascade = (eventSpecs.length + tombstones.length + cascadeDetails.length * 3) > 480
-        || opEstimate + cascadeBytes > 900 * 1024;
-      if (!splitCascade) {
-        for (const entry of cascadeDetails) {
-          const { detail, detailNs, updatedMetadata } = entry;
           eventSpecs.push({
             type: 'node_updated',
             data: { nodeId: detail.id, newVersion: { ...detail, metadata: updatedMetadata } },
@@ -5561,32 +5281,6 @@ export function createMemoryCapabilityHandler({
         }, ctx?.permit);
       } catch (error) {
         throw mapStorageDomainError(error);
-      }
-      if (splitCascade && commitResult.status === 'committed' && cascadeDetails.length > 0) {
-        let detailBatch = appValue.graph.createMutationBatch();
-        let detailCount = 0;
-        let detailBytes = 0;
-        const flushDetailBatch = async () => {
-          if (detailBatch.isEmpty) return;
-          detailBatch.precheckLimits();
-          await detailBatch.commit(ctx?.permit, 'memory_delete_cascade_details');
-          detailBatch = appValue.graph.createMutationBatch();
-          detailCount = 0;
-          detailBytes = 0;
-        };
-        for (const entry of cascadeDetails) {
-          const estimate = detailEstimate(entry);
-          if (detailCount > 0 && (detailCount >= 60 || detailBytes + estimate > 700 * 1024)) {
-            await flushDetailBatch();
-          }
-          await detailBatch.updateNode(entry.detail.id, { metadata: entry.updatedMetadata });
-          if (await detailBatch.deleteNode(entry.detail.id)) {
-            detailsDeleted.push(entry.detail.id);
-          }
-          detailCount += 1;
-          detailBytes += estimate;
-        }
-        await flushDetailBatch();
       }
       if (commitResult.status === 'conflict') {
         throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
@@ -7030,7 +6724,6 @@ export function createMemoryCapabilityHandler({
           ...(ctx?.idempotency ? { marker: {
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
             kind: 'detail', at: now(),
-            requestedIds: [...ids],
           } } : {}),
         });
       } catch (error) {

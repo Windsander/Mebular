@@ -85,6 +85,8 @@ export interface L2OpenOptions {
   maxBytes?: number;
   /** 逻辑文件页审计硬上限（page_count*page_size；默认 32MiB）。 */
   maxFileBytes?: number;
+  /** 测试注入：隔离 rename（默认 node:fs/promises.rename）。 */
+  renameFile?: typeof rename;
 }
 
 const SAFE_WARNING_CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -151,7 +153,7 @@ function sanitizeUpsert(row: L2UpsertInput, now: number): L2Receipt | null {
   const expiresAt = typeof row.expiresAt === 'number' && Number.isFinite(row.expiresAt)
     ? row.expiresAt : createdAt + L2_TTL_MS;
   let replayMeta: string | null = null;
-  if (typeof row.replayMeta === 'string' && row.replayMeta.length > 0 && row.replayMeta.length <= 32768) {
+  if (typeof row.replayMeta === 'string' && row.replayMeta.length > 0 && row.replayMeta.length <= 65536) {
     try {
       const parsed = JSON.parse(row.replayMeta);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -214,6 +216,7 @@ export class IdempotencyL2Store {
   private readonly maxRows: number;
   private readonly maxBytes: number;
   private readonly maxFileBytes: number;
+  private readonly renameFile: typeof rename;
   private db: SqliteDatabaseLike | null = null;
   private readDb: SqliteDatabaseLike | null = null;
   private closed = false;
@@ -228,6 +231,7 @@ export class IdempotencyL2Store {
     this.maxRows = options.maxRows ?? L2_MAX_ROWS;
     this.maxBytes = options.maxBytes ?? L2_MAX_BYTES;
     this.maxFileBytes = Math.max(1, Math.floor(options.maxFileBytes ?? L2_MAX_FILE_BYTES));
+    this.renameFile = options.renameFile ?? rename;
   }
 
   static async open(options: L2OpenOptions = {}): Promise<IdempotencyL2Store> {
@@ -300,9 +304,9 @@ export class IdempotencyL2Store {
           const ts = this.nowFn();
           const quarantine = `${this.filePath}.corrupt-${ts}`;
           try {
-            await rename(this.filePath, quarantine);
-            await rename(`${this.filePath}-wal`, `${quarantine}-wal`).catch(() => undefined);
-            await rename(`${this.filePath}-shm`, `${quarantine}-shm`).catch(() => undefined);
+            await this.renameFile(this.filePath, quarantine);
+            await this.renameFile(`${this.filePath}-wal`, `${quarantine}-wal`).catch(() => undefined);
+            await this.renameFile(`${this.filePath}-shm`, `${quarantine}-shm`).catch(() => undefined);
             this.warnings.add('idempotency_l2_reset');
           } catch {
             // 隔离失败：尝试重建（不删除原文件）；若仍失败抛错降级 L1
@@ -347,13 +351,18 @@ export class IdempotencyL2Store {
             const quarantine = `${this.filePath}.overlimit-${this.nowFn()}`;
             let quarantined = false;
             try {
-              await rename(this.filePath, quarantine);
-              await rename(`${this.filePath}-wal`, `${quarantine}-wal`).catch(() => undefined);
-              await rename(`${this.filePath}-shm`, `${quarantine}-shm`).catch(() => undefined);
+              await this.renameFile(this.filePath, quarantine);
+              await this.renameFile(`${this.filePath}-wal`, `${quarantine}-wal`).catch(() => undefined);
+              await this.renameFile(`${this.filePath}-shm`, `${quarantine}-shm`).catch(() => undefined);
               quarantined = true;
-            } catch {
-              await rm(`${this.filePath}-wal`, { force: true }).catch(() => undefined);
-              await rm(`${this.filePath}-shm`, { force: true }).catch(() => undefined);
+            } catch (renameError) {
+              // P2：隔离失败不得删除 live WAL/SHM 后继续 reopen 超限文件；保持 fail-closed
+              // （调用方 ensureIdempotencyStore 捕获后降级 L1-only），原文件/WAL 完整保留。
+              throw new StorageError(
+                `L2 超限隔离失败，保留原库并 fail-closed：${String((renameError as Error)?.message ?? renameError)}`,
+                'idempotency_l2_reset_failed',
+                renameError as Error,
+              );
             }
             void quarantined;
             this.warnings.add('idempotency_l2_reset');
@@ -384,8 +393,7 @@ export class IdempotencyL2Store {
           } else {
             db.exec(L2_SCHEMA_SQL);
           }
-          db.exec('COMMIT');
-          // 旧库 schema 版本相同但缺 replay_meta 列：补列（向后兼容）。
+          // 旧库 schema 版本相同但缺 replay_meta 列：迁移与 schema/version 同一事务原子完成。
           const columns = new Set(
             (db.prepare('PRAGMA table_info(idempotency_receipts)').all() as Array<{ name?: unknown }>)
               .map((entry) => String(entry.name ?? '')),
@@ -393,6 +401,7 @@ export class IdempotencyL2Store {
           if (!columns.has('replay_meta')) {
             db.exec('ALTER TABLE idempotency_receipts ADD COLUMN replay_meta TEXT');
           }
+          db.exec('COMMIT');
         } catch (error) {
           try { db.exec('ROLLBACK'); } catch { /* ignore */ }
           throw error;

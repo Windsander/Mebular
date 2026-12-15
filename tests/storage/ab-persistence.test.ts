@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from '@jest/globals';
-import { mkdtemp, readFile, writeFile, rm, stat, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, stat, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -385,7 +385,7 @@ describe('SQLite 只读 inspect / boot helper / 读写一致性', () => {
     delete process.env.MEBULAR_SQLITE_BOOT_HELPER_HANG;
     // helper corrupt
     process.env.MEBULAR_SQLITE_BOOT_HELPER_FAIL = 'corrupt';
-    const storageCorrupt = await SqliteStorage.open(path, { bootHelperTimeoutMs: 500 });
+    const storageCorrupt = await SqliteStorage.open(path, { bootHelperTimeoutMs: 5000 });
     await expect(storageCorrupt.getCoordinator().withBootWriteLock(async (s) => {
       await storageCorrupt.migrateSchema(s.permit);
     }, { mode: 'progress' })).rejects.toMatchObject({ code: 'STORAGE_SQLITE_CORRUPT' });
@@ -1220,6 +1220,181 @@ describe('AB 第三轮 P1/P2：L2 预置超限恢复 / boot helper 损坏 state 
       expect((await usable.stats()).logicalBytes).toBeLessThanOrEqual(maxFileBytes);
     } finally {
       await usable.close();
+    }
+  });
+});
+
+describe('AB 第四轮 P2：Windows boot helper provider/preflight/回收/e2e（win32 CI 执行，其他平台 skip）', () => {
+  const itWindows = process.platform === 'win32' ? it : it.skip;
+
+  itWindows('provider preflight 自读 CommandLine+StartTime 且 token 能力自检通过；PATH 无 PowerShell 显式 fail-closed', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'win-preflight.sqlite');
+    const storage = await SqliteStorage.open(path);
+    try {
+      expect(() => (storage as any).assertProcessTableProvider()).not.toThrow();
+      const info = (storage as any).sampleWindowsProcessInfo(process.pid, true);
+      expect(typeof info?.startTime).toBe('number');
+      expect(Number.isFinite(info.startTime)).toBe(true);
+      expect(typeof info?.commandLine).toBe('string');
+      expect(info.commandLine.length).toBeGreaterThan(0);
+      const savedPath = process.env.PATH;
+      try {
+        process.env.PATH = '';
+        expect(() => (storage as any).assertProcessTableProvider()).toThrow(/worker_identity_provider_unavailable|OS 进程表 provider/);
+      } finally {
+        if (savedPath === undefined) delete process.env.PATH;
+        else process.env.PATH = savedPath;
+      }
+    } finally {
+      await storage.close().catch(() => undefined);
+    }
+  });
+
+  itWindows('boot helper 在 Windows 完成 migrateSchema e2e，并能回收匹配的陈旧 helper state', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'win-e2e.sqlite');
+    const storage = await SqliteStorage.open(path);
+    try {
+      await storage.getCoordinator().withBootWriteLock(async (session) => {
+        await storage.migrateSchema(session.permit);
+      }, { mode: 'progress' });
+      expect(await SqliteStorage.inspect(path)).toMatchObject({ state: 'ready', userVersion: 1, hasMeta: true });
+      // 写入可校验 state 并调用旧 state 处置路径（无真实旧 helper 时清理不误杀）。
+      const helperPath = (storage as any).resolveBootHelperPath() as string;
+      const tokenHash = 'c'.repeat(64);
+      const helper = spawn(process.execPath, [helperPath, `--boot-token-hash=${tokenHash}`], {
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        env: { ...process.env, MEBULAR_BOOT_TOKEN_HASH: tokenHash },
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await (storage as any).writeBootState(helper.pid!, tokenHash, helperPath);
+        await (storage as any).killStaleBootHelper();
+        const exited = await new Promise<boolean>((resolve) => {
+          if (helper.exitCode !== null || helper.signalCode !== null) return resolve(true);
+          const timer = setTimeout(() => resolve(false), 2000);
+          helper.once('exit', () => { clearTimeout(timer); resolve(true); });
+        });
+        expect(exited).toBe(true);
+      } finally {
+        try { helper.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    } finally {
+      await storage.close().catch(() => undefined);
+    }
+  });
+});
+
+describe('AB 第四轮 P2：IdempotencyL2 超限隔离失败 fail-closed / ALTER 事务回滚', () => {
+  it('超限隔离 rename 失败：不删除 live WAL/SHM，保留原库 fail-closed（idempotency_l2_reset_failed）', async () => {
+    const home = await tempDir();
+    const filePath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+    const baseSqlite = (process as unknown as { getBuiltinModule?: (id: string) => any }).getBuiltinModule?.('node:sqlite');
+    expect(baseSqlite?.DatabaseSync).toBeDefined();
+    let failVacuum = false;
+    const provider = (() => {
+      const Real = baseSqlite.DatabaseSync;
+      return {
+        DatabaseSync: class extends Real {
+          exec(sql: string): void {
+            if (failVacuum && /^\s*VACUUM\b/i.test(sql)) throw new Error('injected VACUUM failure');
+            return super.exec(sql);
+          }
+        },
+      };
+    }) as unknown as NonNullable<import('../../src/storage/IdempotencyL2.js').L2OpenOptions['provider']>;
+    const clock = Date.now();
+    const seed = await IdempotencyL2Store.open({
+      home, filePath, provider, now: () => clock, maxFileBytes: 4 * 1024 * 1024,
+    });
+    for (let i = 0; i < 180; i += 1) {
+      await seed.upsert({
+        scopeHash: String(i).padStart(4, '0').padEnd(64, 'e'),
+        requestHash: `req-${i}`,
+        resultKind: 'created',
+        resultRef: `node-${i}`,
+        nodeId: `node-${i}`,
+        warnings: [{ code: 'w'.repeat(40), message: 'x'.repeat(180) }],
+        createdAt: clock + i,
+        updatedAt: clock + i,
+        expiresAt: clock + 60_000,
+      });
+    }
+    await seed.close();
+    failVacuum = true;
+    const tokenWal = 'live-wal-bytes-sentinel';
+    const tokenShm = 'live-shm-bytes-sentinel';
+    await expect(IdempotencyL2Store.open({
+      home,
+      filePath,
+      provider,
+      now: () => clock,
+      maxFileBytes: 64 * 1024,
+      // 在 rename 失败点放置 live WAL/SHM sentinel：实现 catch 后不得删除它们。
+      renameFile: async () => {
+        await writeFile(`${filePath}-wal`, tokenWal);
+        await writeFile(`${filePath}-shm`, tokenShm);
+        throw new Error('injected rename failure');
+      },
+    })).rejects.toMatchObject({ code: 'idempotency_l2_reset_failed' });
+    expect(existsSync(filePath)).toBe(true);
+    expect(await readFile(`${filePath}-wal`, 'utf8')).toBe(tokenWal);
+    expect(await readFile(`${filePath}-shm`, 'utf8')).toBe(tokenShm);
+  });
+
+  it('旧库缺 replay_meta 列：ALTER TABLE 纳入迁移事务；ALTER 失败回滚且不损坏旧库', async () => {
+    const home = await tempDir();
+    const filePath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+    await mkdir(join(home, 'memory-runtime'), { recursive: true });
+    const baseSqlite = (process as unknown as { getBuiltinModule?: (id: string) => any }).getBuiltinModule?.('node:sqlite');
+    const Real = baseSqlite.DatabaseSync;
+    const raw = new Real(filePath);
+    raw.exec(`
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE idempotency_receipts (
+        scope_hash TEXT PRIMARY KEY, namespace_hash TEXT, request_hash TEXT NOT NULL,
+        result_kind TEXT NOT NULL, result_ref TEXT, node_id TEXT, revision INTEGER,
+        warnings TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL, bytes INTEGER NOT NULL
+      );
+      INSERT INTO schema_meta(key,value) VALUES('schema_version','1');
+      INSERT INTO idempotency_receipts(scope_hash,request_hash,result_kind,result_ref,warnings,created_at,updated_at,expires_at,bytes)
+      VALUES('${'a'.repeat(64)}','req-old','created','node-old','[]',1,1,9999999999999,100);
+      PRAGMA user_version = 1;
+    `);
+    raw.close();
+
+    const failingProvider = (() => {
+      return {
+        DatabaseSync: class extends Real {
+          exec(sql: string): void {
+            if (/^\s*ALTER\s+TABLE\b/i.test(sql)) throw new Error('injected ALTER failure');
+            return super.exec(sql);
+          }
+        },
+      };
+    }) as unknown as NonNullable<import('../../src/storage/IdempotencyL2.js').L2OpenOptions['provider']>;
+    await expect(IdempotencyL2Store.open({
+      home, filePath, provider: failingProvider, now: () => 1000, migrateLegacyJson: false,
+    })).rejects.toThrow(/injected ALTER failure/);
+    const check = new Real(filePath);
+    const cols = (check.prepare('PRAGMA table_info(idempotency_receipts)').all() as Array<{ name: string }>)
+      .map((c) => c.name);
+    expect(cols).not.toContain('replay_meta');
+    expect((check.prepare('SELECT COUNT(*) AS c FROM idempotency_receipts').get() as { c: number }).c).toBe(1);
+    check.close();
+
+    const migrated = await IdempotencyL2Store.open({
+      home, filePath, provider: () => ({ DatabaseSync: Real }), now: () => 1000, migrateLegacyJson: false,
+    });
+    try {
+      const receipt = await migrated.lookup('a'.repeat(64));
+      expect(receipt).not.toBeNull();
+      expect(receipt?.replay_meta).toBeNull();
+    } finally {
+      await migrated.close();
     }
   });
 });

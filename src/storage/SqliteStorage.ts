@@ -269,6 +269,7 @@ export class SqliteStorage extends MemoryStorage {
   private schemaState: SqliteInspectionState = 'absent';
   private lastInspection: SqliteInspection = { state: 'absent' };
   private viewInitialized = false;
+  private readonly processInfoCache = new Map<number, { commandLine: string | null; startTime: number | null; sampledAt: number }>();
 
   private constructor(
     filePath: string,
@@ -972,28 +973,52 @@ export class SqliteStorage extends MemoryStorage {
     return process.platform === 'win32' ? 'win32-powershell-cim' : 'posix-ps';
   }
 
-  private windowsProcessCommandLine(pid: number): string | null {
+  private sampleWindowsProcessInfo(pid: number, force = false): { commandLine: string | null; startTime: number | null } | null {
+    const cached = this.processInfoCache.get(pid);
+    if (!force && cached && Date.now() - cached.sampledAt <= 500) {
+      return { commandLine: cached.commandLine, startTime: cached.startTime };
+    }
     try {
-      const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CommandLine) { [Console]::Out.Write([string]$p.CommandLine) }`;
+      // 一次 PowerShell 采样同时取 CommandLine + StartTime，避免 kill 轮询反复 spawn 4s 超时进程。
+      const script = [
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}";`,
+        'if ($null -eq $p) { exit 0 }',
+        "$st = '';",
+        `try { $st = (Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o') } catch { }`,
+        '[pscustomobject]@{ commandLine = [string]$p.CommandLine; startTime = $st } | ConvertTo-Json -Compress',
+      ].join(' ');
       const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
         encoding: 'utf8',
         timeout: 4000,
         env: { ...process.env, LC_ALL: 'C' },
       }).trim();
-      return output.length > 0 ? output : null;
+      let commandLine: string | null = null;
+      let startTime: number | null = null;
+      if (output.length > 0) {
+        const parsed = JSON.parse(output) as { commandLine?: unknown; startTime?: unknown };
+        commandLine = typeof parsed.commandLine === 'string' && parsed.commandLine.length > 0
+          ? parsed.commandLine : null;
+        if (typeof parsed.startTime === 'string' && parsed.startTime.length > 0) {
+          const ts = Date.parse(parsed.startTime);
+          startTime = Number.isFinite(ts) ? ts : null;
+        }
+      }
+      if (this.processInfoCache.size > 32) this.processInfoCache.clear();
+      this.processInfoCache.set(pid, { commandLine, startTime, sampledAt: Date.now() });
+      return { commandLine, startTime };
     } catch {
       return null;
     }
   }
 
-  private processCommandLine(pid: number, withEnv: boolean): string | null {
+  private processCommandLine(pid: number, _withEnv: boolean): string | null {
     if (process.platform === 'win32') {
       // Windows 无 POSIX ps/env 视图：身份校验走 Win32_Process CommandLine，token hash 通过助手 argv 传递。
-      return this.windowsProcessCommandLine(pid);
+      return this.sampleWindowsProcessInfo(pid)?.commandLine ?? null;
     }
     try {
       // -ww 关闭 ps 列宽截断：长 helper 路径/长 env 不被截断导致身份校验误判。
-      const args = withEnv
+      const args = _withEnv
         ? ['eww', '-ww', '-p', String(pid), '-o', 'command=']
         : ['-ww', '-p', String(pid), '-o', 'command='];
       return execFileSync('ps', args, {
@@ -1007,30 +1032,37 @@ export class SqliteStorage extends MemoryStorage {
   }
 
   private processStartTimeOf(pid: number): number | null {
-    if (process.platform !== 'win32' || pid === process.pid) return safeLockProcessStartTimeOf(pid);
-    try {
-      const script = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { [Console]::Out.Write($p.StartTime.ToUniversalTime().ToString('o')) }`;
-      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-        encoding: 'utf8',
-        timeout: 4000,
-        env: { ...process.env, LC_ALL: 'C' },
-      }).trim();
-      if (output.length === 0) return null;
-      const parsed = Date.parse(output);
-      return Number.isFinite(parsed) ? parsed : null;
-    } catch {
-      return null;
-    }
+    if (process.platform !== 'win32') return safeLockProcessStartTimeOf(pid);
+    return this.sampleWindowsProcessInfo(pid)?.startTime ?? null;
   }
 
   private bootIdentityLive(pid: number, startTime: number): boolean {
     return safeLockIdentityLive(pid, startTime, { startTimeOf: (candidate) => this.processStartTimeOf(candidate) });
   }
 
+  private extractBootTokenHash(text: string): string | null {
+    const tokenMatch = /(?:^|\s)(?:MEBULAR_BOOT_TOKEN_HASH=|--boot-token-hash=)([0-9a-f]{64})(?=\s|$)/.exec(text);
+    return tokenMatch ? tokenMatch[1]! : null;
+  }
+
   private assertProcessTableProvider(): void {
     const provider = this.processTableProviderName();
+    if (process.platform === 'win32') {
+      // Windows preflight 自读 CommandLine + StartTime，并验证两种 token 匹配格式可用；失败显式 fail-closed。
+      const self = this.sampleWindowsProcessInfo(process.pid, true);
+      const probeA = this.extractBootTokenHash(`--boot-token-hash=${'0'.repeat(64)}`);
+      const probeB = this.extractBootTokenHash(`MEBULAR_BOOT_TOKEN_HASH=${'1'.repeat(64)}`);
+      if (!self?.commandLine || typeof self.startTime !== 'number' || !Number.isFinite(self.startTime)
+        || probeA !== '0'.repeat(64) || probeB !== '1'.repeat(64)) {
+        throw new StorageError(
+          `OS 进程表 provider（${provider}）不可用：无法读取当前进程 CommandLine/StartTime 或 token 能力自检失败，请检查 PowerShell/CIM 权限配置`,
+          'worker_identity_provider_unavailable',
+        );
+      }
+      return;
+    }
     const cmd = this.processCommandLine(process.pid, false);
-    const env = process.platform === 'win32' ? cmd : this.processCommandLine(process.pid, true);
+    const env = this.processCommandLine(process.pid, true);
     if (!cmd || !env) {
       throw new StorageError(
         `OS 进程表 provider（${provider}）不可用：无法读取当前进程命令行/环境，请检查平台 provider 配置（POSIX ps / Windows PowerShell CIM）`,
@@ -1092,8 +1124,7 @@ export class SqliteStorage extends MemoryStorage {
         'worker_identity_provider_unavailable',
       );
     }
-    const tokenMatch = /(?:^|\s)(?:MEBULAR_BOOT_TOKEN_HASH=|--boot-token-hash=)([0-9a-f]{64})(?=\s|$)/.exec(envText);
-    if (!tokenMatch || tokenMatch[1] !== raw.bootTokenHash) return { kind: 'mismatch' };
+    if (this.extractBootTokenHash(envText) !== raw.bootTokenHash) return { kind: 'mismatch' };
     return { kind: 'valid', pid, startTime };
   }
 

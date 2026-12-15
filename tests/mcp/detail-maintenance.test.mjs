@@ -87,7 +87,11 @@ describe('createDetailMaintenance', () => {
     maintenance.start();
     await maintenance.idle();
     expect(service.pruneExpiredDetails).toHaveBeenCalledTimes(1);
-    expect(service.pruneExpiredDetails).toHaveBeenCalledWith({ now, permit: expect.anything() });
+    expect(service.pruneExpiredDetails).toHaveBeenCalledWith(expect.objectContaining({
+      now,
+      permit: expect.anything(),
+      onBatchCommitted: expect.any(Function),
+    }));
     expect(setIntervalFn).toHaveBeenCalledTimes(1);
     expect(timer.unref).toHaveBeenCalledTimes(1);
     expect(maintenance.status()).toMatchObject({
@@ -102,7 +106,11 @@ describe('createDetailMaintenance', () => {
     callback();
     await maintenance.idle();
     expect(service.pruneExpiredDetails).toHaveBeenCalledTimes(2);
-    expect(service.pruneExpiredDetails).toHaveBeenLastCalledWith({ now, permit: expect.anything() });
+    expect(service.pruneExpiredDetails).toHaveBeenLastCalledWith(expect.objectContaining({
+      now,
+      permit: expect.anything(),
+      onBatchCommitted: expect.any(Function),
+    }));
   });
 
   it('service 未就绪时不建 timer；热切换后就绪再启动，当天已成功则跳过重复扫描', async () => {
@@ -218,6 +226,82 @@ describe('createDetailMaintenance', () => {
     expect(service.pruneExpiredDetails).toHaveBeenCalledTimes(1);
     expect(maintenance.status().running).toBe(false);
   });
+  it('pruneExpiredDetails 走 progress 模式，每批提交回调 session.renewProgress', async () => {
+    const now = Date.UTC(2026, 0, 7);
+    const renewProgress = jest.fn();
+    let lockOptions = null;
+    const session = { permit: { test: 'progress-permit' }, renewProgress };
+    const prune = jest.fn(async (options) => {
+      expect(typeof options.onBatchCommitted).toBe('function');
+      options.onBatchCommitted();
+      options.onBatchCommitted();
+      return ['d1', 'd2'];
+    });
+    const maintenance = createDetailMaintenance({
+      getService: () => ({
+        pruneExpiredDetails: prune,
+        getStorageCoordinator: () => ({
+          withWriteLock: async (fn, options) => {
+            lockOptions = options;
+            return fn(session);
+          },
+        }),
+      }),
+      now: () => now,
+      setIntervalFn: jest.fn(),
+      clearIntervalFn: jest.fn(),
+      logger: { error: jest.fn() },
+    });
+    maintenance.start();
+    await maintenance.idle();
+    expect(lockOptions).toMatchObject({ mode: 'progress' });
+    expect(renewProgress).toHaveBeenCalledTimes(2);
+    expect(maintenance.status()).toMatchObject({ lastResult: { pruned: 2 }, lastError: null });
+  });
+
+  it('大 backlog 多 tick：每 tick 只处理一个有界分片并 renewProgress，跨日续跑直至清空', async () => {
+    let now = Date.UTC(2026, 0, 8, 8, 0, 0);
+    const slices = [['d1'], ['d2'], []];
+    let tick = 0;
+    const renewProgress = jest.fn();
+    const prune = jest.fn(async (options) => {
+      const slice = slices[Math.min(tick, slices.length - 1)];
+      tick += 1;
+      options.onBatchCommitted();
+      return slice;
+    });
+    const maintenance = createDetailMaintenance({
+      getService: () => ({
+        pruneExpiredDetails: prune,
+        getStorageCoordinator: () => ({
+          withWriteLock: async (fn, options) => {
+            expect(options).toMatchObject({ mode: 'progress' });
+            return fn({ permit: { test: 'tick-permit' }, renewProgress });
+          },
+        }),
+      }),
+      now: () => now,
+      setIntervalFn: jest.fn(),
+      clearIntervalFn: jest.fn(),
+      logger: { error: jest.fn() },
+    });
+    maintenance.start();
+    await maintenance.idle();
+    expect(maintenance.status().lastResult).toMatchObject({ pruned: 1 });
+    expect(maintenance.status().lastSuccessDay).toBe('2026-1-8');
+    now += DAY;
+    await maintenance.runOnce({ reason: 'interval' });
+    expect(maintenance.status().lastResult).toMatchObject({ pruned: 1 });
+    expect(maintenance.status().lastSuccessDay).toBe('2026-1-9');
+    now += DAY;
+    await maintenance.runOnce({ reason: 'interval' });
+    expect(maintenance.status().lastResult).toMatchObject({ pruned: 0 });
+    expect(maintenance.status().lastSuccessDay).toBe('2026-1-10');
+    expect(prune).toHaveBeenCalledTimes(3);
+    expect(renewProgress).toHaveBeenCalledTimes(3);
+    expect(maintenance.status().lastError).toBeNull();
+  });
+
   it('coordinator 缺失显式 capability_unavailable 503，不无 permit 调用 pruneExpiredDetails', async () => {
     const prune = jest.fn(async () => []);
     const maintenance = createDetailMaintenance({

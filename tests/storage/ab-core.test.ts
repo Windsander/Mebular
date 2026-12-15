@@ -725,3 +725,57 @@ describe('AB P1-8：safe-lock 发布持久化 fsync 断言', () => {
     }
   });
 });
+
+describe('AB 第六轮 P2：delete op result 分类集合不变量', () => {
+  const buildDeleteData = (resultPatch: Record<string, unknown>) => {
+    const namespace = 'default';
+    const keyHash = 'a'.repeat(64);
+    const tokens = ['t1', 't2', 't3'];
+    const targets = tokens.map((id) => ({ id, namespace })).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const targetDigest = computeDeleteTargetDigest(targets);
+    const scopeHash = computeDeleteScopeHash(namespace, keyHash);
+    const requestHash = computeDeleteRequestHash(namespace, keyHash, targets);
+    return {
+      v: 1,
+      opId: 'op_delete_invariants',
+      op: 'delete' as const,
+      scopeHash,
+      requestHash,
+      at: 100,
+      namespace,
+      keyHash,
+      targets,
+      targetCount: targets.length,
+      targetDigest,
+      result: {
+        deletedIds: ['t1'],
+        count: 1,
+        notFoundIds: ['t2', 't3'],
+        partial: false,
+        forbiddenIds: ['t2'],
+        internalIds: ['t3'],
+        detailsDeleted: ['detail-1'],
+        ...resultPatch,
+      },
+    };
+  };
+
+  it('合法分类集合通过；forbidden/internal 非 notFound 子集、彼此重叠、detailsDeleted 与 targets 相交均拒绝', () => {
+    expect(validateInternalObjectOpData(buildDeleteData({})).op).toBe('delete');
+    expect(() => validateInternalObjectOpData(buildDeleteData({ forbiddenIds: ['t1'] })))
+      .toThrow(/forbiddenIds/);
+    expect(() => validateInternalObjectOpData(buildDeleteData({
+      forbiddenIds: [], internalIds: ['t1'],
+    }))).toThrow(/internalIds/);
+    expect(() => validateInternalObjectOpData(buildDeleteData({
+      notFoundIds: ['t2', 't3'], forbiddenIds: ['t2'], internalIds: ['t2'],
+    }))).toThrow(/forbiddenIds 与 internalIds 相交/);
+    expect(() => validateInternalObjectOpData(buildDeleteData({ detailsDeleted: ['t2'] })))
+      .toThrow(/detailsDeleted 与 targets 相交/);
+    // 已有 op record 损坏走 corrupt 错误码
+    expect(() => validateInternalObjectOpData(
+      buildDeleteData({ forbiddenIds: ['t1'] }),
+      { existing: true },
+    )).toThrow();
+  });
+});

@@ -206,6 +206,26 @@ export function validateInternalObjectDeleteData(
     if (new Set(typed).size !== typed.length) fail('internal_object_op detailsDeleted 重复');
     detailsDeleted = [...typed];
   }
+  // P2：分类集合不变量（与 handleDelete 写入形状一致），防止损坏/远端 op 携矛盾分类通过。
+  const notFoundSet = new Set(notFoundIds as string[]);
+  const deletedSet = new Set(deletedIds as string[]);
+  const forbiddenIds = optionalIdLists.forbiddenIds ?? [];
+  const internalIds = optionalIdLists.internalIds ?? [];
+  for (const id of forbiddenIds) {
+    if (!notFoundSet.has(id)) fail('internal_object_op forbiddenIds 必须是 notFoundIds 子集');
+    if (deletedSet.has(id)) fail('internal_object_op forbiddenIds 与 deletedIds 相交');
+  }
+  const forbiddenSet = new Set(forbiddenIds);
+  for (const id of internalIds) {
+    if (!notFoundSet.has(id)) fail('internal_object_op internalIds 必须是 notFoundIds 子集');
+    if (deletedSet.has(id)) fail('internal_object_op internalIds 与 deletedIds 相交');
+    if (forbiddenSet.has(id)) fail('internal_object_op forbiddenIds 与 internalIds 相交');
+  }
+  if (detailsDeleted) {
+    for (const id of detailsDeleted) {
+      if (targetIds.has(id)) fail('internal_object_op detailsDeleted 与 targets 相交');
+    }
+  }
   const computedScopeHash = computeDeleteScopeHash(data.namespace as string, data.keyHash as string);
   if (data.scopeHash !== computedScopeHash) fail('internal_object_op delete scopeHash 重算不一致');
   const computedRequestHash = computeDeleteRequestHash(

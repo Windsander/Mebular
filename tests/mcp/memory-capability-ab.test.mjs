@@ -2445,3 +2445,142 @@ describe('AB 第五轮高参补充：canonical pending 指纹 / delete 重放 / 
     }
   });
 });
+
+describe('AB 第六轮高参补充：pending canonical 同批 dedupe / detail:delete 旧 marker fail-closed', () => {
+  const aHeaders = { 'x-mebular-idempotency-scope': '2' };
+  const entityItem = (clientItemId, domain, name, extra = {}) => ({
+    clientItemId,
+    domain,
+    kind: 'entity',
+    content: { entityType: 'organization', name, ...(extra.content ?? {}) },
+    provenance: { source: 'runtime', extractor: 'heuristic' },
+    ...(extra.item ?? {}),
+  });
+
+  it('canonical pending duplicate 后同 clientItemId 换内容仍 duplicate 同 ID、零新节点', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-pending-canonical-dedupe-token';
+    const savedFlag = process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION;
+    process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION = '1';
+    const ctx = await startCapability();
+    try {
+      const pendingName = unique('Pending One');
+      const otherName = unique('Other Name');
+      const thirdName = unique('Third Name');
+      const c1 = unique('pd-c1');
+      const c2 = unique('pd-c2');
+      const entityCount = async () => (await ctx.app.graph.listNodes({ type: 'entity' }))
+        .filter((node) => node.namespace === 'default' && !node.deletedAt).length;
+      const before = await entityCount();
+      const result = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          entityItem(c1, 'default', pendingName),
+          entityItem(c2, 'default', otherName, { content: { properties: { aliases: [pendingName] } } }),
+          entityItem(c2, 'default', thirdName),
+        ],
+      }, aHeaders);
+      expect(result.status).toBe(200);
+      expect(result.body.data).toMatchObject({
+        created: 1, duplicates: 2, failed: 0, partial: false,
+      });
+      const ids = result.body.data.results.map((entry) => entry.id);
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(1);
+      expect(result.body.data.results.map((entry) => entry.status)).toEqual(['created', 'duplicate', 'duplicate']);
+      expect(result.body.data.results.map((entry) => entry.clientItemId)).toEqual([c1, c2, c2]);
+      expect(await entityCount()).toBe(before + 1);
+    } finally {
+      if (savedFlag === undefined) delete process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION;
+      else process.env.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION = savedFlag;
+    }
+  });
+
+  it('detail:delete 旧 marker 缺快照且请求含原 notFound ID：重启后 fail-closed 503，不误判 purge', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-old-detail-marker-notfound-token';
+    const ctx = await startCapability();
+    try {
+      const rec = await ctx.post('/write', {
+        actor: actorUser,
+        items: [{
+          clientItemId: unique('oldnf-rec-c'),
+          domain: 'agent:cascade-retry',
+          kind: 'observation',
+          content: { content: unique('oldnf-record') },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        }],
+      }, aHeaders);
+      const recordId = rec.body.data.results[0].id;
+      const written = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [{
+          clientItemId: unique('oldnf-d-c'),
+          domain: 'agent:cascade-retry',
+          detailKind: 'raw_chunk',
+          role: 'user',
+          text: unique('oldnf-text'),
+          recordIds: [recordId],
+          provenance: { source: 'runtime', extractor: 'host' },
+        }],
+      }, aHeaders);
+      const detailId = written.body.data.results[0].id;
+      const missingId = unique('oldnf-missing');
+      const key = 'old-marker-notfound-key';
+      const delBody = { actor: actorUser, op: 'delete', ids: [detailId, missingId] };
+      const deleted = await ctx.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+      expect(deleted.status).toBe(200);
+      expect(deleted.body.data).toMatchObject({
+        deleted: [detailId],
+        notFound: [missingId],
+        forbidden: [],
+        partial: true,
+        replayed: false,
+      });
+      // 模拟旧 marker：去掉 notFound/forbidden 快照字段（先保留新能力字段验证 tampered 新 marker 也 fail-closed）。
+      await ctx.app.storage.getCoordinator().withWriteLock(async (session) => {
+        const node = await ctx.app.graph.getNode(detailId);
+        const metadata = { ...(node.metadata ?? {}) };
+        const idem = { ...(metadata.idempotency ?? {}) };
+        delete idem.notFoundIds;
+        delete idem.forbiddenIds;
+        metadata.idempotency = idem;
+        await ctx.app.graph.updateNode(detailId, { metadata }, session.permit);
+      });
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replayTampered = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+        expect(replayTampered.status).toBe(503);
+        expect(replayTampered.body.error).toMatchObject({
+          code: 'idempotency_authority_unavailable', retryable: true,
+        });
+        expect(JSON.stringify(replayTampered.body)).not.toContain('namespace_purge_idempotency_lost');
+        // 再去掉新版本能力字段，模拟真正旧版本 marker，同样必须 fail-closed。
+        await reopened.app.storage.getCoordinator().withWriteLock(async (session) => {
+          const node = await reopened.app.graph.getNode(detailId);
+          const metadata = { ...(node.metadata ?? {}) };
+          const idem = { ...(metadata.idempotency ?? {}) };
+          delete idem.snapshotVersion;
+          delete idem.snapshotNodeId;
+          metadata.idempotency = idem;
+          await reopened.app.graph.updateNode(detailId, { metadata }, session.permit);
+        });
+        const replayOld = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': key });
+        expect(replayOld.status).toBe(503);
+        expect(replayOld.body.error).toMatchObject({
+          code: 'idempotency_authority_unavailable', retryable: true,
+        });
+        expect(JSON.stringify(replayOld.body)).not.toContain('namespace_purge_idempotency_lost');
+        expect(await reopened.app.graph.getNode(missingId)).toBeNull();
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+});

@@ -2731,17 +2731,32 @@ export class MemoryService {
     // scope/request 映射，避免 100 条批量 delete 把完整 ID 数组复制 100 份超 1MiB。
     // P1-3：只持久化无法由 marker 节点集/payload 推导的分类字段（notFound/forbidden）；
     // deleted ID 由墓碑 marker 推导、requested IDs 由 payload 复核，避免 100 条 ULID 批量复制放大。
-    const snapshotMarker = markerBase ? {
-      ...markerBase,
-      notFoundIds: [...notFound],
-      forbiddenIds: [...forbidden],
-    } : undefined;
-    const minimalMarker = markerBase ? { ...markerBase } : undefined;
+    // P2：新格式 marker 带 snapshotVersion + snapshotNodeId；primary snapshot 节点被 purge 后，
+    // 其余 minimal marker 仍能证明快照曾存在并定位被清掉的 primary，旧版本 marker 缺能力字段一律 fail-closed。
     let wroteSnapshot = false;
+    let primarySnapshotId: string | null = null;
     for (const node of candidates) {
-      const marker = wroteSnapshot ? minimalMarker : snapshotMarker;
+      let marker: Record<string, unknown> | undefined;
+      if (markerBase) {
+        marker = wroteSnapshot
+          ? {
+            ...markerBase,
+            snapshotVersion: 2,
+            snapshotNodeId: primarySnapshotId ?? node.id,
+          }
+          : {
+            ...markerBase,
+            snapshotVersion: 2,
+            snapshotNodeId: node.id,
+            notFoundIds: [...notFound],
+            forbiddenIds: [...forbidden],
+          };
+      }
       const ok = await this.tombstoneDetailInBatch(batch, node, reason, marker);
-      if (ok) wroteSnapshot = true;
+      if (ok) {
+        if (!wroteSnapshot) primarySnapshotId = node.id;
+        wroteSnapshot = true;
+      }
       (ok ? deleted : notFound).push(node.id);
     }
     if (!batch.isEmpty) {

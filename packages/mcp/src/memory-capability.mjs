@@ -3647,22 +3647,49 @@ export function createMemoryCapabilityHandler({
 
     async function detailDeletePurgeAffected(storage, payload, markers) {
       if (!storage || typeof storage.getNode !== 'function') return false;
+      const entries = Array.isArray(markers) ? markers : [];
+      if (entries.length === 0) return false;
+      // P2：仅新格式 detail:delete marker（snapshotVersion=2 + snapshotNodeId）才允许 purge fallback；
+      // 旧版本缺快照字段的 marker 一律 fail-closed 503，不能因任意 notFound ID 节点不存在而误判 purge。
+      let snapshotNodeId = null;
+      let snapshotBody = null;
+      for (const entry of entries) {
+        const body = markerBody(entry);
+        if (body.snapshotVersion !== 2
+          || typeof body.snapshotNodeId !== 'string'
+          || body.snapshotNodeId.length === 0) return false;
+        if (snapshotNodeId === null) snapshotNodeId = body.snapshotNodeId;
+        else if (snapshotNodeId !== body.snapshotNodeId) return false;
+        if (!snapshotBody && Array.isArray(body.notFoundIds) && Array.isArray(body.forbiddenIds)) {
+          snapshotBody = body;
+        }
+      }
       const ids = Array.isArray(payload?.ids)
         ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
         : [];
       if (ids.length === 0) return false;
-      const markerIds = new Set((Array.isArray(markers) ? markers : []).map((entry) => entry?.nodeId));
-      for (const id of ids) {
-        if (markerIds.has(id)) continue;
-        let node = null;
-        try {
-          node = await storage.getNode(id);
-        } catch {
-          return false;
+      const markerIds = new Set(entries.map((entry) => entry?.nodeId));
+      const missingIds = ids.filter((id) => !markerIds.has(id));
+      if (missingIds.length === 0) return false;
+      const nodeGone = async (id) => {
+        try { return (await storage.getNode(id)) === null; } catch { return false; }
+      };
+      if (snapshotBody) {
+        // 全新格式快照仍在：missing ID 若不在 notFound/forbidden 快照，只可能是被 purge 清掉的 tombstone。
+        const snapshotNotFound = new Set(snapshotBody.notFoundIds.filter((value) => typeof value === 'string'));
+        const snapshotForbidden = new Set(snapshotBody.forbiddenIds.filter((value) => typeof value === 'string'));
+        let confirmed = false;
+        for (const id of missingIds) {
+          if (snapshotNotFound.has(id) || snapshotForbidden.has(id)) continue;
+          if (!(await nodeGone(id))) return false;
+          confirmed = true;
         }
-        if (!node) return true;
+        return confirmed;
       }
-      return false;
+      // 快照 primary 被 purge：仅当 marker 集一致指向的 snapshotNodeId 不在 marker 集且节点已物理清除时确认。
+      if (markerIds.has(snapshotNodeId)) return false;
+      if (!ids.includes(snapshotNodeId)) return false;
+      return nodeGone(snapshotNodeId);
     }
 
     async function withIdempotency(route, payload, tokenId, execute) {
@@ -4566,6 +4593,12 @@ export function createMemoryCapabilityHandler({
         registerPendingCreate(item, createIndex);
       };
       const planPendingDuplicate = (item, sourceIndex) => {
+        // P1：同批 canonical pending duplicate 的客户端/哈希映射必须登记到 origin plannedCreate，
+        // 同请求后续 item 复用同一 clientItemId/contentHash（即使内容不同）仍命中 duplicate、零新写。
+        if (item.clientItemId !== undefined) {
+          pendingExact.set(dedupeKey('client', item.domain, item.clientItemId), sourceIndex);
+        }
+        pendingExact.set(dedupeKey('hash', item.domain, item.contentHash), sourceIndex);
         const source = plannedCreates[sourceIndex];
         let mergedSupersedes = false;
         if (source && Array.isArray(item.supersedes) && item.supersedes.length > 0) {
@@ -5290,6 +5323,7 @@ export function createMemoryCapabilityHandler({
         return Boolean(node) && !node.deletedAt;
       });
       const newlyDeletedSet = new Set(newlyDeletedIds);
+      const targetIdSet = new Set(sortedTargets.map((target) => target.id));
       const notFoundIdsForOp = sortedTargets.map((target) => target.id).filter((id) => !deletedSet.has(id));
       const deleteData = {
         v: 1,
@@ -5394,7 +5428,9 @@ export function createMemoryCapabilityHandler({
             updatedAt: at,
             metadata: updatedMetadata,
           });
-          detailsDeleted.push(detail.id);
+          // P2：op result 集合不变量要求 detailsDeleted 与 targets 不相交；若调用方把详情 ID
+          // 也放进 targets（会归类为 internal/forbidden），级联墓碑仍执行但不重复报告为 detailsDeleted。
+          if (!targetIdSet.has(detail.id)) detailsDeleted.push(detail.id);
         }
       }
       // 重放元数据随 op record 持久化：forbidden/internal 分类与级联 detailsDeleted（仅 IDs）。

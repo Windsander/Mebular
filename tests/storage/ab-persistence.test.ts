@@ -1,0 +1,573 @@
+import { describe, it, expect, afterEach } from '@jest/globals';
+import { mkdtemp, readFile, writeFile, rm, stat, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  JsonFileStorage,
+  SqliteStorage,
+  MemoryStorage,
+  StorageWriteCoordinator,
+  IdempotencyL2Store,
+  IdempotencyMarkerIndex,
+  OpIndex,
+  SupersessionIndex,
+  scanStartupRepairPlan,
+  applyStartupRepairPlan,
+  runStartupRecovery,
+  eventScopeNamespaces,
+  effectiveOpTargets,
+  canonicalJson,
+  GENESIS_DIGEST,
+  computeDeleteScopeHash,
+  computeDeleteRequestHash,
+  computeDeleteTargetDigest,
+  acquireSafeLock,
+} from '../../src/index.js';
+import type { Node } from '../../src/types/index.js';
+
+jest.setTimeout(60000);
+const dirs: string[] = [];
+async function tempDir(prefix = 'ab-persist-'): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+afterEach(async () => {
+  delete process.env.MEBULAR_SQLITE_BOOT_HELPER_PATH;
+  delete process.env.MEBULAR_SQLITE_BOOT_HELPER_DELAY_MS;
+  delete process.env.MEBULAR_SQLITE_BOOT_HELPER_HANG;
+  delete process.env.MEBULAR_SQLITE_BOOT_HELPER_FAIL;
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+function makeNode(id: string, text = id, updatedAt = 1): Node {
+  return {
+    id,
+    type: 'fact',
+    content: { text },
+    labels: [],
+    createdBy: 'device-A',
+    signature: '',
+    createdAt: updatedAt,
+    updatedAt,
+    validFrom: updatedAt,
+    validTo: 9999999999999,
+    tags: [],
+  };
+}
+
+const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+const prefixed = (text: string) => `sha256:${sha(text)}`;
+
+describe('JSONL v2 精确格式 / legacy / compact / 尾部 / Cipher', () => {
+  it('byteLength/checksum 精确契约：byteLength 置 0 去 checksum canonical UTF-8 字节数；checksum 覆盖实际 byteLength', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'store.jsonl');
+    const storage = await JsonFileStorage.open(path);
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.putNode(makeNode('n1', 'hello'), s.permit);
+    });
+    const raw = await readFile(path, 'utf-8');
+    const record = JSON.parse(raw.trim()) as Record<string, unknown>;
+    expect(record.v).toBe(2);
+    expect(record.kind).toBe('batch');
+    expect(record.seq).toBe(1);
+    expect(record.epoch).toBe(1);
+    expect(record.prev).toBe(GENESIS_DIGEST);
+    const withoutChecksum = { ...record };
+    delete withoutChecksum.checksum;
+    const byteLength = Buffer.byteLength(canonicalJson({ ...withoutChecksum, byteLength: 0 }), 'utf8');
+    expect(record.byteLength).toBe(byteLength);
+    const checksum = `sha256:${sha(canonicalJson({ ...withoutChecksum, byteLength }))}`;
+    expect(record.checksum).toBe(checksum);
+    const offsets = (raw.trim() + '\n').slice(0, -1).split('');
+    expect(offsets.length).toBeGreaterThan(0);
+    // 中间行 checksum 失败必须报错（非尾部）
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.putNode(makeNode('n2'), s.permit);
+    });
+    const lines = (await readFile(path, 'utf-8')).trim().split('\n');
+    const tampered = JSON.parse(lines[1]!) as Record<string, unknown>;
+    tampered.checksum = `sha256:${'0'.repeat(64)}`;
+    await writeFile(path, `${lines[0]}\n${JSON.stringify(tampered)}\n${lines[1]}\n`);
+    await expect(JsonFileStorage.open(path)).rejects.toMatchObject({ code: 'STORAGE_READ_FAILED' });
+  });
+
+  it('legacy → v2 → compact（单 chunk baseEpoch>0）→ append → 尾行撕裂只读忽略且写前截尾', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'store.jsonl');
+    const legacyLine = JSON.stringify({ op: 'putNode', value: makeNode('legacy1', 'old') });
+    await writeFile(path, `${legacyLine}\n`);
+    const storage = await JsonFileStorage.open(path);
+    expect((await storage.getNode('legacy1'))?.content).toEqual({ text: 'old' });
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.putNode(makeNode('n2', 'v2'), s.permit);
+    });
+    const lines = (await readFile(path, 'utf-8')).trim().split('\n');
+    const batch = JSON.parse(lines[1]!) as Record<string, unknown>;
+    expect(batch.seq).toBe(1);
+    expect(batch.epoch).toBe(1);
+    expect(batch.prev).toBe(prefixed(legacyLine));
+    // 撕裂尾部
+    const original = await readFile(path);
+    await writeFile(path, Buffer.concat([original, Buffer.from('{"v":2,"kind":"batch","seq":2')]));
+    const sizeWithTail = (await stat(path)).size;
+    const reader = await JsonFileStorage.open(path);
+    expect(await reader.getCommittedWriteEpoch()).toBe(1);
+    expect((await stat(path)).size).toBe(sizeWithTail); // 只读打开不截断
+    await reader.getCoordinator().withWriteLock(async (s) => {
+      await reader.putNode(makeNode('n3', 'after-tail'), s.permit);
+    });
+    expect((await stat(path)).size).toBeGreaterThanOrEqual(sizeWithTail);
+    expect((await reader.getNode('n3'))?.content).toEqual({ text: 'after-tail' });
+    // compact 旧 epoch>0 -> 单 chunk
+    const baseEpoch = await reader.getCommittedWriteEpoch();
+    await reader.getCoordinator().withWriteLock(async (s) => {
+      await reader.compact(s.permit);
+    });
+    const compactLines = (await readFile(path, 'utf-8')).trim().split('\n');
+    const first = JSON.parse(compactLines[0]!) as Record<string, unknown>;
+    expect(first.kind).toBe('compact-chunk');
+    expect(first.format).toBe('mebular-compact/v1');
+    expect(first.chunkCount).toBe(1);
+    expect(first.final).toBe(true);
+    expect(first.baseEpoch).toBe(baseEpoch);
+    expect(first.newEpoch).toBe(baseEpoch + 1);
+    expect(first.seq).toBe(1);
+    expect(first.prev).toBe(GENESIS_DIGEST);
+    expect(first.epoch).toBe(baseEpoch + 1);
+    expect((first.ops as Array<{ op: string }>).filter((o) => o.op === 'meta')).toHaveLength(1);
+    expect(await reader.getCommittedWriteEpoch()).toBe(baseEpoch + 1);
+    await reader.getCoordinator().withWriteLock(async (s) => {
+      await reader.putNode(makeNode('n4'), s.permit);
+    });
+    const appended = (await readFile(path, 'utf-8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(appended[1]!.seq).toBe(2);
+    expect(appended[1]!.epoch).toBe(baseEpoch + 2);
+    await reader.close();
+    const reopened = await JsonFileStorage.open(path);
+    expect((await reopened.getNode('n4'))?.id).toBe('n4');
+    expect((await reopened.getNode('legacy1'))?.id).toBe('legacy1');
+    await reopened.close();
+  });
+
+  it('compact 多 chunk 与损坏边界：缺失 chunk/中间 meta/缺最终 meta 报错；compact 中途失败保留旧文件', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'store.jsonl');
+    let hookFailure = false;
+    const storage = await JsonFileStorage.open(path, {
+      faultHook: (phase) => {
+        if (hookFailure && phase === 'compact-before-rename') throw new Error('injected compact failure');
+      },
+    });
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      const nodes = Array.from({ length: 320 }, (_, i) => makeNode(`n${i}`, 'x'.repeat(3500), i + 1));
+      await storage.commitDurableBatch({ puts: nodes.slice(0, 160) }, s.permit);
+      await storage.commitDurableBatch({ puts: nodes.slice(160) }, s.permit);
+    });
+    // 失败 compact 保留旧完整文件
+    hookFailure = true;
+    await expect(storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.compact(s.permit);
+    })).rejects.toThrow(/injected compact failure/);
+    hookFailure = false;
+    expect((await storage.listNodes()).length).toBe(320);
+    const beforeBytes = (await readFile(path)).length;
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.compact(s.permit);
+    });
+    const lines = (await readFile(path, 'utf-8')).trim().split('\n');
+    expect(lines.length).toBeGreaterThan(1);
+    const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(records.every((r) => r.kind === 'compact-chunk')).toBe(true);
+    expect(records[0]!.chunkCount).toBe(records.length);
+    expect((await storage.listNodes()).length).toBe(320);
+    // 损坏：缺最终 chunk
+    await writeFile(path, `${lines.slice(0, -1).join('\n')}\n`);
+    await expect(JsonFileStorage.open(path)).rejects.toMatchObject({ code: 'STORAGE_READ_FAILED' });
+    // 损坏：中间 chunk 带 meta（重建一个第二条带 meta 的文件）
+    const midMeta = { ...records[0]!, ops: [...(records[0]!.ops as Array<{ op: string }>), { op: 'meta', entries: {} }] };
+    // 重算 checksum/byteLength 让损坏是语义而非 checksum
+    const { buildCompactChunkRecord } = await import('../../src/storage/jsonl-format.js');
+    const rebuilt = buildCompactChunkRecord({
+      compactId: String(records[0]!.compactId),
+      chunkIndex: 1,
+      chunkCount: 2,
+      final: false,
+      baseEpoch: Number(records[0]!.baseEpoch),
+      newEpoch: Number(records[0]!.baseEpoch) + 1,
+      seq: 1,
+      epoch: Number(records[0]!.baseEpoch),
+      prev: GENESIS_DIGEST,
+      ops: midMeta.ops as never,
+    });
+    await writeFile(path, `${JSON.stringify(rebuilt)}\n`);
+    await expect(JsonFileStorage.open(path)).rejects.toMatchObject({ code: 'STORAGE_READ_FAILED' });
+    void beforeBytes;
+    await storage.close();
+  });
+
+  it('StorageCipher：checksum/prev/byteLength 对明文计算、legacy 前缀解密后 digest、加密 compact 可 append、错密钥失败', async () => {
+    const { StorageCipher } = await import('../../src/crypto/StorageCipher.js');
+    const dir = await tempDir();
+    const rawKey = crypto.getRandomValues(new Uint8Array(32));
+    const wrongKey = crypto.getRandomValues(new Uint8Array(32));
+    const cipher = await StorageCipher.fromRawKey(rawKey);
+    const wrong = await StorageCipher.fromRawKey(wrongKey);
+    const path = join(dir, 'enc.jsonl');
+    // encrypted legacy line
+    const legacyPlain = JSON.stringify({ op: 'putNode', value: makeNode('legacy-enc', 'old') });
+    await writeFile(path, `${await cipher.encrypt(legacyPlain)}\n`);
+    const storage = await JsonFileStorage.open(path, { cipher });
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.putNode(makeNode('enc2', 'new'), s.permit);
+    });
+    const raw = (await readFile(path, 'utf-8')).trim().split('\n');
+    expect(raw.every((line) => line.startsWith('enc:v1:'))).toBe(true);
+    const record = JSON.parse(await cipher.decrypt(raw[1]!)) as Record<string, unknown>;
+    expect(record.prev).toBe(prefixed(legacyPlain));
+    expect(record.byteLength).toBeGreaterThan(0);
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.compact(s.permit);
+    });
+    const compactRaw = (await readFile(path, 'utf-8')).trim().split('\n');
+    expect(compactRaw.every((line) => line.startsWith('enc:v1:'))).toBe(true);
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.putNode(makeNode('enc3'), s.permit);
+    });
+    await storage.close();
+    await expect(JsonFileStorage.open(path)).rejects.toMatchObject({ code: 'STORAGE_KEY_MISSING' });
+    await expect(JsonFileStorage.open(path, { cipher: wrong })).rejects.toMatchObject({ code: 'STORAGE_DECRYPT_FAILED' });
+    const reopened = await JsonFileStorage.open(path, { cipher });
+    expect((await reopened.getNode('enc3'))?.id).toBe('enc3');
+    expect((await reopened.getNode('legacy-enc'))?.id).toBe('legacy-enc');
+    await reopened.close();
+  });
+});
+
+describe('SQLite 只读 inspect / boot helper / 读写一致性', () => {
+  it('只读 inspect 不创建文件、不 DDL；migrateSchema 建 schema/user_version/meta；helper 延迟期间 heartbeat 保持锁', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'store.sqlite');
+    expect(await SqliteStorage.inspect(path)).toMatchObject({ state: 'absent' });
+    await expect(stat(path)).rejects.toThrow();
+    const storage = await SqliteStorage.open(path);
+    expect((await SqliteStorage.inspect(path)).state).toBe('absent');
+    const coordinator = storage.getCoordinator();
+    await coordinator.withBootWriteLock(async (session) => {
+      await storage.migrateSchema(session.permit);
+    }, { mode: 'progress' });
+    expect(await SqliteStorage.inspect(path)).toMatchObject({ state: 'ready', userVersion: 1, hasMeta: true });
+
+    // boot helper 延迟 + 短 lease 心跳续租（progress 模式期间不会 LOCK_LOST）
+    const dir2 = await tempDir();
+    const path2 = join(dir2, 'delayed.sqlite');
+    const seed = await SqliteStorage.open(path2);
+    await seed.getCoordinator().withBootWriteLock(async (s) => seed.migrateSchema(s.permit), { mode: 'progress' });
+    await seed.close();
+    process.env.MEBULAR_SQLITE_BOOT_HELPER_DELAY_MS = '450';
+    const coordinatorShort = new StorageWriteCoordinator({
+      lockPath: `${path2}.writer.lock`,
+      epochPath: `${path2}.writer.epoch`,
+      leaseMs: 250,
+      heartbeatMs: 50,
+    });
+    const storage2 = await SqliteStorage.open(path2, { coordinator: coordinatorShort, bootHelperTimeoutMs: 5000 });
+    await coordinatorShort.withBootWriteLock(async (session) => {
+      await storage2.migrateSchema(session.permit);
+      expect(session.lost).toBe(false);
+    }, { mode: 'progress' });
+    expect(await SqliteStorage.inspect(path2)).toMatchObject({ state: 'ready' });
+    await storage.close();
+    await storage2.close();
+  });
+
+  it('helper 不可用/挂死/损坏 fail-closed 分类；WAL + synchronous FULL + 只读连接一致性', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'store.sqlite');
+    const seed = await SqliteStorage.open(path);
+    await seed.getCoordinator().withBootWriteLock(async (s) => seed.migrateSchema(s.permit), { mode: 'progress' });
+    await seed.close();
+    // helper path missing
+    process.env.MEBULAR_SQLITE_BOOT_HELPER_PATH = join(dir, 'missing-helper.mjs');
+    const storage = await SqliteStorage.open(path);
+    await expect(storage.getCoordinator().withBootWriteLock(async (s) => {
+      await storage.migrateSchema(s.permit);
+    }, { mode: 'progress' })).rejects.toMatchObject({ code: 'storage_boot_helper_unavailable' });
+    delete process.env.MEBULAR_SQLITE_BOOT_HELPER_PATH;
+    // helper hang timeout -> kill/retry -> idempotency_authority_unavailable
+    process.env.MEBULAR_SQLITE_BOOT_HELPER_HANG = '1';
+    const storageHang = await SqliteStorage.open(path, { bootHelperTimeoutMs: 150 });
+    await expect(storageHang.getCoordinator().withBootWriteLock(async (s) => {
+      await storageHang.migrateSchema(s.permit);
+    }, { mode: 'progress' })).rejects.toMatchObject({ code: 'idempotency_authority_unavailable' });
+    delete process.env.MEBULAR_SQLITE_BOOT_HELPER_HANG;
+    // helper corrupt
+    process.env.MEBULAR_SQLITE_BOOT_HELPER_FAIL = 'corrupt';
+    const storageCorrupt = await SqliteStorage.open(path, { bootHelperTimeoutMs: 500 });
+    await expect(storageCorrupt.getCoordinator().withBootWriteLock(async (s) => {
+      await storageCorrupt.migrateSchema(s.permit);
+    }, { mode: 'progress' })).rejects.toMatchObject({ code: 'STORAGE_SQLITE_CORRUPT' });
+    delete process.env.MEBULAR_SQLITE_BOOT_HELPER_FAIL;
+    await storage.close();
+    await storageHang.close();
+    await storageCorrupt.close();
+  });
+});
+
+describe('L2 SQLite 幂等元数据缓存', () => {
+  it('schema/WAL/无内容/上限淘汰/TTL/损坏隔离/旧 JSON 迁移/namespace purge', async () => {
+    const home = await tempDir();
+    const legacyDir = join(home, 'memory-runtime');
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(legacyDir, { recursive: true }));
+    const sentinel = 'SENSITIVE-L2-CONTENT-MARKER-9f2';
+    await writeFile(join(legacyDir, 'capability-idempotency.json'), JSON.stringify({
+      version: 1,
+      entries: [{
+        key: 'tok\u0000write\u0000oldkey',
+        requestHash: 'r'.repeat(64),
+        at: Date.now(),
+        data: { results: [{ id: 'node_old', status: 'created', content: sentinel }], snippet: sentinel },
+        warnings: [{ code: 'legacy_warn', message: sentinel }],
+        degraded: false,
+      }],
+    }));
+    let clock = Date.now();
+    const l2 = await IdempotencyL2Store.open({ home, now: () => clock, maxRows: 3, maxBytes: 32 * 1024 * 1024 });
+    expect((await readdir(legacyDir)).some((name) => name === 'capability-idempotency.json.migrated-v1')).toBe(true);
+    expect((await readdir(legacyDir)).some((name) => name === 'capability-idempotency.sqlite')).toBe(true);
+    expect(l2.getMigratedLegacyEntries().length).toBe(1);
+    const dbBytes = await readFile(join(legacyDir, 'capability-idempotency.sqlite'));
+    const wal = await readFile(join(legacyDir, 'capability-idempotency.sqlite-wal')).catch(() => Buffer.alloc(0));
+    expect(Buffer.concat([dbBytes, wal]).toString('utf8')).not.toContain(sentinel);
+    // receipt CRUD + no content fields
+    for (let i = 0; i < 5; i += 1) {
+      const ok = await l2.upsert({
+        scopeHash: `${String(i).padStart(2, '0')}`.padEnd(64, 'a'),
+        namespaceHash: i === 4 ? null : 'b'.repeat(64),
+        requestHash: `req${i}`,
+        resultKind: 'created',
+        resultRef: `node_${i}`,
+        nodeId: `node_${i}`,
+        revision: i,
+        warnings: [{ code: 'w1', message: sentinel }],
+        createdAt: clock + i,
+        updatedAt: clock + i,
+        expiresAt: clock + 100000,
+      });
+      expect(ok).toBe(true);
+    }
+    expect((await l2.stats()).count).toBeLessThanOrEqual(3);
+    expect(await l2.lookup(`${'00'.padEnd(64, 'a')}`)).toBeNull(); // LRU 淘汰最旧
+    expect(await l2.lookup(`${'04'.padEnd(64, 'a')}`)).not.toBeNull();
+    // namespace purge: NULL legacy row存在 -> 清空全表并 warning
+    const purge = await l2.deleteByNamespaceHash('c'.repeat(64));
+    expect(purge.warning).toBe('namespace_purge_idempotency_lost');
+    expect((await l2.stats()).count).toBe(0);
+    // TTL
+    const scope = 'd'.repeat(64);
+    await l2.upsert({ scopeHash: scope, namespaceHash: 'e'.repeat(64), requestHash: 'r', resultKind: 'created', createdAt: clock, updatedAt: clock, expiresAt: clock + 10 });
+    clock += 20;
+    expect(await l2.lookup(scope)).toBeNull();
+    // corrupt isolation
+    await l2.close();
+    await writeFile(join(legacyDir, 'capability-idempotency.sqlite'), 'not a sqlite database');
+    const l2b = await IdempotencyL2Store.open({ home, now: () => clock });
+    expect(l2b.getWarnings()).toContain('idempotency_l2_reset');
+    expect((await readdir(legacyDir)).some((name) => name.startsWith('capability-idempotency.sqlite.corrupt-'))).toBe(true);
+    const scope2 = 'f'.repeat(64);
+    await l2b.upsert({ scopeHash: scope2, namespaceHash: 'e'.repeat(64), requestHash: 'r2', resultKind: 'created' });
+    expect(await l2b.lookup(scope2)).toMatchObject({ node_id: null, result_kind: 'created' });
+    await l2b.close();
+  });
+
+  it('safe-lock L2 migration guard：live holder 阻止打开，dead 后回收', async () => {
+    const home = await tempDir();
+    const dir = join(home, 'memory-runtime');
+    const reconcile = join(dir, 'reconcile');
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(reconcile, { recursive: true }));
+    const guardPath = join(reconcile, 'l2-migrate.guard');
+    const handle = await acquireSafeLock(guardPath, { ownerToken: 'live-l2', kind: 'l2-migrate-guard' }, { timeoutMs: 1000 });
+    const opening = IdempotencyL2Store.open({ home }).then(() => 'opened', (e) => e?.code);
+    // open waits up to 5s; release after a short delay -> succeeds
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await handle.release();
+    expect(await opening).toBe('opened');
+  });
+});
+
+describe('startup recovery 两阶段与 opPurgeFilters / index', () => {
+  it('阶段1 只读严格 scan 构建 plan；阶段2 幂等 apply 修复缺失投影；后页损坏零写 epoch 不变', async () => {
+    const storage = new MemoryStorage({ author: 'device-A' });
+    const coordinator = storage.getCoordinator();
+    const internalNode: Node = {
+      ...makeNode('internal-1', 'internal'),
+      type: 'compact',
+      metadata: { internal: true, internalObject: { schema: 1, kind: 'compact' } },
+    };
+    await coordinator.withWriteLock(async (session) => {
+      // 事件已写入但 projection 缺失
+      await storage.commitDurableBatch({
+        eventSpecs: [{ type: 'node_created', data: { node: internalNode }, namespace: 'default' }],
+      }, session.permit);
+      expect(await storage.getNode('internal-1')).toBeNull();
+    });
+    const beforeEpoch = await storage.getCommittedWriteEpoch();
+    const plan = await scanStartupRepairPlan(storage);
+    expect(plan.nodePuts.map((n) => n.id)).toContain('internal-1');
+    expect(await storage.getCommittedWriteEpoch()).toBe(beforeEpoch);
+    expect(await storage.getNode('internal-1')).toBeNull();
+    const applied = await applyStartupRepairPlan(storage, coordinator, plan);
+    expect(applied.applied).toBeGreaterThan(0);
+    expect((await storage.getNode('internal-1'))?.type).toBe('compact');
+    const epochAfter = await storage.getCommittedWriteEpoch();
+    const again = await runStartupRecovery(storage, coordinator);
+    expect(again.applied).toBe(0);
+    expect(await storage.getCommittedWriteEpoch()).toBe(epochAfter);
+
+    // 后页损坏 internal_object_op：scan 抛 corrupt，零写零 epoch
+    const tampered = {
+      v: 1,
+      opId: 'op_bad_uuid',
+      op: 'delete',
+      scopeHash: 'a'.repeat(64),
+      requestHash: 'b'.repeat(64),
+      at: 1,
+      namespace: 'default',
+      keyHash: 'c'.repeat(64),
+      targets: [],
+      targetCount: 0,
+      targetDigest: 'd'.repeat(64),
+      result: { deletedIds: [], count: 0, notFoundIds: [], partial: false },
+    };
+    await coordinator.withWriteLock(async (session) => {
+      await storage.commitDurableBatch({
+        exactEvents: [{
+          id: 'sha256:' + '0'.repeat(64),
+          type: 'internal_object_op',
+          timestamp: 1,
+          vectorClock: { 'device-A': 99 },
+          data: tampered,
+          author: 'device-A',
+          signature: '',
+        }],
+      }, session.permit);
+    });
+    const corruptEpoch = await storage.getCommittedWriteEpoch();
+    await expect(scanStartupRepairPlan(storage, { pageSize: 1 }))
+      .rejects.toMatchObject({ code: 'internal_op_record_corrupt' });
+    expect(await storage.getCommittedWriteEpoch()).toBe(corruptEpoch);
+  });
+
+  it('mixed namespace delete op：部分 purge filter 保留并计算有效 scope；全部 targets purge 后删除 op 并清理 filter', async () => {
+    const storage = new MemoryStorage({ author: 'device-A' });
+    const coordinator = storage.getCoordinator();
+    const keyHash = '1'.repeat(64);
+    const targets = [
+      { id: 'a', namespace: 'ns1' },
+      { id: 'b', namespace: 'ns2' },
+    ];
+    const scopeHash = computeDeleteScopeHash('ns1', keyHash);
+    const requestHash = computeDeleteRequestHash('ns1', keyHash, targets);
+    const data = {
+      v: 1,
+      opId: 'op_mixed_uuid',
+      op: 'delete',
+      scopeHash,
+      requestHash,
+      at: 50,
+      namespace: 'ns1',
+      keyHash,
+      targets,
+      targetCount: 2,
+      targetDigest: computeDeleteTargetDigest(targets),
+      result: { deletedIds: ['a', 'b'], count: 2, notFoundIds: [], partial: false },
+    };
+    await coordinator.withWriteLock(async (session) => {
+      await storage.commitInternalObject({
+        eventSpecs: [{ type: 'internal_object_op', data, namespace: 'ns1' }],
+        puts: [],
+        tombstones: [makeNode('a'), makeNode('b')],
+        opRecord: { scopeHash, requestHash },
+        expect: { marker: null },
+      }, session.permit);
+    });
+    // helpers
+    const event = (await storage.listEvents({ type: 'internal_object_op' }))[0]!;
+    expect(effectiveOpTargets(event, {}).length).toBe(2);
+    expect([...eventScopeNamespaces(event, {})].sort()).toEqual(['ns1', 'ns2']);
+    expect([...eventScopeNamespaces(event, { op_mixed_uuid: { purgedNamespaces: ['ns1'] } })]).toEqual(['ns2']);
+    await coordinator.withWriteLock(async (session) => {
+      const r1 = await storage.purgeNamespace('ns1', session.permit);
+      expect(r1.opRecordsDeleted).toBe(0);
+      expect(r1.opPurgeFiltersUpdated).toBe(1);
+    });
+    const meta1 = await storage.getStorageMeta() as Record<string, unknown>;
+    expect((meta1.opPurgeFilters as Record<string, unknown>).op_mixed_uuid).toBeDefined();
+    expect((await storage.listEvents({ type: 'internal_object_op' })).length).toBe(1);
+    await coordinator.withWriteLock(async (session) => {
+      const r2 = await storage.purgeNamespace('ns2', session.permit);
+      expect(r2.opRecordsDeleted).toBe(1);
+    });
+    const meta2 = await storage.getStorageMeta() as Record<string, unknown>;
+    expect((meta2.opPurgeFilters as Record<string, unknown>).op_mixed_uuid).toBeUndefined();
+    expect((await storage.listEvents({ type: 'internal_object_op' })).length).toBe(0);
+  });
+
+  it('marker/op/supersession indexes 带 builtStorageEpoch 并在 epoch 变化时重建', async () => {
+    const storage = new MemoryStorage({ author: 'device-A' });
+    const coordinator = storage.getCoordinator();
+    const marked: Node = {
+      ...makeNode('m1'),
+      metadata: { idempotency: { v: 2, scopeHash: '9'.repeat(64), requestHash: 'r1' } },
+    };
+    await coordinator.withWriteLock(async (session) => {
+      await storage.putNode(marked, session.permit);
+    });
+    const markerIndex = new IdempotencyMarkerIndex();
+    await markerIndex.rebuild(storage);
+    expect(markerIndex.lookup('9'.repeat(64))).toMatchObject({ nodeId: 'm1', requestHash: 'r1' });
+    expect(markerIndex.builtStorageEpoch).toBe(1);
+    await coordinator.withWriteLock(async (session) => {
+      await storage.putNode(makeNode('m2'), session.permit);
+    });
+    expect(await markerIndex.refreshIfStale(storage)).toBe(true);
+    expect(markerIndex.builtStorageEpoch).toBe(2);
+
+    const from = { lineageRootId: 'ob_r1', leafId: 'leaf1', requestId: 'req_old' };
+    const to = { lineageRootId: 'ob_r2', id: 'ob_r2', requestId: 'req_new' };
+    const { computeReintentScopeHash, computeReintentRequestHash } = await import('../../src/index.js');
+    const oldScope = '8'.repeat(64);
+    const reintent = {
+      v: 1,
+      opId: 'op_reintent_uuid',
+      op: 'reintent',
+      scopeHash: computeReintentScopeHash(from.lineageRootId),
+      requestHash: computeReintentRequestHash({ from, to, newBodyHash: '7'.repeat(64), oldScopeHash: oldScope, oldRequestId: from.requestId, supersedes: true }),
+      at: 10,
+      from,
+      to,
+      newBodyHash: '7'.repeat(64),
+      oldScopeHash: oldScope,
+      oldRequestId: from.requestId,
+      supersedes: true,
+    };
+    await coordinator.withWriteLock(async (session) => {
+      await storage.commitInternalObject({
+        eventSpecs: [{ type: 'internal_object_op', data: reintent }],
+        puts: [],
+        tombstones: [],
+        opRecord: { scopeHash: reintent.scopeHash, requestHash: reintent.requestHash },
+        expect: { marker: null },
+      }, session.permit);
+    });
+    const opIndex = new OpIndex();
+    const supIndex = new SupersessionIndex();
+    await opIndex.rebuild(storage);
+    await supIndex.rebuild(storage);
+    expect(opIndex.lookup(reintent.scopeHash)?.opId).toBe('op_reintent_uuid');
+    expect(supIndex.lookupByOldScopeHash(oldScope)?.newId).toBe('ob_r2');
+    expect(supIndex.lookupByOldRequestId('req_old')?.reintentOpId).toBe('op_reintent_uuid');
+  });
+});

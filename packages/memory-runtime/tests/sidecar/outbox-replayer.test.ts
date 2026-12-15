@@ -1799,4 +1799,86 @@ describe('OutboxReplayer 普通 start 代际隔离与 cleanup 有界超时', () 
     releaseHang();
     await new Promise((resolve) => setTimeout(resolve, 10));
   }, 8000);
+
+  it('unregister 挂起超 1s + 晚到 register：续清理旧 heartbeat，不触碰新代且不阻塞 quiesce/arm', async () => {
+    const clock = 93_000;
+    const { outbox } = await setup(() => clock, { readerFloor: 'C1' });
+    const client = successClient();
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 60_000 });
+    const originalRegister = outbox.registerReader.bind(outbox);
+    const originalUnregister = outbox.unregisterReader.bind(outbox);
+    let firstRegisterStarted!: () => void;
+    const firstRegisterEntered = new Promise<void>((resolve) => { firstRegisterStarted = resolve; });
+    let releaseFirstRegister!: () => void;
+    const firstRegisterGate = new Promise<void>((resolve) => { releaseFirstRegister = resolve; });
+    let firstUnregisterStarted!: () => void;
+    const firstUnregisterEntered = new Promise<void>((resolve) => { firstUnregisterStarted = resolve; });
+    let releaseFirstUnregister!: () => void;
+    const firstUnregisterGate = new Promise<void>((resolve) => { releaseFirstUnregister = resolve; });
+    let unregisterCalls = 0;
+    let registerCalls = 0;
+    const registeredIds: string[] = [];
+    let firstRegistration: Promise<unknown> | null = null;
+    const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
+      registerCalls += 1;
+      registeredIds.push(instanceId);
+      if (registerCalls === 1) {
+        firstRegisterStarted();
+        await firstRegisterGate;
+        const registration = originalRegister(instanceId, options);
+        firstRegistration = registration;
+        return registration;
+      }
+      return originalRegister(instanceId, options);
+    });
+    outbox.unregisterReader = async (instanceId: string) => {
+      unregisterCalls += 1;
+      // 第一次 cleanup 在旧 heartbeat 尚未写入时发起 unregister（rm 已先尝试）并挂起超过 1s；
+      // 超时后的续清理必须再次调用 unregister，才能清掉晚到 register 写入的旧 heartbeat。
+      const removed = originalUnregister(instanceId);
+      if (unregisterCalls === 1) {
+        firstUnregisterStarted();
+        await firstUnregisterGate;
+      }
+      return removed;
+    };
+
+    const activation = replayer.activate({ timeoutMs: 30 });
+    await firstRegisterEntered;
+    expect(await activation).toBe(false);
+    const oldId = registeredIds[0]!;
+    await firstUnregisterEntered;
+
+    expect(replayer.start()).toBe(true);
+    await waitUntil(async () => (await outbox.listReaders(clock))
+      .some((reader) => reader.instanceId !== oldId));
+    const newId = (replayer as unknown as { readerInstanceId: string }).readerInstanceId;
+    expect(newId).not.toBe(oldId);
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+
+    // 晚到 register 在 cleanup 超时前完成写入旧 heartbeat（复用 existing cleanup promise 的场景）。
+    releaseFirstRegister();
+    await waitUntil(async () => (await outbox.listReaders(clock))
+      .some((reader) => reader.instanceId === oldId), 1000);
+    if (firstRegistration) await firstRegistration;
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId).sort())
+      .toEqual([oldId, newId].sort());
+
+    // 第一次 unregister 仍挂起：>1s timeout 后 needsCleanup 续清理移除旧 heartbeat，新代保持不受影响。
+    await waitUntil(async () => {
+      const ids = (await outbox.listReaders(clock)).map((reader) => reader.instanceId);
+      return ids.length === 1 && ids[0] === newId;
+    }, 5000);
+    expect(unregisterCalls).toBeGreaterThanOrEqual(2);
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+
+    // 新代仍正常：stop 清掉新 heartbeat，随后 quiesce/arm 不被旧代残留 heartbeat 阻塞。
+    releaseFirstUnregister();
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    await expect(outbox.quiesceReadersAndArmRotation({ timeoutMs: 100 }))
+      .resolves.toMatchObject({ status: 'armed' });
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  }, 10_000);
 });

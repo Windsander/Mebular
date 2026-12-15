@@ -88,9 +88,12 @@ function normalizeConflictStatus(record) {
     ? (record.status ?? record.state)
     : null;
   const normalized = typeof raw === 'string' ? raw.replace(/-/g, '_').toLowerCase() : '';
+  if (normalized === 'reconcile_pending' || normalized === 'pending' || normalized === 'open' || normalized === '') {
+    return 'pending';
+  }
   if (normalized === 'terminal' || normalized === 'conflict_terminal') return 'terminal';
-  if (normalized === 'pending' || normalized === 'open' || normalized === '') return 'pending';
-  return 'terminal';
+  // 未知状态单独计数，不误判为 terminal / 终态冲突 / degraded warning。
+  return 'other';
 }
 
 async function summarizeReconcile(dataDir) {
@@ -101,7 +104,7 @@ async function summarizeReconcile(dataDir) {
     const record = await readJson(join(dataDir, 'reconcile', 'jobs', entry.name));
     jobs[normalizeJobStatus(record)] += 1;
   }
-  const conflicts = { pending: 0, terminal: 0 };
+  const conflicts = { pending: 0, terminal: 0, other: 0 };
   const terminalConflicts = [];
   const conflictEntries = await readdirSafe(join(dataDir, 'reconcile', 'conflicts'));
   for (const entry of conflictEntries) {

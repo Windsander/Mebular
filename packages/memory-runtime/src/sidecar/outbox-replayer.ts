@@ -28,6 +28,8 @@ const RETRY_MAX_MS = 60_000;
 const REPLAY_LEASE_MARGIN_MS = 5_000;
 /** 失败代 reader 清理必须有界：unregisterReader 挂起/超时不能拖死 stop/drain 或清理 gate。 */
 const READER_CLEANUP_TIMEOUT_MS = 1_000;
+/** 超时后保留 needsCleanup 并异步续清理，防止晚到 heartbeat 被遗留。 */
+const READER_CLEANUP_RETRY_MS = 100;
 /** 租约冲突只能协作重试有限次；超过后必须显式 dead，不能永久占位。 */
 const MAX_LEASE_CONFLICT_ATTEMPTS = 6;
 /** replacement active/lineage 冲突最多三次，之后 replacement_conflict，不拖到 30 天。 */
@@ -242,6 +244,8 @@ export class OutboxReplayer {
   private readonly readerInstanceBase = `reader_${randomUUID()}`;
   private readerInstanceId = this.readerInstanceBase;
   private readonly readerTouchedIds = new Set<string>();
+  private readonly readerNeedsCleanup = new Set<string>();
+  private readonly readerCleanupRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly readerCleanups = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private readerTimer: ReturnType<typeof setInterval> | null = null;
@@ -350,25 +354,64 @@ export class OutboxReplayer {
     return true;
   }
 
-  private cleanupReaderInstance(instanceId: string): Promise<void> {
+  private clearReaderCleanupRetry(instanceId: string): void {
+    const timer = this.readerCleanupRetries.get(instanceId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.readerCleanupRetries.delete(instanceId);
+  }
+
+  private scheduleReaderCleanupRetry(instanceId: string): void {
+    if (this.readerCleanupRetries.has(instanceId)) return;
+    const timer = setTimeout(() => {
+      this.readerCleanupRetries.delete(instanceId);
+      if (!this.readerNeedsCleanup.has(instanceId) || this.isCurrentReaderInstance(instanceId)) return;
+      // 已有在途清理链会在自身超时/完成路径继续续清理；避免并发重复 unregister。
+      if (this.readerCleanups.has(instanceId)) return;
+      void this.cleanupReaderInstance(instanceId, { force: true }).catch(() => undefined);
+    }, READER_CLEANUP_RETRY_MS);
+    timer.unref?.();
+    this.readerCleanupRetries.set(instanceId, timer);
+  }
+
+  private cleanupReaderInstance(instanceId: string, { force = false }: { force?: boolean } = {}): Promise<void> {
     // cleanup gate：当前活跃/已注册代只能由其自己的 stop/unregister 收口；
     // 失败代/晚到清理只能触碰自身唯一 instanceId。
     if (this.isCurrentReaderInstance(instanceId)) return Promise.resolve();
     const existing = this.readerCleanups.get(instanceId);
-    if (existing) return existing;
+    if (existing && !force) return existing;
+    if (existing && force) {
+      // 旧 cleanup 可能即将超时返回；强制续清理必须在它结束后再跑一次，避免复用已超时 promise。
+      const chained = existing.catch(() => undefined).then(() => {
+        if (this.readerCleanups.get(instanceId) === chained) this.readerCleanups.delete(instanceId);
+        return this.cleanupReaderInstance(instanceId, { force: true });
+      });
+      this.readerCleanups.set(instanceId, chained);
+      return chained;
+    }
+    this.readerNeedsCleanup.add(instanceId);
     const cleanup = (async () => {
       let timer: ReturnType<typeof setTimeout> | null = null;
-      const operation = this.outbox.unregisterReader(instanceId).catch(() => undefined);
+      let cleaned = false;
+      const operation = this.outbox.unregisterReader(instanceId).then(() => true, () => true);
       try {
-        await Promise.race([
+        cleaned = await Promise.race([
           operation,
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, READER_CLEANUP_TIMEOUT_MS);
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), READER_CLEANUP_TIMEOUT_MS);
             timer.unref?.();
           }),
         ]);
       } finally {
         if (timer !== null) clearTimeout(timer);
+      }
+      if (cleaned) {
+        this.readerNeedsCleanup.delete(instanceId);
+        this.clearReaderCleanupRetry(instanceId);
+      } else {
+        // 底层 unregister 仍 pending：保留 needsCleanup 并异步续清理；
+        // 晚到 register 写入的旧 heartbeat 会在下一次 attempt 被清理，不触碰新代。
+        this.scheduleReaderCleanupRetry(instanceId);
       }
     })().finally(() => {
       if (this.readerCleanups.get(instanceId) === cleanup) this.readerCleanups.delete(instanceId);
@@ -652,7 +695,9 @@ export class OutboxReplayer {
         if (this.readerInstanceId !== instanceId
           || this.readerLifecycle === 'stopped'
           || (!allowDuringStop && this.readerLifecycle !== 'active')) {
-          await this.cleanupReaderInstance(instanceId);
+          // 晚到注册已完成写入 heartbeat：强制重新清理（不复用可能已超时的旧 cleanup promise）。
+          this.readerNeedsCleanup.add(instanceId);
+          await this.cleanupReaderInstance(instanceId, { force: true });
           return;
         }
         this.readerRegistered = true;

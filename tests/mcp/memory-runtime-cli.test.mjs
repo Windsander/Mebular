@@ -660,6 +660,64 @@ describe('mebular memory-runtime CLI', () => {
     expect(await snapshotTree(home)).toEqual(before);
   });
 
+  it('reconcile conflict marker 状态分类：reconcile_pending/pending/open/空→pending，terminal/conflict_terminal→terminal，未知→other', async () => {
+    const home = await tempDir();
+    await writeConfig(home, { enabled: false });
+    const conflictsDir = join(home, 'memory-runtime', 'reconcile', 'conflicts');
+    await mkdir(conflictsDir, { recursive: true, mode: 0o700 });
+    const writeMarker = async (name, value) => {
+      await writeFile(join(conflictsDir, name), JSON.stringify(value), { mode: 0o600 });
+    };
+    await writeMarker('pending-state.json', { state: 'reconcile_pending', id: 'c_pending_state' });
+    await writeMarker('pending-status.json', { status: 'reconcile_pending', id: 'c_pending_status' });
+    await writeMarker('pending-plain.json', { state: 'pending', id: 'c_pending_plain' });
+    await writeMarker('open.json', { state: 'open', id: 'c_open' });
+    await writeMarker('empty.json', { id: 'c_empty' });
+    await writeMarker('unknown.json', { state: 'mystery_state', id: 'c_unknown' });
+
+    const before = await snapshotTree(home);
+    const statusPending = parse(runCli(envFor(home), 'status'));
+    expect(statusPending).toMatchObject({
+      ok: true,
+      degraded: false,
+      reconcile: {
+        conflicts: { pending: 5, terminal: 0, other: 1 },
+        terminalConflicts: [],
+      },
+    });
+    expect(statusPending.warnings).toEqual([]);
+    const doctorPending = parse(runCli(envFor(home), 'doctor'));
+    expect(doctorPending).toMatchObject({
+      ok: true,
+      degraded: false,
+      reconcile: {
+        conflicts: { pending: 5, terminal: 0, other: 1 },
+        terminalConflicts: [],
+      },
+    });
+    expect(doctorPending.warnings).toEqual([]);
+    expect(doctorPending.next.some((entry) => entry.includes('终态冲突'))).toBe(false);
+    expect(await snapshotTree(home)).toEqual(before);
+
+    await writeMarker('terminal-status.json', {
+      status: 'terminal',
+      id: 'c_terminal_status',
+      terminalConflict: { code: 'reconcile_conflict_ambiguous', at: 123 },
+    });
+    await writeMarker('terminal-conflict.json', { state: 'conflict_terminal', id: 'c_terminal_conflict' });
+    const beforeTerminal = await snapshotTree(home);
+    const doctorTerminal = parse(runCli(envFor(home), 'doctor'));
+    expect(doctorTerminal).toMatchObject({
+      ok: true,
+      degraded: true,
+      reconcile: { conflicts: { pending: 5, terminal: 2, other: 1 } },
+    });
+    expect(doctorTerminal.reconcile.terminalConflicts.map((entry) => entry.id).sort())
+      .toEqual(['c_terminal_conflict', 'c_terminal_status']);
+    expect(doctorTerminal.warnings).toContain('存在 2 个终态冲突：自动维护不再重试，需通过正常写操作消解');
+    expect(await snapshotTree(home)).toEqual(beforeTerminal);
+  });
+
   it('内部 BoundedOutbox 协议仍可用：enqueue → arm → rotateLineage 不依赖公开 outbox CLI', async () => {
     const home = await tempDir();
     const { BoundedOutbox } = await import('../../packages/memory-runtime/dist/sidecar/local-layer.js');

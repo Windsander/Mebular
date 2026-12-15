@@ -121,6 +121,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  server?.server?.closeAllConnections?.();
   await server?.close().catch(() => undefined);
   await app?.shutdown().catch(() => undefined);
   if (savedCloudRoot === undefined) delete process.env.MEBULAR_CLOUD_ROOT;
@@ -128,7 +129,7 @@ afterAll(async () => {
   if (savedCapabilityToken === undefined) delete process.env.MEBULAR_CAPABILITY_TOKEN;
   else process.env.MEBULAR_CAPABILITY_TOKEN = savedCapabilityToken;
   if (home) await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => undefined);
-});
+}, 120000);
 
 describe('版本与能力探测', () => {
   it('/version 如实声明写能力、幂等、内部对象与同步', async () => {

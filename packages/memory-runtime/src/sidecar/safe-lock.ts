@@ -264,9 +264,13 @@ async function fsyncDir(path: string): Promise<void> {
     } finally {
       await handle.close();
     }
+  } catch {
+    // 某些平台/文件系统不支持目录 fsync（如 Windows open dir）；不影响原子发布正确性。
+  }
+  try {
     await publishFaultHooks?.fsyncDir?.(path);
   } catch {
-    // 某些平台/文件系统不支持目录 fsync；不影响原子发布正确性。
+    // 测试 hook 失败不影响真实发布路径。
   }
 }
 

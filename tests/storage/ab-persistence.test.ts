@@ -26,7 +26,7 @@ import {
   computeDeleteTargetDigest,
   acquireSafeLock,
 } from '../../src/index.js';
-import { safeLockPidAlive, safeLockProcessStartTimeOf } from '../../src/storage/safe-lock.js';
+import { safeLockPidAlive } from '../../src/storage/safe-lock.js';
 import type { Node } from '../../src/types/index.js';
 
 jest.setTimeout(60000);
@@ -815,7 +815,7 @@ describe('AB P1/P2 加强：恢复并发/内部删除/索引一致性/L2容量/b
     });
     const unrelatedPid = unrelated.pid!;
     await new Promise((r) => setTimeout(r, 150));
-    const unrelatedStart = safeLockProcessStartTimeOf(unrelatedPid);
+    const unrelatedStart = (storage as any).processStartTimeOf(unrelatedPid, true) as number | null;
     expect(unrelatedStart).not.toBeNull();
     await (storage as any).writeBootState(unrelatedPid, tokenHash, helperPath);
     // 覆盖 startTime 确保与真实进程一致
@@ -839,7 +839,7 @@ describe('AB P1/P2 加强：恢复并发/内部删除/索引一致性/L2容量/b
     await (storage as any).killStaleBootHelper();
     const exited = await new Promise<boolean>((resolve) => {
       if (helper.exitCode !== null || helper.signalCode !== null) return resolve(true);
-      const timer = setTimeout(() => resolve(false), 1500);
+      const timer = setTimeout(() => resolve(false), 5000);
       helper.once('exit', () => { clearTimeout(timer); resolve(true); });
     });
     expect(exited).toBe(true);

@@ -30,6 +30,10 @@ afterEach(async () => {
   for (const path of created.splice(0)) {
     await rm(path, { force: true });
     await rm(`${path}.identity.json`, { force: true });
+    await rm(`${path}.writer.lock`, { force: true });
+    await rm(`${path}.writer.epoch`, { force: true });
+    await rm(`${path}.writer.guard`, { force: true });
+    await rm(`${path}.writer.guard.records`, { recursive: true, force: true });
   }
 });
 

@@ -49,9 +49,11 @@ describe('G4 初始同步快照', () => {
   }
 
   async function seed(app: Mebular, count: number): Promise<void> {
-    for (let i = 0; i < count; i++) {
-      await app.graph.createNode('fact', { text: `m${i}` });
-    }
+    // AB：单次 batchAddNodes（count<=120 → 240 ops）避免逐条写锁/fsync。
+    await app.graph.batchAddNodes(Array.from({ length: count }, (_, i) => ({
+      type: 'fact',
+      content: { text: `m${i}` },
+    })));
   }
 
   async function syncBetween(a: Mebular, b: Mebular): Promise<{ aResult: SyncResult; bResult: SyncResult }> {

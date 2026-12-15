@@ -493,6 +493,10 @@ describe('门面 libp2p 装配', () => {
       const { rm } = await import('fs/promises');
       await rm(storagePath, { force: true });
       await rm(`${storagePath}.identity.json`, { force: true });
+      await rm(`${storagePath}.writer.lock`, { force: true });
+      await rm(`${storagePath}.writer.epoch`, { force: true });
+      await rm(`${storagePath}.writer.guard`, { force: true });
+      await rm(`${storagePath}.writer.guard.records`, { recursive: true, force: true });
     }
     expect(app.node).toBeNull();
   }, 30000);

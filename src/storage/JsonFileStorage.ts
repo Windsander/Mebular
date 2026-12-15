@@ -618,9 +618,26 @@ export class JsonFileStorage extends MemoryStorage {
     this.viewLoaded = true;
   }
 
+  private async currentStatSignature(): Promise<{ exists: boolean; signature: string }> {
+    try {
+      const st = await stat(this.filePath);
+      return { exists: true, signature: this.snapshotSignature(true, st) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { exists: false, signature: 'absent' };
+      }
+      throw error;
+    }
+  }
+
   protected override async ensureFreshViewInternal(options?: { mode?: 'exclusive' | 'read' }): Promise<void> {
     void options;
     this.assertOpenForView();
+    // 快速路径：stat 签名一致说明 durable 文件未变，避免每次读都重读整文件。
+    const statSig = await this.currentStatSignature();
+    if (this.viewLoaded && this.viewSignature === statSig.signature) {
+      return;
+    }
     const snapshot = await this.readStableSnapshot();
     if (this.viewLoaded && this.viewSignature === snapshot.signature && snapshot.exists) {
       return;
@@ -643,6 +660,10 @@ export class JsonFileStorage extends MemoryStorage {
   }
 
   protected override async durableCommittedEpoch(): Promise<number> {
+    const statSig = await this.currentStatSignature();
+    if (this.viewLoaded && this.viewSignature === statSig.signature) {
+      return this.loadedEpoch;
+    }
     const snapshot = await this.readStableSnapshot();
     if (!snapshot.exists) return 0;
     const parsed = await this.parseSnapshot(snapshot.buffer);

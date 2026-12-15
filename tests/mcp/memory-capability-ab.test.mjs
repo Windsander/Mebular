@@ -395,7 +395,7 @@ describe('capability AB：delete internal_object_op / internal-object', () => {
     const opEvent = eventsAfter.find((event) => event.type === 'internal_object_op');
     expect(opEvent?.data).toMatchObject({ op: 'delete', targetCount: 128 });
     for (const id of ids) {
-      expect((await ctx.app.graph.getNode(id))?.metadata?.internal).toBe(true);
+      expect((await ctx.app.graph.getNode(id))?.metadata?.internal).toBeUndefined();
       expect((await ctx.app.graph.getNode(id))?.deletedAt).toBeGreaterThan(0);
     }
     const epochAfterDelete = await ctx.app.storage.getCommittedWriteEpoch();

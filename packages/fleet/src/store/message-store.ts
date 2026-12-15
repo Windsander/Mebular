@@ -50,13 +50,25 @@ export class MebularMessageStore<T> {
   async append(message: T): Promise<boolean> {
     const id = this.idOf(message);
     if ((await this.all()).some((m) => this.idOf(m) === id)) return false;
-    await this.mebular.graph.getCoordinator().withWriteLock((session) => this.mebular.graph.createNode(
-      this.type,
-      message as unknown as Record<string, unknown>,
-      [],
-      { namespace: this.namespace },
-      session.permit,
-    ));
+    const graph = this.mebular.graph as typeof this.mebular.graph & {
+      getCoordinator?: () => { withWriteLock: <T>(fn: (session: { permit: unknown }) => Promise<T>) => Promise<T> };
+    };
+    if (typeof graph.getCoordinator === 'function') {
+      await graph.getCoordinator().withWriteLock((session) => graph.createNode(
+        this.type,
+        message as unknown as Record<string, unknown>,
+        [],
+        { namespace: this.namespace },
+        session.permit as never,
+      ));
+    } else {
+      await graph.createNode(
+        this.type,
+        message as unknown as Record<string, unknown>,
+        [],
+        { namespace: this.namespace },
+      );
+    }
     return true;
   }
 

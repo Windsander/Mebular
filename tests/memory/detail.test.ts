@@ -156,16 +156,14 @@ describe('DetailRecord core model', () => {
 
   it('duplicate 合并超过 200 时只失败该项，同批其他 Detail 仍成功并保留已有关联', async () => {
     const domain = `batch-limit-${Date.now()}`;
-    const recordIds: string[] = [];
-    for (let index = 0; index < 200; index += 1) {
-      const node = await app.graph.createNode('episode', { content: `batch-limit-${index}` }, undefined, {
-        namespace: domain,
-      });
-      recordIds.push(node.id);
-    }
-    const extra = await app.graph.createNode('episode', { content: 'batch-limit-extra' }, undefined, {
+    // AB：201 条 seed 一次 writeRecords（402 ops），避免逐条申请写锁/fsync。
+    const seeded = await service.writeRecords(Array.from({ length: 201 }, (_, index) => ({
+      kind: 'episode' as const,
+      content: { content: index < 200 ? `batch-limit-${index}` : 'batch-limit-extra' },
       namespace: domain,
-    });
+    })));
+    const recordIds = seeded.slice(0, 200).map((entry) => entry.node.id);
+    const extra = seeded[200]!.node;
     const text = `batch-limit-shared-${Date.now()}`;
     const initial = await service.writeDetails([
       detailInput(domain, recordIds, text, { chunkIndex: 5 }),

@@ -6,6 +6,7 @@ import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
+import '../helpers/legacy-write-compat.js';
 
 class OrderedVectorIndex implements VectorIndex {
   readonly indexed = new Set<string>();

@@ -25,7 +25,6 @@ import {
   acquireSafeLock,
 } from '../../src/index.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 const dirs: string[] = [];
@@ -244,6 +243,58 @@ describe('JSONL v2 精确格式 / legacy / compact / 尾部 / Cipher', () => {
     expect((await reopened.getNode('enc3'))?.id).toBe('enc3');
     expect((await reopened.getNode('legacy-enc'))?.id).toBe('legacy-enc');
     await reopened.close();
+  });
+
+  it('compact final meta 携带完整 live KV（progress/request/opPurgeFilters/schema），过期 progress 清理且保留 active', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'meta.jsonl');
+    let clock = 1_800_000_000_000;
+    const storage = await JsonFileStorage.open(path, { now: () => clock });
+    const op1 = `snap_${'a'.repeat(20)}`;
+    const op2 = `snap_${'b'.repeat(20)}`;
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.commitDurableBatch({
+        progress: { operationId: op1, subOpKey: sha(`${op1}:0`), index: 0, payloadHash: 'h0', nextCursor: 'c0', final: false },
+        metaEntries: {
+          opPurgeFilters: { op_mixed_uuid: { purgedNamespaces: ['ns1'], at: clock, purgeId: 'p1' } },
+        },
+      }, s.permit);
+      await storage.commitDurableBatch({
+        progress: { operationId: op2, subOpKey: sha(`${op2}:0`), index: 0, payloadHash: 'hf', final: true, watermark: 'w1' },
+      }, s.permit);
+    });
+    clock += 60 * 60 * 1000; // 1h：均未过期
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.compact(s.permit);
+    });
+    const readFinalMeta = async () => {
+      const lines = (await readFile(path, 'utf-8')).trim().split('\n');
+      const last = JSON.parse(lines[lines.length - 1]!) as { kind: string; ops: Array<{ op: string; entries?: Record<string, unknown> }> };
+      expect(last.kind).toBe('compact-chunk');
+      const metaOps = last.ops.filter((op) => op.op === 'meta');
+      expect(metaOps).toHaveLength(1);
+      return metaOps[0]!.entries!;
+    };
+    const liveEntries = await readFinalMeta();
+    expect(liveEntries.authorCounter).toBe(0);
+    expect(liveEntries.vectorClock).toEqual({});
+    expect(liveEntries.schema).toMatchObject({ formatVersion: 2, engine: 'jsonl', logicalVersion: 1 });
+    expect(liveEntries.opPurgeFilters).toMatchObject({ op_mixed_uuid: { purgedNamespaces: ['ns1'] } });
+    expect(liveEntries[`progress:${op1}`]).toMatchObject({ operationId: op1, final: false });
+    expect(liveEntries[`progress:${op2}`]).toMatchObject({ operationId: op2, final: true });
+    expect(liveEntries[`request:${op2}`]).toMatchObject({ operationId: op2, requestHash: expect.any(String) });
+
+    clock += 25 * 60 * 60 * 1000; // >24h：completed + unfinished 均过期可清
+    await storage.getCoordinator().withWriteLock(async (s) => {
+      await storage.compact(s.permit);
+    });
+    const cleanedEntries = await readFinalMeta();
+    expect(cleanedEntries[`progress:${op1}`]).toBeUndefined();
+    expect(cleanedEntries[`request:${op1}`]).toBeUndefined();
+    expect(cleanedEntries[`progress:${op2}`]).toBeUndefined();
+    expect(cleanedEntries[`request:${op2}`]).toBeUndefined();
+    expect(cleanedEntries.opPurgeFilters).toMatchObject({ op_mixed_uuid: { purgedNamespaces: ['ns1'] } });
+    await storage.close();
   });
 });
 

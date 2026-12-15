@@ -545,16 +545,14 @@ describe('版本与详情写入', () => {
   it('真实 core 批次隔离：duplicate 合并到 201 只失败该项，其他 Detail 仍成功', async () => {
     const domain = 'agent:opencode';
     const marker = unique('detail-batch-limit');
-    const recordIds = [];
-    for (let index = 0; index < 200; index += 1) {
-      const node = await withPermit((permit) => app.graph.createNode('episode', { content: `${marker}-${index}` }, undefined, {
-        namespace: domain,
-      }, permit));
-      recordIds.push(node.id);
-    }
-    const extra = await withPermit((permit) => app.graph.createNode('episode', { content: `${marker}-extra` }, undefined, {
+    // AB：201 条 seed 走一次 MemoryService.writeRecords（402 ops <= 500），避免 201 次独立写锁/fsync。
+    const seeded = await service.writeRecords(Array.from({ length: 201 }, (_, index) => ({
+      kind: 'episode',
+      content: { content: index < 200 ? `${marker}-${index}` : `${marker}-extra` },
       namespace: domain,
-    }, permit));
+    })));
+    const recordIds = seeded.slice(0, 200).map((entry) => entry.node.id);
+    const extra = seeded[200].node;
     const initial = await writeDetail([detailItem(domain, recordIds, marker, {
       clientItemId: unique('detail-batch-limit-initial'),
       chunkIndex: 42,

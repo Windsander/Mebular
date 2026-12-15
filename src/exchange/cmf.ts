@@ -397,7 +397,20 @@ export async function importCmfToMemory(
       if (existing.some((e) => e.relation === edge.relation && !e.deletedAt)) {
         continue;
       }
-      await memory.getGraph().createEdge(source, target, edge.relation, edge.labels);
+      const graph = memory.getGraph();
+      const coordinator = typeof graph.getCoordinator === 'function' ? graph.getCoordinator() : null;
+      if (coordinator) {
+        await coordinator.withWriteLock((session) => graph.createEdge(
+          source,
+          target,
+          edge.relation,
+          edge.labels,
+          undefined,
+          session.permit,
+        ));
+      } else {
+        await graph.createEdge(source, target, edge.relation, edge.labels);
+      }
       report.edgesCreated += 1;
     } catch (error) {
       report.errors.push({

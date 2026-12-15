@@ -2809,7 +2809,7 @@ export class MemoryService {
     }
     hashIndex?.set(key, node);
     this.rememberContentHashNode(namespace, key, node);
-    const skippedRelatedTo = await this.linkRelatedTo(node.id, record.relatedTo);
+    const skippedRelatedTo = await this.linkRelatedTo(node.id, record.relatedTo, options.permit);
     const vectorIndexed = await this.memory.indexNode(node.id, {
       tolerateFailure: options.tolerateVectorIndexFailure === true,
     });
@@ -2827,7 +2827,7 @@ export class MemoryService {
   }
 
   /** relatedTo：只链接已存在、未删除且非内部的节点；返回被跳过目标。 */
-  private async linkRelatedTo(sourceId: string, relatedTo?: string[]): Promise<string[]> {
+  private async linkRelatedTo(sourceId: string, relatedTo?: string[], permit?: WritePermit): Promise<string[]> {
     const skipped: string[] = [];
     const seen = new Set<string>();
     for (const targetId of relatedTo ?? []) {
@@ -2838,7 +2838,13 @@ export class MemoryService {
         skipped.push(targetId);
         continue;
       }
-      await this.mebular.graph.createEdge(sourceId, targetId, EdgeTypes.RELATED_TO);
+      if (permit) {
+        await this.mebular.graph.createEdge(sourceId, targetId, EdgeTypes.RELATED_TO, undefined, undefined, permit);
+      } else {
+        await this.mebular.graph.getCoordinator().withWriteLock((session) => (
+          this.mebular.graph.createEdge(sourceId, targetId, EdgeTypes.RELATED_TO, undefined, undefined, session.permit)
+        ));
+      }
     }
     return skipped;
   }

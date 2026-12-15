@@ -13,6 +13,7 @@ import {
   importCmfToMemory,
   parseCmfDocument,
 } from '../../src/exchange/cmf.js';
+import '../helpers/legacy-write-compat.js';
 
 function newMemory(author = 'test'): MemoryStore {
   return new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author }));

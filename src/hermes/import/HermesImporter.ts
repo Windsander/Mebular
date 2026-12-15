@@ -131,7 +131,20 @@ export class HermesImporter {
           report.skipped += 1;
         } else {
           // 出处边只在事实新建时补（既有事实的边在首次导入时已建）
-          await this.memory.getGraph().createEdge(entity.id, fact.id, EdgeTypes.SOURCE_OF);
+          const graph = this.memory.getGraph();
+          const coordinator = typeof graph.getCoordinator === 'function' ? graph.getCoordinator() : null;
+          if (coordinator) {
+            await coordinator.withWriteLock((session) => graph.createEdge(
+              entity.id,
+              fact.id,
+              EdgeTypes.SOURCE_OF,
+              undefined,
+              undefined,
+              session.permit,
+            ));
+          } else {
+            await graph.createEdge(entity.id, fact.id, EdgeTypes.SOURCE_OF);
+          }
         }
       }
     }

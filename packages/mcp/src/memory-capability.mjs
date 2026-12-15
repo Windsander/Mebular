@@ -3796,6 +3796,125 @@ export function createMemoryCapabilityHandler({
     }
 
     /**
+     * AB 批量 fast path：同域 canonical entity batch 的 resolver 结果全部在内存判定后，
+     * 把需创建的条目合并为一次 service.writeRecords（单 durable batch / 单 fsync），
+     * 同时保持固定顺序结果与 per-item 失败/duplicate 语义。非纯 entity 创建请求退回逐项路径。
+     */
+    async function batchCanonicalEntityCreates(appValue, batch, generation, dedupe, freshDedupe, canonicalIndex, ctx = null) {
+      if (!canonicalIndex || batch.length < 2) return null;
+      if (batch.some((item) => (item.supersedes?.length ?? 0) > 0
+        || (item.relatedTo?.length ?? 0) > 0
+        || (item.tags?.length ?? 0) > 0)) return null;
+      if (batch.some((item) => exactWriteDuplicate(item, dedupe) ?? exactWriteDuplicate(item, freshDedupe))) return null;
+      const seenKeys = new Set();
+      for (const item of batch) {
+        const keys = canonicalEntityKeys(item.content);
+        if (keys.length === 0) return null;
+        for (const key of keys) {
+          if (seenKeys.has(key)) return null;
+          seenKeys.add(key);
+        }
+      }
+      const outcomes = new Array(batch.length);
+      const toCreate = [];
+      for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
+        const item = batch[batchIndex];
+        let survivor = null;
+        try {
+          survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
+        } catch (error) {
+          if (isLifecycleError(error)) throw error;
+          outcomes[batchIndex] = {
+            result: {
+              ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+              status: 'failed',
+              kind: item.kind,
+              domain: item.domain,
+              code: error instanceof CapabilityError ? error.code : 'internal',
+              retryable: error instanceof CapabilityError ? error.retryable : true,
+            },
+            warnings: [...item.supersedeWarnings],
+          };
+          continue;
+        }
+        if (survivor) {
+          rememberRequestDedupe(dedupe, item, survivor);
+          outcomes[batchIndex] = {
+            result: recordWriteResult('duplicate', survivor, item, item.owner),
+            warnings: [...item.supersedeWarnings],
+          };
+          continue;
+        }
+        toCreate.push({ item, batchIndex });
+      }
+      if (toCreate.length === 0) return outcomes;
+      const marker = ctx?.idempotency ? {
+        v: 2,
+        scopeHash: ctx.idempotency.scopeHash,
+        requestHash: ctx.idempotency.requestHash,
+      } : null;
+      const records = toCreate.map(({ item }) => ({
+        kind: item.kind,
+        content: item.content,
+        namespace: item.domain,
+        tags: item.tags,
+        validFrom: item.validFrom,
+        validTo: item.validTo,
+        metadata: {
+          kind: item.kind,
+          provenance: item.provenance,
+          contentHash: item.contentHash,
+          ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
+          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+          ...(marker ? { idempotency: { ...marker, kind: item.kind, at: now() } } : {}),
+        },
+      }));
+      let storedList;
+      try {
+        storedList = await service().writeRecords(records, {
+          tolerateVectorIndexFailure: true,
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+        });
+      } catch (error) {
+        if (isLifecycleError(error)) throw error;
+        const code = error instanceof CapabilityError ? error.code : 'internal';
+        const retryable = error instanceof CapabilityError ? error.retryable : true;
+        for (const { item, batchIndex } of toCreate) {
+          outcomes[batchIndex] = failedWriteOutcome(item, code, retryable);
+        }
+        return outcomes;
+      }
+      for (let createIndex = 0; createIndex < toCreate.length; createIndex += 1) {
+        const { item, batchIndex } = toCreate[createIndex];
+        const stored = storedList?.[createIndex];
+        if (!stored?.node) {
+          outcomes[batchIndex] = failedWriteOutcome(item, 'internal', true);
+          continue;
+        }
+        const node = stored.node;
+        if (stored.status === 'duplicate') {
+          rememberRequestDedupe(dedupe, item, node);
+          outcomes[batchIndex] = {
+            result: recordWriteResult('duplicate', node, item, item.owner),
+            warnings: [...item.supersedeWarnings],
+          };
+          continue;
+        }
+        if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
+        rememberRequestDedupe(dedupe, item, node);
+        const warnings = [...item.supersedeWarnings];
+        if (!stored.vectorIndexed) {
+          warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
+        }
+        outcomes[batchIndex] = {
+          result: recordWriteResult('created', node, item, item.owner),
+          warnings,
+        };
+      }
+      return outcomes;
+    }
+
+    /**
      * 每次持锁只构建一次 fresh domain exact view；非全 exact 时再构建一次请求级 canonical
      * 索引，并先完整加载快照。顺序仍是 exact -> resolver -> entityType -> NOOP/create。
      */
@@ -3851,6 +3970,16 @@ export function createMemoryCapabilityHandler({
         }
       }
 
+      const batched = await batchCanonicalEntityCreates(
+        appValue,
+        batch,
+        generation,
+        dedupe,
+        freshDedupe,
+        canonicalIndex,
+        ctx,
+      );
+      if (batched) return batched;
       const outcomes = [];
       for (const item of batch) {
         // 单个 item 的 resolver/entityType 失败只影响自己；不阻断同 batch 后续 item。

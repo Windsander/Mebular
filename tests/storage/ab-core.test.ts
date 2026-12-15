@@ -19,7 +19,6 @@ import {
 } from '../../src/index.js';
 import type { WritePermit, MaintenanceFence } from '../../src/index.js';
 import type { Node, Event } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 
@@ -550,6 +549,43 @@ describe('durable batch / internal object / progress / author clock', () => {
         opRecord: { scopeHash: tampered.scopeHash, requestHash: tampered.requestHash },
         expect: { marker: null },
       }, session.permit)).rejects.toMatchObject({ code: 'validation_failed' });
+      // zero-target delete op record（无投影/无 tombstone；duplicate 零写）
+      const zKeyHash = 'e'.repeat(64);
+      const zScope = computeDeleteScopeHash(namespace, zKeyHash);
+      const zReq = computeDeleteRequestHash(namespace, zKeyHash, []);
+      const zeroData = {
+        v: 1,
+        opId: 'op_delete_zero',
+        op: 'delete',
+        scopeHash: zScope,
+        requestHash: zReq,
+        at: 110,
+        namespace,
+        keyHash: zKeyHash,
+        targets: [],
+        targetCount: 0,
+        targetDigest: computeDeleteTargetDigest([]),
+        result: { deletedIds: [], count: 0, notFoundIds: [], partial: false },
+      };
+      const zeroEpoch = await storage.getCommittedWriteEpoch();
+      const zero = await storage.commitInternalObject({
+        eventSpecs: [{ type: 'internal_object_op', data: zeroData }],
+        puts: [],
+        tombstones: [],
+        opRecord: { scopeHash: zScope, requestHash: zReq },
+        expect: { marker: null },
+      }, session.permit);
+      expect(zero).toMatchObject({ status: 'committed', opId: 'op_delete_zero' });
+      expect(await storage.getCommittedWriteEpoch()).toBe(zeroEpoch + 1);
+      const zeroDup = await storage.commitInternalObject({
+        eventSpecs: [{ type: 'internal_object_op', data: { ...zeroData, opId: 'op_delete_zero_dup' } }],
+        puts: [],
+        tombstones: [],
+        opRecord: { scopeHash: zScope, requestHash: zReq },
+        expect: { marker: null },
+      }, session.permit);
+      expect(zeroDup).toMatchObject({ status: 'duplicate', opId: 'op_delete_zero' });
+      expect(await storage.getCommittedWriteEpoch()).toBe(zeroEpoch + 1);
     });
   });
 

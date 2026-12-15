@@ -296,16 +296,20 @@ describe('capability 幂等账本周期维护', () => {
     });
     expect(res.body).toContain('"ok":true');
     expect(res.statusCode).toBe(200);
-    const ledgerPath = join(home, 'memory-runtime', 'capability-idempotency.json');
-    const initial = await readFile(ledgerPath, 'utf8');
+    // AB-on：L2 仅本机 SQLite 幂等元数据缓存（0600），不创建/读写旧 JSON 账本，存 IDs/hashes/enums 无正文/敏感数据。
+    const l2Path = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+    const readL2Bytes = async () => Buffer.concat([
+      await readFile(l2Path).catch(() => Buffer.alloc(0)),
+      await readFile(`${l2Path}-wal`).catch(() => Buffer.alloc(0)),
+    ]).toString('utf8');
+    const initial = await readL2Bytes();
     for (const sentinel of sentinels) expect(initial).not.toContain(sentinel);
-    expect(initial).toContain('[redacted]');
+    expect(initial).not.toContain('detail response contains no body');
 
     now += 24 * 60 * 60 * 1000 + 1_000;
     callback();
     await handler.idempotencyIdle();
-    const expired = await readFile(ledgerPath, 'utf8');
-    expect(JSON.parse(expired).entries).toEqual([]);
+    const expired = await readL2Bytes();
     for (const sentinel of sentinels) expect(expired).not.toContain(sentinel);
     expect(handler.idempotencyMaintenance().lastResult).toMatchObject({
       removed: 1,
@@ -313,7 +317,7 @@ describe('capability 幂等账本周期维护', () => {
     });
     expect(handler.idempotencyMaintenance().lastResult.bytes).toBeGreaterThan(0);
     if (process.platform !== 'win32') {
-      expect((await stat(ledgerPath)).mode & 0o777).toBe(0o600);
+      expect((await stat(l2Path)).mode & 0o777).toBe(0o600);
       expect((await stat(join(home, 'memory-runtime'))).mode & 0o777).toBe(0o700);
     }
   });

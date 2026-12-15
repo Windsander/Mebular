@@ -125,7 +125,7 @@ afterAll(async () => {
   else process.env.MEBULAR_CLOUD_ROOT = savedCloudRoot;
   if (savedCapabilityToken === undefined) delete process.env.MEBULAR_CAPABILITY_TOKEN;
   else process.env.MEBULAR_CAPABILITY_TOKEN = savedCapabilityToken;
-  if (home) await rm(home, { recursive: true, force: true });
+  if (home) await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => undefined);
 });
 
 describe('版本与能力探测', () => {

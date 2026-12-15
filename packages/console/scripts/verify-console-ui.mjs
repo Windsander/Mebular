@@ -222,29 +222,31 @@ async function seedHome(home) {
     await cApp.initialize();
     const cSubscription = await cApp.declareNamespaceSubscription({ namespace: 'notes', active: true });
     await cApp.shutdown();
-    await app.eventLog.appendRemote(cSubscription);
     const now = Date.now();
     const kickNonce = 'ui-seed-kick';
     const kickDigest = securityActionDigest({ op: 'kick', initiator: 'device-peer', subject: 'device-C', nonce: kickNonce });
-    await app.eventLog.append({
-      type: 'security_approval',
-      data: { securityApproval: {
-        approvalId: 'ui-seed-kick-approval', op: 'kick', decision: 'request', initiator: 'device-peer',
-        target: 'device-C', nonce: kickNonce, digest: kickDigest, pairingCode: pairingCodeForDigest(kickDigest),
-        expiresAt: now + 9 * 60_000, issuedAt: now - 20_000, note: 'UI 批准用例',
-      } },
-      namespace: POLICY_NAMESPACE,
-    });
     const joinNonce = 'ui-seed-join';
     const joinDigest = securityActionDigest({ op: 'join', initiator: 'device-peer', namespace: 'notes', nonce: joinNonce });
-    await app.eventLog.append({
-      type: 'security_approval',
-      data: { securityApproval: {
-        approvalId: 'ui-seed-join-approval', op: 'join', decision: 'request', initiator: 'device-peer',
-        namespace: 'notes', nonce: joinNonce, digest: joinDigest, pairingCode: pairingCodeForDigest(joinDigest),
-        expiresAt: now + 8 * 60_000, issuedAt: now - 10_000, note: 'UI 拒绝用例',
-      } },
-      namespace: POLICY_NAMESPACE,
+    await app.storage.getCoordinator().withWriteLock(async (session) => {
+      await app.eventLog.appendRemote(cSubscription, session.permit);
+      await app.eventLog.append({
+        type: 'security_approval',
+        data: { securityApproval: {
+          approvalId: 'ui-seed-kick-approval', op: 'kick', decision: 'request', initiator: 'device-peer',
+          target: 'device-C', nonce: kickNonce, digest: kickDigest, pairingCode: pairingCodeForDigest(kickDigest),
+          expiresAt: now + 9 * 60_000, issuedAt: now - 20_000, note: 'UI 批准用例',
+        } },
+        namespace: POLICY_NAMESPACE,
+      }, session.permit);
+      await app.eventLog.append({
+        type: 'security_approval',
+        data: { securityApproval: {
+          approvalId: 'ui-seed-join-approval', op: 'join', decision: 'request', initiator: 'device-peer',
+          namespace: 'notes', nonce: joinNonce, digest: joinDigest, pairingCode: pairingCodeForDigest(joinDigest),
+          expiresAt: now + 8 * 60_000, issuedAt: now - 10_000, note: 'UI 拒绝用例',
+        } },
+        namespace: POLICY_NAMESPACE,
+      }, session.permit);
     });
     // 0.3 运行时治理视图用料：compact / checkpoint / self（内部对象默认隐藏）+ 本机召回轨迹。
     await createInternalObject(app.graph, 'compact', {

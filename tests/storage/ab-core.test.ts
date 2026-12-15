@@ -316,6 +316,23 @@ describe('WritePermit / StorageWriteCoordinator', () => {
       await new Promise((resolve) => setTimeout(resolve, 250));
     })).rejects.toMatchObject({ code: 'STORAGE_WRITE_LOCK_LOST' });
   });
+
+  it('root watchdog：同一 session 首次 commit 结束后仍继续生效', async () => {
+    const dir = await tempDir();
+    const base = join(dir, 'store.jsonl');
+    const coordinator = new StorageWriteCoordinator({
+      lockPath: `${base}.writer.lock`,
+      epochPath: `${base}.writer.epoch`,
+      progressInactivityMs: 80,
+      rootTimeoutMs: 100,
+    });
+    const storage = new MemoryStorage({ coordinator });
+    await expect(coordinator.withWriteLock(async (session) => {
+      await storage.commitDurableBatch({ puts: [makeNode('root-first')] }, session.permit);
+      expect(await storage.getNode('root-first')).not.toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    })).rejects.toMatchObject({ code: 'STORAGE_WRITE_LOCK_LOST' });
+  });
 });
 
 describe('durable batch / internal object / progress / author clock', () => {

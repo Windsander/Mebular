@@ -292,8 +292,13 @@ class TransactionImpl implements MaintenanceAuthorizedTransaction {
     if (typeof durableCommit !== 'function') {
       throw new StorageWriteError('STORAGE_WRITE_UNGUARDED', 'durableCommit 必须是函数');
     }
-    await durableCommit();
-    this.committed = true;
+    try {
+      await durableCommit();
+      this.committed = true;
+    } finally {
+      // commit 结束（成功或失败）恢复 idle，确保同一 session 后续 commit 仍在 watchdog 保护下。
+      this.coordinator.markCommitPhase(this.sessionImpl, 'idle');
+    }
   }
 
   abort(): void {

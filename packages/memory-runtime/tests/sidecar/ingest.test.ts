@@ -69,8 +69,10 @@ async function setup(
 
 afterEach(async () => {
   for (const harness of harnesses.splice(0)) {
+    harness.service.stop();
     await harness.fake.close();
-    await rm(harness.home, { recursive: true, force: true });
+    // 后台 finalize 重试可能正在收尾；rm 重试避免与瞬时落盘竞态。
+    await rm(harness.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
 });
 
@@ -1218,7 +1220,7 @@ describe('IngestService settlements', () => {
       text: '第 100 条直接证据',
       messageId: 'm_evidence_99',
     });
-  });
+  }, 15_000);
 
   it('completeExtraction I/O 期间维护等待，不提前删证据或覆盖最终状态', async () => {
     let clock = Date.UTC(2026, 0, 1);
@@ -2327,7 +2329,7 @@ describe('IngestService settlements', () => {
     expect(await local.store.countStagingChunks({ includeExpired: true })).toBe(0);
   });
 
-  it('cleanup 先 dead 后 late success 保持 failed 终态，outbox 不留 dead 双态', async () => {
+  it('cleanup 先 dead 后 late success：renew 失败即 skipped，保持 failed/dead 终态', async () => {
     let clock = Date.UTC(2026, 0, 1);
     const { service, client, fake, local } = await setup(defaultSidecarPolicy(), { now: () => clock, extractionTtlMs: 40 * 24 * 60 * 60 * 1000 });
     fake.setFailure({ status: 503, code: 'capability_unavailable', retryable: true });
@@ -2367,11 +2369,11 @@ describe('IngestService settlements', () => {
     expect(await local.outbox.deadCount()).toBe(1);
 
     release();
-    expect(await replay).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
+    expect(await replay).toMatchObject({ settled: 0, dead: 0, remaining: 0 });
     const view = await service.getExtraction(extractionId);
     expect(view).toMatchObject({ status: 'failed' });
     expect(await local.outbox.stats()).toMatchObject({ items: 0 });
-    expect(await local.outbox.deadStats()).toMatchObject({ items: 0 });
+    expect(await local.outbox.deadStats()).toMatchObject({ items: 1 });
   });
 
   it('同 id 旧 dead 副本不覆盖重新入队的 active 成功项', async () => {

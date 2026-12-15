@@ -338,6 +338,7 @@ export function aggregateOutboxDiagnostics(
     committedObjects?: { records: string[]; details: string[]; objects: string[] };
     lineageRootId?: string;
     generation?: number;
+    splitDepth?: number;
     state?: string;
   }>;
 } {
@@ -396,6 +397,7 @@ export function aggregateOutboxDiagnostics(
         reconciliation: 'read_authoritative_objects' as const,
         ...(item.lineageRootId ? { lineageRootId: item.lineageRootId } : {}),
         ...(item.generation !== undefined ? { generation: item.generation } : {}),
+        ...(item.splitDepth !== undefined ? { splitDepth: item.splitDepth } : {}),
         ...(item.state ? { state: item.state } : {}),
         ...(committedObjects ? { committedObjects } : {}),
       };

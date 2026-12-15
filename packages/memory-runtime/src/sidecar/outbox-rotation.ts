@@ -14,7 +14,7 @@
 
 import { createHash } from 'node:crypto';
 
-export type OutboxState = 'active' | 'dead' | 'replaced';
+export type OutboxState = 'active' | 'dead' | 'replaced' | 'pending';
 
 export interface OutboxAmbiguity {
   code: string;
@@ -51,10 +51,16 @@ export interface OutboxReaderHeartbeat {
   heartbeatAt: number;
   leaseUntil: number;
   readOnly: boolean;
+  /** readOnly 身份绑定到具体 arm；arm 过期/更换后失效。 */
+  armId?: string;
+  armGeneration?: number;
+  armExpiresAt?: number;
 }
 
 export interface OutboxRotationArm {
   version: 1;
+  id: string;
+  generation: number;
   armedAt: number;
   expiresAt: number;
   readersStopped: true;
@@ -72,16 +78,29 @@ export interface OutboxRotationLockRecord {
   lineageRootId?: string;
 }
 
+/** stale lock 回收 guard：同一时刻只允许一个进程 rename/delete stale lock。 */
+export interface OutboxRotationReclaimGuard {
+  version: 1;
+  owner: string;
+  pid: number;
+  processStartTime: number;
+  acquiredAt: number;
+  leaseUntil: number;
+  heartbeatAt: number;
+}
+
 export const OUTBOX_REPLACED_DIR = 'replaced';
 export const OUTBOX_READERS_DIR = 'readers';
 export const OUTBOX_LOCKS_DIR = 'locks';
 export const OUTBOX_LINEAGE_LOCKS_DIR = 'locks/lineage';
 export const OUTBOX_ROTATION_ARM_FILE = 'rotation.armed';
 export const OUTBOX_ROTATION_LOCK_FILE = 'rotation.lock';
+export const OUTBOX_ROTATION_RECLAIM_FILE = 'rotation.reclaim';
 export const OUTBOX_ROTATION_ARM_TTL_MS = 10 * 60 * 1000;
 export const OUTBOX_READER_HEARTBEAT_MS = 15_000;
 export const OUTBOX_READER_LEASE_MS = 60_000;
 export const OUTBOX_ROTATION_LOCK_LEASE_MS = 30_000;
+export const OUTBOX_ROTATION_RECLAIM_LEASE_MS = 5_000;
 export const OUTBOX_MAX_GENERATION = 5;
 export const OUTBOX_FAILURE_HISTORY_MAX = 20;
 

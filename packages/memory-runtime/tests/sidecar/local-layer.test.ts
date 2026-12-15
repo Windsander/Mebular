@@ -2,7 +2,7 @@
 // 详情只读 cache 与 staging 配额。
 
 import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -590,10 +590,26 @@ describe('SidecarLocalLayer', () => {
     const first = new BoundedOutbox({ ...paths, maxItems: 2, now: () => now });
     await first.init();
     await first.enqueue({ id: 'ob_crash_parent', requestId: 'req_crash_parent', endpoint: '/write', body: { items: [] } });
-    await first.enqueue({
-      id: 'ob_crash_child', requestId: 'req_crash_child', endpoint: '/write', body: { items: [{ clientItemId: 'retry' }] },
+    const parentItem = await first.get('ob_crash_parent');
+    await writeFile(join(paths.root, 'ob_crash_child.json'), JSON.stringify({
+      version: 1,
+      id: 'ob_crash_child',
+      requestId: 'req_crash_child',
+      endpoint: '/write',
+      method: 'POST',
+      body: { items: [{ clientItemId: 'retry' }] },
+      createdAt: parentItem!.createdAt + 1,
+      expiresAt: parentItem!.createdAt + 30 * 24 * 60 * 60 * 1000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      lineageRootId: 'ob_crash_parent',
+      generation: 0,
+      splitDepth: 1,
+      parentId: 'ob_crash_parent',
+      state: 'active',
       meta: { kind: 'record', replacementOf: 'ob_crash_parent' },
-    });
+    }), { mode: 0o600 });
     const lease = await first.acquireReplayLease('ob_crash_parent', { now, leaseMs: 60_000 });
     const owner = lease.state === 'acquired' ? lease.item.replayLeaseOwner : undefined;
 

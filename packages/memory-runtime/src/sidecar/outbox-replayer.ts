@@ -237,12 +237,22 @@ export class OutboxReplayer {
     outcome: OutboxReplayCompletion,
   ) => void | boolean | Promise<void | boolean>;
   private readonly lifecycle: LifecycleGate | null;
-  private readonly readerInstanceId = `reader_${randomUUID()}`;
+  private readonly readerInstanceBase = `reader_${randomUUID()}`;
+  private readerInstanceId = this.readerInstanceBase;
+  private readonly readerCleanups = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private readerTimer: ReturnType<typeof setInterval> | null = null;
   private readerRegistered = false;
   private readerRegistration: Promise<void> | null = null;
+  private readerLifecycle: 'active' | 'prepared' | 'stopping' | 'draining' | 'stopped' = 'active';
+  private activationGeneration = 0;
+  private readonly readerOps = new Set<Promise<unknown>>();
+  private readonly replayOps = new Set<Promise<unknown>>();
   private inFlight: Promise<OutboxReplaySummary> | null = null;
+  private drainCleanup: Promise<void> | null = null;
+  private stopPromise: Promise<void> | null = null;
+  private unregisterOp: Promise<void> | null = null;
+  private readerUnregistered = false;
 
   constructor(options: OutboxReplayerOptions) {
     this.outbox = options.outbox;
@@ -256,11 +266,25 @@ export class OutboxReplayer {
     this.lifecycle = options.lifecycle ?? null;
   }
 
-  start(): void {
-    if (this.timer !== null) return;
-    void this.ensureReaderRegistered().catch(() => undefined);
+  /** true=stop 已返回但 in-flight replay 尚未结束，heartbeat 会保留到 replay settle。 */
+  get draining(): boolean {
+    return this.readerLifecycle === 'draining';
+  }
+
+  /** true=当前没有 draining/stopping 且不是 recoveryBlocked，可安全预检/激活。 */
+  get startable(): boolean {
+    return !this.outbox.recoveryBlocked
+      && this.readerLifecycle !== 'stopping'
+      && this.readerLifecycle !== 'draining';
+  }
+
+  private beginRuntimeTimers(): void {
+    this.readerLifecycle = 'active';
+    this.readerUnregistered = false;
     this.readerTimer = setInterval(() => {
-      void this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() }).catch(() => undefined);
+      if (this.readerLifecycle !== 'active') return;
+      this.trackReaderOp(this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() })
+        .catch(() => undefined));
     }, OUTBOX_READER_HEARTBEAT_MS);
     this.readerTimer.unref?.();
     this.timer = setInterval(() => {
@@ -269,8 +293,155 @@ export class OutboxReplayer {
     this.timer.unref?.();
   }
 
-  /** 停止定时器；可选在退出前尝试一次有界 flush。 */
-  async stop({ flushMs = 2000 }: { flushMs?: number } = {}): Promise<void> {
+  /**
+   * 启动定时器；deferRuntime=true 只做不启动任何 timer/reader 的 prepared 状态预检，
+   * 真正运行必须随后调用 activate()。返回 false 表示 recoveryBlocked 或 stop/drain 未收口。
+   */
+  start({
+    registerReader = true,
+    deferRuntime = false,
+  }: { registerReader?: boolean; deferRuntime?: boolean } = {}): boolean {
+    if (this.outbox.recoveryBlocked) return false;
+    // stopping/draining 期间 start() 不得抢占注册或启动第二次 replay；
+    // 需要等 stop/drain 完成后再显式 start（sidecar resume 会先 waitForDrain）。
+    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
+    if (deferRuntime) {
+      if (this.timer !== null) return true;
+      this.readerLifecycle = 'prepared';
+      return true;
+    }
+    if (this.timer !== null) {
+      if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
+      return true;
+    }
+    // stop() 完成后可被后续 start() 重新激活（sidecar drain -> resume）。
+    this.beginRuntimeTimers();
+    if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
+    return true;
+  }
+
+  private cleanupReaderInstance(instanceId: string): Promise<void> {
+    const existing = this.readerCleanups.get(instanceId);
+    if (existing) return existing;
+    const cleanup = this.outbox.unregisterReader(instanceId)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.readerCleanups.get(instanceId) === cleanup) this.readerCleanups.delete(instanceId);
+      });
+    this.readerCleanups.set(instanceId, cleanup);
+    return cleanup;
+  }
+
+  private resetAfterActivationFailure(instanceId: string, generation: number): void {
+    if (generation === this.activationGeneration) {
+      this.activationGeneration += 1;
+      if (this.readerLifecycle === 'active' || this.readerLifecycle === 'prepared') {
+        this.readerLifecycle = 'stopped';
+        this.readerUnregistered = true;
+      }
+      this.readerRegistered = false;
+      this.readerRegistration = null;
+      if (this.timer !== null) {
+        clearInterval(this.timer);
+        this.timer = null;
+      }
+      if (this.readerTimer !== null) {
+        clearInterval(this.readerTimer);
+        this.readerTimer = null;
+      }
+    }
+    // 该代使用独立 instanceId：无论是否已有更新代，清理只触碰本代 heartbeat。
+    void this.cleanupReaderInstance(instanceId);
+  }
+
+  /**
+   * ready 前一次性激活运行态：有界等待注册 reader（超时/失败/取消均统一清理为 stopped，
+   * 不启动任何 timer 并返回 false），成功后再启动 readerTimer 与 replayTimer。
+   */
+  async activate({ timeoutMs = 2000 }: { timeoutMs?: number } = {}): Promise<boolean> {
+    if (this.outbox.recoveryBlocked) return false;
+    if (this.readerLifecycle === 'stopping' || this.readerLifecycle === 'draining') return false;
+    const alreadyRunning = this.timer !== null;
+    if (alreadyRunning) {
+      return this.readerLifecycle === 'active' && this.readerRegistered;
+    }
+    // 注册期间保持 prepared：replayOnce/ensureReaderRegistered 均 no-op，不会提前自注册或 POST。
+    // 每代 activation 使用唯一 readerInstanceId，旧代清理只会删除自己的 heartbeat 文件。
+    const generation = ++this.activationGeneration;
+    const instanceId = `${this.readerInstanceBase}_g${generation}`;
+    this.readerInstanceId = instanceId;
+    this.readerLifecycle = 'prepared';
+    this.readerUnregistered = false;
+    const registration = (async () => {
+      await this.outbox.registerReader(instanceId, { now: this.now() });
+      if (generation !== this.activationGeneration
+        || this.readerLifecycle !== 'prepared'
+        || this.readerInstanceId !== instanceId) {
+        await this.cleanupReaderInstance(instanceId);
+        return;
+      }
+      this.readerRegistered = true;
+    })();
+    this.trackReaderOp(registration.catch(() => undefined));
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ok = false;
+    try {
+      ok = await Promise.race([
+        registration.then(() => true, () => false),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(false);
+          }, Math.max(1, timeoutMs));
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (timedOut) ok = false;
+    if (!ok || generation !== this.activationGeneration || this.readerLifecycle !== 'prepared'
+      || this.outbox.recoveryBlocked || !this.readerRegistered) {
+      this.resetAfterActivationFailure(instanceId, generation);
+      return false;
+    }
+    // 注册成功后才一次性启动 timer 并切 active。
+    this.beginRuntimeTimers();
+    return true;
+  }
+
+  /**
+   * 停止定时器；可选在退出前尝试一次有界 flush。
+   * 只要还有 in-flight replay，heartbeat 就必须保留；stop 返回时进入 draining，
+   * replay settle 后才异步删除 heartbeat。draining 期间不注册新 reader/不启动第二次 replay。
+   */
+  stop(options: { flushMs?: number } = {}): Promise<void> {
+    // 并发第二次 stop 共享同一个 stop promise，调用方 await 到同一收口语义。
+    if (this.stopPromise) return this.stopPromise;
+    if (this.readerLifecycle === 'stopped') return Promise.resolve();
+    if (this.readerLifecycle === 'draining') {
+      // 第一次 stop 超时返回 draining 后，后续 stop 必须等待同一 drain 收口，而不是立即 resolve。
+      const pendingDrain = this.drainCleanup ?? this.waitForDrain();
+      const promise = Promise.resolve(pendingDrain).then(() => this.waitForDrain()).finally(() => {
+        if (this.stopPromise === promise) this.stopPromise = null;
+      });
+      this.stopPromise = promise;
+      return promise;
+    }
+    const promise = this.stopInternal(options).finally(() => {
+      if (this.stopPromise === promise) this.stopPromise = null;
+    });
+    this.stopPromise = promise;
+    return promise;
+  }
+
+  private async stopInternal({ flushMs = 2000 }: { flushMs?: number } = {}): Promise<void> {
+    // prepared 且从未注册 reader：直接清理为 stopped，不调用 unregisterReader，
+    // 避免无谓触发 unregister gate/draining 阻塞下一轮 recovery/resume。
+    const preparedWithoutReader = this.readerLifecycle === 'prepared' && !this.readerRegistered;
+    // 同步进入 stopping：这一窗口内外部 replayOnce() 只能 no-op，不能晚注册复活 reader。
+    this.readerLifecycle = 'stopping';
     if (this.timer !== null) {
       clearInterval(this.timer);
       this.timer = null;
@@ -279,51 +450,207 @@ export class OutboxReplayer {
       clearInterval(this.readerTimer);
       this.readerTimer = null;
     }
-    if (flushMs > 0) {
-      const flush = this.replayOnce();
-      await Promise.race([
-        flush,
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, flushMs);
-          timer.unref?.();
-        }),
-      ]);
+    if (preparedWithoutReader) {
+      this.activationGeneration += 1;
+      this.readerRegistered = false;
+      this.readerRegistration = null;
+      this.readerUnregistered = true;
+      this.readerLifecycle = 'stopped';
+      return;
     }
-    // 先等待 start()/replayOnce() 可能在途的注册完成，再删除心跳；否则晚到的注册会复活 reader。
-    await this.readerRegistration?.catch(() => undefined);
-    await this.outbox.unregisterReader(this.readerInstanceId).catch(() => undefined);
-    this.readerRegistered = false;
+
+    // 所有 register/heartbeat/replay 共享同一个绝对时间预算；超时后 stop 不能被挂起。
+    const deadline = Date.now() + Math.max(0, Math.floor(flushMs));
+    if (flushMs > 0) {
+      try {
+        const flush = this.startReplay({ allowDuringStop: true });
+        // replay 自身失败不能跳过统一收口。
+        await this.waitForPromises([flush], deadline);
+      } catch {
+        // replay 同步失败也继续走收口/保留 heartbeat 决策。
+      }
+    }
+
+    // 关键不变量：任一 reader/replay op 未 settle 时不能 unregisterReader，
+    // 否则 quiesce 会把 live replay 误判为 reader 已停止并提前 arm。
+    if (!await this.waitForPending(deadline)) {
+      this.beginDrainCleanup();
+      return;
+    }
+    await this.finishStopCleanup(deadline);
   }
 
-  private async ensureReaderRegistered(): Promise<void> {
+  private pendingStopWork(): Promise<unknown>[] {
+    const pending: Promise<unknown>[] = [...this.readerOps, ...this.replayOps];
+    if (this.unregisterOp) pending.push(this.unregisterOp);
+    return pending;
+  }
+
+  private startUnregister(): Promise<void> {
+    if (this.readerUnregistered) return Promise.resolve();
+    if (!this.unregisterOp) {
+      this.unregisterOp = this.outbox.unregisterReader(this.readerInstanceId)
+        .catch(() => undefined)
+        .finally(() => {
+          this.readerUnregistered = true;
+          this.readerRegistered = false;
+          this.unregisterOp = null;
+        });
+    }
+    return this.unregisterOp;
+  }
+
+  private async waitForPromises(promises: readonly Promise<unknown>[], deadline: number): Promise<boolean> {
+    if (promises.length === 0) return true;
+    if (!Number.isFinite(deadline)) {
+      await Promise.allSettled(promises);
+      return true;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), remaining);
+      timer.unref?.();
+    });
+    const settled = await Promise.race([
+      Promise.allSettled(promises).then(() => true as const),
+      timeout,
+    ]);
+    if (timer !== null) clearTimeout(timer);
+    return settled;
+  }
+
+  private async waitForPending(deadline: number): Promise<boolean> {
+    for (;;) {
+      const pending = this.pendingStopWork();
+      if (pending.length === 0) return true;
+      if (!await this.waitForPromises(pending, deadline)) return false;
+      // 让已 settle 的 op 的 finally 清理 inFlight/readerOps，再快照一次。
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  private beginDrainCleanup(): void {
+    this.readerLifecycle = 'draining';
+    const cleanup = (async () => {
+      try {
+        // draining 不设截止：op 完成后立即清理；若进程退出，heartbeat 由 dead PID 回收。
+        await this.waitForPending(Number.POSITIVE_INFINITY);
+      } finally {
+        await this.finishStopCleanup(Number.POSITIVE_INFINITY);
+      }
+    })();
+    this.drainCleanup = cleanup;
+    void cleanup
+      .catch(() => {
+        // 清理异常不能把状态留在 draining；heartbeat 文件即使残留也会按 PID 回收。
+        this.readerLifecycle = 'stopped';
+      })
+      .finally(() => {
+        if (this.drainCleanup === cleanup) this.drainCleanup = null;
+      });
+  }
+
+  private async finishStopCleanup(deadline = Number.POSITIVE_INFINITY): Promise<void> {
+    if (this.pendingStopWork().length > 0) {
+      // 防御：仍有 op 在途时保持 draining，绝不提前删 heartbeat。
+      if (this.readerLifecycle !== 'draining') this.beginDrainCleanup();
+      return;
+    }
+    if (!this.readerUnregistered) {
+      const op = this.startUnregister();
+      // 最终 unregister 同样严格受 stop 的绝对 deadline 约束。
+      const withinBudget = await this.waitForPromises([op], deadline);
+      if (!withinBudget) {
+        // unregister 也被同一绝对 deadline 约束：超时进入 draining，
+        // 由异步 cleanup 在 unregister settle 后完成，stop 绝不挂起。
+        this.beginDrainCleanup();
+        return;
+      }
+    }
+    if (this.pendingStopWork().length > 0) {
+      if (this.readerLifecycle !== 'draining') this.beginDrainCleanup();
+      return;
+    }
+    this.readerRegistered = false;
+    this.readerRegistration = null;
+    this.readerLifecycle = 'stopped';
+  }
+
+  /** 等待 stop() 返回后的 draining 清理完成；非 draining 时立即返回。 */
+  async waitForDrain(): Promise<void> {
+    while (this.drainCleanup) {
+      await this.drainCleanup.catch(() => undefined);
+    }
+  }
+
+  private trackReaderOp<T>(operation: Promise<T>): Promise<T> {
+    const tracked = operation.finally(() => {
+      this.readerOps.delete(tracked);
+    });
+    this.readerOps.add(tracked);
+    return tracked;
+  }
+
+  private async ensureReaderRegistered({ allowDuringStop = false }: { allowDuringStop?: boolean } = {}): Promise<void> {
+    if (this.outbox.recoveryBlocked) return;
     if (this.readerRegistered) return;
+    if (!allowDuringStop && this.readerLifecycle !== 'active') return;
     if (!this.readerRegistration) {
-      this.readerRegistration = (async () => {
+      const registration = (async () => {
+        if (!allowDuringStop && this.readerLifecycle !== 'active') return;
         await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
         this.readerRegistered = true;
-      })().finally(() => {
-        this.readerRegistration = null;
+      })();
+      const settledRegistration = registration.finally(() => {
+        if (this.readerRegistration === settledRegistration) this.readerRegistration = null;
       });
+      this.readerRegistration = settledRegistration;
+      this.trackReaderOp(registration.catch(() => undefined));
     }
     await this.readerRegistration;
   }
 
+  private async skippedSummary(): Promise<OutboxReplaySummary> {
+    const remaining = await this.outbox.stats()
+      .then((stats) => stats.items)
+      .catch(() => 0);
+    return { settled: 0, retried: 0, dead: 0, remaining, errors: [] };
+  }
+
   replayOnce(): Promise<OutboxReplaySummary> {
+    // recoveryBlocked 期间 fail-closed：不注册 reader、不取 lease、不 POST、不写 outbox。
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
+    // stop() 已开始/完成：不再注册 reader，也不在没有 heartbeat 保护时执行 outbox。
+    if (this.readerLifecycle !== 'active') return this.skippedSummary();
+    return this.startReplay({ allowDuringStop: false });
+  }
+
+  private startReplay({ allowDuringStop }: { allowDuringStop: boolean }): Promise<OutboxReplaySummary> {
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
     if (this.inFlight) return this.inFlight;
-    const run = this.replayUnlocked().finally(() => {
-      this.inFlight = null;
+    const run = this.replayUnlocked({ allowDuringStop }).finally(() => {
+      if (this.inFlight === run) this.inFlight = null;
+      this.replayOps.delete(run);
     });
     this.inFlight = run;
+    this.replayOps.add(run);
     return run;
   }
 
-  private async replayUnlocked(): Promise<OutboxReplaySummary> {
+  private async replayUnlocked({ allowDuringStop }: { allowDuringStop: boolean }): Promise<OutboxReplaySummary> {
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
     const errors: ReplayErrorView[] = [];
     let settled = 0;
     let retried = 0;
     let dead = 0;
 
-    await this.ensureReaderRegistered();
+    await this.ensureReaderRegistered({ allowDuringStop });
+    if (this.outbox.recoveryBlocked) return this.skippedSummary();
+    // 每次 replay 前刷新 heartbeat：arm 过期后 readOnly 身份必须立即失效并回到 active，
+    // 不能凭旧 arm 绑定的 readOnly heartbeat 继续 POST。
+    await this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() }).catch(() => undefined);
     const now = this.now();
     // arm 窗口内新 reader 只读：不取 lease、不发送、不写 dead。
     if (await this.outbox.rotationArmActive(now)) {
@@ -400,25 +727,38 @@ export class OutboxReplayer {
     }
     const leased = lease.item;
     const owner = leased.replayLeaseOwner;
+    const leaseGeneration = leased.replayLeaseGeneration;
+    const staleLeaseGeneration = (): boolean => Boolean(
+      this.lifecycle
+      && typeof leaseGeneration === 'number'
+      && this.lifecycle.generation() !== leaseGeneration,
+    );
     let phase: 'replay' | 'settle' = 'replay';
     try {
       const envelope = await this.client!.post(leased.endpoint, leased.body, {
         idempotencyKey: leased.requestId,
         retries: 0,
       });
-      // 响应在 drain 后才到达：capability 可能已提交，但本地不得再当作新提交，
-      // 也不得续租/删除 pending；本次禁用必须保持 incomplete。
-      if (this.lifecycle && !this.lifecycle.acceptsWork()) {
-        this.lifecycle.noteAmbiguousSuccess('replay_late_success');
+      // 响应在 drain/恢复后才到达（含跨 generation）：capability 可能已提交，
+      // 但旧 lease generation 的响应不得进 onSettled/本地结算，必须记 late ambiguous。
+      if (this.lifecycle && (!this.lifecycle.acceptsWork() || staleLeaseGeneration())) {
+        if (staleLeaseGeneration()) {
+          // stale generation 的晚到成功无论是否 draining 都进入持久 lateAmbiguityReasons。
+          this.lifecycle.noteLateGenerationSuccess('replay_late_success');
+        } else {
+          this.lifecycle.noteAmbiguousSuccess('replay_late_success');
+        }
         return { outcome: 'skipped' };
       }
       phase = 'settle';
-      // 响应已确认：把 lease 续到覆盖本地回读/详情写入阶段；owner 不符/已过期则拒绝。
-      await this.outbox.renewReplayLease(leased.id, {
+      // 响应已确认：把 lease 续到覆盖本地回读/详情写入阶段；owner 不符/已过期/
+      // parent 已被 rotation 退休时必须 skipped，不能继续 onSettled 或写回旧父项。
+      const renewed = await this.outbox.renewReplayLease(leased.id, {
         owner,
         now: this.now(),
         leaseMs,
       });
+      if (!renewed) return { outcome: 'skipped' };
       // 权威回读/必需项确认失败不能吞掉；交由同一 retry/dead/deadline 路径处理。
       const settlement = await this.onSettled?.(leased, envelope.data);
       if (isObject(settlement) && settlement.outcome === 'dead') {
@@ -477,10 +817,23 @@ export class OutboxReplayer {
     } catch (error) {
       if (revoked(error)) {
         // 撤销后晚到的失败/晚到的成功都不得改写 pending：不重试、不死信、不删除。
+        // 旧 lease generation 的晚到结果（含 CapabilityClient 抛出的 mode_mismatch 晚到成功）
+        // 必须持久记 late ambiguity；纯 capability_disabled 撤销响应保持既有 clean 语义。
+        const code = error instanceof CapabilityClientError ? error.code : null;
+        if (this.lifecycle && staleLeaseGeneration()
+          && (this.lifecycle.acceptsWork() || code === 'mode_mismatch')) {
+          this.lifecycle.noteLateGenerationSuccess(
+            code === 'mode_mismatch' ? 'replay_late_success' : 'replay_late_generation_result',
+          );
+        }
         return { outcome: 'skipped' };
       }
-      if (this.lifecycle && !this.lifecycle.acceptsWork()) {
-        // drain 后晚到的失败/超时同样只能 skipped：不 recordAttempt、不写 dead。
+      if (this.lifecycle && staleLeaseGeneration() && this.lifecycle.acceptsWork()) {
+        this.lifecycle.noteLateGenerationSuccess('replay_late_generation_result');
+        return { outcome: 'skipped' };
+      }
+      if (this.lifecycle && (!this.lifecycle.acceptsWork() || staleLeaseGeneration())) {
+        // drain/跨 generation 后晚到的失败/超时同样只能 skipped：不 recordAttempt、不写 dead。
         return { outcome: 'skipped' };
       }
       const view = errorView(error, this.now(), phase, { afterResponse: phase === 'settle' });

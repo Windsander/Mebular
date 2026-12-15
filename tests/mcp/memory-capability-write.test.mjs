@@ -122,15 +122,27 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  const bounded = (promise, ms, label) => new Promise((resolve) => {
+    let done = false;
+    const finish = (timedOut = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (timedOut) console.error(`TEARDOWN_TIMEOUT ${label}`);
+      resolve();
+    };
+    const timer = setTimeout(() => finish(true), ms);
+    Promise.resolve(promise).then(() => finish(), () => finish());
+  });
   server?.server?.closeAllConnections?.();
-  await server?.close().catch(() => undefined);
-  await app?.shutdown().catch(() => undefined);
+  await bounded(server?.close(), 20000, 'server.close');
+  await bounded(app?.shutdown(), 20000, 'app.shutdown');
   if (savedCloudRoot === undefined) delete process.env.MEBULAR_CLOUD_ROOT;
   else process.env.MEBULAR_CLOUD_ROOT = savedCloudRoot;
   if (savedCapabilityToken === undefined) delete process.env.MEBULAR_CAPABILITY_TOKEN;
   else process.env.MEBULAR_CAPABILITY_TOKEN = savedCapabilityToken;
-  if (home) await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => undefined);
-}, 120000);
+  if (home) await bounded(rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => undefined), 20000, 'rm');
+}, 90000);
 
 describe('版本与能力探测', () => {
   it('/version 如实声明写能力、幂等、内部对象与同步', async () => {
@@ -3353,6 +3365,7 @@ describe('GET/POST /sync', () => {
         host: '127.0.0.1',
         port: 0,
         auth: 'none',
+        manageMemoryRuntime: false,
       });
       const fakeBase = `http://127.0.0.1:${fakeServer.port}`;
       const fakeToken = (await readCapabilityToken({ home: fakeHome, env: {} }))?.token;
@@ -3490,6 +3503,7 @@ describe('close 等待真实 writeRecords 完成', () => {
       host: '127.0.0.1',
       port: 0,
       auth: 'none',
+      manageMemoryRuntime: false,
     });
     const secondBase = `http://127.0.0.1:${second.port}`;
     const savedBase = base;
@@ -3562,6 +3576,7 @@ describe('drain 覆盖 update/retire/delete/archive 写路径', () => {
         host: '127.0.0.1',
         port: 0,
         auth: 'none',
+        manageMemoryRuntime: false,
       });
       const instanceBase = `http://127.0.0.1:${instance.port}`;
       const savedBase = base;
@@ -3666,6 +3681,7 @@ describe('close 等待同键 join 的在途请求', () => {
         host: '127.0.0.1',
         port: 0,
         auth: 'none',
+        manageMemoryRuntime: false,
       });
       const instanceBase = `http://127.0.0.1:${instance.port}`;
       const instanceToken = (await readCapabilityToken({ home: instanceHome, env: {} }))?.token;
@@ -3769,6 +3785,7 @@ describe('close drain 超时', () => {
       host: '127.0.0.1',
       port: 0,
       auth: 'none',
+      manageMemoryRuntime: false,
     });
     const instanceBase = `http://127.0.0.1:${instance.port}`;
     const instanceToken = (await readCapabilityToken({ home, env: {} }))?.token;

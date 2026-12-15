@@ -1,6 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll } from '@jest/globals';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,11 +12,9 @@ const dirs: string[] = [];
 const children: Array<ReturnType<typeof spawn>> = [];
 const ROOT = process.cwd();
 const DIST = pathToFileURL(resolve(ROOT, 'dist/index.js')).href;
-const hasDist = existsSync(resolve(ROOT, 'dist/index.js'));
 beforeAll(() => {
-  if (!hasDist) {
-    execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'ignore' });
-  }
+  // P2-7：多进程子进程使用 dist，必须无条件重新构建，避免存在旧 dist 时用陈旧构建掩盖回归。
+  execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'ignore' });
 });
 
 afterEach(async () => {

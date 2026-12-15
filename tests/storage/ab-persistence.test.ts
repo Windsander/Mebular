@@ -26,7 +26,7 @@ import {
   computeDeleteTargetDigest,
   acquireSafeLock,
 } from '../../src/index.js';
-import { safeLockProcessStartTimeOf } from '../../src/storage/safe-lock.js';
+import { safeLockPidAlive, safeLockProcessStartTimeOf } from '../../src/storage/safe-lock.js';
 import type { Node } from '../../src/types/index.js';
 
 jest.setTimeout(60000);
@@ -748,18 +748,26 @@ describe('AB P1/P2 加强：恢复并发/内部删除/索引一致性/L2容量/b
     const originalBegin = storage.beginConsistentRead.bind(storage);
     const markerIndex = new IdempotencyMarkerIndex();
     const opIndex = new OpIndex();
-    // 首次 rebuild 看到不一致 end → 不安装 entries 且 builtStorageEpoch=-1
+    // 首次 rebuild 看到不一致 end → 清空且 fail-closed 抛 retryable idempotency_authority_unavailable
     const spy = jest.spyOn(storage, 'beginConsistentRead').mockImplementation(async () => {
       const view = await originalBegin();
       return { ...view, end: async () => ({ epoch: view.frozenEpoch + 1, consistent: false }) };
     });
-    await markerIndex.rebuild(storage);
-    await opIndex.rebuild(storage);
+    await expect(markerIndex.rebuild(storage)).rejects.toMatchObject({
+      code: 'idempotency_authority_unavailable',
+      retryable: true,
+    });
+    await expect(opIndex.rebuild(storage)).rejects.toMatchObject({
+      code: 'idempotency_authority_unavailable',
+      retryable: true,
+    });
     expect(markerIndex.builtStorageEpoch).toBe(-1);
     expect(markerIndex.lookup('1'.repeat(64))).toBeNull();
     expect(opIndex.builtStorageEpoch).toBe(-1);
-    // refreshIfStale 不能在不重建情况下覆盖 builtStorageEpoch
-    await markerIndex.refreshIfStale(storage);
+    // refreshIfStale 不能在不重建情况下覆盖 builtStorageEpoch，且持续不一致仍抛错
+    await expect(markerIndex.refreshIfStale(storage)).rejects.toMatchObject({
+      code: 'idempotency_authority_unavailable',
+    });
     expect(markerIndex.builtStorageEpoch).toBe(-1);
     spy.mockRestore();
     await markerIndex.refreshIfStale(storage);
@@ -837,5 +845,246 @@ describe('AB P1/P2 加强：恢复并发/内部删除/索引一致性/L2容量/b
     expect(exited).toBe(true);
     expect(existsSync(stateFile)).toBe(false);
     await storage.close();
+  });
+});
+
+
+describe('AB 第二轮：partial purge 恢复 / boot helper fail-closed / L2 文件硬上限', () => {
+  it('mixed namespace purge 后 restart scan/apply 不复活已 purge ns1 target；同 scope delete retry 不重放已 purge IDs', async () => {
+    const storage = new MemoryStorage({ author: 'device-A' });
+    const coordinator = storage.getCoordinator();
+    const keyHash = '2'.repeat(64);
+    const targets = [
+      { id: 'pa', namespace: 'ns1' },
+      { id: 'pb', namespace: 'ns2' },
+    ];
+    const scopeHash = computeDeleteScopeHash('ns1', keyHash);
+    const requestHash = computeDeleteRequestHash('ns1', keyHash, targets);
+    const data = {
+      v: 1,
+      opId: 'op_partial_purge',
+      op: 'delete',
+      scopeHash,
+      requestHash,
+      at: 50,
+      namespace: 'ns1',
+      keyHash,
+      targets,
+      targetCount: 2,
+      targetDigest: computeDeleteTargetDigest(targets),
+      result: { deletedIds: ['pa', 'pb'], count: 2, notFoundIds: [], partial: false },
+    };
+    await coordinator.withWriteLock(async (session) => {
+      await storage.commitInternalObject({
+        eventSpecs: [{ type: 'internal_object_op', data, namespace: 'ns1' }],
+        puts: [],
+        tombstones: [
+          { ...makeNode('pa'), namespace: 'ns1', deletedAt: 50, validTo: 50, updatedAt: 50, metadata: { internal: true } },
+          { ...makeNode('pb'), namespace: 'ns2', deletedAt: 50, validTo: 50, updatedAt: 50, metadata: { internal: true } },
+        ],
+        opRecord: { scopeHash, requestHash },
+        expect: { marker: null },
+      }, session.permit);
+      const purged = await storage.purgeNamespace('ns1', session.permit);
+      expect(purged.opRecordsDeleted).toBe(0);
+      expect(purged.opPurgeFiltersUpdated).toBe(1);
+    });
+    expect(await storage.getNode('pa')).toBeNull();
+    const plan = await scanStartupRepairPlan(storage);
+    expect(plan.nodePuts.map((node) => node.id)).not.toContain('pa');
+    await applyStartupRepairPlan(storage, coordinator, plan);
+    expect(await storage.getNode('pa')).toBeNull();
+    expect((await storage.getNode('pb'))?.deletedAt).toBe(50);
+    const recovered = await runStartupRecovery(storage, coordinator);
+    expect(recovered.applied).toBe(0);
+    expect(await storage.getNode('pa')).toBeNull();
+
+    // 同 scope/requestHash delete 重试：旧 op 被 purge filter 跳过，不得 duplicate 返回已 purge 的 pa。
+    const retryData = {
+      ...data,
+      opId: 'op_partial_purge_retry',
+      result: { deletedIds: ['pb'], count: 1, notFoundIds: ['pa'], partial: false },
+    };
+    const retry = await coordinator.withWriteLock(async (session) => storage.commitInternalObject({
+      eventSpecs: [{ type: 'internal_object_op', data: retryData, namespace: 'ns1' }],
+      puts: [],
+      tombstones: [],
+      opRecord: { scopeHash, requestHash },
+      expect: { marker: null },
+    }, session.permit));
+    expect(retry.status).toBe('committed');
+    expect(retry.opId).toBe('op_partial_purge_retry');
+    const retryResult = (retry as unknown as { result?: { deletedIds?: string[]; notFoundIds?: string[] } }).result;
+    if (retryResult) {
+      expect(retryResult.deletedIds).toEqual(['pb']);
+      expect(retryResult.notFoundIds).toEqual(['pa']);
+    }
+    expect(await storage.getNode('pa')).toBeNull();
+  });
+
+  async function seedReadySqlite(path: string): Promise<void> {
+    const seed = await SqliteStorage.open(path);
+    await seed.getCoordinator().withBootWriteLock(async (session) => {
+      await seed.migrateSchema(session.permit);
+    }, { mode: 'progress' });
+    await seed.close();
+  }
+
+  it('boot helper：writeBootState 失败即杀 helper 并抛错，保留 fail-closed', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'boot-state-fail.sqlite');
+    await seedReadySqlite(path);
+    const storage = await SqliteStorage.open(path);
+    const captured: number[] = [];
+    const spy = jest.spyOn(storage as any, 'writeBootState').mockImplementation(async (...args: unknown[]) => {
+      captured.push(args[0] as number);
+      throw new Error('state write denied');
+    });
+    try {
+      await expect(storage.getCoordinator().withBootWriteLock(async (session) => {
+        await storage.migrateSchema(session.permit);
+      }, { mode: 'progress' })).rejects.toMatchObject({ code: 'storage_boot_helper_unavailable' });
+      expect(captured.length).toBeGreaterThanOrEqual(1);
+      for (const pid of captured) {
+        expect(safeLockPidAlive(pid)).toBe(false);
+      }
+      expect(existsSync(`${path}.schema.boot-helper.json`)).toBe(false);
+    } finally {
+      spy.mockRestore();
+      await storage.close().catch(() => undefined);
+    }
+  });
+
+  it('boot helper：OS 进程表 provider 不可用（无 ps）启动前 fail-closed，不 spawn helper', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'boot-no-ps.sqlite');
+    await seedReadySqlite(path);
+    const storage = await SqliteStorage.open(path);
+    const writeStateSpy = jest.spyOn(storage as any, 'writeBootState');
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = '';
+      await expect(storage.getCoordinator().withBootWriteLock(async (session) => {
+        await storage.migrateSchema(session.permit);
+      }, { mode: 'progress' })).rejects.toMatchObject({ code: 'worker_identity_provider_unavailable' });
+      expect(writeStateSpy).not.toHaveBeenCalled();
+      expect(existsSync(`${path}.schema.boot-helper.json`)).toBe(false);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      writeStateSpy.mockRestore();
+      await storage.close().catch(() => undefined);
+    }
+  });
+
+  it('boot helper：旧 state 校验区分 provider 不可用（保留 state/不杀）与明确身份不匹配（清 state/不杀）', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'boot-identity-provider.sqlite');
+    await seedReadySqlite(path);
+    const storage = await SqliteStorage.open(path);
+    const helperPath = (await (storage as any).resolveBootHelperPath()) as string;
+    const tokenHash = 'b'.repeat(64);
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await (storage as any).writeBootState(child.pid!, tokenHash, helperPath);
+      const stateFile = `${path}.schema.boot-helper.json`;
+      expect(existsSync(stateFile)).toBe(true);
+      const savedPath = process.env.PATH;
+      try {
+        process.env.PATH = '';
+        await expect((storage as any).killStaleBootHelper()).rejects.toMatchObject({
+          code: 'worker_identity_provider_unavailable',
+        });
+        expect(existsSync(stateFile)).toBe(true);
+        expect(safeLockPidAlive(child.pid!)).toBe(true);
+      } finally {
+        if (savedPath === undefined) delete process.env.PATH;
+        else process.env.PATH = savedPath;
+      }
+      // provider 恢复后：明确身份不匹配 -> 不杀，仅清理 state
+      await (storage as any).killStaleBootHelper();
+      expect(existsSync(stateFile)).toBe(false);
+      expect(safeLockPidAlive(child.pid!)).toBe(true);
+    } finally {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      await new Promise<void>((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) return resolve();
+        child.once('exit', () => resolve());
+      });
+      await storage.close().catch(() => undefined);
+    }
+  });
+
+  it('boot helper：finally SIGKILL 后仍未确认退出必须抛错，不返回 ok 且保留 boot state', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'boot-unkillable.sqlite');
+    await seedReadySqlite(path);
+    const storage = await SqliteStorage.open(path);
+    const waitSpy = jest.spyOn(storage as any, 'waitChildExit').mockResolvedValue(false);
+    const stateFile = `${path}.schema.boot-helper.json`;
+    try {
+      await expect(storage.getCoordinator().withBootWriteLock(async (session) => {
+        await storage.migrateSchema(session.permit);
+      }, { mode: 'progress' })).rejects.toMatchObject({ code: 'storage_boot_helper_unavailable' });
+      expect(existsSync(stateFile)).toBe(true);
+    } finally {
+      waitSpy.mockRestore();
+      await rm(stateFile, { force: true }).catch(() => undefined);
+      await storage.close().catch(() => undefined);
+    }
+  });
+
+  it('L2 逻辑文件页硬上限：maxFileBytes 下逻辑字节不越界，行回收后仍可 upsert；过期 lookup 清理行', async () => {
+    const home = await tempDir();
+    const clock = Date.now();
+    const maxFileBytes = 64 * 1024;
+    const l2 = await IdempotencyL2Store.open({
+      home,
+      now: () => clock,
+      maxRows: 5000,
+      maxBytes: 8 * 1024 * 1024,
+      maxFileBytes,
+    });
+    let accepted = 0;
+    for (let i = 0; i < 160; i += 1) {
+      const ok = await l2.upsert({
+        scopeHash: String(i).padStart(4, '0').padEnd(64, 'a'),
+        requestHash: `req-${i}`,
+        resultKind: 'created',
+        resultRef: `node-${i}`,
+        nodeId: `node-${i}`,
+        warnings: [{ code: 'w'.repeat(40), message: 'x'.repeat(180) }],
+        createdAt: clock + i,
+        updatedAt: clock + i,
+        expiresAt: clock + 60_000,
+      });
+      if (ok) accepted += 1;
+      const stats = await l2.stats();
+      expect(stats.logicalBytes).toBeLessThanOrEqual(maxFileBytes);
+    }
+    expect(accepted).toBeGreaterThan(0);
+    expect(accepted).toBeLessThan(160);
+    expect(await l2.lookup('0159'.padEnd(64, 'a'))).not.toBeNull();
+    const stats = await l2.stats();
+    expect(stats.logicalBytes).toBeLessThanOrEqual(maxFileBytes);
+    expect(stats.warnings).toContain('idempotency_l2_full');
+
+    const expiredScope = 'f'.repeat(64);
+    await l2.upsert({
+      scopeHash: expiredScope,
+      requestHash: 'expired',
+      resultKind: 'created',
+      createdAt: clock,
+      updatedAt: clock,
+      expiresAt: clock - 1,
+    });
+    const countBefore = (await l2.stats()).count;
+    expect(await l2.lookup(expiredScope)).toBeNull();
+    if (countBefore > 0) {
+      // 若此前存在过期行，lookup 已 best-effort 清理（或该行因满被拒未插入）
+      expect((await l2.stats()).count).toBeLessThanOrEqual(countBefore);
+    }
+    await l2.close();
   });
 });

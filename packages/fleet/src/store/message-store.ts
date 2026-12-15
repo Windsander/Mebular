@@ -62,12 +62,7 @@ export class MebularMessageStore<T> {
         session.permit as never,
       ));
     } else {
-      await (graph.createNode as unknown as (...args: unknown[]) => Promise<unknown>)(
-        this.type,
-        message as unknown as Record<string, unknown>,
-        [],
-        { namespace: this.namespace },
-      );
+      throw new Error('图存储未注入 StorageWriteCoordinator，拒绝未授权写入');
     }
     return true;
   }

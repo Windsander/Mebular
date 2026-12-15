@@ -10,7 +10,7 @@ import {
   DEFAULT_DETAIL_QUOTA_LIMITS,
   MAX_DETAIL_TEXT_BYTES,
 } from '@mebular/core';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 let home: string;
 let app: Mebular;
@@ -39,11 +39,11 @@ afterAll(async () => {
 });
 
 async function makeRecord(domain: string, marker: string) {
-  const [stored] = await service.write([{
+  const [stored] = await withLegacyPermit(service, (permit) => service.write([{
     type: 'observation',
     content: marker,
     metadata: { namespace: domain },
-  }]);
+  }], { permit }));
   return stored!.id;
 }
 
@@ -79,12 +79,12 @@ describe('DetailRecord core model', () => {
     const marker = `core-retention-${Date.now()}`;
     const recordId = await makeRecord('agent:core', marker);
     const now = Date.now();
-    const conversation = await service.writeDetails([
+    const conversation = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput('agent:core', [recordId], `${marker}-conversation`, { retentionClass: 'conversation' }),
       detailInput('agent:core', [recordId], `${marker}-tool`, { retentionClass: 'tool_output' }),
       detailInput('agent:core', [recordId], `${marker}-doc`, { retentionClass: 'document_slice' }),
       detailInput('agent:core', [recordId], `${marker}-pinned`, { retentionClass: 'pinned' }),
-    ]);
+    ], { permit }));
     expect(conversation.created).toBe(4);
     const expiries = conversation.results.map((result) => {
       const node = app.graph.getNode(result.id!);
@@ -104,11 +104,11 @@ describe('DetailRecord core model', () => {
     const marker = `core-tool-kind-${Date.now()}`;
     const recordId = await makeRecord('agent:core', marker);
     for (const detailKind of ['raw_chunk', 'message'] as const) {
-      await expect(service.writeDetails([detailInput('agent:core', [recordId], `${marker}-${detailKind}`, {
+      await expect(withLegacyPermit(service, (permit) => service.writeDetails([detailInput('agent:core', [recordId], `${marker}-${detailKind}`, {
         detailKind,
         role: 'tool',
         retentionClass: 'tool_output',
-      })])).rejects.toMatchObject({ details: { field: 'detailKind' } });
+      })], { permit }))).rejects.toMatchObject({ details: { field: 'detailKind' } });
     }
   });
 
@@ -116,12 +116,12 @@ describe('DetailRecord core model', () => {
     const marker = `core-prune-${Date.now()}`;
     const recordId = await makeRecord('agent:core', marker);
     const recordBefore = await app.graph.getNode(recordId);
-    const written = await service.writeDetails([
+    const written = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput('agent:core', [recordId], marker, { expiresAt: Date.now() - 1_000 }),
-    ]);
+    ], { permit }));
     const detailId = written.results[0]!.id!;
     expect(await service.detailAvailabilityForRecords([recordId])).toEqual(new Map([[recordId, false]]));
-    const pruned = await service.pruneExpiredDetails();
+    const pruned = await withLegacyPermit(service, (permit) => service.pruneExpiredDetails({ permit }));
     expect(pruned).toContain(detailId);
     const detail = await app.graph.getNode(detailId);
     expect(detail?.deletedAt).toBeGreaterThan(0);
@@ -140,14 +140,14 @@ describe('DetailRecord core model', () => {
     const before = await app.graph.getNode(recordId);
     expect(await service.detailAvailabilityForRecords([recordId])).toEqual(new Map([[recordId, false]]));
 
-    const written = await service.writeDetails([detailInput('agent:core', [recordId], marker)]);
+    const written = await withLegacyPermit(service, (permit) => service.writeDetails([detailInput('agent:core', [recordId], marker)], { permit }));
     const detailId = written.results[0]!.id!;
     expect(await service.detailAvailabilityForRecords([recordId])).toEqual(new Map([[recordId, true]]));
     const afterWrite = await app.graph.getNode(recordId);
     expect(afterWrite?.updatedAt).toBe(before?.updatedAt);
     expect(afterWrite?.metadata?.detailAvailable).toBeUndefined();
 
-    await service.deleteDetails([detailId], { actorType: 'user' });
+    await withLegacyPermit(service, (permit) => service.deleteDetails([detailId], { ...({ actorType: 'user' }), permit }));
     expect(await service.detailAvailabilityForRecords([recordId])).toEqual(new Map([[recordId, false]]));
     const afterDelete = await app.graph.getNode(recordId);
     expect(afterDelete?.updatedAt).toBe(before?.updatedAt);
@@ -157,24 +157,24 @@ describe('DetailRecord core model', () => {
   it('duplicate 合并超过 200 时只失败该项，同批其他 Detail 仍成功并保留已有关联', async () => {
     const domain = `batch-limit-${Date.now()}`;
     // AB：201 条 seed 一次 writeRecords（402 ops），避免逐条申请写锁/fsync。
-    const seeded = await service.writeRecords(Array.from({ length: 201 }, (_, index) => ({
+    const seeded = await withLegacyPermit(service, (permit) => service.writeRecords(Array.from({ length: 201 }, (_, index) => ({
       kind: 'episode' as const,
       content: { content: index < 200 ? `batch-limit-${index}` : 'batch-limit-extra' },
       namespace: domain,
-    })));
+    })), { permit }));
     const recordIds = seeded.slice(0, 200).map((entry) => entry.node.id);
     const extra = seeded[200]!.node;
     const text = `batch-limit-shared-${Date.now()}`;
-    const initial = await service.writeDetails([
+    const initial = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, recordIds, text, { chunkIndex: 5 }),
-    ]);
+    ], { permit }));
     expect(initial.created).toBe(1);
     const initialId = initial.results[0]!.id!;
 
-    const mixed = await service.writeDetails([
+    const mixed = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, [extra.id], text, { chunkIndex: 5 }),
       detailInput(domain, [extra.id], `${text}-good`, { chunkIndex: 6 }),
-    ]);
+    ], { permit }));
     expect(mixed.results[0]).toMatchObject({
       status: 'failed',
       code: 'detail_record_ids_exceeded',
@@ -192,45 +192,45 @@ describe('DetailRecord core model', () => {
     const domain = `quota-core-${Date.now()}`;
     const recordId = await makeRecord(domain, marker);
     const limits = { detailLimits: { domainBytes: 1_000, cloudBytes: 10_000, threadBytes: 10_000 } };
-    const first = await service.writeDetails([
+    const first = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, [recordId], 'a'.repeat(600), { retentionClass: 'tool_output' }),
-    ], limits);
+    ], { ...(limits), permit }));
     const firstId = first.results[0]!.id!;
-    const second = await service.writeDetails([
+    const second = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, [recordId], 'b'.repeat(600), { retentionClass: 'tool_output' }),
-    ], limits);
+    ], { ...(limits), permit }));
     expect(second.created).toBe(1);
     expect(second.evicted).toContain(firstId);
     expect((await app.graph.getNode(firstId))?.metadata?.deletedReason).toBe('quota_evicted');
 
     const secondId = second.results[0]!.id!;
-    const third = await service.writeDetails([
+    const third = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, [recordId], 'c'.repeat(600), { retentionClass: 'conversation' }),
-    ], limits);
+    ], { ...(limits), permit }));
     expect(third.created).toBe(1);
     expect(third.evicted).toContain(secondId);
 
     // 没有 tool_output 时，淘汰最旧 conversation。
     const conversationDomain = `quota-core-conv-${Date.now()}`;
     const conversationRecord = await makeRecord(conversationDomain, marker);
-    const conversationFirst = await service.writeDetails([
+    const conversationFirst = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(conversationDomain, [conversationRecord], 'x'.repeat(600), { retentionClass: 'conversation' }),
-    ], limits);
-    const conversationSecond = await service.writeDetails([
+    ], { ...(limits), permit }));
+    const conversationSecond = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(conversationDomain, [conversationRecord], 'y'.repeat(600), { retentionClass: 'conversation' }),
-    ], limits);
+    ], { ...(limits), permit }));
     expect(conversationSecond.evicted).toContain(conversationFirst.results[0]!.id);
 
     // pinned 不可淘汰：第二条直接结构化失败。
     const pinnedDomain = `quota-core-pinned-${Date.now()}`;
     const pinnedRecord = await makeRecord(pinnedDomain, marker);
-    const pinnedFirst = await service.writeDetails([
+    const pinnedFirst = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(pinnedDomain, [pinnedRecord], 'p'.repeat(600), { retentionClass: 'pinned' }),
-    ], limits);
+    ], { ...(limits), permit }));
     expect(pinnedFirst.created).toBe(1);
-    const pinnedFailed = await service.writeDetails([
+    const pinnedFailed = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(pinnedDomain, [pinnedRecord], 'q'.repeat(600), { retentionClass: 'pinned' }),
-    ], limits);
+    ], { ...(limits), permit }));
     expect(pinnedFailed.failed).toBe(1);
     expect(pinnedFailed.results[0]).toMatchObject({
       status: 'failed',
@@ -243,23 +243,23 @@ describe('DetailRecord core model', () => {
     const domain = `quota-scope-${Date.now()}`;
     const recordId = await makeRecord(domain, marker);
     const threadLimits = { detailLimits: { domainBytes: 10_000, cloudBytes: 10_000, threadBytes: 1_000 } };
-    const first = await service.writeDetails([
+    const first = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, [recordId], 't'.repeat(600), { retentionClass: 'conversation', threadId: 'th_quota_core' }),
-    ], threadLimits);
-    const second = await service.writeDetails([
+    ], { ...(threadLimits), permit }));
+    const second = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, [recordId], 'u'.repeat(600), { retentionClass: 'conversation', threadId: 'th_quota_core' }),
-    ], threadLimits);
+    ], { ...(threadLimits), permit }));
     expect(second.created).toBe(1);
     expect(second.evicted).toContain(first.results[0]!.id);
-    const otherThread = await service.writeDetails([
+    const otherThread = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(domain, [recordId], 'v'.repeat(600), { retentionClass: 'conversation', threadId: 'th_quota_other' }),
-    ], threadLimits);
+    ], { ...(threadLimits), permit }));
     expect(otherThread.created).toBe(1);
     expect(otherThread.evicted).toEqual([]);
 
     // 清空已有详情，避免前面的测试占用 cloud 配额（记录保留）。
     for (const node of await app.graph.listNodes({ type: 'detail_record' })) {
-      if (!node.deletedAt) await service.deleteDetails([node.id], { actorType: 'system' });
+      if (!node.deletedAt) await withLegacyPermit(service, (permit) => service.deleteDetails([node.id], { ...({ actorType: 'system' }), permit }));
     }
 
     const cloudDomainA = `quota-cloud-a-${Date.now()}`;
@@ -267,13 +267,13 @@ describe('DetailRecord core model', () => {
     const recordA = await makeRecord(cloudDomainA, marker);
     const recordB = await makeRecord(cloudDomainB, marker);
     const cloudLimits = { detailLimits: { domainBytes: 10_000, cloudBytes: 1_000, threadBytes: 10_000 } };
-    const cloudA = await service.writeDetails([
+    const cloudA = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(cloudDomainA, [recordA], 'w'.repeat(600), { retentionClass: 'conversation' }),
-    ], cloudLimits);
+    ], { ...(cloudLimits), permit }));
     expect(cloudA.created).toBe(1);
-    const cloudB = await service.writeDetails([
+    const cloudB = await withLegacyPermit(service, (permit) => service.writeDetails([
       detailInput(cloudDomainB, [recordB], 'y'.repeat(600), { retentionClass: 'conversation' }),
-    ], cloudLimits);
+    ], { ...(cloudLimits), permit }));
     expect(cloudB.created).toBe(1);
     expect(cloudB.evicted).toContain(cloudA.results[0]!.id);
   });

@@ -302,6 +302,17 @@ async function writeRecordFile(
   }
 }
 
+/** sidecar 旧 rotation helper 复用的 hard-link 无覆盖发布 + 父目录 fsync。 */
+export async function publishLinkNoClobber(sourcePath: string, targetPath: string): Promise<void> {
+  await link(sourcePath, targetPath);
+  await fsyncDir(dirname(targetPath));
+}
+
+/** sidecar 旧 rotation helper 复用的父目录 fsync（rename/unlink 后）。 */
+export async function fsyncParentDirectory(path: string): Promise<void> {
+  await fsyncDir(dirname(path));
+}
+
 /** 原子无覆盖发布固定路径：symlink 优先，失败/不支持时 link；均不可用 fail-closed。 */
 export async function publishSafeLockNoClobber(fixedPath: string, recordPath: string): Promise<void> {
   const parent = dirname(fixedPath);

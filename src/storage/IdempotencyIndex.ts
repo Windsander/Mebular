@@ -2,7 +2,7 @@
 // 这些索引是派生缓存，不是权威；任何判定前必须校验 builtStorageEpoch 与 durable
 // storageWriteEpoch 一致，不一致则从 durable fresh view 重建/直查。
 
-import type { StorageAdapter, InternalObjectOpData } from './StorageAdapter.js';
+import { DurableBatchError, type StorageAdapter, type InternalObjectOpData } from './StorageAdapter.js';
 import type { Node, Event } from '../types/index.js';
 import { validateInternalObjectOpData } from './internal-objects.js';
 
@@ -25,6 +25,14 @@ export class IdempotencyMarkerIndex {
   builtStorageEpoch = -1;
   readonly entries = new Map<string, MarkerEntry>();
   readonly entriesByScope = new Map<string, MarkerEntry[]>();
+  private readonly nodeToScope = new Map<string, string>();
+
+  clear(): void {
+    this.entries.clear();
+    this.entriesByScope.clear();
+    this.nodeToScope.clear();
+    this.builtStorageEpoch = -1;
+  }
 
   async rebuild(storage: StorageAdapter): Promise<this> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -52,6 +60,7 @@ export class IdempotencyMarkerIndex {
         const end = await view.end();
         if (!end.consistent || end.epoch !== view.frozenEpoch) continue;
         const nextByScope = new Map<string, MarkerEntry[]>();
+        const nextNodeScope = new Map<string, string>();
         for (const node of nodes) {
           const marker = markerOfNode(node);
           if (!marker) continue;
@@ -67,11 +76,14 @@ export class IdempotencyMarkerIndex {
           if (existingIndex >= 0) list[existingIndex] = entry;
           else list.push(entry);
           nextByScope.set(scope, list);
+          nextNodeScope.set(node.id, scope);
         }
         this.entries.clear();
         this.entriesByScope.clear();
+        this.nodeToScope.clear();
         for (const [key, value] of next) this.entries.set(key, value);
         for (const [key, list] of nextByScope) this.entriesByScope.set(key, list);
+        for (const [nodeId, scope] of nextNodeScope) this.nodeToScope.set(nodeId, scope);
         this.builtStorageEpoch = view.frozenEpoch;
         return this;
       } catch (error) {
@@ -79,10 +91,11 @@ export class IdempotencyMarkerIndex {
         throw error;
       }
     }
-    this.entries.clear();
-    this.entriesByScope.clear();
-    this.builtStorageEpoch = -1;
-    return this;
+    this.clear();
+    throw new DurableBatchError('idempotency_authority_unavailable', 'IdempotencyMarkerIndex 连续 3 次重建快照不一致', {
+      index: 'marker',
+      attempts: 3,
+    }, true);
   }
 
   async refreshIfStale(storage: StorageAdapter, currentEpoch?: number): Promise<boolean> {
@@ -100,9 +113,26 @@ export class IdempotencyMarkerIndex {
     return [...(this.entriesByScope.get(scopeHash) ?? [])];
   }
 
+  private removeNode(nodeId: string): void {
+    const previousScope = this.nodeToScope.get(nodeId);
+    if (!previousScope) return;
+    const previousList = this.entriesByScope.get(previousScope);
+    if (previousList) {
+      const nextList = previousList.filter((item) => item.nodeId !== nodeId);
+      if (nextList.length > 0) this.entriesByScope.set(previousScope, nextList);
+      else this.entriesByScope.delete(previousScope);
+    }
+    const previousEntry = this.entries.get(previousScope);
+    if (previousEntry?.nodeId === nodeId) this.entries.delete(previousScope);
+    this.nodeToScope.delete(nodeId);
+  }
+
   noteNode(node: Node): void {
     const marker = markerOfNode(node);
-    if (!marker) return;
+    if (!marker) {
+      this.removeNode(node.id);
+      return;
+    }
     const scope = String(marker.scopeHash);
     const entry: MarkerEntry = {
       nodeId: node.id,
@@ -110,12 +140,15 @@ export class IdempotencyMarkerIndex {
       status: node.deletedAt ? 'deleted' : 'active',
       marker: { ...marker },
     };
+    const previousScope = this.nodeToScope.get(node.id);
+    if (previousScope && previousScope !== scope) this.removeNode(node.id);
     this.entries.set(scope, entry);
     const list = this.entriesByScope.get(scope) ?? [];
     const idx = list.findIndex((item) => item.nodeId === node.id);
     if (idx >= 0) list[idx] = entry;
     else list.push(entry);
     this.entriesByScope.set(scope, list);
+    this.nodeToScope.set(node.id, scope);
   }
 
   noteBuiltEpoch(epoch: number): void {
@@ -183,7 +216,10 @@ export class OpIndex {
     }
     this.byScopeHash.clear();
     this.builtStorageEpoch = -1;
-    return this;
+    throw new DurableBatchError('idempotency_authority_unavailable', 'OpIndex 连续 3 次重建快照不一致', {
+      index: 'op',
+      attempts: 3,
+    }, true);
   }
 
   async refreshIfStale(storage: StorageAdapter, currentEpoch?: number): Promise<boolean> {
@@ -277,7 +313,10 @@ export class SupersessionIndex {
     this.byOldScopeHash.clear();
     this.byOldRequestId.clear();
     this.builtStorageEpoch = -1;
-    return this;
+    throw new DurableBatchError('idempotency_authority_unavailable', 'SupersessionIndex 连续 3 次重建快照不一致', {
+      index: 'supersession',
+      attempts: 3,
+    }, true);
   }
 
   async refreshIfStale(storage: StorageAdapter, currentEpoch?: number): Promise<boolean> {

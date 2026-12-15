@@ -8,7 +8,7 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { TOOL_SPECS } from '../../packages/mcp/src/tools.mjs';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const CANONICAL_FLAG = 'MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION';
 const agent = { type: 'agent', agentId: 'opencode' };
@@ -131,12 +131,12 @@ function write(items, actor = agent) {
 }
 
 async function seedEntity(item) {
-  const [stored] = await service.writeRecords([{
+  const [stored] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'entity',
     content: item.content,
     namespace: item.domain,
     metadata: { kind: 'entity', seeded: true },
-  }]);
+  }], { permit }));
   expect(stored?.node).toBeDefined();
   return stored.node;
 }
@@ -270,7 +270,7 @@ describe('capability canonical entity（gate=1）', () => {
       expect(exactClientNewHash.results[0]).toMatchObject({ status: 'duplicate', id });
       expect(indexes.calls).toHaveLength(0);
 
-      await service.archive([id], true);
+      await withLegacyPermit(service, (permit) => service.archive([id], true, { permit }));
       const archivedExact = await write([original]);
       expect(archivedExact.results[0]).toMatchObject({ status: 'duplicate', id });
       expect(indexes.calls).toHaveLength(0);
@@ -435,7 +435,7 @@ describe('capability canonical entity（gate=1）', () => {
       metadata: { ...(await app.graph.getNode(internal.id)).metadata, internal: true },
     });
     const deleted = await seedEntity(entityItem({ domain: lifecycleDomain, name: 'Deleted Only' }));
-    await service.delete([deleted.id]);
+    await withLegacyPermit(service, (permit) => service.delete([deleted.id], { permit }));
     const internalResult = await write([entityItem({ domain: lifecycleDomain, name: 'Internal Only' })]);
     const deletedResult = await write([entityItem({ domain: lifecycleDomain, name: 'Deleted Only' })]);
     expect(internalResult.results[0].id).not.toBe(internal.id);
@@ -945,7 +945,7 @@ describe('P1a-3b per-domain canonical queue（gate=1）', () => {
     const domain = unique('canonical-retired-survivor');
     const first = await write([entityItem({ domain, name: 'Retired Survivor' })]);
     const entityId = first.results[0].id;
-    await service.retireRecords([entityId], { now: Date.now(), reason: 'retired survivor' });
+    await withLegacyPermit(service, (permit) => service.retireRecords([entityId], { ...({ now: Date.now(), reason: 'retired survivor' }), permit }));
     const retiredNode = await app.graph.getNode(entityId);
     expect(retiredNode?.metadata?.lifecycleState).toBe('retired');
 

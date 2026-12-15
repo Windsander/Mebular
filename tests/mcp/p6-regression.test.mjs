@@ -13,7 +13,7 @@ import {
   TASK_TOOLS,
   AGENT_TASK_TOOL_NAMES,
 } from '../../packages/fleet/dist/index.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -94,7 +94,7 @@ describe('P6 internal 可见性与星图 SSE', () => {
     });
     await app.initialize();
     service = new MemoryService(app);
-    await service.write([{ type: 'fact', content: 'ordinary p6 memory', metadata: { namespace: 'tasks' } }]);
+    await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'ordinary p6 memory', metadata: { namespace: 'tasks' } }], { permit }));
     await app.graph.createNode('task_plan', {
       v: 1,
       kind: 'task_plan',

@@ -4165,7 +4165,9 @@ export async function startHttpServer({
       const id = decodeURIComponent(memoryActionMatch[1]);
       const action = memoryActionMatch[2];
       const runMemoryMutation = async (fn) => {
-        const coordinator = service?.mebular?.storage?.getCoordinator?.();
+        const coordinator = typeof service?.getStorageCoordinator === 'function'
+    ? service.getStorageCoordinator()
+    : service?.mebular?.storage?.getCoordinator?.();
         if (coordinator && typeof coordinator.withWriteLock === 'function') {
           return coordinator.withWriteLock((session) => fn(session.permit), { mode: 'default' });
         }

@@ -16,7 +16,7 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-write-compat.js';
 import type { Event } from '../../src/types/event.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 
@@ -59,16 +59,16 @@ describe('P1b-1 写生命周期', () => {
     const { app, service } = await makeService();
     const marker = `public-noop-${Date.now()}`;
 
-    const [first] = await service.write([{ type: 'fact', content: marker }]);
+    const [first] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: marker }], { permit }));
     const eventsAfterFirst = (await app.eventLog.listEvents()).length;
     const edgesAfterFirst = (await app.graph.listEdges()).length;
 
-    const [second] = await service.write([{
+    const [second] = await withLegacyPermit(service, (permit) => service.write([{
       type: 'fact',
       content: marker,
       // NOOP 不能因为第二次带 relatedTo 就补边。
       metadata: { relatedTo: [first!.id] },
-    }]);
+    }], { permit }));
     expect(second!.id).toBe(first!.id);
 
     const facts = (await app.graph.listNodes({ type: 'fact' }))
@@ -77,25 +77,25 @@ describe('P1b-1 写生命周期', () => {
     expect(await app.eventLog.listEvents()).toHaveLength(eventsAfterFirst);
     expect(await app.graph.listEdges()).toHaveLength(edgesAfterFirst);
 
-    const duplicate = await service.writeRecords([{
+    const duplicate = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'user', predicate: 'note', object: marker },
-    }]);
+    }], { permit }));
     expect(duplicate[0]).toMatchObject({ id: first!.id, status: 'duplicate' });
 
     // expiresAt 派生的 validFrom 不是显式输入，不进入 contentHash：重写仍是 NOOP。
     const expiringMarker = `public-expiring-${Date.now()}`;
     const expiresAt = Date.now() + 60_000;
-    const [expiring] = await service.write([{
+    const [expiring] = await withLegacyPermit(service, (permit) => service.write([{
       type: 'fact',
       content: expiringMarker,
       metadata: { expiresAt },
-    }]);
-    const [expiringAgain] = await service.write([{
+    }], { permit }));
+    const [expiringAgain] = await withLegacyPermit(service, (permit) => service.write([{
       type: 'fact',
       content: expiringMarker,
       metadata: { expiresAt },
-    }]);
+    }], { permit }));
     expect(expiringAgain!.id).toBe(expiring!.id);
     expect((await app.graph.getNode(expiring!.id))?.metadata?.contentHashValidFrom).toBeUndefined();
 
@@ -113,9 +113,9 @@ describe('P1b-1 写生命周期', () => {
     }, undefined, { namespace: 'default' });
     expect((await app.graph.getNode(legacy.id))?.metadata?.contentHash).toBeUndefined();
 
-    const [first] = await service.write([{ type: 'fact', content: marker }]);
+    const [first] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: marker }], { permit }));
     expect(first!.id).not.toBe(legacy.id);
-    const [second] = await service.write([{ type: 'fact', content: marker }]);
+    const [second] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: marker }], { permit }));
     expect(second!.id).toBe(first!.id);
     expect((await app.graph.getNode(legacy.id))?.metadata?.contentHash).toBeUndefined();
 
@@ -132,8 +132,8 @@ describe('P1b-1 写生命周期', () => {
     };
 
     const [one, two] = await Promise.all([
-      service.writeRecords([record]),
-      service.writeRecords([record]),
+      withLegacyPermit(service, (permit) => service.writeRecords([record], { permit })),
+      withLegacyPermit(service, (permit) => service.writeRecords([record], { permit })),
     ]);
     expect([one![0]!.status, two![0]!.status].sort()).toEqual(['created', 'duplicate']);
     expect(one![0]!.id).toBe(two![0]!.id);
@@ -143,10 +143,10 @@ describe('P1b-1 写生命周期', () => {
 
     // 同一请求内的重复项：第二项直接 NOOP。
     const batchMarker = `batch-${Date.now()}`;
-    const batch = await service.writeRecords([
+    const batch = await withLegacyPermit(service, (permit) => service.writeRecords([
       { kind: 'fact', content: { subject: 'batch', predicate: 'value', object: batchMarker } },
       { kind: 'fact', content: { subject: 'batch', predicate: 'value', object: batchMarker } },
-    ]);
+    ], { permit }));
     expect(batch.map((entry) => entry.status)).toEqual(['created', 'duplicate']);
     expect(batch[0]!.id).toBe(batch[1]!.id);
 
@@ -156,26 +156,26 @@ describe('P1b-1 写生命周期', () => {
   it('SUPERSEDE：单条 node_updated、metadata/边完整；默认排除，includeHistory/asOf 可见；重放不移动 validTo', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [oldFact] = await service.writeRecords([{
+    const [oldFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'project', predicate: 'port', object: '7332' },
       validFrom: now - 10_000,
-    }]);
-    const [newFact] = await service.writeRecords([{
+    }], { permit }));
+    const [newFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'project', predicate: 'port', object: '7331' },
       validFrom: now,
-    }]);
+    }], { permit }));
     const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id);
     const edgesBefore = (await app.graph.listEdges()).length;
 
-    const result = await service.supersedeRecords([oldFact!.id], {
+    const result = await withLegacyPermit(service, (permit) => service.supersedeRecords([oldFact!.id], { ...({
       validTo: now,
       supersededBy: newFact!.id,
       now,
       reason: 'port correction',
       actor: 'agent:test',
-    });
+    }), permit }));
     expect(result).toEqual({ superseded: [oldFact!.id], skipped: [] });
 
     const oldNode = await app.graph.getNode(oldFact!.id);
@@ -208,11 +208,11 @@ describe('P1b-1 写生命周期', () => {
 
     // 重放：同一新记录不移动 validTo，也不新增 node_updated/边。
     const validToAfterFirst = (await app.graph.getNode(oldFact!.id))?.validTo;
-    const replay = await service.supersedeRecords([oldFact!.id], {
+    const replay = await withLegacyPermit(service, (permit) => service.supersedeRecords([oldFact!.id], { ...({
       validTo: now - 5_000,
       supersededBy: newFact!.id,
       now: now + 1_000,
-    });
+    }), permit }));
     expect(replay.superseded).toEqual([oldFact!.id]);
     expect((await app.graph.getNode(oldFact!.id))?.validTo).toBe(validToAfterFirst);
     expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id))
@@ -225,38 +225,38 @@ describe('P1b-1 写生命周期', () => {
   it('SUPERSEDE 链：F1→F2 后不能用 F3 覆盖 F1；F2→F3 正常，F1 审计链不变', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [f1] = await service.writeRecords([{
+    const [f1] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'chain', predicate: 'value', object: 'one' }, validFrom: now - 30_000,
-    }]);
-    const [f2] = await service.writeRecords([{
+    }], { permit }));
+    const [f2] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'chain', predicate: 'value', object: 'two' }, validFrom: now - 20_000,
-    }]);
-    const [f3] = await service.writeRecords([{
+    }], { permit }));
+    const [f3] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'chain', predicate: 'value', object: 'three' }, validFrom: now - 10_000,
-    }]);
+    }], { permit }));
 
-    expect((await service.supersedeRecords([f1!.id], {
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([f1!.id], { ...({
       validTo: now - 20_000,
       supersededBy: f2!.id,
       now: now - 20_000,
-    })).superseded).toEqual([f1!.id]);
+    }), permit }))).superseded).toEqual([f1!.id]);
 
     const f1AfterFirst = await app.graph.getNode(f1!.id);
-    const hijack = await service.supersedeRecords([f1!.id], {
+    const hijack = await withLegacyPermit(service, (permit) => service.supersedeRecords([f1!.id], { ...({
       validTo: now - 10_000,
       supersededBy: f3!.id,
       now: now - 10_000,
-    });
+    }), permit }));
     expect(hijack).toEqual({ superseded: [], skipped: [f1!.id] });
     const f1AfterHijack = await app.graph.getNode(f1!.id);
     expect(f1AfterHijack?.validTo).toBe(f1AfterFirst?.validTo);
     expect(f1AfterHijack?.metadata?.supersededBy).toBe(f2!.id);
 
-    expect((await service.supersedeRecords([f2!.id], {
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([f2!.id], { ...({
       validTo: now - 10_000,
       supersededBy: f3!.id,
       now: now - 10_000,
-    })).superseded).toEqual([f2!.id]);
+    }), permit }))).superseded).toEqual([f2!.id]);
     expect((await app.graph.getNode(f2!.id))?.metadata?.supersededBy).toBe(f3!.id);
     expect((await app.graph.getNode(f1!.id))?.metadata?.supersededBy).toBe(f2!.id);
 
@@ -266,12 +266,12 @@ describe('P1b-1 写生命周期', () => {
   it('RETIRE：fact/preference/episode/skill；fact 用 validTo，非 fact metadata-only；默认排除，历史/asOf 语义分离', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [fact, preference, episode, skill] = await service.write([
+    const [fact, preference, episode, skill] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: `retire-fact-${now}` },
       { type: 'preference', content: `retire-pref-${now}`, metadata: { preferenceType: 'theme' } },
       { type: 'episode', content: `retire-episode-${now}` },
       { type: 'skill', content: `retire-skill-${now}\nstep` },
-    ]);
+    ], { permit }));
     const retiredAt = Math.max(now, Date.now());
     const episodeBefore = await app.graph.getNode(episode!.id);
     const skillBefore = await app.graph.getNode(skill!.id);
@@ -280,11 +280,11 @@ describe('P1b-1 写生命周期', () => {
     const episodeUpdatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === episode!.id);
     const skillUpdatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === skill!.id);
     const edgesBefore = (await app.graph.listEdges()).length;
-    const result = await service.retireRecords([fact!.id, preference!.id, episode!.id, skill!.id], {
+    const result = await withLegacyPermit(service, (permit) => service.retireRecords([fact!.id, preference!.id, episode!.id, skill!.id], { ...({
       now: retiredAt,
       reason: 'no longer relevant',
       actor: 'user',
-    });
+    }), permit }));
     expect(result.retired.sort()).toEqual([fact!.id, preference!.id, episode!.id, skill!.id].sort());
     expect(result.skipped).toEqual([]);
 
@@ -298,7 +298,7 @@ describe('P1b-1 写生命周期', () => {
       metadata: { ...(legacyObservation.metadata ?? {}), kind: 'observation' },
     });
     const legacyRetireAt = Math.max(retiredAt, Date.now());
-    const legacyRetire = await service.retireRecords([legacyObservation.id], { now: legacyRetireAt });
+    const legacyRetire = await withLegacyPermit(service, (permit) => service.retireRecords([legacyObservation.id], { ...({ now: legacyRetireAt }), permit }));
     expect(legacyRetire).toEqual({ retired: [legacyObservation.id], skipped: [] });
     const legacyNode = await app.graph.getNode(legacyObservation.id);
     expect(legacyNode?.validTo).toBe(legacyRetireAt);
@@ -363,9 +363,9 @@ describe('P1b-1 写生命周期', () => {
       .toHaveLength(0);
 
     const eventCountAfterRetire = (await app.eventLog.listEvents()).length;
-    const replay = await service.retireRecords([fact!.id, preference!.id, episode!.id, skill!.id], {
+    const replay = await withLegacyPermit(service, (permit) => service.retireRecords([fact!.id, preference!.id, episode!.id, skill!.id], { ...({
       now: retiredAt + 1_000,
-    });
+    }), permit }));
     // legacy/retired metadata 已存在：直接 skip，不新增事件。
     expect(replay).toEqual({
       retired: [],
@@ -374,11 +374,11 @@ describe('P1b-1 写生命周期', () => {
     expect(await app.eventLog.listEvents()).toHaveLength(eventCountAfterRetire);
 
     // retired 不能再被 supersede 覆盖审计状态。
-    const [replacement] = await service.write([{ type: 'fact', content: `replacement-${now}` }]);
-    const superseded = await service.supersedeRecords([fact!.id], {
+    const [replacement] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: `replacement-${now}` }], { permit }));
+    const superseded = await withLegacyPermit(service, (permit) => service.supersedeRecords([fact!.id], { ...({
       validTo: retiredAt,
       supersededBy: replacement!.id,
-    });
+    }), permit }));
     expect(superseded).toEqual({ superseded: [], skipped: [fact!.id] });
     expect((await app.graph.getNode(fact!.id))?.metadata?.lifecycleState).toBe('retired');
 
@@ -388,8 +388,8 @@ describe('P1b-1 写生命周期', () => {
   it('legacy superseded（无 lifecycleState、validTo 仍开放）：RETIRE skip 且同内容不复用旧记录', async () => {
     const { app, service } = await makeService();
     const marker = `legacy-superseded-${Date.now()}`;
-    const [replacement] = await service.write([{ type: 'fact', content: `legacy-replacement-${Date.now()}` }]);
-    const [legacy] = await service.write([{ type: 'fact', content: marker }]);
+    const [replacement] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: `legacy-replacement-${Date.now()}` }], { permit }));
+    const [legacy] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: marker }], { permit }));
     const legacyBefore = await app.graph.getNode(legacy!.id);
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(legacy!.id, {
@@ -404,13 +404,13 @@ describe('P1b-1 写生命周期', () => {
     expect(legacyNode?.validTo).toBe(OPEN_VALID_TO);
 
     const eventCount = (await app.eventLog.listEvents()).length;
-    const retired = await service.retireRecords([legacy!.id], { now: Date.now() });
+    const retired = await withLegacyPermit(service, (permit) => service.retireRecords([legacy!.id], { ...({ now: Date.now() }), permit }));
     expect(retired).toEqual({ retired: [], skipped: [legacy!.id] });
     expect(await app.eventLog.listEvents()).toHaveLength(eventCount);
 
-    const [fresh] = await service.write([{ type: 'fact', content: marker }]);
+    const [fresh] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: marker }], { permit }));
     expect(fresh!.id).not.toBe(legacy!.id);
-    const [freshReplay] = await service.write([{ type: 'fact', content: marker }]);
+    const [freshReplay] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: marker }], { permit }));
     expect(freshReplay!.id).toBe(fresh!.id);
 
     await app.shutdown();
@@ -419,19 +419,19 @@ describe('P1b-1 写生命周期', () => {
   it('并发 supersede：两个不同新记录争同一 F1，只一个成功且审计链不被覆盖', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [f1] = await service.writeRecords([{
+    const [f1] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'race', predicate: 'value', object: 'base' }, validFrom: now - 30_000,
-    }]);
-    const [f2] = await service.writeRecords([{
+    }], { permit }));
+    const [f2] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'race', predicate: 'value', object: 'two' }, validFrom: now - 20_000,
-    }]);
-    const [f3] = await service.writeRecords([{
+    }], { permit }));
+    const [f3] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'race', predicate: 'value', object: 'three' }, validFrom: now - 10_000,
-    }]);
+    }], { permit }));
 
     const [left, right] = await Promise.all([
-      service.supersedeRecords([f1!.id], { validTo: now, supersededBy: f2!.id }),
-      service.supersedeRecords([f1!.id], { validTo: now, supersededBy: f3!.id }),
+      withLegacyPermit(service, (permit) => service.supersedeRecords([f1!.id], { ...({ validTo: now, supersededBy: f2!.id }), permit })),
+      withLegacyPermit(service, (permit) => service.supersedeRecords([f1!.id], { ...({ validTo: now, supersededBy: f3!.id }), permit })),
     ]);
     const winners = [left, right].filter((entry) => entry.superseded.length === 1);
     const losers = [left, right].filter((entry) => entry.skipped.length === 1);
@@ -450,16 +450,16 @@ describe('P1b-1 写生命周期', () => {
   it('并发 supersede vs retire：只能产生一个终态', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [fact] = await service.writeRecords([{
+    const [fact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'race-kind', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
-    const [replacement] = await service.writeRecords([{
+    }], { permit }));
+    const [replacement] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'race-kind', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
+    }], { permit }));
 
     const [superseded, retired] = await Promise.all([
-      service.supersedeRecords([fact!.id], { validTo: now, supersededBy: replacement!.id }),
-      service.retireRecords([fact!.id], { now }),
+      withLegacyPermit(service, (permit) => service.supersedeRecords([fact!.id], { ...({ validTo: now, supersededBy: replacement!.id }), permit })),
+      withLegacyPermit(service, (permit) => service.retireRecords([fact!.id], { ...({ now }), permit })),
     ]);
     const outcomes = [superseded.superseded.length === 1, retired.retired.length === 1];
     expect(outcomes.filter(Boolean)).toHaveLength(1);
@@ -481,16 +481,16 @@ describe('P1b-1 写生命周期', () => {
   it('archive vs supersede：锁内合并 metadata，archivedAt 与 lifecycle/validTo 都不丢', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [fact] = await service.writeRecords([{
+    const [fact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'archive-race', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
-    const [replacement] = await service.writeRecords([{
+    }], { permit }));
+    const [replacement] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'archive-race', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
+    }], { permit }));
 
     const [archived, superseded] = await Promise.all([
-      service.archive([fact!.id], true),
-      service.supersedeRecords([fact!.id], { validTo: now, supersededBy: replacement!.id, now }),
+      withLegacyPermit(service, (permit) => service.archive([fact!.id], true, { permit })),
+      withLegacyPermit(service, (permit) => service.supersedeRecords([fact!.id], { ...({ validTo: now, supersededBy: replacement!.id, now }), permit })),
     ]);
     expect([...archived.archived, ...archived.skipped]).toContain(fact!.id);
     expect(superseded.superseded).toEqual([fact!.id]);
@@ -506,13 +506,13 @@ describe('P1b-1 写生命周期', () => {
   it('archive vs retire：锁内合并 metadata，终态 retired 且归档标志保留', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [fact] = await service.writeRecords([{
+    const [fact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'archive-retire', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
+    }], { permit }));
 
     const [archived, retired] = await Promise.all([
-      service.archive([fact!.id], true),
-      service.retireRecords([fact!.id], { now }),
+      withLegacyPermit(service, (permit) => service.archive([fact!.id], true, { permit })),
+      withLegacyPermit(service, (permit) => service.retireRecords([fact!.id], { ...({ now }), permit })),
     ]);
     expect([...archived.archived, ...archived.skipped]).toContain(fact!.id);
     expect(retired.retired).toEqual([fact!.id]);
@@ -527,10 +527,10 @@ describe('P1b-1 写生命周期', () => {
   it('archive vs delete：删除最终优先，归档不能复活墓碑', async () => {
     const { app, service } = await makeService();
     const marker = `archive-delete-${Date.now()}`;
-    const [fact] = await service.write([{ type: 'fact', content: marker }]);
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: marker }], { permit }));
     const [archived, deleted] = await Promise.all([
-      service.archive([fact!.id], true),
-      service.delete([fact!.id]),
+      withLegacyPermit(service, (permit) => service.archive([fact!.id], true, { permit })),
+      withLegacyPermit(service, (permit) => service.delete([fact!.id], { permit })),
     ]);
     expect(deleted.deleted).toEqual([fact!.id]);
     expect([...archived.archived, ...archived.skipped]).toContain(fact!.id);
@@ -545,16 +545,16 @@ describe('P1b-1 写生命周期', () => {
   it('并发 supersede vs delete：删除最终优先，validity 更新不能复活墓碑', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [fact] = await service.writeRecords([{
+    const [fact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'race-delete', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
-    const [replacement] = await service.writeRecords([{
+    }], { permit }));
+    const [replacement] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'race-delete', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
+    }], { permit }));
 
     const [deleted, superseded] = await Promise.all([
-      service.delete([fact!.id]),
-      service.supersedeRecords([fact!.id], { validTo: now, supersededBy: replacement!.id }),
+      withLegacyPermit(service, (permit) => service.delete([fact!.id], { permit })),
+      withLegacyPermit(service, (permit) => service.supersedeRecords([fact!.id], { ...({ validTo: now, supersededBy: replacement!.id }), permit })),
     ]);
     expect(deleted.deleted).toEqual([fact!.id]);
     const node = await app.graph.getNode(fact!.id);
@@ -577,18 +577,18 @@ describe('P1b-1 写生命周期', () => {
   it('并发 replay：同一 supersede 重放不重复 node_updated / supersedes 边', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [oldFact] = await service.writeRecords([{
+    const [oldFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'replay-race', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
-    const [newFact] = await service.writeRecords([{
+    }], { permit }));
+    const [newFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'replay-race', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
+    }], { permit }));
     const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === oldFact!.id);
     const edgesBefore = (await app.graph.listEdges()).length;
 
     const [first, second] = await Promise.all([
-      service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id }),
-      service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id }),
+      withLegacyPermit(service, (permit) => service.supersedeRecords([oldFact!.id], { ...({ validTo: now, supersededBy: newFact!.id }), permit })),
+      withLegacyPermit(service, (permit) => service.supersedeRecords([oldFact!.id], { ...({ validTo: now, supersededBy: newFact!.id }), permit })),
     ]);
     expect(first.superseded).toEqual([oldFact!.id]);
     expect(second.superseded).toEqual([oldFact!.id]);
@@ -602,29 +602,29 @@ describe('P1b-1 写生命周期', () => {
   it('core updateRecord 与 capability 一致：episode/observation content 不可变', async () => {
     const { app, service } = await makeService();
     const episodeText = `immutable-${Date.now()}`;
-    const [episode] = await service.write([{ type: 'episode', content: episodeText }]);
-    await expect(service.updateRecord({
+    const [episode] = await withLegacyPermit(service, (permit) => service.write([{ type: 'episode', content: episodeText }], { permit }));
+    await expect(withLegacyPermit(service, (permit) => service.updateRecord({
       id: episode!.id,
       content: { episodeType: 'other', content: 'rewritten' },
-    })).rejects.toMatchObject({ details: { code: 'immutable_content' } });
+    }, { permit }))).rejects.toMatchObject({ details: { code: 'immutable_content' } });
     const episodeNode = await app.graph.getNode(episode!.id);
     expect((episodeNode?.content as Record<string, unknown>)?.content).toBe(episodeText);
 
     const observationText = `immutable-obs-${Date.now()}`;
-    const [observation] = await service.write([{ type: 'observation', content: observationText }]);
-    await expect(service.updateRecord({
+    const [observation] = await withLegacyPermit(service, (permit) => service.write([{ type: 'observation', content: observationText }], { permit }));
+    await expect(withLegacyPermit(service, (permit) => service.updateRecord({
       id: observation!.id,
       content: { content: 'rewritten-observation' },
-    })).rejects.toMatchObject({ details: { code: 'immutable_content' } });
+    }, { permit }))).rejects.toMatchObject({ details: { code: 'immutable_content' } });
     const observationNode = await app.graph.getNode(observation!.id);
     expect((observationNode?.content as Record<string, unknown>)?.content).toBe(observationText);
 
     // 非正文 metadata/tags 仍可更新。
-    const updated = await service.updateRecord({
+    const updated = await withLegacyPermit(service, (permit) => service.updateRecord({
       id: episode!.id,
       metadata: { note: 'allowed' },
       tags: ['allowed-tag'],
-    });
+    }, { permit }));
     expect(updated?.node.metadata?.note).toBe('allowed');
 
     await app.shutdown();
@@ -645,15 +645,15 @@ describe('P1b-1 写生命周期', () => {
       content: { subject: 'cache', predicate: 'value', object: markerB },
     };
     const [firstA, firstB] = await Promise.all([
-      service.writeRecords([recordA]),
-      service.writeRecords([recordB]),
+      withLegacyPermit(service, (permit) => service.writeRecords([recordA], { permit })),
+      withLegacyPermit(service, (permit) => service.writeRecords([recordB], { permit })),
     ]);
     expect(firstA[0]!.status).toBe('created');
     expect(firstB[0]!.status).toBe('created');
 
     const [secondA, secondB] = await Promise.all([
-      service.writeRecords([recordA]),
-      service.writeRecords([recordB]),
+      withLegacyPermit(service, (permit) => service.writeRecords([recordA], { permit })),
+      withLegacyPermit(service, (permit) => service.writeRecords([recordB], { permit })),
     ]);
     expect(secondA[0]).toMatchObject({ status: 'duplicate', id: firstA[0]!.id });
     expect(secondB[0]).toMatchObject({ status: 'duplicate', id: firstB[0]!.id });
@@ -686,12 +686,12 @@ describe('P1b-1 写生命周期', () => {
       };
     });
     try {
-      const [created] = await service.writeRecords([record]);
+      const [created] = await withLegacyPermit(service, (permit) => service.writeRecords([record], { permit }));
       expect(created!.status).toBe('created');
       const scansAfterFirst = scans;
       expect(scansAfterFirst).toBeGreaterThanOrEqual(4);
 
-      const [replayed] = await service.writeRecords([record]);
+      const [replayed] = await withLegacyPermit(service, (permit) => service.writeRecords([record], { permit }));
       expect(replayed).toMatchObject({ status: 'duplicate', id: created!.id });
       // 旧快照未被安装，下一写必须重新扫描后才能命中。
       expect(scans).toBeGreaterThan(scansAfterFirst);
@@ -705,11 +705,11 @@ describe('P1b-1 写生命周期', () => {
   it('cache：all-entity 快速路径把新实体同步进已有 namespace 缓存，mixed 写不重复', async () => {
     const { app, service } = await makeService();
     const namespace = 'agent:entity-cache';
-    await service.writeRecords([{
+    await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       namespace,
       content: { subject: 'cache', predicate: 'bootstrap', object: `bootstrap-${Date.now()}` },
-    }]);
+    }], { permit }));
     const entityRecord = {
       kind: 'entity' as const,
       namespace,
@@ -719,17 +719,17 @@ describe('P1b-1 写生命周期', () => {
         description: 'all-entity fast path',
       },
     };
-    const [entity] = await service.writeRecords([entityRecord]);
+    const [entity] = await withLegacyPermit(service, (permit) => service.writeRecords([entityRecord], { permit }));
     expect(entity!.status).toBe('created');
 
-    const [mixedEntity, mixedFact] = await service.writeRecords([
+    const [mixedEntity, mixedFact] = await withLegacyPermit(service, (permit) => service.writeRecords([
       entityRecord,
       {
         kind: 'fact',
         namespace,
         content: { subject: 'cache', predicate: 'mixed', object: `mixed-${Date.now()}` },
       },
-    ]);
+    ], { permit }));
     expect(mixedEntity).toMatchObject({ status: 'duplicate', id: entity!.id });
     expect(mixedFact!.status).toBe('created');
 
@@ -740,19 +740,19 @@ describe('P1b-1 写生命周期', () => {
     const { app, service } = await makeService();
     const oldText = `content-hash-old-${Date.now()}`;
     const newText = `content-hash-new-${Date.now()}`;
-    const [fact] = await service.write([{ type: 'fact', content: oldText }]);
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: oldText }], { permit }));
     const oldHash = (await app.graph.getNode(fact!.id))?.metadata?.contentHash;
-    const updated = await service.updateRecord({
+    const updated = await withLegacyPermit(service, (permit) => service.updateRecord({
       id: fact!.id,
       content: { subject: 'user', predicate: 'note', object: newText },
-    });
+    }, { permit }));
     expect(updated).not.toBeNull();
     expect(updated!.node.metadata?.contentHash).toBeDefined();
     expect(updated!.node.metadata?.contentHash).not.toBe(oldHash);
 
-    const [oldAgain] = await service.write([{ type: 'fact', content: oldText }]);
+    const [oldAgain] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: oldText }], { permit }));
     expect(oldAgain!.id).not.toBe(fact!.id);
-    const [newAgain] = await service.write([{ type: 'fact', content: newText }]);
+    const [newAgain] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: newText }], { permit }));
     expect(newAgain!.id).toBe(fact!.id);
 
     await app.shutdown();
@@ -762,68 +762,68 @@ describe('P1b-1 写生命周期', () => {
     const { app, service } = await makeService();
     const now = Date.now();
     const createTarget = async (label: string) => {
-      const [node] = await service.writeRecords([{
+      const [node] = await withLegacyPermit(service, (permit) => service.writeRecords([{
         kind: 'fact',
         content: { subject: `gap-${label}`, predicate: 'value', object: 'old' },
         validFrom: now - 10_000,
-      }]);
+      }], { permit }));
       return node!;
     };
     const createReplacement = async (label: string) => {
-      const [node] = await service.writeRecords([{
+      const [node] = await withLegacyPermit(service, (permit) => service.writeRecords([{
         kind: 'fact',
         content: { subject: `gap-${label}`, predicate: 'value', object: 'new' },
         validFrom: now,
-      }]);
+      }], { permit }));
       return node!;
     };
 
     const missingTarget = await createTarget('missing');
-    expect(await service.supersedeRecords([missingTarget.id], {
+    expect(await withLegacyPermit(service, (permit) => service.supersedeRecords([missingTarget.id], { ...({
       validTo: now,
       supersededBy: 'missing-replacement',
-    })).toEqual({ superseded: [], skipped: [missingTarget.id] });
+    }), permit }))).toEqual({ superseded: [], skipped: [missingTarget.id] });
     expect((await app.graph.getNode(missingTarget.id))?.metadata?.supersededBy).toBeUndefined();
 
     const deletedTarget = await createTarget('deleted');
     const deletedReplacement = await createReplacement('deleted');
-    await service.delete([deletedReplacement.id]);
-    expect((await service.supersedeRecords([deletedTarget.id], {
+    await withLegacyPermit(service, (permit) => service.delete([deletedReplacement.id], { permit }));
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([deletedTarget.id], { ...({
       validTo: now,
       supersededBy: deletedReplacement.id,
-    })).skipped).toEqual([deletedTarget.id]);
+    }), permit }))).skipped).toEqual([deletedTarget.id]);
 
     const retiredTarget = await createTarget('retired');
     const retiredReplacement = await createReplacement('retired');
-    await service.retireRecords([retiredReplacement.id], { now });
-    expect((await service.supersedeRecords([retiredTarget.id], {
+    await withLegacyPermit(service, (permit) => service.retireRecords([retiredReplacement.id], { ...({ now }), permit }));
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([retiredTarget.id], { ...({
       validTo: now,
       supersededBy: retiredReplacement.id,
-    })).skipped).toEqual([retiredTarget.id]);
+    }), permit }))).skipped).toEqual([retiredTarget.id]);
 
     const supersededTarget = await createTarget('superseded');
     const supersededReplacement = await createReplacement('superseded');
     const replacementOfReplacement = await createReplacement('superseded-2');
-    await service.supersedeRecords([supersededReplacement.id], {
+    await withLegacyPermit(service, (permit) => service.supersedeRecords([supersededReplacement.id], { ...({
       validTo: now,
       supersededBy: replacementOfReplacement.id,
-    });
-    expect((await service.supersedeRecords([supersededTarget.id], {
+    }), permit }));
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([supersededTarget.id], { ...({
       validTo: now,
       supersededBy: supersededReplacement.id,
-    })).skipped).toEqual([supersededTarget.id]);
+    }), permit }))).skipped).toEqual([supersededTarget.id]);
 
     const expiredTarget = await createTarget('expired');
-    const [expiredReplacement] = await service.writeRecords([{
+    const [expiredReplacement] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'gap-expired', predicate: 'value', object: 'expired' },
       validFrom: now - 10_000,
       validTo: now - 5_000,
-    }]);
-    expect((await service.supersedeRecords([expiredTarget.id], {
+    }], { permit }));
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([expiredTarget.id], { ...({
       validTo: now,
       supersededBy: expiredReplacement!.id,
-    })).skipped).toEqual([expiredTarget.id]);
+    }), permit }))).skipped).toEqual([expiredTarget.id]);
     expect((await app.graph.listEdges()).filter((edge) => edge.relation === 'supersedes')).toHaveLength(1);
 
     await app.shutdown();
@@ -832,48 +832,48 @@ describe('P1b-1 写生命周期', () => {
   it('supersede 状态缺口：无 supersededBy 的 superseded、未知非 active 均 skip；同 active replacement 重放幂等', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [gapTarget] = await service.writeRecords([{
+    const [gapTarget] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'gap-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
+    }], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(gapTarget!.id, {
       metadata: { ...(gapTarget!.node?.metadata ?? {}), lifecycleState: 'superseded' },
     });
-    const [replacement] = await service.writeRecords([{
+    const [replacement] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'gap-state', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
-    expect((await service.supersedeRecords([gapTarget!.id], {
+    }], { permit }));
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([gapTarget!.id], { ...({
       validTo: now,
       supersededBy: replacement!.id,
-    })).skipped).toEqual([gapTarget!.id]);
+    }), permit }))).skipped).toEqual([gapTarget!.id]);
 
-    const [unknownTarget] = await service.writeRecords([{
+    const [unknownTarget] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'unknown-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
+    }], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(unknownTarget!.id, {
       metadata: { lifecycleState: 'mystery' },
     });
-    expect((await service.supersedeRecords([unknownTarget!.id], {
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([unknownTarget!.id], { ...({
       validTo: now,
       supersededBy: replacement!.id,
-    })).skipped).toEqual([unknownTarget!.id]);
+    }), permit }))).skipped).toEqual([unknownTarget!.id]);
 
-    const [replayTarget] = await service.writeRecords([{
+    const [replayTarget] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'replay-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
-    const [replayReplacement] = await service.writeRecords([{
+    }], { permit }));
+    const [replayReplacement] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'replay-state', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
+    }], { permit }));
     const updatedBefore = await countEvents(app, 'node_updated', (event) => event.data?.nodeId === replayTarget!.id);
-    expect((await service.supersedeRecords([replayTarget!.id], {
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([replayTarget!.id], { ...({
       validTo: now,
       supersededBy: replayReplacement!.id,
-    })).superseded).toEqual([replayTarget!.id]);
-    expect((await service.supersedeRecords([replayTarget!.id], {
+    }), permit }))).superseded).toEqual([replayTarget!.id]);
+    expect((await withLegacyPermit(service, (permit) => service.supersedeRecords([replayTarget!.id], { ...({
       validTo: now - 1_000,
       supersededBy: replayReplacement!.id,
-    })).superseded).toEqual([replayTarget!.id]);
+    }), permit }))).superseded).toEqual([replayTarget!.id]);
     expect(await countEvents(app, 'node_updated', (event) => event.data?.nodeId === replayTarget!.id))
       .toBe(updatedBefore + 1);
 
@@ -883,12 +883,12 @@ describe('P1b-1 写生命周期', () => {
   it('valid-time 边界：validFrom 含、validTo 不含；asOf 不改变 includeHistory 历史语义', async () => {
     const { app, service } = await makeService();
     const marker = `valid-window-${Date.now()}`;
-    const [fact] = await service.writeRecords([{
+    const [fact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'window', predicate: 'value', object: marker },
       validFrom: 1_000,
       validTo: 2_000,
-    }]);
+    }], { permit }));
     expect((await service.query({ query: marker, asOf: 1_000 })).memories.map((memory) => memory.id))
       .toEqual([fact!.id]);
     expect((await service.query({ query: marker, asOf: 1_999 })).memories.map((memory) => memory.id))
@@ -902,9 +902,9 @@ describe('P1b-1 写生命周期', () => {
 
   it('无文本 includeHistory 不泄漏墓碑；delete 幂等不重复 node_deleted', async () => {
     const { app, service } = await makeService();
-    const [fact] = await service.write([{ type: 'fact', content: `tombstone-${Date.now()}` }]);
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: `tombstone-${Date.now()}` }], { permit }));
 
-    const first = await service.delete([fact!.id, fact!.id]);
+    const first = await withLegacyPermit(service, (permit) => service.delete([fact!.id, fact!.id], { permit }));
     expect(first.deleted).toEqual([fact!.id]);
     const deletedEvents = await countEvents(app, 'node_deleted', (event) => event.data?.nodeId === fact!.id);
     expect(deletedEvents).toBe(1);
@@ -912,15 +912,15 @@ describe('P1b-1 写生命周期', () => {
     const leaked = await service.query({ types: ['fact'], includeHistory: true });
     expect(leaked.memories.map((memory) => memory.id)).not.toContain(fact!.id);
 
-    const second = await service.delete([fact!.id]);
+    const second = await withLegacyPermit(service, (permit) => service.delete([fact!.id], { permit }));
     expect(second.deleted).toEqual([fact!.id]);
     expect(await countEvents(app, 'node_deleted', (event) => event.data?.nodeId === fact!.id))
       .toBe(1);
 
     // superseded/retired 记录仍允许删除（墓碑传播优先）。
-    const [oldFact] = await service.write([{ type: 'fact', content: `delete-retired-${Date.now()}` }]);
-    await service.retireRecords([oldFact!.id]);
-    expect((await service.delete([oldFact!.id])).deleted).toEqual([oldFact!.id]);
+    const [oldFact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: `delete-retired-${Date.now()}` }], { permit }));
+    await withLegacyPermit(service, (permit) => service.retireRecords([oldFact!.id], { permit }));
+    expect((await withLegacyPermit(service, (permit) => service.delete([oldFact!.id], { permit }))).deleted).toEqual([oldFact!.id]);
     expect(typeof (await app.graph.getNode(oldFact!.id))?.deletedAt).toBe('number');
 
     await app.shutdown();
@@ -929,46 +929,46 @@ describe('P1b-1 写生命周期', () => {
   it('detail recordIds 在 supersede/retire 后仍可回溯', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [oldFact] = await service.writeRecords([{
+    const [oldFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'detail', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
-    const [newFact] = await service.writeRecords([{
+    }], { permit }));
+    const [newFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'detail', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
-    const detail = await service.writeDetails([{
+    }], { permit }));
+    const detail = await withLegacyPermit(service, (permit) => service.writeDetails([{
       domain: 'default',
       detailKind: 'raw_chunk',
       role: 'user',
       text: '证据文本 old',
       recordIds: [oldFact!.id],
-    }]);
+    }], { permit }));
     expect(detail.results[0]).toMatchObject({ status: 'created' });
     const detailId = detail.results[0]!.id;
-    const newDetail = await service.writeDetails([{
+    const newDetail = await withLegacyPermit(service, (permit) => service.writeDetails([{
       domain: 'default',
       detailKind: 'raw_chunk',
       role: 'user',
       text: '证据文本 new',
       recordIds: [newFact!.id],
-    }]);
+    }], { permit }));
     expect(newDetail.results[0]).toMatchObject({ status: 'created' });
     const newDetailId = newDetail.results[0]!.id;
 
-    await service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id, now });
+    await withLegacyPermit(service, (permit) => service.supersedeRecords([oldFact!.id], { ...({ validTo: now, supersededBy: newFact!.id, now }), permit }));
     const byOld = await service.listDetails({ recordIds: [oldFact!.id] });
     expect(byOld.details.map((entry) => entry.id)).toContain(detailId);
     expect((await service.getDetail(detailId!, { includeText: true }))?.text).toContain('证据文本');
 
-    await service.retireRecords([newFact!.id], { now: now + 1_000 });
+    await withLegacyPermit(service, (permit) => service.retireRecords([newFact!.id], { ...({ now: now + 1_000 }), permit }));
     const byNew = await service.listDetails({ recordIds: [newFact!.id] });
     expect(byNew.details.map((entry) => entry.id)).toContain(newDetailId);
     expect((await service.getDetail(newDetailId!, { includeText: true }))?.text).toContain('证据文本 new');
 
     // 级联只针对本次 newlyDeleted；重复 delete/重复输入 id 不再重复级联。
-    const removed = await service.delete([oldFact!.id, oldFact!.id]);
+    const removed = await withLegacyPermit(service, (permit) => service.delete([oldFact!.id, oldFact!.id], { permit }));
     expect(removed.deleted).toEqual([oldFact!.id]);
     expect(removed.detailsDeleted).toEqual(expect.arrayContaining([detailId]));
-    const removedAgain = await service.delete([oldFact!.id]);
+    const removedAgain = await withLegacyPermit(service, (permit) => service.delete([oldFact!.id], { permit }));
     expect(removedAgain.deleted).toEqual([oldFact!.id]);
     expect(removedAgain.detailsDeleted).toBeUndefined();
 
@@ -978,19 +978,19 @@ describe('P1b-1 写生命周期', () => {
   it('乱序同步：落后/重复的 node_updated 不覆盖已落库的 supersede 状态', async () => {
     const { app, service } = await makeService();
     const now = Date.now();
-    const [oldFact] = await service.writeRecords([{
+    const [oldFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'ooo', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
-    }]);
+    }], { permit }));
     const events = await app.eventLog.listEvents();
     const created = events.find((event) => event.type === 'node_created'
       && (event.data?.node as { id?: string } | undefined)?.id === oldFact!.id);
     expect(created).toBeDefined();
     const beforeSupersede = created!.data.node as Record<string, unknown>;
 
-    const [newFact] = await service.writeRecords([{
+    const [newFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact', content: { subject: 'ooo', predicate: 'value', object: 'new' }, validFrom: now,
-    }]);
-    await service.supersedeRecords([oldFact!.id], { validTo: now, supersededBy: newFact!.id, now });
+    }], { permit }));
+    await withLegacyPermit(service, (permit) => service.supersedeRecords([oldFact!.id], { ...({ validTo: now, supersededBy: newFact!.id, now }), permit }));
 
     const staleEvent: Event = {
       ...created!,

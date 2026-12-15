@@ -409,7 +409,7 @@ export async function importCmfToMemory(
           session.permit,
         ));
       } else {
-        await (graph.createEdge as unknown as (...args: unknown[]) => Promise<unknown>)(source, target, edge.relation, edge.labels);
+        throw new MebularError('图存储未注入 StorageWriteCoordinator，拒绝未授权边写入', ErrorCodes.VALIDATION_INVALID_ARGUMENT);
       }
       report.edgesCreated += 1;
     } catch (error) {
@@ -430,10 +430,13 @@ async function importOneNode(memory: MemoryStore, node: CmfNode): Promise<Node> 
   const labels = node.labels;
   const tags = node.tags;
   const namespaceClause = node.namespace !== undefined ? { namespace: node.namespace } : {};
+  const graph = memory.getGraph();
+  const withPermit = <T>(fn: (permit: import('../storage/WritePermit.js').WritePermit) => Promise<T>): Promise<T> =>
+    graph.getCoordinator().withWriteLock((session) => fn(session.permit));
 
   switch (node.type) {
     case 'entity':
-      return memory.addEntity({
+      return withPermit((permit) => memory.addEntity({
         entityType: content.entityType as never,
         name: content.name as string,
         ...(content.description !== undefined ? { description: content.description as string } : {}),
@@ -443,9 +446,9 @@ async function importOneNode(memory: MemoryStore, node: CmfNode): Promise<Node> 
         ...(tags ? { tags } : {}),
         ...(labels ? { labels } : {}),
         ...namespaceClause,
-      });
+      }, { permit }));
     case 'fact':
-      return memory.addFact({
+      return withPermit((permit) => memory.addFact({
         subject: content.subject as string,
         predicate: content.predicate as string,
         object: content.object as string,
@@ -456,9 +459,9 @@ async function importOneNode(memory: MemoryStore, node: CmfNode): Promise<Node> 
         ...(tags ? { tags } : {}),
         ...(labels ? { labels } : {}),
         ...namespaceClause,
-      });
+      }, { permit }));
     case 'episode':
-      return memory.addEpisode({
+      return withPermit((permit) => memory.addEpisode({
         episodeType: content.episodeType as never,
         content: content.content as string,
         ...(content.title !== undefined ? { title: content.title as string } : {}),
@@ -469,9 +472,9 @@ async function importOneNode(memory: MemoryStore, node: CmfNode): Promise<Node> 
         ...(tags ? { tags } : {}),
         ...(labels ? { labels } : {}),
         ...namespaceClause,
-      });
+      }, { permit }));
     case 'skill':
-      return memory.addSkill({
+      return withPermit((permit) => memory.addSkill({
         name: content.name as string,
         description: content.description as string,
         category: content.category as string,
@@ -489,16 +492,16 @@ async function importOneNode(memory: MemoryStore, node: CmfNode): Promise<Node> 
         ...(tags ? { tags } : {}),
         ...(labels ? { labels } : {}),
         ...namespaceClause,
-      });
+      }, { permit }));
     case 'meta':
-      return memory.addMeta({
+      return withPermit((permit) => memory.addMeta({
         metaType: content.metaType as never,
         name: content.name as string,
         ...(content.value !== undefined ? { value: content.value } : {}),
         ...(tags ? { tags } : {}),
         ...(labels ? { labels } : {}),
         ...namespaceClause,
-      });
+      }, { permit }));
     case 'other': {
       // 降级节点直通图层，originalType 进 metadata 保留
       const withOrigin = {

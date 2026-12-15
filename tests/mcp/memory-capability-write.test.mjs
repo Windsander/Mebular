@@ -11,7 +11,7 @@ import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { TOOL_NAMES, TOOL_SPECS } from '../../packages/mcp/src/tools.mjs';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 let home;
 let cloudRoot;
@@ -392,14 +392,14 @@ describe('POST /write', () => {
     expect(found.body.data.records).toEqual([]);
   });
 
-  it('批量落库中途失败 → partial=true，已写项保留、失败项可重放', async () => {
+  it('批量落库单 batch 失败 → 整批零写、全部 failed；重试整批成功（无半写）', async () => {
     const markerA = unique('partial-a');
     const markerB = unique('partial-b');
     const originalCommit = app.storage.commitDurableBatch.bind(app.storage);
     let calls = 0;
     const commitSpy = jest.spyOn(app.storage, 'commitDurableBatch').mockImplementation(async (...args) => {
       calls += 1;
-      if (calls === 2) throw new Error('simulated create failure');
+      if (calls === 1) throw new Error('simulated create failure');
       return originalCommit(...args);
     });
     try {
@@ -408,31 +408,46 @@ describe('POST /write', () => {
           domain: 'agent:opencode',
           kind: 'observation',
           content: { content: markerA },
-          provenance: { source: 'runtime' },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
         },
         {
           domain: 'agent:opencode',
           kind: 'observation',
           content: { content: markerB },
-          provenance: { source: 'runtime' },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
         },
       ]), { token });
       expect(res.status).toBe(200);
-      expect(res.body.data).toMatchObject({ created: 1, failed: 1, partial: true });
-      expect(res.body.data.results.map((entry) => entry.status)).toEqual(['created', 'failed']);
-      const query = await post(capability('/query'), {
+      expect(res.body.data).toMatchObject({ created: 0, failed: 2, partial: true });
+      expect(res.body.data.results.map((entry) => entry.status)).toEqual(['failed', 'failed']);
+      expect(calls).toBe(1);
+      const queryA = await post(capability('/query'), {
         actor: agent,
         query: markerA,
         domains: ['agent:opencode'],
       }, { token });
-      expect(query.body.data.records).toHaveLength(1);
-      const retry = await post(capability('/write'), writeBody([{
-        domain: 'agent:opencode',
-        kind: 'observation',
-        content: { content: markerB },
-        provenance: { source: 'runtime' },
-      }]), { token });
-      expect(retry.body.data.created).toBe(1);
+      expect(queryA.body.data.records).toEqual([]);
+      const queryB = await post(capability('/query'), {
+        actor: agent,
+        query: markerB,
+        domains: ['agent:opencode'],
+      }, { token });
+      expect(queryB.body.data.records).toEqual([]);
+      const retry = await post(capability('/write'), writeBody([
+        {
+          domain: 'agent:opencode',
+          kind: 'observation',
+          content: { content: markerA },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        },
+        {
+          domain: 'agent:opencode',
+          kind: 'observation',
+          content: { content: markerB },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        },
+      ]), { token });
+      expect(retry.body.data).toMatchObject({ created: 2, failed: 0, partial: false });
     } finally {
       commitSpy.mockRestore();
     }
@@ -1625,7 +1640,7 @@ describe('记录级修正（supersedes / validTo）', () => {
       provenance: { source: 'runtime' },
     }]), { token });
     const secondId = second.body.data.results[0].id;
-    await service.retireRecords([secondId], { now: Date.now(), reason: 'retired replacement' });
+    await withLegacyPermit(service, (permit) => service.retireRecords([secondId], { ...({ now: Date.now(), reason: 'retired replacement' }), permit }));
 
     const retiredReplay = await post(capability('/write'), writeBody([{
       clientItemId: unique('inactive_f3_retired'),
@@ -1727,7 +1742,7 @@ describe('记录级修正（supersedes / validTo）', () => {
     }]), { token });
     expect(second.body.data.results[0].status).toBe('created');
     const secondId = second.body.data.results[0].id;
-    await service.delete([secondId]);
+    await withLegacyPermit(service, (permit) => service.delete([secondId], { permit }));
 
     const deletedReplay = await post(capability('/write'), writeBody([{
       clientItemId: deletedClientId,
@@ -3628,6 +3643,10 @@ describe('close 等待同键 join 的在途请求', () => {
       return originalWriteRecords(...args);
     };
     const savedBase = base;
+    const coordinator = app.storage.getCoordinator();
+    const originalCoordinatorLock = coordinator.withWriteLock.bind(coordinator);
+    let lockCalls = 0;
+    let lockSpy = null;
     try {
       instance = await startHttpServer({
         home: instanceHome,
@@ -3647,6 +3666,10 @@ describe('close 等待同键 join 的在途请求', () => {
       const instanceBase = `http://127.0.0.1:${instance.port}`;
       const instanceToken = (await readCapabilityToken({ home: instanceHome, env: {} }))?.token;
       base = instanceBase;
+      lockSpy = jest.spyOn(coordinator, 'withWriteLock').mockImplementation((fn, opts) => {
+        lockCalls += 1;
+        return originalCoordinatorLock(fn, opts);
+      });
       const secondBodyRead = new Promise((resolve) => {
         const onRequest = (req) => {
           if (!String(req.url ?? '').includes('/internal/memory/v1/write')) return;
@@ -3673,6 +3696,14 @@ describe('close 等待同键 join 的在途请求', () => {
       });
       // 等 B 的请求体读完并让 handler 进入 withIdempotency/join；A 仍在 gate 内。
       await secondBodyRead;
+      // 固定时序：等 B 已经进入 capability handler 并挂在 LCK-4 join（第二次 withWriteLock 调用），再开始 close。
+      const lockWaitDeadline = Date.now() + 5000;
+      while (lockCalls < 2 && Date.now() < lockWaitDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(lockCalls).toBeGreaterThanOrEqual(2);
+      lockSpy.mockRestore();
+      lockSpy = null;
       await new Promise((resolve) => setImmediate(resolve));
       expect(calls).toBe(1);
 
@@ -3691,15 +3722,11 @@ describe('close 等待同键 join 的在途请求', () => {
       release();
       const [first, second] = await Promise.all([firstPending, secondPending]);
       expect(first.status).toBe(200);
-      // AB：B 等 LCK-4；若在 drain 开始前获锁则按已持久 receipt 重放 200，否则 generation 校验 409。
-      if (second.status === 200) {
-        expect(second.body.data.created).toBe(1);
-        expect(second.body.data.results[0].id).toBe(first.body.data.results[0].id);
-        expect(second.body.data.replayed).toBe(true);
-      } else {
-        expect(second.status).toBe(409);
-        expect(second.body?.error?.code).toBe('mode_mismatch');
-      }
+      // AB：B 在 LCK-4 外等待；A 提交并释放后 B 按已持久 L1/L2 receipt 重放 200（零新写）。
+      expect(second.status).toBe(200);
+      expect(second.body.data.created).toBe(1);
+      expect(second.body.data.results[0].id).toBe(first.body.data.results[0].id);
+      expect(second.body.data.replayed).toBe(true);
       expect(first.body.data.created).toBe(1);
       expect(calls).toBe(1);
 
@@ -3711,6 +3738,7 @@ describe('close 等待同键 join 的在途请求', () => {
       expect(records).toHaveLength(1);
     } finally {
       release();
+      if (lockSpy) lockSpy.mockRestore();
       base = savedBase;
       service.writeRecords = originalWriteRecords;
       await instance?.close().catch(() => undefined);

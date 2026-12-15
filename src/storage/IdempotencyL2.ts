@@ -37,6 +37,7 @@ function defaultSqliteModule(): SqliteModuleLike | null {
 
 export const L2_MAX_ROWS = 5000;
 export const L2_MAX_BYTES = 32 * 1024 * 1024;
+export const L2_MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const L2_TTL_MS = 24 * 60 * 60 * 1000;
 export const L2_SCHEMA_VERSION = 1;
 
@@ -77,7 +78,10 @@ export interface L2OpenOptions {
   /** 关闭旧 JSON 迁移（默认开启）。 */
   migrateLegacyJson?: boolean;
   maxRows?: number;
+  /** 行内容字节预算（receipt bytes 列总和）。 */
   maxBytes?: number;
+  /** 逻辑文件页审计硬上限（page_count*page_size；默认 32MiB）。 */
+  maxFileBytes?: number;
 }
 
 const SAFE_WARNING_CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -191,6 +195,7 @@ export class IdempotencyL2Store {
   private readonly provider: () => SqliteModuleLike | null;
   private readonly maxRows: number;
   private readonly maxBytes: number;
+  private readonly maxFileBytes: number;
   private db: SqliteDatabaseLike | null = null;
   private readDb: SqliteDatabaseLike | null = null;
   private closed = false;
@@ -204,6 +209,7 @@ export class IdempotencyL2Store {
     this.provider = options.provider ?? defaultSqliteModule;
     this.maxRows = options.maxRows ?? L2_MAX_ROWS;
     this.maxBytes = options.maxBytes ?? L2_MAX_BYTES;
+    this.maxFileBytes = Math.max(1, Math.floor(options.maxFileBytes ?? L2_MAX_FILE_BYTES));
   }
 
   static async open(options: L2OpenOptions = {}): Promise<IdempotencyL2Store> {
@@ -295,6 +301,29 @@ export class IdempotencyL2Store {
         db.exec('PRAGMA busy_timeout=5000;');
         db.exec('PRAGMA journal_mode=WAL;');
         db.exec('PRAGMA synchronous=NORMAL;');
+        // 逻辑文件页硬上限：SQLite 在分配新页超过 max_page_count 时 SQLITE_FULL 回滚。
+        const pageSizeRow = db.prepare('PRAGMA page_size').get() as Record<string, unknown> | undefined;
+        const pageSize = Math.max(1, Number(pageSizeRow ? Object.values(pageSizeRow)[0] ?? 4096 : 4096) || 4096);
+        const maxPages = Math.max(1, Math.floor(this.maxFileBytes / pageSize));
+        const pageCountRow = db.prepare('PRAGMA page_count').get() as Record<string, unknown> | undefined;
+        const currentPages = Math.max(0, Number(pageCountRow ? Object.values(pageCountRow)[0] ?? 0 : 0) || 0);
+        if (currentPages > maxPages) {
+          // 既有库超硬上限：清空缓存行并收缩（L2 是缓存），再设置硬上限。
+          try {
+            db.exec('BEGIN IMMEDIATE');
+            db.prepare('DELETE FROM idempotency_receipts').run();
+            db.exec('COMMIT');
+            db.exec('VACUUM');
+            this.warnings.add('idempotency_l2_reset');
+          } catch {
+            try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+          }
+        }
+        const capped = db.prepare(`PRAGMA max_page_count = ${maxPages}`).get() as Record<string, unknown> | undefined;
+        const effectiveMaxPages = capped ? Math.max(1, Math.floor(Number(Object.values(capped)[0] ?? maxPages) || maxPages)) : maxPages;
+        if (effectiveMaxPages < maxPages) {
+          this.warnings.add('idempotency_l2_full');
+        }
         db.exec('BEGIN IMMEDIATE');
         try {
           // 事务内重读 user_version 双检（防止两进程并发迁移）
@@ -471,6 +500,7 @@ export class IdempotencyL2Store {
     this.cleanupExpired(db, now);
     let rows = this.currentRowCount(db);
     let bytes = this.currentRowBytes(db);
+    if (this.currentLogicalBytes(db) > this.maxFileBytes) return false;
     if (rows < this.maxRows && bytes + neededBytes <= this.maxBytes) return true;
     // 普通 receipt 可按最旧 updated_at/created_at LRU 淘汰；容量按行字节计（删除后 SQLite 页可复用）。
     const candidates = db.prepare(
@@ -483,7 +513,31 @@ export class IdempotencyL2Store {
       rows -= 1;
       bytes = Math.max(0, bytes - Number(row.bytes ?? 0));
     }
-    return rows < this.maxRows && bytes + neededBytes <= this.maxBytes;
+    return rows < this.maxRows && bytes + neededBytes <= this.maxBytes
+      && this.currentLogicalBytes(db) <= this.maxFileBytes;
+  }
+
+  private evictOldestRow(db: SqliteDatabaseLike): boolean {
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = db.prepare(
+          'SELECT scope_hash FROM idempotency_receipts ORDER BY updated_at ASC, created_at ASC LIMIT 1',
+        ).get() as { scope_hash?: string } | undefined;
+        if (!row?.scope_hash) {
+          db.exec('COMMIT');
+          return false;
+        }
+        db.prepare('DELETE FROM idempotency_receipts WHERE scope_hash=?').run(row.scope_hash);
+        db.exec('COMMIT');
+        return true;
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw error;
+      }
+    } catch {
+      return false;
+    }
   }
 
   private ensureReadDb(): SqliteDatabaseLike | null {
@@ -511,7 +565,13 @@ export class IdempotencyL2Store {
       const row = db.prepare('SELECT * FROM idempotency_receipts WHERE scope_hash=?').get(scopeHash) as Record<string, unknown> | undefined;
       if (!row) return null;
       const receipt = normalizeReceiptRow(row);
-      if (receipt.expires_at <= now) return null;
+      if (receipt.expires_at <= now) {
+        // 只读连接不能写；过期行用写连接 best-effort 清理，避免只返回 null 却长期占用容量。
+        try {
+          this.db?.prepare('DELETE FROM idempotency_receipts WHERE scope_hash=?').run(scopeHash);
+        } catch { /* ignore */ }
+        return null;
+      }
       return receipt;
     } catch (error) {
       throw new StorageError(`L2 lookup 失败：${String((error as Error)?.message ?? error)}`, ErrorCodes.STORAGE_READ_FAILED, error as Error);
@@ -523,48 +583,66 @@ export class IdempotencyL2Store {
     const now = this.now();
     const receipt = sanitizeUpsert(input, now);
     if (!receipt) return false;
-    try {
-      db.exec('BEGIN IMMEDIATE');
+    for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
-        const fits = this.evictLruToFit(db, receipt.bytes, now);
-        if (!fits) {
-          // 仍超限：跳过普通 receipt（graph marker 仍在），由调用方 warning
-          this.warnings.add('idempotency_l2_full');
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const fits = this.evictLruToFit(db, receipt.bytes, now);
+          if (!fits) {
+            // 仍超限：跳过普通 receipt（graph marker 仍在），由调用方 warning
+            this.warnings.add('idempotency_l2_full');
+            db.exec('COMMIT');
+            return false;
+          }
+          db.prepare(
+            'INSERT INTO idempotency_receipts(scope_hash, namespace_hash, request_hash, result_kind, result_ref, node_id, revision, warnings, created_at, updated_at, expires_at, bytes) ' +
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ' +
+            'ON CONFLICT(scope_hash) DO UPDATE SET namespace_hash=excluded.namespace_hash, request_hash=excluded.request_hash, result_kind=excluded.result_kind, result_ref=excluded.result_ref, node_id=excluded.node_id, revision=excluded.revision, warnings=excluded.warnings, updated_at=excluded.updated_at, expires_at=excluded.expires_at, bytes=excluded.bytes',
+          ).run(
+            receipt.scope_hash,
+            receipt.namespace_hash,
+            receipt.request_hash,
+            receipt.result_kind,
+            receipt.result_ref,
+            receipt.node_id,
+            receipt.revision,
+            JSON.stringify(receipt.warnings),
+            receipt.created_at,
+            receipt.updated_at,
+            receipt.expires_at,
+            receipt.bytes,
+          );
+          if (this.currentLogicalBytes(db) > this.maxFileBytes) {
+            throw new StorageError('SQLITE_FULL: L2 逻辑文件页超过硬上限', ErrorCodes.STORAGE_WRITE_FAILED);
+          }
           db.exec('COMMIT');
-          return false;
+          // 写入成功清理 full warning（若容量回落）
+          if (this.currentRowCount(db) < this.maxRows
+            && this.currentRowBytes(db) <= this.maxBytes
+            && this.currentLogicalBytes(db) < this.maxFileBytes) {
+            this.warnings.delete('idempotency_l2_full');
+          }
+          return true;
+        } catch (error) {
+          try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+          const message = String((error as Error)?.message ?? error);
+          if (/FULL|full|too big|exceeds/i.test(message) && attempt < 3) {
+            // 页上限触发：淘汰一行释放页内空间后重试（不增长 page_count）。
+            this.evictOldestRow(db);
+            this.warnings.add('idempotency_l2_full');
+            continue;
+          }
+          throw error;
         }
-        db.prepare(
-          'INSERT INTO idempotency_receipts(scope_hash, namespace_hash, request_hash, result_kind, result_ref, node_id, revision, warnings, created_at, updated_at, expires_at, bytes) ' +
-          'VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ' +
-          'ON CONFLICT(scope_hash) DO UPDATE SET namespace_hash=excluded.namespace_hash, request_hash=excluded.request_hash, result_kind=excluded.result_kind, result_ref=excluded.result_ref, node_id=excluded.node_id, revision=excluded.revision, warnings=excluded.warnings, updated_at=excluded.updated_at, expires_at=excluded.expires_at, bytes=excluded.bytes',
-        ).run(
-          receipt.scope_hash,
-          receipt.namespace_hash,
-          receipt.request_hash,
-          receipt.result_kind,
-          receipt.result_ref,
-          receipt.node_id,
-          receipt.revision,
-          JSON.stringify(receipt.warnings),
-          receipt.created_at,
-          receipt.updated_at,
-          receipt.expires_at,
-          receipt.bytes,
-        );
-        db.exec('COMMIT');
-        // 写入成功清理 full warning（若容量回落）
-        if (this.currentRowCount(db) < this.maxRows) this.warnings.delete('idempotency_l2_full');
-        return true;
       } catch (error) {
-        try { db.exec('ROLLBACK'); } catch { /* ignore */ }
-        throw error;
+        // L2 是 cache：写失败不阻塞图提交，返回 false 由调用方 L1+warning
+        this.warnings.add('idempotency_l2_full');
+        void error;
+        return false;
       }
-    } catch (error) {
-      // L2 是 cache：写失败不阻塞图提交，返回 false 由调用方 L1+warning
-      this.warnings.add('idempotency_l2_full');
-      void error;
-      return false;
     }
+    this.warnings.add('idempotency_l2_full');
+    return false;
   }
 
   async maintenance(): Promise<{ removed: number; count: number; bytes: number }> {

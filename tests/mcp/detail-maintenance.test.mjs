@@ -11,7 +11,7 @@ import {
   createDetailMaintenance,
   DETAIL_MAINTENANCE_INTERVAL_MS,
 } from '../../packages/mcp/src/detail-maintenance.mjs';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const cleanups = [];
@@ -341,13 +341,13 @@ describe('MCP daemon 详情维护生命周期', () => {
       await rm(home, { recursive: true, force: true });
     });
     const service = new MemoryService(app);
-    const [record] = await service.write([{
+    const [record] = await withLegacyPermit(service, (permit) => service.write([{
       type: 'observation',
       content: 'maintenance record',
       metadata: { namespace: 'agent:maintenance' },
-    }]);
+    }], { permit }));
     const recordBefore = await app.graph.getNode(record.id);
-    const written = await service.writeDetails([{
+    const written = await withLegacyPermit(service, (permit) => service.writeDetails([{
       domain: 'agent:maintenance',
       detailKind: 'raw_chunk',
       role: 'user',
@@ -355,7 +355,7 @@ describe('MCP daemon 详情维护生命周期', () => {
       recordIds: [record.id],
       expiresAt: Date.now() - 1_000,
       provenance: { source: 'runtime', writerType: 'system', writerId: 'system', at: Date.now() },
-    }]);
+    }], { permit }));
     const detailId = written.results[0].id;
 
     const server = await startHttpServer({

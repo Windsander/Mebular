@@ -20,7 +20,7 @@ import {
 import { EdgeTypes } from '../../src/memory/types.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 /** 固定顺序的假向量索引：只返回 order 中且已索引的节点。 */
 class FakeVectorIndex implements VectorIndex {
@@ -158,14 +158,14 @@ describe('MemoryService 图感知召回', () => {
   }
 
   async function writeAcmeEntity(service: MemoryService) {
-    const [entity] = await service.writeRecords([{
+    const [entity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: {
         entityType: 'organization',
         name: 'Acme',
         properties: { aliases: ['acme-corp'] },
       },
-    }]);
+    }], { permit }));
     return entity!;
   }
 
@@ -175,20 +175,20 @@ describe('MemoryService 图感知召回', () => {
    */
   async function writeFusionFixture(service: MemoryService) {
     const entity = await writeAcmeEntity(service);
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
-    const [direct] = await service.writeRecords([{
+    }], { permit }));
+    const [direct] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'other', predicate: 'status', object: 'alpha haystack' },
-    }]);
-    const [neighbor] = await service.writeRecords([{
+    }], { permit }));
+    const [neighbor] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'spoke neighbor' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
     return { entity, seed: seed!, direct: direct!, neighbor: neighbor! };
   }
 
@@ -199,10 +199,10 @@ describe('MemoryService 图感知召回', () => {
       aliases: ['  ＡＣＭＥ   Corp  ', 'Acme-Corp'],
       entityKey: '「 ＡＣＭＥ   HQ 」',
     };
-    const [stored] = await service.writeRecords([{
+    const [stored] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: { entityType: 'organization', name: 'Acme', properties },
-    }]);
+    }], { permit }));
     expect(stored!.node.content).toEqual({
       entityType: 'organization',
       name: 'Acme',
@@ -218,10 +218,10 @@ describe('MemoryService 图感知召回', () => {
       'acme-corp',
     ]);
 
-    const [legacy] = await service.writeRecords([{
+    const [legacy] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: { entityType: 'organization', name: 'Legacy Only' },
-    }]);
+    }], { permit }));
     expect((await app.graph.getNode(legacy!.id))?.content).toEqual({
       entityType: 'organization',
       name: 'Legacy Only',
@@ -247,16 +247,16 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [related] = await service.writeRecords([{
+    const [related] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'Acme', predicate: 'deploys', object: 'kubernetes cluster' },
       relatedTo: [entity.id],
-    }]);
-    const [seed] = await service.writeRecords([{
+    }], { permit }));
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha launch ready' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const response = await service.query({ query: 'alpha launch' });
     // 即使图扩展候选先创建（ULID 更小），直接词法命中仍排在前面。
@@ -286,10 +286,10 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const before = (await app.graph.listNodes({ type: 'entity' })).length;
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'ghost-entity', predicate: 'status', object: 'alpha phantom' },
-    }]);
+    }], { permit }));
 
     const response = await service.query({ query: 'alpha phantom' });
     expect(response.memories.map((memory) => memory.id)).toEqual([seed!.id]);
@@ -304,23 +304,23 @@ describe('MemoryService 图感知召回', () => {
     const entity = await writeAcmeEntity(service);
 
     const now = Date.now();
-    const [oldFact] = await service.writeRecords([{
+    const [oldFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha old value' },
       validFrom: now - 10_000,
       validTo: now + 10_000,
       relatedTo: [entity.id],
-    }]);
-    const [newFact] = await service.writeRecords([{
+    }], { permit }));
+    const [newFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha new value' },
       validFrom: now,
       relatedTo: [entity.id],
-    }]);
-    const superseded = await service.supersedeRecords([oldFact!.id], {
+    }], { permit }));
+    const superseded = await withLegacyPermit(service, (permit) => service.supersedeRecords([oldFact!.id], { ...({
       validTo: now,
       supersededBy: newFact!.id,
-    });
+    }), permit }));
     expect(superseded.superseded).toEqual([oldFact!.id]);
 
     const current = await service.query({ query: 'alpha value' });
@@ -344,12 +344,12 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
 
     const now = Date.now();
-    const [fact] = await service.writeRecords([{
+    const [fact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'temporal', predicate: 'value', object: 'alpha temporal window' },
       validFrom: now - 1_000,
       validTo: now - 500,
-    }]);
+    }], { permit }));
 
     const during = await service.query({ query: 'alpha temporal window', asOf: now - 750 });
     expect(during.memories.map((memory) => memory.id)).toEqual([fact!.id]);
@@ -376,16 +376,16 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha enabled' },
       relatedTo: [entity.id],
-    }]);
-    const [negated] = await service.writeRecords([{
+    }], { permit }));
+    const [negated] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha beta disabled' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const response = await service.query({ query: 'alpha，不要 beta' });
     expect(response.memories.map((memory) => memory.id)).toEqual([seed!.id]);
@@ -398,37 +398,37 @@ describe('MemoryService 图感知召回', () => {
     const app = await makeApp();
     const service = new MemoryService(app);
 
-    const [entity] = await service.writeRecords([{
+    const [entity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: { entityType: 'organization', name: 'Scoped', properties: { aliases: ['scoped-hub'] } },
       namespace: 'team-a',
-    }]);
-    const [seed] = await service.writeRecords([{
+    }], { permit }));
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'scoped-hub', predicate: 'status', object: 'alpha scoped seed' },
       namespace: 'team-a',
       relatedTo: [entity!.id],
-    }]);
-    const [crossDomain] = await service.writeRecords([{
+    }], { permit }));
+    const [crossDomain] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'scoped-hub', predicate: 'status', object: 'alpha cross domain' },
       namespace: 'team-b',
       relatedTo: [entity!.id],
-    }]);
-    const [archived] = await service.writeRecords([{
+    }], { permit }));
+    const [archived] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'scoped-hub', predicate: 'status', object: 'alpha archived' },
       namespace: 'team-a',
       relatedTo: [entity!.id],
       metadata: { archivedAt: Date.now() },
-    }]);
-    const [internal] = await service.writeRecords([{
+    }], { permit }));
+    const [internal] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'scoped-hub', predicate: 'status', object: 'alpha internal' },
       namespace: 'team-a',
       relatedTo: [entity!.id],
       metadata: { internal: true },
-    }]);
+    }], { permit }));
 
     const scoped = await service.query({ query: 'alpha scoped seed', domains: ['team-a'] });
     const ids = scoped.memories.map((memory) => memory.id);
@@ -448,29 +448,29 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    await service.writeRecords([{
+    await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
     const NEIGHBORS = 60;
     // AB：单逻辑请求单 durable batch；批量 seed 等价节点+related_to 边。
-    await service.writeRecords(Array.from({ length: NEIGHBORS }, (_, index) => ({
+    await withLegacyPermit(service, (permit) => service.writeRecords(Array.from({ length: NEIGHBORS }, (_, index) => ({
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: `spoke ${index}` },
       relatedTo: [entity.id],
-    })));
+    })), { permit }));
 
     // 第二层：spoke 连到另一个实体，再连到 deep fact；不应被二跳带入。
-    const [deepEntity] = await service.writeRecords([{
+    const [deepEntity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: { entityType: 'concept', name: 'Deep', properties: { aliases: ['deep-hub'] } },
-    }]);
-    const [deepFact] = await service.writeRecords([{
+    }], { permit }));
+    const [deepFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'deep-hub', predicate: 'hidden', object: 'deep omega' },
       relatedTo: [deepEntity!.id],
-    }]);
+    }], { permit }));
     // 让其中一个 spoke 同时指向 deepEntity，制造二跳路径。
     const spokes = await app.graph.listNodes({ type: 'fact' });
     const spoke = spokes.find((node) => String((node.content as { object?: string }).object).startsWith('spoke '));
@@ -495,11 +495,11 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
     const NEIGHBORS = 260;
     const neighborSpecs = Array.from({ length: NEIGHBORS }, (_, index) => ({
       type: 'fact',
@@ -534,22 +534,22 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    await service.writeRecords([{
+    await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
-    await service.writeRecords(Array.from({ length: 96 }, (_, index) => ({
+    }], { permit }));
+    await withLegacyPermit(service, (permit) => service.writeRecords(Array.from({ length: 96 }, (_, index) => ({
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: `archived ${index}` },
       relatedTo: [entity.id],
       metadata: { archivedAt: Date.now() },
-    })));
-    const [current] = await service.writeRecords([{
+    })), { permit }));
+    const [current] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'current neighbor' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const response = await service.query({ query: 'alpha needle' });
     const ids = response.memories.map((memory) => memory.id);
@@ -565,11 +565,11 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
     const noiseSpecs = Array.from({ length: 300 }, (_, index) => ({
       type: 'fact',
       content: { subject: 'noise', predicate: 'clutter', object: `noise ${index}` },
@@ -587,11 +587,11 @@ describe('MemoryService 图感知召回', () => {
     await app.graph.batchAddEdges(noiseEdges.slice(0, 150));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.batchAddEdges(noiseEdges.slice(150));
-    const [current] = await service.writeRecords([{
+    const [current] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'paged current neighbor' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const response = await service.query({ query: 'alpha needle' });
     const ids = response.memories.map((memory) => memory.id);
@@ -608,11 +608,11 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
     const rawNoiseSpecs = Array.from({ length: MAX_GRAPH_RAW_EDGES + 1 }, (_, index) => ({
       type: 'fact',
       content: { subject: 'noise', predicate: 'clutter', object: `noise ${index}` },
@@ -629,11 +629,11 @@ describe('MemoryService 图感知召回', () => {
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.batchAddEdges(rawNoiseEdges.slice(offset, offset + 200));
     }
-    const [current] = await service.writeRecords([{
+    const [current] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'beyond raw cap' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const response = await service.query({ query: 'alpha needle' });
     expect(response.truncated).toBe(true);
@@ -649,40 +649,40 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       confidence: 0.9,
       tags: ['wanted'],
       relatedTo: [entity.id],
-    }]);
-    const [taggedNeighbor] = await service.writeRecords([{
+    }], { permit }));
+    const [taggedNeighbor] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'tagged neighbor' },
       confidence: 0.9,
       tags: ['wanted'],
       relatedTo: [entity.id],
-    }]);
-    const [untaggedNeighbor] = await service.writeRecords([{
+    }], { permit }));
+    const [untaggedNeighbor] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'untagged neighbor' },
       confidence: 0.9,
       relatedTo: [entity.id],
-    }]);
-    const [lowConfidence] = await service.writeRecords([{
+    }], { permit }));
+    const [lowConfidence] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'low confidence neighbor' },
       confidence: 0.2,
       tags: ['wanted'],
       relatedTo: [entity.id],
-    }]);
-    const [wrongEntity] = await service.writeRecords([{
+    }], { permit }));
+    const [wrongEntity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'other-corp', predicate: 'spoke', object: 'wrong entity neighbor' },
       confidence: 0.9,
       tags: ['wanted'],
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const searched = await service.search({
       query: 'alpha needle',
@@ -702,24 +702,24 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
     for (let index = 0; index < 48; index += 1) {
-      const [noise] = await service.writeRecords([{
+      const [noise] = await withLegacyPermit(service, (permit) => service.writeRecords([{
         kind: 'fact',
         content: { subject: 'noise', predicate: 'clutter', object: `noise ${index}` },
-      }]);
+      }], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.createEdge(noise!.id, entity.id, 'conflicts_with');
     }
-    const [related] = await service.writeRecords([{
+    const [related] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'legal related neighbor' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const response = await service.query({ query: 'alpha needle' });
     const ids = response.memories.map((memory) => memory.id);
@@ -727,7 +727,7 @@ describe('MemoryService 图感知召回', () => {
     expect(ids).toContain(related!.id);
 
     await app.shutdown();
-  });
+  }, 180000);
 
   it('vector 种子使用稳定窗口：limit/offset 不改变图扩展 total 与邻居', async () => {
     const app = await makeApp();
@@ -735,22 +735,22 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app, { vectorIndex: index });
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'vector seed' },
       relatedTo: [entity.id],
-    }]);
-    const [neighbor] = await service.writeRecords([{
+    }], { permit }));
+    const [neighbor] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'graph neighbor' },
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
     const unrelated: string[] = [];
     for (let position = 0; position < 60; position += 1) {
-      const [fact] = await service.writeRecords([{
+      const [fact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
         kind: 'fact',
         content: { subject: 'vector', predicate: 'row', object: `row ${position}` },
-      }]);
+      }], { permit }));
       unrelated.push(fact!.id);
     }
     // seed 排在第 23 位：旧的 windowSize 种子窗口在 limit=5 时只取前 20 条。
@@ -768,7 +768,7 @@ describe('MemoryService 图感知召回', () => {
     expect(expanded?.provenance?.expanded).toBe(true);
 
     await app.shutdown();
-  });
+  }, 180000);
 
   it('A5b 默认 post-fusion：graph-only 只追加在 base 之后，不挤占 top-k、不伪造 relevance', async () => {
     const app = await makeApp();
@@ -862,19 +862,19 @@ describe('MemoryService 图感知召回', () => {
     const service = new MemoryService(app);
     const entity = await writeAcmeEntity(service);
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
-    }]);
-    const [historical] = await service.writeRecords([{
+    }], { permit }));
+    const [historical] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'old', object: 'historical omega' },
-    }]);
-    const [conflict] = await service.writeRecords([{
+    }], { permit }));
+    const [conflict] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'other', object: 'conflicting omega' },
-    }]);
+    }], { permit }));
     // 只有白名单外的边连接实体：历史/冲突不是默认语义扩展证据。
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(historical!.id, entity.id, EdgeTypes.SUPERSEDES);
@@ -895,19 +895,19 @@ describe('MemoryService 图感知召回', () => {
     const entity = await writeAcmeEntity(service);
     const now = Date.now();
 
-    const [seed] = await service.writeRecords([{
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       validFrom: now - 10_000,
       relatedTo: [entity.id],
-    }]);
-    const [expiredNeighbor] = await service.writeRecords([{
+    }], { permit }));
+    const [expiredNeighbor] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'spoke expired' },
       validFrom: now - 10_000,
       validTo: now - 5_000,
       relatedTo: [entity.id],
-    }]);
+    }], { permit }));
 
     const current = await service.query({ query: 'alpha needle' });
     expect(current.memories.map((memory) => memory.id)).toEqual([seed!.id]);

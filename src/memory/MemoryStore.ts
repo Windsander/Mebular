@@ -41,7 +41,8 @@ import {
  */
 export interface MemoryWriteOptions {
   deferVectorIndex?: boolean;
-  permit?: WritePermit;
+  /** AB：所有 MemoryStore 写面必须显式传入外层 LCK-4 permit（无隐式 withWriteLock fallback）。 */
+  permit: WritePermit;
 }
 
 export interface MemoryListFilter {
@@ -99,6 +100,12 @@ export class MemoryStore {
     this.vectorIndex = vectorIndex ?? null;
   }
 
+  private requirePermit(options?: MemoryWriteOptions): WritePermit {
+    const permit = options?.permit;
+    this.graph.getCoordinator().assertWriteLocked(permit as WritePermit);
+    return permit as WritePermit;
+  }
+
   /** 底层 GraphStore（边操作、traverse 等直接使用） */
   getGraph(): GraphStore {
     return this.graph;
@@ -111,11 +118,8 @@ export class MemoryStore {
 
   // ---------- 写入 ----------
 
-  async addEntity(input: EntityInput, options: MemoryWriteOptions = {}): Promise<EntityNode> {
-    if (!options.permit) {
-      return this.graph.getCoordinator().withWriteLock((session) => this.addEntity(input, { ...options, permit: session.permit }));
-    }
-    const permit = options.permit;
+  async addEntity(input: EntityInput, options: MemoryWriteOptions): Promise<EntityNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.name, 'entity.name');
     if (!ENTITY_TYPES.includes(input.entityType)) {
       throw new ValidationError(`非法 entityType：${input.entityType}`, { entityType: input.entityType });
@@ -139,11 +143,8 @@ export class MemoryStore {
     return this.finishWrite<EntityNode>(node.id, options);
   }
 
-  async addFact(input: FactInput, options: MemoryWriteOptions = {}): Promise<FactNode> {
-    if (!options.permit) {
-      return this.graph.getCoordinator().withWriteLock((session) => this.addFact(input, { ...options, permit: session.permit }));
-    }
-    const permit = options.permit;
+  async addFact(input: FactInput, options: MemoryWriteOptions): Promise<FactNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.subject, 'fact.subject');
     requireNonEmpty(input.predicate, 'fact.predicate');
     requireNonEmpty(input.object, 'fact.object');
@@ -177,11 +178,8 @@ export class MemoryStore {
     return this.finishWrite<FactNode>(node.id, options);
   }
 
-  async addEpisode(input: EpisodeInput, options: MemoryWriteOptions = {}): Promise<EpisodeNode> {
-    if (!options.permit) {
-      return this.graph.getCoordinator().withWriteLock((session) => this.addEpisode(input, { ...options, permit: session.permit }));
-    }
-    const permit = options.permit;
+  async addEpisode(input: EpisodeInput, options: MemoryWriteOptions): Promise<EpisodeNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.content, 'episode.content');
     if (!EPISODE_TYPES.includes(input.episodeType)) {
       throw new ValidationError(`非法 episodeType：${input.episodeType}`, { episodeType: input.episodeType });
@@ -208,11 +206,8 @@ export class MemoryStore {
     return this.finishWrite<EpisodeNode>(node.id, options);
   }
 
-  async addSkill(input: SkillInput, options: MemoryWriteOptions = {}): Promise<SkillNode> {
-    if (!options.permit) {
-      return this.graph.getCoordinator().withWriteLock((session) => this.addSkill(input, { ...options, permit: session.permit }));
-    }
-    const permit = options.permit;
+  async addSkill(input: SkillInput, options: MemoryWriteOptions): Promise<SkillNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.name, 'skill.name');
     requireNonEmpty(input.description, 'skill.description');
     requireNonEmpty(input.category, 'skill.category');
@@ -239,11 +234,8 @@ export class MemoryStore {
     return this.finishWrite<SkillNode>(node.id, options);
   }
 
-  async addMeta(input: MetaInput, options: MemoryWriteOptions = {}): Promise<MetaNode> {
-    if (!options.permit) {
-      return this.graph.getCoordinator().withWriteLock((session) => this.addMeta(input, { ...options, permit: session.permit }));
-    }
-    const permit = options.permit;
+  async addMeta(input: MetaInput, options: MemoryWriteOptions): Promise<MetaNode> {
+    const permit = this.requirePermit(options);
     requireNonEmpty(input.name, 'meta.name');
     if (!META_TYPES.includes(input.metaType)) {
       throw new ValidationError(`非法 metaType：${input.metaType}`, { metaType: input.metaType });
@@ -258,7 +250,7 @@ export class MemoryStore {
         await this.graph.addTag(node.id, tag, permit);
       }
     }
-    return this.finishWrite<MetaNode>(node.id);
+    return this.finishWrite<MetaNode>(node.id, options);
   }
 
   /**
@@ -268,12 +260,9 @@ export class MemoryStore {
   async mergeMetadata(
     id: string,
     metadata: Record<string, unknown>,
-    options: MemoryWriteOptions = {},
+    options: MemoryWriteOptions,
   ): Promise<Node> {
-    if (!options.permit) {
-      return this.graph.getCoordinator().withWriteLock((session) => this.mergeMetadata(id, metadata, { ...options, permit: session.permit }));
-    }
-    const permit = options.permit;
+    const permit = this.requirePermit(options);
     const existing = await this.graph.getNode(id);
     if (!existing) {
       throw new ValidationError('节点写入后读取失败', { id });
@@ -385,13 +374,11 @@ export class MemoryStore {
   async updateFactValidity(
     id: string,
     validTo: number,
-    metadata?: Record<string, unknown>,
-    expectedUpdatedAt?: number,
-    permit?: WritePermit,
+    metadata: Record<string, unknown> | undefined,
+    expectedUpdatedAt: number | undefined,
+    permit: WritePermit,
   ): Promise<FactNode> {
-    if (!permit) {
-      return this.graph.getCoordinator().withWriteLock((session) => this.updateFactValidity(id, validTo, metadata, expectedUpdatedAt, session.permit));
-    }
+    this.graph.getCoordinator().assertWriteLocked(permit);
     const existing = await this.graph.getNode(id);
     if (!existing || existing.type !== 'fact' || existing.deletedAt || isInternalNode(existing)) {
       throw new ValidationError('事实记录不存在或不可更新', { id });
@@ -637,7 +624,7 @@ export class MemoryStore {
   }
 
   /** 写入收尾：读回节点、（配置后）更新向量索引 */
-  private async finishWrite<T extends Node>(id: string, options: MemoryWriteOptions = {}): Promise<T> {
+  private async finishWrite<T extends Node>(id: string, options: MemoryWriteOptions): Promise<T> {
     const node = await this.graph.getNode(id);
     if (!node) {
       throw new ValidationError('节点写入后读取失败');

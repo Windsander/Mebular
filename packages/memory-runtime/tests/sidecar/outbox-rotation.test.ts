@@ -3649,3 +3649,30 @@ describe('C1.1 final re-review P1：replacement/revival/enqueue/intent/normaliza
     await expect(readFile(gatedPath, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
  });
+
+describe('sidecar rotation safe-lock 迁移：link 发布/恢复后 fsync 父目录', () => {
+  it('restoreFileNoClobber 与 createExclusiveJsonFile 走 sidecar safe-lock 并 fsync parent', async () => {
+    const harness = await setup();
+    const base = join(harness.home, 'rotation-fsync');
+    await mkdir(base, { recursive: true, mode: 0o700 });
+    const { setSafeLockTestHooks } = await import('../../src/sidecar/safe-lock.js');
+    const fsynced: string[] = [];
+    setSafeLockTestHooks({ fsyncDir: (path: string) => { fsynced.push(path); } });
+    try {
+      const target = join(base, 'target.lock');
+      const aside = join(base, 'aside.lock');
+      await writeFile(aside, 'old-owner', { mode: 0o600 });
+      await (harness.outbox as any).restoreFileNoClobber(aside, target);
+      expect(await readFile(target, 'utf8')).toBe('old-owner');
+      expect(fsynced).toContain(base);
+
+      fsynced.length = 0;
+      const exclusive = join(base, 'exclusive.lock');
+      await (harness.outbox as any).createExclusiveJsonFile(exclusive, { owner: 'fsync' });
+      expect(JSON.parse(await readFile(exclusive, 'utf8'))).toEqual({ owner: 'fsync' });
+      expect(fsynced).toContain(base);
+    } finally {
+      setSafeLockTestHooks(null);
+    }
+  });
+});

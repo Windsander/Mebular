@@ -16,7 +16,7 @@ import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { SettlementRuntime } from '../../packages/memory-runtime/src/sidecar/settlement.js';
 import { SidecarServer } from '../../packages/memory-runtime/src/sidecar/server.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const savedCloudRoot = process.env.MEBULAR_CLOUD_ROOT;
 const savedCapabilityToken = process.env.MEBULAR_CAPABILITY_TOKEN;
@@ -65,7 +65,7 @@ beforeAll(async () => {
   await app.initialize();
   service = new MemoryService(app);
 
-  const [hub] = await service.writeRecords([{
+  const [hub] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'entity',
     namespace: 'user',
     content: {
@@ -73,8 +73,8 @@ beforeAll(async () => {
       name: 'w1bmergehub',
       properties: { aliases: ['w1bmergehub'] },
     },
-  }]);
-  [seedFact] = await service.writeRecords([{
+  }], { permit }));
+  [seedFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: 'user',
     content: {
@@ -84,8 +84,8 @@ beforeAll(async () => {
       confidence: 0.9,
     },
     relatedTo: [hub.id],
-  }]);
-  [neighborFact] = await service.writeRecords([{
+  }], { permit }));
+  [neighborFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: 'user',
     content: {
@@ -95,7 +95,7 @@ beforeAll(async () => {
       confidence: 0.9,
     },
     relatedTo: [hub.id],
-  }]);
+  }], { permit }));
 
   server = await startHttpServer({
     home,

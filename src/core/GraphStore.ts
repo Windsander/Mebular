@@ -4,7 +4,8 @@
 // 所有 mutation 必须显式传 permit（最后一个参数）；每次 API 调用恰好一个
 // commitDurableBatch（eventSpecs + prepareProjections），事件与投影原子提交。
 
-import type { StorageAdapter, ProjectionResult, InternalEventSpec } from '../storage/StorageAdapter.js';
+import { DurableBatchError, MAX_DURABLE_BATCH_BYTES, MAX_DURABLE_BATCH_OPS, type StorageAdapter, type ProjectionResult, type InternalEventSpec } from '../storage/StorageAdapter.js';
+import { canonicalJson } from '../storage/canonical.js';
 import type { Node, Edge, NodeFilter, EdgeFilter, TraverseOptions, TraverseResult } from '../types/index.js';
 import type { EventLog } from '../eventlog/EventLog.js';
 import type { Event } from '../types/event.js';
@@ -330,6 +331,35 @@ export class GraphMutationBatch {
 
   get isEmpty(): boolean {
     return this.entries.length === 0;
+  }
+
+  /** 写前校验单批 500 ops / 1MiB 上限（不改变 staged 状态）；超限抛 DURABLE_BATCH_TOO_LARGE。 */
+  precheckLimits(): void {
+    if (this.entries.length === 0) return;
+    const eventSpecs = this.entries.map((entry) => entry.eventSpec!);
+    const puts = this.entries.filter((entry) => entry.nodeBase !== undefined).map((entry) => entry.nodeBase!);
+    const edgePuts = this.entries.filter((entry) => entry.edgeBase !== undefined).map((entry) => entry.edgeBase!);
+    const withEventLog = this.deps.eventLog !== undefined;
+    const ops = withEventLog
+      ? eventSpecs.length + puts.length + edgePuts.length
+      : puts.length + edgePuts.length;
+    if (ops > MAX_DURABLE_BATCH_OPS) {
+      throw new DurableBatchError('DURABLE_BATCH_TOO_LARGE', 'durable batch 超过 500 ops / 1MiB 上限', {
+        code: 'DURABLE_BATCH_TOO_LARGE',
+        maxOps: MAX_DURABLE_BATCH_OPS,
+        maxBytes: MAX_DURABLE_BATCH_BYTES,
+        ops,
+      });
+    }
+    const bytes = Buffer.byteLength(canonicalJson({ eventSpecs, puts, edgePuts }), 'utf8');
+    if (bytes > MAX_DURABLE_BATCH_BYTES) {
+      throw new DurableBatchError('DURABLE_BATCH_TOO_LARGE', 'durable batch 超过 500 ops / 1MiB 上限', {
+        code: 'DURABLE_BATCH_TOO_LARGE',
+        maxOps: MAX_DURABLE_BATCH_OPS,
+        maxBytes: MAX_DURABLE_BATCH_BYTES,
+        bytes,
+      });
+    }
   }
 
   /**

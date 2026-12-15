@@ -19,7 +19,7 @@ import {
   type MemoryAdapter,
 } from '../../src/exchange/adapter.js';
 import { importLabel, legacyImportLabel, toLegacyImportLabel } from '../../src/exchange/import-keys.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 function newMemory(author = 'test'): MemoryStore {
   return new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author }));
@@ -50,7 +50,7 @@ describe('适配器轨道双读', () => {
 
     // 模拟 Phase 5 图谱遗留：旧格式 import:<digest> 键节点
     const legacyKey = legacyImportLabel(adapterDedupDigest('kv-json', 'appA', node));
-    await memory.addFact({ subject: 's', predicate: 'theme', object: 'dark', labels: [legacyKey] });
+    await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 's', predicate: 'theme', object: 'dark', labels: [legacyKey] }, { permit }));
 
     const adapter: MemoryAdapter = {
       name: 'kv-json',
@@ -91,11 +91,11 @@ describe('hermes 轨道双读与写新键', () => {
     const filePath = join(dir, 'MEMORY.md');
     // 模拟旧版图谱：实体节点的旧格式键 import:<sha256(filePath + '\n' + 实体名)>
     const legacyKey = `import:${createHash('sha256').update(`${filePath}\n长期记忆`, 'utf-8').digest('hex')}`;
-    const preexisting = await memory.addEntity({
+    const preexisting = await withLegacyPermit(memory, (permit) => memory.addEntity({
       entityType: 'other',
       name: '长期记忆',
       labels: [legacyKey],
-    });
+    }, { permit }));
 
     const report = await new HermesImporter(memory).importMarkdownFile(filePath);
 

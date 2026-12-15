@@ -970,12 +970,28 @@ export class SqliteStorage extends MemoryStorage {
 
   private processCommandLine(pid: number, withEnv: boolean): string | null {
     try {
+      // -ww 关闭 ps 列宽截断：长 helper 路径/长 env 不被截断导致身份校验误判。
       const args = withEnv
-        ? ['eww', '-p', String(pid), '-o', 'command=']
-        : ['-p', String(pid), '-o', 'command='];
-      return execFileSync('ps', args, { encoding: 'utf8', timeout: 2000 }).trim();
+        ? ['eww', '-ww', '-p', String(pid), '-o', 'command=']
+        : ['-ww', '-p', String(pid), '-o', 'command='];
+      return execFileSync('ps', args, {
+        encoding: 'utf8',
+        timeout: 2000,
+        env: { ...process.env, LC_ALL: 'C' },
+      }).trim();
     } catch {
       return null;
+    }
+  }
+
+  private assertProcessTableProvider(): void {
+    const cmd = this.processCommandLine(process.pid, false);
+    const env = this.processCommandLine(process.pid, true);
+    if (!cmd || !env) {
+      throw new StorageError(
+        'OS 进程表 provider 不可用（ps 无法读取当前进程命令行/环境）',
+        'worker_identity_provider_unavailable',
+      );
     }
   }
 
@@ -983,40 +999,54 @@ export class SqliteStorage extends MemoryStorage {
     return value.replace(/\s+/g, ' ').trim();
   }
 
-  private async validateBootHelperState(raw: Record<string, unknown>): Promise<{ pid: number; startTime: number } | null> {
+  private async validateBootHelperState(
+    raw: Record<string, unknown>,
+  ): Promise<{ kind: 'valid'; pid: number; startTime: number } | { kind: 'mismatch' }> {
     const pid = raw.pid;
     const startTime = raw.processStartTime;
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0
-      || typeof startTime !== 'number' || !Number.isFinite(startTime)) return null;
+      || typeof startTime !== 'number' || !Number.isFinite(startTime)) return { kind: 'mismatch' };
     if (raw.version !== 1
       || typeof raw.bootTokenHash !== 'string' || !/^[0-9a-f]{64}$/.test(raw.bootTokenHash)
       || typeof raw.commandHash !== 'string' || typeof raw.argsFingerprint !== 'string'
-      || typeof raw.homeHash !== 'string' || typeof raw.dataDirHash !== 'string') return null;
+      || typeof raw.homeHash !== 'string' || typeof raw.dataDirHash !== 'string') return { kind: 'mismatch' };
     const helperPath = resolve(this.resolveBootHelperPath());
     const hashes = this.bootIdentityHashes(helperPath);
     if (raw.commandHash !== hashes.commandHash
       || raw.argsFingerprint !== hashes.argsFingerprint
       || raw.homeHash !== hashes.homeHash
-      || raw.dataDirHash !== hashes.dataDirHash) return null;
+      || raw.dataDirHash !== hashes.dataDirHash) return { kind: 'mismatch' };
     // OS 进程表身份：pid+startTime 必须活着一致，命令行必须包含 helper/exec/args，env token hash 一致。
-    if (!safeLockIdentityLive(pid, startTime)) return null;
+    if (!safeLockIdentityLive(pid, startTime)) return { kind: 'mismatch' };
     const cmd = this.processCommandLine(pid, false);
-    if (!cmd) return null;
+    if (!cmd) {
+      if (!safeLockIdentityLive(pid, startTime)) return { kind: 'mismatch' };
+      throw new StorageError(
+        'OS 进程表 provider 不可用：无法读取旧 boot helper 命令行，保留 boot state 并 fail-closed',
+        'worker_identity_provider_unavailable',
+      );
+    }
     const normalizedCmd = this.normalizeCommandLine(cmd);
     const expectedArgs = [...this.bootExecArgv(), helperPath];
-    if (!normalizedCmd.includes(helperPath)) return null;
+    if (!normalizedCmd.includes(helperPath)) return { kind: 'mismatch' };
     for (const arg of this.bootExecArgv()) {
-      if (!normalizedCmd.includes(arg)) return null;
+      if (!normalizedCmd.includes(arg)) return { kind: 'mismatch' };
     }
     if (!normalizedCmd.includes(this.normalizeCommandLine(process.execPath))
       && !normalizedCmd.split(' ')[0]?.endsWith('/node')
-      && normalizedCmd.split(' ')[0] !== 'node') return null;
-    if (expectedArgs.length === 0) return null;
+      && normalizedCmd.split(' ')[0] !== 'node') return { kind: 'mismatch' };
+    if (expectedArgs.length === 0) return { kind: 'mismatch' };
     const envText = this.processCommandLine(pid, true);
-    if (!envText) return null;
+    if (!envText) {
+      if (!safeLockIdentityLive(pid, startTime)) return { kind: 'mismatch' };
+      throw new StorageError(
+        'OS 进程表 provider 不可用：无法读取旧 boot helper 环境，保留 boot state 并 fail-closed',
+        'worker_identity_provider_unavailable',
+      );
+    }
     const tokenMatch = /(?:^|\s)MEBULAR_BOOT_TOKEN_HASH=([0-9a-f]{64})(?=\s|$)/.exec(envText);
-    if (!tokenMatch || tokenMatch[1] !== raw.bootTokenHash) return null;
-    return { pid, startTime };
+    if (!tokenMatch || tokenMatch[1] !== raw.bootTokenHash) return { kind: 'mismatch' };
+    return { kind: 'valid', pid, startTime };
   }
 
   private async killStaleBootHelper(): Promise<void> {
@@ -1034,7 +1064,7 @@ export class SqliteStorage extends MemoryStorage {
     const startTime = typeof parsed.processStartTime === 'number' ? parsed.processStartTime : null;
     if (pid !== null && startTime !== null && safeLockIdentityLive(pid, startTime)) {
       const validated = await this.validateBootHelperState(parsed);
-      if (validated) {
+      if (validated.kind === 'valid') {
         try { process.kill(validated.pid, 'SIGTERM'); } catch { /* ignore */ }
         let gone = false;
         for (let i = 0; i < 20; i += 1) {
@@ -1057,7 +1087,7 @@ export class SqliteStorage extends MemoryStorage {
           );
         }
       }
-      // 校验失败：绝不杀未知/不匹配进程，仅清理旧 state。
+      // 明确身份不匹配：绝不杀未知/不匹配进程，仅清理旧 state；provider 不可用已由 validate 抛错保留 state。
     }
     await this.clearBootState();
   }
@@ -1080,6 +1110,20 @@ export class SqliteStorage extends MemoryStorage {
     });
   }
 
+  /** 终止 helper 并等待真实退出；返回 false 表示无法确认退出（调用方必须 fail-closed）。 */
+  private async terminateChild(child: ChildProcess): Promise<boolean> {
+    let exited = child.exitCode !== null || child.signalCode !== null;
+    if (!exited) {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      exited = await this.waitChildExit(child, 500);
+    }
+    if (!exited) {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      exited = await this.waitChildExit(child, 2000);
+    }
+    return exited;
+  }
+
   private helperEnv(bootTokenHash: string): NodeJS.ProcessEnv {
     return {
       ...process.env,
@@ -1094,6 +1138,8 @@ export class SqliteStorage extends MemoryStorage {
     session: WriteSession,
     timeoutMs: number,
   ): Promise<{ ok: true } | { ok: false; error: { code?: string; message: string } }> {
+    // OS 进程表 provider 为 boot helper 身份校验/状态写入的启动 preflight 必需项。
+    this.assertProcessTableProvider();
     const helperPath = this.resolveBootHelperPath();
     try {
       await stat(helperPath);
@@ -1119,18 +1165,38 @@ export class SqliteStorage extends MemoryStorage {
       };
     }
     try {
-      if (typeof child.pid === 'number') {
-        await this.writeBootState(child.pid, bootTokenHash, helperPath).catch(() => undefined);
+      if (typeof child.pid !== 'number') {
+        throw new StorageError('boot helper fork 未返回 pid', 'storage_boot_helper_unavailable');
       }
-    } catch {
-      // ignore boot state failure (still run helper)
+      await this.writeBootState(child.pid, bootTokenHash, helperPath);
+    } catch (error) {
+      const exited = await this.terminateChild(child);
+      if (exited) await this.clearBootState().catch(() => undefined);
+      if (!exited) {
+        throw new DurableBatchError(
+          'storage_boot_helper_unavailable',
+          'boot state 写入失败且 helper 未确认退出，保留 state 并 fail-closed',
+          { pid: typeof child.pid === 'number' ? child.pid : null },
+          false,
+        );
+      }
+      const code = error instanceof StorageError && error.code === 'worker_identity_provider_unavailable'
+        ? 'worker_identity_provider_unavailable'
+        : 'storage_boot_helper_unavailable';
+      throw new StorageError(
+        `SQLite boot helper 状态写入失败：${String((error as Error)?.message ?? error)}`,
+        code,
+        error as Error,
+      );
     }
     const renewTimer = setInterval(() => {
       try { session.renewProgress(); } catch { /* ignore */ }
     }, 2_000);
     renewTimer.unref?.();
+    let result: { ok: true } | { ok: false; error: { code?: string; message: string } } | null = null;
+    let spawnError: unknown = null;
     try {
-      const result = await new Promise<{ ok: true } | { ok: false; error: { code?: string; message: string } }>((resolvePromise) => {
+      result = await new Promise<{ ok: true } | { ok: false; error: { code?: string; message: string } }>((resolvePromise) => {
         let settled = false;
         let timedOut = false;
         const finish = (value: { ok: true } | { ok: false; error: { code?: string; message: string } }) => {
@@ -1211,21 +1277,25 @@ export class SqliteStorage extends MemoryStorage {
       if (result.ok) {
         try { child.send({ type: 'shutdown' }); } catch { /* ignore */ }
       }
-      return result;
-    } finally {
-      clearInterval(renewTimer);
-      let exited = child.exitCode !== null || child.signalCode !== null;
-      if (!exited) {
-        try { child.kill('SIGTERM'); } catch { /* ignore */ }
-        exited = await this.waitChildExit(child, 500);
-      }
-      if (!exited) {
-        try { child.kill('SIGKILL'); } catch { /* ignore */ }
-        exited = await this.waitChildExit(child, 2000);
-      }
-      // 只有确认 helper 进程已退出后才清理 boot state；否则保留 state 供下次身份校验回收。
-      if (exited) await this.clearBootState().catch(() => undefined);
+    } catch (error) {
+      spawnError = error;
     }
+    clearInterval(renewTimer);
+    const exited = await this.terminateChild(child);
+    // 只有确认 helper 进程已退出后才清理 boot state；否则保留 state 且必须抛错 fail-closed。
+    if (exited) {
+      await this.clearBootState().catch(() => undefined);
+    }
+    if (!exited) {
+      throw new DurableBatchError(
+        'storage_boot_helper_unavailable',
+        'boot helper 未能确认退出，保留 boot state 并 fail-closed',
+        { pid: typeof child.pid === 'number' ? child.pid : null },
+        false,
+      );
+    }
+    if (spawnError) throw spawnError;
+    return result!;
   }
 
   private async runBootHelper(dbPath: string, session: WriteSession): Promise<void> {

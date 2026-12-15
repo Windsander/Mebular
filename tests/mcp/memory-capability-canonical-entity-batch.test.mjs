@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const CANONICAL_FLAG = 'MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION';
 const agent = { type: 'agent', agentId: 'opencode' };
@@ -129,12 +129,12 @@ function write(items) {
 }
 
 async function seedEntity(item) {
-  const [stored] = await service.writeRecords([{
+  const [stored] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'entity',
     content: item.content,
     namespace: item.domain,
     metadata: { kind: 'entity', seeded: true },
-  }]);
+  }], { permit }));
   expect(stored?.node).toBeDefined();
   return stored.node;
 }
@@ -244,7 +244,7 @@ describe('P1a-3c-1 batch canonical resolver（gate=1）', () => {
     const domain = unique('batch-lifecycle');
     const archivedCreated = await write([entityItem({ domain, name: 'Batch Archived' })]);
     const archivedId = archivedCreated.results[0].id;
-    await service.archive([archivedId], true);
+    await withLegacyPermit(service, (permit) => service.archive([archivedId], true, { permit }));
 
     const exact = await write([entityItem({ domain, name: 'Batch Archived' })]);
     expect(exact.results[0]).toMatchObject({ status: 'duplicate', id: archivedId });
@@ -264,7 +264,7 @@ describe('P1a-3c-1 batch canonical resolver（gate=1）', () => {
       metadata: { ...internalNode.metadata, internal: true },
     });
     const deleted = await seedEntity(entityItem({ domain, name: 'Batch Deleted' }));
-    await service.delete([deleted.id]);
+    await withLegacyPermit(service, (permit) => service.delete([deleted.id], { permit }));
 
     const ineligible = await write([
       entityItem({ domain, name: 'Batch Internal', description: 'new hash' }),
@@ -440,7 +440,7 @@ describe('P1a-3c-1 batch canonical resolver（gate=1）', () => {
     const archivedItem = entityItem({ domain, name: 'Snapshot Archived Survivor' });
     const archivedSeeded = await write([archivedItem]);
     const archivedId = archivedSeeded.results[0].id;
-    await service.archive([archivedId], true);
+    await withLegacyPermit(service, (permit) => service.archive([archivedId], true, { permit }));
 
     const batch = [
       exactItem,

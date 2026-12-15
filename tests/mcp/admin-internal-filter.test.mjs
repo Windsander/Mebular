@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { Mebular, MemoryService } from '@mebular/core';
 import { buildMemories, buildNamespaces } from '../../packages/mcp/src/admin.mjs';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const memoryUrl = (query = '') => new URL(`http://localhost/admin/api/memories${query}`);
 const idsOf = (rows) => rows.map((row) => row.id).sort();
@@ -37,15 +37,15 @@ describe('Console 管理读面统一走 MemoryService', () => {
     await app.initialize();
     service = new MemoryService(app);
 
-    const written = await service.write([
+    const written = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: '保留记录' },
       { type: 'fact', content: '笔记记录', metadata: { namespace: 'notes' } },
       { type: 'fact', content: '归档记录', metadata: { namespace: 'notes' } },
       { type: 'fact', content: '墓碑记录', metadata: { namespace: 'notes' } },
-    ]);
+    ], { permit }));
     [keep, note, archived, deleted] = written;
-    await service.archive([archived.id], true);
-    await service.delete([deleted.id]);
+    await withLegacyPermit(service, (permit) => service.archive([archived.id], true, { permit }));
+    await withLegacyPermit(service, (permit) => service.delete([deleted.id], { permit }));
 
     internal = await app.graph.createNode('compact', { summary: '内部摘要' }, undefined, {
       namespace: 'notes',

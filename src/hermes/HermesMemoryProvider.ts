@@ -88,9 +88,12 @@ export class HermesMemoryProvider {
   /** 把抽取结果落图（extractMemory 的配套写入路径） */
   private async withServiceWrite<T>(fn: (permit: unknown) => Promise<T>): Promise<T> {
     const serviceLike = this.service as unknown as {
+      getStorageCoordinator?: () => { withWriteLock?: <R>(cb: (session: { permit: unknown }) => Promise<R>) => Promise<R> };
       mebular?: { storage?: { getCoordinator?: () => { withWriteLock?: <R>(cb: (session: { permit: unknown }) => Promise<R>) => Promise<R> } } };
     };
-    const coordinator = serviceLike.mebular?.storage?.getCoordinator?.();
+    const coordinator = typeof serviceLike.getStorageCoordinator === 'function'
+      ? serviceLike.getStorageCoordinator()
+      : serviceLike.mebular?.storage?.getCoordinator?.();
     if (coordinator && typeof coordinator.withWriteLock === 'function') {
       return coordinator.withWriteLock((session) => fn(session.permit));
     }
@@ -98,13 +101,13 @@ export class HermesMemoryProvider {
   }
 
   async storeExtraction(result: ExtractionResult): Promise<StoredMemory[]> {
-    return this.withServiceWrite((permit) => this.service.storeExtraction(result, permit ? { permit: permit as never } : {}));
+    return this.withServiceWrite((permit) => this.service.storeExtraction(result, { permit: permit as never }));
   }
 
   // ---------- 写入 ----------
 
   async storeMemory(input: MemoryInput): Promise<StoredMemory> {
-    const [stored] = await this.withServiceWrite((permit) => this.service.write([input], permit ? { permit: permit as never } : {}));
+    const [stored] = await this.withServiceWrite((permit) => this.service.write([input], { permit: permit as never }));
     if (!stored) {
       throw new MebularError('记忆写入未返回结果', ErrorCodes.VALIDATION_INVALID_NODE);
     }

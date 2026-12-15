@@ -11,7 +11,7 @@ import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import { EdgeTypes } from '../../src/memory/types.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 describe('GraphStore.traverse', () => {
   let graph: GraphStore;
@@ -116,9 +116,9 @@ describe('MemoryStore 检索', () => {
   });
 
   it('关键词大小写不敏感子串匹配（名称/正文/标签）', async () => {
-    await memory.addEntity({ entityType: 'tool', name: 'Kimi', description: 'AI 助手' });
-    await memory.addFact({ subject: 'user', predicate: 'likes', object: 'Coffee' });
-    await memory.addEntity({ entityType: 'concept', name: 'rust', tags: ['Language'] });
+    await withLegacyPermit(memory, (permit) => memory.addEntity({ entityType: 'tool', name: 'Kimi', description: 'AI 助手' }, { permit }));
+    await withLegacyPermit(memory, (permit) => memory.addFact({ subject: 'user', predicate: 'likes', object: 'Coffee' }, { permit }));
+    await withLegacyPermit(memory, (permit) => memory.addEntity({ entityType: 'concept', name: 'rust', tags: ['Language'] }, { permit }));
 
     expect((await memory.search('kimi')).length).toBe(1);
     expect((await memory.search('COFFEE')).length).toBe(1);
@@ -127,8 +127,8 @@ describe('MemoryStore 检索', () => {
   });
 
   it('检索支持类型与时间窗过滤', async () => {
-    await memory.addEntity({ entityType: 'tool', name: 'alpha' });
-    await memory.addSkill({ name: 'alpha 技能', description: 'd', category: 'ops' });
+    await withLegacyPermit(memory, (permit) => memory.addEntity({ entityType: 'tool', name: 'alpha' }, { permit }));
+    await withLegacyPermit(memory, (permit) => memory.addSkill({ name: 'alpha 技能', description: 'd', category: 'ops' }, { permit }));
 
     expect((await memory.search('alpha', { types: ['skill'] })).length).toBe(1);
     expect((await memory.search('alpha', { types: ['entity'] })).length).toBe(1);
@@ -152,7 +152,7 @@ describe('MemoryStore 检索', () => {
       },
     };
     const withVector = new MemoryStore(graph, fakeIndex);
-    const entity = await withVector.addEntity({ entityType: 'concept', name: 'mebular' });
+    const entity = await withLegacyPermit(withVector, (permit) => withVector.addEntity({ entityType: 'concept', name: 'mebular' }, { permit }));
 
     expect(withVector.hasVectorIndex()).toBe(true);
     expect(indexed).toContain(entity.id);

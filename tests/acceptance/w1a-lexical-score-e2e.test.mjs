@@ -14,7 +14,7 @@ import { defaultSidecarConfig } from '../../packages/memory-runtime/src/sidecar/
 import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/domains.js';
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { RecallService } from '../../packages/memory-runtime/src/sidecar/recall.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const savedCloudRoot = process.env.MEBULAR_CLOUD_ROOT;
 const savedCapabilityToken = process.env.MEBULAR_CAPABILITY_TOKEN;
@@ -45,7 +45,7 @@ beforeAll(async () => {
   await app.initialize();
   service = new MemoryService(app);
 
-  [seedFact] = await service.writeRecords([{
+  [seedFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
     kind: 'fact',
     namespace: 'user',
     content: {
@@ -54,7 +54,7 @@ beforeAll(async () => {
       object: 'short lexical stub',
       confidence: 0.9,
     },
-  }]);
+  }], { permit }));
 
   server = await startHttpServer({
     home,

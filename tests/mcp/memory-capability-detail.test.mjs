@@ -16,7 +16,7 @@ import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/
 import { IngestService } from '../../packages/memory-runtime/src/sidecar/ingest.js';
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { OutboxReplayer } from '../../packages/memory-runtime/src/sidecar/outbox-replayer.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(30000);
 
@@ -90,11 +90,11 @@ async function withPermit(fn) {
 }
 
 async function createRecord(domain, marker) {
-  const [stored] = await service.write([{
+  const [stored] = await withLegacyPermit(service, (permit) => service.write([{
     type: 'observation',
     content: marker,
     metadata: { namespace: domain },
-  }]);
+  }], { permit }));
   return stored.id;
 }
 
@@ -546,11 +546,11 @@ describe('版本与详情写入', () => {
     const domain = 'agent:opencode';
     const marker = unique('detail-batch-limit');
     // AB：201 条 seed 走一次 MemoryService.writeRecords（402 ops <= 500），避免 201 次独立写锁/fsync。
-    const seeded = await service.writeRecords(Array.from({ length: 201 }, (_, index) => ({
+    const seeded = await withLegacyPermit(service, (permit) => service.writeRecords(Array.from({ length: 201 }, (_, index) => ({
       kind: 'episode',
       content: { content: index < 200 ? `${marker}-${index}` : `${marker}-extra` },
       namespace: domain,
-    })));
+    })), { permit }));
     const recordIds = seeded.slice(0, 200).map((entry) => entry.node.id);
     const extra = seeded[200].node;
     const initial = await writeDetail([detailItem(domain, recordIds, marker, {

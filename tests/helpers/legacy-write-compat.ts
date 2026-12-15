@@ -7,7 +7,6 @@
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { EventLog } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
-import { MemoryService } from '../../src/memory/MemoryService.js';
 import { SqliteStorage } from '../../src/storage/SqliteStorage.js';
 import { JsonFileStorage } from '../../src/storage/JsonFileStorage.js';
 import { applyRemoteEvent as originalApplyRemoteEvent } from '../../src/sync/apply.js';
@@ -73,7 +72,6 @@ wrapMethod(MemoryStorage.prototype, 'commitInternalObject', 1);
 wrapMethod(MemoryStorage.prototype, 'compact', 0);
 wrapMethod(JsonFileStorage.prototype, 'compact', 0);
 wrapMethod(SqliteStorage.prototype, 'compact', 0);
-wrapMethod(MemoryService.prototype, 'withPermit', 0);
 
 // 旧 SQLite 单测把 open() 当作自动建表；AB 后普通 open 只读 inspect，
 // schema bootstrap 必须显式 withBootWriteLock + migrateSchema。测试兼容层在 importer 内补做。
@@ -99,4 +97,20 @@ export async function legacyApplyRemoteEvent(storage: any, event: any, permit?: 
   const coordinator = typeof storage?.getCoordinator === 'function' ? storage.getCoordinator() : storage?.coordinator;
   if (!coordinator || typeof coordinator.withWriteLock !== 'function') return originalApplyRemoteEvent(storage, event, permit);
   return coordinator.withWriteLock((session: any) => originalApplyRemoteEvent(storage, event, session.permit));
+}
+
+/** 旧测试显式包装：在测试进程中为单次 MemoryService/MemoryStore 写调用获取 LCK-4 permit（不在生产路径/负向 AB 测试使用）。 */
+export async function withLegacyPermit<T>(
+  target: any,
+  fn: (permit: any) => Promise<T>,
+): Promise<T> {
+  const coordinator = typeof target?.getCoordinator === 'function'
+    ? target.getCoordinator()
+    : (target?.coordinator
+      ?? target?.mebular?.storage?.getCoordinator?.()
+      ?? target?.getGraph?.().getCoordinator?.());
+  if (!coordinator || typeof coordinator.withWriteLock !== 'function') {
+    throw new Error('legacy-write-compat: StorageWriteCoordinator 不可用');
+  }
+  return coordinator.withWriteLock((session: any) => fn(session.permit));
 }

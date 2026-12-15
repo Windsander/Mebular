@@ -504,11 +504,23 @@ export class MemoryStorage implements StorageAdapter, MaintenanceStorageApi {
   }
 
   private findExistingOpRecord(scopeHash: string): { data: InternalObjectOpData; event: Event } | null {
+    const opPurgeFilters = this.state.meta.get('opPurgeFilters');
+    const filters = opPurgeFilters && typeof opPurgeFilters === 'object' && !Array.isArray(opPurgeFilters)
+      ? opPurgeFilters as Record<string, { purgedNamespaces?: string[] }>
+      : {};
     for (const event of this.state.events) {
       if (event.type !== 'internal_object_op') continue;
       const data = event.data as Record<string, unknown> | undefined;
       if (!data || data.scopeHash !== scopeHash) continue;
       const validated = validateInternalObjectOpData(data, { existing: true });
+      if (validated.op === 'delete') {
+        const purged = filters[validated.opId]?.purgedNamespaces;
+        if (Array.isArray(purged)
+          && validated.targets.some((target) => purged.includes(target.namespace))) {
+          // 部分 namespace purge 后旧 op record 不再作为重试命中源（否则重复返回已 purge IDs）。
+          continue;
+        }
+      }
       return { data: validated, event };
     }
     return null;

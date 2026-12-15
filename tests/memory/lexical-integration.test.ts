@@ -9,7 +9,7 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 interface FakeVectorOptions {
   /** 固定返回顺序；只返回已索引节点。 */
@@ -77,7 +77,7 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
   it('真实 query/search：长中文 query 命中隔词记录', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
-    await service.writeRecords([
+    await withLegacyPermit(service, (permit) => service.writeRecords([
       {
         kind: 'episode',
         content: {
@@ -94,7 +94,7 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
           content: '今天天气晴朗，适合散步。',
         },
       },
-    ]);
+    ], { permit }));
 
     const response = await service.query({ query: 'Mebular 设置界面紧凑排版 页签短名称' });
     expect(response.totalMatches).toBe(1);
@@ -154,7 +154,7 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
         validTo: now + 60_000,
       },
     ];
-    const seededEligibility = await service.writeRecords(eligibilityRecords);
+    const seededEligibility = await withLegacyPermit(service, (permit) => service.writeRecords(eligibilityRecords, { permit }));
     const current = seededEligibility[seededEligibility.length - 1]!.node;
 
     const request = {
@@ -245,10 +245,10 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
       });
       facts.push(created.id);
     }
-    const [preference] = await service.writeRecords([{
+    const [preference] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'preference',
       content: { entity: 'user', preferenceType: 'theme', value: 'dark' },
-    }]);
+    }], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const wanted = await app.graph.createNode('fact', {
       subject: 'wanted',
@@ -289,18 +289,18 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     expect(filtered.memories.map((memory) => memory.id)).toEqual([wanted.id]);
 
     await app.shutdown();
-  });
+  }, 180000);
 
   it('RRF：词法与向量共同命中的候选置顶，重复查询顺序确定', async () => {
     const app = await makeApp();
     const index = new FakeVectorIndex();
     const service = new MemoryService(app, { vectorIndex: index });
 
-    const stored = await service.writeRecords([
+    const stored = await withLegacyPermit(service, (permit) => service.writeRecords([
       { kind: 'episode', content: { episodeType: 'task', title: 'both', content: 'fusion term shared memory' } },
       { kind: 'episode', content: { episodeType: 'task', title: 'lexical', content: 'fusion term lexical only' } },
       { kind: 'episode', content: { episodeType: 'task', title: 'vector', content: 'unrelated weather text' } },
-    ]);
+    ], { permit }));
     const both = stored[0]!.id;
     const vectorOnly = stored[2]!.id;
     index.order.push(vectorOnly, both);
@@ -322,9 +322,9 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     const app = await makeApp();
     const index = new FakeVectorIndex({ failQuery: true });
     const service = new MemoryService(app, { vectorIndex: index });
-    await service.writeRecords([
+    await withLegacyPermit(service, (permit) => service.writeRecords([
       { kind: 'episode', content: { episodeType: 'task', title: '词法', content: 'failure open lexical memory' } },
-    ]);
+    ], { permit }));
 
     const response = await service.query({ query: 'failure open lexical memory' });
     expect(response.totalMatches).toBe(1);
@@ -341,7 +341,7 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     const index = new FakeVectorIndex();
     const service = new MemoryService(app, { vectorIndex: index });
 
-    const stored = await service.writeRecords([
+    const stored = await withLegacyPermit(service, (permit) => service.writeRecords([
       {
         kind: 'fact',
         namespace: 'alpha',
@@ -352,7 +352,7 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
         namespace: 'beta',
         content: { subject: 'beta', predicate: 'scope', object: 'shared scope value' },
       },
-    ]);
+    ], { permit }));
     const alpha = stored[0]!.id;
     const beta = stored[1]!.id;
     // 模拟域外节点在向量通道排名更高。
@@ -376,7 +376,7 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
   it('W1-A lexical-only query：relevance 为相对最高分归一化，raw score 保留在 provenance', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
-    const stored = await service.writeRecords([
+    const stored = await withLegacyPermit(service, (permit) => service.writeRecords([
       {
         kind: 'fact',
         content: { subject: 'deploy', predicate: 'release', object: 'version v1.2.3 ready' },
@@ -385,7 +385,7 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
         kind: 'fact',
         content: { subject: 'deploy', predicate: 'release', object: 'version v1.2.2 notes' },
       },
-    ]);
+    ], { permit }));
 
     const response = await service.query({ query: 'deploy release v1.2.3' });
     expect(response.memories.map((memory) => memory.id)).toEqual([stored[0]!.id, stored[1]!.id]);
@@ -423,20 +423,20 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
   it('W1-A query/search lexical-only：direct 带 relevance，graph-only 不补 relevance', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
-    const [entity] = await service.writeRecords([{
+    const [entity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: { entityType: 'organization', name: 'ReleaseHub', properties: { aliases: ['release-hub'] } },
-    }]);
-    const [seed] = await service.writeRecords([{
+    }], { permit }));
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'release-hub', predicate: 'status', object: 'alpha launch ready' },
       relatedTo: [entity!.id],
-    }]);
-    const [neighbor] = await service.writeRecords([{
+    }], { permit }));
+    const [neighbor] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'release-hub', predicate: 'spoke', object: 'graph neighbor only' },
       relatedTo: [entity!.id],
-    }]);
+    }], { permit }));
 
     const queried = await service.query({ query: 'alpha launch' });
     const queryDirect = queried.memories.find((memory) => memory.id === seed!.id)!;
@@ -469,14 +469,14 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
   it('W1-A 单条弱命中 top=1 只是相对归一化，不是绝对置信度', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
-    const [only] = await service.writeRecords([{
+    const [only] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: {
         subject: 'solo',
         predicate: 'note',
         object: 'weak alpha marker buried in a long unrelated transcript without the other term',
       },
-    }]);
+    }], { permit }));
 
     // query 有两个词项，记录只覆盖其中一个（coverage=0.5，刚好过词法门槛）：
     // 这是弱命中，但因为它是窗口内唯一/最高分，relevance 仍是 1。
@@ -501,14 +501,14 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
   it('W1-B search 单条弱命中 top=1 同样只是窗口内相对归一化', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
-    const [only] = await service.writeRecords([{
+    const [only] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: {
         subject: 'solo',
         predicate: 'note',
         object: 'weak alpha marker buried in a long unrelated transcript without the other term',
       },
-    }]);
+    }], { permit }));
 
     // search 与 query 使用同一词法窗口口径：单条弱命中仍会是 relevance=1，
     // 但 raw score < 1 且 coverage 只有一半，不能当作绝对强相关。

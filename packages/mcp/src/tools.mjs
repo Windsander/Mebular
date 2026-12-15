@@ -89,7 +89,9 @@ const memoryInputSchema = z.object({
 const namespaceFilter = z.union([z.string(), z.array(z.string())]).optional();
 
 async function serviceWrite(service, fn) {
-  const coordinator = service?.mebular?.storage?.getCoordinator?.();
+  const coordinator = typeof service?.getStorageCoordinator === 'function'
+    ? service.getStorageCoordinator()
+    : service?.mebular?.storage?.getCoordinator?.();
   if (coordinator && typeof coordinator.withWriteLock === 'function') {
     return coordinator.withWriteLock((session) => fn(session.permit), { mode: 'default' });
   }

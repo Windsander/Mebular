@@ -17,7 +17,7 @@ import {
   normalizeNamespace,
 } from '../../src/core/namespace.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 describe('记忆分区隔离', () => {
   let dir: string;
@@ -46,11 +46,11 @@ describe('记忆分区隔离', () => {
 
   it('query / search：指定 namespace 时不返回其他分区（含负例）', async () => {
     const { app, service } = await makeService();
-    const [alpha1, alpha2, beta1] = await service.write([
+    const [alpha1, alpha2, beta1] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: '共享关键词 alpha-1', metadata: { namespace: 'alpha' } },
       { type: 'fact', content: '共享关键词 alpha-2', metadata: { namespace: 'alpha' } },
       { type: 'fact', content: '共享关键词 beta-1', metadata: { namespace: 'beta' } },
-    ]);
+    ], { permit }));
 
     const alpha = await service.query({ query: '共享关键词', filters: { namespace: 'alpha' } });
     expect(alpha.memories.map((m) => m.id).sort()).toEqual([alpha1!.id, alpha2!.id].sort());
@@ -79,11 +79,11 @@ describe('记忆分区隔离', () => {
 
   it('graph：指定 namespace 时不跨分区遍历', async () => {
     const { app, service } = await makeService();
-    const [a1, a2, b1] = await service.write([
+    const [a1, a2, b1] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: 'A 起点', metadata: { namespace: 'alpha' } },
       { type: 'fact', content: 'A 邻居', metadata: { namespace: 'alpha' } },
       { type: 'fact', content: 'B 邻居', metadata: { namespace: 'beta' } },
-    ]);
+    ], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(a1!.id, a2!.id, 'related_to'); // 源在 alpha → 边在 alpha
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)

@@ -13,7 +13,7 @@ import {
   importCmfToMemory,
   parseCmfDocument,
 } from '../../src/exchange/cmf.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 function newMemory(author = 'test'): MemoryStore {
   return new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author }));
@@ -22,8 +22,8 @@ function newMemory(author = 'test'): MemoryStore {
 describe('CMF namespace 往返', () => {
   it('导出带 namespace；导入还原到相同分区', async () => {
     const source = newMemory();
-    await source.addEntity({ entityType: 'other', name: 'A', namespace: 'alpha' });
-    await source.addFact({ subject: 's', predicate: 'p', object: 'o', namespace: 'beta' });
+    await withLegacyPermit(source, (permit) => source.addEntity({ entityType: 'other', name: 'A', namespace: 'alpha' }, { permit }));
+    await withLegacyPermit(source, (permit) => source.addFact({ subject: 's', predicate: 'p', object: 'o', namespace: 'beta' }, { permit }));
 
     const doc = await exportGraphToCmf(source.getGraph());
     const alphaNode = doc.nodes.find((n) => (n.content as { name?: string } | undefined)?.name === 'A');

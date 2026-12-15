@@ -1869,24 +1869,25 @@ export class SyncManager extends EventEmitter {
       : undefined;
     let applied = 0;
     const peerId = peerDeviceId ?? 'unknown';
-    void peerId;
     const { canonicalJson, sha256Hex } = await import('../../storage/canonical.js');
     const sortedNodes = [...snapshot.nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const sortedEdges = [...snapshot.edges].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const snapshotDigest = sha256Hex(canonicalJson({
       v: 1,
       kind: 'applySnapshot',
+      peer: peerId,
       nodes: sortedNodes,
       edges: sortedEdges,
       namespaceClocks: snapshot.namespaceClocks ?? {},
     }));
     const operationId = `snap_${snapshotDigest}`;
     const candidates: Array<{ kind: 'node'; value: Node } | { kind: 'edge'; value: Edge }> = [];
-    for (const node of snapshot.nodes) {
+    // candidates 与 digest 使用同一确定性顺序（sortedNodes/sortedEdges），避免乱序输入产生不同 payloadHash。
+    for (const node of sortedNodes) {
       if (isEntityAuthoredByRevoked(node, revoked)) continue;
       candidates.push({ kind: 'node', value: node });
     }
-    for (const edge of snapshot.edges) {
+    for (const edge of sortedEdges) {
       if (isEntityAuthoredByRevoked(edge, revoked)) continue;
       candidates.push({ kind: 'edge', value: edge });
     }

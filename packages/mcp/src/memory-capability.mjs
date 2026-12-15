@@ -2270,6 +2270,12 @@ export function createMemoryCapabilityHandler({
       try { purgeUnsubscribe(); } catch { /* ignore */ }
       purgeUnsubscribe = null;
     }
+    if (indexListenerUnsubscribe) {
+      try { indexListenerUnsubscribe(); } catch { /* ignore */ }
+      indexListenerUnsubscribe = null;
+      indexListenerCoordinator = null;
+    }
+    pendingIndexBatches = [];
     stopIdempotencyMaintenance();
     checkpointMaintenanceStatus.running = false;
     await idempotencyMaintenanceRun?.catch(() => undefined);
@@ -2322,13 +2328,12 @@ export function createMemoryCapabilityHandler({
           let removed = 0;
           const coordinator = appValue.storage?.getCoordinator?.() ?? null;
           for (const node of expired) {
-            if (coordinator) {
-              await coordinator.withWriteLock(async (session) => {
-                await appValue.graph.deleteNode(node.id, session.permit);
-              });
-            } else {
-              await appValue.graph.deleteNode(node.id);
+            if (!coordinator) {
+              throw new CapabilityError(503, 'capability_unavailable', '存储写协调器不可用', undefined, true);
             }
+            await coordinator.withWriteLock(async (session) => {
+              await appValue.graph.deleteNode(node.id, session.permit);
+            });
             removed += 1;
           }
           const result = {
@@ -2373,6 +2378,10 @@ export function createMemoryCapabilityHandler({
     const opIndex = new OpIndex();
     const supIndex = new SupersessionIndex();
     let purgeUnsubscribe = null;
+    let indexListenerUnsubscribe = null;
+    let indexListenerCoordinator = null;
+    let pendingIndexBatches = [];
+    const syncInFlight = new Map();
     const l1State = {
       bytes: 0,
       storeMode: 'l1-only',
@@ -2489,9 +2498,7 @@ export function createMemoryCapabilityHandler({
             l1State.bytes = Math.max(0, l1State.bytes - (entry?.bytes ?? 0));
           }
         }
-        markerIndex.entries.clear();
-        markerIndex.entriesByScope.clear();
-        markerIndex.builtStorageEpoch = -1;
+        markerIndex.clear();
         opIndex.byScopeHash.clear();
         opIndex.builtStorageEpoch = -1;
         supIndex.byOldScopeHash.clear();
@@ -2550,7 +2557,6 @@ export function createMemoryCapabilityHandler({
       let nodeId = null;
       let revision = null;
       let namespace = null;
-      const firstItem = Array.isArray(payload?.items) && isObject(payload.items[0]) ? payload.items[0] : null;
       if (route === 'write' || route === 'detail:write') {
         const results = Array.isArray(data.results) ? data.results : [];
         const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string' && entry.id.length > 0);
@@ -2559,20 +2565,17 @@ export function createMemoryCapabilityHandler({
         resultKind = route === 'write'
           ? (first?.status === 'duplicate' || data.duplicates === payload?.items?.length ? 'duplicate' : 'created')
           : (first?.status === 'duplicate' ? 'duplicate' : 'detail');
-        namespace = firstItem?.domain ?? payload?.domain ?? null;
       } else if (route === 'update') {
         const results = Array.isArray(data.results) ? data.results : [];
         const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string');
         nodeId = first?.id ?? null;
         resultRef = nodeId;
         resultKind = 'updated';
-        namespace = firstItem?.domain ?? null;
       } else if (route === 'delete') {
         const deleted = Array.isArray(data.deleted) ? data.deleted : [];
         nodeId = deleted[0] ?? null;
         resultRef = nodeId ?? (typeof data.opId === 'string' ? data.opId : null);
         resultKind = 'deleted';
-        namespace = payload?.domain ?? null;
       } else if (route === 'archive') {
         const archived = Array.isArray(data.archived) ? data.archived : [];
         nodeId = archived[0] ?? null;
@@ -2591,6 +2594,10 @@ export function createMemoryCapabilityHandler({
         namespace = typeof object?.domain === 'string' ? object.domain : null;
       } else if (route === 'sync') {
         resultKind = 'sync';
+        const peerId = typeof data.peerId === 'string' ? data.peerId : (typeof payload?.peerId === 'string' ? payload.peerId : '');
+        const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+        resultRef = `sync:${num(data.applied)}:${num(data.pushed)}:${num(data.duplicates)}:${num(data.conflicts)}:${num(data.tookMs)}`.slice(0, 256);
+        void peerId;
       }
       const warnings = sanitizeReceiptWarnings(result?.warnings);
       return {
@@ -2604,38 +2611,112 @@ export function createMemoryCapabilityHandler({
       };
     }
 
+    function markerList(meta) {
+      return Array.isArray(meta?.markers)
+        ? meta.markers.filter((entry) => isObject(entry) && typeof entry.nodeId === 'string' && entry.nodeId.length > 0)
+        : [];
+    }
+
+    function markerBody(entry) {
+      return isObject(entry?.marker) ? entry.marker : {};
+    }
+
+    function markerIdList(entry, field) {
+      const value = markerBody(entry)[field];
+      return Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id.length > 0) : [];
+    }
+
+    function mapWriteItemsToMarkers(items, markers, route = null) {
+      const used = new Set();
+      const mapped = new Array(items.length).fill(null);
+      let complete = markers.length > 0 && markers.length === items.length;
+      for (let index = 0; index < items.length; index += 1) {
+        const item = isObject(items[index]) ? items[index] : {};
+        const matches = (predicate) => markers.filter((entry) => !used.has(entry.nodeId) && predicate(entry));
+        let candidates = [];
+        if (typeof item.clientItemId === 'string') {
+          candidates = matches((entry) => markerBody(entry).clientItemId === item.clientItemId);
+        }
+        const itemContentHash = typeof item.contentHash === 'string'
+          ? item.contentHash
+          : (route === 'detail:write' && typeof item.text === 'string' ? detailContentHash(item.text) : null);
+        if (candidates.length !== 1 && itemContentHash !== null) {
+          candidates = matches((entry) => markerBody(entry).contentHash === itemContentHash);
+        }
+        if (candidates.length !== 1) {
+          complete = false;
+          continue;
+        }
+        used.add(candidates[0].nodeId);
+        mapped[index] = candidates[0];
+      }
+      if (used.size !== markers.length) complete = false;
+      return { mapped, complete };
+    }
+
+    function markerReplayComplete(route, payload, meta) {
+      const markers = markerList(meta);
+      if (markers.length === 0) return false;
+      if (route === 'write' || route === 'detail:write') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        return mapWriteItemsToMarkers(items, markers, route).complete;
+      }
+      if (route === 'update') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        if (items.length === 0 || markers.length !== items.length) return false;
+        const markerIds = new Set(markers.map((entry) => entry.nodeId));
+        if (markerIds.size !== markers.length) return false;
+        return items.every((item) => isObject(item) && typeof item.id === 'string' && markerIds.has(item.id));
+      }
+      if (route === 'detail:delete') {
+        const ids = Array.isArray(payload?.ids)
+          ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
+          : [];
+        const success = new Set(markers.map((entry) => entry.nodeId));
+        return ids.length > 0 && ids.every((idValue) => success.has(idValue));
+      }
+      if (route === 'archive' || route === 'retire') {
+        const ids = Array.isArray(payload?.ids)
+          ? [...new Set(payload.ids.filter((id) => typeof id === 'string'))]
+          : [];
+        if (ids.length === 0) return false;
+        const success = new Set(markers.map((entry) => entry.nodeId));
+        const covered = new Set(success);
+        const first = markerBody(markers[0]);
+        for (const field of ['notFoundIds', 'forbiddenIds', 'internalIds', 'skippedIds']) {
+          const list = Array.isArray(first[field]) ? first[field] : [];
+          for (const id of list) if (typeof id === 'string') covered.add(id);
+        }
+        if (route === 'retire') {
+          const requested = Array.isArray(first.requestedIds) ? first.requestedIds : [];
+          for (const id of requested) if (typeof id === 'string') covered.add(id);
+        }
+        return ids.every((id) => covered.has(id));
+      }
+      return markers.length > 0;
+    }
+
     function buildMinimalReplay(route, payload, meta) {
       const id = meta.nodeId ?? meta.resultRef ?? null;
+      const markers = markerList(meta);
       const firstItem = Array.isArray(payload?.items) && isObject(payload.items[0]) ? payload.items[0] : null;
       const domain = firstItem?.domain ?? payload?.domain ?? 'default';
       if (route === 'write' || route === 'detail:write') {
         const items = Array.isArray(payload?.items) ? payload.items : [];
-        const markers = Array.isArray(meta.markers) ? meta.markers : [];
-        const used = new Set();
+        const { mapped } = mapWriteItemsToMarkers(items, markers, route);
         const results = items.map((item, index) => {
-          let marker = null;
-          if (typeof item?.clientItemId === 'string') {
-            marker = markers.find((entry) => entry?.marker?.clientItemId === item.clientItemId) ?? null;
-          }
-          if (!marker && typeof item?.contentHash === 'string') {
-            marker = markers.find((entry) => entry?.marker?.contentHash === item.contentHash) ?? null;
-          }
-          if (!marker) {
-            marker = markers.find((entry) => !used.has(entry.nodeId))
-              ?? markers.find((entry) => entry.nodeId === id)
-              ?? null;
-          }
-          if (marker) used.add(marker.nodeId);
-          const resultId = marker?.nodeId ?? (index === 0 ? id : null);
-          const base = {
+          const marker = markers.length > 0 ? mapped[index] : null;
+          const resultId = markers.length > 0
+            ? (marker?.nodeId ?? null)
+            : (index === 0 ? id : null);
+          return {
             ...(typeof item?.clientItemId === 'string' ? { clientItemId: item.clientItemId } : {}),
             status: 'duplicate',
             id: resultId,
             kind: route === 'detail:write' ? item?.detailKind : item?.kind,
-            domain: item?.domain ?? marker?.marker?.domain ?? domain,
+            domain: item?.domain ?? (marker ? markerBody(marker).domain : undefined) ?? domain,
             duplicate: true,
           };
-          return base;
         });
         return {
           results,
@@ -2648,6 +2729,31 @@ export function createMemoryCapabilityHandler({
         };
       }
       if (route === 'update') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        if (markers.length > 0) {
+          const byId = new Map(markers.map((entry) => [entry.nodeId, entry]));
+          const results = items.map((item) => {
+            const entry = byId.get(item?.id);
+            const body = markerBody(entry);
+            return {
+              id: typeof item?.id === 'string' ? item.id : null,
+              status: 'updated',
+              domain: typeof body.domain === 'string' ? body.domain : domain,
+              ownerType: typeof body.ownerType === 'string' ? body.ownerType : 'other',
+              ownerId: typeof body.ownerId === 'string' ? body.ownerId : domain,
+              updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : null,
+              validTo: body.validTo ?? null,
+            };
+          });
+          const updated = results.filter((entry) => entry.status === 'updated').length;
+          return {
+            results,
+            updated,
+            failed: results.length - updated,
+            partial: results.length - updated > 0,
+            replayed: true,
+          };
+        }
         return {
           results: [{ id, status: 'duplicate', duplicate: true, domain }],
           updated: 0, failed: 0, partial: false, replayed: true,
@@ -2671,15 +2777,79 @@ export function createMemoryCapabilityHandler({
         };
       }
       if (route === 'archive') {
+        if (markers.length > 0) {
+          const body = markerBody(markers[0]);
+          const archived = markers.filter((entry) => markerBody(entry).kind !== 'unarchive').map((entry) => entry.nodeId);
+          const unarchived = markers.filter((entry) => markerBody(entry).kind === 'unarchive').map((entry) => entry.nodeId);
+          const notFound = markerIdList(markers[0], 'notFoundIds');
+          const forbidden = markerIdList(markers[0], 'forbiddenIds');
+          const internal = markerIdList(markers[0], 'internalIds');
+          const skipped = markerIdList(markers[0], 'skippedIds');
+          const payloadIds = Array.isArray(payload?.ids) ? [...new Set(payload.ids.filter((x) => typeof x === 'string'))] : [];
+          const known = new Set([...archived, ...unarchived, ...notFound, ...forbidden, ...internal, ...skipped]);
+          for (const idValue of payloadIds) {
+            if (!known.has(idValue)) skipped.push(idValue);
+          }
+          void body;
+          return {
+            archived, unarchived, notFound, skipped, forbidden, internal,
+            partial: notFound.length > 0 || forbidden.length > 0 || internal.length > 0,
+            replayed: true,
+          };
+        }
         return {
           archived: id ? [id] : [], unarchived: [], notFound: [], skipped: [], forbidden: [], internal: [],
           partial: false, replayed: true,
         };
       }
       if (route === 'retire') {
+        if (markers.length > 0) {
+          const retired = markers.map((entry) => entry.nodeId);
+          const notFound = markerIdList(markers[0], 'notFoundIds');
+          const forbidden = markerIdList(markers[0], 'forbiddenIds');
+          const internal = markerIdList(markers[0], 'internalIds');
+          const payloadIds = Array.isArray(payload?.ids)
+            ? [...new Set(payload.ids.filter((x) => typeof x === 'string'))]
+            : (Array.isArray(markerBody(markers[0]).requestedIds)
+              ? [...new Set(markerBody(markers[0]).requestedIds.filter((x) => typeof x === 'string'))]
+              : []);
+          const retiredSet = new Set(retired);
+          const known = new Set([...retired, ...notFound, ...forbidden, ...internal]);
+          const skipped = payloadIds.filter((idValue) => !known.has(idValue) && !retiredSet.has(idValue));
+          const partial = retired.length !== payloadIds.length;
+          return {
+            retired, skipped, notFound, forbidden, internal,
+            partial,
+            replayed: true,
+          };
+        }
         return {
           retired: id ? [id] : [], skipped: [], notFound: [], forbidden: [], internal: [],
           partial: false, replayed: true,
+        };
+      }
+      if (route === 'detail:delete') {
+        if (markers.length > 0) {
+          const deleted = markers.map((entry) => entry.nodeId);
+          const deletedSet = new Set(deleted);
+          const requested = Array.isArray(payload?.ids)
+            ? [...new Set(payload.ids.filter((value) => typeof value === 'string'))]
+            : markerIdList(markers[0], 'requestedIds');
+          const notFound = requested.filter((idValue) => !deletedSet.has(idValue));
+          return {
+            deleted,
+            notFound,
+            forbidden: [],
+            partial: notFound.length > 0,
+            replayed: true,
+          };
+        }
+        return {
+          deleted: id ? [id] : [],
+          notFound: [],
+          forbidden: [],
+          partial: false,
+          replayed: true,
         };
       }
       if (route === 'internal-object') {
@@ -2690,9 +2860,28 @@ export function createMemoryCapabilityHandler({
         };
       }
       if (route === 'sync') {
-        return { data: { replayed: true }, warnings: [], degraded: false };
+        return { ...syncReplayDefaults(payload, meta.resultRef ?? null), replayed: true };
       }
       return { replayed: true, id };
+    }
+
+    function syncReplayDefaults(payload, resultRef = null) {
+      const base = {
+        synced: true,
+        peerId: typeof payload?.peerId === 'string' ? payload.peerId : null,
+        applied: 0,
+        pushed: 0,
+        duplicates: 0,
+        conflicts: 0,
+        tookMs: 0,
+      };
+      if (typeof resultRef === 'string' && resultRef.startsWith('sync:')) {
+        const parts = resultRef.slice('sync:'.length).split(':');
+        if (parts.length === 5 && parts.every((part) => /^[0-9]+$/.test(part))) {
+          [base.applied, base.pushed, base.duplicates, base.conflicts, base.tookMs] = parts.map((part) => Number(part));
+        }
+      }
+      return base;
     }
 
     function buildReplayFromReceipt(route, payload, receipt, extraMeta = null) {
@@ -3056,10 +3245,92 @@ export function createMemoryCapabilityHandler({
       return opEntry.data;
     }
 
+    function ensureIndexListener(appValue) {
+      const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
+      if (!coordinator || typeof coordinator.onCommittedLocalEvents !== 'function') return;
+      if (indexListenerCoordinator === coordinator && indexListenerUnsubscribe) return;
+      if (indexListenerUnsubscribe) {
+        try { indexListenerUnsubscribe(); } catch { /* ignore */ }
+        indexListenerUnsubscribe = null;
+      }
+      indexListenerCoordinator = coordinator;
+      pendingIndexBatches = [];
+      indexListenerUnsubscribe = coordinator.onCommittedLocalEvents((events) => {
+        if (Array.isArray(events) && events.length > 0) pendingIndexBatches.push([...events]);
+      });
+    }
+
+    async function ensureIndexesCurrent(storage) {
+      try {
+        const targetEpoch = await storage.getCommittedWriteEpoch();
+        await opIndex.refreshIfStale(storage, targetEpoch);
+        await supIndex.refreshIfStale(storage, targetEpoch);
+        await markerIndex.refreshIfStale(storage, targetEpoch);
+        const currentEpoch = await storage.getCommittedWriteEpoch();
+        if (opIndex.builtStorageEpoch !== currentEpoch
+          || supIndex.builtStorageEpoch !== currentEpoch
+          || markerIndex.builtStorageEpoch !== currentEpoch) {
+          throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等索引尚未与 durable epoch 一致', undefined, true);
+        }
+        pendingIndexBatches = [];
+        return currentEpoch;
+      } catch (error) {
+        if (error instanceof CapabilityError) throw error;
+        const mapped = mapStorageDomainError(error);
+        if (mapped) throw mapped;
+        throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等索引读取失败', undefined, true);
+      }
+    }
+
+    function applyIndexEvents(events) {
+      for (const event of events) {
+        if (!event || typeof event !== 'object') continue;
+        if (event.type === 'node_created') {
+          const node = event.data?.node;
+          if (isObject(node)) markerIndex.noteNode(node);
+        } else if (event.type === 'node_updated') {
+          const node = event.data?.newVersion;
+          if (isObject(node)) markerIndex.noteNode(node);
+        }
+        if (event.type === 'internal_object_op') {
+          opIndex.noteEvent(event);
+          supIndex.noteEvent(event);
+        }
+      }
+    }
+
+    async function maintainIndexesAfterCommit(storage, baselineEpoch) {
+      if (!storage || baselineEpoch < 0) return;
+      const batches = pendingIndexBatches;
+      pendingIndexBatches = [];
+      if (batches.length === 0) return;
+      try {
+        if (markerIndex.builtStorageEpoch !== baselineEpoch
+          || opIndex.builtStorageEpoch !== baselineEpoch
+          || supIndex.builtStorageEpoch !== baselineEpoch) return;
+        const epochAfter = await storage.getCommittedWriteEpoch();
+        if (epochAfter !== baselineEpoch + batches.length) return;
+        for (const events of batches) applyIndexEvents(events);
+        markerIndex.noteBuiltEpoch(epochAfter);
+        opIndex.noteBuiltEpoch(epochAfter);
+        supIndex.noteBuiltEpoch(epochAfter);
+      } catch {
+        // 增量维护失败时保持旧 builtStorageEpoch，下一次请求按 durable fresh 重建/503。
+      }
+    }
+
+    async function loadReplayMarkers(storage, scopeHash, route, payload) {
+      const epoch = await ensureIndexesCurrent(storage);
+      const markers = markerIndex.lookupAll(scopeHash);
+      if (markers.length === 0) return { markers, complete: false, epoch };
+      return { markers, complete: markerReplayComplete(route, payload, { markers }), epoch };
+    }
+
     async function withIdempotency(route, payload, tokenId, execute) {
       ensurePurgeListener();
       const appValue = app();
       const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
+      ensureIndexListener(appValue);
       if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
         await ensureIdempotencyStore();
       }
@@ -3093,15 +3364,11 @@ export function createMemoryCapabilityHandler({
             storeMode: modeForHeader,
           },
         };
-        // 1) 统一索引（durable epoch 一致性 + frozen consistent read 重建）检查
         const storage = appValue?.storage;
+        let baselineEpoch = -1;
+        // 1) 统一索引（durable epoch 一致性 + frozen consistent read 重建；失败抛 503 保留原错误码）
         if (storage) {
-          try {
-            await opIndex.refreshIfStale(storage);
-            await supIndex.refreshIfStale(storage);
-          } catch {
-            throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等索引读取失败', undefined, true);
-          }
+          baselineEpoch = await ensureIndexesCurrent(storage);
           const superseded = supIndex.lookup(scopeHash, key);
           if (superseded) {
             throw new CapabilityError(409, 'idempotency_superseded', '该幂等键已被 re-intent 新 operation 替代', {
@@ -3156,95 +3423,118 @@ export function createMemoryCapabilityHandler({
             if (receipt.request_hash !== requestHash) {
               throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
             }
-            // L2 receipt 只保存最小幂等元数据；批写/删除重放用 marker/op record 恢复完整响应。
+            // L2 receipt 只保存最小幂等元数据；所有带 marker 的写路由 lookupAll 重建完整响应。
             let receiptExtra = null;
+            let canUseReceipt = true;
             if (storage) {
-              if (route === 'write' || route === 'detail:write') {
-                try {
-                  await markerIndex.refreshIfStale(storage);
-                  const markers = markerIndex.lookupAll(scopeHash);
-                  if (markers.length > 0) receiptExtra = { markers };
-                } catch { /* fallback minimal receipt replay */ }
+              if (route === 'write' || route === 'detail:write' || route === 'update' || route === 'archive' || route === 'retire' || route === 'detail:delete') {
+                const loaded = await loadReplayMarkers(storage, scopeHash, route, payload);
+                baselineEpoch = loaded.epoch;
+                if (route === 'write' || route === 'detail:write' || route === 'detail:delete') {
+                  if (loaded.markers.length > 0 && loaded.complete) receiptExtra = { markers: loaded.markers };
+                  else if (loaded.markers.length > 0) canUseReceipt = false; // 不完整 marker 不当作完整重放，落回 zero-new 执行补齐
+                } else if (!loaded.complete) {
+                  throw new CapabilityError(
+                    503,
+                    'idempotency_authority_unavailable',
+                    '幂等 marker 集不完整，拒绝不完整重放',
+                    { route },
+                    true,
+                  );
+                } else {
+                  receiptExtra = { markers: loaded.markers };
+                }
               } else if (route === 'delete') {
-                try {
-                  const opData = await deleteOpDataForReplay(storage, payload, keyToken, key, opIndex);
-                  if (opData) receiptExtra = { opData };
-                } catch { /* fallback minimal receipt replay */ }
+                const opData = await deleteOpDataForReplay(storage, payload, keyToken, key, opIndex);
+                if (opData) receiptExtra = { opData };
               }
             }
-            const replay = buildReplayFromReceipt(route, payload, receipt, receiptExtra);
-            l1CacheSet(scopeHash, {
-              requestHash,
-              createdAt: receipt.created_at,
-              expiresAt: receipt.expires_at,
-              resultKind: receipt.result_kind,
-              resultRef: receipt.result_ref,
-              nodeId: receipt.node_id,
-              revision: receipt.revision,
-              namespaceHash: receipt.namespace_hash,
-              data: replay.data,
-              warnings: jsonClone(replay.warnings),
-              degraded: replay.degraded === true,
-            });
-            return replay;
+            if (canUseReceipt) {
+              const replay = buildReplayFromReceipt(route, payload, receipt, receiptExtra);
+              l1CacheSet(scopeHash, {
+                requestHash,
+                createdAt: receipt.created_at,
+                expiresAt: receipt.expires_at,
+                resultKind: receipt.result_kind,
+                resultRef: receipt.result_ref,
+                nodeId: receipt.node_id,
+                revision: receipt.revision,
+                namespaceHash: receipt.namespace_hash,
+                data: replay.data,
+                warnings: jsonClone(replay.warnings),
+                degraded: replay.degraded === true,
+              });
+              return replay;
+            }
           }
         }
-        // 4) graph marker（L2 丢失/驱逐后的权威零新恢复）
+        // 4) graph marker（L2 丢失/驱逐后的权威零新恢复；不完整 marker 不返回伪完整结果）
         if (storage) {
-          try {
-            await markerIndex.refreshIfStale(storage);
-          } catch {
-            throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等 marker 索引读取失败', undefined, true);
-          }
-              const markerEntries = markerIndex.lookupAll(scopeHash);
-              const markerEntry = markerEntries[0] ?? null;
-              if (markerEntry) {
-                if (markerEntries.some((entry) => entry.requestHash !== requestHash)) {
-                  throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
-                }
-                const meta = {
-                  nodeId: markerEntry.nodeId,
-                  resultRef: markerEntry.nodeId,
-                  resultKind: typeof markerEntry.marker.kind === 'string' ? markerEntry.marker.kind : 'idempotency',
-                  revision: null,
-                  namespaceHash: null,
-                  warnings: [],
-                  markers: markerEntries,
-                };
-                const replay = buildMinimalReplay(route, payload, meta);
-                l1CacheSet(scopeHash, {
+          const currentEpoch = await ensureIndexesCurrent(storage);
+          baselineEpoch = currentEpoch;
+          const markerEntries = markerIndex.lookupAll(scopeHash);
+          const markerEntry = markerEntries[0] ?? null;
+          if (markerEntry) {
+            if (markerEntries.some((entry) => entry.requestHash !== requestHash)) {
+              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+            }
+            const complete = markerReplayComplete(route, payload, { markers: markerEntries });
+            if (!complete && route !== 'write' && route !== 'detail:write' && route !== 'detail:delete') {
+              throw new CapabilityError(
+                503,
+                'idempotency_authority_unavailable',
+                '幂等 marker 集不完整，拒绝不完整重放',
+                { route },
+                true,
+              );
+            }
+            if (complete) {
+              const meta = {
+                nodeId: markerEntry.nodeId,
+                resultRef: markerEntry.nodeId,
+                resultKind: typeof markerEntry.marker.kind === 'string' ? markerEntry.marker.kind : 'idempotency',
+                revision: null,
+                namespaceHash: null,
+                warnings: [],
+                markers: markerEntries,
+              };
+              const replay = buildMinimalReplay(route, payload, meta);
+              l1CacheSet(scopeHash, {
+                requestHash,
+                createdAt: now(),
+                expiresAt: now() + IDEMPOTENCY_TTL_MS,
+                resultKind: meta.resultKind,
+                resultRef: meta.resultRef,
+                nodeId: meta.nodeId,
+                revision: meta.revision,
+                namespaceHash: meta.namespaceHash,
+                data: replay,
+                warnings: [],
+                degraded: false,
+              });
+              if (l1State.l2) {
+                await l1State.l2.upsert({
+                  scopeHash,
+                  namespaceHash: meta.namespaceHash,
                   requestHash,
-                  createdAt: now(),
-                  expiresAt: now() + IDEMPOTENCY_TTL_MS,
                   resultKind: meta.resultKind,
                   resultRef: meta.resultRef,
                   nodeId: meta.nodeId,
                   revision: meta.revision,
-                  namespaceHash: meta.namespaceHash,
-                  data: replay,
                   warnings: [],
-                  degraded: false,
-                });
-                if (l1State.l2) {
-                  await l1State.l2.upsert({
-                    scopeHash,
-                    namespaceHash: meta.namespaceHash,
-                    requestHash,
-                    resultKind: meta.resultKind,
-                    resultRef: meta.resultRef,
-                    nodeId: meta.nodeId,
-                    revision: meta.revision,
-                    warnings: [],
-                    createdAt: now(),
-                    updatedAt: now(),
-                    expiresAt: now() + IDEMPOTENCY_TTL_MS,
-                  }).catch(() => false);
-                }
-                return { data: replay, warnings: [], degraded: false };
+                  createdAt: now(),
+                  updatedAt: now(),
+                  expiresAt: now() + IDEMPOTENCY_TTL_MS,
+                }).catch(() => false);
               }
+              return { data: replay, warnings: [], degraded: false };
+            }
+            // write/detail:write 的 marker 不完整：不得伪完整重放，继续 execute 零新补齐/duplicate。
+          }
         }
         // 5) execute（图提交）
         const result = await execute(context);
+        if (storage) await maintainIndexesAfterCommit(storage, baselineEpoch);
         const replayResult = jsonClone(result);
         if (!shouldCacheResult(route, payload, replayResult)) return replayResult;
         const meta = receiptMetaFor(route, payload, replayResult);
@@ -3317,6 +3607,31 @@ export function createMemoryCapabilityHandler({
       if (coordinator && route !== 'sync') {
         return coordinator.withWriteLock(run, { mode: 'default' });
       }
+      if (route === 'sync' && key !== null) {
+        const keyToken = tokenId ?? 'none';
+        const requestHash = sha256Hex(canonicalJson(payload));
+        const scopeHash = l2ScopeHash(keyToken, route, key);
+        const existing = syncInFlight.get(scopeHash);
+        if (existing) {
+          if (existing.requestHash !== requestHash) {
+            throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+          }
+          const result = await existing.promise;
+          return {
+            data: { ...jsonClone(result.data ?? {}), replayed: true },
+            warnings: jsonClone(result.warnings ?? []),
+            degraded: result.degraded === true,
+          };
+        }
+        const entry = { requestHash, promise: null };
+        entry.promise = run(null);
+        syncInFlight.set(scopeHash, entry);
+        try {
+          return await entry.promise;
+        } finally {
+          if (syncInFlight.get(scopeHash) === entry) syncInFlight.delete(scopeHash);
+        }
+      }
       // P1-1：sync POST 等网络不得持 LCK-4；SyncManager 内部事件/快照/旁路写各自短锁提交。
       return run(null);
     }
@@ -3360,8 +3675,13 @@ export function createMemoryCapabilityHandler({
       if (code === 'STORAGE_BUSY' || code === 'STORAGE_WRITE_LOCK_LOST') {
         return new CapabilityError(503, code === 'STORAGE_BUSY' ? 'storage_busy' : 'storage_write_lock_lost', '存储写锁忙/失锁，请重试', details, true);
       }
-      if (code === 'idempotency_authority_unavailable' || code === 'storage_boot_helper_unavailable' || code === 'STORAGE_SQLITE_CORRUPT' || code === 'native_module_unavailable') {
-        return new CapabilityError(503, code === 'storage_boot_helper_unavailable' ? 'storage_boot_helper_unavailable' : 'idempotency_authority_unavailable', String(error?.message ?? code), details, code === 'idempotency_authority_unavailable');
+      if (code === 'idempotency_authority_unavailable' || code === 'storage_boot_helper_unavailable' || code === 'worker_identity_provider_unavailable' || code === 'STORAGE_SQLITE_CORRUPT' || code === 'native_module_unavailable') {
+        const mappedCode = code === 'storage_boot_helper_unavailable'
+          ? 'storage_boot_helper_unavailable'
+          : code === 'worker_identity_provider_unavailable'
+            ? 'worker_identity_provider_unavailable'
+            : 'idempotency_authority_unavailable';
+        return new CapabilityError(503, mappedCode, String(error?.message ?? code), details, code === 'idempotency_authority_unavailable');
       }
       if (code === 'STORAGE_WRITE_UNGUARDED' || code === 'STORAGE_WRITE_PERMIT_REVOKED' || code === 'STORAGE_WRITE_REENTRANT') {
         return new CapabilityError(500, 'internal', '存储写授权无效', undefined, false);
@@ -3945,10 +4265,6 @@ export function createMemoryCapabilityHandler({
      */
     async function batchCanonicalEntityCreates(appValue, batch, generation, dedupe, freshDedupe, canonicalIndex, ctx = null) {
       if (!canonicalIndex || batch.length < 2) return null;
-      if (batch.some((item) => (item.supersedes?.length ?? 0) > 0
-        || (item.relatedTo?.length ?? 0) > 0
-        || (item.tags?.length ?? 0) > 0)) return null;
-      if (batch.some((item) => exactWriteDuplicate(item, dedupe) ?? exactWriteDuplicate(item, freshDedupe))) return null;
       const seenKeys = new Set();
       for (const item of batch) {
         const keys = canonicalEntityKeys(item.content);
@@ -3962,6 +4278,15 @@ export function createMemoryCapabilityHandler({
       const toCreate = [];
       for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
         const item = batch[batchIndex];
+        const existingExact = exactWriteDuplicate(item, dedupe) ?? exactWriteDuplicate(item, freshDedupe);
+        if (existingExact) {
+          outcomes[batchIndex] = await processWriteItem(appValue, item, generation, dedupe, {
+            canonical: false,
+            freshDedupe,
+            ctx,
+          });
+          continue;
+        }
         let survivor = null;
         try {
           survivor = await canonicalEntityDuplicate(appValue, item, generation, canonicalIndex);
@@ -4003,6 +4328,7 @@ export function createMemoryCapabilityHandler({
         tags: item.tags,
         validFrom: item.validFrom,
         validTo: item.validTo,
+        relatedTo: item.relatedTo,
         metadata: {
           kind: item.kind,
           provenance: item.provenance,
@@ -4018,6 +4344,14 @@ export function createMemoryCapabilityHandler({
             at: now(),
           } } : {}),
         },
+        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
+          supersedes: item.supersedes,
+          supersedeOptions: {
+            reason: 'supersede',
+            now: now(),
+            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+          },
+        } : {}),
       }));
       let storedList;
       try {
@@ -4043,21 +4377,48 @@ export function createMemoryCapabilityHandler({
         }
         const node = stored.node;
         if (stored.status === 'duplicate') {
+          let replaced = { superseded: [], skipped: [] };
+          if (Array.isArray(item.supersedes) && item.supersedes.length > 0) {
+            replaced = await applyWriteSupersedes(item, node, generation, ctx);
+          }
           rememberRequestDedupe(dedupe, item, node);
+          const warnings = [...(item.supersedeWarnings ?? [])];
+          for (const id of replaced.skipped ?? []) {
+            warnings.push({
+              code: 'supersedes_skipped',
+              id,
+              message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+            });
+          }
           outcomes[batchIndex] = {
-            result: recordWriteResult('duplicate', node, item, item.owner),
-            warnings: [...item.supersedeWarnings],
+            result: recordWriteResult('duplicate', node, item, item.owner, replaced.superseded ?? []),
+            warnings,
           };
           continue;
         }
         if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
         rememberRequestDedupe(dedupe, item, node);
-        const warnings = [...item.supersedeWarnings];
+        const warnings = [...(item.supersedeWarnings ?? [])];
         if (!stored.vectorIndexed) {
           warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
         }
+        for (const targetId of stored.skippedRelatedTo ?? []) {
+          warnings.push({
+            code: 'related_to_skipped',
+            id: targetId,
+            message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
+          });
+        }
+        const superseded = Array.isArray(stored.superseded) ? stored.superseded : [];
+        for (const id of stored.supersededSkipped ?? []) {
+          warnings.push({
+            code: 'supersedes_skipped',
+            id,
+            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+          });
+        }
         outcomes[batchIndex] = {
-          result: recordWriteResult('created', node, item, item.owner),
+          result: recordWriteResult('created', node, item, item.owner, superseded),
           warnings,
         };
       }
@@ -4143,6 +4504,168 @@ export function createMemoryCapabilityHandler({
       return outcomes;
     }
 
+    async function batchProcessWriteItems(appValue, items, generation, dedupe, ctx = null) {
+      if (items.length === 0) return [];
+      if (items.length === 1) {
+        return [await processWriteItem(appValue, items[0], generation, dedupe, { ctx })];
+      }
+      const outcomes = new Array(items.length);
+      const toCreate = [];
+      const pendingKeys = new Map();
+      const deferred = [];
+      for (let batchIndex = 0; batchIndex < items.length; batchIndex += 1) {
+        const item = items[batchIndex];
+        if (exactWriteDuplicate(item, dedupe)) {
+          outcomes[batchIndex] = await processWriteItem(appValue, item, generation, dedupe, { ctx });
+          continue;
+        }
+        const keys = [];
+        if (item.clientItemId !== undefined) keys.push(dedupeKey('client', item.domain, item.clientItemId));
+        keys.push(dedupeKey('hash', item.domain, item.contentHash));
+        let duplicateIndex = null;
+        for (const key of keys) {
+          if (pendingKeys.has(key)) {
+            duplicateIndex = pendingKeys.get(key);
+            break;
+          }
+        }
+        if (duplicateIndex !== null) {
+          deferred.push({ batchIndex, sourceIndex: duplicateIndex, item });
+          continue;
+        }
+        const createIndex = toCreate.length;
+        toCreate.push({ item, batchIndex });
+        for (const key of keys) pendingKeys.set(key, createIndex);
+      }
+      if (toCreate.length === 0) return outcomes;
+      const marker = ctx?.idempotency ? {
+        v: 2,
+        scopeHash: ctx.idempotency.scopeHash,
+        requestHash: ctx.idempotency.requestHash,
+      } : null;
+      const records = toCreate.map(({ item }) => ({
+        kind: item.kind,
+        content: item.content,
+        namespace: item.domain,
+        tags: item.tags,
+        validFrom: item.validFrom,
+        validTo: item.validTo,
+        relatedTo: item.relatedTo,
+        metadata: {
+          kind: item.kind,
+          provenance: item.provenance,
+          contentHash: item.contentHash,
+          ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
+          ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+          ...(marker ? { idempotency: {
+            ...marker,
+            kind: item.kind,
+            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+            ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
+            domain: item.domain,
+            at: now(),
+          } } : {}),
+        },
+        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
+          supersedes: item.supersedes,
+          supersedeOptions: {
+            reason: 'supersede',
+            now: now(),
+            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+          },
+        } : {}),
+      }));
+      let storedList;
+      try {
+        assertRequestGeneration(generation, 'write.batch');
+        storedList = await service().writeRecords(records, {
+          tolerateVectorIndexFailure: true,
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+        });
+      } catch (error) {
+        if (isLifecycleError(error)) throw error;
+        const mapped = mapStorageDomainError(error);
+        if (mapped) throw mapped;
+        const code = error instanceof CapabilityError ? error.code : 'internal';
+        const retryable = error instanceof CapabilityError ? error.retryable : true;
+        for (const { item, batchIndex } of toCreate) {
+          outcomes[batchIndex] = failedWriteOutcome(item, code, retryable);
+        }
+        for (const entry of deferred) {
+          outcomes[entry.batchIndex] = failedWriteOutcome(entry.item, code, retryable);
+        }
+        return outcomes;
+      }
+      const createdNodes = new Array(toCreate.length).fill(null);
+      for (let createIndex = 0; createIndex < toCreate.length; createIndex += 1) {
+        const { item, batchIndex } = toCreate[createIndex];
+        const stored = storedList?.[createIndex];
+        if (!stored?.node) {
+          outcomes[batchIndex] = failedWriteOutcome(item, 'internal', true);
+          continue;
+        }
+        const node = stored.node;
+        createdNodes[createIndex] = node;
+        const warnings = [...(item.supersedeWarnings ?? [])];
+        if (stored.vectorIndexed === false) {
+          warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已写入' });
+        }
+        for (const targetId of stored.skippedRelatedTo ?? []) {
+          warnings.push({
+            code: 'related_to_skipped',
+            id: targetId,
+            message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
+          });
+        }
+        let superseded = stored.superseded;
+        let skippedSupersedes = stored.supersededSkipped;
+        if (superseded === undefined && Array.isArray(item.supersedes) && item.supersedes.length > 0) {
+          const replaced = await applyWriteSupersedes(item, node, generation, ctx);
+          superseded = replaced.superseded;
+          skippedSupersedes = replaced.skipped;
+        }
+        for (const id of skippedSupersedes ?? []) {
+          warnings.push({
+            code: 'supersedes_skipped',
+            id,
+            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+          });
+        }
+        rememberRequestDedupe(dedupe, item, node);
+        const duplicate = stored.status === 'duplicate';
+        outcomes[batchIndex] = {
+          result: recordWriteResult(duplicate ? 'duplicate' : 'created', node, item, item.owner, superseded ?? []),
+          warnings,
+        };
+      }
+      for (const entry of deferred) {
+        const source = createdNodes[entry.sourceIndex];
+        if (!source) {
+          outcomes[entry.batchIndex] = failedWriteOutcome(entry.item, 'internal', true);
+          continue;
+        }
+        const warnings = [...(entry.item.supersedeWarnings ?? [])];
+        let replaced = { superseded: [], skipped: [] };
+        if (Array.isArray(entry.item.supersedes) && entry.item.supersedes.length > 0) {
+          const result = await applyWriteSupersedes(entry.item, source, generation, ctx);
+          replaced = { superseded: result.superseded ?? [], skipped: result.skipped ?? [] };
+        }
+        for (const id of replaced.skipped) {
+          warnings.push({
+            code: 'supersedes_skipped',
+            id,
+            message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
+          });
+        }
+        rememberRequestDedupe(dedupe, entry.item, source);
+        outcomes[entry.batchIndex] = {
+          result: recordWriteResult('duplicate', source, entry.item, entry.item.owner, replaced.superseded),
+          warnings,
+        };
+      }
+      return outcomes;
+    }
+
     async function handleWrite(payload, actor, generation, ctx = null) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
@@ -4200,10 +4723,19 @@ export function createMemoryCapabilityHandler({
           for (const outcome of outcomes) appendOutcome(outcome);
           continue;
         }
-        // gate-off 与非 entity 都保持原快速路径：不进 queue，也不做 fresh domain 扫描。
-        appendOutcome(await processWriteItem(appValue, item, generation, dedupe, { ctx }));
-        index += 1;
+        // 非 entity（含 gate-off entity）按连续批次合并一次 writeRecords/commitDurableBatch，
+        // 同时保持请求顺序与 duplicate/failed 逐项语义。
+        const batch = [];
+        while (index < validated.length) {
+          const next = validated[index];
+          if (canonicalEntityResolutionEnabled && next.kind === 'entity') break;
+          batch.push(next);
+          index += 1;
+        }
+        const outcomes = await batchProcessWriteItems(appValue, batch, generation, dedupe, ctx);
+        for (const outcome of outcomes) appendOutcome(outcome);
       }
+      const writeDomains = new Set(validated.map((item) => normalizeNamespace(item.domain)));
       return {
         data: {
           results,
@@ -4215,6 +4747,7 @@ export function createMemoryCapabilityHandler({
         },
         warnings,
         degraded: false,
+        ...(writeDomains.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...writeDomains][0]) } : {}),
       };
     }
 
@@ -4398,71 +4931,105 @@ export function createMemoryCapabilityHandler({
       const warnings = [];
       let updated = 0;
       let failed = 0;
-      for (const plan of plans) {
-        try {
-          assertRequestGeneration(generation, 'update');
-          const currentService = service();
-          if (typeof currentService.updateRecord !== 'function') {
-            throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一更新', undefined, true);
-          }
+      if (plans.length > 0) {
+        const currentService = service();
+        if (typeof currentService.updateRecords !== 'function') {
+          throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一批量更新', undefined, true);
+        }
+        const prepared = plans.map((plan) => {
+          const domain = domainOfNamespace(plan.node.namespace);
+          const owner = deriveOwner(domain, { userId: identity.userId });
+          const marker = ctx?.idempotency ? {
+            v: 2,
+            scopeHash: ctx.idempotency.scopeHash,
+            requestHash: ctx.idempotency.requestHash,
+            kind: 'update',
+            at: now(),
+            domain,
+            ownerType: owner.ownerType,
+            ownerId: owner.ownerId,
+          } : null;
           const metadata = {
             ...(plan.node.metadata ?? {}),
             ...(plan.metadata ?? {}),
             ...(plan.contentHash !== undefined ? { contentHash: plan.contentHash } : {}),
             updatedBy: { actorType: actor.type, actorId: plan.actorId, at: now() },
-            ...(ctx?.idempotency ? { idempotency: {
-              v: 2,
-              scopeHash: ctx.idempotency.scopeHash,
-              requestHash: ctx.idempotency.requestHash,
-              kind: 'update',
-              at: now(),
-            } } : {}),
+            ...(marker ? { idempotency: marker } : {}),
           };
-          const updatedRecord = await currentService.updateRecord({
-            id: plan.id,
-            ...(plan.content !== undefined ? { content: plan.content } : {}),
-            ...(plan.tags !== undefined ? { tags: plan.tags } : {}),
-            metadata,
-            ...(plan.validTo !== undefined ? { validTo: plan.validTo } : {}),
-          }, {
+          return {
+            plan,
+            domain,
+            owner,
+            input: {
+              id: plan.id,
+              ...(plan.content !== undefined ? { content: plan.content } : {}),
+              ...(plan.tags !== undefined ? { tags: plan.tags } : {}),
+              metadata,
+              ...(plan.validTo !== undefined ? { validTo: plan.validTo } : {}),
+            },
+          };
+        });
+        let outcomes;
+        try {
+          assertRequestGeneration(generation, 'update');
+          outcomes = await currentService.updateRecords(prepared.map((entry) => entry.input), {
             tolerateVectorIndexFailure: true,
             ...(ctx?.permit ? { permit: ctx.permit } : {}),
           });
-          if (!updatedRecord?.node) {
-            throw new CapabilityError(404, 'not_found', '节点不存在', { id: plan.id });
-          }
-          const node = updatedRecord.node;
-          if (!updatedRecord.vectorIndexed) {
-            warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已更新' });
-          }
-          if (plan.legacyMarkerBootstrap) {
-            warnings.push({
-              code: 'legacy_marker_bootstrap',
-              id: plan.id,
-              message: 'markerless 旧节点首次 v2 升级写：已写入 graph marker（一次性 bootstrap）',
-            });
-          }
-          updated += 1;
-          const domain = domainOfNamespace(node.namespace);
-          const owner = deriveOwner(domain, { userId: identity.userId });
-          results.push({
-            id: plan.id,
-            status: 'updated',
-            domain,
-            ownerType: owner.ownerType,
-            ownerId: owner.ownerId,
-            updatedAt: node.updatedAt,
-            validTo: normalizeValidTo(node.validTo),
-          });
         } catch (error) {
           if (isLifecycleError(error)) throw error;
-          failed += 1;
-          results.push({
-            id: plan.id,
-            status: 'failed',
-            code: error instanceof CapabilityError ? error.code : 'internal',
-            retryable: error instanceof CapabilityError ? error.retryable : true,
-          });
+          const mapped = mapStorageDomainError(error);
+          if (mapped) throw mapped;
+          const code = error instanceof CapabilityError ? error.code : 'internal';
+          const retryable = error instanceof CapabilityError ? error.retryable : true;
+          for (const { plan } of prepared) {
+            failed += 1;
+            results.push({ id: plan.id, status: 'failed', code, retryable });
+          }
+          outcomes = null;
+        }
+        if (Array.isArray(outcomes)) {
+          for (let index = 0; index < prepared.length; index += 1) {
+            const { plan, domain, owner, input } = prepared[index];
+            const outcome = outcomes[index];
+            if (outcome?.ok && outcome.node) {
+              const node = outcome.node;
+              if (outcome.vectorIndexed === false) {
+                warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已更新' });
+              }
+              if (plan.legacyMarkerBootstrap) {
+                warnings.push({
+                  code: 'legacy_marker_bootstrap',
+                  id: plan.id,
+                  message: 'markerless 旧节点首次 v2 升级写：已写入 graph marker（一次性 bootstrap）',
+                });
+              }
+              updated += 1;
+              results.push({
+                id: plan.id,
+                status: 'updated',
+                domain,
+                ownerType: owner.ownerType,
+                ownerId: owner.ownerId,
+                updatedAt: node.updatedAt,
+                validTo: normalizeValidTo(node.validTo),
+              });
+              continue;
+            }
+            failed += 1;
+            if (outcome?.notFound) {
+              results.push({ id: plan.id, status: 'failed', code: 'not_found', retryable: false });
+              continue;
+            }
+            const error = outcome?.error;
+            results.push({
+              id: plan.id,
+              status: 'failed',
+              code: error instanceof CapabilityError ? error.code : 'internal',
+              retryable: error instanceof CapabilityError ? error.retryable : true,
+            });
+            void input;
+          }
         }
       }
       const updateNamespaces = new Set(plans.map((plan) => normalizeNamespace(plan.node.namespace)));
@@ -4751,11 +5318,18 @@ export function createMemoryCapabilityHandler({
       let archivedIds = [];
       let unarchivedIds = [];
       if (allowed.length > 0) {
+        const markerSnapshot = {
+          notFoundIds: [...classified.notFound],
+          forbiddenIds: [...classified.forbidden],
+          internalIds: [...classified.internal],
+          skippedIds: [...skipped],
+        };
         const result = await service().archive(allowed, archived, {
           ...(ctx?.permit ? { permit: ctx.permit } : {}),
           ...(ctx?.idempotency ? { marker: {
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
             kind: archived ? 'archive' : 'unarchive', at: now(),
+            ...markerSnapshot,
           } } : {}),
         });
         archivedIds = result?.archived ?? [];
@@ -4811,6 +5385,12 @@ export function createMemoryCapabilityHandler({
           : actor.type === 'user'
             ? identity.userId
             : 'system';
+        const markerSnapshot = {
+          requestedIds: [...ids],
+          notFoundIds: [...classified.notFound],
+          forbiddenIds: [...classified.forbidden],
+          internalIds: [...classified.internal],
+        };
         const result = await currentService.retireRecords(classified.allowed, {
           now: now(),
           ...(reason !== undefined && reason.length > 0 ? { reason } : {}),
@@ -4819,6 +5399,7 @@ export function createMemoryCapabilityHandler({
           ...(ctx?.idempotency ? { marker: {
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
             kind: 'retire', at: now(),
+            ...markerSnapshot,
           } } : {}),
         });
         retired = Array.isArray(result?.retired) ? result.retired : [];
@@ -5658,6 +6239,8 @@ export function createMemoryCapabilityHandler({
 
     function detailCoreError(error, index) {
       if (error instanceof CapabilityError) return error;
+      const mapped = mapStorageDomainError(error);
+      if (mapped) return mapped;
       if (error?.code === 'DETAIL_QUOTA_EXCEEDED') {
         return new CapabilityError(413, 'detail_quota_exceeded', '详情配额超限且无法淘汰', {
           ...(Number.isInteger(index) ? { index } : {}),
@@ -5966,6 +6549,7 @@ export function createMemoryCapabilityHandler({
           message: '详情配额淘汰了最旧 tool_output/conversation；记录保留',
         });
       }
+      const detailDomains = new Set(validated.map((item) => normalizeNamespace(item.domain)));
       return {
         data: {
           results: result.results,
@@ -5978,6 +6562,7 @@ export function createMemoryCapabilityHandler({
         },
         warnings,
         degraded: false,
+        ...(detailDomains.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...detailDomains][0]) } : {}),
       };
     }
 
@@ -6119,6 +6704,7 @@ export function createMemoryCapabilityHandler({
           ...(ctx?.idempotency ? { marker: {
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
             kind: 'detail', at: now(),
+            requestedIds: [...ids],
           } } : {}),
         });
       } catch (error) {

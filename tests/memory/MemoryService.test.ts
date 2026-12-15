@@ -12,7 +12,7 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 describe('MemoryService', () => {
   let dir: string;
@@ -41,13 +41,13 @@ describe('MemoryService', () => {
 
   it('write：五类写入可写可查，preference/skill 语义正确', async () => {
     const { app, service } = await makeService();
-    const stored = await service.write([
+    const stored = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: '咖啡因会提神' },
       { type: 'preference', content: '深色主题', metadata: { preferenceType: 'theme' } },
       { type: 'episode', content: '会议记录：讨论排期', metadata: { episodeType: 'conversation' } },
       { type: 'observation', content: '观察到用户常在夜间工作' },
       { type: 'skill', content: '跑测试\n先 build 再 test', metadata: { category: 'ops' } },
-    ]);
+    ], { permit }));
     expect(stored).toHaveLength(5);
     expect(stored.map((s) => s.type)).toEqual(['fact', 'preference', 'episode', 'observation', 'skill']);
 
@@ -66,10 +66,10 @@ describe('MemoryService', () => {
 
   it('query：关键词命中 + types/limit 过滤；search：includeRelations 出关系', async () => {
     const { app, service } = await makeService();
-    const [fact, episode] = await service.write([
+    const [fact, episode] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: 'Mebular 使用向量时钟' },
       { type: 'episode', content: '讨论同步协议', metadata: { episodeType: 'conversation' } },
-    ]);
+    ], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(fact!.id, episode!.id, 'related_to');
 
@@ -87,10 +87,10 @@ describe('MemoryService', () => {
 
   it('profile / history：偏好画像与会话历史', async () => {
     const { app, service } = await makeService();
-    await service.write([
+    await withLegacyPermit(service, (permit) => service.write([
       { type: 'preference', content: '拿铁', metadata: { preferenceType: 'drink', confidence: 0.8 } },
       { type: 'episode', content: '对话 A 内容', metadata: { episodeType: 'conversation' } },
-    ]);
+    ], { permit }));
     const profile = await service.profile();
     expect(profile.userId).toBe('user');
     expect(profile.preferences.some((p) => p.type === 'drink' && p.value === '拿铁')).toBe(true);
@@ -104,10 +104,10 @@ describe('MemoryService', () => {
 
   it('graph：从起点 traverse', async () => {
     const { app, service } = await makeService();
-    const [a, b] = await service.write([
+    const [a, b] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: 'A' },
       { type: 'fact', content: 'B' },
-    ]);
+    ], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(a!.id, b!.id, 'related_to');
     const result = await service.graph(a!.id, { maxDepth: 1 });
@@ -128,14 +128,14 @@ describe('MemoryService', () => {
 
   it('listRecords / namespaceStats：管理读面统一过滤、分页与域统计', async () => {
     const { app, service } = await makeService();
-    const [keep, note, archived, deleted] = await service.write([
+    const [keep, note, archived, deleted] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: '保留记录' },
       { type: 'fact', content: '笔记记录', metadata: { namespace: 'notes' } },
       { type: 'fact', content: '归档记录', metadata: { namespace: 'notes' } },
       { type: 'fact', content: '墓碑记录', metadata: { namespace: 'notes' } },
-    ]);
-    await service.archive([archived!.id], true);
-    await service.delete([deleted!.id]);
+    ], { permit }));
+    await withLegacyPermit(service, (permit) => service.archive([archived!.id], true, { permit }));
+    await withLegacyPermit(service, (permit) => service.delete([deleted!.id], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const internal = await app.graph.createNode('compact', { summary: '内部摘要' }, undefined, {
       namespace: 'notes',
@@ -209,7 +209,7 @@ describe('MemoryService', () => {
 
   it('namespaceStats：所有 internal 节点都不进普通 count，internalObjects 仍可观测', async () => {
     const { app, service } = await makeService();
-    await service.write([{ type: 'fact', content: 'visible', metadata: { namespace: 'generic' } }]);
+    await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'visible', metadata: { namespace: 'generic' } }], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const compact = await app.graph.createNode('compact', { summary: '内部摘要' }, undefined, { namespace: 'generic' });
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
@@ -240,7 +240,7 @@ describe('MemoryService', () => {
 
   it('status：设备/计数/状态哈希/开关字段', async () => {
     const { app, service } = await makeService();
-    await service.write([{ type: 'fact', content: 'x' }]);
+    await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'x' }], { permit }));
     const status = await service.status();
     expect(status.deviceId).toBe('device-A');
     expect(status.nodeCount).toBe(1);
@@ -277,7 +277,7 @@ describe('MemoryService', () => {
     await b.initialize();
     const serviceA = new MemoryService(a);
     const serviceB = new MemoryService(b);
-    const [written] = await serviceA.write([{ type: 'fact', content: '跨设备记忆' }]);
+    const [written] = await withLegacyPermit(serviceA, (permit) => serviceA.write([{ type: 'fact', content: '跨设备记忆' }], { permit }));
 
     const result = await serviceB.sync(a.node!.peerId.id);
     expect(result).toBeDefined();

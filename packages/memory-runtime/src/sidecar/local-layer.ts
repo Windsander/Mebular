@@ -9,7 +9,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { link, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   RuntimeLocalStore,
@@ -18,6 +18,8 @@ import {
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from './atomic-json.js';
 import {
   acquireSafeLock,
+  fsyncParentDirectory,
+  publishLinkNoClobber,
   readSafeLock,
   SafeLockError,
   type SafeLockHandle,
@@ -3116,8 +3118,9 @@ export class BoundedOutbox {
     try {
       // hard link 在同一目录内是原子且不覆盖已存在目标的（EEXIST）；禁止 wx 半写 fallback。
       await this.restoreFault?.('link');
-      await link(aside, target);
+      await publishLinkNoClobber(aside, target);
       await rm(aside, { force: true }).catch(() => undefined);
+      await fsyncParentDirectory(target);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
@@ -3152,8 +3155,8 @@ export class BoundedOutbox {
         await handle.close();
       }
       try {
-        // 仅允许 hard link 原子无覆盖发布（EEXIST 原样上抛）；不支持时 fail-closed，禁止 wx 半写 fallback。
-        await link(tmp, path);
+        // 仅允许 safe-lock hard link 原子无覆盖发布（含父目录 fsync；EEXIST 原样上抛）；不支持时 fail-closed。
+        await publishLinkNoClobber(tmp, path);
       } catch (linkError) {
         const code = (linkError as NodeJS.ErrnoException)?.code;
         if (code === 'EEXIST') throw linkError;
@@ -3163,6 +3166,7 @@ export class BoundedOutbox {
         );
       }
       await rm(tmp, { force: true }).catch(() => undefined);
+      await fsyncParentDirectory(path);
     } catch (error) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw error;

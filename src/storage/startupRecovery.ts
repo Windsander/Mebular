@@ -189,11 +189,23 @@ export async function scanStartupRepairPlan(
       if (data.op === 'reintent') {
         supersession.set(data.oldScopeHash, { oldRequestId: data.oldRequestId });
       } else {
-        // 部分/全 namespace purge filter 过滤：全 purge 的不参与索引/修复
+        // 部分/全 namespace purge filter 过滤：按 filtered targets 参与修复，已 purge target 不得复活。
         const filter = opPurgeFilters[data.opId];
-        const allPurged = data.targets.length > 0
-          && data.targets.every((target) => filter?.purgedNamespaces?.includes(target.namespace));
-        if (!allPurged) deleteOps.push(data);
+        const purged = new Set(filter?.purgedNamespaces ?? []);
+        const activeTargets = data.targets.filter((target) => !purged.has(target.namespace));
+        if (activeTargets.length > 0) {
+          const activeIds = new Set(activeTargets.map((target) => target.id));
+          deleteOps.push({
+            ...data,
+            targets: activeTargets,
+            targetCount: activeTargets.length,
+            result: {
+              ...data.result,
+              deletedIds: data.result.deletedIds.filter((id) => activeIds.has(id)),
+              notFoundIds: data.result.notFoundIds.filter((id) => activeIds.has(id)),
+            },
+          });
+        }
       }
       continue;
     }

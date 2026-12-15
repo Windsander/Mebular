@@ -13,7 +13,7 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { CapabilityClient } from '../../packages/memory-runtime/src/sidecar/capability-client.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 const CANONICAL_FLAG = 'MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION';
 const CLIENT_TIMEOUT_MS = 5000;
@@ -99,7 +99,7 @@ async function seedEntities(domain, targetCount) {
         },
       };
     });
-    await service.writeRecords(records);
+    await withLegacyPermit(service, (permit) => service.writeRecords(records, { permit }));
   }
   const entities = await entitiesIn(domain);
   if (entities.length !== targetCount) {

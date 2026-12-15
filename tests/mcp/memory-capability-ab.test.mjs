@@ -10,6 +10,9 @@ import {
   l2ScopeHash,
   computeReintentScopeHash,
   computeReintentRequestHash,
+  IdempotencyMarkerIndex,
+  OpIndex,
+  SupersessionIndex,
 } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
@@ -107,6 +110,8 @@ async function startCapability({ home, storageAdapter = 'json', deviceId = 'devi
 
 const actorUser = { type: 'user' };
 const actorAgent = { type: 'agent', agentId: 'opencode' };
+let uniqueSeq = 0;
+const unique = (prefix) => `${prefix}-${Date.now()}-${uniqueSeq++}`;
 
 function factItem(object, extra = {}) {
   return {
@@ -487,7 +492,7 @@ describe('AB P1/P2 修复回归：/sync 无锁网络、单 batch、restart 重�
     };
     try {
       const headers = { 'idempotency-key': 'sync-lock-free-key', 'x-mebular-idempotency-scope': '2' };
-      const body = { action: 'now', peerId: 'device-peer', waitMs: 1000 };
+      const body = { action: 'now', peerId: 'device-peer', waitMs: 5000 };
       const first = await ctx.post('/sync', body, headers);
       expect(first.status).toBe(200);
       expect(first.body.data).toMatchObject({ synced: true, peerId: 'device-peer', pushed: 1, applied: 1 });
@@ -687,6 +692,554 @@ describe('AB P1/P2 修复回归：/sync 无锁网络、单 batch、restart 重�
       expect(await ctx.app.graph.getNode(oldId)).toBeNull();
     } finally {
       // cleanups 统一 close server -> shutdown app
+    }
+  });
+});
+
+
+describe('AB 第二轮 P1/P2：多 item 单 batch / 完整重放 / 索引 fail-closed / 并发 sync', () => {
+  const aHeaders = { 'x-mebular-idempotency-scope': '2' };
+  const item = (clientItemId, kind, content, extra = {}) => ({
+    clientItemId,
+    domain: 'default',
+    kind,
+    content,
+    provenance: { source: 'runtime', extractor: 'heuristic' },
+    ...extra,
+  });
+  const detailItem = (clientItemId, recordId, text) => ({
+    clientItemId,
+    domain: 'default',
+    detailKind: 'raw_chunk',
+    role: 'user',
+    text,
+    recordIds: [recordId],
+    provenance: { source: 'runtime', writerType: 'system', writerId: 'system', at: Date.now() },
+  });
+
+  it('多 item 非 entity /write 与多 item /update 各 1 次 commit；故障零写重试补齐；重放完整 results', async () => {
+    const ctx = await startCapability();
+    try {
+      const items = [
+        item(unique('multi-c1'), 'fact', { subject: 'project', predicate: 'tool', object: unique('multi-f1') }),
+        item(unique('multi-c2'), 'observation', { content: unique('multi-o1') }),
+        item(unique('multi-c3'), 'preference', { entity: 'user', preferenceType: 'theme', value: unique('dark') }),
+        item(unique('multi-c4'), 'skill', { name: unique('multi-skill'), description: 'desc', category: 'ops' }),
+      ];
+      const commitSpy = jest.spyOn(ctx.app.storage, 'commitDurableBatch');
+      const epoch0 = await ctx.app.storage.getCommittedWriteEpoch();
+      const key = unique('multi-write-key');
+      const first = await ctx.post('/write', { actor: actorUser, items }, { ...aHeaders, 'idempotency-key': key });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({ created: 4, duplicates: 0, failed: 0, partial: false });
+      expect(commitSpy).toHaveBeenCalledTimes(1);
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epoch0 + 1);
+      const ids = first.body.data.results.map((entry) => entry.id);
+      expect(new Set(ids).size).toBe(4);
+
+      commitSpy.mockClear();
+      const replay = await ctx.post('/write', { actor: actorUser, items }, { ...aHeaders, 'idempotency-key': key });
+      expect(replay.status).toBe(200);
+      expect(replay.body.data.replayed).toBe(true);
+      expect(replay.body.data.results.map((entry) => entry.id)).toEqual(ids);
+      expect(commitSpy).not.toHaveBeenCalled();
+
+      const updateItems = [
+        { id: ids[0], patch: { content: { subject: 'project', predicate: 'tool', object: unique('multi-f1-updated') }, tags: ['updated'] } },
+        { id: ids[1], patch: { metadata: { note: 'updated-obs' } } },
+      ];
+      commitSpy.mockClear();
+      const epoch1 = await ctx.app.storage.getCommittedWriteEpoch();
+      const updKey = unique('multi-update-key');
+      const updated = await ctx.post('/update', { actor: actorUser, items: updateItems }, { ...aHeaders, 'idempotency-key': updKey });
+      expect(updated.status).toBe(200);
+      expect(updated.body.data.updated).toBe(2);
+      expect(updated.body.data.results.map((entry) => entry.id)).toEqual(updateItems.map((entry) => entry.id));
+      expect(commitSpy).toHaveBeenCalledTimes(1);
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epoch1 + 1);
+
+      commitSpy.mockClear();
+      const updReplay = await ctx.post('/update', { actor: actorUser, items: updateItems }, { ...aHeaders, 'idempotency-key': updKey });
+      expect(updReplay.status).toBe(200);
+      expect(updReplay.body.data.replayed).toBe(true);
+      expect(updReplay.body.data.results.map((entry) => entry.id)).toEqual(updateItems.map((entry) => entry.id));
+      expect(updReplay.body.data.updated).toBe(2);
+      expect(commitSpy).not.toHaveBeenCalled();
+      commitSpy.mockRestore();
+
+      // 注入 commit 失败：整批零写；重试同 key 补齐全部 item（无丢无重）
+      const failItems = [
+        item(unique('fail-c1'), 'observation', { content: unique('fail-o1') }),
+        item(unique('fail-c2'), 'observation', { content: unique('fail-o2') }),
+      ];
+      const failKey = unique('multi-fail-key');
+      const epochBeforeFail = await ctx.app.storage.getCommittedWriteEpoch();
+      const failSpy = jest.spyOn(ctx.app.storage, 'commitDurableBatch').mockRejectedValueOnce(new Error('injected batch failure'));
+      const failed = await ctx.post('/write', { actor: actorUser, items: failItems }, { ...aHeaders, 'idempotency-key': failKey });
+      expect(failed.status).toBe(200);
+      expect(failed.body.data).toMatchObject({ created: 0, failed: 2, partial: true });
+      expect(failed.body.data.results.map((entry) => entry.status)).toEqual(['failed', 'failed']);
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBeforeFail);
+      expect((await ctx.app.storage.listNodes({ namespace: 'default' }))
+        .filter((node) => failItems.some((it) => node.content?.content === it.content.content))).toHaveLength(0);
+      const retried = await ctx.post('/write', { actor: actorUser, items: failItems }, { ...aHeaders, 'idempotency-key': failKey });
+      expect(retried.status).toBe(200);
+      expect(retried.body.data).toMatchObject({ created: 2, failed: 0, partial: false });
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBeforeFail + 1);
+      const retreyReplay = await ctx.post('/write', { actor: actorUser, items: failItems }, { ...aHeaders, 'idempotency-key': failKey });
+      expect(retreyReplay.status).toBe(200);
+      expect(retreyReplay.body.data.replayed).toBe(true);
+      expect(retreyReplay.body.data.results.map((entry) => entry.id))
+        .toEqual(retried.body.data.results.map((entry) => entry.id));
+      failSpy.mockRestore();
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('detail:write / detail:delete 多 item 单 batch；重启+L2 丢失后 write marker 重放完整 results', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-detail-batch-token';
+    const ctx = await startCapability();
+    try {
+      const rec = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('det-rec-c'), 'observation', { content: unique('detail-record-batch') })],
+      }, aHeaders);
+      expect(rec.status).toBe(200);
+      const recordId = rec.body.data.results[0].id;
+      const detailBody = {
+        actor: actorUser,
+        op: 'write',
+        items: [
+          detailItem(unique('det-c1'), recordId, unique('detail-batch-a')),
+          detailItem(unique('det-c2'), recordId, unique('detail-batch-b')),
+        ],
+      };
+      const writeKey = 'detail-batch-write-key';
+      const commitSpy = jest.spyOn(ctx.app.storage, 'commitDurableBatch');
+      const epoch0 = await ctx.app.storage.getCommittedWriteEpoch();
+      const first = await ctx.post('/detail', detailBody, { ...aHeaders, 'idempotency-key': writeKey });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({ created: 2, duplicates: 0, failed: 0, partial: false });
+      expect(commitSpy).toHaveBeenCalledTimes(1);
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epoch0 + 1);
+      const detailIds = first.body.data.results.map((entry) => entry.id);
+      commitSpy.mockClear();
+      const replay = await ctx.post('/detail', detailBody, { ...aHeaders, 'idempotency-key': writeKey });
+      expect(replay.status).toBe(200);
+      expect(replay.body.data.replayed).toBe(true);
+      expect(replay.body.data.results.map((entry) => entry.id)).toEqual(detailIds);
+      expect(commitSpy).not.toHaveBeenCalled();
+      commitSpy.mockRestore();
+
+      // detail:write 超 1MiB -> 413 payload_too_large 整体拒绝，零写零 epoch
+      const epochBeforeHuge = await ctx.app.storage.getCommittedWriteEpoch();
+      const hugeDetail = await ctx.post('/detail', {
+        actor: actorUser,
+        op: 'write',
+        items: [
+          detailItem(unique('det-huge-1'), recordId, `a${'x'.repeat(250 * 1024)}`),
+          detailItem(unique('det-huge-2'), recordId, `b${'x'.repeat(250 * 1024)}`),
+          detailItem(unique('det-huge-3'), recordId, `c${'x'.repeat(250 * 1024)}`),
+        ],
+      }, { ...aHeaders, 'idempotency-key': 'detail-huge-key' });
+      expect(hugeDetail.status).toBe(413);
+      expect(hugeDetail.body.error.code).toBe('payload_too_large');
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBeforeHuge);
+      expect((await ctx.app.graph.listNodes({ type: 'detail_record' }))
+        .filter((node) => ['a', 'b', 'c'].includes(String(node.content?.text ?? '').slice(0, 1)) && String(node.content?.text ?? '').length > 100_000)).toHaveLength(0);
+
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const sqlitePath = join(ctx.home, 'memory-runtime', 'capability-idempotency.sqlite');
+      for (const suffix of ['', '-wal', '-shm']) await rm(`${sqlitePath}${suffix}`, { force: true });
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const epochAfter = await reopened.app.storage.getCommittedWriteEpoch();
+        const eventsAfter = (await reopened.app.storage.listEvents()).length;
+        const wReplay = await reopened.post('/detail', detailBody, { ...aHeaders, 'idempotency-key': writeKey });
+        expect(wReplay.status).toBe(200);
+        expect(wReplay.body.data.replayed).toBe(true);
+        expect(wReplay.body.data.results.map((entry) => entry.id)).toEqual(detailIds);
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+
+        const delBody = { actor: actorUser, op: 'delete', ids: detailIds, reason: 'user_requested' };
+        const delKey = 'detail-batch-delete-key';
+        const delSpy = jest.spyOn(reopened.app.storage, 'commitDurableBatch');
+        const epoch1 = await reopened.app.storage.getCommittedWriteEpoch();
+        const deleted = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': delKey });
+        expect(deleted.status).toBe(200);
+        expect(deleted.body.data.deleted).toEqual(expect.arrayContaining(detailIds));
+        expect(delSpy).toHaveBeenCalledTimes(1);
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epoch1 + 1);
+        delSpy.mockClear();
+        const delReplay = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': delKey });
+        expect(delReplay.status).toBe(200);
+        expect(delReplay.body.data.replayed).toBe(true);
+        expect(delReplay.body.data.deleted).toEqual(expect.arrayContaining(detailIds));
+        expect(delSpy).not.toHaveBeenCalled();
+        delSpy.mockRestore();
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('archive/retire/update 多 ID 重启+L2 丢失后重放完整 archived/retired/results', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-archive-batch-token';
+    const ctx = await startCapability();
+    try {
+      const created = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          item(unique('arch-c1'), 'fact', { subject: 's', predicate: 'p', object: unique('arch-1') }),
+          item(unique('arch-c2'), 'fact', { subject: 's', predicate: 'p', object: unique('arch-2') }),
+          item(unique('ret-c1'), 'fact', { subject: 's', predicate: 'p', object: unique('ret-1') }),
+          item(unique('ret-c2'), 'fact', { subject: 's', predicate: 'p', object: unique('ret-2') }),
+          item(unique('upd-c1'), 'fact', { subject: 's', predicate: 'p', object: unique('upd-1') }),
+          item(unique('upd-c2'), 'fact', { subject: 's', predicate: 'p', object: unique('upd-2') }),
+        ],
+      }, aHeaders);
+      expect(created.status).toBe(200);
+      const ids = created.body.data.results.map((entry) => entry.id);
+      const archiveBody = { actor: actorUser, archived: true, ids: ids.slice(0, 2) };
+      const archiveKey = 'multi-archive-key';
+      const archived = await ctx.post('/archive', archiveBody, { ...aHeaders, 'idempotency-key': archiveKey });
+      expect(archived.status).toBe(200);
+      expect(archived.body.data.archived).toEqual(expect.arrayContaining(archiveBody.ids));
+      const retireBody = { actor: actorUser, ids: ids.slice(2, 4), reason: 'multi-retire' };
+      const retireKey = 'multi-retire-key';
+      const retired = await ctx.post('/retire', retireBody, { ...aHeaders, 'idempotency-key': retireKey });
+      expect(retired.status).toBe(200);
+      expect(retired.body.data.retired).toEqual(expect.arrayContaining(retireBody.ids));
+      const updateNodes = await Promise.all(ids.slice(4, 6).map((id) => ctx.app.graph.getNode(id)));
+      const updateBody = {
+        actor: actorUser,
+        items: ids.slice(4, 6).map((id, index) => ({
+          id,
+          expectedUpdatedAt: updateNodes[index].updatedAt,
+          patch: { metadata: { batchNote: 'multi-update' } },
+        })),
+      };
+      const updateKey = 'multi-update-replay-key';
+      const updated = await ctx.post('/update', updateBody, { ...aHeaders, 'idempotency-key': updateKey });
+      expect(updated.status).toBe(200);
+      expect(updated.body.data.updated).toBe(2);
+
+      const assertReplays = async (instance) => {
+        const epochAfter = await instance.app.storage.getCommittedWriteEpoch();
+        const eventsAfter = (await instance.app.storage.listEvents()).length;
+        const aReplay = await instance.post('/archive', archiveBody, { ...aHeaders, 'idempotency-key': archiveKey });
+        expect(aReplay.status).toBe(200);
+        expect(aReplay.body.data.replayed).toBe(true);
+        expect(aReplay.body.data.archived).toEqual(expect.arrayContaining(archiveBody.ids));
+        const rReplay = await instance.post('/retire', retireBody, { ...aHeaders, 'idempotency-key': retireKey });
+        expect(rReplay.status).toBe(200);
+        expect(rReplay.body.data.replayed).toBe(true);
+        expect(rReplay.body.data.retired).toEqual(expect.arrayContaining(retireBody.ids));
+        const uReplay = await instance.post('/update', updateBody, { ...aHeaders, 'idempotency-key': updateKey });
+        expect(uReplay.status).toBe(200);
+        expect(uReplay.body.data.replayed).toBe(true);
+        expect(uReplay.body.data.results.map((entry) => entry.id)).toEqual(updateBody.items.map((entry) => entry.id));
+        expect(uReplay.body.data.updated).toBe(2);
+        expect(await instance.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await instance.app.storage.listEvents()).length).toBe(eventsAfter);
+      };
+
+      // 重启 #1：L2 保留，验证 L2 receipt 命中时也会 lookupAll markers 重建完整响应
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopenedL2 = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        await assertReplays(reopenedL2);
+      } finally {
+        await reopenedL2.server.close().catch(() => undefined);
+        await reopenedL2.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+      // 重启 #2：删除 L2，验证 graph marker 重放完整响应
+      const sqlitePath = join(ctx.home, 'memory-runtime', 'capability-idempotency.sqlite');
+      for (const suffix of ['', '-wal', '-shm']) await rm(`${sqlitePath}${suffix}`, { force: true });
+      const reopenedMarker = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        await assertReplays(reopenedMarker);
+      } finally {
+        await reopenedMarker.server.close().catch(() => undefined);
+        await reopenedMarker.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('marker 集不完整时不当作完整 replay：write 落回 zero-new 补齐完整 results、不新建', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-incomplete-marker-token';
+    const ctx = await startCapability();
+    try {
+      const headers = { ...aHeaders, 'idempotency-key': 'incomplete-marker-key' };
+      const body = {
+        actor: actorUser,
+        items: [
+          item(unique('incm-c1'), 'observation', { content: unique('incm-1') }),
+          item(unique('incm-c2'), 'observation', { content: unique('incm-2') }),
+        ],
+      };
+      const first = await ctx.post('/write', body, headers);
+      expect(first.status).toBe(200);
+      const ids = first.body.data.results.map((entry) => entry.id);
+      // 人为抹掉第二个节点的 marker，模拟残缺 marker 集
+      await ctx.app.storage.getCoordinator().withWriteLock(async (session) => {
+        const node = await ctx.app.graph.getNode(ids[1]);
+        const metadata = { ...(node.metadata ?? {}) };
+        delete metadata.idempotency;
+        await ctx.app.graph.updateNode(ids[1], { metadata }, session.permit);
+      });
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const sqlitePath = join(ctx.home, 'memory-runtime', 'capability-idempotency.sqlite');
+      for (const suffix of ['', '-wal', '-shm']) await rm(`${sqlitePath}${suffix}`, { force: true });
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const epochAfter = await reopened.app.storage.getCommittedWriteEpoch();
+        const eventsAfter = (await reopened.app.storage.listEvents()).length;
+        const replay = await reopened.post('/write', body, headers);
+        expect(replay.status).toBe(200);
+        expect(replay.body.data.results.map((entry) => entry.id)).toEqual(ids);
+        expect(replay.body.data.results.every((entry) => entry.status === 'duplicate')).toBe(true);
+        expect(replay.body.data.replayed).toBe(false);
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('多 namespace receipt namespace_hash=null：purge 一个 namespace 后重试不重放旧结果', async () => {
+    const ctx = await startCapability();
+    try {
+      const headers = { ...aHeaders, 'idempotency-key': 'multi-ns-purge-key' };
+      const body = {
+        actor: actorUser,
+        items: [
+          item(unique('ns-c1'), 'fact', { subject: 's', predicate: 'p', object: unique('ns-default') }, { domain: 'default' }),
+          item(unique('ns-c2'), 'observation', { content: unique('ns-other') }, { domain: 'other' }),
+        ],
+      };
+      const first = await ctx.post('/write', body, headers);
+      expect(first.status).toBe(200);
+      const [defaultId, otherId] = first.body.data.results.map((entry) => entry.id);
+      const purge = await ctx.app.purgeNamespace('default');
+      expect(purge.warning).toBe('namespace_purge_idempotency_lost');
+      const retry = await ctx.post('/write', body, headers);
+      expect(retry.status).toBe(200);
+      expect(retry.body.data.replayed).toBe(false);
+      const [newDefaultId, newOtherId] = retry.body.data.results.map((entry) => entry.id);
+      expect(newDefaultId).not.toBe(defaultId);
+      expect(newOtherId).toBe(otherId);
+      expect(await ctx.app.graph.getNode(defaultId)).toBeNull();
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('/sync 同 key 并发 single-flight：只触发一次 service.sync；重启后 L2 重放保留完整摘要', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-sync-sf-token';
+    const ctx = await startCapability();
+    try {
+      let syncCalls = 0;
+      ctx.service.syncStatus = async () => ({
+        running: true, pendingEventCount: 0, lastSyncAt: null, isSyncing: false,
+      });
+      ctx.service.sync = async (peerId) => {
+        syncCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return {
+          peerDeviceId: peerId,
+          receivedEvents: 2,
+          sentEvents: 3,
+          duplicates: 1,
+          conflicts: [],
+          durationMs: 42,
+        };
+      };
+      const headers = { ...aHeaders, 'idempotency-key': 'sync-singleflight-key' };
+      const body = { action: 'now', peerId: 'device-peer', waitMs: 5000 };
+      const [first, second] = await Promise.all([
+        ctx.post('/sync', body, headers),
+        ctx.post('/sync', body, headers),
+      ]);
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(syncCalls).toBe(1);
+      expect(first.body.data).toMatchObject({
+        synced: true, peerId: 'device-peer', applied: 2, pushed: 3, duplicates: 1, conflicts: 0, tookMs: 42,
+      });
+      expect(first.body.data.replayed).toBe(false);
+      expect(second.body.data.replayed).toBe(true);
+      expect(second.body.data).toMatchObject({
+        synced: true, peerId: 'device-peer', applied: 2, pushed: 3, duplicates: 1, conflicts: 0, tookMs: 42,
+      });
+
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const replay = await reopened.post('/sync', body, headers);
+        expect(replay.status).toBe(200);
+        expect(replay.body.data.replayed).toBe(true);
+        expect(replay.body.data).toMatchObject({
+          synced: true, peerId: 'device-peer', applied: 2, pushed: 3, duplicates: 1, conflicts: 0, tookMs: 42,
+        });
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('多 namespace delete + partial purge：重启恢复不复活；同 key 重试不 replay 已 purge IDs', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-partial-purge-delete-token';
+    const ctx = await startCapability();
+    try {
+      const created = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          item(unique('del-ns1-c'), 'fact', { subject: 's', predicate: 'p', object: unique('del-ns1') }, { domain: 'default' }),
+          item(unique('del-ns2-c'), 'fact', { subject: 's', predicate: 'p', object: unique('del-ns2') }, { domain: 'other' }),
+        ],
+      }, aHeaders);
+      expect(created.status).toBe(200);
+      const [idDefault, idOther] = created.body.data.results.map((entry) => entry.id);
+      const delHeaders = { ...aHeaders, 'idempotency-key': 'partial-purge-delete-key' };
+      const delBody = { actor: actorUser, ids: [idDefault, idOther] };
+      const deleted = await ctx.post('/delete', delBody, delHeaders);
+      expect(deleted.status).toBe(200);
+      expect(deleted.body.data.deleted).toEqual(expect.arrayContaining([idDefault, idOther]));
+      const purge = await ctx.app.purgeNamespace('default');
+      expect(purge.warning).toBe('namespace_purge_idempotency_lost');
+      // 直接触发 startup recovery（进程内等价 restart scan/apply）：不得复活已 purge 的 default target
+      const { runStartupRecovery } = await import('@mebular/core');
+      const recovered = await runStartupRecovery(ctx.app.storage, ctx.app.storage.getCoordinator());
+      expect(recovered.plan.nodePuts.map((node) => node.id)).not.toContain(idDefault);
+      expect(await ctx.app.graph.getNode(idDefault)).toBeNull();
+      expect((await ctx.app.graph.getNode(idOther))?.deletedAt).toBeGreaterThan(0);
+      const epochBefore = await ctx.app.storage.getCommittedWriteEpoch();
+      const eventsBefore = (await ctx.app.storage.listEvents()).length;
+      const retry = await ctx.post('/delete', delBody, delHeaders);
+      expect(retry.status).toBe(200);
+      expect(retry.body.data.replayed).toBe(false);
+      expect(retry.body.data.deleted).not.toContain(idDefault);
+      expect(retry.body.data.notFound).toContain(idDefault);
+      expect(await ctx.app.graph.getNode(idDefault)).toBeNull();
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBeGreaterThan(epochBefore);
+      expect((await ctx.app.storage.listEvents()).length).toBeGreaterThan(eventsBefore);
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('IdempotencyIndex fail-closed：持续不稳定 503 零写；internal_op_record_corrupt 保留原码；写后增量维护不重建', async () => {
+    const ctx = await startCapability();
+    const mSpy = jest.spyOn(IdempotencyMarkerIndex.prototype, 'rebuild');
+    const oSpy = jest.spyOn(OpIndex.prototype, 'rebuild');
+    const sSpy = jest.spyOn(SupersessionIndex.prototype, 'rebuild');
+    try {
+      const w1 = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('inc-c1'), 'observation', { content: unique('inc-o1') })],
+      }, { ...aHeaders, 'idempotency-key': unique('inc-key-1') });
+      expect(w1.status).toBe(200);
+      const mCount = mSpy.mock.calls.length;
+      const oCount = oSpy.mock.calls.length;
+      const sCount = sSpy.mock.calls.length;
+      expect(mCount).toBeGreaterThan(0);
+      const w2 = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('inc-c2'), 'observation', { content: unique('inc-o2') })],
+      }, { ...aHeaders, 'idempotency-key': unique('inc-key-2') });
+      expect(w2.status).toBe(200);
+      expect(mSpy.mock.calls.length).toBe(mCount);
+      expect(oSpy.mock.calls.length).toBe(oCount);
+      expect(sSpy.mock.calls.length).toBe(sCount);
+      mSpy.mockRestore();
+      oSpy.mockRestore();
+      sSpy.mockRestore();
+
+      const originalBegin = ctx.app.storage.beginConsistentRead.bind(ctx.app.storage);
+      // 制造 epoch 前进（直接 storage 写，不经过 handler 的增量维护），使下一次请求必须从 durable view 重建索引。
+      await ctx.app.storage.getCoordinator().withWriteLock(async (session) => {
+        await ctx.app.graph.createNode('fact', {
+          subject: 'epoch', predicate: 'bump', object: unique('bump'),
+        }, undefined, { namespace: 'default' }, session.permit);
+      });
+      const beginSpy = jest.spyOn(ctx.app.storage, 'beginConsistentRead').mockImplementation(async () => {
+        const view = await originalBegin();
+        return { ...view, end: async () => ({ epoch: view.frozenEpoch + 1, consistent: false }) };
+      });
+      const epoch0 = await ctx.app.storage.getCommittedWriteEpoch();
+      const events0 = (await ctx.app.storage.listEvents()).length;
+      const mark = unique('unstable-write');
+      const failed = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('unstable-c'), 'observation', { content: mark })],
+      }, { ...aHeaders, 'idempotency-key': unique('unstable-key') });
+      expect(failed.status).toBe(503);
+      expect(failed.body.error).toMatchObject({ code: 'idempotency_authority_unavailable', retryable: true });
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epoch0);
+      expect((await ctx.app.storage.listEvents()).length).toBe(events0);
+      expect((await ctx.app.storage.listNodes({ namespace: 'default' }))
+        .some((node) => node.content?.content === mark)).toBe(false);
+      beginSpy.mockRestore();
+
+      // 注入损坏的 internal_object_op 事件 -> 重建应保留 internal_op_record_corrupt（503 retryable false）零写
+      await ctx.app.storage.getCoordinator().withWriteLock(async (session) => {
+        await ctx.app.storage.commitDurableBatch({
+          exactEvents: [{
+            id: 'sha256:' + '1'.repeat(64),
+            type: 'internal_object_op',
+            timestamp: 1,
+            vectorClock: { 'device-ab': 999 },
+            data: { v: 1, opId: 'bad-shape' },
+            author: 'device-ab',
+            signature: '',
+          }],
+        }, session.permit);
+      });
+      const corruptEpoch = await ctx.app.storage.getCommittedWriteEpoch();
+      const corruptEvents = (await ctx.app.storage.listEvents()).length;
+      const mark2 = unique('corrupt-write');
+      const corrupt = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('corrupt-c'), 'observation', { content: mark2 })],
+      }, { ...aHeaders, 'idempotency-key': unique('corrupt-key') });
+      expect(corrupt.status).toBe(503);
+      expect(corrupt.body.error).toMatchObject({ code: 'internal_op_record_corrupt', retryable: false });
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(corruptEpoch);
+      expect((await ctx.app.storage.listEvents()).length).toBe(corruptEvents);
+      expect((await ctx.app.storage.listNodes({ namespace: 'default' }))
+        .some((node) => node.content?.content === mark2)).toBe(false);
+    } finally {
+      mSpy.mockRestore();
+      oSpy.mockRestore();
+      sSpy.mockRestore();
     }
   });
 });

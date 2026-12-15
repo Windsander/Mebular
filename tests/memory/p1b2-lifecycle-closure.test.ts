@@ -9,7 +9,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import { MemoryStore, isLifecycleInactive } from '../../src/memory/MemoryStore.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 
@@ -44,7 +44,7 @@ describe('P1b-2-1 生命周期闭环', () => {
     const { app, service } = await makeService();
     const now = Date.now();
     const marker = `legacy-inactive-${now}`;
-    const [anchor] = await service.write([{ type: 'fact', content: `${marker}-anchor` }]);
+    const [anchor] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: `${marker}-anchor` }], { permit }));
 
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const legacySuperseded = await app.graph.createNode('fact', {
@@ -131,61 +131,61 @@ describe('P1b-2-1 生命周期闭环', () => {
   it('非 fact retire：metadata-only 保留 archivedAt/validTo，entity/skill/profile/canonical 不再复用', async () => {
     const { app, service } = await makeService();
     const marker = `nonfact-retire-${Date.now()}`;
-    const [skill] = await service.write([{
+    const [skill] = await withLegacyPermit(service, (permit) => service.write([{
       type: 'skill',
       content: `${marker}-skill\nstep`,
       metadata: { category: 'ops' },
-    }]);
-    const [episode] = await service.write([{
+    }], { permit }));
+    const [episode] = await withLegacyPermit(service, (permit) => service.write([{
       type: 'episode',
       content: `${marker}-episode`,
       metadata: { episodeType: 'other' },
-    }]);
-    const [observation] = await service.write([{
+    }], { permit }));
+    const [observation] = await withLegacyPermit(service, (permit) => service.write([{
       type: 'observation',
       content: `${marker}-observation`,
-    }]);
-    const [entity] = await service.writeRecords([{
+    }], { permit }));
+    const [entity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: {
         entityType: 'organization',
         name: 'Acme',
         properties: { aliases: ['Acme Corp'] },
       },
-    }]);
-    const [userEntity] = await service.writeRecords([{
+    }], { permit }));
+    const [userEntity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: {
         entityType: 'user',
         name: 'user',
         properties: { theme: 'dark' },
       },
-    }]);
-    await service.archive([skill!.id], true);
-    const skillDetail = await service.writeDetails([{
+    }], { permit }));
+    await withLegacyPermit(service, (permit) => service.archive([skill!.id], true, { permit }));
+    const skillDetail = await withLegacyPermit(service, (permit) => service.writeDetails([{
       domain: 'default',
       detailKind: 'raw_chunk',
       role: 'user',
       text: `${marker} skill evidence`,
       recordIds: [skill!.id],
-    }]);
-    const episodeDetail = await service.writeDetails([{
+    }], { permit }));
+    const episodeDetail = await withLegacyPermit(service, (permit) => service.writeDetails([{
       domain: 'default',
       detailKind: 'raw_chunk',
       role: 'user',
       text: `${marker} episode evidence`,
       recordIds: [episode!.id],
-    }]);
+    }], { permit }));
     expect(skillDetail.results[0]).toMatchObject({ status: 'created' });
     expect(episodeDetail.results[0]).toMatchObject({ status: 'created' });
-    const [seedFact] = await service.writeRecords([{
+    const [seedFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'Acme Corp', predicate: 'status', object: `${marker}-fact` },
-    }]);
-    const [otherAcmeFact] = await service.writeRecords([{
+    }], { permit }));
+    const [otherAcmeFact] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'Acme Corp', predicate: 'owner', object: `${marker}-other` },
-    }]);
+    }], { permit }));
 
     const skillBefore = await app.graph.getNode(skill!.id);
     const episodeBefore = await app.graph.getNode(episode!.id);
@@ -202,10 +202,7 @@ describe('P1b-2-1 生命周期闭环', () => {
 
     const retireAt = Math.max(Date.now(), (skillBefore?.updatedAt ?? 0) + 1);
     const beforeEvents = (await app.eventLog.listEvents()).length;
-    const result = await service.retireRecords(
-      [skill!.id, episode!.id, observation!.id, entity!.id, userEntity!.id],
-      { now: retireAt, reason: 'cleanup', actor: 'user' },
-    );
+    const result = await withLegacyPermit(service, (permit) => service.retireRecords([skill!.id, episode!.id, observation!.id, entity!.id, userEntity!.id], { ...({ now: retireAt, reason: 'cleanup', actor: 'user' }), permit }));
     expect(result.retired.sort()).toEqual(
       [skill!.id, episode!.id, observation!.id, entity!.id, userEntity!.id].sort(),
     );
@@ -258,7 +255,7 @@ describe('P1b-2-1 生命周期闭环', () => {
 
     // 重放幂等：无新事件。
     const eventsAfter = (await app.eventLog.listEvents()).length;
-    expect(await service.retireRecords([skill!.id, entity!.id], { now: retireAt + 1_000 }))
+    expect(await withLegacyPermit(service, (permit) => service.retireRecords([skill!.id, entity!.id], { ...({ now: retireAt + 1_000 }), permit })))
       .toEqual({ retired: [], skipped: [skill!.id, entity!.id] });
     expect((await app.eventLog.listEvents()).length).toBe(eventsAfter);
 
@@ -268,22 +265,22 @@ describe('P1b-2-1 生命周期闭环', () => {
   it('retired entity 不再作为 query graph 扩展种子', async () => {
     const { app, service } = await makeService();
     const marker = `graph-inactive-entity-${Date.now()}`;
-    const [entity] = await service.writeRecords([{
+    const [entity] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'entity',
       content: {
         entityType: 'organization',
         name: 'GraphAcme',
         properties: { aliases: ['Graph Acme'] },
       },
-    }]);
-    const [seed] = await service.writeRecords([{
+    }], { permit }));
+    const [seed] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'Graph Acme', predicate: 'mentions', object: marker },
-    }]);
-    const [neighbor] = await service.writeRecords([{
+    }], { permit }));
+    const [neighbor] = await withLegacyPermit(service, (permit) => service.writeRecords([{
       kind: 'fact',
       content: { subject: 'graph', predicate: 'neighbor', object: 'unrelated-neighbor' },
-    }]);
+    }], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(entity!.id, neighbor!.id, 'related_to');
 
@@ -291,7 +288,7 @@ describe('P1b-2-1 生命周期闭环', () => {
     expect(expanded.memories.map((memory) => memory.id)).toContain(neighbor!.id);
     expect(expanded.memories.map((memory) => memory.id)).toContain(seed!.id);
 
-    await service.retireRecords([entity!.id], { now: Date.now() });
+    await withLegacyPermit(service, (permit) => service.retireRecords([entity!.id], { ...({ now: Date.now() }), permit }));
     const after = await service.query({ query: marker });
     expect(after.memories.map((memory) => memory.id)).toContain(seed!.id);
     expect(after.memories.map((memory) => memory.id)).not.toContain(neighbor!.id);

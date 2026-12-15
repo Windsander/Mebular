@@ -18,7 +18,7 @@ import { MemoryService } from '../../src/memory/MemoryService.js';
 import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import { type EmbeddingProvider } from '../../src/memory/embedding.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
-import '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 
@@ -74,12 +74,12 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('删除：墓碑 + 默认不参与任何召回（query/search/profile/skills/history/graph）', async () => {
     const { app, service } = await makeService();
-    const [fact] = await service.write([
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: '删除候选事实' },
       { type: 'preference', content: '删除候选偏好', metadata: { preferenceType: 'theme' } },
       { type: 'skill', content: '删除候选技能\n步骤一', metadata: { category: 'ops' } },
       { type: 'episode', content: '删除候选会话', metadata: { episodeType: 'conversation' } },
-    ]);
+    ], { permit }));
     // 删除前：四类都可召回
     expect((await service.query({ query: '删除候选' })).totalMatches).toBeGreaterThanOrEqual(4);
     expect((await service.profile()).preferences).toHaveLength(1);
@@ -87,7 +87,7 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
     expect((await service.history({})).totalCount).toBe(1);
 
     const all = await app.graph.listNodes({});
-    const result = await service.delete(all.map((n) => n.id));
+    const result = await withLegacyPermit(service, (permit) => service.delete(all.map((n) => n.id), { permit }));
     expect(result.deleted).toHaveLength(all.length);
     expect(result.notFound).toHaveLength(0);
 
@@ -110,13 +110,13 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('归档：默认不召回 + includeArchived 可查 + 解除归档可逆', async () => {
     const { app, service } = await makeService();
-    const [fact, skill] = await service.write([
+    const [fact, skill] = await withLegacyPermit(service, (permit) => service.write([
       { type: 'fact', content: '归档候选事实' },
       { type: 'skill', content: '归档候选技能\n步骤一', metadata: { category: 'ops' } },
-    ]);
+    ], { permit }));
     expect((await service.query({ query: '归档候选' })).totalMatches).toBe(2);
 
-    const archived = await service.archive([fact!.id, skill!.id], true);
+    const archived = await withLegacyPermit(service, (permit) => service.archive([fact!.id, skill!.id], true, { permit }));
     expect(archived.archived).toEqual([fact!.id, skill!.id]);
     expect(archived.unarchived).toHaveLength(0);
 
@@ -135,7 +135,7 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
     expect(typeof (stored?.metadata as { archivedAt?: number })?.archivedAt).toBe('number');
 
     // 解除归档：可逆（默认召回恢复；archivedAt 被清除）
-    const unarchived = await service.archive([fact!.id], false);
+    const unarchived = await withLegacyPermit(service, (permit) => service.archive([fact!.id], false, { permit }));
     expect(unarchived.unarchived).toEqual([fact!.id]);
     expect((await service.query({ query: '归档候选事实' })).totalMatches).toBe(1);
     const cleared = await app.graph.getNode(fact!.id);
@@ -146,9 +146,9 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('归档不覆盖墓碑：已删除节点归档被跳过（skipped）', async () => {
     const { app, service } = await makeService();
-    const [fact] = await service.write([{ type: 'fact', content: '先删后归档' }]);
-    await service.delete([fact!.id]);
-    const result = await service.archive([fact!.id], true);
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: '先删后归档' }], { permit }));
+    await withLegacyPermit(service, (permit) => service.delete([fact!.id], { permit }));
+    const result = await withLegacyPermit(service, (permit) => service.archive([fact!.id], true, { permit }));
     expect(result.archived).toHaveLength(0);
     expect(result.skipped).toEqual([fact!.id]);
     await app.shutdown();
@@ -157,11 +157,11 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
   it('向量路径：归档默认不召回、includeArchived 可查；索引条目保留（G-ML-1r）', async () => {
     const { app, service } = await makeSemanticService();
     expect(app.semanticVectorIndex).not.toBeNull();
-    const [fact] = await service.write([{ type: 'fact', content: 'lifecycle vector object' }]);
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'lifecycle vector object' }], { permit }));
     // 建索引 + 默认向量召回命中
     expect((await service.query({ query: 'lifecycle' })).totalMatches).toBe(1);
 
-    await service.archive([fact!.id], true);
+    await withLegacyPermit(service, (permit) => service.archive([fact!.id], true, { permit }));
     // 归档期间用**新实例**触发一次索引对账（等价于同步完成 / 重启后的 stale 重建）：
     // 修复前 listAllNodes 默认过滤会把归档节点当缺失剪除。
     const observer = new MemoryStore(app.graph, app.semanticVectorIndex ?? undefined);
@@ -178,14 +178,14 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('向量路径：归档期间索引对账后，解除归档仍恢复默认召回（无永久缺失，G-ML-1r）', async () => {
     const { app, service } = await makeSemanticService();
-    const [fact] = await service.write([{ type: 'fact', content: 'lifecycle vector object' }]);
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'lifecycle vector object' }], { permit }));
     await service.query({ query: 'lifecycle' }); // 建索引
-    await service.archive([fact!.id], true);
+    await withLegacyPermit(service, (permit) => service.archive([fact!.id], true, { permit }));
     // 归档期间对账（剪枝路径）
     const observer = new MemoryStore(app.graph, app.semanticVectorIndex ?? undefined);
     await observer.vectorQuery('lifecycle');
 
-    await service.archive([fact!.id], false); // 解除归档
+    await withLegacyPermit(service, (permit) => service.archive([fact!.id], false, { permit })); // 解除归档
     // 1b 判据：解除归档后索引必须仍含该节点（否则永久缺失）
     expect(app.semanticVectorIndex?.has?.(fact!.id)).toBe(true);
     expect((await service.query({ query: 'lifecycle' })).totalMatches).toBe(1);
@@ -195,9 +195,9 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('向量路径：reindexVectorIndex 后归档节点仍可 includeArchived 查到（G-ML-1r）', async () => {
     const { app, service } = await makeSemanticService();
-    const [fact] = await service.write([{ type: 'fact', content: 'lifecycle vector object' }]);
+    const [fact] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'lifecycle vector object' }], { permit }));
     await service.query({ query: 'lifecycle' }); // 建索引
-    await service.archive([fact!.id], true);
+    await withLegacyPermit(service, (permit) => service.archive([fact!.id], true, { permit }));
     await service.query({ query: 'lifecycle' }); // 触发剪枝路径（修复前会把归档节点从索引移除）
 
     const store = new MemoryStore(app.graph, app.semanticVectorIndex ?? undefined);
@@ -210,12 +210,12 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('graph：归档节点不得经 visitedEdges 端点泄漏（两端都在可见集才保留边，G-ML-1r）', async () => {
     const { app, service } = await makeService();
-    const [src] = await service.write([{ type: 'fact', content: '图源节点' }]);
-    const [tgt] = await service.write([{ type: 'fact', content: '图目标节点' }]);
+    const [src] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: '图源节点' }], { permit }));
+    const [tgt] = await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: '图目标节点' }], { permit }));
 // @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(src!.id, tgt!.id, 'related_to');
 
-    await service.archive([tgt!.id], true);
+    await withLegacyPermit(service, (permit) => service.archive([tgt!.id], true, { permit }));
     const t = await service.graph(src!.id, { maxDepth: 1 });
     const exposed = new Set<string>();
     for (const e of t.visitedEdges) { exposed.add(e.source); exposed.add(e.target); }
@@ -276,17 +276,17 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
   it('supersede/retire 跨端一致：lifecycle metadata 与 validTo 随 node_updated 传播', async () => {
     const { a, b, sa, sb } = await makePair('-lifecycle');
     const marker = `跨端生命周期-${Date.now()}`;
-    const [oldFact] = await sa.write([{ type: 'fact', content: marker }]);
+    const [oldFact] = await withLegacyPermit(sa, (permit) => sa.write([{ type: 'fact', content: marker }], { permit }));
     expect(await waitFor(async () => (await sb.query({ query: marker })).totalMatches === 1)).toBe(true);
 
-    const [newFact] = await sa.write([{ type: 'fact', content: `${marker}-new` }]);
+    const [newFact] = await withLegacyPermit(sa, (permit) => sa.write([{ type: 'fact', content: `${marker}-new` }], { permit }));
     const now = Date.now();
-    const superseded = await sa.supersedeRecords([oldFact!.id], {
+    const superseded = await withLegacyPermit(sa, (permit) => sa.supersedeRecords([oldFact!.id], { ...({
       validTo: now,
       supersededBy: newFact!.id,
       reason: 'cross-device supersede',
       actor: 'device-A',
-    });
+    }), permit }));
     expect(superseded.superseded).toEqual([oldFact!.id]);
     expect(await waitFor(async () => {
       const remote = await b.graph.getNode(oldFact!.id);
@@ -301,11 +301,11 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
       .toContain(oldFact!.id);
 
     const retiredAt = Math.max(now, Date.now());
-    const retired = await sa.retireRecords([newFact!.id], {
+    const retired = await withLegacyPermit(sa, (permit) => sa.retireRecords([newFact!.id], { ...({
       now: retiredAt,
       reason: 'cross-device retire',
       actor: 'device-A',
-    });
+    }), permit }));
     expect(retired.retired).toEqual([newFact!.id]);
     expect(await waitFor(async () => {
       const remote = await b.graph.getNode(newFact!.id);
@@ -326,10 +326,10 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('删除跨端一致：墓碑随事件传播，对端默认不召回（两端墓碑一致）', async () => {
     const { a, b, sa, sb } = await makePair();
-    const [written] = await sa.write([{ type: 'fact', content: '跨端删除对象' }]);
+    const [written] = await withLegacyPermit(sa, (permit) => sa.write([{ type: 'fact', content: '跨端删除对象' }], { permit }));
     expect(await waitFor(async () => (await sb.query({ query: '跨端删除对象' })).totalMatches === 1)).toBe(true);
 
-    await sa.delete([written!.id]);
+    await withLegacyPermit(sa, (permit) => sa.delete([written!.id], { permit }));
     const converged = await waitFor(async () =>
       (await sb.query({ query: '跨端删除对象' })).totalMatches === 0
       && typeof (await b.graph.getNode(written!.id))?.deletedAt === 'number');
@@ -342,10 +342,10 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
 
   it('归档跨端一致：archivedAt 随 node_updated 传播，对端默认不召回、显式可查', async () => {
     const { a, b, sa, sb } = await makePair('-arch');
-    const [written] = await sa.write([{ type: 'fact', content: '跨端归档对象' }]);
+    const [written] = await withLegacyPermit(sa, (permit) => sa.write([{ type: 'fact', content: '跨端归档对象' }], { permit }));
     expect(await waitFor(async () => (await sb.query({ query: '跨端归档对象' })).totalMatches === 1)).toBe(true);
 
-    await sa.archive([written!.id], true);
+    await withLegacyPermit(sa, (permit) => sa.archive([written!.id], true, { permit }));
     const converged = await waitFor(async () =>
       (await sb.query({ query: '跨端归档对象' })).totalMatches === 0
       && (await sb.query({ query: '跨端归档对象', includeArchived: true })).totalMatches === 1);

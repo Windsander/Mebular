@@ -18,8 +18,8 @@ import { ErrorCodes, StorageError } from '../../src/errors.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { Node } from '../../src/types/index.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const MARKER = 'SENSITIVE-MEMORY-MARKER-7f3a9c';
 
 function makeNode(id: string, text: string): Node {

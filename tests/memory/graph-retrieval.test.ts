@@ -20,7 +20,9 @@ import {
 import { EdgeTypes } from '../../src/memory/types.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 /** 固定顺序的假向量索引：只返回 order 中且已索引的节点。 */
 class FakeVectorIndex implements VectorIndex {

@@ -10,8 +10,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('namespace 配置装配', () => {
   let dir: string;
   let masterKeys: { userMasterKey: Uint8Array; userMasterPrivateKey: CryptoKey };

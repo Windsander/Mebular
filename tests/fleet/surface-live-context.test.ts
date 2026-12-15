@@ -5,8 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolByName, onboardDevice } from '../../packages/fleet/src/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 jest.setTimeout(30000);
 
 const AGENTS = [{ name: 'echo', kind: 'echo' as const }];

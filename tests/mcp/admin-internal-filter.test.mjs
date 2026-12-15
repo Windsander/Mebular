@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { Mebular, MemoryService } from '@mebular/core';
 import { buildMemories, buildNamespaces } from '../../packages/mcp/src/admin.mjs';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 const memoryUrl = (query = '') => new URL(`http://localhost/admin/api/memories${query}`);
 const idsOf = (rows) => rows.map((row) => row.id).sort();

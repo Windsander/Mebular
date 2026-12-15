@@ -2,8 +2,8 @@
 import { describe, it, expect } from '@jest/globals';
 import { fairOrder, admitByConcurrency } from '../../packages/fleet/src/index.js';
 import type { TaskState } from '../../packages/fleet/src/model.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 function st(taskId: string, device: string, agent = 'worker'): TaskState {
   return {
     taskId,

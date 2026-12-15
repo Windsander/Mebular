@@ -26,8 +26,8 @@ import {
   type RetrievalHarnessContext,
   type RetrievalQualityReport,
 } from './harness.js';
-import '../../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const ABLATION_TIMEOUT_MS = 240_000;
 
 interface AblationRow {

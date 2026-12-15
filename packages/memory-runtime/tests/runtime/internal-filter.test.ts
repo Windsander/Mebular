@@ -8,7 +8,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Mebular, IdentityManager, MemoryService, MemoryStore } from '@mebular/core';
-import { withLegacyPermit } from '../../../../tests/helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../../../../tests/helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../../../../tests/helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 describe('内部对象过滤（通用标记）', () => {
   let dir: string;

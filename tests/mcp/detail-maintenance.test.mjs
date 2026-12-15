@@ -11,7 +11,9 @@ import {
   createDetailMaintenance,
   DETAIL_MAINTENANCE_INTERVAL_MS,
 } from '../../packages/mcp/src/detail-maintenance.mjs';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 const DAY = 24 * 60 * 60 * 1000;
 const cleanups = [];
@@ -51,10 +53,21 @@ function waitFor(check, timeoutMs = 2_000) {
   });
 }
 
+function withCoordinator(serviceFn, result) {
+  const service = {
+    pruneExpiredDetails: serviceFn,
+    getStorageCoordinator: () => ({
+      withWriteLock: async (fn) => fn({ permit: { test: 'detail-maintenance-permit' } }),
+    }),
+  };
+  void result;
+  return service;
+}
+
 describe('createDetailMaintenance', () => {
   it('service 就绪后启动一次，注册 24h timer 并 unref；定时器触发再次扫描', async () => {
     let now = Date.UTC(2026, 0, 1, 9, 0, 0);
-    const service = { pruneExpiredDetails: jest.fn(async () => ['detail-1']) };
+    const service = withCoordinator(jest.fn(async () => ['detail-1']));
     let callback = null;
     const timer = fakeTimer();
     const setIntervalFn = jest.fn((fn, ms) => {
@@ -74,7 +87,7 @@ describe('createDetailMaintenance', () => {
     maintenance.start();
     await maintenance.idle();
     expect(service.pruneExpiredDetails).toHaveBeenCalledTimes(1);
-    expect(service.pruneExpiredDetails).toHaveBeenCalledWith({ now });
+    expect(service.pruneExpiredDetails).toHaveBeenCalledWith({ now, permit: expect.anything() });
     expect(setIntervalFn).toHaveBeenCalledTimes(1);
     expect(timer.unref).toHaveBeenCalledTimes(1);
     expect(maintenance.status()).toMatchObject({
@@ -89,7 +102,7 @@ describe('createDetailMaintenance', () => {
     callback();
     await maintenance.idle();
     expect(service.pruneExpiredDetails).toHaveBeenCalledTimes(2);
-    expect(service.pruneExpiredDetails).toHaveBeenLastCalledWith({ now });
+    expect(service.pruneExpiredDetails).toHaveBeenLastCalledWith({ now, permit: expect.anything() });
   });
 
   it('service 未就绪时不建 timer；热切换后就绪再启动，当天已成功则跳过重复扫描', async () => {
@@ -111,7 +124,7 @@ describe('createDetailMaintenance', () => {
     expect(setIntervalFn).not.toHaveBeenCalled();
     expect(prune).not.toHaveBeenCalled();
 
-    service = { pruneExpiredDetails: prune };
+    service = withCoordinator(prune);
     maintenance.start();
     await maintenance.idle();
     expect(setIntervalFn).toHaveBeenCalledTimes(1);
@@ -141,11 +154,9 @@ describe('createDetailMaintenance', () => {
       'maintenance-private-key-sentinel',
     ];
     const failure = Object.assign(new Error(`disk unavailable api_key=${sentinels[0]} ${sentinels.slice(1, -1).join(' ')}`), { code: 'EIO' });
-    const service = {
-      pruneExpiredDetails: jest.fn()
-        .mockRejectedValueOnce(failure)
-        .mockResolvedValueOnce(['detail-2']),
-    };
+    const service = withCoordinator(jest.fn()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce(['detail-2']));
     let callback = null;
     const timer = fakeTimer();
     const logger = { error: jest.fn() };
@@ -182,7 +193,7 @@ describe('createDetailMaintenance', () => {
   });
 
   it('stop 清理 timer 和回调，不再执行扫描', async () => {
-    const service = { pruneExpiredDetails: jest.fn(async () => []) };
+    const service = withCoordinator(jest.fn(async () => []));
     let callback = null;
     const timer = fakeTimer();
     const clearIntervalFn = jest.fn();
@@ -206,6 +217,21 @@ describe('createDetailMaintenance', () => {
     await maintenance.idle();
     expect(service.pruneExpiredDetails).toHaveBeenCalledTimes(1);
     expect(maintenance.status().running).toBe(false);
+  });
+  it('coordinator 缺失显式 capability_unavailable 503，不无 permit 调用 pruneExpiredDetails', async () => {
+    const prune = jest.fn(async () => []);
+    const maintenance = createDetailMaintenance({
+      getService: () => ({ pruneExpiredDetails: prune }),
+      now: () => Date.UTC(2026, 0, 6),
+      setIntervalFn: jest.fn(),
+      clearIntervalFn: jest.fn(),
+      logger: { error: jest.fn() },
+    });
+    maintenance.start();
+    await maintenance.idle();
+    expect(prune).not.toHaveBeenCalled();
+    expect(maintenance.status().lastError).toMatchObject({ code: 'capability_unavailable' });
+    expect(maintenance.status().lastSuccessAt).toBeNull();
   });
 });
 

@@ -25,7 +25,9 @@ import {
 } from '../../src/memory/transformers.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import { ErrorCodes } from '../../src/errors.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 // ---------- 确定性「语义」embedding：同义詞映射到同一概念维 ----------
 

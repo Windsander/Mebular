@@ -3,7 +3,7 @@
 
 import type { Mebular } from '../../../src/mebular.js';
 import type { MemoryService, StructuredMemoryRecord } from '../../../src/memory/MemoryService.js';
-import { legacyApplyRemoteEvent as applyRemoteEvent } from '../../helpers/legacy-write-compat.js';
+import { legacyApplyRemoteEvent as applyRemoteEvent } from '../../helpers/legacy-permit.js';
 import type { Edge, Event, Node } from '../../../src/types/index.js';
 import {
   BASE_COMMIT,
@@ -30,8 +30,8 @@ import {
   LEGACY_QUERY_ORDER,
   LEGACY_RETRIEVAL_QUERIES,
 } from './legacy.js';
-import '../../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 export type FixtureSet = 'main' | 'legacy';
 
 export interface RetrievalHarnessContext {

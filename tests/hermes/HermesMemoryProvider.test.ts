@@ -11,8 +11,8 @@ import { join } from 'path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('HermesMemoryProvider', () => {
   let dir: string;
   let mebular: Mebular;

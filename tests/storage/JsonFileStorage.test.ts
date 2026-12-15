@@ -9,8 +9,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { JsonFileStorage } from '../../src/storage/JsonFileStorage.js';
 import type { Node, Edge, Event } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 function makeNode(id: string, updatedAt = 1000): Node {
   return {
     id,

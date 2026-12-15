@@ -18,7 +18,9 @@ import {
   stringifyCmfDocument,
   type CmfDocument,
 } from '../../src/exchange/cmf.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 function freshMemory(author: string): { memory: MemoryStore; graph: GraphStore } {
   const graph = new GraphStore({ storage: new MemoryStorage(), author });

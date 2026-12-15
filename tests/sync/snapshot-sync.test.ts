@@ -14,7 +14,8 @@ import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-import '../helpers/legacy-write-compat.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 

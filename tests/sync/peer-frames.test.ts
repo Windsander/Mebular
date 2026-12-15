@@ -6,8 +6,8 @@
 import { describe, it, expect } from '@jest/globals';
 import { PeerFrames } from '../../src/sync/syncmgr/PeerFrames.js';
 import { assertValidNudge, type SyncMessage } from '../../src/sync/protocol.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 /** 可控的假 iterator：测试可推入消息、异步等待者 */
 function fakeIterator(): {
   push: (message: SyncMessage) => void;

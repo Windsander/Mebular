@@ -36,8 +36,8 @@ import {
 // F-FLAKE-2：TS 版条件驱动有界等待 + 谓词（与 `scripts/lib/acceptance-conditions.mjs` 同语义；
 // .mjs 为脚本侧单一真源，jest 走 ts-jest/CJS 转换无法加载 ESM，故在 TS 侧镜像，见 helpers.ts 注释）。
 import { dagCycleRejected, negotiationDone, negotiationLimit, waitForTaskState } from './helpers.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 jest.setTimeout(120000);
 // live 同步 E2E 对 runner 负载敏感：允许重试以吸收慢 runner 抖动（本地/CI 双跑均稳定）
 jest.retryTimes(2, { logErrorsBeforeRetry: true });

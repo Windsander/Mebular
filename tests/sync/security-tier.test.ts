@@ -41,8 +41,8 @@ import {
   masterPublicKeyBytes,
   type TestIdentity,
 } from '../p2p/helpers.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 type Entries = Parameters<typeof derivePolicyState>[0];
 type Entry = Entries[number];
 type EntryInput = Omit<Entry, 'seq' | 'logical'>;

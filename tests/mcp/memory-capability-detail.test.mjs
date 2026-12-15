@@ -16,7 +16,9 @@ import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/
 import { IngestService } from '../../packages/memory-runtime/src/sidecar/ingest.js';
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { OutboxReplayer } from '../../packages/memory-runtime/src/sidecar/outbox-replayer.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 jest.setTimeout(30000);
 

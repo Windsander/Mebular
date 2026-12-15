@@ -610,7 +610,8 @@ describe('AB 第二轮 P1/P2：detail 单 batch / contentHash fallback / applySn
       expect(await app.storage.getCommittedWriteEpoch()).toBe(beforeBytesEpoch);
       expect((await app.storage.listNodes({ namespace: 'agent:huge', type: 'detail_record' }))).toHaveLength(0);
 
-      // >500 ops（130 次配额淘汰 *4 + create 2）写前拒绝，旧详情保持 live
+      // 130 旧详情 + 小配额新详情：按有界多批协议淘汰全部旧详情并成功创建新详情，
+      // 不再触发 DURABLE_BATCH_TOO_LARGE 永久 413。
       const opsRecord = await recordFor('agent:ops');
       for (const chunk of [Array.from({ length: 100 }, (_, i) => i), Array.from({ length: 30 }, (_, i) => i + 100)]) {
         await coordinator.withWriteLock(async (session) => {
@@ -623,14 +624,19 @@ describe('AB 第二轮 P1/P2：detail 单 batch / contentHash fallback / applySn
       const beforeOpsEpoch = await app.storage.getCommittedWriteEpoch();
       const beforeOpsLive = (await app.storage.listNodes({ namespace: 'agent:ops', type: 'detail_record' })).filter((n) => !n.deletedAt).length;
       expect(beforeOpsLive).toBe(130);
-      await expect(coordinator.withWriteLock(async (session) => {
-        await service.writeDetails([detailInput('agent:ops', [opsRecord], 'new')], {
+      let opsWritten: Awaited<ReturnType<typeof service.writeDetails>> | undefined;
+      await coordinator.withWriteLock(async (session) => {
+        opsWritten = await service.writeDetails([detailInput('agent:ops', [opsRecord], 'new')], {
           permit: session.permit,
           detailLimits: { domainBytes: 4, cloudBytes: 1_000_000, threadBytes: 1_000_000 },
         });
-      })).rejects.toMatchObject({ code: 'DURABLE_BATCH_TOO_LARGE' });
-      expect(await app.storage.getCommittedWriteEpoch()).toBe(beforeOpsEpoch);
-      expect((await app.storage.listNodes({ namespace: 'agent:ops', type: 'detail_record' })).filter((n) => !n.deletedAt)).toHaveLength(130);
+      });
+      expect(opsWritten).toMatchObject({ created: 1, failed: 0, partial: false });
+      expect(opsWritten!.evicted).toHaveLength(130);
+      expect(await app.storage.getCommittedWriteEpoch()).toBeGreaterThan(beforeOpsEpoch);
+      const opsLiveAfter = (await app.storage.listNodes({ namespace: 'agent:ops', type: 'detail_record' })).filter((n) => !n.deletedAt);
+      expect(opsLiveAfter).toHaveLength(1);
+      expect(opsLiveAfter[0]!.id).toBe(opsWritten!.results[0]!.id);
     } finally {
       spy.mockRestore();
       await app.shutdown();
@@ -742,5 +748,190 @@ describe('AB 第二轮 P1/P2：detail 单 batch / contentHash fallback / applySn
     };
     expect(typeof compileNegative).toBe('function');
     await app.shutdown();
+  });
+});
+
+describe('AB 第三轮 P1/P2：prune bounded 分片 / L2 超限恢复 / boot corrupt state', () => {
+  function detailInput(domain: string, recordIds: string[], text: string, extra: Record<string, unknown> = {}) {
+    return {
+      domain,
+      detailKind: 'raw_chunk' as const,
+      role: 'user' as const,
+      text,
+      recordIds,
+      provenance: { source: 'runtime', writerType: 'system', writerId: 'system', at: Date.now() },
+      ...extra,
+    };
+  }
+
+  it('pruneExpiredDetails 过期 backlog 126 条 + 大正文：有界多批清理全部墓碑、epoch 递增、不报 DURABLE_BATCH_TOO_LARGE', async () => {
+    const { app, service } = await makeApp();
+    const coordinator = app.storage.getCoordinator();
+    try {
+      let recordId = '';
+      await coordinator.withWriteLock(async (session) => {
+        const [stored] = await service.writeRecords([{
+          kind: 'observation', content: { content: 'prune-backlog-record' }, namespace: 'agent:prune',
+        }], { permit: session.permit });
+        recordId = stored!.id;
+      });
+      const expiredAt = Date.now() - 10_000;
+      for (let chunk = 0; chunk < 2; chunk += 1) {
+        const count = chunk === 0 ? 100 : 26;
+        const items = Array.from({ length: count }, (_, index) =>
+          detailInput('agent:prune', [recordId], `expired-${chunk}-${index}`, { expiresAt: expiredAt }));
+        await coordinator.withWriteLock(async (session) => {
+          const written = await service.writeDetails(items, { permit: session.permit });
+          expect(written.failed).toBe(0);
+        });
+      }
+      for (let i = 0; i < 4; i += 1) {
+        await coordinator.withWriteLock(async (session) => {
+          const written = await service.writeDetails([
+            detailInput('agent:prune', [recordId], `${i}${'x'.repeat(240 * 1024)}`, { expiresAt: expiredAt }),
+          ], { permit: session.permit });
+          expect(written.failed).toBe(0);
+        });
+      }
+      const expiring = (await app.graph.listNodes({ type: 'detail_record' }))
+        .filter((node) => !node.deletedAt && node.namespace === 'agent:prune');
+      expect(expiring.length).toBe(130);
+      const commitsBefore = jest.spyOn(app.storage, 'commitDurableBatch');
+      const epochBefore = await app.storage.getCommittedWriteEpoch();
+      let pruned: string[] = [];
+      await coordinator.withWriteLock(async (session) => {
+        pruned = await service.pruneExpiredDetails({ now: Date.now(), permit: session.permit });
+      });
+      const pruneCommits = commitsBefore.mock.calls.length;
+      expect(pruned).toHaveLength(130);
+      expect(pruneCommits).toBeGreaterThanOrEqual(3);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epochBefore + pruneCommits);
+      for (const id of pruned) {
+        const node = await app.graph.getNode(id);
+        expect(node?.deletedAt).toBeGreaterThan(0);
+        expect(node?.metadata?.deletedReason).toBe('retention_expired');
+      }
+      commitsBefore.mockClear();
+      const epochAfter = await app.storage.getCommittedWriteEpoch();
+      let second: string[] = [];
+      await coordinator.withWriteLock(async (session) => {
+        second = await service.pruneExpiredDetails({ now: Date.now(), permit: session.permit });
+      });
+      expect(second).toEqual([]);
+      expect(commitsBefore).not.toHaveBeenCalled();
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+      commitsBefore.mockRestore();
+    } finally {
+      await app.shutdown().catch(() => undefined);
+    }
+  });
+});
+
+
+describe('AB 第三轮 P2：writeDetails 大配额淘汰 + delete 大级联多批协议', () => {
+  function detailInput(domain: string, recordIds: string[], text: string, extra: Record<string, unknown> = {}) {
+    return {
+      domain,
+      detailKind: 'raw_chunk' as const,
+      role: 'user' as const,
+      text,
+      recordIds,
+      provenance: { source: 'runtime', writerType: 'system', writerId: 'system', at: Date.now() },
+      ...extra,
+    };
+  }
+
+  it('单条详情触发 >124 旧详情配额淘汰：分批墓碑成功，不因单 batch 500ops/1MiB 永久 413', async () => {
+    const { app, service } = await makeApp();
+    const coordinator = app.storage.getCoordinator();
+    try {
+      let recordId = '';
+      await coordinator.withWriteLock(async (session) => {
+        const [stored] = await service.writeRecords([{
+          kind: 'observation', content: { content: 'quota-large-evict-record' }, namespace: 'agent:evict',
+        }], { permit: session.permit });
+        recordId = stored!.id;
+      });
+      const expiresAt = Date.now() + 60_000;
+      for (let chunk = 0; chunk < 2; chunk += 1) {
+        const count = chunk === 0 ? 100 : 30;
+        const items = Array.from({ length: count }, (_, index) =>
+          detailInput('agent:evict', [recordId], `${chunk}-${index}-${'o'.repeat(3000)}`, {
+            detailKind: 'tool_output', retentionClass: 'tool_output', role: 'tool', expiresAt,
+          }));
+        await coordinator.withWriteLock(async (session) => {
+          const written = await service.writeDetails(items, { permit: session.permit });
+          expect(written.failed).toBe(0);
+        });
+      }
+      const spy = jest.spyOn(app.storage, 'commitDurableBatch');
+      const epochBefore = await app.storage.getCommittedWriteEpoch();
+      let written!: Awaited<ReturnType<typeof service.writeDetails>>;
+      await coordinator.withWriteLock(async (session) => {
+        written = await service.writeDetails([
+          detailInput('agent:evict', [recordId], `new-${'n'.repeat(100)}`, {
+            retentionClass: 'conversation', role: 'user', expiresAt,
+          }),
+        ], {
+          permit: session.permit,
+          detailLimits: { domainBytes: 12_000, cloudBytes: 100_000_000, threadBytes: 100_000_000 },
+        });
+      });
+      expect(written.created).toBe(1);
+      expect(written.evicted.length).toBeGreaterThan(60);
+      expect(spy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epochBefore + spy.mock.calls.length);
+      const evictedNode = await app.graph.getNode(written.evicted[0]!);
+      expect(evictedNode?.deletedAt).toBeGreaterThan(0);
+      expect(evictedNode?.metadata?.deletedReason).toBe('quota_evicted');
+      spy.mockRestore();
+    } finally {
+      await app.shutdown().catch(() => undefined);
+    }
+  });
+
+  it('MemoryService.delete 关联 130 详情：有界多批全部墓碑，返回 detailsDeleted 完整', async () => {
+    const { app, service } = await makeApp();
+    const coordinator = app.storage.getCoordinator();
+    try {
+      let recordId = '';
+      await coordinator.withWriteLock(async (session) => {
+        const [stored] = await service.writeRecords([{
+          kind: 'observation', content: { content: 'delete-cascade-large-record' }, namespace: 'agent:cascade-large',
+        }], { permit: session.permit });
+        recordId = stored!.id;
+      });
+      const expiresAt = Date.now() + 60_000;
+      for (let chunk = 0; chunk < 2; chunk += 1) {
+        const count = chunk === 0 ? 100 : 30;
+        const items = Array.from({ length: count }, (_, index) =>
+          detailInput('agent:cascade-large', [recordId], `cascade-${chunk}-${index}-${'c'.repeat(200)}`, {
+            retentionClass: 'conversation', expiresAt,
+          }));
+        await coordinator.withWriteLock(async (session) => {
+          const written = await service.writeDetails(items, { permit: session.permit });
+          expect(written.failed).toBe(0);
+        });
+      }
+      const spy = jest.spyOn(app.storage, 'commitDurableBatch');
+      const epochBefore = await app.storage.getCommittedWriteEpoch();
+      let deleted!: Awaited<ReturnType<typeof service.delete>>;
+      await coordinator.withWriteLock(async (session) => {
+        deleted = await service.delete([recordId], { permit: session.permit });
+      });
+      expect(deleted.deleted).toEqual([recordId]);
+      const detailsDeleted = deleted.detailsDeleted ?? [];
+      expect(detailsDeleted).toHaveLength(130);
+      expect(spy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epochBefore + spy.mock.calls.length);
+      for (const id of detailsDeleted) {
+        const node = await app.graph.getNode(id);
+        expect(node?.deletedAt).toBeGreaterThan(0);
+        expect(node?.metadata?.deletedReason).toBe('record_deleted');
+      }
+      spy.mockRestore();
+    } finally {
+      await app.shutdown().catch(() => undefined);
+    }
   });
 });

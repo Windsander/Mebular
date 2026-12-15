@@ -6,8 +6,8 @@ import { describe, it, expect, beforeEach } from '@jest/globals';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import type { Event } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('MemoryStorage listNodes 过滤器补全', () => {
   let storage: MemoryStorage;
   let graph: GraphStore;

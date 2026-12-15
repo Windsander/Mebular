@@ -45,8 +45,8 @@ import {
   type RunTraceEntry,
   type UnitSpec,
 } from '../../packages/service/src/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const spec: UnitSpec = {
   kind: 'fleet-node',
   label: 'com.mebular.fleet-node',

@@ -13,8 +13,8 @@ import { EventLog, type EventSigner } from '../../src/eventlog/EventLog.js';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { SyncManager } from '../../src/sync/syncmgr/SyncManager.js';
 import type { Event } from '../../src/types/event.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('保留策略约束：未 ack 的事件不可被裁剪', () => {
   let dir: string;
 

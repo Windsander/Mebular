@@ -19,7 +19,9 @@ import {
   type MemoryAdapter,
 } from '../../src/exchange/adapter.js';
 import { importLabel, legacyImportLabel, toLegacyImportLabel } from '../../src/exchange/import-keys.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 function newMemory(author = 'test'): MemoryStore {
   return new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author }));

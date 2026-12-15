@@ -26,8 +26,8 @@ import {
   waitFor,
   type TestIdentity,
 } from '../p2p/helpers.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 /** 共享 mDNS 总线（与 P2PNetwork 集成测试同款模拟） */
 class MockBonjourBus {
   private services: BonjourService[] = [];

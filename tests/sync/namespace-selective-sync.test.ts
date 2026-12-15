@@ -11,15 +11,15 @@ import { GraphStore } from '../../src/core/GraphStore.js';
 import { EventLog, type EventSigner } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { SyncManager, type SyncPeer, type SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
-import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-write-compat.js';
+import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-permit.js';
 import type { Event } from '../../src/types/event.js';
 import { SecureChannelSyncTransport } from '../../src/sync/protocol.js';
 import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PeerId } from '../../src/p2p/P2PNetwork.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 interface TestDevice {
   deviceId: string;
   storage: MemoryStorage;

@@ -6,8 +6,8 @@
 import { describe, it, expect } from '@jest/globals';
 import { filterInternalNodes, isInternalNode } from '../../src/memory/visibility.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const base = {
   id: 'n1',
   type: 'fact',

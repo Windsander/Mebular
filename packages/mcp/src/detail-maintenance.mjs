@@ -85,11 +85,15 @@ export function createDetailMaintenance({
     activeRun = (async () => {
       try {
         const coordinator = typeof service?.getStorageCoordinator === 'function'
-    ? service.getStorageCoordinator()
-    : service?.mebular?.storage?.getCoordinator?.();
-        const pruned = coordinator && typeof coordinator.withWriteLock === 'function'
-          ? await coordinator.withWriteLock((session) => service.pruneExpiredDetails({ now: at, permit: session.permit }), { mode: 'default' })
-          : await service.pruneExpiredDetails({ now: at });
+          ? service.getStorageCoordinator()
+          : service?.mebular?.storage?.getCoordinator?.();
+        if (!coordinator || typeof coordinator.withWriteLock !== 'function') {
+          const error = new Error('存储写协调器不可用');
+          error.code = 'capability_unavailable';
+          error.status = 503;
+          throw error;
+        }
+        const pruned = await coordinator.withWriteLock((session) => service.pruneExpiredDetails({ now: at, permit: session.permit }), { mode: 'default' });
         lastSuccessAt = at;
         lastSuccessDay = day;
         lastResult = {

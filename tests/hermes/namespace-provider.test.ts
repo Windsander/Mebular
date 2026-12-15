@@ -10,8 +10,8 @@ import { join } from 'path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('HermesMemoryProvider namespace（可选参数）', () => {
   let dir: string;
   let masterKeys: { userMasterKey: Uint8Array; userMasterPrivateKey: CryptoKey };

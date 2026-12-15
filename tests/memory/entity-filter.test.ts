@@ -11,7 +11,9 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 class FakeVectorIndex implements VectorIndex {
   readonly indexed = new Set<string>();

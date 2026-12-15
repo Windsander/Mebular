@@ -1243,3 +1243,510 @@ describe('AB 第二轮 P1/P2：多 item 单 batch / 完整重放 / 索引 fail-c
     }
   });
 });
+
+describe('AB 第三轮 P1/P2：zero-marker replay / detail snapshot / field parity / archive noop / partial purge conflict', () => {
+  const aHeaders = { 'x-mebular-idempotency-scope': '2' };
+  const item = (clientItemId, kind, content, extra = {}) => ({
+    clientItemId,
+    domain: 'default',
+    kind,
+    content,
+    provenance: { source: 'runtime', extractor: 'heuristic' },
+    ...extra,
+  });
+  const detailItem = (clientItemId, recordId, text, domain = 'default') => ({
+    clientItemId,
+    domain,
+    detailKind: 'raw_chunk',
+    role: 'user',
+    text,
+    recordIds: [recordId],
+    provenance: { source: 'runtime', extractor: 'host' },
+  });
+
+  async function restartKeepingL2(ctx) {
+    await ctx.server.close();
+    await ctx.app.shutdown();
+    cleanups.pop();
+    return startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+  }
+
+  async function closeReopened(ctx) {
+    await ctx.server.close().catch(() => undefined);
+    await ctx.app.shutdown().catch(() => undefined);
+    cleanups.pop();
+  }
+
+  it('多 item 全 duplicate 新 key（write/detail:write）重启保留 L2 后重放完整 results 且零写', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-zero-marker-dup-token';
+    const ctx = await startCapability();
+    try {
+      const seedKey = 'zero-marker-seed-key';
+      const duplicateKey = 'zero-marker-dup-key';
+      const markA = unique('zero-dup-a');
+      const markB = unique('zero-dup-b');
+      const seedBody = {
+        actor: actorUser,
+        items: [
+          item(unique('seed-c1'), 'observation', { content: markA }),
+          item(unique('seed-c2'), 'observation', { content: markB }),
+        ],
+      };
+      const seeded = await ctx.post('/write', seedBody, { ...aHeaders, 'idempotency-key': seedKey });
+      expect(seeded.status).toBe(200);
+      const seedIds = seeded.body.data.results.map((entry) => entry.id);
+
+      const detailSeedBody = {
+        actor: actorUser,
+        op: 'write',
+        items: [detailItem('detail-seed-c1', seedIds[0], unique('zero-detail-seed'))],
+      };
+      const detailSeedKey = 'zero-detail-seed-key';
+      const detailSeeded = await ctx.post('/detail', detailSeedBody, { ...aHeaders, 'idempotency-key': detailSeedKey });
+      expect(detailSeeded.status).toBe(200);
+      const detailId = detailSeeded.body.data.results[0].id;
+      const seedDetailText = detailSeedBody.items[0].text;
+
+      const dupBody = {
+        actor: actorUser,
+        items: [
+          item(unique('dup-c1'), 'observation', { content: markA }),
+          item(unique('dup-c2'), 'observation', { content: markB }),
+        ],
+      };
+      const dup = await ctx.post('/write', dupBody, { ...aHeaders, 'idempotency-key': duplicateKey });
+      expect(dup.status).toBe(200);
+      expect(dup.body.data).toMatchObject({ created: 0, duplicates: 2, failed: 0, partial: false });
+      expect(dup.body.data.results.map((entry) => entry.id)).toEqual(seedIds);
+
+      const detailDupBody = {
+        actor: actorUser,
+        op: 'write',
+        items: [detailItem('detail-dup-c1', seedIds[0], seedDetailText)],
+      };
+      const detailDupKey = 'zero-detail-dup-key';
+      const detailDup = await ctx.post('/detail', detailDupBody, { ...aHeaders, 'idempotency-key': detailDupKey });
+      expect(detailDup.status).toBe(200);
+      expect(detailDup.body.data).toMatchObject({ created: 0, duplicates: 1, failed: 0, partial: false });
+      expect(detailDup.body.data.results[0].id).toBe(detailId);
+
+      const reopened = await restartKeepingL2(ctx);
+      try {
+        const epochAfter = await reopened.app.storage.getCommittedWriteEpoch();
+        const eventsAfter = (await reopened.app.storage.listEvents()).length;
+        const writeReplay = await reopened.post('/write', dupBody, { ...aHeaders, 'idempotency-key': duplicateKey });
+        expect(writeReplay.status).toBe(200);
+        expect(writeReplay.body.data.replayed).toBe(true);
+        expect(writeReplay.body.data.results.map((entry) => entry.id)).toEqual(seedIds);
+        expect(writeReplay.body.data.results.every((entry) => entry.status === 'duplicate')).toBe(true);
+        const detailReplay = await reopened.post('/detail', detailDupBody, { ...aHeaders, 'idempotency-key': detailDupKey });
+        expect(detailReplay.status).toBe(200);
+        expect(detailReplay.body.data.replayed).toBe(true);
+        expect(detailReplay.body.data.results[0].id).toBe(detailId);
+        expect(detailReplay.body.data.results[0]).toMatchObject({
+          status: 'duplicate',
+          type: 'detail_record',
+          kind: 'detail_record',
+          domain: 'default',
+          detailKind: 'raw_chunk',
+          clientItemId: 'detail-dup-c1',
+        });
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+      } finally {
+        await closeReopened(reopened);
+      }
+    } finally {
+      // cleanups 统一 close server -> shutdown app
+    }
+  });
+
+  it('archive 全 deleted 无 marker：重启保留 L2 后按 receipt snapshot 重放，不 503、不丢 skipped', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-archive-noop-token';
+    const ctx = await startCapability();
+    try {
+      const created = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          factItem(unique('archive-noop-a')),
+          factItem(unique('archive-noop-b')),
+        ],
+      }, aHeaders);
+      expect(created.status).toBe(200);
+      const ids = created.body.data.results.map((entry) => entry.id);
+      const deleted = await ctx.post('/delete', { actor: actorUser, ids }, { ...aHeaders, 'idempotency-key': 'archive-noop-del' });
+      expect(deleted.status).toBe(200);
+      const archiveKey = 'archive-all-deleted-key';
+      const archiveBody = { actor: actorUser, ids, archived: true };
+      const first = await ctx.post('/archive', archiveBody, { ...aHeaders, 'idempotency-key': archiveKey });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({
+        archived: [], unarchived: [], notFound: [], forbidden: [], internal: [], partial: false,
+      });
+      expect(first.body.data.skipped).toEqual(expect.arrayContaining(ids));
+
+      const reopened = await restartKeepingL2(ctx);
+      try {
+        const epochAfter = await reopened.app.storage.getCommittedWriteEpoch();
+        const eventsAfter = (await reopened.app.storage.listEvents()).length;
+        const replay = await reopened.post('/archive', archiveBody, { ...aHeaders, 'idempotency-key': archiveKey });
+        expect(replay.status).toBe(200);
+        expect(replay.body.data.replayed).toBe(true);
+        expect(replay.body.data.archived).toEqual([]);
+        expect(replay.body.data.unarchived).toEqual([]);
+        expect(replay.body.data.skipped).toEqual(expect.arrayContaining(ids));
+        expect(replay.body.data.partial).toBe(false);
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+      } finally {
+        await closeReopened(reopened);
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('detail:delete 含 forbidden/notFound 部分成功同 key 重放保留完整分类（不落回 execute 篡改响应）', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-detail-partial-token';
+    const ctx = await startCapability();
+    try {
+      const ownRecord = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('dp-own-rec'), 'observation', { content: unique('dp-own-rec-body') }, { domain: 'agent:opencode' })],
+      }, aHeaders);
+      const hermesRecord = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('dp-other-rec'), 'observation', { content: unique('dp-other-rec-body') }, { domain: 'agent:hermes' })],
+      }, aHeaders);
+      const ownRecId = ownRecord.body.data.results[0].id;
+      const otherRecId = hermesRecord.body.data.results[0].id;
+      const ownDetail = await ctx.post('/detail', {
+        actor: { type: 'agent', agentId: 'opencode' },
+        op: 'write',
+        items: [detailItem('dp-own-c', ownRecId, unique('dp-own-text'), 'agent:opencode')],
+      }, aHeaders);
+      expect(ownDetail.status).toBe(200);
+      const ownDetailId = ownDetail.body.data.results[0].id;
+      const otherDetail = await ctx.post('/detail', {
+        actor: { type: 'agent', agentId: 'hermes' },
+        op: 'write',
+        items: [detailItem('dp-other-c', otherRecId, unique('dp-other-text'), 'agent:hermes')],
+      }, aHeaders);
+      expect(otherDetail.status).toBe(200);
+      const otherDetailId = otherDetail.body.data.results[0].id;
+      const missingId = unique('dp-missing');
+
+      const delKey = 'detail-partial-delete-key';
+      const delBody = {
+        actor: { type: 'agent', agentId: 'opencode' },
+        op: 'delete',
+        ids: [ownDetailId, otherDetailId, missingId],
+      };
+      const first = await ctx.post('/detail', delBody, { ...aHeaders, 'idempotency-key': delKey });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({
+        deleted: [ownDetailId],
+        forbidden: [otherDetailId],
+        notFound: [missingId],
+        partial: true,
+        replayed: false,
+      });
+      const epochAfter = await ctx.app.storage.getCommittedWriteEpoch();
+      const eventsAfter = (await ctx.app.storage.listEvents()).length;
+      const sameProcess = await ctx.post('/detail', delBody, { ...aHeaders, 'idempotency-key': delKey });
+      expect(sameProcess.status).toBe(200);
+      expect(sameProcess.body.data).toMatchObject({
+        deleted: [ownDetailId],
+        forbidden: [otherDetailId],
+        notFound: [missingId],
+        partial: true,
+        replayed: true,
+      });
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+      expect((await ctx.app.storage.listEvents()).length).toBe(eventsAfter);
+
+      const reopened = await restartKeepingL2(ctx);
+      try {
+        const replay = await reopened.post('/detail', delBody, { ...aHeaders, 'idempotency-key': delKey });
+        expect(replay.status).toBe(200);
+        expect(replay.body.data).toMatchObject({
+          deleted: [ownDetailId],
+          forbidden: [otherDetailId],
+          notFound: [missingId],
+          partial: true,
+          replayed: true,
+        });
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+      } finally {
+        await closeReopened(reopened);
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('update/detail:write 重放字段等价：updatedAt/validTo 与 detailResultEntry 完整形状', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-replay-fields-token';
+    const ctx = await startCapability();
+    try {
+      const base = await ctx.post('/write', {
+        actor: actorUser,
+        items: [item(unique('fields-base-c'), 'fact', { subject: 'project', predicate: 'tool', object: unique('fields-base') })],
+      }, aHeaders);
+      const id = base.body.data.results[0].id;
+      const updateKey = 'fields-update-key';
+      const validTo = Date.now() + 60_000;
+      const updateBody = {
+        actor: actorUser,
+        items: [{
+          id,
+          expectedUpdatedAt: base.body.data.results[0].updatedAt ?? (await ctx.app.graph.getNode(id)).updatedAt,
+          patch: {
+            content: { subject: 'project', predicate: 'tool', object: unique('fields-updated') },
+            validTo,
+          },
+        }],
+      };
+      const updated = await ctx.post('/update', updateBody, { ...aHeaders, 'idempotency-key': updateKey });
+      expect(updated.status).toBe(200);
+      const updatedResult = updated.body.data.results[0];
+      expect(typeof updatedResult.updatedAt).toBe('number');
+      expect(updatedResult.validTo).toBe(validTo);
+
+      const detailBody = {
+        actor: actorUser,
+        op: 'write',
+        items: [detailItem('fields-detail-c', id, unique('fields-detail-text'))],
+      };
+      const detailKey = 'fields-detail-key';
+      const detail = await ctx.post('/detail', detailBody, { ...aHeaders, 'idempotency-key': detailKey });
+      expect(detail.status).toBe(200);
+      const detailResult = detail.body.data.results[0];
+
+      const reopened = await restartKeepingL2(ctx);
+      try {
+        const updReplay = await reopened.post('/update', updateBody, { ...aHeaders, 'idempotency-key': updateKey });
+        expect(updReplay.status).toBe(200);
+        expect(updReplay.body.data.replayed).toBe(true);
+        expect(updReplay.body.data.results).toEqual(updated.body.data.results);
+
+        const detailReplay = await reopened.post('/detail', detailBody, { ...aHeaders, 'idempotency-key': detailKey });
+        expect(detailReplay.status).toBe(200);
+        expect(detailReplay.body.data.replayed).toBe(true);
+        const replayResult = detailReplay.body.data.results[0];
+        expect(replayResult).toMatchObject({
+          id: detailResult.id,
+          clientItemId: detailResult.clientItemId,
+          status: 'duplicate',
+          type: detailResult.type,
+          kind: detailResult.kind,
+          domain: detailResult.domain,
+          detailKind: detailResult.detailKind,
+          contentHash: detailResult.contentHash,
+          ownerType: detailResult.ownerType,
+          ownerId: detailResult.ownerId,
+          duplicate: true,
+        });
+      } finally {
+        await closeReopened(reopened);
+      }
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('partial purge 后同 key 换 body delete 重试：新 op 生效，restart recovery/OpIndex 不 corrupt、不复活已 purge', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-partial-purge-retry-token';
+    const ctx = await startCapability();
+    try {
+      const created = await ctx.post('/write', {
+        actor: actorUser,
+        items: [
+          item(unique('pp-default-c'), 'fact', { subject: 's', predicate: 'p', object: unique('pp-default') }, { domain: 'default' }),
+          item(unique('pp-other-c'), 'fact', { subject: 's', predicate: 'p', object: unique('pp-other') }, { domain: 'other' }),
+        ],
+      }, aHeaders);
+      expect(created.status).toBe(200);
+      const [idDefault, idOther] = created.body.data.results.map((entry) => entry.id);
+      const delKey = 'partial-purge-secondary-delete-key';
+      const delBody = { actor: actorUser, ids: [idDefault, idOther] };
+      const firstDelete = await ctx.post('/delete', delBody, { ...aHeaders, 'idempotency-key': delKey });
+      expect(firstDelete.status).toBe(200);
+      expect(firstDelete.body.data.deleted).toEqual(expect.arrayContaining([idDefault, idOther]));
+      // purge secondary namespace（旧 delete op 仅受部分 purge filter 影响）
+      const purged = await ctx.app.purgeNamespace('other');
+      expect(purged.warning).toBe('namespace_purge_idempotency_lost');
+      const epochBeforeRetry = await ctx.app.storage.getCommittedWriteEpoch();
+      const retry = await ctx.post('/delete', delBody, { ...aHeaders, 'idempotency-key': delKey });
+      expect(retry.status).toBe(200);
+      expect(retry.body.data.replayed).toBe(false);
+      expect(retry.body.data.notFound).toContain(idOther);
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBeGreaterThan(epochBeforeRetry);
+      expect(await ctx.app.graph.getNode(idOther)).toBeNull();
+
+      const { runStartupRecovery } = await import('@mebular/core');
+      const recovered = await runStartupRecovery(ctx.app.storage, ctx.app.storage.getCoordinator());
+      expect(recovered).toBeDefined();
+      expect(await ctx.app.graph.getNode(idOther)).toBeNull();
+      expect((await ctx.app.graph.getNode(idDefault))?.deletedAt).toBeGreaterThan(0);
+
+      const opIdx = new OpIndex();
+      await opIdx.rebuild(ctx.app.storage);
+      const events = await ctx.app.storage.listEvents();
+      const opEvents = events.filter((event) => event.type === 'internal_object_op'
+        && event.data?.op === 'delete' && event.data?.keyHash);
+      expect(opEvents.length).toBeGreaterThanOrEqual(2);
+      const newOp = opEvents[opEvents.length - 1];
+      const entry = opIdx.lookup(newOp.data.scopeHash);
+      expect(entry?.requestHash).toBe(newOp.data.requestHash);
+    } finally {
+      // cleanups
+    }
+  });
+
+  it('两 item 同 batch supersede 同一旧 fact：只保留一条 supersedes 边与唯一 supersededBy', async () => {
+    const ctx = await startCapability();
+    try {
+      const old = await ctx.post('/write', {
+        actor: actorUser,
+        items: [factItem(unique('double-supersede-old'))],
+      }, aHeaders);
+      expect(old.status).toBe(200);
+      const oldId = old.body.data.results[0].id;
+      const newA = factItem(unique('double-supersede-a'), { supersedes: [oldId] });
+      const newB = factItem(unique('double-supersede-b'), { supersedes: [oldId] });
+      const created = await ctx.post('/write', {
+        actor: actorUser,
+        items: [newA, newB],
+      }, { ...aHeaders, 'idempotency-key': unique('double-supersede-key') });
+      expect(created.status).toBe(200);
+      expect(created.body.data.created).toBe(2);
+      const ids = created.body.data.results.map((entry) => entry.id);
+      const oldNode = await ctx.app.graph.getNode(oldId);
+      expect(ids).toContain(oldNode.metadata.supersededBy);
+      const edges = await ctx.app.graph.listEdges({ target: oldId, relation: 'supersedes' });
+      expect(edges).toHaveLength(1);
+      expect(edges[0].source).toBe(oldNode.metadata.supersededBy);
+      const supersededResults = created.body.data.results.filter((entry) => Array.isArray(entry.superseded) && entry.superseded.includes(oldId));
+      expect(supersededResults).toHaveLength(1);
+    } finally {
+      // cleanups
+    }
+  });
+});
+
+describe('AB 第三轮 P2：keyless 索引缓冲 / node_deleted 增量 / >124 详情级联 delete bounded', () => {
+  const aHeaders = { 'x-mebular-idempotency-scope': '2' };
+  const detailItem = (clientItemId, recordId, text, extra = {}) => ({
+    clientItemId,
+    domain: 'agent:cascade',
+    detailKind: 'raw_chunk',
+    role: 'user',
+    text,
+    recordIds: [recordId],
+    retentionClass: 'conversation',
+    provenance: { source: 'runtime', extractor: 'host' },
+    ...extra,
+  });
+
+  it('keyless 多写不缓存索引事件（下次 keyed 重建后恢复增量）；keyed delete 增量标 marker deleted', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-index-buffer-token';
+    const ctx = await startCapability();
+    const rebuildSpy = jest.spyOn(IdempotencyMarkerIndex.prototype, 'rebuild');
+    const deleteSpy = jest.spyOn(IdempotencyMarkerIndex.prototype, 'noteDeleted');
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        const res = await ctx.post('/write', {
+          actor: actorUser,
+          items: [{
+            clientItemId: unique(`keyless-c-${i}`),
+            domain: 'default',
+            kind: 'observation',
+            content: { content: unique(`keyless-${i}`) },
+            provenance: { source: 'runtime', extractor: 'heuristic' },
+          }],
+        }, aHeaders);
+        expect(res.status).toBe(200);
+      }
+      rebuildSpy.mockClear();
+      const keyed = await ctx.post('/write', {
+        actor: actorUser,
+        items: [{
+          clientItemId: unique('keyed-c-1'),
+          domain: 'default',
+          kind: 'observation',
+          content: { content: unique('keyed-1') },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        }],
+      }, { ...aHeaders, 'idempotency-key': unique('keyed-k-1') });
+      expect(keyed.status).toBe(200);
+      const rebuildsAfterKeyed = rebuildSpy.mock.calls.length;
+      expect(rebuildsAfterKeyed).toBeGreaterThan(0);
+      const keyed2 = await ctx.post('/write', {
+        actor: actorUser,
+        items: [{
+          clientItemId: unique('keyed-c-2'),
+          domain: 'default',
+          kind: 'observation',
+          content: { content: unique('keyed-2') },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        }],
+      }, { ...aHeaders, 'idempotency-key': unique('keyed-k-2') });
+      expect(keyed2.status).toBe(200);
+      expect(rebuildSpy.mock.calls.length).toBe(rebuildsAfterKeyed);
+      deleteSpy.mockClear();
+      const id = keyed.body.data.results[0].id;
+      const deleted = await ctx.post('/delete', { actor: actorUser, ids: [id] }, { ...aHeaders, 'idempotency-key': unique('keyed-del') });
+      expect(deleted.status).toBe(200);
+      expect(deleteSpy).toHaveBeenCalled();
+    } finally {
+      rebuildSpy.mockRestore();
+      deleteSpy.mockRestore();
+    }
+  });
+
+  it('capability /delete 关联 180 详情：主 op commit + 详情有界分批，全部墓碑且零 413', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-cascade-bounded-token';
+    const ctx = await startCapability();
+    try {
+      const rec = await ctx.post('/write', {
+        actor: actorUser,
+        items: [{
+          clientItemId: unique('cascade-rec-c'),
+          domain: 'agent:cascade',
+          kind: 'observation',
+          content: { content: unique('cascade-record') },
+          provenance: { source: 'runtime', extractor: 'heuristic' },
+        }],
+      }, aHeaders);
+      expect(rec.status).toBe(200);
+      const recordId = rec.body.data.results[0].id;
+      const detailIds = [];
+      for (let chunk = 0; chunk < 2; chunk += 1) {
+        const count = chunk === 0 ? 100 : 80;
+        const items = Array.from({ length: count }, (_, i) =>
+          detailItem(unique(`cascade-d-${chunk}-${i}`), recordId, unique(`cascade-text-${chunk}-${i}-${'x'.repeat(200)}`)));
+        const written = await ctx.post('/detail', { actor: actorUser, op: 'write', items }, aHeaders);
+        expect(written.status).toBe(200);
+        expect(written.body.data.failed).toBe(0);
+        detailIds.push(...written.body.data.results.map((entry) => entry.id));
+      }
+      expect(detailIds).toHaveLength(180);
+      const commitSpy = jest.spyOn(ctx.app.storage, 'commitDurableBatch');
+      const deleted = await ctx.post('/delete', { actor: actorUser, ids: [recordId] }, { ...aHeaders, 'idempotency-key': unique('cascade-del') });
+      expect(deleted.status).toBe(200);
+      expect(deleted.body.data.deleted).toEqual([recordId]);
+      expect(deleted.body.data.detailsDeleted).toHaveLength(180);
+      expect(commitSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+      for (const detailId of detailIds) {
+        const node = await ctx.app.graph.getNode(detailId);
+        expect(node?.deletedAt).toBeGreaterThan(0);
+        expect(node?.metadata?.deletedReason).toBe('record_deleted');
+      }
+      commitSpy.mockRestore();
+    } finally {
+      // cleanups
+    }
+  });
+});

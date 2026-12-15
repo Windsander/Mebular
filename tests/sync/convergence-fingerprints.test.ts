@@ -18,8 +18,8 @@ import { compareStateFingerprints, hashPolicyState, type SyncFingerprintEvent } 
 import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PolicyState } from '../../src/sync/grantPolicy.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const H = (c: string) => c.repeat(64);
 
 describe('stateFingerprints · 协议形状（C3 A 类可选字段）', () => {

@@ -15,8 +15,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const ROOT = process.env.WB_ROOT;
 const load = (rel) => import(pathToFileURL(join(ROOT, rel)).href);
 const { Mebular, MemoryService } = await load('dist/index.js');

@@ -12,7 +12,9 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 describe('MemoryService', () => {
   let dir: string;

@@ -5,12 +5,12 @@
 // 删除对缺失目标落墓碑，防止乱序创建事件复活数据。
 
 import { describe, it, expect, beforeEach } from '@jest/globals';
-import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-write-compat.js';
+import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-permit.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import type { Event } from '../../src/types/event.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 let seq = 0;
 
 function makeEvent(

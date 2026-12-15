@@ -41,7 +41,7 @@ afterEach(async () => {
   delete process.env.MEBULAR_SQLITE_BOOT_HELPER_DELAY_MS;
   delete process.env.MEBULAR_SQLITE_BOOT_HELPER_HANG;
   delete process.env.MEBULAR_SQLITE_BOOT_HELPER_FAIL;
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 function makeNode(id: string, text = id, updatedAt = 1): Node {
@@ -1086,5 +1086,140 @@ describe('AB 第二轮：partial purge 恢复 / boot helper fail-closed / L2 文
       expect((await l2.stats()).count).toBeLessThanOrEqual(countBefore);
     }
     await l2.close();
+  });
+});
+
+describe('AB 第三轮 P1/P2：L2 预置超限恢复 / boot helper 损坏 state / prune', () => {
+  async function seedReadySqliteForThird(path: string): Promise<void> {
+    const seed = await SqliteStorage.open(path);
+    await seed.getCoordinator().withBootWriteLock(async (session) => {
+      await seed.migrateSchema(session.permit);
+    }, { mode: 'progress' });
+    await seed.close();
+  }
+
+  it('boot helper：state JSON 不可解析/字段损坏保留现场 fail-closed（storage_boot_helper_unavailable）', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'boot-corrupt-state.sqlite');
+    await seedReadySqliteForThird(path);
+    const storage = await SqliteStorage.open(path);
+    const stateFile = `${path}.schema.boot-helper.json`;
+    try {
+      await writeFile(stateFile, '{broken-json', { mode: 0o600 });
+      await expect((storage as any).killStaleBootHelper()).rejects.toMatchObject({
+        code: 'storage_boot_helper_unavailable',
+      });
+      expect(existsSync(stateFile)).toBe(true);
+      expect(await readFile(stateFile, 'utf8')).toBe('{broken-json');
+
+      await writeFile(stateFile, JSON.stringify({ pid: 1, processStartTime: 2, version: 1 }), { mode: 0o600 });
+      await expect((storage as any).killStaleBootHelper()).rejects.toMatchObject({
+        code: 'storage_boot_helper_unavailable',
+      });
+      expect(existsSync(stateFile)).toBe(true);
+    } finally {
+      await rm(stateFile, { force: true }).catch(() => undefined);
+      await storage.close().catch(() => undefined);
+    }
+  });
+
+  it('L2 预置超限库 + VACUUM 失败隔离重建 warning；恢复后 upsert 可用且逻辑文件不超限', async () => {
+    const home = await tempDir();
+    const filePath = join(home, 'memory-runtime', 'capability-idempotency.sqlite');
+    const baseSqlite = (process as unknown as { getBuiltinModule?: (id: string) => any }).getBuiltinModule?.('node:sqlite');
+    expect(baseSqlite?.DatabaseSync).toBeDefined();
+    let failVacuum = false;
+    const provider = (() => {
+      const Real = baseSqlite.DatabaseSync;
+      return {
+        DatabaseSync: class extends Real {
+          exec(sql: string): void {
+            if (failVacuum && /^\s*VACUUM\b/i.test(sql)) throw new Error('injected VACUUM failure');
+            return super.exec(sql);
+          }
+        },
+      };
+    }) as unknown as NonNullable<import('../../src/storage/IdempotencyL2.js').L2OpenOptions['provider']>;
+    const clock = Date.now();
+    const seed = await IdempotencyL2Store.open({
+      home,
+      filePath,
+      provider,
+      now: () => clock,
+      maxRows: 5000,
+      maxBytes: 8 * 1024 * 1024,
+      maxFileBytes: 4 * 1024 * 1024,
+    });
+    for (let i = 0; i < 180; i += 1) {
+      await seed.upsert({
+        scopeHash: String(i).padStart(4, '0').padEnd(64, 'b'),
+        requestHash: `req-${i}`,
+        resultKind: 'created',
+        resultRef: `node-${i}`,
+        nodeId: `node-${i}`,
+        warnings: [{ code: 'w'.repeat(40), message: 'x'.repeat(180) }],
+        createdAt: clock + i,
+        updatedAt: clock + i,
+        expiresAt: clock + 60_000,
+      });
+    }
+    await seed.close();
+
+    failVacuum = true;
+    const maxFileBytes = 64 * 1024;
+    const reopened = await IdempotencyL2Store.open({
+      home,
+      filePath,
+      provider,
+      now: () => clock,
+      maxRows: 5000,
+      maxBytes: 8 * 1024 * 1024,
+      maxFileBytes,
+    });
+    try {
+      expect(reopened.getWarnings()).toContain('idempotency_l2_reset');
+      const upserted = await reopened.upsert({
+        scopeHash: 'c'.repeat(64),
+        requestHash: 'after-reset',
+        resultKind: 'created',
+        resultRef: 'node-after-reset',
+        nodeId: 'node-after-reset',
+        createdAt: clock,
+        updatedAt: clock,
+        expiresAt: clock + 60_000,
+      });
+      expect(upserted).toBe(true);
+      expect((await reopened.stats()).logicalBytes).toBeLessThanOrEqual(maxFileBytes);
+      expect(await reopened.lookup('c'.repeat(64))).not.toBeNull();
+      expect(await reopened.lookup('0000'.padEnd(64, 'b'))).toBeNull();
+    } finally {
+      await reopened.close();
+    }
+
+    failVacuum = false;
+    const usable = await IdempotencyL2Store.open({
+      home,
+      filePath,
+      provider,
+      now: () => clock,
+      maxRows: 5000,
+      maxBytes: 8 * 1024 * 1024,
+      maxFileBytes,
+    });
+    try {
+      expect(await usable.upsert({
+        scopeHash: 'd'.repeat(64),
+        requestHash: 'after-recover',
+        resultKind: 'created',
+        resultRef: 'node-after-recover',
+        nodeId: 'node-after-recover',
+        createdAt: clock,
+        updatedAt: clock,
+        expiresAt: clock + 60_000,
+      })).toBe(true);
+      expect((await usable.stats()).logicalBytes).toBeLessThanOrEqual(maxFileBytes);
+    } finally {
+      await usable.close();
+    }
   });
 });

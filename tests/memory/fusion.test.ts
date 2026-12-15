@@ -2,8 +2,8 @@
 
 import { describe, it, expect } from '@jest/globals';
 import { rrfFuse } from '../../src/memory/fusion.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 interface Item {
   id: string;
 }

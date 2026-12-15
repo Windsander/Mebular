@@ -9,8 +9,8 @@ import {
   validateAgentDirectory,
   type AgentDirectoryEntry,
 } from '../../packages/fleet/src/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const dir = (device: string, version: number, agents: Array<{ name: string; kind: string }>): AgentDirectoryEntry => ({
   v: 1,
   device,

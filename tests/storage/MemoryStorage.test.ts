@@ -3,8 +3,8 @@
 import { describe, it, expect } from '@jest/globals';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('MemoryStorage', () => {
   it('should store and retrieve a node', async () => {
     const storage = new MemoryStorage();

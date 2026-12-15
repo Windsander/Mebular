@@ -11,6 +11,9 @@ export interface MarkerEntry {
   requestHash: string;
   status: 'active' | 'deleted';
   marker: Record<string, unknown>;
+  /** replay 需要用到的 marker node 最终字段（update 响应的 updatedAt/validTo）。 */
+  nodeUpdatedAt: number | null;
+  nodeValidTo: number | null;
 }
 
 export function markerOfNode(node: Node | null | undefined): Record<string, unknown> | null {
@@ -55,6 +58,8 @@ export class IdempotencyMarkerIndex {
             requestHash: String(marker.requestHash),
             status: node.deletedAt ? 'deleted' : 'active',
             marker: { ...marker },
+            nodeUpdatedAt: typeof node.updatedAt === 'number' ? node.updatedAt : null,
+            nodeValidTo: typeof node.validTo === 'number' ? node.validTo : null,
           });
         }
         const end = await view.end();
@@ -70,6 +75,8 @@ export class IdempotencyMarkerIndex {
             requestHash: String(marker.requestHash),
             status: node.deletedAt ? 'deleted' : 'active',
             marker: { ...marker },
+            nodeUpdatedAt: typeof node.updatedAt === 'number' ? node.updatedAt : null,
+            nodeValidTo: typeof node.validTo === 'number' ? node.validTo : null,
           };
           const list = nextByScope.get(scope) ?? [];
           const existingIndex = list.findIndex((item) => item.nodeId === entry.nodeId);
@@ -139,6 +146,8 @@ export class IdempotencyMarkerIndex {
       requestHash: String(marker.requestHash),
       status: node.deletedAt ? 'deleted' : 'active',
       marker: { ...marker },
+      nodeUpdatedAt: typeof node.updatedAt === 'number' ? node.updatedAt : null,
+      nodeValidTo: typeof node.validTo === 'number' ? node.validTo : null,
     };
     const previousScope = this.nodeToScope.get(node.id);
     if (previousScope && previousScope !== scope) this.removeNode(node.id);
@@ -149,6 +158,24 @@ export class IdempotencyMarkerIndex {
     else list.push(entry);
     this.entriesByScope.set(scope, list);
     this.nodeToScope.set(node.id, scope);
+  }
+
+  noteDeleted(nodeId: string): void {
+    const scope = this.nodeToScope.get(nodeId);
+    if (!scope) return;
+    const entry = this.entries.get(scope);
+    if (!entry || entry.nodeId !== nodeId) return;
+    const updated: MarkerEntry = { ...entry, status: 'deleted' };
+    this.entries.set(scope, updated);
+    const list = this.entriesByScope.get(scope);
+    if (list) {
+      const index = list.findIndex((item) => item.nodeId === nodeId);
+      if (index >= 0) {
+        const next = list.slice();
+        next[index] = updated;
+        this.entriesByScope.set(scope, next);
+      }
+    }
   }
 
   noteBuiltEpoch(epoch: number): void {
@@ -189,7 +216,13 @@ export class OpIndex {
         for (const event of events) {
           if (event.type !== 'internal_object_op') continue;
           const data = validateInternalObjectOpData(event.data, { existing: true });
-          if (data.op === 'delete' && isFullyPurged(data, filters)) continue;
+          if (data.op === 'delete') {
+            const filter = filters[data.opId];
+            const purged = Array.isArray(filter?.purgedNamespaces) ? filter.purgedNamespaces : [];
+            // partial purge 后旧 delete op 的有效 targets/result 已失效，不再作为幂等/冲突来源；
+            // 新 op（无 purge filter）可在同 scopeHash 下正常重建。
+            if (purged.length > 0) continue;
+          }
           const existing = next.get(data.scopeHash);
           if (existing && existing.requestHash !== data.requestHash) continue;
           next.set(data.scopeHash, {
@@ -366,15 +399,6 @@ export class SupersessionIndex {
 }
 
 export type OpPurgeFilters = Record<string, { purgedNamespaces: string[]; at?: number; purgeId?: string }>;
-
-function isFullyPurged(
-  data: Extract<InternalObjectOpData, { op: 'delete' }>,
-  filters: Record<string, { purgedNamespaces?: string[] }>,
-): boolean {
-  const filter = filters[data.opId];
-  if (!filter || !Array.isArray(filter.purgedNamespaces)) return false;
-  return data.targets.every((target) => filter.purgedNamespaces!.includes(target.namespace));
-}
 
 /** 有效 targets：排除已被 opPurgeFilters 标记 purge 的 namespace。 */
 export function effectiveOpTargets(

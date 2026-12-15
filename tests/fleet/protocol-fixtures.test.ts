@@ -19,8 +19,8 @@ import {
   type TaskEnvelope,
   type TaskStatus,
 } from '../../packages/fleet/src/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const PROTOCOL_DIR = join(process.cwd(), 'packages/fleet/protocol');
 const readJson = (name: string): unknown => JSON.parse(readFileSync(join(PROTOCOL_DIR, name), 'utf-8'));
 

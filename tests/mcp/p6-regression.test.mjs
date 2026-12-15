@@ -13,7 +13,9 @@ import {
   TASK_TOOLS,
   AGENT_TASK_TOOL_NAMES,
 } from '../../packages/fleet/dist/index.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 

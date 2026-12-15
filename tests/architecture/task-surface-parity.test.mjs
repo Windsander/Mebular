@@ -22,8 +22,8 @@ import {
 } from '../../packages/mcp/src/task-tools.mjs';
 import { TOOL_ALL_SCOPES } from '../../packages/mcp/src/tools.mjs';
 import { codeFor } from '../../packages/mcp/src/tool-envelope.mjs';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const AGENTS = [{ name: 'echo', kind: 'echo' }];
 
 async function setupDir() {

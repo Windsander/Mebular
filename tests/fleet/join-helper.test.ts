@@ -16,8 +16,8 @@ import {
   readMasterKeyFile,
   type JoinWithIssuedCertificateInput,
 } from '../../packages/fleet/src/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 jest.setTimeout(60000);
 
 const AGENTS = [{ name: 'echo', kind: 'echo' as const }];

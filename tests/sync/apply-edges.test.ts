@@ -3,11 +3,11 @@
 
 import { describe, it, expect, beforeEach } from '@jest/globals';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
-import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-write-compat.js';
+import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-permit.js';
 import type { Event } from '../../src/types/event.js';
 import type { Edge, Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 function makeNode(id: string, clock: Record<string, number>, extra: Partial<Node> = {}): Node {
   return {
     id,

@@ -25,8 +25,8 @@ import {
 } from '../../src/sync/grantPolicy.js';
 import type { NamespaceSubscriptionPolicy } from '../../src/sync/namespacePolicy.js';
 import { DEFAULT_NAMESPACE } from '../../src/core/namespace.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 interface Dev {
   deviceId: string;
   publicKey: Uint8Array;

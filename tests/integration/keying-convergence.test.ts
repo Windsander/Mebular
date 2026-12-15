@@ -31,8 +31,8 @@ import {
   type TestIdentity,
 } from '../p2p/helpers.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 useHeavyTimeout();
 
 interface SyncDevice {

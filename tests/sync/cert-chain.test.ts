@@ -15,8 +15,8 @@ import {
 import { EventLog } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { verifyIssuedByUser } from '../../src/sync/trust.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 async function setupChain(): Promise<{
   im: IdentityManager;
   masterPub: Uint8Array;

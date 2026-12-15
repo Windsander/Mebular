@@ -11,8 +11,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { POLICY_NAMESPACE } from '../../src/sync/grantPolicy.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('订阅自主（订阅即读 + 域公告 + 热生效）', () => {
   let dir: string;
   let masterKeys: { userMasterKey: Uint8Array; userMasterPrivateKey: CryptoKey };

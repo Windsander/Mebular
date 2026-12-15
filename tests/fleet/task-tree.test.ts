@@ -12,8 +12,8 @@ import {
 import { reduceTaskEvents } from '../../packages/fleet/src/model.js';
 import { validateTaskEvent, type TaskEvent } from '../../packages/fleet/src/protocol/events.js';
 import type { TaskBudget, TaskDispatch } from '../../packages/fleet/src/protocol/envelope.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 function created(
   taskId: string,
   opts: { causedBy?: string; chain?: string[]; budget?: TaskBudget; dispatch?: TaskDispatch } = {},

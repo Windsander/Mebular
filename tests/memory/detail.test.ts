@@ -10,7 +10,9 @@ import {
   DEFAULT_DETAIL_QUOTA_LIMITS,
   MAX_DETAIL_TEXT_BYTES,
 } from '@mebular/core';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 let home: string;
 let app: Mebular;

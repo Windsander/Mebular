@@ -28,8 +28,8 @@ import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PeerId } from '../../src/p2p/P2PNetwork.js';
 import type { Node } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 /**
  * 可变的订阅记录：mapping = 对端 → 它声明订阅的域。
  * 测试中途「扩订阅 / 退订」只需改 mapping；已被提及的域保持权威模式。

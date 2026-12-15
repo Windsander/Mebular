@@ -20,8 +20,8 @@ import {
   createBuiltinAdapterRegistry,
 } from '../../src/exchange/builtin-adapters.js';
 import { exportGraphToCmf, parseCmfDocument } from '../../src/exchange/cmf.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 function freshMemory(author = 'device-test'): MemoryStore {
   return new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author }));
 }

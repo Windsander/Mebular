@@ -40,8 +40,8 @@ import {
   type TaskPlanWriteStore,
   type ToolContext,
 } from '../../packages/fleet/src/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const A = { device: 'device-A', agent: 'planner' };
 const B = { device: 'device-B', agent: 'worker' };
 const SENTINEL = { device: '__plan__', agent: '__plan__' };

@@ -15,8 +15,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 useHeavyTimeout();
 
 describe('N4 · 会话队列按连接隔离（多对端不互相饿死）', () => {

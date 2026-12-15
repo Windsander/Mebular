@@ -20,8 +20,8 @@ import {
   type RetrievalHarnessContext,
 } from './harness.js';
 import { createCommittedBaselineSummary, stableQueryResult } from './summary.js';
-import '../../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const TEST_TIMEOUT_MS = 120_000;
 const SUMMARY_PATH = 'tests/memory/retrieval-quality/baseline-summary.json';
 let temporaryDirectories: string[] = [];

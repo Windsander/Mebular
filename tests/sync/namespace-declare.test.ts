@@ -1,8 +1,8 @@
 // 域公告（namespace_declare）：零门槛、自签名、随策略同步、目录可见 ≠ 可读。
 import { describe, it, expect } from '@jest/globals';
 import { derivePolicyState, hashPolicyState } from '../../src/sync/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 type Entries = Parameters<typeof derivePolicyState>[0];
 type Entry = Entries[number];
 let seq = 0;

@@ -178,20 +178,32 @@ export async function scanStartupRepairPlan(
   for (const event of events) {
     if (event.type === 'internal_object_op') {
       const data = validateInternalObjectOpData(event.data, { existing: true });
-      // op record scopeHash 重复且 requestHash 不同 -> 损坏
-      const existing = opIndex.get(data.scopeHash);
-      if (existing && existing.requestHash !== data.requestHash) {
-        throw new DurableBatchError('internal_op_record_corrupt', '同 scopeHash 存在冲突 op record', {}, false);
+      const filter = data.op === 'delete' ? opPurgeFilters[data.opId] : undefined;
+      const purgedNamespaces = Array.isArray(filter?.purgedNamespaces) ? filter.purgedNamespaces : [];
+      const taintedDelete = data.op === 'delete' && purgedNamespaces.length > 0;
+      if (!taintedDelete) {
+        // op record scopeHash 重复且 requestHash 不同 -> 损坏；若旧记录带非空 purge filter 则跳过旧记录。
+        let existing = opIndex.get(data.scopeHash);
+        if (existing && existing.requestHash !== data.requestHash) {
+          const existingFilter = existing.data.op === 'delete' ? opPurgeFilters[existing.data.opId] : undefined;
+          const existingPurged = Array.isArray(existingFilter?.purgedNamespaces) ? existingFilter.purgedNamespaces : [];
+          if (existingPurged.length > 0) {
+            opIndex.delete(data.scopeHash);
+            existing = undefined;
+          } else {
+            throw new DurableBatchError('internal_op_record_corrupt', '同 scopeHash 存在冲突 op record', {}, false);
+          }
+        }
+        if (!existing) {
+          opIndex.set(data.scopeHash, { opId: data.opId, requestHash: data.requestHash, data });
+        }
+        if (data.op === 'reintent') {
+          supersession.set(data.oldScopeHash, { oldRequestId: data.oldRequestId });
+        }
       }
-      if (!existing) {
-        opIndex.set(data.scopeHash, { opId: data.opId, requestHash: data.requestHash, data });
-      }
-      if (data.op === 'reintent') {
-        supersession.set(data.oldScopeHash, { oldRequestId: data.oldRequestId });
-      } else {
+      if (data.op === 'delete') {
         // 部分/全 namespace purge filter 过滤：按 filtered targets 参与修复，已 purge target 不得复活。
-        const filter = opPurgeFilters[data.opId];
-        const purged = new Set(filter?.purgedNamespaces ?? []);
+        const purged = new Set(purgedNamespaces);
         const activeTargets = data.targets.filter((target) => !purged.has(target.namespace));
         if (activeTargets.length > 0) {
           const activeIds = new Set(activeTargets.map((target) => target.id));

@@ -11,7 +11,9 @@ import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import { EdgeTypes } from '../../src/memory/types.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
 import type { Node } from '../../src/types/index.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 describe('GraphStore.traverse', () => {
   let graph: GraphStore;

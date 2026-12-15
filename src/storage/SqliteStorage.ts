@@ -923,7 +923,7 @@ export class SqliteStorage extends MemoryStorage {
   }
 
   private async writeBootState(helperPid: number, bootTokenHash: string, helperPath: string): Promise<void> {
-    const startTime = safeLockProcessStartTimeOf(helperPid);
+    const startTime = this.processStartTimeOf(helperPid);
     if (typeof startTime !== 'number' || !Number.isFinite(startTime)) {
       throw new StorageError('无法读取 boot helper processStartTime', ErrorCodes.STORAGE_INIT_FAILED);
     }
@@ -968,7 +968,29 @@ export class SqliteStorage extends MemoryStorage {
     } catch { /* ignore */ }
   }
 
+  private processTableProviderName(): string {
+    return process.platform === 'win32' ? 'win32-powershell-cim' : 'posix-ps';
+  }
+
+  private windowsProcessCommandLine(pid: number): string | null {
+    try {
+      const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CommandLine) { [Console]::Out.Write([string]$p.CommandLine) }`;
+      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        timeout: 4000,
+        env: { ...process.env, LC_ALL: 'C' },
+      }).trim();
+      return output.length > 0 ? output : null;
+    } catch {
+      return null;
+    }
+  }
+
   private processCommandLine(pid: number, withEnv: boolean): string | null {
+    if (process.platform === 'win32') {
+      // Windows 无 POSIX ps/env 视图：身份校验走 Win32_Process CommandLine，token hash 通过助手 argv 传递。
+      return this.windowsProcessCommandLine(pid);
+    }
     try {
       // -ww 关闭 ps 列宽截断：长 helper 路径/长 env 不被截断导致身份校验误判。
       const args = withEnv
@@ -984,12 +1006,34 @@ export class SqliteStorage extends MemoryStorage {
     }
   }
 
+  private processStartTimeOf(pid: number): number | null {
+    if (process.platform !== 'win32' || pid === process.pid) return safeLockProcessStartTimeOf(pid);
+    try {
+      const script = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { [Console]::Out.Write($p.StartTime.ToUniversalTime().ToString('o')) }`;
+      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        timeout: 4000,
+        env: { ...process.env, LC_ALL: 'C' },
+      }).trim();
+      if (output.length === 0) return null;
+      const parsed = Date.parse(output);
+      return Number.isFinite(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private bootIdentityLive(pid: number, startTime: number): boolean {
+    return safeLockIdentityLive(pid, startTime, { startTimeOf: (candidate) => this.processStartTimeOf(candidate) });
+  }
+
   private assertProcessTableProvider(): void {
+    const provider = this.processTableProviderName();
     const cmd = this.processCommandLine(process.pid, false);
-    const env = this.processCommandLine(process.pid, true);
+    const env = process.platform === 'win32' ? cmd : this.processCommandLine(process.pid, true);
     if (!cmd || !env) {
       throw new StorageError(
-        'OS 进程表 provider 不可用（ps 无法读取当前进程命令行/环境）',
+        `OS 进程表 provider（${provider}）不可用：无法读取当前进程命令行/环境，请检查平台 provider 配置（POSIX ps / Windows PowerShell CIM）`,
         'worker_identity_provider_unavailable',
       );
     }
@@ -999,17 +1043,21 @@ export class SqliteStorage extends MemoryStorage {
     return value.replace(/\s+/g, ' ').trim();
   }
 
+  private bootStateShapeValid(raw: Record<string, unknown>): boolean {
+    return typeof raw.pid === 'number' && Number.isInteger(raw.pid) && raw.pid > 0
+      && typeof raw.processStartTime === 'number' && Number.isFinite(raw.processStartTime)
+      && raw.version === 1
+      && typeof raw.bootTokenHash === 'string' && /^[0-9a-f]{64}$/.test(raw.bootTokenHash)
+      && typeof raw.commandHash === 'string' && typeof raw.argsFingerprint === 'string'
+      && typeof raw.homeHash === 'string' && typeof raw.dataDirHash === 'string';
+  }
+
   private async validateBootHelperState(
     raw: Record<string, unknown>,
-  ): Promise<{ kind: 'valid'; pid: number; startTime: number } | { kind: 'mismatch' }> {
-    const pid = raw.pid;
-    const startTime = raw.processStartTime;
-    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0
-      || typeof startTime !== 'number' || !Number.isFinite(startTime)) return { kind: 'mismatch' };
-    if (raw.version !== 1
-      || typeof raw.bootTokenHash !== 'string' || !/^[0-9a-f]{64}$/.test(raw.bootTokenHash)
-      || typeof raw.commandHash !== 'string' || typeof raw.argsFingerprint !== 'string'
-      || typeof raw.homeHash !== 'string' || typeof raw.dataDirHash !== 'string') return { kind: 'mismatch' };
+  ): Promise<{ kind: 'valid'; pid: number; startTime: number } | { kind: 'mismatch' } | { kind: 'corrupt' }> {
+    if (!this.bootStateShapeValid(raw)) return { kind: 'corrupt' };
+    const pid = raw.pid as number;
+    const startTime = raw.processStartTime as number;
     const helperPath = resolve(this.resolveBootHelperPath());
     const hashes = this.bootIdentityHashes(helperPath);
     if (raw.commandHash !== hashes.commandHash
@@ -1017,10 +1065,10 @@ export class SqliteStorage extends MemoryStorage {
       || raw.homeHash !== hashes.homeHash
       || raw.dataDirHash !== hashes.dataDirHash) return { kind: 'mismatch' };
     // OS 进程表身份：pid+startTime 必须活着一致，命令行必须包含 helper/exec/args，env token hash 一致。
-    if (!safeLockIdentityLive(pid, startTime)) return { kind: 'mismatch' };
+    if (!this.bootIdentityLive(pid, startTime)) return { kind: 'mismatch' };
     const cmd = this.processCommandLine(pid, false);
     if (!cmd) {
-      if (!safeLockIdentityLive(pid, startTime)) return { kind: 'mismatch' };
+      if (!this.bootIdentityLive(pid, startTime)) return { kind: 'mismatch' };
       throw new StorageError(
         'OS 进程表 provider 不可用：无法读取旧 boot helper 命令行，保留 boot state 并 fail-closed',
         'worker_identity_provider_unavailable',
@@ -1038,44 +1086,74 @@ export class SqliteStorage extends MemoryStorage {
     if (expectedArgs.length === 0) return { kind: 'mismatch' };
     const envText = this.processCommandLine(pid, true);
     if (!envText) {
-      if (!safeLockIdentityLive(pid, startTime)) return { kind: 'mismatch' };
+      if (!this.bootIdentityLive(pid, startTime)) return { kind: 'mismatch' };
       throw new StorageError(
         'OS 进程表 provider 不可用：无法读取旧 boot helper 环境，保留 boot state 并 fail-closed',
         'worker_identity_provider_unavailable',
       );
     }
-    const tokenMatch = /(?:^|\s)MEBULAR_BOOT_TOKEN_HASH=([0-9a-f]{64})(?=\s|$)/.exec(envText);
+    const tokenMatch = /(?:^|\s)(?:MEBULAR_BOOT_TOKEN_HASH=|--boot-token-hash=)([0-9a-f]{64})(?=\s|$)/.exec(envText);
     if (!tokenMatch || tokenMatch[1] !== raw.bootTokenHash) return { kind: 'mismatch' };
     return { kind: 'valid', pid, startTime };
   }
 
   private async killStaleBootHelper(): Promise<void> {
-    let parsed: Record<string, unknown> | null = null;
+    let text: string;
     try {
-      parsed = JSON.parse(await readFile(this.bootStatePath(), 'utf8')) as Record<string, unknown>;
+      text = await readFile(this.bootStatePath(), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+      throw new StorageError(
+        `boot helper state 读取失败，保留并 fail-closed：${String((error as Error)?.message ?? error)}`,
+        'storage_boot_helper_unavailable',
+        error as Error,
+      );
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(text) as unknown;
     } catch {
-      parsed = null;
+      // P2：state 文件存在但内容损坏/不可解析 -> 保留现场并 fail-closed（不得当 absent 清掉后双 spawn）。
+      throw new StorageError(
+        'boot helper state 损坏（JSON 不可解析），保留 state 并 fail-closed',
+        'storage_boot_helper_unavailable',
+      );
     }
-    if (!parsed) {
-      await this.clearBootState();
-      return;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new StorageError(
+        'boot helper state 损坏（非 JSON 对象），保留 state 并 fail-closed',
+        'storage_boot_helper_unavailable',
+      );
     }
-    const pid = typeof parsed.pid === 'number' ? parsed.pid : null;
-    const startTime = typeof parsed.processStartTime === 'number' ? parsed.processStartTime : null;
-    if (pid !== null && startTime !== null && safeLockIdentityLive(pid, startTime)) {
+    const parsed = value as Record<string, unknown>;
+    if (!this.bootStateShapeValid(parsed)) {
+      throw new StorageError(
+        'boot helper state 字段损坏，保留 state 并 fail-closed',
+        'storage_boot_helper_unavailable',
+      );
+    }
+    const pid = parsed.pid as number;
+    const startTime = parsed.processStartTime as number;
+    if (this.bootIdentityLive(pid, startTime)) {
       const validated = await this.validateBootHelperState(parsed);
+      if (validated.kind === 'corrupt') {
+        throw new StorageError(
+          'boot helper state 校验失败（字段损坏），保留 state 并 fail-closed',
+          'storage_boot_helper_unavailable',
+        );
+      }
       if (validated.kind === 'valid') {
         try { process.kill(validated.pid, 'SIGTERM'); } catch { /* ignore */ }
         let gone = false;
         for (let i = 0; i < 20; i += 1) {
           await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
-          if (!safeLockIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
+          if (!this.bootIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
         }
         if (!gone) {
           try { process.kill(validated.pid, 'SIGKILL'); } catch { /* ignore */ }
           for (let i = 0; i < 40; i += 1) {
             await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
-            if (!safeLockIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
+            if (!this.bootIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
           }
         }
         if (!gone) {
@@ -1148,7 +1226,8 @@ export class SqliteStorage extends MemoryStorage {
     }
     let child: ChildProcess;
     try {
-      child = fork(helperPath, [], {
+      const helperArgs = process.platform === 'win32' ? [`--boot-token-hash=${bootTokenHash}`] : [];
+      child = fork(helperPath, helperArgs, {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         env: this.helperEnv(bootTokenHash),
         execArgv: process.execArgv.filter((arg) => !arg.startsWith('--input-type')
@@ -1304,8 +1383,8 @@ export class SqliteStorage extends MemoryStorage {
     const preflightHash = sha256Hex(preflightToken);
     const pingResult = await this.spawnBootHelper(preflightToken, preflightHash, null, session, 10_000);
     if (!pingResult.ok) {
-      const code = pingResult.error.code === 'storage_boot_helper_unavailable'
-        ? 'storage_boot_helper_unavailable'
+      const code = pingResult.error.code === 'worker_identity_provider_unavailable'
+        ? 'worker_identity_provider_unavailable'
         : 'storage_boot_helper_unavailable';
       throw new StorageError(
         `SQLite boot helper 预检失败：${pingResult.error.message}`,

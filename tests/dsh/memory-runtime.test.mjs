@@ -19,8 +19,8 @@ import {
   redactMemoryText,
   resolveMemoryRuntimeConfig,
 } from '../../packages/dsh-plugin/memory-runtime.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const BASE = `http://127.0.0.1:7331${MEMORY_RUNTIME_PATH}`;
 const OTHER_BASE = `http://127.0.0.1:7332${MEMORY_RUNTIME_PATH}`;
 const NO_HOME = join(tmpdir(), 'mebular-dsh-mr-empty-home');

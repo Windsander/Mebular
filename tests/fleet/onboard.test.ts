@@ -28,8 +28,8 @@ import {
 import { daemonConfigToFleet, loadToolConfig } from '../../packages/fleet/src/config.js';
 import { mkEvent } from './helpers.js';
 import { IdentityManager } from '@mebular/core';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'fleet-onboard-'));

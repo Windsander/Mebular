@@ -11,8 +11,8 @@ import { SyncManager, computeAntiEntropyDelay } from '../../src/sync/syncmgr/Syn
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('computeAntiEntropyDelay', () => {
   it('jitter 落界内（±jitterRatio）', () => {
     expect(computeAntiEntropyDelay(1000, 0.2, () => 0)).toBe(800);

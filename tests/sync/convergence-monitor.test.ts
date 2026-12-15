@@ -14,8 +14,8 @@ import {
   type SyncFingerprintEvent,
 } from '../../src/sync/convergence.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const T0 = 1_000_000;
 
 function baseResult(peerDeviceId: string, extra: Partial<SyncResult> = {}): SyncResult {

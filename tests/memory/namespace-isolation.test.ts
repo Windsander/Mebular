@@ -17,7 +17,9 @@ import {
   normalizeNamespace,
 } from '../../src/core/namespace.js';
 import type { Node } from '../../src/types/index.js';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 describe('记忆分区隔离', () => {
   let dir: string;

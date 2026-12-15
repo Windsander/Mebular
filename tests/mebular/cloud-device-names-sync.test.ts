@@ -15,8 +15,8 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { DEVICE_NAME_EVENT, POLICY_NAMESPACE } from '../../src/sync/grantPolicy.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 useHeavyTimeout();
 
 function libp2pPackagesInstalled(): boolean {

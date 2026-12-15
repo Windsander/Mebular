@@ -20,8 +20,8 @@ import {
 } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 useHeavyTimeout();
 
 const FIXTURE = join(process.cwd(), 'tests/fleet/fixtures/fake-agent.mjs');

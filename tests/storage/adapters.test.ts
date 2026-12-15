@@ -12,8 +12,8 @@ import { JsonFileStorage } from '../../src/storage/JsonFileStorage.js';
 import { SqliteStorage } from '../../src/storage/SqliteStorage.js';
 import type { StorageAdapter } from '../../src/storage/StorageAdapter.js';
 import type { Node, Edge, Event } from '../../src/types/index.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 function sqliteAvailable(): boolean {
   const getBuiltin = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
   if (typeof getBuiltin !== 'function') return false;

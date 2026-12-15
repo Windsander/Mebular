@@ -15,8 +15,8 @@ import {
   namespaceClockOf,
   type NamespaceClocks,
 } from '../../src/core/namespace.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 describe('namespace 原语', () => {
   it('normalizeNamespace / normalizeNamespaceList', () => {
     expect(normalizeNamespace(undefined)).toBe(DEFAULT_NAMESPACE);

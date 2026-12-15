@@ -12,7 +12,9 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { toolByName as mcpToolByName } from '../../packages/mcp/src/tools.mjs';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
-import { withLegacyPermit } from '../helpers/legacy-write-compat.js';
+import { withLegacyPermit } from '../helpers/legacy-permit.js';
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 
 let home;
 let app;

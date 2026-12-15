@@ -38,8 +38,8 @@ import { offlineMebularOptions, onboardDevice } from '../../packages/fleet/src/i
 import { MebularTaskEventStore } from '../../packages/fleet/src/index.js';
 import { ExecutorRegistry, FleetWorker, EchoExecutor, ExecutionLog } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
-import '../helpers/legacy-write-compat.js';
-
+import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
+installLegacyWriteCompat();
 const ROOT = process.cwd();
 
 async function tempDir(prefix: string): Promise<string> {

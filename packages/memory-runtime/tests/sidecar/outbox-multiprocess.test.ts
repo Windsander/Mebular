@@ -210,9 +210,8 @@ function rotationInput(childId: string) {
   };
 }
 
-// processStartTime 的跨进程探测依赖 POSIX `ps`；Windows 上实现会保守地按活 PID 处理，
-// 因此只有真实子进程 startTime 复用用例在 Windows skip，其余保留单进程模拟。
-const itPosix = process.platform === 'win32' ? it.skip : it;
+// processStartTime 的跨进程探测依赖 POSIX `ps`；Windows 上实现会保守地按活 PID 处理。
+// PID 复用用例在 POSIX 断言回收、在 Windows 显式断言保守保留，不静默跳过平台边界。
 
 describe('C1.1 多进程 reader/lock', () => {
   it('单进程模拟：lease 过期但 PID+startTime 匹配仍视为 live；死 PID 自动清理', async () => {
@@ -274,7 +273,7 @@ describe('C1.1 多进程 reader/lock', () => {
     expect((await outbox.list()).map((item) => item.id)).toEqual(['ob_child']);
   }, CHILD_TEST_TIMEOUT_MS);
 
-  itPosix('真实子进程 PID 复用：reader/rotation.lock 的 processStartTime 不匹配按 stale 回收', async () => {
+  it('真实子进程 PID 复用/processStartTime 边界：POSIX 不匹配回收，Windows 探测失败保守视为 live', async () => {
     const { home, outbox } = await setup();
     await enqueueParent(outbox);
     const child = await startChild(home, [
@@ -282,12 +281,25 @@ describe('C1.1 多进程 reader/lock', () => {
       rotationLockBody({ startTime: '1' }),
     ].join('\n'));
 
-    // 子进程仍存活，但 heartbeat 的 startTime 与 ps 不符：视为旧 PID 复用并清理。
-    expect(await outbox.listReaders()).toHaveLength(0);
-    await outbox.armRotation({ readersStopped: true });
-    // rotation.lock 同样是 PID 复用留下的旧锁：不得永久阻塞 rotation。
-    const rotated = await outbox.rotateLineage(rotationInput('ob_child'));
-    expect(rotated.child.id).toBe('ob_child');
+    if (process.platform === 'win32') {
+      // Windows 无 POSIX ps：processStartTime 探测为 null，保守把活 PID 视为同一实例，
+      // 绝不因未知 startTime 误回收正在运行的 reader/lock。
+      expect(process.pid).not.toBe(child.pid);
+      expect((await outbox.listReaders()).map((reader) => reader.instanceId))
+        .toEqual(['reader_reused_pid']);
+      await expect(outbox.armRotation({ readersStopped: true }))
+        .rejects.toMatchObject({ code: 'rotation_readers_running' });
+      await expect(outbox.rotateLineage(rotationInput('ob_child')))
+        .rejects.toMatchObject({ code: 'rotation_lock_held' });
+      expect(await outbox.list()).toHaveLength(1);
+    } else {
+      // POSIX：子进程仍存活，但 heartbeat/lock 的 startTime 与 ps 不符：视为旧 PID 复用并清理。
+      expect(await outbox.listReaders()).toHaveLength(0);
+      await outbox.armRotation({ readersStopped: true });
+      // rotation.lock 同样是 PID 复用留下的旧锁：不得永久阻塞 rotation。
+      const rotated = await outbox.rotateLineage(rotationInput('ob_child'));
+      expect(rotated.child.id).toBe('ob_child');
+    }
     await killChild(child);
   }, CHILD_TEST_TIMEOUT_MS);
 

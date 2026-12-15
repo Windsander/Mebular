@@ -1475,6 +1475,8 @@ describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
     const registerGate = new Promise<void>((resolve) => { releaseRegister = resolve; });
     let holdOnce = true;
     let lastRegistration: Promise<unknown> | null = null;
+    let markRegistrationFinished!: () => void;
+    const registrationFinished = new Promise<void>((resolve) => { markRegistrationFinished = resolve; });
     const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
       if (holdOnce) {
         holdOnce = false;
@@ -1483,7 +1485,11 @@ describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
       }
       const registration = originalRegister(instanceId, options);
       lastRegistration = registration;
-      return registration;
+      try {
+        return await registration;
+      } finally {
+        markRegistrationFinished();
+      }
     });
     const started = Date.now();
     const activation = replayer.activate({ timeoutMs: 60 });
@@ -1498,6 +1504,7 @@ describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
     expect(client.post).not.toHaveBeenCalled();
 
     releaseRegister();
+    await registrationFinished;
     if (lastRegistration) await lastRegistration;
     // 晚到注册完成后由 generation fence best-effort unregister，等待其清理完成。
     for (let index = 0; index < 40; index += 1) {
@@ -1662,4 +1669,223 @@ describe('OutboxReplayer 每代唯一 readerInstanceId 与晚到清理', () => {
     expect(await outbox.listReaders(clock)).toHaveLength(0);
     expect(unregisterSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
+});
+
+describe('OutboxReplayer 普通 start 代际隔离与 cleanup 有界超时', () => {
+  async function waitUntil(check: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (await check()) return;
+      if (Date.now() >= deadline) throw new Error('waitUntil timeout');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  it('activate 失败代后普通 start 分配新 generation，旧 cleanup 不删除新 heartbeat', async () => {
+    const clock = 90_000;
+    const { outbox } = await setup(() => clock);
+    const client = successClient();
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 60_000 });
+    const originalUnregister = outbox.unregisterReader.bind(outbox);
+    let releaseOldCleanup!: () => void;
+    const oldCleanupGate = new Promise<void>((resolve) => { releaseOldCleanup = resolve; });
+    const gatedIds: string[] = [];
+    outbox.unregisterReader = async (instanceId: string) => {
+      if (instanceId.includes('_g')) {
+        gatedIds.push(instanceId);
+        await oldCleanupGate;
+      }
+      return originalUnregister(instanceId);
+    };
+    const registerSpy = jest.spyOn(outbox, 'registerReader')
+      .mockRejectedValueOnce(new Error('EIO'));
+    expect(await replayer.activate({ timeoutMs: 1000 })).toBe(false);
+    const oldId = (replayer as unknown as { readerInstanceId: string }).readerInstanceId;
+    expect(oldId).toContain('_g');
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+
+    expect(replayer.start()).toBe(true);
+    await waitUntil(async () => (await outbox.listReaders(clock)).length === 1);
+    const newId = (replayer as unknown as { readerInstanceId: string }).readerInstanceId;
+    expect(newId).not.toBe(oldId);
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    // 释放被延迟的旧代 cleanup：只能处理旧 generation，新代 heartbeat 保持不变。
+    releaseOldCleanup();
+    await waitUntil(async () => gatedIds.includes(oldId) || gatedIds.includes(newId));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+
+    await outbox.enqueue({
+      id: 'ob_after_failed_activate',
+      requestId: 'req_after_failed_activate',
+      endpoint: '/write',
+      body: { items: [] },
+      createdAt: clock,
+      expiresAt: clock + 300_000,
+    });
+    expect(await replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
+    expect(client.post).toHaveBeenCalledTimes(1);
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+  }, 8000);
+
+  it('activate 超时后普通 start：早清理 no-op 后晚到旧注册只清理旧 generation', async () => {
+    const clock = 91_000;
+    const { outbox } = await setup(() => clock);
+    const client = successClient();
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 60_000 });
+    const originalRegister = outbox.registerReader.bind(outbox);
+    let firstStarted!: () => void;
+    const firstEntered = new Promise<void>((resolve) => { firstStarted = resolve; });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let registerCalls = 0;
+    let firstRegistration: Promise<unknown> | null = null;
+    const registeredIds: string[] = [];
+    const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
+      registerCalls += 1;
+      registeredIds.push(instanceId);
+      if (registerCalls === 1) {
+        firstStarted();
+        await firstGate;
+        const registration = originalRegister(instanceId, options);
+        firstRegistration = registration;
+        return registration;
+      }
+      return originalRegister(instanceId, options);
+    });
+    const activation = replayer.activate({ timeoutMs: 30 });
+    await firstEntered;
+    expect(await activation).toBe(false);
+    const oldId = registeredIds[0]!;
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+
+    expect(replayer.start()).toBe(true);
+    await waitUntil(async () => (await outbox.listReaders(clock)).some((reader) => reader.instanceId !== oldId));
+    const newId = (replayer as unknown as { readerInstanceId: string }).readerInstanceId;
+    expect(newId).not.toBe(oldId);
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+
+    releaseFirst();
+    if (firstRegistration) await firstRegistration;
+    await waitUntil(async () => (
+      (await outbox.listReaders(clock)).map((reader) => reader.instanceId).join(',') === newId
+    ));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+  }, 8000);
+
+  it('cleanupReaderInstance 对挂起 unregisterReader 有界超时收口', async () => {
+    const clock = 92_000;
+    const { outbox } = await setup(() => clock);
+    let releaseHang!: () => void;
+    const hang = new Promise<void>((resolve) => { releaseHang = resolve; });
+    outbox.unregisterReader = async () => { await hang; };
+    const replayer = new OutboxReplayer({ outbox, client: null, now: () => clock });
+    const internal = replayer as unknown as {
+      cleanupReaderInstance: (instanceId: string) => Promise<void>;
+    };
+    const started = Date.now();
+    await Promise.race([
+      internal.cleanupReaderInstance('reader_stale_g1'),
+      new Promise<void>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('cleanup timeout')), 5000);
+        timer.unref?.();
+      }),
+    ]);
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(800);
+    expect(elapsed).toBeLessThan(5000);
+    releaseHang();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }, 8000);
+
+  it('unregister 挂起超 1s + 晚到 register：续清理旧 heartbeat，不触碰新代且不阻塞 quiesce/arm', async () => {
+    const clock = 93_000;
+    const { outbox } = await setup(() => clock, { readerFloor: 'C1' });
+    const client = successClient();
+    const replayer = new OutboxReplayer({ outbox, client, now: () => clock, intervalMs: 60_000 });
+    const originalRegister = outbox.registerReader.bind(outbox);
+    const originalUnregister = outbox.unregisterReader.bind(outbox);
+    let firstRegisterStarted!: () => void;
+    const firstRegisterEntered = new Promise<void>((resolve) => { firstRegisterStarted = resolve; });
+    let releaseFirstRegister!: () => void;
+    const firstRegisterGate = new Promise<void>((resolve) => { releaseFirstRegister = resolve; });
+    let firstUnregisterStarted!: () => void;
+    const firstUnregisterEntered = new Promise<void>((resolve) => { firstUnregisterStarted = resolve; });
+    let releaseFirstUnregister!: () => void;
+    const firstUnregisterGate = new Promise<void>((resolve) => { releaseFirstUnregister = resolve; });
+    let unregisterCalls = 0;
+    let registerCalls = 0;
+    const registeredIds: string[] = [];
+    let firstRegistration: Promise<unknown> | null = null;
+    const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
+      registerCalls += 1;
+      registeredIds.push(instanceId);
+      if (registerCalls === 1) {
+        firstRegisterStarted();
+        await firstRegisterGate;
+        const registration = originalRegister(instanceId, options);
+        firstRegistration = registration;
+        return registration;
+      }
+      return originalRegister(instanceId, options);
+    });
+    outbox.unregisterReader = async (instanceId: string) => {
+      unregisterCalls += 1;
+      // 第一次 cleanup 在旧 heartbeat 尚未写入时发起 unregister（rm 已先尝试）并挂起超过 1s；
+      // 超时后的续清理必须再次调用 unregister，才能清掉晚到 register 写入的旧 heartbeat。
+      const removed = originalUnregister(instanceId);
+      if (unregisterCalls === 1) {
+        firstUnregisterStarted();
+        await firstUnregisterGate;
+      }
+      return removed;
+    };
+
+    const activation = replayer.activate({ timeoutMs: 30 });
+    await firstRegisterEntered;
+    expect(await activation).toBe(false);
+    const oldId = registeredIds[0]!;
+    await firstUnregisterEntered;
+
+    expect(replayer.start()).toBe(true);
+    await waitUntil(async () => (await outbox.listReaders(clock))
+      .some((reader) => reader.instanceId !== oldId));
+    const newId = (replayer as unknown as { readerInstanceId: string }).readerInstanceId;
+    expect(newId).not.toBe(oldId);
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+
+    // 晚到 register 在 cleanup 超时前完成写入旧 heartbeat（复用 existing cleanup promise 的场景）。
+    releaseFirstRegister();
+    await waitUntil(async () => (await outbox.listReaders(clock))
+      .some((reader) => reader.instanceId === oldId), 1000);
+    if (firstRegistration) await firstRegistration;
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId).sort())
+      .toEqual([oldId, newId].sort());
+
+    // 第一次 unregister 仍挂起：>1s timeout 后 needsCleanup 续清理移除旧 heartbeat，新代保持不受影响。
+    await waitUntil(async () => {
+      const ids = (await outbox.listReaders(clock)).map((reader) => reader.instanceId);
+      return ids.length === 1 && ids[0] === newId;
+    }, 5000);
+    expect(unregisterCalls).toBeGreaterThanOrEqual(2);
+    expect((await outbox.listReaders(clock)).map((reader) => reader.instanceId)).toEqual([newId]);
+
+    // 新代仍正常：stop 清掉新 heartbeat，随后 quiesce/arm 不被旧代残留 heartbeat 阻塞。
+    releaseFirstUnregister();
+    await replayer.stop({ flushMs: 0 });
+    await replayer.waitForDrain();
+    expect(await outbox.listReaders(clock)).toHaveLength(0);
+    await expect(outbox.quiesceReadersAndArmRotation({ timeoutMs: 100 }))
+      .resolves.toMatchObject({ status: 'armed' });
+    expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  }, 10_000);
 });

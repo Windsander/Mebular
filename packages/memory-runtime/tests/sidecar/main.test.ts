@@ -64,6 +64,22 @@ async function waitFor(check: () => Promise<unknown>, timeoutMs = 5000): Promise
   }
 }
 
+// 显式 barrier：discovery rename 先于 commit 返回完成，仅等待文件出现会与 lifecycleMode/
+// server.setMode 之间产生窗口；测试必须等到服务端 mode 与 replayer 都真正激活后再触发手动 replay。
+async function waitForActiveImmersive(handle: SidecarHandle, timeoutMs = 10_000): Promise<void> {
+  await waitFor(async () => {
+    try {
+      const discovery = JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8'));
+      return discovery.mode === 'immersive'
+        && handle.server.mode === 'immersive'
+        && !handle.settlement.replayer.draining
+        && handle.settlement.replayer.startable;
+    } catch {
+      return false;
+    }
+  }, timeoutMs);
+}
+
 // Windows can honestly publish mcp/degraded when it cannot confirm a clean
 // drain; that is still dormant (no admission, no replay). POSIX must be clean.
 function isDormantDiscovery(discovery: { mode?: string; state?: string } | null | undefined): boolean {
@@ -560,7 +576,7 @@ describe('memory-runtime sidecar process', () => {
     capability.state.token = 'token-b';
     capability.state.enabled = true;
     await writeCapability('token-b');
-    await waitFor(async () => JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'immersive');
+    await waitForActiveImmersive(handle);
     const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
     expect((await status.json() as any).data.capability).toMatchObject({ reachable: true, error: null });
     expect(capability.state.requests.some((request) => request.path.endsWith('/version')
@@ -641,10 +657,7 @@ describe('memory-runtime sidecar process', () => {
       version: 1, token: 'heartbeat-token-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
     }), { mode: 0o600 });
     capability.state.enabled = true;
-    await waitFor(async () => {
-      const discovery = JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8'));
-      return discovery.mode === 'immersive';
-    }, transitionTimeoutMs);
+    await waitForActiveImmersive(handle, transitionTimeoutMs);
     const resumed = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
     expect((await resumed.json() as any).data.capability).toMatchObject({ reachable: true, error: null });
   }, 60_000);
@@ -721,13 +734,7 @@ describe('memory-runtime sidecar process', () => {
     await writeFile(tokenPath, JSON.stringify({
       version: 1, token: 'resume-token-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
     }), { mode: 0o600 });
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 15000);
+    await waitForActiveImmersive(handle, 15000);
     const resumed = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
     expect((await resumed.json() as any).data.capability.reachable).toBe(true);
   }, 30000);
@@ -1027,13 +1034,7 @@ describe('memory-runtime sidecar process', () => {
     await writeFile(tokenPath, JSON.stringify({
       version: 1, token: 'late-gen-token-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
     }), { mode: 0o600 });
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 15000);
+    await waitForActiveImmersive(handle, 15000);
     const resumed = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
     const resumedData = (await resumed.json() as any).data;
     expect(resumedData.warnings).toContain('replay_late_generation_ambiguous');
@@ -1596,13 +1597,7 @@ describe('memory-runtime sidecar process', () => {
     await writeFile(tokenPath, JSON.stringify({
       version: 1, token: 'ready-order-b', issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
     }), { mode: 0o600 });
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 15000);
+    await waitForActiveImmersive(handle, 15000);
     expect(observedReadyAfterStart).toBe(true);
 
     // 再次 dormant 后 resume publish-after-write 抛错：ready 不残留且 startDormant 收口。
@@ -1731,6 +1726,7 @@ describe('memory-runtime sidecar process', () => {
       },
     });
     handles.push(handle);
+    (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     expect(handle.local.recoveryBlocked).toBe(true);
     expect(handle.local.outbox.recoveryBlocked).toBe(true);
     const blockedStatus = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
@@ -1767,13 +1763,7 @@ describe('memory-runtime sidecar process', () => {
 
     // heartbeat retry 成功：不启动 replayer 直到 recovery 完成；ready publish 最后；blocked duplicate 有 marker。
     await waitFor(async () => handle.local.recoveryBlocked === false, 10_000);
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(join(home, 'memory-runtime.json'), 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10_000);
+    await waitForActiveImmersive(handle, 10_000);
     const afterActive = JSON.parse(await readFile(activePath, 'utf8'));
     expect(afterActive.meta?.lineageNormalizationError).toEqual(expect.any(String));
     expect(afterActive.replayLeaseOwner).toBeUndefined();
@@ -1843,13 +1833,7 @@ describe('memory-runtime sidecar process', () => {
       .toMatchObject({ state: 'blocked' });
 
     failPublish = false;
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
@@ -1919,13 +1903,7 @@ describe('memory-runtime sidecar process', () => {
 
     // 恢复本实例自己的 mcp/degraded discovery（条件满足），下一次 publish 才能 ready。
     await writeFile(discoveryPath, ownDiscovery, { mode: 0o600 });
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
@@ -1996,13 +1974,7 @@ describe('memory-runtime sidecar process', () => {
 
     // 条件满足（恢复本实例 owned discovery）后才允许 ready/replay。
     await writeFile(discoveryPath, JSON.stringify(ownDiscovery), { mode: 0o600 });
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(startSpy).toHaveBeenCalled();
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
@@ -2068,13 +2040,7 @@ describe('memory-runtime sidecar process', () => {
     } else {
       capability.state.token = token;
     }
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(startSpy).toHaveBeenCalled();
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
@@ -2119,13 +2085,7 @@ describe('memory-runtime sidecar process', () => {
     };
     expect(await handle.local.outbox.listNeedsFinalize()).toHaveLength(0);
     await releaseRecoveryRotationLock(outboxDir);
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(reconcileCount).toBeGreaterThan(0);
     expect(readySawReconcile).toBe(true);
     expect(await handle.local.outbox.listNeedsFinalize()).toHaveLength(0);
@@ -2158,13 +2118,7 @@ describe('memory-runtime sidecar process', () => {
     (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     await releaseRecoveryRotationLock(outboxDir);
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     // prepared 失败从未注册 reader，stop 直接 stopped，不触发 unregister gate/draining。
     expect(drainGate.calls()).toBe(0);
     expect(handle.settlement.replayer.draining).toBe(false);
@@ -2245,13 +2199,7 @@ describe('memory-runtime sidecar process', () => {
     expect(rejected.status).toBe(409);
 
     drainGate.release();
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(handle.server.mode).toBe('immersive');
     expect(setModeSpy.mock.calls.some((call) => call[0] === 'immersive')).toBe(true);
     expect(startSpy).toHaveBeenCalled();
@@ -2319,13 +2267,7 @@ describe('memory-runtime sidecar process', () => {
 
     // 条件满足：恢复 own discovery 后才允许 ready/replay。
     await writeFile(discoveryPath, JSON.stringify(handle.discovery), { mode: 0o600 });
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(startSpy.mock.calls.length).toBeGreaterThan(1);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     const requestsBeforeReplay = capability.state.requests.length;
@@ -2386,13 +2328,7 @@ describe('memory-runtime sidecar process', () => {
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 
     releaseReconcile();
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     await waitFor(async () => capability.state.requests
       .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
@@ -2469,13 +2405,7 @@ describe('memory-runtime sidecar process', () => {
     expect(drainGate.calls()).toBe(0);
 
     releasePublish();
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(handle.server.mode).toBe('immersive');
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     await waitFor(async () => capability.state.requests
@@ -2553,13 +2483,7 @@ describe('memory-runtime sidecar process', () => {
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 
     releaseRegister();
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(handle.server.mode).toBe('immersive');
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     await waitFor(async () => capability.state.requests
@@ -2617,13 +2541,7 @@ describe('memory-runtime sidecar process', () => {
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     await waitFor(async () => capability.state.requests
@@ -2724,13 +2642,7 @@ describe('memory-runtime sidecar process', () => {
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 
     releasePublish();
-    await waitFor(async () => {
-      try {
-        return JSON.parse(await readFile(handle.paths.discoveryPath, 'utf8')).mode === 'immersive';
-      } catch {
-        return false;
-      }
-    }, 10000);
+    await waitForActiveImmersive(handle, 10000);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
     await waitFor(async () => capability.state.requests
       .filter((request) => request.path.endsWith('/write')).length >= 1, 3000);
@@ -2744,16 +2656,32 @@ describe('memory-runtime sidecar process', () => {
     }, 3000);
   }, 25000);
 
-  it('P2 staged ready discovery .ready-*.tmp：启动清死 PID 残留、stop 清本实例，保留其他活 PID', async () => {
+  it('P2 staged ready discovery .ready-*.tmp：启动清死 PID/旧 PID 复用、stop 清本实例，保留其他活实例', async () => {
     const home = await temp();
     const deadPid = 987_654_321;
     const startedAt = Date.now();
     const otherStartedAt = startedAt + 10_000;
+    const currentPst = Math.floor(Date.now() - process.uptime() * 1000);
+    const uuidA = '11111111-2222-4333-8444-555555555555';
+    const uuidB = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const uuidC = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
     const deadTemp = join(home, `memory-runtime.json.ready-${deadPid}-${startedAt}-dead.tmp`);
+    const deadNewTemp = join(home, `memory-runtime.json.ready-${deadPid}-${startedAt}-${startedAt}-${uuidA}.tmp`);
     const otherTemp = join(home, `memory-runtime.json.ready-${process.pid}-${otherStartedAt}-other.tmp`);
+    const reusedPidTemp = join(home, `memory-runtime.json.ready-${process.pid}-${currentPst - 60_000}-${otherStartedAt}-${uuidB}.tmp`);
+    const otherLiveInstanceTemp = join(home, `memory-runtime.json.ready-${process.pid}-${currentPst}-${otherStartedAt}-${uuidC}.tmp`);
+    const ownNewTemp = join(home, `memory-runtime.json.ready-${process.pid}-${currentPst}-${startedAt}-${uuidA}.tmp`);
     await mkdir(home, { recursive: true, mode: 0o700 });
-    await writeFile(deadTemp, '{}', { mode: 0o600 });
-    await writeFile(otherTemp, '{}', { mode: 0o600 });
+    for (const path of [
+      deadTemp,
+      deadNewTemp,
+      otherTemp,
+      reusedPidTemp,
+      otherLiveInstanceTemp,
+      ownNewTemp,
+    ]) {
+      await writeFile(path, '{}', { mode: 0o600 });
+    }
     const handle = await startSidecar({
       home,
       port: 0,
@@ -2764,13 +2692,23 @@ describe('memory-runtime sidecar process', () => {
     });
     handles.push(handle);
     await expect(stat(deadTemp)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(deadNewTemp)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(reusedPidTemp)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(ownNewTemp)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(otherTemp, 'utf8')).toBe('{}');
+    expect(await readFile(otherLiveInstanceTemp, 'utf8')).toBe('{}');
+    // 同 PID 但 tempStartedAt != 当前启动时间且无法证明 PID 复用的旧格式临时文件保守保留。
     const ownTemp = join(home, `memory-runtime.json.ready-${process.pid}-${startedAt}-own.tmp`);
+    const ownNewTempAfterStart = join(home, `memory-runtime.json.ready-${process.pid}-${currentPst}-${startedAt}-${uuidB}.tmp`);
     await writeFile(ownTemp, '{}', { mode: 0o600 });
+    await writeFile(ownNewTempAfterStart, '{}', { mode: 0o600 });
     await handle.stop();
     handles.splice(handles.indexOf(handle), 1);
     await expect(stat(ownTemp)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(ownNewTempAfterStart)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(otherTemp, 'utf8')).toBe('{}');
+    expect(await readFile(otherLiveInstanceTemp, 'utf8')).toBe('{}');
     await rm(otherTemp, { force: true });
+    await rm(otherLiveInstanceTemp, { force: true });
   }, 15000);
  });

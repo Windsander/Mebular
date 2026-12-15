@@ -740,7 +740,6 @@ mebular memory-runtime stop
 mebular memory-runtime restart
 mebular memory-runtime logs --json --limit 50
 mebular memory-runtime doctor --json
-mebular memory-runtime outbox list --json
 ```
 
 `status --json` is read-only and returns `state` / `degraded` / `runtimeVersion` / `url` /
@@ -757,18 +756,17 @@ failure never blocks the runtime.
 
 **Doctor.** `doctor --json` combines live status with sanitized diagnostics: recent
 errors, restart reason, capability/model state, staging/trace/cache/detail-cache counts,
-outbox/dead counts and ages, disk usage, log status, dead reasons, the last
-revision/lease conflict, and ambiguous operations that may have committed. It also prints
-concrete next steps. `degraded` is true for dead entries, ambiguous operations or a
-degraded runtime.
+outbox/dead/replaced/pending/revival counts and ages, reconcile status and terminal
+conflicts, disk usage, log status, dead reasons, the last revision/lease conflict, and
+ambiguous operations that may have committed. It also prints read-only diagnostic and
+automatic-maintenance status text. `degraded` is true for dead entries, ambiguous
+operations, terminal conflicts or a degraded runtime.
 
-**Outbox.** `outbox list` shows active and dead operations by operation/endpoint with
-oldest age; `outbox show <id|requestId>` adds sanitized per-item metadata and any
-already-committed object IDs. `outbox rebuild <id>` retries the same logical operation
-without automatic rebasing; `--expected-revision N` is an explicit human override.
-`outbox purge <id>` discards an unsettled operation and must be treated as data loss.
-A `timeout`/`network_error`/`partial_failure` with `possibleCommit` must be reconciled by
-authoritative readback, not by assuming either success or absence.
+**Outbox.** Outbox is an internal replay protocol: `status --json` and `doctor --json`
+expose read-only counts, lineage/dead reasons, ambiguous/terminal-conflict summaries and
+automatic-maintenance status; there is no public outbox CLI subcommand or mutation
+endpoint. A `timeout`/`network_error`/`partial_failure` with `possibleCommit` is not
+treated as committed and is reconciled by authoritative readback automatically.
 
 Diagnostics never contain tokens, message bodies or the real home path.
 
@@ -785,7 +783,7 @@ Common failures and what they mean:
 | `degraded` with model reason | Local pack/engine or API unavailable | Check `status`, install/allow the source, or stay on `heuristic` |
 | `mode_mismatch` / `mode=mcp` `state=stopped` | Immersive capability was revoked; sidecar is dormant | Re-enable explicitly; do not retry as a transient outage |
 | `disable_incomplete` | Sidecar could not confirm a clean dormant state | Keep hosts fail-open; inspect logs/doctor and the external process |
-| `outbox_full` | Too many unsent writes | Restore MCP connectivity; inspect `outbox list`; do not treat the outbox as durable memory |
+| `outbox_full` | Too many unsent writes | Restore MCP connectivity; inspect `status`/`doctor` outbox counts; do not treat the outbox as durable memory |
 | `checkpoint_pending` | A 202/queued checkpoint has no committed revision yet | Read the checkpoint authority; do not render it as committed |
 | `detail_pending_sync` | A detail is stored but not yet associated with this recall fragment | Retry after settlement; do not claim the detail was erased |
 | `401` from a host adapter | Host token rotated | Re-read `tokenFile`; the adapter retries once |

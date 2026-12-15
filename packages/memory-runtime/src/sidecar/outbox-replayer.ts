@@ -26,6 +26,10 @@ import {
 const RETRY_BASE_MS = 1000;
 const RETRY_MAX_MS = 60_000;
 const REPLAY_LEASE_MARGIN_MS = 5_000;
+/** 失败代 reader 清理必须有界：unregisterReader 挂起/超时不能拖死 stop/drain 或清理 gate。 */
+const READER_CLEANUP_TIMEOUT_MS = 1_000;
+/** 超时后保留 needsCleanup 并异步续清理，防止晚到 heartbeat 被遗留。 */
+const READER_CLEANUP_RETRY_MS = 100;
 /** 租约冲突只能协作重试有限次；超过后必须显式 dead，不能永久占位。 */
 const MAX_LEASE_CONFLICT_ATTEMPTS = 6;
 /** replacement active/lineage 冲突最多三次，之后 replacement_conflict，不拖到 30 天。 */
@@ -239,6 +243,9 @@ export class OutboxReplayer {
   private readonly lifecycle: LifecycleGate | null;
   private readonly readerInstanceBase = `reader_${randomUUID()}`;
   private readerInstanceId = this.readerInstanceBase;
+  private readonly readerTouchedIds = new Set<string>();
+  private readonly readerNeedsCleanup = new Set<string>();
+  private readonly readerCleanupRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly readerCleanups = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private readerTimer: ReturnType<typeof setInterval> | null = null;
@@ -278,16 +285,40 @@ export class OutboxReplayer {
       && this.readerLifecycle !== 'draining';
   }
 
+  private nextReaderGeneration(): string {
+    const generation = ++this.activationGeneration;
+    const instanceId = `${this.readerInstanceBase}_g${generation}`;
+    const previousId = this.readerInstanceId;
+    this.readerInstanceId = instanceId;
+    this.readerRegistered = false;
+    this.readerRegistration = null;
+    this.readerUnregistered = false;
+    if (previousId !== instanceId && this.readerTouchedIds.has(previousId)) {
+      // 切换代际时旧 heartbeat 只能由旧代清理路径删除，绝不触碰新代 instanceId；
+      // 从未调用过 registerReader 的代（如 prepared 预检）不触发无谓 unregister gate。
+      void this.cleanupReaderInstance(previousId);
+    }
+    return instanceId;
+  }
+
+  private isCurrentReaderInstance(instanceId: string): boolean {
+    return this.readerInstanceId === instanceId
+      && this.readerRegistered
+      && (this.readerLifecycle === 'active' || this.readerLifecycle === 'prepared');
+  }
+
   private beginRuntimeTimers(): void {
     this.readerLifecycle = 'active';
     this.readerUnregistered = false;
+    const instanceId = this.readerInstanceId;
     this.readerTimer = setInterval(() => {
-      if (this.readerLifecycle !== 'active') return;
-      this.trackReaderOp(this.outbox.heartbeatReader(this.readerInstanceId, { now: this.now() })
+      if (this.readerLifecycle !== 'active' || this.readerInstanceId !== instanceId) return;
+      this.trackReaderOp(this.outbox.heartbeatReader(instanceId, { now: this.now() })
         .catch(() => undefined));
     }, OUTBOX_READER_HEARTBEAT_MS);
     this.readerTimer.unref?.();
     this.timer = setInterval(() => {
+      if (this.readerInstanceId !== instanceId) return;
       void this.replayOnce().catch(() => undefined);
     }, this.intervalMs);
     this.timer.unref?.();
@@ -314,20 +345,77 @@ export class OutboxReplayer {
       if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
       return true;
     }
+    // 普通 start 也属于一次新 activation generation：失败/停止后的重试绝不复用旧
+    // readerInstanceId，避免旧代清理/晚到注册删除新代 heartbeat（cleanup gate）。
+    this.nextReaderGeneration();
     // stop() 完成后可被后续 start() 重新激活（sidecar drain -> resume）。
     this.beginRuntimeTimers();
     if (registerReader) void this.ensureReaderRegistered().catch(() => undefined);
     return true;
   }
 
-  private cleanupReaderInstance(instanceId: string): Promise<void> {
+  private clearReaderCleanupRetry(instanceId: string): void {
+    const timer = this.readerCleanupRetries.get(instanceId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.readerCleanupRetries.delete(instanceId);
+  }
+
+  private scheduleReaderCleanupRetry(instanceId: string): void {
+    if (this.readerCleanupRetries.has(instanceId)) return;
+    const timer = setTimeout(() => {
+      this.readerCleanupRetries.delete(instanceId);
+      if (!this.readerNeedsCleanup.has(instanceId) || this.isCurrentReaderInstance(instanceId)) return;
+      // 已有在途清理链会在自身超时/完成路径继续续清理；避免并发重复 unregister。
+      if (this.readerCleanups.has(instanceId)) return;
+      void this.cleanupReaderInstance(instanceId, { force: true }).catch(() => undefined);
+    }, READER_CLEANUP_RETRY_MS);
+    timer.unref?.();
+    this.readerCleanupRetries.set(instanceId, timer);
+  }
+
+  private cleanupReaderInstance(instanceId: string, { force = false }: { force?: boolean } = {}): Promise<void> {
+    // cleanup gate：当前活跃/已注册代只能由其自己的 stop/unregister 收口；
+    // 失败代/晚到清理只能触碰自身唯一 instanceId。
+    if (this.isCurrentReaderInstance(instanceId)) return Promise.resolve();
     const existing = this.readerCleanups.get(instanceId);
-    if (existing) return existing;
-    const cleanup = this.outbox.unregisterReader(instanceId)
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.readerCleanups.get(instanceId) === cleanup) this.readerCleanups.delete(instanceId);
+    if (existing && !force) return existing;
+    if (existing && force) {
+      // 旧 cleanup 可能即将超时返回；强制续清理必须在它结束后再跑一次，避免复用已超时 promise。
+      const chained = existing.catch(() => undefined).then(() => {
+        if (this.readerCleanups.get(instanceId) === chained) this.readerCleanups.delete(instanceId);
+        return this.cleanupReaderInstance(instanceId, { force: true });
       });
+      this.readerCleanups.set(instanceId, chained);
+      return chained;
+    }
+    this.readerNeedsCleanup.add(instanceId);
+    const cleanup = (async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let cleaned = false;
+      const operation = this.outbox.unregisterReader(instanceId).then(() => true, () => true);
+      try {
+        cleaned = await Promise.race([
+          operation,
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), READER_CLEANUP_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+      if (cleaned) {
+        this.readerNeedsCleanup.delete(instanceId);
+        this.clearReaderCleanupRetry(instanceId);
+      } else {
+        // 底层 unregister 仍 pending：保留 needsCleanup 并异步续清理；
+        // 晚到 register 写入的旧 heartbeat 会在下一次 attempt 被清理，不触碰新代。
+        this.scheduleReaderCleanupRetry(instanceId);
+      }
+    })().finally(() => {
+      if (this.readerCleanups.get(instanceId) === cleanup) this.readerCleanups.delete(instanceId);
+    });
     this.readerCleanups.set(instanceId, cleanup);
     return cleanup;
   }
@@ -350,7 +438,7 @@ export class OutboxReplayer {
         this.readerTimer = null;
       }
     }
-    // 该代使用独立 instanceId：无论是否已有更新代，清理只触碰本代 heartbeat。
+    // 该代使用独立 instanceId：无论是否已有更新代，清理只触碰本代 heartbeat（有界超时）。
     void this.cleanupReaderInstance(instanceId);
   }
 
@@ -367,12 +455,11 @@ export class OutboxReplayer {
     }
     // 注册期间保持 prepared：replayOnce/ensureReaderRegistered 均 no-op，不会提前自注册或 POST。
     // 每代 activation 使用唯一 readerInstanceId，旧代清理只会删除自己的 heartbeat 文件。
-    const generation = ++this.activationGeneration;
-    const instanceId = `${this.readerInstanceBase}_g${generation}`;
-    this.readerInstanceId = instanceId;
+    const instanceId = this.nextReaderGeneration();
+    const generation = this.activationGeneration;
     this.readerLifecycle = 'prepared';
-    this.readerUnregistered = false;
     const registration = (async () => {
+      this.readerTouchedIds.add(instanceId);
       await this.outbox.registerReader(instanceId, { now: this.now() });
       if (generation !== this.activationGeneration
         || this.readerLifecycle !== 'prepared'
@@ -598,9 +685,21 @@ export class OutboxReplayer {
     if (this.readerRegistered) return;
     if (!allowDuringStop && this.readerLifecycle !== 'active') return;
     if (!this.readerRegistration) {
+      const instanceId = this.readerInstanceId;
       const registration = (async () => {
         if (!allowDuringStop && this.readerLifecycle !== 'active') return;
-        await this.outbox.registerReader(this.readerInstanceId, { now: this.now() });
+        this.readerTouchedIds.add(instanceId);
+        await this.outbox.registerReader(instanceId, { now: this.now() });
+        // cleanup gate：注册期间若代数已切换/停止/进入 draining，本次晚到 heartbeat
+        // 绝不能被标记为当前 reader，只由该代自身唯一 instanceId 清理。
+        if (this.readerInstanceId !== instanceId
+          || this.readerLifecycle === 'stopped'
+          || (!allowDuringStop && this.readerLifecycle !== 'active')) {
+          // 晚到注册已完成写入 heartbeat：强制重新清理（不复用可能已超时的旧 cleanup promise）。
+          this.readerNeedsCleanup.add(instanceId);
+          await this.cleanupReaderInstance(instanceId, { force: true });
+          return;
+        }
         this.readerRegistered = true;
       })();
       const settledRegistration = registration.finally(() => {

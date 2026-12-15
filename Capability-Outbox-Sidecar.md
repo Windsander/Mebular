@@ -67,8 +67,7 @@ flowchart TB
 - 路由（main，`packages/mcp/src/memory-capability.mjs`）：
   - 读/控制：`GET /version`、`GET /status`、`GET /namespaces`、`POST /query` `/search` `/history` `/profile`
     `/skills` `/graph`；`GET/POST /sync`；
-  - 写：`POST /write` `/update` `/retire` `/delete` `/archive` `/internal-object`；`/detail`（`op=write|delete`
-    及读取）；
+  - 写：`POST /write` `/update` `/retire` `/delete` `/archive` `/internal-object`；`/detail`（`op=write|get|list|delete`）；
   - `update`、`retire`、详情等具体输入/权限矩阵以模块校验逻辑为准。
 - 约束：只调用 `MemoryService` / `Mebular` 公共方法；不直接 open 图文件、不 append 事件、不新增事件类型或
   同步协议；普通记录只经 `MemoryService`，只有内部对象（`compact` / `self_record` / `context_checkpoint`）与
@@ -101,8 +100,10 @@ flowchart TB
   只对新写记录生效，旧记录不回填；单实例锁/缓存，不承诺多进程一致。
 - **sidecar ingest 幂等**：`ingest.ts` 另有 `requestId`/bodyHash 幂等；同键异体 409，同键同体返回 cached/duplicate；
   请求成功入 outbox 后使用稳定 `requestId` 重放。
-- **outbox generic dedupe**：同 ID 重复入队不比较 endpoint/method/body（W0 I-33），正确不变量是“调用者必须保证
-  stable ID ⇒ stable definition”；capability 层的 bodyHash 保护不能自动投射到 generic outbox。
+- **outbox 同 ID 定义围栏（C1.1 main）**：`BoundedOutbox.enqueue` 在 mutation + lineage 锁内对同 ID 复入队校验
+  `sameEnqueueDefinition`（比较 `id/requestId/endpoint/method/body` 的稳定 JSON）：同定义返回 `duplicate: true`；
+  不同定义抛 `outbox_conflict`，处于 pending replacement / 已 replaced / 属于已有 lineage 等也抛 `outbox_conflict`。
+  （旧 W0 基线 `ea6b3aa` 曾记录“同 ID 不比较 body”的缺口，C1.1 已加固；本 Wiki 以 main 源码为准。）
 
 ## 4. Sidecar 状态词汇与事务语义
 
@@ -142,7 +143,7 @@ flowchart TB
 | 详情/对象缓存 | `cache/`、`cache/details/` | 详情缓存 30 天 / 256 MiB / 5000 条；可重建、可 stale、墓碑/更新失效 | 非权威 |
 | 介入策略状态 | `policy/state.json` | 仅本机聚合计数与 `(agentId, domain)` 键，无 query/正文/prompt | 本地策略统计 |
 | outbox 活动队列 | `outbox/` | 1000 项 / 16 MiB；满返回 503 `outbox_full`，不静默丢旧项；最长排队 30 天，dead 保留 30 天 | 本地重试协议 |
-| outbox lineage/审计 | `outbox/replaced/`、`dead/`、`readers/`、`locks/`、`intents/` 等 | 见 5.2 | 本地协议 |
+| outbox lineage/审计 | `outbox/replaced/`、`dead/`、`readers/`、`locks/`、`pending-replacements/`、`revive-intents/`、`reconcile/` 等 | 见 5.2 | 本地协议 |
 | 模型/配置/日志 | `models/`、`config.json`、`logs/` | 配置按 schema 校验；日志脱敏截断 | 本地 |
 
 - 维护周期：sidecar 存活且空闲时约每 60s 运行本地维护（也在启动/写入时触发），清理感知依赖：若活动 outbox
@@ -159,15 +160,17 @@ main 保留内部协议与内部方法，但**清理了公开 outbox CLI 面**�
 
 ```text
 <dataDir>/outbox/
-  <id>.json                 活动根；旧 reader 只执行 state 缺省或 active 的叶子
-  replaced/<id>.json        已退休父项；永不重放，保留 lineage 审计
-  dead/<id>.json            永久失败/保留期到期项（带脱敏 failure/可能提交标记）
-  readers/<instanceId>.json C1 reader 心跳（每代 reader_<uuid>_g<gen>）
-  locks/lineage/<hash>.json lineage 锁
-  intents/<id>.json         rotation intent 的独立镜像（权威 intent 在父项上）
-  rotation.armed            operator/外部控制器确认 reader 停止后的 TTL 窗口
-  rotation.lock             mutation lock
-  rotation.reclaim          stale lock 回收 guard
+  <id>.json                     活动根；旧 reader 只执行 state 缺省或 active 的叶子
+  replaced/<id>.json            已退休父项；永不重放，保留 lineage 审计
+  dead/<id>.json                永久失败/保留期到期项（带脱敏 failure/可能提交标记）
+  readers/<instanceId>.json     C1 reader 心跳（每代 reader_<uuid>_g<gen>）
+  locks/lineage/<hash>.json     lineage 锁
+  pending-replacements/<id>.json  replacement 恢复中间态
+  revive-intents/<id>.json      dead/完成项 revival/reenqueue 的恢复 intent
+  reconcile/<id>.json           replay finalize 标记等恢复元数据
+  rotation.armed                operator/外部控制器确认 reader 停止后的 TTL 窗口
+  rotation.lock                 mutation lock
+  rotation.reclaim              stale lock 回收 guard
 ```
 
 关键常量与语义（main 代码）：
@@ -193,7 +196,8 @@ main 保留内部协议与内部方法，但**清理了公开 outbox CLI 面**�
   - `quiesceReadersAndArmRotation` 是 **external-controller primitive**（C1.1）：不得在持有 reader 心跳/
     start.lock/host lock 的 sidecar 进程内调用；要求 `readerFloor === 'C1'`；检测到 self reader/self lock 返回
     `external_controller_required`/`self_lock_active`；pre-C1 reader（version 非 C1）或无法归属的存活启动锁
-    绝不自动 arm；readOnly C1 external reader 可放行；有界等待活跃 reader 消失且最后检查/写 arm 在同一
+    绝不自动 arm；只有绑定到当前有效 arm 的 readOnly C1 external reader（不执行 outbox）及其锁可放行，
+    stale/未绑定 arm 的 readOnly 心跳视为 active；有界等待活跃 reader 消失且最后检查/写 arm 在同一
     rotation 临界区；失败返回 `rotation_blocked_reader_upgrade` 等 blocked 状态；
   - `acquireReplayLease` 只取 lineage 锁，若发现 rotation arm 激活或 mutation lock 被占用立即 `blocked` 并释放，
     **绝不持 lineage 等 mutation**；`withActiveLineageItem` 遇锁冲突 fallback；replay lease 60s；

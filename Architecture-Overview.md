@@ -74,7 +74,6 @@ flowchart TB
 
   Host -->|轻量：MCP| Surfaces
   Host -->|沉浸：宿主 API| SidecarApi
-  Host --> Cap
   Console --> Surfaces
   CLI --> Daemon
   SidecarApi -->|仅通过 capability API 写入/读取图| Cap

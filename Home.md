@@ -82,9 +82,11 @@ Mebular 是一套**本地优先的跨设备记忆与任务协作层**：不把�
 - **sidecar 不写图**：所有持久记忆、详情、Compact、Checkpoint、SelfRecord 都通过 MCP capability API 进入
   `GraphStore` / `EventLog`，再随现有事件同步；sidecar 本地只保留 staging / traces / cache / outbox / 模型 / 配置。
 - **main 没有 L2 SQLite**：main 的 capability 幂等账本是本地 JSON 账本（`capability-idempotency.json`，24h / 5000 条），
-  不同步。**L2 SQLite 是 AB/Phase 0.5 设计与实现中的本机缓存**，不存正文、不是权威、不参与同步。
-- **main 没有 JSONL v2、WritePermit、跨实体 durable batch 事务、FactIndex、`/facts/resolve`、自动 reconcile/re-intent**；
-  这些属于 AB 分支或 Phase 0.5 设计或 C2 计划，必须标注状态，不能写成现状。
+  不同步。**L2 SQLite 已有 AB 分支初版，Phase 0.5 设计锁定其最终边界**：仅本机幂等收据缓存，不存正文、不是权威、
+  不参与同步。设计中的独立 durable capability-side barrier 不属于 L2 缓存，也未实现。
+- **main 没有 JSONL v2、WritePermit、跨实体 durable batch 事务、graph marker / opRecord / `internal_object_op`、
+  FactIndex、`/facts/resolve`、自动 reconcile/re-intent**；这些属于 AB 分支（部分）或 Phase 0.5 设计或 C2 计划，
+  必须标注状态，不能写成现状。
 - **删除不是物理擦除**：删除写墓碑并随事件同步；历史事件/节点版本、对端副本、outbox、宿主自有副本都可能保留内容。
 
 ## 核验来源（仓库相对路径）
@@ -95,7 +97,7 @@ Mebular 是一套**本地优先的跨设备记忆与任务协作层**：不把�
 - `docs/guides/MEMORY_RUNTIME_CN.md`、`docs/design/0.3.2-stability-contract_CN.md`
 - `docs/design/0.3.0-memory-runtime-contract-v2.md`、`docs/design/0.3.0-mcp-capability-api.md`、`docs/design/0.3.0-memory-runtime-sidecar.md`
 - `docs/limitations/LIMITATIONS_CN.md`
-- `docs/quality/0.4.0-memory-baseline/`（W0 调用图/不变量/基线；其基线 SHA 早于 `44ead0ae`，相关结论已按 main 复核）
+- `docs/quality/0.4.0-memory-baseline/`（W0 调用图/不变量/基线；其基线 SHA 早于 `44ead0ae`，关键路径已按 main 复核并修正过时缺口）
 - 源码：`src/**`、`packages/mcp/src/**`、`packages/memory-runtime/src/**`
 - AB 分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`（仅用于标注“AB 在审”，不代表最终合并内容）
 - 私有锁定设计追加稿 `Capability Idempotency L2 — Phase 0.5 Design Addendum`（2026-12-15；不在仓库）

@@ -37,7 +37,8 @@ flowchart LR
 - **公共 MCP 工具**（29 个，13 记忆 + 16 任务）与 Console/Admin 经 MCP daemon 调用 `MemoryService`。
 - **Memory Capability API**（`/internal/memory/v1`）供 sidecar 与内部对象使用，只调用 `MemoryService` /
   `Mebular` 公共方法，不直接打开图文件、不 append 事件、不新增事件类型或同步协议。
-- **导入/Exchange**（`MemoryService.import`）经内置适配器投影为 CMF 后再写入图。
+- **导入/Exchange**（`MemoryService.import`）经内置适配器注册表（`kv-json`、`markdown-doc`）投影为 CMF 后再写入图；
+  exchange 模块另提供 Obsidian / 日志 / JSON memo / Hermes 等适配器，均不建立第二套权威存储。
 - **sidecar 写入**必须经 capability，sidecar 本地 staging/outbox 只是过程数据。
 
 ### 2.2 核心写管线（main）
@@ -111,7 +112,9 @@ MCP 工具 / Admin / capability 读端点
   （superseded/retired；`includeHistory` 可回查）；`asOf` 只回卷 fact/preference 的有效时间。
 - **召回组合**：`query` 组合词法匹配、可选向量检索与图扩展，对命中保留 provenance（来源与原因）；
   任一通道失败只降级该信号，不向上抛错（W0 指出空结果本身不区分“无匹配/无权限/通道全失败”，
-  这一三态区分主要在 sidecar 召回层处理）。
+  这一三态区分主要在 sidecar 召回层处理）。`query` 在词法-only / RRF 融合 / 向量路径分别显式标注
+  `relevanceKind: 'lexical' | 'rrf' | 'vector'`；词法-only 按窗口内最高分归一化，`search` 的词法直接命中
+  标注 `lexical`；原始分数保留在 `provenance.reasons`，纯图扩展不伪造 relevance。
 - **权限与域**：capability 在调用 core 前做 actor/域解析与写/治理权限检查，可读域为空时短路返回空结果
   （core 的 namespace filter 对 `undefined`/`[]` 不做 deny-by-default 过滤，不能绕过 capability 直接依赖 core 做 ACL）。
   `agentId` / `actor.type` 是逻辑断言，不是密码学主体认证。

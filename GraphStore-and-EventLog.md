@@ -125,10 +125,10 @@ interface Event {
 
 ### 3.4 快照与事件的差异
 
-`SyncManager.applySnapshot` 是快速启动路径：仅对已认证、自报分区水位为空的对端发送物化快照（nodes/edges +
-namespaceClocks），接收方直接采纳物化实体（不逐事件验签），只做保守 upsert（本地缺失或快照时钟严格更新才写），
-并由 `snapshotApplied` 确认后才推进水位；事件历史不随快照转移。这是 fast-start 的明确取舍，不是完整冲突合并。
-详见 [同步与去中心化网络](Sync-and-P2P)。
+`SyncManager.applySnapshot` 是快速启动路径：发起方在满足阈值与非 `pull` 条件、且对端自报分区水位为空时发送物化
+快照（nodes/edges + namespaceClocks；响应方回供不发快照）；接收方直接采纳物化实体（不逐事件验签），只做保守
+upsert（本地缺失或快照时钟严格更新才写），并由 `snapshotApplied` 确认后才推进水位；事件历史不随快照转移。
+这是 fast-start 的明确取舍，不是完整冲突合并。详见 [同步与去中心化网络](Sync-and-P2P)。
 
 ## 4. 保留与压缩约束
 

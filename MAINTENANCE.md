@@ -34,6 +34,17 @@
 > 若未来日期/基线变化，以实际 `git rev-parse origin/main`、`git rev-parse feat/0.4-ab-idempotency-core` 与设计稿
 > 元数据为准；不要凭记忆沿用旧 SHA。
 
+### 2.1 最近核验记录（2026-12-15 二次复核）
+
+- 对照 `origin/main@44ead0ae` 源码逐页核验符号/常量/路由/默认值/行为，并对照 `docs/**`（含 W0 与稳定性契约）；
+  AB 部分仅对照本地分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`；设计部分仅对照私有追加稿摘要。
+- 二次复核修正项：Hermes 导入器与 `HermesAdapter` 的两条路径区分；初始快照只由发起方在非 `pull` 条件发送；
+  outbox 同 ID 复入队已由 C1.1 `sameEnqueueDefinition` 加固（旧 W0 I-33 缺口不再成立）；AB 分支为本地分支
+  （origin 无同名远端）；`internal_object_op` 在 AB 可见树已同时包含 `delete` 与 `reintent` 存储原语（自动触发仍缺）；
+  outbox 恢复目录补充 `pending-replacements/`、`revive-intents/`、`reconcile/`；quiesce 仅放行绑定有效 arm 的
+  readOnly C1 reader；MemoryService 当前 `relevanceKind` 归一化；同步 `pendingCount` 与水位口径区分。
+- 本次未运行产品测试；测试存在/分支测试不等于本次通过。后续更新请继续按本文件 §5 清单逐项核验。
+
 ## 3. 源码变更 → Wiki 页面覆盖矩阵
 
 ### 3.1 运行时、领域与基础面（main）
@@ -136,9 +147,9 @@
 
 | # | 项目 | 当前处理 | 后续触发条件 |
 |---|---|---|---|
-| 1 | AB 分支 HEAD `5cf2f280` 工作区仍在复审修复，提交/行为可能变动 | Wiki 标记 `【AB】在审/待合并`；只记录可见树模块/状态 | AB 合并或推送新 HEAD 后逐页复核并更新矩阵/状态 |
+| 1 | AB 分支 HEAD `5cf2f280` 工作区仍在复审修复，提交/行为可能变动；截至基线 origin 无同名远端分支 | Wiki 标记 `【AB】在审/待合并`；只记录可见树模块/状态 | AB 合并或产生新 HEAD 后逐页复核并更新矩阵/状态 |
 | 2 | Phase 0.5 设计稿私有且含 AB/C2 未实现契约（barrier、proof/nonce、reintent 事务/自动触发、worker、FactIndex、planner 等） | 只摘要边界/要点，标注 `【设计·未实现】`；不复制全文/路径 | AB/C2 各阶段落地时逐项对照实现与设计，记录差距 |
-| 3 | W0 基线 `ea6b3aa` 早于 main `44ead0ae`（C1/C1.1/#400） | 本 Wiki 主要路径按 main 源码重新核对；W0 的缺口/边界作交叉证据但未运行测试 | 每次 main 大改后重跑/复核 W0 相关不变量，必要时标注“旧基线” |
+| 3 | W0 基线 `ea6b3aa` 早于 main `44ead0ae`（C1/C1.1/#400）；部分 W0 缺口已变化（如 outbox 同 ID 异体已被 C1.1 definition fence 修复） | 本 Wiki 主要路径按 main 源码重新核对；W0 的缺口/边界仅作交叉证据，涉及 C1/C1.1/#400 的结论按 main 修正（outbox 同 ID 定义围栏已更新） | 每次 main 大改后重跑/复核 W0 相关不变量，必要时标注“旧基线” |
 | 4 | `docs/guides/MEMORY_RUNTIME_CN.md` 称幂等账本“最小响应字段”；`docs/design/0.3.2-stability-contract_CN.md` 披露可能保留完整响应/对象视图 | 按 main 代码（脱敏缓存响应的 `data`，24h/5000，本地不同步）并同时引用稳定性披露 | AB L2 迁移后更新披露：L2 仅收据元数据；旧 JSON 只一次性迁移 |
 | 5 | main `memory-runtime-summary.mjs` 已读 `reconcile/`、`outbox/reintent*` 并给出未来式自动维护 warning，但 C2.1 未实现 | Wiki 明确“预留只读投影不等于实现”；禁止据摘要宣称自动维护 | C2.1 落地后重写摘要/C2 状态与页面 |
 | 6 | 事件→投影崩溃窗口（先 append 后 put）在 main 无启动修复；AB 有 startup recovery 初版、设计有两阶段 scan/apply | Wiki 在读写路径/存储恢复页记为 main 限制、AB/设计为未实现边界 | AB 合并后复核恢复实际语义与测试证据 |

@@ -79,8 +79,9 @@ sequenceDiagram
   → 移出作者隔离 → `appendRemote` 入日志 → `applyRemoteEvent` 冲突感知物化（规则见
   [GraphStore 与 EventLog](GraphStore-and-EventLog)）。
 - **初始快照**（`snapshotThreshold`）：
-  - 仅当对端自报分区水位**全部为空**且裁剪后缺失事件数达到阈值时，改发物化快照（nodes/edges +
-    仅允许分区的 `namespaceClocks` + `namespaces`）；策略事件仍随会话发出以 bootstrap 授权视图。
+  - **发起方**在非 `pull` 且仅当对端自报分区水位**全部为空**、裁剪后缺失事件数达到阈值时，改发物化快照
+    （nodes/edges + 仅允许分区的 `namespaceClocks` + `namespaces`）；策略事件仍随会话发出以 bootstrap 授权视图。
+    响应方回供路径只发事件，不发快照。
   - 接收方是已认证对端时直接采纳物化实体（不逐事件验签）；先应用随行策略事件刷新吊销视图，再按
     移出集合过滤实体；采用保守 upsert（本地缺失或快照时钟严格更新才写，并发保留本地版本）；**不是完整冲突合并**。
   - 发送方只在收到 `snapshotApplied: true` 后才按快照分区水位推进对端水位，禁止乐观推进。
@@ -89,9 +90,10 @@ sequenceDiagram
 ### 2.5 自动同步机制
 
 - **角色仲裁**：握手 `authenticated` 后，设备 ID 字典序小者发起会话、大者响应，避免双发死锁。
-- **push-on-write**：常驻入口可选开启；本地 `event-appended`（仅本地 append 触发）触发定向推送，
-  带节流/合并；响应方可通过 `sync-nudge` 请求对端发起会话。
-- **anti-entropy**：周期兜底，core 默认关闭、常驻门面默认开启；带退避与限频，可在推送/nudge 丢失时补同步。
+- **push-on-write**：core 默认关闭、MCP 常驻配置默认开启（`sync.pushOnWrite`）；本地 `event-appended`
+  （仅本地 append 触发）触发定向推送，带节流/合并；响应方可通过 `sync-nudge` 请求对端发起会话。
+- **anti-entropy**：周期兜底，core 默认关闭、MCP 常驻配置默认开启（`sync.antiEntropy.enabled`）；带退避与限频，
+  可在推送/nudge 丢失时补同步。
 - **收敛健康度**（`src/sync/convergence.ts`，可选启用）：观察会话/指纹/写入，比较共同授权域的状态指纹，
   提供只读诊断与告警；不参与授权、水位或内容裁决。`SyncManager.getBacklogDiagnostics` 对比
   `pendingById`（逐事件 ACK 视角）与 `missingByWatermark`（分区分水位视角），用于发现“有 ID 欠账、
@@ -101,7 +103,7 @@ sequenceDiagram
 
 | 名称 | 位置/形态 | 含义 | 是否权威 |
 |---|---|---|---|
-| **SyncManager pending / 水位** | 内存 + `syncStatePath` JSON | “本地有、对端尚未 ACK/水位未覆盖的事件”；用于缺失集计算与断点续传 | 同步簿记，不是图事务；丢失/重置最多导致重发 |
+| **SyncManager pending / 水位** | 内存 + `syncStatePath` JSON | `getPendingEvents`/`pendingCount` 按 per-peer ACK 集合计算“本地有、对端未 ACK 的事件”；实际缺失集另按 per-(peer, namespace, author) 水位计算；二者共同用于断点续传/诊断 | 同步簿记，不是图事务；丢失/重置最多导致重发 |
 | **sidecar outbox** | `<home>/memory-runtime/outbox/`（详见 [Capability 页](Capability-Outbox-Sidecar)） | 本地持久化的 **capability 写请求**重试队列（带稳定幂等键/lineage），不是图事件日志 | 本地过程协议，不是第二记忆权威 |
 | **宿主 spool / buffer** | Hermes `$HERMES_HOME/mebular-memory/queue.jsonl`；OpenCode/DSH 进程内缓冲 | 宿主自身的 pending 操作；Hermes 持久有界，OpenCode/DSH 多为易失 | 不是已提交 Mebular 记忆；移交 sidecar/队列只表示 pending/queued |
 
@@ -145,8 +147,11 @@ sequenceDiagram
 - **适配器框架**（`src/exchange/adapter.ts`）：`MemoryAdapter` 负责“异构源 → CMF 投影”，框架统一做
   幂等去重键 + `importCmfToMemory` 落图。去重键形如 `import:<adapter>:<sha256(adapter + origin + 节点指纹)>`
   作为节点 label 随图同步；读取侧兼容旧 `import:<sha256>` 格式（双读不迁移）。
-- **适配器**：内置 `kv-json`、`markdown-doc`；另有 `obsidian-adapter`、`log-journal-adapter`、
-  `json-memo-adapter`、`hermes-adapter`。Hermes 导入也走同一 CMF/导入路径，不建立第二存储。
+- **适配器**：内置注册表 `createBuiltinAdapterRegistry()` 只注册 `kv-json`、`markdown-doc`（`MemoryService.import`
+  使用这一注册表）；exchange 模块另提供 `ObsidianVaultAdapter`、`LogJournalAdapter`、`JsonMemoAdapter`、
+  `HermesAdapter` 等（可经 `AdapterRegistry` 组合）。Hermes 还有独立的既有导入器
+  `src/hermes/import/HermesImporter.ts`（直接经 `MemoryStore` 写入，复用同一 `import:<source>:<digest>` 幂等键与
+  旧格式双读），与 `HermesAdapter` 的 CMF 投影分工不同；两者都不建立第二存储。
 - Exchange（离线/异构导入导出）与同步（事件增量）是两条独立通道；导入产生的事件仍进入图/事件日志并参与同步。
 
 ## 6. AB / 设计 / C2 对同步的增量（未进入 main）

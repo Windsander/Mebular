@@ -3,8 +3,8 @@
 > 本页专门防止“把在审/设计/计划写成已上线”。状态基线（2026-12-15）：
 >
 > - **【main】** `origin/main@44ead0ae`（C1 `#396`、C1.1 `#399`、Cleanup `#400`）
-> - **【AB】** 本地/远端分支 `feat/0.4-ab-idempotency-core`，HEAD `5cf2f280`，从 `44ead0ae` 起步；
->   **未合并**，工作区仍在复审修复中（按任务背景），以下 AB 内容来自当前可见树，最终形态可能变化
+> - **【AB】** 本地分支 `feat/0.4-ab-idempotency-core`（截至基线 origin 无同名远端分支），HEAD `5cf2f280`，
+>   从 `44ead0ae` 起步；**未合并**，工作区仍在复审修复中（按任务背景），以下 AB 内容来自当前可见树，最终形态可能变化
 > - **【设计·未实现】** 私有锁定设计追加稿《Capability Idempotency L2 — Phase 0.5 Design Addendum》
 >   （2026-12-15，1377 行，双 PASS，sha256 前缀 `28f5d527…`；不在仓库内）
 > - **【计划】** C2.1 / C2.2 / C2.3 / D 尚未实现
@@ -16,7 +16,7 @@
 | 写授权 | 无 `WritePermit`；部署单写者 + `MemoryService` 进程内 namespace 写锁 | `src/storage/WritePermit.ts`：`WritePermit`/`WriteSession`/`StorageWriteCoordinator`；storage-wide writer lock `${storagePath}.writer.lock` | 显式 branded `WritePermit` + `WriteSession`，禁止隐式上下文/ALS；LCK-4 + LCK-4g safe-lock guard、5s 获取超时无队列、lease/heartbeat/epoch、分层看门狗（普通 30s/事务 10s，长任务 progressWatchdog） | C2.1 维护事务强制 `MaintenanceFence`（普通 API 与维护 API 类型分离），txn.commit 最后一步断言 |
 | 存储格式 | JSONL **操作日志**（旧格式）+ `SqliteStorage` 单连接同步 `DatabaseSync` + 内存索引写穿透 | `jsonl-format.ts`：**JSONL v2** `batch` / `compact-chunk`（`v:2`、checksum、prev、byteLength、epoch、meta/tombstone ops）；`sqlite-boot-helper.mjs`、SQLite boot/read 契约、`startupRecovery.ts` | 只读 open/read 不写盘不截断；JSONL v2 精确校验/迁移/加密/多 chunk compact；SQLite 只读 inspect → 受监控 helper 子进程 WAL recovery/integrity → `BEGIN IMMEDIATE` 迁移 → 只读连接池/一致读；统一 safe-lock | FactIndex 用 `beginConsistentRead` 同快照 epoch 做一致性判定（不依赖进程内 epoch） |
 | 事务/原子性 | 无跨实体事务；一次逻辑写可能多条事件/多步写入（partial 可见） | `StorageAdapter.commitDurableBatch` / `commitInternalObject`、durable author clock/vectorClock、`storageWriteEpoch`、read-through/consistent read、启动恢复 | 单逻辑写 ≤500 ops / ≤1MiB 恰好一个 durable batch（超限 413 零写）；applySnapshot/import 多批 + 稳定 operationId durable progress（TTL/容量/最终完成态，崩溃续跑不重复/不跳过）；`persistSyncState` 旁路不计入 epoch | C2.1 经 daemon IPC 提交条件写入，worker 不直接访问 storage |
-| 幂等账本 / L2 | 本地 JSON 账本 `capability-idempotency.json`（24h/5000，脱敏响应缓存） | `IdempotencyL2.ts` 本机 SQLite 收据缓存 `capability-idempotency.sqlite`（schema/上限/无正文）；`IdempotencyIndex.ts` 内存 marker/opIndex；`internal_object_op` 存储原语（delete + reintent 数据校验/op record/SupersessionIndex 映射；自动触发仍属 C2.1 计划）；v2 条件提交 | L1 仅内存（8MiB/5000/24h）+ L2 SQLite（32MiB/5000/24h，仅收据元数据）+ **独立 durable capability-side barrier**（不是 L2）；旧 JSON 一次性迁移 `.migrated-v1` 后停读停写；AB-off graph-only 不建/不读写 L2 与 JSON，仅 L1；v2 header/legacy/bootstrap/AB-off/L1-only 语义 | C2.1 用 barrier/证据驱动 reconcile；C2.2 读侧使用 L2 收据辅助幂等但 FactIndex 不落盘 |
+| 幂等账本 / L2 | 本地 JSON 账本 `capability-idempotency.json`（24h/5000，脱敏响应缓存） | `IdempotencyL2.ts` 本机 SQLite 收据缓存 `capability-idempotency.sqlite`（schema/上限/无正文）；`IdempotencyIndex.ts` 内存 marker/opIndex；`internal_object_op` 存储原语（delete + reintent 数据校验/op record/SupersessionIndex 映射；自动触发仍属 C2.1 计划）；v2 条件提交 | L1 仅内存（8MiB/5000/24h）+ L2 SQLite（32MiB/5000/24h，仅收据元数据）+ **独立 durable capability-side barrier**（不是 L2）；旧 JSON 一次性迁移 `.migrated-v1` 后停读停写；AB-off graph-only 不建/不读写 L2 与 JSON，仅 L1；v2 header/legacy/bootstrap/AB-off/L1-only 语义 | C2.1 用 barrier/证据驱动 reconcile；C2.2 FactIndex 以 durable consistent read/epoch 校验，不落盘、不写 L2 |
 | 条件提交 / 内部对象操作 | `internal-object` 写入内部对象；无 op record/marker 幂等 | `commitInternalObject`、graph 幂等 marker（节点 metadata `idempotency`）、opRecord 校验/查重；`internal_object_op` 的 `delete` + `reintent` 数据形状与校验（`src/storage/internal-objects.ts`、`StorageAdapter.ts`）；旧 key 被 reintent 映射后 409 `idempotency_superseded`；remote apply/duplicate 索引修复（以 AB 分支为准） | `internal_object_op` = `op:'delete' \| 'reintent'` discriminated union；reintent 新 root `generation:0` + `supersedes`，原子退休旧 lineage，绝不 generation 6；无 targets/不受 128 限制，同 scope 同 hash duplicate 零新 event/counter/投影/epoch，不同 hash 409；delete 按 targets 128 上限，超 129 → 413 零写；37d retention 不删 op event | C2.1 自动 re-intent/retire 旧 outbox lineage，只写 outbox + op record，不改记忆事实 |
 | outbox 协议 / 维护 | C1/C1.1 lineage rotation/reader barrier/加固锁与恢复；公开 `memory-runtime outbox` 子命令已删除（#400），仅 status/doctor 只读摘要 | 继承 main C1.1 + 把 sidecar reclaim guard 迁到共享 safe-lock、回收协议加固（见 `sidecar/safe-lock.ts`、分支 diff） | 锁层次 LCK-1…LCK-11 严格偏序；C2.1 专用受监督 worker 子进程（daemon fork，私有 IPC，不能访问 storage/L2/FactIndex/marker/opIndex）；maintenance lease/gate、heartbeat、fence；无人工 CLI/HTTP/MCP mutation 入口；自动终态 `conflict_terminal` | C2.1 graph reconcile + 自动 re-intent/retire + 内部 maintenance coordinator；`reconcile.enabled=false` 仍 drain 已有 job/reintent；读取路径永不写 |
 | FactIndex / `/facts/resolve` | **不存在** | **不存在** | —（Phase 0.5 只给契约，C2.2 实现） | 内存 FactIndex（非权威、可重建、不落盘、≤250k facts）；`POST /internal/memory/v1/facts/resolve` 只读；status `resolved\|multiple\|conflict\|missing\|deferred\|forbidden`；predicate cardinality registry（builtin/config，未知谓词保守按 multi）；预算与冲突保留全部 sides + provenance + warning |
@@ -47,7 +47,7 @@
 ### 2.2 设计定案 schema 与上限
 
 ```sql
--- 设计追加稿 §2.5（未实现）
+-- 设计追加稿 §2.5 定案（main 未实现；AB 可见树有对应初版 schema，未合并）
 CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE idempotency_receipts (
   scope_hash     TEXT PRIMARY KEY,  -- 64 hex；canonical{v,scope:'capability-idempotency',tokenId,route,key}
@@ -81,7 +81,8 @@ CREATE TABLE idempotency_receipts (
 ### 2.3 AB 分支当前可见实现
 
 `feat/0.4-ab-idempotency-core` 的 `src/storage/IdempotencyL2.ts` 已包含上述收据字段、5000 行 / 32 MiB / 24h 常量、
-warning/ID sanitize、SQLite schema 与 `safe-lock` migration guard、旧 JSON 迁移结构（`LegacyLedgerMigrationEntry`）。
+warning/ID sanitize、SQLite schema 与 `safe-lock` migration guard、旧 JSON 迁移结构（`LegacyLedgerMigrationEntry`）；
+capability 层也已包含 L1 内存缓存（5000 条 / 8 MiB）与 `graph-only`/`l1-only` 分支。
 但分支**未合并且在复审修复**，字段/行为/错误码以最终合并为准；**不要把 AB 当前实现细节当作已发布契约**。
 AB 可见树还包含 `internal_object_op` 的 `delete` 与 `reintent` 两种数据形状、校验、op record 与
 `SupersessionIndex` 映射（capability 对已 superseded 的旧 key 返回 409 `idempotency_superseded`），但**自动

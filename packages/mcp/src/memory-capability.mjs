@@ -23,9 +23,19 @@
 // - 本模块不 import @mebular/memory-runtime 的业务实现。
 
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { domainOfNamespace, normalizeEntityKey, semanticKindOf } from '@mebular/core';
+import {
+  domainOfNamespace,
+  normalizeEntityKey,
+  semanticKindOf,
+  IdempotencyL2Store,
+  l2ScopeHash,
+  namespaceHashOf,
+  normalizeNamespace,
+  computeDeleteScopeHash,
+  computeDeleteRequestHash,
+  computeDeleteTargetDigest,
+} from '@mebular/core';
 import {
   DEFAULT_DETAIL_QUOTA_LIMITS,
   DETAIL_DELETE_REASONS,
@@ -95,9 +105,6 @@ const MAX_MESSAGE_IDS = 64;
 const MAX_JSON_FIELD_BYTES = 16 * 1024;
 const OPEN_VALID_TO = 9999999999999;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
-const IDEMPOTENCY_MAX_ENTRIES = 5000;
-const IDEMPOTENCY_LEDGER_VERSION = 1;
-const IDEMPOTENCY_LEDGER_FILE = 'capability-idempotency.json';
 const IDEMPOTENCY_MAINTENANCE_INTERVAL_MS = 60_000;
 const MAX_SYNC_WAIT_MS = 30_000;
 
@@ -2086,7 +2093,6 @@ export function createMemoryCapabilityHandler({
   let activeRequests = 0;
   // 同一 composite key 的在途单飞：并发同键请求共享一次 execute，避免超时重试
   // 与原请求各写一份。条目随主请求 promise 结算在 finally 清理。
-  const idempotencyInFlight = new Map();
   // P1a-3b：只线性化同一 handler 实例内的同 domain canonical lookup+create。
   // 不跨 handler/设备，也不覆盖 sidecar replay；tail 在空闲时删除，拒绝后由下一项接管。
   const canonicalEntityDomainTails = new Map();
@@ -2222,6 +2228,9 @@ export function createMemoryCapabilityHandler({
   async function prepare() {
     if (disposed) return { enabled: false, tokenId: null };
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
+    if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
+      await ensureIdempotencyStore().catch(() => null);
+    }
     startIdempotencyMaintenance();
     // 先让上一代 token 生成收敛，再解除 revoke/draining 门闩；只有显式 prepare 能换发。
     const pending = tokenPromise;
@@ -2259,6 +2268,10 @@ export function createMemoryCapabilityHandler({
     await checkpointMaintenanceRun?.catch(() => undefined);
     await revoke();
     await drain({ timeoutMs: 2000 });
+    if (l1State.l2) {
+      await l1State.l2.close().catch(() => undefined);
+      l1State.l2 = null;
+    }
   }
 
   function identitySnapshot() {
@@ -2278,124 +2291,401 @@ export function createMemoryCapabilityHandler({
     };
   }
 
-    // ---------- 写路径：幂等账本（24h，本地过渡数据，不进入图/同步） ----------
-
-    const ledgerDir = typeof home === 'string' && home.length > 0 ? join(home, 'memory-runtime') : null;
-    const ledgerFile = ledgerDir ? join(ledgerDir, IDEMPOTENCY_LEDGER_FILE) : null;
-    let ledger = null;
-    let ledgerLoading = null;
-    let ledgerLastPersisted = null;
-    let ledgerWriteTail = Promise.resolve();
-
-    function sanitizeLedgerValue(value, key = '') {
-      if (typeof value === 'string') {
-        if (/^(?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|credential|private[-_]?key)$/i.test(key)) {
-          return '[redacted]';
+    // [internal-object-write] 内部对象允许直接 GraphStore 写入；普通 MemoryRecord 禁止。
+    function runCheckpointMaintenance() {
+      if (checkpointMaintenanceRun) return checkpointMaintenanceRun;
+      const at = now();
+      checkpointMaintenanceStatus.lastAttemptAt = at;
+      checkpointMaintenanceRun = (async () => {
+        try {
+          const appValue = getApp?.() ?? null;
+          if (!appValue) {
+            const result = { removed: 0, scanned: 0, checkedAt: at, skipped: 'capability_unavailable' };
+            checkpointMaintenanceStatus.lastResult = result;
+            return result;
+          }
+          const nodes = await listNodesOfType(appValue, 'context_checkpoint');
+          const expired = nodes
+            .filter((node) => node && !node.deletedAt
+              && isV2CheckpointNode(node)
+              && internalObjectKind(node) === 'context_checkpoint'
+              && checkpointExpired(node, at))
+            .slice(0, checkpointMaintenanceStatus.batchSize);
+          let removed = 0;
+          const coordinator = appValue.storage?.getCoordinator?.() ?? null;
+          for (const node of expired) {
+            if (coordinator) {
+              await coordinator.withWriteLock(async (session) => {
+                await appValue.graph.deleteNode(node.id, session.permit);
+              });
+            } else {
+              await appValue.graph.deleteNode(node.id);
+            }
+            removed += 1;
+          }
+          const result = {
+            removed,
+            scanned: nodes.length,
+            remainingExpired: Math.max(0, nodes.filter((node) => node && !node.deletedAt
+              && isV2CheckpointNode(node)
+              && internalObjectKind(node) === 'context_checkpoint'
+              && checkpointExpired(node, at)).length - removed),
+            checkedAt: at,
+          };
+          checkpointMaintenanceStatus.lastSuccessAt = at;
+          checkpointMaintenanceStatus.lastError = null;
+          checkpointMaintenanceStatus.lastResult = result;
+          return result;
+        } catch (error) {
+          const code = typeof error?.code === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(error.code)
+            ? error.code
+            : 'checkpoint_maintenance_failed';
+          checkpointMaintenanceStatus.lastError = { code, at };
+          return checkpointMaintenanceStatus.lastError;
+        } finally {
+          checkpointMaintenanceRun = null;
         }
-        return value
-          .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[redacted]')
-          .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi, 'Bearer [redacted]')
-          .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-          .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, '[redacted]')
-          .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[redacted]')
-          .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]')
-          .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[redacted]')
-          .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization)\b(\s*[:=]\s*)(["']?)[^\s"',;]{4,}\3/gi, '$1$2$3[redacted]$3');
+      })();
+      return checkpointMaintenanceRun;
+    }
+
+
+
+    // ---------- 写路径：L2 SQLite 幂等元数据 + L1 内存缓存 + graph marker / opRecord ----------
+    //
+    // 固定顺序（同一请求 LCK-4 session 内）：SupersessionIndex 检查 → L1 → L2 →
+    // graph marker / opRecord → execute → 成功后才写 L1/L2（图提交失败绝不写 receipt）。
+    // L2 仅本机缓存、只存 IDs/hashes/enums；AB-off graph-only 不创建/打开 L2，
+    // 不读写旧 JSON 账本。
+
+    const L1_MAX_ENTRIES = 5000;
+    const L1_MAX_BYTES = 8 * 1024 * 1024;
+    const l1Cache = new Map();
+    const l1State = {
+      bytes: 0,
+      storeMode: 'l1-only',
+      l2: null,
+      l2Opening: null,
+      l2Error: null,
+      warnings: new Set(),
+    };
+    const idempotencyInternalMode = () => {
+      const raw = String(env?.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL ?? '').trim();
+      if (raw === 'graph-only') return 'graph-only';
+      if (raw === 'l1-only' || env?.MEBULAR_CAPABILITY_IDEMPOTENCY_FORCE_L1 === '1') return 'l1-only';
+      return 'ab-on';
+    };
+    const graphOnlyMode = () => idempotencyInternalMode() === 'graph-only';
+    const currentStoreMode = () => {
+      if (graphOnlyMode()) return 'graph-only';
+      if (idempotencyInternalMode() === 'l1-only') return 'l1-only';
+      return l1State.l2 ? 'sqlite' : 'l1-only';
+    };
+    const l2Path = () => (typeof home === 'string' && home.length > 0
+      ? join(home, 'memory-runtime', 'capability-idempotency.sqlite')
+      : null);
+
+    async function ensureIdempotencyStore() {
+      if (graphOnlyMode() || idempotencyInternalMode() === 'l1-only') {
+        l1State.storeMode = currentStoreMode();
+        return null;
       }
-      if (value === null || typeof value !== 'object') return value;
-      if (Array.isArray(value)) return value.map((entry) => sanitizeLedgerValue(entry));
-      const out = {};
-      for (const [entryKey, entryValue] of Object.entries(value)) {
-        if (entryValue !== undefined) out[entryKey] = sanitizeLedgerValue(entryValue, entryKey);
+      if (l1State.l2) return l1State.l2;
+      if (!home) {
+        l1State.storeMode = 'l1-only';
+        return null;
+      }
+      if (l1State.l2Opening) return l1State.l2Opening;
+      l1State.l2Opening = (async () => {
+        try {
+          const store = await IdempotencyL2Store.open({
+            home,
+            filePath: l2Path(),
+            now: () => now(),
+          });
+          for (const warning of store.getWarnings()) l1State.warnings.add(warning);
+          // 旧 JSON 账本迁移后：仅用 sanitize 元数据填充 L1（不保留旧响应正文）
+          for (const migrated of store.getMigratedLegacyEntries()) {
+            const raw = migrated.entry;
+            const data = isObject(raw.data) ? raw.data : {};
+            const results = Array.isArray(data.results) ? data.results : [];
+            const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string');
+            const nodeId = typeof first?.id === 'string' ? first.id
+              : (typeof data.id === 'string' ? data.id : null);
+            const route = String(data.kind ?? '');
+            l1CacheSet(migrated.scopeHash, {
+              requestHash: typeof raw.requestHash === 'string' ? raw.requestHash : '',
+              createdAt: typeof raw.at === 'number' ? raw.at : now(),
+              expiresAt: (typeof raw.at === 'number' ? raw.at : now()) + IDEMPOTENCY_TTL_MS,
+              requestKind: route,
+              nodeId,
+              resultRef: nodeId,
+              revision: null,
+              namespaceHash: null,
+              data: null,
+              warnings: Array.isArray(raw.warnings) ? jsonClone(raw.warnings) : [],
+              degraded: raw.degraded === true,
+              migratedOnly: true,
+            });
+          }
+          l1State.l2 = store;
+          l1State.l2Error = null;
+          l1State.storeMode = 'sqlite';
+          return store;
+        } catch (error) {
+          l1State.l2 = null;
+          l1State.l2Error = {
+            code: typeof error?.code === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(error.code)
+              ? error.code : 'native_module_unavailable',
+            retryable: false,
+          };
+          l1State.storeMode = 'l1-only';
+          l1State.warnings.add('idempotency_l1_only');
+          return null;
+        } finally {
+          l1State.l2Opening = null;
+        }
+      })();
+      return l1State.l2Opening;
+    }
+
+    function l1Prune(at = now()) {
+      for (const [scope, entry] of l1Cache) {
+        if (typeof entry.expiresAt === 'number' && entry.expiresAt <= at) {
+          l1State.bytes = Math.max(0, l1State.bytes - entry.bytes);
+          l1Cache.delete(scope);
+        }
+      }
+      while (l1Cache.size > L1_MAX_ENTRIES || l1State.bytes > L1_MAX_BYTES) {
+        const oldest = l1Cache.keys().next().value;
+        if (oldest === undefined) break;
+        const entry = l1Cache.get(oldest);
+        l1Cache.delete(oldest);
+        l1State.bytes = Math.max(0, l1State.bytes - (entry?.bytes ?? 0));
+      }
+    }
+
+    function l1CacheGet(scopeHash, requestHash) {
+      l1Prune();
+      const entry = l1Cache.get(scopeHash);
+      if (!entry) return null;
+      if (entry.requestHash !== requestHash) {
+        throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
+          key: entry.key,
+        });
+      }
+      // 刷新 LRU
+      l1Cache.delete(scopeHash);
+      l1Cache.set(scopeHash, entry);
+      return entry;
+    }
+
+    function l1CacheSet(scopeHash, value) {
+      const existing = l1Cache.get(scopeHash);
+      if (existing) l1State.bytes = Math.max(0, l1State.bytes - existing.bytes);
+      const bytes = Math.max(1, Buffer.byteLength(JSON.stringify(value.data ?? null), 'utf8') + 512);
+      if (bytes > L1_MAX_BYTES) return;
+      l1Cache.delete(scopeHash);
+      l1Cache.set(scopeHash, { ...value, bytes });
+      l1State.bytes += bytes;
+      l1Prune();
+    }
+
+    function sanitizeReceiptWarnings(warnings) {
+      const out = [];
+      for (const warning of Array.isArray(warnings) ? warnings : []) {
+        const code = typeof warning === 'string'
+          ? warning
+          : (isObject(warning) && typeof warning.code === 'string' ? warning.code : null);
+        if (!code || !/^[A-Za-z0-9_.:-]{1,64}$/.test(code)) continue;
+        if (!out.includes(code)) out.push(code);
+        if (out.length >= 16) break;
       }
       return out;
     }
 
-    function sanitizeLedgerEntry(entry) {
+    function receiptMetaFor(route, payload, result) {
+      const data = isObject(result?.data) ? result.data : {};
+      let resultKind = route;
+      let resultRef = null;
+      let nodeId = null;
+      let revision = null;
+      let namespace = null;
+      const firstItem = Array.isArray(payload?.items) && isObject(payload.items[0]) ? payload.items[0] : null;
+      if (route === 'write' || route === 'detail:write') {
+        const results = Array.isArray(data.results) ? data.results : [];
+        const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string' && entry.id.length > 0);
+        nodeId = first?.id ?? null;
+        resultRef = nodeId;
+        resultKind = route === 'write'
+          ? (first?.status === 'duplicate' || data.duplicates === payload?.items?.length ? 'duplicate' : 'created')
+          : (first?.status === 'duplicate' ? 'duplicate' : 'detail');
+        namespace = firstItem?.domain ?? payload?.domain ?? null;
+      } else if (route === 'update') {
+        const results = Array.isArray(data.results) ? data.results : [];
+        const first = results.find((entry) => isObject(entry) && typeof entry.id === 'string');
+        nodeId = first?.id ?? null;
+        resultRef = nodeId;
+        resultKind = 'updated';
+        namespace = firstItem?.domain ?? null;
+      } else if (route === 'delete') {
+        const deleted = Array.isArray(data.deleted) ? data.deleted : [];
+        nodeId = deleted[0] ?? null;
+        resultRef = nodeId ?? (typeof data.opId === 'string' ? data.opId : null);
+        resultKind = 'deleted';
+        namespace = payload?.domain ?? null;
+      } else if (route === 'archive') {
+        const archived = Array.isArray(data.archived) ? data.archived : [];
+        nodeId = archived[0] ?? null;
+        resultRef = nodeId;
+        resultKind = archived.length > 0 ? 'archived' : 'unarchived';
+      } else if (route === 'retire') {
+        const retired = Array.isArray(data.retired) ? data.retired : [];
+        nodeId = retired[0] ?? null;
+        resultRef = nodeId;
+        resultKind = 'retired';
+      } else if (route === 'internal-object') {
+        const object = isObject(data.object) ? data.object : null;
+        nodeId = typeof object?.id === 'string' ? object.id : null;
+        resultRef = nodeId;
+        resultKind = 'internal_object';
+        namespace = typeof object?.domain === 'string' ? object.domain : null;
+      } else if (route === 'sync') {
+        resultKind = 'sync';
+      }
+      const warnings = sanitizeReceiptWarnings(result?.warnings);
       return {
-        key: entry.key,
-        requestHash: entry.requestHash,
-        at: entry.at,
-        data: sanitizeLedgerValue(entry.data),
-        warnings: sanitizeLedgerValue(entry.warnings ?? []),
-        degraded: entry.degraded === true,
+        resultKind,
+        resultRef: typeof resultRef === 'string' ? resultRef.slice(0, 256) : null,
+        nodeId: typeof nodeId === 'string' ? nodeId.slice(0, 256) : null,
+        revision,
+        namespaceHash: typeof namespace === 'string' && namespace.length > 0
+          ? namespaceHashOf(normalizeNamespace(namespace)) : null,
+        warnings,
       };
     }
 
-    async function ledgerState() {
-      if (ledger) return ledger;
-      if (!ledgerFile) {
-        ledger = new Map();
-        return ledger;
-      }
-      if (!ledgerLoading) {
-        ledgerLoading = (async () => {
-          const state = new Map();
-          try {
-            const raw = JSON.parse(await readFile(ledgerFile, 'utf-8'));
-            if (raw?.version === IDEMPOTENCY_LEDGER_VERSION && Array.isArray(raw.entries)) {
-              ledgerLastPersisted = JSON.stringify({ version: raw.version, entries: raw.entries });
-              const cutoff = now() - IDEMPOTENCY_TTL_MS;
-              for (const entry of raw.entries) {
-                if (!isObject(entry) || typeof entry.key !== 'string' || !isObject(entry.data)) continue;
-                if (typeof entry.at !== 'number' || entry.at <= cutoff) continue;
-                state.set(entry.key, sanitizeLedgerEntry(entry));
-              }
-            }
-          } catch {
-            // 账本损坏/不存在：按空处理；clientItemId 与内容 hash 仍可防重。
-          }
-          ledger = state;
-          return state;
-        })().finally(() => {
-          ledgerLoading = null;
+    function buildMinimalReplay(route, payload, meta) {
+      const id = meta.nodeId ?? meta.resultRef ?? null;
+      const firstItem = Array.isArray(payload?.items) && isObject(payload.items[0]) ? payload.items[0] : null;
+      const domain = firstItem?.domain ?? payload?.domain ?? 'default';
+      if (route === 'write' || route === 'detail:write') {
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        const results = items.map((item, index) => {
+          const base = {
+            ...(typeof item?.clientItemId === 'string' ? { clientItemId: item.clientItemId } : {}),
+            status: index === 0 ? 'duplicate' : 'duplicate',
+            id: index === 0 ? id : null,
+            kind: route === 'detail:write' ? item?.detailKind : item?.kind,
+            domain: item?.domain ?? domain,
+            duplicate: true,
+          };
+          return base;
         });
+        return {
+          results,
+          created: 0,
+          duplicates: results.length,
+          failed: 0,
+          partial: false,
+          ...(route === 'detail:write' ? { evicted: [], degraded: false } : {}),
+          replayed: true,
+        };
       }
-      return ledgerLoading;
+      if (route === 'update') {
+        return {
+          results: [{ id, status: 'duplicate', duplicate: true, domain }],
+          updated: 0, failed: 0, partial: false, replayed: true,
+        };
+      }
+      if (route === 'delete') {
+        return {
+          deleted: id ? [id] : [],
+          notFound: [],
+          forbidden: [],
+          internal: [],
+          partial: false,
+          replayed: true,
+        };
+      }
+      if (route === 'archive') {
+        return {
+          archived: id ? [id] : [], unarchived: [], notFound: [], skipped: [], forbidden: [], internal: [],
+          partial: false, replayed: true,
+        };
+      }
+      if (route === 'retire') {
+        return {
+          retired: id ? [id] : [], skipped: [], notFound: [], forbidden: [], internal: [],
+          partial: false, replayed: true,
+        };
+      }
+      if (route === 'internal-object') {
+        return {
+          data: { object: id ? { id, domain } : null, replayed: true },
+          warnings: [],
+          degraded: false,
+        };
+      }
+      if (route === 'sync') {
+        return { data: { replayed: true }, warnings: [], degraded: false };
+      }
+      return { replayed: true, id };
     }
 
-    async function saveLedgerUnlocked(state) {
-      if (!ledgerFile || !ledgerDir) return 0;
-      const cutoff = now() - IDEMPOTENCY_TTL_MS;
-      for (const [key, entry] of state) {
-        if (typeof entry.at !== 'number' || entry.at <= cutoff) state.delete(key);
-      }
-      while (state.size > IDEMPOTENCY_MAX_ENTRIES) {
-        const oldest = state.keys().next().value;
-        if (oldest === undefined) break;
-        state.delete(oldest);
-      }
-      const payload = {
-        version: IDEMPOTENCY_LEDGER_VERSION,
-        entries: [...state.values()].map(sanitizeLedgerEntry),
+    function buildReplayFromReceipt(route, payload, receipt) {
+      const meta = {
+        resultKind: receipt.result_kind,
+        resultRef: receipt.result_ref,
+        nodeId: receipt.node_id,
+        revision: receipt.revision,
+        warnings: receipt.warnings,
       };
-      // 空账本且从未存在文件时不创建目录/文件（env-only token 与轻量启动保持零副作用）。
-      if (state.size === 0 && ledgerLastPersisted === null) return 0;
-      const serialized = JSON.stringify(payload);
-      if (serialized === ledgerLastPersisted) return Buffer.byteLength(serialized, 'utf8');
-      await mkdir(ledgerDir, { recursive: true, mode: 0o700 });
-      await chmod(ledgerDir, 0o700);
-      const tmp = `${ledgerFile}.tmp-${process.pid}-${randomUUID()}`;
-      try {
-        await writeFile(tmp, serialized, { encoding: 'utf-8', mode: 0o600 });
-        await chmod(tmp, 0o600);
-        await rename(tmp, ledgerFile);
-        await chmod(ledgerFile, 0o600);
-        ledgerLastPersisted = serialized;
-        return Buffer.byteLength(serialized, 'utf8');
-      } catch (error) {
-        await rm(tmp, { force: true }).catch(() => undefined);
-        throw error;
+      const replay = buildMinimalReplay(route, payload, meta);
+      if (route === 'internal-object' && isObject(replay)) {
+        return {
+          data: replay.data,
+          warnings: [],
+          degraded: false,
+        };
       }
+      return {
+        data: replay,
+        warnings: receipt.warnings.map((code) => ({ code, message: code })),
+        degraded: false,
+      };
     }
 
-    function saveLedger(state) {
-      const run = ledgerWriteTail.then(
-        () => saveLedgerUnlocked(state),
-        () => saveLedgerUnlocked(state),
-      );
-      ledgerWriteTail = run.then(() => undefined, () => undefined);
-      return run;
+    function shouldCacheResult(route, payload, result) {
+      if (result?.data?.partial === true) return false;
+      if (typeof result?.data?.failed === 'number' && result.data.failed > 0) return false;
+      if ((route === 'write' || route === 'detail:write') && Array.isArray(payload.items)) {
+        const results = result?.data?.results;
+        const expectedIds = payload.items.map((item) => item?.clientItemId).filter((id) => typeof id === 'string');
+        const actualIds = Array.isArray(results)
+          ? results.map((entry) => entry?.clientItemId).filter((id) => typeof id === 'string')
+          : [];
+        const allHaveClientItemIds = expectedIds.length === payload.items.length;
+        const hasUnexpected = allHaveClientItemIds && actualIds.some((id) => !expectedIds.includes(id));
+        const hasMissing = allHaveClientItemIds && expectedIds.some((id) => !actualIds.includes(id));
+        const hasFailedResult = Array.isArray(results) && results.some((entry) =>
+          entry?.status !== 'created' && entry?.status !== 'duplicate');
+        const hasMalformedSuccess = Array.isArray(results) && results.some((entry) => {
+          if (!isObject(entry) || (entry.status !== 'created' && entry.status !== 'duplicate')) return false;
+          if (typeof entry.id !== 'string' || entry.id.trim().length === 0) return true;
+          if ((route === 'write' || route === 'detail:write')
+            && (typeof entry.domain !== 'string' || entry.domain.trim().length === 0)) return true;
+          if (route === 'detail:write'
+            && (typeof entry.detailKind !== 'string' || entry.detailKind.trim().length === 0)) return true;
+          return false;
+        });
+        if (!Array.isArray(results)
+          || results.length !== payload.items.length
+          || hasUnexpected || hasMissing || hasFailedResult || hasMalformedSuccess) {
+          return false;
+        }
+      }
+      return true;
     }
 
     function runIdempotencyMaintenance() {
@@ -2404,18 +2694,28 @@ export function createMemoryCapabilityHandler({
       idempotencyMaintenanceStatus.lastAttemptAt = at;
       idempotencyMaintenanceRun = (async () => {
         try {
-          const state = await ledgerState();
-          const before = state.size;
-          const bytes = await saveLedger(state);
-          const oldestAt = state.size > 0 ? Math.min(...[...state.values()].map((entry) => entry.at)) : null;
+          l1Prune(at);
+          let removed = 0;
+          let count = l1Cache.size;
+          let bytes = l1State.bytes;
+          if (l1State.l2) {
+            const result = await l1State.l2.maintenance();
+            removed = result.removed;
+            count = result.count;
+            bytes = result.bytes;
+            for (const warning of l1State.l2.getWarnings()) l1State.warnings.add(warning);
+          }
+          const oldestAt = l1Cache.size > 0
+            ? Math.min(...[...l1Cache.values()].map((entry) => entry.createdAt ?? at)) : null;
           idempotencyMaintenanceStatus.lastSuccessAt = at;
           idempotencyMaintenanceStatus.lastError = null;
           idempotencyMaintenanceStatus.lastResult = {
-            removed: Math.max(0, before - state.size),
-            count: state.size,
+            removed,
+            count,
             bytes,
             oldestAgeMs: oldestAt === null ? null : Math.max(0, at - oldestAt),
             at,
+            storeMode: currentStoreMode(),
           };
           return idempotencyMaintenanceStatus.lastResult;
         } catch (error) {
@@ -2452,58 +2752,42 @@ export function createMemoryCapabilityHandler({
       idempotencyMaintenanceStatus.running = false;
     }
 
-
-    // [internal-object-write] 内部对象允许直接 GraphStore 写入；普通 MemoryRecord 禁止。
-    function runCheckpointMaintenance() {
-      if (checkpointMaintenanceRun) return checkpointMaintenanceRun;
-      const at = now();
-      checkpointMaintenanceStatus.lastAttemptAt = at;
-      checkpointMaintenanceRun = (async () => {
+    async function idempotencyStatusData() {
+      if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only' && !l1State.l2 && !l1State.l2Error) {
+        await ensureIdempotencyStore();
+      }
+      const mode = currentStoreMode();
+      let l2Stats = null;
+      if (l1State.l2) {
         try {
-          const appValue = getApp?.() ?? null;
-          if (!appValue) {
-            const result = { removed: 0, scanned: 0, checkedAt: at, skipped: 'capability_unavailable' };
-            checkpointMaintenanceStatus.lastResult = result;
-            return result;
-          }
-          const nodes = await listNodesOfType(appValue, 'context_checkpoint');
-          const expired = nodes
-            .filter((node) => node && !node.deletedAt
-              && isV2CheckpointNode(node)
-              && internalObjectKind(node) === 'context_checkpoint'
-              && checkpointExpired(node, at))
-            .slice(0, checkpointMaintenanceStatus.batchSize);
-          let removed = 0;
-          for (const node of expired) {
-            await appValue.graph.deleteNode(node.id);
-            removed += 1;
-          }
-          const result = {
-            removed,
-            scanned: nodes.length,
-            remainingExpired: Math.max(0, nodes.filter((node) => node && !node.deletedAt
-              && isV2CheckpointNode(node)
-              && internalObjectKind(node) === 'context_checkpoint'
-              && checkpointExpired(node, at)).length - removed),
-            checkedAt: at,
-          };
-          checkpointMaintenanceStatus.lastSuccessAt = at;
-          checkpointMaintenanceStatus.lastError = null;
-          checkpointMaintenanceStatus.lastResult = result;
-          return result;
-        } catch (error) {
-          const code = typeof error?.code === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(error.code)
-            ? error.code
-            : 'checkpoint_maintenance_failed';
-          checkpointMaintenanceStatus.lastError = { code, at };
-          return checkpointMaintenanceStatus.lastError;
-        } finally {
-          checkpointMaintenanceRun = null;
+          l2Stats = await l1State.l2.stats();
+          for (const warning of l2Stats.warnings) l1State.warnings.add(warning);
+        } catch {
+          l2Stats = null;
         }
-      })();
-      return checkpointMaintenanceRun;
+      }
+      return {
+        running: idempotencyMaintenanceStatus.running,
+        intervalMs: idempotencyMaintenanceStatus.intervalMs,
+        lastAttemptAt: idempotencyMaintenanceStatus.lastAttemptAt,
+        lastSuccessAt: idempotencyMaintenanceStatus.lastSuccessAt,
+        lastError: idempotencyMaintenanceStatus.lastError,
+        lastResult: idempotencyMaintenanceStatus.lastResult,
+        ready: true,
+        store: {
+          mode,
+          sqlite: {
+            available: mode === 'sqlite',
+            ...(l1State.l2Error
+              ? { reason: l1State.l2Error.code }
+              : mode === 'l1-only' ? { reason: 'native_module_unavailable' } : {}),
+            ...(l2Stats ? { count: l2Stats.count, logicalBytes: l2Stats.logicalBytes, walBytes: l2Stats.walBytes } : {}),
+          },
+          l1: { entries: l1Cache.size, bytes: l1State.bytes, maxEntries: L1_MAX_ENTRIES, maxBytes: L1_MAX_BYTES },
+        },
+        warnings: [...l1State.warnings],
+      };
     }
-
 
   const handle = async function handleMemoryCapabilityRequest({ req, res, url, body }) {
     const path = url?.pathname ?? '';
@@ -2638,118 +2922,299 @@ export function createMemoryCapabilityHandler({
     }
 
     async function withIdempotency(route, payload, tokenId, execute) {
+      const appValue = app();
+      const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
+      if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
+        await ensureIdempotencyStore();
+      }
       const key = idempotencyKeyOf(req, payload);
-      if (key === null) return execute();
-      const composite = `${tokenId ?? 'none'}\u0000${route}\u0000${key}`;
-      const requestHash = sha256Hex(canonicalJson(payload));
-
-      const joinFlight = (flight) => {
-        if (flight.requestHash !== requestHash) {
-          throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
+      const scopeHeader = String(req?.headers?.['x-mebular-idempotency-scope'] ?? '').trim();
+      const v2 = scopeHeader === '2';
+      if (v2) res.setHeader('x-mebular-idempotency-scope', '2');
+      const modeForHeader = currentStoreMode();
+      if (route !== 'sync' && route !== 'internal-object') {
+        if (modeForHeader === 'graph-only') res.setHeader('x-mebular-idempotency', 'l1-only');
+        else if (modeForHeader === 'l1-only') res.setHeader('x-mebular-idempotency', 'unavailable');
+      }
+      const run = async (session) => {
+        const permit = session?.permit;
+        if (key === null) {
+          const result = await execute({ permit, idempotency: null });
+          return result;
+        }
+        const keyToken = tokenId ?? 'none';
+        const requestHash = sha256Hex(canonicalJson(payload));
+        const scopeHash = l2ScopeHash(keyToken, route, key);
+        const context = {
+          permit,
+          idempotency: {
             key,
             route,
-          });
+            tokenId: keyToken,
+            scopeHash,
+            requestHash,
+            v2,
+            storeMode: modeForHeader,
+          },
+        };
+        // 1) SupersessionIndex / opRecord 检查（durable fresh read）
+        const storage = appValue?.storage;
+        if (storage && typeof storage.listEvents === 'function') {
+          let opEvents = [];
+          try {
+            opEvents = await storage.listEvents({ type: 'internal_object_op' });
+          } catch {
+            throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等索引读取失败', undefined, true);
+          }
+          for (const event of opEvents) {
+            const data = isObject(event?.data) ? event.data : null;
+            if (!data) continue;
+            if (data.op === 'reintent') {
+              if (data.oldScopeHash === scopeHash || data.oldRequestId === key) {
+                throw new CapabilityError(409, 'idempotency_superseded', '该幂等键已被 re-intent 新 operation 替代', {
+                  oldScopeHash: data.oldScopeHash,
+                  reintentOpId: data.opId,
+                  newId: data.to?.id ?? null,
+                }, false);
+              }
+            }
+            if (typeof data.scopeHash === 'string' && data.scopeHash === scopeHash) {
+              if (data.requestHash === requestHash) {
+                const replay = buildMinimalReplay(route, payload, {
+                  nodeId: null,
+                  resultRef: data.opId ?? null,
+                  resultKind: 'op_record',
+                  warnings: [],
+                });
+                return {
+                  data: { ...replay, replayed: true },
+                  warnings: [],
+                  degraded: false,
+                };
+              }
+              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+            }
+          }
         }
-        // 等待同一在途执行，返回等价的深拷贝，避免两个响应共享可变对象。
-        return flight.promise.then((result) => jsonClone(result));
-      };
-
-      const inFlight = idempotencyInFlight.get(composite);
-      if (inFlight) return joinFlight(inFlight);
-
-      const flight = { requestHash, promise: null };
-      flight.promise = (async () => {
-        const state = await ledgerState();
-        let existing = state.get(composite);
-        if (existing && (typeof existing.at !== 'number' || existing.at <= now() - IDEMPOTENCY_TTL_MS)) {
-          state.delete(composite);
-          existing = null;
-        }
-        if (existing) {
-          if (existing.requestHash !== requestHash) {
-            throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
-              key,
-              route,
-            });
+        // 2) L1
+        const l1Entry = l1CacheGet(scopeHash, requestHash);
+        if (l1Entry) {
+          if (l1Entry.migratedOnly || l1Entry.data === null) {
+            const replay = buildMinimalReplay(route, payload, l1Entry);
+            return { data: { ...replay, replayed: true }, warnings: jsonClone(l1Entry.warnings ?? []), degraded: l1Entry.degraded === true };
           }
           return {
-            data: { ...jsonClone(existing.data), replayed: true },
-            warnings: jsonClone(existing.warnings ?? []),
-            degraded: existing.degraded === true,
+            data: { ...jsonClone(l1Entry.data), replayed: true },
+            warnings: jsonClone(l1Entry.warnings ?? []),
+            degraded: l1Entry.degraded === true,
           };
         }
-        const result = await execute();
-        // 空/缺项/部分响应不进入幂等缓存：同一 outbox 键必须能重新执行未确认项。
-        // 已成功项仍由 clientItemId/contentHash 去重，不会重复写。
-        if ((route === 'write' || route === 'detail:write') && Array.isArray(payload.items)) {
-          const results = result?.data?.results;
-          const expectedIds = payload.items.map((item) => item?.clientItemId).filter((id) => typeof id === 'string');
-          const actualIds = Array.isArray(results)
-            ? results.map((entry) => entry?.clientItemId).filter((id) => typeof id === 'string')
-            : [];
-          const allHaveClientItemIds = expectedIds.length === payload.items.length;
-          const hasUnexpected = allHaveClientItemIds && actualIds.some((id) => !expectedIds.includes(id));
-          const hasMissing = allHaveClientItemIds && expectedIds.some((id) => !actualIds.includes(id));
-          const hasFailedResult = Array.isArray(results) && results.some((entry) =>
-            entry?.status !== 'created' && entry?.status !== 'duplicate');
-          // 成功状态也必须带可重放的权威字段；malformed 成功响应不得进入永久账本。
-          const hasMalformedSuccess = Array.isArray(results) && results.some((entry) => {
-            if (!isObject(entry) || (entry.status !== 'created' && entry.status !== 'duplicate')) return false;
-            if (typeof entry.id !== 'string' || entry.id.trim().length === 0) return true;
-            if ((route === 'write' || route === 'detail:write')
-              && (typeof entry.domain !== 'string' || entry.domain.trim().length === 0)) return true;
-            if (route === 'detail:write'
-              && (typeof entry.detailKind !== 'string' || entry.detailKind.trim().length === 0)) return true;
-            return false;
-          });
-          if (result?.data?.partial === true
-            || (typeof result?.data?.failed === 'number' && result.data.failed > 0)
-            || !Array.isArray(results)
-            || results.length !== payload.items.length
-            || hasUnexpected
-            || hasMissing
-            || hasFailedResult
-            || hasMalformedSuccess) {
-            return result;
+        // 3) L2
+        if (l1State.l2) {
+          let receipt;
+          try {
+            receipt = await l1State.l2.lookup(scopeHash);
+          } catch {
+            receipt = null;
+          }
+          if (receipt) {
+            if (receipt.request_hash !== requestHash) {
+              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+            }
+            const replay = buildReplayFromReceipt(route, payload, receipt);
+            l1CacheSet(scopeHash, {
+              requestHash,
+              createdAt: receipt.created_at,
+              expiresAt: receipt.expires_at,
+              resultKind: receipt.result_kind,
+              resultRef: receipt.result_ref,
+              nodeId: receipt.node_id,
+              revision: receipt.revision,
+              namespaceHash: receipt.namespace_hash,
+              data: replay.data,
+              warnings: jsonClone(replay.warnings),
+              degraded: replay.degraded === true,
+            });
+            return replay;
           }
         }
+        // 4) graph marker（L2 丢失/驱逐后的权威零新恢复）
+        if (storage && typeof storage.listNodes === 'function') {
+          let nodes;
+          try {
+            nodes = await storage.listNodes();
+          } catch {
+            throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等 marker 读取失败', undefined, true);
+          }
+          const markerNode = nodes.find((node) => isObject(node?.metadata?.idempotency)
+            && node.metadata.idempotency.scopeHash === scopeHash);
+          if (markerNode) {
+            const marker = markerNode.metadata.idempotency;
+            if (marker.requestHash !== requestHash) {
+              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+            }
+            const meta = {
+              nodeId: markerNode.id,
+              resultRef: markerNode.id,
+              resultKind: typeof marker.kind === 'string' ? marker.kind : 'idempotency',
+              revision: typeof markerNode.updatedAt === 'number' ? markerNode.updatedAt : null,
+              namespaceHash: markerNode.namespace ? namespaceHashOf(normalizeNamespace(markerNode.namespace)) : null,
+              warnings: [],
+            };
+            const replay = buildMinimalReplay(route, payload, meta);
+            l1CacheSet(scopeHash, {
+              requestHash,
+              createdAt: now(),
+              expiresAt: now() + IDEMPOTENCY_TTL_MS,
+              resultKind: meta.resultKind,
+              resultRef: meta.resultRef,
+              nodeId: meta.nodeId,
+              revision: meta.revision,
+              namespaceHash: meta.namespaceHash,
+              data: replay,
+              warnings: [],
+              degraded: false,
+            });
+            if (l1State.l2) {
+              await l1State.l2.upsert({
+                scopeHash,
+                namespaceHash: meta.namespaceHash,
+                requestHash,
+                resultKind: meta.resultKind,
+                resultRef: meta.resultRef,
+                nodeId: meta.nodeId,
+                revision: meta.revision,
+                warnings: [],
+                createdAt: now(),
+                updatedAt: now(),
+                expiresAt: now() + IDEMPOTENCY_TTL_MS,
+              }).catch(() => false);
+            }
+            return { data: replay, warnings: [], degraded: false };
+          }
+        }
+        // 5) execute（图提交）
+        const result = await execute(context);
+        const replayResult = jsonClone(result);
+        if (!shouldCacheResult(route, payload, replayResult)) return replayResult;
+        const meta = receiptMetaFor(route, payload, replayResult);
         const entry = {
-          key: composite,
           requestHash,
-          at: now(),
-          data: jsonClone({ ...(result.data ?? {}), replayed: false }),
-          warnings: jsonClone(result.warnings ?? []),
-          degraded: result.degraded === true,
+          createdAt: now(),
+          expiresAt: now() + IDEMPOTENCY_TTL_MS,
+          resultKind: meta.resultKind,
+          resultRef: meta.resultRef,
+          nodeId: meta.nodeId,
+          revision: meta.revision,
+          namespaceHash: meta.namespaceHash,
+          data: jsonClone({ ...(replayResult.data ?? {}), replayed: false }),
+          warnings: jsonClone(replayResult.warnings ?? []),
+          degraded: replayResult.degraded === true,
         };
-        // LRU：同键刷新到队尾。
-        state.delete(composite);
-        state.set(composite, sanitizeLedgerEntry(entry));
-        const cutoff = now() - IDEMPOTENCY_TTL_MS;
-        for (const [entryKey, value] of state) {
-          if (typeof value.at !== 'number' || value.at <= cutoff) state.delete(entryKey);
+        l1CacheSet(scopeHash, entry);
+        if (l1State.l2) {
+          const stored = await l1State.l2.upsert({
+            scopeHash,
+            namespaceHash: meta.namespaceHash,
+            requestHash,
+            resultKind: meta.resultKind,
+            resultRef: meta.resultRef,
+            nodeId: meta.nodeId,
+            revision: meta.revision,
+            warnings: meta.warnings,
+            createdAt: entry.createdAt,
+            updatedAt: now(),
+            expiresAt: entry.expiresAt,
+          }).catch(() => false);
+          if (!stored) {
+            l1State.warnings.add('idempotency_l2_full');
+            if (!Array.isArray(replayResult.warnings)) replayResult.warnings = [];
+            if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l2_full')) {
+              replayResult.warnings.push({
+                code: 'idempotency_l2_full',
+                message: 'L2 幂等缓存已满，已跳过新增 receipt；graph marker/op record 仍保留幂等证据',
+              });
+            }
+          }
         }
-        while (state.size > IDEMPOTENCY_MAX_ENTRIES) {
-          const oldest = state.keys().next().value;
-          if (oldest === undefined) break;
-          state.delete(oldest);
+        if (graphOnlyMode() && route !== 'sync' && route !== 'internal-object') {
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) {
+            replayResult.warnings.push({
+              code: 'idempotency_l1_only',
+              message: 'graph-only 模式：非内部对象降级为仅内存 L1 幂等',
+            });
+          }
+        } else if (currentStoreMode() === 'l1-only') {
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) {
+            replayResult.warnings.push({
+              code: 'idempotency_l1_only',
+              message: 'L2 不可用，仅使用进程内 L1 幂等缓存',
+            });
+          }
         }
-        try {
-          await saveLedger(state);
-        } catch {
-          result.warnings = [
-            ...(result.warnings ?? []),
-            { code: 'idempotency_ledger_unavailable', message: '幂等账本写入失败；仍可依赖内容 hash 防重' },
-          ];
+        if (!v2 && (route === 'write' || route === 'update' || route === 'delete'
+          || route === 'archive' || route === 'retire' || route === 'internal-object' || route === 'detail:write')) {
+          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'legacy_at_least_once')) {
+            replayResult.warnings.push({
+              code: 'legacy_at_least_once',
+              message: '未携带 x-mebular-idempotency-scope: 2，按 legacy at-least-once 语义处理',
+            });
+          }
         }
-        return result;
-      })();
-      idempotencyInFlight.set(composite, flight);
-      try {
-        return await flight.promise;
-      } finally {
-        // 只清理自己的条目；主请求失败时也要释放，后续同键请求可重试。
-        if (idempotencyInFlight.get(composite) === flight) idempotencyInFlight.delete(composite);
+        return replayResult;
+      };
+      if (coordinator) {
+        return coordinator.withWriteLock(run, { mode: 'default' });
       }
+      return run(null);
+    }
+
+    function mapStorageDomainError(error) {
+      if (error instanceof CapabilityError) return error;
+      const code = typeof error?.code === 'string' ? error.code : '';
+      const details = isObject(error?.details) ? error.details : undefined;
+      if (code === 'DURABLE_BATCH_TOO_LARGE') {
+        return new CapabilityError(413, 'payload_too_large', 'durable batch 超过上限', {
+          ...(details ?? {}),
+          code: 'DURABLE_BATCH_TOO_LARGE',
+          maxOps: 500,
+          maxBytes: 1048576,
+        }, false);
+      }
+      if (code === 'internal_op_targets_exceeded') {
+        return new CapabilityError(413, 'internal_op_targets_exceeded', 'internal_object_op delete 目标超过 128', details, false);
+      }
+      if (code === 'validation_failed') {
+        return new CapabilityError(400, 'validation_failed', String(error?.message ?? 'validation failed'), details, false);
+      }
+      if (code === 'internal_op_record_corrupt') {
+        return new CapabilityError(503, 'internal_op_record_corrupt', 'internal_object_op 记录损坏', details, false);
+      }
+      if (code === 'progress_conflict' || code === 'progress_missing' || code === 'progress_expired') {
+        return new CapabilityError(409, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'operation_id_required' || code === 'invalid_operation_id') {
+        return new CapabilityError(400, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'progress_capacity_exceeded' || code === 'STORAGE_META_FULL' || code === 'op_purge_filters_full') {
+        return new CapabilityError(413, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'COMPACT_META_TOO_LARGE') {
+        return new CapabilityError(507, code, String(error?.message ?? code), details, false);
+      }
+      if (code === 'SAFE_LOCK_UNSUPPORTED') {
+        return new CapabilityError(503, 'storage_lock_unsupported', '存储锁原语不可用', details, false);
+      }
+      if (code === 'STORAGE_BUSY' || code === 'STORAGE_WRITE_LOCK_LOST') {
+        return new CapabilityError(503, code === 'STORAGE_BUSY' ? 'storage_busy' : 'storage_write_lock_lost', '存储写锁忙/失锁，请重试', details, true);
+      }
+      if (code === 'idempotency_authority_unavailable' || code === 'storage_boot_helper_unavailable' || code === 'STORAGE_SQLITE_CORRUPT' || code === 'native_module_unavailable') {
+        return new CapabilityError(503, code === 'storage_boot_helper_unavailable' ? 'storage_boot_helper_unavailable' : 'idempotency_authority_unavailable', String(error?.message ?? code), details, code === 'idempotency_authority_unavailable');
+      }
+      if (code === 'STORAGE_WRITE_UNGUARDED' || code === 'STORAGE_WRITE_PERMIT_REVOKED' || code === 'STORAGE_WRITE_REENTRANT') {
+        return new CapabilityError(500, 'internal', '存储写授权无效', undefined, false);
+      }
+      return null;
     }
 
     // ---------- /write ----------
@@ -3078,7 +3543,7 @@ export function createMemoryCapabilityHandler({
       return currentSurvivor;
     }
 
-    async function performWriteItem(appValue, item, generation) {
+    async function performWriteItem(appValue, item, generation, ctx = null) {
       assertRequestGeneration(generation, 'write');
       if (!appValue?.graph?.getNode) {
         throw new CapabilityError(503, 'capability_unavailable', '图存储不可用', undefined, true);
@@ -3087,12 +3552,20 @@ export function createMemoryCapabilityHandler({
       if (typeof currentService.writeRecords !== 'function') {
         throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一写入', undefined, true);
       }
+      const marker = ctx?.idempotency ? {
+        v: 2,
+        scopeHash: ctx.idempotency.scopeHash,
+        requestHash: ctx.idempotency.requestHash,
+        kind: item.kind,
+        at: now(),
+      } : null;
       const metadata = {
         kind: item.kind,
         provenance: item.provenance,
         contentHash: item.contentHash,
         ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
         ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+        ...(marker ? { idempotency: marker } : {}),
       };
       const [stored] = await currentService.writeRecords([{
         kind: item.kind,
@@ -3103,7 +3576,10 @@ export function createMemoryCapabilityHandler({
         validTo: item.validTo,
         relatedTo: item.relatedTo,
         metadata,
-      }], { tolerateVectorIndexFailure: true });
+      }], {
+        tolerateVectorIndexFailure: true,
+        ...(ctx?.permit ? { permit: ctx.permit } : {}),
+      });
       if (!stored?.node) {
         throw new CapabilityError(503, 'capability_unavailable', '节点写入后读取失败', undefined, true);
       }
@@ -3121,7 +3597,7 @@ export function createMemoryCapabilityHandler({
       return { node: stored.node, warnings, duplicate: stored.status === 'duplicate' };
     }
 
-    async function applyWriteSupersedes(item, newNode, generation) {
+    async function applyWriteSupersedes(item, newNode, generation, ctx = null) {
       if (!Array.isArray(item.supersedes) || item.supersedes.length === 0) {
         return { superseded: [], skipped: [] };
       }
@@ -3136,6 +3612,7 @@ export function createMemoryCapabilityHandler({
         now: now(),
         reason: 'supersede',
         ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+        ...(ctx?.permit ? { permit: ctx.permit } : {}),
       });
     }
 
@@ -3150,6 +3627,7 @@ export function createMemoryCapabilityHandler({
       canonical = false,
       freshDedupe = null,
       canonicalIndex = null,
+      ctx = null,
     } = {}) {
       const warnings = [...(item.supersedeWarnings ?? [])];
       // 请求内映射优先；freshDedupe 只在锁内补当前 domain 的真实图状态。
@@ -3157,7 +3635,7 @@ export function createMemoryCapabilityHandler({
         ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
       if (existing) {
         try {
-          const replaced = await applyWriteSupersedes(item, existing, generation);
+          const replaced = await applyWriteSupersedes(item, existing, generation, ctx);
           for (const id of replaced.skipped) {
             warnings.push({
               code: 'supersedes_skipped',
@@ -3196,12 +3674,12 @@ export function createMemoryCapabilityHandler({
           // resolver none 之后、真实 create 之前再次确认；performWriteItem 入口还会再检查一次。
           assertRequestGeneration(generation, 'write.entity_resolution.create');
         }
-        const written = await performWriteItem(appValue, item, generation);
+        const written = await performWriteItem(appValue, item, generation, ctx);
         warnings.push(...written.warnings);
         const node = written.node;
         if (written.duplicate) {
           // 并发请求在 core 锁内才发现同内容：按 NOOP 返回，不能把既有记录报成 created。
-          const replaced = await applyWriteSupersedes(item, node, generation);
+          const replaced = await applyWriteSupersedes(item, node, generation, ctx);
           for (const id of replaced.skipped) {
             warnings.push({
               code: 'supersedes_skipped',
@@ -3217,7 +3695,7 @@ export function createMemoryCapabilityHandler({
         }
         // 真实 create 后立刻把新实体键并入请求级索引；NOOP 不进入这里，避免持久绑定。
         if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
-        const replaced = await applyWriteSupersedes(item, node, generation);
+        const replaced = await applyWriteSupersedes(item, node, generation, ctx);
         for (const id of replaced.skipped) {
           warnings.push({
             code: 'supersedes_skipped',
@@ -3262,7 +3740,7 @@ export function createMemoryCapabilityHandler({
      * canonical 快照不可得时保持 exact-first：先查 request/fresh exact，命中直接 duplicate；
      * 未命中时非空 key 才统一 retryable unavailable，空 key 为 entity_key_empty。绝不创建。
      */
-    async function canonicalSnapshotFailureOutcome(appValue, item, generation, dedupe, freshDedupe) {
+    async function canonicalSnapshotFailureOutcome(appValue, item, generation, dedupe, freshDedupe, ctx = null) {
       const existing = exactWriteDuplicate(item, dedupe)
         ?? (freshDedupe ? exactWriteDuplicate(item, freshDedupe) : undefined);
       if (existing) {
@@ -3270,6 +3748,7 @@ export function createMemoryCapabilityHandler({
         return processWriteItem(appValue, item, generation, dedupe, {
           canonical: false,
           freshDedupe,
+          ctx,
         });
       }
       if (canonicalEntityKeys(item.content).length > 0) {
@@ -3282,7 +3761,7 @@ export function createMemoryCapabilityHandler({
      * 每次持锁只构建一次 fresh domain exact view；非全 exact 时再构建一次请求级 canonical
      * 索引，并先完整加载快照。顺序仍是 exact -> resolver -> entityType -> NOOP/create。
      */
-    async function processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe) {
+    async function processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe, ctx = null) {
       const domain = batch[0].domain;
       let freshDedupe;
       try {
@@ -3327,6 +3806,7 @@ export function createMemoryCapabilityHandler({
               generation,
               dedupe,
               freshDedupe,
+              ctx,
             ));
           }
           return outcomes;
@@ -3340,12 +3820,13 @@ export function createMemoryCapabilityHandler({
           canonical: true,
           freshDedupe,
           canonicalIndex,
+          ctx,
         }));
       }
       return outcomes;
     }
 
-    async function handleWrite(payload, actor, generation) {
+    async function handleWrite(payload, actor, generation, ctx = null) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
         throw new CapabilityError(400, 'invalid_request', 'items 必须是非空数组');
@@ -3398,12 +3879,12 @@ export function createMemoryCapabilityHandler({
             index += 1;
           }
           const outcomes = await withCanonicalEntityDomainLock(item.domain, generation, () =>
-            processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe));
+            processCanonicalEntityDomainBatch(appValue, batch, generation, dedupe, ctx));
           for (const outcome of outcomes) appendOutcome(outcome);
           continue;
         }
         // gate-off 与非 entity 都保持原快速路径：不进 queue，也不做 fresh domain 扫描。
-        appendOutcome(await processWriteItem(appValue, item, generation, dedupe));
+        appendOutcome(await processWriteItem(appValue, item, generation, dedupe, { ctx }));
         index += 1;
       }
       return {
@@ -3436,7 +3917,7 @@ export function createMemoryCapabilityHandler({
       return raw;
     }
 
-    async function handleUpdate(payload, actor, generation) {
+    async function handleUpdate(payload, actor, generation, ctx = null) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
         throw new CapabilityError(400, 'invalid_request', 'items 必须是非空数组');
@@ -3470,6 +3951,7 @@ export function createMemoryCapabilityHandler({
             domain: domainOfNamespace(node.namespace),
           });
         }
+        let legacyMarkerBootstrap = false;
         if (hasValue(raw.expectedUpdatedAt)) {
           if (typeof raw.expectedUpdatedAt !== 'number' || !Number.isFinite(raw.expectedUpdatedAt)) {
             throw validationError(index, 'expectedUpdatedAt', 'expectedUpdatedAt 必须是数字');
@@ -3481,6 +3963,15 @@ export function createMemoryCapabilityHandler({
               currentUpdatedAt: node.updatedAt,
             }, true);
           }
+        }
+        if (ctx?.idempotency?.v2 && !isObject(node.metadata?.idempotency)) {
+          if (!hasValue(raw.expectedUpdatedAt)) {
+            throw new CapabilityError(409, 'idempotency_state_unknown', 'v2 更新缺少 graph marker 且未提供 CAS expectedUpdatedAt', {
+              id: raw.id,
+              currentUpdatedAt: node.updatedAt,
+            }, false);
+          }
+          legacyMarkerBootstrap = true;
         }
         const patch = raw.patch;
         const kind = kindOf(node);
@@ -3582,6 +4073,7 @@ export function createMemoryCapabilityHandler({
           contentHash,
           ...(validTo !== undefined ? { validTo } : {}),
           actorId: actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? identity.userId : 'system',
+          ...(legacyMarkerBootstrap ? { legacyMarkerBootstrap: true } : {}),
         });
       }
 
@@ -3597,9 +4089,17 @@ export function createMemoryCapabilityHandler({
             throw new CapabilityError(503, 'capability_unavailable', '记忆服务不支持统一更新', undefined, true);
           }
           const metadata = {
-            ...(plan.metadata ?? (isObject(plan.node.metadata) ? plan.node.metadata : {})),
+            ...(plan.node.metadata ?? {}),
+            ...(plan.metadata ?? {}),
             ...(plan.contentHash !== undefined ? { contentHash: plan.contentHash } : {}),
             updatedBy: { actorType: actor.type, actorId: plan.actorId, at: now() },
+            ...(ctx?.idempotency ? { idempotency: {
+              v: 2,
+              scopeHash: ctx.idempotency.scopeHash,
+              requestHash: ctx.idempotency.requestHash,
+              kind: 'update',
+              at: now(),
+            } } : {}),
           };
           const updatedRecord = await currentService.updateRecord({
             id: plan.id,
@@ -3607,13 +4107,23 @@ export function createMemoryCapabilityHandler({
             ...(plan.tags !== undefined ? { tags: plan.tags } : {}),
             metadata,
             ...(plan.validTo !== undefined ? { validTo: plan.validTo } : {}),
-          }, { tolerateVectorIndexFailure: true });
+          }, {
+            tolerateVectorIndexFailure: true,
+            ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          });
           if (!updatedRecord?.node) {
             throw new CapabilityError(404, 'not_found', '节点不存在', { id: plan.id });
           }
           const node = updatedRecord.node;
           if (!updatedRecord.vectorIndexed) {
             warnings.push({ code: 'vector_index_unavailable', message: '向量索引更新失败；图数据已更新' });
+          }
+          if (plan.legacyMarkerBootstrap) {
+            warnings.push({
+              code: 'legacy_marker_bootstrap',
+              id: plan.id,
+              message: 'markerless 旧节点首次 v2 升级写：已写入 graph marker（一次性 bootstrap）',
+            });
           }
           updated += 1;
           const domain = domainOfNamespace(node.namespace);
@@ -3647,14 +4157,14 @@ export function createMemoryCapabilityHandler({
 
     // ---------- /delete /archive ----------
 
-    function parseIdList(payload) {
+    function parseIdList(payload, { max = MAX_BATCH_ITEMS } = {}) {
       const ids = payload.ids;
       if (!Array.isArray(ids) || ids.length === 0) {
         throw new CapabilityError(400, 'invalid_request', 'ids 必须是非空数组');
       }
-      if (ids.length > MAX_BATCH_ITEMS) {
-        throw new CapabilityError(413, 'payload_too_large', `ids 最多 ${MAX_BATCH_ITEMS} 个`, {
-          maxBatchItems: MAX_BATCH_ITEMS,
+      if (ids.length > max) {
+        throw new CapabilityError(413, 'payload_too_large', `ids 最多 ${max} 个`, {
+          maxBatchItems: max,
         });
       }
       for (const id of ids) {
@@ -3693,28 +4203,126 @@ export function createMemoryCapabilityHandler({
       return { appValue, nodes, allowed, notFound, forbidden, internal };
     }
 
-    async function handleDelete(payload, actor, generation) {
+    async function handleDelete(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync 字段');
       }
       assertRequestGeneration(generation, 'delete');
-      const ids = parseIdList(payload);
+      const ids = parseIdList(payload, { max: 512 });
+      if (ids.length > 128) {
+        throw new CapabilityError(413, 'internal_op_targets_exceeded', 'delete targets 最多 128 个', {
+          targetCount: ids.length,
+          max: 128,
+        }, false);
+      }
       const classified = await classifyGovernanceTargets(ids, actor);
       assertRequestGeneration(generation, 'delete.commit');
-      const deleted = [];
-      let detailsDeleted = [];
-      if (classified.allowed.length > 0) {
-        const result = await service().delete(classified.allowed);
-        deleted.push(...(result?.deleted ?? []));
-        detailsDeleted = Array.isArray(result?.detailsDeleted) ? result.detailsDeleted : [];
-        classified.notFound.push(...(result?.notFound ?? []));
-        classified.internal.push(...(result?.internal ?? []));
+      const appValue = app();
+      const storage = appValue?.storage;
+      if (!storage || typeof storage.commitInternalObject !== 'function') {
+        throw new CapabilityError(503, 'capability_unavailable', '存储不支持条件提交', undefined, true);
       }
+      const requestedDomain = typeof payload.domain === 'string' && payload.domain.trim().length > 0
+        ? normalizeNamespace(payload.domain) : 'default';
+      const targetById = new Map();
+      for (const id of ids) {
+        const node = classified.nodes.get(id);
+        targetById.set(id, node?.namespace ? normalizeNamespace(node.namespace) : requestedDomain);
+      }
+      const sortedTargets = ids
+        .map((id) => ({ id, namespace: targetById.get(id) }))
+        .sort((a, b) => (a.id !== b.id ? (a.id < b.id ? -1 : 1) : (a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : 0)));
+      const namespaces = [...new Set(sortedTargets.map((target) => target.namespace))].sort();
+      const primaryNamespace = namespaces[0] ?? requestedDomain;
+      const idem = ctx?.idempotency ?? null;
+      const keyToken = idem?.tokenId ?? 'none';
+      const keyValue = idem?.key ?? '';
+      const keyHash = sha256Hex(canonicalJson({ tokenId: keyToken, route: 'delete', key: keyValue }));
+      const scopeHash = computeDeleteScopeHash(primaryNamespace, keyHash);
+      const requestHash = computeDeleteRequestHash(primaryNamespace, keyHash, sortedTargets);
+      const targetDigest = computeDeleteTargetDigest(sortedTargets);
+      const at = now();
+      const deletedIds = [...classified.allowed];
+      const deletedSet = new Set(deletedIds);
+      const notFoundIdsForOp = sortedTargets.map((target) => target.id).filter((id) => !deletedSet.has(id));
+      const deleteData = {
+        v: 1,
+        opId: `op_${randomUUID()}`,
+        op: 'delete',
+        scopeHash,
+        requestHash,
+        at,
+        namespace: primaryNamespace,
+        keyHash,
+        targets: sortedTargets,
+        targetCount: sortedTargets.length,
+        targetDigest,
+        result: {
+          deletedIds,
+          count: deletedIds.length,
+          notFoundIds: notFoundIdsForOp,
+          partial: false,
+        },
+      };
+      const eventSpecs = [{
+        type: 'internal_object_op',
+        data: deleteData,
+        namespace: primaryNamespace,
+      }];
+      const tombstones = [];
+      for (const id of deletedIds) {
+        const node = classified.nodes.get(id);
+        if (!node) continue;
+        const namespace = normalizeNamespace(node.namespace);
+        eventSpecs.push({
+          type: 'node_deleted',
+          data: { nodeId: id, deletionTime: at },
+          namespace,
+        });
+        tombstones.push({
+          ...node,
+          deletedAt: at,
+          deletedBy: actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? 'user' : 'system',
+          validTo: at,
+          updatedAt: at,
+          metadata: {
+            ...(isObject(node.metadata) ? node.metadata : {}),
+            internal: true,
+          },
+        });
+      }
+      let commitResult;
+      try {
+        commitResult = await storage.commitInternalObject({
+          eventSpecs,
+          puts: [],
+          tombstones,
+          opRecord: { scopeHash, requestHash },
+          expect: { marker: null },
+        }, ctx?.permit);
+      } catch (error) {
+        throw mapStorageDomainError(error);
+      }
+      if (commitResult.status === 'conflict') {
+        throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
+          key: keyValue,
+          route: 'delete',
+        });
+      }
+      if (commitResult.status === 'not_found') {
+        throw new CapabilityError(409, 'idempotency_state_unknown', 'delete 幂等状态未知', undefined, false);
+      }
+      const opResult = commitResult.result && typeof commitResult.result === 'object'
+        ? commitResult.result : null;
+      const finalDeleted = Array.isArray(opResult?.deletedIds) ? opResult.deletedIds : deletedIds;
+      const finalNotFound = commitResult.status === 'duplicate' && Array.isArray(opResult?.notFoundIds)
+        ? opResult.notFoundIds.filter((id) => classified.notFound.includes(id))
+        : classified.notFound;
       return {
         data: {
-          deleted,
-          ...(detailsDeleted.length > 0 ? { detailsDeleted } : {}),
-          notFound: classified.notFound,
+          deleted: finalDeleted,
+          ...(commitResult.opId ? { opId: commitResult.opId } : {}),
+          notFound: finalNotFound,
           forbidden: classified.forbidden,
           internal: classified.internal,
           partial: classified.notFound.length > 0
@@ -3727,7 +4335,7 @@ export function createMemoryCapabilityHandler({
       };
     }
 
-    async function handleArchive(payload, actor, generation) {
+    async function handleArchive(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync 字段');
       }
@@ -3749,7 +4357,13 @@ export function createMemoryCapabilityHandler({
       let archivedIds = [];
       let unarchivedIds = [];
       if (allowed.length > 0) {
-        const result = await service().archive(allowed, archived);
+        const result = await service().archive(allowed, archived, {
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: archived ? 'archive' : 'unarchive', at: now(),
+          } } : {}),
+        });
         archivedIds = result?.archived ?? [];
         unarchivedIds = result?.unarchived ?? [];
         classified.notFound.push(...(result?.notFound ?? []));
@@ -3776,7 +4390,7 @@ export function createMemoryCapabilityHandler({
 
     // ---------- /retire ----------
 
-    async function handleRetire(payload, actor, generation) {
+    async function handleRetire(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync 字段');
       }
@@ -3802,6 +4416,11 @@ export function createMemoryCapabilityHandler({
           now: now(),
           ...(reason !== undefined && reason.length > 0 ? { reason } : {}),
           actor: actorId,
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: 'retire', at: now(),
+          } } : {}),
         });
         retired = Array.isArray(result?.retired) ? result.retired : [];
         skipped = Array.isArray(result?.skipped) ? result.skipped : [];
@@ -3852,7 +4471,7 @@ export function createMemoryCapabilityHandler({
         && internalObjectMetadata(node).identityKey === identityKey) ?? null;
     }
 
-    async function handleCompactObject(payload, actor) {      const op = payload.op;
+    async function handleCompactObject(payload, actor, ctx = null) {      const op = payload.op;
       if (!['upsert', 'get', 'list', 'delete'].includes(op)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'compact op 必须是 upsert/get/list/delete');
       }
@@ -3984,8 +4603,8 @@ export function createMemoryCapabilityHandler({
           ...(tokenCount !== undefined ? { tokenCount } : {}),
           ...(model !== undefined ? { model } : {}),
         };
-        const created = await appValue.graph.createNode('compact', content, undefined, { namespace: domain });
-        const node = await appValue.graph.updateNode(created.id, {
+        const node = await appValue.graph.createNode('compact', content, undefined, {
+          namespace: domain,
           metadata: {
             internal: true,
             internalObject: {
@@ -3997,8 +4616,15 @@ export function createMemoryCapabilityHandler({
               sourceHashes: effectiveSourceHashes,
             },
             provenance,
+            ...(ctx?.idempotency ? { idempotency: {
+              v: 2,
+              scopeHash: ctx.idempotency.scopeHash,
+              requestHash: ctx.idempotency.requestHash,
+              kind: 'internal_object',
+              at: now(),
+            } } : {}),
           },
-        });
+        }, ctx?.permit);
         if (!node) throw new CapabilityError(503, 'capability_unavailable', 'compact 写入后读取失败', undefined, true);
         return {
           data: {
@@ -4073,7 +4699,7 @@ export function createMemoryCapabilityHandler({
       if (!node || node.deletedAt || !isInternalNode(node) || internalObjectKind(node) !== 'compact') {
         throw new CapabilityError(404, 'not_found', 'compact 不存在', { id: payload.id });
       }
-      await appValue.graph.deleteNode(payload.id);
+      await appValue.graph.deleteNode(payload.id, ctx?.permit);
       return {
         data: { deleted: true, id: payload.id, replayed: false },
         warnings: [],
@@ -4081,7 +4707,7 @@ export function createMemoryCapabilityHandler({
       };
     }
 
-    async function handleSelfRecordObject(payload, actor) {
+    async function handleSelfRecordObject(payload, actor, ctx = null) {
       const op = payload.op;
       if (!['upsert', 'get'].includes(op)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'self_record op 必须是 upsert/get');
@@ -4139,18 +4765,25 @@ export function createMemoryCapabilityHandler({
         now: now(),
       });
       const revision = currentRevision + 1;
-      const created = await appValue.graph.createNode('self_record', {
+      const node = await appValue.graph.createNode('self_record', {
         agentId,
         revision,
         record,
-      }, undefined, { namespace: domain });
-      const node = await appValue.graph.updateNode(created.id, {
+      }, undefined, {
+        namespace: domain,
         metadata: {
           internal: true,
           internalObject: { schema: 1, kind: 'self_record', agentId, revision },
           provenance,
+          ...(ctx?.idempotency ? { idempotency: {
+            v: 2,
+            scopeHash: ctx.idempotency.scopeHash,
+            requestHash: ctx.idempotency.requestHash,
+            kind: 'internal_object',
+            at: now(),
+          } } : {}),
         },
-      });
+      }, ctx?.permit);
       if (!node) throw new CapabilityError(503, 'capability_unavailable', 'SelfRecord 写入后读取失败', undefined, true);
       return {
         data: { object: selfRecordView(node, { userId: identity.userId }), conflict: null, replayed: false },
@@ -4235,7 +4868,7 @@ export function createMemoryCapabilityHandler({
       return referenceDomain;
     }
 
-    async function handleCheckpointObject(payload, actor) {
+    async function handleCheckpointObject(payload, actor, ctx = null) {
       const op = payload.op;
       if (!['upsert', 'get', 'list', 'delete'].includes(op)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'context_checkpoint op 必须是 upsert/get/list/delete');
@@ -4365,7 +4998,7 @@ export function createMemoryCapabilityHandler({
             ? await allCheckpoints(appValue, revisionAgentId, revisionThreadId)
             : [node];
           for (const revision of revisions) {
-            await appValue.graph.deleteNode(revision.id);
+            await appValue.graph.deleteNode(revision.id, ctx?.permit);
           }
           return {
             data: { deleted: true, id: payload.id, count: revisions.length, replayed: false },
@@ -4378,7 +5011,7 @@ export function createMemoryCapabilityHandler({
         const nodes = (await allCheckpoints(appValue, agentId, threadId))
           .filter((node) => (readDomain ? domainOfNamespace(node.namespace) === readDomain : true));
         for (const node of nodes) {
-          await appValue.graph.deleteNode(node.id);
+          await appValue.graph.deleteNode(node.id, ctx?.permit);
         }
         return {
           data: { deleted: nodes.length > 0, count: nodes.length, replayed: false },
@@ -4546,8 +5179,8 @@ export function createMemoryCapabilityHandler({
         updatedBy,
         expiresAt,
       };
-      const created = await appValue.graph.createNode('context_checkpoint', content, undefined, { namespace: domain });
-      const node = await appValue.graph.updateNode(created.id, {
+      const node = await appValue.graph.createNode('context_checkpoint', content, undefined, {
+        namespace: domain,
         metadata: {
           internal: true,
           internalObject: {
@@ -4563,8 +5196,15 @@ export function createMemoryCapabilityHandler({
             cloudId: identity.cloudId ?? null,
           },
           provenance,
+          ...(ctx?.idempotency ? { idempotency: {
+            v: 2,
+            scopeHash: ctx.idempotency.scopeHash,
+            requestHash: ctx.idempotency.requestHash,
+            kind: 'internal_object',
+            at: now(),
+          } } : {}),
         },
-      });
+      }, ctx?.permit);
       if (!node) {
         throw new CapabilityError(503, 'capability_unavailable', 'checkpoint 写入后读取失败', undefined, true);
       }
@@ -4579,7 +5219,7 @@ export function createMemoryCapabilityHandler({
 
 
     // [/internal-object-write]
-    async function handleInternalObject(payload, actor, generation) {
+    async function handleInternalObject(payload, actor, generation, ctx = null) {
       if (payload.sync !== undefined || payload['self.sync'] !== undefined || payload['checkpoint.sync'] !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync/self.sync/checkpoint.sync 字段');
       }
@@ -4588,9 +5228,9 @@ export function createMemoryCapabilityHandler({
       if (!INTERNAL_OBJECT_KINDS.includes(kind)) {
         throw new CapabilityError(400, 'internal_kind_invalid', 'kind 必须是 compact | self_record | context_checkpoint');
       }
-      if (kind === 'compact') return handleCompactObject(payload, actor);
-      if (kind === 'self_record') return handleSelfRecordObject(payload, actor);
-      return handleCheckpointObject(payload, actor);
+      if (kind === 'compact') return handleCompactObject(payload, actor, ctx);
+      if (kind === 'self_record') return handleSelfRecordObject(payload, actor, ctx);
+      return handleCheckpointObject(payload, actor, ctx);
     }
 
     // ---------- /detail ----------
@@ -4877,7 +5517,7 @@ export function createMemoryCapabilityHandler({
       };
     }
 
-    async function handleDetailWrite(payload, actor, generation) {
+    async function handleDetailWrite(payload, actor, generation, ctx = null) {
       assertRequestGeneration(generation, 'detail.write');
       const items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
@@ -4901,6 +5541,11 @@ export function createMemoryCapabilityHandler({
         result = await currentService.writeDetails(validated, {
           userId: identitySnapshot().userId,
           detailLimits: detailLimitsForConfig(),
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: 'detail', at: now(),
+          } } : {}),
         });
       } catch (error) {
         throw detailCoreError(error);
@@ -5054,7 +5699,7 @@ export function createMemoryCapabilityHandler({
       return { data: result, warnings: resolved.warnings, degraded: false };
     }
 
-    async function handleDetailDelete(payload, actor, generation) {
+    async function handleDetailDelete(payload, actor, generation, ctx = null) {
       assertRequestGeneration(generation, 'detail.delete');
       const ids = parseIdList(payload);
       const reason = payload.reason === undefined ? 'user_requested' : payload.reason;
@@ -5069,6 +5714,11 @@ export function createMemoryCapabilityHandler({
           actorType: actor.type,
           ...(actor.type === 'agent' ? { agentId: actor.agentId } : {}),
           userId: identitySnapshot().userId,
+          ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(ctx?.idempotency ? { marker: {
+            v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
+            kind: 'detail', at: now(),
+          } } : {}),
         });
       } catch (error) {
         throw detailCoreError(error);
@@ -5108,7 +5758,7 @@ export function createMemoryCapabilityHandler({
       return defaults.includes(domain);
     }
 
-    async function handleDetail(payload, actor, generation) {
+    async function handleDetail(payload, actor, generation, ctx = null) {
       const op = payload.op;
       if (!['write', 'get', 'list', 'delete'].includes(op)) {
         throw new CapabilityError(400, 'invalid_request', 'detail op 必须是 write/get/list/delete');
@@ -5116,10 +5766,10 @@ export function createMemoryCapabilityHandler({
       if (payload.sync !== undefined || payload['self.sync'] !== undefined || payload['checkpoint.sync'] !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync/self.sync/checkpoint.sync 字段');
       }
-      if (op === 'write') return handleDetailWrite(payload, actor, generation);
+      if (op === 'write') return handleDetailWrite(payload, actor, generation, ctx);
       if (op === 'get') return handleDetailGet(payload, actor);
       if (op === 'list') return handleDetailList(payload, actor);
-      return handleDetailDelete(payload, actor, generation);
+      return handleDetailDelete(payload, actor, generation, ctx);
     }
 
     // ---------- /sync ----------
@@ -5272,7 +5922,7 @@ export function createMemoryCapabilityHandler({
         if (!isPost) throw new CapabilityError(405, 'method_not_allowed', 'sync 仅接受 GET/POST');
         const payload = requireObjectBody();
         assertRequestGeneration(requestGeneration, 'sync');
-        const result = await withIdempotency('sync', payload, record.tokenId, () => handleSyncPost(payload));
+        const result = await withIdempotency('sync', payload, record.tokenId, (ctx) => handleSyncPost(payload, ctx));
         return sendOk(result.data, result.warnings, 200, result.degraded);
       }
 
@@ -5281,7 +5931,7 @@ export function createMemoryCapabilityHandler({
         const payload = requireObjectBody();
         const actor = parseActor(payload.actor);
         const op = payload.op;
-        const execute = () => handleDetail(payload, actor, requestGeneration);
+        const execute = (ctx) => handleDetail(payload, actor, requestGeneration, ctx);
         if (op === 'write' || op === 'delete') assertRequestGeneration(requestGeneration, `detail.${String(op)}`);
         const result = (op === 'write' || op === 'delete')
           ? await withIdempotency(`detail:${op}`, payload, record.tokenId, execute)
@@ -5294,12 +5944,12 @@ export function createMemoryCapabilityHandler({
         const payload = requireObjectBody();
         const actor = parseActor(payload.actor);
         let execute;
-        if (route === 'write') execute = () => handleWrite(payload, actor, requestGeneration);
-        else if (route === 'update') execute = () => handleUpdate(payload, actor, requestGeneration);
-        else if (route === 'retire') execute = () => handleRetire(payload, actor, requestGeneration);
-        else if (route === 'delete') execute = () => handleDelete(payload, actor, requestGeneration);
-        else if (route === 'archive') execute = () => handleArchive(payload, actor, requestGeneration);
-        else if (route === 'internal-object') execute = () => handleInternalObject(payload, actor, requestGeneration);
+        if (route === 'write') execute = (ctx) => handleWrite(payload, actor, requestGeneration, ctx);
+        else if (route === 'update') execute = (ctx) => handleUpdate(payload, actor, requestGeneration, ctx);
+        else if (route === 'retire') execute = (ctx) => handleRetire(payload, actor, requestGeneration, ctx);
+        else if (route === 'delete') execute = (ctx) => handleDelete(payload, actor, requestGeneration, ctx);
+        else if (route === 'archive') execute = (ctx) => handleArchive(payload, actor, requestGeneration, ctx);
+        else if (route === 'internal-object') execute = (ctx) => handleInternalObject(payload, actor, requestGeneration, ctx);
         else throw new CapabilityError(404, 'not_found', '未知能力端点', { path: relative });
         assertRequestGeneration(requestGeneration, route);
         const result = await withIdempotency(route, payload, record.tokenId, execute);
@@ -5330,14 +5980,7 @@ export function createMemoryCapabilityHandler({
           counts: includeCounts ? stats.counts : null,
           detailQuota: detailLimitsForConfig(),
           detailRetentionDays: { ...DETAIL_RETENTION_DAYS, pinned: 0 },
-          idempotency: {
-            running: idempotencyMaintenanceStatus.running,
-            intervalMs: idempotencyMaintenanceStatus.intervalMs,
-            lastAttemptAt: idempotencyMaintenanceStatus.lastAttemptAt,
-            lastSuccessAt: idempotencyMaintenanceStatus.lastSuccessAt,
-            lastError: idempotencyMaintenanceStatus.lastError,
-            lastResult: idempotencyMaintenanceStatus.lastResult,
-          },
+          idempotency: await idempotencyStatusData(),
           domains: includeCounts
             ? stats.domains.map((entry) => ({
               domain: entry.domain,
@@ -5868,6 +6511,10 @@ export function createMemoryCapabilityHandler({
     } catch (error) {
       if (error instanceof CapabilityError) {
         return sendError(error.status, error.code, error.message, error.details, error.retryable);
+      }
+      const mappedStorageError = mapStorageDomainError(error);
+      if (mappedStorageError) {
+        return sendError(mappedStorageError.status, mappedStorageError.code, mappedStorageError.message, mappedStorageError.details, mappedStorageError.retryable);
       }
       // 不把内部错误细节（含路径/内容）回给调用方；不记录 token。
       return sendError(500, 'internal', '能力接口内部错误', undefined, true);

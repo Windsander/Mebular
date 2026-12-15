@@ -4,9 +4,9 @@
 >
 > - **【main】** `origin/main@44ead0ae`（C1 `#396`、C1.1 `#399`、Cleanup `#400`）
 > - **【AB】** 本地分支 `feat/0.4-ab-idempotency-core`（截至基线 origin 无同名远端分支），HEAD `5cf2f280`，
->   从 `44ead0ae` 起步；**未合并**，工作区仍在复审修复中（按任务背景），以下 AB 内容来自当前可见树，最终形态可能变化
-> - **【设计·未实现】** 私有锁定设计追加稿《Capability Idempotency L2 — Phase 0.5 Design Addendum》
->   （2026-12-15，1377 行，双 PASS，sha256 前缀 `28f5d527…`；不在仓库内）
+>   从 `44ead0ae` 起步；**未合并**，仍处于复审修复中，以下 AB 内容来自当前可见树，最终形态可能变化
+> - **【设计·未实现】** 锁定设计追加稿《Capability Idempotency L2 — Phase 0.5 Design Addendum》
+>   （2026-12-15，1377 行，双 PASS，sha256 前缀 `28f5d527…`；未随仓库分发）
 > - **【计划】** C2.1 / C2.2 / C2.3 / D 尚未实现
 
 ## 1. 状态矩阵
@@ -126,7 +126,7 @@ batch 等）。合计约 137 文件、+1.49 万/-1765 行（以分支 diff 为�
 4. **无静默破坏覆盖**：冲突保留双方；预算超限只截断/延迟并显式标记 `reconcile_pending` / `conflict_terminal`，
    不 drop/不覆盖/不 OOM；旧数据不因并发恢复被覆盖（definition/identity fence）。
 5. **沉浸式零人工/CLI**：每个 outbox/冲突状态自动推进或自动进入可见终态冲突；**读路径永远不写数据，planner 永不写数据**。
-6. 不新增 `docs/`；公共 MR 做隐私 preflight；设计稿本身是私有临时文件。
+6. 不新增 `docs/`；公共 MR 做隐私 preflight；设计稿不随仓库分发。
 
 关键实现契约（设计稿已锁定，未实现）：
 
@@ -220,8 +220,8 @@ batch 等）。合计约 137 文件、+1.49 万/-1765 行（以分支 diff 为�
    delete/reintent 存储原语与 SupersessionIndex、L2 迁移/上限、safe-lock 迁移、sync/exchange 适配、测试结果），
    并更新状态标记；C2.1 自动 re-intent 触发仍需等 coordinator 实现。
 2. **设计稿与 AB 实现的差距**：Phase 0.5 追加稿含大量 AB/C2 尚未实现的细化契约（barrier、proof/nonce、reintent
-   union、maintenance worker、FactIndex、planner 等）；不得把设计条款当实现。设计稿在私有临时目录，不随仓库
-   分发；Wiki 只记摘要与哈希前缀，不复制全文/本地路径。
+   union、maintenance worker、FactIndex、planner 等）；不得把设计条款当实现。设计稿未随仓库分发；
+   Wiki 只记摘要与哈希前缀，不复制全文/本地路径。
 3. **W0 基线旧于 main**：`docs/quality/0.4.0-memory-baseline/` 基于 `ea6b3aa`，早于 C1/C1.1/#400；其中关于
    outbox/CLI/边界测试的部分结论需在后续维护时按 main 新 SHA 复核（本 Wiki 已按 main 代码核对主要路径，但
    未运行测试）。
@@ -231,12 +231,13 @@ batch 等）。合计约 137 文件、+1.49 万/-1765 行（以分支 diff 为�
    更新隐私披露。
 5. **main 预留字段 vs 功能**：`memory-runtime-summary.mjs` 对 `reconcile/`、`outbox/reintent*` 的只读计数与
    “自动维护将…” warning 是 #400 预留，不代表实现；若未来 C2.1 落地，需重写此说明并核对摘要行为。
-6. **GitHub Wiki 发布**：当前只交付 `wiki` 分支源内容，站点尚未发布/覆盖；发布前需要 Chief/用户确认并完成隐私预检。
+6. **GitHub Wiki 同步**：`wiki` 分支为内容源，官方 Wiki 站点由 `Mebular.wiki.git` 发布；后续更新需先更新 `wiki`
+   分支、完成事实核验与隐私预检，再由维护者确认并同步到 `Mebular.wiki.git`。
 
 ## 8. 核验来源
 
 - main：`origin/main@44ead0ae` 源码与 `docs/**`（见各页“核验来源”）；`git log --oneline 44ead0ae..feat/0.4-ab-idempotency-core`
 - AB 可见树：`feat/0.4-ab-idempotency-core@5cf2f280`（`src/storage/*`、`packages/memory-runtime/src/sidecar/safe-lock.ts`、
   `packages/mcp/src/memory-capability.mjs` 等；仅用于状态标注，不代表最终合并结果）
-- 私有锁定设计稿：《Capability Idempotency L2 — Phase 0.5 Design Addendum》（2026-12-15，1377 行，双 PASS，
-  sha256 `28f5d52766245e38e31f14c84907a55b2e7e1ca70606a6af0ab422deb76015e5`；不在仓库内）
+- 锁定设计稿（未随仓库分发）：《Capability Idempotency L2 — Phase 0.5 Design Addendum》（2026-12-15，1377 行，
+  双 PASS，sha256 `28f5d52766245e38e31f14c84907a55b2e7e1ca70606a6af0ab422deb76015e5`）

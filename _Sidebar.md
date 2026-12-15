@@ -1,4 +1,4 @@
-# Mebular 架构志
+# Mebular 架构 Wiki
 
 **入口**
 - [Home](Home)

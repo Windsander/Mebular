@@ -147,4 +147,4 @@ interface StorageAdapter {
 `packages/memory-runtime/src/sidecar/{config,local-layer,outbox-rotation,main,start-lock}.ts`、
 `packages/mcp/src/{memory-capability,memory-runtime-token}.mjs`、
 `docs/quality/0.4.0-memory-baseline/invariants.md`（W0）、`docs/design/0.3.2-stability-contract_CN.md`；
-AB 分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`；私有 Phase 0.5 锁定设计追加稿（2026-12-15）。
+AB 分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`；Phase 0.5 锁定设计追加稿（2026-12-15，未随仓库分发）。

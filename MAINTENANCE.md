@@ -1,7 +1,7 @@
-# Mebular Wiki 维护说明（源文件）
+# Mebular Wiki 维护说明
 
-> 本文件是 `wiki` 分支上的维护源文档，与 [Wiki 维护指南](Maintenance-Guide) 配套；发布到 GitHub Wiki 时
-> 可作为 `MAINTENANCE` 页面或仅供维护者查阅。**不修改 main 的 `docs/`，不合并到 main。**
+> 本文件是 `wiki` 分支上的维护源文档，与 [Wiki 维护指南](Maintenance-Guide) 配套，并作为官方 Wiki 的
+> `MAINTENANCE` 页面发布。**不修改 main 的 `docs/`，不合并到 main。**
 
 ## 1. 页面清单与主要来源
 
@@ -16,7 +16,7 @@
 | `Storage-and-Recovery.md` | StorageAdapter/适配器、目录、启动恢复、AB/设计边界 | `src/storage/*`、`src/crypto/StorageCipher.ts`、`src/mebular.ts`、`SyncManager.ts`、sidecar `config/local-layer/main/start-lock/token`、`docs/design/0.3.2-stability-contract_CN.md`、W0、AB 分支可见树 |
 | `Sync-and-P2P.md` | SyncManager、水位/快照、P2P/relay、Exchange、三类队列 | `src/sync/*`、`src/p2p/*`、`src/exchange/*`、`src/mebular.ts`、`docs/architecture/ARCHITECT.md`、`docs/limitations/LIMITATIONS_CN.md`、W0 `call-graph.md` |
 | `Capability-Outbox-Sidecar.md` | capability API、幂等账本、sidecar 状态/本地层、C1/C1.1 outbox、CLI、L1/L2 | `packages/mcp/src/memory-capability.mjs`、`memory-runtime-token.mjs`、`memory-runtime-summary.mjs`、`memory-runtime-diagnostics.mjs`、`bin/mebular.mjs`、sidecar `local-layer/outbox-rotation/outbox-replayer/main/server/settlement/lifecycle-gate/start-lock/config/token`、`docs/guides/MEMORY_RUNTIME_CN.md`、`docs/design/0.3.2-stability-contract_CN.md`、W0 |
-| `AB-C2-Status-and-L2-Boundary.md` | main/AB/设计/C2 状态矩阵、L2 边界、AB 清单、Phase 0.5 摘要、C2/D 计划、禁写清单、待核验项 | `origin/main@44ead0ae`、AB 分支 `feat/0.4-ab-idempotency-core@5cf2f280`、私有 Phase 0.5 设计追加稿（2026-12-15，sha256 `28f5d52766245e38e31f14c84907a55b2e7e1ca70606a6af0ab422deb76015e5`） |
+| `AB-C2-Status-and-L2-Boundary.md` | main/AB/设计/C2 状态矩阵、L2 边界、AB 清单、Phase 0.5 摘要、C2/D 计划、禁写清单、待核验项 | `origin/main@44ead0ae`、AB 分支 `feat/0.4-ab-idempotency-core@5cf2f280`、Phase 0.5 锁定设计追加稿（2026-12-15，未随仓库分发，sha256 `28f5d52766245e38e31f14c84907a55b2e7e1ca70606a6af0ab422deb76015e5`） |
 | `Maintenance-Guide.md` | 面向 Wiki 读者的维护流程/预检/核验清单 | 本文件 |
 | `MAINTENANCE.md` | 本文件：覆盖矩阵、详细流程、核验清单、待核验项 | 全站 |
 
@@ -26,10 +26,10 @@
 |---|---|
 | 更新日期 | 2026-12-15 |
 | main 基线 | `origin/main` `44ead0ae76fe6236b3e15dfb13d48e63becfbfbe`（C1 #396、C1.1 #399、Cleanup #400） |
-| AB 分支 | `feat/0.4-ab-idempotency-core` HEAD `5cf2f280`；未合并；工作区复审修复中（按任务上下文） |
-| Phase 0.5 设计稿 | 私有锁定追加稿 2026-12-15，1377 行，双 PASS，sha256 `28f5d52766245e38e31f14c84907a55b2e7e1ca70606a6af0ab422deb76015e5`；取代旧 v7 冲突项；未实现 |
+| AB 分支 | 本地分支 `feat/0.4-ab-idempotency-core` HEAD `5cf2f280`；未合并；复审修复中 |
+| Phase 0.5 设计稿 | 锁定设计追加稿 2026-12-15，1377 行，双 PASS，sha256 `28f5d52766245e38e31f14c84907a55b2e7e1ca70606a6af0ab422deb76015e5`；取代旧 v7 冲突项；未实现；未随仓库分发 |
 | C2 状态 | C2.1 / C2.2 / C2.3 / D 未实现 |
-| GitHub Wiki 站点 | 未发布/未覆盖；`wiki` 分支为内容源 |
+| GitHub Wiki 站点 | 已通过 `Mebular.wiki.git`（`master` 分支）发布；`wiki` 分支为内容源 |
 
 > 若未来日期/基线变化，以实际 `git rev-parse origin/main`、`git rev-parse feat/0.4-ab-idempotency-core` 与设计稿
 > 元数据为准；不要凭记忆沿用旧 SHA。
@@ -37,7 +37,8 @@
 ### 2.1 最近核验记录（2026-12-15 二次复核）
 
 - 对照 `origin/main@44ead0ae` 源码逐页核验符号/常量/路由/默认值/行为，并对照 `docs/**`（含 W0 与稳定性契约）；
-  AB 部分仅对照本地分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`；设计部分仅对照私有追加稿摘要。
+  AB 部分仅对照本地分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`；设计部分仅对照锁定设计追加稿摘要
+  （未随仓库分发）。
 - 二次复核修正项：Hermes 导入器与 `HermesAdapter` 的两条路径区分；初始快照只由发起方在非 `pull` 条件发送；
   outbox 同 ID 复入队已由 C1.1 `sameEnqueueDefinition` 加固（旧 W0 I-33 缺口不再成立）；AB 分支为本地分支
   （origin 无同名远端）；`internal_object_op` 在 AB 可见树已同时包含 `delete` 与 `reintent` 存储原语（自动触发仍缺）；
@@ -88,9 +89,9 @@
 | 变更/文档 | 代表路径/来源 | 需要同步更新的 Wiki 页面 | 检查要点 |
 |---|---|---|---|
 | AB 分支进展（提交/合并/回退） | `feat/0.4-ab-idempotency-core`；`src/storage/{WritePermit,jsonl-format,IdempotencyL2,IdempotencyIndex,internal-objects,safe-lock,startupRecovery,canonical}.ts`、`sqlite-boot-helper.mjs`；`packages/memory-runtime/src/sidecar/safe-lock.ts`；`memory-capability.mjs` 集成 | AB-C2-Status-and-L2-Boundary、Storage-and-Recovery、Capability-Outbox-Sidecar、Memory-Read-Write-Path、Home | 未合并前保持 `【AB】`；合并后逐项复核并改为 `【main】`，删除分支专属过时说明；注意工作区复审修复可能改变行为/常量/错误码 |
-| Phase 0.5 设计稿更新/定案 | 私有追加稿（不在仓库）；sha256 当前 `28f5d527...` | AB-C2-Status-and-L2-Boundary、Capability-Outbox-Sidecar、Storage-and-Recovery、Memory-Read-Write-Path、Home | 先校验 sha256/行数/双 PASS；只写摘要与状态；不粘贴私有路径/全文；设计变更记录到待核验项 |
+| Phase 0.5 设计稿更新/定案 | 锁定设计追加稿（未随仓库分发）；sha256 当前 `28f5d527...` | AB-C2-Status-and-L2-Boundary、Capability-Outbox-Sidecar、Storage-and-Recovery、Memory-Read-Write-Path、Home | 先校验 sha256/行数/双 PASS；只写摘要与状态；不粘贴本地路径/全文；设计变更记录到待核验项 |
 | C2.1/C2.2/C2.3 实现 | 未来模块（设计路径：`packages/mcp/src/reconcile-worker.mjs`、`fact-index.mjs`、`predicate-cardinality.mjs`、`memory-reconcile-planner` 等；当前**不存在**） | AB-C2-Status-and-L2-Boundary、Capability-Outbox-Sidecar、Memory-Read-Write-Path、Home、GraphStore-and-EventLog（若新增事件/概念） | 落地前保持 `【计划】`/`【设计·未实现】`；落地后更新状态矩阵、禁写清单、专用页面/段落与索引；不把设计路径写成现有符号 |
-| D/Electron 发布门槛 | 私有设计稿 §7.2/§D；无 main 代码 | AB-C2-Status-and-L2-Boundary、Home（状态行） | 区分计划与实现；L1-only 披露语义 |
+| D/Electron 发布门槛 | 锁定设计稿 §7.2/§D；无 main 代码 | AB-C2-Status-and-L2-Boundary、Home（状态行） | 区分计划与实现；L1-only 披露语义 |
 | 仓库架构/设计文档 | `docs/architecture/{ARCHITECT,SURFACES,RUNTIME-COEXISTENCE}.md`、`docs/guides/MEMORY_RUNTIME_CN.md`、`docs/design/0.3.2-stability-contract_CN.md`、`docs/design/0.3.0-*`（历史契约）、`docs/limitations/LIMITATIONS_CN.md`、`docs/quality/0.4.0-memory-baseline/*` | 对应主题页、Home 核验来源 | 文档可能滞后/是历史设计：以 main 源码+锁定设计为准；W0 基线 `ea6b3aa` 早于 main，需复核；记录冲突 |
 
 ## 4. 更新流程（可执行）
@@ -102,15 +103,16 @@
    - 用 §3 矩阵把源码变更映射到页面；同时检查 `Home.md` 状态基线、`_Sidebar.md` 导航、`_Footer.md` 脚注是否需改。
 3. **编辑**
    - 中文为主、技术标识符保留英文；新增事实加仓库相对路径/符号引用；状态标记与正文一致。
-   - 设计稿只摘要，不复制长段；不写本地绝对路径/用户名/凭据值/私有 URL。
+   - 设计稿只摘要，不复制长段；不写本地绝对路径/用户名/凭据值/非公开 URL。
 4. **核验**
    - 执行 §5 清单；未确认的内容写入 §7 待核验项或直接删除，不猜测。
 5. **隐私预检**
    - 对新增/修改文件做扫描（见 §6）；人工复核是否含个人/环境信息。
 6. **提交与推送**
-   - `git add` 仅 Wiki/维护文件；commit message 说明基线/主题；`git push origin wiki`（不 force、不推 wiki.git 站点、不 PR 到 main）。
+   - `git add` 仅 Wiki/维护文件；commit message 说明基线/主题；`git push origin wiki`（不 force、不 PR 到 main）。
+   - 需要发布官方 Wiki 时，按 §8 把页面同步到 `Mebular.wiki.git`（`master` 分支，普通 push，不 force）。
 7. **汇报与发布门槛**
-   - 向 Chief 汇报分支/commit/页面清单/核验来源/剩余风险；GitHub Wiki 发布前必须获 Chief/用户确认。
+   - 向项目维护者汇报分支/commit/页面清单/核验来源/剩余风险；发布官方 Wiki 前必须获项目维护者确认。
 
 ## 5. 事实核验清单（每次更新逐项确认）
 
@@ -127,7 +129,7 @@
 - [ ] P2P 发现默认、relay 角色条件/白名单/预约上限/不落图、认证握手/证书链、地址簿与 NAT 优先级准确。
 - [ ] Exchange/CMF 是交换投影不是权威、幂等导入键/旧格式双读、未知字段/类型降级准确。
 - [ ] 文档与源码差异（如 ledger 缓存字段措辞）已记录, 不是静默折中。
-- [ ] 隐私预检通过；未修改运行时代码/main/AB/其他分支/`docs/`；未发布 GitHub Wiki 站点。
+- [ ] 隐私预检通过；未修改运行时代码/main/AB/其他分支/`docs/`；若需更新官方 Wiki 已按 §8 同步并验证渲染。
 - [ ] 链接：`Home.md` 与 `_Sidebar.md` 指向的页面名与文件名一致（不含 `.md` 扩展的 Wiki 链接）。
 
 ## 6. 隐私预检（人工检查清单）
@@ -136,10 +138,10 @@
 
 - 无本机绝对路径：用户主目录/系统临时目录/Windows 盘符/应用安装目录等具体前缀；占位符统一使用
   `<home>`、`<dataDir>`、`<storagePath>` 等；
-- 无本机用户名、个人姓名/邮箱/主机名、私有地址（内部 IP/私有域名/私有仓库 URL）；
+- 无本机用户名、个人姓名/邮箱/主机名、非公开地址（内部 IP/内部域名/非公开仓库 URL）；
 - 无真实凭据值：token、密钥、密码、证书私钥、会话 cookie、带凭据的 URL 等；技术概念
   “host token / capability token / 凭据文件”可保留，但不得出现真实值或示例值；
-- 无私有设计稿本地路径、无环境日志/诊断原文、无外部工具输出粘贴；
+- 无未公开设计稿本地路径、无环境日志/诊断原文、无外部工具输出粘贴；
 - 设计稿引用只用公开元信息（标题、日期、行数、双 PASS、sha256）；
 - 使用 `git diff --cached --name-only` 核对只新增/修改 Wiki 与维护文件，未触碰运行时代码/main/AB/其他分支。
 
@@ -148,20 +150,21 @@
 | # | 项目 | 当前处理 | 后续触发条件 |
 |---|---|---|---|
 | 1 | AB 分支 HEAD `5cf2f280` 工作区仍在复审修复，提交/行为可能变动；截至基线 origin 无同名远端分支 | Wiki 标记 `【AB】在审/待合并`；只记录可见树模块/状态 | AB 合并或产生新 HEAD 后逐页复核并更新矩阵/状态 |
-| 2 | Phase 0.5 设计稿私有且含 AB/C2 未实现契约（barrier、proof/nonce、reintent 事务/自动触发、worker、FactIndex、planner 等） | 只摘要边界/要点，标注 `【设计·未实现】`；不复制全文/路径 | AB/C2 各阶段落地时逐项对照实现与设计，记录差距 |
+| 2 | Phase 0.5 锁定设计稿未随仓库分发且含 AB/C2 未实现契约（barrier、proof/nonce、reintent 事务/自动触发、worker、FactIndex、planner 等） | 只摘要边界/要点，标注 `【设计·未实现】`；不复制全文/路径 | AB/C2 各阶段落地时逐项对照实现与设计，记录差距 |
 | 3 | W0 基线 `ea6b3aa` 早于 main `44ead0ae`（C1/C1.1/#400）；部分 W0 缺口已变化（如 outbox 同 ID 异体已被 C1.1 definition fence 修复） | 本 Wiki 主要路径按 main 源码重新核对；W0 的缺口/边界仅作交叉证据，涉及 C1/C1.1/#400 的结论按 main 修正（outbox 同 ID 定义围栏已更新） | 每次 main 大改后重跑/复核 W0 相关不变量，必要时标注“旧基线” |
 | 4 | `docs/guides/MEMORY_RUNTIME_CN.md` 称幂等账本“最小响应字段”；`docs/design/0.3.2-stability-contract_CN.md` 披露可能保留完整响应/对象视图 | 按 main 代码（脱敏缓存响应的 `data`，24h/5000，本地不同步）并同时引用稳定性披露 | AB L2 迁移后更新披露：L2 仅收据元数据；旧 JSON 只一次性迁移 |
 | 5 | main `memory-runtime-summary.mjs` 已读 `reconcile/`、`outbox/reintent*` 并给出未来式自动维护 warning，但 C2.1 未实现 | Wiki 明确“预留只读投影不等于实现”；禁止据摘要宣称自动维护 | C2.1 落地后重写摘要/C2 状态与页面 |
 | 6 | 事件→投影崩溃窗口（先 append 后 put）在 main 无启动修复；AB 有 startup recovery 初版、设计有两阶段 scan/apply | Wiki 在读写路径/存储恢复页记为 main 限制、AB/设计为未实现边界 | AB 合并后复核恢复实际语义与测试证据 |
 | 7 | `docs/architecture/ARCHITECT.md` 属稳定架构文档但可能随 release 更新（如交付面包发布细节） | 采用其分层/约束，不记录发布数字；发布状态以 README/CHANGELOG 为准 | ARCHITECT.md 改动时同步 Overview/Home 来源 |
-| 8 | GitHub Wiki 站点 `Mebular.wiki.git` 未初始化/未发布 | 只交付 `wiki` 分支并 push `origin wiki`；不推 wiki.git | Chief/用户确认后按发布清单发布，并再做一次隐私预检 |
+| 8 | GitHub Wiki 已初始化并发布到 `Mebular.wiki.git`（`master` 分支） | `wiki` 分支为内容源；官方 Wiki 页面由同步流程更新 | 每次更新 `wiki` 分支后按 §8 同步官方 Wiki，并做隐私预检/链接检查 |
 | 9 | 本 Wiki 维护未运行产品测试 | 不声称测试通过；只引用源码/文档存在性 | 若任务要求实测，应在 main/AB 对应分支独立执行并记录证据，不混入 Wiki 分支代码 |
 
-## 8. 发布到 GitHub Wiki 的后续清单（暂不执行）
+## 8. 同步到 GitHub Wiki（官方站点更新流程）
 
-1. Chief/用户确认发布范围与版本；
+1. 项目维护者确认发布范围与版本（首次发布已完成；后续更新保持确认流程）；
 2. 在 `wiki` 分支完成最终事实核验 + 隐私预检，确认 `Home.md`/`_Sidebar.md`/`_Footer.md` 基线一致；
-3. 若 `Mebular.wiki.git` 可用：克隆/初始化临时目录，将 Wiki 页面文件（`*.md`，保留 `_Sidebar.md`/`_Footer.md` 约定）
-   同步进去；`MAINTENANCE.md` 可选发布或仅留分支；
+3. 克隆/更新 `Mebular.wiki.git`（默认分支 `master`，独立于 main 仓库）；将 `wiki` 分支根目录下的
+   `*.md` 页面（含 `_Sidebar.md`/`_Footer.md`）同步到 wiki 仓库根目录，保留其历史；
 4. 检查站内链接（Wiki 链接不带 `.md` 扩展）、Mermaid/代码块渲染与移动端宽度；
-5. 发布 commit 说明来源分支与基线；发布后回报 Chief 并记录到本文件 §2。
+5. 以说明来源分支与基线的 commit 提交并普通 `push`（不 force）；发布后把 commit/基线记录到本文件 §2，
+   并验证 `https://github.com/Windsander/Mebular/wiki` 页面可访问。

@@ -251,4 +251,4 @@ main 保留内部协议与内部方法，但**清理了公开 outbox CLI 面**�
 `docs/guides/MEMORY_RUNTIME_CN.md`、`docs/design/0.3.2-stability-contract_CN.md`、
 `docs/design/0.3.0-memory-runtime-contract-v2.md`、`docs/design/0.3.0-mcp-capability-api.md`、
 `docs/quality/0.4.0-memory-baseline/invariants.md`（W0）、AB 分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`、
-私有 Phase 0.5 锁定设计追加稿（2026-12-15）。
+锁定设计追加稿（2026-12-15，未随仓库分发）。

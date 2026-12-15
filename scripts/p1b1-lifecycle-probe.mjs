@@ -19,6 +19,7 @@ import { performance } from 'node:perf_hooks';
 import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../packages/mcp/src/memory-runtime-token.mjs';
+import { withWritePermit } from './lib/write-permit.mjs';
 
 const SEED_NODES = Number(process.env.PROBE_SEED_NODES ?? 10_000);
 const BATCH_ITEMS = Number(process.env.PROBE_BATCH_ITEMS ?? 100);
@@ -87,16 +88,18 @@ try {
 
   console.log(`[probe] seeding ${SEED_NODES} facts in ${DOMAIN} ...`);
   const seedStarted = performance.now();
-  for (let index = 0; index < SEED_NODES; index += 1) {
-    await app.graph.createNode('fact', {
-      subject: 'seed',
-      predicate: 'value',
-      object: `seed-${index}`,
-    }, undefined, {
-      namespace: DOMAIN,
-      metadata: { kind: 'fact', contentHash: `sha256:seed-${index}` },
-    });
-  }
+  await withWritePermit(app, async (permit) => {
+    for (let index = 0; index < SEED_NODES; index += 1) {
+      await app.graph.createNode('fact', {
+        subject: 'seed',
+        predicate: 'value',
+        object: `seed-${index}`,
+      }, undefined, {
+        namespace: DOMAIN,
+        metadata: { kind: 'fact', contentHash: `sha256:seed-${index}` },
+      }, permit);
+    }
+  });
   console.log(`[probe] seed done in ${(performance.now() - seedStarted).toFixed(0)}ms`);
 
   const originalListNodes = app.storage.listNodes.bind(app.storage);

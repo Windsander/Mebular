@@ -21,6 +21,7 @@ import net from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withWritePermit } from './lib/write-permit.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
@@ -288,7 +289,7 @@ async function runLocal() {
     let a = await makeApp({ dir, deviceId: 'device-A', masterKeys, relayServers: mode === 'relay' ? [relayAddress] : null });
     let b = await makeApp({ dir, deviceId: 'device-B', masterKeys, relayServers: mode === 'relay' ? [relayAddress] : null });
     const addressA = mode === 'relay' ? await waitForRelayReservation(a) : pickDirectAddress(a);
-    const node = await a.graph.createNode('fact', { text: 'base-memory' });
+    const node = await withWritePermit(a, (permit) => a.graph.createNode('fact', { text: 'base-memory' }, [], undefined, permit));
     const sync1 = await connectUntil(b, a, addressA, async () => memoryText(await b.graph.getNode(node.id)) === 'base-memory');
     if (!sync1) throw new Error('增量同步未收敛');
     evidence.phases.push({ phase: 'incremental-sync', bHasBase: true, ...sync1.dialer });
@@ -298,8 +299,8 @@ async function runLocal() {
     a = await makeApp({ dir, deviceId: 'device-A', masterKeys, relayServers: mode === 'relay' ? [relayAddress] : null });
     b = await makeApp({ dir, deviceId: 'device-B', masterKeys, relayServers: mode === 'relay' ? [relayAddress] : null });
     const addressA2 = mode === 'relay' ? await waitForRelayReservation(a) : pickDirectAddress(a);
-    await a.graph.updateNode(node.id, { content: { text: 'from-A' } });
-    await b.graph.updateNode(node.id, { content: { text: 'from-B' } });
+    await withWritePermit(a, (permit) => a.graph.updateNode(node.id, { content: { text: 'from-A' } }, permit));
+    await withWritePermit(b, (permit) => b.graph.updateNode(node.id, { content: { text: 'from-B' } }, permit));
     const sync2 = await connectUntil(
       b, a, addressA2,
       async () => {
@@ -474,7 +475,7 @@ async function runPeer() {
   try {
     // 阶段 1
     app = await startWithRetry(start);
-    const base = await app.graph.createNode('fact', { text: `base-${runId}` });
+    const base = await withWritePermit(app, (permit) => app.graph.createNode('fact', { text: `base-${runId}` }, [], undefined, permit));
     baseId = base.id;
     const stableAddress = pickRelayAddress(app) ?? pickDirectAddress(app);
     log(`PEER_READY ${JSON.stringify({ role, runId, deviceId: app.node.peerId.id, authorized: Object.keys(authorize), multiaddrs: app.node.getLocalMultiaddrs(), stableAddress, bind, at: new Date().toISOString() })}`);
@@ -485,7 +486,7 @@ async function runPeer() {
 
     // 阶段 2
     app = await startWithRetry(start);
-    await app.graph.updateNode(baseId, { content: { text: `${role.toUpperCase()}-offline` } });
+    await withWritePermit(app, (permit) => app.graph.updateNode(baseId, { content: { text: `${role.toUpperCase()}-offline` } }, permit));
     log('PEER_PHASE 2');
     await waitForSync(app, timeout);
     const data = await collectData(app);
@@ -511,7 +512,7 @@ async function runPeer() {
       dataHashByNamespace: dataStateHashByNamespace(data.nodes, data.edges),
       publishedAt: new Date().toISOString(),
     };
-    await app.graph.createNode('meta', { metaType: 'other', name: `wan-evidence-${runId}`, value: JSON.stringify(evidence) });
+    await withWritePermit(app, (permit) => app.graph.createNode('meta', { metaType: 'other', name: `wan-evidence-${runId}`, value: JSON.stringify(evidence) }, [], undefined, permit));
     log('PEER_PHASE 3');
     await waitForSync(app, timeout);
     if (typeof args['evidence-out'] === 'string') await writeJson(args['evidence-out'], { ...evidence, syncSessions: 3 });
@@ -590,7 +591,7 @@ async function runCross() {
     log(`[phase1] 增量同步完成（base=${base.id}）`);
 
     // 阶段 2：离线并发写 → 重连收敛
-    await app.graph.updateNode(base.id, { content: { text: 'B-offline' } });
+    await withWritePermit(app, (permit) => app.graph.updateNode(base.id, { content: { text: 'B-offline' } }, permit));
     const r2 = await tryPhase(
       app, remote, peer,
       async () => {
@@ -758,7 +759,7 @@ async function relayCipherSelfCheck(keySource, dir) {
   try {
     const circuitA = await waitForRelayReservation(a);
     if (!circuitA) throw new Error('A 未取得 circuit 预约');
-    await a.graph.createNode('fact', { text: marker });
+    await withWritePermit(a, (permit) => a.graph.createNode('fact', { text: marker }, [], undefined, permit));
     const sA = waitForSync(a);
     const sB = waitForSync(b);
     await b.node.connectToPeer(a.node.peerId, circuitA);

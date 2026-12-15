@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import dns from 'node:dns';
 import { Mebular } from '../dist/index.js';
+import { withWritePermit } from './lib/write-permit.mjs';
 
 const role = process.argv[2] === 'B' ? 'B' : 'A';
 const state = process.env.WAN_NAT_STATE ?? '/app/.wan-nat';
@@ -75,17 +76,17 @@ for (;;) {
     lastEpoch = phase.epoch;
     if (phase.phase === 'sync') {
       if (role === 'A') {
-        if (!createdA) { await mebular.graph.createNode('fact', { text: 'from-A' }, [], { namespace: 'default' }); createdA = true; }
+        if (!createdA) { await withWritePermit(mebular, (permit) => mebular.graph.createNode('fact', { text: 'from-A' }, [], { namespace: 'default' }, permit)); createdA = true; }
         const saw = await waitFor(() => hasText('reply-from-B'), 40000);
         writeState({ phase: 'sync', sawReply: !!saw });
       } else {
         const sawA = await waitFor(() => hasText('from-A'), 40000);
-        if (sawA) await mebular.graph.createNode('fact', { text: 'reply-from-B' }, [], { namespace: 'default' });
+        if (sawA) await withWritePermit(mebular, (permit) => mebular.graph.createNode('fact', { text: 'reply-from-B' }, [], { namespace: 'default' }, permit));
         writeState({ phase: 'sync', sawA: !!sawA });
       }
     } else if (phase.phase === 'subneg') {
       if (role === 'A') {
-        if (!createdSecret) { await mebular.graph.createNode('fact', { text: 'secret' }, [], { namespace: 'secret' }); createdSecret = true; }
+        if (!createdSecret) { await withWritePermit(mebular, (permit) => mebular.graph.createNode('fact', { text: 'secret' }, [], { namespace: 'secret' }, permit)); createdSecret = true; }
         writeState({ phase: 'subneg', secretCreated: true });
       } else {
         await sleep(3000);

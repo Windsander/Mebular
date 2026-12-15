@@ -15,6 +15,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Mebular, IdentityManager, Libp2pProvider } from '../dist/index.js';
+import { withWritePermit } from './lib/write-permit.mjs';
 
 const results = [];
 const skipped = [];
@@ -114,7 +115,7 @@ try {
     const b = await makeApp('device-B', 'device-A', [relayAddr]);
     const aCircuit = await waitFor(() => pickRelayAddress(a), 15000);
     check('A 已获得 relay 预留地址（/p2p-circuit）', typeof aCircuit === 'string' && aCircuit.includes('/p2p-circuit'), { aCircuit });
-    const node1 = await a.graph.createNode('fact', { text: 'l2-base' }, [], { namespace: 'default' });
+    const node1 = await withWritePermit(a, (permit) => a.graph.createNode('fact', { text: 'l2-base' }, [], { namespace: 'default' }, permit));
     const sync1 = typeof aCircuit === 'string' && (await connectUntil(b, a, aCircuit, async () => memoryText(await b.graph.getNode(node1.id)) === 'l2-base'));
     check('① relay-only 连通且增量同步收敛', !!sync1 && aCircuit.includes('/p2p-circuit'), { dialed: aCircuit?.includes('/p2p-circuit') });
     const idsOf = async (app) => (await app.graph.listNodes()).filter((n) => n.namespace === 'default').map((n) => n.id).sort();
@@ -123,7 +124,7 @@ try {
     check('① 双方 default 分区状态一致', JSON.stringify(idsA) === JSON.stringify(idsB) && idsA.length >= 1, { a: idsA.length, b: idsB.length });
 
     // ② 订阅负例：secret 分区未订阅给 B
-    const secret = await a.graph.createNode('fact', { text: 'secret' }, [], { namespace: 'secret' });
+    const secret = await withWritePermit(a, (permit) => a.graph.createNode('fact', { text: 'secret' }, [], { namespace: 'secret' }, permit));
     await connectUntil(b, a, await waitFor(() => pickRelayAddress(a), 15000), async () => (await b.graph.getNode(node1.id)) !== null);
     check('② 订阅负例：未订阅分区不可见', (await b.graph.getNode(secret.id)) === null, {});
 
@@ -137,7 +138,7 @@ try {
     await b.shutdown();
     const a3 = await makeApp('device-A', 'device-B', [relayAddr2]);
     const b3 = await makeApp('device-B', 'device-A', [relayAddr2]);
-    const node3 = await a3.graph.createNode('fact', { text: 'after-relay-restart' }, [], { namespace: 'default' });
+    const node3 = await withWritePermit(a3, (permit) => a3.graph.createNode('fact', { text: 'after-relay-restart' }, [], { namespace: 'default' }, permit));
     const addr3 = await waitFor(() => pickRelayAddress(a3), 15000);
     const sync3 = typeof addr3 === 'string' && (await connectUntil(b3, a3, addr3, async () => memoryText(await b3.graph.getNode(node3.id)) === 'after-relay-restart'));
     check('③ relay 重启后经 relay 恢复同步', !!sync3, {});
@@ -145,7 +146,7 @@ try {
     // ④ “IP 变更”：A 换监听端口（新直连地址），B 经新 circuit 地址恢复
     await a3.shutdown();
     const a4 = await makeApp('device-A', 'device-B', [relayAddr2]);
-    const node4 = await a4.graph.createNode('fact', { text: 'after-ip-change' }, [], { namespace: 'default' });
+    const node4 = await withWritePermit(a4, (permit) => a4.graph.createNode('fact', { text: 'after-ip-change' }, [], { namespace: 'default' }, permit));
     const addr4 = await waitFor(() => pickRelayAddress(a4), 15000);
     const sync4 = typeof addr4 === 'string' && (await connectUntil(b3, a4, addr4, async () => memoryText(await b3.graph.getNode(node4.id)) === 'after-ip-change'));
     check('④ IP 变更后经 relay 恢复同步', !!sync4, { circuit: addr4?.includes('/p2p-circuit') });
@@ -153,7 +154,7 @@ try {
     // ⑤ L4：relay 不可达 → 降级手动 multiaddr 直连仍可用
     const c = await makeApp('device-C', 'device-D', ['/ip4/127.0.0.1/tcp/1/p2p/12D3KooWDummyRelay']);
     const d = await makeApp('device-D', 'device-C', null);
-    const node5 = await c.graph.createNode('fact', { text: 'degraded-direct' }, [], { namespace: 'default' });
+    const node5 = await withWritePermit(c, (permit) => c.graph.createNode('fact', { text: 'degraded-direct' }, [], { namespace: 'default' }, permit));
     const direct = pickDirectAddress(d);
     const sync5 = typeof direct === 'string' && (await connectUntil(c, d, direct, async () => memoryText(await c.graph.getNode(node5.id)) === 'degraded-direct'));
     check('⑤ relay 不可达 → 降级手动 multiaddr 直连可用', !!sync5, { mode: 'direct-degraded' });

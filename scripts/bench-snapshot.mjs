@@ -55,11 +55,12 @@ console.log('====================================');
 
 const seed = async (app) => {
   const start = Date.now();
-  await withWritePermit(app, async (permit) => {
+  await withWritePermit(app, async (permit, session) => {
     for (let i = 0; i < N; i++) {
       await app.graph.createNode('fact', { text: `memory-${i}` }, [], undefined, permit);
+      if ((i + 1) % 25 === 0) session.renewProgress();
     }
-  });
+  }, { mode: 'progress' });
   return Date.now() - start;
 };
 

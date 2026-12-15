@@ -88,7 +88,7 @@ try {
 
   console.log(`[probe] seeding ${SEED_NODES} facts in ${DOMAIN} ...`);
   const seedStarted = performance.now();
-  await withWritePermit(app, async (permit) => {
+  await withWritePermit(app, async (permit, session) => {
     for (let index = 0; index < SEED_NODES; index += 1) {
       await app.graph.createNode('fact', {
         subject: 'seed',
@@ -98,8 +98,9 @@ try {
         namespace: DOMAIN,
         metadata: { kind: 'fact', contentHash: `sha256:seed-${index}` },
       }, permit);
+      if ((index + 1) % 25 === 0) session.renewProgress();
     }
-  });
+  }, { mode: 'progress' });
   console.log(`[probe] seed done in ${(performance.now() - seedStarted).toFixed(0)}ms`);
 
   const originalListNodes = app.storage.listNodes.bind(app.storage);

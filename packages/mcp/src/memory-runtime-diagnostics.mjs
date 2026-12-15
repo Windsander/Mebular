@@ -1,10 +1,11 @@
 // Memory Runtime 运维诊断（MCP CLI / supervisor 侧）。
 //
-// 只读取 sidecar 自己写入的脱敏 JSONL 与 outbox 元数据；不读取 host/capability token，
-// 不返回正文、prompt、真实 home 或绝对路径。CLI `memory-runtime logs|doctor|outbox`
-// 与 supervisor 的崩溃/重启记录共用这里的格式与轮转规则。
+// 只读诊断（内部/测试用）：读取 sidecar 自己写入的脱敏 JSONL 与 outbox 元数据；
+// 不读取 host/capability token，不返回正文、prompt、真实 home 或绝对路径。
+// CLI `memory-runtime logs|doctor` 通过只读 summary wrapper 使用这里的格式与轮转规则；
+// 本模块只保留只读 inspect/diagnostics 导出，不提供任何公开 mutation 入口。
 
-import { chmod, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve, basename, sep } from 'node:path';
@@ -14,14 +15,11 @@ const DEFAULT_MAX_FILES = 3;
 const MAX_LINE_BYTES = 8 * 1024;
 const MAX_STRING = 512;
 const MAX_DEPTH = 4;
-const OUTBOX_ITEM_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const OUTBOX_REPLACED_DIR = 'replaced';
 const OUTBOX_PENDING_DIR = 'pending-replacements';
 const OUTBOX_REVIVE_DIR = 'revive-intents';
 const OUTBOX_READERS_DIR = 'readers';
 const OUTBOX_ROTATION_ARM_FILE = 'rotation.armed';
-const OUTBOX_ROTATION_LOCK_FILE = 'rotation.lock';
-const OUTBOX_ROTATION_ARM_TTL_MS = 10 * 60 * 1000;
 const SENSITIVE_KEY_RE = /^(?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|credential|private[-_]?key|keyref|cookie)$/i;
 const BODY_KEY_RE = /^(?:body|content|contents|text|prompt|prompts|response|responses|messages|message|chunks?|items?|payload|raw|detailtext)$/i;
 const PATH_RE = /(?:\b[A-Za-z]:[\\/](?:[^\\/\s"'<>|]+[\\/])*[^\\/\s"'<>|]*|\\\\[^\\/\s"'<>|]+\\[^\s"'<>|]*|\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]*|\/(?:opt|root)(?=$|[\s"',;:]))/g;
@@ -253,13 +251,6 @@ async function readJson(path, fallback = null) {
   } catch {
     return fallback;
   }
-}
-
-async function writeJsonAtomic(path, value) {
-  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
-  await rename(temporary, path);
-  await chmod(path, 0o600).catch(() => undefined);
 }
 
 function operationOf(item) {
@@ -564,7 +555,7 @@ function aggregate(items, dead, now, replaced = [], pending = []) {
   };
 }
 
-async function projectOutboxLineagesForCli(items) {
+async function projectOutboxLineagesReadonly(items) {
   try {
     const moduleUrl = new URL('../../memory-runtime/dist/sidecar/local-layer.js', import.meta.url);
     const module = await import(moduleUrl.href);
@@ -613,12 +604,12 @@ async function readRevivalIntentCount(dataDir) {
 }
 
 export async function inspectMemoryRuntimeOutbox(dataDir, { now = Date.now(), includeItems = false } = {}) {
-  // doctor/list 只读投影，不写盘；持久化 normalize 仅通过 mutation+lineage lock 的迁移入口。
+  // doctor 只读投影，不写盘；持久化 normalize 仅通过受锁的迁移入口。
   const rawActive = await readOutboxDir(join(dataDir, 'outbox'));
   const rawDead = await readOutboxDir(join(dataDir, 'outbox', 'dead'));
   const rawReplaced = await readOutboxDir(join(dataDir, 'outbox', OUTBOX_REPLACED_DIR));
   const rawPending = await readOutboxDir(join(dataDir, 'outbox', OUTBOX_PENDING_DIR));
-  const projection = await projectOutboxLineagesForCli([
+  const projection = await projectOutboxLineagesReadonly([
     ...rawActive, ...rawDead, ...rawReplaced, ...rawPending,
   ]);
   const active = applyLineageProjection(rawActive, projection);
@@ -708,164 +699,6 @@ function processIdentityLive(pid, recordedStartTime, pidAlive = pidAliveDefault)
   return Math.abs(actual - recordedStartTime) <= PROCESS_START_TOLERANCE_MS;
 }
 
-async function assertOutboxMutable(dataDir, id, {
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  const lock = await readJson(join(dataDir, 'start.lock'));
-  if (isObject(lock) && Number.isInteger(lock.pid) && pidAlive(lock.pid)) {
-    throw diagnosticError('sidecar_running', 'sidecar 正在运行：拒绝修改 outbox');
-  }
-  const rotationLock = await readJson(join(dataDir, 'outbox', OUTBOX_ROTATION_LOCK_FILE));
-  if (isObject(rotationLock)
-    && Number.isInteger(rotationLock.pid)
-    && processIdentityLive(rotationLock.pid, rotationLock.processStartTime, pidAlive)) {
-    throw diagnosticError('rotation_lock_held', 'outbox rotation 正在执行：拒绝修改 outbox');
-  }
-  const active = await readJson(join(dataDir, 'outbox', `${id}.json`));
-  if (isObject(active)
-    && typeof active.replayLeaseUntil === 'number'
-    && active.replayLeaseUntil > now) {
-    throw diagnosticError('outbox_in_flight', 'outbox 项正在重放：拒绝重建或清理');
-  }
-}
-
-export async function rebuildMemoryRuntimeOutboxItem(dataDir, id, {
-  expectedRevision,
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
-    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
-  }
-  if (expectedRevision !== undefined) {
-    if (typeof expectedRevision !== 'number'
-      || !Number.isSafeInteger(expectedRevision)
-      || expectedRevision < 0) {
-      throw diagnosticError('usage', '--expected-revision 必须是非负安全整数');
-    }
-  }
-  await assertOutboxMutable(dataDir, id, { now, pidAlive });
-  const outbox = await loadCliOutbox(dataDir, now);
-  const item = await outbox.rebuildForCli(id, {
-    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
-    now,
-  });
-  return outboxMetadata(item);
-}
-
-export async function purgeMemoryRuntimeOutboxItem(dataDir, id, {
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
-    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
-  }
-  await assertOutboxMutable(dataDir, id, { now, pidAlive });
-  const outbox = await loadCliOutbox(dataDir, now);
-  return outbox.purgeForCli(id, { now });
-}
-
-export async function requeueMemoryRuntimeOutboxItem(dataDir, id, {
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
-    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
-  }
-  await assertOutboxMutable(dataDir, id, { now, pidAlive });
-  const outbox = await loadCliOutbox(dataDir, now);
-  const item = await outbox.requeueForCli(id, { now });
-  return outboxMetadata(item);
-}
-
-export async function resetLineageMemoryRuntimeOutboxItem(dataDir, id, {
-  yes = false,
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
-    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
-  }
-  if (yes !== true) {
-    throw diagnosticError('usage', 'reset-lineage 需要显式 --yes');
-  }
-  await assertOutboxMutable(dataDir, id, { now, pidAlive });
-  const outbox = await loadCliOutbox(dataDir, now);
-  const item = await outbox.resetLineageForCli(id, { now });
-  return outboxMetadata(item);
-}
-
-export async function resolveAmbiguousMemoryRuntimeOutboxItem(dataDir, id, {
-  notCommitted = false,
-  yes = false,
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
-    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
-  }
-  if (notCommitted !== true || yes !== true) {
-    throw diagnosticError('usage', 'resolve 需要显式 --not-committed --yes（确认权威回读未提交）');
-  }
-  await assertOutboxMutable(dataDir, id, { now, pidAlive });
-  const outbox = await loadCliOutbox(dataDir, now);
-  const result = await outbox.resolveAmbiguousForCli(id, { now });
-  return {
-    ...outboxMetadata(result.item),
-    resolvedLineageMembers: result.resolvedLineageMembers,
-  };
-}
-
-async function loadCliOutbox(dataDir, now) {
-  const BoundedOutbox = await loadBoundedOutboxForCli();
-  return new BoundedOutbox({
-    root: join(dataDir, 'outbox'),
-    deadRoot: join(dataDir, 'outbox', 'dead'),
-    now: () => now,
-  });
-}
-
-async function loadBoundedOutboxForCli() {
-  try {
-    const moduleUrl = new URL('../../memory-runtime/dist/sidecar/local-layer.js', import.meta.url);
-    const module = await import(moduleUrl.href);
-    if (typeof module.BoundedOutbox !== 'function') throw new Error('BoundedOutbox 未导出');
-    return module.BoundedOutbox;
-  } catch (error) {
-    throw diagnosticError(
-      'outbox_rotate_unavailable',
-      `body-change rotation 需要已构建的 memory-runtime dist（${error?.message ?? 'import failed'}）；本 PR 明确拒绝而不是原地改 body`,
-    );
-  }
-}
-
-/**
- * 生产 body-change 入口：统一走 BoundedOutbox mutation+lineage lock 与
- * recovery/normalize fail-closed（parent -> replaced/、新 outbox ID、新 requestId、generation+1）。
- */
-export async function rotateMemoryRuntimeOutboxItem(dataDir, id, {
-  expectedRevision,
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  if (typeof id !== 'string' || !OUTBOX_ITEM_RE.test(id)) {
-    throw diagnosticError('invalid_outbox_item', 'outbox id 格式非法');
-  }
-  if (typeof expectedRevision !== 'number'
-    || !Number.isSafeInteger(expectedRevision)
-    || expectedRevision < 0) {
-    throw diagnosticError('usage', '--expected-revision 必须是非负安全整数');
-  }
-  await assertOutboxMutable(dataDir, id, { now, pidAlive });
-  const outbox = await loadCliOutbox(dataDir, now);
-  const result = await outbox.rotateBodyChangeForCli(id, { expectedRevision, now });
-  return {
-    item: outboxMetadata(result.child),
-    parent: outboxMetadata(result.parent, { replaced: true }),
-  };
-}
-
 async function readOutboxReaders(dataDir, { now = Date.now(), pidAlive = pidAliveDefault } = {}) {
   const root = join(dataDir, 'outbox', OUTBOX_READERS_DIR);
   let entries;
@@ -883,12 +716,10 @@ async function readOutboxReaders(dataDir, { now = Date.now(), pidAlive = pidAliv
       || typeof reader.instanceId !== 'string'
       || typeof reader.pid !== 'number'
       || typeof reader.processStartTime !== 'number') {
-      await rm(path, { force: true }).catch(() => undefined);
       continue;
     }
-    // 过期 lease 不能把仍存活的 PID 当作停止；只有 PID 死/复用才清理。
+    // 过期 lease 不能把仍存活的 PID 当作停止；只读诊断不删除任何文件。
     if (!processIdentityLive(reader.pid, reader.processStartTime, pidAlive)) {
-      await rm(path, { force: true }).catch(() => undefined);
       continue;
     }
     readers.push({
@@ -913,6 +744,7 @@ function lockHolder(path, { pidAlive }) {
   });
 }
 
+/** 只读 rotation 状态诊断（内部/测试用）；不创建/修改/删除任何文件。 */
 export async function inspectMemoryRuntimeOutboxRotation(dataDir, {
   home,
   now = Date.now(),
@@ -949,52 +781,6 @@ export async function inspectMemoryRuntimeOutboxRotation(dataDir, {
     daemonLock,
     canArm: activeArm === null && readers.length === 0 && startLock === null && daemonLock === null,
   };
-}
-
-/**
- * `outbox rotation arm --readers-stopped`：quiet window 内无 reader 心跳、无 sidecar/daemon
- * 启动锁，并由操作员显式确认旧 reader 已停止。TTL 固定 10 分钟。
- */
-export async function armMemoryRuntimeOutboxRotation(dataDir, {
-  home,
-  readersStopped = false,
-  now = Date.now(),
-  pidAlive = pidAliveDefault,
-} = {}) {
-  if (readersStopped !== true) {
-    throw diagnosticError('usage', 'rotation arm 需要显式 --readers-stopped：确认所有旧 reader 已停止');
-  }
-  const readers = await readOutboxReaders(dataDir, { now, pidAlive });
-  if (readers.length > 0) {
-    throw diagnosticError('rotation_readers_running', '仍有活跃 reader 心跳：先停止所有 sidecar/旧 reader');
-  }
-  const startLock = await lockHolder(join(dataDir, 'start.lock'), { now, pidAlive });
-  if (startLock) {
-    throw diagnosticError('rotation_readers_running', 'memory-runtime sidecar 仍在运行：拒绝 arm');
-  }
-  const daemonLockPaths = [join(dataDir, 'daemon.lock')];
-  if (typeof home === 'string' && home.length > 0) {
-    daemonLockPaths.push(join(home, 'runtime', 'runtime-start.lock'));
-  }
-  for (const path of daemonLockPaths) {
-    if (await lockHolder(path, { now, pidAlive })) {
-      throw diagnosticError('rotation_readers_running', 'MCP daemon 启动锁仍存活：拒绝 arm');
-    }
-  }
-  const armPath = join(dataDir, 'outbox', OUTBOX_ROTATION_ARM_FILE);
-  const existing = await readJson(armPath);
-  if (isObject(existing) && typeof existing.expiresAt === 'number' && existing.expiresAt > now) {
-    throw diagnosticError('rotation_already_armed', 'rotation 已完成 arm；等待过期或执行 rotation');
-  }
-  const arm = {
-    version: 1,
-    armedAt: now,
-    expiresAt: now + OUTBOX_ROTATION_ARM_TTL_MS,
-    readersStopped: true,
-  };
-  await mkdir(join(dataDir, 'outbox'), { recursive: true, mode: 0o700 });
-  await writeJsonAtomic(armPath, arm);
-  return inspectMemoryRuntimeOutboxRotation(dataDir, { home, now, pidAlive });
 }
 
 async function directoryBytes(root) {

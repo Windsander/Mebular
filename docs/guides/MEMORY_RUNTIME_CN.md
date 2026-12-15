@@ -636,7 +636,6 @@ mebular memory-runtime stop
 mebular memory-runtime restart
 mebular memory-runtime logs --json --limit 50
 mebular memory-runtime doctor --json
-mebular memory-runtime outbox list --json
 ```
 
 `status --json` 只读，返回 `state` / `degraded` / `runtimeVersion` / `url` / `error`，不会
@@ -650,15 +649,15 @@ logs` 和 sidecar 可执行文件的 `mebular-memory-runtime logs` 读取同一�
 运行时。
 
 **Doctor。** `doctor --json` 把实时状态与脱敏诊断合并：最近错误、重启原因、capability/
-模型状态、staging/trace/cache/detail-cache 计数、outbox/dead 计数与最老年龄、磁盘占用、
-日志状态、dead 原因、最近 revision/lease 冲突，以及可能已提交的含糊操作。它还会给出下一步
-建议。dead 条目、含糊操作或运行时降级时 `degraded` 为 true。
+模型状态、staging/trace/cache/detail-cache 计数、outbox/dead/replaced/pending/revival 计数
+与最老年龄、reconcile 状态与终态冲突、磁盘占用、日志状态、dead 原因、最近 revision/lease
+冲突，以及可能已提交的含糊操作。它还会给出只读诊断与自动维护状态文本。dead 条目、含糊
+操作、终态冲突或运行时降级时 `degraded` 为 true。
 
-**Outbox。** `outbox list` 按操作/端点显示活动和 dead 项及最老年龄；`outbox show
-<id|requestId>` 增加脱敏的单条元数据和已提交对象 ID。`outbox rebuild <id>` 用同一逻辑
-操作重试，不自动 rebase；`--expected-revision N` 是显式人工覆盖。`outbox purge <id>` 丢弃
-未沉淀操作，必须视为数据丢失。带有 `possibleCommit` 的 `timeout`/`network_error`/
-`partial_failure` 必须通过权威回读对账，不能假定成功或不存在。
+**Outbox。** outbox 是内部重放协议：`status --json` 与 `doctor --json` 提供只读计数、
+lineage/dead 原因、含糊/终态冲突摘要与自动维护状态；不存在公开 outbox CLI 子命令或
+mutation 端点。带有 `possibleCommit` 的 `timeout`/`network_error`/`partial_failure` 不会
+被当作已提交，而是通过权威回读自动对账。
 
 诊断不包含 token、消息正文或真实 home 路径。
 
@@ -675,7 +674,7 @@ logs` 和 sidecar 可执行文件的 `mebular-memory-runtime logs` 读取同一�
 | `degraded` + 模型原因 | 本地包/引擎或 API 不可用 | 看 `status`，安装/允许来源，或保持 `heuristic` |
 | `mode_mismatch` / `mode=mcp` `state=stopped` | 沉浸式 capability 已撤销；sidecar 休眠 | 显式重新启用；不要按暂时性故障重试 |
 | `disable_incomplete` | sidecar 无法确认干净 dormant | 保持宿主 fail-open；检查日志/doctor 和外部进程 |
-| `outbox_full` | 未发送写入过多 | 恢复 MCP 连接；查看 `outbox list`；不要把 outbox 当持久记忆 |
+| `outbox_full` | 未发送写入过多 | 恢复 MCP 连接；查看 `status`/`doctor` outbox 计数；不要把 outbox 当持久记忆 |
 | `checkpoint_pending` | 202/queued checkpoint 还没有已提交 revision | 读取 checkpoint 权威视图；不要渲染为 committed |
 | `detail_pending_sync` | detail 已存储但尚未关联到该召回碎片 | 沉降后重试；不要声称 detail 已被擦除 |
 | 宿主适配器收到 `401` | host token 轮换 | 重读 `tokenFile`；适配器会重试一次 |

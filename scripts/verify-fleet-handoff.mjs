@@ -16,6 +16,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { namespaceEventCountInJsonl } from './lib/jsonl-events.mjs';
 
 const CLI = fileURLToPath(new URL('../packages/fleet/dist/cli.js', import.meta.url));
 const FIXTURE = fileURLToPath(new URL('../tests/fleet/fixtures/fake-agent.mjs', import.meta.url));
@@ -76,26 +77,9 @@ const freePort = () =>
     });
   });
 const lineCount = (p) => (existsSync(p) ? readFileSync(p, 'utf-8').split('\n').filter((l) => l.trim()).length : 0);
-/** 统计某 store.jsonl 中 namespace===ns 的**当前存活**事件数（重放 putEvent/deleteEvent 操作日志）。 */
+/** 统计某 store.jsonl 中 namespace===ns 的**当前存活**事件数（兼容 legacy 与 v2 record ops）。 */
 function namespaceEventCount(storePath, ns) {
-  if (!existsSync(storePath)) return 0;
-  const live = new Map(); // id -> namespace
-  for (const line of readFileSync(storePath, 'utf-8').split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const rec = JSON.parse(line);
-      const event = rec.value ?? rec;
-      if (rec.op === 'deleteEvent') live.delete(rec.id ?? event.id);
-      else if ((rec.op === 'putEvent' || (rec.op === undefined && event?.author)) && typeof event?.id === 'string') {
-        live.set(event.id, event.namespace);
-      }
-    } catch {
-      // ignore
-    }
-  }
-  let n = 0;
-  for (const value of live.values()) if (value === ns) n += 1;
-  return n;
+  return namespaceEventCountInJsonl(storePath, ns);
 }
 
 const root = await mkdtemp(join(tmpdir(), 'fleet-handoff-verify-'));

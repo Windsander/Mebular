@@ -16,6 +16,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { liveEventsFromJsonl } from './lib/jsonl-events.mjs';
 
 const CLI = fileURLToPath(new URL('../packages/fleet/dist/cli.js', import.meta.url));
 const FLEET_ENTRY = pathToFileURL(fileURLToPath(new URL('../packages/fleet/dist/index.js', import.meta.url))).href;
@@ -91,41 +92,15 @@ const listeningAddr = (text) => {
   return payload?.multiaddr ?? payload?.multiaddrs?.[0] ?? null;
 };
 
-/** 读 store.jsonl 里的 `__policy__` 事件 id 集合（容忍 putEvent 包装/直接事件）。 */
+/** 读 store.jsonl 里的 `__policy__` 事件 id 集合（兼容 legacy 与 v2 record ops）。 */
 function policyIds(dir) {
-  const path = join(dir, 'store.jsonl');
-  if (!existsSync(path)) return new Set();
-  const ids = new Set();
-  for (const line of readFileSync(path, 'utf-8').split('\n')) {
-    if (!line.trim()) continue;
-    let record;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (record.op === 'deleteEvent') {
-      ids.delete(record.id ?? record.value?.id);
-      continue;
-    }
-    const event = record.value ?? record;
-    if (event?.id && event?.namespace === '__policy__') ids.add(event.id);
-  }
-  return ids;
+  return new Set(liveEventsFromJsonl(join(dir, 'store.jsonl'))
+    .filter((event) => event.namespace === '__policy__')
+    .map((event) => event.id));
 }
 function hasPolicyType(dir, type) {
-  const path = join(dir, 'store.jsonl');
-  if (!existsSync(path)) return false;
-  return readFileSync(path, 'utf-8').split('\n').some((line) => {
-    if (!line.trim()) return false;
-    try {
-      const record = JSON.parse(line);
-      const event = record.value ?? record;
-      return event?.type === type;
-    } catch {
-      return false;
-    }
-  });
+  return liveEventsFromJsonl(join(dir, 'store.jsonl'))
+    .some((event) => event.namespace === '__policy__' && event.type === type);
 }
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf-8'));
@@ -411,20 +386,8 @@ console.log(JSON.stringify(summary, null, 2));
 console.log(`SECURITY_DRILL_SUMMARY ${JSON.stringify(summary)}`);
 process.exit(failed.length === 0 ? 0 : 1);
 
-/** 读 `__policy__` 事件（供 fleet 安全模块的本地注册表/verifier 预检）。 */
+/** 读 `__policy__` 事件（供 fleet 安全模块的本地注册表/verifier 预检；兼容 legacy 与 v2 record ops）。 */
 function readJsonLinesPolicy(dir) {
-  const path = join(dir, 'store.jsonl');
-  if (!existsSync(path)) return [];
-  const events = [];
-  for (const line of readFileSync(path, 'utf-8').split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const record = JSON.parse(line);
-      const event = record.value ?? record;
-      if (event?.id && event?.namespace === '__policy__') events.push(event);
-    } catch {
-      /* ignore */
-    }
-  }
-  return events;
+  return liveEventsFromJsonl(join(dir, 'store.jsonl'))
+    .filter((event) => event.namespace === '__policy__');
 }

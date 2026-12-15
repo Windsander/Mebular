@@ -1191,7 +1191,13 @@ export class MemoryStorage implements StorageAdapter, MaintenanceStorageApi {
 
   async putEvent(event: Event, permit: WritePermit): Promise<void> {
     this.assertOpen();
-    await this.commitDurableBatch({ exactEvents: [event] }, permit);
+    if (!event || typeof event !== 'object') {
+      throw new DurableBatchError('validation_failed', 'putEvent 需要合法事件对象');
+    }
+    if (typeof event.id !== 'string' || event.id.length === 0) {
+      (event as { id: string }).id = `evt_${randomUUID()}`;
+    }
+    await this.commitRawMutation([{ op: 'putEvent', value: event }], 1, permit);
   }
 
   async deleteEvent(id: string, permit: WritePermit): Promise<void> {

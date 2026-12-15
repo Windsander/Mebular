@@ -9,6 +9,7 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
+import '../helpers/legacy-write-compat.js';
 
 interface FakeVectorOptions {
   /** 固定返回顺序；只返回已索引节点。 */
@@ -109,13 +110,14 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
   it('分页正确：>200 匹配时 totalMatches 不被候选截断，offset>=200 仍能取到结果', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
-    for (let index = 0; index < 230; index += 1) {
-      await app.graph.createNode('fact', {
-        subject: 'pagination',
-        predicate: 'marker',
-        object: `pagination marker ${index}`,
-      });
-    }
+    await app.graph.batchAddNodes(Array.from({ length: 200 }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'pagination', predicate: 'marker', object: `pagination marker ${index}` },
+    })));
+    await app.graph.batchAddNodes(Array.from({ length: 30 }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'pagination', predicate: 'marker', object: `pagination marker ${index + 200}` },
+    })));
 
     const firstPage = await service.query({ query: 'pagination marker', limit: 10, offset: 0 });
     expect(firstPage.totalMatches).toBe(230);
@@ -134,26 +136,24 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     const now = Date.now();
     const namespace = 'recall-p0';
 
-    for (let index = 0; index < 220; index += 1) {
-      await app.graph.createNode('fact', {
-        subject: `expired-${index}`,
-        predicate: 'status',
-        object: 'recall eligibility '.repeat(12),
-      }, undefined, {
+    const eligibilityRecords = [
+      ...Array.from({ length: 220 }, (_, index) => ({
+        kind: 'fact' as const,
+        content: { subject: `expired-${index}`, predicate: 'status', object: 'recall eligibility '.repeat(12) },
         namespace,
         validFrom: now - 20_000,
         validTo: now - 10_000,
-      });
-    }
-    const current = await app.graph.createNode('fact', {
-      subject: 'current',
-      predicate: 'status',
-      object: 'recall eligibility',
-    }, undefined, {
-      namespace,
-      validFrom: now - 1_000,
-      validTo: now + 60_000,
-    });
+      })),
+      {
+        kind: 'fact' as const,
+        content: { subject: 'current', predicate: 'status', object: 'recall eligibility' },
+        namespace,
+        validFrom: now - 1_000,
+        validTo: now + 60_000,
+      },
+    ];
+    const seededEligibility = await service.writeRecords(eligibilityRecords);
+    const current = seededEligibility[seededEligibility.length - 1]!.node;
 
     const request = {
       query: 'recall eligibility',
@@ -173,13 +173,10 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
   it('省略 limit：返回 offset 后全部匹配，不被候选窗口截断', async () => {
     const app = await makeApp();
     const service = new MemoryService(app);
-    for (let index = 0; index < 100; index += 1) {
-      await app.graph.createNode('fact', {
-        subject: 'nolimit',
-        predicate: 'marker',
-        object: `nolimit marker ${index}`,
-      });
-    }
+    await app.graph.batchAddNodes(Array.from({ length: 100 }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'nolimit', predicate: 'marker', object: `nolimit marker ${index}` },
+    })));
 
     const response = await service.query({ query: 'nolimit marker', offset: 40 });
     expect(response.totalMatches).toBe(100);
@@ -192,15 +189,11 @@ describe('MemoryService 词法/RRF/failure-open 集成', () => {
     const app = await makeApp();
     const index = new FakeVectorIndex();
     const service = new MemoryService(app, { vectorIndex: index });
-    const ids: string[] = [];
-    for (let position = 0; position < 100; position += 1) {
-      const created = await app.graph.createNode('fact', {
-        subject: 'vector',
-        predicate: 'only',
-        object: `row ${position}`,
-      });
-      ids.push(created.id);
-    }
+    const createdRows = await app.graph.batchAddNodes(Array.from({ length: 100 }, (_, position) => ({
+      type: 'fact',
+      content: { subject: 'vector', predicate: 'only', object: `row ${position}` },
+    })));
+    const ids = createdRows.map((node) => node.id);
     index.order.push(...ids);
 
     const first = await service.query({ query: 'zzz-vector-only-probe', limit: 10 });

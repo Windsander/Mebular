@@ -46,9 +46,13 @@ export class MebularTaskEventStore implements TaskEventStore {
   async append(event: TaskEvent): Promise<boolean> {
     const existing = await this.events();
     if (existing.some((e) => e.eventId === event.eventId)) return false;
-    await this.mebular.graph.createNode(this.type, event as unknown as Record<string, unknown>, [], {
-      namespace: this.namespace,
-    });
+    await this.mebular.graph.getCoordinator().withWriteLock((session) => this.mebular.graph.createNode(
+      this.type,
+      event as unknown as Record<string, unknown>,
+      [],
+      { namespace: this.namespace },
+      session.permit,
+    ));
     return true;
   }
 

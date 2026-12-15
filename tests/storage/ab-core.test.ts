@@ -19,6 +19,7 @@ import {
 } from '../../src/index.js';
 import type { WritePermit, MaintenanceFence } from '../../src/index.js';
 import type { Node, Event } from '../../src/types/index.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer, hashToken } from '../../packages/mcp/src/serve.mjs';
 import { fleetEventFromEvent } from '../../packages/mcp/src/fleet-events.mjs';
+import '../helpers/legacy-write-compat.js';
 
 const fleet = await import('../../packages/fleet/src/index.ts');
 const execFileAsync = promisify(execFile);

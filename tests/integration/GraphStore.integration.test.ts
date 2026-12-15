@@ -3,6 +3,7 @@
 import { describe, it, expect } from '@jest/globals';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('GraphStore Integration', () => {
   it('should create and retrieve a node', async () => {

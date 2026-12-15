@@ -13,6 +13,7 @@ import {
   TASK_TOOLS,
   AGENT_TASK_TOOL_NAMES,
 } from '../../packages/fleet/dist/index.js';
+import '../helpers/legacy-write-compat.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 

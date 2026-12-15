@@ -14,8 +14,9 @@ import { join } from 'node:path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
-import { applyRemoteEvent } from '../../src/sync/apply.js';
+import { legacyApplyRemoteEvent as applyRemoteEvent } from '../helpers/legacy-write-compat.js';
 import type { Event } from '../../src/types/event.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('移出 / 恢复 / E-1', () => {
   let dir: string;
@@ -74,14 +75,27 @@ describe('移出 / 恢复 / E-1', () => {
       // 恢复 B；旧订阅处于恢复位次之前 → E-1 不复活
       await a.restoreDevice({ subject: 'device-B', note: 'test restore' });
       await syncBetween(a, b);
+      // 后台同步可能与前一会话重叠：等到策略事件实际收敛到 B（真相断言不变）。
+      const restoreDeadline = Date.now() + 10000;
+      while ((await b.getBlockedDevices()).includes('device-B') && Date.now() < restoreDeadline) {
+        await a.sync.runAntiEntropyCycle();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       expect(await a.getBlockedDevices()).not.toContain('device-B');
       expect(await b.getBlockedDevices()).not.toContain('device-B');
       expect(await a.getNamespaceSubscriptions('notes')).toMatchObject({ active: true });
       expect((await a.getNamespaceSubscriptions('notes')).subscribers).not.toContain('device-B');
 
-      // 重新订阅后恢复供给
+      // 重新订阅后恢复供给（等待后台同步收敛）
       await b.subscribeNamespace('notes');
       await syncBetween(a, b);
+      const resubDeadline = Date.now() + 10000;
+      while (Date.now() < resubDeadline) {
+        const subscribers = (await a.getNamespaceSubscriptions('notes')).subscribers;
+        if (subscribers.includes('device-B') && (await b.graph.getNode(hidden.id)) !== null) break;
+        await a.sync.runAntiEntropyCycle();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       expect((await a.getNamespaceSubscriptions('notes')).subscribers).toContain('device-B');
       expect(await b.graph.getNode(hidden.id)).not.toBeNull();
     } finally {

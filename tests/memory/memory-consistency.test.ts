@@ -7,6 +7,7 @@ import { describe, it, expect } from '@jest/globals';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { MemoryStore } from '../../src/memory/MemoryStore.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('get* 访问器墓碑排除', () => {
   it('已删除节点返回 null；includeDeleted 显式查询仍可取回墓碑', async () => {

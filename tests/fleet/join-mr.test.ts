@@ -40,6 +40,7 @@ import {
   type TaskState,
   type ToolContext,
 } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 const A = { device: 'device-A', agent: 'planner' };
 const B = { device: 'device-B', agent: 'worker' };

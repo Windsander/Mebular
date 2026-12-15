@@ -7,6 +7,7 @@ import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import { EdgeTypes } from '../../src/memory/types.js';
 import { ValidationError } from '../../src/errors.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('MemoryStore', () => {
   let storage: MemoryStorage;

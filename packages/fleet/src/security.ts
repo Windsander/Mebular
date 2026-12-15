@@ -953,6 +953,20 @@ export async function appendSecurityRecord(
   record: unknown,
 ): Promise<{ id: string }> {
   if (app.eventLog === undefined) throw new Error('core 未初始化：缺少 eventLog，无法写安全记录');
+  const carrier = app.eventLog as unknown as {
+    getCoordinator?: () => {
+      withWriteLock: <T>(fn: (session: { permit: unknown }) => Promise<T>) => Promise<T>;
+    };
+  };
+  if (typeof carrier.getCoordinator === 'function') {
+    return carrier.getCoordinator().withWriteLock((session) => (app.eventLog!.append as (
+      event: Record<string, unknown>,
+      permit: unknown,
+    ) => Promise<{ id: string }>)(
+      { type, data: { [key]: record }, namespace: POLICY_NAMESPACE },
+      session.permit,
+    ));
+  }
   return app.eventLog.append({ type, data: { [key]: record }, namespace: POLICY_NAMESPACE });
 }
 

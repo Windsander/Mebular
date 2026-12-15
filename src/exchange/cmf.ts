@@ -492,15 +492,16 @@ async function importOneNode(memory: MemoryStore, node: CmfNode): Promise<Node> 
         ...content,
         ...(typeof node.content === 'string' ? { text: node.content } : {}),
       };
-      const created = await memory.getGraph().createNode('other', withOrigin, labels, {
+      const graph = memory.getGraph();
+      const created = await graph.getCoordinator().withWriteLock((session) => graph.createNode('other', withOrigin, labels, {
         ...(node.validFrom !== undefined ? { validFrom: node.validFrom } : {}),
         ...(node.validTo !== undefined ? { validTo: node.validTo } : {}),
         ...namespaceClause,
-      });
+      }, session.permit));
       if (node.originalType) {
-        await memory.getGraph().updateNode(created.id, {
+        await graph.getCoordinator().withWriteLock((session) => graph.updateNode(created.id, {
           metadata: { originalType: node.originalType },
-        });
+        }, session.permit));
       }
       return created;
     }

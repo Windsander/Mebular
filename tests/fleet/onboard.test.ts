@@ -28,6 +28,7 @@ import {
 import { daemonConfigToFleet, loadToolConfig } from '../../packages/fleet/src/config.js';
 import { mkEvent } from './helpers.js';
 import { IdentityManager } from '@mebular/core';
+import '../helpers/legacy-write-compat.js';
 
 let dir: string;
 beforeEach(async () => {

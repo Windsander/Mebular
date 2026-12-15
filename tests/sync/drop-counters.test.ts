@@ -10,6 +10,7 @@ import { EventLog } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import type { AuthSession } from '../../src/p2p/handshake/AuthenticationHandshake.js';
 import type { Connection } from '../../src/p2p/P2PNetwork.js';
+import '../helpers/legacy-write-compat.js';
 
 const CANONICAL_KEY = 'peer-canonical-key';
 

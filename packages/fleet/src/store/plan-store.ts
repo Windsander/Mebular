@@ -204,7 +204,7 @@ export async function appendTaskPlanNode(
       throw new PlanValidationError('PLAN_VERSION', [`上一版本不存在：${plan.planId}#${plan.version - 1}`]);
     }
     const namespace = options.namespace ?? 'tasks';
-    const node = await mebular.graph.createNode(
+    const node = await mebular.graph.getCoordinator().withWriteLock((session) => mebular.graph.createNode(
       options.nodeType ?? TASK_PLAN_NODE_TYPE,
       plan as unknown as Record<string, unknown>,
       [],
@@ -215,7 +215,8 @@ export async function appendTaskPlanNode(
           internalObject: { kind: TASK_PLAN_KIND },
         },
       },
-    );
+      session.permit,
+    ));
     return { stored: true, replayed: false, plan, nodeId: node.id, createdBy: mebular.deviceId };
   });
 }

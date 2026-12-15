@@ -14,6 +14,7 @@ import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PeerId } from '../../src/p2p/P2PNetwork.js';
 import type { Event } from '../../src/types/event.js';
+import '../helpers/legacy-write-compat.js';
 
 interface TestDevice {
   deviceId: string;
@@ -171,6 +172,7 @@ describe('SyncManager', () => {
 
     // 伪造：攻击者签了一个事件，冒充 B 发出
     const attacker = await createDevice('device-C');
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     const forged = await attacker.eventLog.append({ type: 'node_created', data: { node: { id: 'evil' } } });
     const forgedEvent: Event = { ...forged, author: 'device-B' };
 

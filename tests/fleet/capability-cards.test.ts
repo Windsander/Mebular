@@ -38,6 +38,7 @@ import { offlineMebularOptions, onboardDevice } from '../../packages/fleet/src/i
 import { MebularTaskEventStore } from '../../packages/fleet/src/index.js';
 import { ExecutorRegistry, FleetWorker, EchoExecutor, ExecutionLog } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 const ROOT = process.cwd();
 

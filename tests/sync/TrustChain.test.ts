@@ -20,6 +20,7 @@ import {
   issueCertificate,
   masterPublicKeyBytes,
 } from '../p2p/helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 interface TrustDevice {
   deviceId: string;
@@ -167,6 +168,7 @@ describe('中继路径信任链验签', () => {
     // B 扮演恶意中继：篡改 A 的事件内容后放进自己的日志存储
     const honest = (await b.eventLog.listEvents())[0]!;
     const forged: Event = { ...honest, data: { ...honest.data, nodeType: 'fact', tampered: true } };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await b.storage.putEvent(forged);
 
     await expect(runSync(b, c)).rejects.toThrow('Event signature verification failed');
@@ -185,6 +187,7 @@ describe('中继路径信任链验签', () => {
     // B 把 A 的事件换上 B 自己的证书（deviceId 与 author 不符）
     const honest = (await b.eventLog.listEvents())[0]!;
     const mismatched: Event = { ...honest, authorCertificate: b.certificate };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await b.storage.putEvent(mismatched);
 
     await expect(runSync(b, c)).rejects.toThrow('Event signature verification failed');
@@ -205,6 +208,7 @@ describe('中继路径信任链验签', () => {
     const evilCert = await issueCertificate(evilMaster.privateKey, evilIdentity);
     const honest = (await b.eventLog.listEvents())[0]!;
     const forged: Event = { ...honest, authorCertificate: evilCert };
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await b.storage.putEvent(forged);
 
     await expect(runSync(b, c)).rejects.toThrow('Event signature verification failed');

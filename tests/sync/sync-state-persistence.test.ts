@@ -21,6 +21,7 @@ import {
   issueCertificate,
   masterPublicKeyBytes,
 } from '../p2p/helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 interface End {
   deviceId: string;

@@ -31,6 +31,7 @@ import {
   type TestIdentity,
 } from '../p2p/helpers.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import '../helpers/legacy-write-compat.js';
 
 useHeavyTimeout();
 

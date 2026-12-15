@@ -5289,7 +5289,7 @@ export async function startHttpServer({
               message: '内部对象必须走各自专用写入端点（能力卡：/app/capability-cards；角色卡：/app/role-cards；plan：/app/plans）',
             });
           }
-          const node = await app.graph.createNode(
+          const node = await app.storage.getCoordinator().withWriteLock((session) => app.graph.createNode(
             type,
             typeof payload.content === 'object' && payload.content !== null ? payload.content : {},
             Array.isArray(payload.edges) ? payload.edges : [],
@@ -5297,7 +5297,8 @@ export async function startHttpServer({
               ...(payload.namespace ? { namespace: payload.namespace } : {}),
               ...(payload.metadata !== undefined ? { metadata: payload.metadata } : {}),
             },
-          );
+            session.permit,
+          ));
           return sendJson(res, 200, {
             ok: true,
             node: {

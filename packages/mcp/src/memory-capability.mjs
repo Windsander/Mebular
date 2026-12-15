@@ -2789,6 +2789,44 @@ export function createMemoryCapabilityHandler({
       };
     }
 
+    async function storageMetaStatusData() {
+      const appValue = getApp?.() ?? null;
+      const storage = appValue?.storage ?? null;
+      if (!storage || typeof storage.getStorageMeta !== 'function') {
+        return { meta: null, warnings: [] };
+      }
+      try {
+        const meta = await storage.getStorageMeta();
+        const filters = isObject(meta.opPurgeFilters) ? meta.opPurgeFilters : {};
+        const count = Object.keys(filters).length;
+        const bytes = Buffer.byteLength(canonicalJson(filters), 'utf8');
+        const limit = 128 * 1024;
+        const state = bytes >= limit ? 'full' : bytes >= Math.floor(limit * 0.8) ? 'near' : 'ok';
+        const progressKeys = Object.keys(meta).filter((key) => key.startsWith('progress:'));
+        const requestKeys = Object.keys(meta).filter((key) => key.startsWith('request:'));
+        const progressBytes = progressKeys.reduce((sum, key) => sum + Buffer.byteLength(canonicalJson(meta[key]), 'utf8'), 0);
+        const requestBytes = requestKeys.reduce((sum, key) => sum + Buffer.byteLength(canonicalJson(meta[key]), 'utf8'), 0);
+        const totalBytes = Buffer.byteLength(canonicalJson(meta), 'utf8');
+        const warnings = [];
+        if (state === 'near') warnings.push('op_purge_filters_near_full');
+        if (state === 'full') warnings.push('op_purge_filters_full');
+        return {
+          meta: {
+            storageWriteEpoch: typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0,
+            authorCounter: typeof meta.authorCounter === 'number' ? meta.authorCounter : 0,
+            opPurgeFilters: { count, bytes, limit, state },
+            progress: { count: progressKeys.length, bytes: progressBytes, limitBytes: 256 * 1024, limitCount: 1000 },
+            requestMarkers: { count: requestKeys.length, bytes: requestBytes, limitBytes: 64 * 1024, limitCount: 1000 },
+            totalBytes,
+            limitBytes: 512 * 1024,
+          },
+          warnings,
+        };
+      } catch {
+        return { meta: null, warnings: ['storage_meta_unavailable'] };
+      }
+    }
+
   const handle = async function handleMemoryCapabilityRequest({ req, res, url, body }) {
     const path = url?.pathname ?? '';
     if (!isMemoryCapabilityPath(path)) return false;
@@ -4237,13 +4275,28 @@ export function createMemoryCapabilityHandler({
       const idem = ctx?.idempotency ?? null;
       const keyToken = idem?.tokenId ?? 'none';
       const keyValue = idem?.key ?? '';
-      const keyHash = sha256Hex(canonicalJson({ tokenId: keyToken, route: 'delete', key: keyValue }));
+      const targetDigest = computeDeleteTargetDigest(sortedTargets);
+      // 无 Idempotency-Key 的 legacy delete：按 targetDigest 派生 keyHash，避免不同请求共享 scopeHash 冲突，
+      // 同时同一请求重复调用仍可按 op record 零新写。
+      const keyHash = idem === null
+        ? sha256Hex(canonicalJson({
+          tokenId: keyToken,
+          route: 'delete',
+          keyless: true,
+          namespace: primaryNamespace,
+          targetDigest,
+        }))
+        : sha256Hex(canonicalJson({ tokenId: keyToken, route: 'delete', key: keyValue }));
       const scopeHash = computeDeleteScopeHash(primaryNamespace, keyHash);
       const requestHash = computeDeleteRequestHash(primaryNamespace, keyHash, sortedTargets);
-      const targetDigest = computeDeleteTargetDigest(sortedTargets);
       const at = now();
       const deletedIds = [...classified.allowed];
       const deletedSet = new Set(deletedIds);
+      const newlyDeletedIds = classified.allowed.filter((id) => {
+        const node = classified.nodes.get(id);
+        return Boolean(node) && !node.deletedAt;
+      });
+      const newlyDeletedSet = new Set(newlyDeletedIds);
       const notFoundIdsForOp = sortedTargets.map((target) => target.id).filter((id) => !deletedSet.has(id));
       const deleteData = {
         v: 1,
@@ -4270,7 +4323,8 @@ export function createMemoryCapabilityHandler({
         namespace: primaryNamespace,
       }];
       const tombstones = [];
-      for (const id of deletedIds) {
+      const deletedBy = actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? 'user' : 'system';
+      for (const id of newlyDeletedIds) {
         const node = classified.nodes.get(id);
         if (!node) continue;
         const namespace = normalizeNamespace(node.namespace);
@@ -4282,14 +4336,71 @@ export function createMemoryCapabilityHandler({
         tombstones.push({
           ...node,
           deletedAt: at,
-          deletedBy: actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? 'user' : 'system',
+          deletedBy,
           validTo: at,
           updatedAt: at,
           metadata: {
             ...(isObject(node.metadata) ? node.metadata : {}),
-            internal: true,
           },
         });
+      }
+      // 记录删除级联墓碑其链接详情（仅本次真正新墓碑的记录；无其他 live 记录引用）。
+      const detailsDeleted = [];
+      if (newlyDeletedSet.size > 0 && typeof storage.listNodes === 'function') {
+        let allNodes = [];
+        try {
+          allNodes = await storage.listNodes();
+        } catch {
+          allNodes = [];
+        }
+        const nodeById = new Map(allNodes.map((node) => [node?.id, node]).filter(([id]) => typeof id === 'string'));
+        for (const detail of allNodes) {
+          if (!detail || detail.type !== 'detail_record' || detail.deletedAt) continue;
+          const meta = isObject(detail.metadata) ? detail.metadata : {};
+          const internalObject = isObject(meta.internalObject) ? meta.internalObject : null;
+          if (meta.internal !== true || !internalObject || internalObject.kind !== 'detail_record') continue;
+          const content = isObject(detail.content) ? detail.content : {};
+          const refs = Array.isArray(content.recordIds)
+            ? content.recordIds.filter((id) => typeof id === 'string') : [];
+          if (!refs.some((id) => newlyDeletedSet.has(id))) continue;
+          let hasLiveOther = false;
+          for (const otherId of refs) {
+            if (newlyDeletedSet.has(otherId)) continue;
+            const other = nodeById.get(otherId) ?? await appValue.graph.getNode(otherId);
+            if (!other || other.deletedAt) continue;
+            const otherMeta = isObject(other.metadata) ? other.metadata : {};
+            const otherInternalObject = isObject(otherMeta.internalObject) ? otherMeta.internalObject : null;
+            const otherInternalKind = otherInternalObject && typeof otherInternalObject.kind === 'string'
+              ? otherInternalObject.kind : null;
+            const otherIsInternal = otherMeta.internal === true || typeof other.namespace === 'string' && (other.namespace === '__internal__' || other.namespace.startsWith('__'));
+            if (!otherIsInternal || otherInternalKind === 'context_checkpoint' || otherInternalKind === 'detail_record') {
+              hasLiveOther = true;
+              break;
+            }
+          }
+          if (hasLiveOther) continue;
+          const detailNs = normalizeNamespace(detail.namespace);
+          const updatedMetadata = { ...meta, deletedReason: 'record_deleted' };
+          eventSpecs.push({
+            type: 'node_updated',
+            data: { nodeId: detail.id, newVersion: { ...detail, metadata: updatedMetadata } },
+            namespace: detailNs,
+          });
+          eventSpecs.push({
+            type: 'node_deleted',
+            data: { nodeId: detail.id, deletionTime: at },
+            namespace: detailNs,
+          });
+          tombstones.push({
+            ...detail,
+            deletedAt: at,
+            deletedBy,
+            validTo: at,
+            updatedAt: at,
+            metadata: updatedMetadata,
+          });
+          detailsDeleted.push(detail.id);
+        }
       }
       let commitResult;
       try {
@@ -4322,6 +4433,7 @@ export function createMemoryCapabilityHandler({
         data: {
           deleted: finalDeleted,
           ...(commitResult.opId ? { opId: commitResult.opId } : {}),
+          ...(commitResult.status === 'committed' && detailsDeleted.length > 0 ? { detailsDeleted } : {}),
           notFound: finalNotFound,
           forbidden: classified.forbidden,
           internal: classified.internal,
@@ -6004,6 +6116,7 @@ export function createMemoryCapabilityHandler({
             maxDetailListLimit: CAPABILITY_LIMITS.maxDetailListLimit,
           },
           actor: { type: actor.type, ...(actor.agentId ? { agentId: actor.agentId } : {}) },
+          storage: await storageMetaStatusData(),
         };
         return sendOk(data);
       }

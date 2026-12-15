@@ -9,6 +9,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import { MemoryStore, isLifecycleInactive } from '../../src/memory/MemoryStore.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 

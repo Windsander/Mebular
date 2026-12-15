@@ -17,6 +17,8 @@ import { basename, dirname, resolve } from 'node:path';
 import type { Node, Edge, Event, NodeFilter, EdgeFilter, EventFilter } from '../types/index.js';
 import {
   MemoryStorage,
+  cloneMetaMap,
+  metaToObject,
   applyFilterNodes,
   applyFilterEdges,
   applyFilterEvents,
@@ -25,6 +27,9 @@ import {
 } from './MemoryStorage.js';
 import {
   DurableBatchError,
+  MAX_DURABLE_META_BYTES,
+  MAX_PROGRESS_BYTES,
+  MAX_PROGRESS_COUNT,
   type ConsistentReadView,
 } from './StorageAdapter.js';
 import { StorageCipher } from '../crypto/StorageCipher.js';
@@ -1255,12 +1260,25 @@ export class SqliteStorage extends MemoryStorage {
     this.assertOpenForView();
     await this.coordinator.runAuthorizedTransaction(permit, async (txn) => {
       await this.ensureFreshViewInternal({ mode: 'read' });
-      const newEpoch = this.metaNumber(this.state.meta, 'storageWriteEpoch', 0) + 1;
-      const metaEntries = { storageWriteEpoch: newEpoch };
+      const now = this.nowFn();
+      const workingMeta = cloneMetaMap(this.state.meta);
+      const removed = this.cleanupExpiredMeta(workingMeta, now);
+      const newEpoch = this.metaNumber(workingMeta, 'storageWriteEpoch', 0) + 1;
+      workingMeta.set('storageWriteEpoch', newEpoch);
+      const measured = this.measureMeta(workingMeta);
+      if (measured.totalBytes > MAX_DURABLE_META_BYTES
+        || measured.progressCount > MAX_PROGRESS_COUNT
+        || measured.progressBytes > MAX_PROGRESS_BYTES) {
+        throw new DurableBatchError('COMPACT_META_TOO_LARGE', 'SQLite compact meta 超限', {
+          bytes: measured.totalBytes,
+          limit: MAX_DURABLE_META_BYTES,
+        });
+      }
+      const metaEntries = metaToObject(workingMeta);
       const plan: DurableCommitPlan = {
-        ops: [{ op: 'meta', entries: metaEntries }],
+        ops: [{ op: 'meta', entries: metaEntries, ...(removed.length > 0 ? { remove: removed } : {}) }],
         metaEntries,
-        metaRemoved: [],
+        metaRemoved: removed,
         epoch: newEpoch,
         operations: 0,
         result: { status: 'committed', storageWriteEpoch: newEpoch },

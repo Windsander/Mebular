@@ -15,6 +15,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import '../helpers/legacy-write-compat.js';
 
 useHeavyTimeout();
 

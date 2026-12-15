@@ -18,6 +18,7 @@ import { compareStateFingerprints, hashPolicyState, type SyncFingerprintEvent } 
 import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PolicyState } from '../../src/sync/grantPolicy.js';
+import '../helpers/legacy-write-compat.js';
 
 const H = (c: string) => c.repeat(64);
 
@@ -232,6 +233,7 @@ describe('stateFingerprints · 会话交换', () => {
   it('未知事件类型：入日志不物化，计数 unknownEventTypes=1', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await a.eventLog.append({ type: 'future_thing', data: { x: 1 }, namespace: 'default' });
     const [, resB] = await runSync(a, b);
     expect(resB.unknownEventTypes).toBe(1);

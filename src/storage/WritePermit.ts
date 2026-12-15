@@ -320,6 +320,7 @@ export class StorageWriteCoordinator {
   private readonly permitRecords = new WeakMap<WritePermit, PermitRecord>();
   private activeSession: SessionImpl | null = null;
   private activeEpoch = 0;
+  private acquiring = false;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private releasing = false;
   private inFlight = new Set<Promise<unknown>>();
@@ -837,10 +838,10 @@ export class StorageWriteCoordinator {
     opts: { mode?: 'default' | 'progress'; inactivityMs?: number; signal?: AbortSignal },
     boot: boolean,
   ): Promise<T> {
-    if (this.activeSession || this.releasing) {
+    if (this.activeSession || this.releasing || this.acquiring) {
       // 同进程并发请求：不同任务必须等待/超时 STORAGE_BUSY（不重入）
       const deadline = Date.now() + this.acquireTimeoutMs;
-      while (this.activeSession || this.releasing) {
+      while (this.activeSession || this.releasing || this.acquiring) {
         if (Date.now() >= deadline) {
           throw new StorageWriteError('STORAGE_BUSY', 'storage writer lock 正被当前进程另一任务持有', true);
         }
@@ -849,14 +850,21 @@ export class StorageWriteCoordinator {
         });
       }
     }
-    const acquired = await this.acquireLock();
+    this.acquiring = true;
+    let acquired: { record: WriterLockRecord; session: SessionImpl };
+    try {
+      acquired = await this.acquireLock();
+      const session = acquired.session;
+      const mode = opts.mode ?? 'default';
+      session.mode = mode;
+      if (mode === 'progress') session.lastProgressMs = opts.inactivityMs ?? this.progressInactivityMs;
+      this.activeSession = session;
+      this.activeEpoch = acquired.record.epoch;
+      this.startHeartbeat(session);
+    } finally {
+      this.acquiring = false;
+    }
     const session = acquired.session;
-    const mode = opts.mode ?? 'default';
-    session.mode = mode;
-    if (mode === 'progress') session.lastProgressMs = opts.inactivityMs ?? this.progressInactivityMs;
-    this.activeSession = session;
-    this.activeEpoch = acquired.record.epoch;
-    this.startHeartbeat(session);
 
     let watchdogTimer: NodeJS.Timeout | null = null;
     let abortReject: ((error: Error) => void) | null = null;

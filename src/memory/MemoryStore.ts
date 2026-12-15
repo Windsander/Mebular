@@ -112,6 +112,9 @@ export class MemoryStore {
   // ---------- 写入 ----------
 
   async addEntity(input: EntityInput, options: MemoryWriteOptions = {}): Promise<EntityNode> {
+    if (!options.permit) {
+      return this.graph.getCoordinator().withWriteLock((session) => this.addEntity(input, { ...options, permit: session.permit }));
+    }
     const permit = options.permit;
     requireNonEmpty(input.name, 'entity.name');
     if (!ENTITY_TYPES.includes(input.entityType)) {
@@ -137,6 +140,9 @@ export class MemoryStore {
   }
 
   async addFact(input: FactInput, options: MemoryWriteOptions = {}): Promise<FactNode> {
+    if (!options.permit) {
+      return this.graph.getCoordinator().withWriteLock((session) => this.addFact(input, { ...options, permit: session.permit }));
+    }
     const permit = options.permit;
     requireNonEmpty(input.subject, 'fact.subject');
     requireNonEmpty(input.predicate, 'fact.predicate');
@@ -172,6 +178,9 @@ export class MemoryStore {
   }
 
   async addEpisode(input: EpisodeInput, options: MemoryWriteOptions = {}): Promise<EpisodeNode> {
+    if (!options.permit) {
+      return this.graph.getCoordinator().withWriteLock((session) => this.addEpisode(input, { ...options, permit: session.permit }));
+    }
     const permit = options.permit;
     requireNonEmpty(input.content, 'episode.content');
     if (!EPISODE_TYPES.includes(input.episodeType)) {
@@ -200,6 +209,9 @@ export class MemoryStore {
   }
 
   async addSkill(input: SkillInput, options: MemoryWriteOptions = {}): Promise<SkillNode> {
+    if (!options.permit) {
+      return this.graph.getCoordinator().withWriteLock((session) => this.addSkill(input, { ...options, permit: session.permit }));
+    }
     const permit = options.permit;
     requireNonEmpty(input.name, 'skill.name');
     requireNonEmpty(input.description, 'skill.description');
@@ -228,6 +240,9 @@ export class MemoryStore {
   }
 
   async addMeta(input: MetaInput, options: MemoryWriteOptions = {}): Promise<MetaNode> {
+    if (!options.permit) {
+      return this.graph.getCoordinator().withWriteLock((session) => this.addMeta(input, { ...options, permit: session.permit }));
+    }
     const permit = options.permit;
     requireNonEmpty(input.name, 'meta.name');
     if (!META_TYPES.includes(input.metaType)) {
@@ -255,6 +270,9 @@ export class MemoryStore {
     metadata: Record<string, unknown>,
     options: MemoryWriteOptions = {},
   ): Promise<Node> {
+    if (!options.permit) {
+      return this.graph.getCoordinator().withWriteLock((session) => this.mergeMetadata(id, metadata, { ...options, permit: session.permit }));
+    }
     const permit = options.permit;
     const existing = await this.graph.getNode(id);
     if (!existing) {
@@ -371,6 +389,9 @@ export class MemoryStore {
     expectedUpdatedAt?: number,
     permit?: WritePermit,
   ): Promise<FactNode> {
+    if (!permit) {
+      return this.graph.getCoordinator().withWriteLock((session) => this.updateFactValidity(id, validTo, metadata, expectedUpdatedAt, session.permit));
+    }
     const existing = await this.graph.getNode(id);
     if (!existing || existing.type !== 'fact' || existing.deletedAt || isInternalNode(existing)) {
       throw new ValidationError('事实记录不存在或不可更新', { id });

@@ -20,6 +20,7 @@ import {
 import { EdgeTypes } from '../../src/memory/types.js';
 import type { Node } from '../../src/types/index.js';
 import type { VectorIndex, VectorIndexHit } from '../../src/memory/VectorIndex.js';
+import '../helpers/legacy-write-compat.js';
 
 /** 固定顺序的假向量索引：只返回 order 中且已索引的节点。 */
 class FakeVectorIndex implements VectorIndex {
@@ -453,13 +454,12 @@ describe('MemoryService 图感知召回', () => {
       relatedTo: [entity.id],
     }]);
     const NEIGHBORS = 60;
-    for (let index = 0; index < NEIGHBORS; index += 1) {
-      await service.writeRecords([{
-        kind: 'fact',
-        content: { subject: 'acme-corp', predicate: 'spoke', object: `spoke ${index}` },
-        relatedTo: [entity.id],
-      }]);
-    }
+    // AB：单逻辑请求单 durable batch；批量 seed 等价节点+related_to 边。
+    await service.writeRecords(Array.from({ length: NEIGHBORS }, (_, index) => ({
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: `spoke ${index}` },
+      relatedTo: [entity.id],
+    })));
 
     // 第二层：spoke 连到另一个实体，再连到 deep fact；不应被二跳带入。
     const [deepEntity] = await service.writeRecords([{
@@ -500,14 +500,19 @@ describe('MemoryService 图感知召回', () => {
       relatedTo: [entity.id],
     }]);
     const NEIGHBORS = 260;
-    for (let index = 0; index < NEIGHBORS; index += 1) {
-      const neighbor = await app.graph.createNode('fact', {
-        subject: 'acme-corp',
-        predicate: 'spoke',
-        object: `bulk ${index}`,
-      });
-      await app.graph.createEdge(neighbor.id, entity.id, 'related_to');
-    }
+    const neighborSpecs = Array.from({ length: NEIGHBORS }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: `bulk ${index}` },
+    }));
+    const neighborNodes = [
+      ...await app.graph.batchAddNodes(neighborSpecs.slice(0, 130)),
+      ...await app.graph.batchAddNodes(neighborSpecs.slice(130)),
+    ];
+    const neighborEdges = neighborNodes.map((node) => ({
+      source: node.id, target: entity.id, relation: 'related_to',
+    }));
+    await app.graph.batchAddEdges(neighborEdges.slice(0, 130));
+    await app.graph.batchAddEdges(neighborEdges.slice(130));
 
     const response = await service.query({ query: 'alpha needle', limit: 500 });
     expect(response.truncated).toBe(true);
@@ -529,14 +534,12 @@ describe('MemoryService 图感知召回', () => {
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
     }]);
-    for (let index = 0; index < 96; index += 1) {
-      const archived = await app.graph.createNode('fact', {
-        subject: 'acme-corp',
-        predicate: 'spoke',
-        object: `archived ${index}`,
-      }, undefined, { metadata: { archivedAt: Date.now() } });
-      await app.graph.createEdge(archived.id, entity.id, 'related_to');
-    }
+    await service.writeRecords(Array.from({ length: 96 }, (_, index) => ({
+      kind: 'fact',
+      content: { subject: 'acme-corp', predicate: 'spoke', object: `archived ${index}` },
+      relatedTo: [entity.id],
+      metadata: { archivedAt: Date.now() },
+    })));
     const [current] = await service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'current neighbor' },
@@ -562,14 +565,19 @@ describe('MemoryService 图感知召回', () => {
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
     }]);
-    for (let index = 0; index < 300; index += 1) {
-      const noise = await app.graph.createNode('fact', {
-        subject: 'noise',
-        predicate: 'clutter',
-        object: `noise ${index}`,
-      });
-      await app.graph.createEdge(noise.id, entity.id, 'conflicts_with');
-    }
+    const noiseSpecs = Array.from({ length: 300 }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'noise', predicate: 'clutter', object: `noise ${index}` },
+    }));
+    const noiseNodes = [
+      ...await app.graph.batchAddNodes(noiseSpecs.slice(0, 150)),
+      ...await app.graph.batchAddNodes(noiseSpecs.slice(150)),
+    ];
+    const noiseEdges = noiseNodes.map((node) => ({
+      source: node.id, target: entity.id, relation: 'conflicts_with',
+    }));
+    await app.graph.batchAddEdges(noiseEdges.slice(0, 150));
+    await app.graph.batchAddEdges(noiseEdges.slice(150));
     const [current] = await service.writeRecords([{
       kind: 'fact',
       content: { subject: 'acme-corp', predicate: 'spoke', object: 'paged current neighbor' },
@@ -596,13 +604,19 @@ describe('MemoryService 图感知召回', () => {
       content: { subject: 'acme-corp', predicate: 'status', object: 'alpha needle' },
       relatedTo: [entity.id],
     }]);
-    for (let index = 0; index < MAX_GRAPH_RAW_EDGES + 1; index += 1) {
-      const noise = await app.graph.createNode('fact', {
-        subject: 'noise',
-        predicate: 'clutter',
-        object: `noise ${index}`,
-      });
-      await app.graph.createEdge(noise.id, entity.id, 'conflicts_with');
+    const rawNoiseSpecs = Array.from({ length: MAX_GRAPH_RAW_EDGES + 1 }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'noise', predicate: 'clutter', object: `noise ${index}` },
+    }));
+    const rawNoiseNodes: Awaited<ReturnType<typeof app.graph.batchAddNodes>> = [];
+    for (let offset = 0; offset < rawNoiseSpecs.length; offset += 200) {
+      rawNoiseNodes.push(...await app.graph.batchAddNodes(rawNoiseSpecs.slice(offset, offset + 200)));
+    }
+    const rawNoiseEdges = rawNoiseNodes.map((node) => ({
+      source: node.id, target: entity.id, relation: 'conflicts_with',
+    }));
+    for (let offset = 0; offset < rawNoiseEdges.length; offset += 200) {
+      await app.graph.batchAddEdges(rawNoiseEdges.slice(offset, offset + 200));
     }
     const [current] = await service.writeRecords([{
       kind: 'fact',

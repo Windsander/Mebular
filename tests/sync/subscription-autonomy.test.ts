@@ -11,6 +11,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { POLICY_NAMESPACE } from '../../src/sync/grantPolicy.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('订阅自主（订阅即读 + 域公告 + 热生效）', () => {
   let dir: string;

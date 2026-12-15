@@ -601,16 +601,22 @@ export async function appendCapabilityCard(
 ): Promise<string> {
   const validation = validateAgentCapabilityCard(card);
   if (!validation.ok) throw new Error(`能力卡非法：${validation.errors.join('; ')}`);
-  const node = await mebular.graph.createNode(CAPABILITY_CARD_NODE_TYPE, card as unknown as Record<string, unknown>, [], {
-    namespace,
-    metadata: {
-      internal: true,
-      internalObject: {
-        schema: CAPABILITY_CARD_SCHEMA_VERSION,
-        kind: CAPABILITY_CARD_KIND,
+  const node = await mebular.graph.getCoordinator().withWriteLock((session) => mebular.graph.createNode(
+    CAPABILITY_CARD_NODE_TYPE,
+    card as unknown as Record<string, unknown>,
+    [],
+    {
+      namespace,
+      metadata: {
+        internal: true,
+        internalObject: {
+          schema: CAPABILITY_CARD_SCHEMA_VERSION,
+          kind: CAPABILITY_CARD_KIND,
+        },
       },
     },
-  });
+    session.permit,
+  ));
   return node.id;
 }
 

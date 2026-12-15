@@ -3,6 +3,7 @@
 
 import { describe, it, expect } from '@jest/globals';
 import { MebularMessageStore } from '../../packages/fleet/src/store/message-store.js';
+import '../helpers/legacy-write-compat.js';
 
 interface Msg {
   messageId: string;

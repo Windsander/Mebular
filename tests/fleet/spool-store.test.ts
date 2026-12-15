@@ -13,6 +13,7 @@ import {
   type TaskExecutor,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent, endpoint } from './helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 let dir: string;
 beforeEach(async () => {

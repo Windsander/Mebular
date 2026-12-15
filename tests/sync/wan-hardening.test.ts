@@ -11,6 +11,7 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { Connection, PeerId } from '../../src/p2p/P2PNetwork.js';
 import type { ConnectionProvider } from '../../src/p2p/transport/InMemoryTransport.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(30000);
 

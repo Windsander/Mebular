@@ -16,6 +16,9 @@ import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/
 import { IngestService } from '../../packages/memory-runtime/src/sidecar/ingest.js';
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { OutboxReplayer } from '../../packages/memory-runtime/src/sidecar/outbox-replayer.js';
+import '../helpers/legacy-write-compat.js';
+
+jest.setTimeout(30000);
 
 let home;
 let cloudRoot;
@@ -79,6 +82,11 @@ function unique(label) {
 
 function sha256(text) {
   return `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;
+}
+
+
+async function withPermit(fn) {
+  return app.storage.getCoordinator().withWriteLock((session) => fn(session.permit));
 }
 
 async function createRecord(domain, marker) {
@@ -539,14 +547,14 @@ describe('版本与详情写入', () => {
     const marker = unique('detail-batch-limit');
     const recordIds = [];
     for (let index = 0; index < 200; index += 1) {
-      const node = await app.graph.createNode('episode', { content: `${marker}-${index}` }, undefined, {
+      const node = await withPermit((permit) => app.graph.createNode('episode', { content: `${marker}-${index}` }, undefined, {
         namespace: domain,
-      });
+      }, permit));
       recordIds.push(node.id);
     }
-    const extra = await app.graph.createNode('episode', { content: `${marker}-extra` }, undefined, {
+    const extra = await withPermit((permit) => app.graph.createNode('episode', { content: `${marker}-extra` }, undefined, {
       namespace: domain,
-    });
+    }, permit));
     const initial = await writeDetail([detailItem(domain, recordIds, marker, {
       clientItemId: unique('detail-batch-limit-initial'),
       chunkIndex: 42,
@@ -674,11 +682,14 @@ describe('版本与详情写入', () => {
     expect(empty.status).toBe(422);
     expect(empty.body.error.code).toBe('validation_failed');
 
-    const internal = await app.graph.createNode('compact', { summary: unique('detail-internal-target') }, undefined, {
-      namespace: 'agent:opencode',
-    });
-    await app.graph.updateNode(internal.id, {
-      metadata: { internal: true, internalObject: { schema: 1, kind: 'compact' } },
+    const internal = await withPermit(async (permit) => {
+      const node = await app.graph.createNode('compact', { summary: unique('detail-internal-target') }, undefined, {
+        namespace: 'agent:opencode',
+      }, permit);
+      await app.graph.updateNode(node.id, {
+        metadata: { internal: true, internalObject: { schema: 1, kind: 'compact' } },
+      }, permit);
+      return node;
     });
     const internalRes = await writeDetail([detailItem('agent:opencode', [internal.id], marker)]);
     expect(internalRes.status).toBe(422);
@@ -716,11 +727,14 @@ describe('版本与详情写入', () => {
     expect(linked.body.data.created).toBe(1);
     expect((await detailNode(linked.body.data.results[0].id)).content.recordIds).toEqual([checkpointId]);
 
-    const compact = await app.graph.createNode('compact', { summary: unique('detail-compact-ref') }, undefined, {
-      namespace: 'default',
-    });
-    await app.graph.updateNode(compact.id, {
-      metadata: { internal: true, internalObject: { schema: 1, kind: 'compact' } },
+    const compact = await withPermit(async (permit) => {
+      const node = await app.graph.createNode('compact', { summary: unique('detail-compact-ref') }, undefined, {
+        namespace: 'default',
+      }, permit);
+      await app.graph.updateNode(node.id, {
+        metadata: { internal: true, internalObject: { schema: 1, kind: 'compact' } },
+      }, permit);
+      return node;
     });
     const rejected = await writeDetail([detailItem('default', [compact.id], marker)], { actor: user });
     expect(rejected.status).toBe(422);
@@ -1424,22 +1438,25 @@ describe('删除、墓碑与级联', () => {
     const recordId = await createRecord('agent:opencode', marker);
     const recordBefore = await app.graph.getNode(recordId);
     // 模拟旧版 Compact：没有 sourceHashes，只能回退到 updatedAt 判定。
-    const compact = await app.graph.createNode('compact', {
-      summary: 'legacy compact without hashes',
-      sourceIds: [recordId],
-      sourceHashes: [],
-      strategy: 'summary',
-    }, undefined, { namespace: 'agent:opencode' });
-    await app.graph.updateNode(compact.id, {
-      metadata: {
-        internal: true,
-        internalObject: {
-          schema: 1,
-          kind: 'compact',
-          sourceIds: [recordId],
-          sourceHashes: [],
+    const compact = await withPermit(async (permit) => {
+      const node = await app.graph.createNode('compact', {
+        summary: 'legacy compact without hashes',
+        sourceIds: [recordId],
+        sourceHashes: [],
+        strategy: 'summary',
+      }, undefined, { namespace: 'agent:opencode' }, permit);
+      await app.graph.updateNode(node.id, {
+        metadata: {
+          internal: true,
+          internalObject: {
+            schema: 1,
+            kind: 'compact',
+            sourceIds: [recordId],
+            sourceHashes: [],
+          },
         },
-      },
+      }, permit);
+      return node;
     });
     const compactStale = async () => {
       const res = await post(capability('/internal-object'), {

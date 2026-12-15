@@ -8,7 +8,7 @@
 // - consistent read 冻结同快照 epoch，end() 用新稳定快照比较 committed epoch。
 
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, open, rename, rm } from 'node:fs/promises';
+import { chmod, mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import type { Node, Edge, Event, NodeFilter, EdgeFilter, EventFilter } from '../types/index.js';
 import {
@@ -353,7 +353,12 @@ export class JsonFileStorage extends MemoryStorage {
         hasTail = true;
         return 'tail';
       }
-      this.corrupt(message, cause);
+      let lineNumber = 0;
+      for (const candidate of segments) {
+        if (candidate.text.trim() !== '') lineNumber += 1;
+        if (candidate === seg) break;
+      }
+      this.corrupt(`第 ${lineNumber} 行损坏：${message}`, cause);
     };
 
     for (const seg of segments) {
@@ -706,7 +711,12 @@ export class JsonFileStorage extends MemoryStorage {
     this.prefixDigest = GENESIS_DIGEST;
     this.hasTail = false;
     this.validLength = (this.hasTail ? this.validLength : previousValid) + buffer.length;
-    this.viewSignature = null;
+    try {
+      const st = await stat(this.filePath);
+      this.viewSignature = this.snapshotSignature(true, st);
+    } catch {
+      this.viewSignature = null;
+    }
     this.viewLoaded = true;
   }
 
@@ -962,7 +972,12 @@ export class JsonFileStorage extends MemoryStorage {
           this.afterCompact = true;
           this.validLength = totalBytes;
           this.hasTail = false;
-          this.viewSignature = null;
+          try {
+            const st = await stat(this.filePath);
+            this.viewSignature = this.snapshotSignature(true, st);
+          } catch {
+            this.viewSignature = null;
+          }
           this.viewLoaded = true;
         } catch (error) {
           await rm(tmp, { force: true }).catch(() => undefined);

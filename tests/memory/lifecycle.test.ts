@@ -18,6 +18,7 @@ import { MemoryService } from '../../src/memory/MemoryService.js';
 import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import { type EmbeddingProvider } from '../../src/memory/embedding.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 

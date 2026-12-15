@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 
 import { createCluster, startCapabilityGate, waitFor } from './lib/cluster.mjs';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(180_000);
 

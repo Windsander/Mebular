@@ -25,6 +25,7 @@ import {
 } from '../../src/sync/grantPolicy.js';
 import type { NamespaceSubscriptionPolicy } from '../../src/sync/namespacePolicy.js';
 import { DEFAULT_NAMESPACE } from '../../src/core/namespace.js';
+import '../helpers/legacy-write-compat.js';
 
 interface Dev {
   deviceId: string;
@@ -107,6 +108,7 @@ async function seedDeviceRevoke(
       ...(key.certificateChain !== undefined ? { certificateChain: key.certificateChain } : {}),
     },
   });
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
   await authorLog.append({
     type: DEVICE_REVOKE_EVENT,
     data: { deviceRevoke: { subject, issuedAt: 1 } },

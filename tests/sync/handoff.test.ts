@@ -15,6 +15,7 @@ import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { POLICY_NAMESPACE, NAMESPACE_HANDOFF_EVENT } from '../../src/sync/grantPolicy.js';
 
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import '../helpers/legacy-write-compat.js';
 // F-HYGIENE-1：重集成用例的显式有界预算（Windows 30s / 其它 15s；断言不变）。
 useHeavyTimeout();
 
@@ -150,8 +151,8 @@ describe('2b 退订交接', () => {
     const { a, b } = await setupABC();
     await syncBetween(a, b);
 
-    // 模拟删除中途崩溃：首个 deleteEvent 抛错（意图文件已写、部分数据可能已删）
-    const spy = jest.spyOn(a.storage, 'deleteEvent').mockRejectedValueOnce(new Error('simulated crash'));
+    // 模拟删除中途崩溃：purgeNamespace 首次抛错（意图文件已写、数据尚未清理）
+    const spy = jest.spyOn(a.storage, 'purgeNamespace').mockRejectedValueOnce(new Error('simulated crash'));
     await expect(a.leaveNamespace({ namespace: 'nsA', successor: 'device-B' })).rejects.toThrow('simulated crash');
     spy.mockRestore();
     expect(existsSync(join(dir, 'device-A.jsonl.handoff.json'))).toBe(true); // 意图留存

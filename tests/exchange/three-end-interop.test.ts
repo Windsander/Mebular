@@ -24,6 +24,7 @@ import {
   issueCertificate,
   masterPublicKeyBytes,
 } from '../p2p/helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 const HERMES_DIR = join(__dirname, 'fixtures', 'hermes');
 

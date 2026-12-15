@@ -8,6 +8,7 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { TOOL_NAMES } from '../../packages/mcp/src/tools.mjs';
+import '../helpers/legacy-write-compat.js';
 
 let home;
 let cloudRoot;
@@ -679,14 +680,19 @@ describe('POST /query', () => {
       object: 'truncateprobe alpha',
     }, 'default');
     await app.graph.createEdge(seedFact.id, entity.id, 'related_to');
-    for (let index = 0; index < 260; index += 1) {
-      const neighbor = await createNode('fact', {
-        subject: 'trunc-hub',
-        predicate: 'spoke',
-        object: `bulk ${index}`,
-      }, 'default');
-      await app.graph.createEdge(neighbor.id, entity.id, 'related_to');
-    }
+    const neighborSpecs = Array.from({ length: 260 }, (_, index) => ({
+      type: 'fact',
+      content: { subject: 'trunc-hub', predicate: 'spoke', object: `bulk ${index}` },
+    }));
+    const neighbors = [
+      ...await app.graph.batchAddNodes(neighborSpecs.slice(0, 200)),
+      ...await app.graph.batchAddNodes(neighborSpecs.slice(200)),
+    ];
+    const neighborEdges = neighbors.map((node) => ({
+      source: node.id, target: entity.id, relation: 'related_to',
+    }));
+    await app.graph.batchAddEdges(neighborEdges.slice(0, 200));
+    await app.graph.batchAddEdges(neighborEdges.slice(200));
 
     const withinBudgetPage = await post('/internal/memory/v1/query', {
       actor,

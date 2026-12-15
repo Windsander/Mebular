@@ -15,6 +15,7 @@ import { EdgeTypes, type EntityContent, type EpisodeContent, type FactNode, type
 import { HermesImporter } from '../../src/hermes/import/HermesImporter.js';
 import { ValidationError } from '../../src/errors.js';
 import type { HermesSessionData } from '../../src/hermes/types.js';
+import '../helpers/legacy-write-compat.js';
 
 const MEMORY_MD = `# 长期记忆
 

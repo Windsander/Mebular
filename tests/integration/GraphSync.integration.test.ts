@@ -26,6 +26,7 @@ import {
   waitFor,
   type TestIdentity,
 } from '../p2p/helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 /** 共享 mDNS 总线（与 P2PNetwork 集成测试同款模拟） */
 class MockBonjourBus {
@@ -255,6 +256,7 @@ describe('GraphSync Integration', () => {
     const attacker = await createSyncDevice(hub, bus, 'device-C', await generateMasterKeyPair(), {
       attach: false,
     });
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     const forged = await attacker.eventLog.append({
       type: 'node_created',
       data: { node: { id: 'forged-node', type: 'fact', content: { text: 'evil' } } },

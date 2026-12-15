@@ -13,6 +13,7 @@ import { EventLog, type EventSigner } from '../../src/eventlog/EventLog.js';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { SyncManager } from '../../src/sync/syncmgr/SyncManager.js';
 import type { Event } from '../../src/types/event.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('保留策略约束：未 ack 的事件不可被裁剪', () => {
   let dir: string;
@@ -44,6 +45,7 @@ describe('保留策略约束：未 ack 的事件不可被裁剪', () => {
     const before = (await eventLog.listEvents()).map((e) => e.id).sort();
     expect(before).toHaveLength(2);
 
+// @ts-expect-error legacy AB test compatibility: implicit permit wrapper in tests/helpers/legacy-write-compat.ts
     await storage.compact();
 
     const after = (await eventLog.listEvents()).map((e) => e.id).sort();

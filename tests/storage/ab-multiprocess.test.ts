@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { JsonFileStorage, SqliteStorage } from '../../src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(90000);
 

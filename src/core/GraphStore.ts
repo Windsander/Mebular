@@ -11,6 +11,7 @@ import type { Event } from '../types/event.js';
 import type { WritePermit, StorageWriteCoordinator } from '../storage/WritePermit.js';
 import { VectorClock } from '../sync/index.js';
 import { matchesNamespace, normalizeNamespace } from './namespace.js';
+import { ValidationError } from '../errors.js';
 import { ulid } from 'ulid';
 
 export interface GraphStoreConfig {
@@ -50,6 +51,10 @@ export class GraphStore {
     this.clock.increment(this.author);
     const clock = this.clock.toJSON();
     return { ...entity, clocks: clock, vectorClock: clock };
+  }
+
+  getCoordinator(): StorageWriteCoordinator {
+    return this.coordinator;
   }
 
   private eventCommitInput(
@@ -551,7 +556,7 @@ export class GraphStore {
     const result = await this.storage.commitDurableBatch(input, permit as WritePermit);
     const localEvents = result.localEvents ?? [];
     if (localEvents.length !== bases.length) {
-      throw new Error('batchAddNodes projection event 数量不一致');
+      throw new ValidationError('batchAddNodes projection event 数量不一致');
     }
     void opCount;
     return bases.map((base, index) => withEventClock(base, localEvents[index]!));
@@ -609,7 +614,7 @@ export class GraphStore {
     const result = await this.storage.commitDurableBatch(input, permit as WritePermit);
     const localEvents = result.localEvents ?? [];
     if (localEvents.length !== bases.length) {
-      throw new Error('batchAddEdges projection event 数量不一致');
+      throw new ValidationError('batchAddEdges projection event 数量不一致');
     }
     return bases.map((base, index) => withEventClock(base, localEvents[index]!));
   }

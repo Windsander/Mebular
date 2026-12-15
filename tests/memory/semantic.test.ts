@@ -25,6 +25,7 @@ import {
 } from '../../src/memory/transformers.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import { ErrorCodes } from '../../src/errors.js';
+import '../helpers/legacy-write-compat.js';
 
 // ---------- 确定性「语义」embedding：同义詞映射到同一概念维 ----------
 

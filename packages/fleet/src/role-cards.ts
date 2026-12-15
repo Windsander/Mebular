@@ -992,7 +992,7 @@ export async function appendAgentRoleCard(
     } else if (card.version !== 1) {
       throw new RoleCardValidationError('ROLE_CARD_VERSION_GAP', ['首版角色卡 version 必须为 1']);
     }
-    const node = await mebular.graph.createNode(
+    const node = await mebular.graph.getCoordinator().withWriteLock((session) => mebular.graph.createNode(
       options.nodeType ?? ROLE_CARD_NODE_TYPE,
       card as unknown as Record<string, unknown>,
       [],
@@ -1006,7 +1006,8 @@ export async function appendAgentRoleCard(
           },
         },
       },
-    );
+      session.permit,
+    ));
     return {
       stored: true,
       replayed: false,

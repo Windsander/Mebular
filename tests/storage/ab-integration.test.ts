@@ -8,6 +8,7 @@ import { JsonFileStorage } from '../../src/storage/JsonFileStorage.js';
 import { EventLog, computeEventId } from '../../src/eventlog/EventLog.js';
 import { applyRemoteEvent } from '../../src/sync/apply.js';
 import type { Event } from '../../src/types/event.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 const dirs: string[] = [];

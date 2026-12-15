@@ -377,6 +377,8 @@ export class SyncManager extends EventEmitter {
   private readonly onlinePeers = new Map<string, OnlinePeer>();
   /** push-on-write 节流计时器，key = peerId.id（连续写入合并为一次推送） */
   private readonly pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private shuttingDown = false;
+  private readonly backgroundLoops = new Set<Promise<void>>();
 
   /** 每个对端已确认（ack）的事件 ID 集合——离线队列的持久依据 */
   private readonly syncedByPeer = new Map<string, Set<string>>();
@@ -512,6 +514,7 @@ export class SyncManager extends EventEmitter {
 
   /** 节流合并触发（50ms）；同一对端同一时刻只有一个计时器 = per-peer 在途上限 1 */
   private scheduleSyncTrigger(entry: OnlinePeer): void {
+    if (this.shuttingDown) return;
     const key = entry.peerId.id;
     if (this.pushTimers.has(key)) return; // 节流窗口内：合并
     const timer = setTimeout(() => {
@@ -1259,7 +1262,7 @@ export class SyncManager extends EventEmitter {
       const realtime = this.pushOnWrite || this.antiEntropy.enabled;
       if (!this.autoSync && !realtime) return; // 旧行为：无动作
 
-      void (async () => {
+      const backgroundLoop = (async () => {
         try {
           // N1/N2：按「连接代际」取信道——同设备新连接认证后信道按归属替换，
           // 这里绝不会命中旧连接的信道（旧信道随旧连接关闭自然收束）。
@@ -1302,7 +1305,29 @@ export class SyncManager extends EventEmitter {
           this.emit('sync-failed', { peerDeviceId, error });
         }
       })();
+      this.backgroundLoops.add(backgroundLoop);
+      void backgroundLoop.finally(() => { this.backgroundLoops.delete(backgroundLoop); });
     });
+  }
+
+  /** 关闭前置：停止定时器、标记不再触发新同步（不阻塞等网络）。 */
+  beginShutdown(): void {
+    this.shuttingDown = true;
+    if (this.antiEntropyTimer) {
+      clearTimeout(this.antiEntropyTimer);
+      this.antiEntropyTimer = null;
+    }
+    for (const timer of this.pushTimers.values()) clearTimeout(timer);
+    this.pushTimers.clear();
+    for (const entry of this.onlinePeers.values()) {
+      entry.triggerResolve?.();
+      entry.triggerResolve = undefined;
+    }
+  }
+
+  /** 等待后台会话循环落定（在 P2PNode.stop 关闭连接之后调用）。 */
+  async drainShutdown(): Promise<void> {
+    await Promise.allSettled([...this.backgroundLoops, ...this.sessionQueues.values()]);
   }
 
   /**
@@ -1457,10 +1482,13 @@ export class SyncManager extends EventEmitter {
     const internalOptIn = this.subscriptionNamespaces.includes('__internal__')
       || normalizeNamespaceList(hello.namespaces).includes('__internal__');
     if (localAll) {
+      const filters = await this.effectiveOpPurgeFilters();
       for (const event of await this.eventLog.listEvents()) {
-        const ns = normalizeNamespace(event.namespace);
-        if (ns === '__internal__' && !internalOptIn) continue;
-        if (ns !== POLICY_NAMESPACE) candidates.add(ns);
+        for (const scope of eventScopeNamespaces(event, filters)) {
+          const ns = normalizeNamespace(scope);
+          if (ns === '__internal__' && !internalOptIn) continue;
+          if (ns !== POLICY_NAMESPACE) candidates.add(ns);
+        }
       }
       for (const ns of normalizeNamespaceList(hello.namespaces)) {
         if (ns === '__internal__' && !internalOptIn) continue;
@@ -1545,9 +1573,15 @@ export class SyncManager extends EventEmitter {
   private async missingEventsForPeer(peerDeviceId: string): Promise<Event[]> {
     const watermarks = this.peerWatermarks.get(peerDeviceId) ?? {};
     const all = await this.eventLog.listEvents();
+    const filters = await this.effectiveOpPurgeFilters();
     const missing = all.filter((event) => {
-      const remoteHas = namespaceClockOf(watermarks, normalizeNamespace(event.namespace))[event.author] ?? 0;
-      return (event.vectorClock?.[event.author] ?? 0) > remoteHas;
+      const scopes = eventScopeNamespaces(event, filters);
+      if (scopes.size === 0) return false;
+      const localCounter = event.vectorClock?.[event.author] ?? 0;
+      return [...scopes].some((scope) => {
+        const remoteHas = namespaceClockOf(watermarks, normalizeNamespace(scope))[event.author] ?? 0;
+        return localCounter > remoteHas;
+      });
     });
     // 因果序：作者计数器为主键，时间戳与 ID 兜底，保证确定性
     return missing.sort((a, b) => {
@@ -1578,7 +1612,7 @@ export class SyncManager extends EventEmitter {
   }
 
   private scheduleAntiEntropy(): void {
-    if (!this.antiEntropy.enabled || this.antiEntropyTimer) return;
+    if (this.shuttingDown || !this.antiEntropy.enabled || this.antiEntropyTimer) return;
     const delay = computeAntiEntropyDelay(this.antiEntropy.intervalMs, this.antiEntropy.jitterRatio);
     const timer = setTimeout(() => {
       this.antiEntropyTimer = null;

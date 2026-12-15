@@ -973,7 +973,7 @@ export class MemoryService {
           },
         }, permit);
         if (projectedNodes.length !== drafts.length) {
-          throw new Error('writeRecords 投影结果缺失');
+          throw new ValidationError('writeRecords 投影结果缺失');
         }
         const draftById = new Map<string, { index: number; draft: Draft }>();
         drafts.forEach((draft, index) => draftById.set(draft.baseNode.id, { index, draft }));

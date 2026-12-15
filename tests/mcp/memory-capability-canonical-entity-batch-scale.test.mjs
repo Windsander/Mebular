@@ -76,8 +76,9 @@ async function entitiesIn(domain) {
 /** fixture seeding：只建真实 entity 节点/事件，不经过测量中的 capability 写入路径。 */
 async function seedEntities(domain, targetCount) {
   const startedAt = performance.now();
-  for (let from = 0; from < targetCount; from += 500) {
-    const chunk = Math.min(500, targetCount - from);
+  // AB durable batch 上限：500 ops；每条 entity record = event + projection 2 ops。
+  for (let from = 0; from < targetCount; from += 200) {
+    const chunk = Math.min(200, targetCount - from);
     const records = Array.from({ length: chunk }, (_, offset) => {
       const index = from + offset;
       return {

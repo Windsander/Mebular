@@ -10,6 +10,7 @@ import { EventEmitter } from 'events';
 import type { Event, EventFilter } from '../types/event.js';
 import { VectorClock } from '../sync/vectorclock/index.js';
 import type { StorageAdapter, EventMaterializer } from '../storage/StorageAdapter.js';
+import { StorageError, ErrorCodes } from '../errors.js';
 import type { WritePermit, StorageWriteCoordinator } from '../storage/WritePermit.js';
 import { bytesToHex, hexToBytes, bytesToBase64, base64ToBytes } from '../p2p/handshake/AuthenticationHandshake.js';
 
@@ -152,7 +153,7 @@ export class EventLog extends EventEmitter {
     const localEvents = result.localEvents ?? [];
     const fullEvent = localEvents[0];
     if (!fullEvent) {
-      throw new Error('EventLog.append 未返回 materialized localEvent');
+      throw new StorageError('EventLog.append 未返回 materialized localEvent', ErrorCodes.STORAGE_WRITE_FAILED);
     }
     this.clock.merge(VectorClock.fromJSON(fullEvent.vectorClock ?? {}));
     return fullEvent;
@@ -249,6 +250,10 @@ export class EventLog extends EventEmitter {
 
   getMaterializer(): EventMaterializer {
     return this.materializer;
+  }
+
+  getCoordinator(): StorageWriteCoordinator {
+    return this.coordinator;
   }
 
   hasSigner(): boolean {

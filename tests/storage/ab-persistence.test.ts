@@ -25,6 +25,7 @@ import {
   acquireSafeLock,
 } from '../../src/index.js';
 import type { Node } from '../../src/types/index.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 const dirs: string[] = [];

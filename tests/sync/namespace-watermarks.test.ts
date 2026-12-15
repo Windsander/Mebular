@@ -28,6 +28,7 @@ import { SecureChannelImpl } from '../../src/p2p/secure/SecureChannelImpl.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import type { PeerId } from '../../src/p2p/P2PNetwork.js';
 import type { Node } from '../../src/types/index.js';
+import '../helpers/legacy-write-compat.js';
 
 /**
  * 可变的订阅记录：mapping = 对端 → 它声明订阅的域。

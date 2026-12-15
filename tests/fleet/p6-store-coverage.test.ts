@@ -15,6 +15,7 @@ import { compileCapabilityCards, type FleetAgentBackend } from '../../packages/f
 import type { AgentRoleCard } from '../../packages/fleet/src/role-cards.js';
 import type { FleetConfig } from '../../packages/fleet/src/config.js';
 import type { TaskEventStore } from '../../packages/fleet/src/store/file-store.js';
+import '../helpers/legacy-write-compat.js';
 
 type Reply = { status: number; body: unknown };
 

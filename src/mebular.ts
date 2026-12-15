@@ -684,10 +684,15 @@ export class Mebular {
     }
     this.convergenceMonitorImpl?.stop();
     this.convergenceMonitorImpl = null;
+    const syncShutdown = this.syncImpl;
+    syncShutdown?.beginShutdown();
     if (this.nodeImpl?.isRunning()) {
       await this.nodeImpl.stop();
     }
     this.nodeImpl = null;
+    if (syncShutdown) {
+      await syncShutdown.drainShutdown();
+    }
     if (this.libp2pProvider) {
       await this.libp2pProvider.stop();
       this.libp2pProvider = null;

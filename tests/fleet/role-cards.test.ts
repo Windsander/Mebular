@@ -28,6 +28,7 @@ import {
   type RoleSummary,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 function roleCard(overrides: Partial<AgentRoleCard> = {}): AgentRoleCard {
   return {

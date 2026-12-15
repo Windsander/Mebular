@@ -1475,6 +1475,8 @@ describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
     const registerGate = new Promise<void>((resolve) => { releaseRegister = resolve; });
     let holdOnce = true;
     let lastRegistration: Promise<unknown> | null = null;
+    let markRegistrationFinished!: () => void;
+    const registrationFinished = new Promise<void>((resolve) => { markRegistrationFinished = resolve; });
     const registerSpy = jest.spyOn(outbox, 'registerReader').mockImplementation(async (instanceId, options) => {
       if (holdOnce) {
         holdOnce = false;
@@ -1483,7 +1485,11 @@ describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
       }
       const registration = originalRegister(instanceId, options);
       lastRegistration = registration;
-      return registration;
+      try {
+        return await registration;
+      } finally {
+        markRegistrationFinished();
+      }
     });
     const started = Date.now();
     const activation = replayer.activate({ timeoutMs: 60 });
@@ -1498,6 +1504,7 @@ describe('OutboxReplayer activate 有界超时与晚到注册清理', () => {
     expect(client.post).not.toHaveBeenCalled();
 
     releaseRegister();
+    await registrationFinished;
     if (lastRegistration) await lastRegistration;
     // 晚到注册完成后由 generation fence best-effort unregister，等待其清理完成。
     for (let index = 0; index < 40; index += 1) {

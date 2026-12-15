@@ -162,16 +162,19 @@ async function seedHome(home) {
   // 内部对象只依赖 core 的通用可见性约定：metadata.internal=true。
   // Console UI 冒烟不需要 sidecar 业务实现。
   const createInternalObject = async (graph, type, content, kind, namespace) => {
-    const created = await graph.createNode(type, content, undefined, { namespace });
-    const updated = await graph.updateNode(created.id, {
-      metadata: {
-        ...(created.metadata ?? {}),
-        internal: true,
-        internalObject: { schema: 1, kind },
-      },
+    const coordinator = graph.getCoordinator();
+    return coordinator.withWriteLock(async (session) => {
+      const created = await graph.createNode(type, content, undefined, { namespace }, session.permit);
+      const updated = await graph.updateNode(created.id, {
+        metadata: {
+          ...(created.metadata ?? {}),
+          internal: true,
+          internalObject: { schema: 1, kind },
+        },
+      }, session.permit);
+      if (!updated) throw new Error(`internal object write failed: ${created.id}`);
+      return updated;
     });
-    if (!updated) throw new Error(`internal object write failed: ${created.id}`);
-    return updated;
   };
   const { securityActionDigest, pairingCodeForDigest } = await import('@mebular/fleet');
   const master = await new IdentityManager().generateUserMasterKey();

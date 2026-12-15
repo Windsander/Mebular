@@ -14,6 +14,7 @@ import {
   type SyncFingerprintEvent,
 } from '../../src/sync/convergence.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
+import '../helpers/legacy-write-compat.js';
 
 const T0 = 1_000_000;
 

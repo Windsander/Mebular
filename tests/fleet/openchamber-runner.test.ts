@@ -16,6 +16,7 @@ import {
 } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
 import { reduceTaskEvents } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 type Behavior = (req: {
   auth: string | undefined;

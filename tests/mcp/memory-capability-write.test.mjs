@@ -3691,12 +3691,16 @@ describe('close 等待同键 join 的在途请求', () => {
       release();
       const [first, second] = await Promise.all([firstPending, secondPending]);
       expect(first.status).toBe(200);
-      expect(second.status).toBe(200);
+      // AB：B 等 LCK-4；若在 drain 开始前获锁则按已持久 receipt 重放 200，否则 generation 校验 409。
+      if (second.status === 200) {
+        expect(second.body.data.created).toBe(1);
+        expect(second.body.data.results[0].id).toBe(first.body.data.results[0].id);
+        expect(second.body.data.replayed).toBe(true);
+      } else {
+        expect(second.status).toBe(409);
+        expect(second.body?.error?.code).toBe('mode_mismatch');
+      }
       expect(first.body.data.created).toBe(1);
-      expect(second.body.data.created).toBe(1);
-      expect(first.body.data.results[0].id).toBe(second.body.data.results[0].id);
-      // AB：B 等在 LCK-4 外；A 提交后 B 按已持久 receipt 重放同结果（零新写，calls 仍为 1）。
-      expect(second.body.data.replayed).toBe(true);
       expect(calls).toBe(1);
 
       await closing;

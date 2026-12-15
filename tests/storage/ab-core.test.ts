@@ -10,7 +10,6 @@ import {
   StorageWriteCoordinator,
   acquireSafeLock,
   readSafeLock,
-  setSafeLockTestHooks,
   SafeLockUnsupportedError,
   validateInternalObjectOpData,
   computeDeleteScopeHash,
@@ -19,6 +18,7 @@ import {
 } from '../../src/index.js';
 import type { WritePermit, MaintenanceFence } from '../../src/index.js';
 import type { Node, Event } from '../../src/types/index.js';
+import { setSafeLockTestHooks } from '../../src/storage/safe-lock.js';
 
 jest.setTimeout(60000);
 
@@ -688,5 +688,40 @@ describe('durable batch / internal object / progress / author clock', () => {
         expect: { marker: null },
       }, session.permit)).rejects.toMatchObject({ code: 'validation_failed' });
     });
+  });
+});
+
+
+describe('AB P1 新增：safe-lock 公共导出面与测试 hook 隔离', () => {
+  it('setSafeLockTestHooks 不出现在 core / sidecar 公共入口；内部模块仅测试环境可注入', async () => {
+    const core = await import('../../src/index.js');
+    expect((core as unknown as Record<string, unknown>).setSafeLockTestHooks).toBeUndefined();
+    const sidecar = await import('../../packages/memory-runtime/src/sidecar/index.js');
+    expect((sidecar as unknown as Record<string, unknown>).setSafeLockTestHooks).toBeUndefined();
+    // 公开 publish 正常可用且不依赖 env 切换
+    expect(typeof core.publishSafeLockNoClobber).toBe('function');
+  });
+});
+
+
+describe('AB P1-8：safe-lock 发布持久化 fsync 断言', () => {
+  it('record 文件 fsync 后发布，symlink/link 成功后父目录 fsync，record 可恢复读取', async () => {
+    const dir = await tempDir();
+    const guardPath = join(dir, 'publish-fsync.guard');
+    const fsyncedDirs: string[] = [];
+    setSafeLockTestHooks({
+      fsyncDir: (path: string) => { fsyncedDirs.push(path); },
+    });
+    try {
+      const handle = await acquireSafeLock(guardPath, { ownerToken: 'fsync-owner', kind: 'test' }, { timeoutMs: 1000 });
+      const link = await lstat(guardPath);
+      expect(link.isSymbolicLink() || link.isFile()).toBe(true);
+      // records 目录（writeRecordFile）与发布父目录都在 fsync 列表
+      expect(fsyncedDirs.some((p) => p.endsWith('.guard.records'))).toBe(true);
+      expect(fsyncedDirs).toContain(dir);
+      await handle.release();
+    } finally {
+      setSafeLockTestHooks(null);
+    }
   });
 });

@@ -15,7 +15,6 @@ export {
   safeLockIdentityLive,
   safeLockPidAlive,
   safeLockProcessStartTimeOf,
-  setSafeLockTestHooks,
   SafeLockError,
   SafeLockUnsupportedError,
   SafeLockTimeoutError,

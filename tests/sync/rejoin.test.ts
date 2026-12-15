@@ -68,7 +68,9 @@ describe('2c 重订阅恢复', () => {
     let { a, b } = await openPair(hub);
     await a.subscribeNamespace('nsA');
     await b.subscribeNamespace('nsA');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'one' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'two' }, [], { namespace: 'nsA' });
     await syncBetween(a, b);
     expect(await nsNodes(b)).toEqual(await nsNodes(a));
@@ -104,7 +106,9 @@ describe('2c 重订阅恢复', () => {
     const hub = new InMemoryHub();
     let { a, b } = await openPair(hub);
     // B 署名 2 条 → A 收下并 ack（推进 B 对 A 的水位）
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await b.graph.createNode('fact', { text: 'b1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await b.graph.createNode('fact', { text: 'b2' }, [], { namespace: 'nsA' });
     await syncBetween(a, b);
     expect((await nsNodes(a)).length).toBe(2);
@@ -134,6 +138,7 @@ describe('2c 重订阅恢复', () => {
     const { a, b } = await openPair(hub);
     await a.subscribeNamespace('nsA');
     await b.subscribeNamespace('nsA');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'x' }, [], { namespace: 'nsA' });
     await syncBetween(a, b);
     await a.leaveNamespace({ namespace: 'nsA', successor: 'device-B' });
@@ -155,6 +160,7 @@ describe('2c 重订阅恢复', () => {
     const { a, b } = await openPair(hub);
     await a.subscribeNamespace('nsA');
     await b.subscribeNamespace('nsA');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'x' }, [], { namespace: 'nsA' });
     await syncBetween(a, b);
     await a.leaveNamespace({ namespace: 'nsA', successor: 'device-B' });

@@ -4,6 +4,7 @@
 // - 无授权轴：输出只有 subscriptions/blocked/declarations/security。
 import { describe, it, expect } from '@jest/globals';
 import { derivePolicyState, hashPolicyState } from '../../src/sync/index.js';
+import '../helpers/legacy-write-compat.js';
 
 type Entries = Parameters<typeof derivePolicyState>[0];
 type Entry = Entries[number];

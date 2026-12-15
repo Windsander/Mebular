@@ -128,6 +128,7 @@ describe('MemoryStore', () => {
   it('listByType 支持时间窗与删除过滤', async () => {
     const a = await memory.addEntity({ entityType: 'concept', name: 'A' });
     const b = await memory.addEntity({ entityType: 'concept', name: 'B' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(b.id);
 
     expect(await memory.listByType('entity')).toHaveLength(1); // 默认滤掉已删
@@ -148,6 +149,7 @@ describe('MemoryStore', () => {
   it('EdgeTypes 常量可用于关系接线', async () => {
     const user = await memory.addEntity({ entityType: 'user', name: 'w' });
     const tool = await memory.addEntity({ entityType: 'tool', name: 'kimi' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const edge = await graph.createEdge(user.id, tool.id, EdgeTypes.USES);
     expect(edge.relation).toBe('uses');
   });

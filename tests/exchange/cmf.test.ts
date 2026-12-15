@@ -46,6 +46,7 @@ describe('CMF 五类节点全量往返', () => {
       steps: ['add', 'commit'], commands: ['git commit'],
     });
     await src.addMeta({ metaType: 'tag', name: 'favorite', value: { level: 5 } });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await src.getGraph().createEdge(entity.id, fact.id, 'related_to', ['e-label']);
 
     const doc = await exportGraphToCmf(src.getGraph(), {
@@ -225,10 +226,12 @@ describe('CMF Runtime 内部对象过滤', () => {
     const fact = await memory.addFact({
       subject: 'Mebular', predicate: 'writtenIn', object: 'TypeScript',
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const compact = await graph.createNode('compact', { summary: '内部摘要' }, undefined, {
       namespace: 'notes',
     });
     // core 只依赖通用标记；节点类型本身不再被解释为内部对象。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.updateNode(compact.id, { metadata: { internal: true } });
 
     const doc = await exportGraphToCmf(graph);

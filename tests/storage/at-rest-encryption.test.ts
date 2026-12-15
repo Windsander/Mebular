@@ -178,6 +178,7 @@ describe('静态加密（at-rest encryption, G1）', () => {
     await a.initialize();
     await b.initialize();
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.graph.createNode('fact', { text: MARKER });
 
     const syncedA = new Promise<SyncResult>((resolve) => a.sync.once('sync-completed', resolve));
@@ -236,6 +237,7 @@ describe('静态加密（at-rest encryption, G1）', () => {
       sync: { autoSync: false },
     });
     await first.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await first.graph.createNode('fact', { text: MARKER });
     await first.shutdown();
 

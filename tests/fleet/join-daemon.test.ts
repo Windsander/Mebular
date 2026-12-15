@@ -14,6 +14,7 @@ import {
   loadFleetConfig,
   masterKeyFingerprint,
 } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(60000);
 

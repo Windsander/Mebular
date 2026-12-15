@@ -30,6 +30,382 @@ function withEventClock<T extends Node | Edge>(entity: T, event: Event): T {
   };
 }
 
+function isInternalNodeMeta(node: Node): boolean {
+  const metadata = node.metadata as Record<string, unknown> | undefined;
+  if (!metadata) return false;
+  if (metadata.internal === true) return true;
+  const internalObject = metadata.internalObject;
+  return Boolean(internalObject && typeof internalObject === 'object');
+}
+
+function internalKindOfNode(node: Node): string | null {
+  const metadata = node.metadata as Record<string, unknown> | undefined;
+  const internalObject = metadata?.internalObject;
+  if (internalObject && typeof internalObject === 'object') {
+    const kind = (internalObject as { kind?: unknown }).kind;
+    if (typeof kind === 'string' && kind.length > 0) return kind;
+  }
+  return null;
+}
+
+export interface GraphBatchDeps {
+  storage: StorageAdapter;
+  eventLog?: EventLog;
+  author: string;
+  coordinator: StorageWriteCoordinator;
+  localOnlyClock: <T extends { clocks?: Record<string, number>; vectorClock?: Record<string, number> }>(entity: T) => T;
+}
+
+/** 单逻辑写批构建器：多个原语/级联变更合并为一次 commitDurableBatch。 */
+export class GraphMutationBatch {
+  private readonly entries: Array<{ eventSpec?: InternalEventSpec; nodeBase?: Node; edgeBase?: Edge }> = [];
+  private readonly nodes = new Map<string, Node>();
+  private readonly edges = new Map<string, Edge>();
+  private readonly deletedNodes = new Set<string>();
+  private readonly deletedEdges = new Set<string>();
+  private readonly deps: GraphBatchDeps;
+
+  constructor(deps: GraphBatchDeps) {
+    this.deps = deps;
+  }
+
+  private async currentNode(id: string): Promise<Node | null> {
+    if (this.nodes.has(id)) return this.nodes.get(id) ?? null;
+    const loaded = await this.deps.storage.getNode(id);
+    if (loaded) this.nodes.set(id, loaded);
+    return loaded;
+  }
+
+  private async currentEdge(id: string): Promise<Edge | null> {
+    if (this.edges.has(id)) return this.edges.get(id) ?? null;
+    const loaded = await this.deps.storage.getEdge(id);
+    if (loaded) this.edges.set(id, loaded);
+    return loaded;
+  }
+
+  private pushNodeEvent(
+    eventSpec: InternalEventSpec,
+    base: Node,
+  ): void {
+    delete base.clocks;
+    delete base.vectorClock;
+    this.nodes.set(base.id, base);
+    this.entries.push({ eventSpec, nodeBase: base });
+  }
+
+  private pushEdgeEvent(
+    eventSpec: InternalEventSpec,
+    base: Edge,
+  ): void {
+    delete base.clocks;
+    delete base.vectorClock;
+    this.edges.set(base.id, base);
+    this.entries.push({ eventSpec, edgeBase: base });
+  }
+
+  async getNode(id: string): Promise<Node | null> {
+    return this.currentNode(id);
+  }
+
+  async createNode(
+    type: string,
+    content: Record<string, unknown>,
+    labels?: string[],
+    options?: { validFrom?: number; validTo?: number; namespace?: string; metadata?: Record<string, unknown> },
+  ): Promise<Node> {
+    const now = Date.now();
+    const base: Node = {
+      id: ulid(),
+      type,
+      content,
+      labels: labels || [],
+      createdBy: this.deps.author,
+      signature: '',
+      createdAt: now,
+      updatedAt: now,
+      validFrom: options?.validFrom ?? now,
+      validTo: options?.validTo ?? 9999999999999,
+      tags: [],
+      namespace: normalizeNamespace(options?.namespace),
+      ...(options?.metadata !== undefined ? { metadata: { ...options.metadata } } : {}),
+    };
+    this.pushNodeEvent(
+      { type: 'node_created', data: { node: { ...base } }, namespace: base.namespace },
+      base,
+    );
+    return base;
+  }
+
+  async updateNode(id: string, updates: Partial<Node>): Promise<Node | null> {
+    const existing = await this.currentNode(id);
+    if (!existing) return null;
+    const now = Date.now();
+    const base: Node = {
+      ...existing,
+      ...updates,
+      id,
+      updatedAt: now,
+      updatedBy: this.deps.author,
+      createdAt: existing.createdAt,
+      validFrom: existing.validFrom,
+      validTo: existing.validTo,
+      tags: existing.tags,
+      namespace: updates.namespace !== undefined ? normalizeNamespace(updates.namespace) : existing.namespace,
+    };
+    this.pushNodeEvent(
+      { type: 'node_updated', data: { nodeId: id, newVersion: { ...base } }, namespace: base.namespace },
+      base,
+    );
+    return base;
+  }
+
+  async updateNodeValidity(
+    id: string,
+    validTo: number,
+    metadata?: Record<string, unknown>,
+    expectedUpdatedAt?: number,
+  ): Promise<Node | null> {
+    const existing = await this.currentNode(id);
+    if (!existing) return null;
+    if (existing.deletedAt) return null;
+    if (typeof validTo !== 'number' || !Number.isFinite(validTo)) return null;
+    if (expectedUpdatedAt !== undefined && existing.updatedAt !== expectedUpdatedAt) return null;
+    const now = Date.now();
+    const base: Node = {
+      ...existing,
+      id,
+      validTo,
+      ...(metadata !== undefined ? { metadata: { ...(existing.metadata ?? {}), ...metadata } } : {}),
+      updatedAt: now,
+      updatedBy: this.deps.author,
+      createdAt: existing.createdAt,
+      validFrom: existing.validFrom,
+      tags: existing.tags,
+    };
+    this.pushNodeEvent(
+      { type: 'node_updated', data: { nodeId: id, newVersion: { ...base } }, namespace: base.namespace },
+      base,
+    );
+    return base;
+  }
+
+  async deleteNode(id: string): Promise<boolean> {
+    const existing = await this.currentNode(id);
+    if (!existing) return false;
+    const now = Date.now();
+    const base: Node = {
+      ...existing,
+      deletedAt: now,
+      deletedBy: this.deps.author,
+      validTo: now,
+      updatedAt: now,
+    };
+    const internal = isInternalNodeMeta(existing);
+    const internalKind = internalKindOfNode(existing);
+    this.pushNodeEvent(
+      {
+        type: 'node_deleted',
+        data: {
+          nodeId: id,
+          deletionTime: now,
+          ...(internal ? { internal: true } : {}),
+          ...(internalKind ? { internalObjectKind: internalKind } : {}),
+        },
+        namespace: base.namespace,
+      },
+      base,
+    );
+    this.deletedNodes.add(id);
+    return true;
+  }
+
+  async addTag(nodeId: string, tag: string): Promise<Node | null> {
+    const existing = await this.currentNode(nodeId);
+    if (!existing) return null;
+    if ((existing.tags ?? []).includes(tag)) return existing;
+    const now = Date.now();
+    const base: Node = {
+      ...existing,
+      tags: [...(existing.tags ?? []), tag],
+      updatedAt: now,
+      updatedBy: this.deps.author,
+    };
+    this.pushNodeEvent(
+      { type: 'tag_added', data: { nodeId, tag }, namespace: base.namespace },
+      base,
+    );
+    return base;
+  }
+
+  async removeTag(nodeId: string, tag: string): Promise<Node | null> {
+    const existing = await this.currentNode(nodeId);
+    if (!existing) return null;
+    if (!(existing.tags ?? []).includes(tag)) return existing;
+    const now = Date.now();
+    const base: Node = {
+      ...existing,
+      tags: (existing.tags ?? []).filter((t) => t !== tag),
+      updatedAt: now,
+      updatedBy: this.deps.author,
+    };
+    this.pushNodeEvent(
+      { type: 'tag_removed', data: { nodeId, tag }, namespace: base.namespace },
+      base,
+    );
+    return base;
+  }
+
+  async createEdge(
+    source: string,
+    target: string,
+    relation: string,
+    labels?: string[],
+    options?: { namespace?: string },
+  ): Promise<Edge> {
+    const now = Date.now();
+    const sourceNode = await this.currentNode(source);
+    const namespace = normalizeNamespace(options?.namespace ?? sourceNode?.namespace);
+    const base: Edge = {
+      id: ulid(),
+      type: 'edge',
+      source,
+      target,
+      relation,
+      createdBy: this.deps.author,
+      signature: '',
+      createdAt: now,
+      updatedAt: now,
+      labels: labels || [],
+      validFrom: now,
+      validTo: 9999999999999,
+      namespace,
+    };
+    this.pushEdgeEvent(
+      { type: 'edge_created', data: { edge: { ...base } }, namespace: base.namespace },
+      base,
+    );
+    return base;
+  }
+
+  async updateEdge(id: string, updates: Partial<Edge>): Promise<Edge | null> {
+    const existing = await this.currentEdge(id);
+    if (!existing) return null;
+    const now = Date.now();
+    const base: Edge = {
+      ...existing,
+      ...updates,
+      id,
+      updatedAt: now,
+      updatedBy: this.deps.author,
+      createdAt: existing.createdAt,
+      validFrom: existing.validFrom,
+      validTo: existing.validTo,
+      namespace: updates.namespace !== undefined ? normalizeNamespace(updates.namespace) : existing.namespace,
+    };
+    this.pushEdgeEvent(
+      { type: 'edge_updated', data: { edgeId: id, newVersion: { ...base } }, namespace: base.namespace },
+      base,
+    );
+    return base;
+  }
+
+  async deleteEdge(id: string): Promise<boolean> {
+    const existing = await this.currentEdge(id);
+    if (!existing) return false;
+    const now = Date.now();
+    const base: Edge = {
+      ...existing,
+      deletedAt: now,
+      deletedBy: this.deps.author,
+      validTo: now,
+      updatedAt: now,
+    };
+    this.pushEdgeEvent(
+      { type: 'edge_deleted', data: { edgeId: id, deletionTime: now }, namespace: base.namespace },
+      base,
+    );
+    this.deletedEdges.add(id);
+    return true;
+  }
+
+  get isEmpty(): boolean {
+    return this.entries.length === 0;
+  }
+
+  /**
+   * 提交全部已构造 mutation 为一次 commitDurableBatch。
+   * 返回最终节点/边（带最后事件 clock，与逐次调用语义一致）。
+   */
+  async commit(
+    permit: WritePermit,
+    operation: string,
+  ): Promise<{ nodes: Node[]; edges: Edge[]; localEvents: Event[] }> {
+    this.deps.coordinator.assertWriteLocked(permit);
+    if (this.entries.length === 0) return { nodes: [], edges: [], localEvents: [] };
+    const eventLog = this.deps.eventLog;
+    const finalNodes = new Map<string, Node>();
+    const finalEdges = new Map<string, Edge>();
+    if (!eventLog) {
+      const puts: Node[] = [];
+      const edgePuts: Edge[] = [];
+      for (const entry of this.entries) {
+        if (entry.nodeBase) {
+          const withClock = this.deps.localOnlyClock({ ...entry.nodeBase });
+          puts.push(withClock);
+          finalNodes.set(withClock.id, withClock);
+        }
+        if (entry.edgeBase) {
+          const withClock = this.deps.localOnlyClock({ ...entry.edgeBase });
+          edgePuts.push(withClock);
+          finalEdges.set(withClock.id, withClock);
+        }
+      }
+      await this.deps.storage.commitDurableBatch({
+        puts,
+        edgePuts,
+        author: this.deps.author,
+        operation,
+      }, permit);
+      return {
+        nodes: [...finalNodes.values()],
+        edges: [...finalEdges.values()],
+        localEvents: [],
+      };
+    }
+    const entries = this.entries;
+    const input = {
+      eventSpecs: entries.map((entry) => entry.eventSpec!),
+      author: eventLog.getDeviceId(),
+      materializer: eventLog.getMaterializer(),
+      operation,
+      prepareProjections: ({ localEvents }: { localEvents: Event[] }) => {
+        const puts: Node[] = [];
+        const edgePuts: Edge[] = [];
+        entries.forEach((entry, index) => {
+          const event = localEvents[index]!;
+          if (entry.nodeBase) {
+            const projected = withEventClock(entry.nodeBase, event);
+            puts.push(projected);
+            if (!this.deletedNodes.has(projected.id)) finalNodes.set(projected.id, projected);
+          }
+          if (entry.edgeBase) {
+            const projected = withEventClock(entry.edgeBase, event);
+            edgePuts.push(projected);
+            if (!this.deletedEdges.has(projected.id)) finalEdges.set(projected.id, projected);
+          }
+        });
+        return { puts, edgePuts };
+      },
+    };
+    const result = await this.deps.storage.commitDurableBatch(input, permit);
+    return {
+      nodes: [...finalNodes.values()],
+      edges: [...finalEdges.values()],
+      localEvents: result.localEvents ?? [],
+    };
+  }
+}
+
 export class GraphStore {
   private storage: StorageAdapter;
   private author: string;
@@ -55,6 +431,16 @@ export class GraphStore {
 
   getCoordinator(): StorageWriteCoordinator {
     return this.coordinator;
+  }
+
+  createMutationBatch(): GraphMutationBatch {
+    return new GraphMutationBatch({
+      storage: this.storage,
+      ...(this.eventLog ? { eventLog: this.eventLog } : {}),
+      author: this.author,
+      coordinator: this.coordinator,
+      localOnlyClock: (entity) => this.localOnlyClock(entity),
+    });
   }
 
   private eventCommitInput(
@@ -84,9 +470,9 @@ export class GraphStore {
   async createNode(
     type: string,
     content: Record<string, unknown>,
-    labels?: string[],
-    options?: { validFrom?: number; validTo?: number; namespace?: string; metadata?: Record<string, unknown> },
-    permit?: WritePermit,
+    labels: string[] | undefined,
+    options: { validFrom?: number; validTo?: number; namespace?: string; metadata?: Record<string, unknown> } | undefined,
+    permit: WritePermit,
   ): Promise<Node> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const now = Date.now();
@@ -127,7 +513,7 @@ export class GraphStore {
     return event ? withEventClock(base, event) : base;
   }
 
-  async updateNode(id: string, updates: Partial<Node>, permit?: WritePermit): Promise<Node | null> {
+  async updateNode(id: string, updates: Partial<Node>, permit: WritePermit): Promise<Node | null> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getNode(id);
     if (!existing) return null;
@@ -168,9 +554,9 @@ export class GraphStore {
   async updateNodeValidity(
     id: string,
     validTo: number,
-    metadata?: Record<string, unknown>,
-    expectedUpdatedAt?: number,
-    permit?: WritePermit,
+    metadata: Record<string, unknown> | undefined,
+    expectedUpdatedAt: number | undefined,
+    permit: WritePermit,
   ): Promise<Node | null> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getNode(id);
@@ -211,7 +597,7 @@ export class GraphStore {
     return event ? withEventClock(base, event) : base;
   }
 
-  async deleteNode(id: string, permit?: WritePermit): Promise<boolean> {
+  async deleteNode(id: string, permit: WritePermit): Promise<boolean> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getNode(id);
     if (!existing) return false;
@@ -233,8 +619,19 @@ export class GraphStore {
       );
       return true;
     }
+    const internal = isInternalNodeMeta(existing);
+    const internalKind = internalKindOfNode(existing);
     const input = this.eventCommitInput(
-      { type: 'node_deleted', data: { nodeId: id, deletionTime: now }, namespace: base.namespace },
+      {
+        type: 'node_deleted',
+        data: {
+          nodeId: id,
+          deletionTime: now,
+          ...(internal ? { internal: true } : {}),
+          ...(internalKind ? { internalObjectKind: internalKind } : {}),
+        },
+        namespace: base.namespace,
+      },
       permit as WritePermit,
       (localEvents) => ({ puts: [withEventClock(base, localEvents[0]!)] }),
       'graph_delete_node',
@@ -255,9 +652,9 @@ export class GraphStore {
     source: string,
     target: string,
     relation: string,
-    labels?: string[],
-    options?: { namespace?: string },
-    permit?: WritePermit,
+    labels: string[] | undefined,
+    options: { namespace?: string } | undefined,
+    permit: WritePermit,
   ): Promise<Edge> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const now = Date.now();
@@ -297,7 +694,7 @@ export class GraphStore {
     return event ? withEventClock(base, event) : base;
   }
 
-  async updateEdge(id: string, updates: Partial<Edge>, permit?: WritePermit): Promise<Edge | null> {
+  async updateEdge(id: string, updates: Partial<Edge>, permit: WritePermit): Promise<Edge | null> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getEdge(id);
     if (!existing) return null;
@@ -334,7 +731,7 @@ export class GraphStore {
     return event ? withEventClock(base, event) : base;
   }
 
-  async deleteEdge(id: string, permit?: WritePermit): Promise<boolean> {
+  async deleteEdge(id: string, permit: WritePermit): Promise<boolean> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getEdge(id);
     if (!existing) return false;
@@ -367,7 +764,7 @@ export class GraphStore {
   }
 
   /** 为节点添加标签（spec-003 AddTag；幂等） */
-  async addTag(nodeId: string, tag: string, permit?: WritePermit): Promise<Node | null> {
+  async addTag(nodeId: string, tag: string, permit: WritePermit): Promise<Node | null> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getNode(nodeId);
     if (!existing) return null;
@@ -401,7 +798,7 @@ export class GraphStore {
   }
 
   /** 移除节点标签（spec-003 RemoveTag；幂等） */
-  async removeTag(nodeId: string, tag: string, permit?: WritePermit): Promise<Node | null> {
+  async removeTag(nodeId: string, tag: string, permit: WritePermit): Promise<Node | null> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getNode(nodeId);
     if (!existing) return null;
@@ -510,7 +907,7 @@ export class GraphStore {
   /** 批量新增节点（单个逻辑写单 batch；超过 500 ops/1MiB 整体拒绝 413，不静默分片）。 */
   async batchAddNodes(
     nodes: Array<{ type: string; content: Record<string, unknown>; labels?: string[] }>,
-    permit?: WritePermit,
+    permit: WritePermit,
   ): Promise<Node[]> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     if (!Array.isArray(nodes) || nodes.length === 0) return [];
@@ -565,7 +962,7 @@ export class GraphStore {
   /** 批量新增边（单个逻辑写单 batch；超过 500 ops/1MiB 整体拒绝 413，不静默分片）。 */
   async batchAddEdges(
     edges: Array<{ source: string; target: string; relation: string; labels?: string[] }>,
-    permit?: WritePermit,
+    permit: WritePermit,
   ): Promise<Edge[]> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     if (!Array.isArray(edges) || edges.length === 0) return [];

@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from '@jest/globals';
-import { spawn } from 'node:child_process';
+import { describe, it, expect, afterEach, beforeAll } from '@jest/globals';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,11 @@ const children: Array<ReturnType<typeof spawn>> = [];
 const ROOT = process.cwd();
 const DIST = pathToFileURL(resolve(ROOT, 'dist/index.js')).href;
 const hasDist = existsSync(resolve(ROOT, 'dist/index.js'));
+beforeAll(() => {
+  if (!hasDist) {
+    execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'ignore' });
+  }
+});
 
 afterEach(async () => {
   for (const child of children.splice(0)) {
@@ -60,8 +65,7 @@ function waitForLine(child: ReturnType<typeof spawn>, marker: string, timeoutMs 
 }
 
 describe('AB 多进程：锁竞争 / SIGKILL 回收 / 跨进程读一致 / author clock', () => {
-  const testOrSkip = hasDist ? it : it.skip;
-  testOrSkip('两真实进程 LCK-4 竞争：存活 holder 期间 B STORAGE_BUSY（不推进活跃 epoch）；SIGKILL 后 B 回收安全写', async () => {
+  it('两真实进程 LCK-4 竞争：存活 holder 期间 B STORAGE_BUSY（不推进活跃 epoch）；SIGKILL 后 B 回收安全写', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ab-mp-lock-'));
     dirs.push(dir);
     const base = join(dir, 'store.jsonl');
@@ -133,7 +137,7 @@ describe('AB 多进程：锁竞争 / SIGKILL 回收 / 跨进程读一致 / autho
     expect(epochFile.epoch).toBe(result.epoch);
   });
 
-  testOrSkip('跨进程 JSON 读一致性：A 写后 B 立即读到新值；epoch 单调；EventLog 两进程交错 author counter 连续无重复缺失', async () => {
+  it('跨进程 JSON 读一致性：A 写后 B 立即读到新值；epoch 单调；EventLog 两进程交错 author counter 连续无重复缺失', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ab-mp-read-'));
     dirs.push(dir);
     const path = join(dir, 'store.jsonl');
@@ -203,7 +207,7 @@ describe('AB 多进程：锁竞争 / SIGKILL 回收 / 跨进程读一致 / autho
     await storageFinal.close();
   });
 
-  testOrSkip('跨进程 SQLite 读一致：B 的只读连接池/consistent read 看到 A 提交；end() 用新快照检测变化', async () => {
+  it('跨进程 SQLite 读一致：B 的只读连接池/consistent read 看到 A 提交；end() 用新快照检测变化', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ab-mp-sqlite-'));
     dirs.push(dir);
     const path = join(dir, 'store.sqlite');
@@ -233,5 +237,74 @@ describe('AB 多进程：锁竞争 / SIGKILL 回收 / 跨进程读一致 / autho
     expect(fresh?.content).toEqual({ v: 1 });
     expect(await storageB.getCommittedWriteEpoch()).toBe(1);
     await storageB.close();
+  });
+});
+
+
+describe('AB 多进程 SIGKILL：JSON / SQLite durable commit 后重启恢复', () => {
+  it('子进程 JSON commit 后 SIGKILL：重启读回已提交节点/epoch；尾部撕裂不截断恢复', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ab-mp-json-kill-'));
+    dirs.push(dir);
+    const path = join(dir, 'store.jsonl');
+    const script = `
+      import { JsonFileStorage } from ${JSON.stringify(DIST)};
+      const storage = await JsonFileStorage.open(${JSON.stringify(path)});
+      await storage.getCoordinator().withWriteLock(async (session) => {
+        await storage.commitDurableBatch({ puts: [{
+          id: 'killed-json-node', type: 'fact', content: { v: 1 }, labels: [],
+          createdBy: 'child', signature: '', createdAt: 1, updatedAt: 1,
+          validFrom: 1, validTo: 9999999999999, tags: [], namespace: 'default',
+        }] }, session.permit);
+      });
+      console.log('COMMITTED');
+      await new Promise(() => {});
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    await waitForLine(child, 'COMMITTED');
+    child.kill('SIGKILL');
+    await new Promise<void>((resolvePromise) => child.once('exit', () => resolvePromise()));
+    const reopened = await JsonFileStorage.open(path);
+    expect((await reopened.getNode('killed-json-node'))?.content).toEqual({ v: 1 });
+    expect(await reopened.getCommittedWriteEpoch()).toBeGreaterThanOrEqual(1);
+    await reopened.close();
+  });
+
+  it('子进程 SQLite commit 后 SIGKILL：WAL/boot helper 恢复，节点完整且 epoch 可见', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ab-mp-sqlite-kill-'));
+    dirs.push(dir);
+    const path = join(dir, 'store.sqlite');
+    const script = `
+      import { SqliteStorage } from ${JSON.stringify(DIST)};
+      const storage = await SqliteStorage.open(${JSON.stringify(path)});
+      await storage.getCoordinator().withBootWriteLock(async (session) => {
+        await storage.migrateSchema(session.permit);
+      }, { mode: 'progress' });
+      await storage.getCoordinator().withWriteLock(async (session) => {
+        await storage.putNode({
+          id: 'killed-sqlite-node', type: 'fact', content: { v: 2 }, labels: [],
+          createdBy: 'child', signature: '', createdAt: 1, updatedAt: 1,
+          validFrom: 1, validTo: 9999999999999, tags: [], namespace: 'default',
+        }, session.permit);
+      });
+      console.log('COMMITTED');
+      await new Promise(() => {});
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    await waitForLine(child, 'COMMITTED');
+    child.kill('SIGKILL');
+    await new Promise<void>((resolvePromise) => child.once('exit', () => resolvePromise()));
+    const reopened = await SqliteStorage.open(path);
+    await reopened.getCoordinator().withBootWriteLock(async (session) => {
+      await reopened.migrateSchema(session.permit);
+    }, { mode: 'progress' });
+    expect((await reopened.getNode('killed-sqlite-node'))?.content).toEqual({ v: 2 });
+    expect(await reopened.getCommittedWriteEpoch()).toBe(1);
+    await reopened.close();
   });
 });

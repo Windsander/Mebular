@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { POLICY_NAMESPACE } from '../../src/sync/grantPolicy.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('Mebular 展示名事件', () => {
   let dir: string;

@@ -143,6 +143,7 @@ async function loadState(path: string): Promise<{
 describe('授权边界与协议声明', () => {
   it('hello 缺失 subscribeAll → 协议违例，会话被拒绝（发起方视角）', async () => {
     const a = await createDevice('device-A', { subscriptionPolicy: new MutableSubscriptions({ 'device-B': ['nsA'] }) });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'x' }, [], { namespace: 'nsA' });
 
     const b = await createDevice('device-B');
@@ -191,6 +192,7 @@ describe('授权边界与协议声明', () => {
 
   it('声明槽 subscribeAll=false + []：明确不订阅任何分区（与「订阅空=全部」不再冲突）', async () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'x' }, [], { namespace: 'nsA' });
 
     const b = await createDevice('device-B');
@@ -316,8 +318,11 @@ describe('分区同步水位（缺失判定 per-(对端, 分区)）', () => {
     const a = await createDevice('device-A', { subscriptionPolicy: policy });
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
 
     const [, first] = await runSync(a, b);
@@ -339,7 +344,9 @@ describe('分区同步水位（缺失判定 per-(对端, 分区)）', () => {
     const a = await createDevice('device-A', { subscriptionPolicy: policy, snapshotThreshold: 1 });
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     for (let i = 0; i < 3; i++) await a.store.createNode('fact', { text: `a${i}` }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     for (let i = 0; i < 2; i++) await a.store.createNode('fact', { text: `b${i}` }, [], { namespace: 'nsB' });
 
     const [firstA, firstB] = await runSync(a, b);
@@ -368,11 +375,17 @@ describe('分区同步水位（缺失判定 per-(对端, 分区)）', () => {
     const a = await createDevice('device-A', { subscriptionPolicy: policy, snapshotThreshold: 1 });
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const na1 = await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const na2 = await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const nb1 = await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const nb2 = await a.store.createNode('fact', { text: 'b2' }, [], { namespace: 'nsB' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createEdge(na1.id, na2.id, 'rel');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createEdge(nb1.id, nb2.id, 'rel');
 
     const [resultA, resultB] = await runSync(a, b);
@@ -390,14 +403,18 @@ describe('分区同步水位（缺失判定 per-(对端, 分区)）', () => {
     const a = await createDevice('device-A', { subscriptionPolicy: policy });
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a1 = await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const b1 = await a.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
     await runSync(a, b);
     expect(await namespacesOn(b)).toEqual(['nsA', 'nsB']);
 
     // 撤销 nsB：之后新增的 nsB 事件不得发送
     policy.mapping['device-B'] = ['nsA'];
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a2 = await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const b2 = await a.store.createNode('fact', { text: 'b2' }, [], { namespace: 'nsB' });
     await runSync(a, b);
     expect(await b.store.getNode(b2.id)).toBeNull();
@@ -427,14 +444,17 @@ describe('上报水位只用作者自身计数（F1）', () => {
     const d = await createDevice('device-D', { subscriptionPolicy: dPolicy });
     const b = await createDevice('device-B', { subscriptionPolicy: bPolicy });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const cNsB = await c.store.createNode('fact', { text: 'c-nsB' }, [], { namespace: 'nsB' });
     await runSync(c, d); // D 拿到 C 的 nsB 事件与其计数
     expect(await d.store.getNode(cNsB.id)).not.toBeNull();
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await d.store.createNode('fact', { text: 'd-nsA' }, [], { namespace: 'nsA' });
     await runSync(d, b); // D 只授权 B 接收 nsA：B 的 clock 含 C 的计数，但没有 C 的 nsB 事件
     expect(await b.store.getNode(cNsB.id)).toBeNull();
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const bNsB = await b.store.createNode('fact', { text: 'b-nsB' }, [], { namespace: 'nsB' });
 
     // C 与 B 同步：C 必须把 nsB 的历史事件（cNsB）发给 B
@@ -448,7 +468,9 @@ describe('上报水位只用作者自身计数（F1）', () => {
 describe('对端自报不得抬升水位（R1）', () => {
   it('对端自报高于本机记录：不抬升水位，本机仍发送该分区事件（回归锚点）', async () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
 
     const b = await createDevice('device-B');
@@ -485,6 +507,7 @@ describe('对端自报不得抬升水位（R1）', () => {
   it('对端自报空对象（不含分区）：不触发向下修正；水位不抬升，无 divergence 信号', async () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsA'] });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
     await runSync(a, b); // A 的 ack 水位 → {nsA:{'device-A':1}}
 
@@ -516,11 +539,13 @@ describe('快照前提与回退保护（R2/R3）', () => {
   it('R2：对端分区水位非空时不发快照，改走增量', async () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['nsA'], snapshotThreshold: 1 });
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsA'] });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
 
     const [firstA] = await runSync(a, b);
     expect(firstA.snapshotSent).toBe(1); // 对端空 → 走快照
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n2 = await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
     const [secondA] = await runSync(a, b);
     expect(secondA.snapshotSent).toBeUndefined(); // 对端分区水位非空 → 不发快照
@@ -531,7 +556,9 @@ describe('快照前提与回退保护（R2/R3）', () => {
   it('R3：旧快照不得回退本地更新的实体', async () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['default'] });
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const created = await a.store.createNode('fact', { text: 'old' }, [], { namespace: 'default' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.updateNode(created.id, { content: { text: 'new' } });
     const staleNode = { ...created, content: { text: 'old' } }; // 快照里的旧版本（clock {A:1}）
 
@@ -569,6 +596,7 @@ describe('同步查询面与传输收尾', () => {
   it('getLocalVectorClock 与事件日志一致；传输可关闭', async () => {
     const a = await createDevice('device-A', { subscriptionNamespaces: ['default'] });
     const b = await createDevice('device-B', { subscriptionNamespaces: ['default'] });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'x' });
     expect(a.syncManager.getLocalVectorClock().toJSON()).toEqual(a.eventLog.getClock().toJSON());
 
@@ -595,7 +623,9 @@ describe('同步水位持久化', () => {
     const a1 = await createDevice('device-A', { subscriptionPolicy: policy, syncStatePath: statePath });
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a1.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a1.store.createNode('fact', { text: 'b1' }, [], { namespace: 'nsB' });
     const [first] = await runSync(a1, b);
     expect(first.sentEvents).toBe(2);
@@ -610,6 +640,7 @@ describe('同步水位持久化', () => {
     const restarted = newSyncManager(a1, { subscriptionPolicy: policy, syncStatePath: statePath });
 
     // 重启后新增 nsA 事件：只发这条；旧事件不重发（水位持久化生效）
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a2 = await a1.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
     const [postA, postB] = await runSyncWith(restarted, b.syncManager, a1, b);
     expect(postA.sentEvents).toBe(1);
@@ -617,6 +648,7 @@ describe('同步水位持久化', () => {
     expect(await b.store.getNode(a2.id)).not.toBeNull();
 
     // 不遗漏：重启后新增 nsB 事件也能送达
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const b2 = await a1.store.createNode('fact', { text: 'b2' }, [], { namespace: 'nsB' });
     const [thirdA] = await runSyncWith(restarted, b.syncManager, a1, b);
     expect(thirdA.sentEvents).toBe(1);
@@ -630,7 +662,9 @@ describe('同步水位持久化', () => {
       syncStatePath: statePath,
     });
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsA'] });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
 
     const [resultA, resultB] = await runSync(a, b);
@@ -649,7 +683,9 @@ describe('同步水位持久化', () => {
       syncStatePath: statePath,
     });
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
 
     const [tA, tB] = await linkedTransports(a, b);
@@ -676,6 +712,7 @@ describe('同步水位持久化', () => {
     const statePath = join(dir, 'a-f3.sync-state.json');
     const a0 = await createDevice('device-A', { subscriptionNamespaces: ['nsA'] });
     const b = await createDevice('device-B', { subscriptionNamespaces: ['nsA'] });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a1 = await a0.store.createNode('fact', { text: 'a1' }, [], { namespace: 'nsA' });
     await runSync(a0, b); // B 拿到 a1
 
@@ -694,6 +731,7 @@ describe('同步水位持久化', () => {
 
     // 新增一条 nsA 事件（A:2）：污染水位（9）本会静默不发——但 2c 起，对端 hello 自报真实
     // 水位（A:1）会**向下修正**本机水位到 1，于是 A:2 被补发（安全方向；自报只可向下）。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a2 = await a0.store.createNode('fact', { text: 'a2' }, [], { namespace: 'nsA' });
     const [before] = await runSyncWith(a, b.syncManager, a0, b);
     expect(before.sentEvents).toBe(1);

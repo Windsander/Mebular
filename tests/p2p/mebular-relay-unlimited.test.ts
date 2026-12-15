@@ -8,6 +8,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { Libp2pProvider } from '../../src/p2p/transport/Libp2pProvider.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('H1 relayUnlimited 透传', () => {
   let dir: string;

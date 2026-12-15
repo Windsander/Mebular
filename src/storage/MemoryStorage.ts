@@ -369,6 +369,7 @@ export class MemoryStorage implements StorageAdapter, MaintenanceStorageApi {
     const nodes = snapshot.nodes;
     const edges = snapshot.edges;
     const events = snapshot.events;
+    const snapshotMeta = cloneJsonValue(metaToObject(snapshot.meta)) as StorageMetaMap;
     return {
       frozenEpoch,
       async getNode(id: string) {
@@ -388,6 +389,9 @@ export class MemoryStorage implements StorageAdapter, MaintenanceStorageApi {
       },
       async listEvents(filter?: EventFilter) {
         return applyFilterEvents(events, filter);
+      },
+      async getStorageMeta() {
+        return cloneJsonValue(snapshotMeta) as StorageMetaMap;
       },
       end: async () => {
         const current = await this.durableCommittedEpoch();

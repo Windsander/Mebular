@@ -487,6 +487,7 @@ export class StorageWriteCoordinator {
       await chmod(tmp, 0o600).catch(() => undefined);
       await rename(tmp, path);
       await chmod(path, 0o600).catch(() => undefined);
+      await this.fsyncDir(dir);
     } catch (error) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw error;

@@ -20,6 +20,7 @@ import {
   type NegotiationKind,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent, endpoint, mulberry32, shuffle } from './helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 const SCENARIOS = 200;
 const KINDS: NegotiationKind[] = ['clarify', 'counter', 'accept', 'reject'];

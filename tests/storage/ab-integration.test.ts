@@ -253,3 +253,222 @@ describe('AB 集成：GraphStore / MemoryService / EventLog / Sync 旁路写', (
     void createHash;
   });
 });
+
+
+describe('AB P1 修复回归：单 batch 原子 / contentHash epoch 缓存 / snapshot digest', () => {
+  it('writeRecords supersedes、updateRecord(content+tags+validTo)、retire/archive/delete 多 id 均单 commit', async () => {
+    const { app, service } = await makeApp();
+    const coordinator = app.storage.getCoordinator();
+    const spy = jest.spyOn(app.storage, 'commitDurableBatch');
+    try {
+      let oldFact: Awaited<ReturnType<typeof service.writeRecords>>[number] | undefined;
+      await coordinator.withWriteLock(async (session) => {
+        [oldFact] = await service.writeRecords([{
+          kind: 'fact',
+          content: { subject: 's', predicate: 'p', object: 'old' },
+          tags: ['tag-a'],
+        }], { permit: session.permit });
+      });
+      const epoch0 = await app.storage.getCommittedWriteEpoch();
+
+      // 1) 新 fact + supersedes 旧 fact 同一个 commit（含 validity update + edge）
+      spy.mockClear();
+      let newFact: Awaited<ReturnType<typeof service.writeRecords>>[number] | undefined;
+      await coordinator.withWriteLock(async (session) => {
+        [newFact] = await service.writeRecords([{
+          kind: 'fact',
+          content: { subject: 's', predicate: 'p', object: 'new' },
+          supersedes: [oldFact!.id],
+          supersedeOptions: { reason: 'supersede', now: Date.now() },
+        }], { permit: session.permit });
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epoch0 + 1);
+      expect(newFact?.superseded).toEqual([oldFact!.id]);
+      const oldAfter = await app.graph.getNode(oldFact!.id);
+      expect(oldAfter?.metadata?.supersededBy).toBe(newFact!.id);
+      expect(oldAfter?.metadata?.lifecycleState).toBe('superseded');
+      const supersedeEdges = await app.graph.listEdges({ source: newFact!.id, relation: 'supersedes' });
+      expect(supersedeEdges.map((e) => e.target)).toContain(oldFact!.id);
+
+      // 2) updateRecord content + tags + validTo 单 commit（独立 fact，避免已 superseded 不可重开）
+      let updateBase: Awaited<ReturnType<typeof service.writeRecords>>[number] | undefined;
+      await coordinator.withWriteLock(async (session) => {
+        [updateBase] = await service.writeRecords([{
+          kind: 'fact',
+          content: { subject: 'u', predicate: 'p', object: 'before' },
+          tags: ['tag-a'],
+        }], { permit: session.permit });
+      });
+      const epoch1 = await app.storage.getCommittedWriteEpoch();
+      spy.mockClear();
+      await coordinator.withWriteLock(async (session) => {
+        const updated = await service.updateRecord({
+          id: updateBase!.id,
+          content: { subject: 'u', predicate: 'p', object: 'after' },
+          tags: ['tag-b'],
+          validTo: Date.now() + 10_000,
+        }, { permit: session.permit });
+        expect(updated?.node.content).toMatchObject({ object: 'after' });
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epoch1 + 1);
+      const updatedNode = await app.graph.getNode(updateBase!.id);
+      expect(updatedNode?.tags).toEqual(['tag-b']);
+      expect(updatedNode?.validTo).toBeGreaterThan(Date.now());
+
+      // 3) retire/archive/delete 多 id 各单 commit
+      let facts: Awaited<ReturnType<typeof service.writeRecords>> = [];
+      await coordinator.withWriteLock(async (session) => {
+        facts = await service.writeRecords([
+          { kind: 'fact', content: { subject: 's2', predicate: 'p', object: 'a' } },
+          { kind: 'fact', content: { subject: 's2', predicate: 'p', object: 'b' } },
+        ], { permit: session.permit });
+      });
+      let epoch = await app.storage.getCommittedWriteEpoch();
+      spy.mockClear();
+      await coordinator.withWriteLock(async (session) => {
+        await service.retireRecords(facts.map((f) => f.id), { now: Date.now(), reason: 'test', permit: session.permit });
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epoch + 1);
+      for (const fact of facts) expect((await app.graph.getNode(fact.id))?.metadata?.lifecycleState).toBe('retired');
+      epoch = await app.storage.getCommittedWriteEpoch();
+      // 归档 retired? archive skips deleted only; retired can be archived; reset not needed
+      spy.mockClear();
+      await coordinator.withWriteLock(async (session) => {
+        await service.archive(facts.map((f) => f.id), true, { permit: session.permit });
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epoch + 1);
+      epoch = await app.storage.getCommittedWriteEpoch();
+      spy.mockClear();
+      await coordinator.withWriteLock(async (session) => {
+        await service.delete(facts.map((f) => f.id), { permit: session.permit });
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(epoch + 1);
+      for (const fact of facts) expect((await app.graph.getNode(fact.id))?.deletedAt).toBeGreaterThan(0);
+
+      // 4) 子写失败（commit 抛错）零部分投影/零 epoch
+      let failBase: Awaited<ReturnType<typeof service.writeRecords>>[number] | undefined;
+      await coordinator.withWriteLock(async (session) => {
+        [failBase] = await service.writeRecords([{
+          kind: 'fact', content: { subject: 'f', predicate: 'p', object: 'base' },
+        }], { permit: session.permit });
+      });
+      const beforeFailEpoch = await app.storage.getCommittedWriteEpoch();
+      const failSpy = jest.spyOn(app.storage, 'commitDurableBatch').mockRejectedValueOnce(new Error('injected commit failure'));
+      await expect(coordinator.withWriteLock(async (session) => {
+        await service.writeRecords([{
+          kind: 'fact',
+          content: { subject: 'f', predicate: 'p', object: 'new-fail' },
+          supersedes: [failBase!.id],
+          supersedeOptions: { now: Date.now() },
+        }], { permit: session.permit });
+      })).rejects.toThrow('injected commit failure');
+      failSpy.mockRestore();
+      expect(await app.storage.getCommittedWriteEpoch()).toBe(beforeFailEpoch);
+      expect((await app.graph.getNode(failBase!.id))?.metadata?.supersededBy).toBeUndefined();
+      const allNodes = await app.storage.listNodes();
+      expect(allNodes.some((n) => (n.content as { object?: string })?.object === 'new-fail')).toBe(false);
+    } finally {
+      spy.mockRestore();
+      await app.shutdown();
+    }
+  });
+
+  it('contentHash 去重缓存：冷启动/双 MemoryService/写后命中均 NOOP（epoch 不变）', async () => {
+    const { app, service } = await makeApp();
+    const coordinator = app.storage.getCoordinator();
+    const record = {
+      kind: 'entity' as const,
+      content: { entityType: 'organization', name: 'Same Entity', properties: { aliases: ['same-entity'] } },
+      namespace: 'default',
+    };
+    let firstId = '';
+    await coordinator.withWriteLock(async (session) => {
+      const [stored] = await service.writeRecords([record], { permit: session.permit });
+      firstId = stored!.id;
+    });
+    const epoch1 = await app.storage.getCommittedWriteEpoch();
+    // 同实例再次写
+    await coordinator.withWriteLock(async (session) => {
+      const [again] = await service.writeRecords([record], { permit: session.permit });
+      expect(again!.status).toBe('duplicate');
+      expect(again!.id).toBe(firstId);
+    });
+    // 第二个 MemoryService（冷缓存）同内容
+    const service2 = new MemoryService(app);
+    await coordinator.withWriteLock(async (session) => {
+      const [again] = await service2.writeRecords([record], { permit: session.permit });
+      expect(again!.status).toBe('duplicate');
+      expect(again!.id).toBe(firstId);
+    });
+    // 再冷启动第三个实例
+    const service3 = new MemoryService(app);
+    await coordinator.withWriteLock(async (session) => {
+      const [again] = await service3.writeRecords([record], { permit: session.permit });
+      expect(again!.status).toBe('duplicate');
+      expect(again!.id).toBe(firstId);
+    });
+    expect(await app.storage.getCommittedWriteEpoch()).toBe(epoch1);
+    await app.shutdown();
+  });
+
+  it('applySnapshot：同 id/updatedAt 不同 content 生成不同 operationId/payloadHash 并应用新内容', async () => {
+    const { app } = await makeApp();
+    const baseNode = {
+      id: 'snap-node-1',
+      type: 'fact' as const,
+      content: { subject: 's', predicate: 'p', object: 'v1' },
+      labels: [],
+      createdBy: 'device-peer',
+      signature: '',
+      createdAt: 100,
+      updatedAt: 100,
+      validFrom: 100,
+      validTo: 9999999999999,
+      tags: [],
+      namespace: 'default',
+      vectorClock: { 'device-peer': 1 },
+    };
+    const sync = app.sync as unknown as {
+      applySnapshot: (snapshot: Record<string, unknown>, peer: string) => Promise<number>;
+    };
+    const applied1 = await sync.applySnapshot({
+      nodes: [baseNode],
+      edges: [],
+      namespaceClocks: { default: { 'device-peer': 1 } },
+      namespaces: ['default'],
+    }, 'device-peer');
+    expect(applied1).toBe(1);
+    expect((await app.graph.getNode('snap-node-1'))?.content).toMatchObject({ object: 'v1' });
+    const applied2 = await sync.applySnapshot({
+      nodes: [{ ...baseNode, content: { subject: 's', predicate: 'p', object: 'v2' }, vectorClock: { 'device-peer': 2 } }],
+      edges: [],
+      namespaceClocks: { default: { 'device-peer': 2 } },
+      namespaces: ['default'],
+    }, 'device-peer');
+    expect(applied2).toBe(1);
+    expect((await app.graph.getNode('snap-node-1'))?.content).toMatchObject({ object: 'v2' });
+    await app.shutdown();
+  });
+});
+
+
+describe('AB P2：MemoryService 写面显式 permit fail-closed（无隐式 fallback）', () => {
+  it('service.write/writeRecords 无 permit 抛 STORAGE_WRITE_UNGUARDED 且零写零 epoch', async () => {
+    const { app, service } = await makeApp();
+    const epoch0 = await app.storage.getCommittedWriteEpoch();
+    await expect((service as unknown as { write: (items: unknown[]) => Promise<unknown> }).write([{
+      type: 'fact', content: 'should-not-write',
+    }])).rejects.toMatchObject({ code: 'STORAGE_WRITE_UNGUARDED' });
+    await expect((service as unknown as { writeRecords: (records: unknown[]) => Promise<unknown> }).writeRecords([{
+      kind: 'fact', content: { subject: 's', predicate: 'p', object: 'x' },
+    }])).rejects.toMatchObject({ code: 'STORAGE_WRITE_UNGUARDED' });
+    expect(await app.storage.getCommittedWriteEpoch()).toBe(epoch0);
+    expect(await app.storage.listNodes()).toHaveLength(0);
+    await app.shutdown();
+  });
+});

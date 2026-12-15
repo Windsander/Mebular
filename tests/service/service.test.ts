@@ -45,6 +45,7 @@ import {
   type RunTraceEntry,
   type UnitSpec,
 } from '../../packages/service/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 const spec: UnitSpec = {
   kind: 'fleet-node',

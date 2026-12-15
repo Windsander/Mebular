@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Mebular, IdentityManager, MemoryService, MemoryStore } from '@mebular/core';
+import '../../../../tests/helpers/legacy-write-compat.js';
 
 describe('内部对象过滤（通用标记）', () => {
   let dir: string;
@@ -35,6 +36,7 @@ describe('内部对象过滤（通用标记）', () => {
   }
 
   async function markInternal(app: Mebular, id: string): Promise<void> {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(id, {
       metadata: { internal: true },
     });
@@ -51,24 +53,30 @@ describe('内部对象过滤（通用标记）', () => {
     const [fact, preference, episode, skill] = stored;
 
     // 防御性：有人绕过 sidecar 直接写入普通 fact / episode / skill，但带通用内部判别键。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const hiddenFact = await app.graph.createNode('fact', {
       subject: 'user', predicate: 'note', object: '内部事实',
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(hiddenFact.id, {
       metadata: { internal: true, runtime: { schema: 1, kind: 'memory_record', internal: true } },
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.addTag(hiddenFact.id, 'preference');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const hiddenEpisode = await app.graph.createNode('episode', {
       episodeType: 'conversation', content: '内部会话内容',
     });
     await markInternal(app, hiddenEpisode.id);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const hiddenSkill = await app.graph.createNode('skill', {
       name: '内部技能', description: '内部技能描述', category: 'ops',
     });
     await markInternal(app, hiddenSkill.id);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const reservedNamespace = await app.graph.createNode('fact', {
       subject: 'user', predicate: 'note', object: '保留域内的对象',
     }, undefined, { namespace: '__raw__' });
@@ -106,15 +114,19 @@ describe('内部对象过滤（通用标记）', () => {
   it('graph：从公开记录遍历不泄漏内部对象；内部起点返回 INTERNAL_OBJECT', async () => {
     const { app, service } = await makeService();
     const [fact] = await service.write([{ type: 'fact', content: '公开图起点' }]);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const compactNode = await app.graph.createNode('compact', { summary: '内部压缩摘要' }, undefined, {
       namespace: 'task:th_1',
     });
     await markInternal(app, compactNode.id);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const selfNode = await app.graph.createNode('self_record', {
       agentId: 'opencode', revision: 1,
     }, undefined, { namespace: 'agent:opencode' });
     await markInternal(app, selfNode.id);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(fact!.id, compactNode.id, 'related_to');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(fact!.id, selfNode.id, 'related_to');
 
     const traversal = await service.graph(fact!.id, { maxDepth: 3 });

@@ -12,6 +12,7 @@ import {
 import { reduceTaskEvents } from '../../packages/fleet/src/model.js';
 import { validateTaskEvent, type TaskEvent } from '../../packages/fleet/src/protocol/events.js';
 import type { TaskBudget, TaskDispatch } from '../../packages/fleet/src/protocol/envelope.js';
+import '../helpers/legacy-write-compat.js';
 
 function created(
   taskId: string,

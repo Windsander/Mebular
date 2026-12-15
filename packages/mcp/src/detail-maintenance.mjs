@@ -84,7 +84,10 @@ export function createDetailMaintenance({
     lastAttemptAt = at;
     activeRun = (async () => {
       try {
-        const pruned = await service.pruneExpiredDetails({ now: at });
+        const coordinator = service?.mebular?.storage?.getCoordinator?.();
+        const pruned = coordinator && typeof coordinator.withWriteLock === 'function'
+          ? await coordinator.withWriteLock((session) => service.pruneExpiredDetails({ now: at, permit: session.permit }), { mode: 'default' })
+          : await service.pruneExpiredDetails({ now: at });
         lastSuccessAt = at;
         lastSuccessDay = day;
         lastResult = {

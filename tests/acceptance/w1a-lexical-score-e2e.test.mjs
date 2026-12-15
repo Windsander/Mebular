@@ -14,6 +14,7 @@ import { defaultSidecarConfig } from '../../packages/memory-runtime/src/sidecar/
 import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/domains.js';
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { RecallService } from '../../packages/memory-runtime/src/sidecar/recall.js';
+import '../helpers/legacy-write-compat.js';
 
 const savedCloudRoot = process.env.MEBULAR_CLOUD_ROOT;
 const savedCapabilityToken = process.env.MEBULAR_CAPABILITY_TOKEN;

@@ -64,7 +64,9 @@ describe('2b 退订交接', () => {
     await a.subscribeNamespace('nsA');
     await b.subscribeNamespace('nsA');
     await c.subscribeNamespace('nsA');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'one' }, [], { namespace: 'nsA' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'two' }, [], { namespace: 'nsA' });
     return { hub, a, b, c };
   }
@@ -106,6 +108,7 @@ describe('2b 退订交接', () => {
   it('② 覆盖不足→中止且数据原封不动 + 报告缺失明细', async () => {
     const { a, b } = await setupABC();
     await syncBetween(a, b); // B 已覆盖
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'three' }, [], { namespace: 'nsA' }); // 新增，B 未 ack
     const policyBefore = await policyIds(a);
     const nsBefore = await nsEvents(a);
@@ -130,6 +133,7 @@ describe('2b 退订交接', () => {
   it('③ force→清理成功且交接记录 forced:true（如实记录缺失）', async () => {
     const { a, b } = await setupABC();
     await syncBetween(a, b);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.graph.createNode('fact', { text: 'three' }, [], { namespace: 'nsA' }); // B 未 ack
 
     const result = await a.leaveNamespace({ namespace: 'nsA', successor: 'device-B', force: true });

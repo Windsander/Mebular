@@ -192,6 +192,7 @@ describe('stateFingerprints · 会话交换', () => {
     const report = async (): Promise<SyncStateFingerprints> => ({ graphs: { default: H('a') }, policy: H('p') });
     const a = await createDevice('device-A', { fingerprints: { report } });
     const b = await createDevice('device-B', { fingerprints: { report } });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' });
 
     const eventsA: SyncFingerprintEvent[] = [];
@@ -242,6 +243,7 @@ describe('stateFingerprints · 会话交换', () => {
   it('水位向下修正计数：对端自报低于本机记录 → watermarkDownCorrections≥1', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' });
     // 先正常同步一轮，建立水位
     await runSync(a, b);

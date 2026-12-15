@@ -18,6 +18,7 @@ import {
   readMasterKeyFile,
   fleetConfigPath,
 } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(90000);
 

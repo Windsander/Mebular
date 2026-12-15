@@ -7,6 +7,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { NET_NAMESPACE, NET_ENDPOINTS_EVENT, buildNetEndpointsPayload } from '../../src/sync/netEndpoints.js';
+import '../helpers/legacy-write-compat.js';
 
 const LAN = '/ip4/192.168.9.20/tcp/4001/p2p/peerX';
 const PUBLIC = '/ip4/198.51.100.20/tcp/4001/p2p/peerX';

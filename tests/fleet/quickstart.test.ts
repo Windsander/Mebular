@@ -17,6 +17,7 @@ import {
   writeJoinCodeFile,
   type JoinCode,
 } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 async function tempDir(): Promise<string> {
   return await mkdtemp(join(tmpdir(), 'fleet-qs-unit-'));

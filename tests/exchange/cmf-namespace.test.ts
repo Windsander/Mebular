@@ -54,6 +54,7 @@ describe('CMF namespace 往返', () => {
     expect(imported[0]!.namespace).toBe('default');
 
     const source = newMemory();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await source.getGraph().createNode('fact', { subject: 's', predicate: 'p', object: 'o' });
     const doc = await exportGraphToCmf(source.getGraph());
     expect(doc.nodes[0]!.namespace).toBe('default');

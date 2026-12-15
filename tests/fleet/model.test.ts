@@ -12,6 +12,7 @@ import {
   STATUS_RANK,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent, lifecycle, shuffle, mulberry32 } from './helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('① 至少一次投递 + 幂等应用', () => {
   it('重复投递不改变状态、不重复执行', () => {

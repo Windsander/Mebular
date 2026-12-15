@@ -20,6 +20,7 @@ import {
 } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import '../helpers/legacy-write-compat.js';
 
 useHeavyTimeout();
 

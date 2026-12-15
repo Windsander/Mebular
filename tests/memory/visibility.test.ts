@@ -6,6 +6,7 @@
 import { describe, it, expect } from '@jest/globals';
 import { filterInternalNodes, isInternalNode } from '../../src/memory/visibility.js';
 import type { Node } from '../../src/types/index.js';
+import '../helpers/legacy-write-compat.js';
 
 const base = {
   id: 'n1',

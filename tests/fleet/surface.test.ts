@@ -14,6 +14,7 @@ import {
 import { execFileSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import '../helpers/legacy-write-compat.js';
 
 // jest 以仓库根为 cwd
 const MCP_BIN = join(process.cwd(), 'packages', 'mcp', 'bin', 'mebular.mjs');

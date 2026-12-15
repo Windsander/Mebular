@@ -19,6 +19,7 @@ import {
   type ChatterMessage,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent, endpoint } from './helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 function task(id: string, parent?: string, terminal = false, agent = 'echo'): TaskState {
   const trace = parent !== undefined ? { causedBy: parent, chain: [parent] } : { chain: [] };

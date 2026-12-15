@@ -58,7 +58,7 @@ export class MebularTaskEventStore implements TaskEventStore {
         session.permit as never,
       ));
     } else {
-      await graph.createNode(
+      await (graph.createNode as unknown as (...args: unknown[]) => Promise<unknown>)(
         this.type,
         event as unknown as Record<string, unknown>,
         [],

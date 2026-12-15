@@ -24,42 +24,71 @@ export function markerOfNode(node: Node | null | undefined): Record<string, unkn
 export class IdempotencyMarkerIndex {
   builtStorageEpoch = -1;
   readonly entries = new Map<string, MarkerEntry>();
+  readonly entriesByScope = new Map<string, MarkerEntry[]>();
 
   async rebuild(storage: StorageAdapter): Promise<this> {
-    const view = await storage.beginConsistentRead();
-    try {
-      const nodes = await view.listNodes();
-      const meta = await storage.getStorageMeta();
-      const epoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
-      this.entries.clear();
-      for (const node of nodes) {
-        const marker = markerOfNode(node);
-        if (!marker) continue;
-        const scopeHash = String(marker.scopeHash);
-        this.entries.set(scopeHash, {
-          nodeId: node.id,
-          requestHash: String(marker.requestHash),
-          status: node.deletedAt ? 'deleted' : 'active',
-          marker: { ...marker },
-        });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const view = await storage.beginConsistentRead();
+      try {
+        const nodes = await view.listNodes();
+        const meta = await view.getStorageMeta();
+        const metaEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+        if (metaEpoch !== view.frozenEpoch) {
+          await view.end().catch(() => undefined);
+          continue;
+        }
+        const next = new Map<string, MarkerEntry>();
+        for (const node of nodes) {
+          const marker = markerOfNode(node);
+          if (!marker) continue;
+          const scopeHash = String(marker.scopeHash);
+          next.set(scopeHash, {
+            nodeId: node.id,
+            requestHash: String(marker.requestHash),
+            status: node.deletedAt ? 'deleted' : 'active',
+            marker: { ...marker },
+          });
+        }
+        const end = await view.end();
+        if (!end.consistent || end.epoch !== view.frozenEpoch) continue;
+        const nextByScope = new Map<string, MarkerEntry[]>();
+        for (const node of nodes) {
+          const marker = markerOfNode(node);
+          if (!marker) continue;
+          const scope = String(marker.scopeHash);
+          const entry: MarkerEntry = {
+            nodeId: node.id,
+            requestHash: String(marker.requestHash),
+            status: node.deletedAt ? 'deleted' : 'active',
+            marker: { ...marker },
+          };
+          const list = nextByScope.get(scope) ?? [];
+          const existingIndex = list.findIndex((item) => item.nodeId === entry.nodeId);
+          if (existingIndex >= 0) list[existingIndex] = entry;
+          else list.push(entry);
+          nextByScope.set(scope, list);
+        }
+        this.entries.clear();
+        this.entriesByScope.clear();
+        for (const [key, value] of next) this.entries.set(key, value);
+        for (const [key, list] of nextByScope) this.entriesByScope.set(key, list);
+        this.builtStorageEpoch = view.frozenEpoch;
+        return this;
+      } catch (error) {
+        try { await view.end(); } catch { /* ignore */ }
+        throw error;
       }
-      const end = await view.end();
-      this.builtStorageEpoch = end.epoch >= 0 ? end.epoch : epoch;
-      return this;
-    } catch (error) {
-      try { await view.end(); } catch { /* ignore */ }
-      throw error;
     }
+    this.entries.clear();
+    this.entriesByScope.clear();
+    this.builtStorageEpoch = -1;
+    return this;
   }
 
   async refreshIfStale(storage: StorageAdapter, currentEpoch?: number): Promise<boolean> {
     const epoch = currentEpoch ?? await storage.getCommittedWriteEpoch();
     if (this.builtStorageEpoch === epoch) return false;
     await this.rebuild(storage);
-    if (this.builtStorageEpoch !== epoch) {
-      // 再读一次 durable epoch 确认；不一致仍以重建时的 snapshot 为准并显式暴露
-      this.builtStorageEpoch = await storage.getCommittedWriteEpoch();
-    }
     return true;
   }
 
@@ -67,15 +96,26 @@ export class IdempotencyMarkerIndex {
     return this.entries.get(scopeHash) ?? null;
   }
 
+  lookupAll(scopeHash: string): MarkerEntry[] {
+    return [...(this.entriesByScope.get(scopeHash) ?? [])];
+  }
+
   noteNode(node: Node): void {
     const marker = markerOfNode(node);
     if (!marker) return;
-    this.entries.set(String(marker.scopeHash), {
+    const scope = String(marker.scopeHash);
+    const entry: MarkerEntry = {
       nodeId: node.id,
       requestHash: String(marker.requestHash),
       status: node.deletedAt ? 'deleted' : 'active',
       marker: { ...marker },
-    });
+    };
+    this.entries.set(scope, entry);
+    const list = this.entriesByScope.get(scope) ?? [];
+    const idx = list.findIndex((item) => item.nodeId === node.id);
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    this.entriesByScope.set(scope, list);
   }
 
   noteBuiltEpoch(epoch: number): void {
@@ -98,47 +138,58 @@ export class OpIndex {
   builtStorageEpoch = -1;
   readonly byScopeHash = new Map<string, OpIndexEntry>();
 
-  async rebuild(storage: StorageAdapter, opPurgeFilters: Record<string, { purgedNamespaces?: string[] }> = {}): Promise<this> {
-    const view = await storage.beginConsistentRead();
-    try {
-      const events = await view.listEvents();
-      this.byScopeHash.clear();
-      for (const event of events) {
-        if (event.type !== 'internal_object_op') continue;
-        const data = validateInternalObjectOpData(event.data, { existing: true });
-        if (data.op === 'delete' && isFullyPurged(data, opPurgeFilters)) continue;
-        const existing = this.byScopeHash.get(data.scopeHash);
-        if (existing && existing.requestHash !== data.requestHash) {
-          // 同 scope 不同 requestHash 的持久记录：保留第一条并让查询按权威记录校验
+  async rebuild(storage: StorageAdapter, opPurgeFilters?: Record<string, { purgedNamespaces?: string[] }>): Promise<this> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const view = await storage.beginConsistentRead();
+      try {
+        const events = await view.listEvents();
+        const meta = await view.getStorageMeta();
+        const metaEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+        if (metaEpoch !== view.frozenEpoch) {
+          await view.end().catch(() => undefined);
           continue;
         }
-        this.byScopeHash.set(data.scopeHash, {
-          eventId: event.id,
-          opId: data.opId,
-          op: data.op,
-          scopeHash: data.scopeHash,
-          requestHash: data.requestHash,
-          at: data.at,
-          data,
-          event,
-        });
+        const filters = opPurgeFilters
+          ?? ((meta.opPurgeFilters && typeof meta.opPurgeFilters === 'object'
+            ? meta.opPurgeFilters : {}) as Record<string, { purgedNamespaces?: string[] }>);
+        const next = new Map<string, OpIndexEntry>();
+        for (const event of events) {
+          if (event.type !== 'internal_object_op') continue;
+          const data = validateInternalObjectOpData(event.data, { existing: true });
+          if (data.op === 'delete' && isFullyPurged(data, filters)) continue;
+          const existing = next.get(data.scopeHash);
+          if (existing && existing.requestHash !== data.requestHash) continue;
+          next.set(data.scopeHash, {
+            eventId: event.id,
+            opId: data.opId,
+            op: data.op,
+            scopeHash: data.scopeHash,
+            requestHash: data.requestHash,
+            at: data.at,
+            data,
+            event,
+          });
+        }
+        const end = await view.end();
+        if (!end.consistent || end.epoch !== view.frozenEpoch) continue;
+        this.byScopeHash.clear();
+        for (const [key, value] of next) this.byScopeHash.set(key, value);
+        this.builtStorageEpoch = view.frozenEpoch;
+        return this;
+      } catch (error) {
+        try { await view.end(); } catch { /* ignore */ }
+        throw error;
       }
-      const end = await view.end();
-      this.builtStorageEpoch = end.epoch >= 0 ? end.epoch : 0;
-      return this;
-    } catch (error) {
-      try { await view.end(); } catch { /* ignore */ }
-      throw error;
     }
+    this.byScopeHash.clear();
+    this.builtStorageEpoch = -1;
+    return this;
   }
 
   async refreshIfStale(storage: StorageAdapter, currentEpoch?: number): Promise<boolean> {
     const epoch = currentEpoch ?? await storage.getCommittedWriteEpoch();
     if (this.builtStorageEpoch === epoch) return false;
-    const meta = await storage.getStorageMeta();
-    const filters = (meta.opPurgeFilters && typeof meta.opPurgeFilters === 'object'
-      ? meta.opPurgeFilters : {}) as Record<string, { purgedNamespaces?: string[] }>;
-    await this.rebuild(storage, filters);
+    await this.rebuild(storage);
     return true;
   }
 
@@ -182,24 +233,51 @@ export class SupersessionIndex {
   readonly byOldRequestId = new Map<string, string>();
 
   async rebuild(storage: StorageAdapter): Promise<this> {
-    const view = await storage.beginConsistentRead();
-    try {
-      const events = await view.listEvents();
-      this.byOldScopeHash.clear();
-      this.byOldRequestId.clear();
-      for (const event of events) {
-        if (event.type !== 'internal_object_op') continue;
-        const data = validateInternalObjectOpData(event.data, { existing: true });
-        if (data.op !== 'reintent') continue;
-        this.add(data);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const view = await storage.beginConsistentRead();
+      try {
+        const events = await view.listEvents();
+        const meta = await view.getStorageMeta();
+        const metaEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+        if (metaEpoch !== view.frozenEpoch) {
+          await view.end().catch(() => undefined);
+          continue;
+        }
+        const nextByScope = new Map<string, SupersessionEntry>();
+        const nextByRequest = new Map<string, string>();
+        for (const event of events) {
+          if (event.type !== 'internal_object_op') continue;
+          const data = validateInternalObjectOpData(event.data, { existing: true });
+          if (data.op !== 'reintent') continue;
+          const entry: SupersessionEntry = {
+            oldScopeHash: data.oldScopeHash,
+            oldRequestId: data.oldRequestId,
+            reintentOpId: data.opId,
+            oldLineageRootId: data.from.lineageRootId,
+            reintentKey: data.from.requestId,
+            newId: data.to.id,
+            at: data.at,
+          };
+          nextByScope.set(entry.oldScopeHash, entry);
+          nextByRequest.set(entry.oldRequestId, entry.oldScopeHash);
+        }
+        const end = await view.end();
+        if (!end.consistent || end.epoch !== view.frozenEpoch) continue;
+        this.byOldScopeHash.clear();
+        this.byOldRequestId.clear();
+        for (const [key, value] of nextByScope) this.byOldScopeHash.set(key, value);
+        for (const [key, value] of nextByRequest) this.byOldRequestId.set(key, value);
+        this.builtStorageEpoch = view.frozenEpoch;
+        return this;
+      } catch (error) {
+        try { await view.end(); } catch { /* ignore */ }
+        throw error;
       }
-      const end = await view.end();
-      this.builtStorageEpoch = end.epoch >= 0 ? end.epoch : 0;
-      return this;
-    } catch (error) {
-      try { await view.end(); } catch { /* ignore */ }
-      throw error;
     }
+    this.byOldScopeHash.clear();
+    this.byOldRequestId.clear();
+    this.builtStorageEpoch = -1;
+    return this;
   }
 
   async refreshIfStale(storage: StorageAdapter, currentEpoch?: number): Promise<boolean> {

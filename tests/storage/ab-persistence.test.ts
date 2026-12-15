@@ -1,5 +1,7 @@
 import { describe, it, expect, afterEach } from '@jest/globals';
 import { mkdtemp, readFile, writeFile, rm, stat, readdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -24,6 +26,7 @@ import {
   computeDeleteTargetDigest,
   acquireSafeLock,
 } from '../../src/index.js';
+import { safeLockProcessStartTimeOf } from '../../src/storage/safe-lock.js';
 import type { Node } from '../../src/types/index.js';
 
 jest.setTimeout(60000);
@@ -318,12 +321,12 @@ describe('SQLite 只读 inspect / boot helper / 读写一致性', () => {
     const seed = await SqliteStorage.open(path2);
     await seed.getCoordinator().withBootWriteLock(async (s) => seed.migrateSchema(s.permit), { mode: 'progress' });
     await seed.close();
-    process.env.MEBULAR_SQLITE_BOOT_HELPER_DELAY_MS = '450';
+    process.env.MEBULAR_SQLITE_BOOT_HELPER_DELAY_MS = '2500';
     const coordinatorShort = new StorageWriteCoordinator({
       lockPath: `${path2}.writer.lock`,
       epochPath: `${path2}.writer.epoch`,
-      leaseMs: 250,
-      heartbeatMs: 50,
+      leaseMs: 2000,
+      heartbeatMs: 200,
     });
     const storage2 = await SqliteStorage.open(path2, { coordinator: coordinatorShort, bootHelperTimeoutMs: 5000 });
     await coordinatorShort.withBootWriteLock(async (session) => {
@@ -333,6 +336,31 @@ describe('SQLite 只读 inspect / boot helper / 读写一致性', () => {
     expect(await SqliteStorage.inspect(path2)).toMatchObject({ state: 'ready' });
     await storage.close();
     await storage2.close();
+  });
+
+  it('P2-1 SqliteStorage.open needs_boot_recovery 时 viewInitialized=false，普通读抛 STORAGE_SQLITE_FAILED 不返回空视图', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'boot-view.sqlite');
+    const seed = await SqliteStorage.open(path);
+    await seed.getCoordinator().withBootWriteLock(async (s) => seed.migrateSchema(s.permit), { mode: 'progress' });
+    await seed.getCoordinator().withWriteLock(async (s) => {
+      await seed.putNode(makeNode('boot-view-node'), s.permit);
+    });
+    await seed.close();
+    // 模拟热 WAL 且 -shm 缺失 → inspect 判定 needs_boot_recovery
+    await rm(`${path}-wal`, { force: true });
+    await rm(`${path}-shm`, { force: true });
+    await writeFile(`${path}-wal`, Buffer.from('hot-wal-marker'));
+    expect(await SqliteStorage.inspect(path)).toMatchObject({
+      state: 'needs_boot_recovery',
+      reason: 'hot_wal_missing_shm',
+    });
+    const storage = await SqliteStorage.open(path);
+    expect((storage as unknown as { viewInitialized: boolean }).viewInitialized).toBe(false);
+    await expect(storage.getNode('boot-view-node')).rejects.toMatchObject({ code: 'STORAGE_SQLITE_FAILED' });
+    await expect(storage.listNodes()).rejects.toMatchObject({ code: 'STORAGE_SQLITE_FAILED' });
+    await expect(storage.beginConsistentRead()).rejects.toMatchObject({ code: 'STORAGE_SQLITE_FAILED' });
+    await storage.close();
   });
 
   it('helper 不可用/挂死/损坏 fail-closed 分类；WAL + synchronous FULL + 只读连接一致性', async () => {
@@ -621,5 +649,193 @@ describe('startup recovery 两阶段与 opPurgeFilters / index', () => {
     expect(opIndex.lookup(reintent.scopeHash)?.opId).toBe('op_reintent_uuid');
     expect(supIndex.lookupByOldScopeHash(oldScope)?.newId).toBe('ob_r2');
     expect(supIndex.lookupByOldRequestId('req_old')?.reintentOpId).toBe('op_reintent_uuid');
+  });
+});
+
+
+describe('AB P1/P2 加强：恢复并发/内部删除/索引一致性/L2容量/boot helper 身份', () => {
+  it('startup recovery：scan 与 apply 之间 epoch 变化 → 拒绝应用零写；frozen scan end 不一致 → 拒绝', async () => {
+    const storage = new MemoryStorage({ author: 'device-A' });
+    const coordinator = storage.getCoordinator();
+    const internalNode: Node = {
+      ...makeNode('internal-concurrent', 'internal'),
+      type: 'compact',
+      metadata: { internal: true, internalObject: { schema: 1, kind: 'compact' } },
+    };
+    await coordinator.withWriteLock(async (session) => {
+      await storage.commitDurableBatch({
+        eventSpecs: [{ type: 'node_created', data: { node: internalNode }, namespace: 'default' }],
+      }, session.permit);
+    });
+    const plan = await scanStartupRepairPlan(storage);
+    expect(plan.nodePuts.map((n) => n.id)).toContain('internal-concurrent');
+    // 扫描后并发写入推进 epoch → apply 必须拒绝且零写
+    await coordinator.withWriteLock(async (session) => {
+      await storage.commitDurableBatch({ puts: [makeNode('concurrent-new')] }, session.permit);
+    });
+    const epochAfterWrite = await storage.getCommittedWriteEpoch();
+    await expect(applyStartupRepairPlan(storage, coordinator, plan))
+      .rejects.toMatchObject({ code: 'idempotency_authority_unavailable' });
+    expect(await storage.getCommittedWriteEpoch()).toBe(epochAfterWrite);
+    expect(await storage.getNode('internal-concurrent')).toBeNull();
+
+    // scan 期间 snapshot end 不一致 → 拒绝（不返回旧快照 plan）
+    const originalBegin = storage.beginConsistentRead.bind(storage);
+    const spy = jest.spyOn(storage, 'beginConsistentRead').mockImplementationOnce(async () => {
+      const view = await originalBegin();
+      return {
+        ...view,
+        end: async () => ({ epoch: view.frozenEpoch + 1, consistent: false }),
+      };
+    });
+    await expect(scanStartupRepairPlan(storage)).rejects.toMatchObject({ code: 'idempotency_authority_unavailable' });
+    spy.mockRestore();
+  });
+
+  it('GraphStore.deleteNode 删除的内部对象在投影缺失/旧事件无 hint 时不复活，并修复删除墓碑', async () => {
+    const storage = new MemoryStorage({ author: 'device-A' });
+    const coordinator = storage.getCoordinator();
+    const created: Node = {
+      ...makeNode('internal-deleted'),
+      type: 'compact',
+      updatedAt: 100,
+      metadata: { internal: true, internalObject: { schema: 1, kind: 'compact' } },
+    };
+    await coordinator.withWriteLock(async (session) => {
+      await storage.commitDurableBatch({
+        exactEvents: [
+          {
+            id: 'evt-internal-created',
+            type: 'node_created',
+            timestamp: 100,
+            vectorClock: { 'device-A': 1 },
+            data: { node: created },
+            author: 'device-A',
+            signature: '',
+            namespace: 'default',
+          },
+          {
+            id: 'evt-internal-deleted',
+            type: 'node_deleted',
+            timestamp: 200,
+            vectorClock: { 'device-A': 2 },
+            data: { nodeId: 'internal-deleted', deletionTime: 200 },
+            author: 'device-A',
+            signature: '',
+            namespace: 'default',
+          },
+        ],
+      }, session.permit);
+    });
+    expect(await storage.getNode('internal-deleted')).toBeNull();
+    const plan = await scanStartupRepairPlan(storage);
+    const repaired = plan.nodePuts.find((n) => n.id === 'internal-deleted');
+    expect(repaired?.deletedAt).toBe(200);
+    expect(repaired?.content).toEqual({}); // tombstone，不复活 created 内容
+    await applyStartupRepairPlan(storage, coordinator, plan);
+    expect((await storage.getNode('internal-deleted'))?.deletedAt).toBe(200);
+  });
+
+  it('IdempotencyIndex：end.consistent=false 时不安装旧快照/不覆盖 epoch；后续一致重建成功', async () => {
+    const storage = new MemoryStorage({ author: 'device-A' });
+    const coordinator = storage.getCoordinator();
+    await coordinator.withWriteLock(async (session) => {
+      await storage.putNode({
+        ...makeNode('m-1'),
+        metadata: { idempotency: { v: 2, scopeHash: '1'.repeat(64), requestHash: 'r1' } },
+      }, session.permit);
+    });
+    const originalBegin = storage.beginConsistentRead.bind(storage);
+    const markerIndex = new IdempotencyMarkerIndex();
+    const opIndex = new OpIndex();
+    // 首次 rebuild 看到不一致 end → 不安装 entries 且 builtStorageEpoch=-1
+    const spy = jest.spyOn(storage, 'beginConsistentRead').mockImplementation(async () => {
+      const view = await originalBegin();
+      return { ...view, end: async () => ({ epoch: view.frozenEpoch + 1, consistent: false }) };
+    });
+    await markerIndex.rebuild(storage);
+    await opIndex.rebuild(storage);
+    expect(markerIndex.builtStorageEpoch).toBe(-1);
+    expect(markerIndex.lookup('1'.repeat(64))).toBeNull();
+    expect(opIndex.builtStorageEpoch).toBe(-1);
+    // refreshIfStale 不能在不重建情况下覆盖 builtStorageEpoch
+    await markerIndex.refreshIfStale(storage);
+    expect(markerIndex.builtStorageEpoch).toBe(-1);
+    spy.mockRestore();
+    await markerIndex.refreshIfStale(storage);
+    expect(markerIndex.builtStorageEpoch).toBe(await storage.getCommittedWriteEpoch());
+    expect(markerIndex.lookup('1'.repeat(64))?.nodeId).toBe('m-1');
+  });
+
+  it('L2 SQLite：maxBytes 按行字节可回收（删除后页复用仍可 upsert）且 lookup 使用独立只读连接', async () => {
+    const home = await tempDir();
+    const clock = Date.now();
+    const l2 = await IdempotencyL2Store.open({ home, now: () => clock, maxBytes: 520 });
+    for (let i = 0; i < 6; i += 1) {
+      const ok = await l2.upsert({
+        scopeHash: `${String(i).padStart(2, '0')}`.padEnd(64, 'a'),
+        requestHash: `req-${i}`,
+        resultKind: 'created',
+        resultRef: `node-${i}`,
+        nodeId: `node-${i}`,
+        warnings: [],
+        createdAt: clock + i,
+        updatedAt: clock + i,
+        expiresAt: clock + 60_000,
+      });
+      expect(ok).toBe(true);
+    }
+    const stats = await l2.stats();
+    expect(stats.count).toBeLessThan(6);
+    expect(await l2.lookup(`${'00'.padEnd(64, 'a')}`)).toBeNull();
+    expect(await l2.lookup(`${'05'.padEnd(64, 'a')}`)).not.toBeNull();
+    // 独立只读连接已建立（query_only）
+    expect((l2 as unknown as { readDb: unknown }).readDb).not.toBeNull();
+    await l2.close();
+  });
+
+  it('SQLite boot helper 旧孤儿回收：身份不匹配绝不杀进程，仅清理 state；匹配的陈旧 helper 被回收', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'boot.sqlite');
+    const storage = await SqliteStorage.open(path);
+    const tokenHash = 'a'.repeat(64);
+    const helperPath = (storage as any).resolveBootHelperPath() as string;
+    // 1) 无关进程 + 伪造 boot state（pid/startTime 匹配但 command/env 不匹配）→ 不杀，清 state
+    const unrelated = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+      stdio: 'ignore',
+      env: { ...process.env, MEBULAR_BOOT_TOKEN_HASH: tokenHash },
+    });
+    const unrelatedPid = unrelated.pid!;
+    await new Promise((r) => setTimeout(r, 150));
+    const unrelatedStart = safeLockProcessStartTimeOf(unrelatedPid);
+    expect(unrelatedStart).not.toBeNull();
+    await (storage as any).writeBootState(unrelatedPid, tokenHash, helperPath);
+    // 覆盖 startTime 确保与真实进程一致
+    const stateFile = `${path}.schema.boot-helper.json`;
+    const parsed = JSON.parse(await readFile(stateFile, 'utf8')) as Record<string, unknown>;
+    parsed.processStartTime = unrelatedStart!;
+    await writeFile(stateFile, JSON.stringify(parsed));
+    await (storage as any).killStaleBootHelper();
+    expect(() => process.kill(unrelatedPid, 0)).not.toThrow();
+    expect(existsSync(stateFile)).toBe(false);
+    unrelated.kill('SIGKILL');
+
+    // 2) 真正的陈旧 helper 进程（命令行/env 完整匹配）可被安全回收
+    const helper = spawn(process.execPath, [helperPath], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: { ...process.env, MEBULAR_BOOT_TOKEN_HASH: tokenHash },
+    });
+    const helperPid = helper.pid!;
+    await new Promise((r) => setTimeout(r, 200));
+    await (storage as any).writeBootState(helperPid, tokenHash, helperPath);
+    await (storage as any).killStaleBootHelper();
+    const exited = await new Promise<boolean>((resolve) => {
+      if (helper.exitCode !== null || helper.signalCode !== null) return resolve(true);
+      const timer = setTimeout(() => resolve(false), 1500);
+      helper.once('exit', () => { clearTimeout(timer); resolve(true); });
+    });
+    expect(exited).toBe(true);
+    expect(existsSync(stateFile)).toBe(false);
+    await storage.close();
   });
 });

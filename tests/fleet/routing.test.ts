@@ -16,6 +16,7 @@ import {
   type TaskState,
 } from '../../packages/fleet/src/index.js';
 import { mkEvent } from './helpers.js';
+import '../helpers/legacy-write-compat.js';
 
 const A = { device: 'device-A', agent: 'planner' };
 const B = { device: 'device-B', agent: 'worker' };

@@ -139,6 +139,8 @@ export class CapabilityCardPublisher {
       this.log(`[fleet:caps] config reload failed: ${this.lastError}`);
       return;
     }
+    // 旧配置发布仍在途时不能把本次重载合并进旧轮次（否则新配置永不发布）；先等在途轮次结束。
+    if (this.inFlight !== null) await this.inFlight.catch(() => undefined);
     await this.publish();
   }
 

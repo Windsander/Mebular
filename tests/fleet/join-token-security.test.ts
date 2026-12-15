@@ -17,6 +17,7 @@ import {
   fleetConfigPath,
   verifyJoinToken,
 } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 const AGENTS = [{ name: 'echo', kind: 'echo' as const }];
 

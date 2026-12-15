@@ -6,6 +6,7 @@
 import { describe, it, expect } from '@jest/globals';
 import { LocalVectorIndex, type EmbeddingProvider } from '../../src/memory/embedding.js';
 import type { Node } from '../../src/types/index.js';
+import '../helpers/legacy-write-compat.js';
 
 function makeNode(id: string, text: string): Node {
   return {

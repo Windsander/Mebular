@@ -39,6 +39,7 @@ import {
   type ControllerPairRequestProofInput,
 } from '../../packages/fleet/src/controller-grant.js';
 import type { PolicyEvent, SecurityApp } from '../../packages/fleet/src/security.js';
+import '../helpers/legacy-write-compat.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 

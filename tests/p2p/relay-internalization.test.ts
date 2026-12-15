@@ -8,6 +8,7 @@ import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { Libp2pProvider } from '../../src/p2p/transport/Libp2pProvider.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { decideRelayRole } from '../../src/p2p/relay/RelayRole.js';
+import '../helpers/legacy-write-compat.js';
 
 const ROOT = join(__dirname, '..', '..');
 

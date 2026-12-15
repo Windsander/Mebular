@@ -17,6 +17,7 @@ import {
   type CmfDocument,
 } from '../../src/exchange/cmf.js';
 import { importWithAdapter, type MemoryAdapter } from '../../src/exchange/adapter.js';
+import '../helpers/legacy-write-compat.js';
 
 function newMemory(author = 'test'): MemoryStore {
   return new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author }));

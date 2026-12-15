@@ -1,6 +1,7 @@
 // 订阅策略矩阵（纯推导）：S-1 自声明 / R-b 作者级移出 / E-1 恢复纪元 / R-c 最新胜出。
 import { describe, it, expect } from '@jest/globals';
 import { derivePolicyState, hashPolicyState } from '../../src/sync/index.js';
+import '../helpers/legacy-write-compat.js';
 
 type Entries = Parameters<typeof derivePolicyState>[0];
 type Entry = Entries[number];

@@ -143,7 +143,7 @@ export class HermesImporter {
               session.permit,
             ));
           } else {
-            await graph.createEdge(entity.id, fact.id, EdgeTypes.SOURCE_OF);
+            await (graph.createEdge as unknown as (...args: unknown[]) => Promise<unknown>)(entity.id, fact.id, EdgeTypes.SOURCE_OF);
           }
         }
       }

@@ -3,6 +3,7 @@
 
 import * as MebularModule from '../src/index.js';
 import { ErrorCodes } from '../src/errors.js';
+import './helpers/legacy-write-compat.js';
 
 const surface = MebularModule as Record<string, unknown>;
 

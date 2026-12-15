@@ -105,6 +105,7 @@ describe('P1b-1 写生命周期', () => {
   it('旧记录无 contentHash 不回填；升级后首次同内容新建，之后稳定 NOOP', async () => {
     const { app, service } = await makeService();
     const marker = `legacy-no-hash-${Date.now()}`;
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const legacy = await app.graph.createNode('fact', {
       subject: 'user',
       predicate: 'note',
@@ -288,9 +289,11 @@ describe('P1b-1 写生命周期', () => {
     expect(result.skipped).toEqual([]);
 
     // legacy observation 仍是 fact 节点：走 validTo + lifecycle。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const legacyObservation = await app.graph.createNode('fact', {
       content: `legacy-observation-${now}`,
     }, undefined, { namespace: 'default' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(legacyObservation.id, {
       metadata: { ...(legacyObservation.metadata ?? {}), kind: 'observation' },
     });
@@ -388,6 +391,7 @@ describe('P1b-1 写生命周期', () => {
     const [replacement] = await service.write([{ type: 'fact', content: `legacy-replacement-${Date.now()}` }]);
     const [legacy] = await service.write([{ type: 'fact', content: marker }]);
     const legacyBefore = await app.graph.getNode(legacy!.id);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(legacy!.id, {
       metadata: {
         ...(legacyBefore?.metadata ?? {}),
@@ -561,6 +565,7 @@ describe('P1b-1 写生命周期', () => {
       expect(node?.metadata?.lifecycleState).toBeUndefined();
     }
     // GraphStore 层再补一刀：墓碑不能被 validity 更新复活。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await expect(app.graph.updateNodeValidity(fact!.id, now + 1_000, {
       lifecycleState: 'active',
     })).resolves.toBeNull();
@@ -664,14 +669,21 @@ describe('P1b-1 写生命周期', () => {
       namespace,
       content: { subject: 'cache', predicate: 'value', object: `epoch-${Date.now()}` },
     };
-    const original = app.storage.listNodes.bind(app.storage);
+    const originalBegin = app.storage.beginConsistentRead.bind(app.storage);
     let scans = 0;
-    const spy = jest.spyOn(app.storage, 'listNodes').mockImplementation(async (filter) => {
-      scans += 1;
-      const result = await original(filter);
-      // 前三次扫描后模拟同步失效，迫使 build 放弃旧 epoch 快照。
-      if (scans <= 3) app.sync.emit('sync-completed', {});
-      return result;
+    const spy = jest.spyOn(app.storage, 'beginConsistentRead').mockImplementation(async () => {
+      const view = await originalBegin();
+      const originalList = view.listNodes.bind(view);
+      return {
+        ...view,
+        listNodes: async (filter) => {
+          scans += 1;
+          const result = await originalList(filter);
+          // 前三次扫描后模拟同步失效，迫使 build 放弃旧 epoch 快照。
+          if (scans <= 3) app.sync.emit('sync-completed', {});
+          return result;
+        },
+      };
     });
     try {
       const [created] = await service.writeRecords([record]);
@@ -823,6 +835,7 @@ describe('P1b-1 写生命周期', () => {
     const [gapTarget] = await service.writeRecords([{
       kind: 'fact', content: { subject: 'gap-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
     }]);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(gapTarget!.id, {
       metadata: { ...(gapTarget!.node?.metadata ?? {}), lifecycleState: 'superseded' },
     });
@@ -837,6 +850,7 @@ describe('P1b-1 写生命周期', () => {
     const [unknownTarget] = await service.writeRecords([{
       kind: 'fact', content: { subject: 'unknown-state', predicate: 'value', object: 'old' }, validFrom: now - 10_000,
     }]);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(unknownTarget!.id, {
       metadata: { lifecycleState: 'mystery' },
     });

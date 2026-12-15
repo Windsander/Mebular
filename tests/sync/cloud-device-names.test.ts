@@ -10,6 +10,7 @@ import {
   DEVICE_NAME_EVENT,
 } from '../../src/sync/grantPolicy.js';
 import { normalizeDisplayName } from '../../src/core/displayName.js';
+import '../helpers/legacy-write-compat.js';
 
 type Entries = Parameters<typeof derivePolicyState>[0];
 type Entry = Entries[number];

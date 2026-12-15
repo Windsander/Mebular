@@ -16,6 +16,7 @@ import {
   type FleetConfig,
 } from '../../packages/fleet/src/index.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
+import '../helpers/legacy-write-compat.js';
 
 useHeavyTimeout();
 

@@ -218,6 +218,7 @@ export interface ConsistentReadView {
   listEdges(filter?: EdgeFilter): Promise<Edge[]>;
   getEvent(id: string): Promise<Event | null>;
   listEvents(filter?: EventFilter): Promise<Event[]>;
+  getStorageMeta(): Promise<StorageMetaMap>;
   end(): Promise<{ epoch: number; consistent: boolean }>;
 }
 

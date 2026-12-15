@@ -271,6 +271,7 @@ describe('doctor：peer/同步/身份链 与注册表/选项', () => {
     const write = async (author: string): Promise<void> => {
       const m = new Mebular({ storagePath: cfg.storagePath, deviceId: cfg.device, encryption: enc, network: { enabled: false } } as never);
       await m.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await m.graph.createNode('task_event', { actor: { device: author } } as never, [], { namespace: 'tasks' });
       await m.shutdown();
     };

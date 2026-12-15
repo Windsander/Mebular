@@ -14,6 +14,7 @@ describe('get* 访问器墓碑排除', () => {
     const memory = new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author: 'test' }));
     const fact = await memory.addFact({ subject: 'a', predicate: 'b', object: 'c' });
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await memory.getGraph().deleteNode(fact.id);
 
     expect(await memory.getFact(fact.id)).toBeNull();

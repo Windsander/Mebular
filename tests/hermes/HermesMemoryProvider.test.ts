@@ -148,6 +148,7 @@ describe('HermesMemoryProvider', () => {
   });
 
   it('getUserProfile：聚合用户实体属性与活跃偏好', async () => {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await mebular.graph.createNode('entity', {
       entityType: 'user', name: 'windsander', properties: { timezone: 'Asia/Shanghai' },
     });

@@ -192,6 +192,7 @@ export class IdempotencyL2Store {
   private readonly maxRows: number;
   private readonly maxBytes: number;
   private db: SqliteDatabaseLike | null = null;
+  private readDb: SqliteDatabaseLike | null = null;
   private closed = false;
   private warnings = new Set<string>();
   private legacyMigrated: LegacyLedgerMigrationEntry[] = [];
@@ -457,12 +458,21 @@ export class IdempotencyL2Store {
     }
   }
 
+  private currentRowBytes(db: SqliteDatabaseLike): number {
+    try {
+      const row = db.prepare('SELECT COALESCE(SUM(bytes), 0) AS total FROM idempotency_receipts').get() as { total?: unknown } | undefined;
+      return Math.max(0, Math.floor(Number(row?.total ?? 0)));
+    } catch {
+      return 0;
+    }
+  }
+
   private evictLruToFit(db: SqliteDatabaseLike, neededBytes: number, now: number): boolean {
     this.cleanupExpired(db, now);
     let rows = this.currentRowCount(db);
-    let bytes = this.currentLogicalBytes(db);
+    let bytes = this.currentRowBytes(db);
     if (rows < this.maxRows && bytes + neededBytes <= this.maxBytes) return true;
-    // 普通 receipt 可按最旧 updated_at/created_at LRU 淘汰
+    // 普通 receipt 可按最旧 updated_at/created_at LRU 淘汰；容量按行字节计（删除后 SQLite 页可复用）。
     const candidates = db.prepare(
       'SELECT scope_hash, bytes FROM idempotency_receipts ORDER BY updated_at ASC, created_at ASC',
     ).all() as Array<{ scope_hash?: string; bytes?: number }>;
@@ -471,23 +481,37 @@ export class IdempotencyL2Store {
       if (!row.scope_hash) continue;
       db.prepare('DELETE FROM idempotency_receipts WHERE scope_hash=?').run(row.scope_hash);
       rows -= 1;
-      bytes -= Number(row.bytes ?? 0);
+      bytes = Math.max(0, bytes - Number(row.bytes ?? 0));
     }
-    // 删除后页数未必即时缩小；以 rows 和必要字节兜底（SQLite 复用页）
-    return rows < this.maxRows && this.currentLogicalBytes(db) + neededBytes <= this.maxBytes;
+    return rows < this.maxRows && bytes + neededBytes <= this.maxBytes;
+  }
+
+  private ensureReadDb(): SqliteDatabaseLike | null {
+    if (this.readDb) return this.readDb;
+    const DatabaseSync = this.provider()?.DatabaseSync;
+    if (typeof DatabaseSync !== 'function') return null;
+    try {
+      const db = new DatabaseSync(this.filePath, { readOnly: true });
+      db.exec('PRAGMA query_only=ON;');
+      db.exec('PRAGMA busy_timeout=5000;');
+      this.readDb = db;
+      return db;
+    } catch {
+      return null;
+    }
   }
 
   async lookup(scopeHash: string): Promise<L2Receipt | null> {
-    const db = this.assertOpen();
+    this.assertOpen();
     const now = this.now();
     try {
+      // P2：独立只读连接（query_only=ON）短查询；无读连接时回退写连接。
+      const readDb = this.ensureReadDb();
+      const db = readDb ?? this.db!;
       const row = db.prepare('SELECT * FROM idempotency_receipts WHERE scope_hash=?').get(scopeHash) as Record<string, unknown> | undefined;
       if (!row) return null;
       const receipt = normalizeReceiptRow(row);
-      if (receipt.expires_at <= now) {
-        db.prepare('DELETE FROM idempotency_receipts WHERE scope_hash=?').run(scopeHash);
-        return null;
-      }
+      if (receipt.expires_at <= now) return null;
       return receipt;
     } catch (error) {
       throw new StorageError(`L2 lookup 失败：${String((error as Error)?.message ?? error)}`, ErrorCodes.STORAGE_READ_FAILED, error as Error);
@@ -621,6 +645,10 @@ export class IdempotencyL2Store {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.readDb) {
+      try { this.readDb.close(); } catch { /* ignore */ }
+      this.readDb = null;
+    }
     if (this.db) {
       try {
         this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');

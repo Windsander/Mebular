@@ -102,39 +102,54 @@ export async function scanStartupRepairPlan(
   storage: StorageAdapter,
   options: { pageSize?: number; onPage?: () => void } = {},
 ): Promise<StartupRepairPlan> {
-  const storageWriteEpochBefore = await storage.getCommittedWriteEpoch();
-  const meta = await storage.getStorageMeta() as Record<string, unknown>;
-  validateMetaShape(meta);
-  const storageWriteEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
-  if (storageWriteEpoch !== storageWriteEpochBefore) {
-    throw new DurableBatchError('idempotency_authority_unavailable', 'storageWriteEpoch 快照不一致', {}, true);
-  }
-  const opPurgeFilters = meta.opPurgeFilters as Record<string, { purgedNamespaces: string[] }>;
-
-  const events: Event[] = [];
-  let offset = 0;
+  // 阶段1使用单一 frozen consistent read 快照读取 meta/events/nodes；结束复核 epoch/consistent。
+  const view = await storage.beginConsistentRead();
+  let meta: Record<string, unknown>;
+  let events: Event[];
+  let nodes: Node[];
   const pageSize = Math.max(1, Math.min(options.pageSize ?? 500, 1000));
-  for (;;) {
-    const page = await storage.listEvents({ limit: pageSize, offset });
-    events.push(...page);
-    options.onPage?.();
-    if (page.length < pageSize) break;
-    offset += page.length;
+  try {
+    meta = await view.getStorageMeta() as Record<string, unknown>;
+    validateMetaShape(meta);
+    const storageWriteEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+    if (storageWriteEpoch !== view.frozenEpoch) {
+      throw new DurableBatchError('idempotency_authority_unavailable', 'startup scan 快照 epoch 不一致', {
+        frozenEpoch: view.frozenEpoch,
+        metaEpoch: storageWriteEpoch,
+      }, true);
+    }
+    events = [];
+    let offset = 0;
+    for (;;) {
+      const page = await view.listEvents({ limit: pageSize, offset });
+      events.push(...page);
+      options.onPage?.();
+      if (page.length < pageSize) break;
+      offset += page.length;
+    }
+    nodes = [];
+    offset = 0;
+    for (;;) {
+      const page = await view.listNodes({ limit: pageSize, offset });
+      nodes.push(...page);
+      options.onPage?.();
+      if (page.length < pageSize) break;
+      offset += page.length;
+    }
+    const end = await view.end();
+    if (!end.consistent || (end.epoch >= 0 && end.epoch !== view.frozenEpoch)) {
+      throw new DurableBatchError('idempotency_authority_unavailable', 'startup scan 期间 storageWriteEpoch 发生变化', {
+        frozenEpoch: view.frozenEpoch,
+        currentEpoch: end.epoch,
+        consistent: end.consistent,
+      }, true);
+    }
+  } catch (error) {
+    try { await view.end(); } catch { /* ignore */ }
+    throw error;
   }
-  // 分页读取 listEvents 若 adapter 不支持 offset? 有 support; fallback full list to ensure no missing
-  if (events.length === 0) {
-    // ok
-  }
-
-  const nodes: Node[] = [];
-  offset = 0;
-  for (;;) {
-    const page = await storage.listNodes({ limit: pageSize, offset });
-    nodes.push(...page);
-    options.onPage?.();
-    if (page.length < pageSize) break;
-    offset += page.length;
-  }
+  const storageWriteEpoch = view.frozenEpoch;
+  const opPurgeFilters = meta.opPurgeFilters as Record<string, { purgedNamespaces: string[] }>;
 
   const nodeById = new Map<string, Node>();
   for (const node of nodes) nodeById.set(node.id, node);
@@ -149,6 +164,16 @@ export async function scanStartupRepairPlan(
   const deleteOps: Array<Extract<ReturnType<typeof validateInternalObjectOpData>, { op: 'delete' }>> = [];
   const internalNodeEvents: Array<{ event: Event; node: Node }> = [];
   const deletedEvents: Array<{ nodeId: string; event: Event }> = [];
+  const internalIds = new Set<string>();
+  for (const node of nodes) {
+    if (nodeHasInternalHint(node)) internalIds.add(node.id);
+  }
+  for (const event of events) {
+    if (event.type === 'node_created' || event.type === 'node_updated') {
+      const n = (event.type === 'node_created' ? event.data?.node : event.data?.newVersion) as Node | undefined;
+      if (n?.id && nodeHasInternalHint(n)) internalIds.add(n.id);
+    }
+  }
 
   for (const event of events) {
     if (event.type === 'internal_object_op') {
@@ -180,11 +205,9 @@ export async function scanStartupRepairPlan(
       if (node && node.id && nodeHasInternalHint(node)) internalNodeEvents.push({ event, node });
     } else if (event.type === 'node_deleted') {
       const nodeId = typeof event.data?.nodeId === 'string' ? event.data.nodeId : null;
-      const deletionTime = typeof event.data?.deletionTime === 'number' ? event.data.deletionTime : event.timestamp;
-      if (nodeId && (event.data?.internalObjectKind || event.data?.internal === true)) {
+      if (nodeId && (event.data?.internalObjectKind || event.data?.internal === true || internalIds.has(nodeId))) {
         deletedEvents.push({ nodeId, event });
       }
-      void deletionTime;
     }
   }
 
@@ -225,6 +248,13 @@ export async function scanStartupRepairPlan(
     if (existing?.deletedAt) continue;
     const deletionTime = typeof entry.event.data?.deletionTime === 'number'
       ? entry.event.data.deletionTime as number : entry.event.timestamp;
+    const latestKind = latestInternal.get(entry.nodeId)?.node.metadata?.internalObject
+      && typeof latestInternal.get(entry.nodeId)?.node.metadata?.internalObject === 'object'
+      ? String((latestInternal.get(entry.nodeId)!.node.metadata!.internalObject as { kind?: unknown }).kind ?? '')
+      : '';
+    const tombKind = typeof entry.event.data?.internalObjectKind === 'string'
+      ? entry.event.data.internalObjectKind
+      : (latestKind || 'compact');
     if (existing) {
       planPuts.set(entry.nodeId, {
         ...existing,
@@ -235,9 +265,7 @@ export async function scanStartupRepairPlan(
         metadata: {
           ...(existing.metadata ?? {}),
           internal: true,
-          ...(entry.event.data?.internalObjectKind
-            ? { internalObject: { schema: 1, kind: entry.event.data.internalObjectKind } }
-            : {}),
+          internalObject: { schema: 1, kind: tombKind },
         },
       });
     } else {
@@ -258,9 +286,7 @@ export async function scanStartupRepairPlan(
         namespace: entry.event.namespace ?? 'default',
         metadata: {
           internal: true,
-          ...(entry.event.data?.internalObjectKind
-            ? { internalObject: { schema: 1, kind: entry.event.data.internalObjectKind } }
-            : {}),
+          internalObject: { schema: 1, kind: tombKind },
         },
         vectorClock: { ...entry.event.vectorClock },
       });
@@ -340,6 +366,13 @@ export async function applyStartupRepairPlan(
   if (plan.nodePuts.length === 0 && plan.nodeDeletes.length === 0) {
     return { applied: 0, batches: 0 };
   }
+  const currentEpoch = await storage.getCommittedWriteEpoch();
+  if (currentEpoch !== plan.storageWriteEpoch) {
+    throw new DurableBatchError('idempotency_authority_unavailable', 'startup repair plan 已过期：storageWriteEpoch 变化', {
+      planEpoch: plan.storageWriteEpoch,
+      currentEpoch,
+    }, true);
+  }
   const batchSize = Math.max(1, Math.min(options.batchSize ?? 100, 500));
   let applied = 0;
   let batches = 0;
@@ -383,16 +416,29 @@ export async function runStartupRecovery(
     onPhase?: (phase: 'scan' | 'apply') => void;
   } = {},
 ): Promise<{ plan: StartupRepairPlan; applied: number; batches: number }> {
-  options.onPhase?.('scan');
-  // 阶段 1 只读全量扫描（不持写锁也不写；权威零写）
-  const plan = await scanStartupRepairPlan(storage, { pageSize: options.pageSize });
-  options.onPhase?.('apply');
-  if (plan.nodePuts.length === 0 && plan.nodeDeletes.length === 0) {
-    return { plan, applied: 0, batches: 0 };
+  const execute = async (permit?: import('./WritePermit.js').WritePermit, session?: import('./WritePermit.js').WriteSession) => {
+    options.onPhase?.('scan');
+    // 阶段 1 只读严格全量扫描（权威零写；frozen snapshot + epoch 复核）
+    const plan = await scanStartupRepairPlan(storage, {
+      pageSize: options.pageSize,
+      onPage: () => session?.renewProgress(),
+    });
+    options.onPhase?.('apply');
+    if (plan.nodePuts.length === 0 && plan.nodeDeletes.length === 0) {
+      return { plan, applied: 0, batches: 0 };
+    }
+    const applied = await applyStartupRepairPlan(storage, coordinator, plan, {
+      ...(permit ? { permit } : {}),
+      ...(options.batchSize ? { batchSize: options.batchSize } : {}),
+    });
+    return { plan, ...applied };
+  };
+  if (options.permit) {
+    return execute(options.permit, options.permit.session);
   }
-  const applied = await applyStartupRepairPlan(storage, coordinator, plan, {
-    ...(options.permit ? { permit: options.permit } : {}),
-    ...(options.batchSize ? { batchSize: options.batchSize } : {}),
+  // 单个 LCK-4 progress session 包住 scan+apply；每页/每批 renewProgress，apply 前 epoch 复核。
+  return coordinator.withWriteLock((session) => execute(session.permit, session), {
+    mode: 'progress',
+    inactivityMs: 30_000,
   });
-  return { plan, ...applied };
 }

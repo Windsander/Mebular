@@ -15,6 +15,7 @@ import {
   OBSIDIAN_IMPORT_TAG,
 } from '../../src/exchange/obsidian-adapter.js';
 import type { CmfDocument } from '../../src/exchange/cmf.js';
+import '../helpers/legacy-write-compat.js';
 
 const EXAMPLE_VAULT = join(process.cwd(), 'examples/obsidian-vault/vault');
 

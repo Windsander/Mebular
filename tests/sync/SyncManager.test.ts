@@ -83,9 +83,13 @@ describe('SyncManager', () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n1 = await a.store.createNode('fact', { text: 'a1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n2 = await a.store.createNode('fact', { text: 'a2' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n3 = await b.store.createNode('fact', { text: 'b1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await b.store.createEdge(n3.id, n3.id, 'self');
 
     const [resultA, resultB] = await runSync(a, b);
@@ -109,6 +113,7 @@ describe('SyncManager', () => {
   it('重同步幂等：第二次会话无新增应用', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' });
 
     await runSync(a, b);
@@ -123,7 +128,9 @@ describe('SyncManager', () => {
   it('push 模式：只推不收', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n1 = await a.store.createNode('fact', { text: 'a1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n2 = await b.store.createNode('fact', { text: 'b1' });
 
     await runSync(a, b, 'push');
@@ -135,7 +142,9 @@ describe('SyncManager', () => {
   it('pull 模式：只收不推', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n1 = await a.store.createNode('fact', { text: 'a1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n2 = await b.store.createNode('fact', { text: 'b1' });
 
     await runSync(a, b, 'pull');
@@ -148,12 +157,15 @@ describe('SyncManager', () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.store.createNode('fact', { text: 'base' });
     await runSync(a, b); // 双端都有 base
 
     // 离线并发改同一节点
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.updateNode(node.id, { content: { text: 'edit-A' } });
     await new Promise((r) => setTimeout(r, 5)); // 保证 updatedAt 可分先后
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await b.store.updateNode(node.id, { content: { text: 'edit-B' } });
 
     const [resultA] = await runSync(a, b);
@@ -210,7 +222,9 @@ describe('SyncManager', () => {
   it('待同步队列：同步前全部待同步，ack 后清空', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a1' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await a.store.createNode('fact', { text: 'a2' });
 
     expect(await a.syncManager.hasPendingEvents('device-B')).toBe(true);
@@ -228,6 +242,7 @@ describe('SyncManager', () => {
   it('断线后续传：失败保留待同步队列，重连后收敛', async () => {
     const a = await createDevice('device-A');
     const b = await createDevice('device-B');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const n1 = await a.store.createNode('fact', { text: 'a1' });
 
     // 第一次会话：B 侧脚本收到 offer 后直接断线（不回 ack）

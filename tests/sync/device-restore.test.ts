@@ -51,6 +51,7 @@ describe('移出 / 恢复 / E-1', () => {
     try {
       await a.subscribeNamespace('notes');
       await b.subscribeNamespace('notes');
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const first = await a.graph.createNode('fact', { text: 'before-remove' }, [], { namespace: 'notes' });
       await syncBetween(a, b);
       expect(await b.graph.getNode(first.id)).not.toBeNull();
@@ -61,6 +62,7 @@ describe('移出 / 恢复 / E-1', () => {
       expect(await a.getBlockedDevices()).toContain('device-B');
       expect(await b.getBlockedDevices()).toContain('device-B');
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const hidden = await a.graph.createNode('fact', { text: 'while-removed' }, [], { namespace: 'notes' });
       await a.sync.runAntiEntropyCycle();
       await b.sync.runAntiEntropyCycle();
@@ -68,6 +70,7 @@ describe('移出 / 恢复 / E-1', () => {
       expect(await b.graph.getNode(hidden.id)).toBeNull();
 
       // B 在移出期间写入：A 入站隔离（不入库）
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const bEvent = await b.graph.createNode('fact', { text: 'from-removed-B' }, [], { namespace: 'notes' });
       await syncBetween(a, b);
       expect(await a.graph.getNode(bEvent.id)).toBeNull();

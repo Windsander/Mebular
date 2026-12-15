@@ -41,6 +41,7 @@ import { defaultSidecarPolicy } from '../../packages/memory-runtime/src/sidecar/
 import { SidecarLocalLayer } from '../../packages/memory-runtime/src/sidecar/local-layer.js';
 import { SettlementRuntime } from '../../packages/memory-runtime/src/sidecar/settlement.js';
 import { SidecarServer } from '../../packages/memory-runtime/src/sidecar/server.js';
+import '../helpers/legacy-write-compat.js';
 
 const REPORT_PATH = fileURLToPath(new URL(
   '../../docs/quality/0.4.0-intervention/w1c-internal-wiring-report.md',

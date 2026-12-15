@@ -24,6 +24,7 @@ import {
   dagCompletion,
   echoResultFor,
 } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 let dir: string;
 beforeEach(async () => {

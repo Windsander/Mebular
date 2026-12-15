@@ -204,23 +204,33 @@ export interface SafeLockFaultHooks {
   symlink?: (target: string, path: string) => Promise<void> | void;
   link?: (existing: string, path: string) => Promise<void> | void;
   rename?: (from: string, to: string) => Promise<void> | void;
+  fsyncDir?: (path: string) => Promise<void> | void;
 }
 
 let publishFaultHooks: SafeLockFaultHooks | null = null;
 let publishModeOverride: 'auto' | 'symlink' | 'link' = 'auto';
+
+function safeLockTestEnvironment(): boolean {
+  return process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID !== undefined;
+}
 
 /** 仅测试使用：注入 symlink/link 失败或切换发布原语（模拟 ENOTSUP/EPERM）。 */
 export function setSafeLockTestHooks(hooks: {
   symlink?: ((target: string, path: string) => Promise<void> | void) | null;
   link?: ((existing: string, path: string) => Promise<void> | void) | null;
   rename?: ((from: string, to: string) => Promise<void> | void) | null;
+  fsyncDir?: ((path: string) => Promise<void> | void) | null;
   mode?: 'auto' | 'symlink' | 'link';
 } | null): void {
+  if (!safeLockTestEnvironment()) {
+    throw new SafeLockError('SAFE_LOCK_TEST_HOOK_FORBIDDEN', 'safe-lock test hooks 仅允许在测试环境使用');
+  }
   publishFaultHooks = hooks
     ? {
         ...(hooks.symlink ? { symlink: hooks.symlink } : {}),
         ...(hooks.link ? { link: hooks.link } : {}),
         ...(hooks.rename ? { rename: hooks.rename } : {}),
+        ...(hooks.fsyncDir ? { fsyncDir: hooks.fsyncDir } : {}),
       }
     : null;
   publishModeOverride = hooks?.mode ?? 'auto';
@@ -239,8 +249,10 @@ function unsupportedPublishError(code: string | undefined): boolean {
 
 function publishMode(): 'auto' | 'symlink' | 'link' {
   if (publishModeOverride !== 'auto') return publishModeOverride;
-  if (process.env.MEBULAR_SAFE_LOCK_MODE === 'link') return 'link';
-  if (process.env.MEBULAR_SAFE_LOCK_MODE === 'symlink') return 'symlink';
+  if (safeLockTestEnvironment()) {
+    if (process.env.MEBULAR_SAFE_LOCK_MODE === 'link') return 'link';
+    if (process.env.MEBULAR_SAFE_LOCK_MODE === 'symlink') return 'symlink';
+  }
   return 'auto';
 }
 
@@ -252,6 +264,7 @@ async function fsyncDir(path: string): Promise<void> {
     } finally {
       await handle.close();
     }
+    await publishFaultHooks?.fsyncDir?.(path);
   } catch {
     // 某些平台/文件系统不支持目录 fsync；不影响原子发布正确性。
   }
@@ -274,12 +287,14 @@ async function writeRecordFile(
     const handle = await open(tmp, 'wx', 0o600);
     try {
       await handle.writeFile(content, 'utf8');
+      await handle.sync();
     } finally {
       await handle.close();
     }
     await chmod(tmp, 0o600).catch(() => undefined);
     // 私有记录文件使用唯一路径 rename；固定路径绝不使用 rename。
     await rename(tmp, fullPath);
+    await fsyncDir(recordsDir);
     return fullPath;
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined);
@@ -299,6 +314,7 @@ export async function publishSafeLockNoClobber(fixedPath: string, recordPath: st
     try {
       if (publishFaultHooks?.symlink) await publishFaultHooks.symlink(relTarget, fixedPath);
       else await symlink(relTarget, fixedPath);
+      await fsyncDir(parent);
       return;
     } catch (error) {
       const err = error as NodeJS.ErrnoException;
@@ -312,6 +328,7 @@ export async function publishSafeLockNoClobber(fixedPath: string, recordPath: st
   try {
     if (publishFaultHooks?.link) await publishFaultHooks.link(recordPath, fixedPath);
     else await link(recordPath, fixedPath);
+    await fsyncDir(parent);
     return;
   } catch (error) {
     const err = error as NodeJS.ErrnoException;

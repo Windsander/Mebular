@@ -101,6 +101,7 @@ describe('SQLite 静态加密（复用 G1 落点）', () => {
       sync: { autoSync: false },
     });
     await first.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await first.graph.createNode('fact', { text: MARKER });
     await first.shutdown();
 

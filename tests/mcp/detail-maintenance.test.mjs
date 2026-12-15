@@ -11,6 +11,7 @@ import {
   createDetailMaintenance,
   DETAIL_MAINTENANCE_INTERVAL_MS,
 } from '../../packages/mcp/src/detail-maintenance.mjs';
+import '../helpers/legacy-write-compat.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const cleanups = [];

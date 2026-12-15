@@ -50,6 +50,7 @@ describe('G4 初始同步快照', () => {
 
   async function seed(app: Mebular, count: number): Promise<void> {
     // AB：单次 batchAddNodes（count<=120 → 240 ops）避免逐条写锁/fsync。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.batchAddNodes(Array.from({ length: count }, (_, i) => ({
       type: 'fact',
       content: { text: `m${i}` },

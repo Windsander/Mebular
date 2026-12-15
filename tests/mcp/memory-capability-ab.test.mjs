@@ -447,3 +447,246 @@ describe('capability AB：delete internal_object_op / internal-object', () => {
     expect((await ctx.app.storage.listEvents()).length).toBe(events0 + 1);
   });
 });
+
+
+describe('AB P1/P2 修复回归：/sync 无锁网络、单 batch、restart 重放、purge L1', () => {
+  it('POST /sync：网络等待不持 LCK-4，SyncManager 内部写锁不重入；幂等 key 重放不重复触发', async () => {
+    const ctx = await startCapability();
+    const coordinator = ctx.app.storage.getCoordinator();
+    const originalSync = ctx.service.sync.bind(ctx.service);
+    const originalSyncStatus = ctx.service.syncStatus?.bind(ctx.service);
+    let syncCalls = 0;
+    let innerLockMs = -1;
+    let innerWrote = false;
+    ctx.service.syncStatus = async () => ({
+      running: true,
+      pendingEventCount: 0,
+      lastSyncAt: null,
+      isSyncing: false,
+    });
+    ctx.service.sync = async (peerId) => {
+      syncCalls += 1;
+      const started = Date.now();
+      // 若外层 withIdempotency 仍持 LCK-4，这里会等待 5s/超时；修复后应立即获得短锁提交。
+      await coordinator.withWriteLock(async (session) => {
+        await ctx.app.graph.createNode('fact', {
+          subject: 'sync', predicate: 'lock-free', object: `call-${syncCalls}`,
+        }, undefined, { namespace: 'default' }, session.permit);
+        innerWrote = true;
+      });
+      innerLockMs = Date.now() - started;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return {
+        peerDeviceId: peerId,
+        receivedEvents: 1,
+        sentEvents: 1,
+        duplicates: 0,
+        conflicts: [],
+        durationMs: 30,
+      };
+    };
+    try {
+      const headers = { 'idempotency-key': 'sync-lock-free-key', 'x-mebular-idempotency-scope': '2' };
+      const body = { action: 'now', peerId: 'device-peer', waitMs: 1000 };
+      const first = await ctx.post('/sync', body, headers);
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({ synced: true, peerId: 'device-peer', pushed: 1, applied: 1 });
+      expect(innerWrote).toBe(true);
+      expect(innerLockMs).toBeGreaterThanOrEqual(0);
+      expect(innerLockMs).toBeLessThan(1500);
+      expect(syncCalls).toBe(1);
+
+      const replay = await ctx.post('/sync', body, headers);
+      expect(replay.status).toBe(200);
+      expect(replay.body.data.replayed).toBe(true);
+      expect(syncCalls).toBe(1);
+    } finally {
+      ctx.service.sync = originalSync;
+      if (originalSyncStatus) ctx.service.syncStatus = originalSyncStatus;
+      else delete ctx.service.syncStatus;
+    }
+  });
+
+  it('capability /write supersedes 与 /update(content+tags+validTo) 各单 commitDurableBatch', async () => {
+    const ctx = await startCapability();
+    try {
+      const headers = { 'x-mebular-idempotency-scope': '2' };
+      const oldCreate = await ctx.post('/write', {
+        actor: actorUser,
+        items: [factItem('old-fact')],
+      }, headers);
+      expect(oldCreate.status).toBe(200);
+      const oldId = oldCreate.body.data.results[0].id;
+
+      const commitSpy = jest.spyOn(ctx.app.storage, 'commitDurableBatch');
+      const newCreate = await ctx.post('/write', {
+        actor: actorUser,
+        items: [factItem('new-fact', {
+          validFrom: Date.now(),
+          supersedes: [oldId],
+        })],
+      }, headers);
+      expect(newCreate.status).toBe(200);
+      expect(commitSpy).toHaveBeenCalledTimes(1);
+      const newId = newCreate.body.data.results[0].id;
+      expect((await ctx.app.graph.getNode(oldId))?.metadata?.supersededBy).toBe(newId);
+      const edgeList = await ctx.app.graph.listEdges({ source: newId, relation: 'supersedes' });
+      expect(edgeList.map((e) => e.target)).toContain(oldId);
+      commitSpy.mockRestore();
+
+      const updBase = await ctx.post('/write', {
+        actor: actorUser,
+        items: [factItem('update-base')],
+      }, headers);
+      const updId = updBase.body.data.results[0].id;
+      const before = await ctx.app.graph.getNode(updId);
+      const updateSpy = jest.spyOn(ctx.app.storage, 'commitDurableBatch');
+      const updated = await ctx.post('/update', {
+        actor: actorUser,
+        items: [{
+          id: updId,
+          expectedUpdatedAt: before.updatedAt,
+          patch: {
+            content: { subject: 'project', predicate: 'tool', object: 'updated-object' },
+            tags: ['updated-tag'],
+            validTo: Date.now() + 60_000,
+          },
+        }],
+      }, headers);
+      expect(updated.status).toBe(200);
+      expect(updated.body.data.updated).toBe(1);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      const after = await ctx.app.graph.getNode(updId);
+      expect(after?.content).toMatchObject({ object: 'updated-object' });
+      expect(after?.tags).toEqual(['updated-tag']);
+      expect(after?.validTo).toBeGreaterThan(Date.now());
+      updateSpy.mockRestore();
+    } finally {
+      // cleanups 统一 close server -> shutdown app
+    }
+  });
+
+  it('P2 重放：batch write 与 delete 在重启+L2 丢失后仍重建完整响应且零新写', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-replay-token';
+    const ctx = await startCapability();
+    try {
+      const headers = { 'x-mebular-idempotency-scope': '2' };
+      const writeBodyReq = {
+        actor: actorUser,
+        items: [factItem('batch-a'), factItem('batch-b')],
+      };
+      const writeHeaders = { ...headers, 'idempotency-key': 'batch-write-replay-key' };
+      const firstWrite = await ctx.post('/write', writeBodyReq, writeHeaders);
+      expect(firstWrite.status).toBe(200);
+      const firstIds = firstWrite.body.data.results.map((r) => r.id);
+      expect(firstIds).toHaveLength(2);
+
+      const delBody = { actor: actorUser, ids: firstIds };
+      const delHeaders = { ...headers, 'idempotency-key': 'batch-delete-replay-key' };
+      const deleted = await ctx.post('/delete', delBody, delHeaders);
+      expect(deleted.status).toBe(200);
+      expect(deleted.body.data.deleted).toHaveLength(2);
+      const epochAfter = await ctx.app.storage.getCommittedWriteEpoch();
+      const eventsAfter = (await ctx.app.storage.listEvents()).length;
+
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const sqlitePath = join(ctx.home, 'memory-runtime', 'capability-idempotency.sqlite');
+      for (const suffix of ['', '-wal', '-shm']) await rm(`${sqlitePath}${suffix}`, { force: true });
+
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const writeReplay = await reopened.post('/write', writeBodyReq, writeHeaders);
+        expect(writeReplay.status).toBe(200);
+        expect(writeReplay.body.data.replayed).toBe(true);
+        expect(writeReplay.body.data.results.map((r) => r.id)).toEqual(firstIds);
+        const deleteReplay = await reopened.post('/delete', delBody, delHeaders);
+        expect(deleteReplay.status).toBe(200);
+        expect(deleteReplay.body.data.replayed).toBe(true);
+        expect(deleteReplay.body.data.deleted).toEqual(expect.arrayContaining(firstIds));
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      await ctx.app.shutdown().catch(() => undefined);
+    }
+  });
+
+  it('P2 重放：L2 仍存在时重启 batch write 与 delete 仍返回完整 results/deleted/notFound', async () => {
+    process.env.MEBULAR_CAPABILITY_TOKEN = 'fixed-replay-l2-token';
+    const ctx = await startCapability();
+    try {
+      const headers = { 'x-mebular-idempotency-scope': '2' };
+      const writeBodyReq = {
+        actor: actorUser,
+        items: [factItem('l2-batch-a'), factItem('l2-batch-b')],
+      };
+      const writeHeaders = { ...headers, 'idempotency-key': 'l2-batch-write-key' };
+      const firstWrite = await ctx.post('/write', writeBodyReq, writeHeaders);
+      expect(firstWrite.status).toBe(200);
+      const firstIds = firstWrite.body.data.results.map((r) => r.id);
+      expect(firstIds).toHaveLength(2);
+
+      const deleteBodyReq = { actor: actorUser, ids: [...firstIds] };
+      const deleteHeaders = { ...headers, 'idempotency-key': 'l2-batch-delete-key' };
+      const deleted = await ctx.post('/delete', deleteBodyReq, deleteHeaders);
+      expect(deleted.status).toBe(200);
+      expect(deleted.body.data.deleted).toEqual(expect.arrayContaining(firstIds));
+      expect(deleted.body.data.notFound).toEqual([]);
+      const epochAfter = await ctx.app.storage.getCommittedWriteEpoch();
+      const eventsAfter = (await ctx.app.storage.listEvents()).length;
+
+      await ctx.server.close();
+      await ctx.app.shutdown();
+      cleanups.pop();
+      const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
+      try {
+        const writeReplay = await reopened.post('/write', writeBodyReq, writeHeaders);
+        expect(writeReplay.status).toBe(200);
+        expect(writeReplay.body.data.replayed).toBe(true);
+        expect(writeReplay.body.data.results.map((r) => r.id)).toEqual(firstIds);
+        const deleteReplay = await reopened.post('/delete', deleteBodyReq, deleteHeaders);
+        expect(deleteReplay.status).toBe(200);
+        expect(deleteReplay.body.data.replayed).toBe(true);
+        expect(deleteReplay.body.data.deleted).toEqual(expect.arrayContaining(firstIds));
+        expect(deleteReplay.body.data.notFound).toEqual([]);
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+      } finally {
+        await reopened.server.close().catch(() => undefined);
+        await reopened.app.shutdown().catch(() => undefined);
+        cleanups.pop();
+      }
+    } finally {
+      await ctx.app.shutdown().catch(() => undefined);
+    }
+  });
+
+  it('P2 namespace purge：运行中 capability L1/L2/索引失效，旧 key 不重放已删节点且状态披露 warning', async () => {
+    const ctx = await startCapability();
+    try {
+      const headers = { 'x-mebular-idempotency-scope': '2', 'idempotency-key': 'purge-key-1' };
+      const body = { actor: actorUser, items: [factItem('purge-object')] };
+      const first = await ctx.post('/write', body, headers);
+      expect(first.status).toBe(200);
+      const oldId = first.body.data.results[0].id;
+      const purge = await ctx.app.purgeNamespace('default');
+      expect(purge.events).toBeGreaterThan(0);
+      expect(purge.warning).toBe('namespace_purge_idempotency_lost');
+      const status = await ctx.capability('/status?actor=user', {});
+      expect(status.body.data.idempotency.warnings).toEqual(expect.arrayContaining(['namespace_purge_idempotency_lost']));
+      const retry = await ctx.post('/write', body, headers);
+      expect(retry.status).toBe(200);
+      expect(retry.body.data.results[0].id).not.toBe(oldId);
+      expect(retry.body.data.replayed).toBe(false);
+      expect(await ctx.app.graph.getNode(oldId)).toBeNull();
+    } finally {
+      // cleanups 统一 close server -> shutdown app
+    }
+  });
+});

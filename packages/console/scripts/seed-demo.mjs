@@ -84,13 +84,13 @@ try {
     await app.subscribeNamespace(namespace);
   }
   const service = new MemoryService(app);
-  await service.write([
+  await app.storage.getCoordinator().withWriteLock((session) => service.write([
     { type: 'preference', content: '深色主题', metadata: { preferenceType: 'theme', confidence: 0.9, namespace: 'notes' } },
     { type: 'fact', content: 'Mebular 控制台是本机只读星图', metadata: { namespace: 'notes', tags: ['console'] } },
     { type: 'episode', content: '演示：用户打开了控制台', metadata: { namespace: 'work', episodeType: 'observation' } },
     { type: 'skill', content: 'seed-demo', metadata: { namespace: 'work', category: 'demo' } },
     { type: 'fact', content: '任务面与记忆面逐字同名（task_submit / memory_write）', metadata: { namespace: 'tasks' } },
-  ]);
+  ], { permit: session.permit }));
 } finally {
   await app.shutdown();
 }

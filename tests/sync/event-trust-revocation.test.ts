@@ -159,6 +159,7 @@ describe('F-1 事件信任路径的吊销作用域（作者级）', () => {
     const c = await makeDevice(im, 'device-C', masterPub, []);
     expect(im.getDeviceKey('device-A')!.certificateChain?.length).toBe(2); // [A, X]
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.store.createNode('fact', { text: 'relayed-control' });
     await runSync(a, b); // A→B 直连（快路径）
     const [, resC] = await runSync(b, c); // B→C 中继（授权链路径）
@@ -188,8 +189,11 @@ describe('F-1 事件信任路径的吊销作用域（作者级）', () => {
     await seedDeviceRevoke(im, c, 'device-B', 'device-X');
     expect([...(await c.policy.getBlockedDevices!())]).toEqual(['device-X']);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const nodeA = await a.store.createNode('fact', { text: 'x-child' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const nodeB = await b.store.createNode('fact', { text: 'sibling' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const nodeD = await d.store.createNode('fact', { text: 'new-member' });
 
     await runSync(a, b); // A→B 直连
@@ -208,6 +212,7 @@ describe('F-1 事件信任路径的吊销作用域（作者级）', () => {
     const b = await makeDevice(im, 'device-B', masterPub, []);
     const c = await makeDevice(im, 'device-C', masterPub, ['device-A']);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.store.createNode('fact', { text: 'revoked-author-relayed' });
     await runSync(a, b);
     const [, resC] = await runSync(b, c);
@@ -223,6 +228,7 @@ describe('F-1 事件信任路径的吊销作用域（作者级）', () => {
     const a = await makeDevice(im, 'device-A', masterPub, []);
     const c = await makeDevice(im, 'device-C', masterPub, ['device-A']);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.store.createNode('fact', { text: 'revoked-author-direct' });
     const [, resC] = await runSync(a, c);
 

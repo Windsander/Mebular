@@ -460,6 +460,7 @@ describe('P1 task_targets.cards additive + 旧调用 + __plan__ worker', () => {
       const signed = await signAgentCapabilityCard(bMebular, unsigned);
       const bPublicKey = bMebular.identity.getDeviceKey('device-B')!.publicKey;
       const nodeId = await appendCapabilityCard(mebular, signed);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await mebular.graph.updateNode(nodeId, { createdBy: 'device-B' });
       const store = new MebularTaskEventStore(mebular, { namespace: 'tasks' });
       await store.append(mkEvent('created', 'task-inflight', {
@@ -614,6 +615,7 @@ describe('P1 能力卡读取工具', () => {
       const signed = await signAgentCapabilityCard(b, draft);
       const publicKey = b.identity.getDeviceKey('device-B')!.publicKey;
       const validId = await appendCapabilityCard(a, signed);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await a.graph.updateNode(validId, { createdBy: 'device-B' });
 
       expect((await listCapabilityCards(a, { publicKeyFor: (device) => (device === 'device-B' ? publicKey : undefined) }))
@@ -627,10 +629,12 @@ describe('P1 能力卡读取工具', () => {
         signature: { ...signed.signature, sig: 'AAAA' },
       };
       const fakeId = await appendCapabilityCard(a, fakeSignature);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await a.graph.updateNode(fakeId, { createdBy: 'device-B' });
 
       const tampered: AgentCapabilityCard = { ...signed, agent: 'tampered', capabilities: ['evil'] };
       const tamperedId = await appendCapabilityCard(a, tampered);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await a.graph.updateNode(tamperedId, { createdBy: 'device-B' });
 
       const wrongAuthor: AgentCapabilityCard = { ...signed, agent: 'wrong-author' };

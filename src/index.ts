@@ -245,7 +245,6 @@ export {
   publishSafeLockNoClobber,
   safeLockIdentityLive,
   gcSafeLockRecords,
-  setSafeLockTestHooks,
   SafeLockError,
   SafeLockUnsupportedError,
   SafeLockTimeoutError,

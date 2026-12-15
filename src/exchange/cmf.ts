@@ -409,7 +409,7 @@ export async function importCmfToMemory(
           session.permit,
         ));
       } else {
-        await graph.createEdge(source, target, edge.relation, edge.labels);
+        await (graph.createEdge as unknown as (...args: unknown[]) => Promise<unknown>)(source, target, edge.relation, edge.labels);
       }
       report.edgesCreated += 1;
     } catch (error) {

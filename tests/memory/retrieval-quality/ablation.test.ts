@@ -26,6 +26,7 @@ import {
   type RetrievalHarnessContext,
   type RetrievalQualityReport,
 } from './harness.js';
+import '../../helpers/legacy-write-compat.js';
 
 const ABLATION_TIMEOUT_MS = 240_000;
 

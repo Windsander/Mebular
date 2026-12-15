@@ -20,6 +20,7 @@ import {
   type RetrievalHarnessContext,
 } from './harness.js';
 import { createCommittedBaselineSummary, stableQueryResult } from './summary.js';
+import '../../helpers/legacy-write-compat.js';
 
 const TEST_TIMEOUT_MS = 120_000;
 const SUMMARY_PATH = 'tests/memory/retrieval-quality/baseline-summary.json';

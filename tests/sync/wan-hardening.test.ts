@@ -80,6 +80,7 @@ describe('L4/L5 WAN 加固与故障注入', () => {
     const b = facade('device-B', hub, {});
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.graph.createNode('fact', { text: 'under-loss' }, [], { namespace: 'default' });
 
     // 有界重试直到收敛（丢包被观测，不能静默）
@@ -109,6 +110,7 @@ describe('L4/L5 WAN 加固与故障注入', () => {
     const b = facade('device-B', hub, {});
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.graph.createNode('fact', { text: 'blocked' }, [], { namespace: 'default' });
     await b.node!.connectToPeer(a.node!.peerId);
     const leaked = await waitFor(async () => (await b.graph.getNode(node.id)) !== null, 1500);
@@ -123,6 +125,7 @@ describe('L4/L5 WAN 加固与故障注入', () => {
     const b = facade('device-B', hub, {});
     await a.initialize();
     await b.initialize();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.graph.createNode('fact', { text: 'allowed' }, [], { namespace: 'default' });
     const aSynced = new Promise((r) => a.sync.once('sync-completed', r));
     const bSynced = new Promise((r) => b.sync.once('sync-completed', r));

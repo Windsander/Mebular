@@ -23,15 +23,25 @@ describe('GraphStore.traverse', () => {
 
   /** 造一条链 a→b→c→d 和一条支路 a→e，及一条环边 c→a */
   async function buildGraph() {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const a = await graph.createNode('entity', { name: 'a' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const b = await graph.createNode('entity', { name: 'b' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const c = await graph.createNode('entity', { name: 'c' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const d = await graph.createNode('entity', { name: 'd' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const e = await graph.createNode('entity', { name: 'e' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(a.id, b.id, EdgeTypes.KNOWS);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(b.id, c.id, EdgeTypes.KNOWS);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(c.id, d.id, EdgeTypes.WORKS_ON);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(a.id, e.id, EdgeTypes.USES);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.createEdge(c.id, a.id, EdgeTypes.KNOWS); // 环
     return { a, b, c, d, e };
   }
@@ -69,6 +79,7 @@ describe('GraphStore.traverse', () => {
 
   it('默认不含已删除节点，includeDeleted 时包含', async () => {
     const { a, b } = await buildGraph();
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(b.id);
     const without = await graph.traverse(a.id);
     expect(without.visitedNodes.map((n) => n.id)).not.toContain(b.id);
@@ -79,6 +90,7 @@ describe('GraphStore.traverse', () => {
   it('起点不存在或被删除时返回空结果', async () => {
     const { a } = await buildGraph();
     expect((await graph.traverse('ghost')).visitedNodes).toHaveLength(0);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(a.id);
     expect((await graph.traverse(a.id)).visitedNodes).toHaveLength(0);
   });

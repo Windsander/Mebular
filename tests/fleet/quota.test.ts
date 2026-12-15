@@ -2,6 +2,7 @@
 
 import { describe, it, expect } from '@jest/globals';
 import { LocalQuota } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 describe('③ 本地配额账本', () => {
   it('按设备独立记账，超额按策略排队（默认 queue）', () => {

@@ -35,6 +35,9 @@ import {
   computeDeleteScopeHash,
   computeDeleteRequestHash,
   computeDeleteTargetDigest,
+  IdempotencyMarkerIndex,
+  OpIndex,
+  SupersessionIndex,
 } from '@mebular/core';
 import {
   DEFAULT_DETAIL_QUOTA_LIMITS,
@@ -2227,6 +2230,7 @@ export function createMemoryCapabilityHandler({
   /** daemon 启动时/显式恢复时调用（仅 enabled）：准备 token 文件，sidecar 才能发现。 */
   async function prepare() {
     if (disposed) return { enabled: false, tokenId: null };
+    ensurePurgeListener();
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
     if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
       await ensureIdempotencyStore().catch(() => null);
@@ -2262,6 +2266,10 @@ export function createMemoryCapabilityHandler({
 
   async function dispose() {
     disposed = true;
+    if (purgeUnsubscribe) {
+      try { purgeUnsubscribe(); } catch { /* ignore */ }
+      purgeUnsubscribe = null;
+    }
     stopIdempotencyMaintenance();
     checkpointMaintenanceStatus.running = false;
     await idempotencyMaintenanceRun?.catch(() => undefined);
@@ -2361,6 +2369,10 @@ export function createMemoryCapabilityHandler({
     const L1_MAX_ENTRIES = 5000;
     const L1_MAX_BYTES = 8 * 1024 * 1024;
     const l1Cache = new Map();
+    const markerIndex = new IdempotencyMarkerIndex();
+    const opIndex = new OpIndex();
+    const supIndex = new SupersessionIndex();
+    let purgeUnsubscribe = null;
     const l1State = {
       bytes: 0,
       storeMode: 'l1-only',
@@ -2463,6 +2475,33 @@ export function createMemoryCapabilityHandler({
         l1Cache.delete(oldest);
         l1State.bytes = Math.max(0, l1State.bytes - (entry?.bytes ?? 0));
       }
+    }
+
+    function ensurePurgeListener() {
+      if (purgeUnsubscribe) return;
+      const appValue = getApp?.() ?? null;
+      if (!appValue || typeof appValue.onNamespacePurged !== 'function') return;
+      purgeUnsubscribe = appValue.onNamespacePurged(async (namespace) => {
+        const hash = namespaceHashOf(normalizeNamespace(namespace));
+        for (const [scope, entry] of [...l1Cache.entries()]) {
+          if (!entry?.namespaceHash || entry.namespaceHash === hash) {
+            l1Cache.delete(scope);
+            l1State.bytes = Math.max(0, l1State.bytes - (entry?.bytes ?? 0));
+          }
+        }
+        markerIndex.entries.clear();
+        markerIndex.entriesByScope.clear();
+        markerIndex.builtStorageEpoch = -1;
+        opIndex.byScopeHash.clear();
+        opIndex.builtStorageEpoch = -1;
+        supIndex.byOldScopeHash.clear();
+        supIndex.byOldRequestId.clear();
+        supIndex.builtStorageEpoch = -1;
+        l1State.warnings.add('namespace_purge_idempotency_lost');
+        if (l1State.l2) {
+          await l1State.l2.deleteByNamespaceHash(hash).catch(() => undefined);
+        }
+      });
     }
 
     function l1CacheGet(scopeHash, requestHash) {
@@ -2571,13 +2610,29 @@ export function createMemoryCapabilityHandler({
       const domain = firstItem?.domain ?? payload?.domain ?? 'default';
       if (route === 'write' || route === 'detail:write') {
         const items = Array.isArray(payload?.items) ? payload.items : [];
+        const markers = Array.isArray(meta.markers) ? meta.markers : [];
+        const used = new Set();
         const results = items.map((item, index) => {
+          let marker = null;
+          if (typeof item?.clientItemId === 'string') {
+            marker = markers.find((entry) => entry?.marker?.clientItemId === item.clientItemId) ?? null;
+          }
+          if (!marker && typeof item?.contentHash === 'string') {
+            marker = markers.find((entry) => entry?.marker?.contentHash === item.contentHash) ?? null;
+          }
+          if (!marker) {
+            marker = markers.find((entry) => !used.has(entry.nodeId))
+              ?? markers.find((entry) => entry.nodeId === id)
+              ?? null;
+          }
+          if (marker) used.add(marker.nodeId);
+          const resultId = marker?.nodeId ?? (index === 0 ? id : null);
           const base = {
             ...(typeof item?.clientItemId === 'string' ? { clientItemId: item.clientItemId } : {}),
-            status: index === 0 ? 'duplicate' : 'duplicate',
-            id: index === 0 ? id : null,
+            status: 'duplicate',
+            id: resultId,
             kind: route === 'detail:write' ? item?.detailKind : item?.kind,
-            domain: item?.domain ?? domain,
+            domain: item?.domain ?? marker?.marker?.domain ?? domain,
             duplicate: true,
           };
           return base;
@@ -2599,12 +2654,19 @@ export function createMemoryCapabilityHandler({
         };
       }
       if (route === 'delete') {
+        const opData = isObject(meta.opData) ? meta.opData : null;
+        const opResult = opData && isObject(opData.result) ? opData.result : null;
+        const deleted = Array.isArray(opResult?.deletedIds)
+          ? [...opResult.deletedIds]
+          : (id ? [id] : []);
+        const notFound = Array.isArray(opResult?.notFoundIds) ? [...opResult.notFoundIds] : [];
         return {
-          deleted: id ? [id] : [],
-          notFound: [],
+          deleted,
+          ...(typeof opData?.opId === 'string' ? { opId: opData.opId } : {}),
+          notFound,
           forbidden: [],
           internal: [],
-          partial: false,
+          partial: notFound.length > 0,
           replayed: true,
         };
       }
@@ -2633,13 +2695,14 @@ export function createMemoryCapabilityHandler({
       return { replayed: true, id };
     }
 
-    function buildReplayFromReceipt(route, payload, receipt) {
+    function buildReplayFromReceipt(route, payload, receipt, extraMeta = null) {
       const meta = {
         resultKind: receipt.result_kind,
         resultRef: receipt.result_ref,
         nodeId: receipt.node_id,
         revision: receipt.revision,
         warnings: receipt.warnings,
+        ...(isObject(extraMeta) ? extraMeta : {}),
       };
       const replay = buildMinimalReplay(route, payload, meta);
       if (route === 'internal-object' && isObject(replay)) {
@@ -2959,7 +3022,42 @@ export function createMemoryCapabilityHandler({
       return null;
     }
 
+    async function deleteOpDataForReplay(storage, payload, tokenId, key, opIndex) {
+      if (typeof key !== 'string' || key.length === 0) return null;
+      let ids;
+      try {
+        ids = parseIdList(payload, { max: 512 });
+      } catch {
+        return null;
+      }
+      if (ids.length > 128) return null;
+      const requestedDomain = typeof payload?.domain === 'string' && payload.domain.trim().length > 0
+        ? normalizeNamespace(payload.domain) : 'default';
+      const targetById = new Map();
+      for (const id of ids) {
+        let node = null;
+        try {
+          node = await storage.getNode(id);
+        } catch {
+          return null;
+        }
+        targetById.set(id, node?.namespace ? normalizeNamespace(node.namespace) : requestedDomain);
+      }
+      const sortedTargets = ids
+        .map((id) => ({ id, namespace: targetById.get(id) }))
+        .sort((a, b) => (a.id !== b.id ? (a.id < b.id ? -1 : 1) : (a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : 0)));
+      const namespaces = [...new Set(sortedTargets.map((target) => target.namespace))].sort();
+      const primaryNamespace = namespaces[0] ?? requestedDomain;
+      const keyHash = sha256Hex(canonicalJson({ tokenId, route: 'delete', key }));
+      const scopeHash = computeDeleteScopeHash(primaryNamespace, keyHash);
+      const requestHash = computeDeleteRequestHash(primaryNamespace, keyHash, sortedTargets);
+      const opEntry = opIndex.lookup(scopeHash);
+      if (!opEntry || opEntry.op !== 'delete' || opEntry.requestHash !== requestHash) return null;
+      return opEntry.data;
+    }
+
     async function withIdempotency(route, payload, tokenId, execute) {
+      ensurePurgeListener();
       const appValue = app();
       const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
       if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
@@ -2995,43 +3093,42 @@ export function createMemoryCapabilityHandler({
             storeMode: modeForHeader,
           },
         };
-        // 1) SupersessionIndex / opRecord 检查（durable fresh read）
+        // 1) 统一索引（durable epoch 一致性 + frozen consistent read 重建）检查
         const storage = appValue?.storage;
-        if (storage && typeof storage.listEvents === 'function') {
-          let opEvents = [];
+        if (storage) {
           try {
-            opEvents = await storage.listEvents({ type: 'internal_object_op' });
+            await opIndex.refreshIfStale(storage);
+            await supIndex.refreshIfStale(storage);
           } catch {
             throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等索引读取失败', undefined, true);
           }
-          for (const event of opEvents) {
-            const data = isObject(event?.data) ? event.data : null;
-            if (!data) continue;
-            if (data.op === 'reintent') {
-              if (data.oldScopeHash === scopeHash || data.oldRequestId === key) {
-                throw new CapabilityError(409, 'idempotency_superseded', '该幂等键已被 re-intent 新 operation 替代', {
-                  oldScopeHash: data.oldScopeHash,
-                  reintentOpId: data.opId,
-                  newId: data.to?.id ?? null,
-                }, false);
-              }
+          const superseded = supIndex.lookup(scopeHash, key);
+          if (superseded) {
+            throw new CapabilityError(409, 'idempotency_superseded', '该幂等键已被 re-intent 新 operation 替代', {
+              oldScopeHash: superseded.oldScopeHash,
+              reintentOpId: superseded.reintentOpId,
+              newId: superseded.newId,
+            }, false);
+          }
+          // delete 的 inner scopeHash 由 namespace+keyHash 派生（core 契约），与 outer L2 scope 域不同；
+          // 该路由的重复由 handleDelete->commitInternalObject(opRecord) 权威去重，不走 outer opIndex 命中分支。
+          const opEntry = route === 'delete' ? null : opIndex.lookup(scopeHash);
+          if (opEntry) {
+            if (opEntry.requestHash === requestHash) {
+              const replay = buildMinimalReplay(route, payload, {
+                nodeId: null,
+                resultRef: opEntry.opId,
+                resultKind: 'op_record',
+                warnings: [],
+                ...(opEntry.op === 'delete' ? { opData: opEntry.data } : {}),
+              });
+              return {
+                data: { ...replay, replayed: true },
+                warnings: [],
+                degraded: false,
+              };
             }
-            if (typeof data.scopeHash === 'string' && data.scopeHash === scopeHash) {
-              if (data.requestHash === requestHash) {
-                const replay = buildMinimalReplay(route, payload, {
-                  nodeId: null,
-                  resultRef: data.opId ?? null,
-                  resultKind: 'op_record',
-                  warnings: [],
-                });
-                return {
-                  data: { ...replay, replayed: true },
-                  warnings: [],
-                  degraded: false,
-                };
-              }
-              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
-            }
+            throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
           }
         }
         // 2) L1
@@ -3059,7 +3156,23 @@ export function createMemoryCapabilityHandler({
             if (receipt.request_hash !== requestHash) {
               throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
             }
-            const replay = buildReplayFromReceipt(route, payload, receipt);
+            // L2 receipt 只保存最小幂等元数据；批写/删除重放用 marker/op record 恢复完整响应。
+            let receiptExtra = null;
+            if (storage) {
+              if (route === 'write' || route === 'detail:write') {
+                try {
+                  await markerIndex.refreshIfStale(storage);
+                  const markers = markerIndex.lookupAll(scopeHash);
+                  if (markers.length > 0) receiptExtra = { markers };
+                } catch { /* fallback minimal receipt replay */ }
+              } else if (route === 'delete') {
+                try {
+                  const opData = await deleteOpDataForReplay(storage, payload, keyToken, key, opIndex);
+                  if (opData) receiptExtra = { opData };
+                } catch { /* fallback minimal receipt replay */ }
+              }
+            }
+            const replay = buildReplayFromReceipt(route, payload, receipt, receiptExtra);
             l1CacheSet(scopeHash, {
               requestHash,
               createdAt: receipt.created_at,
@@ -3077,65 +3190,65 @@ export function createMemoryCapabilityHandler({
           }
         }
         // 4) graph marker（L2 丢失/驱逐后的权威零新恢复）
-        if (storage && typeof storage.listNodes === 'function') {
-          let nodes;
+        if (storage) {
           try {
-            nodes = await storage.listNodes();
+            await markerIndex.refreshIfStale(storage);
           } catch {
-            throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等 marker 读取失败', undefined, true);
+            throw new CapabilityError(503, 'idempotency_authority_unavailable', '幂等 marker 索引读取失败', undefined, true);
           }
-          const markerNode = nodes.find((node) => isObject(node?.metadata?.idempotency)
-            && node.metadata.idempotency.scopeHash === scopeHash);
-          if (markerNode) {
-            const marker = markerNode.metadata.idempotency;
-            if (marker.requestHash !== requestHash) {
-              throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
-            }
-            const meta = {
-              nodeId: markerNode.id,
-              resultRef: markerNode.id,
-              resultKind: typeof marker.kind === 'string' ? marker.kind : 'idempotency',
-              revision: typeof markerNode.updatedAt === 'number' ? markerNode.updatedAt : null,
-              namespaceHash: markerNode.namespace ? namespaceHashOf(normalizeNamespace(markerNode.namespace)) : null,
-              warnings: [],
-            };
-            const replay = buildMinimalReplay(route, payload, meta);
-            l1CacheSet(scopeHash, {
-              requestHash,
-              createdAt: now(),
-              expiresAt: now() + IDEMPOTENCY_TTL_MS,
-              resultKind: meta.resultKind,
-              resultRef: meta.resultRef,
-              nodeId: meta.nodeId,
-              revision: meta.revision,
-              namespaceHash: meta.namespaceHash,
-              data: replay,
-              warnings: [],
-              degraded: false,
-            });
-            if (l1State.l2) {
-              await l1State.l2.upsert({
-                scopeHash,
-                namespaceHash: meta.namespaceHash,
-                requestHash,
-                resultKind: meta.resultKind,
-                resultRef: meta.resultRef,
-                nodeId: meta.nodeId,
-                revision: meta.revision,
-                warnings: [],
-                createdAt: now(),
-                updatedAt: now(),
-                expiresAt: now() + IDEMPOTENCY_TTL_MS,
-              }).catch(() => false);
-            }
-            return { data: replay, warnings: [], degraded: false };
-          }
+              const markerEntries = markerIndex.lookupAll(scopeHash);
+              const markerEntry = markerEntries[0] ?? null;
+              if (markerEntry) {
+                if (markerEntries.some((entry) => entry.requestHash !== requestHash)) {
+                  throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
+                }
+                const meta = {
+                  nodeId: markerEntry.nodeId,
+                  resultRef: markerEntry.nodeId,
+                  resultKind: typeof markerEntry.marker.kind === 'string' ? markerEntry.marker.kind : 'idempotency',
+                  revision: null,
+                  namespaceHash: null,
+                  warnings: [],
+                  markers: markerEntries,
+                };
+                const replay = buildMinimalReplay(route, payload, meta);
+                l1CacheSet(scopeHash, {
+                  requestHash,
+                  createdAt: now(),
+                  expiresAt: now() + IDEMPOTENCY_TTL_MS,
+                  resultKind: meta.resultKind,
+                  resultRef: meta.resultRef,
+                  nodeId: meta.nodeId,
+                  revision: meta.revision,
+                  namespaceHash: meta.namespaceHash,
+                  data: replay,
+                  warnings: [],
+                  degraded: false,
+                });
+                if (l1State.l2) {
+                  await l1State.l2.upsert({
+                    scopeHash,
+                    namespaceHash: meta.namespaceHash,
+                    requestHash,
+                    resultKind: meta.resultKind,
+                    resultRef: meta.resultRef,
+                    nodeId: meta.nodeId,
+                    revision: meta.revision,
+                    warnings: [],
+                    createdAt: now(),
+                    updatedAt: now(),
+                    expiresAt: now() + IDEMPOTENCY_TTL_MS,
+                  }).catch(() => false);
+                }
+                return { data: replay, warnings: [], degraded: false };
+              }
         }
         // 5) execute（图提交）
         const result = await execute(context);
         const replayResult = jsonClone(result);
         if (!shouldCacheResult(route, payload, replayResult)) return replayResult;
         const meta = receiptMetaFor(route, payload, replayResult);
+        if (typeof result?.receiptNamespaceHash === 'string') meta.namespaceHash = result.receiptNamespaceHash;
         const entry = {
           requestHash,
           createdAt: now(),
@@ -3201,9 +3314,10 @@ export function createMemoryCapabilityHandler({
         }
         return replayResult;
       };
-      if (coordinator) {
+      if (coordinator && route !== 'sync') {
         return coordinator.withWriteLock(run, { mode: 'default' });
       }
+      // P1-1：sync POST 等网络不得持 LCK-4；SyncManager 内部事件/快照/旁路写各自短锁提交。
       return run(null);
     }
 
@@ -3595,6 +3709,9 @@ export function createMemoryCapabilityHandler({
         scopeHash: ctx.idempotency.scopeHash,
         requestHash: ctx.idempotency.requestHash,
         kind: item.kind,
+        ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+        ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
+        domain: item.domain,
         at: now(),
       } : null;
       const metadata = {
@@ -3614,6 +3731,14 @@ export function createMemoryCapabilityHandler({
         validTo: item.validTo,
         relatedTo: item.relatedTo,
         metadata,
+        ...(Array.isArray(item.supersedes) && item.supersedes.length > 0 ? {
+          supersedes: item.supersedes,
+          supersedeOptions: {
+            reason: 'supersede',
+            now: now(),
+            ...(typeof item.provenance?.writerId === 'string' ? { actor: item.provenance.writerId } : {}),
+          },
+        } : {}),
       }], {
         tolerateVectorIndexFailure: true,
         ...(ctx?.permit ? { permit: ctx.permit } : {}),
@@ -3632,7 +3757,13 @@ export function createMemoryCapabilityHandler({
           message: 'relatedTo 目标不存在、已删除或为内部对象，已跳过',
         });
       }
-      return { node: stored.node, warnings, duplicate: stored.status === 'duplicate' };
+      return {
+        node: stored.node,
+        warnings,
+        duplicate: stored.status === 'duplicate',
+        ...(stored.superseded !== undefined ? { superseded: stored.superseded } : {}),
+        ...(stored.supersededSkipped !== undefined ? { supersededSkipped: stored.supersededSkipped } : {}),
+      };
     }
 
     async function applyWriteSupersedes(item, newNode, generation, ctx = null) {
@@ -3717,8 +3848,14 @@ export function createMemoryCapabilityHandler({
         const node = written.node;
         if (written.duplicate) {
           // 并发请求在 core 锁内才发现同内容：按 NOOP 返回，不能把既有记录报成 created。
-          const replaced = await applyWriteSupersedes(item, node, generation, ctx);
-          for (const id of replaced.skipped) {
+          let superseded = written.superseded;
+          let skippedSupersedes = written.supersededSkipped;
+          if (superseded === undefined) {
+            const replaced = await applyWriteSupersedes(item, node, generation, ctx);
+            superseded = replaced.superseded;
+            skippedSupersedes = replaced.skipped;
+          }
+          for (const id of skippedSupersedes) {
             warnings.push({
               code: 'supersedes_skipped',
               id,
@@ -3727,21 +3864,27 @@ export function createMemoryCapabilityHandler({
           }
           rememberRequestDedupe(dedupe, item, node);
           return {
-            result: recordWriteResult('duplicate', node, item, item.owner, replaced.superseded),
+            result: recordWriteResult('duplicate', node, item, item.owner, superseded),
             warnings,
           };
         }
         // 真实 create 后立刻把新实体键并入请求级索引；NOOP 不进入这里，避免持久绑定。
         if (canonicalIndex && typeof canonicalIndex.add === 'function') canonicalIndex.add(node);
-        const replaced = await applyWriteSupersedes(item, node, generation, ctx);
-        for (const id of replaced.skipped) {
+        let superseded = written.superseded;
+        let skippedSupersedes = written.supersededSkipped;
+        if (superseded === undefined) {
+          const replaced = await applyWriteSupersedes(item, node, generation, ctx);
+          superseded = replaced.superseded;
+          skippedSupersedes = replaced.skipped;
+        }
+        for (const id of skippedSupersedes) {
           warnings.push({
             code: 'supersedes_skipped',
             id,
             message: '旧记录已删除、非 fact 或与当前记录不匹配，已跳过替代',
           });
         }
-        const result = recordWriteResult('created', node, item, item.owner, replaced.superseded);
+        const result = recordWriteResult('created', node, item, item.owner, superseded);
         rememberRequestDedupe(dedupe, item, node);
         return { result, warnings };
       } catch (error) {
@@ -3866,7 +4009,14 @@ export function createMemoryCapabilityHandler({
           contentHash: item.contentHash,
           ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
           ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
-          ...(marker ? { idempotency: { ...marker, kind: item.kind, at: now() } } : {}),
+          ...(marker ? { idempotency: {
+            ...marker,
+            kind: item.kind,
+            ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
+            ...(typeof item.contentHash === 'string' ? { contentHash: item.contentHash } : {}),
+            domain: item.domain,
+            at: now(),
+          } } : {}),
         },
       }));
       let storedList;
@@ -4315,10 +4465,12 @@ export function createMemoryCapabilityHandler({
           });
         }
       }
+      const updateNamespaces = new Set(plans.map((plan) => normalizeNamespace(plan.node.namespace)));
       return {
         data: { results, updated, failed, partial: failed > 0, replayed: false },
         warnings,
         degraded: false,
+        ...(updateNamespaces.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...updateNamespaces][0]) } : {}),
       };
     }
 
@@ -4569,10 +4721,11 @@ export function createMemoryCapabilityHandler({
           partial: classified.notFound.length > 0
             || classified.forbidden.length > 0
             || classified.internal.length > 0,
-          replayed: false,
+          replayed: commitResult.status === 'duplicate',
         },
         warnings: [],
         degraded: false,
+        ...(namespaces.length === 1 ? { receiptNamespaceHash: namespaceHashOf(primaryNamespace) } : {}),
       };
     }
 
@@ -4611,6 +4764,10 @@ export function createMemoryCapabilityHandler({
         skipped.push(...(result?.skipped ?? []));
         classified.internal.push(...(result?.internal ?? []));
       }
+      const targetNamespaces = new Set(classified.allowed.map((id) => {
+        const node = classified.nodes.get(id);
+        return normalizeNamespace(node?.namespace);
+      }));
       return {
         data: {
           archived: archivedIds,
@@ -4626,6 +4783,7 @@ export function createMemoryCapabilityHandler({
         },
         warnings: [],
         degraded: false,
+        ...(targetNamespaces.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...targetNamespaces][0]) } : {}),
       };
     }
 
@@ -4666,6 +4824,7 @@ export function createMemoryCapabilityHandler({
         retired = Array.isArray(result?.retired) ? result.retired : [];
         skipped = Array.isArray(result?.skipped) ? result.skipped : [];
       }
+      const retireNamespaces = new Set(classified.allowed.map((id) => normalizeNamespace(classified.nodes.get(id)?.namespace)));
       return {
         data: {
           retired,
@@ -4679,6 +4838,7 @@ export function createMemoryCapabilityHandler({
         },
         warnings: [],
         degraded: false,
+        ...(retireNamespaces.size === 1 ? { receiptNamespaceHash: namespaceHashOf([...retireNamespaces][0]) } : {}),
       };
     }
 

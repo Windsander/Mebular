@@ -254,6 +254,7 @@ describe('G2-R 向量索引生命周期', () => {
     const node = await memory.addFact({ subject: 'user', predicate: 'prefers', object: '深色主題' });
     expect(await memory.vectorQuery('夜間模式')).toHaveLength(1);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await graph.deleteNode(node.id);
     expect(await memory.vectorQuery('夜間模式')).toHaveLength(0);
     expect(index.ids()).not.toContain(node.id);

@@ -62,7 +62,7 @@ export class MebularMessageStore<T> {
         session.permit as never,
       ));
     } else {
-      await graph.createNode(
+      await (graph.createNode as unknown as (...args: unknown[]) => Promise<unknown>)(
         this.type,
         message as unknown as Record<string, unknown>,
         [],

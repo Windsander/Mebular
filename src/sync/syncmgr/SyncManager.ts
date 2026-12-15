@@ -1801,33 +1801,52 @@ export class SyncManager extends EventEmitter {
    * 已同步，之后即便扩权也永久缺失。
    */
   private async buildSnapshot(allow: string[]): Promise<SyncSnapshot> {
-    const nodes = (await this.storage.listNodes()).filter((node) =>
-      isNamespaceAllowed(node.namespace, allow),
-    );
-    const edges = (await this.storage.listEdges()).filter((edge) =>
-      isNamespaceAllowed(edge.namespace, allow),
-    );
-    const namespaceClocks: NamespaceClocks = {};
-    const filters = await this.effectiveOpPurgeFilters();
-    for (const event of await this.eventLog.listEvents()) {
-      const scopes = eventScopeNamespaces(event, filters);
-      if (scopes.size === 0) continue;
-      let allAllowed = true;
-      for (const scope of scopes) {
-        if (scope === '__internal__') {
-          if (!allow.includes('__internal__')) { allAllowed = false; break; }
+    // AB：使用同一 consistent read frozen snapshot 读取 nodes/edges/events/meta，
+    // 结束 end() 复核 epoch；期间有并发写则重试，绝不拼旧/新混合快照。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const view = await this.storage.beginConsistentRead();
+      try {
+        const rawNodes = await view.listNodes();
+        const rawEdges = await view.listEdges();
+        const events = await view.listEvents();
+        const meta = await view.getStorageMeta();
+        const metaEpoch = typeof meta.storageWriteEpoch === 'number' ? meta.storageWriteEpoch : 0;
+        if (metaEpoch !== view.frozenEpoch) {
+          await view.end().catch(() => undefined);
           continue;
         }
-        if (!allow.includes(normalizeNamespace(scope))) { allAllowed = false; break; }
-      }
-      if (!allAllowed) continue;
-      for (const scope of scopes) {
-        mergeClockInto(namespaceClocks, normalizeNamespace(scope), {
-          [event.author]: event.vectorClock?.[event.author] ?? 0,
-        });
+        const filters = (meta.opPurgeFilters && typeof meta.opPurgeFilters === 'object'
+          ? meta.opPurgeFilters : {}) as Record<string, { purgedNamespaces?: string[] }>;
+        const nodes = rawNodes.filter((node) => isNamespaceAllowed(node.namespace, allow));
+        const edges = rawEdges.filter((edge) => isNamespaceAllowed(edge.namespace, allow));
+        const namespaceClocks: NamespaceClocks = {};
+        for (const event of events) {
+          const scopes = eventScopeNamespaces(event, filters);
+          if (scopes.size === 0) continue;
+          let allAllowed = true;
+          for (const scope of scopes) {
+            if (scope === '__internal__') {
+              if (!allow.includes('__internal__')) { allAllowed = false; break; }
+              continue;
+            }
+            if (!allow.includes(normalizeNamespace(scope))) { allAllowed = false; break; }
+          }
+          if (!allAllowed) continue;
+          for (const scope of scopes) {
+            mergeClockInto(namespaceClocks, normalizeNamespace(scope), {
+              [event.author]: event.vectorClock?.[event.author] ?? 0,
+            });
+          }
+        }
+        const end = await view.end();
+        if (!end.consistent || end.epoch !== view.frozenEpoch) continue;
+        return { nodes, edges, namespaceClocks, namespaces: [...allow] };
+      } catch (error) {
+        try { await view.end(); } catch { /* ignore */ }
+        throw error;
       }
     }
-    return { nodes, edges, namespaceClocks, namespaces: [...allow] };
+    throw new StorageError('构建同步快照期间 storage 持续并发变化', ErrorCodes.STORAGE_READ_FAILED);
   }
 
   /**
@@ -1851,9 +1870,16 @@ export class SyncManager extends EventEmitter {
     let applied = 0;
     const peerId = peerDeviceId ?? 'unknown';
     void peerId;
-    const snapshotDigest = `${await import('node:crypto').then(({ createHash }) => createHash('sha256')
-      .update(JSON.stringify({ nodes: snapshot.nodes.map((n) => ({ id: n.id, updatedAt: n.updatedAt })), edges: snapshot.edges.map((e) => ({ id: e.id, updatedAt: e.updatedAt })) }), 'utf8')
-      .digest('hex'))}`;
+    const { canonicalJson, sha256Hex } = await import('../../storage/canonical.js');
+    const sortedNodes = [...snapshot.nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const sortedEdges = [...snapshot.edges].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const snapshotDigest = sha256Hex(canonicalJson({
+      v: 1,
+      kind: 'applySnapshot',
+      nodes: sortedNodes,
+      edges: sortedEdges,
+      namespaceClocks: snapshot.namespaceClocks ?? {},
+    }));
     const operationId = `snap_${snapshotDigest}`;
     const candidates: Array<{ kind: 'node'; value: Node } | { kind: 'edge'; value: Edge }> = [];
     for (const node of snapshot.nodes) {
@@ -1869,13 +1895,10 @@ export class SyncManager extends EventEmitter {
     for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
       const slice = candidates.slice(batchIndex * batchSize, (batchIndex + 1) * batchSize);
       const final = batchIndex === totalBatches - 1;
-      const { canonicalJson, sha256Hex } = await import('../../storage/canonical.js');
       const payloadHash = sha256Hex(canonicalJson({
         v: 1,
         operationId,
-        ops: slice.map((entry) => entry.kind === 'node'
-          ? { kind: 'node', id: entry.value.id, updatedAt: entry.value.updatedAt }
-          : { kind: 'edge', id: entry.value.id, updatedAt: entry.value.updatedAt }),
+        ops: slice.map((entry) => ({ kind: entry.kind, value: entry.value })),
       }));
       const subOpKey = sha256Hex(canonicalJson({ v: 1, operationId, index: batchIndex }));
       let appliedInBatch = 0;

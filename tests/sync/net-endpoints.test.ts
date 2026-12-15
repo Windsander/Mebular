@@ -9,6 +9,7 @@ import {
   orderedNetEndpointAddresses,
   parseNetEndpointsPayload,
 } from '../../src/sync/netEndpoints.js';
+import '../helpers/legacy-write-compat.js';
 
 const LAN = '/ip4/192.168.9.20/tcp/4001/p2p/peerX';
 const PUBLIC = '/ip4/198.51.100.20/tcp/4001/p2p/peerX';

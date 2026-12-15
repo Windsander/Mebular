@@ -212,6 +212,7 @@ describe('G-ML-1 生命周期：删除（墓碑）与归档（标记）', () => 
     const { app, service } = await makeService();
     const [src] = await service.write([{ type: 'fact', content: '图源节点' }]);
     const [tgt] = await service.write([{ type: 'fact', content: '图目标节点' }]);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(src!.id, tgt!.id, 'related_to');
 
     await service.archive([tgt!.id], true);

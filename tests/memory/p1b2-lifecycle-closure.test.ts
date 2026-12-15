@@ -46,21 +46,27 @@ describe('P1b-2-1 生命周期闭环', () => {
     const marker = `legacy-inactive-${now}`;
     const [anchor] = await service.write([{ type: 'fact', content: `${marker}-anchor` }]);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const legacySuperseded = await app.graph.createNode('fact', {
       subject: 'legacy', predicate: 'superseded', object: `${marker}-superseded`,
     }, undefined, { namespace: 'default', validFrom: now - 10_000 });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(legacySuperseded.id, {
       metadata: { supersededBy: anchor!.id, supersededAt: now - 1_000 },
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const legacyRetired = await app.graph.createNode('fact', {
       subject: 'legacy', predicate: 'retired', object: `${marker}-retired`,
     }, undefined, { namespace: 'default', validFrom: now - 10_000 });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(legacyRetired.id, {
       metadata: { retiredAt: now - 1_000 },
     });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const legacyEpisode = await app.graph.createNode('episode', {
       episodeType: 'other', content: `${marker}-episode`,
     }, undefined, { namespace: 'default' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.updateNode(legacyEpisode.id, {
       metadata: { retiredAt: now - 1_000 },
     });
@@ -110,6 +116,7 @@ describe('P1b-2-1 生命周期闭环', () => {
     );
 
     // graph 默认排除 inactive 端点；显式 includeHistory 才保留节点与边。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(anchor!.id, legacySuperseded.id, 'related_to');
     const graphDefault = await service.graph(anchor!.id, { maxDepth: 1 });
     expect(graphDefault.visitedNodes.map((node) => node.id)).not.toContain(legacySuperseded.id);
@@ -277,6 +284,7 @@ describe('P1b-2-1 生命周期闭环', () => {
       kind: 'fact',
       content: { subject: 'graph', predicate: 'neighbor', object: 'unrelated-neighbor' },
     }]);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(entity!.id, neighbor!.id, 'related_to');
 
     const expanded = await service.query({ query: marker });

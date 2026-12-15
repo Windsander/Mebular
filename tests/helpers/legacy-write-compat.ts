@@ -7,6 +7,7 @@
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { EventLog } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
+import { MemoryService } from '../../src/memory/MemoryService.js';
 import { SqliteStorage } from '../../src/storage/SqliteStorage.js';
 import { JsonFileStorage } from '../../src/storage/JsonFileStorage.js';
 import { applyRemoteEvent as originalApplyRemoteEvent } from '../../src/sync/apply.js';
@@ -28,7 +29,7 @@ function wrapMethod(proto: any, name: string, permitIndex: number): void {
     if (looksLikePermit(permit)) return original.apply(this, args);
     const coordinator = typeof this?.getCoordinator === 'function'
       ? this.getCoordinator()
-      : this?.coordinator;
+      : (this?.coordinator ?? this?.mebular?.storage?.getCoordinator?.());
     if (!coordinator || typeof coordinator.withWriteLock !== 'function') {
       return original.apply(this, args);
     }
@@ -72,6 +73,7 @@ wrapMethod(MemoryStorage.prototype, 'commitInternalObject', 1);
 wrapMethod(MemoryStorage.prototype, 'compact', 0);
 wrapMethod(JsonFileStorage.prototype, 'compact', 0);
 wrapMethod(SqliteStorage.prototype, 'compact', 0);
+wrapMethod(MemoryService.prototype, 'withPermit', 0);
 
 // 旧 SQLite 单测把 open() 当作自动建表；AB 后普通 open 只读 inspect，
 // schema bootstrap 必须显式 withBootWriteLock + migrateSchema。测试兼容层在 importer 内补做。

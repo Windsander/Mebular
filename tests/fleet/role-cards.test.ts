@@ -277,6 +277,7 @@ describe('P5 任务历史聚合 + 可选内部摘要', () => {
     const dir = await mkdtemp(join(tmpdir(), 'fleet-role-summary-'));
     const app = await openMebular(dir);
     try {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const compact = await app.graph.createNode('compact', {
         summary: 'RAW DIALOGUE MUST NOT LEAVE THE COMPACT',
         device: 'device-A',
@@ -287,11 +288,13 @@ describe('P5 任务历史聚合 + 可选内部摘要', () => {
         namespace: 'tasks',
         metadata: { internal: true, internalObject: { kind: 'compact' } },
       });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.createNode('compact', {
         summary: 'visible non-internal compact',
         device: 'device-A',
         ownerId: 'agent:worker',
       }, [], { namespace: 'tasks' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const checkpoint = await app.graph.createNode('context_checkpoint', {
         goal: 'raw checkpoint goal',
         device: 'device-A',
@@ -301,6 +304,7 @@ describe('P5 任务历史聚合 + 可选内部摘要', () => {
         namespace: 'tasks',
         metadata: { internal: true, internalObject: { kind: 'context_checkpoint' } },
       });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.createNode('compact', {
         summary: 'other agent summary',
         device: 'device-A',
@@ -310,6 +314,7 @@ describe('P5 任务历史聚合 + 可选内部摘要', () => {
         namespace: 'tasks',
         metadata: { internal: true, internalObject: { kind: 'compact' } },
       });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.createNode('compact', {
         summary: 'no device summary',
         ownerId: 'agent:worker',
@@ -459,15 +464,19 @@ describe('P5 角色卡存储：版本 / tombstone / 作者 / internal', () => {
     try {
       const remote = roleCard({ device: 'device-B' });
       const wrong = roleCard({ device: 'device-C', agent: 'fake' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const goodNode = await app.graph.createNode(ROLE_CARD_KIND, remote as unknown as Record<string, unknown>, [], {
         namespace: AGENT_NAMESPACE,
         metadata: { internal: true, internalObject: { kind: ROLE_CARD_KIND } },
       });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.updateNode(goodNode.id, { createdBy: 'device-B' });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const wrongNode = await app.graph.createNode(ROLE_CARD_KIND, wrong as unknown as Record<string, unknown>, [], {
         namespace: AGENT_NAMESPACE,
         metadata: { internal: true, internalObject: { kind: ROLE_CARD_KIND } },
       });
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       await app.graph.updateNode(wrongNode.id, { createdBy: 'device-A' });
       const cards = await listAgentRoleCards(app);
       expect(cards.some((card) => card.device === 'device-B')).toBe(true);

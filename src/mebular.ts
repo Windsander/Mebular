@@ -1166,7 +1166,15 @@ export class Mebular {
   }
 
   /** 2b：物理删除某分区的全部事件/节点/边（**绝不触碰 `__policy__`**）；幂等可续跑。 */
-  private async purgeNamespace(ns: string): Promise<{ events: number; nodes: number; edges: number; eventIds: string[] }> {
+  private readonly namespacePurgeListeners = new Set<(namespace: string) => void | Promise<void>>();
+
+  /** 注册 namespace purge 监听（供 capability 清 L1/索引/通知；返回 unsubscribe）。 */
+  onNamespacePurged(listener: (namespace: string) => void | Promise<void>): () => void {
+    this.namespacePurgeListeners.add(listener);
+    return () => { this.namespacePurgeListeners.delete(listener); };
+  }
+
+  private async purgeNamespace(ns: string): Promise<{ events: number; nodes: number; edges: number; eventIds: string[]; warning?: string }> {
     if (ns === POLICY_NAMESPACE) throw new MebularError('拒绝清理保留策略分区 __policy__', ErrorCodes.VALIDATION_INVALID_ARGUMENT);
     const storage = this.assertReady(this.storageImpl, 'storage');
     const coordinator = storage.getCoordinator();
@@ -1179,6 +1187,10 @@ export class Mebular {
         eventIds: result.eventIds ?? [],
       };
     }, { mode: 'progress' });
+    for (const listener of this.namespacePurgeListeners) {
+      try { await listener(ns); } catch { /* listener failure must not resurrect purged data */ }
+    }
+    let warning: string | undefined;
     // L2 本机幂等缓存：best-effort 清理该 namespace_hash（不存在则不创建/不触碰）
     try {
       const homeDir = dirname(this.config.storagePath);
@@ -1187,15 +1199,16 @@ export class Mebular {
       if (l2Stat && l2Stat.size > 0) {
         const store = await IdempotencyL2Store.open({ home: homeDir, filePath: l2File });
         try {
-          await store.deleteByNamespaceHash(namespaceHashOf(ns));
+          const cleared = await store.deleteByNamespaceHash(namespaceHashOf(ns));
+          if (cleared.warning) warning = cleared.warning;
         } finally {
           await store.close();
         }
       }
     } catch {
-      // L2 是 cache；清理失败不阻塞 namespace purge（响应/状态另有 disclosure）
+      warning = 'namespace_purge_idempotency_lost';
     }
-    return purged;
+    return warning ? { ...purged, warning } : purged;
   }
 
   /**

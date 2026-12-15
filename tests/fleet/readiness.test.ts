@@ -19,6 +19,7 @@ import {
   validateFleetConfig,
 } from '../../packages/fleet/src/index.js';
 import { daemonConfigToFleet } from '../../packages/fleet/src/config.js';
+import '../helpers/legacy-write-compat.js';
 
 let dir: string;
 beforeEach(async () => {

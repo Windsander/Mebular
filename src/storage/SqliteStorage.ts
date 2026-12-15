@@ -10,13 +10,14 @@
 //   连接（BEGIN DEFERRED 冻结 snapshot；end() 用独立新连接读取 committed epoch）。
 
 import { randomUUID, randomBytes } from 'node:crypto';
-import { fork, type ChildProcess } from 'node:child_process';
-import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { execFileSync, fork, type ChildProcess } from 'node:child_process';
+import { chmod, mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import type { Node, Edge, Event, NodeFilter, EdgeFilter, EventFilter } from '../types/index.js';
 import {
   MemoryStorage,
+  cloneJsonValue,
   cloneMetaMap,
   metaToObject,
   applyFilterNodes,
@@ -31,6 +32,7 @@ import {
   MAX_PROGRESS_BYTES,
   MAX_PROGRESS_COUNT,
   type ConsistentReadView,
+  type StorageMetaMap,
 } from './StorageAdapter.js';
 import { StorageCipher } from '../crypto/StorageCipher.js';
 import { normalizeNamespace } from '../core/namespace.js';
@@ -40,7 +42,6 @@ import type { WritePermit, WriteSession } from './WritePermit.js';
 import { canonicalJson, sha256Hex } from './canonical.js';
 import {
   acquireSafeLock,
-  getProcessStartTime,
   SafeLockError,
   safeLockIdentityLive,
   safeLockProcessStartTimeOf,
@@ -404,9 +405,11 @@ export class SqliteStorage extends MemoryStorage {
     storage.lastInspection = inspection;
     storage.schemaState = inspection.state;
     // 只读加载初始视图（legacy/ready 即使尚未 migration 也能只读看到旧数据；不创建/不写盘）
+    let viewLoaded = false;
     if (inspection.state === 'ready' || inspection.state === 'needs_migration') {
       try {
         await storage.loadViewInitialReadOnly();
+        viewLoaded = true;
       } catch (error) {
         if (inspection.state === 'ready') throw error;
         storage.state = {
@@ -415,6 +418,7 @@ export class SqliteStorage extends MemoryStorage {
           events: [],
           meta: defaultSqliteMeta(),
         };
+        viewLoaded = false;
       }
     } else {
       storage.state = {
@@ -424,7 +428,8 @@ export class SqliteStorage extends MemoryStorage {
         meta: defaultSqliteMeta(),
       };
     }
-    storage.viewInitialized = true;
+    // needs_boot_recovery/加载失败不得标 viewInitialized=true；普通读必须抛错直到 boot 恢复。
+    storage.viewInitialized = viewLoaded;
     return storage;
   }
 
@@ -555,8 +560,7 @@ export class SqliteStorage extends MemoryStorage {
   protected override async ensureFreshViewInternal(_options?: { mode?: 'exclusive' | 'read' }): Promise<void> {
     this.assertOpenForView();
     if (this.schemaState === 'needs_boot_recovery') {
-      // 普通读不代为写恢复；若已加载旧视图则保持，否则尝试只读失败抛错。
-      if (this.viewInitialized) return;
+      // 普通读不代为写恢复，也不得静默返回空/旧视图。
       throw new StorageError('SQLite 需要 boot recovery', ErrorCodes.STORAGE_SQLITE_FAILED);
     }
     if (this.schemaState === 'absent' || this.schemaState === 'empty') {
@@ -613,9 +617,11 @@ export class SqliteStorage extends MemoryStorage {
 
   override async beginConsistentRead(): Promise<ConsistentReadView> {
     this.assertOpenForView();
+    if (this.schemaState === 'needs_boot_recovery') {
+      throw new StorageError('SQLite 需要 boot recovery', ErrorCodes.STORAGE_SQLITE_FAILED);
+    }
     const st = await stat(this.filePath).catch(() => null);
-    if (!st || st.size === 0 || this.schemaState === 'absent' || this.schemaState === 'empty'
-      || this.schemaState === 'needs_boot_recovery') {
+    if (!st || st.size === 0 || this.schemaState === 'absent' || this.schemaState === 'empty') {
       const frozenEpoch = 0;
       return {
         frozenEpoch,
@@ -625,6 +631,7 @@ export class SqliteStorage extends MemoryStorage {
         async listEdges() { return []; },
         async getEvent() { return null; },
         async listEvents() { return []; },
+        async getStorageMeta() { return {}; },
         end: async () => {
           const current = await this.durableCommittedEpoch();
           return { epoch: current, consistent: frozenEpoch === current };
@@ -650,6 +657,7 @@ export class SqliteStorage extends MemoryStorage {
       );
     }
     const frozenEpoch = rows.epoch;
+    const frozenMeta = cloneJsonValue(metaToObject(rows.meta)) as StorageMetaMap;
     const nodes = new Map<string, Node>();
     const edges = new Map<string, Edge>();
     const events: Event[] = [];
@@ -682,6 +690,9 @@ export class SqliteStorage extends MemoryStorage {
       },
       async listEvents(filter?: EventFilter) {
         return applyFilterEvents(events, filter);
+      },
+      async getStorageMeta() {
+        return cloneJsonValue(frozenMeta) as StorageMetaMap;
       },
       end: async () => {
         if (ended) {
@@ -884,47 +895,189 @@ export class SqliteStorage extends MemoryStorage {
     return `${this.filePath}.schema.boot-helper.json`;
   }
 
-  private async writeBootState(helperPid: number, bootTokenHash: string): Promise<void> {
-    const startTime = safeLockProcessStartTimeOf(helperPid) ?? getProcessStartTime();
+  private bootExecArgv(): string[] {
+    return process.execArgv.filter((arg) => !arg.startsWith('--input-type')
+      && arg !== '--experimental-vm-modules'
+      && !arg.startsWith('--inspect'));
+  }
+
+  private bootIdentityHashes(helperPath: string): {
+    commandHash: string;
+    argsFingerprint: string;
+    homeHash: string;
+    dataDirHash: string;
+  } {
+    const resolvedHelper = resolve(helperPath);
+    const resolvedExec = resolve(process.execPath);
+    const execArgv = this.bootExecArgv();
+    return {
+      commandHash: sha256Hex(canonicalJson({
+        execPath: resolvedExec,
+        execArgv,
+        helperPath: resolvedHelper,
+      })),
+      argsFingerprint: sha256Hex(canonicalJson([...execArgv, resolvedHelper])),
+      homeHash: sha256Hex(canonicalJson(resolve(dirname(this.filePath)))),
+      dataDirHash: sha256Hex(canonicalJson(resolve(dirname(resolvedHelper)))),
+    };
+  }
+
+  private async writeBootState(helperPid: number, bootTokenHash: string, helperPath: string): Promise<void> {
+    const startTime = safeLockProcessStartTimeOf(helperPid);
+    if (typeof startTime !== 'number' || !Number.isFinite(startTime)) {
+      throw new StorageError('无法读取 boot helper processStartTime', ErrorCodes.STORAGE_INIT_FAILED);
+    }
+    const hashes = this.bootIdentityHashes(helperPath);
     const payload = {
       version: 1,
       pid: helperPid,
       processStartTime: startTime,
-      commandHash: sha256Hex(canonicalJson({ helper: 'sqlite-boot-helper', proc: process.execPath })),
-      argsFingerprint: sha256Hex(canonicalJson([])),
-      homeHash: sha256Hex(canonicalJson('')),
-      dataDirHash: sha256Hex(canonicalJson(dirname(this.filePath))),
+      commandHash: hashes.commandHash,
+      argsFingerprint: hashes.argsFingerprint,
+      homeHash: hashes.homeHash,
+      dataDirHash: hashes.dataDirHash,
       bootTokenHash,
       startedAt: Date.now(),
     };
-    const tmp = `${this.bootStatePath()}.tmp-${randomUUID()}`;
-    await writeFile(tmp, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    const path = this.bootStatePath();
+    const dir = dirname(path);
+    await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => undefined);
+    const tmp = `${path}.tmp-${randomUUID()}`;
+    const handle = await open(tmp, 'wx', 0o600);
+    try {
+      await handle.writeFile(JSON.stringify(payload), 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await chmod(tmp, 0o600).catch(() => undefined);
-    await import('node:fs/promises').then(({ rename }) => rename(tmp, this.bootStatePath()));
+    await rename(tmp, path);
+    await chmod(path, 0o600).catch(() => undefined);
+    try {
+      const dirHandle = await open(dir, 'r');
+      try { await dirHandle.sync(); } finally { await dirHandle.close(); }
+    } catch { /* ignore dir fsync unsupported */ }
   }
 
   private async clearBootState(): Promise<void> {
-    await rm(this.bootStatePath(), { force: true }).catch(() => undefined);
+    const path = this.bootStatePath();
+    await rm(path, { force: true }).catch(() => undefined);
+    try {
+      const dirHandle = await open(dirname(path), 'r');
+      try { await dirHandle.sync(); } finally { await dirHandle.close(); }
+    } catch { /* ignore */ }
+  }
+
+  private processCommandLine(pid: number, withEnv: boolean): string | null {
+    try {
+      const args = withEnv
+        ? ['eww', '-p', String(pid), '-o', 'command=']
+        : ['-p', String(pid), '-o', 'command='];
+      return execFileSync('ps', args, { encoding: 'utf8', timeout: 2000 }).trim();
+    } catch {
+      return null;
+    }
+  }
+
+  private normalizeCommandLine(value: string): string {
+    return value.replace(/\s+/g, ' ').trim();
+  }
+
+  private async validateBootHelperState(raw: Record<string, unknown>): Promise<{ pid: number; startTime: number } | null> {
+    const pid = raw.pid;
+    const startTime = raw.processStartTime;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0
+      || typeof startTime !== 'number' || !Number.isFinite(startTime)) return null;
+    if (raw.version !== 1
+      || typeof raw.bootTokenHash !== 'string' || !/^[0-9a-f]{64}$/.test(raw.bootTokenHash)
+      || typeof raw.commandHash !== 'string' || typeof raw.argsFingerprint !== 'string'
+      || typeof raw.homeHash !== 'string' || typeof raw.dataDirHash !== 'string') return null;
+    const helperPath = resolve(this.resolveBootHelperPath());
+    const hashes = this.bootIdentityHashes(helperPath);
+    if (raw.commandHash !== hashes.commandHash
+      || raw.argsFingerprint !== hashes.argsFingerprint
+      || raw.homeHash !== hashes.homeHash
+      || raw.dataDirHash !== hashes.dataDirHash) return null;
+    // OS 进程表身份：pid+startTime 必须活着一致，命令行必须包含 helper/exec/args，env token hash 一致。
+    if (!safeLockIdentityLive(pid, startTime)) return null;
+    const cmd = this.processCommandLine(pid, false);
+    if (!cmd) return null;
+    const normalizedCmd = this.normalizeCommandLine(cmd);
+    const expectedArgs = [...this.bootExecArgv(), helperPath];
+    if (!normalizedCmd.includes(helperPath)) return null;
+    for (const arg of this.bootExecArgv()) {
+      if (!normalizedCmd.includes(arg)) return null;
+    }
+    if (!normalizedCmd.includes(this.normalizeCommandLine(process.execPath))
+      && !normalizedCmd.split(' ')[0]?.endsWith('/node')
+      && normalizedCmd.split(' ')[0] !== 'node') return null;
+    if (expectedArgs.length === 0) return null;
+    const envText = this.processCommandLine(pid, true);
+    if (!envText) return null;
+    const tokenMatch = /(?:^|\s)MEBULAR_BOOT_TOKEN_HASH=([0-9a-f]{64})(?=\s|$)/.exec(envText);
+    if (!tokenMatch || tokenMatch[1] !== raw.bootTokenHash) return null;
+    return { pid, startTime };
   }
 
   private async killStaleBootHelper(): Promise<void> {
+    let parsed: Record<string, unknown> | null = null;
     try {
-      const raw = await readFile(this.bootStatePath(), 'utf8');
-      const parsed = JSON.parse(raw) as { pid?: unknown; processStartTime?: unknown };
-      if (typeof parsed.pid === 'number' && typeof parsed.processStartTime === 'number') {
-        if (safeLockIdentityLive(parsed.pid, parsed.processStartTime)) {
-          try { process.kill(parsed.pid, 'SIGTERM'); } catch { /* ignore */ }
-          await new Promise((resolvePromise) => setTimeout(resolvePromise, 150));
-          if (safeLockIdentityLive(parsed.pid, parsed.processStartTime)) {
-            try { process.kill(parsed.pid, 'SIGKILL'); } catch { /* ignore */ }
-            await new Promise((resolvePromise) => setTimeout(resolvePromise, 150));
+      parsed = JSON.parse(await readFile(this.bootStatePath(), 'utf8')) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) {
+      await this.clearBootState();
+      return;
+    }
+    const pid = typeof parsed.pid === 'number' ? parsed.pid : null;
+    const startTime = typeof parsed.processStartTime === 'number' ? parsed.processStartTime : null;
+    if (pid !== null && startTime !== null && safeLockIdentityLive(pid, startTime)) {
+      const validated = await this.validateBootHelperState(parsed);
+      if (validated) {
+        try { process.kill(validated.pid, 'SIGTERM'); } catch { /* ignore */ }
+        let gone = false;
+        for (let i = 0; i < 20; i += 1) {
+          await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+          if (!safeLockIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
+        }
+        if (!gone) {
+          try { process.kill(validated.pid, 'SIGKILL'); } catch { /* ignore */ }
+          for (let i = 0; i < 40; i += 1) {
+            await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+            if (!safeLockIdentityLive(validated.pid, validated.startTime)) { gone = true; break; }
           }
         }
+        if (!gone) {
+          throw new DurableBatchError(
+            'idempotency_authority_unavailable',
+            '旧 boot helper 未能确认退出，保留 boot state 并 fail-closed',
+            { pid: validated.pid },
+            true,
+          );
+        }
       }
-    } catch {
-      // 缺失/损坏 boot state：忽略
+      // 校验失败：绝不杀未知/不匹配进程，仅清理旧 state。
     }
     await this.clearBootState();
+  }
+
+  private waitChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+    return new Promise((resolvePromise) => {
+      let done = false;
+      const finish = (exited: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        child.off('exit', onExit);
+        resolvePromise(exited);
+      };
+      const onExit = () => finish(true);
+      child.once('exit', onExit);
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      timer.unref?.();
+    });
   }
 
   private helperEnv(bootTokenHash: string): NodeJS.ProcessEnv {
@@ -967,7 +1120,7 @@ export class SqliteStorage extends MemoryStorage {
     }
     try {
       if (typeof child.pid === 'number') {
-        await this.writeBootState(child.pid, bootTokenHash).catch(() => undefined);
+        await this.writeBootState(child.pid, bootTokenHash, helperPath).catch(() => undefined);
       }
     } catch {
       // ignore boot state failure (still run helper)
@@ -1061,23 +1214,17 @@ export class SqliteStorage extends MemoryStorage {
       return result;
     } finally {
       clearInterval(renewTimer);
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      await new Promise<void>((resolvePromise) => {
-        if (child.exitCode !== null || child.signalCode !== null) {
-          resolvePromise();
-          return;
-        }
-        const timer = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* ignore */ }
-          resolvePromise();
-        }, 500);
-        timer.unref?.();
-        child.once('exit', () => {
-          clearTimeout(timer);
-          resolvePromise();
-        });
-      });
-      await this.clearBootState().catch(() => undefined);
+      let exited = child.exitCode !== null || child.signalCode !== null;
+      if (!exited) {
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        exited = await this.waitChildExit(child, 500);
+      }
+      if (!exited) {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        exited = await this.waitChildExit(child, 2000);
+      }
+      // 只有确认 helper 进程已退出后才清理 boot state；否则保留 state 供下次身份校验回收。
+      if (exited) await this.clearBootState().catch(() => undefined);
     }
   }
 
@@ -1305,7 +1452,7 @@ export class SqliteStorage extends MemoryStorage {
     this.closed = true;
     this.closeWriteDb();
     await this.readPool.closeAll().catch(() => undefined);
-    await super.close();
+    this.coordinator.unbindAdapter(this);
   }
 }
 

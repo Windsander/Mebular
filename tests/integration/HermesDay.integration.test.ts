@@ -22,6 +22,7 @@ import { HermesImporter } from '../../src/hermes/import/HermesImporter.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import type { HermesSessionData } from '../../src/hermes/types.js';
 import type { SyncResult } from '../../src/sync/syncmgr/SyncManager.js';
+import '../helpers/legacy-write-compat.js';
 
 const MEMORY_MD = `# 长期记忆
 

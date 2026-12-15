@@ -30,6 +30,7 @@ import {
   type TaskPlan,
   type ToolContext,
 } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 const A = { device: 'device-A', agent: 'worker' };
 const SENTINEL = { device: '__plan__', agent: '__plan__' };

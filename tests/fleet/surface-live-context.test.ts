@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolByName, onboardDevice } from '../../packages/fleet/src/index.js';
+import '../helpers/legacy-write-compat.js';
 
 jest.setTimeout(30000);
 

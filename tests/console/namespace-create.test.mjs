@@ -15,6 +15,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import '../helpers/legacy-write-compat.js';
 
 const ROOT = process.env.WB_ROOT;
 const load = (rel) => import(pathToFileURL(join(ROOT, rel)).href);

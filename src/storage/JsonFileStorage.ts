@@ -13,6 +13,7 @@ import { basename, dirname, resolve } from 'node:path';
 import type { Node, Edge, Event, NodeFilter, EdgeFilter, EventFilter } from '../types/index.js';
 import {
   MemoryStorage,
+  cloneJsonValue,
   metaToObject,
   cloneMetaMap,
   applyOpToMaps,
@@ -32,6 +33,7 @@ import {
   MAX_REQUEST_MARKERS_COUNT,
   MAX_OP_PURGE_FILTERS_BYTES,
   type ConsistentReadView,
+  type StorageMetaMap,
 } from './StorageAdapter.js';
 import { StorageCipher } from '../crypto/StorageCipher.js';
 import { ErrorCodes, StorageError } from '../errors.js';
@@ -751,6 +753,7 @@ export class JsonFileStorage extends MemoryStorage {
       : await this.parseSnapshot(Buffer.alloc(0));
     const frozenEpoch = parsed.lastEpoch;
     const frozen = parsed.state;
+    const frozenMeta = cloneJsonValue(metaToObject(frozen.meta)) as StorageMetaMap;
     return {
       frozenEpoch,
       async getNode(id: string) {
@@ -770,6 +773,9 @@ export class JsonFileStorage extends MemoryStorage {
       },
       async listEvents(filter?: EventFilter) {
         return applyFilterEvents(frozen.events, filter);
+      },
+      async getStorageMeta() {
+        return cloneJsonValue(frozenMeta) as StorageMetaMap;
       },
       end: async () => {
         const current = await this.durableCommittedEpoch();

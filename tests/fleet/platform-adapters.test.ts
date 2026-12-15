@@ -24,6 +24,7 @@ import {
 import { mkEvent } from './helpers.js';
 import { useHeavyTimeout } from '../helpers/timeouts.js';
 import { PlatformCliAdapter, probeCliVersion } from '../../packages/fleet/src/runtime/platform-cli.js';
+import '../helpers/legacy-write-compat.js';
 
 useHeavyTimeout();
 

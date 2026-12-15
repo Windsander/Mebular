@@ -65,11 +65,11 @@ async function seedHome(home) {
   });
   await app.initialize();
   const service = new MemoryService(app);
-  await service.write([
+  await app.storage.getCoordinator().withWriteLock((session) => service.write([
     { type: 'fact', content: 'alpha', metadata: { namespace: 'notes' } },
     { type: 'fact', content: 'beta', metadata: { namespace: 'notes' } },
     { type: 'fact', content: 'gamma', metadata: { namespace: 'work' } },
-  ]);
+  ], { permit: session.permit }));
   await app.declareNamespace({ namespace: 'notes', note: 'seed' });
   await app.declareNamespace({ namespace: 'work', note: 'seed' });
   await app.subscribeNamespace('notes');

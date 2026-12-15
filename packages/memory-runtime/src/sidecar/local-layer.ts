@@ -9,7 +9,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { link, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   RuntimeLocalStore,
@@ -3109,12 +3109,12 @@ export class BoundedOutbox {
   }
 
   /**
-   * 无覆盖恢复：目标已存在（新 guard/lock）时丢弃 aside，绝不 clobber 新 owner。
-   * 非 EEXIST 故障绝不删除 aside：保留现场供重试/人工恢复，避免丢失 live guard/lock。
+   * 无覆盖恢复：目标已存在（新 guard/lock）或 link 失败时保留 aside、绝不 clobber 新 owner。
+   * 任何失败都绝不删除 aside：保留现场供重试/人工恢复，避免丢失 live guard/lock。
    */
   private async restoreFileNoClobber(aside: string, target: string): Promise<void> {
     try {
-      // hard link 在同一目录内是原子且不覆盖已存在目标的（EEXIST）。
+      // hard link 在同一目录内是原子且不覆盖已存在目标的（EEXIST）；禁止 wx 半写 fallback。
       await this.restoreFault?.('link');
       await link(aside, target);
       await rm(aside, { force: true }).catch(() => undefined);
@@ -3122,34 +3122,16 @@ export class BoundedOutbox {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === 'EEXIST') {
-        await rm(aside, { force: true }).catch(() => undefined);
-        return;
-      }
-      // 某些文件系统不支持 hard link：退回 O_EXCL 创建，同样不覆盖。
-      let content: string;
-      try {
-        await this.restoreFault?.('fallback-read');
-        content = await readFile(aside, 'utf8');
-      } catch {
+        // 新 owner 已存在：保留 aside 现场，绝不覆盖/删除目标，也不静默删除 aside。
         throw new LocalLayerError(
           'rotation_lock_held',
-          '锁文件无覆盖恢复读取 aside 失败；已保留 aside 不删除',
+          '锁文件无覆盖恢复遇到已存在目标；已保留 aside 不删除',
         );
       }
-      try {
-        await this.restoreFault?.('fallback-write');
-        await writeFile(target, content, { mode: 0o600, flag: 'wx' });
-        await rm(aside, { force: true }).catch(() => undefined);
-      } catch (fallbackError) {
-        if ((fallbackError as NodeJS.ErrnoException)?.code === 'EEXIST') {
-          await rm(aside, { force: true }).catch(() => undefined);
-          return;
-        }
-        throw new LocalLayerError(
-          'rotation_lock_held',
-          '锁文件无覆盖恢复写入失败；已保留 aside 不删除，拒绝覆盖目标',
-        );
-      }
+      throw new LocalLayerError(
+        'rotation_lock_held',
+        `锁文件无覆盖恢复失败（${code ?? 'unknown'}）；已保留 aside 不删除，拒绝覆盖目标`,
+      );
     }
   }
 
@@ -3162,18 +3144,28 @@ export class BoundedOutbox {
     const content = `${JSON.stringify(value)}\n`;
     const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
     try {
-      await writeFile(tmp, content, { mode: 0o600 });
+      const handle = await open(tmp, 'wx', 0o600);
       try {
+        await handle.writeFile(content, 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      try {
+        // 仅允许 hard link 原子无覆盖发布（EEXIST 原样上抛）；不支持时 fail-closed，禁止 wx 半写 fallback。
         await link(tmp, path);
-        return;
       } catch (linkError) {
         const code = (linkError as NodeJS.ErrnoException)?.code;
         if (code === 'EEXIST') throw linkError;
-        // 文件系统不支持 hard link 时退回 O_EXCL；仍不覆盖既有 owner。
-        await writeFile(path, content, { mode: 0o600, flag: 'wx' });
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          `outbox 锁文件原子发布不可用（${code ?? 'unknown'}）；拒绝 unsafe wx fallback`,
+        );
       }
-    } finally {
       await rm(tmp, { force: true }).catch(() => undefined);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw error;
     }
   }
 

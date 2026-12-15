@@ -13,6 +13,7 @@ import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { CapabilityClient } from '../../packages/memory-runtime/src/sidecar/capability-client.js';
+import '../helpers/legacy-write-compat.js';
 
 const CANONICAL_FLAG = 'MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION';
 const CLIENT_TIMEOUT_MS = 5000;

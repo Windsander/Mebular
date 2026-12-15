@@ -3,6 +3,7 @@
 import { describe, it, expect } from '@jest/globals';
 import { computeStateHash, computeStateHashByNamespace, isEvidenceNode } from '../../src/core/stateHash.js';
 import type { Node, Edge } from '../../src/types/index.js';
+import '../helpers/legacy-write-compat.js';
 
 function node(id: string, text: string, type = 'fact'): Node {
   return {

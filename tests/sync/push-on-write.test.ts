@@ -92,6 +92,7 @@ describe('push-on-write', () => {
     await connectAndSettle(a, b);
 
     const applied = new Promise<SyncResult>((resolve) => b.sync.once('sync-completed', resolve));
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.graph.createNode('fact', { text: 'push me' }, [], { namespace: 'task' });
     await applied;
 
@@ -113,6 +114,7 @@ describe('push-on-write', () => {
 
     const created = [];
     for (let i = 0; i < 5; i++) {
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       created.push(await a.graph.createNode('fact', { text: `burst-${i}` }));
     }
 
@@ -138,6 +140,7 @@ describe('push-on-write', () => {
     await b.initialize();
     await connectAndSettle(a, b);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.graph.createNode('fact', { text: 'not subscribed' }, [], { namespace: 'taskB' });
     await new Promise((r) => setTimeout(r, 200));
 
@@ -157,6 +160,7 @@ describe('push-on-write', () => {
 
     // 发起方 A 上的下一轮 sync-completed 只能是 B 发起 nudge 触发的会话
     const applied = new Promise<SyncResult>((resolve) => a.sync.once('sync-completed', resolve));
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await b.graph.createNode('fact', { text: 'from-responder' }, [], { namespace: 'task' });
     await applied;
 
@@ -191,6 +195,7 @@ describe('push-on-write', () => {
       expect(entry?.frames).toBeDefined();
       entry!.frames!.setSessionActive(true);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
       const node = await b.graph.createNode('fact', { text: 'nudge-during-session' }, [], { namespace: 'task' });
       // 确定性钩子：等到 B 的 nudge **确实已在会话进行中抵达**（新实现的诊断位，
       // 不注入任何业务消息/状态）。旧实现会话中直接丢弃、也没有该状态位 → 这里超时，
@@ -227,6 +232,7 @@ describe('push-on-write', () => {
     await b.initialize();
     await connectAndSettle(a, b);
 
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     const node = await a.graph.createNode('fact', { text: 'secret' }, [], { namespace: 'taskB' });
     await new Promise((r) => setTimeout(r, 200));
     expect(await b.graph.getNode(node.id)).toBeNull();

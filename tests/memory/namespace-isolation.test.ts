@@ -84,7 +84,9 @@ describe('记忆分区隔离', () => {
       { type: 'fact', content: 'A 邻居', metadata: { namespace: 'alpha' } },
       { type: 'fact', content: 'B 邻居', metadata: { namespace: 'beta' } },
     ]);
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(a1!.id, a2!.id, 'related_to'); // 源在 alpha → 边在 alpha
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
     await app.graph.createEdge(a1!.id, b1!.id, 'related_to'); // 边在 alpha，但目标在 beta
 
     const scoped = await service.graph(a1!.id, { maxDepth: 1, namespace: 'alpha' });

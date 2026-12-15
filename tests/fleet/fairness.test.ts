@@ -2,6 +2,7 @@
 import { describe, it, expect } from '@jest/globals';
 import { fairOrder, admitByConcurrency } from '../../packages/fleet/src/index.js';
 import type { TaskState } from '../../packages/fleet/src/model.js';
+import '../helpers/legacy-write-compat.js';
 
 function st(taskId: string, device: string, agent = 'worker'): TaskState {
   return {

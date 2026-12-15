@@ -10,6 +10,7 @@ import {
   parseLogJournal,
   LOG_JOURNAL_IMPORT_TAG,
 } from '../../src/exchange/log-journal-adapter.js';
+import '../helpers/legacy-write-compat.js';
 
 function createMemory(): MemoryStore {
   return new MemoryStore(new GraphStore({ storage: new MemoryStorage(), author: 'test' }));

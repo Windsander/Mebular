@@ -4164,14 +4164,21 @@ export async function startHttpServer({
     if (memoryActionMatch) {
       const id = decodeURIComponent(memoryActionMatch[1]);
       const action = memoryActionMatch[2];
+      const runMemoryMutation = async (fn) => {
+        const coordinator = service?.mebular?.storage?.getCoordinator?.();
+        if (coordinator && typeof coordinator.withWriteLock === 'function') {
+          return coordinator.withWriteLock((session) => fn(session.permit), { mode: 'default' });
+        }
+        return fn(undefined);
+      };
       if (action === 'delete') {
-        const result = await service.delete([id]);
+        const result = await runMemoryMutation((permit) => service.delete([id], permit ? { permit } : {}));
         if (result.deleted.length === 0) {
           return sendJson(res, 404, { ok: false, error: 'not_found', errorKey: 'memory_not_found', message: `记忆不存在：${id}` });
         }
         return sendJson(res, 200, { ok: true, action: 'delete', id, ...result });
       }
-      const result = await service.archive([id], action === 'archive');
+      const result = await runMemoryMutation((permit) => service.archive([id], action === 'archive', permit ? { permit } : {}));
       if (result.notFound.length > 0) {
         return sendJson(res, 404, { ok: false, error: 'not_found', errorKey: 'memory_not_found', message: `记忆不存在：${id}` });
       }

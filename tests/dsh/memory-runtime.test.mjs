@@ -3065,7 +3065,13 @@ describe('@mebular/dsh-plugin memory runtime：后台当前模型整理', () => 
     await streamStarted;
     await setDiscovery(home, document, { mode: 'mcp' });
     handlerFor(ctx, 'tools/change')();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 等热禁用（discovery 刷新 + abortActiveRequests）真正生效后再放行流，避免靠固定 50ms 竞态。
+    const disabledDeadline = Date.now() + 5000;
+    while (Date.now() < disabledDeadline && adapter.getState().features.ingest !== false) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(adapter.getState().features.ingest).toBe(false);
+    await new Promise((resolve) => setImmediate(resolve));
     releaseStream();
     await adapter.flush();
     const state = adapter.getState();

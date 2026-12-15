@@ -538,6 +538,8 @@ beforeAll(async () => {
     host: '127.0.0.1',
     port: 0,
     auth: 'none',
+    // 本 acceptance 自行创建真实 SidecarServer；避免 MCP 另起 sidecar supervisor 争用资源。
+    manageMemoryRuntime: false,
   });
   base = `http://127.0.0.1:${server.port}`;
   token = (await readCapabilityToken({ home, env: {} }))?.token;

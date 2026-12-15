@@ -263,7 +263,6 @@ async function writeRecordFile(
   fileName?: string,
 ): Promise<string> {
   await mkdir(recordsDir, { recursive: true, mode: 0o700 });
-  await chmod(recordsDir, 0o700).catch(() => undefined);
   const targetName = fileName ?? `${String(record.ownerToken)}-${String(record.pid)}-${String(record.processStartTime)}-${randomUUID()}.json`;
   const fullPath = join(recordsDir, targetName);
   const tmp = join(recordsDir, `.tmp-${process.pid}-${randomUUID()}`);
@@ -275,15 +274,12 @@ async function writeRecordFile(
     const handle = await open(tmp, 'wx', 0o600);
     try {
       await handle.writeFile(content, 'utf8');
-      await handle.sync();
     } finally {
       await handle.close();
     }
     await chmod(tmp, 0o600).catch(() => undefined);
     // 私有记录文件使用唯一路径 rename；固定路径绝不使用 rename。
     await rename(tmp, fullPath);
-    await chmod(fullPath, 0o600).catch(() => undefined);
-    await fsyncDir(recordsDir);
     return fullPath;
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined);
@@ -303,7 +299,6 @@ export async function publishSafeLockNoClobber(fixedPath: string, recordPath: st
     try {
       if (publishFaultHooks?.symlink) await publishFaultHooks.symlink(relTarget, fixedPath);
       else await symlink(relTarget, fixedPath);
-      await fsyncDir(parent);
       return;
     } catch (error) {
       const err = error as NodeJS.ErrnoException;
@@ -317,7 +312,6 @@ export async function publishSafeLockNoClobber(fixedPath: string, recordPath: st
   try {
     if (publishFaultHooks?.link) await publishFaultHooks.link(recordPath, fixedPath);
     else await link(recordPath, fixedPath);
-    await fsyncDir(parent);
     return;
   } catch (error) {
     const err = error as NodeJS.ErrnoException;
@@ -657,28 +651,10 @@ async function writeReleaseMarker(claimsDir: string, claimsRecordsDir: string, w
   }
 }
 
-async function listWinnerMarkers(claimsDir: string, prefix: string): Promise<Array<{ path: string; record: Record<string, unknown> }>> {
-  let names: string[];
-  try {
-    names = await readdir(claimsDir);
-  } catch {
-    return [];
-  }
-  const out: Array<{ path: string; record: Record<string, unknown> }> = [];
-  for (const name of names) {
-    if (!name.startsWith(prefix)) continue;
-    if (name.includes('-after-')) continue;
-    const path = join(claimsDir, name);
-    const record = await readMarkerRecord(path, 'winner');
-    if (record) out.push({ path, record });
-  }
-  return out;
-}
-
 async function readWinnerChainHead(
   claimsDir: string,
   observedDigest: string,
-  options: { pidAlive?: (pid: number) => boolean; startTimeOf?: (pid: number) => number | null },
+  _options: { pidAlive?: (pid: number) => boolean; startTimeOf?: (pid: number) => number | null },
 ): Promise<{ head: { name: string; path: string; record: SafeLockWinnerRecord } | null }> {
   let names: string[];
   try {
@@ -874,8 +850,7 @@ export async function acquireSafeLock(
 
   const sleep = async (ms: number): Promise<void> => {
     await new Promise<void>((resolvePromise) => {
-      const timer = setTimeout(resolvePromise, ms);
-      timer.unref?.();
+      setTimeout(resolvePromise, ms);
     });
   };
 
@@ -1148,7 +1123,6 @@ function makeHandle(
         } else {
           await unlink(fixedPath);
         }
-        await fsyncDir(dirname(fixedPath));
         await cleanupRecordPath(recordPath);
         return true;
       } catch (error) {
@@ -1160,16 +1134,8 @@ function makeHandle(
 }
 
 async function cleanupRecordPath(recordPath: string): Promise<void> {
-  // 仅清理唯一私有记录文件；若仍被 aside/quarantine 引用则保留。
-  try {
-    const dir = dirname(recordPath);
-    const base = basename(recordPath);
-    const names = await readdir(dir).catch(() => []);
-    const referenced = names.some((name) => name.startsWith('.') && name.includes(base));
-    if (!referenced) await rm(recordPath, { force: true }).catch(() => undefined);
-  } catch {
-    // ignore
-  }
+  // 仅清理唯一私有记录文件；quarantine 使用 rename aside 不引用私有 record 路径。
+  await rm(recordPath, { force: true }).catch(() => undefined);
 }
 
 /** 清理过期/无引用的安全锁私有记录与临时文件（尽力而为）。 */

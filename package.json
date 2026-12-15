@@ -67,7 +67,7 @@
     }
   },
   "scripts": {
-    "build": "node scripts/check-architecture.mjs && node scripts/clean-dist.mjs && tsc && tsc -p packages/memory-runtime/tsconfig.json && tsc -p packages/service/tsconfig.json && tsc -p packages/fleet/tsconfig.json && node scripts/gen-fleet-version.mjs && node scripts/chmod-bins.mjs",
+    "build": "node scripts/check-architecture.mjs && node scripts/clean-dist.mjs && tsc && node scripts/copy-sqlite-helper.mjs && tsc -p packages/memory-runtime/tsconfig.json && tsc -p packages/service/tsconfig.json && tsc -p packages/fleet/tsconfig.json && node scripts/gen-fleet-version.mjs && node scripts/chmod-bins.mjs",
     "build:fleet": "tsc -p packages/fleet/tsconfig.json",
     "build:memory-runtime": "tsc -p packages/memory-runtime/tsconfig.json",
     "build:service": "tsc -p packages/service/tsconfig.json",

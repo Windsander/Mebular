@@ -37,6 +37,8 @@ extraResources:
   - from: build/mobile
     to: mobile
 asar: true
+asarUnpack:
+  - '**/dist/storage/sqlite-boot-helper.mjs'
 mac:
   target: [dmg]
   category: public.app-category.productivity

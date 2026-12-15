@@ -1060,20 +1060,6 @@ function lockRecordOf(value: unknown): OutboxRotationLockRecord | null {
     : null;
 }
 
-function reclaimGuardOf(value: unknown): OutboxRotationReclaimGuard | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const guard = value as Partial<OutboxRotationReclaimGuard>;
-  return guard.version === 1
-    && typeof guard.owner === 'string'
-    && typeof guard.pid === 'number'
-    && typeof guard.processStartTime === 'number'
-    && typeof guard.acquiredAt === 'number'
-    && typeof guard.leaseUntil === 'number'
-    && typeof guard.heartbeatAt === 'number'
-    ? guard as OutboxRotationReclaimGuard
-    : null;
-}
-
 function sameLockIdentity(left: OutboxRotationLockRecord | null, right: OutboxRotationLockRecord | null): boolean {
   if (!left || !right) return left === right;
   return left.owner === right.owner

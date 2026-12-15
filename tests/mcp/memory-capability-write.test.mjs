@@ -114,6 +114,7 @@ beforeAll(async () => {
     host: '127.0.0.1',
     port: 0,
     auth: 'none',
+    manageMemoryRuntime: false,
   });
   base = `http://127.0.0.1:${server.port}`;
   token = (await readCapabilityToken({ home, env: {} }))?.token;

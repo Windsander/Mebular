@@ -829,21 +829,27 @@ describe('AB P1/P2 加强：恢复并发/内部删除/索引一致性/L2容量/b
     unrelated.kill('SIGKILL');
 
     // 2) 真正的陈旧 helper 进程（命令行/env 完整匹配）可被安全回收
-    const helper = spawn(process.execPath, [helperPath], {
+    // Windows 无 POSIX env 视图：生产 spawn 会把 token hash 放进 argv，测试对齐同一形状。
+    const helperArgs = process.platform === 'win32' ? [`--boot-token-hash=${tokenHash}`] : [];
+    const helper = spawn(process.execPath, [helperPath, ...helperArgs], {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: { ...process.env, MEBULAR_BOOT_TOKEN_HASH: tokenHash },
     });
-    const helperPid = helper.pid!;
-    await new Promise((r) => setTimeout(r, 200));
-    await (storage as any).writeBootState(helperPid, tokenHash, helperPath);
-    await (storage as any).killStaleBootHelper();
-    const exited = await new Promise<boolean>((resolve) => {
-      if (helper.exitCode !== null || helper.signalCode !== null) return resolve(true);
-      const timer = setTimeout(() => resolve(false), 5000);
-      helper.once('exit', () => { clearTimeout(timer); resolve(true); });
-    });
-    expect(exited).toBe(true);
-    expect(existsSync(stateFile)).toBe(false);
+    try {
+      const helperPid = helper.pid!;
+      await new Promise((r) => setTimeout(r, 200));
+      await (storage as any).writeBootState(helperPid, tokenHash, helperPath);
+      await (storage as any).killStaleBootHelper();
+      const exited = await new Promise<boolean>((resolve) => {
+        if (helper.exitCode !== null || helper.signalCode !== null) return resolve(true);
+        const timer = setTimeout(() => resolve(false), 5000);
+        helper.once('exit', () => { clearTimeout(timer); resolve(true); });
+      });
+      expect(exited).toBe(true);
+      expect(existsSync(stateFile)).toBe(false);
+    } finally {
+      if (helper.exitCode === null && helper.signalCode === null) helper.kill('SIGKILL');
+    }
     await storage.close();
   });
 });

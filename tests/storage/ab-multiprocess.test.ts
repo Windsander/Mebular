@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, beforeAll } from '@jest/globals';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,9 +13,27 @@ const dirs: string[] = [];
 const children: Array<ReturnType<typeof spawn>> = [];
 const ROOT = process.cwd();
 const DIST = pathToFileURL(resolve(ROOT, 'dist/index.js')).href;
+
+function newestMtimeMs(dir: string): number {
+  let newest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) newest = Math.max(newest, newestMtimeMs(full));
+    else if (entry.isFile()) newest = Math.max(newest, statSync(full).mtimeMs);
+  }
+  return newest;
+}
+
 beforeAll(() => {
-  // P2-7：多进程子进程使用 dist，必须无条件重新构建，避免存在旧 dist 时用陈旧构建掩盖回归。
-  execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'ignore' });
+  // 不在并行 Jest worker 内重新 build（clean-dist 会短暂删掉 dist，导致其他套件缺 dist）。
+  // 但要求 dist 存在且不早于 src，陈旧构建直接失败，避免静默使用旧产物。
+  const distEntry = join(ROOT, 'dist/index.js');
+  if (!existsSync(distEntry)) {
+    throw new Error('dist/index.js 缺失，请先执行 npm run build');
+  }
+  if (statSync(distEntry).mtimeMs < newestMtimeMs(join(ROOT, 'src'))) {
+    throw new Error('dist/index.js 早于 src 源文件，请重新执行 npm run build');
+  }
 });
 
 afterEach(async () => {

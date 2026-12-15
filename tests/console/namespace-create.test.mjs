@@ -15,8 +15,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { installLegacyWriteCompat } from '../helpers/legacy-write-compat.js';
-installLegacyWriteCompat();
 const ROOT = process.env.WB_ROOT;
 const load = (rel) => import(pathToFileURL(join(ROOT, rel)).href);
 const { Mebular, MemoryService } = await load('dist/index.js');
@@ -45,7 +43,10 @@ try {
   const rows = await buildNamespaces({ app, service, config: { sync: { namespaces: ['ledger'] } } });
   const empty = rows.find((row) => row.namespace === 'ledger');
 
-  await service.write([{ type: 'fact', content: 'first', metadata: { namespace: 'ledger' } }]);
+  await app.storage.getCoordinator().withWriteLock((session) => service.write(
+    [{ type: 'fact', content: 'first', metadata: { namespace: 'ledger' } }],
+    { permit: session.permit },
+  ));
   const afterRows = await buildNamespaces({ app, service, config: { sync: { namespaces: ['ledger'] } } });
   const after = afterRows.find((row) => row.namespace === 'ledger');
 

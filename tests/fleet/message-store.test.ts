@@ -17,6 +17,13 @@ function fakeMebular(initial: Array<{ type: string; namespace?: string; content:
   const nodes = [...initial];
   const mebular = {
     graph: {
+      getCoordinator() {
+        return {
+          async withWriteLock<T>(fn: (session: { permit: unknown }) => Promise<T>): Promise<T> {
+            return fn({ permit: {} });
+          },
+        };
+      },
       async listNodes({ type }: { type: string }) {
         return nodes.filter((n) => n.type === type).map((n, i) => ({ id: `n${i}`, ...n }));
       },

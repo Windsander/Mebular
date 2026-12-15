@@ -14,6 +14,7 @@
 // 不实现 ingest/recall/context/模型；不打开图/事件日志；不自动启动 MCP daemon。
 
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { readdir, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import {
@@ -242,7 +243,85 @@ export function isSidecarProcessAlive(pid: number): boolean {
   return isProcessAlive(pid);
 }
 
-/** 清理本实例或死 PID 遗留的 staged ready discovery 临时文件。 */
+const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);
+const PROCESS_START_TOLERANCE_MS = 5_000;
+
+/** 跨进程身份判定：Windows/ps 探测失败返回 null 时保守视为仍活（绝不误删 live 实例临时文件）。 */
+function processStartTimeOfPid(pid: number): number | null {
+  if (pid === process.pid) return PROCESS_START_TIME;
+  if (process.platform === 'win32') return null;
+  try {
+    const output = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 1_000,
+    }).trim();
+    if (output.length === 0) return null;
+    const parsed = Date.parse(output);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readyTempFilename(
+  discoveryPath: string,
+  startedAt: number,
+): string {
+  // 文件名携带 pid + processStartTime + startedAt：PID 复用后旧代临时文件可区分清理，
+  // 同进程其他 live 实例（同 pid/processStartTime、不同 startedAt）保持不动。
+  return `${discoveryPath}.ready-${process.pid}-${PROCESS_START_TIME}-${startedAt}-${randomUUID()}.tmp`;
+}
+
+interface ReadyTempIdentity {
+  pid: number;
+  processStartTime: number | null;
+  startedAt: number;
+}
+
+function parseReadyTempIdentity(rest: string): ReadyTempIdentity | null {
+  const tokens = rest.split('-');
+  if (tokens.length < 3) return null;
+  const pid = Number(tokens[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  // 新格式：<pid>-<processStartTime>-<startedAt>-<uuid 5 段>（总计 8 段）。
+  if (tokens.length >= 8) {
+    const processStartTime = Number(tokens[1]);
+    const startedAt = Number(tokens[2]);
+    if (Number.isFinite(processStartTime) && Number.isFinite(startedAt)) {
+      return { pid, processStartTime, startedAt };
+    }
+  }
+  // 旧格式：<pid>-<startedAt>-<suffix>（无 processStartTime，保守处理）。
+  const startedAt = Number(tokens[1]);
+  if (!Number.isFinite(startedAt)) return null;
+  return { pid, processStartTime: null, startedAt };
+}
+
+function readyTempShouldRemove(
+  identity: ReadyTempIdentity,
+  currentStartedAt: number,
+): boolean {
+  const { pid, processStartTime, startedAt } = identity;
+  if (pid === process.pid) {
+    if (processStartTime === null) {
+      // 旧格式无法区分 PID 复用与同进程其他 live 实例：只清理本实例。
+      return startedAt === currentStartedAt;
+    }
+    // 同进程但不同 processStartTime：旧 PID 复用留下的死进程临时文件。
+    if (Math.abs(processStartTime - PROCESS_START_TIME) > PROCESS_START_TOLERANCE_MS) return true;
+    // 同进程同 processStartTime：仅清理当前 startedAt 本实例，保留其他 live 实例。
+    return startedAt === currentStartedAt;
+  }
+  if (!isProcessAlive(pid)) return true;
+  if (processStartTime === null) return false;
+  const actual = processStartTimeOfPid(pid);
+  if (actual === null) return false;
+  // 活 PID 但启动时间不匹配：原 creator 已死且 PID 被复用，临时文件可清理。
+  return Math.abs(actual - processStartTime) > PROCESS_START_TOLERANCE_MS;
+}
+
+/** 清理本实例或死 PID/PID 复用遗留的 staged ready discovery 临时文件。 */
 async function cleanupStaleReadyDiscoveryTemps(
   discoveryPath: string,
   startedAt: number,
@@ -253,15 +332,9 @@ async function cleanupStaleReadyDiscoveryTemps(
   const entries = await readdir(dir).catch(() => [] as string[]);
   for (const name of entries) {
     if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
-    const rest = name.slice(prefix.length, -4);
-    const firstDash = rest.indexOf('-');
-    const secondDash = firstDash >= 0 ? rest.indexOf('-', firstDash + 1) : -1;
-    if (firstDash <= 0 || secondDash <= 0) continue;
-    const pid = Number(rest.slice(0, firstDash));
-    const tempStartedAt = Number(rest.slice(firstDash + 1, secondDash));
-    if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(tempStartedAt)) continue;
-    const own = pid === process.pid && tempStartedAt === startedAt;
-    if (own || (pid !== process.pid && !isProcessAlive(pid))) {
+    const identity = parseReadyTempIdentity(name.slice(prefix.length, -4));
+    if (!identity) continue;
+    if (readyTempShouldRemove(identity, startedAt)) {
       await rm(join(dir, name), { force: true }).catch(() => undefined);
     }
   }
@@ -1000,7 +1073,7 @@ async function startSidecarProcess(options: StartSidecarOptions = {}): Promise<S
       if (!current && !create) return null;
       const initialOwned = current !== null;
       const next = makeDiscovery('immersive', 'ready', isDegraded);
-      const tempPath = `${paths.discoveryPath}.ready-${process.pid}-${startedAt}-${randomUUID()}.tmp`;
+      const tempPath = readyTempFilename(paths.discoveryPath, startedAt);
       let tempWritten = false;
       let keepTemp = false;
       try {

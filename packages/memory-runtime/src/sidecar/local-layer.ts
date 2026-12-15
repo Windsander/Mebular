@@ -16,6 +16,12 @@ import {
   type RuntimeLocalCleanupResult,
 } from '../runtime/local-store.js';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from './atomic-json.js';
+import {
+  acquireSafeLock,
+  readSafeLock,
+  SafeLockError,
+  type SafeLockHandle,
+} from './safe-lock.js';
 import type { SidecarPaths } from './config.js';
 import type { LifecycleGate } from './lifecycle-gate.js';
 import {
@@ -1167,6 +1173,8 @@ export class BoundedOutbox {
   ) => void | Promise<void>;
   readonly revivalIntentRoot: string;
   private readonly hostLockPaths: string[];
+  /** LCK-6b safe-lock handles keyed by reclaim owner。 */
+  private readonly reclaimGuardHandles = new Map<string, SafeLockHandle>();
   private lineagesNormalized = false;
   private recoveryBlockedFlag = false;
   private tail: Promise<void> = Promise.resolve();
@@ -3100,7 +3108,18 @@ export class BoundedOutbox {
   }
 
   private async readReclaimGuard(): Promise<OutboxRotationReclaimGuard | null> {
-    return reclaimGuardOf(await readJsonFile<unknown>(this.reclaimGuardPath()));
+    const observed = await readSafeLock(this.reclaimGuardPath());
+    if (observed.state !== 'live' || !observed.record) return null;
+    const record = observed.record;
+    return {
+      version: 1,
+      owner: record.ownerToken,
+      pid: record.pid,
+      processStartTime: record.processStartTime,
+      acquiredAt: record.acquiredAt,
+      leaseUntil: record.leaseUntil,
+      heartbeatAt: typeof record.heartbeatAt === 'number' ? record.heartbeatAt : record.acquiredAt,
+    };
   }
 
   /**
@@ -3172,69 +3191,51 @@ export class BoundedOutbox {
     }
   }
 
-  /** 原子 reclaim guard：只有 guard 持有者可以 rename/delete stale rotation lock。 */
+  /** 原子 reclaim guard（LCK-6b）：统一 safe-lock 完整 record + symlink/link 原子发布。 */
   private async acquireReclaimGuard(owner: string, now: number): Promise<OutboxRotationReclaimGuard> {
     const path = this.reclaimGuardPath();
     await ensurePrivateDir(dirname(path));
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const guard: OutboxRotationReclaimGuard = {
-        version: 1,
-        owner,
+    let handle: SafeLockHandle;
+    try {
+      handle = await acquireSafeLock(path, {
+        ownerToken: owner,
+        kind: 'reclaim',
+        now,
         pid: process.pid,
         processStartTime: PROCESS_START_TIME,
-        acquiredAt: now,
-        leaseUntil: now + OUTBOX_ROTATION_RECLAIM_LEASE_MS,
-        heartbeatAt: now,
-      };
-      try {
-        await this.createExclusiveJsonFile(path, guard);
-        return guard;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        leaseMs: OUTBOX_ROTATION_RECLAIM_LEASE_MS,
+      }, { timeoutMs: 60, pollMs: 10 });
+    } catch (error) {
+      if (error instanceof SafeLockError) {
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          `outbox stale-lock reclaim guard 不可用/被持有（${error.code}）`,
+        );
       }
-
-      const existing = await this.readReclaimGuard();
-      if (!existing) {
-        // guard 在 EEXIST 后被释放/轮换：等待重试，绝不 rename 可能刚写入的新 live guard。
-        if (attempt === 3) {
-          throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 状态变化，无法取得 guard');
-        }
-        await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
-        continue;
-      }
-      if (this.lockIsAlive(existing, now)) {
-        throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 正在被运行中的进程持有');
-      }
-      // 原子 claim 旧 guard；只有 rename 成功者才能继续校验/删除。
-      const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
-      try {
-        await rename(path, aside);
-      } catch {
-        continue;
-      }
-      const claimed = reclaimGuardOf(await readJsonFile<unknown>(aside));
-      if (!claimed) {
-        // 损坏的 guard：claim 后直接删除。
-        await rm(aside, { force: true }).catch(() => undefined);
-        continue;
-      }
-      if (!existing || !sameReclaimGuard(existing, claimed)) {
-        // rename 到的是别人刚创建的新 guard：恢复，绝不误删。
-        await this.restoreReclaimGuard(aside);
-        continue;
-      }
-      if (this.lockIsAlive(claimed, now)) {
-        await this.restoreReclaimGuard(aside);
-        throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 仍存活');
-      }
-      await rm(aside, { force: true }).catch(() => undefined);
+      throw error;
     }
-    throw new LocalLayerError('rotation_lock_held', '无法取得 outbox stale-lock reclaim guard');
+    this.reclaimGuardHandles.set(owner, handle);
+    return {
+      version: 1,
+      owner,
+      pid: process.pid,
+      processStartTime: PROCESS_START_TIME,
+      acquiredAt: now,
+      leaseUntil: now + OUTBOX_ROTATION_RECLAIM_LEASE_MS,
+      heartbeatAt: now,
+    };
   }
 
   private async releaseReclaimGuard(owner: string): Promise<void> {
+    const handle = this.reclaimGuardHandles.get(owner);
+    if (handle) {
+      this.reclaimGuardHandles.delete(owner);
+      await handle.release().catch(() => false);
+      return;
+    }
     const existing = await this.readReclaimGuard();
     if (!existing || existing.owner !== owner) return;
+    // 无 handle 的兜底：仅在固定路径仍解析到同 owner 时移除。
     await rm(this.reclaimGuardPath(), { force: true }).catch(() => undefined);
   }
 
@@ -3259,17 +3260,17 @@ export class BoundedOutbox {
     for (let attempt = 0; attempt < 6; attempt += 1) {
       // 新锁写入前先检查 reclaim guard；活 guard 时不直接写锁（短暂等待后重试，
       // 避免 stale 回收 guard 释放的微任务窗口误伤另一个合法 owner）。
-      const guard = await this.readReclaimGuard();
-      if (guard) {
-        if (this.lockIsAlive(guard, now)) {
-          if (attempt < 5) {
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, 20);
-            });
-            continue;
-          }
-          throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 正在被运行中的进程持有');
+      const guardObserved = await readSafeLock(this.reclaimGuardPath());
+      if (guardObserved.state === 'live') {
+        if (attempt < 5) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 20);
+          });
+          continue;
         }
+        throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 正在被运行中的进程持有');
+      }
+      if (guardObserved.state === 'stale' || guardObserved.state === 'corrupt') {
         const cleanupOwner = `guard_cleanup_${randomUUID()}`;
         const cleaned = await this.acquireReclaimGuard(cleanupOwner, now);
         await this.releaseReclaimGuard(cleaned.owner);

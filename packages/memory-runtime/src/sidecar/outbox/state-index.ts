@@ -3,14 +3,30 @@
 // The index is an in-memory cache of parsed item metadata (id/createdAt/lineage edges/
 // executable flag/itemBytes) keyed by directory stat signatures. It is rebuildable from
 // disk at any time and is only a performance cache: every conflict/capacity decision is
-// derived from the same fields as the legacy full-directory scan. External process
-// writes change the directory entry table (atomic temp+rename / create / unlink), which
-// updates mtime/size; the next ensure re-scans any changed state directory before use.
-// Own enqueue writes are applied incrementally after the durable rename and the active
-// directory signature is refreshed after the mutation lock is released.
+// derived from the same fields as the legacy full-directory scan.
+//
+// Validation protocol (enqueue):
+// - The mutation lock file lives in the active root and itself changes root mtime/size,
+//   so lock churn must not be mistaken for item changes and must not be used to blindly
+//   rebase cached signatures.
+// - acquireRotationLock callbacks capture the active root signature immediately before
+//   publishing the lock and immediately after publishing it. Under the lock,
+//   ensureOutboxIndexLocked re-stats the active root: any change after lock publication
+//   (or any change since the cached lock-free baseline before publication) forces a
+//   stable rescan. Dead/replaced/pending are revalidated by their own signatures without
+//   lock-file churn.
+// - After a successful own enqueue write, only the newly written item is applied
+//   incrementally; the active signature is refreshed once from the verified post-release
+//   directory state. Conflict/duplicate/error/branch paths invalidate the cache instead
+//   of rebasing a signature they did not verify, so a later call always rescans.
+// - Protocol writes are atomic temp+rename/create/unlink and update directory mtime;
+//   out-of-protocol in-place truncation/rewrite of an existing .json file is not a
+//   supported mutation protocol and is not guaranteed to be noticed by the signature
+//   fast path (targeted per-id reads in enqueue still see the target path directly).
 
-import { readdir, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { readJsonFile } from '../atomic-json.js';
 import { mapWithConcurrency } from './async-utils.js';
 import { isOutboxItem, isReplacementIntent, itemBytes } from './codec.js';
@@ -45,13 +61,57 @@ interface DerivedIndex {
   activeOldestAt: number | null;
 }
 
+interface LockValidation {
+  preSignature: string;
+  postSignature: string | null;
+}
+
 interface OutboxIndex {
   host: OutboxHost;
   dirs: Record<OutboxIndexDirKey, DirectoryCache>;
   derived: DerivedIndex;
+  lockValidation: LockValidation | null;
 }
 
 const indexes = new WeakMap<OutboxHost, OutboxIndex>();
+const stateVersionTokens = new WeakMap<OutboxHost, string>();
+const STATE_VERSION_FILE = '.state-version';
+
+async function stateVersionPath(host: OutboxHost): Promise<string> {
+  return join(host.locksRoot, STATE_VERSION_FILE);
+}
+
+async function readOutboxStateVersion(host: OutboxHost): Promise<string | null> {
+  try {
+    const text = (await readFile(await stateVersionPath(host), 'utf-8')).trim();
+    return text.length > 0 ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bump a cross-process cache-coherence token whenever a protocol lock holder
+ * (mutation or lineage) is published, before it mutates outbox state. Stored under
+ * locks/ so it never perturbs active root directory signatures; best-effort/no fsync
+ * because it only guards in-memory cache optimization, not durable business state.
+ */
+export async function bumpOutboxStateVersion(host: OutboxHost): Promise<void> {
+  const token = `${process.pid}-${randomUUID()}`;
+  const path = await stateVersionPath(host);
+  try {
+    try {
+      await writeFile(path, token, { mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+      await mkdir(host.locksRoot, { recursive: true, mode: 0o700 });
+      await writeFile(path, token, { mode: 0o600 });
+    }
+    stateVersionTokens.set(host, token);
+  } catch {
+    stateVersionTokens.delete(host);
+  }
+}
 
 /** Directory entry-table signature. chmod/read do not change mtime/size, so lock chmod noise is ignored. */
 async function directorySignature(root: string): Promise<string> {
@@ -175,37 +235,94 @@ function createEmptyDir(root: string): DirectoryCache {
   return { root, signature: 'uninitialized', loaded: false, entries: new Map() };
 }
 
-/** Ensure the in-memory metadata index is valid for all state directories. */
-export async function ensureOutboxIndex(host: OutboxHost): Promise<OutboxIndex> {
+function createEmptyIndex(host: OutboxHost): OutboxIndex {
+  return {
+    host,
+    dirs: {
+      active: createEmptyDir(host.root),
+      dead: createEmptyDir(host.deadRoot),
+      replaced: createEmptyDir(host.replacedRoot),
+      pending: createEmptyDir(host.replacementPendingRoot),
+    },
+    derived: createDerived(),
+    lockValidation: null,
+  };
+}
+
+/** Called inside acquireRotationLock immediately before publishing the mutation lock. */
+export async function observeOutboxIndexPreLock(host: OutboxHost): Promise<void> {
+  const index = indexes.get(host);
+  if (!index || !index.dirs.active.loaded) return;
+  const preSignature = await directorySignature(host.root);
+  if (preSignature !== index.dirs.active.signature) {
+    // A lock-free baseline mismatch means external item changes happened before the lock;
+    // drop the snapshot so under-lock validation performs a real rescan.
+    indexes.delete(host);
+    return;
+  }
+  index.lockValidation = { preSignature, postSignature: null };
+}
+
+/** Called inside acquireRotationLock immediately after publishing the mutation lock. */
+export async function observeOutboxIndexPostLock(host: OutboxHost): Promise<void> {
+  const index = indexes.get(host);
+  if (!index?.lockValidation) return;
+  index.lockValidation.postSignature = await directorySignature(host.root);
+}
+
+/**
+ * Validate the index while holding the mutation lock. Never trusts a pre-lock snapshot:
+ * active root is checked against the post-publish lock signature (any subsequent change
+ * forces a stable rescan), and dead/replaced/pending are revalidated by signatures.
+ * Active entries scanned/revalidated under a held lock receive no reusable signature
+ * until finalized after our verified own write, or the cache is invalidated on early exit.
+ */
+export async function ensureOutboxIndexLocked(host: OutboxHost): Promise<OutboxIndex> {
   let index = indexes.get(host);
   if (!index) {
-    index = {
-      host,
-      dirs: {
-        active: createEmptyDir(host.root),
-        dead: createEmptyDir(host.deadRoot),
-        replaced: createEmptyDir(host.replacedRoot),
-        pending: createEmptyDir(host.replacementPendingRoot),
-      },
-      derived: createDerived(),
-    };
+    index = createEmptyIndex(host);
     indexes.set(host, index);
   }
-  const signatures = await Promise.all(
-    DIR_KEYS.map((key) => directorySignature(index!.dirs[key].root)),
-  );
-  const changed = DIR_KEYS.filter((key, position) => (
-    !index!.dirs[key].loaded || index!.dirs[key].signature !== signatures[position]
-  ));
-  if (changed.length === 0) return index;
-  for (const key of changed) {
-    const root = index.dirs[key].root;
-    const scanned = await scanDirectoryStable(host, root);
-    index.dirs[key].entries = scanned.entries;
-    index.dirs[key].signature = scanned.signature;
-    index.dirs[key].loaded = true;
+  const lockValidation = index.lockValidation;
+  let changed = false;
+  const active = index.dirs.active;
+  let rescanActive = false;
+  if (!active.loaded) {
+    rescanActive = true;
+  } else if (
+    lockValidation
+    && lockValidation.postSignature !== null
+    && active.signature === lockValidation.preSignature
+  ) {
+    const current = await directorySignature(active.root);
+    if (current !== lockValidation.postSignature) rescanActive = true;
+  } else {
+    // No verified pre/post-lock snapshot for this cache: force a real disk scan.
+    rescanActive = true;
   }
-  rebuildDerived(index);
+  if (rescanActive) {
+    const scanned = await scanDirectoryStable(host, active.root);
+    active.entries = scanned.entries;
+    active.loaded = true;
+    active.signature = '';
+    changed = true;
+  }
+  const otherKeys = ['dead', 'replaced', 'pending'] as const;
+  const signatures = await Promise.all(
+    otherKeys.map((key) => directorySignature(index!.dirs[key].root)),
+  );
+  for (let position = 0; position < otherKeys.length; position += 1) {
+    const key = otherKeys[position]!;
+    const dir = index.dirs[key];
+    if (dir.loaded && dir.signature === signatures[position]) continue;
+    const scanned = await scanDirectoryStable(host, dir.root);
+    dir.entries = scanned.entries;
+    dir.signature = scanned.signature;
+    dir.loaded = true;
+    changed = true;
+  }
+  if (changed) rebuildDerived(index);
+  index.lockValidation = null;
   return index;
 }
 
@@ -214,17 +331,37 @@ export function invalidateOutboxIndex(host: OutboxHost): void {
 }
 
 /**
- * Rebase one directory's cached signature after this process's own known mutation
- * (e.g. releasing rotation.lock in the active root changes mtime). Other directories
- * are intentionally not rebased so external changes there are never folded away.
+ * Finalize an incremental own-write update after the mutation lock was removed:
+ * cache entries already include the durable item; this signature refresh is only called
+ * on the verified successful-write path and captures the post-release directory state.
  */
-export async function refreshOutboxIndexDirectorySignature(
-  host: OutboxHost,
-  key: OutboxIndexDirKey,
-): Promise<void> {
+export async function finalizeOutboxIndexAfterOwnWrite(host: OutboxHost): Promise<void> {
   const index = indexes.get(host);
-  if (!index || !index.dirs[key].loaded) return;
-  index.dirs[key].signature = await directorySignature(index.dirs[key].root);
+  if (!index || !index.dirs.active.loaded) {
+    indexes.delete(host);
+    return;
+  }
+  const expectedToken = stateVersionTokens.get(host);
+  if (!expectedToken) {
+    indexes.delete(host);
+    return;
+  }
+  if (await readOutboxStateVersion(host) !== expectedToken) {
+    // Another protocol lock holder ran after our own write: never fold its changes away.
+    indexes.delete(host);
+    return;
+  }
+  const signature = await directorySignature(host.root);
+  if (signature === 'missing') {
+    indexes.delete(host);
+    return;
+  }
+  if (await readOutboxStateVersion(host) !== expectedToken) {
+    indexes.delete(host);
+    return;
+  }
+  index.dirs.active.signature = signature;
+  index.lockValidation = null;
 }
 
 /** Incrementally record a durably written active item after enqueue's atomic rename. */

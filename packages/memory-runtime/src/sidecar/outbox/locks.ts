@@ -9,9 +9,20 @@ import { OUTBOX_ROTATION_LOCK_LEASE_MS, OUTBOX_ROTATION_RECLAIM_LEASE_MS, type O
 import { SafeLockError, type SafeLockHandle, acquireSafeLock, fsyncParentDirectory, publishLinkNoClobber, readSafeLock } from '../safe-lock.js';
 import { LINEAGE_LOCK_WAIT_MS } from './paths.js';
 import { LocalLayerError } from './types.js';
+import { bumpOutboxStateVersion } from './state-index.js';
 
 /** 进程启动时间近似值：用于识别 PID 复用，不依赖平台命令。 */
-export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);
+export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);// Same-process callers reclaiming different stale locks share the single safe-lock
+// reclaim guard path; serialize stale reclaim within this process to avoid guard
+// contention stalls (cross-process races still fenced by the guard identity checks).
+let staleReclaimTail: Promise<void> = Promise.resolve();
+function serializeStaleReclaim<T>(operation: () => Promise<T>): Promise<T> {
+  const run = staleReclaimTail.then(operation, operation);
+  staleReclaimTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+
 
 export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -189,7 +200,8 @@ export async function restoreReclaimGuard(host: OutboxHost, aside: string): Prom
  * 固定路径永远解析为完整 record；仅省去锁记录数据/父目录的 fsync。
  * 锁不是持久业务数据（进程/SIGKILL 崩溃时页缓存完整可见；掉电后无存活 holder，
  * 既有 live-PID/startTime/reclaim-guard 逻辑会安全回收 missing/corrupt stale 锁）。
- * 用于 normalize 批量逐 lineage 锁，避免每条 lineage 额外 2 次 fsync。
+ * 用于 normalize 批量逐 lineage 锁与 enqueue 的 lineage 锁（mutation 锁仍 durable），
+ * 避免每次短生命周期 lineage 锁额外 2 次 fsync；发布仍是完整 record 无半写窗口。
  */
 async function createExclusiveJsonFileTransient(path: string, value: unknown): Promise<void> {
     const content = `${JSON.stringify(value)}\n`;
@@ -302,7 +314,11 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
     owner: string,
     now: number,
     lineageRootId?: string,
-    options?: { durable?: boolean },): Promise<OutboxRotationLockRecord> {
+    options?: {
+      durable?: boolean;
+      beforePublish?: () => void | Promise<void>;
+      afterPublish?: () => void | Promise<void>;
+    },): Promise<OutboxRotationLockRecord> {
     const record: OutboxRotationLockRecord = {
       version: 1,
       owner,
@@ -314,6 +330,7 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       kind,
       ...(lineageRootId !== undefined ? { lineageRootId } : {}),
     };
+    let prePublishCalled = false;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       // 新锁写入前先检查 reclaim guard；活 guard 时不直接写锁（短暂等待后重试，
       // 避免 stale 回收 guard 释放的微任务窗口误伤另一个合法 owner）。
@@ -336,8 +353,14 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       const publish = options?.durable === false
         ? (target: string, value: unknown) => createExclusiveJsonFileTransient(target, value)
         : (target: string, value: unknown) => host.createExclusiveJsonFile(target, value);
+      if (!prePublishCalled) {
+        prePublishCalled = true;
+        await options?.beforePublish?.();
+      }
       try {
         await publish(path, record);
+        if (options?.durable !== false) await bumpOutboxStateVersion(host);
+        await options?.afterPublish?.();
         return record;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -346,6 +369,8 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
           await ensurePrivateDir(dirname(path));
           try {
             await publish(path, record);
+            if (options?.durable !== false) await bumpOutboxStateVersion(host);
+            await options?.afterPublish?.();
             return record;
           } catch (retryError) {
             if ((retryError as NodeJS.ErrnoException).code !== 'EEXIST') throw retryError;
@@ -361,68 +386,73 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       }
       await host.rotationLockFault?.('stale-observed');
 
-      const reclaimOwner = `reclaim_${randomUUID()}`;
-      const reclaimGuard = await host.acquireReclaimGuard(reclaimOwner, now);
-      try {
-        // fault hook 也必须在 try/finally 内；抛错时释放 guard，绝不泄漏 live guard。
-        await host.rotationLockFault?.('reclaim-guard-acquired');
-        const guardNow = await host.readReclaimGuard();
-        if (!guardNow || !sameReclaimGuard(guardNow, reclaimGuard)) {
-          throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 已被替换/丢失');
-        }
-        const current = lockRecordOf(await readJsonFile<unknown>(path));
-        if (current && host.lockIsAlive(current, now)) {
-          throw new LocalLayerError('rotation_lock_held', `outbox ${kind} lock 正在被运行中的进程持有`);
-        }
-        if (existing && current && !sameLockIdentity(existing, current)) {
-          throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前已被其他进程替换');
-        }
-        if (!existing && current) {
-          // 初次读为空/损坏，但 guard 内看到新锁：不能按旧快照删除。
-          throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前出现新持有者');
-        }
-        if (current) {
-          const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
-          try {
-            await rename(path, aside);
-            const claimed = lockRecordOf(await readJsonFile<unknown>(aside));
-            if (!claimed || !existing || !sameLockIdentity(existing, claimed)
-              || host.lockIsAlive(claimed, now)) {
-              // rename 到的是新锁或身份不符：无覆盖恢复，绝不误删新 owner。
-              await host.restoreFileNoClobber(aside, path);
-              throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 回收身份复核失败');
-            }
-            await rm(aside, { force: true }).catch(() => undefined);
-          } catch (error) {
-            if (error instanceof LocalLayerError) throw error;
-            // 其他进程已回收；下一轮重试。
+      await serializeStaleReclaim(async () => {
+        const reclaimOwner = `reclaim_${randomUUID()}`;
+        const reclaimGuard = await host.acquireReclaimGuard(reclaimOwner, now);
+        try {
+          // fault hook 也必须在 try/finally 内；抛错时释放 guard，绝不泄漏 live guard。
+          await host.rotationLockFault?.('reclaim-guard-acquired');
+          const guardNow = await host.readReclaimGuard();
+          if (!guardNow || !sameReclaimGuard(guardNow, reclaimGuard)) {
+            throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 已被替换/丢失');
           }
-        } else {
-          // 损坏文件：同样只在 guard 内尝试移除；若 rename 到新锁则恢复。
-          const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
-          try {
-            await rename(path, aside);
-            const claimed = lockRecordOf(await readJsonFile<unknown>(aside));
-            if (claimed && host.lockIsAlive(claimed, now)) {
-              await host.restoreFileNoClobber(aside, path);
-              throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前出现新持有者');
-            }
-            await rm(aside, { force: true }).catch(() => undefined);
-          } catch (error) {
-            if (error instanceof LocalLayerError) throw error;
+          const current = lockRecordOf(await readJsonFile<unknown>(path));
+          if (current && host.lockIsAlive(current, now)) {
+            throw new LocalLayerError('rotation_lock_held', `outbox ${kind} lock 正在被运行中的进程持有`);
           }
+          if (existing && current && !sameLockIdentity(existing, current)) {
+            throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前已被其他进程替换');
+          }
+          if (!existing && current) {
+            // 初次读为空/损坏，但 guard 内看到新锁：不能按旧快照删除。
+            throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前出现新持有者');
+          }
+          if (current) {
+            const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
+            try {
+              await rename(path, aside);
+              const claimed = lockRecordOf(await readJsonFile<unknown>(aside));
+              if (!claimed || !existing || !sameLockIdentity(existing, claimed)
+                || host.lockIsAlive(claimed, now)) {
+                // rename 到的是新锁或身份不符：无覆盖恢复，绝不误删新 owner。
+                await host.restoreFileNoClobber(aside, path);
+                throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 回收身份复核失败');
+              }
+              await rm(aside, { force: true }).catch(() => undefined);
+            } catch (error) {
+              if (error instanceof LocalLayerError) throw error;
+              // 其他进程已回收；下一轮重试。
+            }
+          } else {
+            // 损坏文件：同样只在 guard 内尝试移除；若 rename 到新锁则恢复。
+            const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
+            try {
+              await rename(path, aside);
+              const claimed = lockRecordOf(await readJsonFile<unknown>(aside));
+              if (claimed && host.lockIsAlive(claimed, now)) {
+                await host.restoreFileNoClobber(aside, path);
+                throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前出现新持有者');
+              }
+              await rm(aside, { force: true }).catch(() => undefined);
+            } catch (error) {
+              if (error instanceof LocalLayerError) throw error;
+            }
+          }
+        } finally {
+          await host.releaseReclaimGuard(reclaimGuard.owner);
         }
-      } finally {
-        await host.releaseReclaimGuard(reclaimGuard.owner);
-      }
+
+      });
     }
     throw new LocalLayerError('rotation_lock_held', '无法取得 outbox rotation lock');
   }
 
-export async function releaseRotationLock(host: OutboxHost, path: string, owner: string): Promise<void> {
+export async function releaseRotationLock(host: OutboxHost, path: string, owner: string,
+    options?: { afterUnlink?: () => void | Promise<void> },): Promise<void> {
     const existing = lockRecordOf(await readJsonFile<unknown>(path));
     if (!existing || existing.owner !== owner) return;
     await rm(path, { force: true }).catch(() => undefined);
+    await options?.afterUnlink?.();
   }
 
 export async function refreshRotationLock(host: OutboxHost, path: string, owner: string, now: number): Promise<boolean> {
@@ -466,10 +496,11 @@ export async function withLineageLocks<T>(host: OutboxHost, roots: readonly stri
     owner: string,
     now: number,
     operation: () => Promise<T>,
-    options?: { durableLocks?: boolean },): Promise<T> {
+    options?: { durableLocks?: boolean; waitMs?: number },): Promise<T> {
     const sorted = [...new Set(roots.filter((root) => root.length > 0))].sort();
     if (sorted.length === 0) return operation();
-    const waitMs = sorted.length > 1 ? Math.max(LINEAGE_LOCK_WAIT_MS, 3_000) : LINEAGE_LOCK_WAIT_MS;
+    const waitMs = options?.waitMs
+      ?? (sorted.length > 1 ? Math.max(LINEAGE_LOCK_WAIT_MS, 3_000) : LINEAGE_LOCK_WAIT_MS);
     const deadline = Date.now() + waitMs;
     for (;;) {
       const acquired: string[] = [];

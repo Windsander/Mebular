@@ -570,16 +570,9 @@ export class BoundedOutbox {
 
   private async releaseReclaimGuard(owner: string): Promise<void>  { return releaseReclaimGuard(this as unknown as OutboxHost, owner); }
 
-  private async acquireRotationLock(
-    path: string,
-    kind: 'mutation' | 'lineage',
-    owner: string,
-    now: number,
-    lineageRootId?: string,
-    options?: { durable?: boolean },
-  ): Promise<OutboxRotationLockRecord>  { return acquireRotationLock(this as unknown as OutboxHost, path, kind, owner, now, lineageRootId, options); }
+  private async acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string, options?: Parameters<typeof acquireRotationLock>[6]): Promise<OutboxRotationLockRecord>  { return acquireRotationLock(this as unknown as OutboxHost, path, kind, owner, now, lineageRootId, options); }
 
-  private async releaseRotationLock(path: string, owner: string): Promise<void>  { return releaseRotationLock(this as unknown as OutboxHost, path, owner); }
+  private async releaseRotationLock(path: string, owner: string, options?: Parameters<typeof releaseRotationLock>[3]): Promise<void>  { return releaseRotationLock(this as unknown as OutboxHost, path, owner, options); }
 
   private async refreshRotationLock(path: string, owner: string, now: number): Promise<boolean>  { return refreshRotationLock(this as unknown as OutboxHost, path, owner, now); }
 
@@ -617,7 +610,7 @@ export class BoundedOutbox {
     owner: string,
     now: number,
     operation: () => Promise<T>,
-    options?: { durableLocks?: boolean },
+    options?: Parameters<typeof withLineageLocks>[5],
   ): Promise<T>  { return withLineageLocks<T>(this as unknown as OutboxHost, roots, owner, now, operation, options); }
 
   private sameNormalizationMemberDefinition(

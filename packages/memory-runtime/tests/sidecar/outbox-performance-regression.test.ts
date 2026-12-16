@@ -137,7 +137,7 @@ async function allOutboxJsonFiles(root: string): Promise<Array<{ dir: string; na
   return out;
 }
 
-function runOutboxChild(scriptBody: string): Promise<string> {
+function runNodeScript(scriptBody: string): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', scriptBody], {
       cwd: ROOT,
@@ -154,6 +154,161 @@ function runOutboxChild(scriptBody: string): Promise<string> {
       else reject(new Error(`child exited code=${code} signal=${signal}: ${stderr.slice(-1000)}`));
     });
   });
+}
+
+function runOutboxChild(scriptBody: string): Promise<string> {
+  return runNodeScript(scriptBody);
+}
+
+async function writeJsonInChild(path: string, value: unknown): Promise<void> {
+  await runNodeScript(`
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    import { dirname } from 'node:path';
+    mkdirSync(dirname(${JSON.stringify(path)}), { recursive: true, mode: 0o700 });
+    writeFileSync(${JSON.stringify(path)}, ${JSON.stringify(JSON.stringify(value))}, { mode: 0o600 });
+  `);
+}
+
+async function interceptFirstAcquire(
+  outbox: BoundedOutbox,
+  phase: 'before' | 'after',
+  inject: () => Promise<void>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const original = (outbox as any).acquireRotationLock.bind(outbox) as (...args: unknown[]) => Promise<unknown>;
+  let intercepted = false;
+  (outbox as any).acquireRotationLock = async (...args: unknown[]) => {
+    if (!intercepted) {
+      intercepted = true;
+      if (phase === 'before') {
+        await inject();
+        return original(...args);
+      }
+      const result = await original(...args);
+      await inject();
+      return result;
+    }
+    return original(...args);
+  };
+  try {
+    await run();
+  } finally {
+    delete (outbox as any).acquireRotationLock;
+  }
+}
+
+async function interceptReleaseFinalize(
+  outbox: BoundedOutbox,
+  inject: () => Promise<void>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const original = (outbox as any).releaseRotationLock.bind(outbox) as (
+    path: string,
+    owner: string,
+    options?: { afterUnlink?: () => Promise<void> | void },
+  ) => Promise<void>;
+  let intercepted = false;
+  (outbox as any).releaseRotationLock = async (
+    path: string,
+    owner: string,
+    options?: { afterUnlink?: () => Promise<void> | void },
+  ) => {
+    if (!intercepted && options?.afterUnlink) {
+      intercepted = true;
+      return original(path, owner, {
+        afterUnlink: async () => {
+          await inject();
+          await options.afterUnlink!();
+        },
+      });
+    }
+    return original(path, owner, options);
+  };
+  try {
+    await run();
+  } finally {
+    delete (outbox as any).releaseRotationLock;
+  }
+}
+
+async function childEnqueue(
+  root: string,
+  deadRoot: string,
+  id: string,
+  { maxItems, maxBytes, now = 5_000_000, createdAt = now, expiresAt = now + 86_400_000 }: {
+    maxItems: number;
+    maxBytes: number;
+    now?: number;
+    createdAt?: number;
+    expiresAt?: number;
+  },
+): Promise<{ id: string; duplicate: boolean }> {
+  const out = await runOutboxChild(`
+    import { BoundedOutbox } from ${JSON.stringify(DIST_LOCAL_LAYER_URL)};
+    const outbox = new BoundedOutbox({
+      root: ${JSON.stringify(root)},
+      deadRoot: ${JSON.stringify(deadRoot)},
+      maxItems: ${maxItems},
+      maxBytes: ${maxBytes},
+      now: () => ${now},
+    });
+    const result = await outbox.enqueue({
+      id: ${JSON.stringify(id)},
+      requestId: ${JSON.stringify(`req_${id}`)},
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+      createdAt: ${createdAt},
+      expiresAt: ${expiresAt},
+    });
+    process.stdout.write(JSON.stringify({ id: result.item.id, duplicate: result.duplicate }));
+  `);
+  return JSON.parse(out) as { id: string; duplicate: boolean };
+}
+
+async function childRemove(root: string, deadRoot: string, id: string, now = 5_000_000): Promise<boolean> {
+  const out = await runOutboxChild(`
+    import { BoundedOutbox } from ${JSON.stringify(DIST_LOCAL_LAYER_URL)};
+    const outbox = new BoundedOutbox({
+      root: ${JSON.stringify(root)},
+      deadRoot: ${JSON.stringify(deadRoot)},
+      now: () => ${now},
+    });
+    process.stdout.write(JSON.stringify(await outbox.remove(${JSON.stringify(id)})));
+  `);
+  return JSON.parse(out) as boolean;
+}
+
+function pendingParentItem(id: string, child: Record<string, unknown>, createdAt = 4_999_000): Record<string, unknown> {
+  return activeItem(id, createdAt, {
+    state: 'pending',
+    replacementIntent: {
+      version: 1,
+      accepted: true,
+      reason: 'permanent_mixed',
+      createdAt: 5_000_000,
+      parentId: id,
+      lineageRootId: id,
+      generation: 0,
+      child,
+      childBodyHash: 'hash',
+      childRequestId: `req_${String(child.id)}`,
+      error: 'validation_failed',
+      failure: { code: 'validation_failed', at: 5_000_000, retryable: false },
+    },
+  });
+}
+
+async function expectNoTempResidue(root: string): Promise<void> {
+  for (const dir of [
+    root,
+    join(root, 'dead'),
+    join(root, 'replaced'),
+    join(root, 'pending-replacements'),
+    join(root, 'revive-intents'),
+  ]) {
+    const entries = await readdir(dir).catch(() => []);
+    expect(entries.filter((name) => name.includes('.tmp-'))).toEqual([]);
+  }
 }
 
 async function waitForPath(path: string, timeoutMs = 20_000): Promise<void> {
@@ -304,6 +459,419 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     expect((await readdir(join(home, 'outbox', 'dead'))).length).toBe(0);
   });
 
+  it('P1-A 外部写入落在 acquire lock 前窗口：容量不超限、后续 full 不被永久隐藏（真实子进程 FS 写入）', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-pre-window-cap-');
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 3,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => 5_000_000,
+    });
+    await outbox.enqueue({ id: 'ob_a', requestId: 'req_a', endpoint: '/internal-object', body: { n: 1 } });
+    await interceptFirstAcquire(outbox, 'before', async () => {
+      // Independent BoundedOutbox B completes a real enqueue + releases before A acquires lock.
+      expect(await childEnqueue(root, deadRoot, 'ob_b', {
+        maxItems: 3,
+        maxBytes: 4 * 1024 * 1024,
+      })).toEqual({ id: 'ob_b', duplicate: false });
+    }, async () => {
+      await outbox.enqueue({ id: 'ob_c', requestId: 'req_c', endpoint: '/internal-object', body: { n: 1 } });
+      await expect(outbox.enqueue({
+        id: 'ob_d',
+        requestId: 'req_d',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).rejects.toMatchObject({ code: 'outbox_full' });
+    });
+    expect((await readdir(root)).filter((name) => name.endsWith('.json'))).toHaveLength(3);
+    await expect(outbox.enqueue({
+      id: 'ob_e',
+      requestId: 'req_e',
+      endpoint: '/internal-object',
+      body: { n: 1 },
+    })).rejects.toMatchObject({ code: 'outbox_full' });
+  });
+
+  it('P1-1 精确复现：maxItems=1，A 在 acquire lock 前暂停期间独立 BoundedOutbox B 入队 external，A 必须 outbox_full', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-exact1-');
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 1,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => 5_000_000,
+    });
+    await interceptFirstAcquire(outbox, 'before', async () => {
+      expect(await childEnqueue(root, deadRoot, 'ob_external', {
+        maxItems: 1,
+        maxBytes: 4 * 1024 * 1024,
+      })).toEqual({ id: 'ob_external', duplicate: false });
+    }, async () => {
+      await expect(outbox.enqueue({
+        id: 'ob_first',
+        requestId: 'req_ob_first',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: 5_000_000,
+        expiresAt: 5_000_000 + 86_400_000,
+      })).rejects.toMatchObject({ code: 'outbox_full' });
+    });
+    expect((await readdir(root)).filter((name) => name.endsWith('.json'))).toEqual(['ob_external.json']);
+  });
+
+  it('P1-2 精确复现：post-release refresh 前 B 完成 enqueue/remove 或外部 dead/pending 写入，不盲签名且后续容量/lineage/pending 正确', async () => {
+    // Exact items.maxItems=2 post-release interleaving: B enqueue between A unlock rm and A refresh.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-postrel-items-');
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 2,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => 5_000_000,
+      });
+      await interceptReleaseFinalize(outbox, async () => {
+        expect(await childEnqueue(root, deadRoot, 'ob_external', {
+          maxItems: 2,
+          maxBytes: 4 * 1024 * 1024,
+        })).toEqual({ id: 'ob_external', duplicate: false });
+      }, async () => {
+        await outbox.enqueue({
+          id: 'ob_first',
+          requestId: 'req_ob_first',
+          endpoint: '/internal-object',
+          body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+          createdAt: 5_000_000,
+          expiresAt: 5_000_000 + 86_400_000,
+        });
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_third',
+        requestId: 'req_ob_third',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: 5_000_000,
+        expiresAt: 5_000_000 + 86_400_000,
+      })).rejects.toMatchObject({ code: 'outbox_full' });
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_external.json', 'ob_first.json']);
+    }
+    // Exact maxBytes post-release interleaving.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-postrel-bytes-');
+      const now = 5_000_000;
+      const firstBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_first', now)), 'utf8');
+      const externalBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_external', now)), 'utf8');
+      const maxBytes = firstBytes + externalBytes + 5;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10,
+        maxBytes,
+        now: () => now,
+      });
+      await interceptReleaseFinalize(outbox, async () => {
+        expect(await childEnqueue(root, deadRoot, 'ob_external', {
+          maxItems: 10,
+          maxBytes,
+        })).toEqual({ id: 'ob_external', duplicate: false });
+      }, async () => {
+        await outbox.enqueue({
+          id: 'ob_first',
+          requestId: 'req_ob_first',
+          endpoint: '/internal-object',
+          body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+          createdAt: now,
+          expiresAt: now + 86_400_000,
+        });
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_third',
+        requestId: 'req_ob_third',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      })).rejects.toMatchObject({ code: 'outbox_full' });
+    }
+    // Post-release external remove must not leave a stale full/duplicate cache.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-postrel-remove-');
+      const now = 5_000_000;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 2,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => now,
+      });
+      await outbox.enqueue({
+        id: 'ob_a',
+        requestId: 'req_ob_a',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      await interceptReleaseFinalize(outbox, async () => {
+        expect(await childRemove(root, deadRoot, 'ob_a')).toBe(true);
+      }, async () => {
+        await outbox.enqueue({
+          id: 'ob_first',
+          requestId: 'req_ob_first',
+          endpoint: '/internal-object',
+          body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+          createdAt: now,
+          expiresAt: now + 86_400_000,
+        });
+      });
+      await outbox.enqueue({
+        id: 'ob_b',
+        requestId: 'req_ob_b',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_b.json', 'ob_first.json']);
+    }
+    // Post-release external dead lineage ref + pending parent/child writes remain visible.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-postrel-dirs-');
+      const now = 5_000_000;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => now,
+      });
+      await outbox.enqueue({
+        id: 'ob_warm',
+        requestId: 'req_ob_warm',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      const pendingPath = join(root, 'pending-replacements', 'ob_pending_parent.json');
+      await interceptReleaseFinalize(outbox, async () => {
+        await writeJsonInChild(join(deadRoot, 'ob_ref_child.json'), activeItem('ob_ref_child', now - 1_000, {
+          state: 'dead',
+          parentId: 'ob_target',
+          lineageRootId: 'ob_target',
+          deadAt: now,
+          error: 'retention_expired',
+        }));
+        await writeJsonInChild(pendingPath, pendingParentItem(
+          'ob_pending_parent',
+          activeItem('ob_pending_child', now - 500),
+          now - 1_000,
+        ));
+      }, async () => {
+        await outbox.enqueue({
+          id: 'ob_first',
+          requestId: 'req_ob_first',
+          endpoint: '/internal-object',
+          body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+          createdAt: now,
+          expiresAt: now + 86_400_000,
+        });
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_ob_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await expect(outbox.enqueue({
+        id: 'ob_pending_child',
+        requestId: 'req_ob_pending_child',
+        endpoint: '/internal-object',
+        body: { n: 2 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await rm(join(deadRoot, 'ob_ref_child.json'), { force: true });
+      await rm(pendingPath, { force: true });
+      await outbox.enqueue({
+        id: 'ob_pending_child',
+        requestId: 'req_ob_pending_child',
+        endpoint: '/internal-object',
+        body: { n: 2 },
+      });
+    }
+  });
+
+  it('P1-B 外部写入落在 lock 后窗口（active/dead/pending）：acquire 后真实 revalidate 不绕过容量与 lineage/pending 冲突', async () => {
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-post-window-cap-');
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 2,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => 5_000_000,
+      });
+      await outbox.enqueue({ id: 'ob_a', requestId: 'req_a', endpoint: '/internal-object', body: { n: 1 } });
+      await interceptFirstAcquire(outbox, 'after', async () => {
+        await writeJsonInChild(join(root, 'ob_b.json'), activeItem('ob_b', 4_999_000));
+      }, async () => {
+        await expect(outbox.enqueue({
+          id: 'ob_c',
+          requestId: 'req_c',
+          endpoint: '/internal-object',
+          body: { n: 1 },
+        })).rejects.toMatchObject({ code: 'outbox_full' });
+      });
+      expect((await readdir(root)).filter((name) => name.endsWith('.json'))).toHaveLength(2);
+    }
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-post-window-dead-');
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 8,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => 5_000_000,
+      });
+      await outbox.enqueue({ id: 'ob_warm', requestId: 'req_warm', endpoint: '/internal-object', body: { n: 1 } });
+      await interceptFirstAcquire(outbox, 'after', async () => {
+        await writeJsonInChild(join(deadRoot, 'ob_ref_child.json'), activeItem('ob_ref_child', 4_999_000, {
+          state: 'dead',
+          parentId: 'ob_target',
+          lineageRootId: 'ob_target',
+          deadAt: 5_000_000,
+          error: 'retention_expired',
+        }));
+      }, async () => {
+        await expect(outbox.enqueue({
+          id: 'ob_target',
+          requestId: 'req_target',
+          endpoint: '/internal-object',
+          body: { n: 1 },
+        })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+    }
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-post-window-pending-');
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 8,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => 5_000_000,
+      });
+      await outbox.enqueue({ id: 'ob_warm', requestId: 'req_warm', endpoint: '/internal-object', body: { n: 1 } });
+      const pendingPath = join(root, 'pending-replacements', 'ob_pending_parent.json');
+      await interceptFirstAcquire(outbox, 'after', async () => {
+        await writeJsonInChild(pendingPath, pendingParentItem('ob_pending_parent', activeItem('ob_pending_child', 4_999_500)));
+      }, async () => {
+        await expect(outbox.enqueue({
+          id: 'ob_pending_parent',
+          requestId: 'req_retry_parent',
+          endpoint: '/internal-object',
+          body: { n: 2 },
+        })).rejects.toMatchObject({ code: 'outbox_conflict' });
+        await expect(outbox.enqueue({
+          id: 'ob_pending_child',
+          requestId: 'req_ob_pending_child',
+          endpoint: '/internal-object',
+          body: { n: 2 },
+        })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      });
+      await rm(pendingPath, { force: true });
+      await outbox.enqueue({
+        id: 'ob_pending_child',
+        requestId: 'req_ob_pending_child',
+        endpoint: '/internal-object',
+        body: { n: 2 },
+      });
+    }
+  });
+
+  it('P1-C lock 前窗口 + duplicate/conflict early return 不永久隐藏外部变更（active lineage + pending）', async () => {
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-early-lineage-');
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => 5_000_000,
+      });
+      const inputA = {
+        id: 'ob_a',
+        requestId: 'req_ob_a',
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      };
+      await outbox.enqueue(inputA);
+      await interceptFirstAcquire(outbox, 'before', async () => {
+        await writeJsonInChild(join(root, 'ob_ref.json'), activeItem('ob_ref', 4_999_000, {
+          parentId: 'ob_target',
+          lineageRootId: 'ob_target',
+        }));
+      }, async () => {
+        expect(await outbox.enqueue(inputA)).toMatchObject({ duplicate: true, item: { id: 'ob_a' } });
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await rm(join(root, 'ob_ref.json'), { force: true });
+      expect(await outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).toMatchObject({ duplicate: false, item: { id: 'ob_target' } });
+    }
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-early-pending-');
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => 5_000_000,
+      });
+      await outbox.enqueue({ id: 'ob_warm', requestId: 'req_warm', endpoint: '/internal-object', body: { n: 1 } });
+      const pendingPath = join(root, 'pending-replacements', 'ob_pending_parent.json');
+      await interceptFirstAcquire(outbox, 'before', async () => {
+        await writeJsonInChild(pendingPath, pendingParentItem('ob_pending_parent', activeItem('ob_pending_child', 4_999_500)));
+      }, async () => {
+        await expect(outbox.enqueue({
+          id: 'ob_pending_child',
+          requestId: 'req_ob_pending_child',
+          endpoint: '/internal-object',
+          body: { n: 2 },
+        })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_pending_child',
+        requestId: 'req_ob_pending_child',
+        endpoint: '/internal-object',
+        body: { n: 2 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await rm(pendingPath, { force: true });
+      await outbox.enqueue({
+        id: 'ob_pending_child',
+        requestId: 'req_ob_pending_child',
+        endpoint: '/internal-object',
+        body: { n: 2 },
+      });
+    }
+  });
+
   it('enqueue 稳态 CPU 开销不随既有 10k 规模线性增长（真实 FS）', async () => {
     const measure = async (existing: number): Promise<{ cpuMsPerOp: number; wallMsPerOp: number }> => {
       const { root, deadRoot } = await makeHome(`mebular-p1-cpu-${existing}-`);
@@ -399,8 +967,10 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect(entry.item.splitDepth).toEqual(expect.any(Number));
       expect(entry.name).not.toContain('.tmp-');
     }
+    await expectNoTempResidue(root);
     const second = await outbox.normalizeLineages({ now: now + 2000 });
     expect(second).toEqual({ normalized: 0, blocked: 0, errors: [] });
+    await expectNoTempResidue(root);
   }, 120_000);
 
   it('durable writer worker 路径真实写盘保留 0600 权限与完整 JSON', async () => {
@@ -418,6 +988,48 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect((await stat(target)).mode & 0o777).toBe(0o600);
     }
     expect((await readdir(home)).filter((name) => name.includes('.tmp-'))).toEqual([]);
+  });
+
+  it('durable writer 小批量异步路径：并发上限内批量写盘全部完整且无 temp 残留', async () => {
+    const { home } = await makeHome('mebular-p1-writer-small-');
+    const writer = createDurableJsonWriter(10);
+    expect(writer.usesWorkerPool).toBe(false);
+    try {
+      await Promise.all(Array.from({ length: 24 }, (_, index) => writer.write(
+        join(home, `ob_small_${index}.json`),
+        { id: `ob_small_${index}`, index, payload: 'y'.repeat(256) },
+      )));
+    } finally {
+      await writer.close();
+    }
+    const entries = (await readdir(home)).filter((name) => name !== 'outbox');
+    expect(entries).toHaveLength(24);
+    expect(entries.filter((name) => name.includes('.tmp-'))).toEqual([]);
+    for (let index = 0; index < 24; index += 1) {
+      expect(await readJson(join(home, `ob_small_${index}.json`))).toEqual({
+        id: `ob_small_${index}`,
+        index,
+        payload: 'y'.repeat(256),
+      });
+    }
+  });
+
+  it('durable writer worker/async 写入失败：bubble error 且清理 temp、不破坏目标', async () => {
+    for (const pendingWrites of [10, 600]) {
+      const { home } = await makeHome(`mebular-p1-writer-fail-${pendingWrites}-`);
+      const target = join(home, 'ob_is_dir.json');
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      await writeFile(join(target, 'keep'), '1', { mode: 0o600 });
+      const writer = createDurableJsonWriter(pendingWrites);
+      expect(writer.usesWorkerPool).toBe(pendingWrites > 512);
+      try {
+        await expect(writer.write(target, { id: 'ob_is_dir' })).rejects.toBeInstanceOf(Error);
+      } finally {
+        await writer.close();
+      }
+      expect((await readdir(home)).filter((name) => name !== 'outbox')).toEqual(['ob_is_dir.json']);
+      expect(await readFile(join(target, 'keep'), 'utf-8')).toBe('1');
+    }
   });
 
   it('normalize 故障注入：部分文件已提交仍保持旧/新完整 JSON，重跑幂等收尾', async () => {
@@ -444,7 +1056,9 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     const partial = await allOutboxJsonFiles(root);
     expect(partial).toHaveLength(size);
     expect(partial.find((entry) => entry.item.id === 'ob_leg_0_4')?.item.splitDepth).toBeUndefined();
+    expect(partial.some((entry) => entry.item.splitDepth !== undefined)).toBe(true);
     for (const entry of partial) expect(entry.item.id).toEqual(expect.any(String));
+    await expectNoTempResidue(root);
 
     const restarted = new BoundedOutbox({
       root,
@@ -462,14 +1076,15 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect(entry.item.splitDepth).toEqual(expect.any(Number));
       expect(entry.name).not.toContain('.tmp-');
     }
+    await expectNoTempResidue(root);
     expect(await restarted.normalizeLineages({ now: now + 3000 }))
       .toEqual({ normalized: 0, blocked: 0, errors: [] });
   });
 
-  it('normalize 真实 SIGKILL 中途：旧/新文件均完整，重启 recover 幂等归一化且不丢项', async () => {
+  it('normalize 真实 SIGKILL @after-renamed（>512 worker 路径）：已提交/未提交混合完整，重启清理临时文件并幂等收口', async () => {
     const { home, root, deadRoot } = await makeHome('mebular-p1-norm-sigkill-');
     const now = 4_000_000;
-    const size = 25;
+    const size = 520; // > WORKER_WRITE_THRESHOLD (512) exercises worker/hybrid writer path
     await seedLegacy(root, size, now);
     const pauseFile = join(home, 'normalize-paused.json');
     const child = spawn(process.execPath, [ENTRY], {
@@ -480,26 +1095,28 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
         MEBULAR_TEST_OUTBOX_HOME: home,
         MEBULAR_TEST_OUTBOX_OP: 'normalize',
         MEBULAR_TEST_OUTBOX_ARGS: JSON.stringify({ now: now + 1000 }),
-        MEBULAR_TEST_OUTBOX_PAUSE_PHASE: 'before-write',
+        MEBULAR_TEST_OUTBOX_PAUSE_PHASE: 'after-renamed',
         MEBULAR_TEST_OUTBOX_PAUSE_FILE: pauseFile,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     children.push(child);
     await waitForPath(pauseFile);
-    expect(await readJson(pauseFile)).toMatchObject({ op: 'normalize', phase: 'before-write', pid: child.pid });
+    expect(await readJson(pauseFile)).toMatchObject({ op: 'normalize', phase: 'after-renamed', pid: child.pid });
     await sigkillAndWait(child);
 
     const afterKill = await allOutboxJsonFiles(root);
     expect(afterKill).toHaveLength(size);
     for (const entry of afterKill) expect(entry.item.id).toEqual(expect.any(String));
+    // Paused lineage writes sequentially: one item committed then paused; at least one new and old remain.
+    expect(afterKill.some((entry) => entry.item.splitDepth !== undefined)).toBe(true);
     expect(afterKill.some((entry) => entry.item.splitDepth === undefined)).toBe(true);
 
     const restarted = new BoundedOutbox({
       root,
       deadRoot,
       maxItems: size + 64,
-      maxBytes: 64 * 1024 * 1024,
+      maxBytes: 512 * 1024 * 1024,
       now: () => now,
     });
     await restarted.init();
@@ -508,10 +1125,11 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     expect(afterRecover).toHaveLength(size);
     for (const entry of afterRecover) {
       expect(entry.item.splitDepth).toEqual(expect.any(Number));
-      expect(entry.name).not.toContain('.tmp-');
     }
+    await expectNoTempResidue(root);
     expect(await restarted.normalizeLineages({ now: now + 3000 }))
       .toEqual({ normalized: 0, blocked: 0, errors: [] });
     await expect(stat(join(root, 'rotation.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
-  }, 60_000);
+  }, 180_000);
+
 });

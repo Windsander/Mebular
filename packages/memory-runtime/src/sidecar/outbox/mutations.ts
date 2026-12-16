@@ -1,6 +1,6 @@
 // Outbox enqueue/normalize/recovery/single-leaf mutation 入口。
 import { randomUUID } from 'node:crypto';
-import { readdir } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { type OutboxHost } from './host.js';
@@ -8,9 +8,10 @@ import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } f
 import { isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
 import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLineageMembers } from './lineage.js';
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
-import { ensureOutboxIndex, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, refreshOutboxIndexDirectorySignature, rememberActiveItem } from './state-index.js';
+import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, rememberActiveItem } from './state-index.js';
 import { createDurableJsonWriter, fsyncDirectoriesOnce, WORKER_WRITE_THRESHOLD } from './durable-write.js';
 import { mapWithConcurrency } from './async-utils.js';
+import { pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
 export function setRecoveryBlocked(host: OutboxHost, blocked: boolean): void {
@@ -168,11 +169,29 @@ async function runNormalizeJobs(
   return results;
 }
 
+const ORPHAN_TEMP_RE = /\.json\.tmp-(\d+)-[0-9a-f-]+$/i;
+
+/** Remove orphaned durable-write temp files left by dead processes (mutation lock held). */
+async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
+  for (const root of [host.root, host.deadRoot, host.replacedRoot, host.replacementPendingRoot]) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const match = ORPHAN_TEMP_RE.exec(entry.name);
+      if (!match) continue;
+      const pid = Number(match[1]);
+      if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
+      await rm(join(root, entry.name), { force: true }).catch(() => undefined);
+    }
+  }
+}
+
 export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): Promise<{
     normalized: number;
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
   }> {
+    await cleanupOrphanTempFiles(host);
     const active = await host.readRawItems(host.root);
     const dead = await host.readRawItems(host.deadRoot);
     const replaced = await host.readRawItems(host.replacedRoot);
@@ -361,16 +380,17 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
               return { path, next };
             });
             const writes = prepared.filter((entry): entry is { path: string; next: OutboxItem } => entry !== null);
-            const settled = await Promise.allSettled(writes.map(async ({ path, next }) => {
+            // Components run concurrently (bounded by NORMALIZE_JOB_CONCURRENCY) while writes
+            // within one lineage stay sequential; this preserves per-lineage order and makes
+            // fault/crash boundaries deterministic without starving the durable writer pool.
+            for (const { path, next } of writes) {
               await host.normalizeFault?.('before-write', path);
               await writer.write(path, next);
               jobNormalized += 1;
               writtenDirs.add(dirname(path));
               await host.normalizeFault?.('after-renamed', path);
-            }));
-            const failure = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
-            if (failure) throw failure.reason;
-          }, { durableLocks: false });
+            }
+          }, { durableLocks: false, waitMs: 5_000 });
         } catch (error) {
           if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
             return {
@@ -454,13 +474,16 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
       }
       const now = host.now();
       const mutationOwner = `enqueue_mut_${randomUUID()}`;
-      // Validate/rebuild the metadata snapshot before taking mutation lock so the
-      // lock file's own create/remove churn in root never triggers a full rescan.
-      let index = await ensureOutboxIndex(host);
-      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now);
+      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now, undefined, {
+        beforePublish: () => observeOutboxIndexPreLock(host),
+        afterPublish: () => observeOutboxIndexPostLock(host),
+      });
       let indexInvalidated = false;
+      let wroteActive = false;
       try {
-        // Single incremental metadata snapshot replaces repeated full-directory scans below.
+        // Validate/rebuild metadata only after acquiring the mutation lock; never trust
+        // a pre-lock snapshot (lock publication callbacks bound the read window).
+        let index = await ensureOutboxIndexLocked(host);
         const preActive = await readJsonFile<OutboxItem>(host.pathFor(id));
         const preDead = await readJsonFile<OutboxItem>(host.deadPathFor(id));
         const preReplaced = await readJsonFile<OutboxItem>(host.replacedPathFor(id));
@@ -491,7 +514,7 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
               await host.recoverReenqueueIntent(intentPath, existingIntent);
               invalidateOutboxIndex(host);
               indexInvalidated = true;
-              index = await ensureOutboxIndex(host);
+              index = await ensureOutboxIndexLocked(host);
               indexInvalidated = false;
             } else {
               throw new LocalLayerError('outbox_conflict', 'outbox id 存在 pending revival intent，拒绝同 ID 入队');
@@ -565,7 +588,7 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
             assertDeadReenqueueAllowed(freshDead);
             clearSimpleDead = true;
             originalDeadForReenqueue = freshDead;
-            index = await ensureOutboxIndex(host);
+            index = await ensureOutboxIndexLocked(host);
             indexInvalidated = false;
           }
 
@@ -629,12 +652,21 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
             );
           }
           rememberActiveItem(host, `${id}.json`, item);
+          wroteActive = true;
           return { item, duplicate: false };
         }, { durableLock: false });
       } finally {
-        await host.releaseRotationLock(host.rotationLockPath(), mutationOwner);
-        if (!indexInvalidated) {
-          await refreshOutboxIndexDirectorySignature(host, 'active').catch(() => undefined);
+        const finalizeOwnWrite = !indexInvalidated && wroteActive;
+        try {
+          await host.releaseRotationLock(
+            host.rotationLockPath(),
+            mutationOwner,
+            finalizeOwnWrite
+              ? { afterUnlink: () => finalizeOutboxIndexAfterOwnWrite(host) }
+              : undefined,
+          );
+        } finally {
+          if (!indexInvalidated && !wroteActive) invalidateOutboxIndex(host);
         }
       }
     });

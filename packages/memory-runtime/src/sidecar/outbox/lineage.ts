@@ -220,12 +220,19 @@ export function projectOutboxLineages(
     const r = find(right);
     if (l !== r) rootParent.set(r, l);
   };
+  const childrenByReplacedBy = new Map<string, string[]>();
+  for (const item of effectiveItems) {
+    if (typeof item.replacedBy !== 'string') continue;
+    const children = childrenByReplacedBy.get(item.replacedBy) ?? [];
+    children.push(item.id);
+    childrenByReplacedBy.set(item.replacedBy, children);
+  }
   for (const item of effectiveItems) {
     const links = [
       typeof item.parentId === 'string' ? item.parentId : null,
       typeof item.meta?.replacementOf === 'string' ? item.meta.replacementOf : null,
       typeof item.replacedBy === 'string' ? item.replacedBy : null,
-      ...effectiveItems.filter((candidate) => candidate.replacedBy === item.id).map((candidate) => candidate.id),
+      ...(childrenByReplacedBy.get(item.id) ?? []),
     ];
     for (const link of links) {
       if (link && byId.has(link)) union(item.id, link);

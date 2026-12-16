@@ -244,8 +244,12 @@ export interface OutboxHost {
   /** 原子 reclaim guard（LCK-6b）：统一 safe-lock 完整 record + symlink/link 原子发布。 */
   acquireReclaimGuard(owner: string, now: number): Promise<OutboxRotationReclaimGuard>;
   releaseReclaimGuard(owner: string): Promise<void>;
-  acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string, options?: { durable?: boolean }): Promise<OutboxRotationLockRecord>;
-  releaseRotationLock(path: string, owner: string): Promise<void>;
+  acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string, options?: {
+    durable?: boolean;
+    beforePublish?: () => void | Promise<void>;
+    afterPublish?: () => void | Promise<void>;
+  }): Promise<OutboxRotationLockRecord>;
+  releaseRotationLock(path: string, owner: string, options?: { afterUnlink?: () => void | Promise<void> }): Promise<void>;
   refreshRotationLock(path: string, owner: string, now: number): Promise<boolean>;
   /** 收集 lineage 相关项：同 root + parentId/replacedBy/meta.replacementOf 链，覆盖 active/dead/replaced。 */
   readLineageMembers(item: OutboxItem): Promise<OutboxItem[]>;
@@ -261,7 +265,7 @@ export interface OutboxHost {
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
    * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
    */
-  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>, options?: { durableLocks?: boolean }): Promise<T>;
+  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>, options?: { durableLocks?: boolean; waitMs?: number }): Promise<T>;
   sameNormalizationMemberDefinition(current: OutboxItem, expected: OutboxItem): boolean;
   readRotationArm(now?: number): Promise<OutboxRotationArm | null>;
   rotationArmActive(now?: number): Promise<boolean>;

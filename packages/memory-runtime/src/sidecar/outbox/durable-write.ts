@@ -32,13 +32,13 @@ const WORKER_SCRIPT = `
     const tmp = task.target + '.tmp-' + process.pid + '-' + randomUUID();
     let fd = null;
     try {
-      fd = fs.openSync(tmp, 'wx', 600);
+      fd = fs.openSync(tmp, 'wx', 0o600);
       const buffer = Buffer.from(task.text, 'utf8');
       let offset = 0;
       while (offset < buffer.length) {
         offset += fs.writeSync(fd, buffer, offset, buffer.length - offset);
       }
-      fs.fchmodSync(fd, 384);
+      fs.fchmodSync(fd, 0o600);
       fs.fsyncSync(fd);
       fs.closeSync(fd);
       fd = null;
@@ -75,6 +75,7 @@ interface WorkerTask {
 
 const WORKER_POOL_SIZE = 6;
 const ASYNC_WRITE_SLOTS = 4;
+const SMALL_BATCH_ASYNC_SLOTS = 8;
 const WORKER_WRITE_THRESHOLD = 512;
 
 interface PendingWorkerTask {
@@ -243,19 +244,47 @@ async function writeSingleTextAtomic(path: string, text: string): Promise<void> 
   }
 }
 
-async function writeSingleJsonAtomic(path: string, value: unknown): Promise<void> {
-  await writeSingleTextAtomic(path, JSON.stringify(value));
+interface PendingAsyncWrite {
+  path: string;
+  text: string;
+  resolve: () => void;
+  reject: (error: Error) => void;
 }
 
 class AsyncDurableWriter implements DurableJsonWriter {
   readonly usesWorkerPool = false;
+  private active = 0;
+  private closed = false;
+  private readonly queue: PendingAsyncWrite[] = [];
 
-  async write(path: string, value: unknown): Promise<void> {
-    await writeSingleJsonAtomic(path, value);
+  write(path: string, value: unknown): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('outbox durable writer is closed'));
+    const text = JSON.stringify(value);
+    return new Promise<void>((resolve, reject) => {
+      this.queue.push({ path, text, resolve, reject });
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    while (this.active < SMALL_BATCH_ASYNC_SLOTS && this.queue.length > 0) {
+      const task = this.queue.shift()!;
+      this.active += 1;
+      writeSingleTextAtomic(task.path, task.text).then(
+        () => task.resolve(),
+        (error: unknown) => task.reject(error instanceof Error ? error : new Error(String(error))),
+      ).finally(() => {
+        this.active -= 1;
+        if (!this.closed) this.pump();
+      });
+    }
   }
 
   async close(): Promise<void> {
-    // no resources
+    if (this.closed) return;
+    this.closed = true;
+    const error = new Error('outbox durable writer closed with pending writes');
+    while (this.queue.length > 0) this.queue.shift()!.reject(error);
   }
 }
 
@@ -268,19 +297,30 @@ export function createDurableJsonWriter(pendingWrites: number): DurableJsonWrite
 }
 
 /** fsync each affected directory once (batch dir fsync); safe no-op if dir is absent/unsupported. */
+const DIRECTORY_FSYNC_UNSUPPORTED_CODES = new Set([
+  'EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EBADF', 'EPERM', 'EACCES', 'ENOENT',
+]);
+
 export async function fsyncDirectoriesOnce(directories: Iterable<string>): Promise<void> {
   const unique = [...new Set(directories)];
   await Promise.all(unique.map(async (dir) => {
+    let handle;
     try {
-      const handle = await open(dir, 'r');
+      handle = await open(dir, 'r');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code ?? '';
+      if (DIRECTORY_FSYNC_UNSUPPORTED_CODES.has(code)) return;
+      throw error;
+    }
+    try {
       try {
         await handle.sync();
-      } finally {
-        await handle.close();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code ?? '';
+        if (!DIRECTORY_FSYNC_UNSUPPORTED_CODES.has(code)) throw error;
       }
-    } catch {
-      // Some platforms/filesystems do not allow opening/syncing directories.
+    } finally {
+      await handle.close();
     }
   }));
 }
-

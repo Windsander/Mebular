@@ -26,8 +26,10 @@ const moduleUrl = process.env.MEBULAR_TEST_OUTBOX_MODULE_URL
   ?? new URL('../../../dist/sidecar/local-layer.js', import.meta.url).href;
 const { BoundedOutbox } = await import(moduleUrl);
 
+let tmpCounter = 0;
 const writeJsonAtomic = async (path, value) => {
-  const tmp = `${path}.${process.pid}.tmp`;
+  tmpCounter += 1;
+  const tmp = `${path}.${process.pid}.${tmpCounter}.tmp`;
   await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
   await rename(tmp, path);
 };

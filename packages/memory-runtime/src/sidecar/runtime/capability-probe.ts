@@ -20,6 +20,46 @@ export interface CapabilityProbe {
   identity: CapabilityIdentity | null;
   detailQuota: { usedBytes: number | null; domainBytes: number | null; cloudBytes: number | null } | null;
   warnings: string[];
+  /** 准入就绪：/version 兼容且 /status.idempotency.ready === true（status 不可用=false）。 */
+  ready: boolean;
+}
+
+const READINESS_WARNING = 'capability_not_ready';
+const AUTHORITY_WARNING = 'idempotency_authority_unavailable';
+
+function mergeWarnings(...groups: Array<readonly string[] | undefined>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const warning of group ?? []) {
+      if (typeof warning !== 'string' || warning.length === 0 || seen.has(warning)) continue;
+      seen.add(warning);
+      out.push(warning);
+    }
+  }
+  return out;
+}
+
+function notReadyProbe(
+  versionInfo: CapabilityVersionInfo,
+  versionWarnings: readonly string[],
+  identity: CapabilityIdentity | null,
+  detailQuota: CapabilityProbe['detailQuota'],
+  reason: typeof READINESS_WARNING | typeof AUTHORITY_WARNING,
+): CapabilityProbe {
+  return {
+    capability: {
+      reachable: false,
+      version: versionInfo.capabilityApiVersion,
+      lastOkAt: null,
+      error: reason,
+    },
+    versionInfo,
+    identity,
+    detailQuota,
+    warnings: mergeWarnings(versionWarnings, [reason]),
+    ready: false,
+  };
 }
 
 export async function probeCapability(
@@ -37,21 +77,65 @@ export async function probeCapability(
     }
     let identity: CapabilityIdentity | null = null;
     let detailQuota: CapabilityProbe['detailQuota'] = null;
+    let status: Awaited<ReturnType<CapabilityClient['getStatus']>> | null = null;
     try {
-      const status = await client.getStatus({
+      status = await client.getStatus({
         actor: JSON.stringify({ type: 'user' }),
         includeCounts: 'true',
       });
-      identity = status.data?.identity ?? null;
-      const quota = isObject(status.data?.detailQuota) ? status.data.detailQuota : {};
-      const counts = isObject(status.data?.counts) ? status.data.counts : {};
-      detailQuota = {
-        usedBytes: typeof counts.detailBytes === 'number' ? counts.detailBytes : null,
-        domainBytes: typeof quota.domainBytes === 'number' ? quota.domainBytes : null,
-        cloudBytes: typeof quota.cloudBytes === 'number' ? quota.cloudBytes : null,
-      };
-    } catch {
-      identity = null;
+    } catch (error) {
+      if (error instanceof CapabilityClientError) {
+        if (error.code === 'capability_disabled' || error.code === 'capability_version_unsupported') {
+          throw new SidecarStartupError(
+            error.code === 'capability_disabled' ? 'capability_disabled' : 'version_incompatible',
+            2,
+            error.code === 'capability_disabled'
+              ? 'MCP capability API 未启用（轻量模式不应启动 sidecar）'
+              : 'capability API 版本不受支持',
+          );
+        }
+        if (error.status === 401) {
+          throw new SidecarStartupError('capability_token_invalid', 5, 'capability token 已失效');
+        }
+        if (error.status === 404) {
+          throw new SidecarStartupError(
+            'capability_disabled',
+            2,
+            'MCP capability API 不可用（0.2 或轻量模式）',
+          );
+        }
+      }
+      // /status 不可用（网络/超时/503/畸形响应等）不能满足准入：交由 startSidecar
+      // 保持 mcp+dormant+degraded 并经 heartbeat 重试，绝不把未就绪当普通 reachable。
+      return notReadyProbe(
+        version.data,
+        version.warnings,
+        null,
+        null,
+        AUTHORITY_WARNING,
+      );
+    }
+    if (!status) {
+      return notReadyProbe(version.data, version.warnings, null, null, AUTHORITY_WARNING);
+    }
+    const statusData = isObject(status.data) ? status.data : {};
+    identity = isObject(statusData.identity) ? statusData.identity as CapabilityIdentity : null;
+    const quota = isObject(statusData.detailQuota) ? statusData.detailQuota : {};
+    const counts = isObject(statusData.counts) ? statusData.counts : {};
+    detailQuota = {
+      usedBytes: typeof counts.detailBytes === 'number' ? counts.detailBytes : null,
+      domainBytes: typeof quota.domainBytes === 'number' ? quota.domainBytes : null,
+      cloudBytes: typeof quota.cloudBytes === 'number' ? quota.cloudBytes : null,
+    };
+    const idempotency = isObject(statusData.idempotency) ? statusData.idempotency : null;
+    if (idempotency?.ready !== true) {
+      return notReadyProbe(
+        version.data,
+        version.warnings,
+        identity,
+        detailQuota,
+        READINESS_WARNING,
+      );
     }
     return {
       capability: {
@@ -63,7 +147,8 @@ export async function probeCapability(
       versionInfo: version.data,
       identity,
       detailQuota,
-      warnings: version.warnings,
+      warnings: mergeWarnings(version.warnings),
+      ready: true,
     };
   } catch (error) {
     if (error instanceof SidecarStartupError) throw error;
@@ -87,7 +172,7 @@ export async function probeCapability(
           'MCP capability API 不可用（0.2 或轻量模式）',
         );
       }
-      // 网络/暂时不可用：失败开放，sidecar 以 degraded 状态启动，后续 W4 再接重试。
+      // 网络/暂时不可用：不作为准入就绪；startSidecar 保持 mcp+dormant+degraded 并重试。
       return {
         capability: {
           reachable: false,
@@ -98,7 +183,8 @@ export async function probeCapability(
         versionInfo: null,
         identity: null,
         detailQuota: null,
-        warnings: [error.code],
+        warnings: mergeWarnings([error.code], [READINESS_WARNING]),
+        ready: false,
       };
     }
     throw startupFromUnknown(error);
@@ -121,7 +207,7 @@ export type CapabilityRefreshResult =
   | { probed: true; reachable: boolean; probe: CapabilityProbe }
   | { probed: false; reachable: false; errorCode: string | null };
 
-/** 重新探测 capability 并更新状态；失败保持 fail-open degraded 语义。 */
+/** 重新探测 capability 并更新状态；未就绪/失败返回不可准入（mcp+dormant+degraded 由调用方处理）。 */
 export async function refreshCapability(
   client: CapabilityClient | null,
   now: () => number,
@@ -134,7 +220,7 @@ export async function refreshCapability(
     Object.assign(capability, probe.capability, {
       lastOkAt: probe.capability.reachable ? probe.capability.lastOkAt : lastOkAt,
     });
-    return { probed: true, reachable: probe.capability.reachable, probe };
+    return { probed: true, reachable: probe.ready && probe.capability.reachable, probe };
   } catch (error) {
     const code = error instanceof SidecarStartupError ? error.code : 'capability_unavailable';
     Object.assign(capability, {

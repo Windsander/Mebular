@@ -15,8 +15,17 @@ import {
   reintentTerminalSummaryPath,
   recoverReintentsUnderMutationLock,
   type ReintentIntent,
+  type ReintentSettlementHold,
+  type ReintentSettlementHoldFinal,
+  type ReintentSettlementHoldInstalling,
   type ReintentTerminalSummary,
 } from '../../src/sidecar/outbox/reintent.js';
+
+type AssertTrue<T extends true> = T;
+export type InstallingExtendsHold = AssertTrue<ReintentSettlementHoldInstalling extends ReintentSettlementHold ? true : false>;
+export type FinalExtendsHold = AssertTrue<ReintentSettlementHoldFinal extends ReintentSettlementHold ? true : false>;
+export type InstallingNotFinal = AssertTrue<ReintentSettlementHoldInstalling extends ReintentSettlementHoldFinal ? false : true>;
+export type FinalNotInstalling = AssertTrue<ReintentSettlementHoldFinal extends ReintentSettlementHoldInstalling ? false : true>;
 
 describe('outbox/reintent 最小模块骨架', () => {
   it('固定 intent/terminal/done 路径契约（不创建目录/不写盘）', async () => {
@@ -105,5 +114,49 @@ describe('outbox/reintent 最小模块骨架', () => {
     };
     expect(summary.status).toBe('conflict_terminal');
     expect(intent.status).toBe('prepared');
+
+    const installing: ReintentSettlementHoldInstalling = {
+      phase: 'installing',
+      installNonce: 'nonce-1',
+      oldRequestId: 'req_old',
+      reintentKey: intent.reintentKey,
+      oldLineageRootId: 'ob_old',
+      oldRoot: 'ob_old',
+      attempt: 0,
+      updatedAt: 1,
+    };
+    const finalHold: ReintentSettlementHoldFinal = {
+      holdToken: 'hold-1',
+      scopeHash: 'f'.repeat(64),
+      oldRequestId: 'req_old',
+      evidenceHash: 'e'.repeat(64),
+      outcome: 'not_committed',
+      phase: 'reintent-prepare',
+      reintentKey: intent.reintentKey,
+      oldLineageRootId: 'ob_old',
+      oldRoot: 'ob_old',
+      attempt: 1,
+      boundWorker: {
+        ownerToken: 'owner-1',
+        epoch: 1,
+        sessionId: 'ses_test',
+        pid: process.pid,
+        startTime: 1,
+        workerTokenHash: 'd'.repeat(64),
+      },
+      updatedAt: 2,
+    };
+    const holds: ReintentSettlementHold[] = [installing, finalHold];
+    const installingNarrowed = holds[0]!;
+    if (installingNarrowed.phase === 'installing') {
+      expect(installingNarrowed.installNonce).toBe('nonce-1');
+      expect('holdToken' in installingNarrowed).toBe(false);
+    }
+    const finalNarrowed = holds[1]!;
+    if (finalNarrowed.phase !== 'installing') {
+      expect(finalNarrowed.holdToken).toBe('hold-1');
+      expect(finalNarrowed.boundWorker.workerTokenHash).toBe('d'.repeat(64));
+      expect('installNonce' in finalNarrowed).toBe(false);
+    }
   });
 });

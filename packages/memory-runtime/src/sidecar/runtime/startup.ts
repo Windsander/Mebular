@@ -19,6 +19,22 @@ import { cleanupStaleReadyDiscoveryTemps, createDiscoveryController } from './di
 import { startupFromUnknown } from './errors.js';
 import { type SidecarHandle, SidecarStartupError, type StartSidecarOptions, isProcessAlive } from './types.js';
 
+const READINESS_DORMANT_REASONS = new Set(['capability_not_ready', 'idempotency_authority_unavailable']);
+
+/** 将 capability 准入未就绪映射为稳定 warning/dormant reason；disabled/token 沿用既有语义。 */
+function readinessBlockReason(
+  capability: SidecarStatusCapability,
+): 'capability_not_ready' | 'idempotency_authority_unavailable' | null {
+  if (capability.error === 'idempotency_authority_unavailable') return 'idempotency_authority_unavailable';
+  if (capability.error === 'capability_not_ready') return 'capability_not_ready';
+  if (capability.error && capability.error !== 'capability_disabled'
+    && capability.error !== 'mode_mismatch'
+    && capability.error !== 'capability_token_invalid') {
+    return 'capability_not_ready';
+  }
+  return null;
+}
+
 export async function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -120,13 +136,11 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
   let capabilityIdentity: CapabilityIdentity | null = null;
   let capabilityDetailQuota: CapabilityProbe['detailQuota'] = null;
   let warnings: string[] = [];
-  let lifecycleMode: SidecarMode = 'immersive';
+  // 正常启动与 recovery/resume 统一：staged ready→activate→commit 前保持 mcp+dormant。
+  let lifecycleMode: SidecarMode = 'mcp';
   let recoveryBlockedStartup = local.recoveryBlocked;
-  if (recoveryBlockedStartup) {
-    lifecycleMode = 'mcp';
-    lifecycle.beginDrain('outbox_recovery_blocked');
-    lifecycle.finishDrain();
-  }
+  lifecycle.beginDrain(local.recoveryBlocked ? 'outbox_recovery_blocked' : 'startup');
+  lifecycle.finishDrain();
   let dormantReason: string | null = null;
   let dormantIncomplete = false;
   let requestDormant: ((reason: string) => Promise<boolean>) | null = null;
@@ -204,6 +218,16 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     capabilityIdentity = probe.identity;
     capabilityDetailQuota = probe.detailQuota;
     warnings = [...probe.warnings];
+    if (!probe.ready) {
+      // /status.idempotency.ready !== true 或 /status 不可用：以 mcp+dormant+degraded 启动，
+      // 不 stage ready / 不 activate / 不注册 reader / 不 replay；heartbeat 重试再看可否进入 staged ready。
+      recoveryBlockedStartup = true;
+      const reason = readinessBlockReason(capability) ?? 'capability_not_ready';
+      dormantReason = reason;
+      lifecycleMode = 'mcp';
+      lifecycle.beginDrain(reason);
+      lifecycle.finishDrain();
+    }
     await diagnostics.append(capability.reachable ? 'info' : 'warn', 'capability_probe', {
       reachable: capability.reachable,
       version: capability.version,
@@ -319,7 +343,7 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       diagnosticShadow,
       lifecycle,
       diagnostics,
-      ...(recoveryBlockedStartup ? { autoStartReplayer: false } : {}),
+      autoStartReplayer: false,
       ...(options.restartReason ? { restartReason: options.restartReason } : {}),
       now,
     });
@@ -445,7 +469,6 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     });
   };
 
-  const degraded = runtimeDegraded();
   const server = new SidecarServer({
     config,
     hostToken: hostToken.token,
@@ -467,10 +490,9 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     startedAt,
   });
 
-  if (recoveryBlockedStartup) {
-    await server.setMode('mcp', { timeoutMs: 0 });
-    server.setState('degraded');
-  }
+  // 所有路径在 staged ready commit 成功前保持 mcp+dormant+degraded。
+  await server.setMode('mcp', { timeoutMs: 0 });
+  server.setState('degraded');
   let listened;
   try {
     listened = await server.listen();
@@ -512,21 +534,22 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     capabilities: discoveryCapabilities(mode),
   });
   await cleanupStaleReadyDiscoveryTemps(paths.discoveryPath, startedAt).catch(() => undefined);
-  let discovery: SidecarDiscovery;
-  try {
-    discovery = recoveryBlockedStartup
-      ? makeDiscovery('mcp', 'degraded', true)
-      : makeDiscovery('immersive', 'ready', degraded);
-    await writeDiscovery(paths.discoveryPath, discovery);
-  } catch (error) {
-    await stopSettlementWithoutFlush().catch(() => false);
-    await server.close().catch(() => undefined);
-    await removeHostTokenIfMatches(paths.hostTokenPath, hostToken.token).catch(() => undefined);
-    throw new SidecarStartupError(
-      'storage_unavailable',
-      6,
-      `discovery 写入失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
-    );
+  // 正常启动不直接发布 immersive:ready：仅保留内存 mcp/degraded 基线，ready 在 §1.5 阶段 C
+  // stageReadyDiscovery→activate→commit 成功后原子 rename 发布；阻断/未就绪路径直接写 mcp/degraded 基线。
+  const discovery: SidecarDiscovery = makeDiscovery('mcp', 'degraded', true);
+  if (recoveryBlockedStartup) {
+    try {
+      await writeDiscovery(paths.discoveryPath, discovery);
+    } catch (error) {
+      await stopSettlementWithoutFlush().catch(() => false);
+      await server.close().catch(() => undefined);
+      await removeHostTokenIfMatches(paths.hostTokenPath, hostToken.token).catch(() => undefined);
+      throw new SidecarStartupError(
+        'storage_unavailable',
+        6,
+        `discovery 写入失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
+      );
+    }
   }
 
   let discoveryEpoch = 0;
@@ -625,7 +648,7 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
         const reachable = client ? await refreshCapability() : options.skipHandshake === true;
         if (stopping) return;
         if (!reachable) {
-          dormantReason = capability.error ?? 'capability_unavailable';
+          dormantReason = readinessBlockReason(capability) ?? capability.error ?? 'capability_unavailable';
           dormantIncomplete = true;
           server.setState('degraded');
           await touchDiscoveryGuarded({
@@ -711,7 +734,7 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
           const stillReachable = client ? await refreshCapability() : options.skipHandshake === true;
           if (stopping) return;
           if (!stillReachable) {
-            dormantReason = capability.error ?? 'capability_unavailable';
+            dormantReason = readinessBlockReason(capability) ?? capability.error ?? 'capability_unavailable';
             dormantIncomplete = true;
             server.setState('degraded');
             failureReason = dormantReason;
@@ -856,6 +879,8 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       }
       // 晚到的成功结果不能被当作 clean 收尾：已失效的 capability 成功不是新提交证据。
       if (lifecycle.ambiguous) clean = false;
+      // 准入就绪失败必须显式保持 mcp+dormant+degraded（不发布 clean stopped）。
+      if (READINESS_DORMANT_REASONS.has(reason)) clean = false;
       dormantIncomplete = !clean;
       lifecycle.finishDrain();
       try {
@@ -939,10 +964,11 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       if (lifecycleMode === 'mcp') {
         // 只有完整 drain 结束后才允许恢复；进行中的 drain 不能被旧的正向探测抢先撤销。
         // 恢复还要求新的 capability 凭据代际：同一条仍有效的 token 不能自行把实例唤醒。
+        const readinessDormant = dormantReason !== null && READINESS_DORMANT_REASONS.has(dormantReason);
         if (dormantPromise
           || lifecycle.currentPhase !== 'dormant'
           || capabilityCredentialId === null
-          || capabilityCredentialId === dormantCredentialId) {
+          || (!readinessDormant && capabilityCredentialId === dormantCredentialId)) {
           return;
         }
         const nextDegraded = settlement.degraded || modelStatus.degraded || lifecycle.lateAmbiguous;
@@ -1106,6 +1132,11 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       return;
     }
 
+    const readinessReason = readinessBlockReason(capability);
+    if (readinessReason && lifecycleMode === 'immersive') {
+      await requestDormant(readinessReason);
+      return;
+    }
     if ((capability.error === 'capability_disabled' || capability.error === 'mode_mismatch')
       && lifecycleMode === 'immersive') {
       await requestDormant(capability.error);
@@ -1120,6 +1151,74 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       capabilities: discoveryCapabilities(lifecycleMode),
     }).catch(() => false);
   };
+
+
+  /**
+   * §1.5 阶段 C 正常启动统一序列：
+   * start({deferRuntime}) -> stageReadyDiscovery(temp+hooks) -> replayer.activate() ->
+   * stagedReady.commit() 原子 rename -> lifecycleMode=immersive/lifecycle.resume/server immersive。
+   * 任意步骤失败保持 mcp+dormant+degraded、停止 replayer/清理 reader，交 heartbeat 走恢复重试。
+   */
+  const startNormalStagedReady = async (): Promise<void> => {
+    if (recoveryBlockedStartup || stopping) return;
+    const nextDegraded = settlement.degraded
+      || modelStatus.degraded
+      || lifecycle.lateAmbiguous
+      || (!options.skipHandshake && !capability.reachable);
+    let stagedReady: { commit: () => Promise<boolean>; abort: () => Promise<void> } | null = null;
+    let failureReason = 'startup_ready_failed';
+    try {
+      if (!settlement.replayer.start({ deferRuntime: true })) {
+        failureReason = 'startup_replayer_unavailable';
+        throw new Error(failureReason);
+      }
+      stagedReady = await stageReadyDiscovery(nextDegraded, { create: true });
+      if (!stagedReady) {
+        failureReason = 'discovery_mismatch';
+        throw new Error(failureReason);
+      }
+      // activate 期间 admission/status 仍 mcp+degraded、lifecycle gate dormant。
+      const activated = await settlement.replayer.activate();
+      if (!activated) {
+        failureReason = 'startup_activate_failed';
+        throw new Error(failureReason);
+      }
+      const committed = await stagedReady.commit();
+      stagedReady = null;
+      if (!committed) {
+        failureReason = 'discovery_write_failed';
+        throw new Error(failureReason);
+      }
+      lifecycleMode = 'immersive';
+      lifecycle.resume();
+      const idleMode = server.setMode('immersive');
+      server.setState(nextDegraded ? 'degraded' : 'ready');
+      await idleMode;
+      dormantReason = null;
+      dormantIncomplete = false;
+    } catch {
+      if (stagedReady) {
+        await stagedReady.abort().catch(() => undefined);
+        stagedReady = null;
+      }
+      if (stopping) return;
+      await closeStartupRecovery(failureReason);
+      // 让 heartbeat 通过既有 finishStartupRecovery 重试；优先保留/恢复 owned mcp 基线 discovery。
+      recoveryBlockedStartup = true;
+      const current = await readDiscovery(paths.discoveryPath).catch(() => null);
+      if (!current) {
+        try {
+          const baseline = makeDiscovery('mcp', 'degraded', true);
+          await writeDiscovery(paths.discoveryPath, baseline);
+          Object.assign(discovery, baseline);
+        } catch {
+          // 基线写入失败保留 mcp+dormant+degraded，由 heartbeat/下一次启动重试。
+        }
+      }
+    }
+  };
+
+  await startNormalStagedReady();
 
   const heartbeat = setInterval(() => {
     if (stopping || heartbeatRunning) return;

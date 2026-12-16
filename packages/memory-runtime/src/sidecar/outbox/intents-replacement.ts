@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, rename, rm } from 'node:fs/promises';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { isExecutableOutboxState, isRotationIntent, outboxBodyHash } from '../outbox-rotation.js';
 import { isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, stableJson } from './codec.js';
 import { OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
@@ -12,7 +12,7 @@ import { LocalLayerError, type OutboxEnqueueInput, type OutboxFailureView, type 
    * permanent-mixed 的原子替换边界：在同一 outbox 锁内先持久化（或复用）retry child，
    * 再把原项移入 dead。容量计算排除将被替换的原项；中途崩溃只会留下可幂等恢复的 child。
    */
-export async function replaceWithRetryChild(host: BoundedOutbox, id: string,
+export async function replaceWithRetryChild(host: OutboxHost, id: string,
     input: OutboxEnqueueInput,
     options: {
       owner?: string;
@@ -66,7 +66,7 @@ export async function replaceWithRetryChild(host: BoundedOutbox, id: string,
     });
   }
 
-export async function replaceWithRetryChildLocked(host: BoundedOutbox, id: string,
+export async function replaceWithRetryChildLocked(host: OutboxHost, id: string,
     input: OutboxEnqueueInput,
     {
       owner,
@@ -333,7 +333,7 @@ export async function removeExecutablePath(path: string): Promise<void> {
    * replacement 回滚：先 restore parent 成功，再清 child，最后清 pending。
    * 任意步骤失败都保留 pending/child 组合，使 recovery 仍可收口为单一 executable leaf。
    */
-export async function rollbackReplacementToParent(host: BoundedOutbox, {
+export async function rollbackReplacementToParent(host: OutboxHost, {
     parentPath,
     parent,
     pendingPath,
@@ -390,7 +390,7 @@ export async function rollbackReplacementToParent(host: BoundedOutbox, {
    * parent 可能仍在 active（intent-prepared 崩溃）或已在 pending-replacements；
    * 统一在 lineage lock 内恢复为 child active + parent dead，绝不留双 active leaf。
    */
-export async function recoverReplacementsUnlocked(host: BoundedOutbox, now: number, blocked: ReadonlySet<string> = new Set()): Promise<void> {
+export async function recoverReplacementsUnlocked(host: OutboxHost, now: number, blocked: ReadonlySet<string> = new Set()): Promise<void> {
     const active = await host.readRawItems(host.root);
     const activeIntents = active.filter((item) => (
       isReplacementIntent(item.replacementIntent) && !host.isBlockedLineageItem(item, blocked)
@@ -424,7 +424,7 @@ export async function recoverReplacementsUnlocked(host: BoundedOutbox, now: numb
     }
   }
 
-export async function finishReplacementPending(host: BoundedOutbox, id: string, now: number): Promise<void> {
+export async function finishReplacementPending(host: OutboxHost, id: string, now: number): Promise<void> {
     const pendingPath = host.replacementPendingPathFor(id);
     const pendingItem = await readJsonFile<OutboxItem>(pendingPath);
     const intent = pendingItem?.replacementIntent;

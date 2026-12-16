@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { ensurePrivateDir } from '../atomic-json.js';
 import { type SidecarPaths } from '../config.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { OUTBOX_LINEAGE_LOCKS_DIR, OUTBOX_LOCKS_DIR, OUTBOX_READERS_DIR, OUTBOX_REPLACED_DIR, OUTBOX_ROTATION_ARM_FILE, OUTBOX_ROTATION_LOCK_FILE, OUTBOX_ROTATION_RECLAIM_FILE, lineageLockName } from '../outbox-rotation.js';
 import { LocalLayerError } from './types.js';
 
@@ -40,42 +40,42 @@ export async function ensureSidecarDirectories(paths: SidecarPaths): Promise<voi
   ]);
 }
 
-export function pathFor(host: BoundedOutbox, id: string): string {
+export function pathFor(host: OutboxHost, id: string): string {
     if (!OUTBOX_ITEM_RE.test(id)) {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
     return join(host.root, `${id}.json`);
   }
 
-export function deadPathFor(host: BoundedOutbox, id: string): string {
+export function deadPathFor(host: OutboxHost, id: string): string {
     if (!OUTBOX_ITEM_RE.test(id)) {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
     return join(host.deadRoot, `${id}.json`);
   }
 
-export function replacedPathFor(host: BoundedOutbox, id: string): string {
+export function replacedPathFor(host: OutboxHost, id: string): string {
     if (!OUTBOX_ITEM_RE.test(id)) {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
     return join(host.replacedRoot, `${id}.json`);
   }
 
-export function replacementPendingPathFor(host: BoundedOutbox, id: string): string {
+export function replacementPendingPathFor(host: OutboxHost, id: string): string {
     if (!OUTBOX_ITEM_RE.test(id)) {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
     return join(host.replacementPendingRoot, `${id}.json`);
   }
 
-export function revivalIntentPathFor(host: BoundedOutbox, id: string): string {
+export function revivalIntentPathFor(host: OutboxHost, id: string): string {
     if (!OUTBOX_ITEM_RE.test(id)) {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
     return join(host.revivalIntentRoot, `${id}.json`);
   }
 
-export function reenqueueAsidePathFor(host: BoundedOutbox, id: string): string {
+export function reenqueueAsidePathFor(host: OutboxHost, id: string): string {
     if (!OUTBOX_ITEM_RE.test(id)) {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
@@ -83,33 +83,33 @@ export function reenqueueAsidePathFor(host: BoundedOutbox, id: string): string {
     return join(host.deadRoot, `${id}.reenqueue-aside`);
   }
 
-export function readerPathFor(host: BoundedOutbox, instanceId: string): string {
+export function readerPathFor(host: OutboxHost, instanceId: string): string {
     if (!OUTBOX_ITEM_RE.test(instanceId)) {
       throw new LocalLayerError('invalid_outbox_item', 'reader instanceId 格式非法');
     }
     return join(host.readersRoot, `${instanceId}.json`);
   }
 
-export function rotationArmPath(host: BoundedOutbox): string {
+export function rotationArmPath(host: OutboxHost): string {
     return join(host.root, OUTBOX_ROTATION_ARM_FILE);
   }
 
-export function rotationLockPath(host: BoundedOutbox): string {
+export function rotationLockPath(host: OutboxHost): string {
     return join(host.root, OUTBOX_ROTATION_LOCK_FILE);
   }
 
-export function lineageLockPath(host: BoundedOutbox, lineageRootId: string): string {
+export function lineageLockPath(host: OutboxHost, lineageRootId: string): string {
     return join(host.root, OUTBOX_LINEAGE_LOCKS_DIR, lineageLockName(lineageRootId));
   }
 
-export function finalizePathFor(host: BoundedOutbox, id: string): string {
+export function finalizePathFor(host: OutboxHost, id: string): string {
     if (!OUTBOX_ITEM_RE.test(id)) {
       throw new LocalLayerError('invalid_outbox_item', 'outbox id 格式非法');
     }
     return join(host.reconcileRoot, `${id}.json`);
   }
 
-export function reclaimGuardPath(host: BoundedOutbox): string {
+export function reclaimGuardPath(host: OutboxHost): string {
     return join(host.root, OUTBOX_ROTATION_RECLAIM_FILE);
   }
 

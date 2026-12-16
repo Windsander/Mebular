@@ -108,7 +108,7 @@ async function fakeCapability(version: Record<string, unknown>, identity: Record
         ok: true,
         requestId: 'req_fake',
         capabilityVersion: 1,
-        data: { initialized: true, identity },
+        data: { initialized: true, identity, idempotency: { ready: true } },
         warnings: [],
         degraded: false,
       }));
@@ -175,7 +175,7 @@ async function controlledCapability(token: string) {
       res.end(JSON.stringify({
         ok: true,
         requestId: 'req_fake',
-        data: { initialized: true, identity: { profileId: 'default' } },
+        data: { initialized: true, identity: { profileId: 'default' }, idempotency: { ready: true } },
         warnings: [],
         degraded: false,
       }));

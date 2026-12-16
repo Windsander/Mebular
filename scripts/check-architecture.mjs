@@ -319,8 +319,27 @@ const MAIN_ALLOWED_FUNCTIONS = new Set([
   'parseLogArgs',
   'main',
 ]);
-const MAIN_FORBIDDEN_IMPLEMENTATION = /(?:SettlementRuntime|SidecarServer|SidecarLocalLayer|probeCapability|refreshCapabilityProbe|createDiscoveryController|stageReadyDiscovery|touchDiscoveryGuarded|rollbackOwnDiscovery)/;
+const MAIN_FORBIDDEN_IMPLEMENTATION = /(?:SettlementRuntime|SidecarServer|SidecarLocalLayer|LifecycleGate|OutboxReplayer|probeCapability|refreshCapabilityProbe|createDiscoveryController|stageReadyDiscovery|publishDiscovery|touchDiscoveryGuarded|rollbackOwnDiscovery|withDiscoveryLock|readyTempFilename|writeDiscovery|clearDiscovery)/;
 const BOUNDED_OUTBOX_FORBIDDEN_BODY_TOKENS = ['await ', 'if (', 'for (', 'while (', 'try {', 'switch (', '.then('];
+// base ebd72b0a 的 BoundedOutbox public surface（属性/getter/公共方法；private 内部原语不得变 public）。
+const BOUNDED_OUTBOX_BASE_PUBLIC_SURFACE = new Set([
+  'acquireReplayLease', 'armRotation', 'cleanup', 'cleanupDead', 'cleanupDependencies',
+  'clearFinalizeMarker', 'completeReplay', 'deadCount', 'deadLetter', 'deadRoot', 'deadStats',
+  'enqueue', 'get', 'getDead', 'heartbeatReader', 'init', 'linkExtraction', 'list', 'listDead',
+  'listNeedsFinalize', 'listReaders', 'locksRoot', 'markCommitted', 'markNeedsFinalize',
+  'maxBytes', 'maxItems', 'normalizeLineages', 'quiesceReadersAndArmRotation', 'readerFloor',
+  'readersRoot', 'reconcileRoot', 'recordAttempt', 'recoverRotations', 'recoveryBlocked',
+  'registerReader', 'remove', 'renewReplayLease', 'replaceWithRetryChild', 'replacedRoot',
+  'replacementPendingRoot', 'resolveAmbiguousNotCommitted', 'revivalIntentRoot', 'root',
+  'rotateLineage', 'rotationArmActive', 'rotationStatus', 'setRecoveryBlocked', 'stats',
+  'unregisterReader', 'withLeasedStagingProtected',
+]);
+const BOUNDED_OUTBOX_INTERNAL_PRIMITIVES = new Set([
+  'completeReplayUnlocked', 'withLineageLock', 'withLineageLocks', 'acquireRotationLock',
+  'releaseRotationLock', 'refreshRotationLock', 'recoverRotationsUnderMutationLock',
+  'recoverReplacementsUnlocked', 'recoverRevivalIntentsUnlocked', 'enforceSingleExecutableLeaf',
+  'normalizeLineagesUnlocked', 'acquireReclaimGuard', 'releaseReclaimGuard',
+]);
 const LOCAL_LAYER_MAX_LINES = 1450;
 const MAIN_MAX_LINES = 420;
 // memory-capability.mjs 只允许薄路由/委托；C2 业务必须落在独立新模块。
@@ -328,6 +347,90 @@ const MEMORY_CAPABILITY_BASELINE_LINES = 7799;
 const MEMORY_CAPABILITY_THIN_ROUTING_BUDGET = 150;
 const MEMORY_CAPABILITY_C2_DEFINITION = /\b(?:class|function|const|let|var)\s+(?:FactIndex|ConflictProjection|MemoryReconcilePlanner|ReconcileCoordinator|Reintent\w*|Reconcile\w*|PredicateCardinality\w*|FactResolve\w*|BoundedPlannerQueue)\b/g;
 const MEMORY_CAPABILITY_C2_RAW_PATHS = /(?:capability-barriers\.sqlite|proof-consumption|outbox\/reintent|reconcile\/jobs|reconcile\/maintenance)/g;
+
+// R-D 前保留在 local-layer.ts 的组合根类方法基线：禁止向内联 C2 逻辑新增方法（移除/委托抽离不报错）。
+const JSON_CACHE_ALLOWED_METHODS = new Set([
+  'constructor', 'init', 'pathFor', 'exclusive', 'readEntriesUnlocked', 'getEntry', 'get', 'set',
+  'delete', 'clear', 'list', 'cleanup', 'stats',
+]);
+const SIDECAR_LOCAL_LAYER_ALLOWED_METHODS = new Set([
+  'constructor', 'init', 'recoveryBlocked', 'retryBlockedRecovery', 'stats',
+  'setStagingDependencyHandler', 'setMaintenanceDependencyHandler', 'setDeadLetterHandler',
+  'setStagingDeadLetterHandler', 'notifyStagingDeadLetters', 'notifyDeadLetters',
+  'putStagingChunk', 'failStagingDependents', 'expiredStagingIds', 'cleanup', 'cleanupIfDue',
+  'runMaintenance', 'startMaintenance', 'stopMaintenance', 'idleMaintenance', 'maintenanceStatus',
+  'clearStaging', 'detailCacheKey', 'getCachedDetail', 'putCachedDetail', 'invalidateCachedDetail',
+]);
+
+function isLocalLayerSpecifier(specifier) {
+  const cleaned = String(specifier).replace(/[?#].*$/, '').replace(/\.(?:[cm]?[jt]s)$/, '');
+  return cleaned.split('/').pop() === 'local-layer';
+}
+
+function namedClauseIsTypeOnly(clause) {
+  const trimmed = clause.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  const inner = trimmed.slice(1, -1).trim();
+  if (inner.length === 0) return true;
+  return inner.split(',').map((part) => part.trim()).filter((part) => part.length > 0)
+    .every((part) => /^type\s+[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?$/.test(part));
+}
+
+/**
+ * 收集对 local-layer 的引用；兼容多名称/多行/单双引号/省略扩展名/type-only 语法，
+ * 同时覆盖动态 import / require / export-from / side-effect import 绕过面。
+ */
+function findLocalLayerImports(text) {
+  const refs = [];
+  const staticRe = /(?:^|\n)\s*(import|export)\s+(type\s+)?([^;]*?)\bfrom\s+(['"])([^'"]+)\4/g;
+  for (const match of text.matchAll(staticRe)) {
+    const specifier = match[5];
+    if (!isLocalLayerSpecifier(specifier)) continue;
+    const kind = match[1];
+    const wholeTypeOnly = Boolean(match[2]);
+    const typeOnly = (kind === 'import' || kind === 'export')
+      && (wholeTypeOnly || namedClauseIsTypeOnly(match[3]));
+    refs.push({ kind, typeOnly, specifier, raw: match[0].trim() });
+  }
+  const sideEffectRe = /(?:^|\n)\s*import\s+(['"])([^'"]+)\1/g;
+  for (const match of text.matchAll(sideEffectRe)) {
+    if (!isLocalLayerSpecifier(match[2])) continue;
+    refs.push({ kind: 'side-effect-import', typeOnly: false, specifier: match[2], raw: match[0].trim() });
+  }
+  for (const match of text.matchAll(/\bimport\s*\(\s*([^)]*local-layer[^)]*)\)/g)) {
+    refs.push({ kind: 'dynamic-import', typeOnly: false, specifier: 'local-layer', raw: match[0].trim() });
+  }
+  for (const match of text.matchAll(/\brequire\s*\(\s*([^)]*local-layer[^)]*)\)/g)) {
+    refs.push({ kind: 'require', typeOnly: false, specifier: 'local-layer', raw: match[0].trim() });
+  }
+  return refs;
+}
+
+function classMethodNames(block) {
+  const names = new Set();
+  for (const line of block.split('\n')) {
+    if (!line.startsWith('  ') || line.startsWith('   ')) continue;
+    const match = /^ {2}(?:private |public |protected |static |async |readonly )*(?:get )?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\(/.exec(line);
+    if (match) names.add(match[1]);
+  }
+  return names;
+}
+
+function classMemberVisibility(block) {
+  const publicNames = new Set();
+  const privateNames = new Set();
+  for (const line of block.split('\n')) {
+    if (!line.startsWith('  ') || line.startsWith('   ') || line.startsWith('  *')
+      || line.startsWith('  /') || !line.trim()) continue;
+    const match = /^ {2}(private )?(?:readonly )?(?:async )?(?:get )?([A-Za-z_$][\w$]*)/.exec(line);
+    if (!match) continue;
+    const name = match[2];
+    if (name === 'constructor') continue;
+    if (match[1]) privateNames.add(name);
+    else publicNames.add(name);
+  }
+  return { publicNames, privateNames };
+}
 
 /**
  * R0/R-A/R-B 模块化守卫（纯文本，便于单测证明有效性）：
@@ -372,6 +475,26 @@ export function checkC2ModularityTexts({ localLayer, main, memoryCapability, out
         errors.push(`local-layer.ts BoundedOutbox 组合根不得包含业务实现片段 ${JSON.stringify(token)}（必须委托 outbox/* 模块）`);
       }
     }
+    const { publicNames, privateNames } = classMemberVisibility(boundedBlock);
+    for (const name of publicNames) {
+      if (!BOUNDED_OUTBOX_BASE_PUBLIC_SURFACE.has(name)) {
+        errors.push(`local-layer.ts BoundedOutbox 不得新增/泄露 public 成员 ${name}（内部锁/原语必须保持 private，与 base public surface 一致）`);
+      }
+    }
+    for (const name of BOUNDED_OUTBOX_BASE_PUBLIC_SURFACE) {
+      if (!publicNames.has(name)) {
+        errors.push(`local-layer.ts BoundedOutbox 公共成员 ${name} 缺失（必须保持 base public 签名兼容）`);
+      }
+    }
+    for (const name of BOUNDED_OUTBOX_INTERNAL_PRIMITIVES) {
+      if (publicNames.has(name)) {
+        errors.push(`local-layer.ts BoundedOutbox 内部原语 ${name} 不得变为 public（公共 .d.ts 面不得泄露）`);
+      }
+      if (privateNames.has(name) === false && publicNames.has(name) === false) {
+        // 允许后续 R-D 移出，但当前 R-A/R-B 应保持 private 兼容包装。
+        void name;
+      }
+    }
   }
 
   // main.ts 薄入口守卫
@@ -413,17 +536,35 @@ export function checkC2ModularityTexts({ localLayer, main, memoryCapability, out
     errors.push(`packages/mcp/src/memory-capability.mjs 不得直接实现 C2 outbox/reconcile 协议路径 ${JSON.stringify(match[0])}（必须委托独立模块）`);
   }
 
+  // JsonCache / SidecarLocalLayer（R-D 前组合根）：禁止新增方法塞入 C2 逻辑。
+  const jsonCacheStart = localLayer.indexOf('export class JsonCache');
+  const sidecarLocalStart = localLayer.indexOf('export class SidecarLocalLayer', jsonCacheStart + 1);
+  if (jsonCacheStart >= 0 && sidecarLocalStart > jsonCacheStart) {
+    const jsonMethods = classMethodNames(localLayer.slice(jsonCacheStart, sidecarLocalStart));
+    for (const method of jsonMethods) {
+      if (!JSON_CACHE_ALLOWED_METHODS.has(method)) {
+        errors.push(`local-layer.ts JsonCache 不得新增方法 ${method}（C2/local 逻辑必须进独立模块）`);
+      }
+    }
+    const localMethods = classMethodNames(localLayer.slice(sidecarLocalStart));
+    for (const method of localMethods) {
+      if (!SIDECAR_LOCAL_LAYER_ALLOWED_METHODS.has(method)) {
+        errors.push(`local-layer.ts SidecarLocalLayer 不得新增方法 ${method}（C2/local 逻辑必须进独立模块）`);
+      }
+    }
+  }
+
   // outbox 模块边界：outbox-rotation 保持数据形状；outbox 模块只能 type-only 引用 local-layer；reintent 骨架存在。
-  if (/(?:from\s*|import\s*\(\s*)['"][^'"]*local-layer/.test(outboxRotation)) {
+  if (findLocalLayerImports(outboxRotation).length > 0) {
     errors.push('outbox-rotation.ts 不得 import local-layer（保持数据形状/纯函数模块）');
   }
   if (!reintent || !reintent.includes('export async function recoverReintentsUnderMutationLock')) {
     errors.push('outbox/reintent.ts 缺少 C2.1 最小模块入口 recoverReintentsUnderMutationLock');
   }
   for (const [file, text] of Object.entries(outboxModuleTexts ?? {})) {
-    for (const line of text.split('\n')) {
-      if (line.includes("from '../local-layer.js'") && !/^import\s+(?:type\s*\{\s*BoundedOutbox\s*\}|\{\s*type\s+BoundedOutbox\s*\})\s*from\s*'\.\.\/local-layer\.js';?$/.test(line.trim())) {
-        errors.push(`${file} 只能 type-only import local-layer（禁止运行时循环依赖）`);
+    for (const ref of findLocalLayerImports(text)) {
+      if (!ref.typeOnly) {
+        errors.push(`${file} 只能 type-only import local-layer（${ref.kind} 禁止运行时循环依赖）`);
       }
     }
   }

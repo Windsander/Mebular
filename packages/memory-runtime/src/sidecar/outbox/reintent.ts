@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import type { BoundedOutbox } from '../local-layer.js';
+import type { OutboxHost } from './host.js';
 import type { OutboxItem } from './types.js';
 
 export const REINTENT_DIR = 'reintent';
@@ -82,14 +82,35 @@ export interface ReintentAbRecord {
   committed: boolean;
 }
 
-export interface ReintentSettlementHold {
+export interface ReintentBoundWorker {
+  ownerToken: string;
+  epoch: number;
+  sessionId: string;
+  pid: number;
+  startTime: number;
+  workerTokenHash: string;
+}
+
+/** 普通 S0 / step3 占位：只有 installNonce，不含 holdToken/scopeHash/evidenceHash/outcome。 */
+export interface ReintentSettlementHoldInstalling {
+  phase: 'installing';
+  installNonce: string;
+  oldRequestId: string;
+  reintentKey: string;
+  oldLineageRootId: string;
+  oldRoot: string;
+  attempt: number;
+  updatedAt: number;
+}
+
+/** 最终 settlementHold：daemon install/adopt 返回完整 proof 绑定后才持久化。 */
+export interface ReintentSettlementHoldFinal {
   holdToken: string;
   scopeHash: string;
   oldRequestId: string;
   evidenceHash: string;
   outcome: 'committed' | 'not_committed';
   phase:
-    | 'installing'
     | 'reintent-prepare'
     | 'reintent-old-retired'
     | 'reintent-ab-committed'
@@ -99,16 +120,12 @@ export interface ReintentSettlementHold {
   oldLineageRootId: string;
   oldRoot: string;
   attempt: number;
-  boundWorker?: {
-    ownerToken: string;
-    epoch: number;
-    sessionId: string;
-    pid: number;
-    startTime: number;
-    workerTokenHash: string;
-  };
+  boundWorker: ReintentBoundWorker;
   updatedAt: number;
 }
+
+/** installing 占位与 final settlementHold 判别 union（按 phase 收窄）。 */
+export type ReintentSettlementHold = ReintentSettlementHoldInstalling | ReintentSettlementHoldFinal;
 
 export interface ReintentIntent {
   version: 1;
@@ -149,6 +166,8 @@ export interface ReintentTerminalSummary {
   };
 }
 
+export type ReintentOutboxHost = Pick<OutboxHost, 'root' | 'reconcileRoot'>;
+
 export interface ReintentRecoveryReport {
   recovered: number;
   blocked: number;
@@ -179,7 +198,7 @@ export function reintentTerminalSummaryPath(outboxRoot: string, reintentKey: str
   return join(reintentTerminalDir(outboxRoot), `${reintentKey}.json`);
 }
 
-export function reintentDonePath(outbox: Pick<BoundedOutbox, 'reconcileRoot'>, reintentKey: string): string {
+export function reintentDonePath(outbox: Pick<OutboxHost, 'reconcileRoot'>, reintentKey: string): string {
   if (!REINTENT_KEY_RE.test(reintentKey)) {
     throw new Error('invalid reintentKey');
   }
@@ -191,7 +210,7 @@ export function reintentDonePath(outbox: Pick<BoundedOutbox, 'reconcileRoot'>, r
  * 调用方必须已持有 outbox mutation lock（LCK-5）。
  */
 export async function recoverReintentsUnderMutationLock(
-  _host: BoundedOutbox,
+  _host: ReintentOutboxHost,
   _now: number,
 ): Promise<ReintentRecoveryReport> {
   return { recovered: 0, blocked: 0, errors: [] };

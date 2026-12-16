@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { OUTBOX_READER_LEASE_MS, OUTBOX_ROTATION_ARM_TTL_MS, type OutboxReaderHeartbeat, type OutboxRotationArm } from '../outbox-rotation.js';
 import { isOutboxItem } from './codec.js';
 import { PROCESS_START_TIME, isBoundReadOnlyHeartbeat, lockRecordOf, processIdentityLive } from './locks.js';
@@ -24,7 +24,7 @@ export function heartbeatOf(value: unknown): OutboxReaderHeartbeat | null {
 }
 
 /** C1 reader 心跳；rotation arm 期间启动的 reader 只读，不执行 outbox。 */
-export async function registerReader(host: BoundedOutbox, instanceId: string,
+export async function registerReader(host: OutboxHost, instanceId: string,
     { now = host.now() }: { now?: number } = {},): Promise<OutboxReaderHeartbeat> {
     await host.init();
     const arm = await host.readRotationArm(now);
@@ -43,7 +43,7 @@ export async function registerReader(host: BoundedOutbox, instanceId: string,
     return heartbeat;
   }
 
-export async function heartbeatReader(host: BoundedOutbox, instanceId: string,
+export async function heartbeatReader(host: OutboxHost, instanceId: string,
     { now = host.now() }: { now?: number } = {},): Promise<OutboxReaderHeartbeat> {
     const existing = heartbeatOf(await readJsonFile<unknown>(host.readerPathFor(instanceId)));
     if (!existing || existing.pid !== process.pid || existing.processStartTime !== PROCESS_START_TIME) {
@@ -76,11 +76,11 @@ export async function heartbeatReader(host: BoundedOutbox, instanceId: string,
     return heartbeat;
   }
 
-export async function unregisterReader(host: BoundedOutbox, instanceId: string): Promise<void> {
+export async function unregisterReader(host: OutboxHost, instanceId: string): Promise<void> {
     await rm(host.readerPathFor(instanceId), { force: true }).catch(() => undefined);
   }
 
-export async function listReaders(host: BoundedOutbox, _now = host.now(),
+export async function listReaders(host: OutboxHost, _now = host.now(),
     { cleanup = true }: { cleanup?: boolean } = {},): Promise<OutboxReaderHeartbeat[]> {
     const entries = await readdir(host.readersRoot, { withFileTypes: true }).catch(() => []);
     const readers: OutboxReaderHeartbeat[] = [];
@@ -107,7 +107,7 @@ export async function listReaders(host: BoundedOutbox, _now = host.now(),
    * 操作员确认旧 reader 已停止后的 10 分钟 quiet window。
    * 没有 readersStopped 确认、仍有心跳、或 sidecar/daemon 锁存活时拒绝。
    */
-export async function armRotation(host: BoundedOutbox, {
+export async function armRotation(host: OutboxHost, {
     readersStopped,
     now = host.now(),
     ttlMs = OUTBOX_ROTATION_ARM_TTL_MS,
@@ -164,7 +164,7 @@ export async function armRotation(host: BoundedOutbox, {
    * - parentId 指定时存在 live replay lease 也 blocked 不 arm；
    * - lease 过期本身不算停止：PID+processStartTime 仍匹配时必须继续等待。
    */
-export async function quiesceReadersAndArmRotation(host: BoundedOutbox, {
+export async function quiesceReadersAndArmRotation(host: OutboxHost, {
     timeoutMs = OUTBOX_READER_LEASE_MS + 5_000,
     pollIntervalMs = 250,
     hostLockPaths = host.hostLockPaths,
@@ -524,7 +524,7 @@ export async function quiesceReadersAndArmRotation(host: BoundedOutbox, {
     }
   }
 
-export async function rotationStatus(host: BoundedOutbox, now = host.now()): Promise<OutboxRotationStatus> {
+export async function rotationStatus(host: OutboxHost, now = host.now()): Promise<OutboxRotationStatus> {
     const arm = await host.readRotationArm(now);
     const readers = await host.listReaders(now, { cleanup: false });
     const mutationLock = lockRecordOf(await readJsonFile<unknown>(host.rotationLockPath()));
@@ -543,7 +543,7 @@ export async function rotationStatus(host: BoundedOutbox, now = host.now()): Pro
    * start.lock/host lock 与可归属的非 readOnly C1 reader 没有在 arm 后新出现。
    * readOnly C1 reader 不执行 outbox，可安全放行。
    */
-export async function checkRotationBarrier(host: BoundedOutbox, _parent: OutboxItem, now: number): Promise<void> {
+export async function checkRotationBarrier(host: OutboxHost, _parent: OutboxItem, now: number): Promise<void> {
     const arm = await host.readRotationArm(now);
     if (!arm) {
       throw new LocalLayerError(

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { isRotationIntent } from '../outbox-rotation.js';
 import { isOutboxItem, revivalIntentOf } from './codec.js';
 import { LocalLayerError, type OutboxItem, type StoredRevivalIntent } from './types.js';
@@ -13,7 +13,7 @@ import { LocalLayerError, type OutboxItem, type StoredRevivalIntent } from './ty
    * 用于 enqueue simple-dead 重入队；崩溃/失败可由
    * recoverReenqueueIntent 幂等恢复 dead 或完成迁移，绝不留下 active+dead 重复。
    */
-export async function activateFromDeadWithIntent(host: BoundedOutbox, {
+export async function activateFromDeadWithIntent(host: OutboxHost, {
     id,
     revived,
     originalDead,
@@ -86,7 +86,7 @@ export async function activateFromDeadWithIntent(host: BoundedOutbox, {
     }
   }
 
-export async function recoverRevivalIntentsUnlocked(host: BoundedOutbox, now: number,): Promise<void> {
+export async function recoverRevivalIntentsUnlocked(host: OutboxHost, now: number,): Promise<void> {
     const entries = await readdir(host.revivalIntentRoot, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
@@ -112,7 +112,7 @@ export async function recoverRevivalIntentsUnlocked(host: BoundedOutbox, now: nu
    * 幂等回滚 revival intent：先恢复原 dead，再移除 active；任一步失败保留 intent 供后续恢复。
    * 只回滚与 intent 定义（id+请求/正文/lineage/meta）完全匹配的项，绝不删除后来同 ID 的不同定义。
    */
-export async function rollbackRevivalIntent(host: BoundedOutbox, path: string, intent: StoredRevivalIntent): Promise<void> {
+export async function rollbackRevivalIntent(host: OutboxHost, path: string, intent: StoredRevivalIntent): Promise<void> {
     const id = intent.id;
     const activePath = host.pathFor(id);
     const deadPath = host.deadPathFor(id);
@@ -199,7 +199,7 @@ export async function rollbackRevivalIntent(host: BoundedOutbox, path: string, i
   }
 
 /** 幂等收口 simple-dead 原子 re-enqueue intent：active 成功则只清 aside/intent；否则恢复 dead。 */
-export async function recoverReenqueueIntent(host: BoundedOutbox, path: string,
+export async function recoverReenqueueIntent(host: OutboxHost, path: string,
     intent: StoredRevivalIntent,): Promise<void> {
     const id = intent.id;
     const activePath = host.pathFor(id);

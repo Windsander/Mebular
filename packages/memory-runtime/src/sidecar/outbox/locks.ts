@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { OUTBOX_ROTATION_LOCK_LEASE_MS, OUTBOX_ROTATION_RECLAIM_LEASE_MS, type OutboxReaderHeartbeat, type OutboxRotationArm, type OutboxRotationLockRecord, type OutboxRotationReclaimGuard } from '../outbox-rotation.js';
 import { SafeLockError, type SafeLockHandle, acquireSafeLock, fsyncParentDirectory, publishLinkNoClobber, readSafeLock } from '../safe-lock.js';
 import { LINEAGE_LOCK_WAIT_MS } from './paths.js';
@@ -125,19 +125,19 @@ export function isBoundReadOnlyHeartbeat(
 // ---------------------------------------------------------------------------
   // C1 lineage / rotation / reader heartbeat
   // ---------------------------------------------------------------------------
-export function lockIsAlive(host: BoundedOutbox, record: Pick<OutboxRotationLockRecord, 'pid' | 'processStartTime'> | null,
+export function lockIsAlive(host: OutboxHost, record: Pick<OutboxRotationLockRecord, 'pid' | 'processStartTime'> | null,
     _now: number,): boolean {
     if (!record) return false;
     // 活 PID 的 lease 过期不能成为抢锁理由；只有 PID 死亡/复用（startTime 不匹配）才 stale。
     return processIdentityLive(record.pid, record.processStartTime);
   }
 
-export async function mutationLockActive(host: BoundedOutbox, now = host.now()): Promise<boolean> {
+export async function mutationLockActive(host: OutboxHost, now = host.now()): Promise<boolean> {
     const record = lockRecordOf(await readJsonFile<unknown>(host.rotationLockPath()));
     return host.lockIsAlive(record, now);
   }
 
-export async function readReclaimGuard(host: BoundedOutbox): Promise<OutboxRotationReclaimGuard | null> {
+export async function readReclaimGuard(host: OutboxHost): Promise<OutboxRotationReclaimGuard | null> {
     const observed = await readSafeLock(host.reclaimGuardPath());
     if (observed.state !== 'live' || !observed.record) return null;
     const record = observed.record;
@@ -156,7 +156,7 @@ export async function readReclaimGuard(host: BoundedOutbox): Promise<OutboxRotat
    * 无覆盖恢复：目标已存在（新 guard/lock）或 link 失败时保留 aside、绝不 clobber 新 owner。
    * 任何失败都绝不删除 aside：保留现场供重试/人工恢复，避免丢失 live guard/lock。
    */
-export async function restoreFileNoClobber(host: BoundedOutbox, aside: string, target: string): Promise<void> {
+export async function restoreFileNoClobber(host: OutboxHost, aside: string, target: string): Promise<void> {
     try {
       // hard link 在同一目录内是原子且不覆盖已存在目标的（EEXIST）；禁止 wx 半写 fallback。
       await host.restoreFault?.('link');
@@ -180,12 +180,12 @@ export async function restoreFileNoClobber(host: BoundedOutbox, aside: string, t
     }
   }
 
-export async function restoreReclaimGuard(host: BoundedOutbox, aside: string): Promise<void> {
+export async function restoreReclaimGuard(host: OutboxHost, aside: string): Promise<void> {
     await host.restoreFileNoClobber(aside, host.reclaimGuardPath());
   }
 
 /** 原子独占创建 JSON 文件：temp + hard-link no-clobber，避免读者看到半写空文件。 */
-export async function createExclusiveJsonFile(host: BoundedOutbox, path: string, value: unknown): Promise<void> {
+export async function createExclusiveJsonFile(host: OutboxHost, path: string, value: unknown): Promise<void> {
     const content = `${JSON.stringify(value)}\n`;
     const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
     try {
@@ -216,7 +216,7 @@ export async function createExclusiveJsonFile(host: BoundedOutbox, path: string,
   }
 
 /** 原子 reclaim guard（LCK-6b）：统一 safe-lock 完整 record + symlink/link 原子发布。 */
-export async function acquireReclaimGuard(host: BoundedOutbox, owner: string, now: number): Promise<OutboxRotationReclaimGuard> {
+export async function acquireReclaimGuard(host: OutboxHost, owner: string, now: number): Promise<OutboxRotationReclaimGuard> {
     const path = host.reclaimGuardPath();
     await ensurePrivateDir(dirname(path));
     let handle: SafeLockHandle;
@@ -250,7 +250,7 @@ export async function acquireReclaimGuard(host: BoundedOutbox, owner: string, no
     };
   }
 
-export async function releaseReclaimGuard(host: BoundedOutbox, owner: string): Promise<void> {
+export async function releaseReclaimGuard(host: OutboxHost, owner: string): Promise<void> {
     const handle = host.reclaimGuardHandles.get(owner);
     if (handle) {
       host.reclaimGuardHandles.delete(owner);
@@ -263,7 +263,7 @@ export async function releaseReclaimGuard(host: BoundedOutbox, owner: string): P
     await rm(host.reclaimGuardPath(), { force: true }).catch(() => undefined);
   }
 
-export async function acquireRotationLock(host: BoundedOutbox, path: string,
+export async function acquireRotationLock(host: OutboxHost, path: string,
     kind: 'mutation' | 'lineage',
     owner: string,
     now: number,
@@ -381,13 +381,13 @@ export async function acquireRotationLock(host: BoundedOutbox, path: string,
     throw new LocalLayerError('rotation_lock_held', '无法取得 outbox rotation lock');
   }
 
-export async function releaseRotationLock(host: BoundedOutbox, path: string, owner: string): Promise<void> {
+export async function releaseRotationLock(host: OutboxHost, path: string, owner: string): Promise<void> {
     const existing = lockRecordOf(await readJsonFile<unknown>(path));
     if (!existing || existing.owner !== owner) return;
     await rm(path, { force: true }).catch(() => undefined);
   }
 
-export async function refreshRotationLock(host: BoundedOutbox, path: string, owner: string, now: number): Promise<boolean> {
+export async function refreshRotationLock(host: OutboxHost, path: string, owner: string, now: number): Promise<boolean> {
     const existing = lockRecordOf(await readJsonFile<unknown>(path));
     if (!existing || existing.owner !== owner) return false;
     const refreshed: OutboxRotationLockRecord = {
@@ -399,7 +399,7 @@ export async function refreshRotationLock(host: BoundedOutbox, path: string, own
     return true;
   }
 
-export async function withLineageLock<T>(host: BoundedOutbox, lineageRootId: string,
+export async function withLineageLock<T>(host: OutboxHost, lineageRootId: string,
     owner: string,
     now: number,
     operation: () => Promise<T>,): Promise<T> {
@@ -416,7 +416,7 @@ export async function withLineageLock<T>(host: BoundedOutbox, lineageRootId: str
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
    * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
    */
-export async function withLineageLocks<T>(host: BoundedOutbox, roots: readonly string[],
+export async function withLineageLocks<T>(host: OutboxHost, roots: readonly string[],
     owner: string,
     now: number,
     operation: () => Promise<T>,): Promise<T> {
@@ -470,17 +470,17 @@ export async function withLineageLocks<T>(host: BoundedOutbox, roots: readonly s
     }
   }
 
-export async function readRotationArm(host: BoundedOutbox, now = host.now()): Promise<OutboxRotationArm | null> {
+export async function readRotationArm(host: OutboxHost, now = host.now()): Promise<OutboxRotationArm | null> {
     const arm = armRecordOf(await readJsonFile<unknown>(host.rotationArmPath()));
     if (!arm || arm.expiresAt <= now) return null;
     return arm;
   }
 
-export async function rotationArmActive(host: BoundedOutbox, now = host.now()): Promise<boolean> {
+export async function rotationArmActive(host: OutboxHost, now = host.now()): Promise<boolean> {
     return (await host.readRotationArm(now)) !== null;
   }
 
-export async function liveLockPid(host: BoundedOutbox, path: string): Promise<number | null> {
+export async function liveLockPid(host: OutboxHost, path: string): Promise<number | null> {
     const raw = await readJsonFile<Record<string, unknown>>(path);
     if (!raw) return null;
     const pid = typeof raw.pid === 'number' ? raw.pid : null;

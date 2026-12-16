@@ -574,7 +574,7 @@ describe('MemoryRuntimeSupervisor：生命周期', () => {
       res.end(JSON.stringify({
         ok: true,
         requestId: 'req_status',
-        data: { initialized: true, identity: { profileId: 'default', cloudId: null } },
+        data: { initialized: true, identity: { profileId: 'default', cloudId: null }, idempotency: { ready: true } },
         warnings: [],
         degraded: false,
       }));

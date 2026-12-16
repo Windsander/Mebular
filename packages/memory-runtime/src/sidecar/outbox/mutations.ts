@@ -3,24 +3,24 @@ import { randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } from '../outbox-rotation.js';
 import { isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
 import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLineageMembers } from './lineage.js';
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
-export function setRecoveryBlocked(host: BoundedOutbox, blocked: boolean): void {
+export function setRecoveryBlocked(host: OutboxHost, blocked: boolean): void {
     host.recoveryBlockedFlag = blocked;
   }
 
 /** drain/dormant 期间任何会改写出站队列的动作都必须停止。 */
-export function lifecycleWorkOpen(host: BoundedOutbox): boolean {
+export function lifecycleWorkOpen(host: OutboxHost): boolean {
     return !host.lifecycle || host.lifecycle.acceptsWork();
   }
 
 /** 同一 lease generation 才能写 dead/删除/修改 attempts；跨 drain/resume 的旧 attempt 只能 skipped。 */
-export function lifecycleAllows(host: BoundedOutbox, item?: OutboxItem): boolean {
+export function lifecycleAllows(host: OutboxHost, item?: OutboxItem): boolean {
     const gate = host.lifecycle;
     if (!gate) return true;
     if (!gate.acceptsWork()) return false;
@@ -29,7 +29,7 @@ export function lifecycleAllows(host: BoundedOutbox, item?: OutboxItem): boolean
     return true;
   }
 
-export async function init(host: BoundedOutbox): Promise<void> {
+export async function init(host: OutboxHost): Promise<void> {
     await ensurePrivateDir(host.root);
     await ensurePrivateDir(host.deadRoot);
     await ensurePrivateDir(host.reconcileRoot);
@@ -46,7 +46,7 @@ export async function init(host: BoundedOutbox): Promise<void> {
    * 这里按 replacementOf/replacedBy 的真实 edge 重算 generation/splitDepth。
    * 幂等；active/dead/replaced 全部覆盖；无法判定的 lineage 写 fail-closed marker。
    */
-export async function normalizeLineages(host: BoundedOutbox, { now = host.now() }: { now?: number } = {}): Promise<{
+export async function normalizeLineages(host: OutboxHost, { now = host.now() }: { now?: number } = {}): Promise<{
     normalized: number;
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
@@ -79,7 +79,7 @@ export async function normalizeLineages(host: BoundedOutbox, { now = host.now() 
     });
   }
 
-export async function normalizeLineagesUnlocked(host: BoundedOutbox, now: number): Promise<{
+export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): Promise<{
     normalized: number;
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
@@ -259,7 +259,7 @@ export async function normalizeLineagesUnlocked(host: BoundedOutbox, now: number
     return { normalized, blocked, errors };
   }
 
-export function assertNormalizationApplied(host: BoundedOutbox, report: {
+export function assertNormalizationApplied(host: OutboxHost, report: {
     errors: Array<{ lineageRootId: string; error: string }>;
   }): void {
     if (!report.errors || report.errors.length === 0) return;
@@ -276,25 +276,25 @@ export function assertNormalizationApplied(host: BoundedOutbox, report: {
     );
   }
 
-export async function exclusive<T>(host: BoundedOutbox, operation: () => Promise<T>): Promise<T> {
+export async function exclusive<T>(host: OutboxHost, operation: () => Promise<T>): Promise<T> {
     const run = host.tail.then(operation, operation);
     host.tail = run.then(() => undefined, () => undefined);
     return run;
   }
 
-export function hasExecutionFence(host: BoundedOutbox, item: OutboxItem): boolean {
+export function hasExecutionFence(host: OutboxHost, item: OutboxItem): boolean {
     return isRotationIntent(item.rotationIntent)
       || isReplacementIntent(item.replacementIntent)
       || typeof item.meta?.lineageNormalizationError === 'string';
   }
 
-export function isNonExecutableItem(host: BoundedOutbox, item: OutboxItem): boolean {
+export function isNonExecutableItem(host: OutboxHost, item: OutboxItem): boolean {
     return !isExecutableOutboxState(item.state)
       || Boolean(item.replacedBy)
       || host.hasExecutionFence(item);
   }
 
-export async function enqueue(host: BoundedOutbox, input: OutboxEnqueueInput): Promise<OutboxEnqueueResult> {
+export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Promise<OutboxEnqueueResult> {
     return host.exclusive(async () => {
       if (host.recoveryBlockedFlag) {
         throw new LocalLayerError('recovery_blocked', 'outbox recovery 尚未完成：拒绝新增/写入');
@@ -496,7 +496,7 @@ export async function enqueue(host: BoundedOutbox, input: OutboxEnqueueInput): P
     });
   }
 
-export async function recoverRotations(host: BoundedOutbox, { now = host.now() }: { now?: number } = {}): Promise<void> {
+export async function recoverRotations(host: OutboxHost, { now = host.now() }: { now?: number } = {}): Promise<void> {
     await host.exclusive(async () => {
       await host.init();
       const owner = `rot_recovery_${randomUUID()}`;
@@ -511,7 +511,7 @@ export async function recoverRotations(host: BoundedOutbox, { now = host.now() }
   }
 
 /** 调用方已持有 mutation lock。normalize 有 error 时 fail closed，绝不在 legacy generation 上继续。 */
-export async function recoverRotationsUnderMutationLock(host: BoundedOutbox, now: number): Promise<void> {
+export async function recoverRotationsUnderMutationLock(host: OutboxHost, now: number): Promise<void> {
     const report = await host.normalizeLineagesUnlocked(now);
     const lockError = report.errors.find((entry) => entry.error === 'rotation_lock_held');
     if (lockError) {
@@ -569,7 +569,7 @@ export async function recoverRotationsUnderMutationLock(host: BoundedOutbox, now
     await host.enforceSingleExecutableLeaf(now, blocked);
   }
 
-export async function blockedLineageKeys(host: BoundedOutbox): Promise<Set<string>> {
+export async function blockedLineageKeys(host: OutboxHost): Promise<Set<string>> {
     const all = [
       ...await host.readRawItems(host.root),
       ...await host.readRawItems(host.deadRoot),
@@ -585,7 +585,7 @@ export async function blockedLineageKeys(host: BoundedOutbox): Promise<Set<strin
     return blocked;
   }
 
-export function isBlockedLineageItem(host: BoundedOutbox, item: OutboxItem, blocked: ReadonlySet<string>): boolean {
+export function isBlockedLineageItem(host: OutboxHost, item: OutboxItem, blocked: ReadonlySet<string>): boolean {
     return typeof item.meta?.lineageNormalizationError === 'string'
       || blocked.has(item.id)
       || blocked.has(item.lineageRootId ?? item.id);
@@ -596,7 +596,7 @@ export function isBlockedLineageItem(host: BoundedOutbox, item: OutboxItem, bloc
    * executable active leaf。即使非 winner 仍有 live replay lease，也必须立即转为非可执行，
    * 绝不能等 lease 过期后出现双执行；in-flight replayer 的 renew 会因 active 消失返回 false。
    */
-export async function enforceSingleExecutableLeaf(host: BoundedOutbox, now: number, blocked: ReadonlySet<string> = new Set()): Promise<void> {
+export async function enforceSingleExecutableLeaf(host: OutboxHost, now: number, blocked: ReadonlySet<string> = new Set()): Promise<void> {
     const active = await host.readItems();
     if (active.length <= 1) return;
     const all = [
@@ -678,7 +678,7 @@ export async function enforceSingleExecutableLeaf(host: BoundedOutbox, now: numb
   }
 
 /** 内部/C2 清除整条 lineage 的 possibleCommit 粘滞闩（仅内部/测试调用，不出 CLI/HTTP/MCP）。 */
-export async function resolveAmbiguousNotCommitted(host: BoundedOutbox, id: string,
+export async function resolveAmbiguousNotCommitted(host: OutboxHost, id: string,
     { now = host.now() }: { now?: number } = {},): Promise<OutboxItem | null> {
     if (host.recoveryBlockedFlag) return null;
     return host.exclusive(async () => {

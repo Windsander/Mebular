@@ -69,6 +69,7 @@ import { armRotation, checkRotationBarrier, heartbeatReader, listReaders, quiesc
 import { acquireReplayLease, cleanup, cleanupDead, cleanupDeadUnlocked, cleanupDependencies, clearFinalizeMarker, completeReplay, completeReplayUnlocked, deadCount, deadLetter, deadLetterUnderLineageLock, deadLetterUnlocked, deadStats, ensureFinalizeMarkerUnlocked, get, getDead, linkExtraction, list, listDead, listNeedsFinalize, markCommitted, markNeedsFinalize, markNeedsFinalizeLocked, recordAttempt, remove, renewReplayLease, stats, withActiveLineageItem, withLeasedStagingProtected } from './outbox/replay.js';
 import { type CacheEntry, type CacheStats, LocalLayerError, type LocalMaintenanceStatus, type OutboxCleanupResult, type OutboxCommitted, type OutboxDetailFailure, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxFinalizeMarker, type OutboxItem, type OutboxReaderQuiesceOptions, type OutboxReaderQuiesceResult, type OutboxReplacementPhase, type OutboxReplacementResult, type OutboxReplayCompletion, type OutboxReplayLeaseResult, type OutboxRotationInput, type OutboxRotationPhase, type OutboxRotationResult, type OutboxRotationStatus, type OutboxStats, type SidecarLocalLayerOptions, type SidecarLocalLayerStats, type StoredRevivalIntent } from './outbox/types.js';
 import { type SafeLockHandle } from './safe-lock.js';
+import { type OutboxHost } from './outbox/host.js';
 
 export class BoundedOutbox {
   readonly root: string;
@@ -91,23 +92,23 @@ export class BoundedOutbox {
 
   readonly readerFloor: 'C1' | null;
 
-  readonly now: () => number;
+  private readonly now: () => number;
 
-  readonly lifecycle: LifecycleGate | null;
+  private readonly lifecycle: LifecycleGate | null;
 
-  readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: (ms: number) => Promise<void>;
 
-  readonly rotationFault?: (phase: OutboxRotationPhase) => void | Promise<void>;
+  private readonly rotationFault?: (phase: OutboxRotationPhase) => void | Promise<void>;
 
-  readonly replacementFault?: (phase: OutboxReplacementPhase) => void | Promise<void>;
+  private readonly replacementFault?: (phase: OutboxReplacementPhase) => void | Promise<void>;
 
-  readonly replayLeaseFault?: (phase: 'after-lineage-lock') => void | Promise<void>;
+  private readonly replayLeaseFault?: (phase: 'after-lineage-lock') => void | Promise<void>;
 
-  readonly rotationLockFault?: (phase: 'stale-observed' | 'reclaim-guard-acquired') => void | Promise<void>;
+  private readonly rotationLockFault?: (phase: 'stale-observed' | 'reclaim-guard-acquired') => void | Promise<void>;
 
-  readonly restoreFault?: (phase: 'link' | 'fallback-read' | 'fallback-write') => void | Promise<void>;
+  private readonly restoreFault?: (phase: 'link' | 'fallback-read' | 'fallback-write') => void | Promise<void>;
 
-  readonly replacementIoFault?: (
+  private readonly replacementIoFault?: (
     phase:
       | 'child-write'
       | 'restore-parent'
@@ -119,22 +120,22 @@ export class BoundedOutbox {
       | 'enqueue-clear-aside'
   ) => void | Promise<void>;
 
-  readonly revivalFault?: (
+  private readonly revivalFault?: (
     phase: 'after-intent' | 'after-rename' | 'after-active-write' | 'after-reconcile-removed' | 'before-rollback' | 'before-remove-active'
   ) => void | Promise<void>;
 
   readonly revivalIntentRoot: string;
 
-  readonly hostLockPaths: string[];
+  private readonly hostLockPaths: string[];
 
   /** LCK-6b safe-lock handles keyed by reclaim owner。 */
-  readonly reclaimGuardHandles = new Map<string, SafeLockHandle>();
+  private readonly reclaimGuardHandles = new Map<string, SafeLockHandle>();
 
-  lineagesNormalized = false;
+  private lineagesNormalized = false;
 
-  recoveryBlockedFlag = false;
+  private recoveryBlockedFlag = false;
 
-  tail: Promise<void> = Promise.resolve();
+  private tail: Promise<void> = Promise.resolve();
 
   constructor({
     root,
@@ -215,39 +216,39 @@ export class BoundedOutbox {
     return this.recoveryBlockedFlag;
   }
 
-  setRecoveryBlocked(blocked: boolean): void  { return setRecoveryBlocked(this, blocked); }
+  setRecoveryBlocked(blocked: boolean): void  { return setRecoveryBlocked(this as unknown as OutboxHost, blocked); }
 
   /** drain/dormant 期间任何会改写出站队列的动作都必须停止。 */
-  lifecycleWorkOpen(): boolean  { return lifecycleWorkOpen(this); }
+  private lifecycleWorkOpen(): boolean  { return lifecycleWorkOpen(this as unknown as OutboxHost); }
 
   /** 同一 lease generation 才能写 dead/删除/修改 attempts；跨 drain/resume 的旧 attempt 只能 skipped。 */
-  lifecycleAllows(item?: OutboxItem): boolean  { return lifecycleAllows(this, item); }
+  private lifecycleAllows(item?: OutboxItem): boolean  { return lifecycleAllows(this as unknown as OutboxHost, item); }
 
-  async init(): Promise<void>  { return init(this); }
+  async init(): Promise<void>  { return init(this as unknown as OutboxHost); }
 
-  pathFor(id: string): string  { return pathFor(this, id); }
+  private pathFor(id: string): string  { return pathFor(this as unknown as OutboxHost, id); }
 
-  deadPathFor(id: string): string  { return deadPathFor(this, id); }
+  private deadPathFor(id: string): string  { return deadPathFor(this as unknown as OutboxHost, id); }
 
-  replacedPathFor(id: string): string  { return replacedPathFor(this, id); }
+  private replacedPathFor(id: string): string  { return replacedPathFor(this as unknown as OutboxHost, id); }
 
-  replacementPendingPathFor(id: string): string  { return replacementPendingPathFor(this, id); }
+  private replacementPendingPathFor(id: string): string  { return replacementPendingPathFor(this as unknown as OutboxHost, id); }
 
-  revivalIntentPathFor(id: string): string  { return revivalIntentPathFor(this, id); }
+  private revivalIntentPathFor(id: string): string  { return revivalIntentPathFor(this as unknown as OutboxHost, id); }
 
-  reenqueueAsidePathFor(id: string): string  { return reenqueueAsidePathFor(this, id); }
+  private reenqueueAsidePathFor(id: string): string  { return reenqueueAsidePathFor(this as unknown as OutboxHost, id); }
 
-  readerPathFor(instanceId: string): string  { return readerPathFor(this, instanceId); }
+  private readerPathFor(instanceId: string): string  { return readerPathFor(this as unknown as OutboxHost, instanceId); }
 
-  rotationArmPath(): string  { return rotationArmPath(this); }
+  private rotationArmPath(): string  { return rotationArmPath(this as unknown as OutboxHost); }
 
-  rotationLockPath(): string  { return rotationLockPath(this); }
+  private rotationLockPath(): string  { return rotationLockPath(this as unknown as OutboxHost); }
 
-  lineageLockPath(lineageRootId: string): string  { return lineageLockPath(this, lineageRootId); }
+  private lineageLockPath(lineageRootId: string): string  { return lineageLockPath(this as unknown as OutboxHost, lineageRootId); }
 
-  async readRawItems(root = this.root): Promise<OutboxItem[]>  { return readRawItems(this, root); }
+  private async readRawItems(root = this.root): Promise<OutboxItem[]>  { return readRawItems(this as unknown as OutboxHost, root); }
 
-  async readReplacedItems(): Promise<OutboxItem[]>  { return readReplacedItems(this); }
+  private async readReplacedItems(): Promise<OutboxItem[]>  { return readReplacedItems(this as unknown as OutboxHost); }
 
   /**
    * C1.1 legacy 数据归一化：旧 replaceWithRetryChild 把 generation 当拆批计数，
@@ -258,45 +259,45 @@ export class BoundedOutbox {
     normalized: number;
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
-  }>  { return normalizeLineages(this, { now }); }
+  }>  { return normalizeLineages(this as unknown as OutboxHost, { now }); }
 
-  async normalizeLineagesUnlocked(now: number): Promise<{
+  private async normalizeLineagesUnlocked(now: number): Promise<{
     normalized: number;
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
-  }>  { return normalizeLineagesUnlocked(this, now); }
+  }>  { return normalizeLineagesUnlocked(this as unknown as OutboxHost, now); }
 
-  assertNormalizationApplied(report: {
+  private assertNormalizationApplied(report: {
     errors: Array<{ lineageRootId: string; error: string }>;
-  }): void  { return assertNormalizationApplied(this, report); }
+  }): void  { return assertNormalizationApplied(this as unknown as OutboxHost, report); }
 
-  async readItemAnywhere(id: string): Promise<OutboxItem | null>  { return readItemAnywhere(this, id); }
+  private async readItemAnywhere(id: string): Promise<OutboxItem | null>  { return readItemAnywhere(this as unknown as OutboxHost, id); }
 
-  deadlineOf(item: OutboxItem): number  { return deadlineOf(this, item); }
+  private deadlineOf(item: OutboxItem): number  { return deadlineOf(this as unknown as OutboxHost, item); }
 
-  async exclusive<T>(operation: () => Promise<T>): Promise<T>  { return exclusive<T>(this, operation); }
+  private async exclusive<T>(operation: () => Promise<T>): Promise<T>  { return exclusive<T>(this as unknown as OutboxHost, operation); }
 
-  hasExecutionFence(item: OutboxItem): boolean  { return hasExecutionFence(this, item); }
+  private hasExecutionFence(item: OutboxItem): boolean  { return hasExecutionFence(this as unknown as OutboxHost, item); }
 
-  isNonExecutableItem(item: OutboxItem): boolean  { return isNonExecutableItem(this, item); }
+  private isNonExecutableItem(item: OutboxItem): boolean  { return isNonExecutableItem(this as unknown as OutboxHost, item); }
 
   /**
    * 写 active outbox path 的统一临界区：先读 active 拿 lineageRootId，再取同一
    * 跨进程 lineage lock，锁内 re-read 校验仍为可执行 active 且未被 rotation moved。
    * rotation 持 lineage 时直接返回 fallback，绝不等待 mutation 或重建 replaced 父项。
    */
-  async withActiveLineageItem<T>(
+  private async withActiveLineageItem<T>(
     id: string,
     now: number,
     fallback: T,
     operation: (item: OutboxItem, path: string) => Promise<T>,
-  ): Promise<T>  { return withActiveLineageItem<T>(this, id, now, fallback, operation); }
+  ): Promise<T>  { return withActiveLineageItem<T>(this as unknown as OutboxHost, id, now, fallback, operation); }
 
-  async readItems(limit?: number): Promise<OutboxItem[]>  { return readItems(this, limit); }
+  private async readItems(limit?: number): Promise<OutboxItem[]>  { return readItems(this as unknown as OutboxHost, limit); }
 
-  async statsUnlocked(): Promise<OutboxStats>  { return statsUnlocked(this); }
+  private async statsUnlocked(): Promise<OutboxStats>  { return statsUnlocked(this as unknown as OutboxHost); }
 
-  async enqueue(input: OutboxEnqueueInput): Promise<OutboxEnqueueResult>  { return enqueue(this, input); }
+  async enqueue(input: OutboxEnqueueInput): Promise<OutboxEnqueueResult>  { return enqueue(this as unknown as OutboxHost, input); }
 
   /**
    * permanent-mixed 的原子替换边界：在同一 outbox 锁内先持久化（或复用）retry child，
@@ -311,9 +312,9 @@ export class BoundedOutbox {
       failure: OutboxFailureView;
       now?: number;
     },
-  ): Promise<OutboxReplacementResult>  { return replaceWithRetryChild(this, id, input, options); }
+  ): Promise<OutboxReplacementResult>  { return replaceWithRetryChild(this as unknown as OutboxHost, id, input, options); }
 
-  async replaceWithRetryChildLocked(
+  private async replaceWithRetryChildLocked(
     id: string,
     input: OutboxEnqueueInput,
     {
@@ -327,16 +328,16 @@ export class BoundedOutbox {
       failure: OutboxFailureView;
       now?: number;
     },
-  ): Promise<OutboxReplacementResult>  { return replaceWithRetryChildLocked(this, id, input, { owner, error, failure, now }); }
+  ): Promise<OutboxReplacementResult>  { return replaceWithRetryChildLocked(this as unknown as OutboxHost, id, input, { owner, error, failure, now }); }
 
   /** 原子移除可执行路径（rename 到非 .json aside 后再删），避免 rm 失败留下 active leaf。 */
-  async removeExecutablePath(path: string): Promise<void>  { return removeExecutablePath(path); }
+  private async removeExecutablePath(path: string): Promise<void>  { return removeExecutablePath(path); }
 
   /**
    * replacement 回滚：先 restore parent 成功，再清 child，最后清 pending。
    * 任意步骤失败都保留 pending/child 组合，使 recovery 仍可收口为单一 executable leaf。
    */
-  async rollbackReplacementToParent({
+  private async rollbackReplacementToParent({
     parentPath,
     parent,
     pendingPath,
@@ -348,14 +349,14 @@ export class BoundedOutbox {
     pendingPath: string;
     childPath: string;
     childWritten: boolean;
-  }): Promise<void>  { return rollbackReplacementToParent(this, { parentPath, parent, pendingPath, childPath, childWritten }); }
+  }): Promise<void>  { return rollbackReplacementToParent(this as unknown as OutboxHost, { parentPath, parent, pendingPath, childPath, childWritten }); }
 
   /**
    * 共享 dead -> active 原子迁移：durable intent + rename dead aside + write active。
    * 用于 enqueue simple-dead 重入队；崩溃/失败可由
    * recoverReenqueueIntent 幂等恢复 dead 或完成迁移，绝不留下 active+dead 重复。
    */
-  async activateFromDeadWithIntent({
+  private async activateFromDeadWithIntent({
     id,
     revived,
     originalDead,
@@ -365,20 +366,20 @@ export class BoundedOutbox {
     revived: OutboxItem;
     originalDead: OutboxItem;
     now: number;
-  }): Promise<void>  { return activateFromDeadWithIntent(this, { id, revived, originalDead, now }); }
+  }): Promise<void>  { return activateFromDeadWithIntent(this as unknown as OutboxHost, { id, revived, originalDead, now }); }
 
-  async list(limit?: number): Promise<OutboxItem[]>  { return list(this, limit); }
+  async list(limit?: number): Promise<OutboxItem[]>  { return list(this as unknown as OutboxHost, limit); }
 
-  async get(id: string): Promise<OutboxItem | null>  { return get(this, id); }
+  async get(id: string): Promise<OutboxItem | null>  { return get(this as unknown as OutboxHost, id); }
 
-  async getDead(id: string): Promise<OutboxItem | null>  { return getDead(this, id); }
+  async getDead(id: string): Promise<OutboxItem | null>  { return getDead(this as unknown as OutboxHost, id); }
 
   /** 只读 dead 项，用于 extraction 依赖终态收口与诊断。 */
-  async listDead(): Promise<OutboxItem[]>  { return listDead(this); }
+  async listDead(): Promise<OutboxItem[]>  { return listDead(this as unknown as OutboxHost); }
 
-  async readDeadItems(): Promise<OutboxItem[]>  { return readDeadItems(this); }
+  private async readDeadItems(): Promise<OutboxItem[]>  { return readDeadItems(this as unknown as OutboxHost); }
 
-  async remove(id: string): Promise<boolean>  { return remove(this, id); }
+  async remove(id: string): Promise<boolean>  { return remove(this as unknown as OutboxHost, id); }
 
   /**
    * 持久化已确认提交对象。若清理已把活动项移入 dead，则合并写入 dead，
@@ -396,7 +397,7 @@ export class BoundedOutbox {
       detailFailures?: readonly OutboxDetailFailure[];
       detailUnknown?: boolean;
     } = {},
-  ): Promise<boolean>  { return markCommitted(this, id, committed, { owner, detailFailures, detailUnknown }); }
+  ): Promise<boolean>  { return markCommitted(this as unknown as OutboxHost, id, committed, { owner, detailFailures, detailUnknown }); }
 
   /** 标记/清除该 outbox 的 extraction 收口待办；独立落盘，不随 active/dead 删除而丢失。 */
   async markNeedsFinalize(
@@ -407,9 +408,9 @@ export class BoundedOutbox {
       owner,
       item: snapshot,
     }: { outcome?: OutboxReplayCompletion; owner?: string; item?: OutboxItem } = {},
-  ): Promise<OutboxFinalizeMarker | null>  { return markNeedsFinalize(this, id, needs, { outcome, owner, item: snapshot }); }
+  ): Promise<OutboxFinalizeMarker | null>  { return markNeedsFinalize(this as unknown as OutboxHost, id, needs, { outcome, owner, item: snapshot }); }
 
-  async markNeedsFinalizeLocked(
+  private async markNeedsFinalizeLocked(
     id: string,
     {
       needs,
@@ -419,24 +420,24 @@ export class BoundedOutbox {
     snapshot: OutboxItem | undefined,
     now: number,
     updateOutboxPaths: boolean,
-  ): Promise<OutboxFinalizeMarker | null>  { return markNeedsFinalizeLocked(this, id, { needs, outcome, owner }, snapshot, now, updateOutboxPaths); }
+  ): Promise<OutboxFinalizeMarker | null>  { return markNeedsFinalizeLocked(this as unknown as OutboxHost, id, { needs, outcome, owner }, snapshot, now, updateOutboxPaths); }
 
   /** 原子/可验证清除收口 marker；任一步失败返回 false，调用方必须保留失败状态。 */
   async clearFinalizeMarker(
     id: string,
     { owner }: { owner?: string } = {},
-  ): Promise<boolean>  { return clearFinalizeMarker(this, id, { owner }); }
+  ): Promise<boolean>  { return clearFinalizeMarker(this as unknown as OutboxHost, id, { owner }); }
 
   /** dead 转移前先落独立 marker；之后即使进程停止/退出也仍可被发现。 */
-  async ensureFinalizeMarkerUnlocked(item: OutboxItem, outcome: OutboxReplayCompletion): Promise<void>  { return ensureFinalizeMarkerUnlocked(this, item, outcome); }
+  private async ensureFinalizeMarkerUnlocked(item: OutboxItem, outcome: OutboxReplayCompletion): Promise<void>  { return ensureFinalizeMarkerUnlocked(this as unknown as OutboxHost, item, outcome); }
 
   /** 重启/后台重试读取所有待收口项；独立 marker 优先于 active/dead 上的旧标记。 */
-  async listNeedsFinalize(): Promise<OutboxFinalizeMarker[]>  { return listNeedsFinalize(this); }
+  async listNeedsFinalize(): Promise<OutboxFinalizeMarker[]>  { return listNeedsFinalize(this as unknown as OutboxHost); }
 
-  finalizePathFor(id: string): string  { return finalizePathFor(this, id); }
+  private finalizePathFor(id: string): string  { return finalizePathFor(this as unknown as OutboxHost, id); }
 
   /** 把活动 outbox 项关联到所属 extraction；重放清理时用其排除自身 pending 证据。 */
-  async linkExtraction(id: string, extractionId: string): Promise<boolean>  { return linkExtraction(this, id, extractionId); }
+  async linkExtraction(id: string, extractionId: string): Promise<boolean>  { return linkExtraction(this as unknown as OutboxHost, id, extractionId); }
 
   /** 续租当前 replay；只延长租约，验证 owner 且租约未过期，绝不复用默认短租。 */
   async renewReplayLease(
@@ -446,7 +447,7 @@ export class BoundedOutbox {
       now = this.now(),
       leaseMs,
     }: { owner?: string; now?: number; leaseMs?: number } = {},
-  ): Promise<boolean>  { return renewReplayLease(this, id, { owner, now, leaseMs }); }
+  ): Promise<boolean>  { return renewReplayLease(this as unknown as OutboxHost, id, { owner, now, leaseMs }); }
 
   /**
    * 在 outbox 锁内计算仍被 in-flight lease 持有的 staging，并执行调用方的
@@ -456,7 +457,7 @@ export class BoundedOutbox {
   async withLeasedStagingProtected<T>(
     now: number,
     operation: (protectedStagingIds: ReadonlySet<string>) => Promise<T> | T,
-  ): Promise<T>  { return withLeasedStagingProtected<T>(this, now, operation); }
+  ): Promise<T>  { return withLeasedStagingProtected<T>(this as unknown as OutboxHost, now, operation); }
 
   /**
    * 在 outbox 锁内使过期/依赖已删除的证据对应活动项显式 dead（跳过 leased/in-flight），
@@ -467,30 +468,30 @@ export class BoundedOutbox {
     expiredStagingIds: readonly string[],
     operation: (protectedStagingIds: ReadonlySet<string>) => Promise<T> | T,
     onDead?: (item: OutboxItem) => void | Promise<void>,
-  ): Promise<{ expired: number; result: T }>  { return cleanupDependencies<T>(this, now, expiredStagingIds, operation, onDead); }
+  ): Promise<{ expired: number; result: T }>  { return cleanupDependencies<T>(this as unknown as OutboxHost, now, expiredStagingIds, operation, onDead); }
 
-  async deadLetterUnlocked(
+  private async deadLetterUnlocked(
     item: OutboxItem,
     errorCode: string,
     failure?: OutboxFailureView,
-  ): Promise<boolean>  { return deadLetterUnlocked(this, item, errorCode, failure); }
+  ): Promise<boolean>  { return deadLetterUnlocked(this as unknown as OutboxHost, item, errorCode, failure); }
 
   /** 永久失败（400/403/422）移入 dead/，保留审计但不无限重试。 */
   async deadLetter(
     id: string,
     errorCode: string,
     failure?: OutboxFailureView,
-  ): Promise<boolean>  { return deadLetter(this, id, errorCode, failure); }
+  ): Promise<boolean>  { return deadLetter(this as unknown as OutboxHost, id, errorCode, failure); }
 
-  async deadLetterUnderLineageLock(
+  private async deadLetterUnderLineageLock(
     id: string,
     errorCode: string,
     failure: OutboxFailureView | undefined,
     now: number,
-  ): Promise<boolean>  { return deadLetterUnderLineageLock(this, id, errorCode, failure, now); }
+  ): Promise<boolean>  { return deadLetterUnderLineageLock(this as unknown as OutboxHost, id, errorCode, failure, now); }
 
   /** 记录一次失败尝试；retryDelayMs 为 0 时立即允许下一次重放。 */
-  async recordAttempt(id: string, { error, retryDelayMs = 0 }: { error: string; retryDelayMs?: number }): Promise<OutboxItem | null>  { return recordAttempt(this, id, { error, retryDelayMs }); }
+  async recordAttempt(id: string, { error, retryDelayMs = 0 }: { error: string; retryDelayMs?: number }): Promise<OutboxItem | null>  { return recordAttempt(this as unknown as OutboxHost, id, { error, retryDelayMs }); }
 
   /**
    * 在发送前原子取得有界 replay lease。
@@ -500,7 +501,7 @@ export class BoundedOutbox {
   async acquireReplayLease(
     id: string,
     { now = this.now(), leaseMs = OUTBOX_REPLAY_LEASE_MS }: { now?: number; leaseMs?: number } = {},
-  ): Promise<OutboxReplayLeaseResult>  { return acquireReplayLease(this, id, { now, leaseMs }); }
+  ): Promise<OutboxReplayLeaseResult>  { return acquireReplayLease(this as unknown as OutboxHost, id, { now, leaseMs }); }
 
   /** 按同一 deadline 完成 replay；验证 owner，retry/dead 还要求租约未过期。 */
   async completeReplay(
@@ -513,9 +514,9 @@ export class BoundedOutbox {
       retryDelayMs?: number;
       failure?: OutboxFailureView;
     },
-  ): Promise<OutboxReplayCompletion>  { return completeReplay(this, id, options); }
+  ): Promise<OutboxReplayCompletion>  { return completeReplay(this as unknown as OutboxHost, id, options); }
 
-  async completeReplayUnlocked(
+  private async completeReplayUnlocked(
     id: string,
     {
       outcome,
@@ -532,111 +533,111 @@ export class BoundedOutbox {
       retryDelayMs?: number;
       failure?: OutboxFailureView;
     },
-  ): Promise<OutboxReplayCompletion>  { return completeReplayUnlocked(this, id, { outcome, owner, now, error, retryDelayMs, failure }); }
+  ): Promise<OutboxReplayCompletion>  { return completeReplayUnlocked(this as unknown as OutboxHost, id, { outcome, owner, now, error, retryDelayMs, failure }); }
 
   // ---------------------------------------------------------------------------
   // C1 lineage / rotation / reader heartbeat
   // ---------------------------------------------------------------------------
-  lockIsAlive(
+  private lockIsAlive(
     record: Pick<OutboxRotationLockRecord, 'pid' | 'processStartTime'> | null,
     _now: number,
-  ): boolean  { return lockIsAlive(this, record, _now); }
+  ): boolean  { return lockIsAlive(this as unknown as OutboxHost, record, _now); }
 
-  async mutationLockActive(now = this.now()): Promise<boolean>  { return mutationLockActive(this, now); }
+  private async mutationLockActive(now = this.now()): Promise<boolean>  { return mutationLockActive(this as unknown as OutboxHost, now); }
 
-  reclaimGuardPath(): string  { return reclaimGuardPath(this); }
+  private reclaimGuardPath(): string  { return reclaimGuardPath(this as unknown as OutboxHost); }
 
-  async readReclaimGuard(): Promise<OutboxRotationReclaimGuard | null>  { return readReclaimGuard(this); }
+  private async readReclaimGuard(): Promise<OutboxRotationReclaimGuard | null>  { return readReclaimGuard(this as unknown as OutboxHost); }
 
   /**
    * 无覆盖恢复：目标已存在（新 guard/lock）或 link 失败时保留 aside、绝不 clobber 新 owner。
    * 任何失败都绝不删除 aside：保留现场供重试/人工恢复，避免丢失 live guard/lock。
    */
-  async restoreFileNoClobber(aside: string, target: string): Promise<void>  { return restoreFileNoClobber(this, aside, target); }
+  private async restoreFileNoClobber(aside: string, target: string): Promise<void>  { return restoreFileNoClobber(this as unknown as OutboxHost, aside, target); }
 
-  async restoreReclaimGuard(aside: string): Promise<void>  { return restoreReclaimGuard(this, aside); }
+  private async restoreReclaimGuard(aside: string): Promise<void>  { return restoreReclaimGuard(this as unknown as OutboxHost, aside); }
 
   /** 原子独占创建 JSON 文件：temp + hard-link no-clobber，避免读者看到半写空文件。 */
-  async createExclusiveJsonFile(path: string, value: unknown): Promise<void>  { return createExclusiveJsonFile(this, path, value); }
+  private async createExclusiveJsonFile(path: string, value: unknown): Promise<void>  { return createExclusiveJsonFile(this as unknown as OutboxHost, path, value); }
 
   /** 原子 reclaim guard（LCK-6b）：统一 safe-lock 完整 record + symlink/link 原子发布。 */
-  async acquireReclaimGuard(owner: string, now: number): Promise<OutboxRotationReclaimGuard>  { return acquireReclaimGuard(this, owner, now); }
+  private async acquireReclaimGuard(owner: string, now: number): Promise<OutboxRotationReclaimGuard>  { return acquireReclaimGuard(this as unknown as OutboxHost, owner, now); }
 
-  async releaseReclaimGuard(owner: string): Promise<void>  { return releaseReclaimGuard(this, owner); }
+  private async releaseReclaimGuard(owner: string): Promise<void>  { return releaseReclaimGuard(this as unknown as OutboxHost, owner); }
 
-  async acquireRotationLock(
+  private async acquireRotationLock(
     path: string,
     kind: 'mutation' | 'lineage',
     owner: string,
     now: number,
     lineageRootId?: string,
-  ): Promise<OutboxRotationLockRecord>  { return acquireRotationLock(this, path, kind, owner, now, lineageRootId); }
+  ): Promise<OutboxRotationLockRecord>  { return acquireRotationLock(this as unknown as OutboxHost, path, kind, owner, now, lineageRootId); }
 
-  async releaseRotationLock(path: string, owner: string): Promise<void>  { return releaseRotationLock(this, path, owner); }
+  private async releaseRotationLock(path: string, owner: string): Promise<void>  { return releaseRotationLock(this as unknown as OutboxHost, path, owner); }
 
-  async refreshRotationLock(path: string, owner: string, now: number): Promise<boolean>  { return refreshRotationLock(this, path, owner, now); }
+  private async refreshRotationLock(path: string, owner: string, now: number): Promise<boolean>  { return refreshRotationLock(this as unknown as OutboxHost, path, owner, now); }
 
   /** 收集 lineage 相关项：同 root + parentId/replacedBy/meta.replacementOf 链，覆盖 active/dead/replaced。 */
-  async readLineageMembers(item: OutboxItem): Promise<OutboxItem[]>  { return readLineageMembers(this, item); }
+  private async readLineageMembers(item: OutboxItem): Promise<OutboxItem[]>  { return readLineageMembers(this as unknown as OutboxHost, item); }
 
   /** C1 粘滞闩按 lineage 生效：祖先/已退休项在 dead/replaced 里也不能被新 child 绕过。 */
-  async assertLineageUnambiguous(item: OutboxItem): Promise<void>  { return assertLineageUnambiguous(this, item); }
+  private async assertLineageUnambiguous(item: OutboxItem): Promise<void>  { return assertLineageUnambiguous(this as unknown as OutboxHost, item); }
 
   /** 与 item 同一 lineage 的其他 executable active leaf/descendant。 */
-  async otherExecutableLineageLeaves(item: OutboxItem): Promise<OutboxItem[]>  { return otherExecutableLineageLeaves(this, item); }
+  private async otherExecutableLineageLeaves(item: OutboxItem): Promise<OutboxItem[]>  { return otherExecutableLineageLeaves(this as unknown as OutboxHost, item); }
 
-  async assertNoOtherExecutableLeaf(
+  private async assertNoOtherExecutableLeaf(
     item: OutboxItem,
     code: 'outbox_conflict' | 'rotation_conflict' = 'outbox_conflict',
-  ): Promise<void>  { return assertNoOtherExecutableLeaf(this, item, code); }
+  ): Promise<void>  { return assertNoOtherExecutableLeaf(this as unknown as OutboxHost, item, code); }
 
   /** 找到 item 当前所在路径（active/dead/replaced）；不存在返回 null。 */
-  async findItemPath(id: string): Promise<string | null>  { return findItemPath(this, id); }
+  private async findItemPath(id: string): Promise<string | null>  { return findItemPath(this as unknown as OutboxHost, id); }
 
-  async withLineageLock<T>(
+  private async withLineageLock<T>(
     lineageRootId: string,
     owner: string,
     now: number,
     operation: () => Promise<T>,
-  ): Promise<T>  { return withLineageLock<T>(this, lineageRootId, owner, now, operation); }
+  ): Promise<T>  { return withLineageLock<T>(this as unknown as OutboxHost, lineageRootId, owner, now, operation); }
 
   /**
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
    * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
    */
-  async withLineageLocks<T>(
+  private async withLineageLocks<T>(
     roots: readonly string[],
     owner: string,
     now: number,
     operation: () => Promise<T>,
-  ): Promise<T>  { return withLineageLocks<T>(this, roots, owner, now, operation); }
+  ): Promise<T>  { return withLineageLocks<T>(this as unknown as OutboxHost, roots, owner, now, operation); }
 
-  sameNormalizationMemberDefinition(
+  private sameNormalizationMemberDefinition(
     current: OutboxItem,
     expected: OutboxItem,
   ): boolean  { return sameNormalizationMemberDefinition(current, expected); }
 
-  async readRotationArm(now = this.now()): Promise<OutboxRotationArm | null>  { return readRotationArm(this, now); }
+  private async readRotationArm(now = this.now()): Promise<OutboxRotationArm | null>  { return readRotationArm(this as unknown as OutboxHost, now); }
 
-  async rotationArmActive(now = this.now()): Promise<boolean>  { return rotationArmActive(this, now); }
+  async rotationArmActive(now = this.now()): Promise<boolean>  { return rotationArmActive(this as unknown as OutboxHost, now); }
 
   /** C1 reader 心跳；rotation arm 期间启动的 reader 只读，不执行 outbox。 */
   async registerReader(
     instanceId: string,
     { now = this.now() }: { now?: number } = {},
-  ): Promise<OutboxReaderHeartbeat>  { return registerReader(this, instanceId, { now }); }
+  ): Promise<OutboxReaderHeartbeat>  { return registerReader(this as unknown as OutboxHost, instanceId, { now }); }
 
   async heartbeatReader(
     instanceId: string,
     { now = this.now() }: { now?: number } = {},
-  ): Promise<OutboxReaderHeartbeat>  { return heartbeatReader(this, instanceId, { now }); }
+  ): Promise<OutboxReaderHeartbeat>  { return heartbeatReader(this as unknown as OutboxHost, instanceId, { now }); }
 
-  async unregisterReader(instanceId: string): Promise<void>  { return unregisterReader(this, instanceId); }
+  async unregisterReader(instanceId: string): Promise<void>  { return unregisterReader(this as unknown as OutboxHost, instanceId); }
 
   async listReaders(
     _now = this.now(),
     { cleanup = true }: { cleanup?: boolean } = {},
-  ): Promise<OutboxReaderHeartbeat[]>  { return listReaders(this, _now, { cleanup }); }
+  ): Promise<OutboxReaderHeartbeat[]>  { return listReaders(this as unknown as OutboxHost, _now, { cleanup }); }
 
   /**
    * 操作员确认旧 reader 已停止后的 10 分钟 quiet window。
@@ -652,9 +653,9 @@ export class BoundedOutbox {
     now?: number;
     ttlMs?: number;
     hostLockPaths?: string[];
-  }): Promise<OutboxRotationArm>  { return armRotation(this, { readersStopped, now, ttlMs, hostLockPaths }); }
+  }): Promise<OutboxRotationArm>  { return armRotation(this as unknown as OutboxHost, { readersStopped, now, ttlMs, hostLockPaths }); }
 
-  async liveLockPid(path: string): Promise<number | null>  { return liveLockPid(this, path); }
+  private async liveLockPid(path: string): Promise<number | null>  { return liveLockPid(this as unknown as OutboxHost, path); }
 
   /**
    * C1.1 自动 quiesce：EXTERNAL-CONTROLLER PRIMITIVE。
@@ -672,67 +673,67 @@ export class BoundedOutbox {
     pollIntervalMs = 250,
     hostLockPaths = this.hostLockPaths,
     parentId,
-  }: OutboxReaderQuiesceOptions = {}): Promise<OutboxReaderQuiesceResult>  { return quiesceReadersAndArmRotation(this, { timeoutMs, pollIntervalMs, hostLockPaths, parentId }); }
+  }: OutboxReaderQuiesceOptions = {}): Promise<OutboxReaderQuiesceResult>  { return quiesceReadersAndArmRotation(this as unknown as OutboxHost, { timeoutMs, pollIntervalMs, hostLockPaths, parentId }); }
 
-  async rotationStatus(now = this.now()): Promise<OutboxRotationStatus>  { return rotationStatus(this, now); }
+  async rotationStatus(now = this.now()): Promise<OutboxRotationStatus>  { return rotationStatus(this as unknown as OutboxHost, now); }
 
   /**
    * rotation 的 reader barrier：arm 只是准入之一；真正 rotate 前必须再确认
    * start.lock/host lock 与可归属的非 readOnly C1 reader 没有在 arm 后新出现。
    * readOnly C1 reader 不执行 outbox，可安全放行。
    */
-  async checkRotationBarrier(_parent: OutboxItem, now: number): Promise<void>  { return checkRotationBarrier(this, _parent, now); }
+  private async checkRotationBarrier(_parent: OutboxItem, now: number): Promise<void>  { return checkRotationBarrier(this as unknown as OutboxHost, _parent, now); }
 
-  buildRotationChild(
+  private buildRotationChild(
     parent: OutboxItem,
     input: OutboxRotationInput,
     now: number,
-  ): OutboxItem  { return buildRotationChild(this, parent, input, now); }
+  ): OutboxItem  { return buildRotationChild(this as unknown as OutboxHost, parent, input, now); }
 
-  async clearRotationIntent(path: string, _item?: OutboxItem): Promise<void>  { return clearRotationIntent(this, path, _item); }
+  private async clearRotationIntent(path: string, _item?: OutboxItem): Promise<void>  { return clearRotationIntent(this as unknown as OutboxHost, path, _item); }
 
-  async finalizeRotationParent(parent: OutboxItem, childId: string): Promise<OutboxItem>  { return finalizeRotationParent(this, parent, childId); }
+  private async finalizeRotationParent(parent: OutboxItem, childId: string): Promise<OutboxItem>  { return finalizeRotationParent(this as unknown as OutboxHost, parent, childId); }
 
   /**
    * 完成一个 accepted intent。调用方必须已持有 mutation lock（以及 lineage lock）。
    * 顺序：父项 rename -> 写 replaced 状态 -> child 原子写 active root -> 清 intent。
    * 任何阶段崩溃都可由 recoverRotations 幂等收口；replaced/ 永不重放。
    */
-  async completeRotation(
+  private async completeRotation(
     parent: OutboxItem,
     intent: OutboxRotationIntent<OutboxItem>,
     {
       now,
       inRoot,
     }: { now: number; inRoot: boolean },
-  ): Promise<OutboxRotationResult>  { return completeRotation(this, parent, intent, { now, inRoot }); }
+  ): Promise<OutboxRotationResult>  { return completeRotation(this as unknown as OutboxHost, parent, intent, { now, inRoot }); }
 
   /**
    * C1 rotation：body-change 时在同一 lineage 内退休父项并创建 child。
    * C1 只允许显式 arm（readersStopped 确认）；readerFloor 不再自动放行。
    */
-  async rotateLineage(input: OutboxRotationInput): Promise<OutboxRotationResult>  { return rotateLineage(this, input); }
+  async rotateLineage(input: OutboxRotationInput): Promise<OutboxRotationResult>  { return rotateLineage(this as unknown as OutboxHost, input); }
 
-  async rotateLineageWithMutationLock(
+  private async rotateLineageWithMutationLock(
     input: OutboxRotationInput,
     now: number,
     mutationOwner: string,
-  ): Promise<OutboxRotationResult>  { return rotateLineageWithMutationLock(this, input, now, mutationOwner); }
+  ): Promise<OutboxRotationResult>  { return rotateLineageWithMutationLock(this as unknown as OutboxHost, input, now, mutationOwner); }
 
-  async rotateReplacedIdempotent(
+  private async rotateReplacedIdempotent(
     input: OutboxRotationInput,
     now: number,
-  ): Promise<OutboxRotationResult>  { return rotateReplacedIdempotent(this, input, now); }
+  ): Promise<OutboxRotationResult>  { return rotateReplacedIdempotent(this as unknown as OutboxHost, input, now); }
 
   /** 调用方已持有 mutation + 当前 lineage lock。 */
-  async rotateActiveParentLocked(
+  private async rotateActiveParentLocked(
     input: OutboxRotationInput,
     now: number,
     {
       mutationOwner,
       lineageOwner,
     }: { mutationOwner: string; lineageOwner: string },
-  ): Promise<OutboxRotationResult>  { return rotateActiveParentLocked(this, input, now, { mutationOwner, lineageOwner }); }
+  ): Promise<OutboxRotationResult>  { return rotateActiveParentLocked(this as unknown as OutboxHost, input, now, { mutationOwner, lineageOwner }); }
 
   /**
    * 启动 recovery：只执行 accepted intent；prepared intent 一律清除。
@@ -743,66 +744,66 @@ export class BoundedOutbox {
    * parent 可能仍在 active（intent-prepared 崩溃）或已在 pending-replacements；
    * 统一在 lineage lock 内恢复为 child active + parent dead，绝不留双 active leaf。
    */
-  async recoverReplacementsUnlocked(now: number, blocked: ReadonlySet<string> = new Set()): Promise<void>  { return recoverReplacementsUnlocked(this, now, blocked); }
+  private async recoverReplacementsUnlocked(now: number, blocked: ReadonlySet<string> = new Set()): Promise<void>  { return recoverReplacementsUnlocked(this as unknown as OutboxHost, now, blocked); }
 
-  async finishReplacementPending(id: string, now: number): Promise<void>  { return finishReplacementPending(this, id, now); }
+  private async finishReplacementPending(id: string, now: number): Promise<void>  { return finishReplacementPending(this as unknown as OutboxHost, id, now); }
 
-  async recoverRotations({ now = this.now() }: { now?: number } = {}): Promise<void>  { return recoverRotations(this, { now }); }
+  async recoverRotations({ now = this.now() }: { now?: number } = {}): Promise<void>  { return recoverRotations(this as unknown as OutboxHost, { now }); }
 
   /** 调用方已持有 mutation lock。normalize 有 error 时 fail closed，绝不在 legacy generation 上继续。 */
-  async recoverRotationsUnderMutationLock(now: number): Promise<void>  { return recoverRotationsUnderMutationLock(this, now); }
+  private async recoverRotationsUnderMutationLock(now: number): Promise<void>  { return recoverRotationsUnderMutationLock(this as unknown as OutboxHost, now); }
 
-  async blockedLineageKeys(): Promise<Set<string>>  { return blockedLineageKeys(this); }
+  private async blockedLineageKeys(): Promise<Set<string>>  { return blockedLineageKeys(this as unknown as OutboxHost); }
 
-  isBlockedLineageItem(item: OutboxItem, blocked: ReadonlySet<string>): boolean  { return isBlockedLineageItem(this, item, blocked); }
+  private isBlockedLineageItem(item: OutboxItem, blocked: ReadonlySet<string>): boolean  { return isBlockedLineageItem(this as unknown as OutboxHost, item, blocked); }
 
-  sameRevivalDefinition(current: OutboxItem, expected: OutboxItem): boolean  { return sameRevivalDefinition(current, expected); }
+  private sameRevivalDefinition(current: OutboxItem, expected: OutboxItem): boolean  { return sameRevivalDefinition(current, expected); }
 
   /** 终端 dead（如 generation-exhausted dead-letter）与 revived 项同一身份，仅终态字段不同。 */
-  sameRevivalTerminalIdentity(current: OutboxItem, expected: OutboxItem): boolean  { return sameRevivalTerminalIdentity(current, expected); }
+  private sameRevivalTerminalIdentity(current: OutboxItem, expected: OutboxItem): boolean  { return sameRevivalTerminalIdentity(current, expected); }
 
-  async recoverRevivalIntentsUnlocked(
+  private async recoverRevivalIntentsUnlocked(
     now: number,
-  ): Promise<void>  { return recoverRevivalIntentsUnlocked(this, now); }
+  ): Promise<void>  { return recoverRevivalIntentsUnlocked(this as unknown as OutboxHost, now); }
 
   /**
    * 幂等回滚 revival intent：先恢复原 dead，再移除 active；任一步失败保留 intent 供后续恢复。
    * 只回滚与 intent 定义（id+请求/正文/lineage/meta）完全匹配的项，绝不删除后来同 ID 的不同定义。
    */
-  async rollbackRevivalIntent(path: string, intent: StoredRevivalIntent): Promise<void>  { return rollbackRevivalIntent(this, path, intent); }
+  private async rollbackRevivalIntent(path: string, intent: StoredRevivalIntent): Promise<void>  { return rollbackRevivalIntent(this as unknown as OutboxHost, path, intent); }
 
   /** 幂等收口 simple-dead 原子 re-enqueue intent：active 成功则只清 aside/intent；否则恢复 dead。 */
-  async recoverReenqueueIntent(
+  private async recoverReenqueueIntent(
     path: string,
     intent: StoredRevivalIntent,
-  ): Promise<void>  { return recoverReenqueueIntent(this, path, intent); }
+  ): Promise<void>  { return recoverReenqueueIntent(this as unknown as OutboxHost, path, intent); }
 
   /**
    * 同一 lineage（含 parentId/replacementOf/replacedBy/lineageRootId 传递闭包）至多一个
    * executable active leaf。即使非 winner 仍有 live replay lease，也必须立即转为非可执行，
    * 绝不能等 lease 过期后出现双执行；in-flight replayer 的 renew 会因 active 消失返回 false。
    */
-  async enforceSingleExecutableLeaf(now: number, blocked: ReadonlySet<string> = new Set()): Promise<void>  { return enforceSingleExecutableLeaf(this, now, blocked); }
+  private async enforceSingleExecutableLeaf(now: number, blocked: ReadonlySet<string> = new Set()): Promise<void>  { return enforceSingleExecutableLeaf(this as unknown as OutboxHost, now, blocked); }
 
   /** 内部/C2 清除整条 lineage 的 possibleCommit 粘滞闩（仅内部/测试调用，不出 CLI/HTTP/MCP）。 */
   async resolveAmbiguousNotCommitted(
     id: string,
     { now = this.now() }: { now?: number } = {},
-  ): Promise<OutboxItem | null>  { return resolveAmbiguousNotCommitted(this, id, { now }); }
+  ): Promise<OutboxItem | null>  { return resolveAmbiguousNotCommitted(this as unknown as OutboxHost, id, { now }); }
 
   /** 清理超过保留期的 dead letter；返回删除数量。 */
-  async cleanupDead(now = this.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<number>  { return cleanupDead(this, now, retentionDays); }
+  async cleanupDead(now = this.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<number>  { return cleanupDead(this as unknown as OutboxHost, now, retentionDays); }
 
   /** D2：活动项最长排队 30 天（或更早操作 deadline），dead 再保留 30 天。 */
-  async cleanup(now = this.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<OutboxCleanupResult>  { return cleanup(this, now, retentionDays); }
+  async cleanup(now = this.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<OutboxCleanupResult>  { return cleanup(this as unknown as OutboxHost, now, retentionDays); }
 
-  async cleanupDeadUnlocked(now: number, retentionDays: number): Promise<number>  { return cleanupDeadUnlocked(this, now, retentionDays); }
+  private async cleanupDeadUnlocked(now: number, retentionDays: number): Promise<number>  { return cleanupDeadUnlocked(this as unknown as OutboxHost, now, retentionDays); }
 
-  async stats(): Promise<OutboxStats>  { return stats(this); }
+  async stats(): Promise<OutboxStats>  { return stats(this as unknown as OutboxHost); }
 
-  async deadStats(): Promise<OutboxStats>  { return deadStats(this); }
+  async deadStats(): Promise<OutboxStats>  { return deadStats(this as unknown as OutboxHost); }
 
-  async deadCount(): Promise<number>  { return deadCount(this); }
+  async deadCount(): Promise<number>  { return deadCount(this as unknown as OutboxHost); }
 }
 
 export class JsonCache {

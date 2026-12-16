@@ -1989,6 +1989,12 @@ export class MemoryRuntimeSupervisor {
       if (this.stopping || this.disposed) return false;
       const ready = await this.#refreshDiscovery({ fetchHealth: true });
       if (ready && this.statusState.pid === child.pid) return true;
+      // sidecar 正常启动但 admission 未就绪（如 capability /status.idempotency.ready!==true）时
+      // 会按契约保持 mcp+dormant+degraded；这是可观测的受管 degraded 状态，不是启动超时。
+      if (this.statusState.managed && this.statusState.pid === child.pid
+        && this.statusState.state === 'degraded' && this.statusState.discoveryMode === 'mcp') {
+        return true;
+      }
       if (this.statusState.error && ['profile_mismatch', 'home_mismatch', 'version_incompatible'].includes(this.statusState.error.code)) {
         return false;
       }

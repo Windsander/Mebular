@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { redactText } from '../text.js';
 import { ambiguityOfFailure, appendFailureHistory, finalizeSnapshot, isOutboxItem, itemBytes, mergeCommitted, mergeDetailFailures, minimizeOutboxValue } from './codec.js';
 import { DAY_MS, OUTBOX_DEAD_RETENTION_DAYS, OUTBOX_REPLAY_LEASE_MS } from './paths.js';
@@ -14,7 +14,7 @@ import { LocalLayerError, type OutboxCleanupResult, type OutboxCommitted, type O
    * 跨进程 lineage lock，锁内 re-read 校验仍为可执行 active 且未被 rotation moved。
    * rotation 持 lineage 时直接返回 fallback，绝不等待 mutation 或重建 replaced 父项。
    */
-export async function withActiveLineageItem<T>(host: BoundedOutbox, id: string,
+export async function withActiveLineageItem<T>(host: OutboxHost, id: string,
     now: number,
     fallback: T,
     operation: (item: OutboxItem, path: string) => Promise<T>,): Promise<T> {
@@ -39,18 +39,18 @@ export async function withActiveLineageItem<T>(host: BoundedOutbox, id: string,
     }
   }
 
-export async function list(host: BoundedOutbox, limit?: number): Promise<OutboxItem[]> {
+export async function list(host: OutboxHost, limit?: number): Promise<OutboxItem[]> {
     return host.exclusive(() => host.readItems(limit));
   }
 
-export async function get(host: BoundedOutbox, id: string): Promise<OutboxItem | null> {
+export async function get(host: OutboxHost, id: string): Promise<OutboxItem | null> {
     return host.exclusive(async () => {
       const item = await readJsonFile<OutboxItem>(host.pathFor(id));
       return isOutboxItem(item) ? item : null;
     });
   }
 
-export async function getDead(host: BoundedOutbox, id: string): Promise<OutboxItem | null> {
+export async function getDead(host: OutboxHost, id: string): Promise<OutboxItem | null> {
     return host.exclusive(async () => {
       const item = await readJsonFile<OutboxItem>(host.deadPathFor(id));
       return isOutboxItem(item) ? item : null;
@@ -58,11 +58,11 @@ export async function getDead(host: BoundedOutbox, id: string): Promise<OutboxIt
   }
 
 /** 只读 dead 项，用于 extraction 依赖终态收口与诊断。 */
-export async function listDead(host: BoundedOutbox): Promise<OutboxItem[]> {
+export async function listDead(host: OutboxHost): Promise<OutboxItem[]> {
     return host.exclusive(() => host.readDeadItems());
   }
 
-export async function remove(host: BoundedOutbox, id: string): Promise<boolean> {
+export async function remove(host: OutboxHost, id: string): Promise<boolean> {
     if (host.recoveryBlockedFlag) return false;
     return host.exclusive(async () => {
       if (!host.lifecycleWorkOpen()) return false;
@@ -79,7 +79,7 @@ export async function remove(host: BoundedOutbox, id: string): Promise<boolean> 
    * 持久化已确认提交对象。若清理已把活动项移入 dead，则合并写入 dead，
    * 保证 partial/dead 仍能披露已提交 ID/对象；绝不复活活动项。
    */
-export async function markCommitted(host: BoundedOutbox, id: string,
+export async function markCommitted(host: OutboxHost, id: string,
     committed: OutboxCommitted,
     {
       owner,
@@ -143,7 +143,7 @@ export async function markCommitted(host: BoundedOutbox, id: string,
   }
 
 /** 标记/清除该 outbox 的 extraction 收口待办；独立落盘，不随 active/dead 删除而丢失。 */
-export async function markNeedsFinalize(host: BoundedOutbox, id: string,
+export async function markNeedsFinalize(host: OutboxHost, id: string,
     needs: boolean,
     {
       outcome = 'dead',
@@ -176,7 +176,7 @@ export async function markNeedsFinalize(host: BoundedOutbox, id: string,
     });
   }
 
-export async function markNeedsFinalizeLocked(host: BoundedOutbox, id: string,
+export async function markNeedsFinalizeLocked(host: OutboxHost, id: string,
     {
       needs,
       outcome,
@@ -244,7 +244,7 @@ export async function markNeedsFinalizeLocked(host: BoundedOutbox, id: string,
   }
 
 /** 原子/可验证清除收口 marker；任一步失败返回 false，调用方必须保留失败状态。 */
-export async function clearFinalizeMarker(host: BoundedOutbox, id: string,
+export async function clearFinalizeMarker(host: OutboxHost, id: string,
     { owner }: { owner?: string } = {},): Promise<boolean> {
     if (host.recoveryBlockedFlag) return false;
     // drain/stop 后保留可恢复 marker；只有恢复准入后才允许删除。
@@ -296,7 +296,7 @@ export async function clearFinalizeMarker(host: BoundedOutbox, id: string,
   }
 
 /** dead 转移前先落独立 marker；之后即使进程停止/退出也仍可被发现。 */
-export async function ensureFinalizeMarkerUnlocked(host: BoundedOutbox, item: OutboxItem, outcome: OutboxReplayCompletion): Promise<void> {
+export async function ensureFinalizeMarkerUnlocked(host: OutboxHost, item: OutboxItem, outcome: OutboxReplayCompletion): Promise<void> {
     if (!item.meta?.extractionIds || item.meta.extractionIds.length === 0) return;
     const markerPath = host.finalizePathFor(item.id);
     const existing = await readJsonFile<StoredFinalizeMarker>(markerPath);
@@ -313,7 +313,7 @@ export async function ensureFinalizeMarkerUnlocked(host: BoundedOutbox, item: Ou
   }
 
 /** 重启/后台重试读取所有待收口项；独立 marker 优先于 active/dead 上的旧标记。 */
-export async function listNeedsFinalize(host: BoundedOutbox): Promise<OutboxFinalizeMarker[]> {
+export async function listNeedsFinalize(host: OutboxHost): Promise<OutboxFinalizeMarker[]> {
     return host.exclusive(async () => {
       if (host.recoveryBlockedFlag) return [];
       const activeRaw = await host.readRawItems(host.root);
@@ -363,7 +363,7 @@ export async function listNeedsFinalize(host: BoundedOutbox): Promise<OutboxFina
   }
 
 /** 把活动 outbox 项关联到所属 extraction；重放清理时用其排除自身 pending 证据。 */
-export async function linkExtraction(host: BoundedOutbox, id: string, extractionId: string): Promise<boolean> {
+export async function linkExtraction(host: OutboxHost, id: string, extractionId: string): Promise<boolean> {
     if (host.recoveryBlockedFlag) return false;
     return host.exclusive(async () => {
       const initial = await readJsonFile<OutboxItem>(host.pathFor(id));
@@ -397,7 +397,7 @@ export async function linkExtraction(host: BoundedOutbox, id: string, extraction
   }
 
 /** 续租当前 replay；只延长租约，验证 owner 且租约未过期，绝不复用默认短租。 */
-export async function renewReplayLease(host: BoundedOutbox, id: string,
+export async function renewReplayLease(host: OutboxHost, id: string,
     {
       owner,
       now = host.now(),
@@ -432,7 +432,7 @@ export async function renewReplayLease(host: BoundedOutbox, id: string,
    * staging 物理清理。lease 获取与清理因此线性化：要么清理先看到 lease，
    * 要么清理完成后才允许新的 replay 取得 lease。
    */
-export async function withLeasedStagingProtected<T>(host: BoundedOutbox, now: number,
+export async function withLeasedStagingProtected<T>(host: OutboxHost, now: number,
     operation: (protectedStagingIds: ReadonlySet<string>) => Promise<T> | T,): Promise<T> {
     return host.exclusive(async () => {
       await host.init();
@@ -449,7 +449,7 @@ export async function withLeasedStagingProtected<T>(host: BoundedOutbox, now: nu
    * 在 outbox 锁内使过期/依赖已删除的证据对应活动项显式 dead（跳过 leased/in-flight），
    * 并返回受 lease 保护的 staging；调用方随后在同一锁内执行 staging 清理。
    */
-export async function cleanupDependencies<T>(host: BoundedOutbox, now: number,
+export async function cleanupDependencies<T>(host: OutboxHost, now: number,
     expiredStagingIds: readonly string[],
     operation: (protectedStagingIds: ReadonlySet<string>) => Promise<T> | T,
     onDead?: (item: OutboxItem) => void | Promise<void>,): Promise<{ expired: number; result: T }> {
@@ -484,7 +484,7 @@ export async function cleanupDependencies<T>(host: BoundedOutbox, now: number,
     return outcome;
   }
 
-export async function deadLetterUnlocked(host: BoundedOutbox, item: OutboxItem,
+export async function deadLetterUnlocked(host: OutboxHost, item: OutboxItem,
     errorCode: string,
     failure?: OutboxFailureView,): Promise<boolean> {
     // mode_mismatch/drain 后不得新增 dead 副本；保留活动项等待恢复。
@@ -520,7 +520,7 @@ export async function deadLetterUnlocked(host: BoundedOutbox, item: OutboxItem,
   }
 
 /** 永久失败（400/403/422）移入 dead/，保留审计但不无限重试。 */
-export async function deadLetter(host: BoundedOutbox, id: string,
+export async function deadLetter(host: OutboxHost, id: string,
     errorCode: string,
     failure?: OutboxFailureView,): Promise<boolean> {
     if (!host.lifecycleWorkOpen()) return false;
@@ -531,7 +531,7 @@ export async function deadLetter(host: BoundedOutbox, id: string,
     });
   }
 
-export async function deadLetterUnderLineageLock(host: BoundedOutbox, id: string,
+export async function deadLetterUnderLineageLock(host: OutboxHost, id: string,
     errorCode: string,
     failure: OutboxFailureView | undefined,
     now: number,): Promise<boolean> {
@@ -543,7 +543,7 @@ export async function deadLetterUnderLineageLock(host: BoundedOutbox, id: string
   }
 
 /** 记录一次失败尝试；retryDelayMs 为 0 时立即允许下一次重放。 */
-export async function recordAttempt(host: BoundedOutbox, id: string, { error, retryDelayMs = 0 }: { error: string; retryDelayMs?: number }): Promise<OutboxItem | null> {
+export async function recordAttempt(host: OutboxHost, id: string, { error, retryDelayMs = 0 }: { error: string; retryDelayMs?: number }): Promise<OutboxItem | null> {
     if (!host.lifecycleWorkOpen()) return null;
     return host.exclusive(async () => {
       if (!host.lifecycleWorkOpen()) return null;
@@ -567,7 +567,7 @@ export async function recordAttempt(host: BoundedOutbox, id: string, { error, re
    * 最终 read/验证/write 必须在同一 lineage 跨进程锁内，且不能持 lineage 等 mutation：
    * 若 rotation 已持 mutation/arm，立即 blocked 并释放 lineage，避免与 rotation 死锁。
    */
-export async function acquireReplayLease(host: BoundedOutbox, id: string,
+export async function acquireReplayLease(host: OutboxHost, id: string,
     { now = host.now(), leaseMs = OUTBOX_REPLAY_LEASE_MS }: { now?: number; leaseMs?: number } = {},): Promise<OutboxReplayLeaseResult> {
     return host.exclusive(async () => {
       if (host.recoveryBlockedFlag) return { state: 'blocked' };
@@ -622,7 +622,7 @@ export async function acquireReplayLease(host: BoundedOutbox, id: string,
   }
 
 /** 按同一 deadline 完成 replay；验证 owner，retry/dead 还要求租约未过期。 */
-export async function completeReplay(host: BoundedOutbox, id: string,
+export async function completeReplay(host: OutboxHost, id: string,
     options: {
       outcome: OutboxReplayCompletion;
       owner?: string;
@@ -656,7 +656,7 @@ export async function completeReplay(host: BoundedOutbox, id: string,
     });
   }
 
-export async function completeReplayUnlocked(host: BoundedOutbox, id: string,
+export async function completeReplayUnlocked(host: OutboxHost, id: string,
     {
       outcome,
       owner,
@@ -738,7 +738,7 @@ export async function completeReplayUnlocked(host: BoundedOutbox, id: string,
   }
 
 /** 清理超过保留期的 dead letter；返回删除数量。 */
-export async function cleanupDead(host: BoundedOutbox, now = host.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<number> {
+export async function cleanupDead(host: OutboxHost, now = host.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<number> {
     if (host.recoveryBlockedFlag) return 0;
     return host.exclusive(async () => {
       await host.init();
@@ -747,7 +747,7 @@ export async function cleanupDead(host: BoundedOutbox, now = host.now(), retenti
   }
 
 /** D2：活动项最长排队 30 天（或更早操作 deadline），dead 再保留 30 天。 */
-export async function cleanup(host: BoundedOutbox, now = host.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<OutboxCleanupResult> {
+export async function cleanup(host: OutboxHost, now = host.now(), retentionDays = OUTBOX_DEAD_RETENTION_DAYS): Promise<OutboxCleanupResult> {
     if (host.recoveryBlockedFlag) return { expired: 0, deadRemoved: 0 };
     return host.exclusive(async () => {
       await host.init();
@@ -764,7 +764,7 @@ export async function cleanup(host: BoundedOutbox, now = host.now(), retentionDa
     });
   }
 
-export async function cleanupDeadUnlocked(host: BoundedOutbox, now: number, retentionDays: number): Promise<number> {
+export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retentionDays: number): Promise<number> {
     const entries = await readdir(host.deadRoot, { withFileTypes: true }).catch(() => []);
     const cutoff = now - Math.max(0, retentionDays) * DAY_MS;
     let removed = 0;
@@ -782,11 +782,11 @@ export async function cleanupDeadUnlocked(host: BoundedOutbox, now: number, rete
     return removed;
   }
 
-export async function stats(host: BoundedOutbox): Promise<OutboxStats> {
+export async function stats(host: OutboxHost): Promise<OutboxStats> {
     return host.exclusive(() => host.statsUnlocked());
   }
 
-export async function deadStats(host: BoundedOutbox): Promise<OutboxStats> {
+export async function deadStats(host: OutboxHost): Promise<OutboxStats> {
     return host.exclusive(async () => {
       const entries = await readdir(host.deadRoot, { withFileTypes: true }).catch(() => []);
       let bytes = 0;
@@ -805,6 +805,6 @@ export async function deadStats(host: BoundedOutbox): Promise<OutboxStats> {
     });
   }
 
-export async function deadCount(host: BoundedOutbox): Promise<number> {
+export async function deadCount(host: OutboxHost): Promise<number> {
     return (await host.deadStats()).items;
   }

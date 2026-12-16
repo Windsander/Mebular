@@ -1,10 +1,10 @@
 // Outbox lineage 闭包/歧义/uniqueness 校验。
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { isAmbiguousItem } from './codec.js';
 import { LocalLayerError, type OutboxItem } from './types.js';
 
 /** 收集 lineage 相关项：同 root + parentId/replacedBy/meta.replacementOf 链，覆盖 active/dead/replaced。 */
-export async function readLineageMembers(host: BoundedOutbox, item: OutboxItem): Promise<OutboxItem[]> {
+export async function readLineageMembers(host: OutboxHost, item: OutboxItem): Promise<OutboxItem[]> {
     const all = [
       ...await host.readRawItems(host.root),
       ...await host.readRawItems(host.deadRoot),
@@ -46,7 +46,7 @@ export async function readLineageMembers(host: BoundedOutbox, item: OutboxItem):
   }
 
 /** C1 粘滞闩按 lineage 生效：祖先/已退休项在 dead/replaced 里也不能被新 child 绕过。 */
-export async function assertLineageUnambiguous(host: BoundedOutbox, item: OutboxItem): Promise<void> {
+export async function assertLineageUnambiguous(host: OutboxHost, item: OutboxItem): Promise<void> {
     const members = await host.readLineageMembers(item);
     const unresolved = members.find((member) => typeof member.meta?.lineageNormalizationError === 'string');
     if (unresolved) {
@@ -65,7 +65,7 @@ export async function assertLineageUnambiguous(host: BoundedOutbox, item: Outbox
   }
 
 /** 与 item 同一 lineage 的其他 executable active leaf/descendant。 */
-export async function otherExecutableLineageLeaves(host: BoundedOutbox, item: OutboxItem): Promise<OutboxItem[]> {
+export async function otherExecutableLineageLeaves(host: OutboxHost, item: OutboxItem): Promise<OutboxItem[]> {
     const members = await host.readLineageMembers(item);
     const memberIds = new Set(members.map((member) => member.id));
     const root = item.lineageRootId ?? item.id;
@@ -76,7 +76,7 @@ export async function otherExecutableLineageLeaves(host: BoundedOutbox, item: Ou
     ));
   }
 
-export async function assertNoOtherExecutableLeaf(host: BoundedOutbox, item: OutboxItem,
+export async function assertNoOtherExecutableLeaf(host: OutboxHost, item: OutboxItem,
     code: 'outbox_conflict' | 'rotation_conflict' = 'outbox_conflict',): Promise<void> {
     const others = await host.otherExecutableLineageLeaves(item);
     if (others.length === 0) return;

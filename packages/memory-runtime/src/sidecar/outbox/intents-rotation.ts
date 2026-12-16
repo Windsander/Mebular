@@ -2,13 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type BoundedOutbox } from '../local-layer.js';
+import { type OutboxHost } from './host.js';
 import { OUTBOX_MAX_GENERATION, OUTBOX_ROTATION_LOCK_LEASE_MS, type OutboxRotationIntent, isExecutableOutboxState, isRotationIntent, outboxBodyHash } from '../outbox-rotation.js';
 import { isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, stableJson } from './codec.js';
 import { OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS, OUTBOX_REPLAY_LEASE_MS } from './paths.js';
 import { LocalLayerError, type OutboxFailureView, type OutboxItem, type OutboxRotationInput, type OutboxRotationResult } from './types.js';
 
-export function buildRotationChild(host: BoundedOutbox, parent: OutboxItem,
+export function buildRotationChild(host: OutboxHost, parent: OutboxItem,
     input: OutboxRotationInput,
     now: number,): OutboxItem {
     const childId = input.childId ?? `ob_${randomUUID()}`;
@@ -54,7 +54,7 @@ export function buildRotationChild(host: BoundedOutbox, parent: OutboxItem,
     };
   }
 
-export async function clearRotationIntent(host: BoundedOutbox, path: string, _item?: OutboxItem): Promise<void> {
+export async function clearRotationIntent(host: OutboxHost, path: string, _item?: OutboxItem): Promise<void> {
     const current = await readJsonFile<OutboxItem>(path);
     if (!isOutboxItem(current) || !current.rotationIntent) return;
     const next: OutboxItem = { ...current };
@@ -62,7 +62,7 @@ export async function clearRotationIntent(host: BoundedOutbox, path: string, _it
     await writeJsonAtomic(path, next);
   }
 
-export async function finalizeRotationParent(host: BoundedOutbox, parent: OutboxItem, childId: string): Promise<OutboxItem> {
+export async function finalizeRotationParent(host: OutboxHost, parent: OutboxItem, childId: string): Promise<OutboxItem> {
     const path = host.replacedPathFor(parent.id);
     const current = await readJsonFile<OutboxItem>(path);
     const source = isOutboxItem(current) ? current : parent;
@@ -81,7 +81,7 @@ export async function finalizeRotationParent(host: BoundedOutbox, parent: Outbox
    * 顺序：父项 rename -> 写 replaced 状态 -> child 原子写 active root -> 清 intent。
    * 任何阶段崩溃都可由 recoverRotations 幂等收口；replaced/ 永不重放。
    */
-export async function completeRotation(host: BoundedOutbox, parent: OutboxItem,
+export async function completeRotation(host: OutboxHost, parent: OutboxItem,
     intent: OutboxRotationIntent<OutboxItem>,
     {
       now,
@@ -196,7 +196,7 @@ export async function completeRotation(host: BoundedOutbox, parent: OutboxItem,
    * C1 rotation：body-change 时在同一 lineage 内退休父项并创建 child。
    * C1 只允许显式 arm（readersStopped 确认）；readerFloor 不再自动放行。
    */
-export async function rotateLineage(host: BoundedOutbox, input: OutboxRotationInput): Promise<OutboxRotationResult> {
+export async function rotateLineage(host: OutboxHost, input: OutboxRotationInput): Promise<OutboxRotationResult> {
     return host.exclusive(async () => {
       if (host.recoveryBlockedFlag) {
         throw new LocalLayerError('recovery_blocked', 'outbox recovery 尚未完成：拒绝 rotation');
@@ -213,7 +213,7 @@ export async function rotateLineage(host: BoundedOutbox, input: OutboxRotationIn
     });
   }
 
-export async function rotateLineageWithMutationLock(host: BoundedOutbox, input: OutboxRotationInput,
+export async function rotateLineageWithMutationLock(host: OutboxHost, input: OutboxRotationInput,
     now: number,
     mutationOwner: string,): Promise<OutboxRotationResult> {
     if (!host.lineagesNormalized) {
@@ -234,7 +234,7 @@ export async function rotateLineageWithMutationLock(host: BoundedOutbox, input: 
     ));
   }
 
-export async function rotateReplacedIdempotent(host: BoundedOutbox, input: OutboxRotationInput,
+export async function rotateReplacedIdempotent(host: OutboxHost, input: OutboxRotationInput,
     now: number,): Promise<OutboxRotationResult> {
     const replaced = await readJsonFile<OutboxItem>(host.replacedPathFor(input.parentId));
     if (!isOutboxItem(replaced) || !replaced.replacedBy) {
@@ -283,7 +283,7 @@ export async function rotateReplacedIdempotent(host: BoundedOutbox, input: Outbo
   }
 
 /** 调用方已持有 mutation + 当前 lineage lock。 */
-export async function rotateActiveParentLocked(host: BoundedOutbox, input: OutboxRotationInput,
+export async function rotateActiveParentLocked(host: OutboxHost, input: OutboxRotationInput,
     now: number,
     {
       mutationOwner,

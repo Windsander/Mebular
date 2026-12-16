@@ -1,0 +1,468 @@
+// C2.1 paged reconcile job / conflict marker 持久化（仅 IDs/hashes/enums/counters/timestamps/cursor）。
+// 位置：<dataDir>/reconcile/{jobs,conflicts,done}/；目录 0700、文件 0600。
+
+import { randomBytes } from 'node:crypto';
+import { readdir, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  canonicalJson,
+  ensurePrivateDir,
+  fsyncDir,
+  identityLive,
+  pidAlive,
+  processStartTimeOf,
+  readJsonSafe,
+  sha256Hex,
+  writeJsonDurable,
+} from './reconcile-safe-lock.mjs';
+
+export const JOB_KINDS = new Set([
+  'idempotency_unknown',
+  'replay_unavailable',
+  'ambiguous',
+  'fact_conflict',
+  'generation_exhausted',
+  'legacy_outbox',
+]);
+export const JOB_STATUSES = new Set(['pending', 'leased', 'blocked', 'conflict_terminal', 'done', 'cancelled']);
+export const JOB_PHASES = new Set(['scan', 'resolve', 'decide', 'apply', 'verify']);
+export const MAX_OPEN_JOBS = 1000;
+export const JOB_LEASE_MS = 30_000;
+export const JOB_DONE_RETENTION_MS = 24 * 60 * 60 * 1000;
+export const JOB_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+export function reconcileJobPaths(dataDir) {
+  const root = join(dataDir, 'reconcile');
+  return {
+    root,
+    jobsDir: join(root, 'jobs'),
+    conflictsDir: join(root, 'conflicts'),
+    doneDir: join(root, 'done'),
+  };
+}
+
+export function jobDedupeKey(input) {
+  return sha256Hex(canonicalJson({
+    v: 1,
+    kind: input.kind,
+    scopeHash: input.scopeHash ?? null,
+    lineageRootId: input.lineageRootId ?? null,
+    conflictId: input.conflictId ?? null,
+    evidenceHash: input.evidenceHash ?? null,
+  }));
+}
+
+export function jobIdOf(dedupeKey) {
+  return `rj_${sha256Hex(dedupeKey).slice(0, 32)}`;
+}
+
+export function jobPath(dataDir, jobId) {
+  return join(reconcileJobPaths(dataDir).jobsDir, `${jobId}.json`);
+}
+
+export function conflictPath(dataDir, conflictId) {
+  return join(reconcileJobPaths(dataDir).conflictsDir, `${conflictId}.json`);
+}
+
+export function jobDonePath(dataDir, jobId) {
+  return join(reconcileJobPaths(dataDir).doneDir, `rj_${jobId}.json`);
+}
+
+async function atomicWrite(path, value) {
+  await writeJsonDurable(path, value);
+}
+
+export class ReconcileJobStore {
+  constructor(options = {}) {
+    this.dataDir = options.dataDir;
+    this.now = options.now ?? (() => Date.now());
+    this.pidAlive = options.pidAlive ?? pidAlive;
+    this.startTimeOf = options.startTimeOf ?? processStartTimeOf;
+    this.paths = reconcileJobPaths(this.dataDir);
+    this.maxOpenJobs = Math.max(1, Math.floor(Number(options.maxOpenJobs) || MAX_OPEN_JOBS));
+  }
+
+  async init() {
+    await Promise.all([
+      ensurePrivateDir(this.dataDir),
+      ensurePrivateDir(this.paths.root),
+      ensurePrivateDir(this.paths.jobsDir),
+      ensurePrivateDir(this.paths.conflictsDir),
+      ensurePrivateDir(this.paths.doneDir),
+    ]);
+  }
+
+  async readJob(jobId) {
+    if (!/^rj_[0-9a-f]{32}$/.test(jobId)) return null;
+    const raw = await readJsonSafe(jobPath(this.dataDir, jobId), null);
+    return raw && raw.version === 1 && raw.jobId === jobId ? raw : null;
+  }
+
+  async readDone(jobId) {
+    const raw = await readJsonSafe(jobDonePath(this.dataDir, jobId), null);
+    return raw && raw.version === 1 && raw.jobId === jobId ? raw : null;
+  }
+
+  async listJobs() {
+    const entries = await readdir(this.paths.jobsDir, { withFileTypes: true }).catch(() => []);
+    const jobs = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const raw = await readJsonSafe(join(this.paths.jobsDir, entry.name), null);
+      if (raw && raw.version === 1 && typeof raw.jobId === 'string') jobs.push(raw);
+    }
+    jobs.sort((a, b) => a.createdAt - b.createdAt || a.jobId.localeCompare(b.jobId));
+    return jobs;
+  }
+
+  async createOrGetJob(input) {
+    await this.init();
+    if (!JOB_KINDS.has(input.kind)) throw Object.assign(new Error('job kind 非法'), { code: 'validation_error' });
+    if (input.scopeHash !== undefined && input.scopeHash !== null && !HEX64.test(input.scopeHash)) {
+      throw Object.assign(new Error('scopeHash 非法'), { code: 'validation_error' });
+    }
+    if (input.evidenceHash !== undefined && input.evidenceHash !== null && !HEX64.test(input.evidenceHash)) {
+      throw Object.assign(new Error('evidenceHash 非法'), { code: 'validation_error' });
+    }
+    const dedupeKey = jobDedupeKey(input);
+    const jobId = jobIdOf(dedupeKey);
+    const existing = await this.readJob(jobId);
+    if (existing && existing.status !== 'done' && existing.status !== 'cancelled'
+      && existing.status !== 'conflict_terminal') {
+      return { job: existing, reused: true };
+    }
+    const done = await this.readDone(jobId);
+    const now = this.now();
+    if (done && done.outcome === 'completed' && typeof done.expiresAt === 'number' && done.expiresAt > now) {
+      return { job: existing ?? null, done, reused: true, completed: true };
+    }
+    // conflict_terminal/cancelled/rolled_back 不视为 completed；允许按 evidenceHash/reopen 规则新建。
+    if (done && done.outcome === 'conflict_terminal'
+      && done.reopenCondition === null
+      && done.evidenceHash === (input.evidenceHash ?? null)
+      && typeof done.expiresAt === 'number' && done.expiresAt > now) {
+      return { job: existing ?? null, done, reused: true, terminal: true };
+    }
+    const openJobs = (await this.listJobs()).filter((job) => (
+      job.status === 'pending' || job.status === 'leased' || job.status === 'blocked'
+    ));
+    if (openJobs.length >= this.maxOpenJobs) {
+      throw Object.assign(new Error('reconcile open jobs 超过 1000'), { code: 'reconcile_jobs_full', retryable: true });
+    }
+    const at = now;
+    const job = {
+      version: 1,
+      jobId,
+      dedupeKey,
+      kind: input.kind,
+      scopeHash: input.scopeHash ?? null,
+      lineageRootId: input.lineageRootId ?? null,
+      conflictId: input.conflictId ?? null,
+      evidenceHash: input.evidenceHash ?? null,
+      status: 'pending',
+      phase: 'scan',
+      cursor: { afterId: null, pageIndex: 0, scanned: 0, matched: 0 },
+      lease: null,
+      attempts: 0,
+      maxAttempts: typeof input.maxAttempts === 'number' ? input.maxAttempts : 8,
+      notBefore: typeof input.notBefore === 'number' ? input.notBefore : 0,
+      createdAt: at,
+      updatedAt: at,
+      expiresAt: at + (typeof input.ttlMs === 'number' ? input.ttlMs : JOB_DEFAULT_TTL_MS),
+      options: {
+        allowPlanner: input.options?.allowPlanner === true,
+        pageSize: Math.max(1, Math.min(1000, Number(input.options?.pageSize) || 100)),
+      },
+      lastError: null,
+      outcome: null,
+      result: null,
+      reopenCondition: input.reopenCondition ?? null,
+    };
+    await atomicWrite(jobPath(this.dataDir, jobId), job);
+    return { job, reused: false };
+  }
+
+  leaseLive(job, now) {
+    const lease = job?.lease;
+    if (!lease) return false;
+    if (lease.fencingToken === undefined) return false;
+    if (!(now < lease.leaseUntil)) return false;
+    if (!identityLive(lease.pid, lease.processStartTime, {
+      pidAlive: this.pidAlive,
+      startTimeOf: this.startTimeOf,
+    })) return false;
+    return true;
+  }
+
+  async leaseJob({ jobId, owner, ownerToken, pid = process.pid, processStartTime, now, leaseMs = JOB_LEASE_MS }) {
+    const at = now ?? this.now();
+    const job = await this.readJob(jobId);
+    if (!job) return { ok: false, reason: 'not_found' };
+    if (job.status === 'done' || job.status === 'cancelled' || job.status === 'conflict_terminal') {
+      return { ok: false, reason: 'terminal' };
+    }
+    if (job.notBefore && at < job.notBefore) return { ok: false, reason: 'backoff' };
+    if (job.expiresAt <= at) return { ok: false, reason: 'expired' };
+    if (this.leaseLive(job, at)) return { ok: false, reason: 'leased' };
+    const prevToken = typeof job.lease?.fencingToken === 'number' ? job.lease.fencingToken : 0;
+    const fencingToken = prevToken + 1;
+    const lease = {
+      owner,
+      ownerToken,
+      pid,
+      processStartTime: processStartTime ?? Math.floor(Date.now() - process.uptime() * 1000),
+      leaseUntil: at + leaseMs,
+      heartbeatAt: at,
+      fencingToken,
+    };
+    const next = {
+      ...job,
+      status: 'leased',
+      lease,
+      attempts: job.attempts + 1,
+      updatedAt: at,
+    };
+    await atomicWrite(jobPath(this.dataDir, jobId), next);
+    return { ok: true, job: next, fencingToken };
+  }
+
+  async renewJobLease({ jobId, ownerToken, fencingToken, now, leaseMs = JOB_LEASE_MS }) {
+    const at = now ?? this.now();
+    const job = await this.readJob(jobId);
+    if (!job || !job.lease) return { ok: false, reason: 'not_found' };
+    if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
+      return { ok: false, reason: 'stale_generation' };
+    }
+    if (job.status !== 'leased' && job.status !== 'blocked') return { ok: false, reason: 'not_leased' };
+    if (!(at < job.lease.leaseUntil)) return { ok: false, reason: 'lease_expired' };
+    if (!identityLive(job.lease.pid, job.lease.processStartTime, {
+      pidAlive: this.pidAlive,
+      startTimeOf: this.startTimeOf,
+    })) return { ok: false, reason: 'owner_dead' };
+    const next = {
+      ...job,
+      lease: { ...job.lease, leaseUntil: at + leaseMs, heartbeatAt: at },
+      updatedAt: at,
+    };
+    await atomicWrite(jobPath(this.dataDir, jobId), next);
+    return { ok: true, job: next };
+  }
+
+  async updateJob({ jobId, ownerToken, fencingToken, cursor, phase, status, lastError, notBefore, reopenCondition, now }) {
+    const at = now ?? this.now();
+    const job = await this.readJob(jobId);
+    if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
+    if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
+      throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
+    }
+    if (!(at < job.lease.leaseUntil)) {
+      throw Object.assign(new Error('job lease 已过期'), { code: 'stale_generation' });
+    }
+    if (phase !== undefined && !JOB_PHASES.has(phase)) {
+      throw Object.assign(new Error('job phase 非法'), { code: 'validation_error' });
+    }
+    if (status !== undefined && !JOB_STATUSES.has(status)) {
+      throw Object.assign(new Error('job status 非法'), { code: 'validation_error' });
+    }
+    const next = {
+      ...job,
+      ...(cursor ? { cursor: { ...job.cursor, ...cursor } } : {}),
+      ...(phase ? { phase } : {}),
+      ...(status ? { status } : {}),
+      ...(lastError !== undefined ? { lastError } : {}),
+      ...(notBefore !== undefined ? { notBefore } : {}),
+      ...(reopenCondition !== undefined ? { reopenCondition } : {}),
+      updatedAt: at,
+    };
+    await atomicWrite(jobPath(this.dataDir, jobId), next);
+    return next;
+  }
+
+  async rescheduleJob({ jobId, ownerToken, fencingToken, code, retryable, notBefore, now }) {
+    const at = now ?? this.now();
+    const job = await this.readJob(jobId);
+    if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
+    if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
+      throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
+    }
+    const next = {
+      ...job,
+      status: 'pending',
+      lease: {
+        ...job.lease,
+        leaseUntil: 0,
+        heartbeatAt: at,
+      },
+      lastError: { code, at, retryable: retryable === true },
+      notBefore: typeof notBefore === 'number' ? notBefore : at,
+      updatedAt: at,
+    };
+    await atomicWrite(jobPath(this.dataDir, jobId), next);
+    return next;
+  }
+
+  async finishJob({
+    jobId,
+    ownerToken,
+    fencingToken,
+    status,
+    outcome,
+    result,
+    phase = 'verify',
+    conflictTerminal = false,
+    reopenCondition = null,
+    now,
+  }) {
+    const at = now ?? this.now();
+    const job = await this.readJob(jobId);
+    if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
+    if (ownerToken !== undefined && (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken)) {
+      throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
+    }
+    if (!(at < job.lease.leaseUntil)) {
+      throw Object.assign(new Error('job lease 已过期'), { code: 'stale_generation' });
+    }
+    const finalOutcome = outcome ?? (status === 'conflict_terminal' ? 'conflict_terminal' : status === 'done' ? 'completed' : null);
+    const next = {
+      ...job,
+      status,
+      phase,
+      outcome: finalOutcome,
+      result: result ?? null,
+      reopenCondition: reopenCondition ?? (conflictTerminal ? (job.reopenCondition ?? null) : null),
+      updatedAt: at,
+    };
+    await atomicWrite(jobPath(this.dataDir, jobId), next);
+    if (status === 'done' || status === 'conflict_terminal' || status === 'cancelled') {
+      const done = {
+        version: 1,
+        kind: 'reconcile_job_done',
+        jobId,
+        dedupeKey: job.dedupeKey,
+        kindOfJob: job.kind,
+        status,
+        outcome: finalOutcome,
+        result: result ?? null,
+        evidenceHash: job.evidenceHash ?? null,
+        reopenCondition: next.reopenCondition,
+        finishedAt: at,
+        createdAt: job.createdAt,
+        updatedAt: at,
+        expiresAt: at + JOB_DONE_RETENTION_MS,
+      };
+      await atomicWrite(jobDonePath(this.dataDir, jobId), done);
+    }
+    return { job: next, done: status === 'done' || status === 'conflict_terminal' || status === 'cancelled' };
+  }
+
+  async writeConflict(input) {
+    await this.init();
+    const now = input.now ?? this.now();
+    if (!input.conflictId || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.conflictId)) {
+      throw Object.assign(new Error('conflictId 非法'), { code: 'validation_error' });
+    }
+    if (!Array.isArray(input.sideIds) || input.sideIds.some((id) => typeof id !== 'string')) {
+      throw Object.assign(new Error('sideIds 非法'), { code: 'validation_error' });
+    }
+    const existing = await readJsonSafe(conflictPath(this.dataDir, input.conflictId), null);
+    const conflict = {
+      version: 1,
+      conflictId: input.conflictId,
+      keyHash: input.keyHash,
+      sideIds: [...new Set(input.sideIds)],
+      state: input.state ?? existing?.state ?? 'reconcile_pending',
+      reason: input.reason ?? existing?.reason ?? 'fact_conflict',
+      jobId: input.jobId ?? existing?.jobId ?? null,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      sideCount: new Set(input.sideIds).size,
+    };
+    await atomicWrite(conflictPath(this.dataDir, input.conflictId), conflict);
+    return conflict;
+  }
+
+  async listConflicts() {
+    const entries = await readdir(this.paths.conflictsDir, { withFileTypes: true }).catch(() => []);
+    const conflicts = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const raw = await readJsonSafe(join(this.paths.conflictsDir, entry.name), null);
+      if (raw && raw.version === 1) conflicts.push(raw);
+    }
+    conflicts.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || String(a.conflictId).localeCompare(String(b.conflictId)));
+    return conflicts;
+  }
+
+  async counts(now = this.now()) {
+    const jobs = await this.listJobs();
+    const counts = {
+      pending: 0, leased: 0, blocked: 0, conflictTerminal: 0, done: 0, cancelled: 0,
+    };
+    for (const job of jobs) {
+      if (job.status === 'pending') counts.pending += 1;
+      else if (job.status === 'leased') counts.leased += 1;
+      else if (job.status === 'blocked') counts.blocked += 1;
+      else if (job.status === 'conflict_terminal') counts.conflictTerminal += 1;
+      else if (job.status === 'done') counts.done += 1;
+      else if (job.status === 'cancelled') counts.cancelled += 1;
+    }
+    const conflicts = await this.listConflicts();
+    const conflictCounts = {
+      pending: conflicts.filter((c) => c.state === 'reconcile_pending').length,
+      terminal: conflicts.filter((c) => c.state === 'conflict_terminal').length,
+    };
+    void now;
+    return { jobs: counts, conflicts: conflictCounts };
+  }
+
+  async cleanup(now = this.now()) {
+    let removed = 0;
+    const entries = await readdir(this.paths.doneDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const path = join(this.paths.doneDir, entry.name);
+      const raw = await readJsonSafe(path, null);
+      if (!raw || typeof raw.expiresAt !== 'number') continue;
+      if (raw.expiresAt <= now) {
+        await rm(path, { force: true });
+        removed += 1;
+      }
+    }
+    if (removed > 0) await fsyncDir(this.paths.doneDir);
+    const jobs = await this.listJobs();
+    for (const job of jobs) {
+      if (job.status !== 'done' && job.status !== 'cancelled' && job.status !== 'conflict_terminal') continue;
+      if (job.expiresAt <= now) {
+        await rm(jobPath(this.dataDir, job.jobId), { force: true });
+        removed += 1;
+      }
+    }
+    return { removed };
+  }
+}
+
+export async function openReconcileJobStore(options) {
+  const store = new ReconcileJobStore(options);
+  await store.init();
+  return store;
+}
+
+/** 测试/内部 helper：确定性小 id（无正文）。 */
+export function randomConflictId() {
+  return `cf_${randomBytes(16).toString('hex')}`;
+}
+
+export async function readConflictMarker(dataDir, conflictId) {
+  return readJsonSafe(conflictPath(dataDir, conflictId), null);
+}
+
+export async function readJobRaw(dataDir, jobId) {
+  try {
+    const text = await readFile(jobPath(dataDir, jobId), 'utf8');
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}

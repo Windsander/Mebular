@@ -1,0 +1,940 @@
+// C2.1 daemon-side reconcile worker supervisor（fork/私有 IPC token+proofKey/看门狗/gate/
+// capability.settle/internalCommit/settlementHold.* 执行）。
+
+import { fork } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import {
+  canonicalJson,
+  fsyncDir,
+  readJsonSafe,
+  sha256Hex,
+  writeJsonDurable,
+} from './reconcile-safe-lock.mjs';
+import {
+  createProcessIdentityProvider,
+  evaluateMaintenanceGate,
+  maintenancePaths,
+  processIdentityMatchesRecord,
+  readMaintenanceLock,
+} from './reconcile-maintenance.mjs';
+import {
+  BarrierError,
+  openCapabilityBarrier,
+} from './reconcile-barrier.mjs';
+
+const WORKER_ENTRY_REL = 'packages/mcp/src/reconcile-worker.mjs';
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+class SupervisorError extends Error {
+  constructor(code, message, retryable = false) {
+    super(message ?? code);
+    this.name = 'SupervisorError';
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+export class ReconcileSupervisor {
+  constructor(options = {}) {
+    this.home = options.home;
+    this.dataDir = options.dataDir;
+    this.getApp = options.getApp ?? (() => null);
+    this.capability = options.capability ?? null;
+    this.sidecarSupervisor = options.sidecarSupervisor ?? null;
+    this.now = options.now ?? (() => Date.now());
+    this.env = options.env ?? process.env;
+    this.workerEntryPath = options.workerEntryPath
+      ?? fileURLToPath(new URL('./reconcile-worker.mjs', import.meta.url));
+    this.provider = options.provider ?? createProcessIdentityProvider();
+    this.tickIntervalMs = options.tickIntervalMs;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 90_000;
+    this.tickTimeoutMs = options.tickTimeoutMs ?? 300_000;
+    this.disposed = false;
+    this.stopping = false;
+    this.child = null;
+    this.childPid = null;
+    this.workerToken = null;
+    this.proofKey = null;
+    this.gate = null;
+    this.lastHeartbeatAt = null;
+    this.tickStartedAt = null;
+    this.restartTimer = null;
+    this.watchdogTimer = null;
+    this.startPromise = null;
+    this.barrierFallback = null;
+    this.pendingRequests = new Map();
+    this.requestSeq = 0;
+    this.lastError = null;
+    this.lastTickError = null;
+    this.lastTickResult = null;
+    this.lastWorkerStderr = '';
+  }
+
+  #setError(error) {
+    this.lastError = {
+      code: typeof error?.code === 'string' ? error.code : 'supervisor_error',
+      at: this.now(),
+    };
+  }
+
+  snapshot() {
+    const lock = this.lockSnapshot;
+    return {
+      running: Boolean(this.child && this.child.exitCode === null),
+      pid: this.childPid,
+      workerTokenHash: this.workerToken ? sha256Hex(this.workerToken) : null,
+      lastHeartbeatAt: this.lastHeartbeatAt,
+      tickStartedAt: this.tickStartedAt,
+      gate: this.gate ? { ownerToken: this.gate.ownerToken, epoch: this.gate.epoch } : null,
+      lastError: this.lastError,
+      lastTickError: this.lastTickError,
+      lastTickResult: this.lastTickResult,
+      lastWorkerStderr: this.lastWorkerStderr.slice(-1000),
+      lock: lock ? { ownerToken: lock.ownerToken, epoch: lock.epoch, leaseUntil: lock.leaseUntil } : null,
+    };
+  }
+
+  async requireBarrier() {
+    let barrier = null;
+    if (this.capability && typeof this.capability.barrier === 'function') {
+      barrier = this.capability.barrier();
+      if (!barrier && typeof this.capability.ensureBarrier === 'function') {
+        barrier = await this.capability.ensureBarrier();
+      }
+    }
+    if (!barrier) {
+      if (!this.barrierFallback) {
+        this.barrierFallback = await openCapabilityBarrier({ dataDir: this.dataDir, now: this.now });
+      }
+      barrier = this.barrierFallback;
+    }
+    if (!barrier) throw new SupervisorError('barrier_corrupt', 'barrier runtime unavailable');
+    return barrier;
+  }
+
+  async #reclaimOrphanBeforeFork() {
+    const lock = await readMaintenanceLock(this.dataDir);
+    if (!lock || typeof lock.pid !== 'number') return;
+    let alive = false;
+    try { process.kill(lock.pid, 0); alive = true; } catch (error) { alive = error?.code === 'EPERM'; }
+    if (!alive) return;
+    if (lock.pid === process.pid) return;
+    // 身份 provider 校验；不可读 fail-safe：不盲杀、不并行 fork。
+    let processInfo;
+    try {
+      processInfo = await this.provider.readIdentity(lock.pid, 2);
+    } catch {
+      const error = new SupervisorError('worker_identity_unverifiable', '旧 worker 身份无法校验', true);
+      throw error;
+    }
+    if (!processInfo) {
+      const error = new SupervisorError('worker_identity_unverifiable', '旧 worker 身份读取失败/已退出', true);
+      throw error;
+    }
+    const matches = processIdentityMatchesRecord({
+      processInfo,
+      record: lock,
+      home: this.home,
+      dataDir: this.dataDir,
+      workerEntry: WORKER_ENTRY_REL,
+    });
+    if (!matches) {
+      // PID 复用或不同 home/dataDir 同名 worker：绝不终止，按旧已死处理。
+      return;
+    }
+    try { process.kill(lock.pid, 'SIGTERM'); } catch { /* ignore */ }
+    const deadline = this.now() + 1500;
+    while (this.now() < deadline) {
+      try { process.kill(lock.pid, 0); } catch { return; }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+    }
+    try { process.kill(lock.pid, 'SIGKILL'); } catch { /* ignore */ }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  }
+
+  async start() {
+    if (this.disposed) return this.snapshot();
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = (async () => {
+      const preflight = this.provider.selfCheck();
+      if (!preflight.ok) {
+        this.#setError({ code: 'worker_identity_provider_unavailable' });
+        const error = new SupervisorError('worker_identity_provider_unavailable', 'OS 进程表 provider 不可用', false);
+        throw error;
+      }
+      this.stopping = false;
+      await this.#reclaimOrphanBeforeFork();
+      this.#spawnWorker();
+      this.#startWatchdog();
+      return this.snapshot();
+    })().catch((error) => {
+      this.#setError(error);
+      throw error;
+    }).finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  #spawnWorker() {
+    const workerToken = randomBytes(32).toString('hex');
+    const proofKey = randomBytes(32).toString('hex');
+    this.workerToken = workerToken;
+    this.proofKey = Buffer.from(proofKey, 'hex');
+    this.lastHeartbeatAt = null;
+    this.tickStartedAt = null;
+    const child = fork(this.workerEntryPath, [], {
+      env: {
+        ...this.env,
+        MEBULAR_RECONCILE_WORKER_TOKEN: workerToken,
+        MEBULAR_RECONCILE_WORKER_ENTRY: WORKER_ENTRY_REL,
+        MEBULAR_RECONCILE_HOME: this.home,
+        MEBULAR_RECONCILE_DATA_DIR: this.dataDir,
+        ...(this.tickIntervalMs ? { MEBULAR_RECONCILE_TICK_MS: String(this.tickIntervalMs) } : {}),
+        ...(this.env.MEBULAR_RECONCILE_TICK_MS ? { MEBULAR_RECONCILE_TICK_MS: this.env.MEBULAR_RECONCILE_TICK_MS } : {}),
+        ...(this.heartbeatTimeoutMs ? { MEBULAR_RECONCILE_HEARTBEAT_TIMEOUT_MS: String(this.heartbeatTimeoutMs) } : {}),
+      },
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+      serialization: 'json',
+    });
+    child.stderr?.on('data', (chunk) => {
+      this.lastWorkerStderr = `${this.lastWorkerStderr}${String(chunk)}`.slice(-2000);
+    });
+    child.on('error', () => { /* IPC channel closed during shutdown */ });
+    this.child = child;
+    this.childPid = child.pid;
+    const boundToken = workerToken;
+    child.on('message', (message) => {
+      if (this.child !== child) return;
+      this.#handleWorkerMessage(child, boundToken, message).catch(() => undefined);
+    });
+    child.on('exit', () => {
+      if (this.child === child) {
+        this.child = null;
+        this.childPid = null;
+        if (this.gate && this.gate.workerPid === child.pid) {
+          this.gate = null;
+          void rm(maintenancePaths(this.dataDir).gatePath, { force: true }).catch(() => undefined);
+        }
+      }
+      if (!this.disposed && !this.stopping) {
+        this.#setError({ code: 'worker_exited' });
+        if (!this.restartTimer) {
+          this.restartTimer = setTimeout(() => {
+            this.restartTimer = null;
+            if (!this.disposed && !this.stopping && !this.child) {
+              this.start().catch(() => undefined);
+            }
+          }, 250);
+          this.restartTimer.unref?.();
+        }
+      }
+    });
+    // 私有 IPC 握手：proofKey 只经 IPC 下发并仅双方内存保存。
+    try {
+      child.send({
+        type: 'worker.init',
+        token: workerToken,
+        proofKey,
+        tickIntervalMs: this.tickIntervalMs,
+      });
+      const barrier = this.capability && typeof this.capability.barrier === 'function'
+        ? this.capability.barrier()
+        : null;
+      if (barrier && !barrier.isHealthy()) {
+        child.send({ type: 'worker.repairBarrier', token: workerToken });
+      }
+    } catch {
+      // child may already be gone; exit handler restarts.
+    }
+    void writeJsonDurable;
+  }
+
+  #startWatchdog() {
+    if (this.watchdogTimer) return;
+    const interval = Math.max(50, Math.min(5000, Math.floor(this.heartbeatTimeoutMs / 4)));
+    this.watchdogTimer = setInterval(() => {
+      if (this.disposed || this.stopping) return;
+      const child = this.child;
+      if (!child || child.exitCode !== null) return;
+      const now = this.now();
+      const heartbeatStale = this.lastHeartbeatAt !== null
+        && now - this.lastHeartbeatAt > this.heartbeatTimeoutMs;
+      const tickStale = this.tickStartedAt !== null
+        && now - this.tickStartedAt > this.tickTimeoutMs;
+      if (heartbeatStale || tickStale) {
+        this.#setError({ code: tickStale ? 'tick_timeout' : 'heartbeat_timeout' });
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        const killTimer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        }, 500);
+        killTimer.unref?.();
+      }
+    }, interval);
+    this.watchdogTimer.unref?.();
+  }
+
+  async #killChild() {
+    const child = this.child;
+    if (!child) return;
+    this.stopping = true;
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    const deadline = this.now() + 1000;
+    while (child.exitCode === null && this.now() < deadline) {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    }
+    if (child.exitCode === null) {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+    }
+    if (this.child === child) {
+      this.child = null;
+      this.childPid = null;
+    }
+  }
+
+  async #handleWorkerMessage(child, token, message) {
+    if (!isObject(message)) return;
+    if (message.token !== token || child !== this.child) return;
+    if (message.type === 'worker.heartbeat') {
+      this.lastHeartbeatAt = typeof message.at === 'number' ? message.at : this.now();
+      if (message.tickRunning === true) {
+        if (this.tickStartedAt === null) this.tickStartedAt = this.lastHeartbeatAt;
+      } else {
+        this.tickStartedAt = null;
+      }
+      return;
+    }
+    if (message.type === 'tick.start') {
+      this.tickStartedAt = this.now();
+      return;
+    }
+    if (message.type === 'tick.end') {
+      this.tickStartedAt = null;
+      return;
+    }
+    if (message.type === 'tick.error') {
+      this.lastTickError = { ...(message.error ?? {}), at: this.now() };
+      return;
+    }
+    if (message.type === 'tick.result') {
+      this.lastTickResult = { result: message.result ?? null, at: this.now() };
+      return;
+    }
+    if (message.type !== 'request' || typeof message.requestId !== 'string') return;
+    let response;
+    try {
+      const result = await this.handleRequest(message.method, message.payload ?? {}, child, token);
+      response = { ok: true, result };
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : 'supervisor_error';
+      const retryable = error?.retryable === true;
+      response = { ok: false, error: { code, retryable } };
+    }
+    try {
+      if (!child.connected) return;
+      child.send({
+        type: 'response',
+        token,
+        requestId: message.requestId,
+        ...response,
+      });
+    } catch {
+      // worker gone
+    }
+  }
+
+  async #readLock() {
+    return readMaintenanceLock(this.dataDir);
+  }
+
+  async #withVerifiedWorkerFence(payload, requireSessionMatch = true) {
+    if (!this.child || this.child.exitCode !== null) {
+      throw new SupervisorError('ipc_unauthorized', 'worker 不在运行');
+    }
+    if (this.workerToken === null) throw new SupervisorError('ipc_unauthorized', 'worker token 缺失');
+    const lock = await this.#readLock();
+    const fence = payload.fence;
+    if (!isObject(fence) || typeof fence.ownerToken !== 'string' || typeof fence.epoch !== 'number') {
+      throw new SupervisorError('maintenance_fence_required', '缺少 maintenance fence', false);
+    }
+    const now = this.now();
+    const expectedTokenHash = sha256Hex(this.workerToken);
+    if (!lock
+      || lock.ownerToken !== fence.ownerToken
+      || lock.epoch !== fence.epoch
+      || lock.fenced === true
+      || (lock.revokedAt !== null && lock.revokedAt !== undefined)
+      || !(now < lock.leaseUntil)) {
+      throw new SupervisorError('maintenance_fence_failed', 'maintenance fence 无效/过期/被接管', true);
+    }
+    if (lock.pid !== this.childPid || lock.workerTokenHash !== expectedTokenHash) {
+      throw new SupervisorError('maintenance_fence_failed', 'maintenance lock 与当前 worker 不匹配', true);
+    }
+    if (requireSessionMatch) {
+      if (payload.workerSession !== undefined && payload.workerSession !== lock.sessionId) {
+        throw new SupervisorError('stale_settlement_hold', 'workerSession 与 maintenance lock 不匹配', false);
+      }
+      if (payload.workerTokenHash !== undefined && payload.workerTokenHash !== expectedTokenHash) {
+        throw new SupervisorError('ipc_unauthorized', 'workerTokenHash 不匹配', false);
+      }
+      if (payload.workerPid !== undefined && payload.workerPid !== lock.pid) {
+        throw new SupervisorError('ipc_unauthorized', 'workerPid 不匹配', false);
+      }
+      if (payload.workerStartTime !== undefined
+        && Math.abs(payload.workerStartTime - lock.processStartTime) > 5000) {
+        throw new SupervisorError('ipc_unauthorized', 'workerStartTime 不匹配', false);
+      }
+    }
+    return { lock, tokenHash: expectedTokenHash };
+  }
+
+  #makeMaintenanceFence(lock, expectedTokenHash) {
+    const dataDir = this.dataDir;
+    const now = this.now;
+    const ownerToken = lock.ownerToken;
+    const epoch = lock.epoch;
+    return {
+      ownerToken,
+      epoch,
+      token: { ownerToken, epoch },
+      async assert() {
+        const current = await readMaintenanceLock(dataDir);
+        const at = now();
+        if (!current
+          || current.ownerToken !== ownerToken
+          || current.epoch !== epoch
+          || current.fenced === true
+          || (current.revokedAt !== null && current.revokedAt !== undefined)
+          || !(at < current.leaseUntil)
+          || current.pid !== lock.pid
+          || Math.abs(current.processStartTime - lock.processStartTime) > 5000
+          || current.workerTokenHash !== expectedTokenHash) {
+          throw new SupervisorError('maintenance_fence_failed', 'maintenance fence assert 失败', true);
+        }
+      },
+    };
+  }
+
+  async #readAuthorityEvidence(storage, scopeHash, oldRequestId) {
+    const nodes = await storage.listNodes();
+    const events = await storage.listEvents();
+    const markerNodes = nodes.filter((node) => node?.metadata?.idempotency?.scopeHash === scopeHash);
+    const opEvents = events.filter((event) => event?.type === 'internal_object_op'
+      && event.data && event.data.scopeHash === scopeHash);
+    const evidenceIds = [];
+    const evidenceHashes = [];
+    for (const node of markerNodes) {
+      evidenceIds.push(`node:${node.id}`);
+      evidenceHashes.push(String(node.metadata.idempotency.requestHash ?? ''));
+    }
+    for (const event of opEvents) {
+      evidenceIds.push(`op:${event.data.opId ?? event.id}`);
+      evidenceHashes.push(String(event.data.requestHash ?? ''));
+    }
+    evidenceIds.sort();
+    evidenceHashes.sort();
+    const committed = evidenceIds.length > 0;
+    const outcome = committed ? 'committed' : 'not_committed';
+    const evidenceHash = sha256Hex(canonicalJson({
+      v: 1,
+      kind: 'capability_settle_evidence',
+      scopeHash,
+      oldRequestId: oldRequestId ?? null,
+      outcome,
+      evidenceIds,
+      evidenceHashes,
+    }));
+    return { outcome, evidenceIds, evidenceHashes, evidenceHash };
+  }
+
+  async #withStorageWrite(fn) {
+    const app = this.getApp();
+    const storage = app?.storage ?? null;
+    if (!storage) throw new SupervisorError('idempotency_authority_unavailable', 'storage 不可用', true);
+    const coordinator = storage.getCoordinator?.() ?? null;
+    if (!coordinator) throw new SupervisorError('idempotency_authority_unavailable', 'storage coordinator 不可用', true);
+    return coordinator.withWriteLock(fn, { mode: 'default' });
+  }
+
+  async handleRequest(method, payload, child, token) {
+    switch (method) {
+      case 'gate.confirm': {
+        const { lock } = await this.#withVerifiedWorkerFence({
+          ...payload,
+          fence: payload.fence ?? { ownerToken: payload.ownerToken, epoch: payload.epoch },
+        }, false);
+        const now = this.now();
+        if (payload.workerPid !== lock.pid
+          || Math.abs(payload.workerStartTime - lock.processStartTime) > 5000
+          || payload.workerTokenHash !== sha256Hex(token)
+          || payload.workerSession !== lock.sessionId) {
+          throw new SupervisorError('ipc_unauthorized', 'gate worker 身份不匹配', false);
+        }
+        const paths = maintenancePaths(this.dataDir);
+        const record = {
+          version: 1,
+          ownerToken: lock.ownerToken,
+          epoch: lock.epoch,
+          sessionId: lock.sessionId,
+          workerPid: lock.pid,
+          workerStartTime: lock.processStartTime,
+          workerTokenHash: lock.workerTokenHash,
+          confirmedAt: now,
+          updatedAt: now,
+        };
+        await writeJsonDurable(paths.gatePath, record);
+        this.gate = record;
+        return { confirmed: true, ownerToken: record.ownerToken, epoch: record.epoch };
+      }
+      case 'gate.clear': {
+        const now = this.now();
+        const lock = await this.#readLock();
+        if (lock && payload.ownerToken !== lock.ownerToken) {
+          return { cleared: false };
+        }
+        const paths = maintenancePaths(this.dataDir);
+        await rm(paths.gatePath, { force: true });
+        await fsyncDir(paths.reconcileDir);
+        this.gate = null;
+        void now;
+        return { cleared: true };
+      }
+      case 'sidecar.stop': {
+        await this.#withVerifiedWorkerFence(payload);
+        if (!this.sidecarSupervisor || typeof this.sidecarSupervisor.stop !== 'function') {
+          return { stopped: true, skipped: true };
+        }
+        await this.sidecarSupervisor.stop({
+          includeAttached: true,
+          timeoutMs: typeof payload.timeoutMs === 'number' ? payload.timeoutMs : 5000,
+        });
+        return { stopped: true };
+      }
+      case 'sidecar.start': {
+        await this.#withVerifiedWorkerFence(payload);
+        if (!this.sidecarSupervisor || typeof this.sidecarSupervisor.start !== 'function') {
+          return { started: true, skipped: true };
+        }
+        await this.sidecarSupervisor.start();
+        return { started: true };
+      }
+      case 'capability.settle': {
+        const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
+        const barrier = await this.requireBarrier();
+        if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
+        const now = this.now();
+        return this.#withStorageWrite(async () => {
+          await this.#withVerifiedWorkerFence(payload);
+          const evidence = await this.#readAuthorityEvidence(this.getApp().storage, payload.scopeHash, payload.oldRequestId);
+          try {
+            await barrier.installHold({
+              scopeHash: payload.scopeHash,
+              oldRequestId: payload.oldRequestId,
+              holdToken: payload.holdToken,
+              state: 'active',
+              outcome: evidence.outcome,
+              evidenceIds: evidence.evidenceIds,
+              evidenceHashes: evidence.evidenceHashes,
+              evidenceHash: evidence.evidenceHash,
+              phase: payload.phase ?? (payload.reintentKey ? 'reintent-prepare' : 'reconciling'),
+              reintentKey: payload.reintentKey ?? null,
+              oldLineageRootId: payload.oldLineageRootId ?? null,
+              ownerToken: lock.ownerToken,
+              workerEpoch: lock.epoch,
+              workerPid: lock.pid,
+              workerStartTime: lock.processStartTime,
+              workerTokenHash: tokenHash,
+              workerSession: lock.sessionId,
+              attempt: payload.attempt ?? 1,
+              now,
+              expiresAt: now + 60_000,
+            });
+          } catch (error) {
+            if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+            throw error;
+          }
+          if (this.capability && typeof this.capability.clearIdempotencyScope === 'function') {
+            await this.capability.clearIdempotencyScope(payload.scopeHash);
+          }
+          return {
+            outcome: evidence.outcome,
+            evidenceIds: evidence.evidenceIds,
+            evidenceHashes: evidence.evidenceHashes,
+            evidenceHash: evidence.evidenceHash,
+            holdToken: payload.holdToken,
+            expiresAt: now + 60_000,
+            workerEpoch: lock.epoch,
+            leaseUntil: lock.leaseUntil,
+            attempt: payload.attempt ?? 1,
+          };
+        });
+      }
+      case 'settlementHold.confirmRenew': {
+        const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
+        const barrier = await this.requireBarrier();
+        if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
+        try {
+          const renewed = await barrier.confirmRenew({
+            ...payload,
+            currentWorkerTokenHash: tokenHash,
+            lockRecord: lock,
+            proofKey: this.proofKey,
+            now: this.now(),
+          });
+          return renewed?.ok ? renewed.result : renewed;
+        } catch (error) {
+          if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+          throw error;
+        }
+      }
+      case 'settlementHold.adopt': {
+        const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
+        const barrier = await this.requireBarrier();
+        if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
+        try {
+          const adopted = await barrier.adopt({
+            ...payload,
+            currentWorkerTokenHash: tokenHash,
+            lockRecord: lock,
+            proofKey: this.proofKey,
+            now: this.now(),
+          });
+          return adopted?.ok ? adopted.result : adopted;
+        } catch (error) {
+          if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+          throw error;
+        }
+      }
+      case 'settlementHold.installIntentBound':
+      case 'settlementHold.installOrdinaryIntentBound': {
+        const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
+        const barrier = await this.requireBarrier();
+        if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
+        const oldScopeHash = payload.capabilityScope?.scopeHash ?? payload.oldScopeHash ?? null;
+        if (!oldScopeHash || !/^[0-9a-f]{64}$/.test(oldScopeHash)) {
+          throw new SupervisorError('old_scope_unresolvable', '无法唯一派生 oldScopeHash', false);
+        }
+        const now = this.now();
+        return this.#withStorageWrite(async () => {
+          await this.#withVerifiedWorkerFence(payload);
+          const evidence = await this.#readAuthorityEvidence(this.getApp().storage, oldScopeHash, payload.oldRequestId);
+          const existing = await barrier.findActiveHold({ scopeHash: oldScopeHash, oldRequestId: payload.oldRequestId });
+          let holdToken;
+          let attempt;
+          let allowReplace = false;
+          if (existing) {
+            const sameWorker = existing.ownerToken === lock.ownerToken
+              && existing.workerEpoch === lock.epoch
+              && existing.workerSession === lock.sessionId
+              && existing.workerTokenHash === tokenHash;
+            if (sameWorker) {
+              holdToken = existing.holdToken;
+              attempt = existing.attempt;
+            } else {
+              let oldAlive = false;
+              try { process.kill(existing.workerPid, 0); oldAlive = true; } catch (error) { oldAlive = error?.code === 'EPERM'; }
+              const graceExpired = typeof existing.orphanSince === 'number' && existing.orphanSince + 30_000 <= now;
+              if (oldAlive && lock.epoch <= existing.workerEpoch && !graceExpired) {
+                throw new SupervisorError('stale_generation', '旧 authorization 仍有效，拒绝并发 install', false);
+              }
+              holdToken = `hold_${randomBytes(16).toString('hex')}`;
+              attempt = existing.attempt + 1;
+              allowReplace = true;
+            }
+          } else {
+            holdToken = `hold_${randomBytes(16).toString('hex')}`;
+            attempt = typeof payload.attempt === 'number' ? payload.attempt : 1;
+          }
+          const outcome = evidence.outcome;
+          const phase = outcome === 'committed'
+            ? 'reintent-authority-committed'
+            : (payload.mode === 'ordinary_s0' ? 'reintent-prepare' : (payload.phase ?? 'reintent-prepare'));
+          try {
+            await barrier.installHold({
+              scopeHash: oldScopeHash,
+              oldRequestId: payload.oldRequestId,
+              holdToken,
+              state: 'active',
+              outcome,
+              evidenceIds: evidence.evidenceIds,
+              evidenceHashes: evidence.evidenceHashes,
+              evidenceHash: evidence.evidenceHash,
+              phase,
+              reintentKey: payload.reintentKey ?? null,
+              oldLineageRootId: payload.oldLineageRootId ?? null,
+              ownerToken: lock.ownerToken,
+              workerEpoch: lock.epoch,
+              workerPid: lock.pid,
+              workerStartTime: lock.processStartTime,
+              workerTokenHash: tokenHash,
+              workerSession: lock.sessionId,
+              attempt,
+              now,
+              expiresAt: now + 300_000,
+              allowReplace,
+            });
+          } catch (error) {
+            if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+            throw error;
+          }
+          const renew = await barrier.confirmRenew({
+            scopeHash: oldScopeHash,
+            holdToken,
+            attempt,
+            oldRequestId: payload.oldRequestId,
+            ownerToken: lock.ownerToken,
+            epoch: lock.epoch,
+            workerPid: lock.pid,
+            workerStartTime: lock.processStartTime,
+            workerSession: lock.sessionId,
+            workerTokenHash: tokenHash,
+            currentWorkerTokenHash: tokenHash,
+            lockRecord: lock,
+            proofKey: this.proofKey,
+            now,
+          });
+          if (!renew?.result?.valid) {
+            throw new SupervisorError(renew?.result?.reason ?? 'stale_settlement_hold', 'proof 签发失败', true);
+          }
+          return {
+            valid: true,
+            proof: renew.result.proof,
+            holdToken,
+            attempt,
+            workerEpoch: lock.epoch,
+            oldScopeHash,
+            oldRequestId: payload.oldRequestId,
+            outcome,
+            phase,
+            evidenceIds: evidence.evidenceIds,
+            evidenceHashes: evidence.evidenceHashes,
+            evidenceHash: evidence.evidenceHash,
+            leaseUntil: lock.leaseUntil,
+            expiresAt: renew.result.expiresAt,
+            ...(outcome === 'committed' ? { authorityCommitted: true } : {}),
+          };
+        });
+      }
+      case 'settlementHold.release': {
+        const { lock } = await this.#withVerifiedWorkerFence(payload);
+        const barrier = await this.requireBarrier();
+        if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
+        try {
+          return await barrier.release({
+            scopeHash: payload.scopeHash,
+            oldRequestId: payload.oldRequestId,
+            holdToken: payload.holdToken,
+            attempt: payload.attempt ?? (await barrier.getHoldByToken({
+              scopeHash: payload.scopeHash,
+              holdToken: payload.holdToken,
+            }))?.attempt,
+            ownerToken: lock.ownerToken,
+            workerEpoch: lock.epoch,
+            workerPid: lock.pid,
+            workerStartTime: lock.processStartTime,
+            workerSession: lock.sessionId,
+            workerTokenHash: lock.workerTokenHash,
+            releaseReason: payload.releaseReason,
+            evidence: payload.evidence ?? {},
+            lockRecord: lock,
+            now: this.now(),
+          });
+        } catch (error) {
+          if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+          throw error;
+        }
+      }
+      case 'settlementHold.rebuildBarrier':
+      case 'settlementHold.repairFromEvidence': {
+        const { lock } = await this.#withVerifiedWorkerFence({ ...payload, fence: payload.fence });
+        void lock;
+        const barrier = await this.requireBarrier();
+        const rawRebuild = await barrier.rebuildBarrier({ ...payload, now: this.now() });
+        const result = rawRebuild?.ok ? rawRebuild.result : rawRebuild;
+        // 重建成功后轮换 proofKey，旧 proof 全部失效（worker 重新握手）。
+        if (result?.rebuilt) {
+          const nextProofKey = randomBytes(32).toString('hex');
+          this.proofKey = Buffer.from(nextProofKey, 'hex');
+          if (this.child?.connected) {
+            try {
+              this.child.send({ type: 'worker.proofKey', token: this.workerToken, proofKey: nextProofKey });
+            } catch { /* ignore */ }
+          }
+        }
+        return result;
+      }
+      case 'capability.internalCommit': {
+        const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
+        if (payload.requestKind !== 'reintent') {
+          throw new SupervisorError('validation_error', '仅支持 reintent internalCommit', false);
+        }
+        const barrier = await this.requireBarrier();
+        if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
+        const hold = await barrier.getHoldByToken({
+          scopeHash: payload.oldScopeHash,
+          holdToken: payload.holdToken,
+          attempt: payload.attempt,
+        });
+        if (!hold || hold.state === 'released' || hold.revokedAt !== null) {
+          throw new SupervisorError('stale_settlement_hold', 'barrier 行缺失/已释放', false);
+        }
+        if (hold.ownerToken !== lock.ownerToken || hold.workerEpoch !== lock.epoch
+          || hold.workerSession !== lock.sessionId || hold.workerTokenHash !== tokenHash
+          || hold.workerPid !== lock.pid
+          || Math.abs(hold.workerStartTime - lock.processStartTime) > 5000) {
+          throw new SupervisorError('stale_settlement_hold', 'barrier authorization 不匹配', false);
+        }
+        if (hold.scopeHash !== payload.oldScopeHash
+          || (payload.oldRequestId && hold.oldRequestId !== payload.oldRequestId)
+          || (payload.reintentKey && hold.reintentKey && hold.reintentKey !== payload.reintentKey)
+          || (payload.oldLineageRootId && hold.oldLineageRootId && hold.oldLineageRootId !== payload.oldLineageRootId)) {
+          throw new SupervisorError('stale_settlement_hold', 'barrier 绑定不匹配', false);
+        }
+        const data = payload.data;
+        if (!isObject(data) || data.op !== 'reintent' || data.v !== 1) {
+          throw new SupervisorError('validation_error', 'reintent op data 非法', false);
+        }
+        if (data.oldScopeHash !== payload.oldScopeHash || data.oldRequestId !== payload.oldRequestId) {
+          throw new SupervisorError('validation_error', 'reintent op oldScope/oldRequest 不匹配', false);
+        }
+        const maintenanceFence = this.#makeMaintenanceFence(lock, tokenHash);
+        const now = this.now();
+        return this.#withStorageWrite(async (session) => {
+          await maintenanceFence.assert();
+          const storage = this.getApp().storage;
+          const evidence = await this.#readAuthorityEvidence(storage, payload.oldScopeHash, payload.oldRequestId);
+          if (evidence.outcome === 'committed') {
+            await barrier.updateHoldPhase({
+              scopeHash: payload.oldScopeHash,
+              holdToken: payload.holdToken,
+              attempt: payload.attempt,
+              outcome: 'committed',
+              evidenceHash: evidence.evidenceHash,
+              phase: 'reintent-authority-committed',
+              reintentKey: payload.reintentKey ?? hold.reintentKey,
+              oldLineageRootId: payload.oldLineageRootId ?? hold.oldLineageRootId,
+              now,
+            });
+            return {
+              status: 'conflict',
+              code: 'reconcile_authority_committed',
+              outcome: 'committed',
+              evidenceIds: evidence.evidenceIds,
+              evidenceHashes: evidence.evidenceHashes,
+              evidenceHash: evidence.evidenceHash,
+            };
+          }
+          if (evidence.outcome !== 'not_committed') {
+            throw new SupervisorError('idempotency_authority_unavailable', '旧 key 权威状态未定', true);
+          }
+          if (hold.outcome !== 'not_committed') {
+            await barrier.updateHoldPhase({
+              scopeHash: payload.oldScopeHash,
+              holdToken: payload.holdToken,
+              attempt: payload.attempt,
+              outcome: 'not_committed',
+              evidenceHash: evidence.evidenceHash,
+              phase: hold.phase,
+              now,
+            });
+          }
+          const commitResult = await storage.commitMaintenanceInternalObject({
+            eventSpecs: [{ type: 'internal_object_op', data }],
+            puts: [],
+            tombstones: [],
+            opRecord: { scopeHash: data.scopeHash, requestHash: data.requestHash },
+            expect: { marker: null },
+          }, session.permit, maintenanceFence);
+          const opId = commitResult.opId ?? data.opId;
+          await barrier.updateHoldPhase({
+            scopeHash: payload.oldScopeHash,
+            holdToken: payload.holdToken,
+            attempt: payload.attempt,
+            outcome: 'not_committed',
+            evidenceHash: evidence.evidenceHash,
+            phase: 'reintent-ab-committed',
+            reintentKey: payload.reintentKey ?? hold.reintentKey,
+            oldLineageRootId: payload.oldLineageRootId ?? hold.oldLineageRootId,
+            reintentOpId: opId,
+            releaseEligible: true,
+            now: this.now(),
+          });
+          return {
+            status: commitResult.status,
+            opId,
+            opAt: commitResult.opAt ?? null,
+            result: commitResult.result ?? null,
+            storageWriteEpoch: commitResult.storageWriteEpoch ?? null,
+          };
+        });
+      }
+      default:
+        throw new SupervisorError('validation_error', `未知 IPC method ${String(method)}`, false);
+    }
+  }
+
+  requestBarrierRepair() {
+    if (!this.child?.connected) return false;
+    try {
+      this.child.send({ type: 'worker.repairBarrier', token: this.workerToken });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  notify(job) {
+    if (!this.child?.connected) return false;
+    try {
+      this.child.send({ type: 'job.notify', token: this.workerToken, payload: job ?? null });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async canAutoStartSidecar() {
+    const lock = await readMaintenanceLock(this.dataDir);
+    if (!lock) return true;
+    const gate = await readJsonSafe(maintenancePaths(this.dataDir).gatePath, null);
+    return !evaluateMaintenanceGate({
+      dataDir: this.dataDir,
+      lock,
+      gate,
+      now: this.now(),
+    });
+  }
+
+  async dispose() {
+    this.disposed = true;
+    this.stopping = true;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    await this.#killChild();
+    if (this.barrierFallback) {
+      await this.barrierFallback.close().catch(() => undefined);
+      this.barrierFallback = null;
+    }
+    this.gate = null;
+  }
+}
+
+export async function createReconcileSupervisor(options) {
+  const supervisor = new ReconcileSupervisor(options);
+  await supervisor.start();
+  return supervisor;
+}
+
+export { SupervisorError, WORKER_ENTRY_REL };

@@ -8,6 +8,7 @@ import { redactText } from '../text.js';
 import { ambiguityOfFailure, appendFailureHistory, finalizeSnapshot, isOutboxItem, itemBytes, mergeCommitted, mergeDetailFailures, minimizeOutboxValue } from './codec.js';
 import { DAY_MS, OUTBOX_DEAD_RETENTION_DAYS, OUTBOX_REPLAY_LEASE_MS } from './paths.js';
 import { LocalLayerError, type OutboxCleanupResult, type OutboxCommitted, type OutboxDetailFailure, type OutboxFailureView, type OutboxFinalizeMarker, type OutboxItem, type OutboxReplayCompletion, type OutboxReplayLeaseResult, type OutboxStats, type StoredFinalizeMarker } from './types.js';
+import { deadCleanupProtection } from './reintent.js';
 
 /**
    * 写 active outbox path 的统一临界区：先读 active 拿 lineageRootId，再取同一
@@ -792,6 +793,8 @@ export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retenti
         await host.withLineageLock(lineageRootId, lineageOwner, now, async () => {
           const item = await readJsonFile<OutboxItem & { deadAt?: number }>(path);
           if (typeof item?.meta?.lineageNormalizationError === 'string') return;
+          if (item?.reconcileHold?.version === 1) return;
+          if (item && await deadItemHasProtection(host, item, now)) return;
           const deadAt = typeof item?.deadAt === 'number' ? item.deadAt : null;
           if (deadAt === null || deadAt <= cutoff) {
             await rm(path, { force: true });
@@ -804,6 +807,12 @@ export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retenti
       }
     }
     return removed;
+  }
+
+/** C2.1 dead 保护：reconcileHold / protected / done protectionUntil / active intent 引用一律跳过。 */
+async function deadItemHasProtection(host: OutboxHost, item: OutboxItem, now: number): Promise<boolean> {
+    const protection = await deadCleanupProtection(host, item, now);
+    return protection.protected;
   }
 
 export async function stats(host: OutboxHost): Promise<OutboxStats> {

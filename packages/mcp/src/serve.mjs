@@ -28,7 +28,9 @@ import {
 import {
   MemoryRuntimeSupervisor,
   disabledMemoryRuntimeStatus,
+  resolveMemoryRuntimePaths,
 } from './memory-runtime-supervisor.mjs';
+import { ReconcileSupervisor } from './reconcile-supervisor.mjs';
 import {
   DEFAULT_MEMORY_RUNTIME_MODEL_SOURCE,
   MEMORY_RUNTIME_MODEL_SOURCES,
@@ -1089,6 +1091,9 @@ export async function startHttpServer({
       const raw = Number(process.env.MEBULAR_CAPABILITY_TOKEN_TTL_MS ?? '');
       return Number.isFinite(raw) && raw > 0 ? raw : undefined;
     })(),
+    onReconcileSignal: (signal) => {
+      if (reconcileSupervisor) reconcileSupervisor.notify(signal);
+    },
   });
 
   // 0.3 Memory Runtime sidecar 生命周期适配：只 spawn/health/stop，不 import sidecar 业务。
@@ -1104,6 +1109,41 @@ export async function startHttpServer({
       mcpUrl: () => origin,
     })
     : null;
+  let reconcileSupervisor = null;
+  let reconcileSupervisorStart = null;
+  const startReconcileSupervisor = () => {
+    if (!manageMemoryRuntime || !isMemoryRuntimeEnabled(config)) return Promise.resolve(null);
+    if (reconcileSupervisor) return Promise.resolve(reconcileSupervisor);
+    if (reconcileSupervisorStart) return reconcileSupervisorStart;
+    reconcileSupervisorStart = (async () => {
+      try {
+        const { dataDir } = resolveMemoryRuntimePaths({ home, env: process.env });
+        const supervisor = new ReconcileSupervisor({
+          home,
+          dataDir,
+          env: process.env,
+          getApp: () => app,
+          capability: memoryCapability,
+          sidecarSupervisor: memoryRuntimeSupervisor,
+        });
+        await supervisor.start();
+        reconcileSupervisor = supervisor;
+        return supervisor;
+      } catch (error) {
+        console.error(`RECONCILE_WORKER_START_FAILED ${error?.code ?? 'ERROR'}`);
+        return null;
+      } finally {
+        reconcileSupervisorStart = null;
+      }
+    })();
+    return reconcileSupervisorStart;
+  };
+  const disposeReconcileSupervisor = async () => {
+    if (reconcileSupervisorStart) await reconcileSupervisorStart.catch(() => null);
+    const supervisor = reconcileSupervisor;
+    reconcileSupervisor = null;
+    if (supervisor) await supervisor.dispose().catch(() => undefined);
+  };
   let memoryRuntimeLifecycle = Promise.resolve();
   let lifecycleClosing = false;
   let capabilityDrain = null;
@@ -4086,6 +4126,7 @@ export async function startHttpServer({
             if (isMemoryRuntimeEnabled(config) !== targetEnabled) return;
             if (targetEnabled) {
               await memoryCapability.prepare();
+              await startReconcileSupervisor();
               if (memoryRuntimeSupervisor && isMemoryRuntimeEnabled(config)) {
                 if (commandChanged) {
                   await memoryRuntimeSupervisor.restart({ includeAttached: false, force: false }).catch(() => undefined);
@@ -4098,6 +4139,7 @@ export async function startHttpServer({
               const drain = await memoryCapability.close({ timeoutMs: 5000 })
                 .catch(() => ({ clean: false }));
               if (!drain.clean) console.error('MEMORY_CAPABILITY_DRAIN_INCOMPLETE');
+              await disposeReconcileSupervisor();
               await memoryRuntimeSupervisor?.stop({ includeAttached: false }).catch(() => undefined);
             }
           });
@@ -5774,7 +5816,10 @@ export async function startHttpServer({
   });
   // MCP 已就绪后再异步拉起 sidecar：失败只影响沉浸式记忆，不阻塞 READY/29 工具。
   if (memoryRuntimeSupervisor && isMemoryRuntimeEnabled(config)) {
-    void enqueueMemoryRuntimeLifecycle(() => memoryRuntimeSupervisor.start()).catch((error) => {
+    void enqueueMemoryRuntimeLifecycle(async () => {
+      await startReconcileSupervisor();
+      return memoryRuntimeSupervisor.start();
+    }).catch((error) => {
       console.error(`MEMORY_RUNTIME_START_FAILED ${error?.code ?? 'ERROR'}`);
     });
   }
@@ -5844,6 +5889,7 @@ export async function startHttpServer({
         // 5) 本地模型进程由 sidecar 拥有；MCP 不持有推理引擎，无需本地清理。
         // 6) 保留最新 main 的生命周期收尾：root 单活锁 + 热初始化上下文（app/join/广播）。
         //    capability 只有 drain clean 后才撤销；drain 失败时明确放弃，不声明已撤销。
+        await disposeReconcileSupervisor();
         await memoryRuntimeSupervisor?.dispose().catch(() => undefined);
         if (capabilityDrain?.clean) {
           await memoryCapability.dispose().catch(() => undefined);

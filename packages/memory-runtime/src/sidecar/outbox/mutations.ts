@@ -16,6 +16,7 @@ import { fsyncDirectoriesOnce } from './durable-write.js';
 import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, prewarmNormalizeMaterializePool, replayNormalizeJournal, writeNormalizedFileNoFsync, writeNormalizedFilesNoFsync } from './normalize-journal.js';
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
+import { recoverReintentsUnderMutationLock } from './reintent.js';
 
 export function setRecoveryBlocked(host: OutboxHost, blocked: boolean): void {
     host.recoveryBlockedFlag = blocked;
@@ -1091,6 +1092,9 @@ export async function exclusive<T>(host: OutboxHost, operation: () => Promise<T>
 export function hasExecutionFence(host: OutboxHost, item: OutboxItem): boolean {
     return isRotationIntent(item.rotationIntent)
       || isReplacementIntent(item.replacementIntent)
+      || (item.reintentIntent?.version === 1 && item.reintentIntent.accepted === true)
+      || (item.reconcileHold?.version === 1
+        && (item.state === 'pending' || item.state === 'dead'))
       || typeof item.meta?.lineageNormalizationError === 'string';
   }
 
@@ -1385,6 +1389,11 @@ export async function recoverRotationsUnderMutationLock(host: OutboxHost, now: n
     await host.recoverReplacementsUnlocked(now, blocked);
     await host.recoverRevivalIntentsUnlocked(now);
     await host.enforceSingleExecutableLeaf(now, blocked);
+    const reintentReport = await recoverReintentsUnderMutationLock(host, now);
+    if (reintentReport.blocked > 0) {
+      host.setRecoveryBlocked(true);
+      throw new LocalLayerError('recovery_blocked', 'outbox reintent/reconcile 待 coordinator 收口');
+    }
   }
 
 export async function blockedLineageKeys(host: OutboxHost): Promise<Set<string>> {

@@ -146,6 +146,12 @@ export interface OutboxItem {
   rotationIntent?: OutboxRotationIntent<OutboxItem>;
   /** C1.1 permanent-mixed replacement durability intent；parent 先退休再写 child。 */
   replacementIntent?: OutboxReplacementIntent<OutboxItem>;
+  /** C2.1 re-intent 旧 leaf 上的执行 fence（与 intent 的 expectedReintentIntent 完全一致）。 */
+  reintentIntent?: OutboxReintentIntentRef;
+  /** C2.1 dead 旧项附加标记（与 reintentIntent 并存）。 */
+  reintentPrepared?: OutboxReintentPrepared;
+  /** C2.1 结算竞态封闭 hold：仅维护原语可处理。 */
+  reconcileHold?: OutboxReconcileHold;
   /** 脱敏后的失败历史（有界）；lastFailure 仍保留最近一次。 */
   failures?: OutboxFailureView[];
   /**
@@ -183,7 +189,85 @@ export interface OutboxItem {
     manualRotationRevivedAt?: number;
     manualRequeue?: boolean;
     requeuedAt?: number;
+    /** C2.1 re-intent 退休审计（不设置 replacedBy）。 */
+    reintentRetired?: { at: number; byLineageRootId: string; reason: string };
+    /** C2.1 新 operation 指向旧 root。 */
+    reintentOf?: string;
+    supersedesLineageRootId?: string;
+    reintentKey?: string;
+    /** C2.1 dead 旧项 intent-bound 结算审计。 */
+    reintentCommittedSettled?: {
+      kind: 'reintent';
+      at: number;
+      holdToken: string;
+      attempt: number;
+      evidenceHash: string;
+      reintentKey: string;
+      oldLineageRootId: string;
+      auditDigest: string;
+    };
+    /** 普通 dead ambiguous committed 审计（非 re-intent）。 */
+    deadSettlement?: {
+      kind: 'ambiguous_committed';
+      at: number;
+      holdToken: string;
+      attempt: number;
+      evidenceHash: string;
+      auditNonce?: string;
+      auditDigest: string;
+    };
+    /** capability 入队时持久化的只读 scope 元数据（仅 IDs/hashes；无正文）。 */
+    capabilityScope?: { v: 1; scopeHash: string; route: string; requestId: string; bodyHash: string };
   };
+}
+
+/** C2.1 旧 leaf 的 re-intent 执行 fence 引用。 */
+export interface OutboxReintentIntentRef {
+  version: 1;
+  reintentKey: string;
+  accepted: true;
+  parentId: string;
+  lineageRootId: string;
+  generation: 0;
+  newId: string;
+  newRequestId: string;
+  newBodyHash: string;
+  createdAt: number;
+}
+
+/** C2.1 dead 旧项附加标记（reintentIntent 已含完整 expected 对象）。 */
+export interface OutboxReintentPrepared {
+  reintentKey: string;
+  holdToken?: string;
+  attempt?: number;
+  updatedAt: number;
+}
+
+/** C2.1 reconcileHold：settlement 进行中/崩溃残留的不可执行 fence。 */
+export interface OutboxReconcileHold {
+  version: 1;
+  holdToken: string;
+  scopeHash: string;
+  oldRequestId: string;
+  requestId: string;
+  oldState: 'active' | 'pending' | 'dead' | 'replaced';
+  baseRevision?: number;
+  definitionDigest: string;
+  latchSnapshot: string;
+  attempt: number;
+  originalAttempt?: number;
+  boundWorker: {
+    ownerToken: string;
+    epoch: number;
+    sessionId: string;
+    pid: number;
+    startTime: number;
+    workerTokenHash: string;
+  };
+  holdExpiresAt: number;
+  heartbeatAt: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface OutboxCommittedObject {

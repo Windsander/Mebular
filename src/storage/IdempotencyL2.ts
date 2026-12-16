@@ -817,6 +817,26 @@ export class IdempotencyL2Store {
     }
   }
 
+  /** C2.1 settle 清理：按精确 scopeHash 删除 receipt（L2 仅本地 cache，可丢）。 */
+  async deleteByScopeHash(scopeHash: string): Promise<{ deleted: number }> {
+    const db = this.assertOpen();
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const before = this.currentRowCount(db);
+        db.prepare('DELETE FROM idempotency_receipts WHERE scope_hash=?').run(scopeHash);
+        const deleted = Math.max(0, before - this.currentRowCount(db));
+        db.exec('COMMIT');
+        return { deleted };
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw error;
+      }
+    } catch {
+      return { deleted: 0 };
+    }
+  }
+
   async stats(): Promise<{ count: number; logicalBytes: number; walBytes: number; warnings: string[] }> {
     const db = this.assertOpen();
     let walBytes = 0;

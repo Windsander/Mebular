@@ -1,0 +1,1058 @@
+#!/usr/bin/env node
+// C2 capability 性能基准编排入口（MEBULAR_BENCH=1）。
+//
+// 用法示例：
+//   MEBULAR_BENCH=1 node scripts/bench-capability.mjs \
+//     --profile fast --candidate HEAD --baseline origin/main --gate --gate-mode fast
+//   MEBULAR_BENCH=1 node scripts/bench-capability.mjs \
+//     --profile full --candidate HEAD --baseline 76a4b9aa --gate --gate-mode strict \
+//     --output /tmp/capability-bench.json
+//   node scripts/bench-capability.mjs --self-test
+//
+// 方法（§6.1）：
+// - baseline/candidate 各自独立构建（git worktree + 本地 node_modules 链接 + npm run build）；
+// - 每个构建先 warmup（丢弃），随后 interleaved 轮次 A/B → B/A 交替，每次只跑一个 worker 进程；
+// - 每轮每 workload 用 performance.now() 采样；最终取各轮 p95/p99 的中位数并保留全部样本；
+// - 结果 JSON 默认写入临时目录（0600，不提交 docs/quality）/ 显式 --output 路径。
+
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import {
+  BENCH_SCHEMA,
+  BUDGETS_SOURCE,
+  aggregateWorkloadRounds,
+  budgetForWorkload,
+  buildInterleavePlan,
+  evaluateGate,
+  legacyFixtureItemSpec,
+  median,
+  parseCliArgs,
+  parseNonNegativeInt,
+  parsePositiveInt,
+  percentile,
+  resolveBenchConfig,
+  summarizeSamples,
+} from './lib/capability-bench.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(HERE, '..');
+const WORKER_SCRIPT = join(HERE, 'bench-capability-worker.mjs');
+const REQUIRED_BUILD_FILES = [
+  'dist/index.js',
+  'packages/mcp/src/serve.mjs',
+  'packages/mcp/src/server.mjs',
+  'packages/memory-runtime/dist/sidecar/index.js',
+];
+
+const BOOLEAN_OPTIONS = [
+  'help',
+  'self-test',
+  'gate',
+  'keep-worktrees',
+  'single',
+  'no-warmup',
+  'no-sidecar-idle',
+  'skip-resolve-probe',
+];
+
+const VALUE_OPTIONS = [
+  'profile',
+  'candidate',
+  'baseline',
+  'rounds',
+  'pause-ms',
+  'seed',
+  'storage',
+  'workloads',
+  'output',
+  'work-root',
+  'node-modules',
+  'worker-timeout-ms',
+  'build-timeout-ms',
+  'gate-mode',
+  'normalize-sizes',
+  'normalize-dirs',
+  'enqueue-items',
+  'enqueue-samples',
+  'enqueue-warmup',
+  'replay-items',
+  'replay-settle-limit',
+  'replay-warmup',
+  'ingest-batch-facts',
+  'ingest-batch-size',
+  'ingest-batch-sample-limit',
+  'ingest-single-corpus',
+  'ingest-single-samples',
+  'ingest-warmup',
+];
+
+const USAGE = `用法:
+  MEBULAR_BENCH=1 node scripts/bench-capability.mjs [options]
+
+必填模式:
+  --candidate <git-ref|build-dir>   候选构建（默认 HEAD）
+  --baseline <git-ref|build-dir>    基线构建；省略则单构建模式（仅绝对门禁）
+  --profile <smoke|fast|full>       档位（默认 full；fast=PR 10k；full=nightly 10k/100k）
+  --gate                            运行 §6.1 预算门禁（不通过退出码 1）
+  --gate-mode <fast|strict>         fast 绝对预算×2 防抖；strict 严格表（默认按 profile）
+  --output <path>                   私有 JSON artifact 输出路径（默认临时目录，0600）
+  --workloads <csv>                 normalize,enqueue,replay,ingest,resolve 子集
+  --rounds <n>                      覆盖轮数
+  --pause-ms <n>                    轮/进程间固定停顿（仅 bench 脚本）
+  --seed <n>                        夹具随机种子
+  --storage <sqlite|json>           capability 存储适配器（默认 sqlite）
+  --work-root <dir>                 worktree 临时根目录（默认 os.tmpdir()）
+  --node-modules <dir>              共享依赖目录（默认当前仓库 node_modules）
+  --keep-worktrees                  排障保留临时 worktree
+  --single                          单构建模式（等价省略 --baseline）
+  --no-warmup                       跳过编排层 warmup 轮（worker 内仍保留极小 warmup）
+  --self-test                       运行 harness 自检（含真实 BoundedOutbox 小夹具）
+  --help                            显示帮助
+
+本地采样/数据量覆盖（默认按 §6.1 档位；覆盖项会写入 artifact effectiveConfig）:
+  --normalize-sizes <csv> --normalize-dirs <n>
+  --enqueue-items <n> --enqueue-samples <n> --enqueue-warmup <n> --no-sidecar-idle
+  --replay-items <n> --replay-settle-limit <n> --replay-warmup <n>
+  --ingest-batch-facts <n> --ingest-batch-size <n> --ingest-batch-sample-limit <n>
+  --ingest-single-corpus <csv> --ingest-single-samples <n> --ingest-warmup <n>
+  --skip-resolve-probe
+
+隐私/产物:
+  * 结果 JSON 不包含 capability/host token；不写入 docs/quality；默认 0600 私有临时文件。
+`;
+
+function log(message) {
+  process.stdout.write(`${message}\n`);
+}
+
+function sanitizeText(text, replacements = []) {
+  let output = String(text ?? '');
+  for (const [from, to] of replacements) {
+    if (typeof from === 'string' && from.length > 0) output = output.split(from).join(to);
+  }
+  return output.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]');
+}
+
+function runGit(args, { cwd = REPO_ROOT, allowFailure = false } = {}) {
+  try {
+    return execFileSync('git', ['-C', cwd, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch (error) {
+    if (allowFailure) return null;
+    const stderr = error.stderr ? String(error.stderr).trim() : '';
+    throw new Error(`git ${args.join(' ')} failed: ${stderr || error.message}`);
+  }
+}
+
+async function exists(path) {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function existsSync(path) {
+  try {
+    statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function linkSharedNodeModules(worktreeDir, sourceNodeModules) {
+  const source = await realpath(sourceNodeModules);
+  const targetRoot = join(worktreeDir, 'node_modules');
+  await mkdir(targetRoot, { recursive: true, mode: 0o700 });
+  const entries = await readdir(source, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === '@mebular') continue;
+    await symlink(join(source, entry.name), join(targetRoot, entry.name));
+  }
+  const scopeDir = join(targetRoot, '@mebular');
+  await mkdir(scopeDir, { recursive: true, mode: 0o700 });
+  const rootPackage = JSON.parse(await readFile(join(worktreeDir, 'package.json'), 'utf8'));
+  if (typeof rootPackage.name === 'string' && rootPackage.name.startsWith('@mebular/')) {
+    const shortName = rootPackage.name.slice('@mebular/'.length);
+    await symlink('../..', join(scopeDir, shortName));
+  }
+  const packagesDir = join(worktreeDir, 'packages');
+  if (await exists(packagesDir)) {
+    for (const entry of await readdir(packagesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const pkgPath = join(packagesDir, entry.name, 'package.json');
+      if (!await exists(pkgPath)) continue;
+      try {
+        const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
+        if (typeof pkg.name === 'string' && pkg.name.startsWith('@mebular/')) {
+          const shortName = pkg.name.slice('@mebular/'.length);
+          const linkPath = join(scopeDir, shortName);
+          if (!existsSync(linkPath)) {
+            await symlink(join('..', '..', 'packages', entry.name), linkPath);
+          }
+        }
+      } catch {
+        // ignore malformed package.json in fixture
+      }
+    }
+  }
+}
+
+function verifyBuildFiles(buildDir) {
+  const missing = REQUIRED_BUILD_FILES.filter((rel) => !existsSync(join(buildDir, rel)));
+  if (missing.length > 0) {
+    throw new Error(`build at ${buildDir} missing ${missing.join(', ')}; run npm run build first`);
+  }
+}
+
+async function runBuild(worktreeDir, timeoutMs) {
+  const started = performance.now();
+  await new Promise((resolvePromise, reject) => {
+    const child = spawn('npm', ['run', 'build'], {
+      cwd: worktreeDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env },
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, timeoutMs)
+      : null;
+    timer?.unref?.();
+    child.stdout.on('data', (chunk) => {
+      stdout = `${stdout}${String(chunk)}`.slice(-20_000);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr = `${stderr}${String(chunk)}`.slice(-20_000);
+    });
+    child.once('error', (error) => {
+      if (timer) clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', (code) => {
+      if (timer) clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`build timed out after ${timeoutMs}ms: ${stderr.slice(-1000)}`));
+        return;
+      }
+      if (code !== 0) {
+        reject(new Error(`build failed (exit ${code}): ${sanitizeText(`${stdout}\n${stderr}`).slice(-3000)}`));
+        return;
+      }
+      resolvePromise();
+    });
+  });
+  return Math.round((performance.now() - started) * 10) / 10;
+}
+
+function buildTargetFromDir(input, label) {
+  const dir = resolve(input);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return null;
+  verifyBuildFiles(dir);
+  const commit = runGit(['rev-parse', 'HEAD'], { cwd: dir, allowFailure: true });
+  return {
+    label,
+    input,
+    source: 'existing-dir',
+    commit: commit && /^[0-9a-f]{40}$/.test(commit) ? commit : null,
+    buildDir: dir,
+    buildMs: null,
+    cleanup: async () => undefined,
+  };
+}
+
+async function materializeTarget({
+  input,
+  label,
+  workRoot,
+  sourceNodeModules,
+  keepWorktrees,
+  buildTimeoutMs,
+}) {
+  if (input === undefined || input === null || input === '') throw new Error(`${label} target is empty`);
+  const direct = buildTargetFromDir(input, label);
+  if (direct) return direct;
+  const commit = runGit(['rev-parse', '--verify', `${input}^{commit}`]);
+  const shortSha = commit.slice(0, 8);
+  await mkdir(workRoot, { recursive: true, mode: 0o700 });
+  const worktreeDir = join(workRoot, `${label}-${shortSha}-${process.pid}-${randomUUID().slice(0, 6)}`);
+  runGit(['worktree', 'add', '--detach', worktreeDir, commit], { cwd: REPO_ROOT });
+  try {
+    await linkSharedNodeModules(worktreeDir, sourceNodeModules);
+    const buildMs = await runBuild(worktreeDir, buildTimeoutMs);
+    verifyBuildFiles(worktreeDir);
+    return {
+      label,
+      input: String(input),
+      source: 'git-worktree',
+      commit,
+      shortSha,
+      buildDir: worktreeDir,
+      buildMs,
+      async cleanup() {
+        if (keepWorktrees) return;
+        try {
+          runGit(['worktree', 'remove', '--force', worktreeDir], { cwd: REPO_ROOT });
+        } catch {
+          await rm(worktreeDir, { recursive: true, force: true }).catch(() => undefined);
+          runGit(['worktree', 'prune'], { cwd: REPO_ROOT, allowFailure: true });
+        }
+      },
+    };
+  } catch (error) {
+    try {
+      runGit(['worktree', 'remove', '--force', worktreeDir], { cwd: REPO_ROOT });
+    } catch {
+      await rm(worktreeDir, { recursive: true, force: true }).catch(() => undefined);
+      runGit(['worktree', 'prune'], { cwd: REPO_ROOT, allowFailure: true });
+    }
+    throw error;
+  }
+}
+
+function cleanWorkerEnv() {
+  const env = { ...process.env };
+  for (const key of [
+    'MEBULAR_CAPABILITY_TOKEN',
+    'MEBULAR_CLOUD_ROOT',
+    'MEBULAR_MEMORY_RUNTIME_BIN',
+    'MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL',
+    'MEBULAR_CAPABILITY_IDEMPOTENCY_FORCE_L1',
+    'MEBULAR_OAUTH_ADMIN_SECRET',
+    'MEBULAR_OAUTH_REGISTER_SECRET',
+  ]) {
+    delete env[key];
+  }
+  env.NODE_OPTIONS = '--max-old-space-size=4096';
+  env.MEBULAR_BENCH = '1';
+  return env;
+}
+
+async function runWorker({
+  buildTarget,
+  config,
+  runDir,
+  label,
+  timeoutMs = 0,
+}) {
+  const resultPath = join(runDir, `worker-${label}-${randomUUID().slice(0, 8)}.json`);
+  const requestPath = join(runDir, `request-${label}-${randomUUID().slice(0, 8)}.json`);
+  const request = {
+    buildDir: buildTarget.buildDir,
+    buildMeta: {
+      commit: buildTarget.commit,
+      label: buildTarget.label,
+    },
+    config: {
+      profile: config.profile,
+      seed: config.seed,
+      storageAdapter: config.storageAdapter,
+      workloads: config.workloads,
+      normalize: config.normalize,
+      enqueue: config.enqueue,
+      replay: config.replay,
+      ingest: config.ingest,
+      resolve: config.resolve,
+    },
+    resultPath,
+  };
+  await writeFile(requestPath, JSON.stringify(request), { mode: 0o600 });
+  const started = performance.now();
+  const outcome = await new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [WORKER_SCRIPT, '--request', requestPath], {
+      cwd: REPO_ROOT,
+      env: cleanWorkerEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, timeoutMs)
+      : null;
+    timer?.unref?.();
+    child.stdout.on('data', (chunk) => {
+      stdout = `${stdout}${String(chunk)}`.slice(-20_000);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr = `${stderr}${String(chunk)}`.slice(-20_000);
+    });
+    child.once('error', (error) => {
+      if (timer) clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', (code, signal) => {
+      if (timer) clearTimeout(timer);
+      resolvePromise({ code, signal, stdout, stderr, timedOut });
+    });
+  });
+  const elapsedWallMs = Math.round((performance.now() - started) * 1000) / 1000;
+  if (outcome.timedOut) {
+    throw new Error(`worker ${label} timed out after ${timeoutMs}ms`);
+  }
+  if (outcome.code !== 0) {
+    throw new Error(`worker ${label} failed (exit ${outcome.code ?? 'null'} signal ${outcome.signal ?? 'none'}): ${sanitizeText(outcome.stderr).slice(-2000)}`);
+  }
+  let result;
+  try {
+    result = JSON.parse(await readFile(resultPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`worker ${label} produced no valid result: ${error.message}; stderr=${sanitizeText(outcome.stderr).slice(-1000)}`);
+  }
+  return {
+    result,
+    elapsedWallMs,
+    stdoutTail: outcome.stdout.slice(-1000),
+    stderrTail: outcome.stderr.slice(-1000),
+  };
+}
+
+async function measureFsyncLatencyMs() {
+  const dir = await mkdtemp(join(tmpdir(), 'mebular-bench-fsync-'));
+  const file = join(dir, 'probe');
+  const samples = [];
+  try {
+    const handle = await open(file, 'w', 0o600);
+    try {
+      for (let index = 0; index < 5; index += 1) {
+        await handle.write(Buffer.alloc(4096, index));
+        const started = performance.now();
+        await handle.sync();
+        samples.push(performance.now() - started);
+      }
+    } finally {
+      await handle.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  return Math.round(median(samples) * 1000) / 1000;
+}
+
+async function collectEnvironmentInfo() {
+  const cpus = os.cpus();
+  let fsInfo = null;
+  try {
+    const fs = await import('node:fs');
+    if (typeof fs.statfsSync === 'function') {
+      const stats = fs.statfsSync(tmpdir());
+      fsInfo = {
+        tmpType: stats.type,
+        blockSize: stats.bsize,
+        totalBytes: Number(stats.blocks) * Number(stats.bsize),
+        freeBytes: Number(stats.bavail) * Number(stats.bsize),
+      };
+    }
+  } catch {
+    fsInfo = null;
+  }
+  return {
+    nodeVersion: process.version,
+    nodeOptions: '--max-old-space-size=4096',
+    platform: os.platform(),
+    release: os.release(),
+    arch: os.arch(),
+    cpuModel: cpus[0]?.model?.trim() ?? 'unknown',
+    cpuCount: cpus.length,
+    totalMemBytes: os.totalmem(),
+    freeMemBytes: os.freemem(),
+    uptimeSec: Math.round(os.uptime()),
+    loadavgAtStart: os.loadavg(),
+    tmpDirFs: fsInfo,
+    fsyncLatencyMsMedian: await measureFsyncLatencyMs(),
+  };
+}
+
+function roleBuildMeta(target) {
+  return {
+    input: target.input,
+    commit: target.commit,
+    shortCommit: target.commit ? target.commit.slice(0, 8) : null,
+    source: target.source,
+    buildMs: target.buildMs,
+  };
+}
+
+function summarizeAggregate(aggregate) {
+  const output = {};
+  for (const key of Object.keys(aggregate ?? {}).sort()) {
+    const entry = aggregate[key];
+    output[key] = {
+      status: entry.status,
+      sampleCount: entry.sampleCount,
+      medianP50: entry.medianP50,
+      medianP95: entry.medianP95,
+      medianP99: entry.medianP99,
+      pooledStats: entry.pooledStats,
+      rssPeakDeltaBytes: entry.rssPeakDeltaBytes,
+      lock: entry.lock,
+      errors: entry.errors,
+      lastMeta: entry.lastMeta,
+    };
+  }
+  return output;
+}
+
+function defaultOutputPath() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return join(tmpdir(), 'mebular-capability-bench', `capability-bench-${stamp}-${process.pid}.json`);
+}
+
+function assertOutputAllowed(outputPath) {
+  const resolved = resolve(outputPath);
+  const rel = relative(REPO_ROOT, resolved);
+  if (!rel.startsWith('..') && !rel.startsWith('/') && (rel.startsWith('docs/quality') || rel === 'docs')) {
+    throw new Error('refusing to write benchmark artifact under docs/quality (private artifact required)');
+  }
+  return resolved;
+}
+
+// ---------------------------------------------------------------------------
+// self-test（纯函数 + 真实 BoundedOutbox 小夹具；无 sleep 断言）
+
+async function selfTest() {
+  const passed = [];
+  const check = (name, fn) => {
+    fn();
+    passed.push(name);
+  };
+  await (async () => {
+    check('percentile/summarize', () => {
+      assert.equal(percentile([4, 1, 3, 2, 5], 0.5), 3);
+      assert.equal(percentile([4, 1, 3, 2, 5], 0.95), 5);
+      assert.equal(percentile([4, 1, 3, 2, 5], 0.99), 5);
+      const stats = summarizeSamples([1, 2, 3, 4, 5]);
+      assert.deepEqual(stats, {
+        count: 5, min: 1, mean: 3, p50: 3, p95: 5, p99: 5, max: 5, totalMs: 15,
+      });
+      assert.equal(median([1, 5, 3]), 3);
+      assert.equal(median([1, 2, 3, 4]), 2.5);
+      assert.equal(percentile([], 0.5), 0);
+    });
+
+    const plan = buildInterleavePlan(4, { baseline: 'a', candidate: 'b' });
+    check('interleave A/B B/A', () => {
+      assert.deepEqual(plan.map((entry) => entry.order), [
+        ['baseline', 'candidate'],
+        ['candidate', 'baseline'],
+        ['baseline', 'candidate'],
+        ['candidate', 'baseline'],
+      ]);
+      assert.deepEqual(buildInterleavePlan(2), [
+        { round: 0, order: ['candidate'] },
+        { round: 1, order: ['candidate'] },
+      ]);
+    });
+
+    check('legacy fixture deterministic + chain', () => {
+      const now = 1_700_000_000_000;
+      const first = legacyFixtureItemSpec(10, 0, 7, now);
+      const second = legacyFixtureItemSpec(10, 0, 7, now);
+      assert.deepEqual(first, second);
+      assert.equal(first.item.id, 'ob_leg_0_0');
+      assert.equal(first.dir, 'dead');
+      assert.equal(first.item.splitDepth, undefined);
+      const child = legacyFixtureItemSpec(10, 1, 7, now);
+      assert.equal(child.dir, 'replaced');
+      assert.equal(child.item.meta.replacementOf, 'ob_leg_0_0');
+      assert.equal(child.item.replacedBy, 'ob_leg_0_2');
+      const leaf = legacyFixtureItemSpec(10, 4, 7, now);
+      assert.equal(leaf.dir, 'active');
+      assert.equal(leaf.item.state, 'active');
+      assert.equal(leaf.item.parentId, 'ob_leg_0_3');
+      assert.throws(() => legacyFixtureItemSpec(11, 0, 7, now));
+      const differentSeed = legacyFixtureItemSpec(10, 0, 8, now);
+      assert.notEqual(differentSeed.item.body.seed, first.item.body.seed);
+    });
+
+    check('profiles and budgets', () => {
+      const fast = resolveBenchConfig({ profileName: 'fast' });
+      assert.equal(fast.rounds, 3);
+      assert.deepEqual(fast.normalize.sizes, [10000]);
+      assert.deepEqual(fast.ingest.singleCorpora, [{ facts: 10000, samples: 200 }]);
+      const full = resolveBenchConfig({ profileName: 'full' });
+      assert.equal(full.rounds, 7);
+      assert.deepEqual(full.normalize.sizes, [10000, 100000]);
+      assert.equal(full.enqueue.samples, 1000);
+      assert.deepEqual(full.replay.items, 10000);
+      assert.deepEqual(full.ingest.singleCorpora.map((entry) => entry.facts), [10000, 100000]);
+      assert.equal(budgetForWorkload('normalize.10000').p95Ms, 1500);
+      assert.equal(budgetForWorkload('normalize.100000').p99Ms, 30000);
+      assert.equal(budgetForWorkload('enqueue.no_sidecar.10000').p95Ms, 25);
+      assert.equal(budgetForWorkload('replay.settle.10000').p95Ms, 80);
+      assert.equal(budgetForWorkload('ingest.single.10000').p95Ms, 1000);
+      assert.equal(budgetForWorkload('ingest.single.100000').p95Ms, 1000);
+      assert.equal(budgetForWorkload('ingest.batch50.10000'), null);
+      assert.equal(budgetForWorkload('enqueue.no_sidecar.50'), null);
+      assert.equal(budgetForWorkload('resolve.batch64.10000').p95Ms, 60);
+      assert.equal(budgetForWorkload('resolve.batch64.100000').p95Ms, 150);
+      assert.equal(budgetForWorkload('resolve.rebuild.100000').p95Ms, 3000);
+    });
+
+    check('gate absolute/relative/samples/fast slack/linearity', () => {
+      const mk = (p95, p99, count = 200) => ({
+        'enqueue.no_sidecar.10000': {
+          status: 'ok',
+          sampleCount: count,
+          medianP50: p95 * 0.5,
+          medianP95: p95,
+          medianP99: p99,
+          rssPeakDeltaBytes: 0,
+        },
+      });
+      const base = mk(10, 20);
+      const pass = evaluateGate({ candidateAggregate: mk(10, 20), baselineAggregate: base });
+      assert.equal(pass.verdict, 'pass');
+      const absoluteFail = evaluateGate({ candidateAggregate: mk(30, 70), baselineAggregate: base });
+      assert.equal(absoluteFail.verdict, 'fail');
+      const relativeFail = evaluateGate({ candidateAggregate: mk(12, 24), baselineAggregate: base });
+      assert.equal(relativeFail.verdict, 'fail');
+      const insufficient = evaluateGate({ candidateAggregate: mk(10, 20, 199), baselineAggregate: base });
+      assert.equal(insufficient.verdict, 'fail');
+      // fast 绝对宽限 2×：p95=40<=50, p99=100<=120，但相对 p95 4x 超 1.15
+      const fastFail = evaluateGate({ candidateAggregate: mk(40, 100), baselineAggregate: base, gateMode: 'fast' });
+      assert.equal(fastFail.verdict, 'fail');
+      assert.ok(fastFail.failures.some((entry) => entry.reasons.some((r) => r.startsWith('relative_p95_exceeded'))));
+      // strict 下 p95=30 >25 绝对直接失败
+      const strictFail = evaluateGate({ candidateAggregate: mk(30, 70), baselineAggregate: null, mode: 'single-build' });
+      assert.equal(strictFail.verdict, 'fail');
+      // 单构建模式：相对未评估，但绝对通过
+      const singlePass = evaluateGate({ candidateAggregate: mk(10, 20), baselineAggregate: null, mode: 'single-build' });
+      assert.equal(singlePass.verdict, 'pass');
+      // normalize 线性比
+      const normBase = {
+        'normalize.10000': { status: 'ok', sampleCount: 1, medianP50: 100, medianP95: 100, medianP99: 105, rssPeakDeltaBytes: 0 },
+        'normalize.100000': { status: 'ok', sampleCount: 1, medianP50: 2000, medianP95: 2000, medianP99: 2100, rssPeakDeltaBytes: 0 },
+      };
+      const linearityFail = evaluateGate({ candidateAggregate: normBase, baselineAggregate: normBase });
+      assert.equal(linearityFail.verdict, 'fail');
+      assert.ok(linearityFail.failures.some((entry) => entry.budgetKey === 'normalize.linearity'));
+      // resolve placeholder -> not_applicable
+      const resolveGate = evaluateGate({
+        candidateAggregate: { 'resolve.probe': { status: 'not_implemented', sampleCount: 0 } },
+      });
+      assert.equal(resolveGate.verdict, 'pass');
+      assert.equal(resolveGate.results[0].verdict, 'not_applicable');
+    });
+
+    check('aggregate median of round p95', () => {
+      const entries = [1, 2, 3].map((round) => ({
+        status: 'ok',
+        samples: [round, round + 1, round + 2],
+        stats: summarizeSamples([round, round + 1, round + 2]),
+        meta: { round },
+        rss: { peakBytes: round * 100, deltaBytes: round * 10 },
+        lock: { waitMs: round, conflicts: 0, blocked: 0 },
+        errors: [],
+      }));
+      const aggregate = aggregateWorkloadRounds(entries);
+      assert.equal(aggregate.rounds, 3);
+      assert.equal(aggregate.status, 'ok');
+      assert.equal(aggregate.sampleCount, 9);
+      assert.equal(aggregate.medianP95, median(entries.map((entry) => entry.stats.p95)));
+      assert.equal(aggregate.medianP99, median(entries.map((entry) => entry.stats.p99)));
+    });
+  })();
+
+  // 真实小夹具自检（不使用 mock）：真实 FS + BoundedOutbox.normalizeLineages/enqueue。
+  const buildPath = join(REPO_ROOT, 'packages/memory-runtime/dist/sidecar/local-layer.js');
+  if (!existsSync(buildPath)) {
+    throw new Error('self-test needs built dist; run npm run build first');
+  }
+  const { BoundedOutbox } = await import(pathToFileURL(buildPath).href);
+  const tempRoot = await mkdtemp(join(tmpdir(), 'mebular-bench-selftest-'));
+  try {
+    const now = Date.now();
+    const outboxDir = join(tempRoot, 'normalize', 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true });
+    await mkdir(join(outboxDir, 'replaced'), { recursive: true });
+    const dirs = { active: outboxDir, dead: join(outboxDir, 'dead'), replaced: join(outboxDir, 'replaced') };
+    for (let index = 0; index < 10; index += 1) {
+      const spec = legacyFixtureItemSpec(10, index, 3, now);
+      await writeFile(join(dirs[spec.dir], `${spec.item.id}.json`), JSON.stringify(spec.item), { mode: 0o600 });
+    }
+    const outbox = new BoundedOutbox({
+      root: outboxDir,
+      deadRoot: join(outboxDir, 'dead'),
+      maxItems: 64,
+      maxBytes: 64 * 1024 * 1024,
+    });
+    const report = await outbox.normalizeLineages({ now: now + 100 });
+    assert.deepEqual({ normalized: report.normalized, blocked: report.blocked, errors: report.errors }, {
+      normalized: 10, blocked: 0, errors: [],
+    });
+    const leaf = await outbox.get('ob_leg_1_4');
+    assert.equal(leaf?.splitDepth, 2);
+    assert.equal(leaf?.generation, 2);
+    const enqDir = join(tempRoot, 'enqueue', 'outbox');
+    await mkdir(join(enqDir, 'dead'), { recursive: true });
+    const enqBox = new BoundedOutbox({
+      root: enqDir,
+      deadRoot: join(enqDir, 'dead'),
+      maxItems: 64,
+      maxBytes: 64 * 1024 * 1024,
+    });
+    const enqueued = await enqBox.enqueue({
+      id: 'ob_selftest',
+      requestId: 'req_selftest',
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 1 },
+      createdAt: now,
+      expiresAt: now + 60_000,
+    });
+    assert.equal(enqueued.item.id, 'ob_selftest');
+    assert.equal(enqueued.duplicate, false);
+    passed.push('real BoundedOutbox normalize(10)+enqueue');
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+
+  for (const name of passed) log(`[self-test] PASS ${name}`);
+  log(`[self-test] ${passed.length} checks passed`);
+}
+
+// ---------------------------------------------------------------------------
+
+async function main() {
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs.includes('--help') || rawArgs.includes('-h')) {
+    log(USAGE);
+    return;
+  }
+  const opts = parseCliArgs(rawArgs, { booleans: BOOLEAN_OPTIONS });
+  for (const key of Object.keys(opts)) {
+    if (!BOOLEAN_OPTIONS.includes(key) && !VALUE_OPTIONS.includes(key)) {
+      throw new Error(`unknown option --${key}`);
+    }
+  }
+  if (opts['self-test']) {
+    await selfTest();
+    return;
+  }
+  if (process.env.MEBULAR_BENCH !== '1') {
+    throw new Error('MEBULAR_BENCH=1 is required (manual/nightly entry); use --self-test for harness self-check');
+  }
+
+  const profileName = opts.profile ?? 'full';
+  const config = resolveBenchConfig({
+    profileName,
+    workloads: opts.workloads,
+    overrides: { ...opts, seed: opts.seed ?? 20261215 },
+  });
+  if (opts['no-warmup']) config.orchestratorWarmup = false;
+  const singleBuild = Boolean(opts.single) || !opts.baseline;
+  const candidateInput = opts.candidate ?? 'HEAD';
+  const baselineInput = singleBuild ? null : opts.baseline;
+  const gateRequested = opts.gate === true;
+  const gateMode = opts['gate-mode'] ?? (profileName === 'fast' ? 'fast' : 'strict');
+  if (!['fast', 'strict'].includes(gateMode)) throw new Error('--gate-mode must be fast or strict');
+  const workerTimeoutMs = parseNonNegativeInt('worker-timeout-ms', opts['worker-timeout-ms'], 0);
+  const buildTimeoutMs = parsePositiveInt('build-timeout-ms', opts['build-timeout-ms'], 600_000);
+  const keepWorktrees = opts['keep-worktrees'] === true;
+  const sourceNodeModules = resolve(opts['node-modules'] ?? join(REPO_ROOT, 'node_modules'));
+  if (!existsSync(sourceNodeModules)) {
+    throw new Error('node_modules missing; run npm ci before benchmarking (or pass --node-modules)');
+  }
+  const workRoot = resolve(opts['work-root'] ?? join(tmpdir(), 'mebular-capability-bench-worktrees'));
+  const outputPath = assertOutputAllowed(opts.output ? resolve(opts.output) : defaultOutputPath());
+  const runDir = await mkdtemp(join(tmpdir(), 'mebular-capability-bench-run-'));
+  const startedAt = new Date().toISOString();
+  const envInfo = await collectEnvironmentInfo();
+  const cleanupTargets = [];
+
+  try {
+    // 1) 构建 materialize / 复用同一 commit
+    const materializedByCommit = new Map();
+    const targets = {};
+    const ensureTarget = async (role, input) => {
+      const direct = buildTargetFromDir(input, role);
+      if (direct) return direct;
+      const commit = runGit(['rev-parse', '--verify', `${input}^{commit}`]);
+      if (materializedByCommit.has(commit)) {
+        const existing = materializedByCommit.get(commit);
+        return {
+          ...existing,
+          label: role,
+          input: String(input),
+          reusedFrom: existing.label,
+        };
+      }
+      const target = await materializeTarget({
+        input,
+        label: role,
+        workRoot,
+        sourceNodeModules,
+        keepWorktrees,
+        buildTimeoutMs,
+      });
+      cleanupTargets.push(target);
+      materializedByCommit.set(commit, target);
+      return target;
+    };
+
+    log(`[bench] profile=${config.profile} mode=${singleBuild ? 'single-build' : 'interleaved'} rounds=${config.rounds} workloads=${config.workloads.join(',')}`);
+    log(`[bench] env node=${envInfo.nodeVersion} platform=${envInfo.platform}/${envInfo.arch} cpu=${envInfo.cpuModel} loadavg=${envInfo.loadavgAtStart.map((v) => v.toFixed(2)).join('/')} fsyncMedian=${envInfo.fsyncLatencyMsMedian}ms`);
+    if (baselineInput) {
+      targets.baseline = await ensureTarget('baseline', baselineInput);
+      log(`[bench] baseline ${baselineInput} -> ${targets.baseline.commit?.slice(0, 8) ?? '(dir)'} build=${targets.baseline.buildMs ?? 0}ms${targets.baseline.reusedFrom ? ` (reused ${targets.baseline.reusedFrom})` : ''}`);
+    }
+    targets.candidate = await ensureTarget('candidate', candidateInput);
+    log(`[bench] candidate ${candidateInput} -> ${targets.candidate.commit?.slice(0, 8) ?? '(dir)'} build=${targets.candidate.buildMs ?? 0}ms${targets.candidate.reusedFrom ? ` (reused ${targets.candidate.reusedFrom})` : ''}`);
+
+    const roles = singleBuild ? ['candidate'] : ['baseline', 'candidate'];
+
+    // 2) warmup（丢弃；orchestrator 级小档位完整路径）
+    const warmup = { discarded: true, enabled: Boolean(config.orchestratorWarmup), baseline: null, candidate: null };
+    if (config.orchestratorWarmup) {
+      const warmupConfig = resolveBenchConfig({
+        profileName: 'smoke',
+        workloads: config.workloads.join(','),
+        overrides: { seed: opts.seed ?? 20261215, storage: config.storageAdapter },
+      });
+      for (const role of roles) {
+        const target = targets[role];
+        if (target.reusedFrom) {
+          // 同 commit 仍独立跑 warmup，不做特殊复用
+        }
+        const loadBefore = os.loadavg();
+        const warm = await runWorker({
+          buildTarget: target,
+          config: warmupConfig,
+          runDir,
+          label: `warmup-${role}`,
+          timeoutMs: workerTimeoutMs,
+        });
+        const loadAfter = os.loadavg();
+        warmup[role] = {
+          wallMs: warm.elapsedWallMs,
+          workerWallMs: warm.result.workerWallMs,
+          loadavgBefore: loadBefore,
+          loadavgAfter: loadAfter,
+          workloads: Object.fromEntries(Object.entries(warm.result.workloads).map(([key, value]) => [key, {
+            status: value.status,
+            sampleCount: value.stats?.count ?? 0,
+            errors: value.errors,
+          }])),
+        };
+        log(`[bench] warmup ${role} ${warm.elapsedWallMs}ms loadavg=${loadAfter.map((v) => v.toFixed(2)).join('/')}`);
+      }
+    } else {
+      log('[bench] warmup skipped at orchestrator level (worker built-in small warmups still run)');
+    }
+
+    // 3) interleaved rounds
+    const plan = buildInterleavePlan(config.rounds, singleBuild ? {} : { baseline: 'baseline', candidate: 'candidate' });
+    const rounds = [];
+    let pausePending = false;
+    for (const roundPlan of plan) {
+      for (let orderIndex = 0; orderIndex < roundPlan.order.length; orderIndex += 1) {
+        const role = roundPlan.order[orderIndex];
+        const target = targets[role];
+        if (pausePending && config.pauseMs > 0) {
+          await new Promise((resolvePromise) => {
+            setTimeout(resolvePromise, config.pauseMs);
+          });
+        }
+        pausePending = true;
+        const loadBefore = os.loadavg();
+        const worker = await runWorker({
+          buildTarget: target,
+          config,
+          runDir,
+          label: `r${roundPlan.round}-${role}`,
+          timeoutMs: workerTimeoutMs,
+        });
+        const loadAfter = os.loadavg();
+        const workloads = worker.result.workloads ?? {};
+        rounds.push({
+          round: roundPlan.round,
+          role,
+          orderIndex,
+          commit: target.commit,
+          workerWallMs: worker.result.workerWallMs,
+          elapsedWallMs: worker.elapsedWallMs,
+          loadavgBefore: loadBefore,
+          loadavgAfter: loadAfter,
+          workerRss: worker.result.workerRss,
+          workloads,
+        });
+        const keys = Object.keys(workloads).sort();
+        const brief = keys.map((key) => {
+          const entry = workloads[key];
+          return `${key}:${entry.status}/n=${entry.stats?.count ?? 0}/p95=${entry.stats?.p95 ?? '-'}ms`;
+        }).join(' ');
+        log(`[bench] round=${roundPlan.round} order=${orderIndex} role=${role} ${worker.elapsedWallMs}ms loadavg=${loadAfter.map((v) => v.toFixed(2)).join('/')} | ${brief}`);
+      }
+    }
+
+    // 4) 聚合
+    const aggregate = { baseline: null, candidate: {} };
+    const collectRole = (role) => {
+      const keys = new Set();
+      for (const roundEntry of rounds) {
+        if (roundEntry.role !== role) continue;
+        for (const key of Object.keys(roundEntry.workloads ?? {})) keys.add(key);
+      }
+      const out = {};
+      for (const key of [...keys].sort()) {
+        const entries = rounds
+          .filter((roundEntry) => roundEntry.role === role)
+          .map((roundEntry) => roundEntry.workloads?.[key])
+          .filter(Boolean);
+        out[key] = aggregateWorkloadRounds(entries);
+      }
+      return out;
+    };
+    if (!singleBuild) aggregate.baseline = collectRole('baseline');
+    aggregate.candidate = collectRole('candidate');
+
+    // 5) 门禁
+    const gate = gateRequested
+      ? evaluateGate({
+        candidateAggregate: aggregate.candidate,
+        baselineAggregate: singleBuild ? null : aggregate.baseline,
+        gateMode,
+        mode: singleBuild ? 'single-build' : 'interleaved',
+      })
+      : null;
+
+    const finishedAt = new Date().toISOString();
+    const artifact = {
+      schema: BENCH_SCHEMA,
+      generatedAt: finishedAt,
+      startedAt,
+      harness: {
+        script: 'scripts/bench-capability.mjs',
+        worker: 'scripts/bench-capability-worker.mjs',
+        budgetsSource: BUDGETS_SOURCE,
+        schemaVersion: BENCH_SCHEMA,
+      },
+      mode: singleBuild ? 'single-build' : 'interleaved',
+      profile: config.profile,
+      invocation: process.argv.slice(2),
+      config,
+      commits: {
+        baseline: targets.baseline ? roleBuildMeta(targets.baseline) : null,
+        candidate: roleBuildMeta(targets.candidate),
+      },
+      environment: {
+        ...envInfo,
+        loadavgAtEnd: os.loadavg(),
+        workerNodeOptions: '--max-old-space-size=4096',
+        modelEmbedding: 'disabled/heuristic (no model or embedding in sidecar config)',
+        tempHomePolicy: 'mkdtemp per workload under os.tmpdir(); cleaned up after each worker',
+      },
+      warmup,
+      interleave: plan,
+      rounds,
+      aggregate: {
+        baseline: aggregate.baseline ? summarizeAggregate(aggregate.baseline) : null,
+        candidate: summarizeAggregate(aggregate.candidate),
+        rawSamplesNote: 'all raw samples are preserved in rounds[].workloads[key].samples',
+      },
+      gate,
+      privacy: {
+        outputPrivateArtifact: true,
+        containsTokens: false,
+        docsQualityTouched: false,
+      },
+      notes: [
+        'Interleaved method: per round alternate baseline→candidate (even rounds) and candidate→baseline (odd rounds); one worker process at a time.',
+        'Per-round p95/p99 are computed from that round samples; comparison uses median of per-round p95/p99; pooled distributions are also reported.',
+        'Warmup rounds are discarded and not included in aggregate.',
+        'targeted resolve is explicitly marked not_implemented/pending_c2_2_integration for this baseline; no fabricated numbers.',
+        'normalize uses fresh independent directories per run; full profile runs one directory per interleaved round per build.',
+      ],
+    };
+
+    await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
+    await writeFile(outputPath, JSON.stringify(artifact), { mode: 0o600 });
+
+    log('');
+    log('[bench] aggregate summary (median of per-round p95/p99):');
+    const allKeys = new Set([
+      ...Object.keys(aggregate.candidate ?? {}),
+      ...Object.keys(aggregate.baseline ?? {}),
+    ]);
+    for (const key of [...allKeys].sort()) {
+      const cand = aggregate.candidate?.[key];
+      const base = aggregate.baseline?.[key] ?? null;
+      const fmt = (entry) => entry
+        ? `${entry.status} p50=${entry.medianP50 ?? '-'} p95=${entry.medianP95 ?? '-'} p99=${entry.medianP99 ?? '-'} n=${entry.sampleCount}`
+        : 'n/a';
+      log(`  ${key}: candidate[${fmt(cand)}]${base ? ` baseline[${fmt(base)}]` : ''}`);
+      if (cand?.lastMeta?.drainWallMs) log(`    replay drainWallMs=${cand.lastMeta.drainWallMs} settled=${cand.lastMeta.settled}/${cand.lastMeta.items}`);
+      if (cand?.lastMeta?.wallMs && key.startsWith('ingest')) log(`    ingest wallMs=${cand.lastMeta.wallMs} ops/s=${cand.lastMeta.opsPerSec}`);
+      if (cand?.lastMeta?.outboxStatsAfter) log(`    outbox items=${cand.lastMeta.outboxStatsAfter.items}`);
+    }
+    if (gate) {
+      log('');
+      log(`[bench] gate mode=${gate.gateMode} absoluteSlackFactor=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()}`);
+      for (const result of gate.results) {
+        const detail = result.verdict === 'not_applicable' || result.verdict === 'informational'
+          ? (result.reason ?? '')
+          : `p95=${result.candidateP95Ms}ms p99=${result.candidateP99Ms}ms base95=${result.baselineP95Ms ?? '-'} rel=${result.relativeP95 ?? '-'} n=${result.sampleCount ?? '-'}${result.reasons?.length ? ` reasons=${result.reasons.join(';')}` : ''}`;
+        log(`  ${result.workloadKey}: ${result.verdict} ${detail}`);
+      }
+      if (gate.failures.length > 0) {
+        log(`[bench] failures: ${gate.failures.length}`);
+      }
+    }
+    const erroredWorkloads = [];
+    for (const [role, aggregateSet] of [['candidate', aggregate.candidate], ['baseline', aggregate.baseline]]) {
+      for (const [key, entry] of Object.entries(aggregateSet ?? {})) {
+        if (entry?.status === 'error') erroredWorkloads.push(`${role}:${key}`);
+      }
+    }
+    if (erroredWorkloads.length > 0) {
+      log(`[bench] workload errors: ${erroredWorkloads.join(', ')}`);
+      process.exitCode = 1;
+    }
+    log('');
+    log(`[bench] artifact=${outputPath}`);
+    if (gate && gate.verdict === 'fail') process.exitCode = 1;
+  } finally {
+    for (const target of cleanupTargets.reverse()) {
+      await target.cleanup().catch(() => undefined);
+    }
+    await rm(runDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => undefined);
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  process.stderr.write(`[bench] fatal: ${sanitizeText(error?.message ?? error)}\n`);
+  process.exitCode = 1;
+}

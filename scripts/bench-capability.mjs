@@ -3,10 +3,14 @@
 //
 // 用法示例：
 //   MEBULAR_BENCH=1 node scripts/bench-capability.mjs \
-//     --profile fast --candidate HEAD --baseline origin/main --gate --gate-mode fast
+//     --profile fast --candidate HEAD --baseline ebd72b0a --gate --gate-mode fast
 //   MEBULAR_BENCH=1 node scripts/bench-capability.mjs \
-//     --profile full --candidate HEAD --baseline 76a4b9aa --gate --gate-mode strict \
+//     --profile full --candidate HEAD --baseline ebd72b0a --gate --gate-mode strict \
 //     --output /tmp/capability-bench.json
+// fast 默认 hard-gate scope = enqueue（10k items, no_sidecar+sidecar_idle, ≥200 samples,
+// interleaved rounds≥2）为 Chief 批准的 fast-tier 范围修订；其他 workload 由 nightly full
+// strict 覆盖，显式选入时仍须满足各自严格 10k/样本口径。hard-gate contract 任何偏离
+// （rounds 不足、chainLength!=5、未授权 override）自动 diagnosticOnly/complete=false 且不能 PASS。
 //   node scripts/bench-capability.mjs --self-test
 //
 // 方法（§6.1）：
@@ -52,6 +56,7 @@ import {
   parsePositiveInt,
   percentile,
   requiredAggregateKeys,
+  validateHardGateContract,
   resolveBenchConfig,
   summarizeSamples,
 } from './lib/capability-bench.mjs';
@@ -64,6 +69,9 @@ let cancelledSignal = null;
 
 function killChildTree(child, signal) {
   if (!child?.pid) return;
+  // POSIX: worker/build spawn detached => 负 PID 杀整个进程组（含孙进程 sidecar/tsc）。
+  // Windows 平台限制：无 detached 进程组信号语义，这里只能 child.kill 直接子进程，
+  // 不宣称 Windows 能清理孙进程树（artifact environment.processTreeKill 如实记录）。
   try {
     if (process.platform !== 'win32') process.kill(-child.pid, signal);
     else child.kill(signal);
@@ -129,8 +137,8 @@ const USAGE = `用法:
 必填模式:
   --candidate <git-ref|build-dir>   候选构建（默认 HEAD）
   --baseline <git-ref|build-dir>    基线构建；省略则单构建模式（仅绝对门禁）
-  --profile <smoke|fast|full>       档位（默认 full；fast=PR 10k hard-gate 子集 normalize+enqueue；full=nightly 10k/100k）
-  --gate                            运行 §6.1 预算门禁（不通过退出码 1）
+  --profile <smoke|fast|full>       档位（默认 full；fast 默认 hard-gate scope=enqueue 10k×200 samples，已由 Chief 批准；full=nightly 全 workload 10k/100k strict）
+  --gate                            运行 §6.1 预算门禁（不通过/incomplete 退出码 1）；scopeComplete 仅代表声明 scope，fullTableComplete 仅 full strict 全表且 resolve 等全部实现时为 true；任何 hard-gate contract 偏离（rounds 不足/chainLength!=5/未授权 override）变为 diagnosticOnly/complete=false 且不能 PASS；单构建仅 diagnosticOnly
   --gate-mode <fast|strict>         fast 绝对预算×2 防抖；strict 严格表（默认按 profile）
   --output <path>                   私有 JSON artifact 输出路径（默认临时目录，0600）
   --workloads <csv>                 normalize,enqueue,replay,ingest,resolve 子集
@@ -895,6 +903,9 @@ async function main() {
   if (profileName === 'full' && gateMode === 'fast') {
     throw new Error('full nightly gate cannot use --gate-mode fast (fast slack ×2 is PR-fast only)');
   }
+  const contractViolations = gateRequested && !singleBuild
+    ? validateHardGateContract({ profile: profileName, config, opts })
+    : (gateRequested && singleBuild ? [] : []);
   const workerTimeoutMs = parseNonNegativeInt('worker-timeout-ms', opts['worker-timeout-ms'], config.workerTimeoutMs ?? 0);
   config.workerTimeoutMs = workerTimeoutMs;
   const buildTimeoutMs = parsePositiveInt('build-timeout-ms', opts['build-timeout-ms'], 600_000);
@@ -1083,6 +1094,7 @@ async function main() {
         mode: singleBuild ? 'single-build' : 'interleaved',
         requiredKeys: requiredAggregateKeys({ profile: profileName, workloads: config.workloads }),
         profile: profileName,
+        contractViolations,
       })
       : null;
 
@@ -1107,6 +1119,22 @@ async function main() {
         gateMode: gateRequested ? gateMode : null,
         hardGate: gateRequested && !singleBuild,
         singleBuildDiagnostic: singleBuild,
+        fastTierRevision: config.profile === 'fast'
+          ? {
+            approvedByChief: true,
+            defaultFastHardGateWorkloads: ['enqueue'],
+            statement: 'fast default hard-gate scope = enqueue (10k items, no_sidecar+sidecar_idle, >=200 samples, interleaved rounds>=2); nightly full strict covers normalize/rebuild/replay/ingest/resolve; explicit other workloads keep strict sample/10k rules.',
+          }
+          : null,
+        hardGateContract: {
+          valid: gateRequested && !singleBuild && contractViolations.length === 0,
+          violations: contractViolations,
+          rules: {
+            fastMinRounds: 2,
+            fullMinRounds: 7,
+            chainLength: 5,
+          },
+        },
       },
       config,
       commits: {
@@ -1124,6 +1152,9 @@ async function main() {
           buildTimeoutMs,
           fastReplaySampledSettleLimit: config.profile === 'fast' ? config.replay.settleLimit : undefined,
         },
+        processTreeKill: process.platform === 'win32'
+          ? 'windows_direct_child_only_not_process_tree'
+          : 'posix_detached_process_group_sigterm_sigkill',
       },
       warmup,
       interleave: plan,
@@ -1140,7 +1171,13 @@ async function main() {
         docsQualityTouched: false,
       },
       notes: [
-        ...buildArtifactNotes({ config, singleBuild, gate, invocation: process.argv.slice(2) }),
+        ...buildArtifactNotes({
+          config,
+          singleBuild,
+          gate,
+          invocation: process.argv.slice(2),
+          candidateAggregate: aggregate.candidate,
+        }),
         'Gate sample policy: micro workloads require >=200 samples; heavy normalize/rebuild require >=7 independent samples (reported sampleCount, not claimed as 200).',
         'orchestrator enforces workerTimeoutMs (process-group SIGTERM→SIGKILL + temp/worktree cleanup) and cleans up worktrees/temp on SIGINT/SIGTERM.',
       ],
@@ -1168,11 +1205,13 @@ async function main() {
     }
     if (gate) {
       log('');
-      log(`[bench] gate mode=${gate.gateMode} slack=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()} complete=${gate.complete} diagnosticOnly=${gate.diagnosticOnly} scope=${gate.scope.workloads.join(',')}`);
+      log(`[bench] gate mode=${gate.gateMode} slack=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()} scopeComplete=${gate.scopeComplete} fullTableComplete=${gate.fullTableComplete} diagnosticOnly=${gate.diagnosticOnly} scope=${gate.scope.workloads.join(',')}`);
       for (const result of gate.results) {
-        const detail = result.verdict === 'not_applicable' || result.verdict === 'informational'
+        const detail = ['not_applicable', 'not_applicable_for_pre_c2', 'incomplete_pending_c2_2_integration', 'informational'].includes(result.verdict)
           ? (result.reason ?? '')
-          : `p95=${result.candidateP95Ms}ms p99=${result.candidateP99Ms}ms base95=${result.baselineP95Ms ?? '-'} rel=${result.relativeP95 ?? '-'} n=${result.sampleCount ?? '-'}${result.reasons?.length ? ` reasons=${result.reasons.join(';')}` : ''}`;
+          : (result.reasons?.length
+            ? `reasons=${result.reasons.join(';')}${result.sampleCount !== undefined ? ` n=${result.sampleCount} min=${result.minSamples}` : ''}`
+            : `p95=${result.candidateP95Ms}ms p99=${result.candidateP99Ms}ms base95=${result.baselineP95Ms ?? '-'} rel=${result.relativeP95 ?? '-'} n=${result.sampleCount ?? '-'}`);
         log(`  ${result.workloadKey}: ${result.verdict} ${detail}`);
       }
       if (gate.failures.length > 0) {

@@ -677,6 +677,11 @@ async function runEnqueueVariant({
       idle = await spawnIdleSidecar({ buildDir, home });
       await delay(150);
       progress('enqueue.sidecar.ready', { key, pid: idle.discovery.pid });
+      if (process.env.MEBULAR_BENCH_TEST_HANG === 'after-idle-sidecar-ready') {
+        // 测试专用确定性注入（非公开 CLI/break-glass）：用于验证 SIGTERM 清理真实 idle sidecar。
+        progress('worker.test_hang', { phase: 'after-idle-sidecar-ready' });
+        await new Promise(() => {});
+      }
     }
     const outbox = new build.BoundedOutbox({
       root: outboxDir,
@@ -1305,6 +1310,11 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
     sidecarUrl = capability.discovery.url;
     hostToken = await readTokenFile(capability.discovery.tokenFile);
     progress('ingest.capability.ready', {});
+    if (process.env.MEBULAR_BENCH_TEST_HANG === 'after-capability-ready') {
+      // 测试专用确定性注入（非公开 CLI/break-glass）：验证 worker 超时杀进程组与真实 sidecar 清理。
+      progress('worker.test_hang', { phase: 'after-capability-ready' });
+      await new Promise(() => {});
+    }
 
     // 1) batch50 工作负载：真实 sidecar /ingest -> capability /write
     {

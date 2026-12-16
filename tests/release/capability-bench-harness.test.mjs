@@ -26,6 +26,7 @@ import {
   percentile,
   requiredAggregateKeys,
   resolveBenchConfig,
+  validateHardGateContract,
   summarizeSamples,
 } from '../../scripts/lib/capability-bench.mjs';
 
@@ -374,7 +375,42 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     });
     expect(resolve.verdict).toBe('incomplete');
     expect(resolve.complete).toBe(false);
+    expect(resolve.scopeComplete).toBe(false);
+    expect(resolve.fullTableComplete).toBe(false);
     expect(resolve.results[0]).toMatchObject({ workloadKey: 'resolve.probe', verdict: 'not_applicable_for_pre_c2' });
+    // resolve 非 ok（pending/error 等）均不得 pass
+    const resolvePending = evaluateGate({
+      candidateAggregate: { 'resolve.probe': { status: 'pending_c2_2_integration', sampleCount: 0 } },
+      requiredKeys: ['resolve.probe'],
+      profile: 'full',
+      mode: 'single-build',
+    });
+    expect(resolvePending.verdict).toBe('incomplete');
+    expect(resolvePending.complete).toBe(false);
+    expect(resolvePending.results[0].verdict).toBe('incomplete_pending_c2_2_integration');
+    const resolveError = evaluateGate({
+      candidateAggregate: { 'resolve.probe': { status: 'error', sampleCount: 0 } },
+      requiredKeys: ['resolve.probe'],
+      profile: 'full',
+      mode: 'single-build',
+    });
+    expect(resolveError.verdict).toBe('fail');
+    expect(resolveError.failures[0].reasons).toContain('resolve_probe_status:error');
+    // 无预算 key 的 required workload error 也必须 fail（不能仅 informational）
+    const diagError = evaluateGate({
+      candidateAggregate: {
+        'ingest.batch50.10000': { status: 'error', sampleCount: 0 },
+        'ingest.batch50.1000.unique_diagnostic': { status: 'ok', sampleCount: 20 },
+      },
+      baselineAggregate: {
+        'ingest.batch50.10000': { status: 'ok', sampleCount: 20 },
+        'ingest.batch50.1000.unique_diagnostic': { status: 'ok', sampleCount: 20 },
+      },
+      requiredKeys: ['ingest.batch50.10000', 'ingest.batch50.1000.unique_diagnostic'],
+      profile: 'fast',
+    });
+    expect(diagError.verdict).toBe('fail');
+    expect(diagError.failures.some((entry) => entry.workloadKey === 'ingest.batch50.10000' && entry.reasons.includes('candidate_workload_status:error'))).toBe(true);
 
     // fast replay 从 10k 队列采样 200 个 settle 样本（ok + partial metadata）时仍按预算门禁
     const replayPartial = {
@@ -507,6 +543,174 @@ describe('C2 capability bench harness：口径/矩阵/notes 派生与集成', ()
   });
 });
 
+describe('C2 capability bench harness：hard-gate contract 与作用域完整性', () => {
+  it('fast/full 合法 contract 正例', () => {
+    const fast = resolveBenchConfig({ profileName: 'fast' });
+    expect(validateHardGateContract({ profile: 'fast', config: fast, opts: {} })).toEqual([]);
+    const full = resolveBenchConfig({ profileName: 'full' });
+    expect(validateHardGateContract({ profile: 'full', config: full, opts: {} })).toEqual([]);
+    const fastNormalize = resolveBenchConfig({
+      profileName: 'fast',
+      workloads: 'normalize,enqueue',
+      overrides: { 'normalize-dirs': '4' },
+    });
+    expect(validateHardGateContract({ profile: 'fast', config: fastNormalize, opts: { 'normalize-dirs': '4' } })).toEqual([]);
+  });
+
+  it('rounds 不足 / chainLength=100 / 未授权 override 负例不能 PASS', () => {
+    const fastRounds1 = resolveBenchConfig({ profileName: 'fast', overrides: { rounds: '1' } });
+    expect(validateHardGateContract({ profile: 'fast', config: fastRounds1, opts: { rounds: '1' } }))
+      .toContain('rounds_below_min:1<2');
+    const fastChain100 = resolveBenchConfig({
+      profileName: 'fast',
+      overrides: { 'normalize-chain-length': '100' },
+    });
+    expect(validateHardGateContract({ profile: 'fast', config: fastChain100, opts: { 'normalize-chain-length': '100' } }))
+      .toContain('normalize_chain_length_not_strict:100!=5');
+    const fullRounds6 = resolveBenchConfig({ profileName: 'full', overrides: { rounds: '6' } });
+    expect(validateHardGateContract({ profile: 'full', config: fullRounds6, opts: { rounds: '6' } }))
+      .toContain('rounds_below_min:6<7');
+    const fastLow = resolveBenchConfig({
+      profileName: 'fast',
+      overrides: { 'enqueue-items': '100', 'enqueue-samples': '20', 'no-sidecar-idle': true, 'enqueue-warmup': '1' },
+    });
+    const violations = validateHardGateContract({ profile: 'fast', config: fastLow, opts: { 'no-sidecar-idle': true } });
+    expect(violations).toEqual(expect.arrayContaining([
+      'enqueue_items_not_10000:100',
+      'enqueue_samples_below_200:20',
+      'enqueue_sidecar_idle_disabled',
+      'enqueue_warmup_below_20:1',
+    ]));
+    const fastIngestLow = resolveBenchConfig({
+      profileName: 'fast',
+      workloads: 'ingest',
+      overrides: { 'ingest-batch-facts': '1000', 'ingest-single-corpus': '1000', 'ingest-single-samples': '20', 'ingest-unique-batches': '5' },
+    });
+    const ingestViolations = validateHardGateContract({ profile: 'fast', config: fastIngestLow, opts: {} });
+    expect(ingestViolations).toEqual(expect.arrayContaining([
+      'ingest_batch_facts_not_10000:1000',
+      'ingest_unique_diagnostic_not_20:5',
+      'ingest_single_corpus_missing:10000',
+    ]));
+    const fastIngestLowSamples = resolveBenchConfig({
+      profileName: 'fast',
+      workloads: 'ingest',
+      overrides: { 'ingest-single-samples': '20' },
+    });
+    expect(validateHardGateContract({ profile: 'fast', config: fastIngestLowSamples, opts: {} }))
+      .toContain('ingest_single_samples_below_200:10000:20');
+    const fastNormalizeLow = resolveBenchConfig({
+      profileName: 'fast',
+      workloads: 'normalize,enqueue',
+      overrides: { 'normalize-dirs': '1' },
+    });
+    expect(validateHardGateContract({ profile: 'fast', config: fastNormalizeLow, opts: {} }))
+      .toContain('normalize_heavy_samples_below_7:2<7');
+    const fullSkipResolve = resolveBenchConfig({ profileName: 'full', overrides: { 'skip-resolve-probe': true } });
+    expect(validateHardGateContract({ profile: 'full', config: fullSkipResolve, opts: { 'skip-resolve-probe': true } }))
+      .toContain('resolve_probe_disabled');
+    expect(validateHardGateContract({ profile: 'smoke', config: resolveBenchConfig({ profileName: 'smoke' }), opts: {} }))
+      .toContain('profile_not_hard_gate:smoke');
+    expect(validateHardGateContract({ profile: 'fast', config: resolveBenchConfig({ profileName: 'fast', overrides: { 'no-warmup': true } }), opts: { 'no-warmup': true } }))
+      .toContain('warmup_disabled');
+  });
+
+  it('contract violation 即使预算数值通过也不能 PASS；scoped full 不算 fullTableComplete', () => {
+    const ok = (key) => ({
+      [key]: {
+        status: 'ok', sampleCount: 200, medianP50: 5, medianP95: 10, medianP99: 20,
+        rssPeakDeltaBytes: 0, lock: {}, lastMeta: {},
+      },
+    });
+    const candidate = {
+      ...ok('enqueue.no_sidecar.10000'),
+      ...ok('enqueue.sidecar_idle.10000'),
+      ...ok('normalize.10000'),
+      ...ok('normalize.100000'),
+    };
+    const baseline = JSON.parse(JSON.stringify(candidate));
+    const valid = evaluateGate({
+      candidateAggregate: candidate,
+      baselineAggregate: baseline,
+      gateMode: 'fast',
+      requiredKeys: ['enqueue.no_sidecar.10000', 'enqueue.sidecar_idle.10000'],
+      profile: 'fast',
+      contractViolations: [],
+    });
+    expect(valid.verdict).toBe('pass');
+    expect(valid.scopeComplete).toBe(true);
+    expect(valid.fullTableComplete).toBe(false);
+    expect(valid.scope.scopeKind).toBe('fast_tier_subset');
+    const contractFail = evaluateGate({
+      candidateAggregate: candidate,
+      baselineAggregate: baseline,
+      gateMode: 'fast',
+      requiredKeys: ['enqueue.no_sidecar.10000', 'enqueue.sidecar_idle.10000'],
+      profile: 'fast',
+      contractViolations: ['rounds_below_min:1<2'],
+    });
+    expect(contractFail.verdict).toBe('fail');
+    expect(contractFail.complete).toBe(false);
+    expect(contractFail.diagnosticOnly).toBe(true);
+    expect(contractFail.failures[0].reasons).toContain('contract_violation:rounds_below_min:1<2');
+    // full scoped subset normalize+enqueue 可通过 scope 门禁，但绝不宣称 fullTableComplete
+    const scopedCandidate = { ...ok('normalize.10000'), ...ok('normalize.100000'), ...ok('enqueue.no_sidecar.10000'), ...ok('enqueue.sidecar_idle.10000') };
+    for (const value of Object.values(scopedCandidate)) value.sampleCount = 7; // normalize needs 7; enqueue still >=200? fix below
+    scopedCandidate['enqueue.no_sidecar.10000'].sampleCount = 200;
+    scopedCandidate['enqueue.sidecar_idle.10000'].sampleCount = 200;
+    const scoped = evaluateGate({
+      candidateAggregate: scopedCandidate,
+      baselineAggregate: JSON.parse(JSON.stringify(scopedCandidate)),
+      gateMode: 'strict',
+      requiredKeys: requiredAggregateKeys({ profile: 'full', workloads: ['normalize', 'enqueue'] }),
+      profile: 'full',
+      contractViolations: [],
+    });
+    expect(scoped.verdict).toBe('pass');
+    expect(scoped.scopeComplete).toBe(true);
+    expect(scoped.fullTableComplete).toBe(false);
+    expect(scoped.scope.scopeKind).toBe('scoped_subset');
+  });
+
+  it('notes 动态反映 ingest/resolve 实际 scope 与状态', () => {
+    const config = resolveBenchConfig({ profileName: 'fast', workloads: 'enqueue,ingest,resolve' });
+    const notesNoIngest = buildArtifactNotes({
+      config,
+      singleBuild: false,
+      gate: null,
+      invocation: [],
+      candidateAggregate: {},
+    }).join('\n');
+    expect(notesNoIngest).toContain('ingest actual keys: none recorded');
+    expect(notesNoIngest).toContain('resolve.probe actual status=not_recorded');
+    expect(notesNoIngest).not.toContain('both recorded');
+    expect(notesNoIngest).toContain('Fast-tier scope revision (Chief approved)');
+    const notesWith = buildArtifactNotes({
+      config,
+      singleBuild: false,
+      gate: null,
+      invocation: [],
+      candidateAggregate: {
+        'ingest.batch50.10000': { status: 'ok' },
+        'ingest.batch50.1000.unique_diagnostic': { status: 'error' },
+        'resolve.probe': { status: 'pending_c2_2_integration' },
+      },
+    }).join('\n');
+    expect(notesWith).toContain('ingest.batch50.10000:ok');
+    expect(notesWith).toContain('ingest.batch50.1000.unique_diagnostic:error');
+    expect(notesWith).toContain('resolve.probe actual status=pending_c2_2_integration');
+    const notesEnqueueOnly = buildArtifactNotes({
+      config: resolveBenchConfig({ profileName: 'fast' }),
+      singleBuild: false,
+      gate: null,
+      invocation: [],
+      candidateAggregate: { 'enqueue.no_sidecar.10000': { status: 'ok' } },
+    }).join('\n');
+    expect(notesEnqueueOnly).toContain('ingest not in workload scope');
+    expect(notesEnqueueOnly).toContain('resolve not in workload scope');
+  });
+});
+
 // 真实编排集成测试（spawn orchestrator/worker/sidecar；不靠 sleep 断言结束，事件驱动）。
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = join(here, '..', '..');
@@ -553,53 +757,161 @@ function leftoverRunDirs(tempRoot) {
   }
 }
 
+function dirEntries(dir) {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function findNamedFile(root, name) {
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    const full = join(root, entry.name);
+    if (entry.isFile() && entry.name === name) return full;
+    if (entry.isDirectory()) {
+      const found = findNamedFile(full, name);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function readPidFromDiscovery(tempRoot) {
+  const file = findNamedFile(tempRoot, 'memory-runtime.json');
+  if (!file) return null;
+  try {
+    const pid = JSON.parse(readFileSync(file, 'utf8')).pid;
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+async function waitForPidDead(pid, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!pidAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return !pidAlive(pid);
+}
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar smoke', () => {
-  it('worker 超时杀进程组并清理 temp/worktree', async () => {
+  it('worker timeout：真实 git worktree、确定性 test hang、杀 sidecar 进程组并清理 temp/worktree', async () => {
     if (!distReady) return;
     const tempRoot = makeTemp('mebular-bench-timeout-test-');
+    const workRoot = join(tempRoot, 'worktrees');
     const out = join(tempRoot, 'out.json');
+    const stderrBuf = { text: '' };
+    let readySeen = false;
+    let sidecarPid = null;
     const run = runOrchestrator([
-      '--profile', 'smoke', '--candidate', repoRoot, '--single',
-      '--workloads', 'enqueue', '--enqueue-items', '10', '--enqueue-samples', '5000',
-      '--worker-timeout-ms', '1500', '--output', out,
-    ], { env: { TMPDIR: tempRoot } });
+      '--profile', 'smoke', '--candidate', 'HEAD', '--single',
+      '--workloads', 'ingest',
+      '--worker-timeout-ms', '6000', '--work-root', workRoot, '--output', out,
+    ], {
+      env: { TMPDIR: tempRoot, MEBULAR_BENCH_TEST_HANG: 'after-capability-ready' },
+      onStderr: (text) => {
+        stderrBuf.text += text;
+        if (!readySeen && stderrBuf.text.includes('ingest.capability.ready')) {
+          readySeen = true;
+          sidecarPid = readPidFromDiscovery(tempRoot);
+        }
+      },
+    });
     const result = await run.closed;
+    expect(readySeen).toBe(true);
+    expect(sidecarPid).toBeGreaterThan(0);
     expect(result.code).not.toBe(0);
-    expect(result.stderr).toMatch(/worker timeout 1500ms reached|timed out after 1500ms/);
+    expect(result.stderr).toMatch(/worker timeout 6000ms reached|timed out after 6000ms/);
+    expect(result.stderr).toContain('worker.test_hang');
+    expect(await waitForPidDead(sidecarPid)).toBe(true);
     expect(existsSync(out)).toBe(false);
     expect(leftoverRunDirs(tempRoot)).toEqual([]);
-  }, 60000);
+    expect(dirEntries(workRoot)).toEqual([]);
+  }, 180000);
 
-  it('SIGTERM 取消清理 worker/进程组/真实 sidecar/temp 并返回 143', async () => {
+  it('SIGTERM：真实 git worktree + idle sidecar PID 死亡 + 清理并返回 143', async () => {
     if (!distReady) return;
     const tempRoot = makeTemp('mebular-bench-sigterm-test-');
+    const workRoot = join(tempRoot, 'worktrees');
     const out = join(tempRoot, 'out.json');
     let signaled = false;
+    let idlePid = null;
+    const stderrBuf = { text: '' };
     const run = runOrchestrator([
-      '--profile', 'smoke', '--candidate', repoRoot, '--single',
-      '--workloads', 'ingest',
-      '--worker-timeout-ms', '120000', '--output', out,
+      '--profile', 'smoke', '--candidate', 'HEAD', '--single',
+      '--workloads', 'enqueue',
+      '--enqueue-items', '10', '--enqueue-samples', '1', '--enqueue-warmup', '0',
+      '--worker-timeout-ms', '120000', '--work-root', workRoot, '--output', out,
     ], {
-      env: { TMPDIR: tempRoot },
+      env: { TMPDIR: tempRoot, MEBULAR_BENCH_TEST_HANG: 'after-idle-sidecar-ready' },
       onStderr: (text, child) => {
-        if (!signaled && text.includes('ingest.capability.ready')) {
+        stderrBuf.text += text;
+        if (!idlePid) {
+          const match = /enqueue\.sidecar\.ready[^\n]*pid=(\d+)/.exec(stderrBuf.text);
+          if (match) idlePid = Number(match[1]);
+        }
+        if (!signaled && idlePid) {
           signaled = true;
           child.kill('SIGTERM');
         }
       },
     });
     const result = await run.closed;
+    expect(idlePid).toBeGreaterThan(0);
     expect(signaled).toBe(true);
     expect(result.code).toBe(143);
-    expect(result.stderr).toContain('ingest.capability.ready');
+    expect(result.stderr).toContain('enqueue.sidecar.ready');
+    expect(result.stderr).toContain('worker.test_hang');
     expect(result.stderr).toContain('cancelled by SIGTERM');
     expect(result.stderr).toContain('cleanup complete');
-    expect(result.stderr).not.toContain('ingest.done');
+    expect(await waitForPidDead(idlePid)).toBe(true);
     expect(existsSync(out)).toBe(false);
+    expect(leftoverRunDirs(tempRoot)).toEqual([]);
+    expect(dirEntries(workRoot)).toEqual([]);
+  }, 180000);
+
+  it('fast hard gate rounds=1 override 负例：contract_violation，不能 PASS', async () => {
+    if (!distReady) return;
+    const tempRoot = makeTemp('mebular-bench-rounds-test-');
+    const out = join(tempRoot, 'out.json');
+    const run = runOrchestrator([
+      '--profile', 'fast', '--candidate', repoRoot, '--baseline', repoRoot,
+      '--rounds', '1', '--pause-ms', '0', '--workloads', 'resolve',
+      '--gate', '--gate-mode', 'fast', '--output', out,
+    ], { env: { TMPDIR: tempRoot } });
+    const result = await run.closed;
+    expect(result.code).toBe(1);
+    const artifact = JSON.parse(readFileSync(out, 'utf8'));
+    expect(artifact.gate.hardGateContract.valid).toBe(false);
+    expect(artifact.gate.hardGateContract.violations).toContain('rounds_below_min:1<2');
+    expect(artifact.gate.verdict).toBe('fail');
+    expect(artifact.gate.complete).toBe(false);
+    expect(artifact.gate.diagnosticOnly).toBe(true);
+    expect(artifact.gate.failures.some((entry) => entry.workloadKey === 'hardGateContract')).toBe(true);
+    expect(artifact.scope.hardGateContract.valid).toBe(false);
     expect(leftoverRunDirs(tempRoot)).toEqual([]);
   }, 60000);
 
@@ -629,8 +941,13 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
     expect(workloads['resolve.probe'].status).toBe('not_implemented');
     expect(artifact.config.replay.settleLimit).toBe(0);
     expect(artifact.notes.join('\n')).toContain('settleLimit=0');
+    expect(artifact.notes.join('\n')).toContain('ingest actual keys:');
+    expect(artifact.notes.join('\n')).toContain('resolve.probe actual status=not_implemented');
     expect(artifact.notes.join('\n')).toContain('Invocation:');
     expect(artifact.invocation).toEqual(expect.arrayContaining(['--workloads', 'ingest,replay,resolve']));
+    expect(artifact.environment.processTreeKill).toBe(
+      process.platform === 'win32' ? 'windows_direct_child_only_not_process_tree' : 'posix_detached_process_group_sigterm_sigkill',
+    );
     expect(leftoverRunDirs(tempRoot)).toEqual([]);
   }, 120000);
 });

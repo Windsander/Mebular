@@ -60,10 +60,11 @@ export const BENCH_PROFILES = Object.freeze({
     pauseMs: 250,
     workerTimeoutMs: 1_200_000,
     storageAdapter: 'sqlite',
-    // PR fast hard gate：只含在 PR 时长可行且满足 §6.1 样本口径的 10k 子集（enqueue 10k items
-    // ×200 samples ×no_sidecar/sidecar_idle）。normalize/rebuild 重型操作需 ≥7 独立样本，移到
-    // nightly full strict（full rounds=7 => n=7）；replay/ingest/resolve 也由 nightly strict 覆盖。
-    // 显式 --workloads 选入其他 workload 时仍使用严格 10k/100k 口径（不映射 1000-fact 到预算行）。
+    // Chief 正式批准的 fast-tier scope 修订：fast 默认 hard-gate scope = enqueue（10k items,
+    // no_sidecar + sidecar_idle, ≥200 samples, interleaved rounds≥2）。normalize/rebuild 重型
+    // 操作需 ≥7 独立样本，由 nightly full strict（rounds=7 => n=7）覆盖；replay/ingest/resolve
+    // 也由 nightly strict 覆盖。显式 --workloads 选入其他 workload 时仍使用严格 10k/100k 口径
+    // 与样本下限（不映射 1000-fact 到预算行；任何偏离 hard-gate contract 不能 PASS）。
     defaultWorkloads: Object.freeze(['enqueue']),
     normalize: Object.freeze({ sizes: Object.freeze([10000]), dirsPerRun: 1, chainLength: NORMALIZE_CHAIN_LENGTH }),
     enqueue: Object.freeze({ existingItems: 10000, samples: 200, warmupSamples: 20, includeSidecarIdle: true }),
@@ -299,6 +300,76 @@ export function budgetForWorkload(workloadKey) {
  * - ingest：必须同时记录 batch shared、batch unique_diagnostic、single 10k（full 还要 100k）；
  * - resolve：resolve.probe（未实现时 full strict incomplete）。
  */
+export function validateHardGateContract({ profile = 'full', config, opts = {} } = {}) {
+  const violations = [];
+  if (!config) return ['missing_config'];
+  if (profile === 'smoke') violations.push('profile_not_hard_gate:smoke');
+  if (!['fast', 'full'].includes(profile)) violations.push(`profile_not_hard_gate:${profile}`);
+  if (profile === 'fast' && config.rounds < 2) violations.push(`rounds_below_min:${config.rounds}<2`);
+  if (profile === 'full' && config.rounds < 7) violations.push(`rounds_below_min:${config.rounds}<7`);
+  if (config.normalize?.chainLength !== 5) {
+    violations.push(`normalize_chain_length_not_strict:${config.normalize?.chainLength}!=5`);
+  }
+  if (config.orchestratorWarmup !== true) violations.push('warmup_disabled');
+  if (opts['no-warmup'] === true) violations.push('warmup_disabled');
+  const workloads = config.workloads ?? [];
+  if (workloads.includes('normalize')) {
+    const requiredSizes = profile === 'full' ? [10000, 100000] : [10000];
+    const sizes = [...(config.normalize?.sizes ?? [])].sort((a, b) => a - b);
+    if (JSON.stringify(sizes) !== JSON.stringify(requiredSizes)) {
+      violations.push(`normalize_sizes_not_strict:${sizes.join(',')}`);
+    }
+    const totalSamples = (config.normalize?.dirsPerRun ?? 0) * config.rounds;
+    if (totalSamples < 7) violations.push(`normalize_heavy_samples_below_7:${totalSamples}<7`);
+  }
+  if (workloads.includes('enqueue')) {
+    if (config.enqueue?.existingItems !== 10000) {
+      violations.push(`enqueue_items_not_10000:${config.enqueue?.existingItems}`);
+    }
+    if (config.enqueue?.samples < 200) {
+      violations.push(`enqueue_samples_below_200:${config.enqueue?.samples}`);
+    }
+    if (config.enqueue?.includeSidecarIdle !== true) violations.push('enqueue_sidecar_idle_disabled');
+    if ((config.enqueue?.warmupSamples ?? 0) < 20) {
+      violations.push(`enqueue_warmup_below_20:${config.enqueue?.warmupSamples ?? 0}`);
+    }
+  }
+  if (workloads.includes('replay')) {
+    if (config.replay?.items !== 10000) violations.push(`replay_items_not_10000:${config.replay?.items}`);
+    if (profile === 'full' && config.replay?.settleLimit !== 0) {
+      violations.push(`full_replay_settle_limit_not_zero:${config.replay?.settleLimit}`);
+    }
+    if (profile === 'fast' && config.replay?.settleLimit > 0 && config.replay.settleLimit < 200) {
+      violations.push(`fast_replay_samples_below_200:${config.replay.settleLimit}`);
+    }
+  }
+  if (workloads.includes('ingest')) {
+    if (config.ingest?.batch?.facts !== 10000) {
+      violations.push(`ingest_batch_facts_not_10000:${config.ingest?.batch?.facts}`);
+    }
+    if (config.ingest?.batch?.batchSize !== 50) {
+      violations.push(`ingest_batch_size_not_50:${config.ingest?.batch?.batchSize}`);
+    }
+    if (config.ingest?.batch?.sampleLimit !== 0) {
+      violations.push(`ingest_batch_partial_sampling:${config.ingest?.batch?.sampleLimit}`);
+    }
+    if (config.ingest?.uniqueDiagnostic?.enabled !== true || config.ingest?.uniqueDiagnostic?.batches !== 20) {
+      violations.push(`ingest_unique_diagnostic_not_20:${config.ingest?.uniqueDiagnostic?.batches ?? 'disabled'}`);
+    }
+    const requiredFacts = profile === 'full' ? [10000, 100000] : [10000];
+    const corpora = config.ingest?.singleCorpora ?? [];
+    for (const facts of requiredFacts) {
+      const entry = corpora.find((corpus) => corpus.facts === facts);
+      if (!entry) violations.push(`ingest_single_corpus_missing:${facts}`);
+      else if (entry.samples < 200) violations.push(`ingest_single_samples_below_200:${facts}:${entry.samples}`);
+    }
+  }
+  if (workloads.includes('resolve') && config.resolve?.probe !== true) {
+    violations.push('resolve_probe_disabled');
+  }
+  return [...new Set(violations)];
+}
+
 export function requiredAggregateKeys({ profile = 'full', workloads = [] } = {}) {
   const keys = [];
   if (workloads.includes('normalize')) {
@@ -399,8 +470,8 @@ export function createRng(seed) {
  * replacedBy=2) -> 2 dead(parentId=1) -> 3 replaced(meta.replacementOf=2, replacedBy=4)
  * -> 4 active(parentId=3)。
  * 所有节点故意缺 splitDepth 且 generation 递增（旧 58cb 错误语义），确保都必须归一化。
- * fast/full 使用 chainLength=100 以减少 10k/100k 成员下几百个 lineage 锁的固定开销；
- * 这仍保留混合 replacement/rotation 链且所有成员都需要归一化。
+ * strict/full/fast 默认严格使用 chainLength=5（10k=2000 lineages）的混合链口径；
+ * chainLength 参数仅作为显式诊断 override 保留（正式 hard gate 会拒绝 !=5）。
  */
 export function buildLegacyChainItem({ id, requestId, body, createdAt, expiresAt, lineageRootId, generation, parentId, state, replacedBy, replacementOf }) {
   return {
@@ -590,6 +661,7 @@ export function evaluateGate({
   mode = 'interleaved',
   requiredKeys = null,
   profile = null,
+  contractViolations = [],
 }) {
   const absoluteSlackFactor = gateMode === 'fast' ? 2 : 1;
   const results = [];
@@ -598,33 +670,85 @@ export function evaluateGate({
   const candidateKeys = Object.keys(candidateAggregate ?? {}).sort();
   const required = Array.isArray(requiredKeys) ? [...new Set(requiredKeys)] : candidateKeys;
   const missingRequired = required.filter((key) => !candidateAggregate || !candidateAggregate[key]);
+  const violations = [...new Set(contractViolations ?? [])];
+  if (profile === 'full' && gateMode === 'fast') violations.push('full_profile_fast_gate_mode');
+  if (violations.length > 0) {
+    const entry = {
+      workloadKey: 'hardGateContract',
+      budgetKey: 'hardGateContract',
+      verdict: 'fail',
+      reasons: violations.map((violation) => `contract_violation:${violation}`),
+      contractViolations: violations,
+    };
+    results.push(entry);
+    failures.push(entry);
+  }
 
   for (const workloadKey of candidateKeys) {
     const candidate = candidateAggregate[workloadKey];
     if (!candidate) continue;
     if (workloadKey.startsWith('resolve.probe')) {
-      const missingPreC2 = candidate.status === 'not_implemented';
-      results.push({
-        workloadKey,
-        budgetKey: null,
-        status: candidate.status,
-        verdict: missingPreC2 ? 'not_applicable_for_pre_c2' : 'not_applicable',
-        reason: missingPreC2
-          ? 'endpoint /facts/resolve not implemented in this build; full §6.1 table is incomplete until C2.2'
-          : 'resolve probe is informational only',
-      });
-      if (missingPreC2) incomplete.push('resolve_not_implemented_pre_c2');
+      if (candidate.status === 'not_implemented') {
+        results.push({
+          workloadKey,
+          budgetKey: null,
+          status: candidate.status,
+          verdict: 'not_applicable_for_pre_c2',
+          reason: 'endpoint /facts/resolve not implemented in this build; full §6.1 table is incomplete until C2.2',
+        });
+        incomplete.push('resolve_not_implemented_pre_c2');
+      } else if (candidate.status === 'pending_c2_2_integration') {
+        results.push({
+          workloadKey,
+          budgetKey: null,
+          status: candidate.status,
+          verdict: 'incomplete_pending_c2_2_integration',
+          reason: 'endpoint responded but real resolve workload is not wired; cannot claim §6.1 resolve rows',
+        });
+        incomplete.push('resolve_pending_c2_2_integration');
+      } else if (candidate.status === 'ok') {
+        results.push({
+          workloadKey,
+          budgetKey: null,
+          status: candidate.status,
+          verdict: 'informational',
+          reason: 'resolve probe ok; real batch/rebuild budget rows are gated separately by required keys',
+        });
+      } else {
+        const failure = {
+          workloadKey,
+          budgetKey: null,
+          status: candidate.status,
+          verdict: 'fail',
+          reasons: [`resolve_probe_status:${candidate.status ?? 'unknown'}`],
+        };
+        results.push(failure);
+        failures.push(failure);
+        incomplete.push('resolve_probe_not_ok');
+      }
       continue;
     }
     const budget = budgetForWorkload(workloadKey);
     if (!budget) {
-      results.push({
-        workloadKey,
-        budgetKey: null,
-        status: candidate.status,
-        verdict: 'informational',
-        reason: 'no §6.1 budget row for this workload/subcase',
-      });
+      if (candidate.status !== 'ok') {
+        const failure = {
+          workloadKey,
+          budgetKey: null,
+          status: candidate.status,
+          verdict: 'fail',
+          reasons: [`candidate_workload_status:${candidate.status}`],
+        };
+        results.push(failure);
+        failures.push(failure);
+      } else {
+        results.push({
+          workloadKey,
+          budgetKey: null,
+          status: candidate.status,
+          verdict: 'informational',
+          reason: 'no §6.1 budget row for this workload/subcase',
+        });
+      }
       continue;
     }
     if (candidate.status !== 'ok') {
@@ -795,22 +919,46 @@ export function evaluateGate({
     }
   }
 
-  const diagnosticOnly = mode === 'single-build';
+  const diagnosticOnly = mode === 'single-build' || violations.length > 0;
+  const scopeComplete = failures.length === 0 && incomplete.length === 0 && !diagnosticOnly;
   const baseVerdict = failures.length > 0 ? 'fail'
     : incomplete.length > 0 ? 'incomplete'
       : diagnosticOnly ? 'diagnostic' : 'pass';
+  const fullTableKeys = profile === 'full'
+    ? [
+      ...requiredAggregateKeys({ profile: 'full', workloads: ['normalize', 'enqueue', 'replay', 'ingest', 'resolve'] }),
+      'resolve.batch64.10000',
+      'resolve.batch64.100000',
+      'resolve.rebuild.100000',
+    ]
+    : [];
+  const fullTableMissingKeys = profile === 'full'
+    ? [...new Set(fullTableKeys)].filter((key) => !candidateAggregate || candidateAggregate[key]?.status !== 'ok')
+    : fullTableKeys;
+  const fullTableComplete = profile === 'full'
+    && scopeComplete
+    && incomplete.length === 0
+    && fullTableMissingKeys.length === 0;
   return {
     verdict: baseVerdict,
-    complete: failures.length === 0 && incomplete.length === 0 && !diagnosticOnly,
+    complete: scopeComplete,
+    scopeComplete,
+    fullTableComplete,
+    fullTableMissingKeys,
     diagnosticOnly,
     profile,
+    hardGateContract: { valid: violations.length === 0, violations },
     scope: {
+      scopeKind: profile !== 'full'
+        ? 'fast_tier_subset'
+        : (fullTableMissingKeys.length === 0 ? 'full_table' : 'scoped_subset'),
       workloads: candidateKeys,
       requiredKeys: required,
       missingRequiredKeys: missingRequired,
+      contractViolations: violations,
       budgetRowsEvaluated: [...new Set(results.filter((entry) => entry.budgetKey).map((entry) => entry.budgetKey))],
       incompleteReasons: [...new Set(incomplete)],
-      ...(incomplete.includes('resolve_not_implemented_pre_c2')
+      ...(incomplete.includes('resolve_not_implemented_pre_c2') || incomplete.includes('resolve_pending_c2_2_integration')
         ? { status: 'not_applicable_for_pre_c2', missingBudgetRows: ['resolve.batch64.10000', 'resolve.batch64.100000', 'resolve.rebuild.100000'] }
         : {}),
     },
@@ -827,7 +975,7 @@ export function evaluateGate({
 /**
  * artifact notes 全部从 effective config / invocation 派生，避免硬编码与实际采样不一致。
  */
-export function buildArtifactNotes({ config, singleBuild, gate, invocation = [] }) {
+export function buildArtifactNotes({ config, singleBuild, gate, invocation = [], candidateAggregate = null }) {
   const notes = [
     `Invocation: ${invocation.length > 0 ? invocation.join(' ') : '(none)'}`,
     `Workload scope: ${config.workloads.join(',')}; profile=${config.profile}; mode=${singleBuild ? 'single-build' : 'interleaved'}; rounds=${config.rounds}`,
@@ -835,14 +983,32 @@ export function buildArtifactNotes({ config, singleBuild, gate, invocation = [] 
     `enqueue: existingItems=${config.enqueue.existingItems} samples=${config.enqueue.samples} includeSidecarIdle=${config.enqueue.includeSidecarIdle}`,
     `replay: queueItems=${config.replay.items} settleLimit=${config.replay.settleLimit}${config.replay.settleLimit > 0 ? ' (partial sampling; drainComplete=false)' : ' (full drain)'}`,
     `ingest: batchFacts=${config.ingest.batch.facts} batchSize=${config.ingest.batch.batchSize} singleCorpora=${JSON.stringify(config.ingest.singleCorpora)} uniqueDiagnosticBatches=${config.ingest.uniqueDiagnostic?.enabled ? config.ingest.uniqueDiagnostic.batches : 0}`,
-    `ingest batch fixture: shared-key primary + unique-key diagnostic both recorded; no 1000-fact result mapped to 10k/100k budget rows`,
+  ];
+  if (config.workloads.includes('ingest')) {
+    const ingestKeys = Object.keys(candidateAggregate ?? {}).filter((key) => key.startsWith('ingest.')).sort();
+    notes.push(ingestKeys.length > 0
+      ? `ingest actual keys: ${ingestKeys.map((key) => `${key}:${candidateAggregate[key]?.status ?? 'missing'}`).join(', ')}`
+      : 'ingest actual keys: none recorded');
+  } else {
+    notes.push('ingest not in workload scope; no shared/unique ingest claim.');
+  }
+  if (config.workloads.includes('resolve')) {
+    const status = candidateAggregate?.['resolve.probe']?.status ?? 'not_recorded';
+    notes.push(`resolve.probe actual status=${status}; non-ok resolve status marks gate incomplete/fail, never full §6.1 pass.`);
+  } else {
+    notes.push('resolve not in workload scope.');
+  }
+  notes.push(
     'Interleaved method: per round alternate baseline→candidate (even rounds) and candidate→baseline (odd rounds); one worker process at a time.',
     'Per-round p95/p99 computed from each round samples; comparison uses median of per-round p95/p99; pooled distributions also reported.',
     'Warmup rounds are discarded and not included in aggregate.',
-    'targeted resolve pre-C2 is recorded as not_implemented (no fabricated numbers); full strict gate is incomplete until C2.2.',
-  ];
+    'Hard-gate contract: fast rounds>=2; full rounds>=7; chainLength=5; strict fixture/workload rules; deviations are diagnosticOnly/complete=false and cannot PASS.',
+  );
+  if (config.profile === 'fast') {
+    notes.push('Fast-tier scope revision (Chief approved): default fast hard-gate scope = enqueue 10k items, no_sidecar+sidecar_idle, >=200 samples, interleaved rounds>=2; normalize/rebuild/replay/ingest/resolve are covered by nightly full strict unless explicitly selected with strict sample/10k rules.');
+  }
   if (gate?.scope) {
-    notes.push(`Gate scope: workloads=${gate.scope.workloads.join(',')} verdict=${gate.verdict} complete=${gate.complete} diagnosticOnly=${gate.diagnosticOnly}`);
+    notes.push(`Gate scope: workloads=${gate.scope.workloads.join(',')} verdict=${gate.verdict} complete=${gate.complete} scopeComplete=${gate.scopeComplete} fullTableComplete=${gate.fullTableComplete} diagnosticOnly=${gate.diagnosticOnly}`);
   }
   if (singleBuild) notes.push('single-build mode: relative baseline gate is not evaluated; treat as diagnostic only.');
   return notes;

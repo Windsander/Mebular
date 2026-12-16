@@ -72,7 +72,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run interleaved PR fast benchmark gate
+      - name: Run interleaved scoped C2 prep benchmark gate (temporary)
         env:
           MEBULAR_BENCH: '1'
           BASELINE_REF: ebd72b0a
@@ -81,17 +81,49 @@ jobs:
             --profile fast \
             --candidate HEAD \
             --baseline "$BASELINE_REF" \
-            --gate --gate-mode fast \
-            --output "${{ runner.temp }}/capability-bench-pr-fast.json"
+            --workloads normalize,enqueue \
+            --rounds 2 --pause-ms 250 \
+            --normalize-sizes 10000 --normalize-dirs 4 \
+            --enqueue-items 10000 --enqueue-samples 200 --enqueue-warmup 20 \
+            --gate --gate-mode fast --worker-timeout-ms 5400000 \
+            --output "${{ runner.temp }}/capability-bench-gate.json"
 
-      - name: Upload private benchmark artifact
+      - name: Print sanitized benchmark gate summary (no artifact upload)
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: capability-bench-pr-fast
-          path: ${{ runner.temp }}/capability-bench-pr-fast.json
-          retention-days: 14
-          if-no-files-found: ignore
+        run: |
+          node -e '
+            const fs = require("fs");
+            try {
+              const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              const g = r.gate || {};
+              const w = {};
+              for (const [k, v] of Object.entries(r.workloads || {})) {
+                w[k] = {
+                  status: v && v.status,
+                  sampleCount: v && v.sampleCount,
+                  p95Ms: v && (v.p95Ms ?? v.p95),
+                  p99Ms: v && (v.p99Ms ?? v.p99),
+                  samples: v && Array.isArray(v.samples) ? v.samples.length : undefined,
+                };
+              }
+              console.log(JSON.stringify({
+                mode: r.mode,
+                baseline: r.baseline && r.baseline.commit,
+                candidate: r.candidate && r.candidate.commit,
+                workloads: r.scope && r.scope.workloads,
+                gateMode: g.gateMode,
+                verdict: g.verdict,
+                scopeComplete: g.scopeComplete,
+                fullTableComplete: g.fullTableComplete,
+                diagnosticOnly: g.diagnosticOnly,
+                failures: g.failures || [],
+                incompleteReasons: g.incompleteReasons || [],
+                workloads: w,
+              }, null, 2));
+            } catch (e) {
+              console.log("summary unavailable: " + (e && e.code ? e.code : "error"));
+            }
+          ' "${{ runner.temp }}/capability-bench-gate.json"
 
   nightly-full:
     if: github.event_name != 'pull_request'

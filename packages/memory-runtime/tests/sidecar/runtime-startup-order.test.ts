@@ -302,6 +302,75 @@ describe('runtime startup order（R-B 行为不变 + readiness gate）', () => {
     await expect(stat(outboxItemPath!)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25_000);
 
+  it('outbox pending 导致 degraded=true 时 admission 仍 ready：/health.ready=true 且 discovery/status degraded=true', async () => {
+    const token = 'pending-outbox-token';
+    const { home, dataDir, discoveryPath } = await prepareHome(token);
+    const outboxDir = join(dataDir, 'outbox');
+    await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    for (let index = 0; index < 10; index += 1) {
+      const id = `ob_pending_${index}`;
+      await writeFile(join(outboxDir, `${id}.json`), JSON.stringify({
+        version: 1,
+        id,
+        requestId: `req_pending_${index}`,
+        endpoint: '/write',
+        method: 'POST',
+        body: { items: [] },
+        createdAt: now,
+        expiresAt: now + 600_000,
+        attempts: 0,
+        lastAttemptAt: null,
+        lastError: null,
+        state: 'active',
+        lineageRootId: id,
+        generation: 0,
+        splitDepth: 0,
+        parentId: null,
+      }), { mode: 0o600 });
+    }
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 5_000,
+      skipHandshake: true,
+      hostToken: 'host-token',
+      env: { MEBULAR_HOME: home },
+    });
+    handles.push(handle);
+
+    expect(handle.server.mode).toBe('immersive');
+    expect(handle.server.state).toBe('ready');
+    expect(handle.server.currentDegraded()).toBe(true);
+    expect(handle.discovery).toMatchObject({
+      mode: 'immersive',
+      state: 'ready',
+      degraded: true,
+    });
+    const published = JSON.parse(await readFile(discoveryPath, 'utf8'));
+    expect(published).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+
+    const healthResponse = await fetch(`${handle.url}/health`);
+    expect(healthResponse.status).toBe(200);
+    const health = await healthResponse.json() as any;
+    expect(health).toMatchObject({
+      ok: true,
+      state: 'ready',
+      mode: 'immersive',
+      ready: true,
+      degraded: true,
+    });
+
+    const statusResponse = await fetch(`${handle.url}/status`, {
+      headers: { authorization: 'Bearer host-token' },
+    });
+    expect(statusResponse.status).toBe(200);
+    const status = await statusResponse.json() as any;
+    expect(status.data).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+    expect(status.degraded).toBe(true);
+    expect(await handle.local.outbox.stats()).toMatchObject({ items: 10 });
+  });
+
   it('启动清理 dead-pid 遗留 discovery：unclean exit 后仍可完成 staged ready', async () => {
     const token = 'stale-discovery-token';
     const { home, dataDir, discoveryPath } = await prepareHome(token);

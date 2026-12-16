@@ -4,10 +4,22 @@
 // 本模块不启动进程、不访问网络；orchestrator 与 worker 共用这里的预算/夹具/统计。
 // 结果 JSON 只写私有临时目录或 CI artifact，不提交 docs/quality。
 
+import {
+  FIRST_ROUND_CALIBRATION,
+  FIRST_ROUND_CALIBRATION_ID,
+  resolveBudgetCalibration,
+} from './capability-bench-calibration.mjs';
+
+export {
+  FIRST_ROUND_CALIBRATION,
+  FIRST_ROUND_CALIBRATION_ID,
+  resolveBudgetCalibration,
+};
+
 export const BENCH_SCHEMA = 'mebular.capability-bench/1';
 export const BUDGETS_SOURCE = 'capability-l2-design-addendum-phase0.5-2026-12-15 §6.1';
 
-/** §6.1 初始可接受预算（原样录入；收紧/放宽必须 Chief 批准并记录）。 */
+/** §6.1 原始初始可接受预算（原样保留；仅显式 calibration 标志且严格 scope 匹配时在 gate 中使用 calibrated ceiling）。 */
 export const BUDGETS = Object.freeze({
   'ingest.single': Object.freeze({ p95Ms: 1000, p99Ms: 2000, relativeP95: 1.15, minSamples: 200 }),
   enqueue: Object.freeze({ p95Ms: 25, p99Ms: 60, relativeP95: 1.15, minSamples: 200 }),
@@ -678,8 +690,21 @@ export function evaluateGate({
   profile = null,
   contractViolations = [],
   fullTableExpected = false,
+  calibrationId = null,
+  config = null,
+  baselineCommit = null,
+  environment = null,
 }) {
   const absoluteSlackFactor = gateMode === 'fast' ? 2 : 1;
+  const calibration = resolveBudgetCalibration({
+    calibrationId,
+    profile,
+    gateMode,
+    mode,
+    config,
+    baselineCommit,
+    environment,
+  });
   const results = [];
   const failures = [];
   const incomplete = [];
@@ -695,6 +720,17 @@ export function evaluateGate({
       verdict: 'fail',
       reasons: violations.map((violation) => `contract_violation:${violation}`),
       contractViolations: violations,
+    };
+    results.push(entry);
+    failures.push(entry);
+  }
+  if (calibration.requested && !calibration.applied) {
+    const entry = {
+      workloadKey: 'budgetCalibration',
+      budgetKey: 'budgetCalibration',
+      verdict: 'fail',
+      calibrationId: calibration.requestedId,
+      reasons: calibration.reasons.map((reason) => `calibration_not_applicable:${reason}`),
     };
     results.push(entry);
     failures.push(entry);
@@ -744,8 +780,8 @@ export function evaluateGate({
       }
       continue;
     }
-    const budget = budgetForWorkload(workloadKey);
-    if (!budget) {
+    const originalBudget = budgetForWorkload(workloadKey);
+    if (!originalBudget) {
       if (candidate.status !== 'ok') {
         const failure = {
           workloadKey,
@@ -770,7 +806,7 @@ export function evaluateGate({
     if (candidate.status !== 'ok') {
       const failure = {
         workloadKey,
-        budgetKey: budget.key,
+        budgetKey: originalBudget.key,
         verdict: 'fail',
         reasons: [`candidate_workload_status:${candidate.status}`],
       };
@@ -778,6 +814,10 @@ export function evaluateGate({
       failures.push(failure);
       continue;
     }
+    const calibrationRow = calibration.applied ? calibration.calibratedBudgets[originalBudget.key] : null;
+    const budget = calibrationRow
+      ? { ...originalBudget, p95Ms: calibrationRow.p95Ms, p99Ms: calibrationRow.p99Ms }
+      : originalBudget;
     const checks = [];
     const reasons = [];
     const sampleCount = candidate.sampleCount ?? 0;
@@ -806,6 +846,8 @@ export function evaluateGate({
     }
     const effectiveP95Budget = roundNumber(budget.p95Ms * absoluteSlackFactor);
     const effectiveP99Budget = roundNumber(budget.p99Ms * absoluteSlackFactor);
+    const originalEffectiveP95Budget = roundNumber(originalBudget.p95Ms * absoluteSlackFactor);
+    const originalEffectiveP99Budget = roundNumber(originalBudget.p99Ms * absoluteSlackFactor);
     const p95Pass = typeof candidate.medianP95 === 'number' && candidate.medianP95 <= effectiveP95Budget;
     if (!p95Pass) reasons.push(`absolute_p95_exceeded:${candidate.medianP95}>${effectiveP95Budget}`);
     checks.push({
@@ -813,8 +855,13 @@ export function evaluateGate({
       pass: p95Pass,
       actualMs: candidate.medianP95,
       budgetMs: budget.p95Ms,
+      originalBudgetMs: originalBudget.p95Ms,
+      calibratedBudgetMs: calibrationRow ? calibrationRow.p95Ms : null,
       effectiveBudgetMs: effectiveP95Budget,
+      originalEffectiveBudgetMs: originalEffectiveP95Budget,
       slackFactor: absoluteSlackFactor,
+      calibrationApplied: Boolean(calibrationRow),
+      originalBudgetPass: typeof candidate.medianP95 === 'number' && candidate.medianP95 <= originalEffectiveP95Budget,
     });
     const p99Pass = typeof candidate.medianP99 === 'number' && candidate.medianP99 <= effectiveP99Budget;
     if (!p99Pass) reasons.push(`absolute_p99_exceeded:${candidate.medianP99}>${effectiveP99Budget}`);
@@ -823,8 +870,13 @@ export function evaluateGate({
       pass: p99Pass,
       actualMs: candidate.medianP99,
       budgetMs: budget.p99Ms,
+      originalBudgetMs: originalBudget.p99Ms,
+      calibratedBudgetMs: calibrationRow ? calibrationRow.p99Ms : null,
       effectiveBudgetMs: effectiveP99Budget,
+      originalEffectiveBudgetMs: originalEffectiveP99Budget,
       slackFactor: absoluteSlackFactor,
+      calibrationApplied: Boolean(calibrationRow),
+      originalBudgetPass: typeof candidate.medianP99 === 'number' && candidate.medianP99 <= originalEffectiveP99Budget,
     });
 
     let relative = null;
@@ -869,11 +921,21 @@ export function evaluateGate({
       baselineP99Ms: baselineAggregate?.[workloadKey]?.medianP99 ?? null,
       relativeP95: relative,
       allowedRelativeP95: budget.relativeP95,
+      originalBudgetP95Ms: originalBudget.p95Ms,
+      originalBudgetP99Ms: originalBudget.p99Ms,
+      calibratedBudgetP95Ms: calibrationRow ? calibrationRow.p95Ms : null,
+      calibratedBudgetP99Ms: calibrationRow ? calibrationRow.p99Ms : null,
       budgetP95Ms: budget.p95Ms,
       budgetP99Ms: budget.p99Ms,
+      originalEffectiveBudgetP95Ms: originalEffectiveP95Budget,
+      originalEffectiveBudgetP99Ms: originalEffectiveP99Budget,
       effectiveBudgetP95Ms: effectiveP95Budget,
       effectiveBudgetP99Ms: effectiveP99Budget,
       absoluteSlackFactor,
+      calibrationApplied: Boolean(calibrationRow),
+      calibrationId: calibrationRow ? calibration.approvalId : null,
+      originalAbsoluteP95Pass: typeof candidate.medianP95 === 'number' && candidate.medianP95 <= originalEffectiveP95Budget,
+      originalAbsoluteP99Pass: typeof candidate.medianP99 === 'number' && candidate.medianP99 <= originalEffectiveP99Budget,
       checks,
       reasons,
     };
@@ -987,6 +1049,41 @@ export function evaluateGate({
     && scopeComplete
     && incomplete.length === 0
     && fullTableMissingKeys.length === 0;
+  const originalBudgetRows = results.filter((entry) => entry.budgetKey && Object.prototype.hasOwnProperty.call(BUDGETS, entry.budgetKey));
+  const originalBudgetsPassed = originalBudgetRows.length > 0
+    ? originalBudgetRows.every((entry) => (
+      entry.originalAbsoluteP95Pass === true
+      && entry.originalAbsoluteP99Pass === true
+      && entry.sampleCount >= entry.minSamples
+    ))
+    : null;
+  const budgetCalibration = {
+    requested: calibration.requested,
+    requestedId: calibration.requestedId,
+    applied: calibration.applied,
+    approvalId: calibration.approvalId,
+    approvedBy: calibration.approvedBy,
+    approvedAt: calibration.approvedAt,
+    title: calibration.title,
+    statement: calibration.statement,
+    scope: calibration.scope,
+    reasons: calibration.reasons,
+    originalBudgets: calibration.originalBudgets,
+    calibratedBudgets: calibration.calibratedBudgets,
+    effectiveCalibratedBudgets: calibration.applied
+      ? Object.fromEntries(Object.entries(calibration.calibratedBudgets).map(([key, value]) => [key, {
+        p95Ms: roundNumber(value.p95Ms * absoluteSlackFactor),
+        p99Ms: roundNumber(value.p99Ms * absoluteSlackFactor),
+        slackFactor: absoluteSlackFactor,
+      }]))
+      : null,
+    derivations: calibration.derivations,
+    limitations: calibration.limitations,
+    baselineCommit: baselineCommit ?? null,
+    environment: environment ? { platform: environment.platform ?? null, arch: environment.arch ?? null } : null,
+    evidence: calibration.requested ? FIRST_ROUND_CALIBRATION.evidence : null,
+  };
+  const calibratedScopedNoRegressionPass = calibration.applied && baseVerdict === 'pass';
   return {
     verdict: baseVerdict,
     complete: scopeComplete,
@@ -998,9 +1095,13 @@ export function evaluateGate({
     profile,
     hardGateContract: { valid: violations.length === 0, violations },
     scope: {
-      scopeKind: profile !== 'full'
-        ? 'fast_tier_subset'
-        : (fullTableMissingKeys.length === 0 ? 'full_table' : 'scoped_subset'),
+      scopeKind: calibration.applied
+        ? 'calibrated_scoped_no_regression_fast_subset'
+        : (profile !== 'full'
+          ? 'fast_tier_subset'
+          : (fullTableMissingKeys.length === 0 ? 'full_table' : 'scoped_subset')),
+      calibratedScopedNoRegression: calibration.applied,
+      calibrationId: calibration.applied ? calibration.approvalId : null,
       workloads: candidateKeys,
       requiredKeys: required,
       missingRequiredKeys: missingRequired,
@@ -1015,6 +1116,20 @@ export function evaluateGate({
     absoluteSlackFactor,
     budgetsSource: BUDGETS_SOURCE,
     budgets: BUDGETS,
+    budgetCalibration,
+    originalBudgetsPassed,
+    claims: {
+      calibratedScopedNoRegressionPass,
+      originalBudgetsPassed,
+      fullTableComplete,
+      statement: calibration.applied
+        ? (calibratedScopedNoRegressionPass
+          ? 'calibrated scoped no-regression gate PASS only; original §6.1 budgets NOT passed; not full-table acceptance / not a long-term SLO'
+          : 'calibrated scoped no-regression gate did not pass; original §6.1 budgets NOT passed; not full-table acceptance')
+        : (baseVerdict === 'pass'
+          ? 'original §6.1 budget gate PASS for declared scope; fullTableComplete and calibration claims remain separate'
+          : 'gate did not pass'),
+    },
     results,
     failures,
     incompleteReasons: [...new Set(incomplete)],
@@ -1059,6 +1174,17 @@ export function buildArtifactNotes({ config, singleBuild, gate, invocation = [],
   }
   if (gate?.scope) {
     notes.push(`Gate scope: workloads=${gate.scope.workloads.join(',')} verdict=${gate.verdict} complete=${gate.complete} scopeComplete=${gate.scopeComplete} fullTableComplete=${gate.fullTableComplete} diagnosticOnly=${gate.diagnosticOnly}`);
+  }
+  if (gate?.budgetCalibration?.requested) {
+    const calibration = gate.budgetCalibration;
+    notes.push(`Budget calibration: id=${calibration.requestedId} applied=${calibration.applied} approvedBy=${calibration.approvedBy} approvedAt=${calibration.approvedAt}; ${calibration.statement}`);
+    if (calibration.applied) {
+      notes.push(`Calibration record: originalBudgets=${JSON.stringify(calibration.originalBudgets)} calibratedBudgets=${JSON.stringify(calibration.calibratedBudgets)} effectiveCalibratedBudgets=${JSON.stringify(calibration.effectiveCalibratedBudgets)} originalBudgetsPassed=${gate.originalBudgetsPassed}; calibrated scoped no-regression gate only, fullTableComplete=${gate.fullTableComplete}.`);
+    } else {
+      notes.push(`Calibration not applied: reasons=${calibration.reasons.join(',')}; original §6.1 budgets remain active and calibration cannot PASS.`);
+    }
+  } else {
+    notes.push('Budget calibration: none requested; original §6.1 budgets active.');
   }
   if (singleBuild) notes.push('single-build mode: relative baseline gate is not evaluated; treat as diagnostic only.');
   return notes;

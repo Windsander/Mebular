@@ -45,6 +45,7 @@ import {
   ALL_WORKLOADS,
   BENCH_SCHEMA,
   BUDGETS_SOURCE,
+  FIRST_ROUND_CALIBRATION_ID,
   aggregateWorkloadRounds,
   budgetForWorkload,
   buildArtifactNotes,
@@ -113,6 +114,7 @@ const VALUE_OPTIONS = [
   'worker-timeout-ms',
   'build-timeout-ms',
   'gate-mode',
+  'calibration',
   'normalize-sizes',
   'normalize-dirs',
   'normalize-chain-length',
@@ -141,6 +143,7 @@ const USAGE = `用法:
   --profile <smoke|fast|full>       档位（默认 full；fast 默认 hard-gate scope=enqueue 10k×200 samples，已由 Chief 批准；full=nightly 全 workload 10k/100k strict）
   --gate                            运行 §6.1 预算门禁（不通过/incomplete 退出码 1）；scopeComplete 仅代表声明 scope，fullTableComplete 仅 full strict 全表且 resolve 等全部实现时为 true；任何 hard-gate contract 偏离（rounds 不足/chainLength!=5/未授权 override）变为 diagnosticOnly/complete=false 且不能 PASS；单构建仅 diagnosticOnly
   --gate-mode <fast|strict>         fast 绝对预算×2 防抖；strict 严格表（默认按 profile）
+  --calibration <id>                显式启用 Chief 批准的首轮机制校准（仅 id=${FIRST_ROUND_CALIBRATION_ID}；仅严格 scope 匹配的 calibrated scoped no-regression gate；默认不启用，原 §6.1 预算不变）
   --output <path>                   私有 JSON artifact 输出路径（默认临时目录，0600）
   --workloads <csv>                 normalize,enqueue,replay,ingest,resolve 子集
   --rounds <n>                      覆盖轮数
@@ -720,6 +723,75 @@ async function selfTest() {
       assert.equal(budgetForWorkload('resolve.rebuild.100000').p95Ms, 3000);
     });
 
+    check('explicit first-round calibration scope/original-vs-effective', () => {
+      const cfg = resolveBenchConfig({
+        profileName: 'fast',
+        workloads: 'normalize,enqueue',
+        overrides: { 'normalize-dirs': '4' },
+      });
+      const row = (p95, p99, count) => ({
+        status: 'ok',
+        sampleCount: count,
+        medianP50: p95 * 0.5,
+        medianP95: p95,
+        medianP99: p99,
+        rssPeakDeltaBytes: 0,
+        lock: {},
+      });
+      const candidate = {
+        'enqueue.no_sidecar.10000': row(2000, 2100, 400),
+        'enqueue.sidecar_idle.10000': row(2200, 2300, 400),
+        'normalize.10000': row(15000, 15500, 8),
+      };
+      const baseline = JSON.parse(JSON.stringify(candidate));
+      const context = {
+        candidateAggregate: candidate,
+        baselineAggregate: baseline,
+        gateMode: 'fast',
+        requiredKeys: requiredAggregateKeys({ profile: 'fast', workloads: cfg.workloads }),
+        profile: 'fast',
+        contractViolations: [],
+        config: cfg,
+        baselineCommit: 'ebd72b0a0b5b0e2de14913c828d42878eaf9330e',
+        environment: { platform: 'linux', arch: 'x64' },
+      };
+      const original = evaluateGate(context);
+      assert.equal(original.verdict, 'fail');
+      assert.equal(original.budgetCalibration.requested, false);
+      assert.equal(original.budgetCalibration.applied, false);
+      const calibrated = evaluateGate({ ...context, calibrationId: FIRST_ROUND_CALIBRATION_ID });
+      assert.equal(calibrated.verdict, 'pass');
+      assert.equal(calibrated.scope.scopeKind, 'calibrated_scoped_no_regression_fast_subset');
+      assert.equal(calibrated.budgetCalibration.applied, true);
+      assert.equal(calibrated.originalBudgetsPassed, false);
+      assert.equal(calibrated.fullTableComplete, false);
+      assert.equal(calibrated.claims.calibratedScopedNoRegressionPass, true);
+      assert.equal(calibrated.claims.originalBudgetsPassed, false);
+      const enqueueRow = calibrated.results.find((entry) => entry.workloadKey === 'enqueue.no_sidecar.10000');
+      assert.equal(enqueueRow.originalBudgetP95Ms, 25);
+      assert.equal(enqueueRow.calibratedBudgetP95Ms, 2800);
+      assert.equal(enqueueRow.effectiveBudgetP95Ms, 5600);
+      const normalizeRow = calibrated.results.find((entry) => entry.workloadKey === 'normalize.10000');
+      assert.equal(normalizeRow.originalBudgetP95Ms, 1500);
+      assert.equal(normalizeRow.calibratedBudgetP95Ms, 20000);
+      assert.equal(normalizeRow.effectiveBudgetP95Ms, 40000);
+      const wrongPlatform = evaluateGate({
+        ...context,
+        calibrationId: FIRST_ROUND_CALIBRATION_ID,
+        environment: { platform: 'darwin', arch: 'x64' },
+      });
+      assert.equal(wrongPlatform.verdict, 'fail');
+      assert.ok(wrongPlatform.failures.some((entry) => entry.workloadKey === 'budgetCalibration'));
+      const wrongBaseline = evaluateGate({
+        ...context,
+        calibrationId: FIRST_ROUND_CALIBRATION_ID,
+        baselineCommit: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      });
+      assert.equal(wrongBaseline.verdict, 'fail');
+      const wrongMode = evaluateGate({ ...context, calibrationId: FIRST_ROUND_CALIBRATION_ID, gateMode: 'strict' });
+      assert.equal(wrongMode.verdict, 'fail');
+    });
+
     check('gate absolute/relative/samples/fast slack/linearity', () => {
       const mk = (p95, p99, count = 200) => ({
         'enqueue.no_sidecar.10000': {
@@ -908,6 +980,7 @@ async function main() {
   const baselineInput = singleBuild ? null : opts.baseline;
   const gateRequested = opts.gate === true;
   const gateMode = opts['gate-mode'] ?? (profileName === 'fast' ? 'fast' : 'strict');
+  const calibrationId = opts.calibration ?? null;
   if (!['fast', 'strict'].includes(gateMode)) throw new Error('--gate-mode must be fast or strict');
   if (profileName === 'full' && gateMode === 'fast') {
     throw new Error('full nightly gate cannot use --gate-mode fast (fast slack ×2 is PR-fast only)');
@@ -1111,6 +1184,10 @@ async function main() {
         contractViolations,
         fullTableExpected: profileName === 'full'
           && ALL_WORKLOADS.every((workload) => config.workloads.includes(workload)),
+        calibrationId,
+        config,
+        baselineCommit: targets.baseline?.commit ?? null,
+        environment: { platform: envInfo.platform, arch: envInfo.arch },
       })
       : null;
 
@@ -1133,6 +1210,8 @@ async function main() {
         profile: config.profile,
         gateRequested,
         gateMode: gateRequested ? gateMode : null,
+        calibrationRequestedId: gateRequested ? calibrationId : null,
+        calibrationApplied: gate?.budgetCalibration?.applied ?? false,
         hardGate: gateRequested && !singleBuild,
         singleBuildDiagnostic: singleBuild,
         fastTierRevision: config.profile === 'fast'
@@ -1226,12 +1305,20 @@ async function main() {
     if (gate) {
       log('');
       log(`[bench] gate mode=${gate.gateMode} slack=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()} scopeComplete=${gate.scopeComplete} fullTableComplete=${gate.fullTableComplete} diagnosticOnly=${gate.diagnosticOnly} scope=${gate.scope.workloads.join(',')}`);
+      if (gate.budgetCalibration?.requested) {
+        const bc = gate.budgetCalibration;
+        log(`[bench] budgetCalibration id=${bc.requestedId} applied=${bc.applied} approvedBy=${bc.approvedBy} approvedAt=${bc.approvedAt} originalBudgetsPassed=${gate.originalBudgetsPassed} reasons=${bc.reasons.join(',') || '-'}`);
+        log(`[bench] claims calibratedScopedNoRegressionPass=${gate.claims.calibratedScopedNoRegressionPass} originalBudgetsPassed=${gate.claims.originalBudgetsPassed} fullTableComplete=${gate.claims.fullTableComplete}`);
+      }
       for (const result of gate.results) {
+        const calibratedDetail = result.calibrationApplied
+          ? ` calibrated95=${result.calibratedBudgetP95Ms} calibrated99=${result.calibratedBudgetP99Ms} effective95=${result.effectiveBudgetP95Ms} effective99=${result.effectiveBudgetP99Ms} original95=${result.originalBudgetP95Ms} original99=${result.originalBudgetP99Ms}`
+          : '';
         const detail = ['not_applicable', 'not_applicable_for_pre_c2', 'incomplete_pending_c2_2_integration', 'informational'].includes(result.verdict)
           ? (result.reason ?? '')
           : (result.reasons?.length
-            ? `reasons=${result.reasons.join(';')}${result.sampleCount !== undefined ? ` n=${result.sampleCount} min=${result.minSamples}` : ''}`
-            : `p95=${result.candidateP95Ms}ms p99=${result.candidateP99Ms}ms base95=${result.baselineP95Ms ?? '-'} rel=${result.relativeP95 ?? '-'} n=${result.sampleCount ?? '-'}`);
+            ? `reasons=${result.reasons.join(';')}${result.sampleCount !== undefined ? ` n=${result.sampleCount} min=${result.minSamples}` : ''}${calibratedDetail}`
+            : `p95=${result.candidateP95Ms}ms p99=${result.candidateP99Ms}ms base95=${result.baselineP95Ms ?? '-'} rel=${result.relativeP95 ?? '-'} n=${result.sampleCount ?? '-'}${calibratedDetail}`);
         log(`  ${result.workloadKey}: ${result.verdict} ${detail}`);
       }
       if (gate.failures.length > 0) {

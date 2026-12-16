@@ -1,107 +1,91 @@
 name: Capability Benchmark
 
-# §6.1 C2 capability benchmark（注意：ubuntu-latest 是共享非安静 runner，不是专用 quiet 基准机；
-# 结果仅作 CI 相对/绝对门禁证据，严格 nightly 发布门禁建议在专用 quiet Linux runner 上复跑）。
-# - PR fast：fast hard-gate scope（默认仅 10k enqueue，200 samples×no_sidecar/sidecar_idle；
-#   normalize/rebuild 重型操作 n≥7 由 nightly full strict 覆盖，不静默降 n）；
-#   baseline 固定 AB/当前 main 基线 ebd72b0a；相对 1.15× + 绝对预算 ×2 防抖；
-# - manual/nightly full：full strict 10k/100k（7 轮 → normalize 每构建 n=7 独立目录；replay 全量 10k；
-#   ingest 10k/100k + unique-key 诊断；resolve 未实现时 verdict=incomplete，不宣称 §6.1 全表通过）；
-# - 结果 JSON 只上传为 CI artifact，不写入 docs/quality。
+# Chief 明确批准的临时 rollout（2026-12-16）：
+# - 当前 ebd72b0a baseline 存在已知 O(N) enqueue/normalize 性能债：enqueue 10k existing ~2s/op，
+#   normalize 10k ~11-17s/dir（共享 runner）；默认 PR fast 硬门禁会约 50min+，nightly full 更长。
+# - 暂不启用 pull_request / schedule 自动硬门禁；仅保留 workflow_dispatch 手工 scoped harness：
+#   * C2 prep scoped gate 使用 calibration_id=c2-prep-first-round-2026-12-16（一次性、仅当前
+#     baseline ebd72b0a、仅 fast scoped normalize+enqueue、Linux/x64）；artifact 同时记录
+#     original vs calibrated/effective budgets 与 claims，不宣称原 25/60ms、1500/3000ms 或
+#     fullTableComplete 通过；
+#   * 独立 P1 性能优化 PR 完成并消除 O(N) 重复全目录读/二次 stats 后，用原 §6.1 预算重跑并
+#     恢复 PR fast 硬门禁；
+#   * nightly full 等优化和 quiet 10k/100k 首轮机制校准后再启用；resolve 未实现保持 incomplete；
+#     不通过降 n / 静默 skip 绕过门禁。
+# - 校准仅限明确批准的一次性记录，不是长期 SLO，也不会自动应用到其他 baseline/平台。
 on:
   workflow_dispatch:
     inputs:
-      profile:
-        description: 'Benchmark profile'
-        type: choice
-        options: [full, fast]
-        default: full
+      candidate_ref:
+        description: 'Candidate git ref/SHA (default HEAD of this workflow ref)'
+        type: string
+        default: 'HEAD'
       baseline_ref:
         description: 'Baseline git ref (default ebd72b0a = AB/current main baseline)'
         type: string
         default: 'ebd72b0a'
-      gate_mode:
-        description: 'Gate mode (strict for full; fast only for PR fast profile)'
+      profile:
+        description: 'Benchmark profile'
         type: choice
-        options: [strict, fast]
-        default: strict
-  schedule:
-    # nightly strict full run (UTC 18:30) on shared non-quiet runner
-    - cron: '30 18 * * *'
-  pull_request:
-    paths:
-      - 'packages/memory-runtime/**'
-      - 'packages/mcp/src/memory-capability.mjs'
-      - 'packages/mcp/src/serve.mjs'
-      - 'src/storage/**'
-      - 'src/core/GraphStore.ts'
-      - 'src/memory/**'
-      - 'scripts/bench-capability.mjs'
-      - 'scripts/bench-capability-worker.mjs'
-      - 'scripts/lib/capability-bench.mjs'
-      - 'package.json'
-      - '.github/workflows/bench.yml'
+        options: [fast, full]
+        default: fast
+      gate_mode:
+        description: 'Gate mode (strict for full; fast only for scoped fast gates)'
+        type: choice
+        options: [fast, strict]
+        default: fast
+      workloads:
+        description: 'Optional workload csv override (empty = profile default; Prep scoped: normalize,enqueue)'
+        type: string
+        default: ''
+      rounds:
+        description: 'Optional rounds override (must satisfy hard-gate contract)'
+        type: string
+        default: ''
+      normalize_sizes:
+        description: 'Optional normalize sizes override (Prep scoped: 10000)'
+        type: string
+        default: ''
+      normalize_dirs:
+        description: 'Optional normalize dirs override (Prep scoped: 4 => n=8 over 2 rounds)'
+        type: string
+        default: ''
+      enqueue_items:
+        description: 'Optional enqueue existing items override (hard gate requires 10000)'
+        type: string
+        default: ''
+      enqueue_samples:
+        description: 'Optional enqueue samples override (hard gate requires >=200)'
+        type: string
+        default: ''
+      enqueue_warmup:
+        description: 'Optional enqueue warmup override (hard gate requires >=20)'
+        type: string
+        default: ''
+      calibration_id:
+        description: 'Optional explicit Chief-approved calibration id (Prep scoped: c2-prep-first-round-2026-12-16; empty = original budgets)'
+        type: string
+        default: ''
+      worker_timeout_ms:
+        description: 'Worker timeout ms'
+        type: string
+        default: '5400000'
 
 permissions:
   contents: read
 
 concurrency:
-  group: capability-bench-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: capability-bench-manual-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
-  pull-request-fast:
-    if: github.event_name == 'pull_request'
-    name: PR fast 10k gate (shared non-quiet ubuntu-latest)
+  manual-benchmark:
+    name: Manual capability benchmark (explicit scope/calibration)
     runs-on: ubuntu-latest
-    # PR fast hard-gate 默认 scope = enqueue 10k items（200 samples × no_sidecar/sidecar_idle）；
-    # normalize/rebuild 重型操作需 ≥7 独立样本，留给 nightly full strict；共享 runner 抖动大，预留 120min。
-    timeout-minutes: 120
-    steps:
-      - name: Checkout (full history for baseline ref)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run interleaved PR fast benchmark gate
-        env:
-          MEBULAR_BENCH: '1'
-          BASELINE_REF: ebd72b0a
-        run: |
-          node scripts/bench-capability.mjs \
-            --profile fast \
-            --candidate HEAD \
-            --baseline "$BASELINE_REF" \
-            --gate --gate-mode fast \
-            --output "${{ runner.temp }}/capability-bench-pr-fast.json"
-
-      - name: Upload private benchmark artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: capability-bench-pr-fast
-          path: ${{ runner.temp }}/capability-bench-pr-fast.json
-          retention-days: 14
-          if-no-files-found: ignore
-
-  nightly-full:
-    if: github.event_name != 'pull_request'
-    name: Nightly full 10k/100k strict gate (shared non-quiet ubuntu-latest)
-    runs-on: ubuntu-latest
-    # 共享 runner 估算：full 7 轮 ×2 构建 + 10k/100k ingest/replay/normalize 可能 > 60min；
-    # 预留 360min 硬超时；建议正式 gate 使用专用 quiet runner。
+    # 共享 runner 上 scoped normalize+enqueue 实测约 57min；预留 360min。
     timeout-minutes: 360
     steps:
-      - name: Checkout (full history for baseline ref)
+      - name: Checkout (full history for candidate/baseline refs)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -115,25 +99,112 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run interleaved full benchmark gate
+      - name: Run manual capability benchmark
         env:
           MEBULAR_BENCH: '1'
-          PROFILE: ${{ github.event.inputs.profile || 'full' }}
-          BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'ebd72b0a' }}
-          GATE_MODE: ${{ github.event.inputs.gate_mode || 'strict' }}
+          CANDIDATE_REF: ${{ inputs.candidate_ref }}
+          BASELINE_REF: ${{ inputs.baseline_ref }}
+          PROFILE: ${{ inputs.profile }}
+          GATE_MODE: ${{ inputs.gate_mode }}
+          WORKLOADS: ${{ inputs.workloads }}
+          ROUNDS: ${{ inputs.rounds }}
+          NORMALIZE_SIZES: ${{ inputs.normalize_sizes }}
+          NORMALIZE_DIRS: ${{ inputs.normalize_dirs }}
+          ENQUEUE_ITEMS: ${{ inputs.enqueue_items }}
+          ENQUEUE_SAMPLES: ${{ inputs.enqueue_samples }}
+          ENQUEUE_WARMUP: ${{ inputs.enqueue_warmup }}
+          CALIBRATION_ID: ${{ inputs.calibration_id }}
+          WORKER_TIMEOUT_MS: ${{ inputs.worker_timeout_ms }}
+          OUTPUT_PATH: ${{ runner.temp }}/capability-bench-manual.json
         run: |
-          node scripts/bench-capability.mjs \
-            --profile "$PROFILE" \
-            --candidate HEAD \
-            --baseline "$BASELINE_REF" \
-            --gate --gate-mode "$GATE_MODE" \
-            --output "${{ runner.temp }}/capability-bench-nightly.json"
+          set -euo pipefail
+          args=(
+            --profile "$PROFILE"
+            --candidate "$CANDIDATE_REF"
+            --baseline "$BASELINE_REF"
+            --gate --gate-mode "$GATE_MODE"
+            --worker-timeout-ms "$WORKER_TIMEOUT_MS"
+            --output "$OUTPUT_PATH"
+          )
+          if [ -n "$WORKLOADS" ]; then args+=(--workloads "$WORKLOADS"); fi
+          if [ -n "$ROUNDS" ]; then args+=(--rounds "$ROUNDS"); fi
+          if [ -n "$NORMALIZE_SIZES" ]; then args+=(--normalize-sizes "$NORMALIZE_SIZES"); fi
+          if [ -n "$NORMALIZE_DIRS" ]; then args+=(--normalize-dirs "$NORMALIZE_DIRS"); fi
+          if [ -n "$ENQUEUE_ITEMS" ]; then args+=(--enqueue-items "$ENQUEUE_ITEMS"); fi
+          if [ -n "$ENQUEUE_SAMPLES" ]; then args+=(--enqueue-samples "$ENQUEUE_SAMPLES"); fi
+          if [ -n "$ENQUEUE_WARMUP" ]; then args+=(--enqueue-warmup "$ENQUEUE_WARMUP"); fi
+          if [ -n "$CALIBRATION_ID" ]; then args+=(--calibration "$CALIBRATION_ID"); fi
+          node scripts/bench-capability.mjs "${args[@]}"
+
+      - name: Print sanitized benchmark summary (no secrets)
+        if: always()
+        env:
+          OUTPUT_PATH: ${{ runner.temp }}/capability-bench-manual.json
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const outPath = process.env.OUTPUT_PATH;
+          let summary;
+          try {
+            const r = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+            const g = r.gate || {};
+            const bc = g.budgetCalibration || {};
+            const formatAggregate = (aggregate) => {
+              const result = {};
+              for (const [key, value] of Object.entries(aggregate || {})) {
+                result[key] = {
+                  status: value && value.status,
+                  sampleCount: value && value.sampleCount,
+                  medianP50Ms: value && value.medianP50,
+                  medianP95Ms: value && value.medianP95,
+                  medianP99Ms: value && value.medianP99,
+                };
+              }
+              return result;
+            };
+            summary = {
+              mode: r.mode,
+              profile: r.profile,
+              baseline: r.commits && r.commits.baseline && r.commits.baseline.commit,
+              candidate: r.commits && r.commits.candidate && r.commits.candidate.commit,
+              workloads: r.scope && r.scope.workloads,
+              rounds: r.config && r.config.rounds,
+              gateRequested: r.scope && r.scope.gateRequested,
+              gateMode: g.gateMode,
+              verdict: g.verdict,
+              scopeComplete: g.scopeComplete,
+              fullTableComplete: g.fullTableComplete,
+              diagnosticOnly: g.diagnosticOnly,
+              originalBudgetsPassed: g.originalBudgetsPassed,
+              claims: g.claims || null,
+              budgetCalibration: {
+                requestedId: bc.requestedId ?? null,
+                applied: bc.applied ?? false,
+                approvalId: bc.approvalId ?? null,
+                approvedBy: bc.approvedBy ?? null,
+                approvedAt: bc.approvedAt ?? null,
+                reasons: bc.reasons || [],
+                originalBudgets: bc.originalBudgets || null,
+                calibratedBudgets: bc.calibratedBudgets || null,
+                effectiveCalibratedBudgets: bc.effectiveCalibratedBudgets || null,
+                limitations: bc.limitations || [],
+              },
+              failures: g.failures || [],
+              incompleteReasons: g.incompleteReasons || [],
+              baselineAggregate: formatAggregate(r.aggregate && r.aggregate.baseline),
+              candidateAggregate: formatAggregate(r.aggregate && r.aggregate.candidate),
+            };
+          } catch (error) {
+            summary = { summaryUnavailable: error && error.code ? error.code : 'error' };
+          }
+          console.log(JSON.stringify(summary, null, 2));
+          NODE
 
       - name: Upload private benchmark artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: capability-bench-nightly
-          path: ${{ runner.temp }}/capability-bench-nightly.json
+          name: capability-bench-manual
+          path: ${{ runner.temp }}/capability-bench-manual.json
           retention-days: 30
           if-no-files-found: ignore

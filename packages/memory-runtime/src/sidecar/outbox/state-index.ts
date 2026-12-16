@@ -63,6 +63,7 @@ interface DerivedIndex {
 
 interface LockValidation {
   preSignature: string;
+  preToken: string;
   postSignature: string | null;
 }
 
@@ -71,6 +72,7 @@ interface OutboxIndex {
   dirs: Record<OutboxIndexDirKey, DirectoryCache>;
   derived: DerivedIndex;
   lockValidation: LockValidation | null;
+  stateToken: string | null;
 }
 
 const indexes = new WeakMap<OutboxHost, OutboxIndex>();
@@ -246,6 +248,7 @@ function createEmptyIndex(host: OutboxHost): OutboxIndex {
     },
     derived: createDerived(),
     lockValidation: null,
+    stateToken: null,
   };
 }
 
@@ -254,20 +257,37 @@ export async function observeOutboxIndexPreLock(host: OutboxHost): Promise<void>
   const index = indexes.get(host);
   if (!index || !index.dirs.active.loaded) return;
   const preSignature = await directorySignature(host.root);
-  if (preSignature !== index.dirs.active.signature) {
-    // A lock-free baseline mismatch means external item changes happened before the lock;
-    // drop the snapshot so under-lock validation performs a real rescan.
+  const preToken = await readOutboxStateVersion(host);
+  if (
+    preSignature !== index.dirs.active.signature
+    || index.stateToken === null
+    || preToken !== index.stateToken
+  ) {
+    // A lock-free baseline or state-version mismatch means external protocol item
+    // changes happened before the lock; force an under-lock disk rescan.
     indexes.delete(host);
     return;
   }
-  index.lockValidation = { preSignature, postSignature: null };
+  index.lockValidation = { preSignature, preToken, postSignature: null };
 }
 
-/** Called inside acquireRotationLock immediately after publishing the mutation lock. */
+/**
+ * Called inside acquireRotationLock after publishing the lock but BEFORE bumping our
+ * own state-version token. Any protocol lock-holder activity between pre-validation
+ * and publish (including inside createExclusiveJsonFile) changed the token and forces
+ * a full under-lock rescan; read token after directory stat so a concurrent writer
+ * that landed its item in postSignature is also reflected in token mismatch.
+ */
 export async function observeOutboxIndexPostLock(host: OutboxHost): Promise<void> {
   const index = indexes.get(host);
   if (!index?.lockValidation) return;
-  index.lockValidation.postSignature = await directorySignature(host.root);
+  const postSignature = await directorySignature(host.root);
+  const currentToken = await readOutboxStateVersion(host);
+  if (currentToken !== index.lockValidation.preToken) {
+    indexes.delete(host);
+    return;
+  }
+  index.lockValidation.postSignature = postSignature;
 }
 
 /**
@@ -293,6 +313,7 @@ export async function ensureOutboxIndexLocked(host: OutboxHost): Promise<OutboxI
     lockValidation
     && lockValidation.postSignature !== null
     && active.signature === lockValidation.preSignature
+    && index.stateToken === lockValidation.preToken
   ) {
     const current = await directorySignature(active.root);
     if (current !== lockValidation.postSignature) rescanActive = true;
@@ -305,6 +326,7 @@ export async function ensureOutboxIndexLocked(host: OutboxHost): Promise<OutboxI
     active.entries = scanned.entries;
     active.loaded = true;
     active.signature = '';
+    index.stateToken = null;
     changed = true;
   }
   const otherKeys = ['dead', 'replaced', 'pending'] as const;
@@ -361,6 +383,7 @@ export async function finalizeOutboxIndexAfterOwnWrite(host: OutboxHost): Promis
     return;
   }
   index.dirs.active.signature = signature;
+  index.stateToken = expectedToken;
   index.lockValidation = null;
 }
 

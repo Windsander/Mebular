@@ -12,7 +12,9 @@ import { LocalLayerError } from './types.js';
 import { bumpOutboxStateVersion } from './state-index.js';
 
 /** 进程启动时间近似值：用于识别 PID 复用，不依赖平台命令。 */
-export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);// Same-process callers reclaiming different stale locks share the single safe-lock
+export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);
+
+// Same-process callers reclaiming different stale locks share the single safe-lock
 // reclaim guard path; serialize stale reclaim within this process to avoid guard
 // contention stalls (cross-process races still fenced by the guard identity checks).
 let staleReclaimTail: Promise<void> = Promise.resolve();
@@ -21,8 +23,6 @@ function serializeStaleReclaim<T>(operation: () => Promise<T>): Promise<T> {
   staleReclaimTail = run.then(() => undefined, () => undefined);
   return run;
 }
-
-
 
 export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -330,7 +330,6 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       kind,
       ...(lineageRootId !== undefined ? { lineageRootId } : {}),
     };
-    let prePublishCalled = false;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       // 新锁写入前先检查 reclaim guard；活 guard 时不直接写锁（短暂等待后重试，
       // 避免 stale 回收 guard 释放的微任务窗口误伤另一个合法 owner）。
@@ -353,14 +352,12 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       const publish = options?.durable === false
         ? (target: string, value: unknown) => createExclusiveJsonFileTransient(target, value)
         : (target: string, value: unknown) => host.createExclusiveJsonFile(target, value);
-      if (!prePublishCalled) {
-        prePublishCalled = true;
-        await options?.beforePublish?.();
-      }
       try {
+        await options?.beforePublish?.();
         await publish(path, record);
-        if (options?.durable !== false) await bumpOutboxStateVersion(host);
+        // Verify external protocol activity BEFORE own token bump overwrites it.
         await options?.afterPublish?.();
+        if (options?.durable !== false) await bumpOutboxStateVersion(host);
         return record;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -368,9 +365,10 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
           // 目录通常已由 init 建好；避免每次取锁都 mkdir+chmod 的固定开销。
           await ensurePrivateDir(dirname(path));
           try {
+            await options?.beforePublish?.();
             await publish(path, record);
-            if (options?.durable !== false) await bumpOutboxStateVersion(host);
             await options?.afterPublish?.();
+            if (options?.durable !== false) await bumpOutboxStateVersion(host);
             return record;
           } catch (retryError) {
             if ((retryError as NodeJS.ErrnoException).code !== 'EEXIST') throw retryError;

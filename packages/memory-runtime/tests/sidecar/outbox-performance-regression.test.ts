@@ -197,6 +197,29 @@ async function interceptFirstAcquire(
   }
 }
 
+async function interceptCreateExclusiveBeforeLink(
+  outbox: BoundedOutbox,
+  callIndex: number,
+  inject: () => Promise<void>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const original = (outbox as any).createExclusiveJsonFile.bind(outbox) as (
+    path: string,
+    value: unknown,
+  ) => Promise<void>;
+  let calls = 0;
+  (outbox as any).createExclusiveJsonFile = async (path: string, value: unknown) => {
+    calls += 1;
+    if (calls === callIndex) await inject();
+    return original(path, value);
+  };
+  try {
+    await run();
+  } finally {
+    delete (outbox as any).createExclusiveJsonFile;
+  }
+}
+
 async function interceptReleaseFinalize(
   outbox: BoundedOutbox,
   inject: () => Promise<void>,
@@ -518,6 +541,178 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       })).rejects.toMatchObject({ code: 'outbox_full' });
     });
     expect((await readdir(root)).filter((name) => name.endsWith('.json'))).toEqual(['ob_external.json']);
+  });
+
+  it('P1-publish 精确复现：A 在 createExclusiveJsonFile 内 beforePublish 后/link 前暂停，真实 child BoundedOutbox B 完成 enqueue，A 必须看到 B 且不永久隐藏', async () => {
+    // maxItems=2 exact leader reproduction through real host.createExclusiveJsonFile hook.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-publish-items-');
+      const now = 5_000_000;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 2,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => now,
+      });
+      const input = (id: string) => ({
+        id,
+        requestId: `req_${id}`,
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      await outbox.enqueue(input('ob_a'));
+      await interceptCreateExclusiveBeforeLink(outbox, 1, async () => {
+        expect(await childEnqueue(root, deadRoot, 'ob_b', {
+          maxItems: 2,
+          maxBytes: 4 * 1024 * 1024,
+        })).toEqual({ id: 'ob_b', duplicate: false });
+      }, async () => {
+        await expect(outbox.enqueue(input('ob_c'))).rejects.toMatchObject({ code: 'outbox_full' });
+      });
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_a.json', 'ob_b.json']);
+      // Subsequent calls must not lose B permanently.
+      await expect(outbox.enqueue(input('ob_d'))).rejects.toMatchObject({ code: 'outbox_full' });
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_a.json', 'ob_b.json']);
+    }
+    // maxBytes capacity across publish-internal window.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-publish-bytes-');
+      const now = 5_000_000;
+      const aBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_a', now)), 'utf8');
+      const bBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_b', now)), 'utf8');
+      const maxBytes = aBytes + bBytes + 5;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10,
+        maxBytes,
+        now: () => now,
+      });
+      const input = (id: string) => ({
+        id,
+        requestId: `req_${id}`,
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      await outbox.enqueue(input('ob_a'));
+      await interceptCreateExclusiveBeforeLink(outbox, 1, async () => {
+        expect(await childEnqueue(root, deadRoot, 'ob_b', {
+          maxItems: 10,
+          maxBytes,
+        })).toEqual({ id: 'ob_b', duplicate: false });
+      }, async () => {
+        await expect(outbox.enqueue(input('ob_c'))).rejects.toMatchObject({ code: 'outbox_full' });
+      });
+    }
+    // deadline/pending refs written by real child FS during publish window remain visible.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-publish-dirs-');
+      const now = 5_000_000;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => now,
+      });
+      const input = (id: string) => ({
+        id,
+        requestId: `req_${id}`,
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      await outbox.enqueue(input('ob_a'));
+      const pendingPath = join(root, 'pending-replacements', 'ob_pending_parent.json');
+      await interceptCreateExclusiveBeforeLink(outbox, 1, async () => {
+        await writeJsonInChild(join(deadRoot, 'ob_ref_child.json'), activeItem('ob_ref_child', now - 1_000, {
+          state: 'dead',
+          parentId: 'ob_target',
+          lineageRootId: 'ob_target',
+          deadAt: now,
+          error: 'retention_expired',
+        }));
+        await writeJsonInChild(pendingPath, pendingParentItem(
+          'ob_pending_parent',
+          activeItem('ob_pending_child', now - 500),
+          now - 1_000,
+        ));
+      }, async () => {
+        await outbox.enqueue(input('ob_first'));
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_ob_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await expect(outbox.enqueue({
+        id: 'ob_pending_child',
+        requestId: 'req_ob_pending_child',
+        endpoint: '/internal-object',
+        body: { n: 2 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await rm(join(deadRoot, 'ob_ref_child.json'), { force: true });
+      await rm(pendingPath, { force: true });
+      await outbox.enqueue({
+        id: 'ob_pending_child',
+        requestId: 'req_ob_pending_child',
+        endpoint: '/internal-object',
+        body: { n: 2 },
+      });
+    }
+    // EEXIST stale-lock reclaim then retry publish: real B enqueue on retry attempt is observed.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-publish-retry-');
+      const now = 5_000_000;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 2,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => now,
+      });
+      const input = (id: string) => ({
+        id,
+        requestId: `req_${id}`,
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      await outbox.enqueue(input('ob_a'));
+      const staleLockPath = join(root, 'rotation.lock');
+      await writeFile(staleLockPath, JSON.stringify({
+        version: 1,
+        owner: 'stale-owner',
+        pid: 2_147_483_647,
+        processStartTime: 1,
+        acquiredAt: 1,
+        leaseUntil: 2,
+        heartbeatAt: 1,
+        kind: 'mutation',
+      }), { mode: 0o600 });
+      // call 1 hits EEXIST; stale reclaim; call 2 injects B before successful link.
+      await interceptCreateExclusiveBeforeLink(outbox, 2, async () => {
+        expect(await childEnqueue(root, deadRoot, 'ob_b', {
+          maxItems: 2,
+          maxBytes: 4 * 1024 * 1024,
+        })).toEqual({ id: 'ob_b', duplicate: false });
+      }, async () => {
+        await expect(outbox.enqueue(input('ob_c'))).rejects.toMatchObject({ code: 'outbox_full' });
+      });
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_a.json', 'ob_b.json']);
+      await expect(stat(staleLockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
   });
 
   it('P1-2 精确复现：post-release refresh 前 B 完成 enqueue/remove 或外部 dead/pending 写入，不盲签名且后续容量/lineage/pending 正确', async () => {

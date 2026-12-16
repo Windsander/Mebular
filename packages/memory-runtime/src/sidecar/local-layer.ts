@@ -124,7 +124,9 @@ export class BoundedOutbox {
     phase: 'after-intent' | 'after-rename' | 'after-active-write' | 'after-reconcile-removed' | 'before-rollback' | 'before-remove-active'
   ) => void | Promise<void>;
 
-  private readonly normalizeFault?: (phase: 'before-write' | 'after-renamed', path: string) => void | Promise<void>;
+  private readonly normalizeFault?: (phase: 'before-write' | 'after-renamed' | 'replay-after-read', path: string) => void | Promise<void>;
+
+  private readonly normalizeJournalFault?: (phase: 'partial-write' | 'before-fsync' | 'before-dir-fsync') => void;
 
   readonly revivalIntentRoot: string;
 
@@ -159,6 +161,7 @@ export class BoundedOutbox {
     replacementIoFault,
     revivalFault,
     normalizeFault,
+    normalizeJournalFault,
     hostLockPaths = [],
   }: {
     root: string;
@@ -188,7 +191,8 @@ export class BoundedOutbox {
     revivalFault?: (
       phase: 'after-intent' | 'after-rename' | 'after-active-write' | 'after-reconcile-removed' | 'before-rollback' | 'before-remove-active'
     ) => void | Promise<void>;
-    normalizeFault?: (phase: 'before-write' | 'after-renamed', path: string) => void | Promise<void>;
+    normalizeFault?: (phase: 'before-write' | 'after-renamed' | 'replay-after-read', path: string) => void | Promise<void>;
+    normalizeJournalFault?: (phase: 'partial-write' | 'before-fsync' | 'before-dir-fsync') => void;
     hostLockPaths?: string[];
   }) {
     this.root = root;
@@ -213,6 +217,7 @@ export class BoundedOutbox {
     this.replacementIoFault = replacementIoFault;
     this.revivalFault = revivalFault;
     this.normalizeFault = normalizeFault;
+    this.normalizeJournalFault = normalizeJournalFault;
     this.hostLockPaths = hostLockPaths;
   }
 
@@ -259,6 +264,8 @@ export class BoundedOutbox {
    * C1.1 legacy 数据归一化：旧 replaceWithRetryChild 把 generation 当拆批计数，
    * 这里按 replacementOf/replacedBy 的真实 edge 重算 generation/splitDepth。
    * 幂等；active/dead/replaced 全部覆盖；无法判定的 lineage 写 fail-closed marker。
+   * Report `normalized` counts items durably restored from replayed redo journal
+   * plus items newly materialized by this call.
    */
   async normalizeLineages({ now = this.now() }: { now?: number } = {}): Promise<{
     normalized: number;

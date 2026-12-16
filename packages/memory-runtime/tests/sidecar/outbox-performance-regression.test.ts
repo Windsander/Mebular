@@ -4,12 +4,13 @@
 // - incremental enqueue metadata index: O(1) steady-state CPU independent of existing N,
 //   exact capacity/lineage/pending conflict semantics, and visibility of real external
 //   process mutations (new BoundedOutbox in a child process / external JSON writes);
-// - normalize durable batch writer: hybrid worker/async path output parity + idempotence,
-//   fault-injection partial commit recovery, and real SIGKILL mid-normalize recovery.
+// - normalize durable redo journal: output parity/idempotence, fault-injection
+//   partial commit/rollback recovery, per-lineage locked replay with real
+//   cross-process replayer concurrency, and real SIGKILL mid-normalize recovery.
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -174,6 +175,54 @@ async function rmFileInChild(path: string): Promise<void> {
     import { rmSync } from 'node:fs';
     rmSync(${JSON.stringify(path)}, { force: true });
   `);
+}
+
+async function runRecordAttemptChild(
+  root: string,
+  deadRoot: string,
+  id: string,
+  now: number,
+): Promise<any | null> {
+  const stdout = await runNodeScript(`
+    const { BoundedOutbox } = await import(${JSON.stringify(DIST_LOCAL_LAYER_URL)});
+    const outbox = new BoundedOutbox({
+      root: ${JSON.stringify(root)},
+      deadRoot: ${JSON.stringify(deadRoot)},
+      now: () => ${now},
+    });
+    const item = await outbox.recordAttempt(${JSON.stringify(id)}, {
+      error: 'child-update',
+      retryDelayMs: 0,
+    });
+    console.log(JSON.stringify(item ?? null));
+  `);
+  return JSON.parse(stdout) as any | null;
+}
+
+async function createPendingNormalizeJournal(
+  root: string,
+  deadRoot: string,
+  now: number,
+  size: number,
+  targetId: string,
+): Promise<void> {
+  await seedLegacy(root, size, now);
+  let injected = false;
+  const outbox = new BoundedOutbox({
+    root,
+    deadRoot,
+    maxItems: size + 64,
+    maxBytes: 64 * 1024 * 1024,
+    now: () => now,
+    normalizeFault: (phase, path) => {
+      if (phase === 'before-write' && !injected && path.endsWith(`${targetId}.json`)) {
+        injected = true;
+        throw new Error('injected pending journal');
+      }
+    },
+  });
+  await expect(outbox.normalizeLineages({ now: now + 1000 }))
+    .rejects.toThrow('injected pending journal');
 }
 
 async function interceptFirstAcquire(
@@ -1720,10 +1769,10 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     expect(large.cpuMsPerOp).toBeLessThanOrEqual(small.cpuMsPerOp * 2.5 + 4);
   }, 120_000);
 
-  it('normalize 混合 worker 写入路径：输出一致、幂等、无临时 JSON 残留', async () => {
+  it('normalize 重做日志批量写入路径：输出一致、幂等、无临时 JSON 残留', async () => {
     const { root, deadRoot } = await makeHome('mebular-p1-norm-large-');
     const now = 2_000_000;
-    const size = 520; // > WORKER_WRITE_THRESHOLD (512)
+    const size = 520; // multiple journal group-commit batches
     await seedLegacy(root, size, now);
     const outbox = new BoundedOutbox({
       root,
@@ -1861,10 +1910,10 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       .toEqual({ normalized: 0, blocked: 0, errors: [] });
   });
 
-  it('normalize 真实 SIGKILL @after-renamed（>512 worker 路径）：已提交/未提交混合完整，重启清理临时文件并幂等收口', async () => {
+  it('normalize 真实 SIGKILL @after-renamed（多批 journal 路径）：已提交/未提交混合完整，重启清理临时文件并幂等收口', async () => {
     const { home, root, deadRoot } = await makeHome('mebular-p1-norm-sigkill-');
     const now = 4_000_000;
-    const size = 520; // > WORKER_WRITE_THRESHOLD (512) exercises worker/hybrid writer path
+    const size = 520; // exercises multi-batch journal path
     await seedLegacy(root, size, now);
     const pauseFile = join(home, 'normalize-paused.json');
     const child = spawn(process.execPath, [ENTRY], {
@@ -2052,7 +2101,7 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
 
       const replayReport = await outbox.normalizeLineages({ now: now + 2000 });
       expect(replayReport).toMatchObject({ blocked: 0, errors: [] });
-      expect(replayReport.normalized).toBeGreaterThanOrEqual(1);
+      expect(replayReport.normalized).toBe(1);
       expect(await readFile(tornPath, 'utf-8')).toBe(tornContent);
       expect((await readJson(editedPath)).meta.externalMarker).toBe('keep-external');
       await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -2082,5 +2131,294 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect(await readFile(leafPath, 'utf-8')).toBe(before);
     }
   });
+
+  it('normalize 重做日志：成功 normalize 后 restart recovery 校验匹配目标 fsync、撕裂尾忽略、清理日志；删除目标不复活', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-restart-');
+    const now = 6_500_000;
+    const size = 10;
+    await seedLegacy(root, size, now);
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    const first = await outbox.normalizeLineages({ now: now + 1000 });
+    expect(first).toEqual({ normalized: size, blocked: 0, errors: [] });
+    const journalPath = join(root, 'locks', '.normalize-journal.json');
+    expect((await stat(journalPath)).isFile()).toBe(true);
+    if (process.platform !== 'win32') {
+      expect((await stat(journalPath)).mode & 0o777).toBe(0o600);
+    }
+
+    // Simulate later in-protocol deletion (target moved/removed after journal commit).
+    await outbox.init();
+    expect(await outbox.remove('ob_leg_0_4')).toBe(true);
+    await expect(stat(join(root, 'ob_leg_0_4.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    // Uncommitted torn tail without newline must be ignored during replay.
+    await appendFile(journalPath, 'NORM1 99 deadbeef {"locks":["ob_x"],"entries":[', 'utf8');
+
+    const restarted = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    await restarted.init();
+    await restarted.recoverRotations({ now: now + 2000 });
+    await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(join(root, 'ob_leg_0_4.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const remaining = await allOutboxJsonFiles(root);
+    expect(remaining).toHaveLength(size - 1);
+    for (const entry of remaining) expect(entry.item.splitDepth).toEqual(expect.any(Number));
+    // Repeated recovery/normalize after checkpoint stays idempotent.
+    await restarted.recoverRotations({ now: now + 2500 });
+    expect(await restarted.normalizeLineages({ now: now + 3000 }))
+      .toEqual({ normalized: 0, blocked: 0, errors: [] });
+    await expectNoTempResidue(root);
+  }, 120_000);
+
+  it('normalize 重做日志提交失败：partial write/before-fsync 回滚不重放失败批次；group commit 失败保留已提交记录', async () => {
+    for (const phase of ['partial-write', 'before-fsync', 'before-dir-fsync'] as const) {
+      const { root, deadRoot } = await makeHome(`mebular-p1-norm-journal-fail-${phase}-`);
+      const now = 6_800_000;
+      const size = 10;
+      await seedLegacy(root, size, now);
+      let fired = false;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: size + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+        normalizeJournalFault: (faultPhase) => {
+          if (faultPhase === phase) {
+            fired = true;
+            throw new Error(`injected ${phase}`);
+          }
+        },
+      });
+      await expect(outbox.normalizeLineages({ now: now + 1000 }))
+        .rejects.toThrow(`injected ${phase}`);
+      expect(fired).toBe(true);
+      const untouched = await allOutboxJsonFiles(root);
+      expect(untouched).toHaveLength(size);
+      for (const entry of untouched) expect(entry.item.splitDepth).toBeUndefined();
+      await expect(stat(join(root, 'locks', '.normalize-journal.json')))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+      await expectNoTempResidue(root);
+
+      const retried = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: size + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+      });
+      expect(await retried.normalizeLineages({ now: now + 2000 }))
+        .toEqual({ normalized: size, blocked: 0, errors: [] });
+      await retried.recoverRotations({ now: now + 3000 });
+      expect(await retried.normalizeLineages({ now: now + 4000 }))
+        .toEqual({ normalized: 0, blocked: 0, errors: [] });
+    }
+
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-group-fail-');
+      const now = 6_900_000;
+      const size = 100;
+      await seedLegacy(root, size, now);
+      let partialCalls = 0;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: size + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+        normalizeJournalFault: (phase) => {
+          if (phase === 'partial-write') {
+            partialCalls += 1;
+            if (partialCalls === 2) throw new Error('injected second journal batch');
+          }
+        },
+      });
+      await expect(outbox.normalizeLineages({ now: now + 1000 }))
+        .rejects.toThrow('injected second journal batch');
+      const journalPath = join(root, 'locks', '.normalize-journal.json');
+      const journalText = await readFile(journalPath, 'utf-8');
+      expect(journalText.match(/^NORM1 /gm)).toHaveLength(1);
+      const afterFailure = await allOutboxJsonFiles(root);
+      expect(afterFailure).toHaveLength(size);
+      expect(afterFailure.filter((entry) => entry.item.splitDepth !== undefined)).toHaveLength(80);
+      expect(afterFailure.filter((entry) => entry.item.splitDepth === undefined)).toHaveLength(20);
+      await expectNoTempResidue(root);
+
+      const restarted = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: size + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+      });
+      const report = await restarted.normalizeLineages({ now: now + 2000 });
+      expect(report).toEqual({ normalized: 20, blocked: 0, errors: [] });
+      const final = await allOutboxJsonFiles(root);
+      expect(final).toHaveLength(size);
+      for (const entry of final) expect(entry.item.splitDepth).toEqual(expect.any(Number));
+      await restarted.recoverRotations({ now: now + 3000 });
+      await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await restarted.normalizeLineages({ now: now + 4000 }))
+        .toEqual({ normalized: 0, blocked: 0, errors: [] });
+    }
+  }, 120_000);
+
+  it('normalize 重做日志重放持 lineage 锁：跨进程 replayer 暂停窗口被阻塞，恢复后更新保留 normalized 字段', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-replay-race-');
+    const now = 7_000_000;
+    await createPendingNormalizeJournal(root, deadRoot, now, 10, 'ob_leg_0_4');
+    expect((await readJson(join(root, 'ob_leg_0_4.json'))).splitDepth).toBeUndefined();
+    const journalPath = join(root, 'locks', '.normalize-journal.json');
+    await expect(stat(journalPath)).resolves.toBeDefined();
+
+    let markPaused!: () => void;
+    let releaseGate!: () => void;
+    const paused = new Promise<void>((resolvePromise) => { markPaused = resolvePromise; });
+    const gate = new Promise<void>((resolvePromise) => { releaseGate = resolvePromise; });
+    let pausedOnce = false;
+    const recovering = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10 + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now + 2000,
+      normalizeFault: async (phase, path) => {
+        if (phase === 'replay-after-read' && !pausedOnce && path.endsWith('ob_leg_0_4.json')) {
+          pausedOnce = true;
+          markPaused();
+          await gate;
+        }
+      },
+    });
+    const recovery = recovering.recoverRotations({ now: now + 2000 });
+    await paused;
+    expect(pausedOnce).toBe(true);
+    // Real cross-process in-protocol replayer cannot acquire the lineage lock held by replay.
+    const blockedUpdate = await runRecordAttemptChild(root, deadRoot, 'ob_leg_0_4', now + 1500);
+    expect(blockedUpdate).toBeNull();
+    const stillOld = await readJson(join(root, 'ob_leg_0_4.json'));
+    expect(stillOld.attempts).toBe(0);
+    expect(stillOld.splitDepth).toBeUndefined();
+    releaseGate();
+    await recovery;
+    const normalized = await readJson(join(root, 'ob_leg_0_4.json'));
+    expect(normalized.splitDepth).toEqual(expect.any(Number));
+    expect(normalized.attempts).toBe(0);
+    await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // After replay releases the lineage lock, the real child update succeeds and preserves normalized fields.
+    const updated = await runRecordAttemptChild(root, deadRoot, 'ob_leg_0_4', now + 2500);
+    expect(updated).toMatchObject({
+      id: 'ob_leg_0_4',
+      attempts: 1,
+      lastError: 'child-update',
+    });
+    expect(updated.splitDepth).toEqual(expect.any(Number));
+    const final = await readJson(join(root, 'ob_leg_0_4.json'));
+    expect(final).toMatchObject({ attempts: 1, lastError: 'child-update' });
+    expect(final.splitDepth).toEqual(expect.any(Number));
+  }, 120_000);
+
+  it('normalize 重做日志重放锁竞争：等待释放后成功；持续占用有界失败且不改文件', async () => {
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-norm-replay-wait-');
+      const now = 7_100_000;
+      await createPendingNormalizeJournal(root, deadRoot, now, 10, 'ob_leg_0_4');
+      const journalPath = join(root, 'locks', '.normalize-journal.json');
+      const holder = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10 + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+      });
+      await holder.init();
+      const lockPath = (holder as any).lineageLockPath('ob_leg_0_0') as string;
+      await (holder as any).acquireRotationLock(
+        lockPath,
+        'lineage',
+        'replay-wait-holder',
+        now,
+        'ob_leg_0_0',
+        { durable: false },
+      );
+      let settled = false;
+      const recovering = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10 + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now + 1000,
+      });
+      const recovery = recovering.recoverRotations({ now: now + 2000 }).then(
+        () => { settled = true; },
+        (error) => { settled = true; throw error; },
+      );
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 80));
+      expect(settled).toBe(false);
+      await (holder as any).releaseRotationLock(lockPath, 'replay-wait-holder');
+      await recovery;
+      expect((await readJson(join(root, 'ob_leg_0_4.json'))).splitDepth).toEqual(expect.any(Number));
+      await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-norm-replay-blocked-');
+      const now = 7_200_000;
+      await createPendingNormalizeJournal(root, deadRoot, now, 5, 'ob_leg_0_4');
+      const journalPath = join(root, 'locks', '.normalize-journal.json');
+      const holder = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 5 + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+      });
+      await holder.init();
+      const lockPath = (holder as any).lineageLockPath('ob_leg_0_0') as string;
+      await (holder as any).acquireRotationLock(
+        lockPath,
+        'lineage',
+        'replay-block-holder',
+        now,
+        'ob_leg_0_0',
+        { durable: false },
+      );
+      try {
+        const blocked = new BoundedOutbox({
+          root,
+          deadRoot,
+          maxItems: 5 + 64,
+          maxBytes: 64 * 1024 * 1024,
+          now: () => now + 1000,
+        });
+        await expect(blocked.recoverRotations({ now: now + 2000 }))
+          .rejects.toMatchObject({ code: 'rotation_lock_held' });
+        expect((await stat(journalPath)).isFile()).toBe(true);
+        expect((await readJson(join(root, 'ob_leg_0_4.json'))).splitDepth).toBeUndefined();
+      } finally {
+        await (holder as any).releaseRotationLock(lockPath, 'replay-block-holder');
+      }
+      const recovered = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 5 + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now + 3000,
+      });
+      await recovered.recoverRotations({ now: now + 3000 });
+      expect((await readJson(join(root, 'ob_leg_0_4.json'))).splitDepth).toEqual(expect.any(Number));
+      await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  }, 120_000);
 
 });

@@ -1,4 +1,6 @@
-// Durable batch JSON writer for outbox lineage normalization.
+// Legacy standalone durable JSON writer (outbox normalizeLineages now uses the
+// batch redo journal in normalize-journal.ts; this async/worker writer remains
+// for direct utility/test coverage and existing callers).
 //
 // Durability contract (matches writePrivateText):
 // - each item is written to a same-directory 0600 temp file, fchmod 0600, fsync'd,

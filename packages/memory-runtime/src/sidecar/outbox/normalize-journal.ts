@@ -4,24 +4,35 @@
 // filesystem flush latency (~10k flushes), whereas a redo journal needs one
 // fsync per journal batch. Protocol:
 // - before any target is renamed, the full desired content + pre-image hash
-//   is appended as a self-validating record to a single journal file and the
-//   journal file data (and, for the first record, its directory entry) is
-//   fsync'd;
+//   and the batch's lineage lock roots are appended as a self-validating record
+//   to a single journal file; the journal file data (and, for the first record,
+//   its directory entry + lazy-created locksRoot parent entry) is fsync'd;
 // - targets are then materialized with same-directory temp + chmod 0600 +
 //   atomic rename (no per-file fsync);
 // - the durable journal remains on disk until the next normalize/recovery
-//   replays it under the mutation lock: matching normalized targets are
-//   fsync'd, old/torn/corrupt targets are durably restored from the journal
-//   (temp + chmod + fsync + rename + directory fsync), externally modified
-//   valid targets and later moved/deleted targets are preserved, then the
-//   journal is removed.
+//   replays it under the mutation lock: for each record replay acquires the
+//   sorted lineage locks (mutation -> sorted lineage), re-reads under lock,
+//   fsyncs matching normalized targets, durably restores old/torn/corrupt
+//   targets (temp + chmod + fsync + rename + directory fsync), preserves
+//   externally modified valid targets and later moved/deleted targets, then
+//   removes the journal.
 //
-// Crash guarantees: a crash before a journal record is durable never renames
-// its targets; a crash after it is durable leaves a replayable record that
-// restores/idempotently confirms the normalized state before outbox work
-// proceeds (recoverRotations/normalize run under the mutation lock at
-// startup). Torn journal tails are ignored because no target was materialized
-// from an un-fsynced record; corrupt complete records fail closed.
+// Retention / durability disclosure: a successful normalize leaves the journal
+// in place until a later normalize or startup recovery (local.init ->
+// recoverRotations) replays it and checkpoints target fsyncs. Per-file fsync
+// cost is therefore deferred to recovery/next normalize, not eliminated; until
+// checkpoint the journal retains full item JSON bodies (already-redacted
+// outbox payloads, 0600 inside 0700 locksRoot) on disk. Recovery cost is one
+// fsync/restore pass proportional to journal entries.
+//
+// Crash/failure guarantees: a crash before a journal record is durable never
+// renames its targets; a crash after it is durable leaves a replayable record
+// that restores/idempotently confirms the normalized state before outbox work
+// proceeds. Torn journal tails are ignored because no target was materialized
+// from an un-fsynced record; corrupt complete records fail closed. A failed
+// journal append/fsync is rolled back via ftruncate+fsync (or sealed with an
+// invalid poison record if rollback itself fails) so an aborted batch is not
+// treated as committed.
 
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -29,6 +40,8 @@ import {
   chmodSync,
   closeSync,
   fsyncSync,
+  ftruncateSync,
+  lstatSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -42,6 +55,7 @@ import { mapWithConcurrency } from './async-utils.js';
 import { isOutboxItem } from './codec.js';
 import { fsyncDirectoriesOnce } from './durable-write.js';
 import { type OutboxHost } from './host.js';
+import { LINEAGE_LOCK_WAIT_MS } from './paths.js';
 import { LocalLayerError } from './types.js';
 
 export interface NormalizeJournalWrite {
@@ -54,6 +68,12 @@ interface JournalEntryWire {
   t: string;
   h: string;
   c: string;
+}
+
+interface DecodedJournalRecord {
+  /** Sorted lineage lock roots for new-format records; null for legacy array records. */
+  locks: string[] | null;
+  entries: JournalEntryWire[];
 }
 
 interface NormalizeJournalEntry {
@@ -137,10 +157,23 @@ async function writeDurableFileRestore(targetPath: string, content: string): Pro
 async function fsyncExistingFileDurable(targetPath: string): Promise<boolean> {
   let handle;
   try {
-    handle = await open(targetPath, 'r');
+    // Windows FlushFileBuffers requires a writable handle; a read-only 'r'
+    // handle throws EPERM/EACCES on fsync. Open 'r+' first; POSIX read-only
+    // files may fall back to 'r' (POSIX fsync allows O_RDONLY).
+    handle = await open(targetPath, 'r+');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
-    throw error;
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return false;
+    if (process.platform !== 'win32' && (code === 'EACCES' || code === 'EPERM' || code === 'EROFS')) {
+      try {
+        handle = await open(targetPath, 'r');
+      } catch (fallbackError) {
+        if ((fallbackError as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+        throw fallbackError;
+      }
+    } else {
+      throw error;
+    }
   }
   try {
     await handle.sync();
@@ -180,14 +213,14 @@ function resolveJournalTarget(root: string, target: string): string {
   return resolved;
 }
 
-function encodeJournalRecord(entries: readonly JournalEntryWire[]): string {
-  const payload = JSON.stringify(entries);
+function encodeJournalRecord(entries: readonly JournalEntryWire[], locks: readonly string[]): string {
+  const payload = JSON.stringify({ locks, entries });
   const length = Buffer.byteLength(payload, 'utf8');
   const hash = hashNormalizeContent(payload);
   return `${JOURNAL_PREFIX}${length} ${hash} ${payload}\n`;
 }
 
-function decodeJournalRecord(line: string): JournalEntryWire[] {
+function decodeJournalRecord(line: string): DecodedJournalRecord {
   if (!line.startsWith(JOURNAL_PREFIX)) {
     throw new LocalLayerError('storage_full', 'normalize journal record 格式非法');
   }
@@ -213,11 +246,27 @@ function decodeJournalRecord(line: string): JournalEntryWire[] {
   } catch {
     throw new LocalLayerError('storage_full', 'normalize journal record 无法解析');
   }
-  if (!Array.isArray(parsed) || parsed.length === 0) {
+  let rawEntries: unknown;
+  let locks: string[] | null = null;
+  if (Array.isArray(parsed)) {
+    // Legacy 92c59069 array records: derive lock roots from content/target on replay.
+    rawEntries = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const record = parsed as { locks?: unknown; entries?: unknown };
+    if (!Array.isArray(record.locks) || record.locks.length === 0
+      || record.locks.some((root) => typeof root !== 'string' || root.length === 0)) {
+      throw new LocalLayerError('storage_full', 'normalize journal record lineage locks 非法');
+    }
+    locks = [...new Set(record.locks as string[])].sort();
+    rawEntries = record.entries;
+  } else {
+    throw new LocalLayerError('storage_full', 'normalize journal record 格式非法');
+  }
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
     throw new LocalLayerError('storage_full', 'normalize journal record entries 非法');
   }
   const entries: JournalEntryWire[] = [];
-  for (const raw of parsed) {
+  for (const raw of rawEntries) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new LocalLayerError('storage_full', 'normalize journal entry 格式非法');
     }
@@ -231,7 +280,7 @@ function decodeJournalRecord(line: string): JournalEntryWire[] {
     }
     entries.push({ t: entry.t, h: entry.h, c: entry.c });
   }
-  return entries;
+  return { locks, entries };
 }
 
 /**
@@ -247,6 +296,7 @@ export class NormalizeJournalWriter {
   private directorySynced = false;
   private readonly pending: Array<{
     entries: JournalEntryWire[];
+    lockRoots: string[];
     resolve: () => void;
     reject: (error: Error) => void;
   }> = [];
@@ -260,7 +310,7 @@ export class NormalizeJournalWriter {
     this.journalPath = join(host.locksRoot, JOURNAL_FILE);
   }
 
-  writeBatch(writes: readonly NormalizeJournalWrite[]): Promise<void> {
+  writeBatch(writes: readonly NormalizeJournalWrite[], lockRoots: readonly string[]): Promise<void> {
     if (this.failure) return Promise.reject(this.failure);
     if (this.closed) return Promise.reject(new Error('outbox normalize journal is closed'));
     if (writes.length === 0) return Promise.resolve();
@@ -269,8 +319,9 @@ export class NormalizeJournalWriter {
       h: write.beforeHash,
       c: write.text,
     }));
+    const roots = [...new Set(lockRoots.filter((root) => root.length > 0))];
     return new Promise<void>((resolvePromise, rejectPromise) => {
-      this.pending.push({ entries, resolve: resolvePromise, reject: rejectPromise });
+      this.pending.push({ entries, lockRoots: roots, resolve: resolvePromise, reject: rejectPromise });
       if (!this.flushScheduled) {
         this.flushScheduled = true;
         setImmediate(() => {
@@ -285,9 +336,12 @@ export class NormalizeJournalWriter {
     if (this.fd !== null) return;
     const dir = this.host.locksRoot;
     // init() normally creates locksRoot; normalize may be called before init on
-    // an existing outbox, so create it lazily with the private-dir contract.
+    // an existing outbox, so create it lazily with the private-dir contract and
+    // fsync the parent root directory when this creates the locksRoot entry.
+    const existed = lstatSync(dir, { throwIfNoEntry: false }) !== undefined;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
+    if (!existed) fsyncDirectoryStrictSync(dirname(dir));
     let fd: number;
     try {
       fd = openSync(this.journalPath, 'wx', 0o600);
@@ -304,31 +358,81 @@ export class NormalizeJournalWriter {
     this.created = true;
   }
 
+  private rollbackFailedRecord(recordStart: number): Error | null {
+    if (this.fd === null) return null;
+    try {
+      ftruncateSync(this.fd, recordStart);
+      fsyncSync(this.fd);
+      this.offset = recordStart;
+      return null;
+    } catch (error) {
+      // Rollback itself failed: seal the journal from recordStart with a
+      // complete invalid line so replay fails closed instead of applying the
+      // aborted batch. Prior committed records before recordStart stay valid.
+      try {
+        const poison = Buffer.from(`${JOURNAL_PREFIX}CORRUPT-ROLLBACK\n`, 'utf8');
+        let written = 0;
+        while (written < poison.length) {
+          written += writeSync(this.fd, poison, written, poison.length - written, recordStart + written);
+        }
+        this.offset = recordStart + poison.length;
+        fsyncSync(this.fd);
+      } catch {
+        // Best effort; leave fd failure sticky and fail closed in normalize.
+      }
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
   private flushPending(): void {
     if (this.pending.length === 0) return;
     const batches = this.pending.splice(0);
+    const recordStart = this.offset;
     try {
       this.ensureJournalFile();
       const entries: JournalEntryWire[] = [];
-      for (const batch of batches) entries.push(...batch.entries);
-      const line = encodeJournalRecord(entries);
+      const lockRoots = new Set<string>();
+      for (const batch of batches) {
+        entries.push(...batch.entries);
+        for (const root of batch.lockRoots) lockRoots.add(root);
+      }
+      if (lockRoots.size === 0) {
+        throw new LocalLayerError('storage_full', 'normalize journal 缺少 lineage lock 域');
+      }
+      const line = encodeJournalRecord(entries, [...lockRoots].sort());
       const buffer = Buffer.from(line, 'utf8');
       let written = 0;
-      while (written < buffer.length) {
-        written += writeSync(this.fd!, buffer, written, buffer.length - written, this.offset + written);
+      const journalFault = this.host.normalizeJournalFault;
+      if (journalFault && buffer.length > 1) {
+        // Deterministic partial-write fault injection: write half the record,
+        // run the hook, then finish on success (hook throws in failure tests).
+        const partial = Math.max(1, Math.floor(buffer.length / 2));
+        while (written < partial) {
+          written += writeSync(this.fd!, buffer, written, partial - written, recordStart + written);
+        }
+        journalFault('partial-write');
       }
-      this.offset += buffer.length;
+      while (written < buffer.length) {
+        written += writeSync(this.fd!, buffer, written, buffer.length - written, recordStart + written);
+      }
+      journalFault?.('before-fsync');
       fsyncSync(this.fd!);
       if (!this.directorySynced) {
+        journalFault?.('before-dir-fsync');
         fsyncDirectoryStrictSync(this.host.locksRoot);
         this.directorySynced = true;
       }
+      this.offset = recordStart + buffer.length;
       this.committedRecords += 1;
       for (const batch of batches) batch.resolve();
     } catch (error) {
+      const rollbackError = this.fd !== null ? this.rollbackFailedRecord(recordStart) : null;
       const failure = error instanceof Error ? error : new Error(String(error));
-      this.failure = failure;
-      for (const batch of batches) batch.reject(failure);
+      const finalFailure = rollbackError
+        ? new Error(`${failure.message}；normalize journal 回滚失败（${rollbackError.message}）`)
+        : failure;
+      this.failure = finalFailure;
+      for (const batch of batches) batch.reject(finalFailure);
     }
   }
 
@@ -351,67 +455,129 @@ export class NormalizeJournalWriter {
   }
 }
 
+async function inferLegacyLockRoots(
+  host: OutboxHost,
+  entries: readonly NormalizeJournalEntry[],
+): Promise<string[]> {
+  const roots = new Set<string>();
+  const addItemRoots = (value: unknown): void => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const item = value as { id?: unknown; lineageRootId?: unknown };
+    if (typeof item.lineageRootId === 'string' && item.lineageRootId.length > 0) roots.add(item.lineageRootId);
+    if (typeof item.id === 'string' && item.id.length > 0) roots.add(item.id);
+  };
+  for (const entry of entries) {
+    try {
+      addItemRoots(JSON.parse(entry.content) as unknown);
+    } catch {
+      // Content is validated by replay below; lock inference best-effort here.
+    }
+    try {
+      const targetPath = resolveJournalTarget(host.root, entry.target);
+      addItemRoots(JSON.parse(await readFile(targetPath, 'utf8')) as unknown);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' || error instanceof SyntaxError) continue;
+      throw error;
+    }
+  }
+  if (roots.size === 0) {
+    throw new LocalLayerError('storage_full', 'normalize journal 缺少 lineage lock 元数据');
+  }
+  return [...roots].sort();
+}
+
+function needsDurableRestore(currentText: string, entry: NormalizeJournalEntry): boolean {
+  let currentValid = false;
+  try {
+    currentValid = isOutboxItem(JSON.parse(currentText) as unknown);
+  } catch {
+    currentValid = false;
+  }
+  if (!currentValid) return true;
+  return hashNormalizeContent(currentText) === entry.beforeHash;
+}
+
+async function readTargetText(targetPath: string): Promise<string | null> {
+  try {
+    return await readFile(targetPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 async function processJournalLine(
   host: OutboxHost,
   line: string,
   directories: Set<string>,
+  now: number,
 ): Promise<number> {
-  const rawEntries = decodeJournalRecord(line);
-  const entries: NormalizeJournalEntry[] = rawEntries.map((entry) => ({
+  const record = decodeJournalRecord(line);
+  const entries: NormalizeJournalEntry[] = record.entries.map((entry) => ({
     target: entry.t,
     beforeHash: entry.h,
     content: entry.c,
   }));
   for (const entry of entries) resolveJournalTarget(host.root, entry.target);
-  const restored = await mapWithConcurrency(entries, 16, async (entry) => {
-    const targetPath = resolveJournalTarget(host.root, entry.target);
-    let currentText: string | null = null;
-    try {
-      currentText = await readFile(targetPath, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-    }
-    // A missing target was moved/deleted by a later outbox mutation (e.g.
-    // rotation/replace/dead-letter/removal); never resurrect it from the journal.
-    // Normalize materialization itself is atomic rename, so an interrupted
-    // normalize leaves old/new target files, never an absent target.
-    if (currentText === null) return 0;
-    if (currentText === entry.content) {
-      const synced = await fsyncExistingFileDurable(targetPath);
-      if (synced) {
-        directories.add(dirname(targetPath));
+  const lockRoots = record.locks !== null
+    ? record.locks
+    : await inferLegacyLockRoots(host, entries);
+  const lineageOwner = `normalize_replay_${randomUUID()}`;
+  return await host.withLineageLocks(lockRoots, lineageOwner, now, async () => {
+    const restored = await mapWithConcurrency(entries, 16, async (entry) => {
+      const targetPath = resolveJournalTarget(host.root, entry.target);
+      let currentText = await readTargetText(targetPath);
+      if (host.normalizeFault) await host.normalizeFault('replay-after-read', targetPath);
+      // A missing target was moved/deleted by a later outbox mutation (e.g.
+      // rotation/replace/dead-letter/removal); never resurrect it from the journal.
+      // Normalize materialization itself is atomic rename, so an interrupted
+      // normalize leaves old/new target files, never an absent target.
+      if (currentText === null) return 0;
+      if (currentText === entry.content) {
+        const synced = await fsyncExistingFileDurable(targetPath);
+        if (synced) {
+          directories.add(dirname(targetPath));
+          return 0;
+        }
+        // Removed between read and fsync: treat as subsequent deletion, do not restore.
         return 0;
       }
-      // Removed between read and fsync: treat as subsequent deletion, do not restore.
-      return 0;
-    }
-    let currentValid = false;
-    try {
-      currentValid = isOutboxItem(JSON.parse(currentText) as unknown);
-    } catch {
-      currentValid = false;
-    }
-    if (!currentValid || hashNormalizeContent(currentText) === entry.beforeHash) {
+      if (!needsDurableRestore(currentText, entry)) {
+        // Valid target changed externally/in-protocol after journal creation: preserve newer state.
+        return 0;
+      }
+      // Re-read/recheck under the same lineage lock immediately before restore so
+      // a newer valid write can never be overwritten with the stale journal image.
+      currentText = await readTargetText(targetPath);
+      if (currentText === null) return 0;
+      if (currentText === entry.content) {
+        const synced = await fsyncExistingFileDurable(targetPath);
+        if (synced) {
+          directories.add(dirname(targetPath));
+          return 0;
+        }
+        return 0;
+      }
+      if (!needsDurableRestore(currentText, entry)) return 0;
       await writeDurableFileRestore(targetPath, entry.content);
       directories.add(dirname(targetPath));
       return 1;
-    }
-    // Valid target changed externally after journal creation: preserve newer state.
-    return 0;
-  });
-  let repaired = 0;
-  for (const count of restored) repaired += count;
-  return repaired;
+    });
+    let repaired = 0;
+    for (const count of restored) repaired += count;
+    return repaired;
+  }, { durableLocks: false, waitMs: LINEAGE_LOCK_WAIT_MS });
 }
 
 /**
- * Replay the durable normalize journal under the mutation lock: fsync already
- * normalized targets, durably restore old/torn targets, preserve externally
- * changed valid targets and later moved/deleted targets, fsync affected
- * directories, then remove the journal. Returns the number of targets durably
- * restored.
+ * Replay the durable normalize journal under the mutation lock: per record
+ * acquire sorted lineage locks (mutation -> sorted lineage), re-read/recheck
+ * under lock, fsync already normalized targets, durably restore old/torn
+ * targets, preserve externally changed valid targets and later moved/deleted
+ * targets, fsync affected directories, then remove the journal. Returns the
+ * number of targets durably restored.
  */
-export async function replayNormalizeJournal(host: OutboxHost): Promise<number> {
+export async function replayNormalizeJournal(host: OutboxHost, now = host.now()): Promise<number> {
   const journalPath = join(host.locksRoot, JOURNAL_FILE);
   try {
     await lstat(journalPath);
@@ -433,7 +599,7 @@ export async function replayNormalizeJournal(host: OutboxHost): Promise<number> 
       if (line.length === 0) {
         throw new LocalLayerError('storage_full', 'normalize journal 含空记录');
       }
-      repaired += await processJournalLine(host, line, directories);
+      repaired += await processJournalLine(host, line, directories, now);
     }
   }
   // `pending` is an uncommitted torn tail (no terminating newline): fsync had

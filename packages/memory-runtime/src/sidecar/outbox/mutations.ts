@@ -226,7 +226,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
   }> {
-    const replayed = await replayNormalizeJournal(host);
+    const replayed = await replayNormalizeJournal(host, now);
     await cleanupOrphanTempFiles(host);
     const active = readNormalizeRawItemsSync(host.root);
     const dead = readNormalizeRawItemsSync(host.deadRoot);
@@ -322,6 +322,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
       });
     }
 
+    // Contract: normalized = replayed durable restores + items materialized by this call.
     let normalized = replayed;
     let blocked = 0;
     let allApplied = true;
@@ -435,7 +436,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
             if (writes.length > 0) {
               // Group-commit the lineage's desired contents into the durable redo journal
               // before any target rename; then materialize targets atomically without per-file fsync.
-              await writer.writeBatch(writes);
+              await writer.writeBatch(writes, job.lockRoots);
               for (const { path, dir, text } of writes) {
                 if (host.normalizeFault) await host.normalizeFault('before-write', path);
                 writeNormalizedFileNoFsyncSync(path, text);

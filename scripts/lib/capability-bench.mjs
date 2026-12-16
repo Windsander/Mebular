@@ -305,6 +305,9 @@ export function validateHardGateContract({ profile = 'full', config, opts = {} }
   if (!config) return ['missing_config'];
   if (profile === 'smoke') violations.push('profile_not_hard_gate:smoke');
   if (!['fast', 'full'].includes(profile)) violations.push(`profile_not_hard_gate:${profile}`);
+  const profileDefaults = profile === 'fast'
+    ? { pauseMs: 250, replayWarmupItems: 5, ingestWarmupSamples: 5, seed: 20261215 }
+    : { pauseMs: 1000, replayWarmupItems: 5, ingestWarmupSamples: 5, seed: 20261215 };
   if (profile === 'fast' && config.rounds < 2) violations.push(`rounds_below_min:${config.rounds}<2`);
   if (profile === 'full' && config.rounds < 7) violations.push(`rounds_below_min:${config.rounds}<7`);
   if (config.normalize?.chainLength !== 5) {
@@ -312,6 +315,18 @@ export function validateHardGateContract({ profile = 'full', config, opts = {} }
   }
   if (config.orchestratorWarmup !== true) violations.push('warmup_disabled');
   if (opts['no-warmup'] === true) violations.push('warmup_disabled');
+  if (config.pauseMs !== profileDefaults.pauseMs) {
+    violations.push(`pause_ms_not_profile_default:${config.pauseMs}!=${profileDefaults.pauseMs}`);
+  }
+  if (config.seed !== profileDefaults.seed) {
+    violations.push(`seed_not_default:${config.seed}!=${profileDefaults.seed}`);
+  }
+  if ((config.replay?.warmupItems ?? 0) < profileDefaults.replayWarmupItems) {
+    violations.push(`replay_warmup_below_min:${config.replay?.warmupItems ?? 0}<${profileDefaults.replayWarmupItems}`);
+  }
+  if ((config.ingest?.warmupSamples ?? 0) < profileDefaults.ingestWarmupSamples) {
+    violations.push(`ingest_warmup_below_min:${config.ingest?.warmupSamples ?? 0}<${profileDefaults.ingestWarmupSamples}`);
+  }
   const workloads = config.workloads ?? [];
   if (workloads.includes('normalize')) {
     const requiredSizes = profile === 'full' ? [10000, 100000] : [10000];
@@ -662,6 +677,7 @@ export function evaluateGate({
   requiredKeys = null,
   profile = null,
   contractViolations = [],
+  fullTableExpected = false,
 }) {
   const absoluteSlackFactor = gateMode === 'fast' ? 2 : 1;
   const results = [];
@@ -919,11 +935,28 @@ export function evaluateGate({
     }
   }
 
-  const diagnosticOnly = mode === 'single-build' || violations.length > 0;
-  const scopeComplete = failures.length === 0 && incomplete.length === 0 && !diagnosticOnly;
-  const baseVerdict = failures.length > 0 ? 'fail'
-    : incomplete.length > 0 ? 'incomplete'
-      : diagnosticOnly ? 'diagnostic' : 'pass';
+  // baseline 侧无预算 required key（如 ingest batch/unique diagnostic）与 candidate 同等严格：
+  // 缺失或 status != ok 必须 gate fail。
+  if (mode !== 'single-build' && baselineAggregate) {
+    const nonBudgetKeys = new Set([
+      ...required.filter((key) => !budgetForWorkload(key) && !key.startsWith('resolve.probe')),
+      ...Object.keys(baselineAggregate).filter((key) => !budgetForWorkload(key) && !key.startsWith('resolve.probe')),
+    ]);
+    for (const key of [...nonBudgetKeys].sort()) {
+      const base = baselineAggregate[key];
+      if (!base || base.status !== 'ok') {
+        const entry = {
+          workloadKey: `baseline:${key}`,
+          budgetKey: null,
+          verdict: 'fail',
+          reasons: [base ? `baseline_workload_status:${base.status}` : `baseline_required_workload_missing:${key}`],
+        };
+        results.push(entry);
+        failures.push(entry);
+      }
+    }
+  }
+
   const fullTableKeys = profile === 'full'
     ? [
       ...requiredAggregateKeys({ profile: 'full', workloads: ['normalize', 'enqueue', 'replay', 'ingest', 'resolve'] }),
@@ -935,6 +968,21 @@ export function evaluateGate({
   const fullTableMissingKeys = profile === 'full'
     ? [...new Set(fullTableKeys)].filter((key) => !candidateAggregate || candidateAggregate[key]?.status !== 'ok')
     : fullTableKeys;
+  if (fullTableExpected && profile === 'full' && fullTableMissingKeys.length > 0) {
+    if (!incomplete.includes('full_table_incomplete')) incomplete.push('full_table_incomplete');
+    results.push({
+      workloadKey: 'fullTable',
+      budgetKey: 'fullTable',
+      verdict: 'incomplete',
+      missingKeys: fullTableMissingKeys,
+      reasons: [`full_table_incomplete:${fullTableMissingKeys.join(',')}`],
+    });
+  }
+  const diagnosticOnly = mode === 'single-build' || violations.length > 0;
+  const scopeComplete = failures.length === 0 && incomplete.length === 0 && !diagnosticOnly;
+  const baseVerdict = failures.length > 0 ? 'fail'
+    : incomplete.length > 0 ? 'incomplete'
+      : diagnosticOnly ? 'diagnostic' : 'pass';
   const fullTableComplete = profile === 'full'
     && scopeComplete
     && incomplete.length === 0
@@ -945,6 +993,7 @@ export function evaluateGate({
     scopeComplete,
     fullTableComplete,
     fullTableMissingKeys,
+    fullTableExpected: Boolean(fullTableExpected),
     diagnosticOnly,
     profile,
     hardGateContract: { valid: violations.length === 0, violations },
@@ -1002,7 +1051,8 @@ export function buildArtifactNotes({ config, singleBuild, gate, invocation = [],
     'Interleaved method: per round alternate baseline→candidate (even rounds) and candidate→baseline (odd rounds); one worker process at a time.',
     'Per-round p95/p99 computed from each round samples; comparison uses median of per-round p95/p99; pooled distributions also reported.',
     'Warmup rounds are discarded and not included in aggregate.',
-    'Hard-gate contract: fast rounds>=2; full rounds>=7; chainLength=5; strict fixture/workload rules; deviations are diagnosticOnly/complete=false and cannot PASS.',
+    'Hard-gate contract: fast rounds>=2; full rounds>=7; chainLength=5; pauseMs/seed/profile warmup locked; strict fixture/workload rules; deviations are diagnosticOnly/complete=false and cannot PASS.',
+    'Artifact naming policy: "-strict" filename is reserved for full strict non-single-build gates; fast(-2x)/single-build diagnostics must use explicit diagnostic names.',
   );
   if (config.profile === 'fast') {
     notes.push('Fast-tier scope revision (Chief approved): default fast hard-gate scope = enqueue 10k items, no_sidecar+sidecar_idle, >=200 samples, interleaved rounds>=2; normalize/rebuild/replay/ingest/resolve are covered by nightly full strict unless explicitly selected with strict sample/10k rules.');

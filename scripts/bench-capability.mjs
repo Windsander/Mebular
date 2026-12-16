@@ -42,6 +42,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  ALL_WORKLOADS,
   BENCH_SCHEMA,
   BUDGETS_SOURCE,
   aggregateWorkloadRounds,
@@ -605,11 +606,16 @@ function defaultOutputPath() {
   return join(tmpdir(), 'mebular-capability-bench', `capability-bench-${stamp}-${process.pid}.json`);
 }
 
-function assertOutputAllowed(outputPath) {
+function assertOutputAllowed(outputPath, { profileName, singleBuild, gateMode } = {}) {
   const resolved = resolve(outputPath);
   const rel = relative(REPO_ROOT, resolved);
   if (!rel.startsWith('..') && !rel.startsWith('/') && (rel.startsWith('docs/quality') || rel === 'docs')) {
     throw new Error('refusing to write benchmark artifact under docs/quality (private artifact required)');
+  }
+  const base = resolved.split(/[\\/]/).pop() ?? '';
+  const claimsStrict = /(?:^|[-_.])strict(?:[-_.]|$)/i.test(base);
+  if (claimsStrict && (singleBuild || gateMode === 'fast' || profileName !== 'full')) {
+    throw new Error('refusing misleading "-strict" artifact filename for fast/single-build diagnostic run; use explicit diagnostic/scope name');
   }
   return resolved;
 }
@@ -915,7 +921,11 @@ async function main() {
     throw new Error('node_modules missing; run npm ci before benchmarking (or pass --node-modules)');
   }
   const workRoot = resolve(opts['work-root'] ?? join(tmpdir(), 'mebular-capability-bench-worktrees'));
-  const outputPath = assertOutputAllowed(opts.output ? resolve(opts.output) : defaultOutputPath());
+  const outputPath = assertOutputAllowed(opts.output ? resolve(opts.output) : defaultOutputPath(), {
+    profileName,
+    singleBuild,
+    gateMode,
+  });
   const runDir = await mkdtemp(join(tmpdir(), 'mebular-capability-bench-run-'));
   const startedAt = new Date().toISOString();
   const envInfo = await collectEnvironmentInfo();
@@ -1095,6 +1105,8 @@ async function main() {
         requiredKeys: requiredAggregateKeys({ profile: profileName, workloads: config.workloads }),
         profile: profileName,
         contractViolations,
+        fullTableExpected: profileName === 'full'
+          && ALL_WORKLOADS.every((workload) => config.workloads.includes(workload)),
       })
       : null;
 
@@ -1133,6 +1145,10 @@ async function main() {
             fastMinRounds: 2,
             fullMinRounds: 7,
             chainLength: 5,
+            pauseMs: profileName === 'fast' ? 250 : 1000,
+            seed: 20261215,
+            replayWarmupItemsMin: 5,
+            ingestWarmupSamplesMin: 5,
           },
         },
       },

@@ -613,6 +613,36 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
       .toContain('profile_not_hard_gate:smoke');
     expect(validateHardGateContract({ profile: 'fast', config: resolveBenchConfig({ profileName: 'fast', overrides: { 'no-warmup': true } }), opts: { 'no-warmup': true } }))
       .toContain('warmup_disabled');
+    // §6.1 方法参数锁：replay/ingest warmup 下限、pauseMs profile 默认、seed 默认
+    const fastReplayWarmup0 = resolveBenchConfig({ profileName: 'fast', overrides: { 'replay-warmup': '0' } });
+    expect(validateHardGateContract({ profile: 'fast', config: fastReplayWarmup0, opts: { 'replay-warmup': '0' } }))
+      .toContain('replay_warmup_below_min:0<5');
+    const fastIngestWarmup0 = resolveBenchConfig({ profileName: 'fast', overrides: { 'ingest-warmup': '0' } });
+    expect(validateHardGateContract({ profile: 'fast', config: fastIngestWarmup0, opts: { 'ingest-warmup': '0' } }))
+      .toContain('ingest_warmup_below_min:0<5');
+    const fastPause0 = resolveBenchConfig({ profileName: 'fast', overrides: { 'pause-ms': '0' } });
+    expect(validateHardGateContract({ profile: 'fast', config: fastPause0, opts: { 'pause-ms': '0' } }))
+      .toContain('pause_ms_not_profile_default:0!=250');
+    const fullPause0 = resolveBenchConfig({ profileName: 'full', overrides: { 'pause-ms': '0' } });
+    expect(validateHardGateContract({ profile: 'full', config: fullPause0, opts: { 'pause-ms': '0' } }))
+      .toContain('pause_ms_not_profile_default:0!=1000');
+    const fullReplayWarmup0 = resolveBenchConfig({ profileName: 'full', overrides: { 'replay-warmup': '0' } });
+    expect(validateHardGateContract({ profile: 'full', config: fullReplayWarmup0, opts: { 'replay-warmup': '0' } }))
+      .toContain('replay_warmup_below_min:0<5');
+    const fastSeedOverride = resolveBenchConfig({ profileName: 'fast', overrides: { seed: '424242' } });
+    expect(validateHardGateContract({ profile: 'fast', config: fastSeedOverride, opts: { seed: '424242' } }))
+      .toContain('seed_not_default:424242!=20261215');
+    const explicitDefaults = resolveBenchConfig({
+      profileName: 'fast',
+      overrides: {
+        seed: '20261215', 'pause-ms': '250', 'replay-warmup': '5', 'ingest-warmup': '5', 'normalize-chain-length': '5',
+      },
+    });
+    expect(validateHardGateContract({
+      profile: 'fast',
+      config: explicitDefaults,
+      opts: { seed: '20261215', 'pause-ms': '250', 'replay-warmup': '5', 'ingest-warmup': '5', 'normalize-chain-length': '5' },
+    })).toEqual([]);
   });
 
   it('contract violation 即使预算数值通过也不能 PASS；scoped full 不算 fullTableComplete', () => {
@@ -670,6 +700,72 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
     expect(scoped.scopeComplete).toBe(true);
     expect(scoped.fullTableComplete).toBe(false);
     expect(scoped.scope.scopeKind).toBe('scoped_subset');
+  });
+
+  it('fullTableExpected：full 默认全表 resolve.probe ok 但缺 resolve 预算行仍 incomplete；baseline 无预算 required error fail', () => {
+    const ok = (key, sampleCount = 200) => ({
+      status: 'ok', sampleCount, medianP50: 5, medianP95: 10, medianP99: 20,
+      rssPeakDeltaBytes: 0, lock: {}, lastMeta: {},
+    });
+    const fullCandidate = {
+      'normalize.10000': ok('normalize.10000', 7),
+      'normalize.100000': ok('normalize.100000', 7),
+      'enqueue.no_sidecar.10000': ok('enqueue.no_sidecar.10000', 200),
+      'enqueue.sidecar_idle.10000': ok('enqueue.sidecar_idle.10000', 200),
+      'replay.settle.10000': ok('replay.settle.10000', 10000),
+      'ingest.batch50.10000': ok('ingest.batch50.10000', 20),
+      'ingest.batch50.1000.unique_diagnostic': ok('ingest.batch50.1000.unique_diagnostic', 20),
+      'ingest.single.10000': ok('ingest.single.10000', 200),
+      'ingest.single.100000': ok('ingest.single.100000', 200),
+      'resolve.probe': { status: 'ok', sampleCount: 0 },
+    };
+    const requiredFull = requiredAggregateKeys({ profile: 'full', workloads: ['normalize', 'enqueue', 'replay', 'ingest', 'resolve'] });
+    const strictFull = evaluateGate({
+      candidateAggregate: fullCandidate,
+      baselineAggregate: JSON.parse(JSON.stringify(fullCandidate)),
+      gateMode: 'strict',
+      requiredKeys: requiredFull,
+      profile: 'full',
+      fullTableExpected: true,
+    });
+    expect(strictFull.verdict).toBe('incomplete');
+    expect(strictFull.scopeComplete).toBe(false);
+    expect(strictFull.fullTableComplete).toBe(false);
+    expect(strictFull.incompleteReasons).toContain('full_table_incomplete');
+    expect(strictFull.fullTableMissingKeys).toEqual(expect.arrayContaining([
+      'resolve.batch64.10000', 'resolve.batch64.100000', 'resolve.rebuild.100000',
+    ]));
+    const scopedNoFlag = evaluateGate({
+      candidateAggregate: fullCandidate,
+      baselineAggregate: JSON.parse(JSON.stringify(fullCandidate)),
+      gateMode: 'strict',
+      requiredKeys: requiredFull,
+      profile: 'full',
+      fullTableExpected: false,
+    });
+    expect(scopedNoFlag.verdict).toBe('pass');
+    expect(scopedNoFlag.scopeComplete).toBe(true);
+    expect(scopedNoFlag.fullTableComplete).toBe(false);
+
+    // baseline 无预算 required key status=error 与 candidate 一致 fail
+    const candidateOk = {
+      'ingest.batch50.10000': ok('ingest.batch50.10000', 20),
+      'ingest.batch50.1000.unique_diagnostic': ok('ingest.batch50.1000.unique_diagnostic', 20),
+    };
+    const baselineErr = {
+      'ingest.batch50.10000': ok('ingest.batch50.10000', 20),
+      'ingest.batch50.1000.unique_diagnostic': { status: 'error', sampleCount: 0 },
+    };
+    const baselineFail = evaluateGate({
+      candidateAggregate: candidateOk,
+      baselineAggregate: baselineErr,
+      gateMode: 'fast',
+      requiredKeys: ['ingest.batch50.10000', 'ingest.batch50.1000.unique_diagnostic'],
+      profile: 'fast',
+    });
+    expect(baselineFail.verdict).toBe('fail');
+    expect(baselineFail.failures.some((entry) => entry.workloadKey === 'baseline:ingest.batch50.1000.unique_diagnostic'
+      && entry.reasons.includes('baseline_workload_status:error'))).toBe(true);
   });
 
   it('notes 动态反映 ingest/resolve 实际 scope 与状态', () => {
@@ -813,13 +909,19 @@ async function waitForPidDead(pid, timeoutMs = 8000) {
   return !pidAlive(pid);
 }
 
+function requireDist() {
+  if (!distReady) {
+    throw new Error('harness integration tests require built dist (dist/index.js + memory-runtime dist); run npm run build first');
+  }
+}
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar smoke', () => {
   it('worker timeout：真实 git worktree、确定性 test hang、杀 sidecar 进程组并清理 temp/worktree', async () => {
-    if (!distReady) return;
+    requireDist();
     const tempRoot = makeTemp('mebular-bench-timeout-test-');
     const workRoot = join(tempRoot, 'worktrees');
     const out = join(tempRoot, 'out.json');
@@ -853,7 +955,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
   }, 180000);
 
   it('SIGTERM：真实 git worktree + idle sidecar PID 死亡 + 清理并返回 143', async () => {
-    if (!distReady) return;
+    requireDist();
     const tempRoot = makeTemp('mebular-bench-sigterm-test-');
     const workRoot = join(tempRoot, 'worktrees');
     const out = join(tempRoot, 'out.json');
@@ -894,7 +996,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
   }, 180000);
 
   it('fast hard gate rounds=1 override 负例：contract_violation，不能 PASS', async () => {
-    if (!distReady) return;
+    requireDist();
     const tempRoot = makeTemp('mebular-bench-rounds-test-');
     const out = join(tempRoot, 'out.json');
     const run = runOrchestrator([
@@ -915,8 +1017,22 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
     expect(leftoverRunDirs(tempRoot)).toEqual([]);
   }, 60000);
 
+  it('误导性 -strict 文件名在 fast/single-build 诊断下被拒绝', async () => {
+    requireDist();
+    const tempRoot = makeTemp('mebular-bench-naming-test-');
+    const out = join(tempRoot, 'misleading-strict.json');
+    const run = runOrchestrator([
+      '--profile', 'fast', '--candidate', repoRoot, '--single',
+      '--workloads', 'resolve', '--output', out,
+    ], { env: { TMPDIR: tempRoot } });
+    const result = await run.closed;
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('refusing misleading "-strict" artifact filename');
+    expect(existsSync(out)).toBe(false);
+  }, 30000);
+
   it('真实 sidecar smoke：ingest shared+unique diagnostic、replay、resolve 占位', async () => {
-    if (!distReady) return;
+    requireDist();
     const tempRoot = makeTemp('mebular-bench-sidecar-test-');
     const out = join(tempRoot, 'smoke.json');
     const run = runOrchestrator([

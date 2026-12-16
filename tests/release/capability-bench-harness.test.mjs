@@ -49,19 +49,20 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
 
   it('fast/full/smoke 档位符合 PR 10k 与 nightly 10k/100k 口径', () => {
     const fast = resolveBenchConfig({ profileName: 'fast' });
-    expect(fast.rounds).toBe(3);
+    expect(fast.rounds).toBe(2);
     expect(fast.normalize.sizes).toEqual([10000]);
     expect(fast.enqueue).toMatchObject({ existingItems: 10000, samples: 200, includeSidecarIdle: true });
-    expect(fast.replay).toMatchObject({ items: 10000, settleLimit: 0 });
+    expect(fast.replay).toMatchObject({ items: 10000, settleLimit: 200 });
     expect(fast.ingest.batch).toMatchObject({ facts: 10000, batchSize: 50 });
     expect(fast.ingest.singleCorpora).toEqual([{ facts: 10000, samples: 200 }]);
     expect(fast.workloads).toEqual(['normalize', 'enqueue', 'replay', 'ingest', 'resolve']);
+    expect(fast.workerTimeoutMs).toBeGreaterThan(0);
 
     const full = resolveBenchConfig({ profileName: 'full' });
     expect(full.rounds).toBe(7);
     expect(full.normalize.sizes).toEqual([10000, 100000]);
     expect(full.enqueue.samples).toBe(1000);
-    expect(full.replay.items).toBe(10000);
+    expect(full.replay).toMatchObject({ items: 10000, settleLimit: 0 });
     expect(full.ingest.singleCorpora).toEqual([
       { facts: 10000, samples: 1000 },
       { facts: 100000, samples: 200 },
@@ -329,6 +330,22 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     });
     expect(resolve.verdict).toBe('pass');
     expect(resolve.results[0]).toMatchObject({ workloadKey: 'resolve.probe', verdict: 'not_applicable' });
+
+    // fast replay 从 10k 队列采样 200 个 settle 样本（ok + partial metadata）时仍按预算门禁
+    const replayPartial = {
+      'replay.settle.10000': {
+        status: 'ok',
+        sampleCount: 200,
+        medianP50: 5,
+        medianP95: 10,
+        medianP99: 20,
+        rssPeakDeltaBytes: 0,
+        lock: { waitMs: 0, conflicts: 0, blocked: 0 },
+      },
+    };
+    const replayGate = evaluateGate({ candidateAggregate: replayPartial, baselineAggregate: replayPartial });
+    expect(replayGate.verdict).toBe('pass');
+    expect(replayGate.results[0]).toMatchObject({ workloadKey: 'replay.settle.10000', sampleCount: 200, verdict: 'pass' });
   });
 
   it('CLI 解析严格未知参数/缺值报错', () => {

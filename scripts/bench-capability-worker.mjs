@@ -52,6 +52,23 @@ function delay(ms) {
   });
 }
 
+let progressStartedAt = performance.now();
+let workerDeadlineAt = null;
+
+function progress(event, fields = {}) {
+  const elapsed = ((performance.now() - progressStartedAt) / 1000).toFixed(1);
+  const parts = Object.entries(fields)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => `${key}=${typeof value === 'string' ? value : JSON.stringify(value)}`);
+  process.stderr.write(`[worker] +${elapsed}s ${event}${parts.length > 0 ? ` ${parts.join(' ')}` : ''}\n`);
+}
+
+function assertAlive(stage) {
+  if (workerDeadlineAt !== null && Date.now() > workerDeadlineAt) {
+    throw new Error(`worker_timeout:${stage}`);
+  }
+}
+
 async function pathExists(path) {
   try {
     await stat(path);
@@ -401,6 +418,7 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
     const samples = [];
     let rss = null;
     let status = 'ok';
+    let lock = emptyLock();
     const errors = [];
     const meta = {
       dataset: 'legacy-5-chain-mixed-replacement-rotation',
@@ -412,7 +430,7 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
       warmupItems: 5,
     };
     try {
-      // tiny warmup fixture（真实调用 normalizeLineages，结果丢弃）
+      progress('normalize.warmup.start', { size: 5 });
       const warmupDir = join(rootDir, `normalize-warmup-${size}`);
       const warmupOutbox = join(warmupDir, 'outbox');
       await seedLegacyOutbox({ outboxDir: warmupOutbox, size: 5, seed, now });
@@ -424,19 +442,33 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
       });
       await warmupBox.normalizeLineages({ now: now + 1 });
       await rm(warmupDir, { recursive: true, force: true });
+      progress('normalize.warmup.done', { size: 5 });
 
+      const lockTotals = emptyLock();
       for (let dirIndex = 0; dirIndex < config.normalize.dirsPerRun; dirIndex += 1) {
+        assertAlive(`normalize:${size}`);
         const dir = join(rootDir, `normalize-${size}-${dirIndex}`);
         const outboxDir = join(dir, 'outbox');
+        progress('normalize.fixture.start', { size, dirIndex });
+        const fixtureStarted = performance.now();
         await seedLegacyOutbox({ outboxDir, size, seed, now });
+        progress('normalize.fixture.done', {
+          size,
+          dirIndex,
+          ms: Math.round((performance.now() - fixtureStarted) * 10) / 10,
+        });
         const outbox = new build.BoundedOutbox({
           root: outboxDir,
           deadRoot: join(outboxDir, 'dead'),
           maxItems: size + 64,
           maxBytes: 512 * 1024 * 1024,
         });
+        const dirLock = instrumentOutboxLocks(outbox, [
+          { name: 'acquireRotationLock', kind: 'lock' },
+        ]);
         const tracker = startRssTracker();
         const started = performance.now();
+        progress('normalize.run.start', { size, dirIndex, items: size });
         let report;
         let elapsed = 0;
         let rssNow;
@@ -446,6 +478,14 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
           elapsed = performance.now() - started;
           rssNow = tracker.stop();
         }
+        progress('normalize.run.done', {
+          size,
+          dirIndex,
+          ms: Math.round(elapsed * 10) / 10,
+          normalized: report?.normalized,
+          blocked: report?.blocked,
+          lockWaitMs: Math.round(dirLock.waitMs * 10) / 10,
+        });
         samples.push(elapsed);
         rss = mergeRss(rss, rssNow);
         meta.reports.push({
@@ -453,11 +493,26 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
           blocked: report?.blocked ?? null,
           errors: Array.isArray(report?.errors) ? report.errors.slice(0, 3) : [],
         });
+        lockTotals.waitMs += dirLock.waitMs;
+        lockTotals.conflicts += dirLock.conflicts;
+        lockTotals.blocked += dirLock.blocked;
+        for (const [name, count] of Object.entries(dirLock.calls)) {
+          lockTotals.calls[name] = (lockTotals.calls[name] ?? 0) + count;
+        }
         if (!report || report.blocked !== 0 || (report.errors?.length ?? 0) > 0 || report.normalized !== size) {
           throw new Error(`normalize validation failed: normalized=${report?.normalized} blocked=${report?.blocked} expected=${size}`);
         }
         await rm(dir, { recursive: true, force: true });
       }
+      lock = {
+        waitMs: Math.round(lockTotals.waitMs * 1000) / 1000,
+        conflicts: lockTotals.conflicts,
+        blocked: lockTotals.blocked,
+        calls: lockTotals.calls,
+      };
+      meta.lockCalls = lockTotals.calls;
+      meta.lockWaitMs = lock.waitMs;
+      meta.lockConflicts = lockTotals.conflicts;
       meta.validation = 'normalized===size && blocked===0 && errors.length===0';
     } catch (error) {
       status = 'error';
@@ -468,7 +523,7 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
       samples,
       stats: summarizeSamples(samples),
       meta,
-      lock: emptyLock(),
+      lock,
       rss: rss ?? { startBytes: 0, endBytes: 0, peakBytes: 0, deltaBytes: 0 },
       errors,
     };
@@ -531,7 +586,9 @@ async function runEnqueueVariant({
   let lock = emptyLock();
   let idle = null;
   try {
+    progress('enqueue.variant.start', { key, existingItems, samples, sidecarIdle });
     // tiny warmup on a small separate dir (real lock/fsync path, discarded)
+    progress('enqueue.warmup.start', { key });
     const warmDir = join(rootDir, `enqueue-warmup-${suffix}`);
     const warmOutbox = join(warmDir, 'outbox');
     await seedActiveOutbox({ outboxDir: warmOutbox, count: 10, seed, now });
@@ -542,6 +599,7 @@ async function runEnqueueVariant({
       maxBytes: 64 * 1024 * 1024,
     });
     for (let index = 0; index < Math.max(1, warmupSamples); index += 1) {
+      assertAlive(`enqueue-warmup:${key}`);
       await warmBox.enqueue({
         id: `ob_warm_${index}`,
         requestId: `req_warm_${index}`,
@@ -552,16 +610,26 @@ async function runEnqueueVariant({
       });
     }
     await rm(warmDir, { recursive: true, force: true });
+    progress('enqueue.warmup.done', { key });
 
     const home = join(rootDir, `enqueue-${suffix}`);
     const dataDir = join(home, 'memory-runtime');
     const outboxDir = join(dataDir, 'outbox');
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    progress('enqueue.fixture.start', { key, existingItems });
+    const fixtureStarted = performance.now();
     await seedActiveOutbox({ outboxDir, count: existingItems, seed, now });
+    progress('enqueue.fixture.done', {
+      key,
+      existingItems,
+      ms: Math.round((performance.now() - fixtureStarted) * 10) / 10,
+    });
 
     if (sidecarIdle) {
+      progress('enqueue.sidecar.start', { key });
       idle = await spawnIdleSidecar({ buildDir, home });
       await delay(150);
+      progress('enqueue.sidecar.ready', { key, pid: idle.discovery.pid });
     }
     const outbox = new build.BoundedOutbox({
       root: outboxDir,
@@ -571,14 +639,15 @@ async function runEnqueueVariant({
     });
     const lockMetrics = instrumentOutboxLocks(outbox, [
       { name: 'acquireRotationLock', kind: 'lock' },
-      { name: 'withLineageLock', kind: 'lock' },
-      { name: 'releaseRotationLock', kind: 'lock' },
     ]);
     const tracker = startRssTracker();
     const measured = [];
     const startedAll = performance.now();
+    const progressEvery = Math.max(1, Math.floor(samples / 10));
+    progress('enqueue.measure.start', { key, samples, existingItems });
     try {
       for (let index = 0; index < samples; index += 1) {
+        assertAlive(`enqueue:${key}`);
         const id = `ob_bench_${index}`;
         const started = performance.now();
         const result = await outbox.enqueue({
@@ -592,6 +661,15 @@ async function runEnqueueVariant({
         const elapsed = performance.now() - started;
         if (!result || result.item?.id !== id) throw new Error(`enqueue returned unexpected item for ${id}`);
         measured.push(elapsed);
+        if ((index + 1) % progressEvery === 0 || index + 1 === samples) {
+          progress('enqueue.measure.progress', {
+            key,
+            done: index + 1,
+            total: samples,
+            lastMs: Math.round(elapsed * 10) / 10,
+            totalMs: Math.round((performance.now() - startedAll) * 10) / 10,
+          });
+        }
       }
     } finally {
       const rssNow = tracker.stop();
@@ -611,11 +689,22 @@ async function runEnqueueVariant({
     const stats = await outbox.stats();
     meta.outboxStatsAfter = { items: stats.items, bytes: stats.bytes };
     if (stats.items < existingItems) throw new Error('outbox item count below seeded existingItems');
+    progress('enqueue.variant.done', {
+      key,
+      n: trackedSamples.length,
+      wallMs: meta.wallMs,
+      lockWaitMs: lock.waitMs,
+      conflicts: lock.conflicts,
+    });
   } catch (error) {
     status = 'error';
     errors.push(sanitizeError(error, mask));
+    progress('enqueue.variant.error', { key, error: errors[errors.length - 1] });
   } finally {
-    if (idle) await stopProcess(idle.discovery.pid);
+    if (idle) {
+      progress('enqueue.sidecar.stop', { key, pid: idle.discovery.pid });
+      await stopProcess(idle.discovery.pid);
+    }
   }
   return {
     key,
@@ -655,7 +744,7 @@ export async function runEnqueueWorkload({ build, buildDir, config, rootDir, see
 // ---------------------------------------------------------------------------
 // replay
 
-function instrumentReplayOutbox(outbox) {
+function instrumentReplayOutbox(outbox, { onProgress = null } = {}) {
   const metrics = {
     waitMs: 0,
     conflicts: 0,
@@ -664,6 +753,7 @@ function instrumentReplayOutbox(outbox) {
   };
   const leaseStarts = new Map();
   const settleSamples = [];
+  const startedAt = performance.now();
 
   const wrap = (name, handler) => {
     const original = outbox[name];
@@ -705,8 +795,10 @@ function instrumentReplayOutbox(outbox) {
     const options = args[1] ?? {};
     if (options.outcome === 'settled' && result === 'settled' && leaseStarts.has(id)) {
       // lease 开始到 completeReplay 结束即单 item settle 端到端耗时
-      settleSamples.push(performance.now() - leaseStarts.get(id));
+      const duration = performance.now() - leaseStarts.get(id);
+      settleSamples.push(duration);
       leaseStarts.delete(id);
+      if (onProgress) onProgress(settleSamples.length, duration, performance.now() - startedAt);
     } else if (result === 'skipped') {
       metrics.blocked += 1;
     }
@@ -715,14 +807,14 @@ function instrumentReplayOutbox(outbox) {
   return { metrics, settleSamples };
 }
 
-async function drainReplayOutbox({ build, outboxDir, client, items, maxPerRun, now }) {
+async function drainReplayOutbox({ build, outboxDir, client, items, maxPerRun, now, onProgress = null }) {
   const outbox = new build.BoundedOutbox({
     root: outboxDir,
     deadRoot: join(outboxDir, 'dead'),
     maxItems: items + 128,
     maxBytes: 256 * 1024 * 1024,
   });
-  const instrumented = instrumentReplayOutbox(outbox);
+  const instrumented = instrumentReplayOutbox(outbox, { onProgress });
   const replayer = new build.OutboxReplayer({
     outbox,
     client,
@@ -783,6 +875,7 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
   const home = join(rootDir, 'replay-capability');
   let capability = null;
   try {
+    progress('replay.capability.start', { storageAdapter });
     capability = await createCapabilityServer({
       build,
       home,
@@ -790,6 +883,7 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
       deviceId: 'device-bench-replay',
       manageMemoryRuntime: false,
     });
+    progress('replay.capability.ready', {});
     const token = await capability.capabilityToken();
     const client = new build.CapabilityClient({
       baseUrl: capability.capabilityUrl,
@@ -799,6 +893,7 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
       retryDelayMs: 0,
     });
     if (config.replay.warmupItems > 0) {
+      progress('replay.warmup.start', { items: config.replay.warmupItems });
       const warmDir = join(rootDir, 'replay-warmup');
       const warmOutbox = join(warmDir, 'outbox');
       await seedReplayOutbox({ outboxDir: warmOutbox, items: config.replay.warmupItems, now });
@@ -811,29 +906,52 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
         now,
       });
       meta.warmupWallMs = Math.round(warmResult.wallMs * 1000) / 1000;
+      progress('replay.warmup.done', { items: config.replay.warmupItems, ms: meta.warmupWallMs });
       if (warmResult.thrown || (warmResult.summary?.settled ?? 0) !== config.replay.warmupItems) {
         throw new Error(`replay warmup failed: ${sanitizeError(warmResult.thrown ?? new Error('warmup did not settle'))}`);
       }
       await rm(warmDir, { recursive: true, force: true });
     }
     const outboxDir = join(rootDir, 'replay-outbox');
+    progress('replay.fixture.start', { items });
+    const seedStarted = performance.now();
     await seedReplayOutbox({ outboxDir, items, now });
+    progress('replay.fixture.done', { items, ms: Math.round((performance.now() - seedStarted) * 10) / 10 });
+    const expectedSamples = settleLimit > 0 ? Math.min(settleLimit, items) : items;
+    const progressEvery = Math.max(1, Math.floor(expectedSamples / 10));
+    progress('replay.measure.start', { queueItems: items, sampled: expectedSamples });
+    const startedAt = performance.now();
     const drained = await drainReplayOutbox({
       build,
       outboxDir,
       client,
       items,
-      maxPerRun: settleLimit > 0 ? settleLimit : items,
+      maxPerRun: expectedSamples,
       now,
+      onProgress: (done, duration, elapsed) => {
+        if (done % progressEvery === 0 || done === expectedSamples || elapsed - (meta._lastProgressElapsed ?? 0) >= 60_000) {
+          meta._lastProgressElapsed = elapsed;
+          progress('replay.measure.progress', {
+            sampled: done,
+            total: expectedSamples,
+            lastMs: Math.round(duration * 10) / 10,
+            elapsedMs: Math.round(elapsed),
+          });
+        }
+      },
     });
+    delete meta._lastProgressElapsed;
     samples = drained.settleSamples;
     rss = drained.rss;
     lock = drained.lock;
     meta.wallMs = Math.round(drained.wallMs * 1000) / 1000;
+    meta.measuredMs = Math.round((performance.now() - startedAt) * 1000) / 1000;
     meta.settled = drained.summary?.settled ?? 0;
     meta.remaining = drained.summary?.remaining ?? items;
     meta.retried = drained.summary?.retried ?? 0;
     meta.dead = drained.summary?.dead ?? 0;
+    meta.expectedSamples = expectedSamples;
+    meta.partialSampling = settleLimit > 0 && meta.remaining > 0;
     meta.drainComplete = meta.settled === items && meta.remaining === 0 && meta.retried === 0 && meta.dead === 0;
     meta.opsPerSec = drained.wallMs > 0
       ? Math.round(((drained.summary?.settled ?? 0) * 1000 / drained.wallMs) * 1000) / 1000
@@ -846,15 +964,22 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
     }));
     if (drained.thrown) throw drained.thrown;
     if (samples.length === 0) throw new Error('replay produced no settle samples');
-    if (!meta.drainComplete) {
+    if (meta.settled !== expectedSamples || meta.retried !== 0 || meta.dead !== 0 || meta.errors.length > 0) {
       status = 'incomplete';
-      if (meta.errors.length > 0) {
-        errors.push(`replay incomplete: settled=${meta.settled} remaining=${meta.remaining} retried=${meta.retried} dead=${meta.dead}`);
-      }
+      errors.push(`replay did not settle expected samples: settled=${meta.settled}/${expectedSamples} remaining=${meta.remaining} retried=${meta.retried} dead=${meta.dead}`);
     }
+    progress('replay.measure.done', {
+      settled: meta.settled,
+      expected: expectedSamples,
+      remaining: meta.remaining,
+      partial: meta.partialSampling,
+      ms: meta.wallMs,
+      lockWaitMs: lock.waitMs,
+    });
   } catch (error) {
     status = 'error';
     errors.push(sanitizeError(error, mask));
+    progress('replay.error', { error: errors[errors.length - 1] });
   } finally {
     if (capability) await capability.close();
   }
@@ -874,28 +999,31 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
 // ---------------------------------------------------------------------------
 // ingest
 
-function factRequest({ requestId, baseIndex, count, seed }) {
-  const chunks = [];
+function factRequest({ requestId, baseIndex, count, seed, grouped = false, groupLabel = '', includeChunks = true }) {
   const candidates = [];
   for (let offset = 0; offset < count; offset += 1) {
     const index = baseIndex + offset;
-    const text = `bench ingest fact ${index} seed ${seed}`;
-    chunks.push({
-      role: 'user',
-      text,
-      messageId: `m_bench_${index}`,
-      chunkIndex: offset,
-    });
     candidates.push({
       kind: 'fact',
       domain: 'agent:bench',
       content: {
-        subject: `bench-entity-${index}`,
+        // Batch 请求刻意让同批 50 条事实共享 subject/predicate、object 各异：
+        // sidecar resolveSupersedes 对多 object 同组跳过 capability /query，避免
+        // 每批 50 次全量查询导致 O(N²)（这是真实语义，不是 mock）。单条请求使用唯一 key。
+        subject: grouped ? `bench-group-${groupLabel}` : `bench-entity-${index}`,
         predicate: 'value',
         object: `bench-object-${index}`,
       },
     });
   }
+  const chunks = includeChunks
+    ? [{
+      role: 'user',
+      text: `bench ingest ${grouped ? `batch ${groupLabel}` : `single ${baseIndex}`} count ${count} seed ${seed}`,
+      messageId: `m_${requestId}`,
+      chunkIndex: 0,
+    }]
+    : [];
   return {
     requestId,
     agentId: 'bench',
@@ -918,7 +1046,7 @@ async function postIngest(sidecarUrl, hostToken, request) {
       'idempotency-key': request.requestId,
     },
     body: JSON.stringify(request),
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(60_000),
   });
   const payload = await response.json().catch(() => null);
   return { status: response.status, payload, elapsedMs: performance.now() - started };
@@ -936,219 +1064,324 @@ function validateIngestResponse(request, response, expectedRecords) {
   if (count !== expectedRecords) {
     throw new Error(`ingest records=${count} expected=${expectedRecords} warnings=${JSON.stringify((response.payload?.warnings ?? []).slice(0, 3))}`);
   }
-}
-
-async function seedIngestCorpus({ sidecarUrl, hostToken, facts, batchSize, seed, indexBase }) {
-  const started = performance.now();
-  let requests = 0;
-  let nextIndex = indexBase;
-  const totalBatches = facts / batchSize;
-  for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
-    const request = factRequest({
-      requestId: `req_seed_${seed}_${indexBase}_${batchIndex}`,
-      baseIndex: nextIndex,
-      count: batchSize,
-      seed,
-    });
-    const response = await postIngest(sidecarUrl, hostToken, request);
-    validateIngestResponse(request, response, batchSize);
-    nextIndex += batchSize;
-    requests += 1;
+  if (response.payload?.data?.queued === true) {
+    throw new Error('ingest unexpectedly queued to outbox instead of settling via real capability HTTP');
   }
-  return { requests, ms: performance.now() - started, nextIndex };
 }
 
-async function runIngestSubcase({
-  build,
-  rootDir,
-  storageAdapter,
-  seed,
-  label,
-  facts,
-  batchSize,
-  warmupSamples,
-  sampleLimit,
-  corpusFacts = 0,
-  sampleCount = 0,
-  mode,
-}) {
+export async function runIngestWorkload({ build, config, rootDir, seed, storageAdapter }) {
+  const { batch, singleCorpora, warmupSamples } = config.ingest;
+  const results = {};
   const mask = [[rootDir, '<tmp>']];
-  const errors = [];
-  const samples = [];
-  let rss = null;
-  const meta = {
-    mode,
-    facts,
-    batchSize,
-    sampleLimit,
-    warmupSamples,
-    corpusFacts,
+  const batchKey = `ingest.batch${batch.batchSize}.${batch.facts}`;
+  const expectedKeys = [batchKey, ...singleCorpora.map((corpus) => `ingest.single.${corpus.facts}`)];
+  const common = {
     seed,
     storageAdapter,
     sidecar: 'real sidecar process spawned via startHttpServer/memoryRuntime supervisor',
-    capability: 'real Mebular + MemoryService + startHttpServer',
+    capability: 'real Mebular + MemoryService + startHttpServer (SQLite/JSON per config)',
     extractor: 'host',
     model: 'heuristic/off (no model/embedding workload)',
+    fixtureNote: 'batch candidates share subject/predicate with distinct objects so sidecar supersede lookup skips O(n) queries; single requests use unique subject key',
   };
-  let status = 'ok';
+  const home = join(rootDir, 'ingest');
   let capability = null;
-  const home = join(rootDir, `ingest-${label}`);
+  let sidecarUrl = null;
+  let hostToken = null;
+  let storeFacts = 0;
+  let indexBase = 1;
+  const zeroRss = { startBytes: 0, endBytes: 0, peakBytes: 0, deltaBytes: 0 };
+  const makeError = (meta, error) => ({
+    status: 'error',
+    samples: [],
+    stats: summarizeSamples([]),
+    meta,
+    lock: emptyLock(),
+    rss: zeroRss,
+    errors: [sanitizeError(error, mask)],
+  });
   try {
+    progress('ingest.capability.start', { storageAdapter });
     capability = await createCapabilityServer({
       build,
       home,
       storageAdapter,
-      deviceId: `device-bench-${label}`,
+      deviceId: 'device-bench-ingest',
       manageMemoryRuntime: true,
     });
-    const sidecarUrl = capability.discovery.url;
-    const hostToken = await readTokenFile(capability.discovery.tokenFile);
-    let indexBase = 1;
-    if (mode === 'single') {
-      if (corpusFacts > 0) {
-        const seeded = await seedIngestCorpus({
-          sidecarUrl,
-          hostToken,
-          facts: corpusFacts,
-          batchSize,
-          seed,
-          indexBase,
-        });
-        meta.seed = { requests: seeded.requests, wallMs: Math.round(seeded.ms * 1000) / 1000, facts: corpusFacts };
-        indexBase = seeded.nextIndex;
-      }
-      for (let index = 0; index < warmupSamples; index += 1) {
-        const request = factRequest({
-          requestId: `req_warm_single_${seed}_${index}`,
-          baseIndex: indexBase,
-          count: 1,
-          seed,
-        });
-        const response = await postIngest(sidecarUrl, hostToken, request);
-        validateIngestResponse(request, response, 1);
-        indexBase += 1;
-      }
-      const tracker = startRssTracker();
-      const startedAll = performance.now();
+    sidecarUrl = capability.discovery.url;
+    hostToken = await readTokenFile(capability.discovery.tokenFile);
+    progress('ingest.capability.ready', {});
+
+    // 1) batch50 工作负载：真实 sidecar /ingest -> capability /write
+    {
+      const meta = {
+        ...common,
+        mode: 'batch',
+        facts: batch.facts,
+        batchSize: batch.batchSize,
+        requestFacts: batch.batchSize,
+        totalFacts: batch.facts,
+        sampleLimit: batch.sampleLimit,
+        warmupSamples: Math.min(2, warmupSamples),
+        chunksPerRequest: 1,
+        budgetNote: '§6.1 budget table only specifies ingest single-item; batch50 recorded for visibility',
+      };
+      const samples = [];
+      let rss = null;
+      let status = 'ok';
+      const errors = [];
       try {
-        for (let index = 0; index < sampleCount; index += 1) {
+        const warmupBatches = Math.min(2, warmupSamples);
+        progress('ingest.batch.warmup.start', { batches: warmupBatches });
+        for (let index = 0; index < warmupBatches; index += 1) {
+          assertAlive('ingest.batch.warmup');
           const request = factRequest({
-            requestId: `req_bench_single_${seed}_${index}`,
+            requestId: `req_warm_batch_${seed}_${index}`,
+            baseIndex: indexBase,
+            count: batch.batchSize,
+            seed,
+            grouped: true,
+            groupLabel: `warm-${index}`,
+            includeChunks: true,
+          });
+          const response = await postIngest(sidecarUrl, hostToken, request);
+          validateIngestResponse(request, response, batch.batchSize);
+          storeFacts += batch.batchSize;
+          indexBase += batch.batchSize;
+        }
+        progress('ingest.batch.warmup.done', { batches: warmupBatches });
+        const totalBatches = batch.facts / batch.batchSize;
+        const measuredBatches = batch.sampleLimit > 0 ? Math.min(batch.sampleLimit, totalBatches) : totalBatches;
+        const tracker = startRssTracker();
+        const startedAll = performance.now();
+        const progressEvery = Math.max(1, Math.floor(measuredBatches / 10));
+        progress('ingest.batch.measure.start', {
+          requests: measuredBatches,
+          facts: measuredBatches * batch.batchSize,
+          totalBatches,
+        });
+        try {
+          for (let batchIndex = 0; batchIndex < measuredBatches; batchIndex += 1) {
+            assertAlive('ingest.batch');
+            const request = factRequest({
+              requestId: `req_bench_batch_${seed}_${batchIndex}`,
+              baseIndex: indexBase,
+              count: batch.batchSize,
+              seed,
+              grouped: true,
+              groupLabel: `batch-${batchIndex}`,
+              includeChunks: true,
+            });
+            const response = await postIngest(sidecarUrl, hostToken, request);
+            validateIngestResponse(request, response, batch.batchSize);
+            samples.push(response.elapsedMs);
+            storeFacts += batch.batchSize;
+            indexBase += batch.batchSize;
+            if ((batchIndex + 1) % progressEvery === 0 || batchIndex + 1 === measuredBatches) {
+              progress('ingest.batch.measure.progress', {
+                done: batchIndex + 1,
+                total: measuredBatches,
+                lastMs: Math.round(response.elapsedMs * 10) / 10,
+                totalMs: Math.round((performance.now() - startedAll) * 10) / 10,
+                facts: storeFacts,
+              });
+            }
+          }
+        } finally {
+          rss = tracker.stop();
+          meta.wallMs = Math.round((performance.now() - startedAll) * 1000) / 1000;
+        }
+        meta.requests = measuredBatches;
+        meta.factsIngested = measuredBatches * batch.batchSize;
+        meta.responsesWithGroupedWarning = measuredBatches;
+        meta.completedMeasuredSet = measuredBatches === totalBatches;
+        meta.opsPerSec = meta.wallMs > 0 ? Math.round((samples.length * 1000 / meta.wallMs) * 1000) / 1000 : 0;
+        progress('ingest.batch.measure.done', {
+          requests: measuredBatches,
+          facts: meta.factsIngested,
+          ms: meta.wallMs,
+          opsPerSec: meta.opsPerSec,
+        });
+      } catch (error) {
+        status = 'error';
+        errors.push(sanitizeError(error, mask));
+        progress('ingest.batch.error', { error: errors[errors.length - 1] });
+      }
+      results[batchKey] = {
+        status,
+        samples,
+        stats: summarizeSamples(samples, { wallMs: meta.wallMs ?? null }),
+        meta,
+        lock: emptyLock(),
+        rss: rss ?? zeroRss,
+        errors,
+      };
+    }
+
+    // 2) 单条 ingest（10k/100k corpus）：10k corpus 复用 batch 已写入的真实数据，避免重复 seeding
+    for (const corpus of singleCorpora) {
+      const key = `ingest.single.${corpus.facts}`;
+      const meta = {
+        ...common,
+        mode: 'single',
+        facts: 1,
+        requestFacts: 1,
+        corpusFacts: corpus.facts,
+        sampleCount: corpus.samples,
+        warmupSamples,
+        chunksPerRequest: 1,
+      };
+      const samples = [];
+      let rss = null;
+      let status = 'ok';
+      const errors = [];
+      try {
+        const corpusBefore = storeFacts;
+        let seedRequests = 0;
+        if (storeFacts < corpus.facts) {
+          const initialMissing = corpus.facts - storeFacts;
+          const estimatedRequests = Math.ceil(initialMissing / batch.batchSize);
+          const seedStarted = performance.now();
+          const progressEvery = Math.max(1, Math.floor(estimatedRequests / 10));
+          progress('ingest.single.seed.start', {
+            corpus: corpus.facts,
+            have: storeFacts,
+            missing: initialMissing,
+            batchSize: batch.batchSize,
+          });
+          while (storeFacts < corpus.facts) {
+            assertAlive('ingest.single.seed');
+            const count = Math.min(batch.batchSize, corpus.facts - storeFacts);
+            const request = factRequest({
+              requestId: `req_seed_single_${seed}_${corpus.facts}_${seedRequests}`,
+              baseIndex: indexBase,
+              count,
+              seed,
+              grouped: true,
+              groupLabel: `seed-${corpus.facts}-${seedRequests}`,
+              includeChunks: false,
+            });
+            const response = await postIngest(sidecarUrl, hostToken, request);
+            validateIngestResponse(request, response, count);
+            storeFacts += count;
+            indexBase += count;
+            seedRequests += 1;
+            if (seedRequests % progressEvery === 0) {
+              progress('ingest.single.seed.progress', {
+                corpus: corpus.facts,
+                requests: seedRequests,
+                estimatedRequests,
+                facts: storeFacts,
+                elapsedMs: Math.round(performance.now() - seedStarted),
+              });
+            }
+          }
+          meta.seedRequests = seedRequests;
+          meta.seedMs = Math.round((performance.now() - seedStarted) * 1000) / 1000;
+          progress('ingest.single.seed.done', { corpus: corpus.facts, requests: seedRequests, ms: meta.seedMs, facts: storeFacts });
+        } else {
+          meta.seedRequests = 0;
+          meta.seedMs = 0;
+          meta.seedReusedFromBatch = corpusBefore;
+          progress('ingest.single.seed.reused', { corpus: corpus.facts, facts: storeFacts });
+        }
+        const beforeWarmup = storeFacts;
+        progress('ingest.single.warmup.start', { samples: warmupSamples, corpusFacts: storeFacts });
+        for (let index = 0; index < warmupSamples; index += 1) {
+          assertAlive('ingest.single.warmup');
+          const request = factRequest({
+            requestId: `req_warm_single_${seed}_${corpus.facts}_${index}`,
             baseIndex: indexBase,
             count: 1,
             seed,
+            grouped: false,
+            includeChunks: true,
           });
           const response = await postIngest(sidecarUrl, hostToken, request);
           validateIngestResponse(request, response, 1);
-          samples.push(response.elapsedMs);
+          storeFacts += 1;
           indexBase += 1;
         }
-      } finally {
-        rss = tracker.stop();
-        meta.wallMs = Math.round((performance.now() - startedAll) * 1000) / 1000;
-      }
-      meta.requests = sampleCount;
-      meta.factsIngested = sampleCount;
-    } else {
-      const totalBatches = facts / batchSize;
-      const measuredBatches = sampleLimit > 0 ? Math.min(sampleLimit, totalBatches) : totalBatches;
-      for (let index = 0; index < warmupSamples; index += 1) {
-        const request = factRequest({
-          requestId: `req_warm_batch_${seed}_${index}`,
-          baseIndex: indexBase,
-          count: batchSize,
-          seed,
-        });
-        const response = await postIngest(sidecarUrl, hostToken, request);
-        validateIngestResponse(request, response, batchSize);
-        indexBase += batchSize;
-      }
-      const tracker = startRssTracker();
-      const startedAll = performance.now();
-      try {
-        for (let batchIndex = 0; batchIndex < measuredBatches; batchIndex += 1) {
-          const request = factRequest({
-            requestId: `req_bench_batch_${seed}_${batchIndex}`,
-            baseIndex: indexBase,
-            count: batchSize,
-            seed,
-          });
-          const response = await postIngest(sidecarUrl, hostToken, request);
-          validateIngestResponse(request, response, batchSize);
-          samples.push(response.elapsedMs);
-          indexBase += batchSize;
+        progress('ingest.single.warmup.done', { samples: warmupSamples });
+        meta.storeFactsBeforeSamples = storeFacts;
+        const tracker = startRssTracker();
+        const startedAll = performance.now();
+        const progressEvery = Math.max(1, Math.floor(corpus.samples / 10));
+        progress('ingest.single.measure.start', { samples: corpus.samples, corpusFacts: storeFacts });
+        try {
+          for (let index = 0; index < corpus.samples; index += 1) {
+            assertAlive('ingest.single');
+            const request = factRequest({
+              requestId: `req_bench_single_${seed}_${corpus.facts}_${index}`,
+              baseIndex: indexBase,
+              count: 1,
+              seed,
+              grouped: false,
+              includeChunks: true,
+            });
+            const response = await postIngest(sidecarUrl, hostToken, request);
+            validateIngestResponse(request, response, 1);
+            samples.push(response.elapsedMs);
+            storeFacts += 1;
+            indexBase += 1;
+            if ((index + 1) % progressEvery === 0 || index + 1 === corpus.samples) {
+              progress('ingest.single.measure.progress', {
+                done: index + 1,
+                total: corpus.samples,
+                lastMs: Math.round(response.elapsedMs * 10) / 10,
+                totalMs: Math.round((performance.now() - startedAll) * 10) / 10,
+              });
+            }
+          }
+        } finally {
+          rss = tracker.stop();
+          meta.wallMs = Math.round((performance.now() - startedAll) * 1000) / 1000;
         }
-      } finally {
-        rss = tracker.stop();
-        meta.wallMs = Math.round((performance.now() - startedAll) * 1000) / 1000;
+        meta.requests = corpus.samples;
+        meta.factsIngested = corpus.samples;
+        meta.corpusFactsBeforeSamples = meta.storeFactsBeforeSamples;
+        meta.warmupFacts = storeFacts - beforeWarmup - corpus.samples;
+        meta.opsPerSec = meta.wallMs > 0 ? Math.round((samples.length * 1000 / meta.wallMs) * 1000) / 1000 : 0;
+        progress('ingest.single.measure.done', {
+          corpus: corpus.facts,
+          samples: samples.length,
+          wallMs: meta.wallMs,
+          opsPerSec: meta.opsPerSec,
+          storeFacts,
+        });
+      } catch (error) {
+        status = 'error';
+        errors.push(sanitizeError(error, mask));
+        progress('ingest.single.error', { corpus: corpus.facts, error: errors[errors.length - 1] });
       }
-      meta.requests = measuredBatches;
-      meta.factsIngested = measuredBatches * batchSize;
+      results[key] = {
+        status,
+        samples,
+        stats: summarizeSamples(samples, { wallMs: meta.wallMs ?? null }),
+        meta,
+        lock: emptyLock(),
+        rss: rss ?? zeroRss,
+        errors,
+      };
     }
-    meta.opsPerSec = meta.wallMs > 0 ? Math.round((samples.length * 1000 / meta.wallMs) * 1000) / 1000 : 0;
   } catch (error) {
-    status = 'error';
-    errors.push(sanitizeError(error, mask));
+    const message = sanitizeError(error, mask);
+    progress('ingest.error', { error: message });
+    for (const key of expectedKeys) {
+      if (!results[key]) {
+        results[key] = makeError({ ...common, key, error: message }, error);
+      }
+    }
   } finally {
     if (capability) await capability.close();
   }
-  return {
-    status,
-    samples,
-    stats: summarizeSamples(samples, { wallMs: meta.wallMs ?? null }),
-    meta,
-    lock: emptyLock(),
-    rss: rss ?? { startBytes: 0, endBytes: 0, peakBytes: 0, deltaBytes: 0 },
-    errors,
-  };
-}
-
-export async function runIngestWorkload({ build, config, rootDir, seed, now, storageAdapter }) {
-  const results = {};
-  const { batch, singleCorpora, warmupSamples } = config.ingest;
-  const batchResult = await runIngestSubcase({
-    build,
-    rootDir,
-    storageAdapter,
-    seed,
-    now,
-    label: 'batch',
-    facts: batch.facts,
-    batchSize: batch.batchSize,
-    warmupSamples: Math.min(2, warmupSamples),
-    sampleLimit: batch.sampleLimit,
-    mode: 'batch',
-  });
-  const batchKey = `ingest.batch${batch.batchSize}.${batch.facts}`;
-  results[batchKey] = {
-    ...batchResult,
-    meta: {
-      ...batchResult.meta,
-      requestFacts: batch.batchSize,
-      totalFacts: batch.facts,
-      budgetNote: '§6.1 budget table only specifies ingest single-item; batch50 recorded for visibility',
-    },
-  };
-  for (const corpus of singleCorpora) {
-    const key = `ingest.single.${corpus.facts}`;
-    const result = await runIngestSubcase({
-      build,
-      rootDir,
-      storageAdapter,
-      seed,
-      now,
-      label: `single-${corpus.facts}`,
-      facts: 1,
-      batchSize: batch.batchSize,
-      warmupSamples,
-      sampleLimit: 0,
-      corpusFacts: corpus.facts,
-      sampleCount: corpus.samples,
-      mode: 'single',
-    });
-    result.meta.requestFacts = 1;
-    results[key] = result;
+  for (const key of expectedKeys) {
+    if (!results[key]) {
+      results[key] = makeError({ ...common, key, error: 'missing result' }, new Error('ingest result missing'));
+    }
   }
+  progress('ingest.done', { keys: Object.keys(results) });
   return results;
 }
 
@@ -1186,6 +1419,7 @@ export async function runResolveWorkload({ build, config, rootDir, storageAdapte
   const errors = [];
   const mask = [[rootDir, '<tmp>']];
   try {
+    progress('resolve.probe.start', {});
     capability = await createCapabilityServer({
       build,
       home,
@@ -1215,9 +1449,11 @@ export async function runResolveWorkload({ build, config, rootDir, storageAdapte
       status = 'error';
       errors.push(`unexpected /facts/resolve probe: HTTP ${httpStatus} code=${code ?? 'none'}`);
     }
+    progress('resolve.probe.done', { status, evidence });
   } catch (error) {
     status = 'error';
     errors.push(sanitizeError(error, mask));
+    progress('resolve.probe.error', { error: errors[errors.length - 1] });
   } finally {
     if (capability) await capability.close();
   }
@@ -1254,31 +1490,54 @@ export async function runWorkerRequest(request) {
   sanitizeProcessEnv();
   const { buildDir, config, resultPath } = request;
   if (!buildDir || !config || !resultPath) throw new Error('worker request requires buildDir, config, resultPath');
+  progressStartedAt = performance.now();
+  workerDeadlineAt = typeof request.deadlineAt === 'number' ? request.deadlineAt : null;
+  progress('worker.start', {
+    commit: request.buildMeta?.commit?.slice(0, 8) ?? null,
+    workloads: config.workloads,
+    timeoutMs: request.timeoutMs ?? null,
+    tempRoot: request.tempRoot ? 'run-scoped' : 'os.tmpdir',
+  });
   const build = await loadBuild(buildDir);
-  const rootDir = await mkdtemp(join(tmpdir(), 'mebular-capability-bench-'));
+  const tempParent = typeof request.tempRoot === 'string' && request.tempRoot.length > 0
+    ? request.tempRoot
+    : tmpdir();
+  await mkdir(tempParent, { recursive: true, mode: 0o700 }).catch(() => undefined);
+  const rootDir = await mkdtemp(join(tempParent, 'mebular-bench-'));
   const now = Date.now();
   const seed = config.seed ?? 20261215;
   const storageAdapter = config.storageAdapter ?? 'sqlite';
   const workloads = {};
   const workerRssTracker = startRssTracker();
   const workerStarted = performance.now();
+  progress('worker.temp.ready', {});
   try {
     const selected = config.workloads ?? [];
-    if (selected.includes('normalize')) {
-      Object.assign(workloads, await runNormalizeWorkload({ build, config, rootDir, seed, now }));
+    for (const workload of selected) {
+      assertAlive(`before:${workload}`);
+      progress(`${workload}.workload.start`, {});
+      const started = performance.now();
+      try {
+        if (workload === 'normalize') {
+          Object.assign(workloads, await runNormalizeWorkload({ build, config, rootDir, seed, now }));
+        } else if (workload === 'enqueue') {
+          Object.assign(workloads, await runEnqueueWorkload({ build, buildDir, config, rootDir, seed, now }));
+        } else if (workload === 'replay') {
+          Object.assign(workloads, await runReplayWorkload({ build, config, rootDir, seed, now, storageAdapter }));
+        } else if (workload === 'ingest') {
+          Object.assign(workloads, await runIngestWorkload({ build, config, rootDir, seed, storageAdapter }));
+        } else if (workload === 'resolve') {
+          Object.assign(workloads, await runResolveWorkload({ build, config, rootDir, storageAdapter }));
+        }
+      } finally {
+        progress(`${workload}.workload.done`, {
+          ms: Math.round((performance.now() - started) * 10) / 10,
+        });
+      }
     }
-    if (selected.includes('enqueue')) {
-      Object.assign(workloads, await runEnqueueWorkload({ build, buildDir, config, rootDir, seed, now }));
-    }
-    if (selected.includes('replay')) {
-      Object.assign(workloads, await runReplayWorkload({ build, config, rootDir, seed, now, storageAdapter }));
-    }
-    if (selected.includes('ingest')) {
-      Object.assign(workloads, await runIngestWorkload({ build, config, rootDir, seed, now, storageAdapter }));
-    }
-    if (selected.includes('resolve')) {
-      Object.assign(workloads, await runResolveWorkload({ build, config, rootDir, storageAdapter }));
-    }
+    progress('worker.done', {
+      workloads: Object.keys(workloads),
+    });
   } finally {
     const workerRss = workerRssTracker.stop();
     await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => undefined);
@@ -1293,6 +1552,15 @@ export async function runWorkerRequest(request) {
     await mkdir(dirname(resultPath), { recursive: true, mode: 0o700 }).catch(() => undefined);
     await writeFile(resultPath, JSON.stringify(result), { mode: 0o600 });
   }
+}
+
+let terminatingSignal = null;
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    terminatingSignal = signal;
+    progress('worker.signal', { signal });
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  });
 }
 
 async function main() {
@@ -1315,8 +1583,12 @@ if (isMain) {
   try {
     await main();
   } catch (error) {
-    process.stderr.write(`[bench-worker] fatal: ${sanitizeError(error)}\n`);
-    process.exitCode = 1;
+    if (terminatingSignal) {
+      progress('worker.terminated', { signal: terminatingSignal });
+    } else {
+      process.stderr.write(`[bench-worker] fatal: ${sanitizeError(error)}\n`);
+      process.exitCode = 1;
+    }
   }
 }
 

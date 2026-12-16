@@ -33,6 +33,7 @@ export const BENCH_PROFILES = Object.freeze({
   smoke: Object.freeze({
     rounds: 1,
     pauseMs: 0,
+    workerTimeoutMs: 180_000,
     storageAdapter: 'sqlite',
     normalize: Object.freeze({ sizes: Object.freeze([50]), dirsPerRun: 1 }),
     enqueue: Object.freeze({ existingItems: 50, samples: 10, warmupSamples: 3, includeSidecarIdle: true }),
@@ -46,12 +47,15 @@ export const BENCH_PROFILES = Object.freeze({
     orchestratorWarmup: false,
   }),
   fast: Object.freeze({
-    rounds: 3,
-    pauseMs: 500,
+    // PR 10k 小档：2 轮（A/B、B/A 各一轮）满足交替要求；replay 从真实 10k 队列采样
+    // 200 个 settle 样本（≥200 样本下限）以限制 PR 时长；nightly/full 才 drain 全 10k。
+    rounds: 2,
+    pauseMs: 250,
+    workerTimeoutMs: 1_200_000,
     storageAdapter: 'sqlite',
     normalize: Object.freeze({ sizes: Object.freeze([10000]), dirsPerRun: 1 }),
     enqueue: Object.freeze({ existingItems: 10000, samples: 200, warmupSamples: 20, includeSidecarIdle: true }),
-    replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 0, warmupItems: 5 }),
+    replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 200, warmupItems: 5 }),
     ingest: Object.freeze({
       batch: Object.freeze({ facts: 10000, batchSize: 50, sampleLimit: 0 }),
       singleCorpora: Object.freeze([Object.freeze({ facts: 10000, samples: 200 })]),
@@ -63,6 +67,7 @@ export const BENCH_PROFILES = Object.freeze({
   full: Object.freeze({
     rounds: 7,
     pauseMs: 1000,
+    workerTimeoutMs: 14_400_000,
     storageAdapter: 'sqlite',
     normalize: Object.freeze({ sizes: Object.freeze([10000, 100000]), dirsPerRun: 1 }),
     enqueue: Object.freeze({ existingItems: 10000, samples: 1000, warmupSamples: 20, includeSidecarIdle: true }),

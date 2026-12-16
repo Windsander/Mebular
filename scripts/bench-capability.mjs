@@ -57,6 +57,8 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
 const WORKER_SCRIPT = join(HERE, 'bench-capability-worker.mjs');
+const activeChildren = new Set();
+let cancelledSignal = null;
 const REQUIRED_BUILD_FILES = [
   'dist/index.js',
   'packages/mcp/src/serve.mjs',
@@ -237,13 +239,19 @@ async function runBuild(worktreeDir, timeoutMs) {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env },
     });
+    activeChildren.add(child);
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let escalation = null;
     const timer = timeoutMs > 0
       ? setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        child.kill('SIGTERM');
+        escalation = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        }, 3000);
+        escalation.unref?.();
       }, timeoutMs)
       : null;
     timer?.unref?.();
@@ -254,13 +262,21 @@ async function runBuild(worktreeDir, timeoutMs) {
       stderr = `${stderr}${String(chunk)}`.slice(-20_000);
     });
     child.once('error', (error) => {
+      activeChildren.delete(child);
       if (timer) clearTimeout(timer);
+      if (escalation) clearTimeout(escalation);
       reject(error);
     });
-    child.once('close', (code) => {
+    child.once('close', (code, signal) => {
+      activeChildren.delete(child);
       if (timer) clearTimeout(timer);
+      if (escalation) clearTimeout(escalation);
+      if (cancelledSignal) {
+        reject(new Error(`build cancelled by ${cancelledSignal}`));
+        return;
+      }
       if (timedOut) {
-        reject(new Error(`build timed out after ${timeoutMs}ms: ${stderr.slice(-1000)}`));
+        reject(new Error(`build timed out after ${timeoutMs}ms (signal ${signal ?? 'none'}): ${stderr.slice(-1000)}`));
         return;
       }
       if (code !== 0) {
@@ -363,8 +379,12 @@ async function runWorker({
   label,
   timeoutMs = 0,
 }) {
+  if (cancelledSignal) throw new Error(`bench cancelled by ${cancelledSignal} before worker ${label}`);
   const resultPath = join(runDir, `worker-${label}-${randomUUID().slice(0, 8)}.json`);
   const requestPath = join(runDir, `request-${label}-${randomUUID().slice(0, 8)}.json`);
+  const workerTempRoot = join(runDir, `tmp-${label}-${randomUUID().slice(0, 6)}`);
+  await mkdir(workerTempRoot, { recursive: true, mode: 0o700 });
+  const startedAtMs = Date.now();
   const request = {
     buildDir: buildTarget.buildDir,
     buildMeta: {
@@ -382,6 +402,9 @@ async function runWorker({
       ingest: config.ingest,
       resolve: config.resolve,
     },
+    tempRoot: workerTempRoot,
+    timeoutMs,
+    deadlineAt: timeoutMs > 0 ? startedAtMs + timeoutMs : null,
     resultPath,
   };
   await writeFile(requestPath, JSON.stringify(request), { mode: 0o600 });
@@ -392,13 +415,21 @@ async function runWorker({
       env: cleanWorkerEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    activeChildren.add(child);
     let stdout = '';
     let stderr = '';
+    let stderrLineBuffer = '';
     let timedOut = false;
+    let escalation = null;
     const timer = timeoutMs > 0
       ? setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        process.stderr.write(`[bench:${label}] worker timeout ${timeoutMs}ms reached; sending SIGTERM\n`);
+        child.kill('SIGTERM');
+        escalation = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        }, 5000);
+        escalation.unref?.();
       }, timeoutMs)
       : null;
     timer?.unref?.();
@@ -406,20 +437,39 @@ async function runWorker({
       stdout = `${stdout}${String(chunk)}`.slice(-20_000);
     });
     child.stderr.on('data', (chunk) => {
-      stderr = `${stderr}${String(chunk)}`.slice(-20_000);
+      const text = String(chunk);
+      stderr = `${stderr}${text}`.slice(-30_000);
+      stderrLineBuffer += text;
+      let newline = stderrLineBuffer.indexOf('\n');
+      while (newline >= 0) {
+        const line = stderrLineBuffer.slice(0, newline);
+        stderrLineBuffer = stderrLineBuffer.slice(newline + 1);
+        if (line.startsWith('[worker]')) process.stderr.write(`[bench:${label}] ${line}\n`);
+        newline = stderrLineBuffer.indexOf('\n');
+      }
     });
     child.once('error', (error) => {
+      activeChildren.delete(child);
       if (timer) clearTimeout(timer);
+      if (escalation) clearTimeout(escalation);
       reject(error);
     });
     child.once('close', (code, signal) => {
+      activeChildren.delete(child);
       if (timer) clearTimeout(timer);
+      if (escalation) clearTimeout(escalation);
+      if (stderrLineBuffer.startsWith('[worker]')) {
+        process.stderr.write(`[bench:${label}] ${stderrLineBuffer}\n`);
+      }
       resolvePromise({ code, signal, stdout, stderr, timedOut });
     });
   });
   const elapsedWallMs = Math.round((performance.now() - started) * 1000) / 1000;
+  if (cancelledSignal) {
+    throw new Error(`bench cancelled by ${cancelledSignal} during worker ${label}`);
+  }
   if (outcome.timedOut) {
-    throw new Error(`worker ${label} timed out after ${timeoutMs}ms`);
+    throw new Error(`worker ${label} timed out after ${timeoutMs}ms: ${sanitizeText(outcome.stderr).slice(-1200)}`);
   }
   if (outcome.code !== 0) {
     throw new Error(`worker ${label} failed (exit ${outcome.code ?? 'null'} signal ${outcome.signal ?? 'none'}): ${sanitizeText(outcome.stderr).slice(-2000)}`);
@@ -598,8 +648,10 @@ async function selfTest() {
 
     check('profiles and budgets', () => {
       const fast = resolveBenchConfig({ profileName: 'fast' });
-      assert.equal(fast.rounds, 3);
+      assert.equal(fast.rounds, 2);
       assert.deepEqual(fast.normalize.sizes, [10000]);
+      assert.equal(fast.replay.settleLimit, 200);
+      assert.ok(fast.workerTimeoutMs > 0);
       assert.deepEqual(fast.ingest.singleCorpora, [{ facts: 10000, samples: 200 }]);
       const full = resolveBenchConfig({ profileName: 'full' });
       assert.equal(full.rounds, 7);
@@ -777,7 +829,8 @@ async function main() {
   const gateRequested = opts.gate === true;
   const gateMode = opts['gate-mode'] ?? (profileName === 'fast' ? 'fast' : 'strict');
   if (!['fast', 'strict'].includes(gateMode)) throw new Error('--gate-mode must be fast or strict');
-  const workerTimeoutMs = parseNonNegativeInt('worker-timeout-ms', opts['worker-timeout-ms'], 0);
+  const workerTimeoutMs = parseNonNegativeInt('worker-timeout-ms', opts['worker-timeout-ms'], config.workerTimeoutMs ?? 0);
+  config.workerTimeoutMs = workerTimeoutMs;
   const buildTimeoutMs = parsePositiveInt('build-timeout-ms', opts['build-timeout-ms'], 600_000);
   const keepWorktrees = opts['keep-worktrees'] === true;
   const sourceNodeModules = resolve(opts['node-modules'] ?? join(REPO_ROOT, 'node_modules'));
@@ -790,12 +843,28 @@ async function main() {
   const startedAt = new Date().toISOString();
   const envInfo = await collectEnvironmentInfo();
   const cleanupTargets = [];
+  const onSignal = (signal) => {
+    if (cancelledSignal) return;
+    cancelledSignal = signal;
+    process.stderr.write(`[bench] received ${signal}; cancelling active child processes and cleaning up...\n`);
+    for (const child of activeChildren) {
+      try { child.kill('SIGTERM'); } catch { /* already gone */ }
+    }
+  };
+  const onSigint = () => onSignal('SIGINT');
+  const onSigterm = () => onSignal('SIGTERM');
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
+  const throwIfCancelled = (stage) => {
+    if (cancelledSignal) throw new Error(`bench cancelled by ${cancelledSignal} (${stage})`);
+  };
 
   try {
     // 1) 构建 materialize / 复用同一 commit
     const materializedByCommit = new Map();
     const targets = {};
     const ensureTarget = async (role, input) => {
+      throwIfCancelled(`before-build:${role}`);
       const direct = buildTargetFromDir(input, role);
       if (direct) return direct;
       const commit = runGit(['rev-parse', '--verify', `${input}^{commit}`]);
@@ -821,7 +890,7 @@ async function main() {
       return target;
     };
 
-    log(`[bench] profile=${config.profile} mode=${singleBuild ? 'single-build' : 'interleaved'} rounds=${config.rounds} workloads=${config.workloads.join(',')}`);
+    log(`[bench] profile=${config.profile} mode=${singleBuild ? 'single-build' : 'interleaved'} rounds=${config.rounds} workloads=${config.workloads.join(',')} workerTimeoutMs=${workerTimeoutMs}`);
     log(`[bench] env node=${envInfo.nodeVersion} platform=${envInfo.platform}/${envInfo.arch} cpu=${envInfo.cpuModel} loadavg=${envInfo.loadavgAtStart.map((v) => v.toFixed(2)).join('/')} fsyncMedian=${envInfo.fsyncLatencyMsMedian}ms`);
     if (baselineInput) {
       targets.baseline = await ensureTarget('baseline', baselineInput);
@@ -840,18 +909,17 @@ async function main() {
         workloads: config.workloads.join(','),
         overrides: { seed: opts.seed ?? 20261215, storage: config.storageAdapter },
       });
+      const warmupTimeoutMs = workerTimeoutMs > 0 ? Math.min(workerTimeoutMs, 300_000) : 300_000;
       for (const role of roles) {
+        throwIfCancelled(`before-warmup:${role}`);
         const target = targets[role];
-        if (target.reusedFrom) {
-          // 同 commit 仍独立跑 warmup，不做特殊复用
-        }
         const loadBefore = os.loadavg();
         const warm = await runWorker({
           buildTarget: target,
           config: warmupConfig,
           runDir,
           label: `warmup-${role}`,
-          timeoutMs: workerTimeoutMs,
+          timeoutMs: warmupTimeoutMs,
         });
         const loadAfter = os.loadavg();
         warmup[role] = {
@@ -877,6 +945,7 @@ async function main() {
     let pausePending = false;
     for (const roundPlan of plan) {
       for (let orderIndex = 0; orderIndex < roundPlan.order.length; orderIndex += 1) {
+        throwIfCancelled(`before-round-${roundPlan.round}:${orderIndex}`);
         const role = roundPlan.order[orderIndex];
         const target = targets[role];
         if (pausePending && config.pauseMs > 0) {
@@ -971,7 +1040,12 @@ async function main() {
         loadavgAtEnd: os.loadavg(),
         workerNodeOptions: '--max-old-space-size=4096',
         modelEmbedding: 'disabled/heuristic (no model or embedding in sidecar config)',
-        tempHomePolicy: 'mkdtemp per workload under os.tmpdir(); cleaned up after each worker',
+        tempHomePolicy: 'worker mkdtemp under run-scoped tempRoot; runDir cleaned on completion/timeout/SIGINT/SIGTERM',
+        timeouts: {
+          workerTimeoutMs,
+          buildTimeoutMs,
+          fastReplaySampledSettleLimit: config.profile === 'fast' ? config.replay.settleLimit : undefined,
+        },
       },
       warmup,
       interleave: plan,
@@ -993,6 +1067,9 @@ async function main() {
         'Warmup rounds are discarded and not included in aggregate.',
         'targeted resolve is explicitly marked not_implemented/pending_c2_2_integration for this baseline; no fabricated numbers.',
         'normalize uses fresh independent directories per run; full profile runs one directory per interleaved round per build.',
+        'ingest batch fixture uses grouped same subject/predicate per batch to avoid O(N²) supersede lookups; single-item 10k corpus reuses the real batch-ingested corpus.',
+        'fast profile replay seeds a real 10k queue and samples 200 settles (partial sampling) to bound PR runtime; full profile drains all 10k items.',
+        'orchestrator enforces workerTimeoutMs (kill + temp/worktree cleanup) and cleans up worktrees/temp on SIGINT/SIGTERM.',
       ],
     };
 
@@ -1043,10 +1120,16 @@ async function main() {
     log(`[bench] artifact=${outputPath}`);
     if (gate && gate.verdict === 'fail') process.exitCode = 1;
   } finally {
+    process.removeListener('SIGINT', onSigint);
+    process.removeListener('SIGTERM', onSigterm);
     for (const target of cleanupTargets.reverse()) {
       await target.cleanup().catch(() => undefined);
     }
     await rm(runDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => undefined);
+    if (cancelledSignal) {
+      process.stderr.write(`[bench] cancelled by ${cancelledSignal}; cleanup complete\n`);
+      process.exitCode = cancelledSignal === 'SIGINT' ? 130 : 143;
+    }
   }
 }
 
@@ -1054,5 +1137,6 @@ try {
   await main();
 } catch (error) {
   process.stderr.write(`[bench] fatal: ${sanitizeText(error?.message ?? error)}\n`);
-  process.exitCode = 1;
+  if (cancelledSignal) process.exitCode = cancelledSignal === 'SIGINT' ? 130 : 143;
+  else process.exitCode = 1;
 }

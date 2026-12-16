@@ -221,6 +221,19 @@ ${base.localLayer.slice(injectedAt)}`,
       );
     const localErrors = checkC2ModularityTexts({ ...base, localLayer: withLocalMethod });
     expect(localErrors.some((error) => error.includes('SidecarLocalLayer 不得新增方法 reconcileLocal'))).toBe(true);
+
+    // 既有方法体注入 C2/reintent 调用（不新增方法名）也必须被拒绝。
+    const retryStart = base.localLayer.indexOf('  async retryBlockedRecovery(): Promise<boolean> {');
+    expect(retryStart).toBeGreaterThan(-1);
+    const retryBodyStart = base.localLayer.indexOf('{', retryStart);
+    const injectedRetry = `${base.localLayer.slice(0, retryBodyStart + 1)}
+    await recoverReintentsUnderMutationLock(this.outbox, this.now());${base.localLayer.slice(retryBodyStart + 1)}`;
+    const retryErrors = checkC2ModularityTexts({ ...base, localLayer: injectedRetry });
+    expect(retryErrors.some((error) => error.includes('local-layer.ts') && error.includes('C2 逻辑符号'))).toBe(true);
+
+    const injectedImport = `import { recoverReintentsUnderMutationLock } from './outbox/reintent.js';\n${base.localLayer}`;
+    const importErrors = checkC2ModularityTexts({ ...base, localLayer: injectedImport });
+    expect(importErrors.some((error) => error.includes('local-layer.ts') && error.includes('import C2 模块'))).toBe(true);
   });
 
   it('禁止 C2/runtime 逻辑直接写入 main.ts（含塞入既有允许函数体）', async () => {
@@ -240,6 +253,16 @@ ${base.localLayer.slice(injectedAt)}`,
       ),
     });
     expect(withBodyStuffing.some((error) => error.includes('main.ts') && error.includes('startup/probe/discovery'))).toBe(true);
+
+    const withReintentImport = `import { recoverReintentsUnderMutationLock } from './outbox/reintent.js';\n${base.main}`;
+    const withReintentCall = base.main.replace(
+      'handle = await startSidecarProcess({ ...options, startedAt });',
+      'await recoverReintentsUnderMutationLock(handle?.local.outbox as any, Date.now());\n    handle = await startSidecarProcess({ ...options, startedAt });',
+    );
+    const reintentImportErrors = checkC2ModularityTexts({ ...base, main: withReintentImport });
+    expect(reintentImportErrors.some((error) => error.includes('main.ts') && error.includes('import C2 模块'))).toBe(true);
+    const reintentCallErrors = checkC2ModularityTexts({ ...base, main: withReintentCall });
+    expect(reintentCallErrors.some((error) => error.includes('main.ts') && error.includes('C2 逻辑符号'))).toBe(true);
   });
 
   it('禁止继续把 C2 新逻辑塞进 memory-capability.mjs', async () => {

@@ -320,6 +320,9 @@ const MAIN_ALLOWED_FUNCTIONS = new Set([
   'main',
 ]);
 const MAIN_FORBIDDEN_IMPLEMENTATION = /(?:SettlementRuntime|SidecarServer|SidecarLocalLayer|LifecycleGate|OutboxReplayer|probeCapability|refreshCapabilityProbe|createDiscoveryController|stageReadyDiscovery|publishDiscovery|touchDiscoveryGuarded|rollbackOwnDiscovery|withDiscoveryLock|readyTempFilename|writeDiscovery|clearDiscovery)/;
+// C2 新逻辑/协议符号/模块路径 token（用于扫描 local-layer.ts/main.ts 既有方法体，禁止塞入 C2 逻辑）。
+const C2_FORBIDDEN_LOGIC = /\b(?:reintent\w*|recoverReintents\w*|reconcile(?!Root|-removed|['"])\w*|FactIndex|ConflictProjection|MemoryReconcilePlanner|BoundedPlannerQueue|PredicateCardinality\w*|FactResolve\w*|settleReconcileHold|reconcileHold\w*|barrierCorrupt|capability-barriers|proof-consumption|reconcile\/jobs|reconcile\/maintenance|outbox\/reintent)\b/i;
+const C2_FORBIDDEN_IMPORT_SPEC = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"][^'"]*(?:reintent|reconcile|fact-index|fact-resolve|predicate-cardinality|conflict-projection|bounded-planner|reconcile-worker|reconcile-coordinator)[^'"]*['"]/i;
 const BOUNDED_OUTBOX_FORBIDDEN_BODY_TOKENS = ['await ', 'if (', 'for (', 'while (', 'try {', 'switch (', '.then('];
 // base ebd72b0a 的 BoundedOutbox public surface（属性/getter/公共方法；private 内部原语不得变 public）。
 const BOUNDED_OUTBOX_BASE_PUBLIC_SURFACE = new Set([
@@ -464,6 +467,16 @@ export function checkC2ModularityTexts({ localLayer, main, memoryCapability, out
   if (lineCount(localLayer) > LOCAL_LAYER_MAX_LINES) {
     errors.push(`local-layer.ts 行数 ${lineCount(localLayer)} 超过兼容 barrel/组合根预算 ${LOCAL_LAYER_MAX_LINES}：C2 逻辑不得直接写入本文件`);
   }
+  if (C2_FORBIDDEN_IMPORT_SPEC.test(localLayer)) {
+    errors.push('local-layer.ts 不得 import C2 模块（reintent/reconcile/fact/planner/conflict 等必须保持在独立模块）');
+  }
+  {
+    const match = C2_FORBIDDEN_LOGIC.exec(localLayer);
+    if (match) {
+      const line = localLayer.slice(0, match.index).split('\n').length;
+      errors.push(`local-layer.ts:${line} 不得在既有类/方法体中写入 C2 逻辑符号 ${JSON.stringify(match[0])}`);
+    }
+  }
   const boundedStart = localLayer.indexOf('export class BoundedOutbox');
   const boundedEnd = localLayer.indexOf('export class JsonCache', boundedStart + 1);
   if (boundedStart < 0 || boundedEnd < 0) {
@@ -519,6 +532,16 @@ export function checkC2ModularityTexts({ localLayer, main, memoryCapability, out
   }
   if (MAIN_FORBIDDEN_IMPLEMENTATION.test(main)) {
     errors.push('main.ts 不得包含 startup/probe/discovery 业务实现（必须委托 runtime/* 模块）');
+  }
+  if (C2_FORBIDDEN_IMPORT_SPEC.test(main)) {
+    errors.push('main.ts 不得 import C2 模块（reintent/reconcile/fact/planner/conflict 等必须保持在独立模块）');
+  }
+  {
+    const match = C2_FORBIDDEN_LOGIC.exec(main);
+    if (match) {
+      const line = main.slice(0, match.index).split('\n').length;
+      errors.push(`main.ts:${line} 不得在允许函数体/入口中写入 C2 逻辑符号 ${JSON.stringify(match[0])}`);
+    }
   }
 
   // memory-capability.mjs 边界守卫

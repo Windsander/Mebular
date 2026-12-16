@@ -64,6 +64,13 @@ async function waitFor(check: () => Promise<unknown>, timeoutMs = 5000): Promise
   }
 }
 
+// 心跳/恢复 probe 会周期性请求 /version 与 /status；验证 replayOnce/暂停窗口零 replay 副作用时
+// 只看非 probe（write/detail 等实际重放）请求，避免与合法后台探活竞态。
+function replayRequests(capability: { state: { requests: Array<{ path: string }> } }) {
+  return capability.state.requests.filter((request) =>
+    !request.path.endsWith('/version') && !request.path.endsWith('/status'));
+}
+
 // 显式 barrier：discovery rename 先于 commit 返回完成，仅等待文件出现会与 lifecycleMode/
 // server.setMode 之间产生窗口；测试必须等到服务端 mode 与 replayer 都真正激活后再触发手动 replay。
 async function waitForActiveImmersive(handle: SidecarHandle, timeoutMs = 10_000): Promise<void> {
@@ -249,9 +256,16 @@ async function startRealSidecarProcess(home: string, capabilityUrl: string, toke
   const moduleUrl = pathToFileURL(join(process.cwd(), 'packages/memory-runtime/dist/sidecar/main.js')).href;
   const script = `
     import { startSidecar } from ${JSON.stringify(moduleUrl)};
-    const handle = await startSidecar({ heartbeatMs: 50, env: process.env });
-    process.once('SIGTERM', () => { void handle.stop(); });
-    process.once('SIGINT', () => { void handle.stop(); });
+    let handle = null;
+    let stopRequested = false;
+    const shutdown = () => {
+      stopRequested = true;
+      if (handle) void handle.stop();
+    };
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
+    handle = await startSidecar({ heartbeatMs: 50, env: process.env });
+    if (stopRequested) void handle.stop();
     await handle.wait();
   `;
   const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
@@ -629,13 +643,13 @@ describe('memory-runtime sidecar process', () => {
     // A clean drain can be unconfirmed on a slow runner too; mcp/degraded is
     // still dormant and the supervisor reports disable_incomplete truthfully.
     expect(['stopped', 'degraded']).toContain(dormantDiscovery.state);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(extractSpy).not.toHaveBeenCalled();
     expect(await handle.local.outbox.stats()).toEqual(before);
     // dormant 下即使直接触发 replay，也不得产生新的 capability 写或删除 pending。
     await handle.settlement.replayer.replayOnce();
     expect(await handle.local.outbox.stats()).toEqual(before);
-    expect(capability.state.requests.slice(requestsBefore)
+    expect(replayRequests(capability).slice(requestsBefore)
       .some((request) => request.path.endsWith('/write'))).toBe(false);
 
     for (const [method, path] of [
@@ -1746,10 +1760,10 @@ describe('memory-runtime sidecar process', () => {
     await rm(join(outboxDir, 'rotation.lock'), { force: true });
     const activePath = join(outboxDir, 'ob_gate_dup.json');
     const before = await readFile(activePath, 'utf8');
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     const tick = await handle.settlement.replayer.replayOnce();
     expect(tick).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(await readFile(activePath, 'utf8')).toBe(before);
     expect(JSON.parse(before).meta?.lineageNormalizationError).toBeUndefined();
     expect(await handle.local.outbox.acquireReplayLease('ob_gate_dup', { now: Date.now() }))
@@ -1770,9 +1784,9 @@ describe('memory-runtime sidecar process', () => {
     const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
     const data = (await status.json() as any).data;
     expect(data.warnings).not.toContain('outbox_recovery_blocked');
-    const requestsAfterRecovery = capability.state.requests.length;
+    const requestsAfterRecovery = replayRequests(capability).length;
     await handle.settlement.replayer.replayOnce();
-    expect(capability.state.requests.length).toBe(requestsAfterRecovery);
+    expect(replayRequests(capability).length).toBe(requestsAfterRecovery);
   }, 25000);
 
   it('recoveryBlocked 恢复 publish-after-write 抛错：停 replayer/回滚 mcp+degraded，后续成功 publish 才 ready/replay', async () => {
@@ -1825,9 +1839,9 @@ describe('memory-runtime sidecar process', () => {
       body: '{}',
     });
     expect(rejected.status).toBe(409);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
     expect(await handle.local.outbox.acquireReplayLease(activeId, { now: Date.now() }))
       .toMatchObject({ state: 'blocked' });
@@ -1835,9 +1849,9 @@ describe('memory-runtime sidecar process', () => {
     failPublish = false;
     await waitForActiveImmersive(handle, 10000);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
-    const requestsBeforeReplay = capability.state.requests.length;
+    const requestsBeforeReplay = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
-    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+    expect(replayRequests(capability).slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25000);
@@ -1894,9 +1908,9 @@ describe('memory-runtime sidecar process', () => {
       body: '{}',
     });
     expect(rejected.status).toBe(409);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
     expect(await handle.local.outbox.acquireReplayLease(activeId, { now: Date.now() }))
       .toMatchObject({ state: 'blocked' });
@@ -1905,9 +1919,9 @@ describe('memory-runtime sidecar process', () => {
     await writeFile(discoveryPath, ownDiscovery, { mode: 0o600 });
     await waitForActiveImmersive(handle, 10000);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
-    const requestsBeforeReplay = capability.state.requests.length;
+    const requestsBeforeReplay = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
-    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+    expect(replayRequests(capability).slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25000);
@@ -1955,13 +1969,13 @@ describe('memory-runtime sidecar process', () => {
     }
     expect(startSpy).not.toHaveBeenCalled();
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     (handle.settlement.replayer as unknown as { intervalMs: number }).intervalMs = 60_000;
     const activePath = join(outboxDir, `${activeId}.json`);
     const activeBefore = await readFile(activePath, 'utf8');
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
     expect(await handle.local.outbox.acquireReplayLease(activeId, { now: Date.now() }))
       .toMatchObject({ state: 'blocked' });
@@ -1977,9 +1991,9 @@ describe('memory-runtime sidecar process', () => {
     await waitForActiveImmersive(handle, 10000);
     expect(startSpy).toHaveBeenCalled();
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
-    const requestsBeforeReplay = capability.state.requests.length;
+    const requestsBeforeReplay = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
-    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+    expect(replayRequests(capability).slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25000);
@@ -2021,10 +2035,10 @@ describe('memory-runtime sidecar process', () => {
     expect(discovery.mode).not.toBe('immersive');
     expect(startSpy).not.toHaveBeenCalled();
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
     expect(await handle.local.outbox.acquireReplayLease(activeId, { now: Date.now() }))
       .toMatchObject({ state: 'blocked' });
@@ -2043,9 +2057,9 @@ describe('memory-runtime sidecar process', () => {
     await waitForActiveImmersive(handle, 10000);
     expect(startSpy).toHaveBeenCalled();
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
-    const requestsBeforeReplay = capability.state.requests.length;
+    const requestsBeforeReplay = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
-    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+    expect(replayRequests(capability).slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25000);
@@ -2124,9 +2138,9 @@ describe('memory-runtime sidecar process', () => {
     expect(handle.settlement.replayer.draining).toBe(false);
     expect(handle.server.mode).toBe('immersive');
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
-    expect(capability.state.requests.slice(requestsBefore).some((request) => request.path.endsWith('/write')))
+    expect(replayRequests(capability).slice(requestsBefore).some((request) => request.path.endsWith('/write')))
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
     drainGate.release();
@@ -2254,9 +2268,9 @@ describe('memory-runtime sidecar process', () => {
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     const rejected = await fetch(`${handle.url}/ingest`, {
       method: 'POST',
@@ -2270,9 +2284,9 @@ describe('memory-runtime sidecar process', () => {
     await waitForActiveImmersive(handle, 10000);
     expect(startSpy.mock.calls.length).toBeGreaterThan(1);
     await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
-    const requestsBeforeReplay = capability.state.requests.length;
+    const requestsBeforeReplay = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 1, dead: 0 });
-    expect(capability.state.requests.slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
+    expect(replayRequests(capability).slice(requestsBeforeReplay).some((request) => request.path.endsWith('/write')))
       .toBe(true);
     await expect(stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25000);
@@ -2321,9 +2335,9 @@ describe('memory-runtime sidecar process', () => {
     });
     expect(rejected.status).toBe(409);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 
@@ -2397,9 +2411,9 @@ describe('memory-runtime sidecar process', () => {
     expect((await handle.local.store.stats()).stagingChunks).toBe(stagingBefore);
     expect(await handle.local.outbox.stats()).toEqual(outboxBefore);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const requestsDuringHold = capability.state.requests.length;
+    const requestsDuringHold = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsDuringHold);
+    expect(replayRequests(capability).length).toBe(requestsDuringHold);
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
     expect(drainGate.calls()).toBe(0);
@@ -2476,9 +2490,9 @@ describe('memory-runtime sidecar process', () => {
     expect((await handle.local.store.stats()).stagingChunks).toBe(stagingBefore);
     expect(await handle.local.outbox.stats()).toEqual(outboxBefore);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const requestsDuringHold = capability.state.requests.length;
+    const requestsDuringHold = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsDuringHold);
+    expect(replayRequests(capability).length).toBe(requestsDuringHold);
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 
@@ -2535,9 +2549,9 @@ describe('memory-runtime sidecar process', () => {
         && handle.server.mode === 'mcp';
     }, 5000);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const requestsBefore = capability.state.requests.length;
+    const requestsBefore = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsBefore);
+    expect(replayRequests(capability).length).toBe(requestsBefore);
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 
@@ -2635,9 +2649,9 @@ describe('memory-runtime sidecar process', () => {
     expect((await handle.local.store.stats()).stagingChunks).toBe(stagingBefore);
     expect(await handle.local.outbox.stats()).toEqual(outboxBefore);
     expect(await handle.local.outbox.listReaders(Date.now())).toHaveLength(0);
-    const requestsDuringHold = capability.state.requests.length;
+    const requestsDuringHold = replayRequests(capability).length;
     expect(await handle.settlement.replayer.replayOnce()).toMatchObject({ settled: 0, dead: 0 });
-    expect(capability.state.requests.length).toBe(requestsDuringHold);
+    expect(replayRequests(capability).length).toBe(requestsDuringHold);
     expect(capability.state.requests.some((request) => request.path.endsWith('/write'))).toBe(false);
     expect(await readFile(activePath, 'utf8')).toBe(activeBefore);
 

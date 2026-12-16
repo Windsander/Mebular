@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startSidecar, type SidecarHandle } from '../../src/sidecar/main.js';
+import { buildDiscovery } from '../../src/sidecar/discovery.js';
 
 const homes: string[] = [];
 const handles: SidecarHandle[] = [];
@@ -300,6 +301,42 @@ describe('runtime startup order（R-B 行为不变 + readiness gate）', () => {
     expect(state.writeRequests).toBe(1);
     await expect(stat(outboxItemPath!)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 25_000);
+
+  it('启动清理 dead-pid 遗留 discovery：unclean exit 后仍可完成 staged ready', async () => {
+    const token = 'stale-discovery-token';
+    const { home, dataDir, discoveryPath } = await prepareHome(token);
+    const deadPid = 2_147_483_647;
+    const stale = buildDiscovery({
+      pid: deadPid,
+      host: '127.0.0.1',
+      port: 9,
+      tokenFile: join(dataDir, 'host-token'),
+      startedAt: 1,
+      updatedAt: Date.now() - 60_000,
+    });
+    await writeFile(discoveryPath, JSON.stringify(stale), { mode: 0o600 });
+    const state: CapabilityState = { mode: 'ready', events: [], writeRequests: 0 };
+    const capabilityUrl = await startCapability(token, state);
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 5_000,
+      hostToken: 'host-token',
+      env: {
+        MEBULAR_HOME: home,
+        MEBULAR_CAPABILITY_URL: capabilityUrl,
+        MEBULAR_CAPABILITY_TOKEN: token,
+      },
+    });
+    handles.push(handle);
+    expect(handle.discovery.pid).toBe(process.pid);
+    expect(handle.discovery).toMatchObject({ mode: 'immersive', state: 'ready' });
+    const published = JSON.parse(await readFile(discoveryPath, 'utf8'));
+    expect(published.pid).toBe(process.pid);
+    expect(published.mode).toBe('immersive');
+    await waitFor(async () => (await handle.local.outbox.listReaders(Date.now())).length > 0, 3000);
+    expect(readyTempFiles(await readdir(home))).toEqual([]);
+  });
 
   it.each([
     ['ready:false', 'not-ready', 'capability_not_ready'],

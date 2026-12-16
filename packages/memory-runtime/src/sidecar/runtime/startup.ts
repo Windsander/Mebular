@@ -534,6 +534,15 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     capabilities: discoveryCapabilities(mode),
   });
   await cleanupStaleReadyDiscoveryTemps(paths.discoveryPath, startedAt).catch(() => undefined);
+  // 上一个实例被 SIGKILL/启动窗口强杀时可能留下 dead-pid discovery；新实例已持有 start.lock，
+  // 必须清理该 stale discovery，否则 staged ready 的 ownsDiscovery 检查会把自身永久卡在 mismatch。
+  const staleDiscovery = await readDiscovery(paths.discoveryPath).catch(() => null);
+  if (staleDiscovery && !isProcessAlive(staleDiscovery.pid)) {
+    await clearDiscovery(paths.discoveryPath, {
+      pid: staleDiscovery.pid,
+      startedAt: staleDiscovery.startedAt,
+    }).catch(() => false);
+  }
   // 正常启动不直接发布 immersive:ready：仅保留内存 mcp/degraded 基线，ready 在 §1.5 阶段 C
   // stageReadyDiscovery→activate→commit 成功后原子 rename 发布；阻断/未就绪路径直接写 mcp/degraded 基线。
   const discovery: SidecarDiscovery = makeDiscovery('mcp', 'degraded', true);

@@ -55,16 +55,21 @@ function delay(ms) {
 /** Keep event loop alive while awaiting a server/capability close that may internally wait on an unref'd timer. */
 async function closeWithTimeout(promise, timeoutMs) {
   let timer = null;
+  let timedOut = false;
   try {
-    return await Promise.race([
+    await Promise.race([
       promise,
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, timeoutMs);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
   }
+  return { timedOut };
 }
 
 let progressStartedAt = performance.now();
@@ -406,9 +411,15 @@ async function createCapabilityServer({
     if (unregisterCleanup) unregisterCleanup();
     // startHttpServer capability drain uses an unref'd timeout; keep the event loop alive
     // long enough for close/drain on platforms where no socket handle keeps it alive (Windows).
-    await closeWithTimeout(server.close().catch(() => undefined), 8000);
+    const serverClose = await closeWithTimeout(server.close().catch(() => undefined), 15000);
+    if (serverClose.timedOut) {
+      progress('capability.close.timeout', { phase: 'server', timeoutMs: 15000 });
+    }
     if (discovery?.pid) await stopProcess(discovery.pid, { graceMs: 4000 });
-    await closeWithTimeout(app.shutdown().catch(() => undefined), 5000);
+    const appClose = await closeWithTimeout(app.shutdown().catch(() => undefined), 10000);
+    if (appClose.timedOut) {
+      progress('capability.close.timeout', { phase: 'app', timeoutMs: 10000 });
+    }
   };
   unregisterCleanup = registerActiveCleanup(close);
   return {

@@ -57,7 +57,7 @@ export const FIRST_ROUND_CALIBRATION = Object.freeze({
   }),
   evidence: Object.freeze({
     originalGateRun: Object.freeze({
-      source: 'GitHub Actions Capability Performance run 49747976519 job 153252262413 (temporary gate PR #402; temp branch deleted, PR closed/never merged)',
+      source: 'GitHub Actions Capability Benchmark run 49747976519 job 153252262413 (temporary gate PR #402; temp branch deleted, PR closed/never merged)',
       runId: 49747976519,
       jobId: 153252262413,
       jobName: 'PR fast 10k gate (shared non-quiet ubuntu-latest)',
@@ -65,13 +65,14 @@ export const FIRST_ROUND_CALIBRATION = Object.freeze({
       prHeadSha: '8e2dd8c0b1c4bdd6a789453f69d8d808052ff316',
       candidateBuildCommit: 'f03ef995',
       baselineCommit: 'ebd72b0a0b5b0e2de14913c828d42878eaf9330e',
+      historicalNamingNote: 'Historical run fact: at run 49747976519 the workflow name was "Capability Benchmark" and output path used "capability-bench-gate.json". The active workflow/file was later renamed to capability-perf under the Mebular naming convention (bench reserved for MemoryArena); original evidence fields above/invocation are preserved verbatim, not rewritten.',
       invocation: Object.freeze([
         '--profile', 'fast', '--candidate', 'HEAD', '--baseline', 'ebd72b0a',
         '--workloads', 'normalize,enqueue', '--rounds', '2', '--pause-ms', '250',
         '--normalize-sizes', '10000', '--normalize-dirs', '4',
         '--enqueue-items', '10000', '--enqueue-samples', '200', '--enqueue-warmup', '20',
         '--gate', '--gate-mode', 'fast', '--worker-timeout-ms', '5400000',
-        '--output', '<runner.temp>/capability-perf-gate.json',
+        '--output', '<runner.temp>/capability-bench-gate.json',
       ]),
       rounds: 2,
       environment: Object.freeze({

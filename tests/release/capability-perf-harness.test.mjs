@@ -498,6 +498,11 @@ describe('C2 capability perf harness：聚合与门禁', () => {
       },
     });
     expect(calibrated.budgetCalibration.evidence.originalGateRun.results).toHaveLength(3);
+    // Historical calibration evidence must remain verbatim (pre-rename workflow name/output path)
+    // even after the active harness files were renamed to capability-perf; record naming history separately.
+    expect(calibrated.budgetCalibration.evidence.originalGateRun.source).toContain('Capability Benchmark run 49747976519');
+    expect(calibrated.budgetCalibration.evidence.originalGateRun.invocation).toContain('<runner.temp>/capability-bench-gate.json');
+    expect(calibrated.budgetCalibration.evidence.originalGateRun.historicalNamingNote).toContain('preserved verbatim');
     expect(calibrated.originalBudgetsPassed).toBe(false);
     expect(calibrated.originalAbsoluteBudgetsPassed).toBe(false);
     expect(calibrated.originalBudgetGatePassed).toBe(false);

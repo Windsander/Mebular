@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -166,6 +166,13 @@ async function writeJsonInChild(path: string, value: unknown): Promise<void> {
     import { dirname } from 'node:path';
     mkdirSync(dirname(${JSON.stringify(path)}), { recursive: true, mode: 0o700 });
     writeFileSync(${JSON.stringify(path)}, ${JSON.stringify(JSON.stringify(value))}, { mode: 0o600 });
+  `);
+}
+
+async function rmFileInChild(path: string): Promise<void> {
+  await runNodeScript(`
+    import { rmSync } from 'node:fs';
+    rmSync(${JSON.stringify(path)}, { force: true });
   `);
 }
 
@@ -1160,6 +1167,276 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       // Victim now carries larger metadata; second no longer fits maxBytes.
       await expect(outboxA.enqueue(entry('ob_second', smallBody))).rejects.toMatchObject({ code: 'outbox_full' });
       expect((await outboxA.stats()).items).toBe(2);
+    }
+  });
+
+  it('P1-failclosed-control 控制面读取失败 fail-closed，不删除 live marker，恢复后 items/bytes 容量正确', async () => {
+    if (process.platform === 'win32') return; // POSIX chmod EACCES fault
+    const now = 5_000_000;
+    const entry = (id: string, body: Record<string, unknown>) => ({
+      id,
+      requestId: `req_${id}`,
+      endpoint: '/internal-object',
+      body,
+      createdAt: now,
+      expiresAt: now + 86_400_000,
+    });
+    const runCase = async (
+      prefix: string,
+      victimBody: Record<string, unknown>,
+      smallBody: Record<string, unknown>,
+      maxItems: number,
+      maxBytes: number,
+    ): Promise<void> => {
+      const { root, deadRoot } = await makeHome(prefix);
+      const outboxA = new BoundedOutbox({ root, deadRoot, maxItems, maxBytes, now: () => now });
+      const outboxB = new BoundedOutbox({ root, deadRoot, maxItems, maxBytes, now: () => now });
+      await outboxA.enqueue(entry('ob_victim', victimBody));
+      let allowRm!: () => void;
+      let markPaused!: () => void;
+      const paused = new Promise<void>((resolvePromise) => { markPaused = resolvePromise; });
+      const beforeRmGate = new Promise<void>((resolvePromise) => { allowRm = resolvePromise; });
+      let holdAfterRm!: () => void;
+      let markAfterRm!: () => void;
+      const afterRmPaused = new Promise<void>((resolvePromise) => { markAfterRm = resolvePromise; });
+      const afterRmGate = new Promise<void>((resolvePromise) => { holdAfterRm = resolvePromise; });
+      const originalWithLineage = (outboxB as any).withActiveLineageItem.bind(outboxB) as (
+        id: string,
+        now: number,
+        fallback: unknown,
+        operation: (item: any, path: string) => Promise<any>,
+      ) => Promise<any>;
+      let intercepted = false;
+      (outboxB as any).withActiveLineageItem = async (
+        id: string,
+        nowArg: number,
+        fallback: unknown,
+        operation: (item: any, path: string) => Promise<any>,
+      ) => {
+        if (!intercepted) {
+          intercepted = true;
+          return originalWithLineage(id, nowArg, fallback, async (item: any, path: string) => {
+            markPaused();
+            await beforeRmGate;
+            const result = await operation(item, path);
+            markAfterRm();
+            await afterRmGate;
+            return result;
+          });
+        }
+        return originalWithLineage(id, nowArg, fallback, operation);
+      };
+      const removing = outboxB.remove('ob_victim');
+      await paused;
+      const activityDir = join(root, 'locks', '.active-writers');
+      const markersBeforeA = (await readdir(activityDir)).filter((name) => name.endsWith('.json'));
+      expect(markersBeforeA).toHaveLength(1);
+      const bMarkerName = markersBeforeA[0]!;
+
+      const originalRelease = (outboxA as any).releaseRotationLock.bind(outboxA) as (
+        path: string,
+        owner: string,
+        options?: { afterUnlink?: () => Promise<void> | void },
+      ) => Promise<void>;
+      let releaseIntercepted = false;
+      (outboxA as any).releaseRotationLock = async (
+        path: string,
+        owner: string,
+        options?: { afterUnlink?: () => Promise<void> | void },
+      ) => {
+        if (!releaseIntercepted && options?.afterUnlink) {
+          releaseIntercepted = true;
+          return originalRelease(path, owner, {
+            afterUnlink: async () => {
+              allowRm();
+              await afterRmPaused;
+              // B has performed real rm while still holding lineage lock/marker;
+              // make activity readdir persistently fail with EACCES.
+              await chmod(activityDir, 0o000);
+              try {
+                await options.afterUnlink!();
+              } finally {
+                await chmod(activityDir, 0o700);
+              }
+              expect((await readdir(activityDir)).filter((name) => name.endsWith('.json')))
+                .toContain(bMarkerName);
+              holdAfterRm();
+              expect(await removing).toBe(true);
+              expect((await readdir(activityDir)).filter((name) => name.endsWith('.json')))
+                .not.toContain(bMarkerName);
+            },
+          });
+        }
+        return originalRelease(path, owner, options);
+      };
+      try {
+        // A enqueue succeeds writing first, but finalize must fail-closed under readdir EACCES.
+        await outboxA.enqueue(entry('ob_first', smallBody));
+      } finally {
+        delete (outboxA as any).releaseRotationLock;
+        delete (outboxB as any).withActiveLineageItem;
+      }
+      // Victim is gone; next enqueue must use disk count/bytes, not stale victim+first.
+      await outboxA.enqueue(entry('ob_second', smallBody));
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_first.json', 'ob_second.json']);
+      expect((await outboxA.stats()).items).toBe(2);
+      expect((await readdir(activityDir)).filter((name) => name.endsWith('.json'))).toEqual([]);
+    };
+    const smallBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 };
+    await runCase('mebular-p1-failclosed-items-', smallBody, smallBody, 2, 4 * 1024 * 1024);
+    const victimBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7, payload: 'v'.repeat(400) };
+    const victimBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_victim', now, { body: victimBody })), 'utf8');
+    const firstBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_first', now, { body: smallBody })), 'utf8');
+    const secondBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_second', now, { body: smallBody })), 'utf8');
+    const maxBytes = Math.max(victimBytes + firstBytes, firstBytes + secondBytes) + 5;
+    expect(victimBytes + firstBytes + secondBytes).toBeGreaterThan(maxBytes);
+    await runCase('mebular-p1-failclosed-bytes-', victimBody, smallBody, 10, maxBytes);
+  });
+
+  it('P1-failclosed-markers 未读/损坏/清理失败 marker 保留且 fail-closed；stale dead marker 可恢复清理', async () => {
+    if (process.platform === 'win32') return; // POSIX chmod unreadable marker fault
+    const now = 5_000_000;
+    const entry = (id: string, body: Record<string, unknown>) => ({
+      id,
+      requestId: `req_${id}`,
+      endpoint: '/internal-object',
+      body,
+      createdAt: now,
+      expiresAt: now + 86_400_000,
+    });
+    const smallBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 };
+
+    // 1) Unreadable marker: retained, no rebase, capacity recovers after removal.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-marker-unreadable-');
+      const outbox = new BoundedOutbox({ root, deadRoot, maxItems: 2, maxBytes: 4 * 1024 * 1024, now: () => now });
+      await outbox.enqueue(entry('ob_victim', smallBody));
+      const activityDir = join(root, 'locks', '.active-writers');
+      const markerPath = join(activityDir, '999999-unreadable.json');
+      await writeFile(markerPath, JSON.stringify({ pid: process.pid }), { mode: 0o600 });
+      await chmod(markerPath, 0o000);
+      try {
+        await interceptReleaseFinalize(outbox, async () => {
+          await rmFileInChild(join(root, 'ob_victim.json'));
+        }, async () => {
+          await outbox.enqueue(entry('ob_first', smallBody));
+        });
+        expect((await readdir(activityDir)).filter((name) => name.endsWith('.json')))
+          .toContain('999999-unreadable.json');
+      } finally {
+        await chmod(markerPath, 0o600);
+        await rm(markerPath, { force: true });
+      }
+      await outbox.enqueue(entry('ob_second', smallBody));
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_first.json', 'ob_second.json']);
+      expect((await outbox.stats()).items).toBe(2);
+    }
+
+    // 2) Corrupt/parse-failure marker: retained, no rebase.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-marker-corrupt-');
+      const outbox = new BoundedOutbox({ root, deadRoot, maxItems: 2, maxBytes: 4 * 1024 * 1024, now: () => now });
+      await outbox.enqueue(entry('ob_victim', smallBody));
+      const activityDir = join(root, 'locks', '.active-writers');
+      const markerPath = join(activityDir, 'corrupt-marker.json');
+      await writeFile(markerPath, '{not-json', { mode: 0o600 });
+      await interceptReleaseFinalize(outbox, async () => {
+        await rmFileInChild(join(root, 'ob_victim.json'));
+      }, async () => {
+        await outbox.enqueue(entry('ob_first', smallBody));
+      });
+      expect((await readdir(activityDir)).filter((name) => name.endsWith('.json')))
+        .toContain('corrupt-marker.json');
+      await rm(markerPath, { force: true });
+      await outbox.enqueue(entry('ob_second', smallBody));
+      expect((await outbox.stats()).items).toBe(2);
+    }
+
+    // 3) Dead marker cleanup failure (read capability only, no write permission): retained + fail-closed.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-marker-dead-cleanup-fail-');
+      const outbox = new BoundedOutbox({ root, deadRoot, maxItems: 2, maxBytes: 4 * 1024 * 1024, now: () => now });
+      await outbox.enqueue(entry('ob_victim', smallBody));
+      const activityDir = join(root, 'locks', '.active-writers');
+      const deadMarker = join(activityDir, '2147483647-dead.json');
+      await writeFile(deadMarker, JSON.stringify({ pid: 2_147_483_647 }), { mode: 0o600 });
+      const originalRelease = (outbox as any).releaseRotationLock.bind(outbox);
+      let intercepted = false;
+      (outbox as any).releaseRotationLock = async (
+        path: string,
+        owner: string,
+        options?: { afterUnlink?: () => Promise<void> | void },
+      ) => {
+        if (!intercepted && options?.afterUnlink) {
+          intercepted = true;
+          return originalRelease(path, owner, {
+            afterUnlink: async () => {
+              await rmFileInChild(join(root, 'ob_victim.json'));
+              await chmod(activityDir, 0o555);
+              try {
+                await options.afterUnlink!();
+              } finally {
+                await chmod(activityDir, 0o700);
+              }
+            },
+          });
+        }
+        return originalRelease(path, owner, options);
+      };
+      try {
+        await outbox.enqueue(entry('ob_first', smallBody));
+      } finally {
+        delete (outbox as any).releaseRotationLock;
+      }
+      expect((await readdir(activityDir)).filter((name) => name.endsWith('.json')))
+        .toContain('2147483647-dead.json');
+      // Recovery: dead marker is cleaned on next successful finalize; cache rescans disk.
+      await outbox.enqueue(entry('ob_second', smallBody));
+      expect((await readdir(activityDir)).filter((name) => name.endsWith('.json')))
+        .not.toContain('2147483647-dead.json');
+      expect((await outbox.stats()).items).toBe(2);
+    }
+
+    // 4) Missing/unverifiable activity directory (stat/readdir ENOENT/ENOTDIR style) fails closed.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-marker-dir-missing-');
+      const outbox = new BoundedOutbox({ root, deadRoot, maxItems: 2, maxBytes: 4 * 1024 * 1024, now: () => now });
+      await outbox.enqueue(entry('ob_victim', smallBody));
+      const activityDir = join(root, 'locks', '.active-writers');
+      const movedDir = join(root, 'locks', '.active-writers-moved');
+      const originalRelease = (outbox as any).releaseRotationLock.bind(outbox);
+      let intercepted = false;
+      (outbox as any).releaseRotationLock = async (
+        path: string,
+        owner: string,
+        options?: { afterUnlink?: () => Promise<void> | void },
+      ) => {
+        if (!intercepted && options?.afterUnlink) {
+          intercepted = true;
+          return originalRelease(path, owner, {
+            afterUnlink: async () => {
+              await rmFileInChild(join(root, 'ob_victim.json'));
+              await rename(activityDir, movedDir);
+              try {
+                await options.afterUnlink!();
+              } finally {
+                await rename(movedDir, activityDir);
+              }
+            },
+          });
+        }
+        return originalRelease(path, owner, options);
+      };
+      try {
+        await outbox.enqueue(entry('ob_first', smallBody));
+      } finally {
+        delete (outbox as any).releaseRotationLock;
+      }
+      await outbox.enqueue(entry('ob_second', smallBody));
+      expect((await outbox.stats()).items).toBe(2);
+      expect((await readdir(activityDir)).filter((name) => name.endsWith('.json'))).toEqual([]);
     }
   });
 

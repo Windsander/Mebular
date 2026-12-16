@@ -98,14 +98,22 @@ function activeWritersDir(host: OutboxHost): string {
   return join(host.locksRoot, ACTIVE_WRITERS_DIR);
 }
 
-function markerPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+function markerPidState(pid: unknown): 'alive' | 'dead' | 'unknown' {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return 'unknown';
   try {
     process.kill(pid, 0);
-    return true;
+    return 'alive';
   } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ESRCH') return 'dead';
+    if (code === 'EPERM') return 'alive';
+    return 'unknown';
   }
+}
+
+async function activityDirectorySignature(dir: string): Promise<string> {
+  const info = await stat(dir, { bigint: true });
+  return `${info.ino}:${info.mtimeNs}:${info.size}`;
 }
 
 /**
@@ -129,7 +137,7 @@ export async function beginOutboxDurableActivity(
     await writeFile(tmp, JSON.stringify({ pid: process.pid, owner, startedAt: Date.now() }), { mode: 0o600 });
     await rename(tmp, target);
     if (trackForIndex) {
-      const signature = await directorySignature(dir);
+      const signature = await activityDirectorySignature(dir);
       activeWriterContexts.set(host, { markerId, signature });
     }
     return markerId;
@@ -146,7 +154,12 @@ export async function endOutboxDurableActivity(
   markerId: string,
   trackForIndex: boolean,
 ): Promise<void> {
-  await rm(join(activeWritersDir(host), `${markerId}.json`), { force: true }).catch(() => undefined);
+  try {
+    await rm(join(activeWritersDir(host), `${markerId}.json`), { force: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
+    process.stderr.write(`[outbox] warning: active writer marker cleanup failed (code=${code})\n`);
+  }
   if (trackForIndex) {
     const context = activeWriterContexts.get(host);
     if (context?.markerId === markerId) activeWriterContexts.delete(host);
@@ -155,25 +168,61 @@ export async function endOutboxDurableActivity(
 
 async function hasOtherOutboxActiveWriters(host: OutboxHost, ownMarkerId: string): Promise<boolean> {
   const dir = activeWritersDir(host);
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  // Control-plane read errors must fail closed (throw -> checkActivity false), not look empty.
+  const entries = await readdir(dir, { withFileTypes: true });
   let foundOther = false;
+  let ownMarkerVerified = false;
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    if (entry.name.startsWith('.tmp-')) continue;
+    if (!entry.isFile() || !entry.name.endsWith('.json')) {
+      // Unknown non-file/unexpected entry: retain and force invalidation.
+      foundOther = true;
+      continue;
+    }
     const markerId = entry.name.slice(0, -'.json'.length);
-    if (markerId === ownMarkerId) continue;
-    foundOther = true;
     const path = join(dir, entry.name);
-    let record: { pid?: unknown } | null = null;
+    if (markerId === ownMarkerId) {
+      try {
+        const raw = await readFile(path, 'utf-8');
+        const record = JSON.parse(raw) as unknown;
+        if (
+          record
+          && typeof record === 'object'
+          && !Array.isArray(record)
+          && typeof (record as { pid?: unknown }).pid === 'number'
+        ) {
+          ownMarkerVerified = true;
+        }
+      } catch {
+        // Own marker unreadable/corrupt: cannot verify marker set; fail closed and retain file.
+        return true;
+      }
+      continue;
+    }
+    foundOther = true;
+    let parsed: { pid?: unknown } | null = null;
     try {
-      record = JSON.parse(await readFile(path, 'utf-8'));
+      const raw = await readFile(path, 'utf-8');
+      const record = JSON.parse(raw) as unknown;
+      if (record && typeof record === 'object' && !Array.isArray(record)) {
+        parsed = record as { pid?: unknown };
+      }
     } catch {
-      record = null;
+      parsed = null;
     }
-    if (!record || typeof record.pid !== 'number' || !markerPidAlive(record.pid)) {
+    if (!parsed) {
+      // Unreadable/corrupt/unknown marker must be retained and conservatively block rebase.
+      continue;
+    }
+    if (markerPidState(parsed.pid) === 'dead') {
+      // Only a successfully parsed marker with definitively dead PID may be cleaned;
+      // cleanup failure still returns true (other writer existed -> fail closed).
       await rm(path, { force: true }).catch(() => undefined);
+      continue;
     }
+    // Live or unknown identity: retain.
   }
-  return foundOther;
+  return foundOther || !ownMarkerVerified;
 }
 
 async function stateVersionPath(host: OutboxHost): Promise<string> {
@@ -485,10 +534,15 @@ export async function finalizeOutboxIndexAfterOwnWrite(host: OutboxHost): Promis
     return;
   }
   const activityDir = activeWritersDir(host);
-  const checkActivity = async (): Promise<boolean> => (
-    await directorySignature(activityDir) === context.signature
-    && !await hasOtherOutboxActiveWriters(host, context.markerId)
-  );
+  const checkActivity = async (): Promise<boolean> => {
+    try {
+      if (await activityDirectorySignature(activityDir) !== context.signature) return false;
+      return !await hasOtherOutboxActiveWriters(host, context.markerId);
+    } catch {
+      // Missing/unverifiable directory or control-plane read error: never treat as no writers.
+      return false;
+    }
+  };
   if (!await checkActivity()) {
     indexes.delete(host);
     return;

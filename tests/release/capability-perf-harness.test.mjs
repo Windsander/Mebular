@@ -1,5 +1,5 @@
 // C2 capability 性能基准 harness 的纯逻辑单测（§6.1 预算/档位/夹具/交错/门禁）。
-// 真实 HTTP/FS/sidecar smoke 由 `node scripts/bench-capability.mjs --self-test` 与
+// 真实 HTTP/FS/sidecar smoke 由 `node scripts/capability-perf.mjs --self-test` 与
 // `--profile smoke` 覆盖；本测试不靠 sleep 断言。
 
 import { describe, it, expect, afterEach } from '@jest/globals';
@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  BENCH_PROFILES,
+  CAPABILITY_PERF_PROFILES,
   BUDGETS,
   FIRST_ROUND_CALIBRATION,
   FIRST_ROUND_CALIBRATION_ID,
@@ -27,12 +27,12 @@ import {
   parseCliArgs,
   percentile,
   requiredAggregateKeys,
-  resolveBenchConfig,
+  resolvePerfConfig,
   validateHardGateContract,
   summarizeSamples,
-} from '../../scripts/lib/capability-bench.mjs';
+} from '../../scripts/lib/capability-perf.mjs';
 
-describe('C2 capability bench harness：§6.1 预算与档位', () => {
+describe('C2 capability perf harness：§6.1 预算与档位', () => {
   it('初始预算表原样匹配 §6.1（未静默放宽）', () => {
     expect(BUDGETS['ingest.single']).toMatchObject({ p95Ms: 1000, p99Ms: 2000, relativeP95: 1.15, minSamples: 200 });
     expect(BUDGETS.enqueue).toMatchObject({ p95Ms: 25, p99Ms: 60, relativeP95: 1.15, minSamples: 200 });
@@ -59,7 +59,7 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
   });
 
   it('fast/full/smoke 档位符合 PR 10k 与 nightly 10k/100k 口径', () => {
-    const fast = resolveBenchConfig({ profileName: 'fast' });
+    const fast = resolvePerfConfig({ profileName: 'fast' });
     expect(fast.rounds).toBe(2);
     expect(fast.workloads).toEqual(['enqueue']);
     expect(fast.normalize.sizes).toEqual([10000]);
@@ -71,7 +71,7 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     expect(fast.ingest.singleCorpora).toEqual([{ facts: 10000, samples: 200 }]);
     expect(fast.workerTimeoutMs).toBeGreaterThan(0);
 
-    const full = resolveBenchConfig({ profileName: 'full' });
+    const full = resolvePerfConfig({ profileName: 'full' });
     expect(full.rounds).toBe(7);
     expect(full.workloads).toEqual(['normalize', 'enqueue', 'replay', 'ingest', 'resolve']);
     expect(full.normalize.sizes).toEqual([10000, 100000]);
@@ -82,11 +82,11 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
       { facts: 10000, samples: 1000 },
       { facts: 100000, samples: 200 },
     ]);
-    expect(BENCH_PROFILES.smoke.rounds).toBe(1);
+    expect(CAPABILITY_PERF_PROFILES.smoke.rounds).toBe(1);
   });
 
   it('配置覆盖校验（比例/整除/未知 workload 报错）', () => {
-    const cfg = resolveBenchConfig({
+    const cfg = resolvePerfConfig({
       profileName: 'fast',
       workloads: 'normalize,enqueue',
       overrides: {
@@ -106,21 +106,21 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     expect(cfg.workloads).toEqual(['normalize', 'enqueue']);
     expect(cfg.normalize).toEqual({ sizes: [100, 200], dirsPerRun: 2, chainLength: 5 });
     expect(cfg.enqueue).toMatchObject({ existingItems: 20, samples: 5, includeSidecarIdle: false });
-    expect(() => resolveBenchConfig({ profileName: 'fast', workloads: 'bogus' })).toThrow(/unknown workload/);
-    expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { storage: 'memory' } })).toThrow(/sqlite or json/);
-    expect(() => resolveBenchConfig({ profileName: 'smoke', overrides: { 'normalize-sizes': '11' } })).toThrow(/multiples of chainLength \(5\)/);
-    expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { 'normalize-sizes': '1000', 'normalize-chain-length': '100' } })).not.toThrow();
-    expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { 'normalize-sizes': '150', 'normalize-chain-length': '100' } })).toThrow(/multiples of chainLength \(100\)/);
-    expect(() => resolveBenchConfig({
+    expect(() => resolvePerfConfig({ profileName: 'fast', workloads: 'bogus' })).toThrow(/unknown workload/);
+    expect(() => resolvePerfConfig({ profileName: 'fast', overrides: { storage: 'memory' } })).toThrow(/sqlite or json/);
+    expect(() => resolvePerfConfig({ profileName: 'smoke', overrides: { 'normalize-sizes': '11' } })).toThrow(/multiples of chainLength \(5\)/);
+    expect(() => resolvePerfConfig({ profileName: 'fast', overrides: { 'normalize-sizes': '1000', 'normalize-chain-length': '100' } })).not.toThrow();
+    expect(() => resolvePerfConfig({ profileName: 'fast', overrides: { 'normalize-sizes': '150', 'normalize-chain-length': '100' } })).toThrow(/multiples of chainLength \(100\)/);
+    expect(() => resolvePerfConfig({
       profileName: 'fast',
       workloads: 'ingest',
       overrides: { 'ingest-batch-facts': '51', 'ingest-batch-size': '50' },
     })).toThrow(/divisible/);
-    expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { rounds: '0' } })).toThrow(/positive integer/);
+    expect(() => resolvePerfConfig({ profileName: 'fast', overrides: { rounds: '0' } })).toThrow(/positive integer/);
   });
 });
 
-describe('C2 capability bench harness：统计/交错/夹具', () => {
+describe('C2 capability perf harness：统计/交错/夹具', () => {
   it('percentile/median/summarize 使用 ceil 位置并输出 p50/p95/p99/max', () => {
     expect(percentile([5, 1, 4, 2, 3], 0.5)).toBe(3);
     expect(percentile([5, 1, 4, 2, 3], 0.95)).toBe(5);
@@ -219,14 +219,14 @@ describe('C2 capability bench harness：统计/交错/夹具', () => {
     expect(item.body.items).toHaveLength(1);
     expect(item.body.items[0]).toMatchObject({
       clientItemId: 'ob_replay_1',
-      domain: 'agent:bench',
+      domain: 'agent:perf',
       kind: 'fact',
-      content: { subject: 'bench-subject-7', predicate: 'value', object: 'bench-object-7' },
+      content: { subject: 'perf-subject-7', predicate: 'value', object: 'perf-object-7' },
     });
   });
 });
 
-describe('C2 capability bench harness：聚合与门禁', () => {
+describe('C2 capability perf harness：聚合与门禁', () => {
   const okEntry = (samples, delta = 0) => ({
     status: 'ok',
     samples,
@@ -432,7 +432,7 @@ describe('C2 capability bench harness：聚合与门禁', () => {
   });
 
   it('首轮机制校准仅显式严格 scope 匹配时生效，保留原预算与 relative 1.15 主门禁', () => {
-    const cfg = resolveBenchConfig({
+    const cfg = resolvePerfConfig({
       profileName: 'fast',
       workloads: 'normalize,enqueue',
       overrides: { 'normalize-dirs': '4' },
@@ -669,7 +669,7 @@ describe('C2 capability bench harness：聚合与门禁', () => {
   });
 });
 
-describe('C2 capability bench harness：口径/矩阵/notes 派生与集成', () => {
+describe('C2 capability perf harness：口径/矩阵/notes 派生与集成', () => {
   it('requiredAggregateKeys 覆盖必需 workload 矩阵与 subcase', () => {
     expect(requiredAggregateKeys({ profile: 'fast', workloads: ['enqueue'] })).toEqual([
       'enqueue.no_sidecar.10000',
@@ -757,7 +757,7 @@ describe('C2 capability bench harness：口径/矩阵/notes 派生与集成', ()
     expect(gate.verdict).toBe('fail');
     expect(gate.failures[0].reasons).toContain('replay_partial_sampling_not_allowed_in_full');
 
-    const config = resolveBenchConfig({ profileName: 'fast' });
+    const config = resolvePerfConfig({ profileName: 'fast' });
     config.replay.settleLimit = 20;
     const notes20 = buildArtifactNotes({
       config,
@@ -775,13 +775,13 @@ describe('C2 capability bench harness：口径/矩阵/notes 派生与集成', ()
   });
 });
 
-describe('C2 capability bench harness：hard-gate contract 与作用域完整性', () => {
+describe('C2 capability perf harness：hard-gate contract 与作用域完整性', () => {
   it('fast/full 合法 contract 正例', () => {
-    const fast = resolveBenchConfig({ profileName: 'fast' });
+    const fast = resolvePerfConfig({ profileName: 'fast' });
     expect(validateHardGateContract({ profile: 'fast', config: fast, opts: {} })).toEqual([]);
-    const full = resolveBenchConfig({ profileName: 'full' });
+    const full = resolvePerfConfig({ profileName: 'full' });
     expect(validateHardGateContract({ profile: 'full', config: full, opts: {} })).toEqual([]);
-    const fastNormalize = resolveBenchConfig({
+    const fastNormalize = resolvePerfConfig({
       profileName: 'fast',
       workloads: 'normalize,enqueue',
       overrides: { 'normalize-dirs': '4' },
@@ -790,19 +790,19 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
   });
 
   it('rounds 不足 / chainLength=100 / 未授权 override 负例不能 PASS', () => {
-    const fastRounds1 = resolveBenchConfig({ profileName: 'fast', overrides: { rounds: '1' } });
+    const fastRounds1 = resolvePerfConfig({ profileName: 'fast', overrides: { rounds: '1' } });
     expect(validateHardGateContract({ profile: 'fast', config: fastRounds1, opts: { rounds: '1' } }))
       .toContain('rounds_below_min:1<2');
-    const fastChain100 = resolveBenchConfig({
+    const fastChain100 = resolvePerfConfig({
       profileName: 'fast',
       overrides: { 'normalize-chain-length': '100' },
     });
     expect(validateHardGateContract({ profile: 'fast', config: fastChain100, opts: { 'normalize-chain-length': '100' } }))
       .toContain('normalize_chain_length_not_strict:100!=5');
-    const fullRounds6 = resolveBenchConfig({ profileName: 'full', overrides: { rounds: '6' } });
+    const fullRounds6 = resolvePerfConfig({ profileName: 'full', overrides: { rounds: '6' } });
     expect(validateHardGateContract({ profile: 'full', config: fullRounds6, opts: { rounds: '6' } }))
       .toContain('rounds_below_min:6<7');
-    const fastLow = resolveBenchConfig({
+    const fastLow = resolvePerfConfig({
       profileName: 'fast',
       overrides: { 'enqueue-items': '100', 'enqueue-samples': '20', 'no-sidecar-idle': true, 'enqueue-warmup': '1' },
     });
@@ -813,7 +813,7 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
       'enqueue_sidecar_idle_disabled',
       'enqueue_warmup_below_20:1',
     ]));
-    const fastIngestLow = resolveBenchConfig({
+    const fastIngestLow = resolvePerfConfig({
       profileName: 'fast',
       workloads: 'ingest',
       overrides: { 'ingest-batch-facts': '1000', 'ingest-single-corpus': '1000', 'ingest-single-samples': '20', 'ingest-unique-batches': '5' },
@@ -824,47 +824,47 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
       'ingest_unique_diagnostic_not_20:5',
       'ingest_single_corpus_missing:10000',
     ]));
-    const fastIngestLowSamples = resolveBenchConfig({
+    const fastIngestLowSamples = resolvePerfConfig({
       profileName: 'fast',
       workloads: 'ingest',
       overrides: { 'ingest-single-samples': '20' },
     });
     expect(validateHardGateContract({ profile: 'fast', config: fastIngestLowSamples, opts: {} }))
       .toContain('ingest_single_samples_below_200:10000:20');
-    const fastNormalizeLow = resolveBenchConfig({
+    const fastNormalizeLow = resolvePerfConfig({
       profileName: 'fast',
       workloads: 'normalize,enqueue',
       overrides: { 'normalize-dirs': '1' },
     });
     expect(validateHardGateContract({ profile: 'fast', config: fastNormalizeLow, opts: {} }))
       .toContain('normalize_heavy_samples_below_7:2<7');
-    const fullSkipResolve = resolveBenchConfig({ profileName: 'full', overrides: { 'skip-resolve-probe': true } });
+    const fullSkipResolve = resolvePerfConfig({ profileName: 'full', overrides: { 'skip-resolve-probe': true } });
     expect(validateHardGateContract({ profile: 'full', config: fullSkipResolve, opts: { 'skip-resolve-probe': true } }))
       .toContain('resolve_probe_disabled');
-    expect(validateHardGateContract({ profile: 'smoke', config: resolveBenchConfig({ profileName: 'smoke' }), opts: {} }))
+    expect(validateHardGateContract({ profile: 'smoke', config: resolvePerfConfig({ profileName: 'smoke' }), opts: {} }))
       .toContain('profile_not_hard_gate:smoke');
-    expect(validateHardGateContract({ profile: 'fast', config: resolveBenchConfig({ profileName: 'fast', overrides: { 'no-warmup': true } }), opts: { 'no-warmup': true } }))
+    expect(validateHardGateContract({ profile: 'fast', config: resolvePerfConfig({ profileName: 'fast', overrides: { 'no-warmup': true } }), opts: { 'no-warmup': true } }))
       .toContain('warmup_disabled');
     // §6.1 方法参数锁：replay/ingest warmup 下限、pauseMs profile 默认、seed 默认
-    const fastReplayWarmup0 = resolveBenchConfig({ profileName: 'fast', overrides: { 'replay-warmup': '0' } });
+    const fastReplayWarmup0 = resolvePerfConfig({ profileName: 'fast', overrides: { 'replay-warmup': '0' } });
     expect(validateHardGateContract({ profile: 'fast', config: fastReplayWarmup0, opts: { 'replay-warmup': '0' } }))
       .toContain('replay_warmup_below_min:0<5');
-    const fastIngestWarmup0 = resolveBenchConfig({ profileName: 'fast', overrides: { 'ingest-warmup': '0' } });
+    const fastIngestWarmup0 = resolvePerfConfig({ profileName: 'fast', overrides: { 'ingest-warmup': '0' } });
     expect(validateHardGateContract({ profile: 'fast', config: fastIngestWarmup0, opts: { 'ingest-warmup': '0' } }))
       .toContain('ingest_warmup_below_min:0<5');
-    const fastPause0 = resolveBenchConfig({ profileName: 'fast', overrides: { 'pause-ms': '0' } });
+    const fastPause0 = resolvePerfConfig({ profileName: 'fast', overrides: { 'pause-ms': '0' } });
     expect(validateHardGateContract({ profile: 'fast', config: fastPause0, opts: { 'pause-ms': '0' } }))
       .toContain('pause_ms_not_profile_default:0!=250');
-    const fullPause0 = resolveBenchConfig({ profileName: 'full', overrides: { 'pause-ms': '0' } });
+    const fullPause0 = resolvePerfConfig({ profileName: 'full', overrides: { 'pause-ms': '0' } });
     expect(validateHardGateContract({ profile: 'full', config: fullPause0, opts: { 'pause-ms': '0' } }))
       .toContain('pause_ms_not_profile_default:0!=1000');
-    const fullReplayWarmup0 = resolveBenchConfig({ profileName: 'full', overrides: { 'replay-warmup': '0' } });
+    const fullReplayWarmup0 = resolvePerfConfig({ profileName: 'full', overrides: { 'replay-warmup': '0' } });
     expect(validateHardGateContract({ profile: 'full', config: fullReplayWarmup0, opts: { 'replay-warmup': '0' } }))
       .toContain('replay_warmup_below_min:0<5');
-    const fastSeedOverride = resolveBenchConfig({ profileName: 'fast', overrides: { seed: '424242' } });
+    const fastSeedOverride = resolvePerfConfig({ profileName: 'fast', overrides: { seed: '424242' } });
     expect(validateHardGateContract({ profile: 'fast', config: fastSeedOverride, opts: { seed: '424242' } }))
       .toContain('seed_not_default:424242!=20261215');
-    const explicitDefaults = resolveBenchConfig({
+    const explicitDefaults = resolvePerfConfig({
       profileName: 'fast',
       overrides: {
         seed: '20261215', 'pause-ms': '250', 'replay-warmup': '5', 'ingest-warmup': '5', 'normalize-chain-length': '5',
@@ -1001,7 +1001,7 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
   });
 
   it('notes 动态反映 ingest/resolve 实际 scope 与状态', () => {
-    const config = resolveBenchConfig({ profileName: 'fast', workloads: 'enqueue,ingest,resolve' });
+    const config = resolvePerfConfig({ profileName: 'fast', workloads: 'enqueue,ingest,resolve' });
     const notesNoIngest = buildArtifactNotes({
       config,
       singleBuild: false,
@@ -1028,7 +1028,7 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
     expect(notesWith).toContain('ingest.batch50.1000.unique_diagnostic:error');
     expect(notesWith).toContain('resolve.probe actual status=pending_c2_2_integration');
     const notesEnqueueOnly = buildArtifactNotes({
-      config: resolveBenchConfig({ profileName: 'fast' }),
+      config: resolvePerfConfig({ profileName: 'fast' }),
       singleBuild: false,
       gate: null,
       invocation: [],
@@ -1042,7 +1042,7 @@ describe('C2 capability bench harness：hard-gate contract 与作用域完整性
 // 真实编排集成测试（spawn orchestrator/worker/sidecar；不靠 sleep 断言结束，事件驱动）。
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = join(here, '..', '..');
-const script = join(repoRoot, 'scripts', 'bench-capability.mjs');
+const script = join(repoRoot, 'scripts', 'capability-perf.mjs');
 const distReady = existsSync(join(repoRoot, 'dist', 'index.js'))
   && existsSync(join(repoRoot, 'packages', 'memory-runtime', 'dist', 'sidecar', 'index.js'));
 const tempDirs = [];
@@ -1056,7 +1056,7 @@ function makeTemp(prefix) {
 function runOrchestrator(args, { env = {}, onStderr = null } = {}) {
   const child = spawn(process.execPath, [script, ...args], {
     cwd: repoRoot,
-    env: { ...process.env, MEBULAR_BENCH: '1', ...env },
+    env: { ...process.env, MEBULAR_PERF: '1', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -1079,7 +1079,7 @@ function runOrchestrator(args, { env = {}, onStderr = null } = {}) {
 
 function leftoverRunDirs(tempRoot) {
   try {
-    return readdirSync(tempRoot).filter((name) => name.startsWith('mebular-capability-bench-run-'));
+    return readdirSync(tempRoot).filter((name) => name.startsWith('mebular-capability-perf-run-'));
   } catch {
     return [];
   }
@@ -1160,10 +1160,10 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar smoke', () => {
+describe('C2 capability perf harness：编排层 timeout/signal/真实 sidecar smoke', () => {
   posixIt('worker timeout：真实 git worktree、确定性 test hang、杀 sidecar 进程组并清理 temp/worktree', async () => {
     requireDist();
-    const tempRoot = makeTemp('mebular-bench-timeout-test-');
+    const tempRoot = makeTemp('mebular-perf-timeout-test-');
     const workRoot = join(tempRoot, 'worktrees');
     const out = join(tempRoot, 'out.json');
     const stderrBuf = { text: '' };
@@ -1174,7 +1174,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
       '--workloads', 'ingest',
       '--worker-timeout-ms', '6000', '--work-root', workRoot, '--output', out,
     ], {
-      env: tempEnv(tempRoot, { MEBULAR_BENCH_TEST_HANG: 'after-capability-ready' }),
+      env: tempEnv(tempRoot, { MEBULAR_PERF_TEST_HANG: 'after-capability-ready' }),
       onStderr: (text) => {
         stderrBuf.text += text;
         if (!readySeen && stderrBuf.text.includes('ingest.capability.ready')) {
@@ -1197,7 +1197,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
 
   posixIt('SIGTERM：真实 git worktree + idle sidecar PID 死亡 + 清理并返回 143', async () => {
     requireDist();
-    const tempRoot = makeTemp('mebular-bench-sigterm-test-');
+    const tempRoot = makeTemp('mebular-perf-sigterm-test-');
     const workRoot = join(tempRoot, 'worktrees');
     const out = join(tempRoot, 'out.json');
     let signaled = false;
@@ -1209,7 +1209,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
       '--enqueue-items', '10', '--enqueue-samples', '1', '--enqueue-warmup', '0',
       '--worker-timeout-ms', '120000', '--work-root', workRoot, '--output', out,
     ], {
-      env: tempEnv(tempRoot, { MEBULAR_BENCH_TEST_HANG: 'after-idle-sidecar-ready' }),
+      env: tempEnv(tempRoot, { MEBULAR_PERF_TEST_HANG: 'after-idle-sidecar-ready' }),
       onStderr: (text, child) => {
         stderrBuf.text += text;
         if (!idlePid) {
@@ -1238,7 +1238,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
 
   it('fast hard gate rounds=1 override 负例：contract_violation，不能 PASS', async () => {
     requireDist();
-    const tempRoot = makeTemp('mebular-bench-rounds-test-');
+    const tempRoot = makeTemp('mebular-perf-rounds-test-');
     const out = join(tempRoot, 'out.json');
     const run = runOrchestrator([
       '--profile', 'fast', '--candidate', repoRoot, '--baseline', repoRoot,
@@ -1260,7 +1260,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
 
   it('误导性 -strict 文件名在 fast/single-build 诊断下被拒绝', async () => {
     requireDist();
-    const tempRoot = makeTemp('mebular-bench-naming-test-');
+    const tempRoot = makeTemp('mebular-perf-naming-test-');
     const out = join(tempRoot, 'misleading-strict.json');
     const run = runOrchestrator([
       '--profile', 'fast', '--candidate', repoRoot, '--single',
@@ -1274,7 +1274,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
 
   it('纯测量 run（无 --gate）也不得使用误导性 -strict 文件名', async () => {
     requireDist();
-    const tempRoot = makeTemp('mebular-bench-naming-nogate-');
+    const tempRoot = makeTemp('mebular-perf-naming-nogate-');
     const out = join(tempRoot, 'pure-measure-strict.json');
     const run = runOrchestrator([
       '--profile', 'full', '--candidate', repoRoot, '--baseline', repoRoot,
@@ -1288,7 +1288,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
 
   it('真实 sidecar smoke：ingest shared+unique diagnostic、replay、resolve 占位', async () => {
     requireDist();
-    const tempRoot = makeTemp('mebular-bench-sidecar-test-');
+    const tempRoot = makeTemp('mebular-perf-sidecar-test-');
     const out = join(tempRoot, 'smoke.json');
     const run = runOrchestrator([
       '--profile', 'smoke', '--candidate', repoRoot, '--single',

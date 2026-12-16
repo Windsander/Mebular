@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// C2 capability benchmark worker：在单个构建上跑一轮真实 workload。
+// C2 capability performance worker：在单个构建上跑一轮真实 workload。
 //
-// - 由 scripts/bench-capability.mjs 以独立进程启动（单进程顺序执行）；buildDir 由 request 指定，
+// - 由 scripts/capability-perf.mjs 以独立进程启动（单进程顺序执行）；buildDir 由 request 指定，
 //   动态 import 该构建的 dist 与真实 serve.mjs / sidecar 模块，确保 baseline/candidate 不串包。
 // - 真实 HTTP capability、真实 sidecar 进程、真实 FS/SQLite；关键路径不 mock。
 // - 只把结果写入 request.resultPath（orchestrator 放在私有临时目录），不写 docs/。
@@ -18,7 +18,7 @@ import {
   buildReplayOutboxItem,
   legacyFixtureItemSpec,
   summarizeSamples,
-} from './lib/capability-bench.mjs';
+} from './lib/capability-perf.mjs';
 
 const SENSITIVE_ENV_KEYS = [
   'MEBULAR_CAPABILITY_TOKEN',
@@ -343,7 +343,7 @@ async function createCapabilityServer({
   build,
   home,
   storageAdapter,
-  deviceId = 'device-bench',
+  deviceId = 'device-perf',
   manageMemoryRuntime = false,
 }) {
   await mkdir(home, { recursive: true, mode: 0o700 });
@@ -677,7 +677,7 @@ async function runEnqueueVariant({
       idle = await spawnIdleSidecar({ buildDir, home });
       await delay(150);
       progress('enqueue.sidecar.ready', { key, pid: idle.discovery.pid });
-      if (process.env.MEBULAR_BENCH_TEST_HANG === 'after-idle-sidecar-ready') {
+      if (process.env.MEBULAR_PERF_TEST_HANG === 'after-idle-sidecar-ready') {
         // 测试专用确定性注入（非公开 CLI/break-glass）：用于验证 SIGTERM 清理真实 idle sidecar。
         progress('worker.test_hang', { phase: 'after-idle-sidecar-ready' });
         await new Promise(() => {});
@@ -700,7 +700,7 @@ async function runEnqueueVariant({
     try {
       for (let index = 0; index < samples; index += 1) {
         assertAlive(`enqueue:${key}`);
-        const id = `ob_bench_${index}`;
+        const id = `ob_perf_${index}`;
         const started = performance.now();
         const result = await outbox.enqueue({
           id,
@@ -947,7 +947,7 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
       build,
       home,
       storageAdapter,
-      deviceId: 'device-bench-replay',
+      deviceId: 'device-perf-replay',
       manageMemoryRuntime: false,
     });
     progress('replay.capability.ready', {});
@@ -1073,30 +1073,30 @@ function factRequest({ requestId, baseIndex, count, seed, grouped = false, group
     const index = baseIndex + offset;
     candidates.push({
       kind: 'fact',
-      domain: 'agent:bench',
+      domain: 'agent:perf',
       content: {
         // Batch 请求刻意让同批 50 条事实共享 subject/predicate、object 各异：
         // sidecar resolveSupersedes 对多 object 同组跳过 capability /query，避免
         // 每批 50 次全量查询导致 O(N²)（这是真实语义，不是 mock）。单条请求使用唯一 key。
-        subject: grouped ? `bench-group-${groupLabel}` : `bench-entity-${index}`,
+        subject: grouped ? `perf-group-${groupLabel}` : `perf-entity-${index}`,
         predicate: 'value',
-        object: `bench-object-${index}`,
+        object: `perf-object-${index}`,
       },
     });
   }
   const chunks = includeChunks
     ? [{
       role: 'user',
-      text: `bench ingest ${grouped ? `batch ${groupLabel}` : `single ${baseIndex}`} count ${count} seed ${seed}`,
+      text: `perf ingest ${grouped ? `batch ${groupLabel}` : `single ${baseIndex}`} count ${count} seed ${seed}`,
       messageId: `m_${requestId}`,
       chunkIndex: 0,
     }]
     : [];
   return {
     requestId,
-    agentId: 'bench',
-    agentName: 'Bench',
-    threadId: 'th_bench',
+    agentId: 'perf',
+    agentName: 'Perf',
+    threadId: 'th_perf',
     extractor: 'host',
     chunks,
     candidates,
@@ -1178,7 +1178,7 @@ async function runUniqueKeyDiagnostic({
       build,
       home: join(rootDir, 'ingest-unique-diagnostic'),
       storageAdapter,
-      deviceId: 'device-bench-ingest-unique',
+      deviceId: 'device-perf-ingest-unique',
       manageMemoryRuntime: true,
     });
     const sidecarUrl = capability.discovery.url;
@@ -1208,7 +1208,7 @@ async function runUniqueKeyDiagnostic({
       for (let batchIndex = 0; batchIndex < batches; batchIndex += 1) {
         assertAlive('ingest.unique_diagnostic');
         const request = factRequest({
-          requestId: `req_bench_unique_${seed}_${batchIndex}`,
+          requestId: `req_perf_unique_${seed}_${batchIndex}`,
           baseIndex: indexBase,
           count: batchSize,
           seed,
@@ -1304,13 +1304,13 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
       build,
       home,
       storageAdapter,
-      deviceId: 'device-bench-ingest',
+      deviceId: 'device-perf-ingest',
       manageMemoryRuntime: true,
     });
     sidecarUrl = capability.discovery.url;
     hostToken = await readTokenFile(capability.discovery.tokenFile);
     progress('ingest.capability.ready', {});
-    if (process.env.MEBULAR_BENCH_TEST_HANG === 'after-capability-ready') {
+    if (process.env.MEBULAR_PERF_TEST_HANG === 'after-capability-ready') {
       // 测试专用确定性注入（非公开 CLI/break-glass）：验证 worker 超时杀进程组与真实 sidecar 清理。
       progress('worker.test_hang', { phase: 'after-capability-ready' });
       await new Promise(() => {});
@@ -1368,7 +1368,7 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
           for (let batchIndex = 0; batchIndex < measuredBatches; batchIndex += 1) {
             assertAlive('ingest.batch');
             const request = factRequest({
-              requestId: `req_bench_batch_${seed}_${batchIndex}`,
+              requestId: `req_perf_batch_${seed}_${batchIndex}`,
               baseIndex: indexBase,
               count: batch.batchSize,
               seed,
@@ -1519,7 +1519,7 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
           for (let index = 0; index < corpus.samples; index += 1) {
             assertAlive('ingest.single');
             const request = factRequest({
-              requestId: `req_bench_single_${seed}_${corpus.facts}_${index}`,
+              requestId: `req_perf_single_${seed}_${corpus.facts}_${index}`,
               baseIndex: indexBase,
               count: 1,
               seed,
@@ -1652,7 +1652,7 @@ export async function runResolveWorkload({ build, config, rootDir, storageAdapte
       build,
       home,
       storageAdapter,
-      deviceId: 'device-bench-resolve',
+      deviceId: 'device-perf-resolve',
       manageMemoryRuntime: false,
     });
     const token = await capability.capabilityToken();
@@ -1660,7 +1660,7 @@ export async function runResolveWorkload({ build, config, rootDir, storageAdapte
       token,
       body: {
         actor: { type: 'user' },
-        keys: [{ subject: 'bench-probe', predicate: 'value' }],
+        keys: [{ subject: 'perf-probe', predicate: 'value' }],
         limit: 1,
       },
       timeoutMs: 15_000,
@@ -1732,7 +1732,7 @@ export async function runWorkerRequest(request) {
     ? request.tempRoot
     : tmpdir();
   await mkdir(tempParent, { recursive: true, mode: 0o700 }).catch(() => undefined);
-  const rootDir = await mkdtemp(join(tempParent, 'mebular-bench-'));
+  const rootDir = await mkdtemp(join(tempParent, 'mebular-perf-'));
   const now = Date.now();
   const seed = config.seed ?? 20261215;
   const storageAdapter = config.storageAdapter ?? 'sqlite';
@@ -1814,7 +1814,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 async function main() {
   const args = process.argv.slice(2);
   if (args.length !== 2 || args[0] !== '--request') {
-    process.stderr.write('usage: bench-capability-worker.mjs --request <request.json>\n');
+    process.stderr.write('usage: capability-perf-worker.mjs --request <request.json>\n');
     process.exitCode = 2;
     return;
   }
@@ -1835,7 +1835,7 @@ if (isMain) {
       progress('worker.terminated', { signal: terminatingSignal });
       process.exitCode = terminatingSignal === 'SIGINT' ? 130 : 143;
     } else {
-      process.stderr.write(`[bench-worker] fatal: ${sanitizeError(error)}\n`);
+      process.stderr.write(`[perf-worker] fatal: ${sanitizeError(error)}\n`);
       process.exitCode = 1;
     }
   }

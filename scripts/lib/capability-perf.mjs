@@ -8,7 +8,7 @@ import {
   FIRST_ROUND_CALIBRATION,
   FIRST_ROUND_CALIBRATION_ID,
   resolveBudgetCalibration,
-} from './capability-bench-calibration.mjs';
+} from './capability-perf-calibration.mjs';
 
 export {
   FIRST_ROUND_CALIBRATION,
@@ -16,7 +16,7 @@ export {
   resolveBudgetCalibration,
 };
 
-export const BENCH_SCHEMA = 'mebular.capability-bench/1';
+export const CAPABILITY_PERF_SCHEMA = 'mebular.capability-perf/1';
 export const BUDGETS_SOURCE = 'capability-l2-design-addendum-phase0.5-2026-12-15 §6.1';
 
 /** §6.1 原始初始可接受预算（原样保留；仅显式 calibration 标志且严格 scope 匹配时在 gate 中使用 calibrated ceiling）。 */
@@ -46,7 +46,7 @@ export const ALL_WORKLOADS = Object.freeze(['normalize', 'enqueue', 'replay', 'i
  * 档位（fast = PR 10k 小档；full = nightly 10k/100k 严格表；smoke = 本地自检/smoke）。
  * 任何字段可由 CLI --override 覆盖；结果 JSON 记录最终 effectiveConfig。
  */
-export const BENCH_PROFILES = Object.freeze({
+export const CAPABILITY_PERF_PROFILES = Object.freeze({
   smoke: Object.freeze({
     rounds: 1,
     pauseMs: 0,
@@ -181,8 +181,8 @@ export function parseWorkloadList(value) {
 }
 
 /** 构造 effective worker/report 配置并应用 CLI 覆盖。 */
-export function resolveBenchConfig({ profileName = 'full', workloads, overrides = {} } = {}) {
-  const profile = BENCH_PROFILES[profileName];
+export function resolvePerfConfig({ profileName = 'full', workloads, overrides = {} } = {}) {
+  const profile = CAPABILITY_PERF_PROFILES[profileName];
   if (!profile) throw new Error(`unknown profile: ${profileName}`);
   const config = {
     profile: profileName,
@@ -602,12 +602,12 @@ export function buildReplayOutboxItem({ id, index, createdAt, expiresAt }) {
     endpoint: '/write',
     body: {
       requestId,
-      actor: { type: 'agent', agentId: 'bench' },
+      actor: { type: 'agent', agentId: 'perf' },
       items: [{
         clientItemId: id,
-        domain: 'agent:bench',
+        domain: 'agent:perf',
         kind: 'fact',
-        content: { subject: `bench-subject-${index}`, predicate: 'value', object: `bench-object-${index}` },
+        content: { subject: `perf-subject-${index}`, predicate: 'value', object: `perf-object-${index}` },
         provenance: { source: 'runtime', extractor: 'host' },
       }],
     },

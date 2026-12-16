@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// C2 capability 性能基准编排入口（MEBULAR_BENCH=1）。
+// C2 capability 性能基准编排入口（MEBULAR_PERF=1）。
 //
 // 用法示例：
-//   MEBULAR_BENCH=1 node scripts/bench-capability.mjs \
+//   MEBULAR_PERF=1 node scripts/capability-perf.mjs \
 //     --profile fast --candidate HEAD --baseline ebd72b0a --gate --gate-mode fast
-//   MEBULAR_BENCH=1 node scripts/bench-capability.mjs \
+//   MEBULAR_PERF=1 node scripts/capability-perf.mjs \
 //     --profile full --candidate HEAD --baseline ebd72b0a --gate --gate-mode strict \
-//     --output /tmp/capability-bench.json
+//     --output /tmp/capability-perf.json
 // fast 默认 hard-gate scope = enqueue（10k items, no_sidecar+sidecar_idle, ≥200 samples,
 // interleaved rounds≥2）为 Chief 批准的 fast-tier 范围修订；其他 workload 由 nightly full
 // strict 覆盖，显式选入时仍须满足各自严格 10k/样本口径。hard-gate contract 任何偏离
 // （rounds 不足、chainLength!=5、未授权 override）自动 diagnosticOnly/complete=false 且不能 PASS。
-//   node scripts/bench-capability.mjs --self-test
+//   node scripts/capability-perf.mjs --self-test
 //
 // 方法（§6.1）：
 // - baseline/candidate 各自独立构建（git worktree + 本地 node_modules 链接 + npm run build）；
@@ -43,7 +43,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   ALL_WORKLOADS,
-  BENCH_SCHEMA,
+  CAPABILITY_PERF_SCHEMA,
   BUDGETS_SOURCE,
   FIRST_ROUND_CALIBRATION_ID,
   aggregateWorkloadRounds,
@@ -59,13 +59,13 @@ import {
   percentile,
   requiredAggregateKeys,
   validateHardGateContract,
-  resolveBenchConfig,
+  resolvePerfConfig,
   summarizeSamples,
-} from './lib/capability-bench.mjs';
+} from './lib/capability-perf.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
-const WORKER_SCRIPT = join(HERE, 'bench-capability-worker.mjs');
+const WORKER_SCRIPT = join(HERE, 'capability-perf-worker.mjs');
 const activeChildren = new Set();
 let cancelledSignal = null;
 
@@ -135,7 +135,7 @@ const VALUE_OPTIONS = [
 ];
 
 const USAGE = `用法:
-  MEBULAR_BENCH=1 node scripts/bench-capability.mjs [options]
+  MEBULAR_PERF=1 node scripts/capability-perf.mjs [options]
 
 必填模式:
   --candidate <git-ref|build-dir>   候选构建（默认 HEAD）
@@ -147,7 +147,7 @@ const USAGE = `用法:
   --output <path>                   私有 JSON artifact 输出路径（默认临时目录，0600）
   --workloads <csv>                 normalize,enqueue,replay,ingest,resolve 子集
   --rounds <n>                      覆盖轮数
-  --pause-ms <n>                    轮/进程间固定停顿（仅 bench 脚本）
+  --pause-ms <n>                    轮/进程间固定停顿（仅 perf 脚本）
   --seed <n>                        夹具随机种子
   --storage <sqlite|json>           capability 存储适配器（默认 sqlite）
   --work-root <dir>                 worktree 临时根目录（默认 os.tmpdir()）
@@ -397,7 +397,7 @@ function cleanWorkerEnv() {
     delete env[key];
   }
   env.NODE_OPTIONS = '--max-old-space-size=4096';
-  env.MEBULAR_BENCH = '1';
+  env.MEBULAR_PERF = '1';
   return env;
 }
 
@@ -408,7 +408,7 @@ async function runWorker({
   label,
   timeoutMs = 0,
 }) {
-  if (cancelledSignal) throw new Error(`bench cancelled by ${cancelledSignal} before worker ${label}`);
+  if (cancelledSignal) throw new Error(`perf cancelled by ${cancelledSignal} before worker ${label}`);
   const resultPath = join(runDir, `worker-${label}-${randomUUID().slice(0, 8)}.json`);
   const requestPath = join(runDir, `request-${label}-${randomUUID().slice(0, 8)}.json`);
   const workerTempRoot = join(runDir, `tmp-${label}-${randomUUID().slice(0, 6)}`);
@@ -454,7 +454,7 @@ async function runWorker({
     const timer = timeoutMs > 0
       ? setTimeout(() => {
         timedOut = true;
-        process.stderr.write(`[bench:${label}] worker timeout ${timeoutMs}ms reached; killing process group (SIGTERM then SIGKILL)\n`);
+        process.stderr.write(`[perf:${label}] worker timeout ${timeoutMs}ms reached; killing process group (SIGTERM then SIGKILL)\n`);
         killChildTree(child, 'SIGTERM');
         escalation = setTimeout(() => {
           killChildTree(child, 'SIGKILL');
@@ -474,7 +474,7 @@ async function runWorker({
       while (newline >= 0) {
         const line = stderrLineBuffer.slice(0, newline);
         stderrLineBuffer = stderrLineBuffer.slice(newline + 1);
-        if (line.startsWith('[worker]')) process.stderr.write(`[bench:${label}] ${line}\n`);
+        if (line.startsWith('[worker]')) process.stderr.write(`[perf:${label}] ${line}\n`);
         newline = stderrLineBuffer.indexOf('\n');
       }
     });
@@ -489,14 +489,14 @@ async function runWorker({
       if (timer) clearTimeout(timer);
       if (escalation) clearTimeout(escalation);
       if (stderrLineBuffer.startsWith('[worker]')) {
-        process.stderr.write(`[bench:${label}] ${stderrLineBuffer}\n`);
+        process.stderr.write(`[perf:${label}] ${stderrLineBuffer}\n`);
       }
       resolvePromise({ code, signal, stdout, stderr, timedOut });
     });
   });
   const elapsedWallMs = Math.round((performance.now() - started) * 1000) / 1000;
   if (cancelledSignal) {
-    throw new Error(`bench cancelled by ${cancelledSignal} during worker ${label}`);
+    throw new Error(`perf cancelled by ${cancelledSignal} during worker ${label}`);
   }
   if (outcome.timedOut) {
     throw new Error(`worker ${label} timed out after ${timeoutMs}ms: ${sanitizeText(outcome.stderr).slice(-1200)}`);
@@ -519,7 +519,7 @@ async function runWorker({
 }
 
 async function measureFsyncLatencyMs() {
-  const dir = await mkdtemp(join(tmpdir(), 'mebular-bench-fsync-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mebular-perf-fsync-'));
   const file = join(dir, 'probe');
   const samples = [];
   try {
@@ -606,14 +606,14 @@ function summarizeAggregate(aggregate) {
 
 function defaultOutputPath() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return join(tmpdir(), 'mebular-capability-bench', `capability-bench-${stamp}-${process.pid}.json`);
+  return join(tmpdir(), 'mebular-capability-perf', `capability-perf-${stamp}-${process.pid}.json`);
 }
 
 function assertOutputAllowed(outputPath, { profileName, singleBuild, gateMode, gateRequested } = {}) {
   const resolved = resolve(outputPath);
   const rel = relative(REPO_ROOT, resolved);
   if (!rel.startsWith('..') && !rel.startsWith('/') && (rel.startsWith('docs/quality') || rel === 'docs')) {
-    throw new Error('refusing to write benchmark artifact under docs/quality (private artifact required)');
+    throw new Error('refusing to write performance artifact under docs/quality (private artifact required)');
   }
   const base = resolved.split(/[\\/]/).pop() ?? '';
   const claimsStrict = /(?:^|[-_.])strict(?:[-_.]|$)/i.test(base);
@@ -690,7 +690,7 @@ async function selfTest() {
     });
 
     check('profiles and budgets', () => {
-      const fast = resolveBenchConfig({ profileName: 'fast' });
+      const fast = resolvePerfConfig({ profileName: 'fast' });
       assert.equal(fast.rounds, 2);
       assert.deepEqual(fast.workloads, ['enqueue']);
       assert.deepEqual(fast.normalize.sizes, [10000]);
@@ -699,7 +699,7 @@ async function selfTest() {
       assert.ok(fast.workerTimeoutMs > 0);
       assert.equal(fast.enqueue.samples, 200);
       assert.deepEqual(fast.ingest.singleCorpora, [{ facts: 10000, samples: 200 }]);
-      const full = resolveBenchConfig({ profileName: 'full' });
+      const full = resolvePerfConfig({ profileName: 'full' });
       assert.equal(full.rounds, 7);
       assert.deepEqual(full.normalize.sizes, [10000, 100000]);
       assert.equal(full.enqueue.samples, 1000);
@@ -724,7 +724,7 @@ async function selfTest() {
     });
 
     check('explicit first-round calibration scope/original-vs-effective', () => {
-      const cfg = resolveBenchConfig({
+      const cfg = resolvePerfConfig({
         profileName: 'fast',
         workloads: 'normalize,enqueue',
         overrides: { 'normalize-dirs': '4' },
@@ -940,7 +940,7 @@ async function selfTest() {
     throw new Error('self-test needs built dist; run npm run build first');
   }
   const { BoundedOutbox } = await import(pathToFileURL(buildPath).href);
-  const tempRoot = await mkdtemp(join(tmpdir(), 'mebular-bench-selftest-'));
+  const tempRoot = await mkdtemp(join(tmpdir(), 'mebular-perf-selftest-'));
   try {
     const now = Date.now();
     const outboxDir = join(tempRoot, 'normalize', 'outbox');
@@ -1009,12 +1009,12 @@ async function main() {
     await selfTest();
     return;
   }
-  if (process.env.MEBULAR_BENCH !== '1') {
-    throw new Error('MEBULAR_BENCH=1 is required (manual/nightly entry); use --self-test for harness self-check');
+  if (process.env.MEBULAR_PERF !== '1') {
+    throw new Error('MEBULAR_PERF=1 is required (manual/nightly entry); use --self-test for harness self-check');
   }
 
   const profileName = opts.profile ?? 'full';
-  const config = resolveBenchConfig({
+  const config = resolvePerfConfig({
     profileName,
     workloads: opts.workloads,
     overrides: { ...opts, seed: opts.seed ?? 20261215 },
@@ -1039,23 +1039,23 @@ async function main() {
   const keepWorktrees = opts['keep-worktrees'] === true;
   const sourceNodeModules = resolve(opts['node-modules'] ?? join(REPO_ROOT, 'node_modules'));
   if (!existsSync(sourceNodeModules)) {
-    throw new Error('node_modules missing; run npm ci before benchmarking (or pass --node-modules)');
+    throw new Error('node_modules missing; run npm ci before performance testing (or pass --node-modules)');
   }
-  const workRoot = resolve(opts['work-root'] ?? join(tmpdir(), 'mebular-capability-bench-worktrees'));
+  const workRoot = resolve(opts['work-root'] ?? join(tmpdir(), 'mebular-capability-perf-worktrees'));
   const outputPath = assertOutputAllowed(opts.output ? resolve(opts.output) : defaultOutputPath(), {
     profileName,
     singleBuild,
     gateMode,
     gateRequested,
   });
-  const runDir = await mkdtemp(join(tmpdir(), 'mebular-capability-bench-run-'));
+  const runDir = await mkdtemp(join(tmpdir(), 'mebular-capability-perf-run-'));
   const startedAt = new Date().toISOString();
   const envInfo = await collectEnvironmentInfo();
   const cleanupTargets = [];
   const onSignal = (signal) => {
     if (cancelledSignal) return;
     cancelledSignal = signal;
-    process.stderr.write(`[bench] received ${signal}; killing active child process groups and cleaning up...\n`);
+    process.stderr.write(`[perf] received ${signal}; killing active child process groups and cleaning up...\n`);
     for (const child of activeChildren) killChildTree(child, 'SIGTERM');
     const escalation = setTimeout(() => {
       for (const child of activeChildren) killChildTree(child, 'SIGKILL');
@@ -1067,7 +1067,7 @@ async function main() {
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
   const throwIfCancelled = (stage) => {
-    if (cancelledSignal) throw new Error(`bench cancelled by ${cancelledSignal} (${stage})`);
+    if (cancelledSignal) throw new Error(`perf cancelled by ${cancelledSignal} (${stage})`);
   };
 
   try {
@@ -1101,21 +1101,21 @@ async function main() {
       return target;
     };
 
-    log(`[bench] profile=${config.profile} mode=${singleBuild ? 'single-build' : 'interleaved'} rounds=${config.rounds} workloads=${config.workloads.join(',')} workerTimeoutMs=${workerTimeoutMs}`);
-    log(`[bench] env node=${envInfo.nodeVersion} platform=${envInfo.platform}/${envInfo.arch} cpu=${envInfo.cpuModel} loadavg=${envInfo.loadavgAtStart.map((v) => v.toFixed(2)).join('/')} fsyncMedian=${envInfo.fsyncLatencyMsMedian}ms`);
+    log(`[perf] profile=${config.profile} mode=${singleBuild ? 'single-build' : 'interleaved'} rounds=${config.rounds} workloads=${config.workloads.join(',')} workerTimeoutMs=${workerTimeoutMs}`);
+    log(`[perf] env node=${envInfo.nodeVersion} platform=${envInfo.platform}/${envInfo.arch} cpu=${envInfo.cpuModel} loadavg=${envInfo.loadavgAtStart.map((v) => v.toFixed(2)).join('/')} fsyncMedian=${envInfo.fsyncLatencyMsMedian}ms`);
     if (baselineInput) {
       targets.baseline = await ensureTarget('baseline', baselineInput);
-      log(`[bench] baseline ${baselineInput} -> ${targets.baseline.commit?.slice(0, 8) ?? '(dir)'} build=${targets.baseline.buildMs ?? 0}ms${targets.baseline.reusedFrom ? ` (reused ${targets.baseline.reusedFrom})` : ''}`);
+      log(`[perf] baseline ${baselineInput} -> ${targets.baseline.commit?.slice(0, 8) ?? '(dir)'} build=${targets.baseline.buildMs ?? 0}ms${targets.baseline.reusedFrom ? ` (reused ${targets.baseline.reusedFrom})` : ''}`);
     }
     targets.candidate = await ensureTarget('candidate', candidateInput);
-    log(`[bench] candidate ${candidateInput} -> ${targets.candidate.commit?.slice(0, 8) ?? '(dir)'} build=${targets.candidate.buildMs ?? 0}ms${targets.candidate.reusedFrom ? ` (reused ${targets.candidate.reusedFrom})` : ''}`);
+    log(`[perf] candidate ${candidateInput} -> ${targets.candidate.commit?.slice(0, 8) ?? '(dir)'} build=${targets.candidate.buildMs ?? 0}ms${targets.candidate.reusedFrom ? ` (reused ${targets.candidate.reusedFrom})` : ''}`);
 
     const roles = singleBuild ? ['candidate'] : ['baseline', 'candidate'];
 
     // 2) warmup（丢弃；orchestrator 级小档位完整路径）
     const warmup = { discarded: true, enabled: Boolean(config.orchestratorWarmup), baseline: null, candidate: null };
     if (config.orchestratorWarmup) {
-      const warmupConfig = resolveBenchConfig({
+      const warmupConfig = resolvePerfConfig({
         profileName: 'smoke',
         workloads: config.workloads.join(','),
         overrides: { seed: opts.seed ?? 20261215, storage: config.storageAdapter },
@@ -1144,10 +1144,10 @@ async function main() {
             errors: value.errors,
           }])),
         };
-        log(`[bench] warmup ${role} ${warm.elapsedWallMs}ms loadavg=${loadAfter.map((v) => v.toFixed(2)).join('/')}`);
+        log(`[perf] warmup ${role} ${warm.elapsedWallMs}ms loadavg=${loadAfter.map((v) => v.toFixed(2)).join('/')}`);
       }
     } else {
-      log('[bench] warmup skipped at orchestrator level (worker built-in small warmups still run)');
+      log('[perf] warmup skipped at orchestrator level (worker built-in small warmups still run)');
     }
 
     // 3) interleaved rounds
@@ -1192,7 +1192,7 @@ async function main() {
           const entry = workloads[key];
           return `${key}:${entry.status}/n=${entry.stats?.count ?? 0}/p95=${entry.stats?.p95 ?? '-'}ms`;
         }).join(' ');
-        log(`[bench] round=${roundPlan.round} order=${orderIndex} role=${role} ${worker.elapsedWallMs}ms loadavg=${loadAfter.map((v) => v.toFixed(2)).join('/')} | ${brief}`);
+        log(`[perf] round=${roundPlan.round} order=${orderIndex} role=${role} ${worker.elapsedWallMs}ms loadavg=${loadAfter.map((v) => v.toFixed(2)).join('/')} | ${brief}`);
       }
     }
 
@@ -1238,14 +1238,14 @@ async function main() {
 
     const finishedAt = new Date().toISOString();
     const artifact = {
-      schema: BENCH_SCHEMA,
+      schema: CAPABILITY_PERF_SCHEMA,
       generatedAt: finishedAt,
       startedAt,
       harness: {
-        script: 'scripts/bench-capability.mjs',
-        worker: 'scripts/bench-capability-worker.mjs',
+        script: 'scripts/capability-perf.mjs',
+        worker: 'scripts/capability-perf-worker.mjs',
         budgetsSource: BUDGETS_SOURCE,
-        schemaVersion: BENCH_SCHEMA,
+        schemaVersion: CAPABILITY_PERF_SCHEMA,
       },
       mode: singleBuild ? 'single-build' : 'interleaved',
       profile: config.profile,
@@ -1331,7 +1331,7 @@ async function main() {
     await writeFile(outputPath, JSON.stringify(artifact), { mode: 0o600 });
 
     log('');
-    log('[bench] aggregate summary (median of per-round p95/p99):');
+    log('[perf] aggregate summary (median of per-round p95/p99):');
     const allKeys = new Set([
       ...Object.keys(aggregate.candidate ?? {}),
       ...Object.keys(aggregate.baseline ?? {}),
@@ -1349,11 +1349,11 @@ async function main() {
     }
     if (gate) {
       log('');
-      log(`[bench] gate mode=${gate.gateMode} slack=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()} scopeComplete=${gate.scopeComplete} fullTableComplete=${gate.fullTableComplete} diagnosticOnly=${gate.diagnosticOnly} scope=${gate.scope.workloads.join(',')}`);
+      log(`[perf] gate mode=${gate.gateMode} slack=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()} scopeComplete=${gate.scopeComplete} fullTableComplete=${gate.fullTableComplete} diagnosticOnly=${gate.diagnosticOnly} scope=${gate.scope.workloads.join(',')}`);
       if (gate.budgetCalibration?.requested) {
         const bc = gate.budgetCalibration;
-        log(`[bench] budgetCalibration id=${bc.requestedId} applied=${bc.applied} approvedBy=${bc.approvedBy} approvedAt=${bc.approvedAt} originalBudgetsPassed=${gate.originalBudgetsPassed} originalBudgetGatePassed=${gate.originalBudgetGatePassed} originalAbsoluteBudgetsPassed=${gate.originalAbsoluteBudgetsPassed} reasons=${bc.reasons.join(',') || '-'}`);
-        log(`[bench] claims calibratedScopedNoRegressionPass=${gate.claims.calibratedScopedNoRegressionPass} originalBudgetsPassed=${gate.claims.originalBudgetsPassed} originalBudgetGatePassed=${gate.claims.originalBudgetGatePassed} originalAbsoluteBudgetsPassed=${gate.claims.originalAbsoluteBudgetsPassed} fullTableComplete=${gate.claims.fullTableComplete}`);
+        log(`[perf] budgetCalibration id=${bc.requestedId} applied=${bc.applied} approvedBy=${bc.approvedBy} approvedAt=${bc.approvedAt} originalBudgetsPassed=${gate.originalBudgetsPassed} originalBudgetGatePassed=${gate.originalBudgetGatePassed} originalAbsoluteBudgetsPassed=${gate.originalAbsoluteBudgetsPassed} reasons=${bc.reasons.join(',') || '-'}`);
+        log(`[perf] claims calibratedScopedNoRegressionPass=${gate.claims.calibratedScopedNoRegressionPass} originalBudgetsPassed=${gate.claims.originalBudgetsPassed} originalBudgetGatePassed=${gate.claims.originalBudgetGatePassed} originalAbsoluteBudgetsPassed=${gate.claims.originalAbsoluteBudgetsPassed} fullTableComplete=${gate.claims.fullTableComplete}`);
       }
       for (const result of gate.results) {
         const calibratedDetail = result.calibrationApplied
@@ -1367,10 +1367,10 @@ async function main() {
         log(`  ${result.workloadKey}: ${result.verdict} ${detail}`);
       }
       if (gate.failures.length > 0) {
-        log(`[bench] failures: ${gate.failures.length}`);
+        log(`[perf] failures: ${gate.failures.length}`);
       }
       if (gate.incompleteReasons?.length > 0) {
-        log(`[bench] incompleteReasons: ${gate.incompleteReasons.join(', ')}`);
+        log(`[perf] incompleteReasons: ${gate.incompleteReasons.join(', ')}`);
       }
     }
     const erroredWorkloads = [];
@@ -1380,11 +1380,11 @@ async function main() {
       }
     }
     if (erroredWorkloads.length > 0) {
-      log(`[bench] workload errors: ${erroredWorkloads.join(', ')}`);
+      log(`[perf] workload errors: ${erroredWorkloads.join(', ')}`);
       process.exitCode = 1;
     }
     log('');
-    log(`[bench] artifact=${outputPath}`);
+    log(`[perf] artifact=${outputPath}`);
     if (gate && (gate.verdict === 'fail' || gate.verdict === 'incomplete')) process.exitCode = 1;
   } finally {
     process.removeListener('SIGINT', onSigint);
@@ -1394,7 +1394,7 @@ async function main() {
     }
     await rm(runDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => undefined);
     if (cancelledSignal) {
-      process.stderr.write(`[bench] cancelled by ${cancelledSignal}; cleanup complete\n`);
+      process.stderr.write(`[perf] cancelled by ${cancelledSignal}; cleanup complete\n`);
       process.exitCode = cancelledSignal === 'SIGINT' ? 130 : 143;
     }
   }
@@ -1403,7 +1403,7 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  process.stderr.write(`[bench] fatal: ${sanitizeText(error?.message ?? error)}\n`);
+  process.stderr.write(`[perf] fatal: ${sanitizeText(error?.message ?? error)}\n`);
   if (cancelledSignal) process.exitCode = cancelledSignal === 'SIGINT' ? 130 : 143;
   else process.exitCode = 1;
 }

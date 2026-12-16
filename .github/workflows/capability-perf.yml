@@ -1,4 +1,4 @@
-name: Capability Benchmark
+name: Capability Performance
 
 # Chief 明确批准的临时 rollout（2026-12-16）：
 # - 当前 ebd72b0a baseline 存在已知 O(N) enqueue/normalize 性能债：enqueue 10k existing ~2s/op，
@@ -25,7 +25,7 @@ on:
         type: string
         default: 'ebd72b0a'
       profile:
-        description: 'Benchmark profile'
+        description: 'Performance profile'
         type: choice
         options: [fast, full]
         default: fast
@@ -75,12 +75,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: capability-bench-manual-${{ github.ref }}-${{ github.run_id }}
+  group: capability-perf-manual-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  manual-benchmark:
-    name: Manual capability benchmark (explicit scope/calibration)
+  manual-performance:
+    name: Manual capability performance (explicit scope/calibration)
     runs-on: ubuntu-latest
     # 共享 runner 上 scoped normalize+enqueue 实测约 57min；预留 360min。
     timeout-minutes: 360
@@ -99,9 +99,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run manual capability benchmark
+      - name: Run manual capability performance
         env:
-          MEBULAR_BENCH: '1'
+          MEBULAR_PERF: '1'
           CANDIDATE_REF: ${{ inputs.candidate_ref }}
           BASELINE_REF: ${{ inputs.baseline_ref }}
           PROFILE: ${{ inputs.profile }}
@@ -115,7 +115,7 @@ jobs:
           ENQUEUE_WARMUP: ${{ inputs.enqueue_warmup }}
           CALIBRATION_ID: ${{ inputs.calibration_id }}
           WORKER_TIMEOUT_MS: ${{ inputs.worker_timeout_ms }}
-          OUTPUT_PATH: ${{ runner.temp }}/capability-bench-manual.json
+          OUTPUT_PATH: ${{ runner.temp }}/capability-perf-manual.json
         run: |
           set -euo pipefail
           args=(
@@ -134,12 +134,12 @@ jobs:
           if [ -n "$ENQUEUE_SAMPLES" ]; then args+=(--enqueue-samples "$ENQUEUE_SAMPLES"); fi
           if [ -n "$ENQUEUE_WARMUP" ]; then args+=(--enqueue-warmup "$ENQUEUE_WARMUP"); fi
           if [ -n "$CALIBRATION_ID" ]; then args+=(--calibration "$CALIBRATION_ID"); fi
-          node scripts/bench-capability.mjs "${args[@]}"
+          node scripts/capability-perf.mjs "${args[@]}"
 
-      - name: Print sanitized benchmark summary (no secrets)
+      - name: Print sanitized performance summary (no secrets)
         if: always()
         env:
-          OUTPUT_PATH: ${{ runner.temp }}/capability-bench-manual.json
+          OUTPUT_PATH: ${{ runner.temp }}/capability-perf-manual.json
         run: |
           node - <<'NODE'
           const fs = require('node:fs');
@@ -202,11 +202,11 @@ jobs:
           console.log(JSON.stringify(summary, null, 2));
           NODE
 
-      - name: Upload private benchmark artifact
+      - name: Upload private performance artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: capability-bench-manual
-          path: ${{ runner.temp }}/capability-bench-manual.json
+          name: capability-perf-manual
+          path: ${{ runner.temp }}/capability-perf-manual.json
           retention-days: 30
           if-no-files-found: ignore

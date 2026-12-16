@@ -1,7 +1,7 @@
 // C2 prep 首轮机制校准（Chief 明确批准；一次性、机制限定、仅当前 baseline ebd72b0a）。
 //
 // 重要边界：
-// - §6.1 原始预算仍在 capability-bench.mjs 的 BUDGETS 中原样保留，不修改、不替换；
+// - §6.1 原始预算仍在 capability-perf.mjs 的 BUDGETS 中原样保留，不修改、不替换；
 // - 本校准只允许显式 --calibration c2-prep-first-round-2026-12-16，且 profile/gateMode/mode/
 //   config/baseline commit/platform 全部匹配时生效，仅用于 calibrated scoped no-regression gate；
 // - 不宣称原始 25/60ms、1500/3000ms 预算或 full §6.1 表通过，不认可 ~2s/op 的长期 SLO；
@@ -57,7 +57,7 @@ export const FIRST_ROUND_CALIBRATION = Object.freeze({
   }),
   evidence: Object.freeze({
     originalGateRun: Object.freeze({
-      source: 'GitHub Actions Capability Benchmark run 49747976519 job 153252262413 (temporary gate PR #402; temp branch deleted, PR closed/never merged)',
+      source: 'GitHub Actions Capability Performance run 49747976519 job 153252262413 (temporary gate PR #402; temp branch deleted, PR closed/never merged)',
       runId: 49747976519,
       jobId: 153252262413,
       jobName: 'PR fast 10k gate (shared non-quiet ubuntu-latest)',
@@ -71,7 +71,7 @@ export const FIRST_ROUND_CALIBRATION = Object.freeze({
         '--normalize-sizes', '10000', '--normalize-dirs', '4',
         '--enqueue-items', '10000', '--enqueue-samples', '200', '--enqueue-warmup', '20',
         '--gate', '--gate-mode', 'fast', '--worker-timeout-ms', '5400000',
-        '--output', '<runner.temp>/capability-bench-gate.json',
+        '--output', '<runner.temp>/capability-perf-gate.json',
       ]),
       rounds: 2,
       environment: Object.freeze({

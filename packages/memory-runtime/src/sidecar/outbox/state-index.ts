@@ -110,8 +110,11 @@ export async function bumpOutboxStateVersion(host: OutboxHost): Promise<void> {
       await writeFile(path, token, { mode: 0o600 });
     }
     stateVersionTokens.set(host, token);
-  } catch {
+  } catch (error) {
+    // Fail closed: caller must abort lock acquisition / business mutation.
     stateVersionTokens.delete(host);
+    indexes.delete(host);
+    throw error;
   }
 }
 
@@ -269,6 +272,21 @@ export async function observeOutboxIndexPreLock(host: OutboxHost): Promise<void>
     return;
   }
   index.lockValidation = { preSignature, preToken, postSignature: null };
+}
+
+/**
+ * Called at the real createExclusiveJsonFile start (after any test/process hook that
+ * runs inside host.createExclusiveJsonFile but before the lock link mutation). Checks
+ * that active root signature + cross-process token still match the pre-lock snapshot.
+ */
+export async function observeOutboxIndexPrePublish(host: OutboxHost): Promise<void> {
+  const index = indexes.get(host);
+  if (!index?.lockValidation) return;
+  const signature = await directorySignature(host.root);
+  const token = await readOutboxStateVersion(host);
+  if (signature !== index.lockValidation.preSignature || token !== index.lockValidation.preToken) {
+    indexes.delete(host);
+  }
 }
 
 /**

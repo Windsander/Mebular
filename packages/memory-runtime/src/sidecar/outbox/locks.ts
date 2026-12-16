@@ -9,7 +9,7 @@ import { OUTBOX_ROTATION_LOCK_LEASE_MS, OUTBOX_ROTATION_RECLAIM_LEASE_MS, type O
 import { SafeLockError, type SafeLockHandle, acquireSafeLock, fsyncParentDirectory, publishLinkNoClobber, readSafeLock } from '../safe-lock.js';
 import { LINEAGE_LOCK_WAIT_MS } from './paths.js';
 import { LocalLayerError } from './types.js';
-import { bumpOutboxStateVersion } from './state-index.js';
+import { bumpOutboxStateVersion, observeOutboxIndexPrePublish } from './state-index.js';
 
 /** 进程启动时间近似值：用于识别 PID 复用，不依赖平台命令。 */
 export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);
@@ -232,6 +232,7 @@ async function createExclusiveJsonFileTransient(path: string, value: unknown): P
 
 /** 原子独占创建 JSON 文件：temp + hard-link no-clobber，避免读者看到半写空文件。 */
 export async function createExclusiveJsonFile(host: OutboxHost, path: string, value: unknown): Promise<void> {
+    await observeOutboxIndexPrePublish(host);
     const content = `${JSON.stringify(value)}\n`;
     const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
     try {
@@ -352,12 +353,26 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       const publish = options?.durable === false
         ? (target: string, value: unknown) => createExclusiveJsonFileTransient(target, value)
         : (target: string, value: unknown) => host.createExclusiveJsonFile(target, value);
-      try {
+      const publishOnce = async (): Promise<void> => {
         await options?.beforePublish?.();
         await publish(path, record);
-        // Verify external protocol activity BEFORE own token bump overwrites it.
-        await options?.afterPublish?.();
-        if (options?.durable !== false) await bumpOutboxStateVersion(host);
+        try {
+          // Verify external protocol activity BEFORE own token bump overwrites it.
+          await options?.afterPublish?.();
+          if (options?.durable !== false) await bumpOutboxStateVersion(host);
+        } catch (finalizeError) {
+          // Owner-scoped release: never leave a published lock when coherence write fails.
+          await releaseRotationLock(host, path, owner).catch(() => undefined);
+          if (finalizeError instanceof LocalLayerError) throw finalizeError;
+          const finalizeCode = (finalizeError as NodeJS.ErrnoException)?.code ?? 'storage_error';
+          throw new LocalLayerError(
+            'storage_full',
+            `outbox state-version 写入/锁校验失败（${finalizeCode}）：拒绝继续写入`,
+          );
+        }
+      };
+      try {
+        await publishOnce();
         return record;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -365,10 +380,7 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
           // 目录通常已由 init 建好；避免每次取锁都 mkdir+chmod 的固定开销。
           await ensurePrivateDir(dirname(path));
           try {
-            await options?.beforePublish?.();
-            await publish(path, record);
-            await options?.afterPublish?.();
-            if (options?.durable !== false) await bumpOutboxStateVersion(host);
+            await publishOnce();
             return record;
           } catch (retryError) {
             if ((retryError as NodeJS.ErrnoException).code !== 'EEXIST') throw retryError;

@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -611,6 +611,55 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
         await expect(outbox.enqueue(input('ob_c'))).rejects.toMatchObject({ code: 'outbox_full' });
       });
     }
+    // Active-root lineage ref written by real child FS during publish window remains visible.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-publish-active-lineage-');
+      const now = 5_000_000;
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: 10,
+        maxBytes: 4 * 1024 * 1024,
+        now: () => now,
+      });
+      const input = (id: string) => ({
+        id,
+        requestId: `req_${id}`,
+        endpoint: '/internal-object',
+        body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      await outbox.enqueue(input('ob_a'));
+      const activeRefPath = join(root, 'ob_ref.json');
+      await interceptCreateExclusiveBeforeLink(outbox, 1, async () => {
+        await writeJsonInChild(activeRefPath, activeItem('ob_ref', now - 1_000, {
+          parentId: 'ob_target',
+          lineageRootId: 'ob_target',
+        }));
+      }, async () => {
+        await outbox.enqueue(input('ob_first'));
+      });
+      await expect(outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_ob_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await expect(outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_ob_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      })).rejects.toMatchObject({ code: 'outbox_conflict' });
+      await rm(activeRefPath, { force: true });
+      await outbox.enqueue({
+        id: 'ob_target',
+        requestId: 'req_ob_target',
+        endpoint: '/internal-object',
+        body: { n: 1 },
+      });
+    }
     // deadline/pending refs written by real child FS during publish window remain visible.
     {
       const { root, deadRoot } = await makeHome('mebular-p1-publish-dirs-');
@@ -896,6 +945,75 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
         body: { n: 2 },
       });
     }
+  });
+
+  it('P1-2 高顾问 fail-closed：state-version 写入失败必须释放锁/拒绝写入/不绕过容量或 lineage，恢复后正常', async () => {
+    if (process.platform === 'win32') return; // chmod write-permission fault is POSIX
+    const { root, deadRoot } = await makeHome('mebular-p1-token-fail-');
+    const now = 5_000_000;
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 2,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => now,
+    });
+    const input = (id: string) => ({
+      id,
+      requestId: `req_${id}`,
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+      createdAt: now,
+      expiresAt: now + 86_400_000,
+    });
+    await outbox.enqueue(input('ob_seed'));
+    const tokenPath = join(root, 'locks', '.state-version');
+    const oldToken = await readFile(tokenPath, 'utf-8');
+    await chmod(tokenPath, 0o400);
+    try {
+      await expect(outbox.enqueue(input('ob_first'))).rejects.toMatchObject({ code: 'storage_full' });
+      // No business item written, no lock leaked, old readable token unchanged.
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_seed.json']);
+      await expect(stat(join(root, 'rotation.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(tokenPath, 'utf-8')).toBe(oldToken);
+      expect((await outbox.stats()).items).toBe(1);
+      // Transient (durable:false) lineage lock path behavior is unchanged under token write failure.
+      const lineageRoot = 'ob_seed';
+      const lineageOwner = 'transient-lock-fault-test';
+      const lineageLockPath = (outbox as any).lineageLockPath(lineageRoot) as string;
+      const acquired = await (outbox as any).acquireRotationLock(
+        lineageLockPath,
+        'lineage',
+        lineageOwner,
+        now,
+        lineageRoot,
+        { durable: false },
+      );
+      expect(acquired).toMatchObject({ kind: 'lineage', lineageRootId: lineageRoot });
+      await (outbox as any).releaseRotationLock(lineageLockPath, lineageOwner);
+      expect(await readFile(tokenPath, 'utf-8')).toBe(oldToken);
+    } finally {
+      await chmod(tokenPath, 0o600);
+    }
+    // Recovery: normal capacity and lineage behavior work after token becomes writable.
+    await outbox.enqueue(input('ob_first'));
+    await expect(outbox.enqueue(input('ob_third'))).rejects.toMatchObject({ code: 'outbox_full' });
+    expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+      .toEqual(['ob_first.json', 'ob_seed.json']);
+    await writeJsonInChild(join(deadRoot, 'ob_ref_child.json'), activeItem('ob_ref_child', now - 1_000, {
+      state: 'dead',
+      parentId: 'ob_target',
+      lineageRootId: 'ob_target',
+      deadAt: now,
+      error: 'retention_expired',
+    }));
+    await expect(outbox.enqueue({
+      id: 'ob_target',
+      requestId: 'req_ob_target',
+      endpoint: '/internal-object',
+      body: { n: 1 },
+    })).rejects.toMatchObject({ code: 'outbox_conflict' });
   });
 
   it('P1-B 外部写入落在 lock 后窗口（active/dead/pending）：acquire 后真实 revalidate 不绕过容量与 lineage/pending 冲突', async () => {

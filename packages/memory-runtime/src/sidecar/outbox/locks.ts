@@ -1,7 +1,7 @@
 // Outbox 跨进程锁（mutation/lineage/reclaim guard）与进程身份判定。
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { open, rename, rm } from 'node:fs/promises';
+import { link, open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { type OutboxHost } from './host.js';
@@ -184,6 +184,40 @@ export async function restoreReclaimGuard(host: OutboxHost, aside: string): Prom
     await host.restoreFileNoClobber(aside, host.reclaimGuardPath());
   }
 
+/**
+ * 短生命周期锁文件的无 fsync 发布路径：仍坚持 temp + hard-link no-clobber，
+ * 固定路径永远解析为完整 record；仅省去锁记录数据/父目录的 fsync。
+ * 锁不是持久业务数据（进程/SIGKILL 崩溃时页缓存完整可见；掉电后无存活 holder，
+ * 既有 live-PID/startTime/reclaim-guard 逻辑会安全回收 missing/corrupt stale 锁）。
+ * 用于 normalize 批量逐 lineage 锁，避免每条 lineage 额外 2 次 fsync。
+ */
+async function createExclusiveJsonFileTransient(path: string, value: unknown): Promise<void> {
+    const content = `${JSON.stringify(value)}\n`;
+    const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+    try {
+      const handle = await open(tmp, 'wx', 0o600);
+      try {
+        await handle.writeFile(content, 'utf8');
+      } finally {
+        await handle.close();
+      }
+      try {
+        await link(tmp, path);
+      } catch (linkError) {
+        const code = (linkError as NodeJS.ErrnoException)?.code;
+        if (code === 'EEXIST') throw linkError;
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          `outbox 锁文件原子发布不可用（${code ?? 'unknown'}）；拒绝 unsafe wx fallback`,
+        );
+      }
+      await rm(tmp, { force: true }).catch(() => undefined);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
 /** 原子独占创建 JSON 文件：temp + hard-link no-clobber，避免读者看到半写空文件。 */
 export async function createExclusiveJsonFile(host: OutboxHost, path: string, value: unknown): Promise<void> {
     const content = `${JSON.stringify(value)}\n`;
@@ -207,8 +241,8 @@ export async function createExclusiveJsonFile(host: OutboxHost, path: string, va
           `outbox 锁文件原子发布不可用（${code ?? 'unknown'}）；拒绝 unsafe wx fallback`,
         );
       }
+      // publishLinkNoClobber 已 fsync 目标父目录；删除同目录临时文件不影响已发布锁记录的持久性。
       await rm(tmp, { force: true }).catch(() => undefined);
-      await fsyncParentDirectory(path);
     } catch (error) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw error;
@@ -267,7 +301,8 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
     kind: 'mutation' | 'lineage',
     owner: string,
     now: number,
-    lineageRootId?: string,): Promise<OutboxRotationLockRecord> {
+    lineageRootId?: string,
+    options?: { durable?: boolean },): Promise<OutboxRotationLockRecord> {
     const record: OutboxRotationLockRecord = {
       version: 1,
       owner,
@@ -298,8 +333,11 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
         await host.releaseReclaimGuard(cleaned.owner);
       }
 
+      const publish = options?.durable === false
+        ? (target: string, value: unknown) => createExclusiveJsonFileTransient(target, value)
+        : (target: string, value: unknown) => host.createExclusiveJsonFile(target, value);
       try {
-        await host.createExclusiveJsonFile(path, record);
+        await publish(path, record);
         return record;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -307,7 +345,7 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
           // 目录通常已由 init 建好；避免每次取锁都 mkdir+chmod 的固定开销。
           await ensurePrivateDir(dirname(path));
           try {
-            await host.createExclusiveJsonFile(path, record);
+            await publish(path, record);
             return record;
           } catch (retryError) {
             if ((retryError as NodeJS.ErrnoException).code !== 'EEXIST') throw retryError;
@@ -402,9 +440,17 @@ export async function refreshRotationLock(host: OutboxHost, path: string, owner:
 export async function withLineageLock<T>(host: OutboxHost, lineageRootId: string,
     owner: string,
     now: number,
-    operation: () => Promise<T>,): Promise<T> {
+    operation: () => Promise<T>,
+    options?: { durableLock?: boolean },): Promise<T> {
     const path = host.lineageLockPath(lineageRootId);
-    await host.acquireRotationLock(path, 'lineage', owner, now, lineageRootId);
+    await host.acquireRotationLock(
+      path,
+      'lineage',
+      owner,
+      now,
+      lineageRootId,
+      options?.durableLock === false ? { durable: false } : undefined,
+    );
     try {
       return await operation();
     } finally {
@@ -419,7 +465,8 @@ export async function withLineageLock<T>(host: OutboxHost, lineageRootId: string
 export async function withLineageLocks<T>(host: OutboxHost, roots: readonly string[],
     owner: string,
     now: number,
-    operation: () => Promise<T>,): Promise<T> {
+    operation: () => Promise<T>,
+    options?: { durableLocks?: boolean },): Promise<T> {
     const sorted = [...new Set(roots.filter((root) => root.length > 0))].sort();
     if (sorted.length === 0) return operation();
     const waitMs = sorted.length > 1 ? Math.max(LINEAGE_LOCK_WAIT_MS, 3_000) : LINEAGE_LOCK_WAIT_MS;
@@ -435,6 +482,7 @@ export async function withLineageLocks<T>(host: OutboxHost, roots: readonly stri
             owner,
             now,
             root,
+            options?.durableLocks === false ? { durable: false } : undefined,
           );
           acquired.push(root);
         } catch (error) {

@@ -23,6 +23,13 @@ export interface LineageNormalizationResult {
  */
 export function normalizeLineageMembers(members: readonly OutboxItem[]): LineageNormalizationResult {
   const byId = new Map(members.map((member) => [member.id, member]));
+  const rotationParentsByChild = new Map<string, string[]>();
+  for (const parent of members) {
+    if (typeof parent.replacedBy !== 'string') continue;
+    const parents = rotationParentsByChild.get(parent.replacedBy) ?? [];
+    parents.push(parent.id);
+    rotationParentsByChild.set(parent.replacedBy, parents);
+  }
   const parentOf = new Map<string, { id: string; kind: 'rotation' | 'replacement' } | null>();
   const resetRootIds = new Set<string>();
   let error: string | undefined;
@@ -56,13 +63,8 @@ export function normalizeLineageMembers(members: readonly OutboxItem[]): Lineage
         add(member.meta.replacementOf, 'replacement');
       }
     }
-    for (const parent of members) {
-      if (parent.replacedBy !== member.id) continue;
-      if (!byId.has(parent.id)) {
-        error = `lineage chain broken：${member.id} replacedBy parent=${parent.id} 不存在`;
-      } else {
-        add(parent.id, 'rotation');
-      }
+    for (const parentId of rotationParentsByChild.get(member.id) ?? []) {
+      add(parentId, 'rotation');
     }
     if (candidates.size > 1) {
       error = `lineage chain ambiguous：${member.id} 有多个 parent`;

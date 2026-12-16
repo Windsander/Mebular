@@ -1,13 +1,16 @@
 // Outbox enqueue/normalize/recovery/single-leaf mutation 入口。
 import { randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { type OutboxHost } from './host.js';
 import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } from '../outbox-rotation.js';
 import { isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
 import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLineageMembers } from './lineage.js';
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
+import { ensureOutboxIndex, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, refreshOutboxIndexDirectorySignature, rememberActiveItem } from './state-index.js';
+import { createDurableJsonWriter, fsyncDirectoriesOnce, WORKER_WRITE_THRESHOLD } from './durable-write.js';
+import { mapWithConcurrency } from './async-utils.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
 export function setRecoveryBlocked(host: OutboxHost, blocked: boolean): void {
@@ -31,14 +34,16 @@ export function lifecycleAllows(host: OutboxHost, item?: OutboxItem): boolean {
 
 export async function init(host: OutboxHost): Promise<void> {
     await ensurePrivateDir(host.root);
-    await ensurePrivateDir(host.deadRoot);
-    await ensurePrivateDir(host.reconcileRoot);
-    await ensurePrivateDir(host.replacementPendingRoot);
-    await ensurePrivateDir(host.revivalIntentRoot);
-    await ensurePrivateDir(host.replacedRoot);
-    await ensurePrivateDir(host.readersRoot);
-    await ensurePrivateDir(host.locksRoot);
-    await ensurePrivateDir(join(host.root, OUTBOX_LINEAGE_LOCKS_DIR));
+    await Promise.all([
+      ensurePrivateDir(host.deadRoot),
+      ensurePrivateDir(host.reconcileRoot),
+      ensurePrivateDir(host.replacementPendingRoot),
+      ensurePrivateDir(host.revivalIntentRoot),
+      ensurePrivateDir(host.replacedRoot),
+      ensurePrivateDir(host.readersRoot),
+      ensurePrivateDir(host.locksRoot),
+      ensurePrivateDir(join(host.root, OUTBOX_LINEAGE_LOCKS_DIR)),
+    ]);
   }
 
 /**
@@ -79,6 +84,90 @@ export async function normalizeLineages(host: OutboxHost, { now = host.now() }: 
     });
   }
 
+interface NormalizeJob {
+  members: OutboxItem[];
+  result: LineageNormalizationResult;
+  lineageRootId: string;
+  lockRoots: string[];
+  paths: Array<{ member: OutboxItem; path: string | undefined }>;
+}
+
+interface NormalizeJobOutcome {
+  normalized: number;
+  blocked: number;
+  errors: Array<{ lineageRootId: string; error: string }>;
+  lockFailed: boolean;
+}
+
+const NORMALIZE_JOB_CONCURRENCY = 16;
+const NORMALIZE_READ_CONCURRENCY = 8;
+
+async function runNormalizeJobs(
+  jobs: readonly NormalizeJob[],
+  concurrency: number,
+  runJob: (job: NormalizeJob) => Promise<NormalizeJobOutcome>,
+): Promise<NormalizeJobOutcome[]> {
+  const results = new Array<NormalizeJobOutcome>(jobs.length);
+  const started = new Array<boolean>(jobs.length).fill(false);
+  const activeRoots = new Map<string, number>();
+  const waiters: Array<() => void> = [];
+  let firstError: unknown = null;
+  const notify = (): void => {
+    const pending = waiters.splice(0);
+    for (const wake of pending) wake();
+  };
+  const canStart = (job: NormalizeJob): boolean => (
+    job.lockRoots.every((root) => !activeRoots.has(root))
+  );
+  const acquireRoots = (job: NormalizeJob): void => {
+    for (const root of job.lockRoots) {
+      activeRoots.set(root, (activeRoots.get(root) ?? 0) + 1);
+    }
+  };
+  const releaseRoots = (job: NormalizeJob): void => {
+    for (const root of job.lockRoots) {
+      const next = (activeRoots.get(root) ?? 0) - 1;
+      if (next > 0) activeRoots.set(root, next);
+      else activeRoots.delete(root);
+    }
+    notify();
+  };
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      if (firstError) return;
+      let index = -1;
+      for (let candidate = 0; candidate < jobs.length; candidate += 1) {
+        if (started[candidate]) continue;
+        if (!canStart(jobs[candidate]!)) continue;
+        index = candidate;
+        break;
+      }
+      if (index === -1) {
+        if (started.every(Boolean)) return;
+        await new Promise<void>((resolve) => { waiters.push(resolve); });
+        continue;
+      }
+      started[index] = true;
+      const job = jobs[index]!;
+      acquireRoots(job);
+      try {
+        results[index] = await runJob(job);
+      } catch (error) {
+        if (!firstError) firstError = error;
+      } finally {
+        releaseRoots(job);
+      }
+    }
+  };
+  const workers = Array.from(
+    { length: Math.max(1, Math.min(concurrency, jobs.length)) },
+    () => worker(),
+  );
+  await Promise.all(workers);
+  if (firstError) throw firstError;
+  return results;
+}
+
 export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): Promise<{
     normalized: number;
     blocked: number;
@@ -116,12 +205,19 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
       const rootRight = find(right);
       if (rootLeft !== rootRight) parent.set(rootRight, rootLeft);
     };
+    const childrenByReplacedBy = new Map<string, string[]>();
+    for (const item of all) {
+      if (typeof item.replacedBy !== 'string') continue;
+      const children = childrenByReplacedBy.get(item.replacedBy) ?? [];
+      children.push(item.id);
+      childrenByReplacedBy.set(item.replacedBy, children);
+    }
     for (const item of all) {
       const links = [
         typeof item.parentId === 'string' ? item.parentId : null,
         typeof item.meta?.replacementOf === 'string' ? item.meta.replacementOf : null,
         typeof item.replacedBy === 'string' ? item.replacedBy : null,
-        ...all.filter((candidate) => candidate.replacedBy === item.id).map((candidate) => candidate.id),
+        ...(childrenByReplacedBy.get(item.id) ?? []),
       ];
       for (const link of links) {
         if (link && byId.has(link)) union(item.id, link);
@@ -135,10 +231,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
       components.set(key, group);
     }
 
-    let normalized = 0;
-    let blocked = 0;
-    let allApplied = true;
-    const errors: Array<{ lineageRootId: string; error: string }> = [];
+    const jobs: NormalizeJob[] = [];
     for (const members of components.values()) {
       const hasDuplicateIds = members.some((member) => duplicateIds.has(member.id));
       if (!hasDuplicateIds && !hasLegacyLineageMetadata(members)) continue;
@@ -156,104 +249,155 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
           ?? members[0]?.lineageRootId
           ?? members[0]?.id
           ?? 'unknown');
-      const lineageOwner = `normalize_lineage_${randomUUID()}`;
       const lockRoots = new Set<string>([lineageRootId]);
       for (const member of members) {
         lockRoots.add(member.lineageRootId ?? member.id);
         const value = result.values.get(member.id);
         if (value) lockRoots.add(value.lineageRootId);
       }
-      try {
-        await host.withLineageLocks([...lockRoots], lineageOwner, now, async () => {
-          if (result.error) {
-            blocked += 1;
-            errors.push({ lineageRootId, error: result.error });
-          }
-          for (const member of members) {
-            const path = paths.get(member);
-            if (!path) continue;
-            // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
-            const current = await readJsonFile<OutboxItem>(path);
-            if (!isOutboxItem(current) || current.id !== member.id) continue;
-            if (!host.sameNormalizationMemberDefinition(current, member)) continue;
-            const desired = result.error ? null : result.values.get(member.id) ?? null;
-            const meta = { ...(current.meta ?? {}) };
-            if (result.error) {
-              meta.lineageNormalizationError = result.error.slice(0, 256);
-            } else {
-              delete meta.lineageNormalizationError;
-              if (!result.resetRootIds.has(current.id)) {
-                delete meta.lineageResetAt;
-                delete meta.lineageResetFromGeneration;
-              }
+      jobs.push({
+        members,
+        result,
+        lineageRootId,
+        lockRoots: [...lockRoots],
+        paths: members.map((member) => ({ member, path: paths.get(member) })),
+      });
+    }
+
+    let normalized = 0;
+    let blocked = 0;
+    let allApplied = true;
+    const errors: Array<{ lineageRootId: string; error: string }> = [];
+    if (jobs.length === 0) {
+      host.lineagesNormalized = true;
+      return { normalized: 0, blocked: 0, errors: [] };
+    }
+    const potentialWrites = jobs.reduce((total, job) => total + job.members.length, 0);
+    const writer = createDurableJsonWriter(potentialWrites > WORKER_WRITE_THRESHOLD ? potentialWrites : 0);
+    const writtenDirs = new Set<string>();
+    try {
+      const outcomes = await runNormalizeJobs(jobs, NORMALIZE_JOB_CONCURRENCY, async (job) => {
+        const lineageOwner = `normalize_lineage_${randomUUID()}`;
+        let jobNormalized = 0;
+        let jobBlocked = 0;
+        const jobErrors: Array<{ lineageRootId: string; error: string }> = [];
+        try {
+          await host.withLineageLocks(job.lockRoots, lineageOwner, now, async () => {
+            if (job.result.error) {
+              jobBlocked += 1;
+              jobErrors.push({ lineageRootId: job.lineageRootId, error: job.result.error });
             }
-            const next: OutboxItem = {
-              ...current,
-              ...(desired
-                ? {
-                  lineageRootId: desired.lineageRootId,
-                  generation: desired.generation,
-                  splitDepth: desired.splitDepth,
-                  createdAt: desired.createdAt,
+            const prepared = await mapWithConcurrency(job.paths, NORMALIZE_READ_CONCURRENCY, async ({ member, path }) => {
+              if (!path) return null;
+              // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
+              const current = await readJsonFile<OutboxItem>(path);
+              if (!isOutboxItem(current) || current.id !== member.id) return null;
+              if (!host.sameNormalizationMemberDefinition(current, member)) return null;
+              const desired = job.result.error ? null : job.result.values.get(member.id) ?? null;
+              const meta = { ...(current.meta ?? {}) };
+              if (job.result.error) {
+                meta.lineageNormalizationError = job.result.error.slice(0, 256);
+              } else {
+                delete meta.lineageNormalizationError;
+                if (!job.result.resetRootIds.has(current.id)) {
+                  delete meta.lineageResetAt;
+                  delete meta.lineageResetFromGeneration;
                 }
-                : {}),
-            };
-            if (desired && !result.error) {
-              const root = desired.lineageRootId;
-              if (isRotationIntent(next.rotationIntent) && isOutboxItem(next.rotationIntent.child)) {
-                const childGeneration = desired.generation + 1;
-                next.rotationIntent = {
-                  ...next.rotationIntent,
-                  generation: childGeneration,
-                  child: {
-                    ...next.rotationIntent.child,
-                    lineageRootId: root,
-                    parentId: next.id,
-                    generation: childGeneration,
+              }
+              const next: OutboxItem = {
+                ...current,
+                ...(desired
+                  ? {
+                    lineageRootId: desired.lineageRootId,
+                    generation: desired.generation,
                     splitDepth: desired.splitDepth,
-                  },
-                };
-              }
-              if (isReplacementIntent(next.replacementIntent) && isOutboxItem(next.replacementIntent.child)) {
-                const childGeneration = desired.generation;
-                const childSplitDepth = desired.splitDepth + 1;
-                next.replacementIntent = {
-                  ...next.replacementIntent,
-                  generation: childGeneration,
-                  lineageRootId: root,
-                  child: {
-                    ...next.replacementIntent.child,
-                    lineageRootId: root,
-                    parentId: next.id,
+                    createdAt: desired.createdAt,
+                  }
+                  : {}),
+              };
+              if (desired && !job.result.error) {
+                const root = desired.lineageRootId;
+                if (isRotationIntent(next.rotationIntent) && isOutboxItem(next.rotationIntent.child)) {
+                  const childGeneration = desired.generation + 1;
+                  next.rotationIntent = {
+                    ...next.rotationIntent,
                     generation: childGeneration,
-                    splitDepth: childSplitDepth,
-                  },
-                };
+                    child: {
+                      ...next.rotationIntent.child,
+                      lineageRootId: root,
+                      parentId: next.id,
+                      generation: childGeneration,
+                      splitDepth: desired.splitDepth,
+                    },
+                  };
+                }
+                if (isReplacementIntent(next.replacementIntent) && isOutboxItem(next.replacementIntent.child)) {
+                  const childGeneration = desired.generation;
+                  const childSplitDepth = desired.splitDepth + 1;
+                  next.replacementIntent = {
+                    ...next.replacementIntent,
+                    generation: childGeneration,
+                    lineageRootId: root,
+                    child: {
+                      ...next.replacementIntent.child,
+                      lineageRootId: root,
+                      parentId: next.id,
+                      generation: childGeneration,
+                      splitDepth: childSplitDepth,
+                    },
+                  };
+                }
               }
-            }
-            if (Object.keys(meta).length > 0) next.meta = meta;
-            else delete next.meta;
-            const changed = next.generation !== current.generation
-              || next.splitDepth !== current.splitDepth
-              || next.lineageRootId !== current.lineageRootId
-              || next.createdAt !== current.createdAt
-              || JSON.stringify(next.meta ?? {}) !== JSON.stringify(current.meta ?? {})
-              || JSON.stringify(next.rotationIntent ?? null) !== JSON.stringify(current.rotationIntent ?? null)
-              || JSON.stringify(next.replacementIntent ?? null) !== JSON.stringify(current.replacementIntent ?? null);
-            if (!changed) continue;
-            await writeJsonAtomic(path, next);
-            normalized += 1;
+              if (Object.keys(meta).length > 0) next.meta = meta;
+              else delete next.meta;
+              const changed = next.generation !== current.generation
+                || next.splitDepth !== current.splitDepth
+                || next.lineageRootId !== current.lineageRootId
+                || next.createdAt !== current.createdAt
+                || JSON.stringify(next.meta ?? {}) !== JSON.stringify(current.meta ?? {})
+                || JSON.stringify(next.rotationIntent ?? null) !== JSON.stringify(current.rotationIntent ?? null)
+                || JSON.stringify(next.replacementIntent ?? null) !== JSON.stringify(current.replacementIntent ?? null);
+              if (!changed) return null;
+              return { path, next };
+            });
+            const writes = prepared.filter((entry): entry is { path: string; next: OutboxItem } => entry !== null);
+            const settled = await Promise.allSettled(writes.map(async ({ path, next }) => {
+              await host.normalizeFault?.('before-write', path);
+              await writer.write(path, next);
+              jobNormalized += 1;
+              writtenDirs.add(dirname(path));
+              await host.normalizeFault?.('after-renamed', path);
+            }));
+            const failure = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+            if (failure) throw failure.reason;
+          }, { durableLocks: false });
+        } catch (error) {
+          if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+            return {
+              normalized: jobNormalized,
+              blocked: jobBlocked + 1,
+              errors: [...jobErrors, { lineageRootId: job.lineageRootId, error: 'rotation_lock_held' }],
+              lockFailed: true,
+            };
           }
-        });
-      } catch (error) {
-        if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
-          allApplied = false;
-          blocked += 1;
-          errors.push({ lineageRootId, error: 'rotation_lock_held' });
-          continue;
+          throw error;
         }
-        throw error;
+        return {
+          normalized: jobNormalized,
+          blocked: jobBlocked,
+          errors: jobErrors,
+          lockFailed: false,
+        };
+      });
+      for (const outcome of outcomes) {
+        normalized += outcome.normalized;
+        blocked += outcome.blocked;
+        errors.push(...outcome.errors);
+        if (outcome.lockFailed) allApplied = false;
       }
+    } finally {
+      await writer.close();
+      if (writtenDirs.size > 0) await fsyncDirectoriesOnce(writtenDirs);
     }
     if (allApplied) host.lineagesNormalized = true;
     return { normalized, blocked, errors };
@@ -310,19 +454,19 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
       }
       const now = host.now();
       const mutationOwner = `enqueue_mut_${randomUUID()}`;
+      // Validate/rebuild the metadata snapshot before taking mutation lock so the
+      // lock file's own create/remove churn in root never triggers a full rescan.
+      let index = await ensureOutboxIndex(host);
       await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now);
+      let indexInvalidated = false;
       try {
+        // Single incremental metadata snapshot replaces repeated full-directory scans below.
         const preActive = await readJsonFile<OutboxItem>(host.pathFor(id));
         const preDead = await readJsonFile<OutboxItem>(host.deadPathFor(id));
         const preReplaced = await readJsonFile<OutboxItem>(host.replacedPathFor(id));
         const prePending = await readJsonFile<OutboxItem>(host.replacementPendingPathFor(id));
-        const prePendingItems = await host.readRawItems(host.replacementPendingRoot);
         const preIntent = revivalIntentOf(await readJsonFile<unknown>(host.revivalIntentPathFor(id)));
-        const pendingChildParent = prePendingItems.find((entry) => (
-          isReplacementIntent(entry.replacementIntent)
-          && isOutboxItem(entry.replacementIntent.child)
-          && entry.replacementIntent.child.id === id
-        ));
+        const pendingChildParent = indexPendingChildParent(index, id);
         const candidate = [
           preActive, preDead, preReplaced, prePending,
           preIntent?.originalDead, preIntent?.revived,
@@ -345,17 +489,17 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
           if (existingIntent) {
             if ((existingIntent.kind ?? 'revival') === 'reenqueue') {
               await host.recoverReenqueueIntent(intentPath, existingIntent);
+              invalidateOutboxIndex(host);
+              indexInvalidated = true;
+              index = await ensureOutboxIndex(host);
+              indexInvalidated = false;
             } else {
               throw new LocalLayerError('outbox_conflict', 'outbox id 存在 pending revival intent，拒绝同 ID 入队');
             }
           }
 
-          const pendingItems = await host.readRawItems(host.replacementPendingRoot);
           const pendingHit = isOutboxItem(await readJsonFile<OutboxItem>(pendingPath))
-            || pendingItems.some((entry) => entry.id === id
-              || (isReplacementIntent(entry.replacementIntent)
-                && isOutboxItem(entry.replacementIntent.child)
-                && entry.replacementIntent.child.id === id));
+            || indexPendingHit(index, id);
           if (pendingHit) {
             throw new LocalLayerError('outbox_conflict', 'outbox id 处于 pending replacement，拒绝同 ID 入队');
           }
@@ -368,19 +512,7 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
           if (isOutboxItem(active) && isOutboxItem(deadExisting)) {
             throw new LocalLayerError('outbox_conflict', 'outbox id 同时存在于 active 与 dead，拒绝重复/覆盖');
           }
-          const all = [
-            ...await host.readRawItems(host.root),
-            ...await host.readRawItems(host.deadRoot),
-            ...await host.readRawItems(host.replacedRoot),
-            ...pendingItems,
-          ];
-          const hasLineageReference = all.some((entry) => entry.id !== id && (
-            entry.parentId === id
-            || entry.meta?.replacementOf === id
-            || entry.replacedBy === id
-            || (typeof entry.lineageRootId === 'string' && entry.lineageRootId === id)
-          ));
-          if (hasLineageReference) {
+          if (indexHasLineageReference(index, id)) {
             throw new LocalLayerError('outbox_conflict', 'outbox id 属于已存在 lineage，拒绝重建父项/leaf');
           }
           const assertDeadReenqueueAllowed = (candidateDead: OutboxItem): void => {
@@ -421,6 +553,8 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
             if (isOutboxItem(deadExisting)) {
               throw new LocalLayerError('outbox_conflict', 'outbox id 同时存在于 active 与 dead，拒绝过期覆盖');
             }
+            invalidateOutboxIndex(host);
+            indexInvalidated = true;
             if (!await host.deadLetterUnlocked(active, 'retention_expired')) {
               throw new LocalLayerError('outbox_conflict', '过期 outbox 项状态已变化，拒绝重建');
             }
@@ -431,6 +565,8 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
             assertDeadReenqueueAllowed(freshDead);
             clearSimpleDead = true;
             originalDeadForReenqueue = freshDead;
+            index = await ensureOutboxIndex(host);
+            indexInvalidated = false;
           }
 
           const createdAt = input.createdAt ?? now;
@@ -465,7 +601,7 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
           } catch {
             throw new LocalLayerError('invalid_outbox_item', 'outbox 请求体不可序列化');
           }
-          const stats = await host.statsUnlocked();
+          const stats = indexStats(index);
           if (stats.items + 1 > host.maxItems || stats.bytes + bytes > host.maxBytes) {
             throw new LocalLayerError('outbox_full', 'outbox 已满，停止接收新写');
           }
@@ -477,21 +613,29 @@ export async function enqueue(host: OutboxHost, input: OutboxEnqueueInput): Prom
               originalDead: originalDeadForReenqueue,
               now,
             });
+            invalidateOutboxIndex(host);
+            indexInvalidated = true;
             return { item, duplicate: false };
           }
 
           try {
             await writeJsonAtomic(path, item);
           } catch (error) {
+            invalidateOutboxIndex(host);
+            indexInvalidated = true;
             throw new LocalLayerError(
               'storage_full',
               `outbox 写入失败（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
             );
           }
+          rememberActiveItem(host, `${id}.json`, item);
           return { item, duplicate: false };
-        });
+        }, { durableLock: false });
       } finally {
         await host.releaseRotationLock(host.rotationLockPath(), mutationOwner);
+        if (!indexInvalidated) {
+          await refreshOutboxIndexDirectorySignature(host, 'active').catch(() => undefined);
+        }
       }
     });
   }

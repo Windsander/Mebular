@@ -124,6 +124,8 @@ export class BoundedOutbox {
     phase: 'after-intent' | 'after-rename' | 'after-active-write' | 'after-reconcile-removed' | 'before-rollback' | 'before-remove-active'
   ) => void | Promise<void>;
 
+  private readonly normalizeFault?: (phase: 'before-write' | 'after-renamed', path: string) => void | Promise<void>;
+
   readonly revivalIntentRoot: string;
 
   private readonly hostLockPaths: string[];
@@ -156,6 +158,7 @@ export class BoundedOutbox {
     restoreFault,
     replacementIoFault,
     revivalFault,
+    normalizeFault,
     hostLockPaths = [],
   }: {
     root: string;
@@ -185,6 +188,7 @@ export class BoundedOutbox {
     revivalFault?: (
       phase: 'after-intent' | 'after-rename' | 'after-active-write' | 'after-reconcile-removed' | 'before-rollback' | 'before-remove-active'
     ) => void | Promise<void>;
+    normalizeFault?: (phase: 'before-write' | 'after-renamed', path: string) => void | Promise<void>;
     hostLockPaths?: string[];
   }) {
     this.root = root;
@@ -208,6 +212,7 @@ export class BoundedOutbox {
     this.restoreFault = restoreFault;
     this.replacementIoFault = replacementIoFault;
     this.revivalFault = revivalFault;
+    this.normalizeFault = normalizeFault;
     this.hostLockPaths = hostLockPaths;
   }
 
@@ -571,7 +576,8 @@ export class BoundedOutbox {
     owner: string,
     now: number,
     lineageRootId?: string,
-  ): Promise<OutboxRotationLockRecord>  { return acquireRotationLock(this as unknown as OutboxHost, path, kind, owner, now, lineageRootId); }
+    options?: { durable?: boolean },
+  ): Promise<OutboxRotationLockRecord>  { return acquireRotationLock(this as unknown as OutboxHost, path, kind, owner, now, lineageRootId, options); }
 
   private async releaseRotationLock(path: string, owner: string): Promise<void>  { return releaseRotationLock(this as unknown as OutboxHost, path, owner); }
 
@@ -599,7 +605,8 @@ export class BoundedOutbox {
     owner: string,
     now: number,
     operation: () => Promise<T>,
-  ): Promise<T>  { return withLineageLock<T>(this as unknown as OutboxHost, lineageRootId, owner, now, operation); }
+    options?: { durableLock?: boolean },
+  ): Promise<T>  { return withLineageLock<T>(this as unknown as OutboxHost, lineageRootId, owner, now, operation, options); }
 
   /**
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
@@ -610,7 +617,8 @@ export class BoundedOutbox {
     owner: string,
     now: number,
     operation: () => Promise<T>,
-  ): Promise<T>  { return withLineageLocks<T>(this as unknown as OutboxHost, roots, owner, now, operation); }
+    options?: { durableLocks?: boolean },
+  ): Promise<T>  { return withLineageLocks<T>(this as unknown as OutboxHost, roots, owner, now, operation, options); }
 
   private sameNormalizationMemberDefinition(
     current: OutboxItem,

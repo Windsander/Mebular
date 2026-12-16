@@ -52,6 +52,7 @@ export interface OutboxHost {
   lineageLockPath(lineageRootId: string): string;
   readRawItems(root?: string): Promise<OutboxItem[]>;
   readReplacedItems(): Promise<OutboxItem[]>;
+  readonly normalizeFault?: (phase: 'before-write' | 'after-renamed', path: string) => void | Promise<void>;
   /**
    * C1.1 legacy 数据归一化：旧 replaceWithRetryChild 把 generation 当拆批计数，
    * 这里按 replacementOf/replacedBy 的真实 edge 重算 generation/splitDepth。
@@ -243,7 +244,7 @@ export interface OutboxHost {
   /** 原子 reclaim guard（LCK-6b）：统一 safe-lock 完整 record + symlink/link 原子发布。 */
   acquireReclaimGuard(owner: string, now: number): Promise<OutboxRotationReclaimGuard>;
   releaseReclaimGuard(owner: string): Promise<void>;
-  acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string): Promise<OutboxRotationLockRecord>;
+  acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string, options?: { durable?: boolean }): Promise<OutboxRotationLockRecord>;
   releaseRotationLock(path: string, owner: string): Promise<void>;
   refreshRotationLock(path: string, owner: string, now: number): Promise<boolean>;
   /** 收集 lineage 相关项：同 root + parentId/replacedBy/meta.replacementOf 链，覆盖 active/dead/replaced。 */
@@ -255,12 +256,12 @@ export interface OutboxHost {
   assertNoOtherExecutableLeaf(item: OutboxItem, code?: 'outbox_conflict' | 'rotation_conflict'): Promise<void>;
   /** 找到 item 当前所在路径（active/dead/replaced）；不存在返回 null。 */
   findItemPath(id: string): Promise<string | null>;
-  withLineageLock<T>(lineageRootId: string, owner: string, now: number, operation: () => Promise<T>): Promise<T>;
+  withLineageLock<T>(lineageRootId: string, owner: string, now: number, operation: () => Promise<T>, options?: { durableLock?: boolean }): Promise<T>;
   /**
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
    * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
    */
-  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>): Promise<T>;
+  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>, options?: { durableLocks?: boolean }): Promise<T>;
   sameNormalizationMemberDefinition(current: OutboxItem, expected: OutboxItem): boolean;
   readRotationArm(now?: number): Promise<OutboxRotationArm | null>;
   rotationArmActive(now?: number): Promise<boolean>;

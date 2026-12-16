@@ -1296,6 +1296,9 @@ describe('C2 capability perf harness：编排层 timeout/signal/真实 sidecar s
       '--output', out,
     ], { env: tempEnv(tempRoot) });
     const result = await run.closed;
+    if (result.code !== 0) {
+      throw new Error(`orchestrator smoke failed code=${result.code} signal=${result.signal}\nstderr=${result.stderr.slice(-4000)}\nstdout=${result.stdout.slice(-2000)}`);
+    }
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('ingest.capability.ready');
     expect(result.stderr).toContain('ingest.unique_diagnostic.done');

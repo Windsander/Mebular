@@ -1,7 +1,9 @@
 // R-B 启动顺序/准入门禁回归：
 // - 正常启动先完成 capability 版本/身份 + /status.idempotency.ready 探测，再发布 ready discovery；
-// - /status.idempotency.ready !== true（false/缺失）或 /status 不可用：mcp+dormant+degraded，
-//   不 stage ready / 不 activate / 不注册 reader / 不 replay / 不接收入站；
+// - 显式 AB 未就绪（/status.idempotency.ready !== true/缺失，或 authority/barrier 错误码）：
+//   mcp+dormant+degraded，不 stage ready / 不 activate / 不注册 reader / 不 replay / 不接收入站；
+// - generic capability 不可达（503 capability_unavailable/network/timeout）：保持离线 fail-open
+//   immersive ready degraded=true，heartbeat 不 requestDormant，不误判为 AB 准入阻断；
 // - 恢复 ready 后 heartbeat 进入 staged ready（ready discovery + reader + replay）。
 import { describe, it, expect, afterEach } from '@jest/globals';
 import { createServer, type Server } from 'node:http';
@@ -29,7 +31,15 @@ afterEach(async () => {
   }
 });
 
-type CapabilityStatusMode = 'ready' | 'not-ready' | 'missing' | 'unavailable';
+type CapabilityStatusMode =
+  | 'ready'
+  | 'not-ready'
+  | 'missing'
+  | 'unavailable'
+  | 'barrier-corrupt'
+  | 'storage-boot-helper'
+  | 'capability-down'
+  | 'status-capability-down';
 
 interface CapabilityState {
   mode: CapabilityStatusMode;
@@ -48,6 +58,16 @@ async function startCapability(token: string, state: CapabilityState): Promise<s
     }
     if (path.endsWith('/version')) {
       state.events.push('probe:version');
+      if (state.mode === 'capability-down') {
+        res.statusCode = 503;
+        res.end(JSON.stringify({
+          ok: false,
+          requestId: 'req_feature_probe_version',
+          capabilityVersion: 1,
+          error: { code: 'capability_unavailable', message: 'capability gate is down', retryable: true },
+        }));
+        return;
+      }
       res.end(JSON.stringify({
         ok: true,
         requestId: 'req_feature_probe_version',
@@ -66,15 +86,28 @@ async function startCapability(token: string, state: CapabilityState): Promise<s
     }
     if (path.endsWith('/status')) {
       state.events.push('probe:status');
-      if (state.mode === 'unavailable') {
+      if (state.mode === 'unavailable' || state.mode === 'barrier-corrupt' || state.mode === 'storage-boot-helper') {
+        const code = state.mode === 'unavailable'
+          ? 'idempotency_authority_unavailable'
+          : state.mode === 'barrier-corrupt' ? 'barrier_corrupt' : 'storage_boot_helper_unavailable';
         res.statusCode = 503;
         res.end(JSON.stringify({
           ok: false,
           error: {
-            code: 'idempotency_authority_unavailable',
-            message: 'idempotency authority unavailable',
-            retryable: false,
+            code,
+            message: 'capability authority unavailable',
+            retryable: state.mode === 'unavailable',
           },
+        }));
+        return;
+      }
+      if (state.mode === 'capability-down' || state.mode === 'status-capability-down') {
+        res.statusCode = 503;
+        res.end(JSON.stringify({
+          ok: false,
+          requestId: 'req_feature_probe_status',
+          capabilityVersion: 1,
+          error: { code: 'capability_unavailable', message: 'capability gate is down', retryable: true },
         }));
         return;
       }
@@ -91,6 +124,16 @@ async function startCapability(token: string, state: CapabilityState): Promise<s
         },
         warnings: [],
         degraded: false,
+      }));
+      return;
+    }
+    if (state.mode === 'capability-down' || state.mode === 'status-capability-down') {
+      res.statusCode = 503;
+      res.end(JSON.stringify({
+        ok: false,
+        requestId: 'req_feature_gate_down',
+        capabilityVersion: 1,
+        error: { code: 'capability_unavailable', message: 'capability gate is down', retryable: true },
       }));
       return;
     }
@@ -371,6 +414,172 @@ describe('runtime startup order（R-B 行为不变 + readiness gate）', () => {
     expect(await handle.local.outbox.stats()).toMatchObject({ items: 10 });
   });
 
+  it.each([
+    ['/version + /status 503 capability_unavailable', 'capability-down'],
+    ['/status 503 capability_unavailable（/version 正常）', 'status-capability-down'],
+  ] as const)(
+    'generic capability 不可达（%s）：fail-open 进入 immersive ready degraded=true，heartbeat 不休眠',
+    async (_label, mode) => {
+      const token = `generic-down-${mode}-token`;
+      const { home, discoveryPath } = await prepareHome(token);
+      const state: CapabilityState = { mode, events: [], writeRequests: 0 };
+      const capabilityUrl = await startCapability(token, state);
+      const handle = await startSidecar({
+        home,
+        port: 0,
+        heartbeatMs: 50,
+        hostToken: 'host-token',
+        env: {
+          MEBULAR_HOME: home,
+          MEBULAR_CAPABILITY_URL: capabilityUrl,
+          MEBULAR_CAPABILITY_TOKEN: token,
+        },
+      });
+      handles.push(handle);
+
+      expect(handle.server.mode).toBe('immersive');
+      expect(handle.server.state).toBe('ready');
+      expect(handle.server.currentDegraded()).toBe(true);
+      expect(handle.discovery).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+      const published = JSON.parse(await readFile(discoveryPath, 'utf8'));
+      expect(published).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+
+      const healthResponse = await fetch(`${handle.url}/health`);
+      expect(healthResponse.status).toBe(200);
+      expect(await healthResponse.json() as any).toMatchObject({
+        ok: true,
+        state: 'ready',
+        mode: 'immersive',
+        ready: true,
+        degraded: true,
+      });
+
+      const statusResponse = await fetch(`${handle.url}/status`, {
+        headers: { authorization: 'Bearer host-token' },
+      });
+      const status = await statusResponse.json() as any;
+      expect(status.data).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+      expect(status.data.capability).toMatchObject({ reachable: false, error: 'capability_unavailable' });
+      expect(status.data.warnings).toEqual(expect.arrayContaining(['capability_unavailable']));
+      expect(status.data.warnings).not.toContain('capability_not_ready');
+
+      // heartbeat 刷新 generic 不可达时不得 requestDormant/draining。
+      const initialVersionProbes = state.events.filter((event) => event === 'probe:version').length;
+      // 每次 generic 5xx probe 含 3 次客户端尝试；+4 表示首轮 heartbeat 已完整结束且下一轮已开始。
+      await waitFor(async () =>
+        state.events.filter((event) => event === 'probe:version').length >= initialVersionProbes + 4, 5000);
+      expect(handle.server.mode).toBe('immersive');
+      expect(handle.server.state).toBe('ready');
+      expect(handle.server.currentDegraded()).toBe(true);
+      expect(handle.discovery).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+
+      // 离线 ingest 202 queued/recall 200 degraded 空，不得 409 mode_mismatch/draining。
+      const ingest = await fetch(`${handle.url}/ingest`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer host-token', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId: `req_generic_down_${mode}`,
+          agentId: 'hermes',
+          agentName: 'Hermes',
+          extractor: 'host',
+          chunks: [{ role: 'user', text: `offline probe ${mode}`, messageId: `m_generic_${mode}` }],
+          candidates: [{
+            kind: 'fact',
+            domain: 'agent:hermes',
+            content: { subject: 'offline', predicate: 'probe', object: `OFFLINE-${mode}` },
+          }],
+        }),
+      });
+      expect(ingest.status).toBe(202);
+      const ingestBody = await ingest.json() as any;
+      expect(ingestBody.data).toMatchObject({ queued: true, degraded: true });
+      expect(ingestBody.data.warnings).toEqual(expect.arrayContaining(['capability_unavailable', 'queued_outbox']));
+
+      const recall = await fetch(`${handle.url}/recall`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer host-token', 'content-type': 'application/json' },
+        body: JSON.stringify({ agentId: 'hermes', query: `OFFLINE-${mode}`, domains: ['agent:hermes'] }),
+      });
+      expect(recall.status).toBe(200);
+      const recallBody = await recall.json() as any;
+      expect(recallBody.ok).toBe(true);
+      expect(recallBody.data).toMatchObject({ degraded: true, fragments: [] });
+    },
+    25_000,
+  );
+
+  it('运行中 capability 变为 generic 不可达：heartbeat 保持 immersive ready degraded，不 requestDormant', async () => {
+    const token = 'runtime-generic-down-token';
+    const { home, discoveryPath } = await prepareHome(token);
+    const state: CapabilityState = { mode: 'ready', events: [], writeRequests: 0 };
+    const capabilityUrl = await startCapability(token, state);
+    const handle = await startSidecar({
+      home,
+      port: 0,
+      heartbeatMs: 50,
+      hostToken: 'host-token',
+      env: {
+        MEBULAR_HOME: home,
+        MEBULAR_CAPABILITY_URL: capabilityUrl,
+        MEBULAR_CAPABILITY_TOKEN: token,
+      },
+    });
+    handles.push(handle);
+    expect(handle.server.mode).toBe('immersive');
+    expect(handle.server.state).toBe('ready');
+    expect(handle.discovery).toMatchObject({ mode: 'immersive', state: 'ready' });
+
+    state.mode = 'capability-down';
+    await waitFor(async () => {
+      const response = await fetch(`${handle.url}/status`, {
+        headers: { authorization: 'Bearer host-token' },
+      }).catch(() => null);
+      if (!response?.ok) return false;
+      const body = await response.json() as any;
+      return body.data?.capability?.reachable === false
+        && body.data?.capability?.error === 'capability_unavailable'
+        && body.data?.degraded === true;
+    }, 5000);
+    expect(handle.server.mode).toBe('immersive');
+    expect(handle.server.state).toBe('ready');
+    expect(handle.server.currentDegraded()).toBe(true);
+    await waitFor(async () => {
+      try {
+        const discovery = JSON.parse(await readFile(discoveryPath, 'utf8'));
+        return discovery.mode === 'immersive' && discovery.state === 'ready' && discovery.degraded === true;
+      } catch {
+        return false;
+      }
+    }, 3000);
+    const published = JSON.parse(await readFile(discoveryPath, 'utf8'));
+    expect(published).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+    const status = await (await fetch(`${handle.url}/status`, {
+      headers: { authorization: 'Bearer host-token' },
+    })).json() as any;
+    expect(status.data).toMatchObject({ mode: 'immersive', state: 'ready', degraded: true });
+    expect(status.data.capability).toMatchObject({ reachable: false, error: 'capability_unavailable' });
+    expect(status.data.warnings).toEqual(expect.arrayContaining(['capability_unavailable']));
+    expect(await (await fetch(`${handle.url}/health`)).json() as any).toMatchObject({
+      state: 'ready',
+      mode: 'immersive',
+      ready: true,
+      degraded: true,
+    });
+
+    // capability 恢复后 heartbeat 刷新 reachable，并保持在 immersive ready（不误休眠）。
+    state.mode = 'ready';
+    await waitFor(async () => {
+      const response = await fetch(`${handle.url}/status`, {
+        headers: { authorization: 'Bearer host-token' },
+      }).catch(() => null);
+      if (!response?.ok) return false;
+      const body = await response.json() as any;
+      return body.data?.capability?.reachable === true && body.data?.capability?.error === null;
+    }, 5000);
+    expect(handle.server.mode).toBe('immersive');
+    expect(handle.server.state).toBe('ready');
+  }, 25_000);
+
   it('启动清理 dead-pid 遗留 discovery：unclean exit 后仍可完成 staged ready', async () => {
     const token = 'stale-discovery-token';
     const { home, dataDir, discoveryPath } = await prepareHome(token);
@@ -411,6 +620,8 @@ describe('runtime startup order（R-B 行为不变 + readiness gate）', () => {
     ['ready:false', 'not-ready', 'capability_not_ready'],
     ['idempotency missing', 'missing', 'capability_not_ready'],
     ['status unavailable', 'unavailable', 'idempotency_authority_unavailable'],
+    ['barrier corrupt', 'barrier-corrupt', 'barrier_corrupt'],
+    ['storage boot helper unavailable', 'storage-boot-helper', 'storage_boot_helper_unavailable'],
   ] as const)(
     '/status 未就绪（%s）：保持 mcp+dormant+degraded、无 staged ready/reader/replay/ingest，恢复后进入 staged ready',
     async (_label, initialMode, expectedWarning) => {

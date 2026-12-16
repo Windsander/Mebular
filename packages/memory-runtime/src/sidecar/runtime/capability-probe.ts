@@ -20,12 +20,32 @@ export interface CapabilityProbe {
   identity: CapabilityIdentity | null;
   detailQuota: { usedBytes: number | null; domainBytes: number | null; cloudBytes: number | null } | null;
   warnings: string[];
-  /** 准入就绪：/version 兼容且 /status.idempotency.ready === true（status 不可用=false）。 */
+  /** AB 准入完全就绪：/version 兼容且 /status.idempotency.ready === true。 */
   ready: boolean;
+  /**
+   * 显式准入阻断原因：/status 200 idempotency.ready!==true，或 authority/barrier 等 AB 未就绪错误码。
+   * generic capability 不可达（network_error/timeout/503 capability_unavailable）为 null，保持 fail-open degraded。
+   */
+  admissionBlockReason: string | null;
 }
 
 const READINESS_WARNING = 'capability_not_ready';
-const AUTHORITY_WARNING = 'idempotency_authority_unavailable';
+/** 显式 AB 准入/authority 错误码；只有这些错误才阻断 admission。generic 不可达不在此列。 */
+export const ADMISSION_BLOCK_ERROR_CODES = Object.freeze([
+  'capability_not_ready',
+  'idempotency_authority_unavailable',
+  'barrier_corrupt',
+  'storage_boot_helper_unavailable',
+  'worker_identity_provider_unavailable',
+  'native_module_unavailable',
+  'STORAGE_SQLITE_CORRUPT',
+  'boot_helper_timeout',
+] as const);
+const ADMISSION_BLOCK_ERROR_SET = new Set<string>(ADMISSION_BLOCK_ERROR_CODES);
+
+export function isAdmissionBlockErrorCode(code: string | null | undefined): code is string {
+  return typeof code === 'string' && ADMISSION_BLOCK_ERROR_SET.has(code);
+}
 
 function mergeWarnings(...groups: Array<readonly string[] | undefined>): string[] {
   const out: string[] = [];
@@ -45,7 +65,7 @@ function notReadyProbe(
   versionWarnings: readonly string[],
   identity: CapabilityIdentity | null,
   detailQuota: CapabilityProbe['detailQuota'],
-  reason: typeof READINESS_WARNING | typeof AUTHORITY_WARNING,
+  reason: string,
 ): CapabilityProbe {
   return {
     capability: {
@@ -59,6 +79,28 @@ function notReadyProbe(
     detailQuota,
     warnings: mergeWarnings(versionWarnings, [reason]),
     ready: false,
+    admissionBlockReason: reason,
+  };
+}
+
+function unavailableProbe(
+  errorCode: string,
+  versionInfo: CapabilityVersionInfo | null = null,
+  versionWarnings: readonly string[] = [],
+): CapabilityProbe {
+  return {
+    capability: {
+      reachable: false,
+      version: versionInfo?.capabilityApiVersion ?? null,
+      lastOkAt: null,
+      error: errorCode,
+    },
+    versionInfo,
+    identity: null,
+    detailQuota: null,
+    warnings: mergeWarnings(versionWarnings, [errorCode]),
+    ready: false,
+    admissionBlockReason: isAdmissionBlockErrorCode(errorCode) ? errorCode : null,
   };
 }
 
@@ -104,19 +146,18 @@ export async function probeCapability(
             'MCP capability API 不可用（0.2 或轻量模式）',
           );
         }
+        if (isAdmissionBlockErrorCode(error.code)) {
+          // 显式 AB authority/barrier 未就绪：fail-closed 保持 mcp+dormant+degraded。
+          return notReadyProbe(version.data, version.warnings, null, null, error.code);
+        }
+        // generic /status 不可达（503 capability_unavailable/network/timeout 等）：fail-open degraded，
+        // 不能误判为 AB 准入阻断，否则离线重启/运行中 capability 中断会卡在 mcp+dormant。
+        return unavailableProbe(error.code, version.data, version.warnings);
       }
-      // /status 不可用（网络/超时/503/畸形响应等）不能满足准入：交由 startSidecar
-      // 保持 mcp+dormant+degraded 并经 heartbeat 重试，绝不把未就绪当普通 reachable。
-      return notReadyProbe(
-        version.data,
-        version.warnings,
-        null,
-        null,
-        AUTHORITY_WARNING,
-      );
+      return unavailableProbe('capability_unavailable', version.data, version.warnings);
     }
     if (!status) {
-      return notReadyProbe(version.data, version.warnings, null, null, AUTHORITY_WARNING);
+      return unavailableProbe('capability_unavailable', version.data, version.warnings);
     }
     const statusData = isObject(status.data) ? status.data : {};
     identity = isObject(statusData.identity) ? statusData.identity as CapabilityIdentity : null;
@@ -149,6 +190,7 @@ export async function probeCapability(
       detailQuota,
       warnings: mergeWarnings(version.warnings),
       ready: true,
+      admissionBlockReason: null,
     };
   } catch (error) {
     if (error instanceof SidecarStartupError) throw error;
@@ -172,20 +214,9 @@ export async function probeCapability(
           'MCP capability API 不可用（0.2 或轻量模式）',
         );
       }
-      // 网络/暂时不可用：不作为准入就绪；startSidecar 保持 mcp+dormant+degraded 并重试。
-      return {
-        capability: {
-          reachable: false,
-          version: null,
-          lastOkAt: null,
-          error: error.code,
-        },
-        versionInfo: null,
-        identity: null,
-        detailQuota: null,
-        warnings: mergeWarnings([error.code], [READINESS_WARNING]),
-        ready: false,
-      };
+      // generic capability 不可达/503 capability_unavailable：失败开放（degraded）继续 staged ready；
+      // 仅显式 AB authority/barrier 错误码由 unavailableProbe 标记 admissionBlockReason 阻断。
+      return unavailableProbe(error.code);
     }
     throw startupFromUnknown(error);
   }
@@ -207,7 +238,7 @@ export type CapabilityRefreshResult =
   | { probed: true; reachable: boolean; probe: CapabilityProbe }
   | { probed: false; reachable: false; errorCode: string | null };
 
-/** 重新探测 capability 并更新状态；未就绪/失败返回不可准入（mcp+dormant+degraded 由调用方处理）。 */
+/** 重新探测 capability 并更新状态；返回 AB 准入是否就绪。generic 不可达不阻断已开放 admission。 */
 export async function refreshCapability(
   client: CapabilityClient | null,
   now: () => number,

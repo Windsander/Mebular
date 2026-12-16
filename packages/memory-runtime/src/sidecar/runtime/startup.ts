@@ -14,25 +14,19 @@ import { SidecarLocalLayer, type SidecarLocalLayerOptions } from '../local-layer
 import { SidecarServer, type SidecarStatusCapability, type SidecarStatusSnapshot } from '../server.js';
 import { SettlementRuntime } from '../settlement.js';
 import { ensureHostToken, readCapabilityToken, refreshCapabilityToken, removeHostTokenIfMatches } from '../token.js';
-import { type CapabilityProbe, mergeIdentity, probeCapability, refreshCapability as refreshCapabilityProbe } from './capability-probe.js';
+import { ADMISSION_BLOCK_ERROR_CODES, type CapabilityProbe, isAdmissionBlockErrorCode, mergeIdentity, probeCapability, refreshCapability as refreshCapabilityProbe } from './capability-probe.js';
 import { cleanupStaleReadyDiscoveryTemps, createDiscoveryController } from './discovery.js';
 import { startupFromUnknown } from './errors.js';
 import { type SidecarHandle, SidecarStartupError, type StartSidecarOptions, isProcessAlive } from './types.js';
 
-const READINESS_DORMANT_REASONS = new Set(['capability_not_ready', 'idempotency_authority_unavailable']);
+const READINESS_DORMANT_REASONS = new Set<string>(ADMISSION_BLOCK_ERROR_CODES);
 
-/** 将 capability 准入未就绪映射为稳定 warning/dormant reason；disabled/token 沿用既有语义。 */
-function readinessBlockReason(
-  capability: SidecarStatusCapability,
-): 'capability_not_ready' | 'idempotency_authority_unavailable' | null {
-  if (capability.error === 'idempotency_authority_unavailable') return 'idempotency_authority_unavailable';
-  if (capability.error === 'capability_not_ready') return 'capability_not_ready';
-  if (capability.error && capability.error !== 'capability_disabled'
-    && capability.error !== 'mode_mismatch'
-    && capability.error !== 'capability_token_invalid') {
-    return 'capability_not_ready';
-  }
-  return null;
+/**
+ * 仅显式 AB 准入/authority 未就绪码阻塞 admission；generic capability 不可达
+ * （capability_unavailable/network_error/timeout 等）返回 null，保持离线 fail-open degraded。
+ */
+function readinessBlockReason(capability: SidecarStatusCapability): string | null {
+  return isAdmissionBlockErrorCode(capability.error) ? capability.error : null;
 }
 
 export async function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
@@ -218,14 +212,15 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     capabilityIdentity = probe.identity;
     capabilityDetailQuota = probe.detailQuota;
     warnings = [...probe.warnings];
-    if (!probe.ready) {
-      // /status.idempotency.ready !== true 或 /status 不可用：以 mcp+dormant+degraded 启动，
-      // 不 stage ready / 不 activate / 不注册 reader / 不 replay；heartbeat 重试再看可否进入 staged ready。
+    const admissionBlockReason = probe.admissionBlockReason ?? readinessBlockReason(capability);
+    if (admissionBlockReason !== null) {
+      // 仅显式 AB 准入阻断（/status.idempotency.ready !== true 或 authority/barrier 未就绪）：
+      // 以 mcp+dormant+degraded 启动，不 stage ready / 不 activate / 不注册 reader / 不 replay。
+      // generic capability 不可达不设置 recoveryBlockedStartup，继续 normal staged-ready degraded。
       recoveryBlockedStartup = true;
-      const reason = readinessBlockReason(capability) ?? 'capability_not_ready';
-      dormantReason = reason;
+      dormantReason = admissionBlockReason;
       lifecycleMode = 'mcp';
-      lifecycle.beginDrain(reason);
+      lifecycle.beginDrain(admissionBlockReason);
       lifecycle.finishDrain();
     }
     await diagnostics.append(capability.reachable ? 'info' : 'warn', 'capability_probe', {

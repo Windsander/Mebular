@@ -11,29 +11,11 @@ import { acquireSafeLock, getProcessStartTime, SafeLockError } from './safe-lock
 import { canonicalJson } from './canonical.js';
 import { ErrorCodes, StorageError } from '../errors.js';
 
-interface SqliteStatementLike {
-  run(...params: unknown[]): unknown;
-  get(...params: unknown[]): unknown;
-  all(...params: unknown[]): unknown[];
-}
-interface SqliteDatabaseLike {
-  exec(sql: string): void;
-  prepare(sql: string): SqliteStatementLike;
-  close(): void;
-}
-type SqliteModuleLike = {
-  DatabaseSync?: new (path: string, options?: { readOnly?: boolean }) => SqliteDatabaseLike;
-};
-
-function defaultSqliteModule(): SqliteModuleLike | null {
-  const getBuiltin = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
-  if (typeof getBuiltin !== 'function') return null;
-  try {
-    return (getBuiltin('node:sqlite') as SqliteModuleLike | undefined) ?? null;
-  } catch {
-    return null;
-  }
-}
+import {
+  defaultSqliteModuleProvider as defaultSqliteModule,
+  type SqliteDatabaseLike,
+  type SqliteModuleLike,
+} from './sqlite-provider.js';
 
 export const L2_MAX_ROWS = 5000;
 export const L2_MAX_BYTES = 32 * 1024 * 1024;

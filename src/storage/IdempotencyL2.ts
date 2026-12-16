@@ -13,6 +13,7 @@ import { ErrorCodes, StorageError } from '../errors.js';
 
 import {
   defaultSqliteModuleProvider as defaultSqliteModule,
+  defaultSqliteProviderName,
   type SqliteDatabaseLike,
   type SqliteModuleLike,
 } from './sqlite-provider.js';
@@ -60,6 +61,8 @@ export interface L2OpenOptions {
   filePath?: string;
   now?: () => number;
   provider?: () => SqliteModuleLike | null;
+  /** 测试/诊断覆盖 provider 名称；默认由实际解析结果决定。 */
+  providerName?: string;
   /** 关闭旧 JSON 迁移（默认开启）。 */
   migrateLegacyJson?: boolean;
   maxRows?: number;
@@ -195,6 +198,7 @@ export class IdempotencyL2Store {
   readonly home: string;
   private readonly nowFn: () => number;
   private readonly provider: () => SqliteModuleLike | null;
+  private readonly providerName: string;
   private readonly maxRows: number;
   private readonly maxBytes: number;
   private readonly maxFileBytes: number;
@@ -210,6 +214,7 @@ export class IdempotencyL2Store {
     this.home = home;
     this.nowFn = options.now ?? Date.now;
     this.provider = options.provider ?? defaultSqliteModule;
+    this.providerName = options.providerName ?? (options.provider ? 'custom' : (defaultSqliteProviderName() ?? 'unavailable'));
     this.maxRows = options.maxRows ?? L2_MAX_ROWS;
     this.maxBytes = options.maxBytes ?? L2_MAX_BYTES;
     this.maxFileBytes = Math.max(1, Math.floor(options.maxFileBytes ?? L2_MAX_FILE_BYTES));
@@ -233,7 +238,7 @@ export class IdempotencyL2Store {
     const DatabaseSync = module?.DatabaseSync;
     if (typeof DatabaseSync !== 'function') {
       throw new StorageError(
-        'SQLite L2 不可用：当前运行时缺少 node:sqlite',
+        'SQLite L2 不可用：当前运行时缺少可用的原生 SQLite（better-sqlite3 / node:sqlite）',
         'native_module_unavailable',
       );
     }
@@ -819,7 +824,11 @@ export class IdempotencyL2Store {
     }
   }
 
-  async stats(): Promise<{ count: number; logicalBytes: number; walBytes: number; warnings: string[] }> {
+  getProviderName(): string {
+    return this.providerName;
+  }
+
+  async stats(): Promise<{ count: number; logicalBytes: number; walBytes: number; warnings: string[]; provider: string }> {
     const db = this.assertOpen();
     let walBytes = 0;
     try {
@@ -833,6 +842,7 @@ export class IdempotencyL2Store {
       logicalBytes: this.currentLogicalBytes(db),
       walBytes,
       warnings: this.getWarnings(),
+      provider: this.providerName,
     };
   }
 

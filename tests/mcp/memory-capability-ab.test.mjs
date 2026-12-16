@@ -161,6 +161,12 @@ describe('capability AB：v2 幂等/L2/graph marker', () => {
       await readFile(`${sqlitePath}-wal`).catch(() => Buffer.alloc(0)),
     ]).toString('utf8');
     expect(l2Bytes).not.toContain('v2-object');
+    // provider 显式暴露：better-sqlite3 可用用原生模块，否则回退 node:sqlite（仍为 SQLite 模式）
+    const status = await ctx.capability('/status?actor=user', {});
+    expect(status.status).toBe(200);
+    expect(status.body.data.idempotency.store.mode).toBe('sqlite');
+    expect(['better-sqlite3', 'node:sqlite']).toContain(status.body.data.idempotency.store.sqlite.provider);
+    expect(status.body.data.idempotency.store.sqlite.reason).toBeUndefined();
 
     // 停止 app/清理 L2，重启（新进程等价：L1 清空、L2 文件删除）后 graph marker 零写
     await ctx.server.close();
@@ -276,6 +282,7 @@ describe('capability AB：v2 幂等/L2/graph marker', () => {
     expect(l1Status.body.data.idempotency.store.mode).toBe('l1-only');
     expect(l1Status.body.data.idempotency.store.sqlite.available).toBe(false);
     expect(l1Status.body.data.idempotency.store.sqlite.reason).toBe('native_module_unavailable');
+    expect(l1Status.body.data.idempotency.store.sqlite.provider).toBeUndefined();
     expect(l1Status.body.data.idempotency.warnings).toEqual(expect.arrayContaining(['idempotency_l1_only']));
     // 内部对象在 L1-only 下仍由 graph marker 提供零新重放（不受 L2 缺失影响）
     const l1SelfBody = {

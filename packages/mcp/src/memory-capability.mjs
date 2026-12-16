@@ -2449,6 +2449,7 @@ export function createMemoryCapabilityHandler({
       if (l1State.l2) return l1State.l2;
       if (!home) {
         l1State.storeMode = 'l1-only';
+        l1State.l2Error = l1State.l2Error ?? { code: 'l1_only_no_home', retryable: false };
         return null;
       }
       if (l1State.l2Opening) return l1State.l2Opening;
@@ -2492,7 +2493,7 @@ export function createMemoryCapabilityHandler({
           l1State.l2 = null;
           l1State.l2Error = {
             code: typeof error?.code === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(error.code)
-              ? error.code : 'native_module_unavailable',
+              ? error.code : 'l2_open_failed',
             retryable: false,
           };
           l1State.storeMode = 'l1-only';
@@ -3329,6 +3330,15 @@ export function createMemoryCapabilityHandler({
       const barrierReady = barrierRuntime ? barrierRuntime.isHealthy() : !capabilityBarrierError;
       const mode = currentStoreMode();
       if (mode === 'l1-only') l1State.warnings.add('idempotency_l1_only');
+      // §2.7 L1-only reason 契约：
+      // - 显式内部 l1-only / D L1-only 披露构建 → native_module_unavailable（对外披露契约值）；
+      // - L2 打开失败保留具体 error.code（SAFE_LOCK_UNSUPPORTED / idempotency_l2_reset_failed 等）；
+      // - 无 home → l1_only_no_home；
+      // - better-sqlite3 失败但 node:sqlite 可用仍为 sqlite 模式，并在 sqlite.provider 暴露实际 provider。
+      const l1OnlyReason = l1State.l2Error?.code
+        ?? (idempotencyInternalMode() === 'l1-only'
+          ? 'native_module_unavailable'
+          : (mode === 'l1-only' ? 'l1_only_configured' : null));
       let l2Stats = null;
       if (l1State.l2) {
         try {
@@ -3357,10 +3367,15 @@ export function createMemoryCapabilityHandler({
           mode,
           sqlite: {
             available: mode === 'sqlite',
-            ...(l1State.l2Error
-              ? { reason: l1State.l2Error.code }
-              : mode === 'l1-only' ? { reason: 'native_module_unavailable' } : {}),
-            ...(l2Stats ? { count: l2Stats.count, logicalBytes: l2Stats.logicalBytes, walBytes: l2Stats.walBytes } : {}),
+            ...(l1OnlyReason ? { reason: l1OnlyReason } : {}),
+            ...(l2Stats
+              ? {
+                provider: l2Stats.provider,
+                count: l2Stats.count,
+                logicalBytes: l2Stats.logicalBytes,
+                walBytes: l2Stats.walBytes,
+              }
+              : {}),
           },
           l1: { entries: l1Cache.size, bytes: l1State.bytes, maxEntries: L1_MAX_ENTRIES, maxBytes: L1_MAX_BYTES },
         },

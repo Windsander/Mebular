@@ -6,7 +6,10 @@
 //     packaged capability SQLite L2 真实写入/重放全部通过）；
 //   - L1-only 披露构建（status=l1-only-disclosed）只有显式 --allow-l1-only 才被接受并输出
 //     warning；发布流程不传该 flag，因此不会静默发布降级包；
-//   - 报告的 appVersion/electron/ABI 必须与当前仓库锁定值一致。
+//   - 报告的 appVersion/electron/ABI/better-sqlite3 版本必须与当前仓库锁定值一致；
+//   - macOS 必须提供 x64 + arm64 双 slice 真实执行通过证据（同一 universal 报告或
+//     --slice 独立报告合并）；只有宿主 slice 的 universal 报告 fail-closed 拒绝；
+//   - 允许每个平台多份报告（按 slice 拆分），但证据必须覆盖期望 slice。
 //
 // 用法：
 //   node scripts/verify-ab-d-gate.mjs --dir release-assets --expect-platforms darwin,win32,linux
@@ -20,6 +23,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
 const EXPECTED_ELECTRON_VERSION = '42.11.18';
 const EXPECTED_ELECTRON_ABI = '146';
+const EXPECTED_NATIVE_SQLITE_VERSION = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf-8'))
+  .optionalDependencies?.['better-sqlite3'] ?? null;
+const REQUIRED_SLICES_BY_PLATFORM = {
+  darwin: ['x64', 'arm64'],
+  win32: ['x64'],
+  linux: ['x64'],
+};
 
 function fail(message) {
   console.error(`✗ [ab-d-gate] ${message}`);
@@ -31,7 +41,7 @@ function usage() {
 
   --dir <dir>               含 ab-d-gate-*.json 报告目录（默认 release-assets）
   --reports <csv>           显式报告文件列表（优先于 --dir 扫描）
-  --expect-platforms <csv>  要求各平台恰好存在一份 gate 报告
+  --expect-platforms <csv>  要求各平台存在 gate 报告且覆盖所需 slice（macOS: x64+arm64）
   --allow-l1-only           显式允许 status=l1-only-disclosed 的报告（默认拒绝；发布不得静默降级）
 `);
 }
@@ -79,7 +89,7 @@ if (args.reports) {
   const dir = resolve(process.cwd(), args.dir);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) fail(`报告目录不存在：${dir}`);
   reportFiles = readdirSync(dir)
-    .filter((name) => /^ab-d-gate-[a-z0-9]+\.json$/i.test(name))
+    .filter((name) => /^ab-d-gate-[a-z0-9-]+\.json$/i.test(name))
     .sort()
     .map((name) => join(dir, name));
 }
@@ -119,30 +129,65 @@ for (const file of reportFiles) {
     check(`${file} 报告 schema`, false, `kind=${String(report?.kind)} version=${String(report?.reportVersion)}`);
     continue;
   }
-  reports.push({ file, report });
-  const label = `${report.platform} gate (${report.targetArch ?? 'unknown'})`;
-  check(`${label}: appVersion=当前仓库版本`, report.appVersion === version, String(report.appVersion));
-  check(`${label}: Electron/ABI 锁定值`, report.electronVersion === EXPECTED_ELECTRON_VERSION && report.electronAbi === EXPECTED_ELECTRON_ABI,
+  const entry = { file, report, accepted: false };
+  reports.push(entry);
+  const verified = Array.isArray(report.verifiedSliceArchs)
+    ? report.verifiedSliceArchs.filter((arch) => typeof arch === 'string' && arch.length > 0)
+    : [];
+  const label = `${report.platform} gate (${report.targetArch ?? 'unknown'}; slices=${verified.join('+') || 'none'})`;
+  let reportOk = true;
+  const reportCheck = (name, ok, detail = '') => {
+    check(name, ok, detail);
+    if (!ok) reportOk = false;
+  };
+  reportCheck(`${label}: appVersion=当前仓库版本`, report.appVersion === version, String(report.appVersion));
+  reportCheck(`${label}: Electron/ABI 锁定值`,
+    report.electronVersion === EXPECTED_ELECTRON_VERSION && report.electronAbi === EXPECTED_ELECTRON_ABI,
     `${String(report.electronVersion)}/${String(report.electronAbi)}`);
+  reportCheck(`${label}: better-sqlite3 版本与 package.json 锁定值一致`,
+    typeof EXPECTED_NATIVE_SQLITE_VERSION === 'string'
+      && report.buildInfo?.nativeSqlite?.module === 'better-sqlite3'
+      && report.buildInfo?.nativeSqlite?.version === EXPECTED_NATIVE_SQLITE_VERSION,
+    `${String(report.buildInfo?.nativeSqlite?.module)}@${String(report.buildInfo?.nativeSqlite?.version)} vs ${String(EXPECTED_NATIVE_SQLITE_VERSION)}`);
   const checks = Array.isArray(report.checks) ? report.checks : [];
   const failedChecks = checks.filter((entry) => entry?.ok !== true);
-  check(`${label}: 所有 probe 断言通过`, checks.length > 0 && failedChecks.length === 0,
+  reportCheck(`${label}: 所有 probe 断言通过`, checks.length > 0 && failedChecks.length === 0,
     checks.length === 0 ? '没有 checks' : failedChecks.map((entry) => entry.name).join('; '));
+  if (verified.length === 0) {
+    reportCheck(`${label}: 提供真实执行的 slice 证据`, false, 'verifiedSliceArchs 为空/缺失');
+  }
   if (report.l1Only === true) {
-    check(`${label}: L1-only 状态为披露状态`, report.status === 'l1-only-disclosed', String(report.status));
+    reportCheck(`${label}: L1-only 状态为披露状态`, report.status === 'l1-only-disclosed', String(report.status));
     if (args.allowL1Only) {
       console.log(`  ⚠ [allow-l1-only] 接受 L1-only 披露报告：${report.platform}（reason=${String(report.l1OnlyReason)}）`);
     } else {
-      check(`${label}: 发布门禁拒绝 L1-only 披露报告（需显式 --allow-l1-only）`, false, 'l1Only=true');
+      reportCheck(`${label}: 发布门禁拒绝 L1-only 披露报告（需显式 --allow-l1-only）`, false, 'l1Only=true');
     }
   } else {
-    check(`${label}: status=passed`, report.status === 'passed' && report.l1Only === false, String(report.status));
+    reportCheck(`${label}: status=passed`, report.status === 'passed' && report.l1Only === false, String(report.status));
   }
+  entry.accepted = reportOk && (report.status === 'passed' || (report.status === 'l1-only-disclosed' && args.allowL1Only));
 }
 
 for (const platform of args.expectPlatforms) {
   const matched = reports.filter(({ report }) => report.platform === platform);
-  check(`平台 ${platform} 恰好 1 份 gate 报告`, matched.length === 1, matched.length === 0 ? '缺失' : `${matched.length} 份`);
+  check(`平台 ${platform} 至少 1 份 gate 报告`, matched.length >= 1, matched.length === 0 ? '缺失' : `${matched.length} 份`);
+  const verified = new Set();
+  for (const { report, accepted } of matched) {
+    if (!accepted) continue;
+    for (const arch of Array.isArray(report.verifiedSliceArchs) ? report.verifiedSliceArchs : []) {
+      if (typeof arch === 'string' && arch.length > 0) verified.add(arch);
+    }
+  }
+  const required = REQUIRED_SLICES_BY_PLATFORM[platform] ?? [];
+  if (required.length > 0) {
+    const missing = required.filter((arch) => !verified.has(arch));
+    const label = platform === 'darwin'
+      ? `平台 ${platform} 双 slice 真实执行证据（x64+arm64）`
+      : `平台 ${platform} slice 证据（${required.join('+')}）`;
+    check(label, missing.length === 0,
+      missing.length === 0 ? `verified=${[...verified].join('+')}` : `缺少 ${missing.join('+')}（verified=${[...verified].join('+') || 'none'}）`);
+  }
 }
 
 console.log('===============================');

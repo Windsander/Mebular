@@ -16,6 +16,8 @@ async function main() {
     electron: process.versions.electron ?? null,
     node: process.versions.node ?? null,
     abi: process.versions.modules ?? null,
+    arch: process.arch,
+    platform: process.platform,
     l1Only,
     sqlite: null,
     betterSqlite3: null,

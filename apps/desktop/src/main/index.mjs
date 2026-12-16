@@ -36,7 +36,6 @@ import {
 } from './mobile.mjs';
 import { loadDesktopI18n, resolveLocalesDir } from './i18n.mjs';
 import {
-  RUNTIME_L1_ONLY_ENV,
   resolveRuntimeBuildInfo,
   runtimeBuildInfoEnv,
   runtimeDisclosureSummary,
@@ -67,14 +66,10 @@ const runtimeBuildInfoResolution = resolveRuntimeBuildInfo({
   devRuntimeDir: join(repoRootFromModule(), 'apps', 'desktop', 'runtime'),
 });
 const runtimeDisclosure = runtimeDisclosureSummary(runtimeBuildInfoResolution);
-{
-  const disclosedEnv = runtimeBuildInfoEnv(process.env, runtimeBuildInfoResolution);
-  if (typeof disclosedEnv[RUNTIME_L1_ONLY_ENV] === 'string') {
-    process.env[RUNTIME_L1_ONLY_ENV] = disclosedEnv[RUNTIME_L1_ONLY_ENV];
-    if (runtimeDisclosure.l1Only) {
-      console.log(`[desktop] L1-only 披露构建（reason=${String(runtimeDisclosure.reason)}）：capability 将显式降级并披露，不静默启用 L2`);
-    }
-  }
+// 不用改写 process.env：显式运行时 env 传给所有 daemon/cloud/service descriptor。
+const runtimeEnv = runtimeBuildInfoEnv(process.env, runtimeBuildInfoResolution);
+if (runtimeDisclosure.l1Only) {
+  console.log(`[desktop] L1-only 披露构建（reason=${String(runtimeDisclosure.reason)}）：capability 将显式降级并披露，不静默启用 L2`);
 }
 // @mebular/service 的落盘位置 = OS 用户 home（plist/manifest），不是忆云 home（profiles/<id>）。
 const serviceHome = homedir();
@@ -224,6 +219,7 @@ async function probeService() {
         root: cloudRoot,
         home,
         serviceHome,
+        env: runtimeEnv,
         fallbackProvider: appRuntime.source,
         ...(service ? { serviceLib: service } : {}),
       });
@@ -256,6 +252,7 @@ async function probeService() {
         http: httpConf(),
         cloudRoot,
         runtime: appRuntime.source,
+        env: runtimeEnv,
       }),
       { home: serviceHome },
     );
@@ -329,6 +326,7 @@ async function ensure() {
     service: service ?? {},
     fetchImpl: fetch,
     spawnFn: (exec, args, opts) => spawnChild(exec, args, opts),
+    env: runtimeEnv,
   });
   if (result.warning) console.log(`[desktop] ${result.warning}`);
   if (result.mode === 'conflict') {
@@ -1001,6 +999,7 @@ async function installServiceDirect() {
         root: cloudRoot,
         home,
         serviceHome,
+        env: runtimeEnv,
         fallbackProvider: appRuntime.source,
         ...(service ? { serviceLib: service } : {}),
       });
@@ -1013,6 +1012,7 @@ async function installServiceDirect() {
         home,
         serviceHome,
         http: httpConf(),
+        env: runtimeEnv,
         fallbackProvider: appRuntime.source,
         autostart: true,
         ...(service ? { serviceLib: service } : {}),
@@ -1044,6 +1044,7 @@ async function installServiceDirect() {
     http: httpConf(),
     cloudRoot,
     runtime: appRuntime.source,
+    env: runtimeEnv,
   });
   try {
     // F2b 幂等：已注册 → no-op（不重写 plist、不重启守护——重装会把健康瞬断、① 翻回未完成）
@@ -1111,13 +1112,14 @@ async function migrateCurrentCloudService() {
       service,
       runtimeService: cloudModules.runtime ?? null,
       fallbackProvider: appFallbackProvider({ cliBin }),
-      descriptor: serviceDescriptorFor({ home, cliBin, http: httpConf(), cloudRoot }),
+      descriptor: serviceDescriptorFor({ home, cliBin, http: httpConf(), cloudRoot, env: runtimeEnv }),
       root: cloudRoot,
       cliBin,
       home,
       serviceHome,
       http: httpConf(),
       fetchImpl: fetch,
+      env: runtimeEnv,
     });
     if (result.migrated) {
       console.log(`[desktop] 已迁移旧守护服务到 ${serviceHome}（autostart=${result.autostart}）`);
@@ -1142,7 +1144,7 @@ async function initCloudState() {
   }
   let resolved = null;
   try {
-    resolved = cloudModules.profiles.resolveCloudRoot({ home, env: process.env });
+    resolved = cloudModules.profiles.resolveCloudRoot({ home, env: runtimeEnv });
   } catch (error) {
     cloudUnavailable = `忆云根目录无法解析：${error?.message ?? error}`;
     return;
@@ -1183,7 +1185,7 @@ async function initCloudState() {
       modules: cloudModules,
       fetchImpl: fetch,
       spawnFn: (exec, args, opts) => spawnChild(exec, args, opts),
-      env: process.env,
+      env: runtimeEnv,
     });
     if (recovery.recovered) {
       if (recovery.home) home = recovery.home;
@@ -1282,7 +1284,7 @@ async function cloudSwitchNowInner(rawId) {
       modules: cloudModules,
       fetchImpl: fetch,
       spawnFn: (exec, args, opts) => spawnChild(exec, args, opts),
-      env: process.env,
+      env: runtimeEnv,
       managedChild: daemonChild,
       probePort: (http) => isPortOpen(http),
     });
@@ -1456,7 +1458,7 @@ async function upgradeRuntimeFromAppInner({ to, check } = {}) {
     entry: 'app',
     isChildAlive: () => daemonChild !== null,
     stopChild: stopAppChildForUpgrade,
-    upgradeFn: (options) => modules.upgradeRuntime({ ...options, env: process.env }),
+    upgradeFn: (options) => modules.upgradeRuntime({ ...options, env: runtimeEnv }),
     ensureFn: async () => {
       const ensured = await ensureWithBusy();
       if (ensured.mode !== 'conflict') await showConsoleWithRetry();
@@ -1656,7 +1658,7 @@ function registerIpc() {
         home,
         service: svc,
         serviceHome,
-        descriptor: serviceDescriptorFor({ home, cliBin, http: httpConf(), cloudRoot }),
+        descriptor: serviceDescriptorFor({ home, cliBin, http: httpConf(), cloudRoot, env: runtimeEnv }),
       });
     },
     'invite:create': async () => createInvite(),

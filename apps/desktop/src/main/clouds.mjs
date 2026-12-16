@@ -392,6 +392,7 @@ export async function migrateLegacyService({
   fetchImpl = fetch,
   pidAlive = defaultPidAlive,
   stopTimeoutMs = 10_000,
+  env = process.env,
 } = {}) {
   let ops = serviceOps;
   if (ops === null) {
@@ -401,6 +402,7 @@ export async function migrateLegacyService({
       service,
       runtimeService,
       fallbackProvider,
+      env,
     });
   }
   if (ops.mode === 'blocked') {
@@ -534,6 +536,7 @@ export async function stopCloudDaemon({
   looksLikeMebular = defaultLooksLikeMebularServe,
   stopTimeoutMs = 10_000,
   intervalMs = 200,
+  env = process.env,
 } = {}) {
   let childStopped = false;
   if (managedChild && typeof managedChild.kill === 'function') {
@@ -551,6 +554,7 @@ export async function stopCloudDaemon({
     service,
     runtimeService,
     fallbackProvider,
+    env,
   });
   if (ops.mode === 'blocked') throw ops.error;
 
@@ -674,6 +678,7 @@ export async function stopTargetLeftovers({
   fallbackProvider = null,
   serviceHome,
   targetHome,
+  env = process.env,
 }) {
   const ops = serviceOps ?? await createCloudServiceOps({
     root,
@@ -681,6 +686,7 @@ export async function stopTargetLeftovers({
     service,
     runtimeService,
     fallbackProvider,
+    env,
   });
   if (ops.mode === 'blocked') throw ops.error;
   for (const at of [serviceHome, targetHome]) {
@@ -920,6 +926,7 @@ export async function performCloudSwitch({
       killPid,
       looksLikeMebular,
       stopTimeoutMs,
+      env,
     });
   };
   const start = async ({ to, toHome, rollback = false }) => {

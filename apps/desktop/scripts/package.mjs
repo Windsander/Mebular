@@ -7,7 +7,7 @@
 // 默认任何 native 准备/probe 失败都使构建失败。
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -118,8 +118,17 @@ const runtimeArgs = [
   ...(parsed.allowL1Only ? ['--allow-l1-only'] : []),
   ...(targetArch ? ['--arch', targetArch] : []),
 ];
+function cleanupOldGateReports() {
+  const distDir = join(appDir, 'dist');
+  if (!existsSync(distDir)) return;
+  for (const name of readdirSync(distDir)) {
+    if (/^ab-d-gate-.*\.json$/i.test(name)) rmSync(join(distDir, name), { force: true });
+  }
+}
+
 run('prepare-runtime（发布 tarball + D native SQLite 准备）', process.execPath, runtimeArgs);
 run('prepare-build（adapters/mobile/locales 检查）', process.execPath, [prepareBuildScript]);
+cleanupOldGateReports();
 run('electron-builder', process.execPath, [
   builderCli,
   '--config', 'electron-builder.yml',
@@ -130,6 +139,7 @@ run('packaged Electron probe（AB+D gate）', process.execPath, [
   probeScript,
   '--dist', join(appDir, 'dist'),
   '--platform', process.platform,
+  '--target-arch', targetArch,
 ]);
 
 const buildInfoPath = join(appDir, 'runtime', 'build-info.json');

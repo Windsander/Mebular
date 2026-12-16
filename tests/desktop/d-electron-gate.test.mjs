@@ -2,7 +2,7 @@
 // AB+D 发布门禁脚本 / 打包产物定位与 helper 解析。
 
 import { describe, it, expect, afterEach } from '@jest/globals';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -28,11 +28,17 @@ import {
   targetArchList,
 } from '../../apps/desktop/scripts/lib/native-sqlite.mjs';
 import {
+  cleanupGateReports,
+  finalizeGateReport,
   locatePackagedArtifact,
+  pingBootHelper,
   resolvePackagedBootHelper,
+  writeGateReport,
 } from '../../apps/desktop/scripts/probe-electron-package.mjs';
-import { serviceDescriptorFor } from '../../apps/desktop/src/main/daemon.mjs';
+import { ensureDaemon, serviceDescriptorFor } from '../../apps/desktop/src/main/daemon.mjs';
 import { legacyServiceDescriptor } from '../../apps/desktop/src/main/clouds.mjs';
+import { runtimeServiceDescriptor } from '../../packages/mcp/src/runtime-service.mjs';
+import { createRuntimeServiceAdapter } from '../../packages/mcp/src/runtime-supervisor.mjs';
 import { resolveElectronBinary } from '../../apps/desktop/scripts/electron-path.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -86,6 +92,20 @@ describe('D/Electron 锁定版本与打包配置', () => {
     expect(NATIVE_SQLITE_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     expect(targetArchList('x64')).toEqual(['x64']);
     expect(targetArchList('universal')).toEqual(['x64', 'arm64']);
+  });
+
+  it('依赖政策：THIRD-PARTY 登记 better-sqlite3 精确 pin 且 check-deps 通过', () => {
+    const thirdParty = readFileSync(join(repoRoot, 'THIRD-PARTY.md'), 'utf-8');
+    const row = thirdParty.split('\n').find((line) => line.startsWith('| `better-sqlite3`'));
+    expect(row).toBeDefined();
+    expect(row).toContain('`12.11.1`');
+    expect(row).toContain('MIT');
+    expect(row).toContain('idempotency_l1_only');
+    const result = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'check-deps.mjs')], {
+      cwd: repoRoot, encoding: 'utf-8',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toMatch(/所有运行时依赖已在 THIRD-PARTY\.md 登记/);
   });
 
   it('electron-builder：build info extraResource + helper/better-sqlite3 asarUnpack + runtime/node_modules extraResources', () => {
@@ -157,6 +177,49 @@ describe('D/Electron build info 与 L1-only 披露环境', () => {
     const legacy = legacyServiceDescriptor({ root: '/c', home: '/h', cliBin: '/x/cli.mjs', env });
     expect(legacy.env[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
   });
+
+  it('build info → env → daemon/cloud/runtime-service descriptor 链路（不改写 process.env）', () => {
+    const info = normalizeRuntimeBuildInfo(validBuildInfo({ l1Only: true, l1OnlyReason: 'native_module_unavailable' }));
+    expect(info).not.toBeNull();
+    const chainEnv = runtimeBuildInfoEnv({ PATH: '/bin' }, { status: 'valid', info });
+    expect(chainEnv[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+    expect(process.env[RUNTIME_L1_ONLY_ENV]).not.toBe('l1-only');
+    const daemon = serviceDescriptorFor({ home: '/h', cliBin: '/x/cli.mjs', env: chainEnv });
+    expect(daemon.env[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+    const legacy = legacyServiceDescriptor({ root: '/c', home: '/h', cliBin: '/x/cli.mjs', env: chainEnv });
+    expect(legacy.env[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+    const source = {
+      ok: true, cliPath: '/x/cli.mjs', version: '0.3.9', provider: 'shared', owner: 'shared', warnings: [],
+    };
+    const descriptor = runtimeServiceDescriptor({ root: '/c', home: '/h', source, env: chainEnv });
+    expect(descriptor.env[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+    const adapter = createRuntimeServiceAdapter({
+      root: '/c',
+      home: '/h',
+      cliBin: join(repoRoot, 'packages', 'mcp', 'bin', 'mebular.mjs'),
+      serviceHome: '/s',
+      env: chainEnv,
+    });
+    expect(adapter.descriptor?.env?.[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+  });
+
+  it('build info → env → ensureDaemon 子进程 spawn env 携带 L1-only', async () => {
+    const info = normalizeRuntimeBuildInfo(validBuildInfo({ l1Only: true, l1OnlyReason: 'native_module_unavailable' }));
+    const chainEnv = runtimeBuildInfoEnv({ PATH: '/bin' }, { status: 'valid', info });
+    let spawned = null;
+    const result = await ensureDaemon({
+      home: '/h',
+      http: { host: '127.0.0.1', port: 7331 },
+      cliBin: '/x/cli.mjs',
+      service: {},
+      env: chainEnv,
+      fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
+      spawnFn: (exec, args, opts) => { spawned = { exec, args, opts }; return { kill: () => true }; },
+    });
+    expect(result.mode).toBe('child');
+    expect(spawned.opts.env[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+    expect(process.env[RUNTIME_L1_ONLY_ENV]).not.toBe('l1-only');
+  });
 });
 
 describe('D/Electron native SQLite 准备失败策略', () => {
@@ -221,7 +284,73 @@ describe('D/Electron native SQLite 准备失败策略', () => {
   });
 });
 
-describe('D/Electron 打包产物定位 / boot helper / AB+D gate 脚本', () => {
+function createMacApp(dist, folder, targetArch, mtime) {
+  const appPath = join(dist, folder, 'Mebular.app');
+  const macos = join(appPath, 'Contents', 'MacOS');
+  const resources = join(appPath, 'Contents', 'Resources');
+  mkdirSync(macos, { recursive: true });
+  mkdirSync(resources, { recursive: true });
+  const executable = join(macos, 'Mebular');
+  writeFileSync(executable, '#!/bin/sh\n', 'utf-8');
+  chmodSync(executable, 0o755);
+  const archs = targetArch === 'universal' ? ['x64', 'arm64'] : [targetArch];
+  writeFileSync(
+    join(resources, RUNTIME_BUILD_INFO_FILE),
+    JSON.stringify(validBuildInfo({
+      targetArch,
+      nativeSqlite: { ...validBuildInfo().nativeSqlite, archs },
+    })),
+    'utf-8',
+  );
+  if (mtime) utimesSync(appPath, mtime, mtime);
+  return { appPath, executable, resources };
+}
+
+function makeGateReport(dir, platform, overrides = {}, filename = `ab-d-gate-${platform}.json`) {
+  const l1Only = overrides.l1Only === true;
+  const targetArch = overrides.targetArch ?? (platform === 'darwin' ? 'universal' : 'x64');
+  const defaultSlices = platform === 'darwin' ? ['x64', 'arm64'] : ['x64'];
+  const report = {
+    reportVersion: 1,
+    kind: 'mebular-ab-d-gate-report',
+    appVersion: rootPackage.version,
+    platform,
+    hostArch: process.arch,
+    executedArch: process.arch,
+    targetArch,
+    sliceMode: 'all',
+    requiredSliceArchs: defaultSlices,
+    verifiedSliceArchs: defaultSlices,
+    electronVersion: EXPECTED_ELECTRON_VERSION,
+    electronAbi: EXPECTED_ELECTRON_ABI,
+    l1Only,
+    l1OnlyReason: l1Only ? 'native_module_unavailable' : null,
+    status: l1Only ? 'l1-only-disclosed' : 'passed',
+    generatedAt: '2026-12-16T00:00:00.000Z',
+    buildInfo: {
+      available: true,
+      l1Only,
+      reason: l1Only ? 'native_module_unavailable' : null,
+      appVersion: rootPackage.version,
+      electronVersion: EXPECTED_ELECTRON_VERSION,
+      electronAbi: EXPECTED_ELECTRON_ABI,
+      nativeSqlite: {
+        module: NATIVE_SQLITE_MODULE,
+        version: NATIVE_SQLITE_VERSION,
+        prepared: !l1Only,
+        method: l1Only ? 'failed' : 'prebuilt',
+        binarySha256: null,
+        archs: l1Only ? [] : defaultSlices,
+      },
+    },
+    checks: [{ name: 'probe', ok: true, detail: '' }],
+    ...overrides,
+  };
+  writeFileSync(join(dir, filename), JSON.stringify(report), 'utf-8');
+  return report;
+}
+
+describe('D/Electron 打包产物定位 / boot helper ping fail-closed / 报告清理', () => {
   it('locatePackagedArtifact 与 resolvePackagedBootHelper 识别产物布局', () => {
     const dist = tempDir('d-dist-');
     const res = join(dist, 'linux-unpacked', 'resources');
@@ -240,47 +369,185 @@ describe('D/Electron 打包产物定位 / boot helper / AB+D gate 脚本', () =>
     expect(resolvePackagedBootHelper(tempDir('d-no-helper-'))).toBeNull();
   });
 
-  it('verify-ab-d-gate：passed 通过；失败/缺平台/L1-only 未披露 flag 均拒绝', () => {
-    const script = join(repoRoot, 'scripts', 'verify-ab-d-gate.mjs');
-    const makeReport = (dir, platform, overrides = {}) => {
-      const report = {
-        reportVersion: 1,
-        kind: 'mebular-ab-d-gate-report',
-        appVersion: rootPackage.version,
-        platform,
-        hostArch: process.arch,
-        targetArch: 'x64',
-        electronVersion: EXPECTED_ELECTRON_VERSION,
-        electronAbi: EXPECTED_ELECTRON_ABI,
-        l1Only: false,
-        l1OnlyReason: null,
-        status: 'passed',
-        generatedAt: '2026-12-16T00:00:00.000Z',
-        checks: [{ name: 'probe', ok: true, detail: '' }],
-        ...overrides,
-      };
-      writeFileSync(join(dir, `ab-d-gate-${platform}.json`), JSON.stringify(report), 'utf-8');
+  it('locatePackagedArtifact 优先新产物/匹配 targetArch，不选旧 mac 目录', () => {
+    const dist = tempDir('d-dist-mac-');
+    const old = new Date('2026-12-15T00:00:00.000Z');
+    const fresh = new Date('2026-12-16T00:00:00.000Z');
+    const x64 = createMacApp(dist, 'mac', 'x64', old);
+    const universal = createMacApp(dist, 'mac-universal', 'universal', fresh);
+    expect(locatePackagedArtifact(dist, 'darwin')?.appPath).toBe(universal.appPath);
+    expect(locatePackagedArtifact(dist, 'darwin', { preferredArch: 'universal' })?.appPath).toBe(universal.appPath);
+    expect(locatePackagedArtifact(dist, 'darwin', { preferredArch: 'x64' })?.appPath).toBe(x64.appPath);
+    // 即使旧 mac 更新，显式 preferredArch=x64 仍选匹配产物；无 preferred 则选最新。
+    utimesSync(x64.appPath, fresh, fresh);
+    utimesSync(universal.appPath, old, old);
+    expect(locatePackagedArtifact(dist, 'darwin')?.appPath).toBe(x64.appPath);
+  });
+
+  it('cleanupGateReports 只清理 ab-d-gate-*.json；写报告失败/报告写失败返回非零', () => {
+    const dist = tempDir('d-clean-');
+    writeFileSync(join(dist, 'ab-d-gate-darwin.json'), '{}', 'utf-8');
+    writeFileSync(join(dist, 'ab-d-gate-darwin-x64.json'), '{}', 'utf-8');
+    writeFileSync(join(dist, 'keep.txt'), 'keep', 'utf-8');
+    expect(cleanupGateReports(dist).sort()).toEqual(['ab-d-gate-darwin-x64.json', 'ab-d-gate-darwin.json']);
+    expect(existsSync(join(dist, 'keep.txt'))).toBe(true);
+    expect(existsSync(join(dist, 'ab-d-gate-darwin.json'))).toBe(false);
+
+    const blocker = join(dist, 'not-a-dir');
+    writeFileSync(blocker, 'x', 'utf-8');
+    expect(writeGateReport(join(blocker, 'report.json'), { status: 'passed' }).ok).toBe(false);
+    const checks = [{ name: 'all-ok', ok: true, detail: '' }];
+    const final = finalizeGateReport({
+      reportPath: join(blocker, 'report.json'),
+      report: { status: 'passed' },
+      checks,
+    });
+    expect(final.exitCode).toBe(1);
+    expect(checks.some((entry) => entry.name === '写入 gate 报告' && entry.ok === false)).toBe(true);
+  });
+
+  it('probe CLI 启动先清理旧 gate 报告（找不到产物失败时不留下旧 passed 报告）', () => {
+    const dist = tempDir('d-stale-dist-');
+    writeFileSync(join(dist, 'ab-d-gate-linux-old.json'), '{"status":"passed"}', 'utf-8');
+    const script = join(repoRoot, 'apps', 'desktop', 'scripts', 'probe-electron-package.mjs');
+    const result = spawnSync(process.execPath, [script, '--dist', dist, '--platform', 'linux'], {
+      encoding: 'utf-8',
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+    expect(result.status).toBe(1);
+    expect(existsSync(join(dist, 'ab-d-gate-linux-old.json'))).toBe(false);
+  });
+
+  it('pingBootHelper：严格要求 ready → ping {ok:true,protocol:1} → shutdown exitCode 0', async () => {
+    const dir = tempDir('d-helper-fakes-');
+    const script = (name, body) => {
+      const file = join(dir, name);
+      writeFileSync(file, body, 'utf-8');
+      return file;
     };
-    const run = (dir, extra = []) => spawnSync(process.execPath, [script, '--dir', dir, ...extra], { encoding: 'utf-8' });
+    const ready = "process.send({ok:true,protocol:1,ready:true});\n";
+    const valid = script('valid.cjs', `
+const crypto = require('node:crypto');
+${ready}
+process.on('message', (m) => {
+  if (m.type === 'ping') {
+    const digest = crypto.createHash('sha256').update(String(m.token), 'utf8').digest('hex');
+    if (digest !== process.env.MEBULAR_BOOT_TOKEN_HASH) { process.send({ok:false,error:{code:'helper_unauthorized'}}); return; }
+    process.send({ok:true,protocol:1});
+  } else if (m.type === 'shutdown') {
+    process.send({ok:true});
+    process.exit(0);
+  }
+});
+`);
+    const ok = await pingBootHelper({ executable: process.execPath, helperPath: valid, timeoutMs: 3000 });
+    expect(ok).toMatchObject({ ok: true, protocol: 1, exitCode: 0 });
 
+    const crashBeforeReady = script('crash.cjs', 'process.exit(0);\n');
+    await expect(pingBootHelper({ executable: process.execPath, helperPath: crashBeforeReady, timeoutMs: 2000 }))
+      .rejects.toThrow(/有效 ping 响应前退出/);
+
+    const exitOnPing = script('exit-on-ping.cjs', `${ready}process.on('message', () => process.exit(0));\n`);
+    await expect(pingBootHelper({ executable: process.execPath, helperPath: exitOnPing, timeoutMs: 2000 }))
+      .rejects.toThrow(/有效 ping 响应前退出/);
+
+    const rejectPing = script('reject-ping.cjs', `${ready}process.on('message', () => process.send({ok:false,error:{code:'helper_unauthorized'}}));\n`);
+    await expect(pingBootHelper({ executable: process.execPath, helperPath: rejectPing, timeoutMs: 2000 }))
+      .rejects.toThrow(/ping 拒绝/);
+
+    const nonzeroAfterPing = script('nonzero.cjs', `
+${ready}
+process.on('message', (m) => {
+  if (m.type === 'ping') process.send({ok:true,protocol:1});
+  else if (m.type === 'shutdown') process.exit(1);
+});
+`);
+    await expect(pingBootHelper({ executable: process.execPath, helperPath: nonzeroAfterPing, timeoutMs: 2000 }))
+      .rejects.toThrow(/非正常退出/);
+
+    const silent = script('silent.cjs', `
+${ready}
+process.on('message', () => {});
+`);
+    await expect(pingBootHelper({ executable: process.execPath, helperPath: silent, timeoutMs: 200 }))
+      .rejects.toThrow(/超时/);
+
+    // 真实 AB helper 正向 ping（host Node 即可）
+    const real = await pingBootHelper({
+      executable: process.execPath,
+      helperPath: join(repoRoot, 'src', 'storage', 'sqlite-boot-helper.mjs'),
+      timeoutMs: 3000,
+    });
+    expect(real).toMatchObject({ ok: true, protocol: 1, exitCode: 0 });
+  });
+});
+
+describe('AB+D gate 脚本（双 slice fail-closed / L1-only / 版本一致）', () => {
+  const runGate = (dir, extra = []) => spawnSync(
+    process.execPath,
+    [join(repoRoot, 'scripts', 'verify-ab-d-gate.mjs'), '--dir', dir, ...extra],
+    { encoding: 'utf-8' },
+  );
+
+  it('darwin 要求 x64+arm64 双 slice：单 slice 拒绝，独立双 slice 报告合并通过', () => {
+    const single = tempDir('d-gate-single-');
+    makeGateReport(single, 'darwin', { verifiedSliceArchs: ['x64'] });
+    const rejected = runGate(single, ['--expect-platforms', 'darwin']);
+    expect(rejected.status).toBe(1);
+    expect(rejected.stdout).toMatch(/双 slice/);
+
+    makeGateReport(single, 'darwin', { verifiedSliceArchs: ['arm64'] }, 'ab-d-gate-darwin-arm64.json');
+    const merged = runGate(single, ['--expect-platforms', 'darwin']);
+    expect(merged.status).toBe(0);
+    expect(merged.stdout).toMatch(/verified=(?:x64\+arm64|arm64\+x64)/);
+  });
+
+  it('combined universal 报告双 slice 通过；缺少平台/失败/schema/版本不符均拒绝', () => {
     const okDir = tempDir('d-gate-ok-');
-    makeReport(okDir, 'darwin');
-    const ok = run(okDir, ['--expect-platforms', 'darwin']);
-    expect(ok.status).toBe(0);
+    makeGateReport(okDir, 'darwin', { targetArch: 'universal', verifiedSliceArchs: ['x64', 'arm64'] });
+    expect(runGate(okDir, ['--expect-platforms', 'darwin']).status).toBe(0);
 
-    const missing = run(okDir, ['--expect-platforms', 'darwin,linux']);
+    const missing = runGate(okDir, ['--expect-platforms', 'darwin,linux']);
     expect(missing.status).toBe(1);
 
     const failedDir = tempDir('d-gate-failed-');
-    makeReport(failedDir, 'darwin', { status: 'failed', checks: [{ name: 'native', ok: false, detail: 'boom' }] });
-    expect(run(failedDir, ['--expect-platforms', 'darwin']).status).toBe(1);
+    makeGateReport(failedDir, 'darwin', {
+      status: 'failed',
+      checks: [{ name: 'native', ok: false, detail: 'boom' }],
+    });
+    expect(runGate(failedDir, ['--expect-platforms', 'darwin']).status).toBe(1);
 
+    const wrongVersion = tempDir('d-gate-version-');
+    const base = makeGateReport(wrongVersion, 'darwin');
+    makeGateReport(wrongVersion, 'darwin', {
+      buildInfo: {
+        ...base.buildInfo,
+        nativeSqlite: { ...base.buildInfo.nativeSqlite, version: '0.0.0' },
+      },
+    });
+    expect(runGate(wrongVersion, ['--expect-platforms', 'darwin']).status).toBe(1);
+  });
+
+  it('L1-only 披露报告默认拒绝，仅显式 --allow-l1-only 接受（仍需双 slice）', () => {
     const l1Dir = tempDir('d-gate-l1-');
-    makeReport(l1Dir, 'darwin', { l1Only: true, l1OnlyReason: 'native_module_unavailable', status: 'l1-only-disclosed' });
-    expect(run(l1Dir, ['--expect-platforms', 'darwin']).status).toBe(1);
-    const allowed = run(l1Dir, ['--expect-platforms', 'darwin', '--allow-l1-only']);
+    makeGateReport(l1Dir, 'darwin', {
+      l1Only: true,
+      l1OnlyReason: 'native_module_unavailable',
+      status: 'l1-only-disclosed',
+      verifiedSliceArchs: ['x64', 'arm64'],
+    });
+    expect(runGate(l1Dir, ['--expect-platforms', 'darwin']).status).toBe(1);
+    const allowed = runGate(l1Dir, ['--expect-platforms', 'darwin', '--allow-l1-only']);
     expect(allowed.status).toBe(0);
     expect(allowed.stdout).toMatch(/allow-l1-only/);
+
+    const l1Single = tempDir('d-gate-l1-single-');
+    makeGateReport(l1Single, 'darwin', {
+      l1Only: true,
+      status: 'l1-only-disclosed',
+      verifiedSliceArchs: ['x64'],
+    });
+    expect(runGate(l1Single, ['--expect-platforms', 'darwin', '--allow-l1-only']).status).toBe(1);
   });
 
   it('真实 Electron 可执行（若已安装）：Electron 42.11.18 / ABI 146 探测', async () => {

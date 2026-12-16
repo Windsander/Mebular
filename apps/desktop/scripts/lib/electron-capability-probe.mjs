@@ -128,7 +128,10 @@ async function main() {
       firstWarnings: warningCodes(first.body),
       replayWarnings: warningCodes(replay.body),
       sqliteAvailable: store?.sqlite?.available === true,
+      sqliteProvider: typeof store?.sqlite?.provider === 'string' ? store.sqlite.provider : null,
       sqliteReason: store?.sqlite?.reason ?? null,
+      statusHeader: typeof status.headers['x-mebular-idempotency'] === 'string'
+        ? status.headers['x-mebular-idempotency'] : null,
       statusWarnings: Array.isArray(status.body?.data?.idempotency?.warnings)
         ? status.body.data.idempotency.warnings : [],
       sqliteFileExists: existsSync(sqliteFile),
@@ -138,7 +141,12 @@ async function main() {
     if (expectedMode === 'sqlite') {
       if (!summary.sqliteAvailable) fail('sqlite 模式 sqlite.available 应为 true');
       if (!summary.sqliteFileExists) fail('sqlite 模式未创建 L2 文件');
-      if (summary.firstWarnings.includes('idempotency_l1_only')) fail('sqlite 模式不应披露 idempotency_l1_only');
+      if (!summary.sqliteProvider) fail('sqlite 模式缺少 store.sqlite.provider');
+      if (summary.firstWarnings.includes('idempotency_l1_only')
+        || summary.replayWarnings.includes('idempotency_l1_only')
+        || summary.statusWarnings.includes('idempotency_l1_only')) {
+        fail('sqlite 模式不应披露 idempotency_l1_only');
+      }
     } else {
       if (summary.firstHeader !== 'unavailable' || summary.replayHeader !== 'unavailable') fail('L1-only keyed 响应缺少 x-mebular-idempotency: unavailable');
       if (!summary.firstWarnings.includes('idempotency_l1_only') || !summary.replayWarnings.includes('idempotency_l1_only')) fail('L1-only 响应缺少 idempotency_l1_only warning');

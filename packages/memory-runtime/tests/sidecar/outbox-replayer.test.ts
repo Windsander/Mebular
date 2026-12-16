@@ -1445,11 +1445,18 @@ describe('OutboxReplayer deferred activation 与 recoveryBlocked 预检', () => 
     expect(await replayer.activate()).toBe(true);
     expect(registerSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(await outbox.listReaders(clock)).toHaveLength(1);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    // 等待后台 replay 收口（慢 fsync 环境下固定 250ms 不足以覆盖锁/原子写完成），
+    // 有界轮询 stats.items===0；不改变语义，仍断言恰好一次 POST 且 stop/drain 后零重复。
+    const settleDeadline = Date.now() + 3000;
+    while ((await outbox.stats()).items > 0 && Date.now() < settleDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     expect(client.post).toHaveBeenCalledTimes(1);
     expect(await outbox.stats()).toMatchObject({ items: 0 });
     await replayer.stop({ flushMs: 0 });
     await replayer.waitForDrain();
+    expect(client.post).toHaveBeenCalledTimes(1);
+    expect(await outbox.stats()).toMatchObject({ items: 0 });
   });
 });
 

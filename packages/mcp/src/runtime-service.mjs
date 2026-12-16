@@ -745,6 +745,7 @@ export async function uninstallRuntimeService({
   platform = process.platform,
   run,
   now,
+  env = process.env,
 } = {}) {
   const action = 'uninstall';
   let lib;
@@ -804,6 +805,7 @@ export async function uninstallRuntimeService({
     env: {
       MEBULAR_HOME: home,
       ...(typeof root === 'string' && root.length > 0 ? { MEBULAR_CLOUD_ROOT: root } : {}),
+      ...capabilityDisclosureEnv(env),
     },
     ...(manifestRuntime ? { runtime: manifestRuntime } : {}),
   };

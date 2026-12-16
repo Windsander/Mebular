@@ -20,21 +20,22 @@ function fail(message) {
 }
 
 function usage() {
-  console.log(`用法：node apps/desktop/scripts/package.mjs --target <dir|mac|win|linux> [--allow-l1-only] [--arch <arch>]
+  console.log(`用法：node apps/desktop/scripts/package.mjs --target <dir|mac|win|linux> [--allow-l1-only] [--arch <arch>] [--slice <x64|arm64>]
 
   --target <t>      dir（本机目录包）| mac（universal DMG）| win（NSIS x64）| linux（AppImage+deb x64）
   --allow-l1-only   native SQLite 准备失败时允许产出 L1-only 披露构建（默认失败）
   --arch <arch>     覆盖原生模块目标架构（mac 默认 universal；win/linux 默认 x64；dir 默认本机）
+  --slice <arch>    可选：只探测指定 slice 并生成独立 gate 报告（CI 分 arch 产出后由 verify-ab-d-gate 合并）
 `);
 }
 
 function parseArgs(argv) {
-  const out = { target: null, allowL1Only: false, arch: null };
+  const out = { target: null, allowL1Only: false, arch: null, slice: null };
   for (let i = 0; i < argv.length; i += 1) {
     const token = String(argv[i]);
     if (token === '--help' || token === '-h') return { help: true };
     if (token === '--allow-l1-only') { out.allowL1Only = true; continue; }
-    if (token === '--target' || token === '--arch') {
+    if (token === '--target' || token === '--arch' || token === '--slice') {
       const value = argv[i + 1];
       if (typeof value !== 'string' || value.length === 0 || value.startsWith('--')) fail(`参数 ${token} 缺少值`);
       out[token.slice(2)] = value;
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     }
     if (token.startsWith('--target=')) { out.target = token.slice('--target='.length); continue; }
     if (token.startsWith('--arch=')) { out.arch = token.slice('--arch='.length); continue; }
+    if (token.startsWith('--slice=')) { out.slice = token.slice('--slice='.length); continue; }
     fail(`未知参数：${token}`);
   }
   return out;
@@ -135,11 +137,15 @@ run('electron-builder', process.execPath, [
   ...target.builderArgs,
   '--publish', 'never',
 ]);
+if (parsed.slice && parsed.slice !== 'x64' && parsed.slice !== 'arm64') {
+  fail(`非法 --slice：${parsed.slice}（可选：x64, arm64）`);
+}
 run('packaged Electron probe（AB+D gate）', process.execPath, [
   probeScript,
   '--dist', join(appDir, 'dist'),
   '--platform', process.platform,
   '--target-arch', targetArch,
+  ...(parsed.slice ? ['--slice', parsed.slice] : []),
 ]);
 
 const buildInfoPath = join(appDir, 'runtime', 'build-info.json');

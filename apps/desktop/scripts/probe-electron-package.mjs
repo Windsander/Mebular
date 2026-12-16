@@ -253,15 +253,33 @@ export function resolvePackagedBootHelper(resources) {
   return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
-export function cleanupGateReports(distDir) {
+/**
+ * 清理旧 gate 报告。
+ * - 无 options：清理全部 ab-d-gate-*.json（package 构建开始前用）；
+ * - { platform }：只清该平台全部报告（combined probe 防旧 slice 残留）；
+ * - { platform, slice }：只清当前 slice 报告与该平台 combined 旧报告，保留另一 slice 报告，
+ *   支持按顺序执行 --slice x64 / --slice arm64 并合并。
+ */
+export function cleanupGateReports(distDir, options = {}) {
   if (typeof distDir !== 'string' || distDir.length === 0) return [];
   if (!existsSync(distDir)) return [];
+  const platform = typeof options.platform === 'string' && options.platform.length > 0 ? options.platform : null;
+  const slice = typeof options.slice === 'string' && options.slice.length > 0 ? options.slice : null;
+  const targets = new Set();
+  if (platform && slice) {
+    targets.add(`ab-d-gate-${platform}-${slice}.json`);
+    targets.add(`ab-d-gate-${platform}.json`);
+  }
   const removed = [];
   for (const name of readdirSync(distDir)) {
-    if (/^ab-d-gate-.*\.json$/i.test(name)) {
-      rmSync(join(distDir, name), { force: true });
-      removed.push(name);
-    }
+    const matches = platform && slice
+      ? targets.has(name)
+      : (platform
+        ? name.toLowerCase().startsWith(`ab-d-gate-${platform}`.toLowerCase()) && name.toLowerCase().endsWith('.json')
+        : /^ab-d-gate-.*\.json$/i.test(name));
+    if (!matches) continue;
+    rmSync(join(distDir, name), { force: true });
+    removed.push(name);
   }
   return removed;
 }
@@ -579,8 +597,12 @@ async function main() {
   const rootVersion = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf-8')).version;
 
   let distDir = args.dist ? resolve(process.cwd(), args.dist) : join(appDir, 'dist');
+  const earlyPlatform = args.platform ?? process.platform;
   if (args.report) rmSync(resolve(process.cwd(), args.report), { force: true });
-  if (args.dist || !args.resources) cleanupGateReports(distDir);
+  if (args.dist || !args.resources) {
+    if (args.slice) cleanupGateReports(distDir, { platform: earlyPlatform, slice: args.slice });
+    else cleanupGateReports(distDir, { platform: earlyPlatform });
+  }
 
   let artifact = null;
   if (args.resources && args.executable) {

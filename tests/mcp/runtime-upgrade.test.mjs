@@ -236,6 +236,99 @@ describe('runtime upgrade', () => {
     });
   });
 
+  it('显式 env 传播到 serviceStatusFn / installServiceFn（成功与回滚路径）', async () => {
+    const root = await makeRoot();
+    const old = await seedOld(root);
+    const npm = fakeNpm();
+    const env = { ...process.env, MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL: 'l1-only' };
+    const statusEnv = [];
+    const installEnvs = [];
+    const serviceStatusFn = async (params) => {
+      statusEnv.push(params.env);
+      return {
+        ok: true,
+        registered: true,
+        running: true,
+        autostart: true,
+        runtime: {
+          version: '0.1.1',
+          runtimePath: old.runtimePath,
+          cliPath: old.cliPath,
+          provider: 'shared',
+          owner: 'shared',
+          execPath: process.execPath,
+        },
+        version: '0.1.1',
+        runtimePath: old.runtimePath,
+        cliPath: old.cliPath,
+        provider: 'shared',
+        owner: 'shared',
+        execPath: process.execPath,
+      };
+    };
+    const result = await upgradeRuntime({
+      to: '0.1.2',
+      root,
+      home: root,
+      env,
+      installOptions: { spawnFn: npm.spawnFn, pidAliveFn: () => false },
+      serviceStatusFn,
+      installServiceFn: async (params) => {
+        installEnvs.push(params.env);
+        return {
+          ok: true,
+          running: true,
+          runtime: {
+            version: params.currentState.current.version,
+            runtimePath: params.currentState.current.runtimePath,
+            cliPath: params.currentState.current.cliPath,
+          },
+          warnings: [],
+        };
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(statusEnv).toHaveLength(1);
+    expect(statusEnv[0]?.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL).toBe('l1-only');
+    expect(installEnvs).toHaveLength(1);
+    expect(installEnvs[0]?.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL).toBe('l1-only');
+  });
+
+  it('service 更新失败回滚：installServiceFn 两次调用都携带显式 env', async () => {
+    const root = await makeRoot();
+    const old = await seedOld(root);
+    const npm = fakeNpm();
+    const env = { ...process.env, MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL: 'l1-only' };
+    const installEnvs = [];
+    const result = await upgradeRuntime({
+      to: '0.1.2',
+      root,
+      home: root,
+      env,
+      installOptions: { spawnFn: npm.spawnFn, pidAliveFn: () => false },
+      serviceStatusFn: serviceStatus({
+        runtime: {
+          version: '0.1.1',
+          runtimePath: old.runtimePath,
+          cliPath: old.cliPath,
+          provider: 'shared',
+          owner: 'shared',
+          execPath: process.execPath,
+        },
+      }),
+      installServiceFn: async (params) => {
+        installEnvs.push(params.env);
+        if (params.sourceOverride) return { ok: true, running: true, runtime: params.sourceOverride };
+        return { ok: false, running: false, message: 'service restart failed' };
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'service_upgrade_failed', serviceRestored: true });
+    expect(installEnvs).toHaveLength(2);
+    for (const captured of installEnvs) {
+      expect(captured?.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL).toBe('l1-only');
+    }
+  });
+
   it('无 service：只切 current/provider，不启动 daemon', async () => {
     const root = await makeRoot();
     await seedOld(root);

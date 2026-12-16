@@ -310,6 +310,7 @@ jobs:
       - name: Packaged runtime smoke (linux-unpacked resources)
         run: node apps/desktop/scripts/smoke-runtime.mjs --runtime apps/desktop/dist/linux-unpacked/resources
 
+      # linux 产物只需 x64 slice；verify-ab-d-gate 即使不传 --expect-platforms 也会对目录内报告 fail-closed。
       - name: Packaged AB+D gate probe report (Electron ABI 146 / boot helper / L1-only disclosure)
         run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms linux
 

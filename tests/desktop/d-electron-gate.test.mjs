@@ -36,7 +36,8 @@ import {
   writeGateReport,
 } from '../../apps/desktop/scripts/probe-electron-package.mjs';
 import { ensureDaemon, serviceDescriptorFor } from '../../apps/desktop/src/main/daemon.mjs';
-import { legacyServiceDescriptor } from '../../apps/desktop/src/main/clouds.mjs';
+import { createCloudServiceOps, legacyServiceDescriptor } from '../../apps/desktop/src/main/clouds.mjs';
+import * as runtimeServiceModule from '../../packages/mcp/src/runtime-service.mjs';
 import { runtimeServiceDescriptor } from '../../packages/mcp/src/runtime-service.mjs';
 import { createRuntimeServiceAdapter } from '../../packages/mcp/src/runtime-supervisor.mjs';
 import { resolveElectronBinary } from '../../apps/desktop/scripts/electron-path.mjs';
@@ -201,6 +202,64 @@ describe('D/Electron build info 与 L1-only 披露环境', () => {
       env: chainEnv,
     });
     expect(adapter.descriptor?.env?.[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+  });
+
+  it('createCloudServiceOps shared status/install/planRestart 闭包显式传播 env L1-only', async () => {
+    const dir = tempDir('d-cloud-ops-');
+    const root = join(dir, 'cloud');
+    const serviceHome = join(dir, 'service-home');
+    mkdirSync(root, { recursive: true });
+    mkdirSync(serviceHome, { recursive: true });
+    const cliBin = join(repoRoot, 'packages', 'mcp', 'bin', 'mebular.mjs');
+    const env = { MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL: 'l1-only' };
+    const captured = { status: [], install: [], plan: [] };
+    let installed = false;
+    const serviceLib = {
+      manifestPath: (kind, home) => join(home, '.mebular', 'services', `${kind}.json`),
+      serviceStatus: (descriptor) => {
+        captured.status.push(descriptor.env);
+        return {
+          registered: installed,
+          running: installed,
+          autostart: null,
+          unitPath: null,
+        };
+      },
+      installService: (descriptor) => {
+        captured.install.push(descriptor.env);
+        installed = true;
+        return { ok: true, started: true, label: 'mebular', unitPath: null, autostart: true };
+      },
+      restartPlanFor: (descriptor) => {
+        captured.plan.push(descriptor.env);
+        return { registered: true, commands: [['true']], manual: null };
+      },
+    };
+    const ops = await createCloudServiceOps({
+      root,
+      cliBin,
+      service: serviceLib,
+      runtimeService: runtimeServiceModule,
+      fallbackProvider: {
+        path: cliBin,
+        kind: 'cli',
+        owner: 'cli',
+        version: '0.3.9',
+        execPath: process.execPath,
+      },
+      env,
+    });
+    expect(ops.mode).toBe('shared');
+    await ops.status({ home: root, serviceHome });
+    await ops.install({ home: root, serviceHome });
+    const plan = await ops.planRestart({ home: root, serviceHome });
+    expect(plan.registered).toBe(true);
+    expect(captured.status.length).toBeGreaterThan(0);
+    expect(captured.install.length).toBeGreaterThan(0);
+    expect(captured.plan.length).toBeGreaterThan(0);
+    for (const descriptorEnv of [...captured.status, ...captured.install, ...captured.plan]) {
+      expect(descriptorEnv?.[RUNTIME_L1_ONLY_ENV]).toBe('l1-only');
+    }
   });
 
   it('build info → env → ensureDaemon 子进程 spawn env 携带 L1-only', async () => {
@@ -384,14 +443,26 @@ describe('D/Electron 打包产物定位 / boot helper ping fail-closed / 报告�
     expect(locatePackagedArtifact(dist, 'darwin')?.appPath).toBe(x64.appPath);
   });
 
-  it('cleanupGateReports 只清理 ab-d-gate-*.json；写报告失败/报告写失败返回非零', () => {
+  it('cleanupGateReports 支持全部/按平台/按 slice 精确清理；写报告失败返回非零', () => {
     const dist = tempDir('d-clean-');
     writeFileSync(join(dist, 'ab-d-gate-darwin.json'), '{}', 'utf-8');
     writeFileSync(join(dist, 'ab-d-gate-darwin-x64.json'), '{}', 'utf-8');
+    writeFileSync(join(dist, 'ab-d-gate-darwin-arm64.json'), '{}', 'utf-8');
+    writeFileSync(join(dist, 'ab-d-gate-linux.json'), '{}', 'utf-8');
     writeFileSync(join(dist, 'keep.txt'), 'keep', 'utf-8');
-    expect(cleanupGateReports(dist).sort()).toEqual(['ab-d-gate-darwin-x64.json', 'ab-d-gate-darwin.json']);
+    // slice 清理：只删当前 slice 与旧 combined，保留另一 slice 与其它平台
+    expect(cleanupGateReports(dist, { platform: 'darwin', slice: 'x64' }).sort())
+      .toEqual(['ab-d-gate-darwin-x64.json', 'ab-d-gate-darwin.json']);
+    expect(existsSync(join(dist, 'ab-d-gate-darwin-arm64.json'))).toBe(true);
+    expect(existsSync(join(dist, 'ab-d-gate-linux.json'))).toBe(true);
+    // 平台清理：清该平台全部报告，保留其它平台
+    cleanupGateReports(dist, { platform: 'darwin' });
+    expect(existsSync(join(dist, 'ab-d-gate-darwin-arm64.json'))).toBe(false);
+    expect(existsSync(join(dist, 'ab-d-gate-linux.json'))).toBe(true);
+    // 全量清理
+    cleanupGateReports(dist);
+    expect(existsSync(join(dist, 'ab-d-gate-linux.json'))).toBe(false);
     expect(existsSync(join(dist, 'keep.txt'))).toBe(true);
-    expect(existsSync(join(dist, 'ab-d-gate-darwin.json'))).toBe(false);
 
     const blocker = join(dist, 'not-a-dir');
     writeFileSync(blocker, 'x', 'utf-8');
@@ -416,6 +487,29 @@ describe('D/Electron 打包产物定位 / boot helper ping fail-closed / 报告�
     });
     expect(result.status).toBe(1);
     expect(existsSync(join(dist, 'ab-d-gate-linux-old.json'))).toBe(false);
+  });
+
+  it('真实 CLI 顺序 --slice 调用：后一次 slice 清理不删除另一 slice 报告', () => {
+    const dist = tempDir('d-slice-seq-');
+    const x64Report = join(dist, 'ab-d-gate-darwin-x64.json');
+    const arm64Report = join(dist, 'ab-d-gate-darwin-arm64.json');
+    const combined = join(dist, 'ab-d-gate-darwin.json');
+    writeFileSync(x64Report, '{"status":"passed"}', 'utf-8');
+    writeFileSync(combined, '{"status":"passed"}', 'utf-8');
+    const script = join(repoRoot, 'apps', 'desktop', 'scripts', 'probe-electron-package.mjs');
+    const runSlice = (slice) => spawnSync(process.execPath, [
+      script, '--dist', dist, '--platform', 'darwin', '--slice', slice,
+    ], { encoding: 'utf-8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+    // arm64 slice 在无产物目录失败，但清理只能删除 arm64/旧 combined，保留 x64 报告
+    expect(runSlice('arm64').status).toBe(1);
+    expect(existsSync(x64Report)).toBe(true);
+    expect(existsSync(combined)).toBe(false);
+    expect(existsSync(arm64Report)).toBe(false);
+    writeFileSync(arm64Report, '{"status":"passed"}', 'utf-8');
+    // 反向顺序：x64 slice 调用保留 arm64 报告
+    expect(runSlice('x64').status).toBe(1);
+    expect(existsSync(arm64Report)).toBe(true);
+    expect(existsSync(x64Report)).toBe(false);
   });
 
   it('pingBootHelper：严格要求 ready → ping {ok:true,protocol:1} → shutdown exitCode 0', async () => {
@@ -500,6 +594,34 @@ describe('AB+D gate 脚本（双 slice fail-closed / L1-only / 版本一致）',
     const merged = runGate(single, ['--expect-platforms', 'darwin']);
     expect(merged.status).toBe(0);
     expect(merged.stdout).toMatch(/verified=(?:x64\+arm64|arm64\+x64)/);
+  });
+
+  it('不传 --expect-platforms 默认调用也强制 darwin/universal 双 slice（fail-closed）', () => {
+    const dir = tempDir('d-gate-default-');
+    makeGateReport(dir, 'darwin', {
+      targetArch: 'universal',
+      verifiedSliceArchs: ['x64'],
+    });
+    const singleDefault = runGate(dir);
+    expect(singleDefault.status).toBe(1);
+    expect(singleDefault.stdout).toMatch(/双 slice/);
+    makeGateReport(dir, 'darwin', {
+      targetArch: 'universal',
+      verifiedSliceArchs: ['arm64'],
+    }, 'ab-d-gate-darwin-arm64.json');
+    const mergedDefault = runGate(dir);
+    expect(mergedDefault.status).toBe(0);
+
+    const linuxUniversal = tempDir('d-gate-linux-univ-');
+    makeGateReport(linuxUniversal, 'linux', {
+      targetArch: 'universal',
+      verifiedSliceArchs: ['x64'],
+    });
+    expect(runGate(linuxUniversal).status).toBe(1);
+
+    const winSingle = tempDir('d-gate-win-single-');
+    makeGateReport(winSingle, 'win32');
+    expect(runGate(winSingle).status).toBe(0);
   });
 
   it('combined universal 报告双 slice 通过；缺少平台/失败/schema/版本不符均拒绝', () => {

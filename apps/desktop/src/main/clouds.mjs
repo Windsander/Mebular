@@ -211,6 +211,7 @@ export async function createCloudServiceOps({
             root,
             home,
             serviceHome,
+            env,
             serviceLib: service,
             fallbackProvider: fallback,
           });
@@ -250,6 +251,7 @@ export async function createCloudServiceOps({
           home,
           serviceHome,
           http,
+          env,
           fallbackProvider: fallback,
           serviceLib: service,
           autostart,
@@ -266,6 +268,7 @@ export async function createCloudServiceOps({
           root,
           home,
           serviceHome,
+          env,
           serviceLib: service,
         });
       }
@@ -278,6 +281,7 @@ export async function createCloudServiceOps({
           root,
           home,
           serviceHome,
+          env,
           serviceLib: service,
           fallbackProvider: fallback,
         });

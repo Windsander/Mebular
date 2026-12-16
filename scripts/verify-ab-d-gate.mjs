@@ -9,7 +9,9 @@
 //   - 报告的 appVersion/electron/ABI/better-sqlite3 版本必须与当前仓库锁定值一致；
 //   - macOS 必须提供 x64 + arm64 双 slice 真实执行通过证据（同一 universal 报告或
 //     --slice 独立报告合并）；只有宿主 slice 的 universal 报告 fail-closed 拒绝；
-//   - 允许每个平台多份报告（按 slice 拆分），但证据必须覆盖期望 slice。
+//   - 允许每个平台多份报告（按 slice 拆分），但证据必须覆盖期望 slice；
+//   - 未传 --expect-platforms 时仍对目录中已存在报告的平台做同样 fail-closed slice 校验
+//     （darwin 或 targetArch=universal 必须 x64+arm64，不能单 slice 冒充通过）。
 //
 // 用法：
 //   node scripts/verify-ab-d-gate.mjs --dir release-assets --expect-platforms darwin,win32,linux
@@ -172,6 +174,15 @@ for (const file of reportFiles) {
 for (const platform of args.expectPlatforms) {
   const matched = reports.filter(({ report }) => report.platform === platform);
   check(`平台 ${platform} 至少 1 份 gate 报告`, matched.length >= 1, matched.length === 0 ? '缺失' : `${matched.length} 份`);
+}
+
+// 无论是否显式传 --expect-platforms：对目录内实际出现的所有平台 + 期望平台都做 slice 覆盖校验。
+const platformsToValidate = new Set([
+  ...args.expectPlatforms,
+  ...reports.map(({ report }) => report.platform).filter((platform) => typeof platform === 'string' && platform.length > 0),
+]);
+for (const platform of platformsToValidate) {
+  const matched = reports.filter(({ report }) => report.platform === platform);
   const verified = new Set();
   for (const { report, accepted } of matched) {
     if (!accepted) continue;
@@ -179,11 +190,15 @@ for (const platform of args.expectPlatforms) {
       if (typeof arch === 'string' && arch.length > 0) verified.add(arch);
     }
   }
-  const required = REQUIRED_SLICES_BY_PLATFORM[platform] ?? [];
+  const requiresUniversalDualSlice = platform === 'darwin'
+    || matched.some(({ report }) => report.targetArch === 'universal');
+  const required = requiresUniversalDualSlice
+    ? ['x64', 'arm64']
+    : (REQUIRED_SLICES_BY_PLATFORM[platform] ?? []);
   if (required.length > 0) {
     const missing = required.filter((arch) => !verified.has(arch));
-    const label = platform === 'darwin'
-      ? `平台 ${platform} 双 slice 真实执行证据（x64+arm64）`
+    const label = required.length > 1
+      ? `平台 ${platform} 双 slice 真实执行证据（${required.join('+')}）`
       : `平台 ${platform} slice 证据（${required.join('+')}）`;
     check(label, missing.length === 0,
       missing.length === 0 ? `verified=${[...verified].join('+')}` : `缺少 ${missing.join('+')}（verified=${[...verified].join('+') || 'none'}）`);

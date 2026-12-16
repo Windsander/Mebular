@@ -1275,6 +1275,7 @@ export async function buildServiceView({ home: instanceHome }) {
         root: cloud.root,
         home: instanceHome,
         serviceHome,
+        env: process.env,
         platform,
         fallbackProvider,
       });

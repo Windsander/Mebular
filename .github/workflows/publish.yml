@@ -293,16 +293,21 @@ jobs:
           echo "resources: $RES"
           node apps/desktop/scripts/smoke-runtime.mjs --runtime "$RES"
 
-      - name: Verify AB+D gate report (macOS)
+      # macOS 必须 x64+arm64 双 slice 真实通过；CI arm64 runner 需要 Rosetta 才能执行 x64 slice，
+      # 或用 package.mjs --slice / probe --slice 分 arch 产出报告后在此合并（缺任一 slice 即失败）。
+      - name: Verify AB+D gate report (macOS dual-slice)
         run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms darwin
 
       - name: Upload macOS installer
         uses: actions/upload-artifact@v4
         with:
           name: desktop-macos
+          # 上传全部 darwin gate 报告：combined（ab-d-gate-darwin.json）或分 slice 报告
+          # （ab-d-gate-darwin-x64.json / ab-d-gate-darwin-arm64.json）；release job 的
+          # verify-ab-d-gate 会合并校验 x64+arm64 双 slice 证据。
           path: |
             apps/desktop/dist/*.dmg
-            apps/desktop/dist/ab-d-gate-darwin.json
+            apps/desktop/dist/ab-d-gate-*.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -375,7 +380,7 @@ jobs:
           name: desktop-windows
           path: |
             apps/desktop/dist/*.exe
-            apps/desktop/dist/ab-d-gate-win32.json
+            apps/desktop/dist/ab-d-gate-*.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -447,7 +452,7 @@ jobs:
           path: |
             apps/desktop/dist/*.AppImage
             apps/desktop/dist/*.deb
-            apps/desktop/dist/ab-d-gate-linux.json
+            apps/desktop/dist/ab-d-gate-*.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

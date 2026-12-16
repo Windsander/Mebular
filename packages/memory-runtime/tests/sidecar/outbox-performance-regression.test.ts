@@ -220,6 +220,37 @@ async function interceptCreateExclusiveBeforeLink(
   }
 }
 
+async function interceptWithActiveLineageItemPause(
+  outbox: BoundedOutbox,
+  onPaused: () => void,
+  gate: Promise<void>,
+): Promise<() => void> {
+  const original = (outbox as any).withActiveLineageItem.bind(outbox) as (
+    id: string,
+    now: number,
+    fallback: unknown,
+    operation: (item: any, path: string) => Promise<any>,
+  ) => Promise<any>;
+  let pausedOnce = false;
+  (outbox as any).withActiveLineageItem = async (
+    id: string,
+    now: number,
+    fallback: unknown,
+    operation: (item: any, path: string) => Promise<any>,
+  ) => {
+    if (!pausedOnce) {
+      pausedOnce = true;
+      return original(id, now, fallback, async (item: any, path: string) => {
+        onPaused();
+        await gate;
+        return operation(item, path);
+      });
+    }
+    return original(id, now, fallback, operation);
+  };
+  return () => { delete (outbox as any).withActiveLineageItem; };
+}
+
 async function interceptReleaseFinalize(
   outbox: BoundedOutbox,
   inject: () => Promise<void>,
@@ -1014,6 +1045,165 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       endpoint: '/internal-object',
       body: { n: 1 },
     })).rejects.toMatchObject({ code: 'outbox_conflict' });
+  });
+
+  it('P1-overlap 精确复现：B.remove durable lineage 锁 paused before rm；A 写 first/release 后 B 完成 rm 再 A finalize；cache 不保留 phantom victim（items + maxBytes）', async () => {
+    const now = 5_000_000;
+    const entry = (id: string, body: Record<string, unknown>) => ({
+      id,
+      requestId: `req_${id}`,
+      endpoint: '/internal-object',
+      body,
+      createdAt: now,
+      expiresAt: now + 86_400_000,
+    });
+    // Items: maxItems=2; victim+first then victim removed -> second must fit.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-overlap-items-');
+      const maxBytes = 4 * 1024 * 1024;
+      const outboxA = new BoundedOutbox({ root, deadRoot, maxItems: 2, maxBytes, now: () => now });
+      const outboxB = new BoundedOutbox({ root, deadRoot, maxItems: 2, maxBytes, now: () => now });
+      const smallBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 };
+      await outboxA.enqueue(entry('ob_victim', smallBody));
+      let releaseB!: () => void;
+      let markPaused!: () => void;
+      const paused = new Promise<void>((resolvePromise) => { markPaused = resolvePromise; });
+      const gate = new Promise<void>((resolvePromise) => { releaseB = resolvePromise; });
+      const restoreB = await interceptWithActiveLineageItemPause(outboxB, markPaused, gate);
+      const removing = outboxB.remove('ob_victim');
+      await paused;
+      // B holds durable lineage lock/marker/token; victim still on disk.
+      await interceptReleaseFinalize(outboxA, async () => {
+        releaseB();
+        expect(await removing).toBe(true);
+      }, async () => {
+        await outboxA.enqueue(entry('ob_first', smallBody));
+      });
+      restoreB();
+      // Victim was removed; disk has only ob_first -> ob_second must enqueue (not stale outbox_full).
+      await outboxA.enqueue(entry('ob_second', smallBody));
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_first.json', 'ob_second.json']);
+      expect((await outboxA.stats()).items).toBe(2);
+    }
+    // Bytes: stale victim bytes must not permanently consume maxBytes after removal.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-overlap-bytes-');
+      const victimBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7, payload: 'v'.repeat(400) };
+      const smallBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 };
+      const victimBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_victim', now, { body: victimBody })), 'utf8');
+      const firstBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_first', now, { body: smallBody })), 'utf8');
+      const secondBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_second', now, { body: smallBody })), 'utf8');
+      const maxBytes = Math.max(victimBytes + firstBytes, firstBytes + secondBytes) + 5;
+      expect(victimBytes + firstBytes + secondBytes).toBeGreaterThan(maxBytes);
+      const outboxA = new BoundedOutbox({ root, deadRoot, maxItems: 10, maxBytes, now: () => now });
+      const outboxB = new BoundedOutbox({ root, deadRoot, maxItems: 10, maxBytes, now: () => now });
+      await outboxA.enqueue(entry('ob_victim', victimBody));
+      let releaseB!: () => void;
+      let markPaused!: () => void;
+      const paused = new Promise<void>((resolvePromise) => { markPaused = resolvePromise; });
+      const gate = new Promise<void>((resolvePromise) => { releaseB = resolvePromise; });
+      const restoreB = await interceptWithActiveLineageItemPause(outboxB, markPaused, gate);
+      const removing = outboxB.remove('ob_victim');
+      await paused;
+      await interceptReleaseFinalize(outboxA, async () => {
+        releaseB();
+        expect(await removing).toBe(true);
+      }, async () => {
+        await outboxA.enqueue(entry('ob_first', smallBody));
+      });
+      restoreB();
+      await outboxA.enqueue(entry('ob_second', smallBody));
+      expect((await readdir(root)).filter((name) => name.endsWith('.json')).sort())
+        .toEqual(['ob_first.json', 'ob_second.json']);
+      expect((await outboxA.stats()).items).toBe(2);
+    }
+    // Metadata update (recordAttempt grows bytes): stale old bytes must not allow exceeding maxBytes.
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-overlap-meta-');
+      const victimBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 };
+      const smallBody = { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 };
+      const oldVictim = activeItem('ob_victim', now, { body: victimBody });
+      const errorText = 'metadata-update-'.repeat(12);
+      const newVictim = {
+        ...oldVictim,
+        attempts: 1,
+        lastAttemptAt: now,
+        lastError: errorText,
+        nextAttemptAt: now,
+      };
+      const oldVictimBytes = Buffer.byteLength(JSON.stringify(oldVictim), 'utf8');
+      const newVictimBytes = Buffer.byteLength(JSON.stringify(newVictim), 'utf8');
+      const firstBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_first', now, { body: smallBody })), 'utf8');
+      const secondBytes = Buffer.byteLength(JSON.stringify(activeItem('ob_second', now, { body: smallBody })), 'utf8');
+      // Old bytes + first + second fits; new victim bytes + first + second exceeds max.
+      const maxBytes = oldVictimBytes + firstBytes + secondBytes + 10;
+      expect(newVictimBytes + firstBytes).toBeLessThanOrEqual(maxBytes);
+      expect(newVictimBytes + firstBytes + secondBytes).toBeGreaterThan(maxBytes);
+      const outboxA = new BoundedOutbox({ root, deadRoot, maxItems: 10, maxBytes, now: () => now });
+      const outboxB = new BoundedOutbox({ root, deadRoot, maxItems: 10, maxBytes, now: () => now });
+      await outboxA.enqueue(entry('ob_victim', victimBody));
+      let releaseB!: () => void;
+      let markPaused!: () => void;
+      const paused = new Promise<void>((resolvePromise) => { markPaused = resolvePromise; });
+      const gate = new Promise<void>((resolvePromise) => { releaseB = resolvePromise; });
+      const restoreB = await interceptWithActiveLineageItemPause(outboxB, markPaused, gate);
+      const recording = outboxB.recordAttempt('ob_victim', { error: errorText, retryDelayMs: 0 });
+      await paused;
+      await interceptReleaseFinalize(outboxA, async () => {
+        releaseB();
+        expect(await recording).toMatchObject({ id: 'ob_victim', attempts: 1 });
+      }, async () => {
+        await outboxA.enqueue(entry('ob_first', smallBody));
+      });
+      restoreB();
+      // Victim now carries larger metadata; second no longer fits maxBytes.
+      await expect(outboxA.enqueue(entry('ob_second', smallBody))).rejects.toMatchObject({ code: 'outbox_full' });
+      expect((await outboxA.stats()).items).toBe(2);
+    }
+  });
+
+  it('P1-release 失败重试一次并告警不隐藏残留锁（token-finalize cleanup）', async () => {
+    if (process.platform === 'win32') return;
+    const { root, deadRoot } = await makeHome('mebular-p1-release-retry-');
+    const now = 5_000_000;
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 2,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => now,
+    });
+    const input = (id: string) => ({
+      id,
+      requestId: `req_${id}`,
+      endpoint: '/internal-object',
+      body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 7 },
+      createdAt: now,
+      expiresAt: now + 86_400_000,
+    });
+    await outbox.enqueue(input('ob_seed'));
+    const tokenPath = join(root, 'locks', '.state-version');
+    await chmod(tokenPath, 0o400);
+    const originalRelease = (outbox as any).releaseRotationLock.bind(outbox);
+    let releaseCalls = 0;
+    (outbox as any).releaseRotationLock = async (...args: unknown[]) => {
+      releaseCalls += 1;
+      if (releaseCalls === 1) {
+        throw Object.assign(new Error('transient release failure'), { code: 'EIO' });
+      }
+      return originalRelease(...args);
+    };
+    try {
+      await expect(outbox.enqueue(input('ob_first'))).rejects.toMatchObject({ code: 'storage_full' });
+      expect(releaseCalls).toBe(2);
+      await expect(stat(join(root, 'rotation.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await readdir(root)).filter((name) => name.endsWith('.json'))).toEqual(['ob_seed.json']);
+    } finally {
+      delete (outbox as any).releaseRotationLock;
+      await chmod(tokenPath, 0o600);
+    }
+    await outbox.enqueue(input('ob_first'));
   });
 
   it('P1-B 外部写入落在 lock 后窗口（active/dead/pending）：acquire 后真实 revalidate 不绕过容量与 lineage/pending 冲突', async () => {

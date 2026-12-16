@@ -9,7 +9,7 @@ import { OUTBOX_ROTATION_LOCK_LEASE_MS, OUTBOX_ROTATION_RECLAIM_LEASE_MS, type O
 import { SafeLockError, type SafeLockHandle, acquireSafeLock, fsyncParentDirectory, publishLinkNoClobber, readSafeLock } from '../safe-lock.js';
 import { LINEAGE_LOCK_WAIT_MS } from './paths.js';
 import { LocalLayerError } from './types.js';
-import { bumpOutboxStateVersion, observeOutboxIndexPrePublish } from './state-index.js';
+import { beginOutboxDurableActivity, bumpOutboxStateVersion, endOutboxDurableActivity, invalidateOutboxIndex, observeOutboxIndexPrePublish } from './state-index.js';
 
 /** 进程启动时间近似值：用于识别 PID 复用，不依赖平台命令。 */
 export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);
@@ -17,6 +17,32 @@ export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 100
 // Same-process callers reclaiming different stale locks share the single safe-lock
 // reclaim guard path; serialize stale reclaim within this process to avoid guard
 // contention stalls (cross-process races still fenced by the guard identity checks).
+const activeWriterRegistrations = new Map<string, { markerId: string; track: boolean }>();
+
+function registrationKey(path: string, owner: string): string {
+  return `${path}\u0000${owner}`;
+}
+
+async function releaseOwnedLockWithRetry(
+  host: OutboxHost,
+  path: string,
+  owner: string,
+): Promise<boolean> {
+  let lastCode = 'unknown';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await host.releaseRotationLock(path, owner);
+      return true;
+    } catch (error) {
+      lastCode = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
+    }
+  }
+  process.stderr.write(
+    `[outbox] warning: owner-scoped lock release failed after publish finalize error (code=${lastCode})\n`,
+  );
+  return false;
+}
+
 let staleReclaimTail: Promise<void> = Promise.resolve();
 function serializeStaleReclaim<T>(operation: () => Promise<T>): Promise<T> {
   const run = staleReclaimTail.then(operation, operation);
@@ -356,18 +382,40 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       const publishOnce = async (): Promise<void> => {
         await options?.beforePublish?.();
         await publish(path, record);
+        let pendingMarkerId: string | null = null;
+        const trackActivity = kind === 'mutation';
         try {
           // Verify external protocol activity BEFORE own token bump overwrites it.
           await options?.afterPublish?.();
-          if (options?.durable !== false) await bumpOutboxStateVersion(host);
+          if (options?.durable !== false) {
+            pendingMarkerId = await beginOutboxDurableActivity(host, owner, trackActivity);
+            try {
+              await bumpOutboxStateVersion(host);
+            } catch (bumpError) {
+              await endOutboxDurableActivity(host, pendingMarkerId, trackActivity).catch(() => undefined);
+              pendingMarkerId = null;
+              throw bumpError;
+            }
+            activeWriterRegistrations.set(registrationKey(path, owner), {
+              markerId: pendingMarkerId,
+              track: trackActivity,
+            });
+            pendingMarkerId = null;
+          }
         } catch (finalizeError) {
-          // Owner-scoped release: never leave a published lock when coherence write fails.
-          await releaseRotationLock(host, path, owner).catch(() => undefined);
-          if (finalizeError instanceof LocalLayerError) throw finalizeError;
+          if (pendingMarkerId) {
+            await endOutboxDurableActivity(host, pendingMarkerId, trackActivity).catch(() => undefined);
+          }
+          // Owner-scoped release with one retry; never hide a residual live lock.
+          const released = await releaseOwnedLockWithRetry(host, path, owner);
+          if (finalizeError instanceof LocalLayerError) {
+            if (!released) throw new LocalLayerError(finalizeError.code, `${finalizeError.message}；锁释放重试失败`);
+            throw finalizeError;
+          }
           const finalizeCode = (finalizeError as NodeJS.ErrnoException)?.code ?? 'storage_error';
           throw new LocalLayerError(
             'storage_full',
-            `outbox state-version 写入/锁校验失败（${finalizeCode}）：拒绝继续写入`,
+            `outbox state-version 写入/锁校验失败（${finalizeCode}）${released ? '' : '；锁释放重试失败，保留现场'}：拒绝继续写入`,
           );
         }
       };
@@ -461,8 +509,37 @@ export async function releaseRotationLock(host: OutboxHost, path: string, owner:
     options?: { afterUnlink?: () => void | Promise<void> },): Promise<void> {
     const existing = lockRecordOf(await readJsonFile<unknown>(path));
     if (!existing || existing.owner !== owner) return;
+    const key = registrationKey(path, owner);
+    const registration = activeWriterRegistrations.get(key);
+    activeWriterRegistrations.delete(key);
     await rm(path, { force: true }).catch(() => undefined);
-    await options?.afterUnlink?.();
+    if (registration) {
+      try {
+        try {
+          await bumpOutboxStateVersion(host);
+        } catch (firstError) {
+          const firstCode = (firstError as NodeJS.ErrnoException)?.code ?? 'unknown';
+          try {
+            await bumpOutboxStateVersion(host);
+          } catch (retryError) {
+            const retryCode = (retryError as NodeJS.ErrnoException)?.code ?? firstCode;
+            invalidateOutboxIndex(host);
+            process.stderr.write(
+              `[outbox] warning: state-version completion bump failed after retry (code=${retryCode})\n`,
+            );
+          }
+        }
+      } finally {
+        // Keep own marker active through afterUnlink finalize; remove it afterwards.
+      }
+    }
+    try {
+      await options?.afterUnlink?.();
+    } finally {
+      if (registration) {
+        await endOutboxDurableActivity(host, registration.markerId, registration.track).catch(() => undefined);
+      }
+    }
   }
 
 export async function refreshRotationLock(host: OutboxHost, path: string, owner: string, now: number): Promise<boolean> {

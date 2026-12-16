@@ -23,8 +23,15 @@
 //   out-of-protocol in-place truncation/rewrite of an existing .json file is not a
 //   supported mutation protocol and is not guaranteed to be noticed by the signature
 //   fast path (targeted per-id reads in enqueue still see the target path directly).
+// - Durable lock holders register active-writer markers under locks/.active-writers;
+//   the tracked mutation holder snapshots that directory signature and finalize
+//   refuses to rebase while any other marker exists or its directory changed. Token
+//   completion bumps on durable release preserve overlap history even when markers
+//   are removed. Raw-FS writes that bypass protocol locks/tokens inside the tiny
+//   validation micro-window are outside the supported protocol and documented as a
+//   residual constraint rather than claimed detected.
 
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readJsonFile } from '../atomic-json.js';
@@ -78,6 +85,96 @@ interface OutboxIndex {
 const indexes = new WeakMap<OutboxHost, OutboxIndex>();
 const stateVersionTokens = new WeakMap<OutboxHost, string>();
 const STATE_VERSION_FILE = '.state-version';
+const ACTIVE_WRITERS_DIR = '.active-writers';
+
+interface ActiveWriterContext {
+  markerId: string;
+  signature: string;
+}
+
+const activeWriterContexts = new WeakMap<OutboxHost, ActiveWriterContext>();
+
+function activeWritersDir(host: OutboxHost): string {
+  return join(host.locksRoot, ACTIVE_WRITERS_DIR);
+}
+
+function markerPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+/**
+ * Register a durable lock holder marker before any business mutation. The marker
+ * directory's signature is captured after own marker creation for the tracked
+ * mutation holder; finalize refuses to rebase if any other marker existed or was
+ * created/removed during the hold, even if another holder started before our token
+ * overwrite and completed before finalize.
+ */
+export async function beginOutboxDurableActivity(
+  host: OutboxHost,
+  owner: string,
+  trackForIndex: boolean,
+): Promise<string> {
+  const markerId = `${process.pid}-${randomUUID()}`;
+  const dir = activeWritersDir(host);
+  const tmp = join(dir, `.tmp-${markerId}`);
+  const target = join(dir, `${markerId}.json`);
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(tmp, JSON.stringify({ pid: process.pid, owner, startedAt: Date.now() }), { mode: 0o600 });
+    await rename(tmp, target);
+    if (trackForIndex) {
+      const signature = await directorySignature(dir);
+      activeWriterContexts.set(host, { markerId, signature });
+    }
+    return markerId;
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    await rm(target, { force: true }).catch(() => undefined);
+    if (trackForIndex) activeWriterContexts.delete(host);
+    throw error;
+  }
+}
+
+export async function endOutboxDurableActivity(
+  host: OutboxHost,
+  markerId: string,
+  trackForIndex: boolean,
+): Promise<void> {
+  await rm(join(activeWritersDir(host), `${markerId}.json`), { force: true }).catch(() => undefined);
+  if (trackForIndex) {
+    const context = activeWriterContexts.get(host);
+    if (context?.markerId === markerId) activeWriterContexts.delete(host);
+  }
+}
+
+async function hasOtherOutboxActiveWriters(host: OutboxHost, ownMarkerId: string): Promise<boolean> {
+  const dir = activeWritersDir(host);
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  let foundOther = false;
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const markerId = entry.name.slice(0, -'.json'.length);
+    if (markerId === ownMarkerId) continue;
+    foundOther = true;
+    const path = join(dir, entry.name);
+    let record: { pid?: unknown } | null = null;
+    try {
+      record = JSON.parse(await readFile(path, 'utf-8'));
+    } catch {
+      record = null;
+    }
+    if (!record || typeof record.pid !== 'number' || !markerPidAlive(record.pid)) {
+      await rm(path, { force: true }).catch(() => undefined);
+    }
+  }
+  return foundOther;
+}
 
 async function stateVersionPath(host: OutboxHost): Promise<string> {
   return join(host.locksRoot, STATE_VERSION_FILE);
@@ -382,7 +479,17 @@ export async function finalizeOutboxIndexAfterOwnWrite(host: OutboxHost): Promis
     return;
   }
   const expectedToken = stateVersionTokens.get(host);
-  if (!expectedToken) {
+  const context = activeWriterContexts.get(host);
+  if (!expectedToken || !context) {
+    indexes.delete(host);
+    return;
+  }
+  const activityDir = activeWritersDir(host);
+  const checkActivity = async (): Promise<boolean> => (
+    await directorySignature(activityDir) === context.signature
+    && !await hasOtherOutboxActiveWriters(host, context.markerId)
+  );
+  if (!await checkActivity()) {
     indexes.delete(host);
     return;
   }
@@ -397,6 +504,10 @@ export async function finalizeOutboxIndexAfterOwnWrite(host: OutboxHost): Promis
     return;
   }
   if (await readOutboxStateVersion(host) !== expectedToken) {
+    indexes.delete(host);
+    return;
+  }
+  if (!await checkActivity()) {
     indexes.delete(host);
     return;
   }

@@ -300,6 +300,331 @@ async function checkLegacyRuntimePath(errors) {
   }
 }
 
+
+const LOCAL_LAYER_SOURCE = join(SIDECAR_SRC, 'local-layer.ts');
+const MAIN_SIDECAR_SOURCE = join(SIDECAR_SRC, 'main.ts');
+const OUTBOX_DIR = join(SIDECAR_SRC, 'outbox');
+const REINTENT_SOURCE = join(OUTBOX_DIR, 'reintent.ts');
+const OUTBOX_ROTATION_SOURCE = join(SIDECAR_SRC, 'outbox-rotation.ts');
+
+const LOCAL_LAYER_ALLOWED_CLASSES = new Set(['BoundedOutbox', 'JsonCache', 'SidecarLocalLayer']);
+const MAIN_ALLOWED_FUNCTIONS = new Set([
+  'startSidecar',
+  'getSidecarStatus',
+  'getSidecarVersion',
+  'cliValue',
+  'parseInteger',
+  'parseServeArgs',
+  'parseStatusArgs',
+  'parseLogArgs',
+  'main',
+]);
+const MAIN_FORBIDDEN_IMPLEMENTATION = /(?:SettlementRuntime|SidecarServer|SidecarLocalLayer|LifecycleGate|OutboxReplayer|probeCapability|refreshCapabilityProbe|createDiscoveryController|stageReadyDiscovery|publishDiscovery|touchDiscoveryGuarded|rollbackOwnDiscovery|withDiscoveryLock|readyTempFilename|writeDiscovery|clearDiscovery)/;
+// C2 新逻辑/协议符号/模块路径 token（用于扫描 local-layer.ts/main.ts 既有方法体，禁止塞入 C2 逻辑）。
+const C2_FORBIDDEN_LOGIC = /\b(?:reintent\w*|recoverReintents\w*|reconcile(?!Root|-removed|['"])\w*|FactIndex|ConflictProjection|MemoryReconcilePlanner|BoundedPlannerQueue|PredicateCardinality\w*|FactResolve\w*|settleReconcileHold|reconcileHold\w*|barrierCorrupt|capability-barriers|proof-consumption|reconcile\/jobs|reconcile\/maintenance|outbox\/reintent)\b/i;
+const C2_FORBIDDEN_IMPORT_SPEC = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"][^'"]*(?:reintent|reconcile|fact-index|fact-resolve|predicate-cardinality|conflict-projection|bounded-planner|reconcile-worker|reconcile-coordinator)[^'"]*['"]/i;
+const BOUNDED_OUTBOX_FORBIDDEN_BODY_TOKENS = ['await ', 'if (', 'for (', 'while (', 'try {', 'switch (', '.then('];
+// base ebd72b0a 的 BoundedOutbox public surface（属性/getter/公共方法；private 内部原语不得变 public）。
+const BOUNDED_OUTBOX_BASE_PUBLIC_SURFACE = new Set([
+  'acquireReplayLease', 'armRotation', 'cleanup', 'cleanupDead', 'cleanupDependencies',
+  'clearFinalizeMarker', 'completeReplay', 'deadCount', 'deadLetter', 'deadRoot', 'deadStats',
+  'enqueue', 'get', 'getDead', 'heartbeatReader', 'init', 'linkExtraction', 'list', 'listDead',
+  'listNeedsFinalize', 'listReaders', 'locksRoot', 'markCommitted', 'markNeedsFinalize',
+  'maxBytes', 'maxItems', 'normalizeLineages', 'quiesceReadersAndArmRotation', 'readerFloor',
+  'readersRoot', 'reconcileRoot', 'recordAttempt', 'recoverRotations', 'recoveryBlocked',
+  'registerReader', 'remove', 'renewReplayLease', 'replaceWithRetryChild', 'replacedRoot',
+  'replacementPendingRoot', 'resolveAmbiguousNotCommitted', 'revivalIntentRoot', 'root',
+  'rotateLineage', 'rotationArmActive', 'rotationStatus', 'setRecoveryBlocked', 'stats',
+  'unregisterReader', 'withLeasedStagingProtected',
+]);
+const BOUNDED_OUTBOX_INTERNAL_PRIMITIVES = new Set([
+  'completeReplayUnlocked', 'withLineageLock', 'withLineageLocks', 'acquireRotationLock',
+  'releaseRotationLock', 'refreshRotationLock', 'recoverRotationsUnderMutationLock',
+  'recoverReplacementsUnlocked', 'recoverRevivalIntentsUnlocked', 'enforceSingleExecutableLeaf',
+  'normalizeLineagesUnlocked', 'acquireReclaimGuard', 'releaseReclaimGuard',
+]);
+const LOCAL_LAYER_MAX_LINES = 1450;
+const MAIN_MAX_LINES = 420;
+// memory-capability.mjs 只允许薄路由/委托；C2 业务必须落在独立新模块。
+const MEMORY_CAPABILITY_BASELINE_LINES = 7799;
+const MEMORY_CAPABILITY_THIN_ROUTING_BUDGET = 150;
+const MEMORY_CAPABILITY_C2_DEFINITION = /\b(?:class|function|const|let|var)\s+(?:FactIndex|ConflictProjection|MemoryReconcilePlanner|ReconcileCoordinator|Reintent\w*|Reconcile\w*|PredicateCardinality\w*|FactResolve\w*|BoundedPlannerQueue)\b/g;
+const MEMORY_CAPABILITY_C2_RAW_PATHS = /(?:capability-barriers\.sqlite|proof-consumption|outbox\/reintent|reconcile\/jobs|reconcile\/maintenance)/g;
+
+// R-D 前保留在 local-layer.ts 的组合根类方法基线：禁止向内联 C2 逻辑新增方法（移除/委托抽离不报错）。
+const JSON_CACHE_ALLOWED_METHODS = new Set([
+  'constructor', 'init', 'pathFor', 'exclusive', 'readEntriesUnlocked', 'getEntry', 'get', 'set',
+  'delete', 'clear', 'list', 'cleanup', 'stats',
+]);
+const SIDECAR_LOCAL_LAYER_ALLOWED_METHODS = new Set([
+  'constructor', 'init', 'recoveryBlocked', 'retryBlockedRecovery', 'stats',
+  'setStagingDependencyHandler', 'setMaintenanceDependencyHandler', 'setDeadLetterHandler',
+  'setStagingDeadLetterHandler', 'notifyStagingDeadLetters', 'notifyDeadLetters',
+  'putStagingChunk', 'failStagingDependents', 'expiredStagingIds', 'cleanup', 'cleanupIfDue',
+  'runMaintenance', 'startMaintenance', 'stopMaintenance', 'idleMaintenance', 'maintenanceStatus',
+  'clearStaging', 'detailCacheKey', 'getCachedDetail', 'putCachedDetail', 'invalidateCachedDetail',
+]);
+
+function isLocalLayerSpecifier(specifier) {
+  const cleaned = String(specifier).replace(/[?#].*$/, '').replace(/\.(?:[cm]?[jt]s)$/, '');
+  return cleaned.split('/').pop() === 'local-layer';
+}
+
+function namedClauseIsTypeOnly(clause) {
+  const trimmed = clause.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  const inner = trimmed.slice(1, -1).trim();
+  if (inner.length === 0) return true;
+  return inner.split(',').map((part) => part.trim()).filter((part) => part.length > 0)
+    .every((part) => /^type\s+[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?$/.test(part));
+}
+
+/**
+ * 收集对 local-layer 的引用；兼容多名称/多行/单双引号/省略扩展名/type-only 语法，
+ * 同时覆盖动态 import / require / export-from / side-effect import 绕过面。
+ */
+function findLocalLayerImports(text) {
+  const refs = [];
+  const staticRe = /(?:^|\n)\s*(import|export)\s+(type\s+)?([^;]*?)\bfrom\s+(['"])([^'"]+)\4/g;
+  for (const match of text.matchAll(staticRe)) {
+    const specifier = match[5];
+    if (!isLocalLayerSpecifier(specifier)) continue;
+    const kind = match[1];
+    const wholeTypeOnly = Boolean(match[2]);
+    const typeOnly = (kind === 'import' || kind === 'export')
+      && (wholeTypeOnly || namedClauseIsTypeOnly(match[3]));
+    refs.push({ kind, typeOnly, specifier, raw: match[0].trim() });
+  }
+  const sideEffectRe = /(?:^|\n)\s*import\s+(['"])([^'"]+)\1/g;
+  for (const match of text.matchAll(sideEffectRe)) {
+    if (!isLocalLayerSpecifier(match[2])) continue;
+    refs.push({ kind: 'side-effect-import', typeOnly: false, specifier: match[2], raw: match[0].trim() });
+  }
+  for (const match of text.matchAll(/\bimport\s*\(\s*([^)]*local-layer[^)]*)\)/g)) {
+    refs.push({ kind: 'dynamic-import', typeOnly: false, specifier: 'local-layer', raw: match[0].trim() });
+  }
+  for (const match of text.matchAll(/\brequire\s*\(\s*([^)]*local-layer[^)]*)\)/g)) {
+    refs.push({ kind: 'require', typeOnly: false, specifier: 'local-layer', raw: match[0].trim() });
+  }
+  return refs;
+}
+
+function classMethodNames(block) {
+  const names = new Set();
+  for (const line of block.split('\n')) {
+    if (!line.startsWith('  ') || line.startsWith('   ')) continue;
+    const match = /^ {2}(?:private |public |protected |static |async |readonly )*(?:get )?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\(/.exec(line);
+    if (match) names.add(match[1]);
+  }
+  return names;
+}
+
+function classMemberVisibility(block) {
+  const publicNames = new Set();
+  const privateNames = new Set();
+  for (const line of block.split('\n')) {
+    if (!line.startsWith('  ') || line.startsWith('   ') || line.startsWith('  *')
+      || line.startsWith('  /') || !line.trim()) continue;
+    const match = /^ {2}(private )?(?:readonly )?(?:async )?(?:get )?([A-Za-z_$][\w$]*)/.exec(line);
+    if (!match) continue;
+    const name = match[2];
+    if (name === 'constructor') continue;
+    if (match[1]) privateNames.add(name);
+    else publicNames.add(name);
+  }
+  return { publicNames, privateNames };
+}
+
+/**
+ * R0/R-A/R-B 模块化守卫（纯文本，便于单测证明有效性）：
+ * - local-layer.ts 只能是兼容 barrel + 组合根，不得新增顶层逻辑/BoundedOutbox 业务实现；
+ * - main.ts 只能是薄入口/兼容导出，startup/probe/discovery 实现必须在 runtime/*；
+ * - memory-capability.mjs 不得继续内联 C2 新逻辑（必须新模块 + 薄路由/委托）。
+ */
+export function checkC2ModularityTexts({ localLayer, main, memoryCapability, outboxRotation, reintent, outboxModuleTexts = {} }) {
+  const errors = [];
+  const lineCount = (text) => text.split('\n').length;
+
+  // local-layer.ts 结构守卫
+  const localLines = localLayer.split('\n');
+  for (let index = 0; index < localLines.length; index += 1) {
+    const rawLine = localLines[index];
+    if (/^\s/.test(rawLine) || rawLine.length === 0) continue;
+    if (/^(?:export\s+)?(?:async\s+)?function\s+/.test(rawLine)) {
+      errors.push(`local-layer.ts:${index + 1} 不得定义顶层 outbox 函数（必须迁移到 outbox/* 模块）`);
+    }
+    if (/^(?:export\s+)?(?:const|let|var|interface)\s+/.test(rawLine)) {
+      errors.push(`local-layer.ts:${index + 1} 不得新增顶层常量/类型实现（仅允许兼容导出与组合根类）`);
+    }
+    if (/^(?:export\s+)?type\s+[A-Za-z_$]/.test(rawLine)) {
+      errors.push(`local-layer.ts:${index + 1} 不得新增顶层类型声明（必须迁移到 outbox/types.ts 等模块）`);
+    }
+    const classMatch = /^(?:export\s+)?class\s+([A-Za-z0-9_]+)/.exec(rawLine);
+    if (classMatch && !LOCAL_LAYER_ALLOWED_CLASSES.has(classMatch[1])) {
+      errors.push(`local-layer.ts:${index + 1} 不得新增顶层类 ${classMatch[1]}（新逻辑必须进 outbox/* 或后续 R-D 模块）`);
+    }
+  }
+  if (lineCount(localLayer) > LOCAL_LAYER_MAX_LINES) {
+    errors.push(`local-layer.ts 行数 ${lineCount(localLayer)} 超过兼容 barrel/组合根预算 ${LOCAL_LAYER_MAX_LINES}：C2 逻辑不得直接写入本文件`);
+  }
+  if (C2_FORBIDDEN_IMPORT_SPEC.test(localLayer)) {
+    errors.push('local-layer.ts 不得 import C2 模块（reintent/reconcile/fact/planner/conflict 等必须保持在独立模块）');
+  }
+  {
+    const match = C2_FORBIDDEN_LOGIC.exec(localLayer);
+    if (match) {
+      const line = localLayer.slice(0, match.index).split('\n').length;
+      errors.push(`local-layer.ts:${line} 不得在既有类/方法体中写入 C2 逻辑符号 ${JSON.stringify(match[0])}`);
+    }
+  }
+  const boundedStart = localLayer.indexOf('export class BoundedOutbox');
+  const boundedEnd = localLayer.indexOf('export class JsonCache', boundedStart + 1);
+  if (boundedStart < 0 || boundedEnd < 0) {
+    errors.push('local-layer.ts 必须保留 BoundedOutbox 组合根与 JsonCache（R-D 前）');
+  } else {
+    const boundedBlock = localLayer.slice(boundedStart, boundedEnd);
+    for (const token of BOUNDED_OUTBOX_FORBIDDEN_BODY_TOKENS) {
+      if (boundedBlock.includes(token)) {
+        errors.push(`local-layer.ts BoundedOutbox 组合根不得包含业务实现片段 ${JSON.stringify(token)}（必须委托 outbox/* 模块）`);
+      }
+    }
+    const { publicNames, privateNames } = classMemberVisibility(boundedBlock);
+    for (const name of publicNames) {
+      if (!BOUNDED_OUTBOX_BASE_PUBLIC_SURFACE.has(name)) {
+        errors.push(`local-layer.ts BoundedOutbox 不得新增/泄露 public 成员 ${name}（内部锁/原语必须保持 private，与 base public surface 一致）`);
+      }
+    }
+    for (const name of BOUNDED_OUTBOX_BASE_PUBLIC_SURFACE) {
+      if (!publicNames.has(name)) {
+        errors.push(`local-layer.ts BoundedOutbox 公共成员 ${name} 缺失（必须保持 base public 签名兼容）`);
+      }
+    }
+    for (const name of BOUNDED_OUTBOX_INTERNAL_PRIMITIVES) {
+      if (publicNames.has(name)) {
+        errors.push(`local-layer.ts BoundedOutbox 内部原语 ${name} 不得变为 public（公共 .d.ts 面不得泄露）`);
+      }
+      if (privateNames.has(name) === false && publicNames.has(name) === false) {
+        // 允许后续 R-D 移出，但当前 R-A/R-B 应保持 private 兼容包装。
+        void name;
+      }
+    }
+  }
+
+  // main.ts 薄入口守卫
+  const mainLines = main.split('\n');
+  if (lineCount(main) > MAIN_MAX_LINES) {
+    errors.push(`main.ts 行数 ${lineCount(main)} 超过薄入口预算 ${MAIN_MAX_LINES}：runtime 逻辑不得写回 main.ts`);
+  }
+  for (let index = 0; index < mainLines.length; index += 1) {
+    const rawLine = mainLines[index];
+    if (/^\s/.test(rawLine) || rawLine.length === 0) continue;
+    const fnMatch = /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_]+)/.exec(rawLine);
+    if (fnMatch && !MAIN_ALLOWED_FUNCTIONS.has(fnMatch[1])) {
+      errors.push(`main.ts:${index + 1} 不得新增顶层函数 ${fnMatch[1]}（启动/探测/发现逻辑必须进 runtime/*）`);
+    }
+    if (/^(?:export\s+)?(?:class|interface|const|let|var)\s+/.test(rawLine)
+      && !/^const\s+USAGE\s*=/.test(rawLine)) {
+      errors.push(`main.ts:${index + 1} 不得新增顶层声明（仅允许兼容入口/CLI 常量和既有导出）`);
+    }
+    if (/^type\s+[A-Za-z_$]/.test(rawLine)) {
+      errors.push(`main.ts:${index + 1} 不得新增顶层类型声明（必须进 runtime/types.ts）`);
+    }
+  }
+  if (MAIN_FORBIDDEN_IMPLEMENTATION.test(main)) {
+    errors.push('main.ts 不得包含 startup/probe/discovery 业务实现（必须委托 runtime/* 模块）');
+  }
+  if (C2_FORBIDDEN_IMPORT_SPEC.test(main)) {
+    errors.push('main.ts 不得 import C2 模块（reintent/reconcile/fact/planner/conflict 等必须保持在独立模块）');
+  }
+  {
+    const match = C2_FORBIDDEN_LOGIC.exec(main);
+    if (match) {
+      const line = main.slice(0, match.index).split('\n').length;
+      errors.push(`main.ts:${line} 不得在允许函数体/入口中写入 C2 逻辑符号 ${JSON.stringify(match[0])}`);
+    }
+  }
+
+  // memory-capability.mjs 边界守卫
+  const capabilityLineCount = lineCount(memoryCapability);
+  if (capabilityLineCount > MEMORY_CAPABILITY_BASELINE_LINES + MEMORY_CAPABILITY_THIN_ROUTING_BUDGET) {
+    errors.push(
+      `packages/mcp/src/memory-capability.mjs 行数 ${capabilityLineCount} 超过薄路由预算 `
+      + `${MEMORY_CAPABILITY_BASELINE_LINES + MEMORY_CAPABILITY_THIN_ROUTING_BUDGET}：C2 新逻辑必须进独立模块`,
+    );
+  }
+  for (const match of memoryCapability.matchAll(MEMORY_CAPABILITY_C2_DEFINITION)) {
+    errors.push(`packages/mcp/src/memory-capability.mjs 不得内联 C2 实现声明 ${JSON.stringify(match[0])}（必须拆到独立模块）`);
+  }
+  for (const match of memoryCapability.matchAll(MEMORY_CAPABILITY_C2_RAW_PATHS)) {
+    errors.push(`packages/mcp/src/memory-capability.mjs 不得直接实现 C2 outbox/reconcile 协议路径 ${JSON.stringify(match[0])}（必须委托独立模块）`);
+  }
+
+  // JsonCache / SidecarLocalLayer（R-D 前组合根）：禁止新增方法塞入 C2 逻辑。
+  const jsonCacheStart = localLayer.indexOf('export class JsonCache');
+  const sidecarLocalStart = localLayer.indexOf('export class SidecarLocalLayer', jsonCacheStart + 1);
+  if (jsonCacheStart >= 0 && sidecarLocalStart > jsonCacheStart) {
+    const jsonMethods = classMethodNames(localLayer.slice(jsonCacheStart, sidecarLocalStart));
+    for (const method of jsonMethods) {
+      if (!JSON_CACHE_ALLOWED_METHODS.has(method)) {
+        errors.push(`local-layer.ts JsonCache 不得新增方法 ${method}（C2/local 逻辑必须进独立模块）`);
+      }
+    }
+    const localMethods = classMethodNames(localLayer.slice(sidecarLocalStart));
+    for (const method of localMethods) {
+      if (!SIDECAR_LOCAL_LAYER_ALLOWED_METHODS.has(method)) {
+        errors.push(`local-layer.ts SidecarLocalLayer 不得新增方法 ${method}（C2/local 逻辑必须进独立模块）`);
+      }
+    }
+  }
+
+  // outbox 模块边界：outbox-rotation 保持数据形状；outbox 模块只能 type-only 引用 local-layer；reintent 骨架存在。
+  if (findLocalLayerImports(outboxRotation).length > 0) {
+    errors.push('outbox-rotation.ts 不得 import local-layer（保持数据形状/纯函数模块）');
+  }
+  if (!reintent || !reintent.includes('export async function recoverReintentsUnderMutationLock')) {
+    errors.push('outbox/reintent.ts 缺少 C2.1 最小模块入口 recoverReintentsUnderMutationLock');
+  }
+  for (const [file, text] of Object.entries(outboxModuleTexts ?? {})) {
+    for (const ref of findLocalLayerImports(text)) {
+      if (!ref.typeOnly) {
+        errors.push(`${file} 只能 type-only import local-layer（${ref.kind} 禁止运行时循环依赖）`);
+      }
+    }
+  }
+  return errors;
+}
+
+
+async function checkC2Modularity(errors) {
+  let localLayer = '';
+  let main = '';
+  let memoryCapability = '';
+  let outboxRotation = '';
+  let reintent = '';
+  try {
+    localLayer = await readFile(LOCAL_LAYER_SOURCE, 'utf-8');
+    main = await readFile(MAIN_SIDECAR_SOURCE, 'utf-8');
+    memoryCapability = await readFile(CAPABILITY_FILE, 'utf-8');
+    outboxRotation = await readFile(OUTBOX_ROTATION_SOURCE, 'utf-8');
+    reintent = await readFile(REINTENT_SOURCE, 'utf-8');
+  } catch (error) {
+    errors.push(`C2 模块化守卫无法读取源码：${error?.message ?? error}`);
+    return;
+  }
+  const outboxModuleTexts = {};
+  for (const file of await listSourceFiles(OUTBOX_DIR)) {
+    outboxModuleTexts[relativeId(ROOT, file)] = await readFile(file, 'utf-8');
+  }
+  errors.push(...checkC2ModularityTexts({
+    localLayer,
+    main,
+    memoryCapability,
+    outboxRotation,
+    reintent,
+    outboxModuleTexts,
+  }));
+}
+
 /** @returns {Promise<string[]>} 架构违规列表；空数组表示通过。 */
 export async function checkArchitecture() {
   const errors = [];
@@ -310,6 +635,7 @@ export async function checkArchitecture() {
   await checkTaskSurface(errors);
   await checkAdminMemoryReadPath(errors);
   await checkLegacyRuntimePath(errors);
+  await checkC2Modularity(errors);
   return errors;
 }
 

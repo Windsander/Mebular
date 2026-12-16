@@ -94,6 +94,7 @@ const VALUE_OPTIONS = [
   'gate-mode',
   'normalize-sizes',
   'normalize-dirs',
+  'normalize-chain-length',
   'enqueue-items',
   'enqueue-samples',
   'enqueue-warmup',
@@ -132,7 +133,7 @@ const USAGE = `用法:
   --help                            显示帮助
 
 本地采样/数据量覆盖（默认按 §6.1 档位；覆盖项会写入 artifact effectiveConfig）:
-  --normalize-sizes <csv> --normalize-dirs <n>
+  --normalize-sizes <csv> --normalize-dirs <n> --normalize-chain-length <n>
   --enqueue-items <n> --enqueue-samples <n> --enqueue-warmup <n> --no-sidecar-idle
   --replay-items <n> --replay-settle-limit <n> --replay-warmup <n>
   --ingest-batch-facts <n> --ingest-batch-size <n> --ingest-batch-sample-limit <n>
@@ -644,20 +645,28 @@ async function selfTest() {
       assert.throws(() => legacyFixtureItemSpec(11, 0, 7, now));
       const differentSeed = legacyFixtureItemSpec(10, 0, 8, now);
       assert.notEqual(differentSeed.item.body.seed, first.item.body.seed);
+      const longChain = Array.from({ length: 20 }, (_, index) => legacyFixtureItemSpec(20, index, 7, now, 20));
+      const rotations = longChain.filter(({ item }, index) => index > 0 && item.meta?.replacementOf === undefined).length;
+      assert.equal(rotations, 4);
+      assert.equal(longChain[19].dir, 'active');
+      assert.throws(() => legacyFixtureItemSpec(21, 0, 7, now, 20));
     });
 
     check('profiles and budgets', () => {
       const fast = resolveBenchConfig({ profileName: 'fast' });
       assert.equal(fast.rounds, 2);
       assert.deepEqual(fast.normalize.sizes, [10000]);
+      assert.equal(fast.normalize.chainLength, 100);
       assert.equal(fast.replay.settleLimit, 200);
       assert.ok(fast.workerTimeoutMs > 0);
-      assert.deepEqual(fast.ingest.singleCorpora, [{ facts: 10000, samples: 200 }]);
+      assert.deepEqual(fast.ingest.singleCorpora, [{ facts: 1000, samples: 20 }]);
       const full = resolveBenchConfig({ profileName: 'full' });
       assert.equal(full.rounds, 7);
       assert.deepEqual(full.normalize.sizes, [10000, 100000]);
       assert.equal(full.enqueue.samples, 1000);
       assert.deepEqual(full.replay.items, 10000);
+      assert.equal(full.replay.settleLimit, 0);
+      assert.equal(full.normalize.chainLength, 100);
       assert.deepEqual(full.ingest.singleCorpora.map((entry) => entry.facts), [10000, 100000]);
       assert.equal(budgetForWorkload('normalize.10000').p95Ms, 1500);
       assert.equal(budgetForWorkload('normalize.100000').p99Ms, 30000);

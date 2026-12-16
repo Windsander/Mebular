@@ -43,6 +43,7 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     expect(budgetRuleKey('replay.settle.200')).toBeNull();
     expect(budgetRuleKey('ingest.single.10000')).toBe('ingest.single');
     expect(budgetRuleKey('ingest.single.100000')).toBe('ingest.single');
+    expect(budgetRuleKey('ingest.single.1000')).toBe('ingest.single');
     expect(budgetRuleKey('ingest.batch50.10000')).toBeNull();
     expect(budgetForWorkload('resolve.probe')).toBeNull();
   });
@@ -51,16 +52,18 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     const fast = resolveBenchConfig({ profileName: 'fast' });
     expect(fast.rounds).toBe(2);
     expect(fast.normalize.sizes).toEqual([10000]);
-    expect(fast.enqueue).toMatchObject({ existingItems: 10000, samples: 200, includeSidecarIdle: true });
+    expect(fast.normalize.chainLength).toBe(100);
+    expect(fast.enqueue).toMatchObject({ existingItems: 10000, samples: 20, includeSidecarIdle: true });
     expect(fast.replay).toMatchObject({ items: 10000, settleLimit: 200 });
-    expect(fast.ingest.batch).toMatchObject({ facts: 10000, batchSize: 50 });
-    expect(fast.ingest.singleCorpora).toEqual([{ facts: 10000, samples: 200 }]);
+    expect(fast.ingest.batch).toMatchObject({ facts: 1000, batchSize: 50 });
+    expect(fast.ingest.singleCorpora).toEqual([{ facts: 1000, samples: 20 }]);
     expect(fast.workloads).toEqual(['normalize', 'enqueue', 'replay', 'ingest', 'resolve']);
     expect(fast.workerTimeoutMs).toBeGreaterThan(0);
 
     const full = resolveBenchConfig({ profileName: 'full' });
     expect(full.rounds).toBe(7);
     expect(full.normalize.sizes).toEqual([10000, 100000]);
+    expect(full.normalize.chainLength).toBe(100);
     expect(full.enqueue.samples).toBe(1000);
     expect(full.replay).toMatchObject({ items: 10000, settleLimit: 0 });
     expect(full.ingest.singleCorpora).toEqual([
@@ -78,7 +81,7 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
         rounds: '2',
         seed: '7',
         storage: 'json',
-        'normalize-sizes': '50,100',
+        'normalize-sizes': '100,200',
         'normalize-dirs': '2',
         'enqueue-items': '20',
         'enqueue-samples': '5',
@@ -89,11 +92,13 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     expect(cfg.seed).toBe(7);
     expect(cfg.storageAdapter).toBe('json');
     expect(cfg.workloads).toEqual(['normalize', 'enqueue']);
-    expect(cfg.normalize).toEqual({ sizes: [50, 100], dirsPerRun: 2 });
+    expect(cfg.normalize).toEqual({ sizes: [100, 200], dirsPerRun: 2, chainLength: 100 });
     expect(cfg.enqueue).toMatchObject({ existingItems: 20, samples: 5, includeSidecarIdle: false });
     expect(() => resolveBenchConfig({ profileName: 'fast', workloads: 'bogus' })).toThrow(/unknown workload/);
     expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { storage: 'memory' } })).toThrow(/sqlite or json/);
-    expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { 'normalize-sizes': '11' } })).toThrow(/multiples of 5/);
+    expect(() => resolveBenchConfig({ profileName: 'smoke', overrides: { 'normalize-sizes': '11' } })).toThrow(/multiples of chainLength \(5\)/);
+    expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { 'normalize-sizes': '1000', 'normalize-chain-length': '100' } })).not.toThrow();
+    expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { 'normalize-sizes': '150', 'normalize-chain-length': '100' } })).toThrow(/multiples of chainLength \(100\)/);
     expect(() => resolveBenchConfig({
       profileName: 'fast',
       workloads: 'ingest',
@@ -174,6 +179,15 @@ describe('C2 capability bench harness：统计/交错/夹具', () => {
     expect(() => legacyFixtureItemSpec(10, 10, 42, now)).toThrow(/out of range/);
     expect(buildLegacyChainItem({ id: 'x', requestId: 'r', body: {}, createdAt: 1, expiresAt: 2, lineageRootId: 'x', generation: 0, parentId: null, state: 'active' }))
       .toMatchObject({ version: 1, id: 'x', state: 'active' });
+
+    // fast/full 的 100-chain fixture：仍含 mixed replacement/rotation 边且全部需归一化
+    const long = Array.from({ length: 100 }, (_, index) => legacyFixtureItemSpec(100, index, 42, now, 100));
+    const rotations = long.filter(({ item }, index) => index > 0 && item.meta?.replacementOf === undefined);
+    expect(rotations).toHaveLength(4);
+    expect(long[0].dir).toBe('dead');
+    expect(long[99].dir).toBe('active');
+    expect(long.every(({ item }) => item.splitDepth === undefined)).toBe(true);
+    expect(() => legacyFixtureItemSpec(150, 0, 42, now, 100)).toThrow(/multiple of 100/);
   });
 
   it('replay outbox item 形状为真实 capability /write 小请求', () => {
@@ -268,6 +282,17 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     const sample = evaluateGate({ candidateAggregate: workload(10, 20, { count: 199 }), baselineAggregate: base });
     expect(sample.verdict).toBe('fail');
     expect(sample.failures[0].reasons[0]).toBe('insufficient_samples:199<200');
+    // fast 小档样本下限 20（预算表原值仍记录在 budgetMinSamples）；strict 仍要求 200
+    expect(evaluateGate({
+      candidateAggregate: workload(10, 20, { count: 20 }),
+      baselineAggregate: base,
+      gateMode: 'fast',
+    }).verdict).toBe('pass');
+    expect(evaluateGate({
+      candidateAggregate: workload(10, 20, { count: 19 }),
+      baselineAggregate: base,
+      gateMode: 'fast',
+    }).verdict).toBe('fail');
 
     // interleaved 模式下 baseline 缺失该 workload 必须 fail，不能静默跳过相对门禁
     const missingBaseline = evaluateGate({ candidateAggregate: workload(10, 20), baselineAggregate: {} });

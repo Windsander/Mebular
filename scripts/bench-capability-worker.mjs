@@ -200,7 +200,7 @@ async function seedActiveOutbox({ outboxDir, count, seed, now }) {
   if (batch.length > 0) await Promise.all(batch);
 }
 
-async function seedLegacyOutbox({ outboxDir, size, seed, now }) {
+async function seedLegacyOutbox({ outboxDir, size, seed, now, chainLength = 5 }) {
   await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
   await mkdir(join(outboxDir, 'replaced'), { recursive: true, mode: 0o700 });
   const dirs = {
@@ -210,7 +210,7 @@ async function seedLegacyOutbox({ outboxDir, size, seed, now }) {
   };
   let batch = [];
   for (let index = 0; index < size; index += 1) {
-    const { dir, item } = legacyFixtureItemSpec(size, index, seed, now);
+    const { dir, item } = legacyFixtureItemSpec(size, index, seed, now, chainLength);
     batch.push(writeFile(join(dirs[dir], `${item.id}.json`), JSON.stringify(item), { mode: 0o600 }));
     if (batch.length >= 500) {
       await Promise.all(batch);
@@ -420,9 +420,11 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
     let status = 'ok';
     let lock = emptyLock();
     const errors = [];
+    const chainLength = config.normalize.chainLength ?? 5;
     const meta = {
-      dataset: 'legacy-5-chain-mixed-replacement-rotation',
+      dataset: `legacy-${chainLength}-chain-mixed-replacement-rotation`,
       size,
+      chainLength,
       dirsPerRun: config.normalize.dirsPerRun,
       seed,
       api: 'BoundedOutbox.normalizeLineages (real FS)',
@@ -433,7 +435,7 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
       progress('normalize.warmup.start', { size: 5 });
       const warmupDir = join(rootDir, `normalize-warmup-${size}`);
       const warmupOutbox = join(warmupDir, 'outbox');
-      await seedLegacyOutbox({ outboxDir: warmupOutbox, size: 5, seed, now });
+      await seedLegacyOutbox({ outboxDir: warmupOutbox, size: 5, seed, now, chainLength: 5 });
       const warmupBox = new build.BoundedOutbox({
         root: warmupOutbox,
         deadRoot: join(warmupOutbox, 'dead'),
@@ -449,11 +451,12 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
         assertAlive(`normalize:${size}`);
         const dir = join(rootDir, `normalize-${size}-${dirIndex}`);
         const outboxDir = join(dir, 'outbox');
-        progress('normalize.fixture.start', { size, dirIndex });
+        progress('normalize.fixture.start', { size, chainLength, dirIndex });
         const fixtureStarted = performance.now();
-        await seedLegacyOutbox({ outboxDir, size, seed, now });
+        await seedLegacyOutbox({ outboxDir, size, seed, now, chainLength });
         progress('normalize.fixture.done', {
           size,
+          chainLength,
           dirIndex,
           ms: Math.round((performance.now() - fixtureStarted) * 10) / 10,
         });
@@ -468,7 +471,7 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
         ]);
         const tracker = startRssTracker();
         const started = performance.now();
-        progress('normalize.run.start', { size, dirIndex, items: size });
+        progress('normalize.run.start', { size, chainLength, dirIndex, items: size });
         let report;
         let elapsed = 0;
         let rssNow;

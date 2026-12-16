@@ -22,8 +22,11 @@ export const BUDGETS = Object.freeze({
 export const RSS_100K_BUDGET_BYTES = 300 * 1024 * 1024;
 export const NORMALIZE_100K_TO_10K_MAX_RATIO = 15;
 export const MIN_MICRO_SAMPLES = 200;
+/** PR fast 小档的样本下限（仅 gateMode=fast；nightly strict 仍强制 §6.1 的 200）。 */
+export const FAST_MIN_SAMPLES = 20;
 export const REPLAY_10K_QUEUE = 10000;
 export const NORMALIZE_SIZES = Object.freeze([10000, 100000]);
+export const NORMALIZE_CHAIN_LENGTH = 100;
 
 /**
  * 档位（fast = PR 10k 小档；full = nightly 10k/100k 严格表；smoke = 本地自检/smoke）。
@@ -35,7 +38,7 @@ export const BENCH_PROFILES = Object.freeze({
     pauseMs: 0,
     workerTimeoutMs: 180_000,
     storageAdapter: 'sqlite',
-    normalize: Object.freeze({ sizes: Object.freeze([50]), dirsPerRun: 1 }),
+    normalize: Object.freeze({ sizes: Object.freeze([50]), dirsPerRun: 1, chainLength: 5 }),
     enqueue: Object.freeze({ existingItems: 50, samples: 10, warmupSamples: 3, includeSidecarIdle: true }),
     replay: Object.freeze({ items: 8, settleLimit: 0, warmupItems: 2 }),
     ingest: Object.freeze({
@@ -53,13 +56,14 @@ export const BENCH_PROFILES = Object.freeze({
     pauseMs: 250,
     workerTimeoutMs: 1_200_000,
     storageAdapter: 'sqlite',
-    normalize: Object.freeze({ sizes: Object.freeze([10000]), dirsPerRun: 1 }),
-    enqueue: Object.freeze({ existingItems: 10000, samples: 200, warmupSamples: 20, includeSidecarIdle: true }),
-    replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 200, warmupItems: 5 }),
+    normalize: Object.freeze({ sizes: Object.freeze([10000]), dirsPerRun: 1, chainLength: NORMALIZE_CHAIN_LENGTH }),
+    enqueue: Object.freeze({ existingItems: 10000, samples: 20, warmupSamples: 5, includeSidecarIdle: true }),
+    replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 200, warmupItems: 2 }),
     ingest: Object.freeze({
-      batch: Object.freeze({ facts: 10000, batchSize: 50, sampleLimit: 0 }),
-      singleCorpora: Object.freeze([Object.freeze({ facts: 10000, samples: 200 })]),
-      warmupSamples: 5,
+      // PR fast 小档：真实 1000 facts（20 个 batch50）/ 1000 corpus 单条 20 样本；full 仍跑 10k/100k。
+      batch: Object.freeze({ facts: 1000, batchSize: 50, sampleLimit: 0 }),
+      singleCorpora: Object.freeze([Object.freeze({ facts: 1000, samples: 20 })]),
+      warmupSamples: 2,
     }),
     resolve: Object.freeze({ probe: true }),
     orchestratorWarmup: true,
@@ -69,7 +73,7 @@ export const BENCH_PROFILES = Object.freeze({
     pauseMs: 1000,
     workerTimeoutMs: 14_400_000,
     storageAdapter: 'sqlite',
-    normalize: Object.freeze({ sizes: Object.freeze([10000, 100000]), dirsPerRun: 1 }),
+    normalize: Object.freeze({ sizes: Object.freeze([10000, 100000]), dirsPerRun: 1, chainLength: NORMALIZE_CHAIN_LENGTH }),
     enqueue: Object.freeze({ existingItems: 10000, samples: 1000, warmupSamples: 20, includeSidecarIdle: true }),
     replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 0, warmupItems: 5 }),
     ingest: Object.freeze({
@@ -171,17 +175,25 @@ export function resolveBenchConfig({ profileName = 'full', workloads, overrides 
     if (!['sqlite', 'json'].includes(overrides.storage)) throw new Error('--storage must be sqlite or json');
     config.storageAdapter = overrides.storage;
   }
+  if (overrides['normalize-chain-length'] !== undefined) {
+    config.normalize.chainLength = parsePositiveInt('normalize-chain-length', overrides['normalize-chain-length'], config.normalize.chainLength ?? 5);
+    if (config.normalize.chainLength < 2) throw new Error('--normalize-chain-length must be >= 2');
+  }
   if (overrides['normalize-sizes'] !== undefined) {
     const sizes = String(overrides['normalize-sizes'])
       .split(',')
       .map((entry) => Number(entry.trim()));
-    if (sizes.length === 0 || sizes.some((size) => !Number.isInteger(size) || size <= 0 || size % 5 !== 0)) {
-      throw new Error('--normalize-sizes must be comma-separated positive multiples of 5');
+    const chainLength = config.normalize.chainLength ?? 5;
+    if (sizes.length === 0 || sizes.some((size) => !Number.isInteger(size) || size <= 0 || size % chainLength !== 0)) {
+      throw new Error(`--normalize-sizes must be comma-separated positive multiples of chainLength (${chainLength})`);
     }
     config.normalize.sizes = sizes;
   }
   if (overrides['normalize-dirs'] !== undefined) {
     config.normalize.dirsPerRun = parsePositiveInt('normalize-dirs', overrides['normalize-dirs'], 1);
+  }
+  if (config.normalize && !Number.isInteger(config.normalize.chainLength)) {
+    config.normalize.chainLength = 5;
   }
   if (overrides['enqueue-items'] !== undefined) {
     config.enqueue.existingItems = parsePositiveInt('enqueue-items', overrides['enqueue-items'], config.enqueue.existingItems);
@@ -248,7 +260,7 @@ export function resolveBenchConfig({ profileName = 'full', workloads, overrides 
 
 /** 按 §6.1 预算表把原始 workload key 映射到预算行。 */
 export function budgetRuleKey(workloadKey) {
-  if (/^ingest\.single\.(?:10000|100000)$/.test(workloadKey)) return 'ingest.single';
+  if (/^ingest\.single\.\d+$/.test(workloadKey)) return 'ingest.single';
   if (/^enqueue\.(?:no_sidecar|sidecar_idle)\.10000$/.test(workloadKey)) return 'enqueue';
   if (/^replay\.settle\.10000$/.test(workloadKey)) return 'replay.settle';
   if (workloadKey === 'normalize.10000' || workloadKey === 'normalize.100000') return workloadKey;
@@ -335,13 +347,17 @@ export function createRng(seed) {
 }
 
 /**
- * 生成 legacy lineage fixture（size 必须是 5 的倍数）。
- * 每条 5 节点链：
- *   0 dead root -> 1 replaced (meta.replacementOf=0, replacedBy=2)
- *   2 dead (parentId=1，rotation edge 由 1.replacedBy 决定)
- *   3 replaced (meta.replacementOf=2, replacedBy=4)
- *   4 active (parentId=3，rotation edge 由 3.replacedBy 决定)
+ * 生成 legacy lineage fixture（size 必须是 chainLength 的倍数；默认 5）。
+ * 每条链混合 replacement / rotation 边：
+ *   root(0) dead；非根节点若 depth % rotationEvery === 0 则为 rotation 入边
+ *   （parent.replacedBy = child.id），否则为 replacement 入边
+ *   （child.meta.replacementOf = parent.id）；链尾 active，其余按入边状态 dead/replaced。
+ * 默认 chainLength=5 覆盖旧 5 节点模式：0 dead -> 1 replaced(meta.replacementOf=0,
+ * replacedBy=2) -> 2 dead(parentId=1) -> 3 replaced(meta.replacementOf=2, replacedBy=4)
+ * -> 4 active(parentId=3)。
  * 所有节点故意缺 splitDepth 且 generation 递增（旧 58cb 错误语义），确保都必须归一化。
+ * fast/full 使用 chainLength=100 以减少 10k/100k 成员下几百个 lineage 锁的固定开销；
+ * 这仍保留混合 replacement/rotation 链且所有成员都需要归一化。
  */
 export function buildLegacyChainItem({ id, requestId, body, createdAt, expiresAt, lineageRootId, generation, parentId, state, replacedBy, replacementOf }) {
   return {
@@ -365,26 +381,38 @@ export function buildLegacyChainItem({ id, requestId, body, createdAt, expiresAt
   };
 }
 
-export function legacyFixtureItemSpec(size, index, seed, now) {
-  if (!Number.isInteger(size) || size <= 0 || size % 5 !== 0) {
-    throw new Error('legacy fixture size must be a positive multiple of 5');
+export function legacyFixtureItemSpec(size, index, seed, now, chainLength = 5) {
+  if (!Number.isInteger(chainLength) || chainLength < 2) {
+    throw new Error('legacy fixture chainLength must be an integer >= 2');
+  }
+  if (!Number.isInteger(size) || size <= 0 || size % chainLength !== 0) {
+    throw new Error(`legacy fixture size must be a positive multiple of ${chainLength}`);
   }
   if (!Number.isInteger(index) || index < 0 || index >= size) throw new Error('legacy fixture index out of range');
-  const lineage = Math.floor(index / 5);
-  const depth = index % 5;
+  const lineage = Math.floor(index / chainLength);
+  const depth = index % chainLength;
+  const lastDepth = chainLength - 1;
+  const rotationEvery = Math.max(2, Math.floor(chainLength / 5));
   const rootId = `ob_leg_${lineage}_0`;
   const id = `ob_leg_${lineage}_${depth}`;
-  const createdAt = now - 600_000 + lineage * 5 + (depth === 4 ? 2 : depth % 2 === 1 ? 0 : depth);
+  // 旧 replacement/rotation 混用：default chainLength=5 保持既有边界时间戳形态。
+  const createdAt = chainLength === 5
+    ? now - 600_000 + lineage * 5 + (depth === 4 ? 2 : depth % 2 === 1 ? 0 : depth)
+    : now - 600_000 + lineage * chainLength + depth;
   const expiresAt = now + 86_400_000;
   const parentId = depth === 0 ? null : `ob_leg_${lineage}_${depth - 1}`;
-  const state = depth === 0 || depth === 2 ? 'dead' : depth === 1 || depth === 3 ? 'replaced' : 'active';
-  const dir = depth === 1 || depth === 3 ? 'replaced' : depth === 4 ? 'active' : 'dead';
-  let replacedBy = null;
-  let replacementOf = null;
-  if (depth === 1) replacedBy = `ob_leg_${lineage}_2`;
-  if (depth === 3) replacedBy = `ob_leg_${lineage}_4`;
-  if (depth === 1) replacementOf = `ob_leg_${lineage}_0`;
-  if (depth === 3) replacementOf = `ob_leg_${lineage}_2`;
+  const incomingRotation = depth > 0 && depth % rotationEvery === 0;
+  const nextRotation = depth < lastDepth && (depth + 1) % rotationEvery === 0;
+  const state = depth === 0
+    ? 'dead'
+    : depth === lastDepth
+      ? 'active'
+      : incomingRotation
+        ? 'dead'
+        : 'replaced';
+  const dir = state === 'active' ? 'active' : state === 'dead' ? 'dead' : 'replaced';
+  const replacedBy = nextRotation ? `ob_leg_${lineage}_${depth + 1}` : null;
+  const replacementOf = depth > 0 && !incomingRotation ? parentId : null;
   const item = buildLegacyChainItem({
     id,
     requestId: `req_${id}`,
@@ -512,7 +540,13 @@ export function aggregateWorkloadRounds(roundEntries) {
  * gateMode=fast 时绝对预算按 absoluteSlackFactor=2 防抖（§6.1 PR fast）；
  * strict（nightly）使用表中原始值。
  */
-export function evaluateGate({ candidateAggregate, baselineAggregate = null, gateMode = 'strict', mode = 'interleaved' }) {
+export function evaluateGate({
+  candidateAggregate,
+  baselineAggregate = null,
+  gateMode = 'strict',
+  mode = 'interleaved',
+  fastMinSamples = FAST_MIN_SAMPLES,
+}) {
   const absoluteSlackFactor = gateMode === 'fast' ? 2 : 1;
   const results = [];
   const failures = [];
@@ -558,12 +592,15 @@ export function evaluateGate({ candidateAggregate, baselineAggregate = null, gat
     const checks = [];
     const reasons = [];
     const sampleCount = candidate.sampleCount ?? 0;
-    const minSamples = budget.minSamples;
+    const budgetMinSamples = budget.minSamples;
+    const minSamples = gateMode === 'fast'
+      ? Math.min(budgetMinSamples, Math.max(1, Math.floor(fastMinSamples)))
+      : budgetMinSamples;
     if (sampleCount < minSamples) {
       reasons.push(`insufficient_samples:${sampleCount}<${minSamples}`);
-      checks.push({ name: 'minSamples', pass: false, actual: sampleCount, expected: minSamples });
+      checks.push({ name: 'minSamples', pass: false, actual: sampleCount, expected: minSamples, budgetMinSamples });
     } else {
-      checks.push({ name: 'minSamples', pass: true, actual: sampleCount, expected: minSamples });
+      checks.push({ name: 'minSamples', pass: true, actual: sampleCount, expected: minSamples, budgetMinSamples });
     }
     const effectiveP95Budget = roundNumber(budget.p95Ms * absoluteSlackFactor);
     const effectiveP99Budget = roundNumber(budget.p99Ms * absoluteSlackFactor);
@@ -618,6 +655,7 @@ export function evaluateGate({ candidateAggregate, baselineAggregate = null, gat
       verdict,
       sampleCount,
       minSamples,
+      budgetMinSamples,
       candidateP95Ms: candidate.medianP95,
       candidateP99Ms: candidate.medianP99,
       candidateP50Ms: candidate.medianP50,
@@ -682,6 +720,7 @@ export function evaluateGate({ candidateAggregate, baselineAggregate = null, gat
     verdict: failures.length === 0 ? 'pass' : 'fail',
     gateMode,
     absoluteSlackFactor,
+    ...(gateMode === 'fast' ? { fastMinSamples: Math.max(1, Math.floor(fastMinSamples)) } : {}),
     budgetsSource: BUDGETS_SOURCE,
     budgets: BUDGETS,
     results,

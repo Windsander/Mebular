@@ -803,7 +803,8 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
           lifecycleMode = 'immersive';
           lifecycle.resume();
           const idleMode = server.setMode('immersive');
-          server.setState(nextDegraded ? 'degraded' : 'ready');
+          // admission 成功开放（mode=immersive）时 server.state 固定 ready；degraded 仅通过独立 flag/status/discovery 表达。
+          server.setState('ready');
           await idleMode;
           if (stopping || epochAtStart !== resumeEpoch
             || lifecycleMode !== 'immersive' || !lifecycle.acceptsWork()) {
@@ -1094,7 +1095,8 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
             lifecycleMode = 'immersive';
             lifecycle.resume();
             const idleMode = server.setMode('immersive');
-            server.setState(nextDegraded ? 'degraded' : 'ready');
+            // admission 成功开放（mode=immersive）时 server.state 固定 ready；degraded 仅通过独立 flag/status/discovery 表达。
+            server.setState('ready');
             await idleMode;
             if (stopping || resumeEpochAtStart !== resumeEpoch || lifecycleMode !== 'immersive'
               || !lifecycle.acceptsWork()) {
@@ -1201,7 +1203,8 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       lifecycleMode = 'immersive';
       lifecycle.resume();
       const idleMode = server.setMode('immersive');
-      server.setState(nextDegraded ? 'degraded' : 'ready');
+      // admission 成功开放（mode=immersive）时 server.state 固定 ready；degraded 仅通过独立 flag/status/discovery 表达。
+      server.setState('ready');
       await idleMode;
       dormantReason = null;
       dormantIncomplete = false;

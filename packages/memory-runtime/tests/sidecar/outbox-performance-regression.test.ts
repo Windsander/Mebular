@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { BoundedOutbox } from '../../src/sidecar/local-layer.js';
@@ -1911,5 +1911,176 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       .toEqual({ normalized: 0, blocked: 0, errors: [] });
     await expect(stat(join(root, 'rotation.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
   }, 180_000);
+
+  it('transient lineage lock 快路径：no-clobber、owner 释放、冲突/stale/guard 回退完整协议且无临时残留', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-transient-lock-');
+    const now = 5_000_000;
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => now,
+    });
+    await outbox.init();
+    const lockPath = (outbox as any).lineageLockPath('ob_fast_lock') as string;
+    const acquired = await (outbox as any).acquireRotationLock(
+      lockPath,
+      'lineage',
+      'fast-owner-1',
+      now,
+      'ob_fast_lock',
+      { durable: false },
+    );
+    expect(acquired).toMatchObject({
+      version: 1,
+      owner: 'fast-owner-1',
+      kind: 'lineage',
+      lineageRootId: 'ob_fast_lock',
+    });
+    expect(await readJson(lockPath)).toMatchObject({ owner: 'fast-owner-1', kind: 'lineage' });
+    expect((await readdir(dirname(lockPath))).filter((name) => name.includes('.tmp-'))).toEqual([]);
+
+    // Wrong owner release must not remove the live holder record.
+    await (outbox as any).releaseRotationLock(lockPath, 'other-owner');
+    expect((await readJson(lockPath)).owner).toBe('fast-owner-1');
+
+    // Live conflict falls back to the full protocol and fails closed without clobbering.
+    await expect((outbox as any).acquireRotationLock(
+      lockPath,
+      'lineage',
+      'fast-owner-2',
+      now,
+      'ob_fast_lock',
+      { durable: false },
+    )).rejects.toMatchObject({ code: 'rotation_lock_held' });
+    expect((await readJson(lockPath)).owner).toBe('fast-owner-1');
+    expect((await readdir(dirname(lockPath))).filter((name) => name.includes('.tmp-'))).toEqual([]);
+    await (outbox as any).releaseRotationLock(lockPath, 'fast-owner-1');
+    await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Stale existing lock falls back to reclaim and publishes the new complete record.
+    await writeFile(lockPath, JSON.stringify({
+      version: 1,
+      owner: 'stale-owner',
+      pid: 2_147_483_647,
+      processStartTime: 1,
+      acquiredAt: now - 1_000,
+      leaseUntil: now - 500,
+      heartbeatAt: now - 1_000,
+      kind: 'lineage',
+      lineageRootId: 'ob_fast_lock',
+    }), { mode: 0o600 });
+    const reclaimed = await (outbox as any).acquireRotationLock(
+      lockPath,
+      'lineage',
+      'fast-owner-3',
+      now,
+      'ob_fast_lock',
+      { durable: false },
+    );
+    expect(reclaimed.owner).toBe('fast-owner-3');
+    expect((await readJson(lockPath)).owner).toBe('fast-owner-3');
+    await (outbox as any).releaseRotationLock(lockPath, 'fast-owner-3');
+    await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Live reclaim guard forces fallback and blocks publication.
+    const guardPath = (outbox as any).reclaimGuardPath() as string;
+    await writeFile(guardPath, JSON.stringify({
+      version: 1,
+      owner: 'live-guard',
+      pid: process.pid,
+      processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      acquiredAt: now,
+      leaseUntil: now + 5_000,
+      heartbeatAt: now,
+    }), { mode: 0o600 });
+    try {
+      await expect((outbox as any).acquireRotationLock(
+        lockPath,
+        'lineage',
+        'fast-owner-4',
+        now,
+        'ob_fast_lock',
+        { durable: false },
+      )).rejects.toMatchObject({ code: 'rotation_lock_held' });
+      await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(guardPath, { force: true });
+    }
+    const afterGuard = await (outbox as any).acquireRotationLock(
+      lockPath,
+      'lineage',
+      'fast-owner-5',
+      now,
+      'ob_fast_lock',
+      { durable: false },
+    );
+    expect(afterGuard.owner).toBe('fast-owner-5');
+    await (outbox as any).releaseRotationLock(lockPath, 'fast-owner-5');
+    expect((await readdir(dirname(lockPath))).filter((name) => name.includes('.tmp-'))).toEqual([]);
+  });
+
+  it('normalize 重做日志：撕裂目标按日志恢复、外部有效修改保留、损坏日志 fail-closed', async () => {
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-');
+      const now = 6_000_000;
+      const size = 10;
+      await seedLegacy(root, size, now);
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: size + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+      });
+      const first = await outbox.normalizeLineages({ now: now + 1000 });
+      expect(first).toEqual({ normalized: size, blocked: 0, errors: [] });
+      const journalPath = join(root, 'locks', '.normalize-journal.json');
+      expect((await stat(journalPath)).isFile()).toBe(true);
+
+      const tornPath = join(root, 'ob_leg_0_4.json');
+      const tornContent = await readFile(tornPath, 'utf-8');
+      await writeFile(tornPath, tornContent.slice(0, Math.max(1, Math.floor(tornContent.length / 2))), { mode: 0o600 });
+      const editedPath = join(root, 'ob_leg_1_4.json');
+      const edited = await readJson(editedPath);
+      const externallyEdited = {
+        ...edited,
+        meta: { ...edited.meta, externalMarker: 'keep-external' },
+      };
+      await writeFile(editedPath, JSON.stringify(externallyEdited), { mode: 0o600 });
+
+      const replayReport = await outbox.normalizeLineages({ now: now + 2000 });
+      expect(replayReport).toMatchObject({ blocked: 0, errors: [] });
+      expect(replayReport.normalized).toBeGreaterThanOrEqual(1);
+      expect(await readFile(tornPath, 'utf-8')).toBe(tornContent);
+      expect((await readJson(editedPath)).meta.externalMarker).toBe('keep-external');
+      await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await outbox.normalizeLineages({ now: now + 3000 }))
+        .toEqual({ normalized: 0, blocked: 0, errors: [] });
+    }
+    {
+      const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-corrupt-');
+      const now = 6_000_000;
+      const size = 5;
+      await seedLegacy(root, size, now);
+      const outbox = new BoundedOutbox({
+        root,
+        deadRoot,
+        maxItems: size + 64,
+        maxBytes: 64 * 1024 * 1024,
+        now: () => now,
+      });
+      await outbox.normalizeLineages({ now: now + 1000 });
+      const journalPath = join(root, 'locks', '.normalize-journal.json');
+      const leafPath = join(root, 'ob_leg_0_4.json');
+      const before = await readFile(leafPath, 'utf-8');
+      await writeFile(journalPath, 'NORM1 999 deadbeef []\n', { mode: 0o600 });
+      await expect(outbox.normalizeLineages({ now: now + 2000 }))
+        .rejects.toMatchObject({ code: 'storage_full' });
+      expect((await stat(journalPath)).isFile()).toBe(true);
+      expect(await readFile(leafPath, 'utf-8')).toBe(before);
+    }
+  });
 
 });

@@ -1,7 +1,8 @@
 // Outbox enqueue/normalize/recovery/single-leaf mutation 入口。
 import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { type OutboxHost } from './host.js';
 import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } from '../outbox-rotation.js';
@@ -9,8 +10,8 @@ import { isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimize
 import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLineageMembers } from './lineage.js';
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, rememberActiveItem } from './state-index.js';
-import { createDurableJsonWriter, fsyncDirectoriesOnce, WORKER_WRITE_THRESHOLD } from './durable-write.js';
-import { mapWithConcurrency } from './async-utils.js';
+import { fsyncDirectoriesOnce } from './durable-write.js';
+import { hashNormalizeContent, NormalizeJournalWriter, replayNormalizeJournal, writeNormalizedFileNoFsyncSync } from './normalize-journal.js';
 import { pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
@@ -90,7 +91,7 @@ interface NormalizeJob {
   result: LineageNormalizationResult;
   lineageRootId: string;
   lockRoots: string[];
-  paths: Array<{ member: OutboxItem; path: string | undefined }>;
+  paths: Array<{ member: OutboxItem; path: string | undefined; dir: string | undefined }>;
 }
 
 interface NormalizeJobOutcome {
@@ -101,7 +102,6 @@ interface NormalizeJobOutcome {
 }
 
 const NORMALIZE_JOB_CONCURRENCY = 16;
-const NORMALIZE_READ_CONCURRENCY = 8;
 
 async function runNormalizeJobs(
   jobs: readonly NormalizeJob[],
@@ -113,6 +113,8 @@ async function runNormalizeJobs(
   const activeRoots = new Map<string, number>();
   const waiters: Array<() => void> = [];
   let firstError: unknown = null;
+  let startedCount = 0;
+  let scanCursor = 0;
   const notify = (): void => {
     const pending = waiters.splice(0);
     for (const wake of pending) wake();
@@ -137,18 +139,21 @@ async function runNormalizeJobs(
     for (;;) {
       if (firstError) return;
       let index = -1;
-      for (let candidate = 0; candidate < jobs.length; candidate += 1) {
+      for (let step = 0; step < jobs.length; step += 1) {
+        const candidate = (scanCursor + step) % jobs.length;
         if (started[candidate]) continue;
         if (!canStart(jobs[candidate]!)) continue;
         index = candidate;
+        scanCursor = (candidate + 1) % jobs.length;
         break;
       }
       if (index === -1) {
-        if (started.every(Boolean)) return;
+        if (startedCount === jobs.length) return;
         await new Promise<void>((resolve) => { waiters.push(resolve); });
         continue;
       }
       started[index] = true;
+      startedCount += 1;
       const job = jobs[index]!;
       acquireRoots(job);
       try {
@@ -176,7 +181,7 @@ async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
   for (const root of [host.root, host.deadRoot, host.replacedRoot, host.replacementPendingRoot]) {
     const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
-      if (!entry.isFile()) continue;
+      if (!entry.isFile() || !entry.name.includes('.tmp-')) continue;
       const match = ORPHAN_TEMP_RE.exec(entry.name);
       if (!match) continue;
       const pid = Number(match[1]);
@@ -186,20 +191,51 @@ async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
   }
 }
 
+/** Sync snapshot read for normalize: cached small JSON files avoid thousands of libuv promise round-trips. */
+function readNormalizeRawItemsSync(root: string): OutboxItem[] {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const items: OutboxItem[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    let text: string;
+    try {
+      text = readFileSync(join(root, entry.name), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      throw error;
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(text) as unknown;
+    } catch {
+      continue;
+    }
+    if (value !== null && typeof value === 'object' && isOutboxItem(value)) items.push(value);
+  }
+  items.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  return items;
+}
+
 export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): Promise<{
     normalized: number;
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
   }> {
+    const replayed = await replayNormalizeJournal(host);
     await cleanupOrphanTempFiles(host);
-    const active = await host.readRawItems(host.root);
-    const dead = await host.readRawItems(host.deadRoot);
-    const replaced = await host.readRawItems(host.replacedRoot);
+    const active = readNormalizeRawItemsSync(host.root);
+    const dead = readNormalizeRawItemsSync(host.deadRoot);
+    const replaced = readNormalizeRawItemsSync(host.replacedRoot);
     const all = [...active, ...dead, ...replaced];
-    const paths = new Map<OutboxItem, string>();
-    for (const item of active) paths.set(item, host.pathFor(item.id));
-    for (const item of dead) paths.set(item, host.deadPathFor(item.id));
-    for (const item of replaced) paths.set(item, host.replacedPathFor(item.id));
+    const paths = new Map<OutboxItem, { path: string; dir: string }>();
+    for (const item of active) paths.set(item, { path: host.pathFor(item.id), dir: host.root });
+    for (const item of dead) paths.set(item, { path: host.deadPathFor(item.id), dir: host.deadRoot });
+    for (const item of replaced) paths.set(item, { path: host.replacedPathFor(item.id), dir: host.replacedRoot });
     const idCounts = new Map<string, number>();
     for (const item of all) idCounts.set(item.id, (idCounts.get(item.id) ?? 0) + 1);
     const duplicateIds = new Set([...idCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id));
@@ -279,20 +315,22 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
         result,
         lineageRootId,
         lockRoots: [...lockRoots],
-        paths: members.map((member) => ({ member, path: paths.get(member) })),
+        paths: members.map((member) => {
+          const location = paths.get(member);
+          return { member, path: location?.path, dir: location?.dir };
+        }),
       });
     }
 
-    let normalized = 0;
+    let normalized = replayed;
     let blocked = 0;
     let allApplied = true;
     const errors: Array<{ lineageRootId: string; error: string }> = [];
     if (jobs.length === 0) {
       host.lineagesNormalized = true;
-      return { normalized: 0, blocked: 0, errors: [] };
+      return { normalized, blocked: 0, errors: [] };
     }
-    const potentialWrites = jobs.reduce((total, job) => total + job.members.length, 0);
-    const writer = createDurableJsonWriter(potentialWrites > WORKER_WRITE_THRESHOLD ? potentialWrites : 0);
+    const writer = new NormalizeJournalWriter(host);
     const writtenDirs = new Set<string>();
     try {
       const outcomes = await runNormalizeJobs(jobs, NORMALIZE_JOB_CONCURRENCY, async (job) => {
@@ -306,12 +344,27 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
               jobBlocked += 1;
               jobErrors.push({ lineageRootId: job.lineageRootId, error: job.result.error });
             }
-            const prepared = await mapWithConcurrency(job.paths, NORMALIZE_READ_CONCURRENCY, async ({ member, path }) => {
-              if (!path) return null;
+            const writes: Array<{ path: string; dir: string; text: string; beforeHash: string }> = [];
+            for (const { member, path, dir } of job.paths) {
+              if (!path || !dir) continue;
               // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
-              const current = await readJsonFile<OutboxItem>(path);
-              if (!isOutboxItem(current) || current.id !== member.id) return null;
-              if (!host.sameNormalizationMemberDefinition(current, member)) return null;
+              let raw: string;
+              try {
+                raw = readFileSync(path, 'utf8');
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+                throw error;
+              }
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(raw) as unknown;
+              } catch {
+                continue;
+              }
+              if (!isOutboxItem(parsed)) continue;
+              const current = parsed;
+              if (current.id !== member.id) continue;
+              if (!host.sameNormalizationMemberDefinition(current, member)) continue;
               const desired = job.result.error ? null : job.result.values.get(member.id) ?? null;
               const meta = { ...(current.meta ?? {}) };
               if (job.result.error) {
@@ -376,19 +429,20 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
                 || JSON.stringify(next.meta ?? {}) !== JSON.stringify(current.meta ?? {})
                 || JSON.stringify(next.rotationIntent ?? null) !== JSON.stringify(current.rotationIntent ?? null)
                 || JSON.stringify(next.replacementIntent ?? null) !== JSON.stringify(current.replacementIntent ?? null);
-              if (!changed) return null;
-              return { path, next };
-            });
-            const writes = prepared.filter((entry): entry is { path: string; next: OutboxItem } => entry !== null);
-            // Components run concurrently (bounded by NORMALIZE_JOB_CONCURRENCY) while writes
-            // within one lineage stay sequential; this preserves per-lineage order and makes
-            // fault/crash boundaries deterministic without starving the durable writer pool.
-            for (const { path, next } of writes) {
-              await host.normalizeFault?.('before-write', path);
-              await writer.write(path, next);
-              jobNormalized += 1;
-              writtenDirs.add(dirname(path));
-              await host.normalizeFault?.('after-renamed', path);
+              if (!changed) continue;
+              writes.push({ path, dir, text: JSON.stringify(next), beforeHash: hashNormalizeContent(raw) });
+            }
+            if (writes.length > 0) {
+              // Group-commit the lineage's desired contents into the durable redo journal
+              // before any target rename; then materialize targets atomically without per-file fsync.
+              await writer.writeBatch(writes);
+              for (const { path, dir, text } of writes) {
+                if (host.normalizeFault) await host.normalizeFault('before-write', path);
+                writeNormalizedFileNoFsyncSync(path, text);
+                jobNormalized += 1;
+                writtenDirs.add(dir);
+                if (host.normalizeFault) await host.normalizeFault('after-renamed', path);
+              }
             }
           }, { durableLocks: false, waitMs: 5_000 });
         } catch (error) {
@@ -416,7 +470,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
         if (outcome.lockFailed) allApplied = false;
       }
     } finally {
-      await writer.close();
+      writer.close();
       if (writtenDirs.size > 0) await fsyncDirectoriesOnce(writtenDirs);
     }
     if (allApplied) host.lineagesNormalized = true;

@@ -1,5 +1,6 @@
 // Outbox 跨进程锁（mutation/lineage/reclaim guard）与进程身份判定。
 import { execFileSync } from 'node:child_process';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { link, open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -18,6 +19,83 @@ export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 100
 // reclaim guard path; serialize stale reclaim within this process to avoid guard
 // contention stalls (cross-process races still fenced by the guard identity checks).
 const activeWriterRegistrations = new Map<string, { markerId: string; track: boolean }>();
+const transientFastLocks = new Set<string>();
+
+const TRANSIENT_LOCK_TEMP_OPTIONS = { encoding: 'utf8', flag: 'wx', mode: 0o600 } as const;
+
+const TRANSIENT_LOCK_UNSUPPORTED_CODES = new Set([
+  'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EACCES', 'EXDEV', 'EINVAL', 'EROFS',
+]);
+
+/**
+ * Synchronous no-clobber fast path for fresh transient (durable:false) lineage
+ * locks. Ambient reclaim-guard presence and EEXIST fall back to the full async
+ * lock protocol (live/stale reclaim, bounded waits); success preserves the exact
+ * temp + hard-link publication with no half-written fixed-path record.
+ */
+function tryAcquireTransientLockFast(
+  host: OutboxHost,
+  path: string,
+  record: OutboxRotationLockRecord,
+): 'acquired' | 'fallback' | null {
+  try {
+    if (lstatSync(host.reclaimGuardPath(), { throwIfNoEntry: false }) !== undefined) return 'fallback';
+  } catch {
+    return 'fallback';
+  }
+  const content = `${JSON.stringify(record)}\n`;
+  const publish = (allowMkdirRetry: boolean): 'acquired' | 'fallback' => {
+    const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+    let created = false;
+    try {
+      try {
+        writeFileSync(tmp, content, TRANSIENT_LOCK_TEMP_OPTIONS);
+        created = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' && allowMkdirRetry) {
+          mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+          chmodSync(dirname(path), 0o700);
+          return publish(false);
+        }
+        if (code === 'ENOENT' || code === 'EEXIST') return 'fallback';
+        try { unlinkSync(tmp); } catch { /* best effort temp cleanup */ }
+        throw error;
+      }
+      try {
+        linkSync(tmp, path);
+      } catch (linkError) {
+        const code = (linkError as NodeJS.ErrnoException)?.code;
+        if (code === 'EEXIST') return 'fallback';
+        if (code === 'ENOENT' && allowMkdirRetry) {
+          mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+          chmodSync(dirname(path), 0o700);
+          return publish(false);
+        }
+        if (code && TRANSIENT_LOCK_UNSUPPORTED_CODES.has(code)) {
+          throw new LocalLayerError(
+            'rotation_lock_held',
+            `outbox 锁文件原子发布不可用（${code}）：拒绝 unsafe wx fallback`,
+          );
+        }
+        throw linkError;
+      }
+      return 'acquired';
+    } finally {
+      if (created) {
+        try { unlinkSync(tmp); } catch { /* best effort temp cleanup */ }
+      }
+    }
+  };
+  try {
+    return publish(true);
+  } catch (error) {
+    if (error instanceof LocalLayerError) throw error;
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST' || code === 'ENOENT') return 'fallback';
+    throw error;
+  }
+}
 
 function registrationKey(path: string, owner: string): string {
   return `${path}\u0000${owner}`;
@@ -357,6 +435,17 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       kind,
       ...(lineageRootId !== undefined ? { lineageRootId } : {}),
     };
+    if (
+      options?.durable === false
+      && !options?.beforePublish
+      && !options?.afterPublish
+    ) {
+      const fast = tryAcquireTransientLockFast(host, path, record);
+      if (fast === 'acquired') {
+        transientFastLocks.add(registrationKey(path, owner));
+        return record;
+      }
+    }
     for (let attempt = 0; attempt < 6; attempt += 1) {
       // 新锁写入前先检查 reclaim guard；活 guard 时不直接写锁（短暂等待后重试，
       // 避免 stale 回收 guard 释放的微任务窗口误伤另一个合法 owner）。
@@ -507,9 +596,30 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
 
 export async function releaseRotationLock(host: OutboxHost, path: string, owner: string,
     options?: { afterUnlink?: () => void | Promise<void> },): Promise<void> {
+    const key = registrationKey(path, owner);
+    if (transientFastLocks.delete(key)) {
+      let handled = false;
+      try {
+        const raw = readFileSync(path, 'utf8');
+        const existing = lockRecordOf(JSON.parse(raw) as unknown);
+        if (!existing || existing.owner !== owner) return;
+        try {
+          unlinkSync(path);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+        }
+        handled = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        // Fall through to async release for unexpected I/O/parse errors.
+      }
+      if (handled) {
+        await options?.afterUnlink?.();
+        return;
+      }
+    }
     const existing = lockRecordOf(await readJsonFile<unknown>(path));
     if (!existing || existing.owner !== owner) return;
-    const key = registrationKey(path, owner);
     const registration = activeWriterRegistrations.get(key);
     activeWriterRegistrations.delete(key);
     await rm(path, { force: true }).catch(() => undefined);

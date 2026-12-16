@@ -279,13 +279,21 @@ export function projectOutboxLineages(
   return projection;
 }
 
+function sameCanonicalJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  const leftJson = JSON.stringify(left);
+  const rightJson = JSON.stringify(right);
+  if (leftJson === rightJson) return true;
+  return stableJson(left) === stableJson(right);
+}
+
 export function sameNormalizationMemberDefinition(current: OutboxItem,
     expected: OutboxItem,): boolean {
     return current.id === expected.id
       && current.requestId === expected.requestId
       && current.endpoint === expected.endpoint
       && current.method === expected.method
-      && stableJson(current.body) === stableJson(expected.body)
+      && sameCanonicalJson(current.body, expected.body)
       && current.createdAt === expected.createdAt
       && (current.expiresAt ?? null) === (expected.expiresAt ?? null)
       && (current.parentId ?? null) === (expected.parentId ?? null)

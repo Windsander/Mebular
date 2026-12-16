@@ -293,11 +293,16 @@ jobs:
           echo "resources: $RES"
           node apps/desktop/scripts/smoke-runtime.mjs --runtime "$RES"
 
+      - name: Verify AB+D gate report (macOS)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms darwin
+
       - name: Upload macOS installer
         uses: actions/upload-artifact@v4
         with:
           name: desktop-macos
-          path: apps/desktop/dist/*.dmg
+          path: |
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/ab-d-gate-darwin.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -361,11 +366,16 @@ jobs:
           Write-Host "resources: $resources"
           node scripts/smoke-runtime.mjs --runtime $resources
 
+      - name: Verify AB+D gate report (Windows)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms win32
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
-          path: apps/desktop/dist/*.exe
+          path: |
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/ab-d-gate-win32.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -427,6 +437,9 @@ jobs:
           fi
           node scripts/smoke-runtime.mjs --runtime "$RES"
 
+      - name: Verify AB+D gate report (Linux)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms linux
+
       - name: Upload Linux installers
         uses: actions/upload-artifact@v4
         with:
@@ -434,6 +447,7 @@ jobs:
           path: |
             apps/desktop/dist/*.AppImage
             apps/desktop/dist/*.deb
+            apps/desktop/dist/ab-d-gate-linux.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -613,6 +627,12 @@ jobs:
         with:
           name: hermes-plugins
           path: release-assets
+
+      - name: Verify AB+D shared release gate (all platforms probe passed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-ab-d-gate.mjs --dir release-assets --expect-platforms darwin,win32,linux
 
       - name: Verify asset set + generate SHA256SUMS.txt (installers + Hermes plugins)
         shell: bash

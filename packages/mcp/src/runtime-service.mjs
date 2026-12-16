@@ -196,6 +196,10 @@ export function runtimeServiceDescriptor({
       ...(source.version ? { MEBULAR_RUNTIME_VERSION: source.version } : {}),
       ...(source.cliPath ? { MEBULAR_RUNTIME_PATH: source.cliPath } : {}),
       ...(source.runtimePath ? { MEBULAR_RUNTIME_ROOT: source.runtimePath } : {}),
+      ...(typeof process.env?.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL === 'string'
+        && process.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL.length > 0
+        ? { MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL: process.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL }
+        : {}),
       ...providerEnv,
     },
     runtime,

@@ -36,6 +36,12 @@ import {
 } from './mobile.mjs';
 import { loadDesktopI18n, resolveLocalesDir } from './i18n.mjs';
 import {
+  RUNTIME_L1_ONLY_ENV,
+  resolveRuntimeBuildInfo,
+  runtimeBuildInfoEnv,
+  runtimeDisclosureSummary,
+} from './runtime-disclosure.mjs';
+import {
   buildRuntimeUpdateFailurePrompt,
   buildRuntimeUpdatePrompt,
   buildRuntimeUpgradeBusyPrompt,
@@ -52,6 +58,24 @@ const cliArgs = parseArgs(process.argv.slice(1));
 // E2-B：home 是**可变运行时状态**（切换忆云时更新）；httpConf() 每次都从当前 home 读端口。
 let home = typeof cliArgs.home === 'string' ? cliArgs.home : resolveHome();
 const cliBin = resolveCliBin();
+// D/Electron：准备 runtime 时写入 D gate build info；L1-only（或 build info 损坏 fail-safe）
+// 必须在任何 daemon/service 启动前把披露环境注入，使 capability 显式返回
+// header/warning/status 降级（§2.7/§7.2），并且后续 spawn/service descriptor 继承。
+const runtimeBuildInfoResolution = resolveRuntimeBuildInfo({
+  resourcesPath: process.resourcesPath,
+  repoRoot: repoRootFromModule(),
+  devRuntimeDir: join(repoRootFromModule(), 'apps', 'desktop', 'runtime'),
+});
+const runtimeDisclosure = runtimeDisclosureSummary(runtimeBuildInfoResolution);
+{
+  const disclosedEnv = runtimeBuildInfoEnv(process.env, runtimeBuildInfoResolution);
+  if (typeof disclosedEnv[RUNTIME_L1_ONLY_ENV] === 'string') {
+    process.env[RUNTIME_L1_ONLY_ENV] = disclosedEnv[RUNTIME_L1_ONLY_ENV];
+    if (runtimeDisclosure.l1Only) {
+      console.log(`[desktop] L1-only 披露构建（reason=${String(runtimeDisclosure.reason)}）：capability 将显式降级并披露，不静默启用 L2`);
+    }
+  }
+}
 // @mebular/service 的落盘位置 = OS 用户 home（plist/manifest），不是忆云 home（profiles/<id>）。
 const serviceHome = homedir();
 

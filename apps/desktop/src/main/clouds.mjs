@@ -20,6 +20,7 @@ import {
   resolveHttp,
   waitForDaemonDetail,
 } from './daemon.mjs';
+import { pickRuntimeDisclosureEnv } from './runtime-disclosure.mjs';
 
 export const CLOUD_ROOT_ENV = 'MEBULAR_CLOUD_ROOT';
 export const CLOUD_PREFS_FILE = 'clouds.desktop.json';
@@ -107,6 +108,7 @@ export function legacyServiceDescriptor({
   http = null,
   cliBin,
   execPath = process.execPath,
+  env = process.env,
 } = {}) {
   const port = Number(http?.port);
   const listenArgs = Number.isInteger(port) && port > 0 ? ['--port', String(port)] : [];
@@ -124,6 +126,7 @@ export function legacyServiceDescriptor({
       MEBULAR_RUNTIME_OWNER: 'app',
       MEBULAR_RUNTIME_VERSION: APP_VERSION,
       ...(cliBin ? { MEBULAR_RUNTIME_PATH: cliBin } : {}),
+      ...pickRuntimeDisclosureEnv(env),
     },
     runtime: {
       version: APP_VERSION,
@@ -151,6 +154,7 @@ export async function createCloudServiceOps({
   service = {},
   runtimeService = null,
   fallbackProvider = null,
+  env = process.env,
 } = {}) {
   let runtime = runtimeService;
   let runtimeError = null;
@@ -190,6 +194,7 @@ export async function createCloudServiceOps({
     http,
     cliBin,
     execPath: fallback?.execPath ?? process.execPath,
+    env,
   });
 
   return {

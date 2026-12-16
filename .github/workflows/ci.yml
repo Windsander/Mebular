@@ -310,6 +310,9 @@ jobs:
       - name: Packaged runtime smoke (linux-unpacked resources)
         run: node apps/desktop/scripts/smoke-runtime.mjs --runtime apps/desktop/dist/linux-unpacked/resources
 
+      - name: Packaged AB+D gate probe report (Electron ABI 146 / boot helper / L1-only disclosure)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms linux
+
       - name: Desktop smoke (bounded, no GUI process left behind)
         working-directory: apps/desktop
         run: npm run smoke

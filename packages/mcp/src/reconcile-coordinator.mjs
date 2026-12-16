@@ -4,7 +4,7 @@
 // 不打开 storage adapter、不读写 L2/FactIndex/marker/opIndex；所有 capability 查询、
 // barrier 安装/confirmRenew/release、storage 条件提交与 sidecar 停止/启动都经 daemon 私有 IPC。
 
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import {
@@ -13,6 +13,7 @@ import {
   sha256Hex,
 } from './reconcile-safe-lock.mjs';
 import { ReconcileJobStore } from './reconcile-jobs.mjs';
+import { collectRepairScan } from './reconcile-proof-protocol.mjs';
 import { readMaintenanceLock } from './reconcile-maintenance.mjs';
 
 let outboxModulesPromise = null;
@@ -78,7 +79,8 @@ export class ReconcileCoordinator {
     return this.jobStore;
   }
 
-  async scanAmbiguousOutbox() {
+  async scanAmbiguousOutbox(options = {}) {
+    if (options.allowNewJobs === false) return;
     const store = await this.ensureJobStore();
     const outboxRoot = join(this.dataDir, 'outbox');
     const scanDir = async (dir, area) => {
@@ -1149,6 +1151,107 @@ export class ReconcileCoordinator {
     throw Object.assign(new Error(`unhandled intent status ${intent.status}`), { code: 'reconcile_retry', retryable: true });
   }
 
+  #terminalArchiveMarkerPath() {
+    return join(this.dataDir, 'outbox', 'reconcile', 'terminal-archive-full.json');
+  }
+
+  async #terminalArchiveFull() {
+    return (await readJsonSafe(this.#terminalArchiveMarkerPath(), null)) !== null;
+  }
+
+  async #markIntentConflictTerminal(session, lineageRoot, code, now) {
+    if (!lineageRoot) return null;
+    const modules = await loadOutboxModules();
+    const { workerHost, reintent } = modules;
+    const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+    const fence = this.#fenceFor(session);
+    return this.#withOutboxLocks(host, workerHost, session, lineageRoot, fence, 'intent_terminal_mark', async () => {
+      const intent = await reintent.readReintentIntent(host.root, lineageRoot);
+      if (!intent) return null;
+      if (intent.status === 'conflict_terminal') return intent;
+      if (intent.status === 'authority_committed' || intent.status === 'new-active' || intent.status === 'rolled_back') {
+        return intent;
+      }
+      return reintent.updateReintentIntent(host, lineageRoot, (current) => ({
+        ...current,
+        status: 'conflict_terminal',
+        lastError: { code, at: now, retryable: false },
+        updatedAt: now,
+      }), { now, fence });
+    }).catch(() => null);
+  }
+
+  async #archiveIntentTerminal(session, intent, code, now) {
+    const modules = await loadOutboxModules();
+    const { workerHost, reintent } = modules;
+    const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+    const fence = this.#fenceFor(session);
+    return this.#withOutboxLocks(host, workerHost, session, intent.oldLineageRootId, fence, 'terminal_archive', async () => {
+      const archived = await reintent.archiveReintentTerminalSummary(host, intent, {
+        reason: code,
+        opId: intent.ab?.opId,
+        terminalAt: intent.updatedAt ?? now,
+      }, { now, fence });
+      if (!archived.ok) {
+        return { ok: false, code: 'terminal_archive_full' };
+      }
+      await reintent.deleteReintentRawIntent(host, intent, { now, fence });
+      return { ok: true, summary: archived.summary };
+    });
+  }
+
+  async retryTerminalArchives(session) {
+    const modules = await loadOutboxModules();
+    const { workerHost, reintent } = modules;
+    const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+    const store = await this.ensureJobStore();
+    const now = this.now();
+    const intents = await reintent.listReintentIntents(host.root);
+    let archived = 0;
+    let full = false;
+    for (const intent of intents) {
+      if (intent.status !== 'conflict_terminal') continue;
+      const summaryPath = reintent.reintentTerminalSummaryPath(host.root, intent.reintentKey);
+      const summary = await readJsonSafe(summaryPath, null);
+      if (summary && summary.reintentKey === intent.reintentKey
+        && summary.oldLineageRootId === intent.oldLineageRootId) {
+        const fence = this.#fenceFor(session);
+        await this.#withOutboxLocks(host, workerHost, session, intent.oldLineageRootId, fence, 'terminal_raw_delete', async () => {
+          await reintent.deleteReintentRawIntent(host, intent, { now, fence });
+        }).catch(() => undefined);
+        archived += 1;
+        continue;
+      }
+      const conflictId = `cf_${sha256Hex(`terminal:${intent.reintentKey}`).slice(0, 32)}`;
+      await store.writeConflict({
+        conflictId,
+        keyHash: intent.old?.oldScopeHash
+          ?? (intent.settlementHold && intent.settlementHold.phase !== 'installing'
+            ? intent.settlementHold.scopeHash
+            : sha256Hex(intent.oldLineageRootId)),
+        sideIds: [intent.old.leafId],
+        state: 'conflict_terminal',
+        reason: intent.lastError?.code ?? 'reconcile_conflict',
+        jobId: null,
+        now,
+      }).catch(() => undefined);
+      const result = await this.#archiveIntentTerminal(session, intent, intent.lastError?.code ?? 'reconcile_conflict', now)
+        .catch(() => ({ ok: false, code: 'terminal_archive_full' }));
+      if (result.ok) archived += 1;
+      else if (result.code === 'terminal_archive_full') full = true;
+    }
+    if (await this.#terminalArchiveFull()) {
+      const fence = this.#fenceFor(session);
+      const owner = `terminal_cleanup_${session.ownerToken}_${randomBytes(4).toString('hex')}`;
+      await workerHost.withOutboxMutationLock(host, owner, now, async () => {
+        await fence.assert();
+        await reintent.cleanupTerminalArchive(host, now, { now, fence }).catch(() => undefined);
+      }).catch(() => undefined);
+      full = await this.#terminalArchiveFull();
+    }
+    return { archived, full };
+  }
+
   async runJobWithRetry(job, session) {
     const store = await this.ensureJobStore();
     const now = this.now();
@@ -1200,6 +1303,17 @@ export class ReconcileCoordinator {
           reopenCondition: code === 'old_scope_unresolvable' ? 'evidence_changed' : null,
           now,
         }).catch(() => undefined);
+        try {
+          const intent = await this.#markIntentConflictTerminal(session, leasedJob.lineageRootId, code, now);
+          if (intent && intent.status === 'conflict_terminal') {
+            const archived = await this.#archiveIntentTerminal(session, intent, code, now);
+            if (!archived.ok) {
+              // terminal_archive_full：保留 raw conflict_terminal / marker / job done + blocked；下一 tick 重试归档。
+            }
+          }
+        } catch {
+          // 终态归档失败不破坏 job 终态；下一 tick retryTerminalArchives 继续。
+        }
         return { status: 'conflict_terminal', code };
       }
       const backoffMs = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * (2 ** Math.max(0, leasedJob.attempts - 1)));
@@ -1217,197 +1331,313 @@ export class ReconcileCoordinator {
   }
 
   async repairBarrierOnce(session) {
-    const outboxRoot = join(this.dataDir, 'outbox');
-    const reconcileRoot = join(this.dataDir, 'reconcile');
-    const items = [];
-    const scanJsonFile = async (path, label) => {
-      const raw = await readJsonSafe(path, null);
-      if (!raw) return null;
-      let bytes;
-      try { bytes = await (await import('node:fs/promises')).readFile(path); } catch { return null; }
-      return { raw, hash: sha256Hex(bytes), size: bytes.length, label };
-    };
-    const outboxDirs = [
-      { dir: outboxRoot, area: 'active' },
-      { dir: join(outboxRoot, 'dead'), area: 'dead' },
-      { dir: join(outboxRoot, 'replaced'), area: 'replaced' },
-    ];
-    for (const { dir, area } of outboxDirs) {
-      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        const item = await readJsonSafe(join(dir, entry.name), null);
-        if (!item || item.version !== 1) continue;
-        if (item.reconcileHold?.version === 1) {
-          const hold = item.reconcileHold;
-          const bound = hold.boundWorker ?? {};
-          items.push({
-            kind: 'reconcile_hold',
-            location: { area, itemId: item.id },
-            scopeHash: hold.scopeHash,
-            oldRequestId: hold.oldRequestId,
-            requestId: hold.requestId,
-            holdToken: hold.holdToken,
-            attempt: hold.attempt,
-            oldState: hold.oldState,
-            baseRevision: hold.baseRevision ?? null,
-            definitionDigest: hold.definitionDigest,
-            latchSnapshot: hold.latchSnapshot,
-            boundWorker: {
-              ownerToken: bound.ownerToken ?? '',
-              epoch: typeof bound.epoch === 'number' ? bound.epoch : 0,
-              sessionId: bound.sessionId ?? '',
-              pid: typeof bound.pid === 'number' ? bound.pid : 0,
-              startTime: typeof bound.startTime === 'number' ? bound.startTime : 0,
-              workerTokenHash: bound.workerTokenHash ?? '',
-            },
-            latestAttempt: hold.attempt,
-            phase: 'reconciling',
-            outcome: item.ambiguousUnresolved?.possibleCommit === true ? 'pending' : 'not_committed',
-            evidenceIds: [],
-            evidenceHashes: [],
-            evidenceHash: sha256Hex(canonicalJson({ scopeHash: hold.scopeHash, oldRequestId: hold.oldRequestId, holdToken: hold.holdToken })),
-            holdExpiresAt: hold.holdExpiresAt,
-            heartbeatAt: hold.heartbeatAt,
-            createdAt: hold.createdAt,
-            updatedAt: hold.updatedAt,
-            orphanSince: hold.updatedAt,
-          });
-        }
+    const scan = await collectRepairScan(this.dataDir, {
+      now: this.now(),
+      pageSize: this.repairPageSize ?? 40,
+    });
+    let lastResult = null;
+    for (const page of scan.pages) {
+      const payload = {
+        v: 1,
+        ...page,
+        ...(page.isFinalPage ? { scanProof: scan.scanProof } : {}),
+        workerPid: session.pid,
+        workerStartTime: session.processStartTime,
+        workerSession: session.sessionId,
+        workerTokenHash: session.workerTokenHash,
+        ownerToken: session.ownerToken,
+        epoch: session.epoch,
+        fence: { ownerToken: session.ownerToken, epoch: session.epoch },
+      };
+      const result = await this.#ipcOrThrow('settlementHold.rebuildBarrier', payload, false);
+      lastResult = result;
+      if (!page.isFinalPage && !result?.acceptedPage) {
+        throw Object.assign(new Error('barrier rebuild page rejected'), { code: 'barrier_repair_evidence_invalid', retryable: false });
       }
     }
-    const intentEntries = await readdir(join(outboxRoot, 'reintent'), { withFileTypes: true }).catch(() => []);
-    for (const entry of intentEntries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const intent = await readJsonSafe(join(outboxRoot, 'reintent', entry.name), null);
-      if (!intent || intent.version !== 1 || !intent.settlementHold || intent.settlementHold.phase === 'installing') continue;
-      const hold = intent.settlementHold;
-      const bound = hold.boundWorker ?? {};
-      items.push({
-        kind: 'intent_bound',
-        location: { area: intent.old?.leafStateBefore === 'dead' ? 'dead' : 'replaced', itemId: intent.old?.leafId ?? '' },
-        scopeHash: hold.scopeHash,
-        oldScopeHash: intent.old?.oldScopeHash ?? hold.scopeHash,
-        oldRequestId: hold.oldRequestId,
-        oldLineageRootId: intent.oldLineageRootId,
-        reintentKey: intent.reintentKey,
-        holdToken: hold.holdToken,
-        attempt: hold.attempt,
-        phase: hold.phase,
-        outcome: hold.outcome,
-        reintentIntentHash: sha256Hex(canonicalJson(intent.new ?? {})),
-        boundWorker: {
-          ownerToken: bound.ownerToken ?? '',
-          epoch: typeof bound.epoch === 'number' ? bound.epoch : 0,
-          sessionId: bound.sessionId ?? '',
-          pid: typeof bound.pid === 'number' ? bound.pid : 0,
-          startTime: typeof bound.startTime === 'number' ? bound.startTime : 0,
-          workerTokenHash: bound.workerTokenHash ?? '',
-        },
-        latestAttempt: hold.attempt,
-        evidenceIds: [],
-        evidenceHashes: [],
-        evidenceHash: hold.evidenceHash,
-        createdAt: intent.createdAt,
-        updatedAt: intent.updatedAt,
-        orphanSince: intent.updatedAt,
-      });
+    if (!lastResult?.rebuilt && !lastResult?.alreadyHealthy) {
+      throw Object.assign(new Error('barrier_rebuild_failed'), { code: 'barrier_corrupt', retryable: true });
     }
-    for (const area of ['active', 'history']) {
-      const dir = join(reconcileRoot, 'proof-consumption', area);
-      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        const audit = await readJsonSafe(join(dir, entry.name), null);
-        if (!audit || audit.kind !== 'proof_consumption' || typeof audit.nonce !== 'string') continue;
-        items.push({
-          kind: 'proof_consumption',
-          nonce: audit.nonce,
-          nonceDigest: audit.nonceDigest ?? sha256Hex(audit.nonce),
-          scopeHash: audit.scopeHash,
-          oldScopeHash: audit.oldScopeHash ?? null,
-          oldRequestId: audit.oldRequestId ?? null,
-          holdToken: audit.holdToken,
-          attempt: audit.attempt,
-          outcome: audit.outcome,
-          evidenceHash: audit.evidenceHash,
-          proofMac: audit.proofMac,
-          issuedAt: audit.issuedAt,
-          expiresAt: audit.expiresAt,
-          consumedAt: audit.consumedAt,
-          auditDigest: audit.auditDigest,
-          tier: area,
-          location: audit.location ?? { area: 'active', itemId: audit.itemId ?? '' },
-          itemId: audit.itemId ?? audit.location?.itemId ?? '',
-          fileNameHash: sha256Hex(entry.name),
-          fileHash: sha256Hex(canonicalJson(audit)),
-        });
-      }
-    }
-    for (const dirName of ['done', 'protected', 'cleanup-plans', 'barrier-released/active', 'barrier-released/history', 'barrier-released/.compacted']) {
-      const dir = join(reconcileRoot, ...dirName.split('/'));
-      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        const scanned = await scanJsonFile(join(dir, entry.name), dirName);
-        if (!scanned) continue;
-        const raw = scanned.raw;
-        items.push({
-          kind: 'terminal_evidence',
-          source: dirName,
-          itemId: typeof raw.itemId === 'string' ? raw.itemId : (typeof raw.oldId === 'string' ? raw.oldId : null),
-          scopeHash: typeof raw.scopeHash === 'string' ? raw.scopeHash : null,
-          oldRequestId: typeof raw.oldRequestId === 'string' ? raw.oldRequestId : null,
-          outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
-          releaseReason: typeof raw.releaseReason === 'string' ? raw.releaseReason : undefined,
-          releaseIdHash: typeof raw.releaseIdHash === 'string' ? raw.releaseIdHash : null,
-          barrierDbId: typeof raw.barrierDbId === 'string' ? raw.barrierDbId : null,
-          auditDigest: sha256Hex(canonicalJson(raw)),
-          fileHash: scanned.hash,
-          fileSize: scanned.size,
-        });
-      }
-    }
-    const proofCount = items.filter((item) => item.kind === 'proof_consumption').length;
-    const holdCount = items.filter((item) => item.kind === 'reconcile_hold' || item.kind === 'intent_bound').length;
-    const payload = {
+    return lastResult;
+  }
+
+  #verifyPlanMac(plan) {
+    if (!this.proofKey) return false;
+    const fields = {
       v: 1,
-      scanId: `scan_${randomBytes(8).toString('hex')}`,
-      pageIndex: 0,
-      pageCount: 1,
-      prevPageDigest: sha256Hex('genesis'),
-      items,
-      pageDigest: sha256Hex(canonicalJson(items)),
-      isFinalPage: true,
-      scanProof: {
-        scannedAt: this.now(),
-        roots: {},
-        counts: { total: items.length, holds: holdCount, proofConsumption: proofCount },
-        rootDigests: {},
-        durableHoldCount: holdCount,
-        proofConsumptionCount: proofCount,
-        noDurableReferences: items.length === 0,
-      },
+      cleanupId: plan.cleanupId,
+      planKind: plan.planKind,
+      barrierDbId: plan.barrierDbId,
+      barrierGeneration: plan.barrierGeneration,
+      repairGeneration: plan.repairGeneration,
+      manifestHash: plan.manifest.manifestHash,
+      leaseUntil: plan.leaseUntil,
+    };
+    const expected = createHmac('sha256', this.proofKey).update(canonicalJson(fields), 'utf8').digest('hex');
+    return expected === plan.manifestMac;
+  }
+
+  async #verifyBarrierGenerationMirror(plan) {
+    const mirror = await readJsonSafe(
+      join(this.dataDir, 'reconcile', 'capability-barriers.generation.json'), null);
+    if (!mirror) return false;
+    return mirror.barrierDbId === plan.barrierDbId
+      && mirror.barrierGeneration === plan.barrierGeneration
+      && mirror.repairGeneration === plan.repairGeneration;
+  }
+
+  #resolveReconcileRel(rel) {
+    if (typeof rel !== 'string' || rel.includes('..') || rel.startsWith('/') || rel.includes('\\')) {
+      throw Object.assign(new Error('invalid relative path'), { code: 'proof_cleanup_manifest_invalid' });
+    }
+    return join(this.dataDir, 'reconcile', ...rel.split('/'));
+  }
+
+  async #restoreQuarantineFiles(session, manifest, cleanupId) {
+    const fence = this.#fenceFor(session);
+    const modules = await loadOutboxModules();
+    const { workerHost } = modules;
+    const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+    const owner = `proof_restore_${session.ownerToken}_${randomBytes(4).toString('hex')}`;
+    const now = this.now();
+    await workerHost.withOutboxMutationLock(host, owner, now, async () => {
+      await fence.assert();
+      for (const file of manifest.files ?? []) {
+        const rel = `proof-consumption/history/${file.fileName}`;
+        if (sha256Hex(rel) !== file.originalPathHash) continue;
+        const qrel = `proof-consumption/.quarantine/${cleanupId}/${file.fileName}`;
+        if (sha256Hex(qrel) !== file.quarantinePathHash) continue;
+        const src = this.#resolveReconcileRel(qrel);
+        const dst = this.#resolveReconcileRel(rel);
+        const bytes = await (await import('node:fs/promises')).readFile(src).catch(() => null);
+        if (!bytes) continue;
+        if (sha256Hex(bytes) !== file.fileHash) continue;
+        const { writePrivateTextDurable } = await import('./reconcile-safe-lock.mjs');
+        const existing = await (await import('node:fs/promises')).readFile(dst).catch(() => null);
+        if (existing && sha256Hex(existing) !== file.fileHash) continue;
+        if (!existing) await writePrivateTextDurable(dst, bytes.toString('utf8'));
+        await (await import('node:fs/promises')).rm(src, { force: true }).catch(() => undefined);
+      }
+    });
+  }
+
+  async runProofCleanup(session) {
+    const fence = { ownerToken: session.ownerToken, epoch: session.epoch };
+    const planResp = await this.#ipcOrThrow('proofConsumption.planCleanup', {
+      v: 1,
       workerPid: session.pid,
       workerStartTime: session.processStartTime,
       workerSession: session.sessionId,
       workerTokenHash: session.workerTokenHash,
       ownerToken: session.ownerToken,
       epoch: session.epoch,
-      fence: { ownerToken: session.ownerToken, epoch: session.epoch },
-    };
-    const result = await this.#ipcOrThrow('settlementHold.rebuildBarrier', payload, false);
-    if (!result?.rebuilt && !result?.alreadyHealthy) {
-      throw Object.assign(new Error('barrier_rebuild_failed'), { code: 'barrier_corrupt', retryable: true });
+      fence,
+    });
+    if (!planResp?.plan) return { skipped: true };
+    const plan = planResp.plan;
+    if (!this.#verifyPlanMac(plan) || !(await this.#verifyBarrierGenerationMirror(plan))) {
+      const abortResp = await this.#ipcOrThrow('proofConsumption.abortCleanup', {
+        v: 1, cleanupId: plan.cleanupId, reason: 'manifest_invalid', fence,
+      }).catch(() => null);
+      if (abortResp?.recoveryManifest) await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId);
+      throw Object.assign(new Error('proof cleanup manifest/generation invalid'), { code: 'proof_cleanup_manifest_invalid', retryable: true });
     }
-    return result;
+    const modules = await loadOutboxModules();
+    const { workerHost } = modules;
+    const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+    const owner = `proof_cleanup_${session.ownerToken}_${randomBytes(4).toString('hex')}`;
+    const now = this.now();
+    const moved = [];
+    try {
+      await workerHost.withOutboxMutationLock(host, owner, now, async () => {
+        await this.#fenceFor(session).assert();
+        for (const c of plan.manifest.candidates) {
+          const rel = `proof-consumption/history/${c.fileName}`;
+          if (sha256Hex(rel) !== c.pathHash) throw Object.assign(new Error('candidate pathHash mismatch'), { code: 'proof_repair_evidence_invalid' });
+          const src = this.#resolveReconcileRel(rel);
+          const bytes = await (await import('node:fs/promises')).readFile(src).catch(() => null);
+          if (!bytes) throw Object.assign(new Error('candidate missing'), { code: 'proof_cleanup_plan_expired' });
+          if (sha256Hex(bytes) !== c.fileHash || bytes.length !== c.fileSize) {
+            throw Object.assign(new Error('candidate hash mismatch'), { code: 'proof_repair_evidence_invalid' });
+          }
+          const qDir = this.#resolveReconcileRel(`proof-consumption/.quarantine/${plan.cleanupId}`);
+          await (await import('node:fs/promises')).mkdir(qDir, { recursive: true, mode: 0o700 });
+          const dst = join(qDir, c.fileName);
+          const { writePrivateTextDurable } = await import('./reconcile-safe-lock.mjs');
+          await writePrivateTextDurable(dst, bytes.toString('utf8'));
+          await (await import('node:fs/promises')).rm(src, { force: true });
+          moved.push({ src, dst });
+        }
+      });
+      const finalizeResp = await this.#ipcOrThrow('proofConsumption.finalizeCleanup', {
+        v: 1,
+        cleanupId: plan.cleanupId,
+        manifestMac: plan.manifestMac,
+        fence,
+      });
+      return { cleanupId: plan.cleanupId, ...finalizeResp };
+    } catch (error) {
+      const abortResp = await this.#ipcOrThrow('proofConsumption.abortCleanup', {
+        v: 1, cleanupId: plan.cleanupId, reason: error?.code ?? 'cleanup_failed', fence,
+      }).catch(() => null);
+      if (abortResp?.recoveryManifest) {
+        if (this.proofKey) {
+          const { manifestMac: _ignoredMac, ...manifestBody } = abortResp.recoveryManifest;
+          const expected = createHmac('sha256', this.proofKey)
+            .update(canonicalJson(manifestBody), 'utf8')
+            .digest('hex');
+          if (expected === abortResp.recoveryManifest.manifestMac) {
+            await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId).catch(() => undefined);
+          }
+        } else {
+          await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId).catch(() => undefined);
+        }
+      }
+      throw error;
+    }
+  }
+
+  async runProofCompaction(session) {
+    const fence = { ownerToken: session.ownerToken, epoch: session.epoch };
+    const planResp = await this.#ipcOrThrow('proofConsumption.planCompaction', {
+      v: 1,
+      workerPid: session.pid,
+      workerStartTime: session.processStartTime,
+      workerSession: session.sessionId,
+      workerTokenHash: session.workerTokenHash,
+      ownerToken: session.ownerToken,
+      epoch: session.epoch,
+      fence,
+    });
+    if (!planResp?.plan) return { skipped: true };
+    const plan = planResp.plan;
+    if (!this.#verifyPlanMac(plan) || !(await this.#verifyBarrierGenerationMirror(plan))) {
+      const abortResp = await this.#ipcOrThrow('proofConsumption.abortCleanup', {
+        v: 1, cleanupId: plan.cleanupId, reason: 'manifest_invalid', fence,
+      }).catch(() => null);
+      if (abortResp?.recoveryManifest) await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId);
+      throw Object.assign(new Error('proof compaction manifest/generation invalid'), { code: 'proof_cleanup_manifest_invalid', retryable: true });
+    }
+    const modules = await loadOutboxModules();
+    const { workerHost } = modules;
+    const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+    const owner = `proof_compact_${session.ownerToken}_${randomBytes(4).toString('hex')}`;
+    const now = this.now();
+    const createdChunks = [];
+    try {
+      await workerHost.withOutboxMutationLock(host, owner, now, async () => {
+        await this.#fenceFor(session).assert();
+        const candidatesByKey = new Map(plan.manifest.candidates.map((c) => [c.keyHash, c]));
+        const chunkDir = join(this.dataDir, 'reconcile', 'proof-compacted');
+        const existingChunkCounts = new Map();
+        for (const entry of await (await import('node:fs/promises')).readdir(chunkDir, { withFileTypes: true }).catch(() => [])) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          const match = /^([0-9a-f]{64})-\d{8}\.json$/.exec(entry.name);
+          if (match) existingChunkCounts.set(match[1], (existingChunkCounts.get(match[1]) ?? 0) + 1);
+        }
+        const plannedChunkCounts = new Map();
+        for (const target of plan.chunkTargets ?? []) {
+          plannedChunkCounts.set(target.hostHash, (plannedChunkCounts.get(target.hostHash) ?? 0) + 1);
+        }
+        for (const target of plan.chunkTargets ?? []) {
+          const chunkCount = (existingChunkCounts.get(target.hostHash) ?? 0) + (plannedChunkCounts.get(target.hostHash) ?? 0);
+          const entries = [];
+          for (const keyHash of target.sourceKeyHashes) {
+            const c = candidatesByKey.get(keyHash);
+            if (!c) throw Object.assign(new Error('compaction source missing in manifest'), { code: 'proof_compaction_invalid' });
+            const rel = `proof-consumption/history/${c.fileName}`;
+            if (sha256Hex(rel) !== c.pathHash) throw Object.assign(new Error('compaction pathHash mismatch'), { code: 'proof_repair_evidence_invalid' });
+            const src = this.#resolveReconcileRel(rel);
+            const bytes = await (await import('node:fs/promises')).readFile(src).catch(() => null);
+            if (!bytes) throw Object.assign(new Error('compaction source missing'), { code: 'proof_compaction_invalid' });
+            if (sha256Hex(bytes) !== c.fileHash || bytes.length !== c.fileSize) {
+              throw Object.assign(new Error('compaction source hash mismatch'), { code: 'proof_repair_evidence_invalid' });
+            }
+            const rec = JSON.parse(bytes.toString('utf8'));
+            entries.push({
+              nonceDigest: rec.nonceDigest,
+              attempt: rec.attempt,
+              outcome: rec.outcome,
+              evidenceHash: rec.evidenceHash,
+              auditDigest: rec.auditDigest,
+              consumedAt: rec.consumedAt,
+            });
+          }
+          const { sealCompactedChunk, validateCompactedChunk } = await import('./reconcile-proof-protocol.mjs');
+          const record = sealCompactedChunk({
+            version: 1,
+            kind: 'proof_compacted',
+            chunkSeq: target.chunkSeq,
+            chunkCount,
+            hostHash: target.hostHash,
+            scopeHash: target.scopeHash,
+            holdToken: target.holdToken,
+            cleanupId: plan.cleanupId,
+            cleanupManifestHash: plan.manifest.manifestHash,
+            tier: 'history',
+            entries,
+          });
+          validateCompactedChunk(record, `${target.hostHash}-${String(target.chunkSeq).padStart(8, '0')}.json`);
+          await (await import('node:fs/promises')).mkdir(chunkDir, { recursive: true, mode: 0o700 });
+          const chunkPath = join(chunkDir, `${target.hostHash}-${String(target.chunkSeq).padStart(8, '0')}.json`);
+          const { writeJsonDurable } = await import('./reconcile-safe-lock.mjs');
+          try {
+            const existing = await (await import('node:fs/promises')).readFile(chunkPath, 'utf8');
+            const existingRec = JSON.parse(existing);
+            if (sha256Hex(canonicalJson(existingRec)) !== sha256Hex(canonicalJson(record))) {
+              throw Object.assign(new Error('compacted chunk 冲突'), { code: 'proof_compaction_invalid' });
+            }
+          } catch (error) {
+            if (error?.code === 'ENOENT') {
+              await writeJsonDurable(chunkPath, record);
+              createdChunks.push(chunkPath);
+            } else if (error?.code !== 'proof_compaction_invalid') {
+              throw error;
+            } else {
+              throw error;
+            }
+          }
+          // Move source files to quarantine.
+          const qDir = this.#resolveReconcileRel(`proof-consumption/.quarantine/${plan.cleanupId}`);
+          await (await import('node:fs/promises')).mkdir(qDir, { recursive: true, mode: 0o700 });
+          for (const keyHash of target.sourceKeyHashes) {
+            const c = candidatesByKey.get(keyHash);
+            const rel = `proof-consumption/history/${c.fileName}`;
+            const src = this.#resolveReconcileRel(rel);
+            const bytes = await (await import('node:fs/promises')).readFile(src);
+            const dst = join(qDir, c.fileName);
+            const { writePrivateTextDurable } = await import('./reconcile-safe-lock.mjs');
+            await writePrivateTextDurable(dst, bytes.toString('utf8'));
+            await (await import('node:fs/promises')).rm(src, { force: true });
+          }
+        }
+      });
+      const finalizeResp = await this.#ipcOrThrow('proofConsumption.finalizeCompaction', {
+        v: 1,
+        cleanupId: plan.cleanupId,
+        manifestMac: plan.manifestMac,
+        fence,
+      });
+      return { cleanupId: plan.cleanupId, ...finalizeResp };
+    } catch (error) {
+      for (const path of createdChunks) await (await import('node:fs/promises')).rm(path, { force: true }).catch(() => undefined);
+      const abortResp = await this.#ipcOrThrow('proofConsumption.abortCleanup', {
+        v: 1, cleanupId: plan.cleanupId, reason: error?.code ?? 'compaction_failed', fence,
+      }).catch(() => null);
+      if (abortResp?.recoveryManifest) {
+        await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   async runTick(session) {
     const store = await this.ensureJobStore();
     const now = this.now();
     await store.cleanup(now);
-    await this.scanAmbiguousOutbox();
+    await this.retryTerminalArchives(session).catch(() => ({ archived: 0, full: true }));
+    const archiveFull = await this.#terminalArchiveFull();
+    await this.scanAmbiguousOutbox({ allowNewJobs: !archiveFull });
     const jobs = await store.listJobs();
     const runnable = jobs.filter((job) => (
       (job.status === 'pending' || job.status === 'blocked' || job.status === 'leased')
@@ -1423,7 +1653,15 @@ export class ReconcileCoordinator {
       const result = await this.runJobWithRetry(fresh, session);
       processed.push({ jobId: job.jobId, ...result });
     }
-    return { processed, scannedJobs: jobs.length };
+    let proofMaintenance = null;
+    try {
+      const cleanup = await this.runProofCleanup(session);
+      const compaction = await this.runProofCompaction(session);
+      proofMaintenance = { cleanup, compaction };
+    } catch (error) {
+      proofMaintenance = { error: error?.code ?? 'proof_maintenance_failed' };
+    }
+    return { processed, scannedJobs: jobs.length, proofMaintenance };
   }
 }
 

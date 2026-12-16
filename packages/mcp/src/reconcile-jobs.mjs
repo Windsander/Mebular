@@ -439,6 +439,20 @@ export class ReconcileJobStore {
         removed += 1;
       }
     }
+    const conflictRetentionMs = 30 * 24 * 60 * 60 * 1000;
+    const conflictEntries = await readdir(this.paths.conflictsDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of conflictEntries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const path = join(this.paths.conflictsDir, entry.name);
+      const raw = await readJsonSafe(path, null);
+      if (!raw || raw.state !== 'conflict_terminal') continue;
+      const at = typeof raw.updatedAt === 'number' ? raw.updatedAt
+        : typeof raw.createdAt === 'number' ? raw.createdAt : null;
+      if (at !== null && at + conflictRetentionMs <= now) {
+        await rm(path, { force: true });
+        removed += 1;
+      }
+    }
     return { removed };
   }
 }

@@ -7,10 +7,12 @@ import { BoundedOutbox, SidecarLocalLayer } from '../../src/sidecar/local-layer.
 import { readJsonFile, writeJsonAtomic } from '../../src/sidecar/atomic-json.js';
 import {
   archiveReintentTerminalSummary,
+  cleanupTerminalArchive,
   deadCleanupProtection,
   definitionDigestOf,
   expectedReintentIntent,
   installReintentFinalHold,
+  isTerminalArchiveFull,
   itemMatchesIntendedNew,
   itemMatchesOldSnapshot,
   listReintentIntents,
@@ -26,6 +28,8 @@ import {
   runReintentS3,
   runReintentS4,
   setReintentInstallingHold,
+  terminalArchiveFullMarkerPath,
+  updateReintentIntent,
   writePreparedReintentIntent,
   writeProtectedRecord,
   type ReintentSettlementHoldFinal,
@@ -443,6 +447,121 @@ describe('C2.1 re-intent canonical + 状态机 S0-S4（真实 FS）', () => {
       await ctx.cleanup();
     }
   });
+  it('terminal archive 满：返回 terminal_archive_full 写 marker 不写摘要/不删 raw；TTL 清理释放后归档成功并清 marker', async () => {
+    const ctx = await makeHost();
+    try {
+      const old = makeItem({ id: 'ob_term_full', requestId: 'req_term_full' });
+      await writeActive(ctx.root, old);
+      const intent = await writePreparedReintentIntent(ctx.host, { oldItem: old, reason: 'state_unknown', now: NOW }, { now: NOW });
+      const terminalIntent = await updateReintentIntent(ctx.host, intent.oldLineageRootId, (current) => ({
+        ...current,
+        status: 'conflict_terminal',
+        lastError: { code: 'idempotency_conflict', at: NOW, retryable: false },
+      }), { now: NOW });
+      const terminalDir = join(ctx.root, 'reintent-terminal');
+      await mkdir(terminalDir, { recursive: true, mode: 0o700 });
+      const filler = {
+        version: 1,
+        kind: 'reintent_terminal_summary',
+        reintentKey: 'f'.repeat(64),
+        oldLineageRootId: 'ob_filler',
+        oldLeafId: 'ob_filler',
+        oldLeafStateBefore: 'active',
+        newId: 'ob_filler_new',
+        status: 'conflict_terminal',
+        reason: 'x'.repeat(4 * 1024 * 1024 - 100),
+        terminalAt: NOW,
+        protectionUntil: NOW + 1000,
+        hashes: { oldSnapshotHash: 'a'.repeat(64), newBodyHash: 'b'.repeat(64), definitionDigest: 'd'.repeat(64) },
+      };
+      const fillerPath = join(terminalDir, `${filler.reintentKey}.json`);
+      const fillerText = JSON.stringify(filler);
+      expect(Buffer.byteLength(fillerText, 'utf8')).toBeGreaterThan(4 * 1024 * 1024 - 4096);
+      await writeFile(fillerPath, fillerText, { mode: 0o600 });
+      const archived = await archiveReintentTerminalSummary(ctx.host, terminalIntent, {
+        reason: 'idempotency_conflict', terminalAt: NOW,
+      }, { now: NOW });
+      expect(archived).toMatchObject({ ok: false, code: 'terminal_archive_full' });
+      const targetSummary = reintentTerminalSummaryPath(ctx.root, terminalIntent.reintentKey);
+      await expect(stat(targetSummary)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(terminalArchiveFullMarkerPath(ctx.host))).resolves.toBeTruthy();
+      expect(await isTerminalArchiveFull(ctx.host)).toBe(true);
+      expect(await readReintentIntent(ctx.root, terminalIntent.oldLineageRootId)).not.toBeNull();
+      // TTL 释放：把 filler 改为 31d 前，cleanupTerminalArchive 删除并清 marker；再次归档成功
+      const agedText = JSON.stringify({ ...filler, terminalAt: NOW - 31 * 24 * 60 * 60 * 1000 });
+      await writeFile(fillerPath, agedText, { mode: 0o600 });
+      await cleanupTerminalArchive(ctx.host, NOW);
+      expect(await isTerminalArchiveFull(ctx.host)).toBe(false);
+      await expect(stat(terminalArchiveFullMarkerPath(ctx.host))).rejects.toMatchObject({ code: 'ENOENT' });
+      const archived2 = await archiveReintentTerminalSummary(ctx.host, terminalIntent, {
+        reason: 'idempotency_conflict', terminalAt: NOW,
+      }, { now: NOW });
+      expect(archived2.ok).toBe(true);
+      if (archived2.ok) expect(archived2.summary.reintentKey).toBe(terminalIntent.reintentKey);
+      await expect(stat(targetSummary)).resolves.toBeTruthy();
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('recoverReintentsUnderMutationLock 恢复阻断原因优先级：maintenance_active > reconcile_hold > terminal_archive_full > reintent_pending，解除后清空', async () => {
+    const ctx = await makeHost();
+    try {
+      const reason = () => (ctx.host as unknown as { recoveryBlockedReason?: string }).recoveryBlockedReason;
+      // maintenance_active
+      const lockPath = join(ctx.home, 'reconcile', 'maintenance.lock');
+      await mkdir(join(ctx.home, 'reconcile'), { recursive: true, mode: 0o700 });
+      await writeFile(lockPath, JSON.stringify({
+        version: 1, ownerToken: 'maint_x', epoch: 1, leaseUntil: NOW + 60_000, heartbeatAt: NOW, fenced: false,
+      }), { mode: 0o600 });
+      let report = await recoverReintentsUnderMutationLock(ctx.host, NOW);
+      expect(report.blocked).toBeGreaterThan(0);
+      expect(reason()).toBe('maintenance_active');
+      await rm(lockPath, { force: true });
+
+      // reconcile_hold 优先于 terminal_archive_full
+      const holdItem = makeItem({ id: 'ob_hold', requestId: 'req_hold', state: 'pending' as any });
+      (holdItem as any).reconcileHold = { version: 1 };
+      await writeActive(ctx.root, holdItem);
+      const old = makeItem({ id: 'ob_term_reason', requestId: 'req_term_reason' });
+      await writeActive(ctx.root, old);
+      const intent = await writePreparedReintentIntent(ctx.host, { oldItem: old, reason: 'state_unknown', now: NOW }, { now: NOW });
+      const terminalIntent = await updateReintentIntent(ctx.host, intent.oldLineageRootId, (current) => ({
+        ...current,
+        status: 'conflict_terminal',
+        lastError: { code: 'idempotency_conflict', at: NOW, retryable: false },
+      }), { now: NOW });
+      await mkdir(terminalArchiveFullMarkerPath(ctx.host).replace(/\/terminal-archive-full\.json$/, ''), { recursive: true, mode: 0o700 });
+      await writeFile(terminalArchiveFullMarkerPath(ctx.host), JSON.stringify({ version: 1, kind: 'terminal_archive_full', at: NOW }), { mode: 0o600 });
+      report = await recoverReintentsUnderMutationLock(ctx.host, NOW);
+      expect(report.blocked).toBeGreaterThan(0);
+      expect(reason()).toBe('reconcile_hold');
+      await rm(join(ctx.root, 'ob_hold.json'), { force: true });
+
+      // terminal_archive_full
+      report = await recoverReintentsUnderMutationLock(ctx.host, NOW);
+      expect(report.blocked).toBeGreaterThan(0);
+      expect(reason()).toBe('terminal_archive_full');
+      await rm(terminalArchiveFullMarkerPath(ctx.host), { force: true });
+      // restore raw intent back to old-retired to test reintent_pending without terminal branch
+      await updateReintentIntent(ctx.host, terminalIntent.oldLineageRootId, (current) => ({ ...current, status: 'old-retired' }), { now: NOW });
+
+      // reintent_pending
+      report = await recoverReintentsUnderMutationLock(ctx.host, NOW);
+      expect(report.blocked).toBeGreaterThan(0);
+      expect(reason()).toBe('reintent_pending');
+      await rm(join(ctx.root, 'reintent'), { recursive: true, force: true });
+      await rm(join(ctx.root, 'ob_term_reason.json'), { force: true });
+      await rm(join(ctx.root, 'pending'), { recursive: true, force: true }).catch(() => undefined);
+
+      report = await recoverReintentsUnderMutationLock(ctx.host, NOW);
+      expect(report.blocked).toBe(0);
+      expect(reason()).toBeUndefined();
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it('SidecarLocalLayer.init/retryBlockedRecovery：live LCK-3 maintenance lease 置 recoveryBlocked，释放后 heartbeat 重试自动恢复本地回滚并解除 blocked', async () => {
     const home = await mkdtemp(join(tmpdir(), 'mebular-c21-sidecar-recovery-'));
     try {

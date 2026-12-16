@@ -204,6 +204,17 @@ describe('C2.1 paged reconcile job / conflict marker 持久化（真实 FS）', 
     });
     expect((await store.cleanup(now + 1000)).removed).toBe(0);
     expect((await store.cleanup(now + 24 * 60 * 60 * 1000 + 1)).removed).toBeGreaterThanOrEqual(1);
+    // conflict_terminal marker 30d 后清理；reconcile_pending 不在此路径清理
+    const pendingConflictId = randomConflictId();
+    await store.writeConflict({
+      conflictId: pendingConflictId, keyHash: 'd'.repeat(64), sideIds: ['node_c'],
+      state: 'reconcile_pending', reason: 'budget_exhausted', jobId: 'rj_2', now,
+    });
+    expect((await store.cleanup(now + 29 * 24 * 60 * 60 * 1000)).removed).toBe(0);
+    const removed30d = await store.cleanup(now + 100 + 30 * 24 * 60 * 60 * 1000);
+    expect(removed30d.removed).toBeGreaterThanOrEqual(1);
+    await expect(stat(conflictPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(join(dataDir, 'reconcile', 'conflicts', `${pendingConflictId}.json`))).resolves.toBeTruthy();
     // open jobs 达到上限拒绝新建（默认硬上限 1000，测试用小上限验证同一路径）
     const dataDir2 = await tempDir();
     const store2 = await openReconcileJobStore({ dataDir: dataDir2, now: () => now, maxOpenJobs: 2 });

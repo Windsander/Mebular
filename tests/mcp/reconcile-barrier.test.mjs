@@ -10,6 +10,7 @@ import {
   listReleaseAudits,
 } from '../../packages/mcp/src/reconcile-barrier.mjs';
 import { sha256Hex } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
+import { collectCanonicalRoots } from '../../packages/mcp/src/reconcile-proof-protocol.mjs';
 
 const cleanups = [];
 async function tempDir(prefix = 'c21-barrier-') {
@@ -377,10 +378,19 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
       scanProof: { noDurableReferences: true, counts: {}, roots: {}, scannedAt: 3000 },
     })).rejects.toMatchObject({ code: 'barrier_repair_evidence_invalid' });
     expect(corrupt.isHealthy()).toBe(false);
+    const rootsEmpty = await collectCanonicalRoots(dataDir, { startedAt: 3000, endedAt: 3000 });
     const rebuilt = await corrupt.rebuildBarrier({
       scanId: 'scan_1', pageIndex: 0, pageCount: 1, isFinalPage: true,
       items: [],
-      scanProof: { noDurableReferences: true, counts: { durable: 0 }, roots: {}, scannedAt: 3000 },
+      scanProof: {
+        noDurableReferences: true,
+        counts: rootsEmpty.counts,
+        roots: rootsEmpty.rootDigests,
+        rootDigests: rootsEmpty.rootDigests,
+        auxRoots: rootsEmpty.auxRoots,
+        stableSnapshot: rootsEmpty.stableSnapshot,
+        scannedAt: 3000,
+      },
       now: 3000,
     });
     expect(rebuilt.ok).toBe(true);

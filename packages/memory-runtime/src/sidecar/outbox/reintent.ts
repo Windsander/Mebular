@@ -470,6 +470,53 @@ export function conflictMarkerDir(dataDir: string): string {
   return join(dataDir, 'reconcile', 'conflicts');
 }
 
+export function terminalArchiveFullMarkerPath(host: ReintentOutboxHost): string {
+  return join(host.reconcileRoot, 'terminal-archive-full.json');
+}
+
+async function markTerminalArchiveFull(host: ReintentOutboxHost, stats: { files: number; bytes: number }, now: number): Promise<void> {
+  try {
+    await writeJsonDurable(terminalArchiveFullMarkerPath(host), {
+      version: 1,
+      kind: 'terminal_archive_full',
+      files: stats.files,
+      bytes: stats.bytes,
+      limitFiles: REINTENT_TERMINAL_MAX_FILES,
+      limitBytes: REINTENT_TERMINAL_MAX_BYTES,
+      at: now,
+    });
+  } catch {
+    // marker 写入失败仍由容量检查返回 terminal_archive_full
+  }
+}
+
+async function clearTerminalArchiveFullMarker(host: ReintentOutboxHost): Promise<void> {
+  try {
+    const path = terminalArchiveFullMarkerPath(host);
+    const raw = await readJsonFile<unknown>(path);
+    if (raw !== null) await removeDurable(path);
+  } catch {
+    // ignore
+  }
+}
+
+export async function isTerminalArchiveFull(host: ReintentOutboxHost): Promise<boolean> {
+  const marker = await readJsonFile<unknown>(terminalArchiveFullMarkerPath(host));
+  if (marker !== null) return true;
+  const stat = await summarizeTerminalDir(host.root);
+  return stat.files >= REINTENT_TERMINAL_MAX_FILES
+    || stat.bytes + REINTENT_TERMINAL_SUMMARY_MAX_BYTES > REINTENT_TERMINAL_MAX_BYTES;
+}
+
+export async function cleanupTerminalArchive(host: OutboxHost, now: number, options?: ReintentWriteOptions): Promise<void> {
+  await cleanupTerminalSummaries(host, now, options);
+  const stat = await summarizeTerminalDir(host.root);
+  if (stat.files < REINTENT_TERMINAL_MAX_FILES
+    && stat.bytes + REINTENT_TERMINAL_SUMMARY_MAX_BYTES <= REINTENT_TERMINAL_MAX_BYTES) {
+    await clearTerminalArchiveFullMarker(host);
+  }
+}
+
 export function maintenanceLockPathForOutbox(outboxRoot: string): string {
   return join(dirname(outboxRoot), 'reconcile', 'maintenance.lock');
 }
@@ -1411,10 +1458,12 @@ export async function archiveReintentTerminalSummary(
   const stat = await summarizeTerminalDir(host.root);
   if (stat.files + 1 > REINTENT_TERMINAL_MAX_FILES
     || stat.bytes + bytes > REINTENT_TERMINAL_MAX_BYTES) {
+    await markTerminalArchiveFull(host, stat, now);
     return { ok: false, code: 'terminal_archive_full', bytes: stat.bytes, files: stat.files };
   }
   await assertFence(options);
   await writeJsonDurable(path, summary);
+  await clearTerminalArchiveFullMarker(host);
   await options?.fault?.('after-terminal-summary');
   return { ok: true, summary, path, bytes, files: stat.files + 1 };
 }
@@ -1499,6 +1548,10 @@ async function cleanupTerminalSummaries(
     await removeSummary(item.path);
     current = await summarizeTerminalDir(host.root);
   }
+  if (current.files < REINTENT_TERMINAL_MAX_FILES
+    && current.bytes + REINTENT_TERMINAL_SUMMARY_MAX_BYTES <= REINTENT_TERMINAL_MAX_BYTES) {
+    await clearTerminalArchiveFullMarker(host);
+  }
   void dir;
 }
 
@@ -1543,9 +1596,13 @@ export async function recoverReintentsUnderMutationLock(
   const outboxRoot = host.root;
   const dataDir = dirname(outboxRoot);
   const report: ReintentRecoveryReport = { recovered: 0, blocked: 0, errors: [] };
+  const reasonHost = fullHost as unknown as { recoveryBlockedReason?: string };
+  let hasReconcileHold = false;
+  let hasTerminalFull = false;
   const maintLock = await readMaintenanceLock(dataDir);
   if (maintenanceLeaseFresh(maintLock, now)) {
     report.blocked += 1;
+    reasonHost.recoveryBlockedReason = 'maintenance_active';
     return report;
   }
   const scanHold = async (dir: string): Promise<void> => {
@@ -1555,6 +1612,7 @@ export async function recoverReintentsUnderMutationLock(
       const item = await readJsonFile<OutboxItem>(join(dir, entry.name));
       if (isOutboxItem(item) && item.reconcileHold?.version === 1) {
         report.blocked += 1;
+        hasReconcileHold = true;
       }
     }
   };
@@ -1576,6 +1634,9 @@ export async function recoverReintentsUnderMutationLock(
           if (!activeOld && !activeNew) continue;
         }
         report.blocked += 1;
+        if (summaryRaw === null && await isTerminalArchiveFull(fullHost)) {
+          hasTerminalFull = true;
+        }
         continue;
       }
       const ordinaryInitial = intent.status === 'prepared'
@@ -1685,6 +1746,15 @@ export async function recoverReintentsUnderMutationLock(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+  if (report.blocked > 0) {
+    reasonHost.recoveryBlockedReason = hasReconcileHold
+      ? 'reconcile_hold'
+      : hasTerminalFull
+        ? 'terminal_archive_full'
+        : 'reintent_pending';
+  } else {
+    reasonHost.recoveryBlockedReason = undefined;
   }
   return report;
 }

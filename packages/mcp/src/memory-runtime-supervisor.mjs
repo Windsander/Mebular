@@ -610,6 +610,8 @@ export class MemoryRuntimeSupervisor {
     restartBackoffMaxMs = MEMORY_RUNTIME_RESTART_BACKOFF_MAX_MS,
     restartCooldownMs = MEMORY_RUNTIME_RESTART_COOLDOWN_MS,
     restartOnFailure = true,
+    maintenanceGate = null,
+    maintenanceGateRetryMs = 250,
   } = {}) {
     this.home = resolveMemoryRuntimeHome({ home, env });
     this.env = env ?? process.env;
@@ -636,6 +638,8 @@ export class MemoryRuntimeSupervisor {
     this.restartBackoffMaxMs = restartBackoffMaxMs;
     this.restartCooldownMs = restartCooldownMs;
     this.restartOnFailure = restartOnFailure;
+    this.maintenanceGate = typeof maintenanceGate === 'function' ? maintenanceGate : null;
+    this.maintenanceGateRetryMs = Math.max(10, Number(maintenanceGateRetryMs) || 250);
 
     this.child = null;
     this.childToken = null;
@@ -647,6 +651,7 @@ export class MemoryRuntimeSupervisor {
     this.startPromise = null;
     this.restartTimer = null;
     this.cooldownTimer = null;
+    this.gateRetryTimer = null;
     this.watchdogTimer = null;
     this.healthFailures = 0;
     this.crashTimes = [];
@@ -2055,6 +2060,33 @@ export class MemoryRuntimeSupervisor {
     this.watchdogTimer.unref?.();
   }
 
+  #clearGateRetryTimer() {
+    if (!this.gateRetryTimer) return;
+    clearTimeout(this.gateRetryTimer);
+    this.gateRetryTimer = null;
+  }
+
+  async #maintenanceGateAllowsStart() {
+    if (!this.maintenanceGate) return true;
+    try {
+      return (await this.maintenanceGate()) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  #scheduleGateRetry() {
+    this.#clearGateRetryTimer();
+    if (this.disposed || this.stopping || this.manualStart) return;
+    if (!this.isEnabled()) return;
+    this.gateRetryTimer = setTimeout(() => {
+      this.gateRetryTimer = null;
+      if (this.disposed || this.stopping || !this.isEnabled()) return;
+      void this.start({ force: false }).catch(() => undefined);
+    }, this.maintenanceGateRetryMs);
+    this.gateRetryTimer.unref?.();
+  }
+
   #pruneCrashTimes() {
     const cutoff = this.now() - this.restartWindowMs;
     this.crashTimes = this.crashTimes.filter((at) => at >= cutoff);
@@ -2537,6 +2569,20 @@ export class MemoryRuntimeSupervisor {
     }
     // 陈旧/损坏锁交给 sidecar 自己原子接管；supervisor 不删除 start.lock，避免误删并发新实例。
     if (this.stopping || this.disposed) return this.snapshot();
+    if (!await this.#maintenanceGateAllowsStart()) {
+      this.#setState({
+        state: 'degraded',
+        available: false,
+        degraded: true,
+        managed: false,
+        attached: false,
+        error: publicError('maintenance_active', 'C2.1 自动维护持有 maintenance gate：暂不自动启动/重启 sidecar'),
+        lock: this.lockView,
+      });
+      this.#scheduleGateRetry();
+      return this.snapshot();
+    }
+    this.#clearGateRetryTimer();
     if (isRestart) this.#pruneCrashTimes();
     await this.#spawnSidecar({ manual });
     return this.snapshot();
@@ -2583,6 +2629,7 @@ export class MemoryRuntimeSupervisor {
     let dormantBaseline = null;
     this.#clearRestartTimer();
     this.#clearCooldownTimer();
+    this.#clearGateRetryTimer();
     this.#stopWatchdog();
 
     if (this.startPromise) await Promise.race([this.startPromise.catch(() => undefined), sleep(250)]);

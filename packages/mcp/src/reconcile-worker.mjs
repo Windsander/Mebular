@@ -36,6 +36,7 @@ let tickIntervalMs = Number(process.env.MEBULAR_RECONCILE_TICK_MS ?? '') || 30_0
 let heartbeatMs = Number(process.env.MEBULAR_RECONCILE_HEARTBEAT_MS ?? '') || MAINTENANCE_HEARTBEAT_MS;
 const leaseMs = Number(process.env.MEBULAR_RECONCILE_LEASE_MS ?? '') || MAINTENANCE_LEASE_MS;
 const tickTimeoutMs = Number(process.env.MEBULAR_RECONCILE_TICK_TIMEOUT_MS ?? '') || MAINTENANCE_TICK_TIMEOUT_MS;
+const repairPageSize = Number(process.env.MEBULAR_RECONCILE_REPAIR_PAGE_SIZE ?? '') || 40;
 const workerTokenHash = sha256Hex(token);
 const provider = createProcessIdentityProvider();
 const preflight = provider.selfCheck();
@@ -57,6 +58,7 @@ let stopped = false;
 let started = false;
 let tickRunning = false;
 let repairBarrierRequested = false;
+let tickPending = false;
 let tickTimer = null;
 let heartbeatTimer = null;
 let ppidTimer = null;
@@ -150,7 +152,12 @@ async function shutdown(code = 0) {
 }
 
 async function runTickOnce() {
-  if (stopped || tickRunning || !proofKey) return;
+  if (stopped || tickRunning) return;
+  if (!proofKey) {
+    tickPending = true;
+    return;
+  }
+  tickPending = false;
   tickRunning = true;
   send({ type: 'tick.start', at: now() });
   try {
@@ -207,6 +214,7 @@ async function runTickOnce() {
         return response;
       } },
       proofKey,
+      repairPageSize,
     });
     if (repairBarrierRequested) {
       const repaired = await coordinator.repairBarrierOnce(session);
@@ -221,6 +229,10 @@ async function runTickOnce() {
     send({ type: 'tick.end', at: now() });
     await stopSession();
     tickRunning = false;
+    if (tickPending && !stopped) {
+      tickPending = false;
+      setTimeout(() => { void runTickOnce(); }, 0).unref?.();
+    }
   }
 }
 
@@ -289,6 +301,7 @@ process.on('message', (message) => {
   if (message.type === 'worker.repairBarrier') {
     if (message.token !== token) return;
     repairBarrierRequested = true;
+    tickPending = true;
     if (!tickRunning) {
       setTimeout(() => { void runTickOnce(); }, 0).unref?.();
     }
@@ -296,6 +309,7 @@ process.on('message', (message) => {
   }
   if (message.type === 'job.notify') {
     if (message.token !== token) return;
+    tickPending = true;
     if (!tickRunning) {
       setTimeout(() => { void runTickOnce(); }, 0).unref?.();
     }

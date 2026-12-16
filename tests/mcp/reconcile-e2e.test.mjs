@@ -211,10 +211,10 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
     const jobsDir = join(daemon.dataDir, 'reconcile', 'jobs');
     const doneDir = join(daemon.dataDir, 'reconcile', 'done');
     const doneFiles = await waitFor(async () => {
-      const names = (await readdir(doneDir).catch(() => [])).filter((n) => n.startsWith('rj_'));
+      const names = (await readdir(doneDir).catch(() => [])).filter((n) => n.startsWith('rj_') && n.endsWith('.json'));
       return names.length > 0 ? names : false;
     });
-    const jobFiles = (await readdir(jobsDir)).filter((n) => n.startsWith('rj_'));
+    const jobFiles = (await readdir(jobsDir)).filter((n) => n.startsWith('rj_') && n.endsWith('.json'));
     expect(jobFiles.length).toBe(1);
     const job = JSON.parse(await readFile(join(jobsDir, jobFiles[0]), 'utf8'));
     expect(job.status).toBe('done');
@@ -315,7 +315,7 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
     expect(audits.some((audit) => audit.releaseReason === 's2_supersedes' && audit.scopeHash === scopeHash)).toBe(true);
     const doneDir = join(daemon.dataDir, 'outbox', 'reconcile', 'done');
     const doneFiles = await waitFor(async () => {
-      const names = (await readdir(doneDir).catch(() => [])).filter((n) => n.startsWith('reintent-'));
+      const names = (await readdir(doneDir).catch(() => [])).filter((n) => n.startsWith('reintent-') && n.endsWith('.json'));
       return names.length > 0 ? names : false;
     });
     expect(doneFiles.length).toBe(1);
@@ -345,7 +345,7 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
     expect((await daemon.app.storage.listEvents()).length).toBe(eventsAfter.length);
     // 等待 worker tick 结束并确认不会为已完成旧 dead 反复建新 job
     await waitFor(async () => {
-      const jobs = (await readdir(join(daemon.dataDir, 'reconcile', 'jobs')).catch(() => [])).filter((n) => n.startsWith('rj_'));
+      const jobs = (await readdir(join(daemon.dataDir, 'reconcile', 'jobs')).catch(() => [])).filter((n) => n.startsWith('rj_') && n.endsWith('.json'));
       if (jobs.length === 0) return false;
       for (const name of jobs) {
         const job = JSON.parse(await readFile(join(daemon.dataDir, 'reconcile', 'jobs', name), 'utf8'));
@@ -354,7 +354,7 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
       return true;
     });
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 400));
-    const jobsNow = (await readdir(join(daemon.dataDir, 'reconcile', 'jobs'))).filter((n) => n.startsWith('rj_'));
+    const jobsNow = (await readdir(join(daemon.dataDir, 'reconcile', 'jobs'))).filter((n) => n.startsWith('rj_') && n.endsWith('.json'));
     expect(jobsNow.length).toBe(1);
     expect(supervisor.snapshot().running).toBe(true);
   });
@@ -388,7 +388,7 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
     const audits = await listReleaseAudits(daemon.dataDir);
     expect(audits.some((audit) => audit.releaseReason === 'restore_active_retry' && audit.scopeHash === scopeHash)).toBe(true);
     const job = await waitFor(async () => {
-      const jobFiles = (await readdir(join(daemon.dataDir, 'reconcile', 'jobs'))).filter((n) => n.startsWith('rj_'));
+      const jobFiles = (await readdir(join(daemon.dataDir, 'reconcile', 'jobs'))).filter((n) => n.startsWith('rj_') && n.endsWith('.json'));
       for (const name of jobFiles) {
         const candidate = JSON.parse(await readFile(join(daemon.dataDir, 'reconcile', 'jobs', name), 'utf8'));
         if (candidate.status === 'done') return candidate;

@@ -1,0 +1,1304 @@
+// C2.1 §2.5/§5.6 proof-consumption / spill / folded ledger+buckets / cleanup plans /
+// canonical rebuild roots 的纯协议助手（canonical JSON、domain checksum、schema 校验）。
+
+import { createHash, randomBytes } from 'node:crypto';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { join, basename } from 'node:path';
+import { canonicalJson, sha256Hex } from './reconcile-safe-lock.mjs';
+
+export class ProofProtocolError extends Error {
+  constructor(code, message) {
+    super(message ?? code);
+    this.name = 'ProofProtocolError';
+    this.code = code;
+  }
+}
+
+export function sha256Canonical(value) {
+  return sha256Hex(canonicalJson(value));
+}
+
+export function rawSha256(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+export function canonicalByteLength(record) {
+  const copy = { ...record, byteLength: 0 };
+  delete copy.checksum;
+  return Buffer.byteLength(canonicalJson(copy), 'utf8');
+}
+
+export function domainSeal(record, domain) {
+  const zero = { ...record, byteLength: 0 };
+  delete zero.checksum;
+  const body = canonicalJson(zero);
+  const byteLength = Buffer.byteLength(body, 'utf8');
+  const checksum = sha256Hex(domain ? `${domain}\n${body}` : body);
+  const out = { ...record, byteLength, checksum };
+  return out;
+}
+
+export function verifySealed(record, domain) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
+  if (typeof record.byteLength !== 'number' || typeof record.checksum !== 'string') return false;
+  const expectedLen = canonicalByteLength(record);
+  if (record.byteLength !== expectedLen) return false;
+  const zero = { ...record, byteLength: 0 };
+  delete zero.checksum;
+  const body = canonicalJson(zero);
+  const expectedChecksum = sha256Hex(domain ? `${domain}\n${body}` : body);
+  return record.checksum === expectedChecksum;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const isInt = (v) => Number.isInteger(v);
+
+// ---------------------------------------------------------------------------
+// proof-consumption immutable files
+// ---------------------------------------------------------------------------
+
+export function proofConsumptionKeyHash(record) {
+  return sha256Canonical({
+    v: 1,
+    scopeHash: record.scopeHash,
+    holdToken: record.holdToken,
+    attempt: record.attempt,
+    nonce: record.nonce,
+  });
+}
+
+export function validateProofConsumptionRecord(record, fileName = null) {
+  if (!isObj(record)) throw new ProofProtocolError('proof_consumption_corrupt', 'proof-consumption 文件不是对象');
+  if (record.v !== 1 || record.kind !== 'proof_consumption') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'proof-consumption v/kind 非法');
+  }
+  if (typeof record.nonce !== 'string' || record.nonce.length < 16) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'proof-consumption nonce 非法');
+  }
+  if (record.nonceDigest !== sha256Hex(record.nonce)) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'nonceDigest 与 nonce 不一致');
+  }
+  for (const field of ['scopeHash', 'evidenceHash', 'proofMac', 'auditDigest']) {
+    if (typeof record[field] !== 'string' || !HEX64.test(record[field])) {
+      throw new ProofProtocolError('proof_consumption_corrupt', `${field} 非法`);
+    }
+  }
+  if (typeof record.holdToken !== 'string' || !record.holdToken) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'holdToken 非法');
+  }
+  if (!isInt(record.attempt) || record.attempt < 0) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'attempt 非法');
+  }
+  if (record.outcome !== 'committed' && record.outcome !== 'not_committed') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'outcome 非法');
+  }
+  if (!isNum(record.issuedAt) || !isNum(record.expiresAt) || !isNum(record.consumedAt)) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'timestamps 非法');
+  }
+  if (!isObj(record.location) || !['active', 'dead', 'replaced'].includes(record.location.area)
+    || typeof record.location.itemId !== 'string') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'location 非法');
+  }
+  if (typeof record.itemId !== 'string') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'itemId 非法');
+  }
+  // auditDigest = sha256(canonical(record without auditDigest))
+  const copy = { ...record };
+  delete copy.auditDigest;
+  if (sha256Canonical(copy) !== record.auditDigest) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'auditDigest 不一致');
+  }
+  const keyHash = proofConsumptionKeyHash(record);
+  if (fileName && fileName !== `${keyHash}.json`) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'proof-consumption 文件名 key 不一致');
+  }
+  return { keyHash };
+}
+
+export async function scanProofConsumptionFiles(dataDir) {
+  const paths = proofConsumptionPaths(dataDir);
+  const entries = [];
+  const seenNonce = new Map();
+  for (const tier of ['active', 'history']) {
+    const dir = tier === 'active' ? paths.activeDir : paths.historyDir;
+    const list = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of list) {
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+      const filePath = join(dir, entry.name);
+      const bytes = await readFile(filePath);
+      let record;
+      try { record = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new ProofProtocolError('proof_consumption_corrupt', `proof-consumption 文件损坏 ${entry.name}`);
+      }
+      const { keyHash } = validateProofConsumptionRecord(record, entry.name);
+      const prev = seenNonce.get(record.nonceDigest);
+      if (prev) {
+        throw new ProofProtocolError('proof_consumption_corrupt', `nonceDigest 全局冲突 ${record.nonceDigest}`);
+      }
+      const binding = {
+        scopeHash: record.scopeHash,
+        holdToken: record.holdToken,
+        attempt: record.attempt,
+        keyHash,
+      };
+      seenNonce.set(record.nonceDigest, binding);
+      entries.push({
+        tier,
+        fileName: entry.name,
+        filePath,
+        fileHash: rawSha256(bytes),
+        fileSize: bytes.length,
+        keyHash,
+        record,
+      });
+    }
+  }
+  return entries;
+}
+
+export async function scanQuarantineProofFiles(dataDir) {
+  const paths = proofConsumptionPaths(dataDir);
+  const entries = [];
+  const cleanupDirs = await readdir(paths.quarantineDir, { withFileTypes: true }).catch(() => []);
+  for (const dirEntry of cleanupDirs) {
+    if (!dirEntry.isDirectory()) continue;
+    const cleanupId = dirEntry.name;
+    const dir = join(paths.quarantineDir, cleanupId);
+    const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of files) {
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+      const bytes = await readFile(join(dir, entry.name));
+      let record;
+      try { record = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new ProofProtocolError('proof_consumption_corrupt', `quarantine proof 文件损坏 ${cleanupId}/${entry.name}`);
+      }
+      validateProofConsumptionRecord(record, entry.name);
+      entries.push({
+        cleanupId,
+        fileName: entry.name,
+        fileNameHash: sha256Hex(entry.name),
+        fileHash: rawSha256(bytes),
+        fileSize: bytes.length,
+        record,
+      });
+    }
+  }
+  entries.sort((a, b) => a.cleanupId.localeCompare(b.cleanupId) || a.fileName.localeCompare(b.fileName));
+  return entries;
+}
+
+export function proofConsumptionPaths(dataDir) {
+  const root = join(dataDir, 'reconcile', 'proof-consumption');
+  return {
+    root,
+    activeDir: join(root, 'active'),
+    historyDir: join(root, 'history'),
+    quarantineDir: join(root, '.quarantine'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// proof-compacted chunks / spill segments / folded ledger + buckets
+// ---------------------------------------------------------------------------
+
+export const PROOF_COMPACTED_CHUNK_MAX_BYTES = 4096;
+export const PROOF_COMPACTED_CHUNK_MAX_ENTRIES = 8;
+export const PROOF_SPILL_MAX_BYTES = 256 * 1024;
+export const PROOF_SPILL_MAX_ENTRIES = 256;
+export const PROOF_SPILL_LIMIT_SEGMENTS = 1024;
+export const PROOF_SPILL_LIMIT_BYTES = 256 * 1024 * 1024;
+export const FOLD_BUCKET_COUNT = 256;
+export const FOLD_BUCKET_MAX_BYTES = 16 * 1024;
+export const FOLD_LEDGER_MAX_BYTES = 512 * 1024;
+export const FOLD_RING_LIMIT = 1024;
+
+export function spillEntriesDigest(entries) {
+  return sha256Canonical(entries);
+}
+
+export function sealSpillRecord(segment) {
+  return domainSeal(segment, null);
+}
+
+export function validateSpillRecord(record, fileName) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'proof_digest_spill') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'spill schema 非法');
+  }
+  if (!isInt(record.segmentSeq) || record.segmentSeq < 1) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'spill segmentSeq 非法');
+  }
+  if (fileName && fileName !== `${String(record.segmentSeq).padStart(8, '0')}.json`) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'spill 文件名 seq 不一致');
+  }
+  if (!Array.isArray(record.entries) || record.entries.length > PROOF_SPILL_MAX_ENTRIES) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'spill entries 非法');
+  }
+  for (const entry of record.entries) {
+    if (!isObj(entry) || !HEX64.test(String(entry.nonceDigest ?? '')) || !HEX64.test(String(entry.scopeHash ?? ''))
+      || typeof entry.holdToken !== 'string' || !isInt(entry.attempt) || !isNum(entry.consumedAt)) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'spill entry 非法');
+    }
+  }
+  if (!verifySealed(record, null)) throw new ProofProtocolError('proof_consumption_corrupt', 'spill checksum 非法');
+  if (record.byteLength > PROOF_SPILL_MAX_BYTES) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'spill 超过 256KiB');
+  }
+  if (record.foldedWatermark !== null && record.foldedWatermark !== undefined) {
+    if (!isObj(record.foldedWatermark)) throw new ProofProtocolError('proof_consumption_corrupt', 'spill foldedWatermark 非法');
+  }
+  return record;
+}
+
+export function sealCompactedChunk(chunk) {
+  return domainSeal(chunk, null);
+}
+
+export function validateCompactedChunk(record, fileName = null, expectedHostHash = null) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'proof_compacted') {
+    throw new ProofProtocolError('proof_compaction_invalid', 'compacted schema 非法');
+  }
+  if (record.tier !== 'history') throw new ProofProtocolError('proof_compaction_invalid', 'compacted tier 必须 history');
+  if (!Array.isArray(record.entries) || record.entries.length < 1 || record.entries.length > PROOF_COMPACTED_CHUNK_MAX_ENTRIES) {
+    throw new ProofProtocolError('proof_compaction_invalid', 'compacted entries 非法');
+  }
+  for (const entry of record.entries) {
+    if (!isObj(entry) || !HEX64.test(String(entry.nonceDigest ?? '')) || !isInt(entry.attempt)) {
+      throw new ProofProtocolError('proof_compaction_invalid', 'compacted entry 非法');
+    }
+  }
+  if (!verifySealed(record, null)) throw new ProofProtocolError('proof_compaction_invalid', 'compacted checksum 非法');
+  if (record.byteLength > PROOF_COMPACTED_CHUNK_MAX_BYTES) {
+    throw new ProofProtocolError('proof_compaction_invalid', 'compacted chunk 超过 4KiB');
+  }
+  if (!HEX64.test(String(record.hostHash ?? '')) || !HEX64.test(String(record.scopeHash ?? ''))
+    || typeof record.holdToken !== 'string') {
+    throw new ProofProtocolError('proof_compaction_invalid', 'compacted host/scope 非法');
+  }
+  if (record.hostHash !== sha256Canonical({ v: 1, scopeHash: record.scopeHash, holdToken: record.holdToken })) {
+    throw new ProofProtocolError('proof_compaction_invalid', 'compacted hostHash 不一致');
+  }
+  if (expectedHostHash && record.hostHash !== expectedHostHash) {
+    throw new ProofProtocolError('proof_compaction_invalid', 'compacted hostHash 不匹配');
+  }
+  if (!isInt(record.chunkSeq) || record.chunkSeq < 1 || !isInt(record.chunkCount) || record.chunkCount < 1) {
+    throw new ProofProtocolError('proof_compaction_invalid', 'compacted chunkSeq 非法');
+  }
+  if (fileName) {
+    if (fileName !== `${record.hostHash}-${String(record.chunkSeq).padStart(8, '0')}.json`) {
+      throw new ProofProtocolError('proof_compaction_invalid', 'compacted 文件名不匹配');
+    }
+  }
+  return record;
+}
+
+export function foldBucketId(scopeHash, holdToken) {
+  const digest = sha256Hex(`proof-fold-bucket-v1\n${canonicalJson({ scopeHash, holdToken })}`);
+  return parseInt(digest.slice(0, 8), 16) % FOLD_BUCKET_COUNT;
+}
+
+export function foldBucketFrontierHash(frontier) {
+  return sha256Hex(`proof-folded-bucket-frontier-v1\n${canonicalJson(frontier)}`);
+}
+
+export function foldBucketRootHash(bucket) {
+  return sha256Hex(`proof-folded-bucket-root-v1\n${canonicalJson({
+    bucketId: bucket.bucketId,
+    epochSeq: bucket.epochSeq,
+    epochs: bucket.epochs,
+    frontier: bucket.frontier,
+    prunedThroughEpochDigest: bucket.prunedThroughEpochDigest,
+    lastFoldId: bucket.lastFoldId,
+    foldSeq: bucket.foldSeq,
+    watermark: bucket.watermark,
+    entryCount: bucket.entryCount,
+    foldedNonceCount: bucket.foldedNonceCount,
+    oldestAttempt: bucket.oldestAttempt,
+    newestAttempt: bucket.newestAttempt,
+  })}`);
+}
+
+export function sealFoldedBucket(bucket) {
+  return domainSeal(bucket, 'mebular-proof-folded-bucket-v1');
+}
+
+export function validateFoldedBucket(record, expectedBucketId = null) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'proof_folded_bucket') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket schema 非法');
+  }
+  if (!isInt(record.bucketId) || record.bucketId < 0 || record.bucketId >= FOLD_BUCKET_COUNT) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'bucketId 非法');
+  }
+  if (expectedBucketId !== null && record.bucketId !== expectedBucketId) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'bucketId 文件名不匹配');
+  }
+  if (!Array.isArray(record.epochs) || record.epochs.length > 36
+    || !Array.isArray(record.frontier) || record.frontier.length > 40
+    || !record.frontier.every((h) => HEX64.test(String(h)))) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket epochs/frontier 非法');
+  }
+  if (!verifySealed(record, 'mebular-proof-folded-bucket-v1')) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket checksum 非法');
+  }
+  if (record.byteLength > FOLD_BUCKET_MAX_BYTES) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket 超过 16KiB');
+  }
+  if (foldBucketRootHash(record) !== record.rootHash) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket rootHash 不一致');
+  }
+  return record;
+}
+
+export function foldCommitRingHash(ring) {
+  return sha256Hex(`proof-fold-commit-ring-v1\n${canonicalJson(ring)}`);
+}
+
+export function foldLedgerRootHash(ledger) {
+  return sha256Hex(`proof-folded-root-v1\n${canonicalJson({
+    barrierDbId: ledger.barrierDbId,
+    epochSeq: ledger.epochSeq,
+    bucketRootsMerkleRoot: ledger.bucketRootsMerkleRoot,
+    foldSeq: ledger.foldSeq,
+    watermark: ledger.watermark,
+    entryCount: ledger.entryCount,
+    foldedNonceCount: ledger.foldedNonceCount,
+    prunedThroughEpochDigest: ledger.prunedThroughEpochDigest,
+    prunedFoldChainDigest: ledger.prunedFoldChainDigest,
+  })}`);
+}
+
+export function foldLedgerBucketMerkleRoot(buckets) {
+  const roots = [...buckets]
+    .sort((a, b) => a.bucketId - b.bucketId)
+    .map((b) => ({ bucketId: b.bucketId, rootHash: b.rootHash }));
+  return sha256Hex(`proof-folded-bucket-merkle-v1\n${canonicalJson(roots)}`);
+}
+
+export function foldIdOf({ barrierDbId, sourceSegments, targetFoldSeq, foldedEntriesDigest, replacementPlan }) {
+  return sha256Hex(`proof-fold-v1\n${canonicalJson({
+    barrierDbId,
+    sourceSegments,
+    targetFoldSeq,
+    foldedEntriesDigest,
+    replacementPlan,
+  })}`);
+}
+
+export function refreshIdOf({ barrierDbId, refreshSeq, sourceSegments, replacementPlan, targetRootHash }) {
+  return sha256Hex(`proof-refresh-v1\n${canonicalJson({
+    barrierDbId,
+    refreshSeq,
+    sourceSegments,
+    replacementPlan,
+    targetRootHash,
+  })}`);
+}
+
+export function sealFoldedLedger(ledger) {
+  const ringHash = foldCommitRingHash(ledger.foldCommitRing ?? []);
+  const withRing = { ...ledger, foldCommitRingHash: ringHash };
+  return domainSeal(withRing, 'mebular-proof-folded-ledger-v1');
+}
+
+export function validateFoldedLedger(record) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'proof_folded_ledger') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger schema 非法');
+  }
+  if (!/^bdi_[0-9a-f]{64}$/.test(String(record.barrierDbId ?? '')) || !isInt(record.ledgerSeq) || !isInt(record.foldSeq)
+    || !isInt(record.refreshSeq) || !isInt(record.epochSeq)) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger 基础字段非法');
+  }
+  if (!Array.isArray(record.foldCommitRing) || record.foldCommitRing.length > FOLD_RING_LIMIT) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'foldCommitRing 超过上限');
+  }
+  if (!verifySealed(record, 'mebular-proof-folded-ledger-v1')) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger checksum 非法');
+  }
+  if (record.byteLength > FOLD_LEDGER_MAX_BYTES) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger 超过 512KiB');
+  }
+  if (record.foldCommitRingHash !== foldCommitRingHash(record.foldCommitRing)) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'foldCommitRingHash 不一致');
+  }
+  if (foldLedgerRootHash(record) !== record.rootHash) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger rootHash 不一致');
+  }
+  if (record.lastFoldCommit) {
+    const c = record.lastFoldCommit;
+    if (!isObj(c) || c.mode !== 'fold' || !Array.isArray(c.sourceSegments) || c.sourceSegments.length > 16
+      || !Array.isArray(c.replacementSegments) || c.replacementSegments.length > 16) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'lastFoldCommit 非法');
+    }
+    const recomputed = foldIdOf({
+      barrierDbId: record.barrierDbId,
+      sourceSegments: c.sourceSegments,
+      targetFoldSeq: c.foldSeq,
+      foldedEntriesDigest: c.foldedEntriesDigest,
+      replacementPlan: c.replacementSegments.map((s) => ({
+        segmentSeq: s.segmentSeq,
+        entryCount: s.entryCount,
+        entriesDigest: s.entriesDigest,
+      })),
+    });
+    if (recomputed !== c.foldId) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'lastFoldCommit foldId 重算不一致');
+    }
+  }
+  if (record.lastRefreshCommit) {
+    const c = record.lastRefreshCommit;
+    if (!isObj(c) || !Array.isArray(c.sourceSegments) || c.sourceSegments.length > 16
+      || !Array.isArray(c.replacementSegments) || c.replacementSegments.length > 16) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'lastRefreshCommit 非法');
+    }
+    const recomputed = refreshIdOf({
+      barrierDbId: record.barrierDbId,
+      refreshSeq: c.refreshSeq,
+      sourceSegments: c.sourceSegments,
+      replacementPlan: c.replacementSegments.map((s) => ({
+        segmentSeq: s.segmentSeq,
+        entryCount: s.entryCount,
+        entriesDigest: s.entriesDigest,
+      })),
+      targetRootHash: c.targetRootHash,
+    });
+    if (recomputed !== c.refreshId) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'lastRefreshCommit refreshId 重算不一致');
+    }
+  }
+  return record;
+}
+
+// ---------------------------------------------------------------------------
+// cleanup plan snapshots / manifests
+// ---------------------------------------------------------------------------
+
+export function cleanupManifestHash(manifest) {
+  const copy = { ...manifest };
+  delete copy.manifestHash;
+  return sha256Hex(`mebular-cleanup-manifest-v1\n${canonicalJson(copy)}`);
+}
+
+export function sealCleanupManifest(manifest) {
+  const body = { ...manifest };
+  delete body.manifestHash;
+  const manifestHash = cleanupManifestHash(body);
+  return { ...body, manifestHash };
+}
+
+export function validateCleanupManifest(record, fileBytesHash = null) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'cleanup_plan_manifest') {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup manifest schema 非法');
+  }
+  if (typeof record.cleanupId !== 'string' || !/^cln_[0-9a-f]{16,64}$/.test(record.cleanupId)
+    || (record.planKind !== 'cleanup' && record.planKind !== 'compaction')
+    || !/^bdi_[0-9a-f]{64}$/.test(String(record.barrierDbId ?? ''))
+    || !isInt(record.barrierGeneration) || !isInt(record.repairGeneration)
+    || !HEX64.test(String(record.manifestHash ?? ''))) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup manifest 字段非法');
+  }
+  if (!Array.isArray(record.candidates) || record.candidates.length > 64) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup manifest candidates 非法');
+  }
+  for (const c of record.candidates) {
+    if (!isObj(c) || typeof c.fileName !== 'string' || !c.fileName.endsWith('.json')
+      || c.fileName.includes('/') || c.fileName.includes('\\') || c.fileName.includes('..')
+      || !HEX64.test(String(c.pathHash ?? '')) || !HEX64.test(String(c.fileHash ?? ''))
+      || !isInt(c.fileSize) || c.fileSize < 0
+      || !HEX64.test(String(c.scopeHash ?? '')) || typeof c.holdToken !== 'string'
+      || !isInt(c.attempt) || !HEX64.test(String(c.nonceDigest ?? ''))
+      || c.kind !== 'proof_consumption_history' || !HEX64.test(String(c.keyHash ?? ''))) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup manifest candidate 非法');
+    }
+  }
+  if (cleanupManifestHash(record) !== record.manifestHash) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup manifestHash 不一致');
+  }
+  if (Buffer.byteLength(canonicalJson(record), 'utf8') > 64 * 1024) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup manifest 超过 64KiB');
+  }
+  if (fileBytesHash && fileBytesHash !== rawSha256(Buffer.from(canonicalJson(record), 'utf8'))) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup manifestFileHash 不一致');
+  }
+  return record;
+}
+
+export function cleanupAuditHash(snapshot) {
+  const copy = { ...snapshot };
+  delete copy.auditHash;
+  return sha256Hex(`mebular-cleanup-snapshot-v1\n${canonicalJson(copy)}`);
+}
+
+export function sealCleanupSnapshot(snapshot) {
+  const body = { ...snapshot };
+  delete body.auditHash;
+  const auditHash = cleanupAuditHash(body);
+  return { ...body, auditHash };
+}
+
+export function validateCleanupSnapshot(record) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'cleanup_plan_snapshot') {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot schema 非法');
+  }
+  if (!['planned', 'compacting', 'finalized', 'aborted', 'expired'].includes(record.state)) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot state 非法');
+  }
+  if (typeof record.cleanupId !== 'string' || !/^cln_[0-9a-f]{16,64}$/.test(record.cleanupId)
+    || !(record.planKind === 'cleanup' || record.planKind === 'compaction')
+    || !/^bdi_[0-9a-f]{64}$/.test(String(record.barrierDbId ?? ''))
+    || !HEX64.test(String(record.manifestHash ?? '')) || !isInt(record.seq) || record.seq < 1
+    || !isInt(record.barrierGeneration) || !isInt(record.repairGeneration)
+    || !isNum(record.plannedAt) || (record.leaseUntil !== null && record.leaseUntil !== undefined && !isNum(record.leaseUntil))) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot 字段非法');
+  }
+  if (cleanupAuditHash(record) !== record.auditHash) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot auditHash 不一致');
+  }
+  if (Buffer.byteLength(canonicalJson(record), 'utf8') > 64 * 1024) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot 过大');
+  }
+  return record;
+}
+
+// released compacted / rollup
+export function sealBarrierReleasedCompacted(chunk) {
+  return domainSeal(chunk, 'mebular-barrier-released-compacted-v1');
+}
+
+export function validateBarrierReleasedCompacted(record, fileName = null) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'barrier_released_compacted') {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released compacted schema 非法');
+  }
+  if (!verifySealed(record, 'mebular-barrier-released-compacted-v1')) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released compacted checksum 非法');
+  }
+  if (record.byteLength > 64 * 1024) throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released compacted 超过 64KiB');
+  if (fileName && fileName !== `${String(record.chunkSeq).padStart(8, '0')}.json`) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released compacted 文件名不匹配');
+  }
+  return record;
+}
+
+export function barrierReleasedRollupRootHash(rollup) {
+  return sha256Hex(`barrier-released-rollup-root-v1\n${canonicalJson({
+    barrierDbId: rollup.barrierDbId,
+    epochSeq: rollup.epochSeq,
+    epochs: rollup.epochs,
+    prunedThroughEpochDigest: rollup.prunedThroughEpochDigest,
+    lastRolledChunkSeq: rollup.lastRolledChunkSeq,
+  })}`);
+}
+
+export function sealBarrierReleasedRollup(rollup) {
+  return domainSeal(rollup, 'mebular-barrier-released-rollup-v1');
+}
+
+export function validateBarrierReleasedRollup(record) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'barrier_released_rollup') {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released rollup schema 非法');
+  }
+  if (!verifySealed(record, 'mebular-barrier-released-rollup-v1')) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released rollup checksum 非法');
+  }
+  if (record.byteLength > 64 * 1024) throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released rollup 超过 64KiB');
+  if (barrierReleasedRollupRootHash(record) !== record.rootHash) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'released rollup rootHash 不一致');
+  }
+  return record;
+}
+
+// ---------------------------------------------------------------------------
+// canonical rebuild roots / stable snapshot
+// ---------------------------------------------------------------------------
+
+export function canonicalRootSpecs(dataDir) {
+  const outboxRoot = join(dataDir, 'outbox');
+  const reconcileRoot = join(dataDir, 'reconcile');
+  return [
+    { id: 'outbox:active', dir: outboxRoot, suffix: '.json' },
+    { id: 'outbox:dead', dir: join(outboxRoot, 'dead'), suffix: '.json' },
+    { id: 'outbox:replaced', dir: join(outboxRoot, 'replaced'), suffix: '.json' },
+    { id: 'outbox:intent', dir: join(outboxRoot, 'reintent'), suffix: '.json' },
+    { id: 'outbox:terminal', dir: join(outboxRoot, 'reintent-terminal'), suffix: '.json' },
+    { id: 'outbox:done', dir: join(outboxRoot, 'reconcile', 'done'), suffix: '.json' },
+    { id: 'outbox:protected', dir: join(outboxRoot, 'reconcile', 'protected'), suffix: '.json' },
+    { id: 'reconcile:done', dir: join(reconcileRoot, 'done'), suffix: '.json' },
+    { id: 'reconcile:protected', dir: join(reconcileRoot, 'protected'), suffix: '.json' },
+    { id: 'proof-consumption:active', dir: join(reconcileRoot, 'proof-consumption', 'active'), suffix: '.json' },
+    { id: 'proof-consumption:history', dir: join(reconcileRoot, 'proof-consumption', 'history'), suffix: '.json' },
+    { id: 'proof-compacted:chunk', dir: join(reconcileRoot, 'proof-compacted'), suffix: '.json', filesOnly: true },
+    { id: 'proof-compacted:spill', dir: join(reconcileRoot, 'proof-compacted', 'spill'), suffix: '.json', filesOnly: true },
+    { id: 'proof-compacted:folded-buckets', dir: join(reconcileRoot, 'proof-compacted', 'folded', 'buckets'), suffix: '.json' },
+    { id: 'proof-compacted:folded-ledger', file: join(reconcileRoot, 'proof-compacted', 'folded', 'ledger.json') },
+    { id: 'barrier-released:active', dir: join(reconcileRoot, 'barrier-released', 'active'), suffix: '.json' },
+    { id: 'barrier-released:history', dir: join(reconcileRoot, 'barrier-released', 'history'), suffix: '.json' },
+    { id: 'barrier-released:compacted', dir: join(reconcileRoot, 'barrier-released', '.compacted'), suffix: '.json' },
+    { id: 'barrier-released:rollup', file: join(reconcileRoot, 'barrier-released', 'rollup.json') },
+    { id: 'cleanup-plans', dir: join(reconcileRoot, 'cleanup-plans'), suffix: '.json', filesOnly: true },
+  ];
+}
+
+export function auxRootSpecs(dataDir) {
+  const reconcileRoot = join(dataDir, 'reconcile');
+  return [
+    { id: 'proof-consumption:quarantine', dir: join(reconcileRoot, 'proof-consumption', '.quarantine') },
+    { id: 'proof-compacted:spill-aborted', dir: join(reconcileRoot, 'proof-compacted', 'spill', '.aborted') },
+    { id: 'proof-compacted:spill-prepared', dir: join(reconcileRoot, 'proof-compacted', 'spill', '.prepared') },
+    { id: 'proof-compacted:folded-staging', dir: join(reconcileRoot, 'proof-compacted', 'folded', '.staging') },
+    { id: 'cleanup-plans:orphan', dir: join(reconcileRoot, 'cleanup-plans', '.orphan') },
+  ];
+}
+
+async function collectDirFiles(dir, options = {}) {
+  const out = [];
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (options.filesOnly) continue;
+      out.push(...await collectDirFiles(path, options));
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    if (options.suffix && !entry.name.endsWith(options.suffix)) continue;
+    if (entry.name.includes('.tmp-')) continue;
+    const st = await stat(path);
+    out.push({ path, name: entry.name, size: st.size });
+  }
+  return out;
+}
+
+export async function listCanonicalFiles(dataDir) {
+  const specs = canonicalRootSpecs(dataDir);
+  const files = [];
+  for (const spec of specs) {
+    const rawFiles = [];
+    if (spec.file) {
+      try {
+        const st = await stat(spec.file);
+        if (st.isFile()) rawFiles.push({ path: spec.file, name: basename(spec.file), size: st.size });
+      } catch { /* absent */ }
+    } else {
+      rawFiles.push(...await collectDirFiles(spec.dir, { suffix: spec.suffix, filesOnly: spec.filesOnly }));
+    }
+    rawFiles.sort((a, b) => a.name.localeCompare(b.name));
+    for (const file of rawFiles) {
+      const bytes = await readFile(file.path);
+      const fileHash = rawSha256(bytes);
+      const nameHash = sha256Hex(file.name);
+      files.push({
+        rootId: spec.id,
+        path: file.path,
+        name: file.name,
+        nameHash,
+        fileHash,
+        fileSize: bytes.length,
+        bytes,
+      });
+    }
+  }
+  return files;
+}
+
+export async function collectCanonicalRoots(dataDir, options = {}) {
+  const includeFiles = options.includeFiles === true;
+  const specs = canonicalRootSpecs(dataDir);
+  const files = await listCanonicalFiles(dataDir);
+  const byRoot = new Map();
+  for (const spec of specs) byRoot.set(spec.id, []);
+  for (const file of files) {
+    if (!byRoot.has(file.rootId)) byRoot.set(file.rootId, []);
+    byRoot.get(file.rootId).push(file);
+  }
+  const rootDigests = {};
+  const counts = {};
+  const fileList = [];
+  let fileCount = 0;
+  let totalBytes = 0;
+  for (const spec of specs) {
+    const entries = (byRoot.get(spec.id) ?? []).map((f) => ({
+      nameHash: f.nameHash,
+      fileHash: f.fileHash,
+      fileSize: f.fileSize,
+    }));
+    const digest = sha256Canonical({ v: 1, root: spec.id, entries });
+    rootDigests[spec.id] = digest;
+    counts[spec.id] = { files: entries.length, bytes: entries.reduce((sum, e) => sum + e.fileSize, 0) };
+    fileCount += entries.length;
+    totalBytes += counts[spec.id].bytes;
+    if (includeFiles) {
+      for (const f of byRoot.get(spec.id) ?? []) fileList.push(f);
+    }
+  }
+  const auxRootDigests = {};
+  for (const spec of auxRootSpecs(dataDir)) {
+    const auxFiles = await collectDirFiles(spec.dir);
+    const entries = [];
+    for (const file of auxFiles) {
+      const bytes = await readFile(file.path);
+      entries.push({ nameHash: sha256Hex(file.name), fileHash: rawSha256(bytes), fileSize: bytes.length });
+    }
+    entries.sort((a, b) => a.nameHash.localeCompare(b.nameHash));
+    auxRootDigests[spec.id] = {
+      count: entries.length,
+      rootDigest: sha256Canonical({ v: 1, root: spec.id, entries }),
+    };
+  }
+  const rootMerkeDigest = sha256Canonical({ v: 1, kind: 'stable-snapshot-roots', rootDigests });
+  const now = Date.now();
+  return {
+    roots: rootDigests,
+    rootDigests,
+    counts,
+    auxRoots: auxRootDigests,
+    stableSnapshot: {
+      probeStartedAt: options.startedAt ?? now,
+      probeEndedAt: options.endedAt ?? now,
+      fileCount,
+      totalBytes,
+      rootMerkeDigest,
+    },
+    fileCount,
+    totalBytes,
+    ...(includeFiles ? { files: fileList } : {}),
+  };
+}
+
+export function validateScanProofAgainstRoots(scanProof, actualRoots) {
+  if (!isObj(scanProof) || !isObj(scanProof.rootDigests) || !isObj(scanProof.counts)) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'scanProof rootDigests/counts 缺失');
+  }
+  for (const [rootId, digest] of Object.entries(actualRoots.rootDigests)) {
+    if (scanProof.rootDigests[rootId] !== digest) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `scanProof rootDigest 不一致 ${rootId}`);
+    }
+    const expectedCount = actualRoots.counts[rootId];
+    const actualCount = scanProof.counts[rootId];
+    if (!isObj(actualCount) || actualCount.files !== expectedCount.files || actualCount.bytes !== expectedCount.bytes) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `scanProof count 不一致 ${rootId}`);
+    }
+  }
+  for (const rootId of Object.keys(scanProof.rootDigests)) {
+    if (!(rootId in actualRoots.rootDigests)) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `scanProof 未知 root ${rootId}`);
+    }
+  }
+  if (!isObj(scanProof.stableSnapshot)
+    || scanProof.stableSnapshot.fileCount !== actualRoots.stableSnapshot.fileCount
+    || scanProof.stableSnapshot.totalBytes !== actualRoots.stableSnapshot.totalBytes
+    || scanProof.stableSnapshot.rootMerkeDigest !== actualRoots.stableSnapshot.rootMerkeDigest) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'stableSnapshot 与当前 durable roots 不一致');
+  }
+  if (!isObj(scanProof.auxRoots)) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'scanProof auxRoots 缺失');
+  }
+  for (const [auxId, actualAux] of Object.entries(actualRoots.auxRoots ?? {})) {
+    const claimed = scanProof.auxRoots[auxId];
+    if (!isObj(claimed) || claimed.count !== actualAux.count || claimed.rootDigest !== actualAux.rootDigest) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `auxRoot 不一致 ${auxId}`);
+    }
+  }
+  for (const auxId of Object.keys(scanProof.auxRoots)) {
+    if (!(auxId in (actualRoots.auxRoots ?? {}))) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `scanProof 未知 auxRoot ${auxId}`);
+    }
+  }
+  return true;
+}
+
+export function pageDigestOf({ scanId, pageIndex, pageCount, prevPageDigest, items }) {
+  return sha256Canonical({ v: 1, kind: 'rebuild_scan_page', scanId, pageIndex, pageCount, prevPageDigest, items });
+}
+
+export function forbiddenEvidenceKeys() {
+  return new Set(['content', 'body', 'text', 'summary', 'prose', 'object', 'value', 'oldSnapshot', 'newBody']);
+}
+
+export function validateEvidenceItem(item) {
+  if (!isObj(item) || typeof item.kind !== 'string') {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', '证据项 shape 非法');
+  }
+  const forbidden = forbiddenEvidenceKeys();
+  const seen = new WeakSet();
+  const walk = (value) => {
+    if (!value || typeof value !== 'object') return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry);
+      return;
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (forbidden.has(key)) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', `证据项包含禁止字段 ${key}`);
+      }
+      walk(entry);
+    }
+  };
+  walk(item);
+  return item;
+}
+
+export function cleanupPlanHelpers() {
+  return {
+    sealCleanupManifest,
+    cleanupManifestHash,
+    sealCleanupSnapshot,
+    cleanupAuditHash,
+    validateCleanupManifest,
+    validateCleanupSnapshot,
+  };
+}
+
+export { HEX64 };
+
+export const REBUILD_SCAN_GENESIS = '0'.repeat(64);
+
+function parseBytes(bytes) {
+  try { return JSON.parse(bytes.toString('utf8')); } catch { return null; }
+}
+
+export function validateCleanupPlansStrict(files, rootId = 'cleanup-plans') {
+  if (rootId !== 'cleanup-plans') return null;
+  const manifests = new Map();
+  const snapshots = new Map();
+  for (const file of files) {
+    if (!file.name.endsWith('.json')) continue;
+    const parsed = parseBytes(file.bytes);
+    if (!parsed) throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup-plans 文件损坏 ${file.name}`);
+    const manifestMatch = /^([a-z0-9_]+)\.manifest\.json$/.exec(file.name);
+    if (manifestMatch) {
+      validateCleanupManifest(parsed);
+      if (parsed.cleanupId !== manifestMatch[1]) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', 'manifest cleanupId 与文件名不一致');
+      }
+      manifests.set(parsed.cleanupId, { manifest: parsed, fileHash: rawSha256(file.bytes), fileSize: file.bytes.length });
+      continue;
+    }
+    const snapMatch = /^([a-z0-9_]+)\.(\d+)\.(planned|compacting|finalized|aborted|expired)\.json$/.exec(file.name);
+    if (!snapMatch) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup-plans 未识别文件 ${file.name}`);
+    }
+    validateCleanupSnapshot(parsed);
+    if (parsed.cleanupId !== snapMatch[1] || parsed.seq !== Number(snapMatch[2]) || parsed.state !== snapMatch[3]) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot 文件名/字段不一致');
+    }
+    const list = snapshots.get(parsed.cleanupId) ?? [];
+    list.push({ snapshot: parsed, fileHash: rawSha256(file.bytes), fileSize: file.bytes.length });
+    snapshots.set(parsed.cleanupId, list);
+  }
+  const restored = [];
+  for (const [cleanupId, list] of snapshots) {
+    list.sort((a, b) => a.snapshot.seq - b.snapshot.seq);
+    if (list[0].snapshot.seq !== 1) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup snapshot 缺少 seq1 ${cleanupId}`);
+    }
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i].snapshot.seq !== i + 1) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup snapshot seq 断链 ${cleanupId}`);
+      }
+    }
+    const manifestEntry = manifests.get(cleanupId);
+    if (!manifestEntry) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup plan 缺少 manifest ${cleanupId}`);
+    }
+    const finalSnap = list[list.length - 1].snapshot;
+    if (finalSnap.manifestHash !== manifestEntry.manifest.manifestHash) {
+      throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot manifestHash 不一致');
+    }
+    restored.push({ cleanupId, snapshots: list, manifest: manifestEntry });
+  }
+  return { manifests, snapshots, restored };
+}
+
+export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
+  const files = await listCanonicalFiles(dataDir);
+  const items = [];
+  const cleanupFiles = files.filter((f) => f.rootId === 'cleanup-plans');
+  const cleanupPlans = validateCleanupPlansStrict(cleanupFiles);
+  const cleanupSnapshotsByKey = new Map();
+  if (cleanupPlans) {
+    for (const restored of cleanupPlans.restored) {
+      const last = restored.snapshots[restored.snapshots.length - 1];
+      cleanupSnapshotsByKey.set(`${restored.cleanupId}:${last.snapshot.seq}:${last.snapshot.state}`, last);
+    }
+  }
+  for (const file of files) {
+    const base = {
+      fileNameHash: file.nameHash,
+      fileHash: file.fileHash,
+      fileSize: file.fileSize,
+      rootId: file.rootId,
+    };
+    const parsed = parseBytes(file.bytes);
+    if (file.rootId.startsWith('outbox:') && ['outbox:active', 'outbox:dead', 'outbox:replaced'].includes(file.rootId)) {
+      if (parsed?.reconcileHold?.version === 1) {
+        const hold = parsed.reconcileHold;
+        const bound = hold.boundWorker ?? {};
+        items.push({
+          kind: 'reconcile_hold',
+          ...base,
+          location: { area: file.rootId === 'outbox:dead' ? 'dead' : file.rootId === 'outbox:replaced' ? 'replaced' : 'active', itemId: parsed.id },
+          scopeHash: hold.scopeHash,
+          oldRequestId: hold.oldRequestId,
+          requestId: hold.requestId,
+          holdToken: hold.holdToken,
+          attempt: hold.attempt,
+          oldState: hold.oldState,
+          baseRevision: hold.baseRevision ?? null,
+          definitionDigest: hold.definitionDigest,
+          latchSnapshot: hold.latchSnapshot,
+          boundWorker: {
+            ownerToken: bound.ownerToken ?? '',
+            epoch: Number(bound.epoch) || 0,
+            sessionId: bound.sessionId ?? '',
+            pid: Number(bound.pid) || 0,
+            startTime: Number(bound.startTime) || 0,
+            workerTokenHash: bound.workerTokenHash ?? '',
+          },
+          latestAttempt: hold.attempt,
+          phase: 'reconciling',
+          outcome: parsed.ambiguousUnresolved?.possibleCommit === true ? 'pending' : 'not_committed',
+          evidenceIds: [],
+          evidenceHashes: [],
+          evidenceHash: sha256Hex(canonicalJson({ v: 1, scopeHash: hold.scopeHash, oldRequestId: hold.oldRequestId, holdToken: hold.holdToken })),
+          holdExpiresAt: hold.holdExpiresAt,
+          heartbeatAt: hold.heartbeatAt,
+          createdAt: hold.createdAt,
+          updatedAt: hold.updatedAt,
+          orphanSince: hold.updatedAt,
+        });
+      } else {
+        items.push({
+          kind: 'outbox_file',
+          ...base,
+          itemId: typeof parsed?.id === 'string' ? parsed.id : null,
+          itemState: typeof parsed?.state === 'string' ? parsed.state : 'active',
+        });
+      }
+      continue;
+    }
+    if (file.rootId === 'outbox:intent') {
+      if (parsed?.version === 1 && parsed.kind === 'reintent' && parsed.settlementHold && parsed.settlementHold.phase !== 'installing') {
+        const hold = parsed.settlementHold;
+        const bound = hold.boundWorker ?? {};
+        items.push({
+          kind: 'intent_bound',
+          ...base,
+          location: { area: parsed.old?.leafStateBefore === 'dead' ? 'dead' : 'replaced', itemId: parsed.old?.leafId ?? '' },
+          scopeHash: hold.scopeHash,
+          oldScopeHash: parsed.old?.oldScopeHash ?? hold.scopeHash,
+          oldRequestId: hold.oldRequestId,
+          oldLineageRootId: parsed.oldLineageRootId,
+          reintentKey: parsed.reintentKey,
+          holdToken: hold.holdToken,
+          attempt: hold.attempt,
+          phase: hold.phase,
+          outcome: hold.outcome,
+          reintentIntentHash: sha256Hex(canonicalJson(parsed.new ?? {})),
+          boundWorker: {
+            ownerToken: bound.ownerToken ?? '',
+            epoch: Number(bound.epoch) || 0,
+            sessionId: bound.sessionId ?? '',
+            pid: Number(bound.pid) || 0,
+            startTime: Number(bound.startTime) || 0,
+            workerTokenHash: bound.workerTokenHash ?? '',
+          },
+          latestAttempt: hold.attempt,
+          evidenceIds: [],
+          evidenceHashes: [],
+          evidenceHash: hold.evidenceHash,
+          createdAt: parsed.createdAt,
+          updatedAt: parsed.updatedAt,
+          orphanSince: parsed.updatedAt,
+        });
+      } else {
+        items.push({ kind: 'outbox_file', ...base, itemId: typeof parsed?.oldLineageRootId === 'string' ? parsed.oldLineageRootId : null, itemState: typeof parsed?.status === 'string' ? parsed.status : 'unknown' });
+      }
+      continue;
+    }
+    if (file.rootId === 'proof-consumption:active' || file.rootId === 'proof-consumption:history') {
+      validateProofConsumptionRecord(parsed, file.name);
+      const tier = file.rootId === 'proof-consumption:active' ? 'active' : 'history';
+      items.push({
+        kind: 'proof_consumption',
+        ...base,
+        tier,
+        nonce: parsed.nonce,
+        nonceDigest: parsed.nonceDigest,
+        scopeHash: parsed.scopeHash,
+        oldScopeHash: parsed.oldScopeHash ?? null,
+        oldRequestId: parsed.oldRequestId ?? null,
+        holdToken: parsed.holdToken,
+        attempt: parsed.attempt,
+        outcome: parsed.outcome,
+        evidenceHash: parsed.evidenceHash,
+        proofMac: parsed.proofMac,
+        issuedAt: parsed.issuedAt,
+        expiresAt: parsed.expiresAt,
+        consumedAt: parsed.consumedAt,
+        auditDigest: parsed.auditDigest,
+        location: parsed.location,
+        itemId: parsed.itemId,
+      });
+      continue;
+    }
+    if (file.rootId === 'proof-compacted:chunk') {
+      validateCompactedChunk(parsed, file.name);
+      items.push({
+        kind: 'proof_compacted_chunk',
+        ...base,
+        chunkSeq: parsed.chunkSeq,
+        chunkCount: parsed.chunkCount,
+        hostHash: parsed.hostHash,
+        scopeHash: parsed.scopeHash,
+        holdToken: parsed.holdToken,
+        tier: 'history',
+        entries: parsed.entries,
+        checksum: parsed.checksum,
+        byteLength: parsed.byteLength,
+      });
+      continue;
+    }
+    if (file.rootId === 'proof-compacted:spill') {
+      validateSpillRecord(parsed, file.name);
+      items.push({
+        kind: 'proof_digest_spill',
+        ...base,
+        segmentSeq: parsed.segmentSeq,
+        barrierDbId: parsed.barrierDbId,
+        entries: parsed.entries,
+        foldedWatermark: parsed.foldedWatermark ?? null,
+        checksum: parsed.checksum,
+        byteLength: parsed.byteLength,
+      });
+      continue;
+    }
+    if (file.rootId === 'proof-compacted:folded-ledger') {
+      validateFoldedLedger(parsed);
+      items.push({
+        kind: 'proof_folded_ledger',
+        ...base,
+        barrierDbId: parsed.barrierDbId,
+        ledgerSeq: parsed.ledgerSeq,
+        foldSeq: parsed.foldSeq,
+        refreshSeq: parsed.refreshSeq,
+        epochSeq: parsed.epochSeq,
+        rootHash: parsed.rootHash,
+        checksum: parsed.checksum,
+        byteLength: parsed.byteLength,
+        entryCount: parsed.entryCount,
+        foldedNonceCount: parsed.foldedNonceCount,
+        foldCommitRingHash: parsed.foldCommitRingHash,
+      });
+      continue;
+    }
+    if (file.rootId === 'proof-compacted:folded-buckets') {
+      const m = /^bucket-(\d{3})\.json$/.exec(file.name);
+      validateFoldedBucket(parsed, m ? Number(m[1]) : null);
+      items.push({
+        kind: 'proof_folded_bucket',
+        ...base,
+        bucketId: parsed.bucketId,
+        epochSeq: parsed.epochSeq,
+        foldSeq: parsed.foldSeq,
+        lastFoldId: parsed.lastFoldId,
+        rootHash: parsed.rootHash,
+        previousBucketDigest: parsed.previousBucketDigest,
+        previousRoot: parsed.previousRoot,
+        watermark: parsed.watermark,
+        entryCount: parsed.entryCount,
+        foldedNonceCount: parsed.foldedNonceCount,
+        oldestAttempt: parsed.oldestAttempt,
+        newestAttempt: parsed.newestAttempt,
+        prunedThroughEpochSeq: parsed.prunedThroughEpochSeq,
+        prunedThroughEpochDigest: parsed.prunedThroughEpochDigest,
+        epochs: parsed.epochs,
+        frontier: parsed.frontier,
+        frontierHash: foldBucketFrontierHash(parsed.frontier),
+        checksum: parsed.checksum,
+        byteLength: parsed.byteLength,
+        updatedAt: parsed.updatedAt,
+      });
+      continue;
+    }
+    if (file.rootId === 'barrier-released:compacted') {
+      validateBarrierReleasedCompacted(parsed, file.name);
+      items.push({
+        kind: 'barrier_released_compacted', ...base,
+        chunkSeq: parsed.chunkSeq, chunkCount: parsed.chunkCount,
+        entries: parsed.entries, checksum: parsed.checksum, byteLength: parsed.byteLength,
+      });
+      continue;
+    }
+    if (file.rootId === 'barrier-released:rollup') {
+      validateBarrierReleasedRollup(parsed);
+      items.push({
+        kind: 'barrier_released_rollup', ...base,
+        barrierDbId: parsed.barrierDbId, rollupSeq: parsed.rollupSeq,
+        epochSeq: parsed.epochSeq, rootHash: parsed.rootHash,
+        entryCount: parsed.entryCount, lastRolledChunkSeq: parsed.lastRolledChunkSeq,
+        checksum: parsed.checksum, byteLength: parsed.byteLength,
+      });
+      continue;
+    }
+    if (file.rootId === 'cleanup-plans') {
+      const manifestMatch = /^([a-z0-9_]+)\.manifest\.json$/.exec(file.name);
+      if (manifestMatch) {
+        validateCleanupManifest(parsed);
+        items.push({
+          kind: 'cleanup_manifest', ...base,
+          cleanupId: parsed.cleanupId, planKind: parsed.planKind,
+          manifestHash: parsed.manifestHash, barrierDbId: parsed.barrierDbId,
+          barrierGeneration: parsed.barrierGeneration, repairGeneration: parsed.repairGeneration,
+          candidatesHash: sha256Canonical(parsed.candidates),
+          fileCount: parsed.candidates.length,
+        });
+        continue;
+      }
+      const snapMatch = /^([a-z0-9_]+)\.(\d+)\.(planned|compacting|finalized|aborted|expired)\.json$/.exec(file.name);
+      if (snapMatch) {
+        const snap = cleanupSnapshotsByKey.get(`${parsed.cleanupId}:${parsed.seq}:${parsed.state}`);
+        if (snap && snap.snapshot.seq === parsed.seq) {
+          items.push({
+            kind: 'cleanup_plan', ...base,
+            cleanupId: parsed.cleanupId, planKind: parsed.planKind,
+            barrierDbId: parsed.barrierDbId, manifestHash: parsed.manifestHash,
+            planState: parsed.state, barrierGeneration: parsed.barrierGeneration,
+            repairGeneration: parsed.repairGeneration, plannedAt: parsed.plannedAt,
+            leaseUntil: parsed.leaseUntil ?? null,
+            finalizedAt: parsed.finalizedAt ?? null,
+            finalizedGeneration: parsed.finalizedGeneration ?? null,
+            resultHash: parsed.resultHash ?? null,
+            abortReason: parsed.abortReason ?? null,
+            seq: parsed.seq, auditHash: parsed.auditHash,
+            updatedAt: parsed.finalizedAt ?? parsed.plannedAt,
+            candidatesHash: parsed.candidatesHash ?? null,
+            fileCount: parsed.fileCount ?? null,
+          });
+        } else {
+          items.push({ kind: 'cleanup_snapshot', ...base, cleanupId: parsed.cleanupId, seq: parsed.seq, auditHash: parsed.auditHash });
+        }
+        continue;
+      }
+    }
+    if (file.rootId === 'barrier-released:active' || file.rootId === 'barrier-released:history') {
+      const releaseReason = typeof parsed?.releaseReason === 'string' ? parsed.releaseReason : undefined;
+      items.push({
+        kind: 'terminal_evidence', ...base,
+        source: file.rootId,
+        itemId: typeof parsed?.scopeHash === 'string' ? null : null,
+        scopeHash: typeof parsed?.scopeHash === 'string' ? parsed.scopeHash : null,
+        oldRequestId: typeof parsed?.oldRequestId === 'string' ? parsed.oldRequestId : null,
+        holdToken: typeof parsed?.holdToken === 'string' ? parsed.holdToken : null,
+        attempt: Number.isInteger(parsed?.attempt) ? parsed.attempt : null,
+        outcome: typeof parsed?.outcome === 'string' ? parsed.outcome : null,
+        releaseReason,
+        releaseIdHash: typeof parsed?.releaseIdHash === 'string' ? parsed.releaseIdHash : null,
+        barrierDbId: typeof parsed?.barrierDbId === 'string' ? parsed.barrierDbId : null,
+        auditDigest: sha256Hex(canonicalJson(parsed ?? {})),
+      });
+      continue;
+    }
+    // terminal/done/protected/other files: minimal terminal evidence (IDs/hashes/enums only).
+    items.push({
+      kind: 'terminal_evidence',
+      ...base,
+      source: file.rootId,
+      itemId: typeof parsed?.itemId === 'string' ? parsed.itemId
+        : typeof parsed?.oldId === 'string' ? parsed.oldId
+          : typeof parsed?.oldLeafId === 'string' ? parsed.oldLeafId : null,
+      scopeHash: typeof parsed?.scopeHash === 'string' ? parsed.scopeHash : null,
+      oldRequestId: typeof parsed?.oldRequestId === 'string' ? parsed.oldRequestId : null,
+      outcome: typeof parsed?.outcome === 'string' ? parsed.outcome : null,
+      releaseReason: typeof parsed?.releaseReason === 'string' ? parsed.releaseReason : undefined,
+      auditDigest: sha256Hex(canonicalJson(parsed ?? {})),
+    });
+  }
+  // quarantine proof files：aux root（不计入 canonical roots/counts），供 rebuild 恢复 planned/compacting 行。
+  const quarantineFiles = await scanQuarantineProofFiles(dataDir);
+  for (const qf of quarantineFiles) {
+    const rec = qf.record;
+    items.push({
+      kind: 'proof_consumption',
+      source: 'quarantine',
+      cleanupId: qf.cleanupId,
+      fileName: qf.fileName,
+      fileNameHash: qf.fileNameHash,
+      fileHash: qf.fileHash,
+      fileSize: qf.fileSize,
+      rootId: 'proof-consumption:quarantine',
+      tier: 'history',
+      nonce: rec.nonce,
+      nonceDigest: rec.nonceDigest,
+      scopeHash: rec.scopeHash,
+      oldScopeHash: rec.oldScopeHash ?? null,
+      oldRequestId: rec.oldRequestId ?? null,
+      holdToken: rec.holdToken,
+      attempt: rec.attempt,
+      outcome: rec.outcome,
+      evidenceHash: rec.evidenceHash,
+      proofMac: rec.proofMac,
+      issuedAt: rec.issuedAt,
+      expiresAt: rec.expiresAt,
+      consumedAt: rec.consumedAt,
+      auditDigest: rec.auditDigest,
+      location: rec.location,
+      itemId: rec.itemId,
+    });
+  }
+  // validate every item (privacy/enums only)
+  for (const item of items) validateEvidenceItem(item);
+  return items;
+}
+
+export async function collectRepairScan(dataDir, { now = Date.now(), pageSize = 40 } = {}) {
+  const before = await collectCanonicalRoots(dataDir);
+  const items = await collectRepairEvidenceItems(dataDir, now);
+  const after = await collectCanonicalRoots(dataDir, { startedAt: before.stableSnapshot.probeStartedAt, endedAt: Date.now() });
+  if (before.stableSnapshot.rootMerkeDigest !== after.stableSnapshot.rootMerkeDigest
+    || before.fileCount !== after.fileCount || before.totalBytes !== after.totalBytes) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'stable snapshot 扫描期间变化，需重扫');
+  }
+  const scanId = `scan_${randomBytes(8).toString('hex')}`;
+  const pages = [];
+  const pageCount = Math.max(1, Math.ceil(items.length / Math.max(1, pageSize)));
+  let prev = REBUILD_SCAN_GENESIS;
+  for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+    const pageItems = items.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize);
+    const pageDigest = pageDigestOf({ scanId, pageIndex, pageCount, prevPageDigest: prev, items: pageItems });
+    pages.push({
+      scanId,
+      pageIndex,
+      pageCount,
+      prevPageDigest: prev,
+      items: pageItems,
+      pageDigest,
+      isFinalPage: pageIndex === pageCount - 1,
+    });
+    prev = pageDigest;
+  }
+  const holdCount = items.filter((i) => i.kind === 'reconcile_hold' || i.kind === 'intent_bound').length;
+  const proofCount = items.filter((i) => i.kind === 'proof_consumption').length;
+  const compactedCount = items.filter((i) => i.kind === 'proof_compacted_chunk').length;
+  const cleanupCount = items.filter((i) => i.kind === 'cleanup_plan' || i.kind === 'cleanup_manifest').length;
+  const scanProof = {
+    scanId,
+    scannedAt: now,
+    roots: after.rootDigests,
+    counts: after.counts,
+    rootDigests: after.rootDigests,
+    auxRoots: after.auxRoots,
+    stableSnapshot: after.stableSnapshot,
+    durableHoldCount: holdCount,
+    proofConsumptionCount: proofCount,
+    proofCompactedCount: compactedCount,
+    cleanupPlansCount: cleanupCount,
+    noDurableReferences: after.fileCount === 0
+      && Object.values(after.auxRoots).every((a) => a.count === 0),
+  };
+  return { scanId, items, pages, scanProof };
+}
+
+// Need randomBytes import at top? add lazily via crypto import already createHash; import randomBytes

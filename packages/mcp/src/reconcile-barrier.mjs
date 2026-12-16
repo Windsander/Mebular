@@ -6,8 +6,8 @@
 // 缺失/损坏/不一致进入 barrierCorrupt fail-closed，等待 rebuildBarrier 专用修复。
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, lstat, readdir, rename, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, copyFile, lstat, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   acquireSafeLock,
@@ -20,6 +20,42 @@ import {
   writePrivateTextDurable,
 } from './reconcile-safe-lock.mjs';
 import { pidAlive, processStartTimeOf, identityLive } from './reconcile-safe-lock.mjs';
+import {
+  FOLD_RING_LIMIT,
+  PROOF_SPILL_LIMIT_BYTES,
+  PROOF_SPILL_LIMIT_SEGMENTS,
+  PROOF_SPILL_MAX_BYTES,
+  PROOF_SPILL_MAX_ENTRIES,
+  ProofProtocolError,
+  cleanupManifestHash,
+  collectCanonicalRoots,
+  foldBucketId,
+  foldBucketRootHash,
+  foldIdOf,
+  foldLedgerBucketMerkleRoot,
+  foldLedgerRootHash,
+  pageDigestOf,
+  rawSha256,
+  refreshIdOf,
+  scanProofConsumptionFiles,
+  scanQuarantineProofFiles,
+  sealCleanupManifest,
+  sealCleanupSnapshot,
+  sealFoldedBucket,
+  sealFoldedLedger,
+  sealSpillRecord,
+  sha256Canonical,
+  spillEntriesDigest,
+  validateCleanupManifest,
+  validateCleanupSnapshot,
+  validateCompactedChunk,
+  validateEvidenceItem,
+  validateFoldedBucket,
+  validateFoldedLedger,
+  validateScanProofAgainstRoots,
+  validateSpillRecord,
+} from './reconcile-proof-protocol.mjs';
+
 
 export const BARRIER_DB_FILE = 'capability-barriers.sqlite';
 export const BARRIER_MARKER_FILE = 'capability-barriers.initialized.json';
@@ -294,6 +330,10 @@ export function barrierDbIdOf(_now = Date.now()) {
   return `bdi_${randomBytes(32).toString('hex')}`;
 }
 
+function leaseCheckExpiry(now) {
+  return now + 60_000;
+}
+
 export function barrierReleaseIdHash(entry) {
   return sha256Hex(canonicalJson({
     barrierDbId: entry.barrierDbId,
@@ -343,6 +383,28 @@ async function dirSummary(dir, suffix = '.json') {
   }
   return { files, bytes };
 }
+async function dirSummaryRecursive(dir, suffix = '.json') {
+  let files = 0;
+  let bytes = 0;
+  const walk = async (current) => {
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(path);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (suffix && !entry.name.endsWith(suffix)) continue;
+      if (entry.name.startsWith('.tmp-') || entry.name.includes('.tmp-')) continue;
+      files += 1;
+      try { bytes += (await stat(path)).size; } catch { /* ignore */ }
+    }
+  };
+  await walk(dir);
+  return { files, bytes };
+}
+
 
 /** 只读 durable roots probe：用于 fresh bootstrap 与 corrupt 判定。 */
 export async function probeDurableReferences(dataDir, options = {}) {
@@ -566,6 +628,17 @@ export class CapabilityBarrierRuntime {
       this.markCorrupt(code === 'barrier_repair_in_progress' ? error.message : this.corruptReason);
     }
     await chmodDbFiles(this.paths).catch(() => undefined);
+    if (this.isHealthy()) {
+      try {
+        await this.#recoverActiveMigrationJournal();
+        if (typeof this.recoverFoldJournal === 'function') await this.recoverFoldJournal();
+        await this.reconcileProofConsumption({ now: this.now() });
+      } catch (error) {
+        this.corruptReason = error?.message ?? 'proof_consumption_corrupt';
+        if (typeof error?.code === 'string') this.warnings.add(error.code);
+        this.markCorrupt(this.corruptReason);
+      }
+    }
     return this;
   }
 
@@ -1103,6 +1176,7 @@ export class CapabilityBarrierRuntime {
     if (hold.outcome === 'pending' || hold.outcome === null) {
       return { ok: true, result: { valid: false, reason: 'evidence_pending' } };
     }
+    await this.reconcileProofConsumption({ now });
     const nonce = input.nonce ?? randomBytes(16).toString('hex');
     const issuedAt = now;
     const expiresAt = Math.min(issuedAt + PROOF_TTL_MS_MAX, lock.leaseUntil);
@@ -1207,6 +1281,7 @@ export class CapabilityBarrierRuntime {
       throw new BarrierError('maintenance_fence_failed', 'adopt fence/session 无效');
     }
     if (hold.outcome === 'pending') return { ok: true, result: { valid: false, reason: 'evidence_pending' } };
+    await this.reconcileProofConsumption({ now });
     const attempt = oldAlive ? hold.attempt : hold.attempt + 1;
     const nonce = input.nonce ?? randomBytes(16).toString('hex');
     const issuedAt = now;
@@ -1395,6 +1470,2002 @@ export class CapabilityBarrierRuntime {
     return { duplicate: false };
   }
 
+  async #scanProofFiles() {
+    try {
+      return await scanProofConsumptionFiles(this.dataDir);
+    } catch (error) {
+      if (error instanceof ProofProtocolError) {
+        throw new BarrierError(error.code, error.message, false);
+      }
+      throw error;
+    }
+  }
+
+  async #recoverActiveMigrationJournal() {
+    if (!this.db) return;
+    const rows = this.db.prepare('SELECT * FROM active_migration_journal').all();
+    if (!rows.length) return;
+    for (const row of rows) {
+      let files = [];
+      try { files = JSON.parse(row.prepared_files_json ?? '[]'); } catch { files = []; }
+      if (row.state === 'prepared') {
+        for (const f of files) {
+          if (f.toPath) await rm(f.toPath, { force: true }).catch(() => undefined);
+        }
+      } else if (row.state === 'committed') {
+        for (const f of files) {
+          if (f.fromPath) await rm(f.fromPath, { force: true }).catch(() => undefined);
+        }
+      }
+      this.db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(row.id);
+    }
+  }
+
+  async #nextSpillSegmentSeq() {
+    const dirs = [this.paths.proofSpillDir, join(this.paths.proofSpillDir, '.aborted'), join(this.paths.proofSpillDir, '.prepared')];
+    let max = 0;
+    for (const dir of dirs) {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const match = /^(\d{8})(?:\.|$)/.exec(entry.name);
+        if (match) max = Math.max(max, Number(match[1]));
+      }
+    }
+    const ledger = await this.readFoldedLedger().catch(() => null);
+    if (ledger) {
+      for (const ref of [...(ledger.lastFoldCommit?.sourceSegments ?? []), ...(ledger.lastFoldCommit?.replacementSegments ?? []),
+        ...(ledger.lastRefreshCommit?.sourceSegments ?? []), ...(ledger.lastRefreshCommit?.replacementSegments ?? [])]) {
+        if (typeof ref.segmentSeq === 'number') max = Math.max(max, ref.segmentSeq);
+      }
+      for (const ring of ledger.foldCommitRing ?? []) {
+        if (typeof ring.foldSeq === 'number') void ring.foldSeq;
+      }
+    }
+    return max + 1;
+  }
+
+  async #spillQuota() {
+    const entries = await readdir(this.paths.proofSpillDir, { withFileTypes: true }).catch(() => []);
+    let files = 0;
+    let bytes = 0;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+      files += 1;
+      try { bytes += (await stat(join(this.paths.proofSpillDir, entry.name))).size; } catch { /* ignore */ }
+    }
+    return { files, bytes };
+  }
+
+  async appendSpillEntries(entries, options = {}) {
+    this.ensureHealthy();
+    if (!Array.isArray(entries)) throw new BarrierError('validation_error', 'spill entries 必须是数组');
+    if (entries.length === 0) return [];
+    const quota = await this.#spillQuota();
+    if (quota.files + 1 > PROOF_SPILL_LIMIT_SEGMENTS || quota.bytes > PROOF_SPILL_LIMIT_BYTES) {
+      throw new BarrierError('proof_compaction_history_overflow', 'spill 配额已满', true);
+    }
+    await ensurePrivateDir(this.paths.proofSpillDir);
+    const chunks = [];
+    let current = [];
+    let currentBytes = 0;
+    for (const entry of entries) {
+      const normalized = {
+        nonceDigest: entry.nonceDigest,
+        attempt: entry.attempt,
+        outcome: entry.outcome,
+        evidenceHash: entry.evidenceHash,
+        auditDigest: entry.auditDigest,
+        consumedAt: entry.consumedAt,
+        scopeHash: entry.scopeHash,
+        holdToken: entry.holdToken,
+      };
+      if (!/^[0-9a-f]{64}$/.test(normalized.nonceDigest) || !/^[0-9a-f]{64}$/.test(normalized.scopeHash)
+        || !/^[0-9a-f]{64}$/.test(normalized.evidenceHash) || !/^[0-9a-f]{64}$/.test(normalized.auditDigest)
+        || typeof normalized.holdToken !== 'string' || !Number.isInteger(normalized.attempt)
+        || !Number.isFinite(normalized.consumedAt)) {
+        throw new BarrierError('validation_error', 'spill entry 字段非法');
+      }
+      const size = Buffer.byteLength(JSON.stringify(normalized), 'utf8');
+      if (current.length >= PROOF_SPILL_MAX_ENTRIES || currentBytes + size > PROOF_SPILL_MAX_BYTES - 4096) {
+        if (current.length === 0) throw new BarrierError('proof_compaction_invalid', 'spill entry 超过段大小上限');
+        chunks.push(current);
+        current = [];
+        currentBytes = 0;
+      }
+      current.push(normalized);
+      currentBytes += size;
+    }
+    if (current.length) chunks.push(current);
+    const refs = [];
+    let seq = await this.#nextSpillSegmentSeq();
+    for (const chunk of chunks) {
+      const fileName = `${String(seq).padStart(8, '0')}.json`;
+      const sealed = sealSpillRecord({
+        version: 1,
+        kind: 'proof_digest_spill',
+        segmentSeq: seq,
+        barrierDbId: this.barrierDbId,
+        entries: chunk,
+        foldedWatermark: options.foldedWatermark ?? null,
+      });
+      if (sealed.byteLength > PROOF_SPILL_MAX_BYTES) {
+        throw new BarrierError('proof_compaction_invalid', 'spill 段超过 256KiB');
+      }
+      const path = join(this.paths.proofSpillDir, fileName);
+      await writeJsonDurable(path, sealed);
+      await chmod(path, 0o600).catch(() => undefined);
+      refs.push({
+        segmentSeq: seq,
+        segmentFileNameHash: sha256Hex(fileName),
+        segmentFileHash: rawSha256(Buffer.from(JSON.stringify(sealed), 'utf8')),
+        byteLength: sealed.byteLength,
+        entryCount: chunk.length,
+        entriesDigest: spillEntriesDigest(chunk),
+        fileName,
+      });
+      seq += 1;
+    }
+    return refs;
+  }
+
+  async readFoldedLedger() {
+    const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
+    try {
+      const raw = await readFile(ledgerPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      validateFoldedLedger(parsed);
+      return { ledger: parsed, rawHash: rawSha256(Buffer.from(raw, 'utf8')), path: ledgerPath };
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
+      throw new BarrierError('proof_consumption_corrupt', 'folded ledger 读取失败', false);
+    }
+  }
+
+  async #readFoldedLedgerRecordOnly() {
+    const found = await this.readFoldedLedger().catch(() => null);
+    return found?.ledger ?? null;
+  }
+
+  async #writeFoldedLedger(ledger) {
+    const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
+    await ensurePrivateDir(this.paths.proofFoldedDir);
+    const sealed = sealFoldedLedger(ledger);
+    validateFoldedLedger(sealed);
+    await writeJsonDurable(ledgerPath, sealed);
+    await chmod(ledgerPath, 0o600).catch(() => undefined);
+    return sealed;
+  }
+
+  async #readFoldedBuckets() {
+    const dir = join(this.paths.proofFoldedDir, 'buckets');
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const buckets = new Map();
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const match = /^bucket-(\d{3})\.json$/.exec(entry.name);
+      if (!match) continue;
+      const bucketId = Number(match[1]);
+      const raw = await readFile(join(dir, entry.name), 'utf8');
+      const parsed = JSON.parse(raw);
+      validateFoldedBucket(parsed, bucketId);
+      buckets.set(bucketId, { bucket: parsed, rawHash: rawSha256(Buffer.from(raw, 'utf8')) });
+    }
+    return buckets;
+  }
+
+  async #scanProofFilesWithMoves(files) {
+    // files: array from scan after FS moves; verify row/table consistency inside tx.
+    return files;
+  }
+
+  #rowForFile(file, cleanupState = 'normal') {
+    const r = file.record;
+    return {
+      scope_hash: r.scopeHash,
+      hold_token: r.holdToken,
+      attempt: r.attempt,
+      nonce_digest: r.nonceDigest,
+      outcome: r.outcome,
+      evidence_hash: r.evidenceHash,
+      proof_mac: r.proofMac,
+      issued_at: r.issuedAt,
+      expires_at: r.expiresAt,
+      consumed_at: r.consumedAt,
+      cleanup_state: cleanupState,
+      audit_digest: r.auditDigest,
+      location_area: r.location.area,
+      location_item_id: r.location.itemId,
+    };
+  }
+
+  #insertProofRow(db, table, row) {
+    db.prepare(
+      `INSERT INTO ${table}(
+        scope_hash, hold_token, attempt, nonce_digest, outcome, evidence_hash,
+        proof_mac, issued_at, expires_at, consumed_at, cleanup_state, cleanup_id, cleanup_manifest_hash,
+        audit_digest, location_area, location_item_id
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      row.scope_hash, row.hold_token, row.attempt, row.nonce_digest, row.outcome,
+      row.evidence_hash, row.proof_mac, row.issued_at, row.expires_at, row.consumed_at,
+      row.cleanup_state ?? 'normal', row.cleanup_id ?? null, row.cleanup_manifest_hash ?? null,
+      row.audit_digest, row.location_area, row.location_item_id,
+    );
+  }
+
+  #proofRowMatches(row, expected) {
+    for (const field of ['scope_hash', 'hold_token', 'attempt', 'nonce_digest', 'outcome',
+      'evidence_hash', 'proof_mac', 'issued_at', 'expires_at', 'consumed_at', 'audit_digest',
+      'location_area', 'location_item_id']) {
+      if (row[field] !== expected[field]) return false;
+    }
+    return true;
+  }
+
+  async reconcileProofConsumption(options = {}) {
+    this.ensureHealthy();
+    const now = options.now ?? this.now();
+    await this.#expireStaleCleanupPlans(now);
+    const rawFiles = await this.#scanProofFiles();
+    const activeFiles = rawFiles.filter((f) => f.tier === 'active');
+    const historyFiles = rawFiles.filter((f) => f.tier === 'history');
+    let activeBytes = activeFiles.reduce((s, f) => s + f.fileSize, 0);
+    let historyBytes = historyFiles.reduce((s, f) => s + f.fileSize, 0);
+    const holdsRows = this.db.prepare('SELECT * FROM settlement_holds').all();
+    const holdMap = new Map();
+    for (const row of holdsRows) {
+      const key = `${row.scope_hash}\u0000${row.hold_token}`;
+      const prev = holdMap.get(key);
+      if (!prev || row.attempt > prev.attempt) holdMap.set(key, row);
+    }
+    const consumedMap = new Map();
+    for (const f of rawFiles) {
+      const key = `${f.record.scopeHash}\u0000${f.record.holdToken}`;
+      const prev = consumedMap.get(key);
+      if (!prev || f.record.consumedAt > prev.consumedAt
+        || (f.record.consumedAt === prev.consumedAt && f.record.attempt > prev.attempt)) {
+        consumedMap.set(key, {
+          attempt: f.record.attempt,
+          nonceDigest: f.record.nonceDigest,
+          consumedAt: f.record.consumedAt,
+        });
+      }
+    }
+    const plannedMoves = [];
+    const plannedSpills = [];
+    const remainingActive = { files: activeFiles.length, bytes: activeBytes };
+    const remainingHistory = { files: historyFiles.length, bytes: historyBytes };
+    for (const f of rawFiles) {
+      const key = `${f.record.scopeHash}\u0000${f.record.holdToken}`;
+      const hold = holdMap.get(key);
+      const activePred = hold && ['active', 'in_progress', 'supersedes'].includes(hold.state) && hold.revoked_at === null;
+      const derived = consumedMap.get(key);
+      const matchesConsumed = activePred && derived && derived.attempt === f.record.attempt
+        && derived.nonceDigest === f.record.nonceDigest;
+      const matchesIssued = activePred && hold.latest_attempt === f.record.attempt
+        && hold.last_proof_nonce_digest === f.record.nonceDigest;
+      const expectedTier = activePred && (matchesConsumed || matchesIssued) ? 'active' : 'history';
+      if (f.tier === expectedTier) continue;
+      if (expectedTier === 'history') {
+        if (remainingHistory.files + 1 <= 2000 && remainingHistory.bytes + f.fileSize <= 4 * 1024 * 1024) {
+          plannedMoves.push({ file: f, from: f.tier, to: 'history' });
+          remainingActive.files -= 1;
+          remainingActive.bytes -= f.fileSize;
+          remainingHistory.files += 1;
+          remainingHistory.bytes += f.fileSize;
+        } else {
+          plannedSpills.push(f);
+          remainingActive.files -= 1;
+          remainingActive.bytes -= f.fileSize;
+        }
+      } else {
+        if (remainingActive.files + 1 <= 4000 && remainingActive.bytes + f.fileSize <= 4 * 1024 * 1024) {
+          plannedMoves.push({ file: f, from: f.tier, to: 'active' });
+          remainingHistory.files -= 1;
+          remainingHistory.bytes -= f.fileSize;
+          remainingActive.files += 1;
+          remainingActive.bytes += f.fileSize;
+        }
+      }
+    }
+    const undo = [];
+    const movedKeys = new Set();
+    const spilledKeys = new Set();
+    try {
+      for (const move of plannedMoves) {
+        const fromDir = move.from === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir;
+        const toDir = move.to === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir;
+        const source = join(fromDir, move.file.fileName);
+        const target = join(toDir, move.file.fileName);
+        await ensurePrivateDir(toDir);
+        const bytes = await readFile(source);
+        await writePrivateTextDurable(target, bytes.toString('utf8'));
+        await rm(source, { force: true });
+        undo.push(async () => {
+          await writePrivateTextDurable(source, bytes.toString('utf8')).catch(() => undefined);
+          await rm(target, { force: true }).catch(() => undefined);
+        });
+        movedKeys.add(move.file.keyHash);
+      }
+      for (const f of plannedSpills) {
+        const refs = await this.appendSpillEntries([{
+          nonceDigest: f.record.nonceDigest,
+          attempt: f.record.attempt,
+          outcome: f.record.outcome,
+          evidenceHash: f.record.evidenceHash,
+          auditDigest: f.record.auditDigest,
+          consumedAt: f.record.consumedAt,
+          scopeHash: f.record.scopeHash,
+          holdToken: f.record.holdToken,
+        }], { now });
+        const sourcePath = join(this.paths.proofActiveDir, f.fileName);
+        const bytes = await readFile(sourcePath);
+        await rm(sourcePath, { force: true });
+        spilledKeys.add(f.keyHash);
+        undo.push(async () => {
+          await writePrivateTextDurable(sourcePath, bytes.toString('utf8')).catch(() => undefined);
+          for (const ref of refs) await rm(join(this.paths.proofSpillDir, ref.fileName), { force: true }).catch(() => undefined);
+        });
+      }
+      const filesAfter = await this.#scanProofFiles();
+      await this.commitMutation((db, bump) => {
+        // Apply moves/spills to tables first.
+        for (const move of plannedMoves) {
+          const f = move.file;
+          const row = db.prepare('SELECT * FROM proof_consumption_active WHERE nonce_digest = ?').get(f.record.nonceDigest);
+          const hrow = db.prepare('SELECT * FROM proof_consumption_history WHERE nonce_digest = ?').get(f.record.nonceDigest);
+          const sourceRow = move.from === 'active' ? row : hrow;
+          const targetTable = move.to === 'active' ? 'proof_consumption_active' : 'proof_consumption_history';
+          const targetExists = move.to === 'active' ? row : hrow;
+          if (targetExists) {
+            throw new BarrierError('proof_consumption_corrupt', 'proof-consumption 目标层级行冲突');
+          }
+          if (sourceRow) {
+            const sourceTable = move.from === 'active' ? 'proof_consumption_active' : 'proof_consumption_history';
+            db.prepare(`DELETE FROM ${sourceTable} WHERE nonce_digest = ?`).run(f.record.nonceDigest);
+            this.#insertProofRow(db, targetTable, {
+              ...sourceRow,
+              cleanup_state: sourceRow.cleanup_state ?? 'normal',
+            });
+            const nonceRow = db.prepare('SELECT * FROM proof_nonce_digest WHERE nonce_digest = ?').get(f.record.nonceDigest);
+            if (!nonceRow) throw new BarrierError('proof_consumption_corrupt', 'proof-consumption nonce index 缺失');
+            db.prepare('UPDATE proof_nonce_digest SET namespace = ? WHERE nonce_digest = ?')
+              .run(move.to, f.record.nonceDigest);
+            bump();
+          }
+        }
+        for (const f of plannedSpills) {
+          db.prepare('DELETE FROM proof_consumption_active WHERE nonce_digest = ?').run(f.record.nonceDigest);
+          db.prepare('DELETE FROM proof_nonce_digest WHERE nonce_digest = ?').run(f.record.nonceDigest);
+          bump();
+        }
+        // Validate tables against filesAfter; insert missing hot rows / nonce rows.
+        const activeRows = new Map(db.prepare('SELECT * FROM proof_consumption_active').all().map((r) => [r.nonce_digest, r]));
+        const historyRows = new Map(db.prepare('SELECT * FROM proof_consumption_history').all().map((r) => [r.nonce_digest, r]));
+        const nonceRows = new Map(db.prepare('SELECT * FROM proof_nonce_digest').all().map((r) => [r.nonce_digest, r]));
+        const fileNonceSet = new Set();
+        for (const f of filesAfter) {
+          const rec = f.record;
+          fileNonceSet.add(rec.nonceDigest);
+          const tableName = f.tier === 'active' ? 'proof_consumption_active' : 'proof_consumption_history';
+          const targetMap = f.tier === 'active' ? activeRows : historyRows;
+          const otherMap = f.tier === 'active' ? historyRows : activeRows;
+          const expected = this.#rowForFile(f);
+          const existing = targetMap.get(rec.nonceDigest);
+          if (existing) {
+            if (!this.#proofRowMatches(existing, expected)) {
+              throw new BarrierError('proof_consumption_corrupt', 'proof-consumption 表行与文件不一致');
+            }
+          } else {
+            if (otherMap.has(rec.nonceDigest)) {
+              throw new BarrierError('proof_consumption_corrupt', 'proof-consumption 表行层级与文件不一致');
+            }
+            this.#insertProofRow(db, tableName, expected);
+            targetMap.set(rec.nonceDigest, expected);
+            bump();
+          }
+          const nonceRow = nonceRows.get(rec.nonceDigest);
+          if (nonceRow) {
+            if (nonceRow.namespace !== f.tier || nonceRow.scope_hash !== rec.scopeHash
+              || nonceRow.hold_token !== rec.holdToken || nonceRow.attempt !== rec.attempt) {
+              throw new BarrierError('proof_consumption_corrupt', 'proof_nonce_digest 与文件不一致');
+            }
+          } else {
+            db.prepare('INSERT INTO proof_nonce_digest(nonce_digest, namespace, scope_hash, hold_token, attempt, created_at) VALUES (?,?,?,?,?,?)')
+              .run(rec.nonceDigest, f.tier, rec.scopeHash, rec.holdToken, rec.attempt, now);
+            nonceRows.set(rec.nonceDigest, {
+              nonce_digest: rec.nonceDigest, namespace: f.tier, scope_hash: rec.scopeHash,
+              hold_token: rec.holdToken, attempt: rec.attempt,
+            });
+            bump();
+          }
+        }
+        const cleanupPlanStates = new Map(
+          db.prepare('SELECT cleanup_id, state FROM cleanup_plans').all().map((r) => [r.cleanup_id, r.state]),
+        );
+        const authorizedMissing = new Set();
+        for (const row of [...activeRows.values(), ...historyRows.values()]) {
+          if (fileNonceSet.has(row.nonce_digest)) continue;
+          const planState = row.cleanup_id ? cleanupPlanStates.get(row.cleanup_id) : null;
+          if ((row.cleanup_state === 'planned' && planState === 'planned')
+            || (row.cleanup_state === 'compacting' && planState === 'compacting')) {
+            authorizedMissing.add(row.nonce_digest);
+          }
+        }
+        for (const [nonceDigest] of activeRows) {
+          if (!fileNonceSet.has(nonceDigest) && !authorizedMissing.has(nonceDigest)) {
+            throw new BarrierError('proof_consumption_corrupt', 'proof_consumption_active 行缺少对应文件');
+          }
+        }
+        for (const [nonceDigest] of historyRows) {
+          if (!fileNonceSet.has(nonceDigest) && !authorizedMissing.has(nonceDigest)) {
+            throw new BarrierError('proof_consumption_corrupt', 'proof_consumption_history 行缺少对应文件');
+          }
+        }
+        for (const [nonceDigest] of nonceRows) {
+          if (!fileNonceSet.has(nonceDigest) && !authorizedMissing.has(nonceDigest)) {
+            throw new BarrierError('proof_consumption_corrupt', 'proof_nonce_digest 行缺少对应热文件');
+          }
+        }
+        if (activeRows.size > BARRIER_PROOF_ACTIVE_LIMIT || historyRows.size > BARRIER_PROOF_HISTORY_LIMIT
+          || nonceRows.size > BARRIER_PROOF_NONCE_LIMIT) {
+          throw new BarrierError('proof_consumption_capacity_exceeded', 'proof-consumption 热表超过容量上限', true);
+        }
+        // Update latest_consumed pointers from durable files.
+        for (const [key, derived] of consumedMap) {
+          const [scopeHash, holdToken] = key.split('\u0000');
+          const hold = holdMap.get(key);
+          if (!hold) continue;
+          if (hold.latest_consumed_attempt !== derived.attempt
+            || hold.latest_consumed_nonce_digest !== derived.nonceDigest
+            || hold.latest_consumed_at !== derived.consumedAt) {
+            db.prepare(
+              `UPDATE settlement_holds
+               SET latest_consumed_attempt = ?, latest_consumed_nonce_digest = ?, latest_consumed_at = ?, updated_at = ?
+               WHERE scope_hash = ? AND hold_token = ? AND attempt = ?`,
+            ).run(derived.attempt, derived.nonceDigest, derived.consumedAt, now, scopeHash, holdToken, hold.attempt);
+            bump();
+          }
+        }
+      });
+      return { ok: true, files: filesAfter, moved: plannedMoves.length, spilled: plannedSpills.length };
+    } catch (error) {
+      for (const fn of undo.reverse()) await fn().catch(() => undefined);
+      if (error instanceof BarrierError) throw error;
+      if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
+      throw error;
+    }
+  }
+
+  async #prepareReleaseProofMigration(hold, now) {
+    const files = await this.#scanProofFiles();
+    const activeHoldFiles = files.filter((f) => f.tier === 'active'
+      && f.record.scopeHash === hold.scopeHash && f.record.holdToken === hold.holdToken);
+    if (activeHoldFiles.length === 0) return { action: 'none', files: [] };
+    const historyFiles = files.filter((f) => f.tier === 'history');
+    const historyBytes = historyFiles.reduce((s, f) => s + f.fileSize, 0);
+    const activeBytes = activeHoldFiles.reduce((s, f) => s + f.fileSize, 0);
+    const historyRowCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM proof_consumption_history').get()?.n ?? 0);
+    const targetHistory = historyFiles.length + activeHoldFiles.length <= 2000
+      && historyBytes + activeBytes <= 4 * 1024 * 1024
+      && historyRowCount + activeHoldFiles.length <= BARRIER_PROOF_HISTORY_LIMIT;
+    if (targetHistory) {
+      const journalFiles = activeHoldFiles.map((f) => ({
+        keyHash: f.keyHash,
+        fileName: f.fileName,
+        fromPath: join(this.paths.proofActiveDir, f.fileName),
+        toPath: join(this.paths.proofHistoryDir, f.fileName),
+        fileHash: f.fileHash,
+        fileSize: f.fileSize,
+        nonceDigest: f.record.nonceDigest,
+      }));
+      let journalId = null;
+      await this.commitMutation((db, bump) => {
+        const result = db.prepare(
+          `INSERT INTO active_migration_journal(
+            hold_token, scope_hash, attempt, barrier_generation, target_namespace,
+            prepared_files_json, state, created_at, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?)`,
+        ).run(hold.holdToken, hold.scopeHash, hold.attempt, this.barrierGeneration + 1, 'history',
+          JSON.stringify(journalFiles), 'prepared', now, now);
+        journalId = Number(result.lastInsertRowid);
+        bump();
+      });
+      await ensurePrivateDir(this.paths.proofHistoryDir);
+      const copies = [];
+      try {
+        for (const jf of journalFiles) {
+          const bytes = await readFile(jf.fromPath);
+          if (rawSha256(bytes) !== jf.fileHash) {
+            throw new BarrierError('proof_consumption_corrupt', 'release 迁移期间文件 hash 变化');
+          }
+          await writePrivateTextDurable(jf.toPath, bytes.toString('utf8'));
+          await chmod(jf.toPath, 0o600).catch(() => undefined);
+          copies.push(jf);
+        }
+      } catch (error) {
+        for (const copy of copies) await rm(copy.toPath, { force: true }).catch(() => undefined);
+        await this.commitMutation((db) => {
+          db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(journalId);
+        }).catch(() => undefined);
+        throw error;
+      }
+      return { action: 'history', files: activeHoldFiles, journalId, journalFiles };
+    }
+    // spill target
+    const entries = activeHoldFiles.map((f) => ({
+      nonceDigest: f.record.nonceDigest,
+      attempt: f.record.attempt,
+      outcome: f.record.outcome,
+      evidenceHash: f.record.evidenceHash,
+      auditDigest: f.record.auditDigest,
+      consumedAt: f.record.consumedAt,
+      scopeHash: f.record.scopeHash,
+      holdToken: f.record.holdToken,
+    }));
+    let journalId = null;
+    const planned = activeHoldFiles.map((f) => ({
+      keyHash: f.keyHash,
+      fileName: f.fileName,
+      fromPath: join(this.paths.proofActiveDir, f.fileName),
+      fileHash: f.fileHash,
+      fileSize: f.fileSize,
+      nonceDigest: f.record.nonceDigest,
+    }));
+    await this.commitMutation((db, bump) => {
+      const result = db.prepare(
+        `INSERT INTO active_migration_journal(
+          hold_token, scope_hash, attempt, barrier_generation, target_namespace,
+          prepared_files_json, state, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?)`,
+      ).run(hold.holdToken, hold.scopeHash, hold.attempt, this.barrierGeneration + 1, 'spill',
+        JSON.stringify(planned), 'prepared', now, now);
+      journalId = Number(result.lastInsertRowid);
+      bump();
+    });
+    let spillRefs = [];
+    try {
+      spillRefs = await this.appendSpillEntries(entries, { now });
+    } catch (error) {
+      await this.commitMutation((db) => {
+        db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(journalId);
+      }).catch(() => undefined);
+      throw error;
+    }
+    return { action: 'spill', files: activeHoldFiles, journalId, journalFiles: planned, spillRefs };
+  }
+
+  async #ledgerForUpdate(now) {
+    const found = await this.readFoldedLedger();
+    if (found) return found;
+    const day = Math.floor(now / 86400000);
+    const initial = {
+      version: 1,
+      kind: 'proof_folded_ledger',
+      barrierDbId: this.barrierDbId,
+      ledgerSeq: 1,
+      foldSeq: 0,
+      refreshSeq: 0,
+      epochSeq: day,
+      rootHash: '',
+      previousLedgerDigest: '0'.repeat(64),
+      previousRoot: '0'.repeat(64),
+      bucketRootsMerkleRoot: foldLedgerBucketMerkleRoot([]),
+      prunedThroughEpochSeq: 0,
+      prunedThroughEpochDigest: '0'.repeat(64),
+      prunedThroughFoldSeq: 0,
+      prunedFoldChainDigest: '0'.repeat(64),
+      watermark: 0,
+      entryCount: 0,
+      foldedNonceCount: 0,
+      foldCommitRing: [],
+      lastFoldCommit: null,
+      lastRefreshCommit: null,
+      updatedAt: now,
+    };
+    initial.rootHash = foldLedgerRootHash(initial);
+    const sealed = sealFoldedLedger(initial);
+    validateFoldedLedger(sealed);
+    const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
+    await ensurePrivateDir(this.paths.proofFoldedDir);
+    await writeJsonDurable(ledgerPath, sealed);
+    await chmod(ledgerPath, 0o600).catch(() => undefined);
+    const raw = Buffer.from(JSON.stringify(sealed), 'utf8');
+    return { ledger: sealed, rawHash: rawSha256(raw), path: ledgerPath };
+  }
+
+  async listSpillSegments() {
+    const dir = this.paths.proofSpillDir;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const segments = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^\d{8}\.json$/.test(entry.name)) continue;
+      const filePath = join(dir, entry.name);
+      const bytes = await readFile(filePath);
+      let parsed;
+      try { parsed = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new BarrierError('proof_consumption_corrupt', `spill 文件损坏 ${entry.name}`);
+      }
+      try { validateSpillRecord(parsed, entry.name); } catch (error) {
+        if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
+        throw error;
+      }
+      segments.push({
+        seq: parsed.segmentSeq,
+        fileName: entry.name,
+        filePath,
+        fileHash: rawSha256(bytes),
+        sealed: parsed,
+        entries: parsed.entries,
+        foldedWatermark: parsed.foldedWatermark ?? null,
+      });
+    }
+    segments.sort((a, b) => a.seq - b.seq);
+    return segments;
+  }
+
+  async #spillSegmentRef(segment) {
+    return {
+      segmentSeq: segment.seq,
+      segmentFileNameHash: sha256Hex(segment.fileName),
+      segmentFileHash: segment.fileHash,
+      byteLength: segment.sealed.byteLength,
+    };
+  }
+
+  async #cleanupAbortedSpill(now) {
+    const dir = join(this.paths.proofSpillDir, '.aborted');
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    // Enforce 256 files/64MiB; remove committed-old >24h first, new committed spill to unlink if full.
+    let files = [];
+    let totalBytes = 0;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const path = join(dir, entry.name);
+      const st = await stat(path).catch(() => null);
+      if (!st) continue;
+      files.push({ path, name: entry.name, size: st.size, mtimeMs: st.mtimeMs });
+      totalBytes += st.size;
+    }
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const file of files) {
+      const tooMany = files.length > 256 || totalBytes > 64 * 1024 * 1024;
+      const old = now - file.mtimeMs >= 24 * 60 * 60 * 1000;
+      if (old && (tooMany || now - file.mtimeMs >= 37 * 24 * 60 * 60 * 1000)) {
+        await rm(file.path, { force: true }).catch(() => undefined);
+        totalBytes -= file.size;
+        files = files.filter((f) => f.path !== file.path);
+      }
+    }
+  }
+
+  async #moveSpillSourcesToAborted(sourceRefs, operationId, committedAt, now) {
+    const abortedDir = join(this.paths.proofSpillDir, '.aborted');
+    await ensurePrivateDir(abortedDir);
+    let files = [];
+    let totalBytes = 0;
+    const entries = await readdir(abortedDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const path = join(abortedDir, entry.name);
+      const st = await stat(path).catch(() => null);
+      if (!st) continue;
+      files.push({ path, name: entry.name, size: st.size, mtimeMs: st.mtimeMs });
+      totalBytes += st.size;
+    }
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    // Clean >24h committed aborted first so current move fits.
+    for (const file of [...files]) {
+      if (now - file.mtimeMs >= 24 * 60 * 60 * 1000) {
+        await rm(file.path, { force: true }).catch(() => undefined);
+        totalBytes -= file.size;
+        files = files.filter((f) => f.path !== file.path);
+      }
+    }
+    for (const ref of sourceRefs) {
+      const seq = ref.segmentSeq;
+      const src = join(this.paths.proofSpillDir, `${String(seq).padStart(8, '0')}.json`);
+      const exists = await stat(src).then(() => true, () => false);
+      if (!exists) continue;
+      const size = (await stat(src)).size;
+      const tooMany = files.length >= 256 || totalBytes + size > 64 * 1024 * 1024;
+      if (tooMany) {
+        await rm(src, { force: true }).catch(() => undefined);
+        continue;
+      }
+      const destName = `${String(seq).padStart(8, '0')}.${operationId}.json`;
+      const dest = join(abortedDir, destName);
+      await rename(src, dest).catch(async () => {
+        await copyFile(src, dest).catch(() => undefined);
+        await rm(src, { force: true }).catch(() => undefined);
+      });
+      await utimes(dest, new Date(committedAt), new Date(committedAt)).catch(() => undefined);
+      await chmod(dest, 0o600).catch(() => undefined);
+      files.push({ path: dest, name: destName, size, mtimeMs: committedAt });
+      totalBytes += size;
+    }
+    await fsyncDir(abortedDir).catch(() => undefined);
+    await fsyncDir(this.paths.proofSpillDir).catch(() => undefined);
+  }
+
+  async #writeStagingBuckets(foldId, updates) {
+    const stagingDir = join(this.paths.proofFoldedDir, '.staging', foldId);
+    await ensurePrivateDir(stagingDir);
+    for (const [bucketId, sealed] of updates) {
+      const path = join(stagingDir, `bucket-${String(bucketId).padStart(3, '0')}.json`);
+      await writeJsonDurable(path, sealed);
+      await chmod(path, 0o600).catch(() => undefined);
+    }
+    return stagingDir;
+  }
+
+  async #finalizeFoldTail(journalRow, ledger) {
+    const operationId = journalRow.fold_id;
+    const stagingDir = join(this.paths.proofFoldedDir, '.staging', operationId);
+    const canonicalBucketsDir = join(this.paths.proofFoldedDir, 'buckets');
+    await ensurePrivateDir(canonicalBucketsDir);
+    const stagingEntries = await readdir(stagingDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of stagingEntries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const bytes = await readFile(join(stagingDir, entry.name));
+      let record;
+      try { record = JSON.parse(bytes.toString('utf8')); } catch { continue; }
+      try { validateFoldedBucket(record); } catch { continue; }
+      const dest = join(canonicalBucketsDir, entry.name);
+      await writePrivateTextDurable(dest, bytes.toString('utf8'));
+      await chmod(dest, 0o600).catch(() => undefined);
+    }
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    const preparedDir = join(this.paths.proofSpillDir, '.prepared', operationId);
+    const preparedEntries = await readdir(preparedDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of preparedEntries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const bytes = await readFile(join(preparedDir, entry.name));
+      const dest = join(this.paths.proofSpillDir, entry.name);
+      await writePrivateTextDurable(dest, bytes.toString('utf8'));
+      await chmod(dest, 0o600).catch(() => undefined);
+      await rm(join(preparedDir, entry.name), { force: true }).catch(() => undefined);
+    }
+    await rm(preparedDir, { recursive: true, force: true }).catch(() => undefined);
+    const sourceRefs = journalRow.mode === 'refresh'
+      ? JSON.parse(journalRow.source_segments_json ?? '[]')
+      : JSON.parse(journalRow.source_segments_json ?? '[]');
+    const committedAt = journalRow.mode === 'refresh'
+      ? (ledger?.lastRefreshCommit?.committedAt ?? Date.now())
+      : (ledger?.lastFoldCommit?.committedAt ?? Date.now());
+    await this.#moveSpillSourcesToAborted(sourceRefs, operationId, committedAt, this.now());
+    await this.db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(operationId);
+  }
+
+  async recoverFoldJournal() {
+    if (!this.db) return;
+    const rows = this.db.prepare('SELECT * FROM fold_journal ORDER BY created_at ASC').all();
+    if (!rows.length) return;
+    for (const row of rows) {
+      const found = await this.readFoldedLedger().catch(() => null);
+      const ledger = found?.ledger ?? null;
+      const ledgerCommitted = row.mode === 'fold'
+        ? ledger?.lastFoldCommit?.foldId === row.fold_id
+        : ledger?.lastRefreshCommit?.refreshId === row.fold_id;
+      if (ledgerCommitted) {
+        await this.#finalizeFoldTail(row, ledger);
+      } else {
+        const stagingDir = join(this.paths.proofFoldedDir, '.staging', row.fold_id);
+        const preparedDir = join(this.paths.proofSpillDir, '.prepared', row.fold_id);
+        await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+        await rm(preparedDir, { recursive: true, force: true }).catch(() => undefined);
+        await this.db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(row.fold_id);
+      }
+    }
+  }
+
+  async foldProofSpill(options = {}) {
+    this.ensureHealthy();
+    const mode = options.mode === 'refresh' ? 'refresh' : 'fold';
+    const now = options.now ?? this.now();
+    if (this.db.prepare('SELECT COUNT(*) AS n FROM fold_journal').get()?.n > 0) {
+      await this.recoverFoldJournal();
+    }
+    const { ledger, rawHash } = await this.#ledgerForUpdate(now);
+    const segments = await this.listSpillSegments();
+    // Validate live spill foldedWatermark references against ledger ring / last commits.
+    for (const seg of segments) {
+      if (!seg.foldedWatermark) continue;
+      const wm = seg.foldedWatermark;
+      const ringMatch = (ledger.foldCommitRing ?? []).some((r) =>
+        r.foldId === wm.foldId && r.rootHash === wm.rootHash && r.foldSeq === wm.foldSeq
+        && r.watermark === wm.watermark && r.entryCount === wm.entryCount);
+      const replacementMatch = [...(ledger.lastFoldCommit?.replacementSegments ?? []), ...(ledger.lastRefreshCommit?.replacementSegments ?? [])]
+        .some((r) => r.segmentSeq === seg.seq);
+      if (!ringMatch && !replacementMatch) {
+        throw new BarrierError('proof_consumption_corrupt', 'live spill foldedWatermark 未匹配 ledger ring', false);
+      }
+    }
+    const excludedSources = new Set();
+    for (const ref of [...(ledger.lastFoldCommit?.sourceSegments ?? []), ...(ledger.lastRefreshCommit?.sourceSegments ?? [])]) {
+      excludedSources.add(ref.segmentSeq);
+    }
+    const live = segments.filter((s) => !excludedSources.has(s.seq));
+    if (live.length === 0) return { folded: 0, refresh: false, spilled: 0 };
+    const maxSeq = Math.max(0, ...segments.map((s) => s.seq),
+      ...(ledger.lastFoldCommit?.sourceSegments ?? []).map((r) => r.segmentSeq),
+      ...(ledger.lastRefreshCommit?.sourceSegments ?? []).map((r) => r.segmentSeq));
+    if (mode === 'refresh') {
+      const ringIds = new Set((ledger.foldCommitRing ?? []).map((r) => r.foldId));
+      const candidates = live.filter((s) => s.foldedWatermark && ringIds.has(s.foldedWatermark.foldId));
+      const source = [];
+      let totalEntries = 0;
+      for (const seg of candidates) {
+        if (source.length >= 16 || totalEntries + seg.entries.length > 4096) break;
+        source.push(seg);
+        totalEntries += seg.entries.length;
+      }
+      if (source.length === 0) return { folded: 0, refresh: true, spilled: 0 };
+      const sourceRefs = [];
+      for (const seg of source) sourceRefs.push(await this.#spillSegmentRef(seg));
+      const allEntries = source.flatMap((s) => s.entries);
+      const chunks = [];
+      let cur = [];
+      let curBytes = 0;
+      for (const entry of allEntries) {
+        const size = Buffer.byteLength(JSON.stringify(entry), 'utf8');
+        if (cur.length >= PROOF_SPILL_MAX_ENTRIES || curBytes + size > PROOF_SPILL_MAX_BYTES - 4096) {
+          chunks.push(cur);
+          cur = [];
+          curBytes = 0;
+        }
+        cur.push(entry);
+        curBytes += size;
+      }
+      if (cur.length) chunks.push(cur);
+      const planned = chunks.map((entries, idx) => {
+        const seq = maxSeq + 1 + idx;
+        const fileName = `${String(seq).padStart(8, '0')}.json`;
+        const sealed = sealSpillRecord({
+          version: 1,
+          kind: 'proof_digest_spill',
+          segmentSeq: seq,
+          barrierDbId: this.barrierDbId,
+          entries,
+          foldedWatermark: null,
+        });
+        const raw = Buffer.from(JSON.stringify(sealed), 'utf8');
+        return {
+          seq, fileName, sealed, entries,
+          ref: {
+            segmentSeq: seq,
+            segmentFileNameHash: sha256Hex(fileName),
+            segmentFileHash: rawSha256(raw),
+            byteLength: sealed.byteLength,
+            entryCount: entries.length,
+            entriesDigest: spillEntriesDigest(entries),
+          },
+        };
+      });
+      const replacementRefs = planned.map((p) => p.ref);
+      const replacementPlan = replacementRefs.map((r) => ({
+        segmentSeq: r.segmentSeq, entryCount: r.entryCount, entriesDigest: r.entriesDigest,
+      }));
+      const refreshSeq = ledger.refreshSeq + 1;
+      const targetRootHash = ledger.rootHash;
+      const refreshId = refreshIdOf({
+        barrierDbId: ledger.barrierDbId,
+        refreshSeq,
+        sourceSegments: sourceRefs,
+        replacementPlan,
+        targetRootHash,
+      });
+      const sourceSetDigest = sha256Canonical(sourceRefs);
+      const replacementSetDigest = sha256Canonical(replacementRefs);
+      const day = Math.floor(now / 86400000);
+      // Prune ring entries no longer referenced by remaining live segments (excluding source).
+      const sourceSeqs = new Set(source.map((s) => s.seq));
+      const liveRefs = new Set();
+      for (const seg of segments) {
+        if (sourceSeqs.has(seg.seq)) continue;
+        if (seg.foldedWatermark?.foldId) liveRefs.add(seg.foldedWatermark.foldId);
+      }
+      let prunedThroughFoldSeq = ledger.prunedThroughFoldSeq;
+      let prunedFoldChainDigest = ledger.prunedFoldChainDigest;
+      const ring = [];
+      for (const entry of ledger.foldCommitRing ?? []) {
+        if (!liveRefs.has(entry.foldId) && entry.foldId !== ledger.lastFoldCommit?.foldId) {
+          prunedFoldChainDigest = sha256Hex(
+            `proof-fold-pruned-chain-v1\n${prunedFoldChainDigest}${entry.foldId}${entry.rootHash}${entry.watermark}${entry.entryCount}${entry.epochSeq}`,
+          );
+          prunedThroughFoldSeq = Math.max(prunedThroughFoldSeq, entry.foldSeq);
+        } else {
+          ring.push(entry);
+        }
+      }
+      const lastRefreshCommit = {
+        refreshId,
+        refreshSeq,
+        epochSeq: day,
+        committedAt: now,
+        sourceSegments: sourceRefs,
+        replacementSegments: replacementRefs,
+        sourceSetDigest,
+        replacementSetDigest,
+        targetRootHash,
+      };
+      const nextBase = {
+        ...ledger,
+        ledgerSeq: ledger.ledgerSeq + 1,
+        refreshSeq,
+        epochSeq: day,
+        previousLedgerDigest: rawHash,
+        previousRoot: ledger.rootHash,
+        prunedThroughFoldSeq,
+        prunedFoldChainDigest,
+        foldCommitRing: ring,
+        lastRefreshCommit,
+        updatedAt: now,
+      };
+      nextBase.rootHash = foldLedgerRootHash({ ...nextBase, foldCommitRing: ring });
+      const sealedLedger = sealFoldedLedger(nextBase);
+      validateFoldedLedger(sealedLedger);
+      await this.commitMutation((db, bump) => {
+        const count = Number(db.prepare('SELECT COUNT(*) AS n FROM fold_journal').get()?.n ?? 0);
+        if (count >= 4) throw new BarrierError('proof_consumption_corrupt', 'fold_journal 超过 4 行');
+        db.prepare(
+          `INSERT INTO fold_journal(
+            fold_id, mode, state, source_segments_json, replacement_segments_json,
+            source_set_digest, replacement_set_digest, folded_checksum, fold_seq, refresh_seq,
+            barrier_generation, root_hash, created_at, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ).run(refreshId, 'refresh', 'prepared', JSON.stringify(sourceRefs), JSON.stringify(replacementRefs),
+          sourceSetDigest, replacementSetDigest, spillEntriesDigest(allEntries), ledger.foldSeq, refreshSeq,
+          this.barrierGeneration + 1, sealedLedger.rootHash, now, now);
+        void bump;
+      });
+      const preparedDir = join(this.paths.proofSpillDir, '.prepared', refreshId);
+      await ensurePrivateDir(preparedDir);
+      for (const chunk of planned) {
+        await writeJsonDurable(join(preparedDir, chunk.fileName), chunk.sealed);
+        await chmod(join(preparedDir, chunk.fileName), 0o600).catch(() => undefined);
+      }
+      // Move prepared spill files to live spill before ledger commit (replacement refs must exist).
+      for (const chunk of planned) {
+        const bytes = await readFile(join(preparedDir, chunk.fileName));
+        const dest = join(this.paths.proofSpillDir, chunk.fileName);
+        await writePrivateTextDurable(dest, bytes.toString('utf8'));
+        await chmod(dest, 0o600).catch(() => undefined);
+      }
+      const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
+      await ensurePrivateDir(this.paths.proofFoldedDir);
+      await writeJsonDurable(ledgerPath, sealedLedger);
+      await chmod(ledgerPath, 0o600).catch(() => undefined);
+      await this.commitMutation((db, bump) => {
+        db.prepare("UPDATE fold_journal SET state = 'committed', updated_at = ? WHERE fold_id = ?").run(now, refreshId);
+        bump();
+      });
+      await this.#moveSpillSourcesToAborted(sourceRefs, refreshId, now, now);
+      await rm(preparedDir, { recursive: true, force: true }).catch(() => undefined);
+      await this.commitMutation((db) => {
+        db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(refreshId);
+      });
+      return {
+        folded: 0, refresh: true, refreshId, refreshSeq,
+        replacedSegments: replacementRefs, sourceSegments: sourceRefs,
+        rootHash: sealedLedger.rootHash,
+      };
+    }
+    // fold mode
+    const source = [];
+    let totalEntries = 0;
+    for (const seg of live) {
+      if (source.length >= 16 || totalEntries + seg.entries.length > 4096) break;
+      source.push(seg);
+      totalEntries += seg.entries.length;
+    }
+    if (source.length === 0) return { folded: 0, refresh: false, spilled: 0 };
+    const entries = source.flatMap((s) => s.entries);
+    const seen = new Set();
+    for (const entry of entries) {
+      if (seen.has(entry.nonceDigest)) {
+        throw new BarrierError('proof_consumption_corrupt', 'fold 源段出现重复 nonceDigest');
+      }
+      seen.add(entry.nonceDigest);
+    }
+    const sourceRefs = [];
+    for (const seg of source) sourceRefs.push(await this.#spillSegmentRef(seg));
+    const foldedEntriesDigest = spillEntriesDigest(entries);
+    const targetFoldSeq = ledger.foldSeq + 1;
+    const foldId = foldIdOf({
+      barrierDbId: ledger.barrierDbId,
+      sourceSegments: sourceRefs,
+      targetFoldSeq,
+      foldedEntriesDigest,
+      replacementPlan: [],
+    });
+    const day = Math.floor(now / 86400000);
+    const buckets = await this.#readFoldedBuckets();
+    const updates = new Map();
+    const byBucket = new Map();
+    for (const entry of entries) {
+      const bucketId = foldBucketId(entry.scopeHash, entry.holdToken);
+      const group = byBucket.get(bucketId) ?? [];
+      group.push(entry);
+      byBucket.set(bucketId, group);
+    }
+    for (const [bucketId, group] of byBucket) {
+      const existingEntry = buckets.get(bucketId);
+      const existing = existingEntry?.bucket ?? {
+        version: 1,
+        kind: 'proof_folded_bucket',
+        bucketId,
+        epochSeq: day,
+        foldSeq: 0,
+        lastFoldId: '0'.repeat(64),
+        rootHash: '0'.repeat(64),
+        previousBucketDigest: '0'.repeat(64),
+        previousRoot: '0'.repeat(64),
+        watermark: 0,
+        entryCount: 0,
+        foldedNonceCount: 0,
+        oldestAttempt: 0,
+        newestAttempt: 0,
+        prunedThroughEpochSeq: 0,
+        prunedThroughEpochDigest: '0'.repeat(64),
+        epochs: [],
+        frontier: [],
+      };
+      const entryDigests = group.map((e) => sha256Canonical({
+        nonceDigest: e.nonceDigest, attempt: e.attempt, outcome: e.outcome,
+        evidenceHash: e.evidenceHash, auditDigest: e.auditDigest, consumedAt: e.consumedAt,
+      }));
+      const epochs = [...(existing.epochs ?? [])];
+      const currentEpoch = epochs.find((ep) => ep.epochSeq === day);
+      if (currentEpoch) {
+        currentEpoch.eventCount += group.length;
+        currentEpoch.epochRoot = sha256Canonical({ v: 1, epochSeq: day, previousRoot: currentEpoch.epochRoot, entryDigests });
+      } else {
+        epochs.push({
+          epochSeq: day,
+          epochRoot: sha256Canonical({ v: 1, epochSeq: day, entryDigests }),
+          eventCount: group.length,
+        });
+      }
+      const trimmedEpochs = epochs.slice(-36);
+      const frontier = [...(existing.frontier ?? []), ...entryDigests].slice(-40);
+      const attempts = group.map((e) => e.attempt);
+      const minAttempt = Math.min(...attempts);
+      const maxAttempt = Math.max(...attempts);
+      const oldestAttempt = existing.entryCount > 0 ? Math.min(existing.oldestAttempt, minAttempt) : minAttempt;
+      const newestAttempt = existing.entryCount > 0 ? Math.max(existing.newestAttempt, maxAttempt) : maxAttempt;
+      const bucket = {
+        version: 1,
+        kind: 'proof_folded_bucket',
+        bucketId,
+        epochSeq: day,
+        foldSeq: targetFoldSeq,
+        lastFoldId: foldId,
+        rootHash: '',
+        previousBucketDigest: existingEntry?.rawHash ?? '0'.repeat(64),
+        previousRoot: existing.rootHash ?? '0'.repeat(64),
+        watermark: Math.max(existing.watermark ?? 0, ...group.map((e) => e.consumedAt)),
+        entryCount: (existing.entryCount ?? 0) + group.length,
+        foldedNonceCount: (existing.foldedNonceCount ?? 0) + new Set(group.map((e) => e.nonceDigest)).size,
+        oldestAttempt,
+        newestAttempt,
+        prunedThroughEpochSeq: existing.prunedThroughEpochSeq ?? 0,
+        prunedThroughEpochDigest: existing.prunedThroughEpochDigest ?? '0'.repeat(64),
+        epochs: trimmedEpochs,
+        frontier,
+        updatedAt: now,
+      };
+      bucket.rootHash = foldBucketRootHash(bucket);
+      const sealedBucket = sealFoldedBucket(bucket);
+      validateFoldedBucket(sealedBucket, bucketId);
+      updates.set(bucketId, sealedBucket);
+    }
+    const allBuckets = new Map();
+    for (const [id, entry] of buckets) allBuckets.set(id, entry.bucket);
+    for (const [id, bucket] of updates) allBuckets.set(id, bucket);
+    const bucketRootsMerkleRoot = foldLedgerBucketMerkleRoot(allBuckets.values());
+    const watermark = Math.max(ledger.watermark, ...entries.map((e) => e.consumedAt));
+    const entryCount = ledger.entryCount + entries.length;
+    const foldedNonceCount = ledger.foldedNonceCount + new Set(entries.map((e) => e.nonceDigest)).size;
+    // Prune ring entries not referenced by remaining live spill segments.
+    const sourceSeqs = new Set(source.map((s) => s.seq));
+    const liveRefs = new Set();
+    for (const seg of segments) {
+      if (sourceSeqs.has(seg.seq)) continue;
+      if (seg.foldedWatermark?.foldId) liveRefs.add(seg.foldedWatermark.foldId);
+    }
+    let prunedThroughFoldSeq = ledger.prunedThroughFoldSeq;
+    let prunedFoldChainDigest = ledger.prunedFoldChainDigest;
+    const ring = [];
+    for (const entry of ledger.foldCommitRing ?? []) {
+      if (!liveRefs.has(entry.foldId) && entry.foldId !== ledger.lastFoldCommit?.foldId) {
+        prunedFoldChainDigest = sha256Hex(
+          `proof-fold-pruned-chain-v1\n${prunedFoldChainDigest}${entry.foldId}${entry.rootHash}${entry.watermark}${entry.entryCount}${entry.epochSeq}`,
+        );
+        prunedThroughFoldSeq = Math.max(prunedThroughFoldSeq, entry.foldSeq);
+      } else {
+        ring.push(entry);
+      }
+    }
+    const nextBase = {
+      ...ledger,
+      ledgerSeq: ledger.ledgerSeq + 1,
+      foldSeq: targetFoldSeq,
+      epochSeq: day,
+      previousLedgerDigest: rawHash,
+      previousRoot: ledger.rootHash,
+      bucketRootsMerkleRoot,
+      prunedThroughFoldSeq,
+      prunedFoldChainDigest,
+      watermark,
+      entryCount,
+      foldedNonceCount,
+      foldCommitRing: ring,
+      updatedAt: now,
+    };
+    const targetRootHash = foldLedgerRootHash({ ...nextBase, foldCommitRing: ring });
+    ring.push({
+      foldId,
+      foldSeq: targetFoldSeq,
+      epochSeq: day,
+      rootHash: targetRootHash,
+      watermark,
+      entryCount,
+      committedAt: now,
+    });
+    while (ring.length > FOLD_RING_LIMIT) {
+      const oldest = ring[0];
+      if (liveRefs.has(oldest.foldId)) {
+        throw new BarrierError('proof_compaction_history_overflow', 'foldCommitRing 满且全部被 live spill 引用，需要 refresh', true);
+      }
+      prunedFoldChainDigest = sha256Hex(
+        `proof-fold-pruned-chain-v1\n${prunedFoldChainDigest}${oldest.foldId}${oldest.rootHash}${oldest.watermark}${oldest.entryCount}${oldest.epochSeq}`,
+      );
+      prunedThroughFoldSeq = Math.max(prunedThroughFoldSeq, oldest.foldSeq);
+      ring.shift();
+    }
+    nextBase.prunedThroughFoldSeq = prunedThroughFoldSeq;
+    nextBase.prunedFoldChainDigest = prunedFoldChainDigest;
+    nextBase.foldCommitRing = ring;
+    nextBase.rootHash = foldLedgerRootHash(nextBase);
+    ring[ring.length - 1].rootHash = nextBase.rootHash;
+    const lastFoldCommit = {
+      foldId,
+      foldSeq: targetFoldSeq,
+      epochSeq: day,
+      committedAt: now,
+      mode: 'fold',
+      sourceSegments: sourceRefs,
+      replacementSegments: [],
+      foldedEntriesDigest,
+      sourceSetDigest: sha256Canonical(sourceRefs),
+      replacementSetDigest: sha256Canonical([]),
+      bucketUpdatesMerkleRoot: bucketRootsMerkleRoot,
+      targetRootHash: nextBase.rootHash,
+      targetWatermark: watermark,
+      targetEntryCount: entryCount,
+    };
+    nextBase.lastFoldCommit = lastFoldCommit;
+    const sealedLedger = sealFoldedLedger(nextBase);
+    validateFoldedLedger(sealedLedger);
+    await this.commitMutation((db, bump) => {
+      const count = Number(db.prepare('SELECT COUNT(*) AS n FROM fold_journal').get()?.n ?? 0);
+      if (count >= 4) throw new BarrierError('proof_consumption_corrupt', 'fold_journal 超过 4 行');
+      db.prepare(
+        `INSERT INTO fold_journal(
+          fold_id, mode, state, source_segments_json, replacement_segments_json,
+          source_set_digest, replacement_set_digest, folded_checksum, fold_seq, refresh_seq,
+          barrier_generation, root_hash, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(foldId, 'fold', 'prepared', JSON.stringify(sourceRefs), '[]',
+        lastFoldCommit.sourceSetDigest, lastFoldCommit.replacementSetDigest, foldedEntriesDigest,
+        targetFoldSeq, ledger.refreshSeq, this.barrierGeneration + 1, sealedLedger.rootHash, now, now);
+      void bump;
+    });
+    const stagingDir = await this.#writeStagingBuckets(foldId, updates);
+    // Commit canonical buckets then ledger.
+    const canonicalBucketsDir = join(this.paths.proofFoldedDir, 'buckets');
+    await ensurePrivateDir(canonicalBucketsDir);
+    for (const [bucketId, sealed] of updates) {
+      const dest = join(canonicalBucketsDir, `bucket-${String(bucketId).padStart(3, '0')}.json`);
+      await writeJsonDurable(dest, sealed);
+      await chmod(dest, 0o600).catch(() => undefined);
+    }
+    const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
+    await ensurePrivateDir(this.paths.proofFoldedDir);
+    await writeJsonDurable(ledgerPath, sealedLedger);
+    await chmod(ledgerPath, 0o600).catch(() => undefined);
+    await this.commitMutation((db, bump) => {
+      db.prepare("UPDATE fold_journal SET state = 'committed', updated_at = ? WHERE fold_id = ?").run(now, foldId);
+      bump();
+    });
+    await this.#moveSpillSourcesToAborted(sourceRefs, foldId, now, now);
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    await this.commitMutation((db) => {
+      db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(foldId);
+    });
+    return {
+      folded: entries.length,
+      foldId,
+      foldSeq: targetFoldSeq,
+      sourceSegments: sourceRefs,
+      bucketUpdates: updates.size,
+      rootHash: sealedLedger.rootHash,
+    };
+  }
+
+  #hmacManifest(proofKey, fields) {
+    return createHmac('sha256', Buffer.from(proofKey)).update(canonicalJson(fields), 'utf8').digest('hex');
+  }
+
+  #cleanupPlanPaths(cleanupId) {
+    return {
+      dir: this.paths.cleanupPlansDir,
+      manifestPath: join(this.paths.cleanupPlansDir, `${cleanupId}.manifest.json`),
+      snapshotPath: (seq, state) => join(this.paths.cleanupPlansDir, `${cleanupId}.${seq}.${state}.json`),
+      quarantineDir: join(this.paths.proofConsumptionRoot, '.quarantine', cleanupId),
+    };
+  }
+
+  async #cleanupDirQuota() {
+    const entries = await readdir(this.paths.cleanupPlansDir, { withFileTypes: true }).catch(() => []);
+    let files = 0;
+    let bytes = 0;
+    const ids = new Set();
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      files += 1;
+      try { bytes += (await stat(join(this.paths.cleanupPlansDir, entry.name))).size; } catch { /* ignore */ }
+      const m = /^(cln_[0-9a-f]+)\./.exec(entry.name);
+      if (m) ids.add(m[1]);
+    }
+    return { files, bytes, ids };
+  }
+
+  async #writeCleanupArtifacts(cleanupId, planKind, manifestBody, snapshotBody) {
+    await ensurePrivateDir(this.paths.cleanupPlansDir);
+    const quota = await this.#cleanupDirQuota();
+    if (quota.files + 2 > 20000 || quota.bytes > 128 * 1024 * 1024 || (!quota.ids.has(cleanupId) && quota.ids.size >= 4000)) {
+      throw new BarrierError('cleanup_plan_capacity_exceeded', 'cleanup-plans 配额已满', true);
+    }
+    const manifest = sealCleanupManifest(manifestBody);
+    validateCleanupManifest(manifest);
+    const paths = this.#cleanupPlanPaths(cleanupId);
+    const manifestBytes = Buffer.from(JSON.stringify(manifest), 'utf8');
+    if (manifestBytes.length > 64 * 1024) throw new BarrierError('cleanup_plan_capacity_exceeded', 'manifest 超过 64KiB');
+    const manifestText = canonicalJson(manifest);
+    await writePrivateTextDurable(paths.manifestPath, manifestText);
+    await chmod(paths.manifestPath, 0o600).catch(() => undefined);
+    const snapshot = sealCleanupSnapshot({ ...snapshotBody, manifestHash: manifest.manifestHash });
+    validateCleanupSnapshot(snapshot);
+    const snapshotText = canonicalJson(snapshot);
+    const snapshotBytes = Buffer.from(snapshotText, 'utf8');
+    if (snapshotBytes.length > 1024) throw new BarrierError('cleanup_plan_capacity_exceeded', 'cleanup snapshot 超过 1KiB');
+    await writePrivateTextDurable(paths.snapshotPath(snapshot.seq, snapshot.state), snapshotText);
+    await chmod(paths.snapshotPath(snapshot.seq, snapshot.state), 0o600).catch(() => undefined);
+    return { manifest, manifestFileHash: rawSha256(manifestBytes), snapshot };
+  }
+
+  async #readCleanupManifest(cleanupId) {
+    const paths = this.#cleanupPlanPaths(cleanupId);
+    let raw;
+    try { raw = await readFile(paths.manifestPath, 'utf8'); } catch {
+      throw new BarrierError('proof_cleanup_manifest_invalid', 'cleanup manifest 缺失', false);
+    }
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch {
+      throw new BarrierError('proof_cleanup_manifest_invalid', 'cleanup manifest 损坏', false);
+    }
+    if (raw !== canonicalJson(parsed)) {
+      throw new BarrierError('proof_cleanup_manifest_invalid', 'cleanup manifest 非 canonical/hash 篡改', false);
+    }
+    try { validateCleanupManifest(parsed); } catch (error) {
+      throw new BarrierError('proof_cleanup_manifest_invalid', error.message, false);
+    }
+    return { manifest: parsed, fileHash: rawSha256(Buffer.from(raw, 'utf8')) };
+  }
+
+  #relativeProofPath(tier, fileName) {
+    return `proof-consumption/${tier}/${fileName}`;
+  }
+
+  #resolveReconcileRelative(rel) {
+    const normalized = String(rel);
+    if (normalized.includes('..') || normalized.startsWith('/') || normalized.includes('\\')) {
+      throw new BarrierError('proof_cleanup_manifest_invalid', '非法相对路径', false);
+    }
+    return join(this.paths.reconcileDir, normalized);
+  }
+
+  #manifestMacFields(cleanupId, planKind, manifestHash, barrierGeneration, repairGeneration, leaseUntil) {
+    return {
+      v: 1,
+      cleanupId,
+      planKind,
+      barrierDbId: this.barrierDbId,
+      barrierGeneration,
+      repairGeneration,
+      manifestHash,
+      leaseUntil,
+    };
+  }
+
+  async #expireStaleCleanupPlans(now) {
+    if (!this.db) return 0;
+    const rows = this.db.prepare(
+      "SELECT * FROM cleanup_plans WHERE state IN ('planned','compacting') AND lease_until IS NOT NULL AND lease_until < ?",
+    ).all(now);
+    let expired = 0;
+    for (const plan of rows) {
+      let manifest = null;
+      try { manifest = (await this.#readCleanupManifest(plan.cleanup_id)).manifest; } catch { manifest = null; }
+      if (!manifest) continue;
+      const paths = this.#cleanupPlanPaths(plan.cleanup_id);
+      for (const c of manifest.candidates ?? []) {
+        const rel = this.#relativeProofPath('history', c.fileName);
+        if (sha256Hex(rel) !== c.pathHash) continue;
+        const orig = this.#resolveReconcileRelative(rel);
+        const qPath = join(paths.quarantineDir, c.fileName);
+        const qBytes = await readFile(qPath).catch(() => null);
+        if (!qBytes) continue;
+        if (rawSha256(qBytes) !== c.fileHash || qBytes.length !== c.fileSize) continue;
+        const existing = await readFile(orig).catch(() => null);
+        if (!existing) {
+          await ensurePrivateDir(this.paths.proofHistoryDir);
+          await writePrivateTextDurable(orig, qBytes.toString('utf8'));
+          await chmod(orig, 0o600).catch(() => undefined);
+        } else if (rawSha256(existing) !== c.fileHash) {
+          continue;
+        }
+        await rm(qPath, { force: true }).catch(() => undefined);
+      }
+      if (plan.kind === 'compaction') {
+        for (const entry of await readdir(this.paths.proofCompactedDir, { withFileTypes: true }).catch(() => [])) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          const chunkPath = join(this.paths.proofCompactedDir, entry.name);
+          const raw = await readJsonSafe(chunkPath, null);
+          if (raw && raw.cleanupId === plan.cleanup_id && raw.cleanupManifestHash === plan.manifest_hash) {
+            await rm(chunkPath, { force: true }).catch(() => undefined);
+          }
+        }
+      }
+      const remaining = await readdir(paths.quarantineDir).catch(() => []);
+      if (remaining.length === 0) await rm(paths.quarantineDir, { recursive: true, force: true }).catch(() => undefined);
+      const nextGeneration = this.barrierGeneration + 1;
+      const nextSeq = (plan.audit_seq ?? 1) + 1;
+      const snapshot = sealCleanupSnapshot({
+        version: 1,
+        kind: 'cleanup_plan_snapshot',
+        cleanupId: plan.cleanup_id,
+        seq: nextSeq,
+        planKind: plan.kind,
+        barrierDbId: this.barrierDbId,
+        manifestHash: manifest.manifestHash,
+        state: 'expired',
+        barrierGeneration: nextGeneration,
+        repairGeneration: this.repairGeneration,
+        plannedAt: plan.planned_at,
+        leaseUntil: plan.lease_until,
+        abortReason: 'lease_expired',
+        candidatesHash: sha256Canonical(manifest.candidates),
+        fileCount: manifest.candidates.length,
+      });
+      validateCleanupSnapshot(snapshot);
+      const snapPath = paths.snapshotPath(nextSeq, 'expired');
+      await writePrivateTextDurable(snapPath, canonicalJson(snapshot));
+      await chmod(snapPath, 0o600).catch(() => undefined);
+      await this.commitMutation((db, bump) => {
+        for (const table of ['proof_consumption_active', 'proof_consumption_history']) {
+          db.prepare(
+            `UPDATE ${table}
+             SET cleanup_state = 'normal', cleanup_id = NULL, cleanup_manifest_hash = NULL
+             WHERE cleanup_id = ?`,
+          ).run(plan.cleanup_id);
+        }
+        db.prepare(
+          `UPDATE cleanup_plans
+           SET state = 'expired', abort_reason = ?, audit_seq = ?, audit_hash = ?, updated_at = ?
+           WHERE cleanup_id = ?`,
+        ).run('lease_expired', nextSeq, snapshot.auditHash, now, plan.cleanup_id);
+        bump();
+      });
+      expired += 1;
+    }
+    return expired;
+  }
+
+  async planProofCleanup(input = {}) {
+    this.ensureHealthy();
+    const now = input.now ?? this.now();
+    const proofKey = input.proofKey;
+    if (!proofKey) throw new BarrierError('validation_error', 'proofKey required');
+    await this.reconcileProofConsumption({ now });
+    const releaseAudits = await listReleaseAudits(this.dataDir);
+    const releasedByScopeHold = new Map();
+    for (const audit of releaseAudits) {
+      const key = `${audit.scopeHash}\u0000${audit.holdToken}`;
+      const prev = releasedByScopeHold.get(key);
+      const at = typeof audit.releasedAt === 'number' ? audit.releasedAt : 0;
+      if (!prev || at < prev) releasedByScopeHold.set(key, at);
+    }
+    const activeHolds = this.db.prepare(
+      "SELECT scope_hash, old_request_id FROM settlement_holds WHERE state IN ('active','in_progress','supersedes') AND revoked_at IS NULL",
+    ).all();
+    const activeScopes = new Set(activeHolds.map((r) => r.scope_hash));
+    const activeOldReq = new Set(activeHolds.map((r) => r.old_request_id));
+    const files = await this.#scanProofFiles();
+    const candidates = [];
+    for (const f of files) {
+      if (f.tier !== 'history') continue;
+      const r = f.record;
+      if (activeScopes.has(r.scopeHash) || activeOldReq.has(r.oldRequestId ?? '')) continue;
+      if (r.consumedAt + 10_000 > now) continue;
+      const key = `${r.scopeHash}\u0000${r.holdToken}`;
+      const releasedAt = releasedByScopeHold.get(key);
+      if (releasedAt === undefined || releasedAt + 37 * 24 * 60 * 60 * 1000 > now) continue;
+      const rel = this.#relativeProofPath('history', f.fileName);
+      candidates.push({
+        fileName: f.fileName,
+        pathHash: sha256Hex(rel),
+        originalPathHash: sha256Hex(rel),
+        scopeHash: r.scopeHash,
+        holdToken: r.holdToken,
+        attempt: r.attempt,
+        nonceDigest: r.nonceDigest,
+        fileHash: f.fileHash,
+        fileSize: f.fileSize,
+        kind: 'proof_consumption_history',
+        _keyHash: f.keyHash,
+        _rel: rel,
+      });
+    }
+    candidates.sort((a, b) => a.fileSize - b.fileSize || a.fileName.localeCompare(b.fileName));
+    const selected = candidates.slice(0, 64).map(({ _keyHash, _rel, ...rest }) => ({ ...rest, keyHash: _keyHash }));
+    if (selected.length === 0) return { ok: true, plan: null, candidates: 0 };
+    const cleanupId = `cln_${randomBytes(16).toString('hex')}`;
+    const barrierGeneration = this.barrierGeneration + 1;
+    const repairGeneration = this.repairGeneration;
+    const leaseUntil = now + 60_000;
+    const manifestBody = {
+      version: 1,
+      kind: 'cleanup_plan_manifest',
+      cleanupId,
+      planKind: 'cleanup',
+      barrierDbId: this.barrierDbId,
+      barrierGeneration,
+      repairGeneration,
+      candidates: selected,
+    };
+    const manifestHash = cleanupManifestHash(manifestBody);
+    const snapshotBody = {
+      version: 1,
+      kind: 'cleanup_plan_snapshot',
+      cleanupId,
+      seq: 1,
+      planKind: 'cleanup',
+      barrierDbId: this.barrierDbId,
+      manifestHash,
+      state: 'planned',
+      barrierGeneration,
+      repairGeneration,
+      plannedAt: now,
+      leaseUntil,
+      candidatesHash: sha256Canonical(selected),
+      fileCount: selected.length,
+    };
+    const { manifest, snapshot } = await this.#writeCleanupArtifacts(cleanupId, 'cleanup', manifestBody, snapshotBody);
+    const manifestMac = this.#hmacManifest(proofKey, this.#manifestMacFields(
+      cleanupId, 'cleanup', manifest.manifestHash, barrierGeneration, repairGeneration, leaseUntil,
+    ));
+    try {
+      await this.commitMutation((db, bump) => {
+        const rows = Number(db.prepare('SELECT COUNT(*) AS n FROM cleanup_plans').get()?.n ?? 0);
+        if (rows >= 4000) throw new BarrierError('cleanup_plan_capacity_exceeded', 'cleanup_plans 超过 4000 行', true);
+        db.prepare(
+          `INSERT INTO cleanup_plans(
+            cleanup_id, kind, barrier_db_id, barrier_generation, repair_generation,
+            manifest_hash, state, lease_until, planned_at, audit_seq, audit_hash, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ).run(cleanupId, 'cleanup', this.barrierDbId, barrierGeneration, repairGeneration,
+          manifest.manifestHash, 'planned', leaseUntil, now, 1, snapshot.auditHash, now);
+        for (const c of selected) {
+          db.prepare(
+            `UPDATE proof_consumption_history
+             SET cleanup_state = 'planned', cleanup_id = ?, cleanup_manifest_hash = ?
+             WHERE nonce_digest = ? AND scope_hash = ? AND hold_token = ? AND attempt = ?`,
+          ).run(cleanupId, manifest.manifestHash, c.nonceDigest, c.scopeHash, c.holdToken, c.attempt);
+        }
+        bump();
+      });
+    } catch (error) {
+      const paths = this.#cleanupPlanPaths(cleanupId);
+      await rm(paths.manifestPath, { force: true }).catch(() => undefined);
+      await rm(paths.snapshotPath(1, 'planned'), { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return {
+      ok: true,
+      plan: {
+        cleanupId,
+        planKind: 'cleanup',
+        manifest,
+        manifestMac,
+        manifestFileHash: rawSha256(Buffer.from(canonicalJson(manifest), 'utf8')),
+        barrierDbId: this.barrierDbId,
+        barrierGeneration,
+        repairGeneration,
+        leaseUntil,
+      },
+      candidates: selected.length,
+    };
+  }
+
+  async #validatePlanMac(plan, manifest, manifestMac, proofKey) {
+    if (!proofKey) throw new BarrierError('proof_cleanup_manifest_invalid', 'proofKey missing', false);
+    const expected = this.#hmacManifest(proofKey, this.#manifestMacFields(
+      plan.cleanup_id, plan.kind, manifest.manifestHash,
+      plan.barrier_generation, plan.repair_generation, plan.lease_until,
+    ));
+    if (expected !== manifestMac) throw new BarrierError('proof_cleanup_manifest_invalid', 'manifestMac 不匹配', false);
+    if (manifest.cleanupId !== plan.cleanup_id || manifest.planKind !== plan.kind
+      || manifest.barrierDbId !== this.barrierDbId
+      || manifest.barrierGeneration !== plan.barrier_generation
+      || manifest.repairGeneration !== plan.repair_generation) {
+      throw new BarrierError('proof_cleanup_manifest_invalid', 'manifest 与 DB plan 不一致', false);
+    }
+  }
+
+  async finalizeProofCleanup(input) {
+    this.ensureHealthy();
+    const now = input.now ?? this.now();
+    const { cleanupId, manifestMac, proofKey } = input;
+    const plan = this.db.prepare('SELECT * FROM cleanup_plans WHERE cleanup_id = ?').get(cleanupId);
+    if (!plan) {
+      // maybe finalized snapshot exists after cleanup? return alreadyFinalized if snapshot finalized valid.
+      const snapPath = this.#cleanupPlanPaths(cleanupId).snapshotPath(2, 'finalized');
+      const raw = await readJsonSafe(snapPath, null);
+      if (raw && raw.cleanupId === cleanupId && raw.state === 'finalized') {
+        return { finalized: true, alreadyFinalized: true, cleanupId, barrierGeneration: this.barrierGeneration };
+      }
+      throw new BarrierError('proof_cleanup_generation_changed', 'cleanup plan 不存在/已清理', false);
+    }
+    const { manifest } = await this.#readCleanupManifest(cleanupId);
+    await this.#validatePlanMac(plan, manifest, manifestMac, proofKey);
+    if (plan.state === 'finalized') {
+      return { finalized: true, alreadyFinalized: true, cleanupId, barrierGeneration: this.barrierGeneration };
+    }
+    if (plan.state !== 'planned') throw new BarrierError('proof_cleanup_generation_changed', 'cleanup plan 状态非 planned', false);
+    if (plan.lease_until !== null && plan.lease_until < now) {
+      throw new BarrierError('proof_cleanup_plan_expired', 'cleanup plan lease 已过期', false);
+    }
+    if (plan.barrier_generation !== this.barrierGeneration) {
+      throw new BarrierError('proof_cleanup_generation_changed', 'barrier generation 已变化', false);
+    }
+    const qDir = this.#cleanupPlanPaths(cleanupId).quarantineDir;
+    for (const c of manifest.candidates) {
+      const rel = this.#relativeProofPath('history', c.fileName);
+      if (c.pathHash !== sha256Hex(rel)) throw new BarrierError('proof_repair_evidence_invalid', 'candidate pathHash 非法', false);
+      const orig = this.#resolveReconcileRelative(rel);
+      if (await stat(orig).then(() => true, () => false)) {
+        throw new BarrierError('proof_cleanup_plan_expired', 'quarantine finalize 前源文件仍在 root', false);
+      }
+      const qPath = join(qDir, c.fileName);
+      const bytes = await readFile(qPath).catch(() => null);
+      if (!bytes) throw new BarrierError('proof_repair_evidence_invalid', 'quarantine 文件缺失', false);
+      if (rawSha256(bytes) !== c.fileHash || bytes.length !== c.fileSize) {
+        throw new BarrierError('proof_repair_evidence_invalid', 'quarantine 文件 hash/size 不匹配', false);
+      }
+      const activeHold = this.db.prepare(
+        "SELECT 1 AS x FROM settlement_holds WHERE scope_hash = ? AND old_request_id IS NOT NULL AND state IN ('active','in_progress','supersedes') AND revoked_at IS NULL",
+      ).get(c.scopeHash);
+      if (activeHold) throw new BarrierError('proof_repair_evidence_invalid', 'active hold 引用 cleanup candidate', false);
+    }
+    const nextGeneration = this.barrierGeneration + 1;
+    const nextSeq = (plan.audit_seq ?? 1) + 1;
+    const resultHash = sha256Canonical({
+      v: 1, kind: 'cleanup_result', cleanupId, candidates: manifest.candidates.map((c) => c.fileHash),
+    });
+    const snapshotBody = {
+      version: 1,
+      kind: 'cleanup_plan_snapshot',
+      cleanupId,
+      seq: nextSeq,
+      planKind: 'cleanup',
+      barrierDbId: this.barrierDbId,
+      manifestHash: manifest.manifestHash,
+      state: 'finalized',
+      barrierGeneration: nextGeneration,
+      repairGeneration: this.repairGeneration,
+      plannedAt: plan.planned_at,
+      leaseUntil: plan.lease_until,
+      finalizedAt: now,
+      finalizedGeneration: nextGeneration,
+      resultHash,
+      candidatesHash: sha256Canonical(manifest.candidates),
+      fileCount: manifest.candidates.length,
+    };
+    const snap = sealCleanupSnapshot(snapshotBody);
+    const snapPath = this.#cleanupPlanPaths(cleanupId).snapshotPath(nextSeq, 'finalized');
+    await writeJsonDurable(snapPath, snap);
+    await chmod(snapPath, 0o600).catch(() => undefined);
+    await this.commitMutation((db, bump) => {
+      const fresh = db.prepare('SELECT * FROM cleanup_plans WHERE cleanup_id = ?').get(cleanupId);
+      if (!fresh || fresh.barrier_generation !== this.barrierGeneration) {
+        throw new BarrierError('proof_cleanup_generation_changed', 'finalize generation 变化', false);
+      }
+      for (const c of manifest.candidates) {
+        db.prepare(
+          `DELETE FROM proof_consumption_history
+           WHERE nonce_digest = ? AND scope_hash = ? AND hold_token = ? AND attempt = ? AND cleanup_id = ?`,
+        ).run(c.nonceDigest, c.scopeHash, c.holdToken, c.attempt, cleanupId);
+        db.prepare('DELETE FROM proof_nonce_digest WHERE nonce_digest = ? AND namespace = ?')
+          .run(c.nonceDigest, 'history');
+      }
+      db.prepare(
+        `UPDATE cleanup_plans
+         SET state = 'finalized', finalized_at = ?, finalized_generation = ?, result_hash = ?,
+             audit_seq = ?, audit_hash = ?, updated_at = ?
+         WHERE cleanup_id = ?`,
+      ).run(now, nextGeneration, resultHash, nextSeq, snap.auditHash, now, cleanupId);
+      bump();
+    });
+    return { finalized: true, alreadyFinalized: false, cleanupId, barrierGeneration: nextGeneration, resultHash };
+  }
+
+  async abortProofCleanup(input) {
+    this.ensureHealthy();
+    const now = input.now ?? this.now();
+    const { cleanupId, proofKey } = input;
+    const plan = this.db.prepare('SELECT * FROM cleanup_plans WHERE cleanup_id = ?').get(cleanupId);
+    if (!plan) throw new BarrierError('proof_cleanup_generation_changed', 'cleanup plan 不存在', false);
+    if (plan.state === 'finalized' || plan.state === 'aborted' || plan.state === 'expired') {
+      throw new BarrierError('proof_cleanup_aborted', 'cleanup plan 已终态', false);
+    }
+    const { manifest } = await this.#readCleanupManifest(cleanupId);
+    const expired = plan.lease_until !== null && plan.lease_until < now;
+    const newState = expired ? 'expired' : 'aborted';
+    const reason = expired ? 'lease_expired' : (input.reason ?? 'aborted');
+    const nextGeneration = this.barrierGeneration + 1;
+    const nextSeq = (plan.audit_seq ?? 1) + 1;
+    const snapshotBody = {
+      version: 1,
+      kind: 'cleanup_plan_snapshot',
+      cleanupId,
+      seq: nextSeq,
+      planKind: plan.kind,
+      barrierDbId: this.barrierDbId,
+      manifestHash: manifest.manifestHash,
+      state: newState,
+      barrierGeneration: nextGeneration,
+      repairGeneration: this.repairGeneration,
+      plannedAt: plan.planned_at,
+      leaseUntil: plan.lease_until,
+      abortReason: reason,
+      candidatesHash: sha256Canonical(manifest.candidates),
+      fileCount: manifest.candidates.length,
+    };
+    const snap = sealCleanupSnapshot(snapshotBody);
+    const snapPath = this.#cleanupPlanPaths(cleanupId).snapshotPath(nextSeq, newState);
+    await writeJsonDurable(snapPath, snap);
+    await chmod(snapPath, 0o600).catch(() => undefined);
+    await this.commitMutation((db, bump) => {
+      for (const table of ['proof_consumption_active', 'proof_consumption_history']) {
+        db.prepare(
+          `UPDATE ${table}
+           SET cleanup_state = 'normal', cleanup_id = NULL, cleanup_manifest_hash = NULL
+           WHERE cleanup_id = ?`,
+        ).run(cleanupId);
+      }
+      db.prepare(
+        `UPDATE cleanup_plans
+         SET state = ?, abort_reason = ?, audit_seq = ?, audit_hash = ?, updated_at = ?
+         WHERE cleanup_id = ?`,
+      ).run(newState, reason, nextSeq, snap.auditHash, now, cleanupId);
+      bump();
+    });
+    const files = manifest.candidates.map((c) => {
+      const rel = this.#relativeProofPath('history', c.fileName);
+      const qrel = `proof-consumption/.quarantine/${cleanupId}/${c.fileName}`;
+      return {
+        cleanupId,
+        fileName: c.fileName,
+        originalPathHash: sha256Hex(rel),
+        quarantinePathHash: sha256Hex(qrel),
+        fileHash: c.fileHash,
+        fileSize: c.fileSize,
+      };
+    });
+    const issuedAt = now;
+    const expiresAt = Math.min(issuedAt + 60_000, leaseCheckExpiry(now));
+    const base = {
+      v: 1,
+      recoveryId: `rec_${randomBytes(12).toString('hex')}`,
+      cleanupId,
+      kind: plan.kind,
+      barrierDbId: this.barrierDbId,
+      barrierGeneration: nextGeneration,
+      repairGeneration: this.repairGeneration,
+      issuedAt,
+      expiresAt,
+      files,
+    };
+    const manifestMac = this.#hmacManifest(proofKey, base);
+    return { ok: true, state: newState, recoveryManifest: { ...base, manifestMac }, barrierGeneration: nextGeneration };
+  }
+
+  async planProofCompaction(input = {}) {
+    this.ensureHealthy();
+    const now = input.now ?? this.now();
+    const proofKey = input.proofKey;
+    if (!proofKey) throw new BarrierError('validation_error', 'proofKey required');
+    await this.reconcileProofConsumption({ now });
+    const files = await this.#scanProofFiles();
+    const activeHolds = this.db.prepare(
+      "SELECT scope_hash, old_request_id FROM settlement_holds WHERE state IN ('active','in_progress','supersedes') AND revoked_at IS NULL",
+    ).all();
+    const activeScopes = new Set(activeHolds.map((r) => r.scope_hash));
+    const activeOldReq = new Set(activeHolds.map((r) => r.old_request_id));
+    const eligible = files.filter((f) => f.tier === 'history'
+      && f.record.consumedAt + 10_000 <= now
+      && !activeScopes.has(f.record.scopeHash)
+      && !activeOldReq.has(f.record.oldRequestId ?? ''));
+    // group by hostHash = sha256(canonical({v:1,scopeHash,holdToken}))
+    const byHost = new Map();
+    for (const f of eligible) {
+      const hostHash = sha256Canonical({ v: 1, scopeHash: f.record.scopeHash, holdToken: f.record.holdToken });
+      const entry = byHost.get(hostHash) ?? { hostHash, scopeHash: f.record.scopeHash, holdToken: f.record.holdToken, files: [] };
+      entry.files.push(f);
+      byHost.set(hostHash, entry);
+    }
+    if (byHost.size === 0) return { ok: true, plan: null, candidates: 0 };
+    // build existing chunk max seq per host
+    const chunkDir = this.paths.proofCompactedDir;
+    const existingChunks = await readdir(chunkDir, { withFileTypes: true }).catch(() => []);
+    const maxSeqByHost = new Map();
+    for (const entry of existingChunks) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const m = /^([0-9a-f]{64})-(\d{8})\.json$/.exec(entry.name);
+      if (!m) continue;
+      const hostHash = m[1];
+      const seq = Number(m[2]);
+      maxSeqByHost.set(hostHash, Math.max(maxSeqByHost.get(hostHash) ?? 0, seq));
+    }
+    const selected = [];
+    const chunkTargets = [];
+    for (const hostEntry of [...byHost.values()].sort((a, b) => a.hostHash.localeCompare(b.hostHash))) {
+      const sorted = hostEntry.files.sort((a, b) => a.record.consumedAt - b.record.consumedAt || a.fileName.localeCompare(b.fileName));
+      let chunkSeq = (maxSeqByHost.get(hostEntry.hostHash) ?? 0) + 1;
+      const take = sorted.slice(0, 64 - selected.length);
+      for (let index = 0; index < take.length; index += 8) {
+        const group = take.slice(index, index + 8);
+        if (group.length === 0) break;
+        const sourceKeyHashes = [];
+        for (const f of group) {
+          const rel = this.#relativeProofPath('history', f.fileName);
+          selected.push({
+            fileName: f.fileName,
+            pathHash: sha256Hex(rel),
+            originalPathHash: sha256Hex(rel),
+            scopeHash: f.record.scopeHash,
+            holdToken: f.record.holdToken,
+            attempt: f.record.attempt,
+            nonceDigest: f.record.nonceDigest,
+            fileHash: f.fileHash,
+            fileSize: f.fileSize,
+            kind: 'proof_consumption_history',
+            keyHash: f.keyHash,
+          });
+          sourceKeyHashes.push(f.keyHash);
+        }
+        chunkTargets.push({
+          hostHash: hostEntry.hostHash,
+          scopeHash: hostEntry.scopeHash,
+          holdToken: hostEntry.holdToken,
+          chunkSeq,
+          sourceKeyHashes,
+        });
+        chunkSeq += 1;
+      }
+      if (selected.length >= 64) break;
+    }
+    if (selected.length === 0) return { ok: true, plan: null, candidates: 0 };
+    const cleanupId = `cln_${randomBytes(16).toString('hex')}`;
+    const barrierGeneration = this.barrierGeneration + 1;
+    const repairGeneration = this.repairGeneration;
+    const leaseUntil = now + 60_000;
+    const manifestBody = {
+      version: 1,
+      kind: 'cleanup_plan_manifest',
+      cleanupId,
+      planKind: 'compaction',
+      barrierDbId: this.barrierDbId,
+      barrierGeneration,
+      repairGeneration,
+      candidates: selected,
+      chunkTargets,
+    };
+    const manifestHash = cleanupManifestHash(manifestBody);
+    const snapshotBody = {
+      version: 1,
+      kind: 'cleanup_plan_snapshot',
+      cleanupId,
+      seq: 1,
+      planKind: 'compaction',
+      barrierDbId: this.barrierDbId,
+      manifestHash,
+      state: 'compacting',
+      barrierGeneration,
+      repairGeneration,
+      plannedAt: now,
+      leaseUntil,
+      candidatesHash: sha256Canonical(selected),
+      fileCount: selected.length,
+    };
+    const { manifest, snapshot } = await this.#writeCleanupArtifacts(cleanupId, 'compaction', manifestBody, snapshotBody);
+    const manifestMac = this.#hmacManifest(proofKey, this.#manifestMacFields(
+      cleanupId, 'compaction', manifest.manifestHash, barrierGeneration, repairGeneration, leaseUntil,
+    ));
+    try {
+      await this.commitMutation((db, bump) => {
+        db.prepare(
+          `INSERT INTO cleanup_plans(
+            cleanup_id, kind, barrier_db_id, barrier_generation, repair_generation,
+            manifest_hash, state, lease_until, planned_at, audit_seq, audit_hash, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ).run(cleanupId, 'compaction', this.barrierDbId, barrierGeneration, repairGeneration,
+          manifest.manifestHash, 'compacting', leaseUntil, now, 1, snapshot.auditHash, now);
+        for (const c of selected) {
+          db.prepare(
+            `UPDATE proof_consumption_history
+             SET cleanup_state = 'compacting', cleanup_id = ?, cleanup_manifest_hash = ?
+             WHERE nonce_digest = ? AND scope_hash = ? AND hold_token = ? AND attempt = ?`,
+          ).run(cleanupId, manifest.manifestHash, c.nonceDigest, c.scopeHash, c.holdToken, c.attempt);
+        }
+        bump();
+      });
+    } catch (error) {
+      const paths = this.#cleanupPlanPaths(cleanupId);
+      await rm(paths.manifestPath, { force: true }).catch(() => undefined);
+      await rm(paths.snapshotPath(1, 'compacting'), { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return {
+      ok: true,
+      plan: {
+        cleanupId,
+        planKind: 'compaction',
+        manifest,
+        manifestMac,
+        manifestFileHash: rawSha256(Buffer.from(canonicalJson(manifest), 'utf8')),
+        barrierDbId: this.barrierDbId,
+        barrierGeneration,
+        repairGeneration,
+        leaseUntil,
+        chunkTargets,
+      },
+      candidates: selected.length,
+    };
+  }
+
+  async finalizeProofCompaction(input) {
+    this.ensureHealthy();
+    const now = input.now ?? this.now();
+    const { cleanupId, manifestMac, proofKey } = input;
+    const plan = this.db.prepare('SELECT * FROM cleanup_plans WHERE cleanup_id = ?').get(cleanupId);
+    if (!plan) throw new BarrierError('proof_cleanup_generation_changed', 'compaction plan 不存在', false);
+    const { manifest } = await this.#readCleanupManifest(cleanupId);
+    await this.#validatePlanMac(plan, manifest, manifestMac, proofKey);
+    if (plan.state === 'finalized') {
+      return { finalized: true, alreadyFinalized: true, cleanupId, barrierGeneration: this.barrierGeneration };
+    }
+    if (plan.state !== 'compacting') throw new BarrierError('proof_cleanup_generation_changed', 'compaction plan 状态非 compacting', false);
+    if (plan.barrier_generation !== this.barrierGeneration) {
+      throw new BarrierError('proof_cleanup_generation_changed', 'compaction generation 已变化', false);
+    }
+    if (plan.lease_until !== null && plan.lease_until < now) {
+      throw new BarrierError('proof_cleanup_plan_expired', 'compaction lease 过期', false);
+    }
+    const qDir = this.#cleanupPlanPaths(cleanupId).quarantineDir;
+    const chunkTargets = manifest.chunkTargets ?? [];
+    const chunkFiles = [];
+    const nonceDigests = new Set();
+    for (const target of chunkTargets) {
+      const chunkPath = join(this.paths.proofCompactedDir, `${target.hostHash}-${String(target.chunkSeq).padStart(8, '0')}.json`);
+      let raw;
+      try { raw = await readFile(chunkPath, 'utf8'); } catch {
+        throw new BarrierError('proof_compaction_invalid', 'compacted chunk 缺失', false);
+      }
+      const record = JSON.parse(raw);
+      try {
+        validateCompactedChunk(record, basename(chunkPath));
+      } catch (error) {
+        throw new BarrierError('proof_compaction_invalid', error.message, false);
+      }
+      const candidateByKey = new Map(manifest.candidates.map((c) => [c.keyHash, c]));
+      const expectedEntries = [];
+      for (const keyHash of target.sourceKeyHashes) {
+        const c = candidateByKey.get(keyHash);
+        if (!c) throw new BarrierError('proof_compaction_invalid', 'chunk source key 不在 manifest', false);
+        const qPath = join(qDir, c.fileName);
+        const bytes = await readFile(qPath).catch(() => null);
+        if (!bytes) throw new BarrierError('proof_compaction_invalid', 'compaction source 不在 quarantine', false);
+        if (rawSha256(bytes) !== c.fileHash || bytes.length !== c.fileSize) {
+          throw new BarrierError('proof_compaction_invalid', 'compaction source hash 不匹配', false);
+        }
+        const rec = JSON.parse(bytes.toString('utf8'));
+        expectedEntries.push({
+          nonceDigest: rec.nonceDigest,
+          attempt: rec.attempt,
+          outcome: rec.outcome,
+          evidenceHash: rec.evidenceHash,
+          auditDigest: rec.auditDigest,
+          consumedAt: rec.consumedAt,
+        });
+        if (nonceDigests.has(rec.nonceDigest)) {
+          throw new BarrierError('proof_consumption_corrupt', 'compaction 跨文件重复 nonceDigest', false);
+        }
+        nonceDigests.add(rec.nonceDigest);
+      }
+      if (sha256Canonical(record.entries) !== sha256Canonical(expectedEntries)) {
+        throw new BarrierError('proof_compaction_invalid', 'compacted chunk entries 与源文件不一致', false);
+      }
+      chunkFiles.push({ chunkPath, record });
+    }
+    const nextGeneration = this.barrierGeneration + 1;
+    const nextSeq = (plan.audit_seq ?? 1) + 1;
+    const resultHash = sha256Canonical({
+      v: 1, kind: 'compaction_result', cleanupId,
+      chunks: chunkFiles.map((c) => sha256Canonical(c.record)),
+    });
+    const snapshotBody = {
+      version: 1,
+      kind: 'cleanup_plan_snapshot',
+      cleanupId,
+      seq: nextSeq,
+      planKind: 'compaction',
+      barrierDbId: this.barrierDbId,
+      manifestHash: manifest.manifestHash,
+      state: 'finalized',
+      barrierGeneration: nextGeneration,
+      repairGeneration: this.repairGeneration,
+      plannedAt: plan.planned_at,
+      leaseUntil: plan.lease_until,
+      finalizedAt: now,
+      finalizedGeneration: nextGeneration,
+      resultHash,
+      candidatesHash: sha256Canonical(manifest.candidates),
+      fileCount: manifest.candidates.length,
+    };
+    const snap = sealCleanupSnapshot(snapshotBody);
+    const snapPath = this.#cleanupPlanPaths(cleanupId).snapshotPath(nextSeq, 'finalized');
+    await writeJsonDurable(snapPath, snap);
+    await chmod(snapPath, 0o600).catch(() => undefined);
+    await this.commitMutation((db, bump) => {
+      const fresh = db.prepare('SELECT * FROM cleanup_plans WHERE cleanup_id = ?').get(cleanupId);
+      if (!fresh || fresh.barrier_generation !== this.barrierGeneration) {
+        throw new BarrierError('proof_cleanup_generation_changed', 'finalize generation 变化', false);
+      }
+      for (const c of manifest.candidates) {
+        db.prepare(
+          `DELETE FROM proof_consumption_history
+           WHERE nonce_digest = ? AND scope_hash = ? AND hold_token = ? AND attempt = ? AND cleanup_id = ?`,
+        ).run(c.nonceDigest, c.scopeHash, c.holdToken, c.attempt, cleanupId);
+        db.prepare('DELETE FROM proof_nonce_digest WHERE nonce_digest = ? AND namespace = ?')
+          .run(c.nonceDigest, 'history');
+      }
+      db.prepare(
+        `UPDATE cleanup_plans
+         SET state = 'finalized', finalized_at = ?, finalized_generation = ?, result_hash = ?,
+             audit_seq = ?, audit_hash = ?, updated_at = ?
+         WHERE cleanup_id = ?`,
+      ).run(now, nextGeneration, resultHash, nextSeq, snap.auditHash, now, cleanupId);
+      bump();
+    });
+    return { finalized: true, alreadyFinalized: false, cleanupId, barrierGeneration: nextGeneration, resultHash };
+  }
+
   async release(input) {
     this.ensureHealthy();
     const now = input.now ?? this.now();
@@ -1480,6 +3551,8 @@ export class CapabilityBarrierRuntime {
         throw new BarrierError('hold_release_not_authorized', 'restore_dead 证据不足');
       }
     }
+    await this.reconcileProofConsumption({ now });
+    const migration = await this.#prepareReleaseProofMigration(hold, now);
     const releaseEvidenceHash = sha256Hex(canonicalJson(evidence));
     const auditHash = barrierReleaseIdHash({
       barrierDbId: this.barrierDbId,
@@ -1516,14 +3589,70 @@ export class CapabilityBarrierRuntime {
     await chmod(auditPath, 0o600).catch(() => undefined);
     try {
       await this.commitMutation((db, bump) => {
+        if (migration.action === 'history') {
+          for (const f of migration.files) {
+            const rec = f.record;
+            const activeRow = db.prepare('SELECT * FROM proof_consumption_active WHERE nonce_digest = ?').get(rec.nonceDigest);
+            const historyRow = db.prepare('SELECT * FROM proof_consumption_history WHERE nonce_digest = ?').get(rec.nonceDigest);
+            if (activeRow) {
+              if (historyRow) throw new BarrierError('proof_consumption_corrupt', 'history 行已存在');
+              db.prepare('DELETE FROM proof_consumption_active WHERE nonce_digest = ?').run(rec.nonceDigest);
+              this.#insertProofRow(db, 'proof_consumption_history', activeRow);
+            } else if (!historyRow) {
+              this.#insertProofRow(db, 'proof_consumption_history', this.#rowForFile(f));
+            }
+            const nonceRow = db.prepare('SELECT * FROM proof_nonce_digest WHERE nonce_digest = ?').get(rec.nonceDigest);
+            if (nonceRow) {
+              db.prepare('UPDATE proof_nonce_digest SET namespace = ? WHERE nonce_digest = ?')
+                .run('history', rec.nonceDigest);
+            } else {
+              db.prepare('INSERT INTO proof_nonce_digest(nonce_digest, namespace, scope_hash, hold_token, attempt, created_at) VALUES (?,?,?,?,?,?)')
+                .run(rec.nonceDigest, 'history', rec.scopeHash, rec.holdToken, rec.attempt, now);
+            }
+            bump();
+          }
+        } else if (migration.action === 'spill') {
+          for (const f of migration.files) {
+            const rec = f.record;
+            db.prepare('DELETE FROM proof_consumption_active WHERE nonce_digest = ?').run(rec.nonceDigest);
+            db.prepare('DELETE FROM proof_nonce_digest WHERE nonce_digest = ?').run(rec.nonceDigest);
+            bump();
+          }
+        }
+        if (migration.journalId !== null && migration.journalId !== undefined) {
+          db.prepare('UPDATE active_migration_journal SET state = ?, updated_at = ? WHERE id = ?')
+            .run('committed', now, migration.journalId);
+          bump();
+        }
         db.prepare('DELETE FROM settlement_holds WHERE scope_hash=? AND hold_token=? AND attempt=?')
           .run(hold.scopeHash, hold.holdToken, hold.attempt);
         bump();
       });
     } catch (error) {
+      // rollback prepared copies/spill files and journal row.
+      if (migration.action === 'history') {
+        for (const jf of migration.journalFiles ?? []) await rm(jf.toPath, { force: true }).catch(() => undefined);
+      } else if (migration.action === 'spill') {
+        for (const ref of migration.spillRefs ?? []) await rm(join(this.paths.proofSpillDir, ref.fileName), { force: true }).catch(() => undefined);
+      }
+      if (migration.journalId !== null && migration.journalId !== undefined) {
+        await this.commitMutation((db) => {
+          db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(migration.journalId);
+        }).catch(() => undefined);
+      }
       // DB 删除失败：audit 已持久化，保留 audit 供重试；行仍 active（不计审计失败）。
       this.warnings.add('released_audit_pending');
       throw error;
+    }
+    if (migration.action !== 'none') {
+      for (const f of migration.files) {
+        await rm(join(this.paths.proofActiveDir, f.fileName), { force: true }).catch(() => undefined);
+      }
+      if (migration.journalId !== null && migration.journalId !== undefined) {
+        await this.commitMutation((db) => {
+          db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(migration.journalId);
+        }).catch(() => undefined);
+      }
     }
     // active -> history 迁移（history 有空间时）；失败保留 active 不阻塞。
     try {
@@ -1552,15 +3681,9 @@ export class CapabilityBarrierRuntime {
       throw new BarrierError('barrier_repair_evidence_invalid', 'rebuild 缺少 scanProof/items');
     }
     // 证据合法性（只允许 IDs/hashes/enums；禁止包含记忆内容字段）。
-    const forbiddenKeys = new Set(['content', 'body', 'text', 'summary', 'state', 'prose', 'object', 'value', 'oldSnapshot', 'newBody']);
     for (const item of items) {
-      if (!isObject(item) || typeof item.kind !== 'string') {
-        throw new BarrierError('barrier_repair_evidence_invalid', '证据项 shape 非法');
-      }
-      for (const key of Object.keys(item)) {
-        if (forbiddenKeys.has(key)) {
-          throw new BarrierError('barrier_repair_evidence_invalid', `证据项包含禁止字段 ${key}`);
-        }
+      try { validateEvidenceItem(item); } catch (error) {
+        throw new BarrierError('barrier_repair_evidence_invalid', error?.message ?? '证据项非法');
       }
     }
     if (typeof scanProof.noDurableReferences === 'boolean' && scanProof.noDurableReferences === false
@@ -1577,10 +3700,190 @@ export class CapabilityBarrierRuntime {
       if (relevant.length > 0 && input.allowNonEmptyEvidence !== true) {
         throw new BarrierError('barrier_repair_evidence_invalid', 'noDurableReferences 与 durable 引用不一致');
       }
-    } else {
-      if (items.length === 0) {
-        throw new BarrierError('barrier_repair_evidence_invalid', '非空声明/空证据不允许空库重建');
+    } else if (items.length === 0) {
+      throw new BarrierError('barrier_repair_evidence_invalid', '非空声明/空证据不允许空库重建');
+    }
+    if (input.pageDigest && input.scanId !== undefined) {
+      const expectedPage = pageDigestOf({
+        scanId: input.scanId,
+        pageIndex: input.pageIndex ?? 0,
+        pageCount: input.pageCount ?? 1,
+        prevPageDigest: input.prevPageDigest ?? sha256Hex('genesis'),
+        items,
+      });
+      if (expectedPage !== input.pageDigest) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'pageDigest 不一致');
       }
+    }
+    let actualRoots;
+    try {
+      actualRoots = await collectCanonicalRoots(this.dataDir, { includeFiles: true });
+      validateScanProofAgainstRoots(scanProof, actualRoots);
+    } catch (error) {
+      throw new BarrierError('barrier_repair_evidence_invalid', error?.message ?? 'scanProof 与 durable roots 不一致');
+    }
+    if (!isObject(scanProof.auxRoots)) {
+      throw new BarrierError('barrier_repair_evidence_invalid', 'scanProof auxRoots 缺失');
+    }
+    for (const [auxId, actualAux] of Object.entries(actualRoots.auxRoots)) {
+      const claimed = scanProof.auxRoots[auxId];
+      if (!claimed || claimed.count !== actualAux.count || claimed.rootDigest !== actualAux.rootDigest) {
+        throw new BarrierError('barrier_repair_evidence_invalid', `auxRoot 不一致 ${auxId}`);
+      }
+    }
+    const isQuarantineProof = (item) => item?.kind === 'proof_consumption' && item.source === 'quarantine';
+    const canonicalItems = items.filter((item) => !isQuarantineProof(item));
+    if (canonicalItems.length !== actualRoots.files.length) {
+      throw new BarrierError('barrier_repair_evidence_invalid', '证据项与 canonical durable 文件数量不一致');
+    }
+    const remainingFiles = new Map();
+    const actualByKey = new Map();
+    for (const f of actualRoots.files) {
+      const key = `${f.rootId}\u0000${f.nameHash}\u0000${f.fileHash}\u0000${f.fileSize}`;
+      remainingFiles.set(key, (remainingFiles.get(key) ?? 0) + 1);
+      actualByKey.set(key, f);
+    }
+    for (const item of canonicalItems) {
+      if (typeof item.rootId !== 'string' || typeof item.fileNameHash !== 'string' || !/^[0-9a-f]{64}$/.test(item.fileNameHash)
+        || typeof item.fileHash !== 'string' || !/^[0-9a-f]{64}$/.test(item.fileHash)
+        || !Number.isInteger(item.fileSize) || item.fileSize < 0) {
+        throw new BarrierError('barrier_repair_evidence_invalid', '证据项缺少 canonical 文件定位字段');
+      }
+      const key = `${item.rootId}\u0000${item.fileNameHash}\u0000${item.fileHash}\u0000${item.fileSize}`;
+      const count = remainingFiles.get(key) ?? 0;
+      if (count <= 0) {
+        throw new BarrierError('barrier_repair_evidence_invalid', '证据项与 canonical 文件不一致/重复/篡改');
+      }
+      remainingFiles.set(key, count - 1);
+      if (item.kind === 'cleanup_plan' || item.kind === 'cleanup_manifest') {
+        const actual = actualByKey.get(key);
+        let parsed;
+        try {
+          parsed = JSON.parse(actual.bytes.toString('utf8'));
+          if (item.kind === 'cleanup_plan') validateCleanupSnapshot(parsed);
+          else validateCleanupManifest(parsed);
+        } catch (error) {
+          throw new BarrierError('barrier_repair_evidence_invalid', error?.message ?? 'cleanup 证据文件损坏');
+        }
+        if (item.kind === 'cleanup_plan') {
+          if (item.cleanupId !== parsed.cleanupId || item.seq !== parsed.seq
+            || item.planKind !== parsed.planKind || item.barrierDbId !== parsed.barrierDbId
+            || item.manifestHash !== parsed.manifestHash || item.planState !== parsed.state
+            || item.barrierGeneration !== parsed.barrierGeneration
+            || item.repairGeneration !== parsed.repairGeneration
+            || item.plannedAt !== parsed.plannedAt || (item.leaseUntil ?? null) !== (parsed.leaseUntil ?? null)
+            || (item.finalizedAt ?? null) !== (parsed.finalizedAt ?? null)
+            || (item.finalizedGeneration ?? null) !== (parsed.finalizedGeneration ?? null)
+            || (item.resultHash ?? null) !== (parsed.resultHash ?? null)
+            || (item.abortReason ?? null) !== (parsed.abortReason ?? null)
+            || item.auditHash !== parsed.auditHash
+            || (item.candidatesHash ?? null) !== (parsed.candidatesHash ?? null)
+            || (item.fileCount ?? null) !== (parsed.fileCount ?? null)) {
+            throw new BarrierError('barrier_repair_evidence_invalid', 'cleanup_plan 证据与文件不一致');
+          }
+        } else if (item.cleanupId !== parsed.cleanupId || item.planKind !== parsed.planKind
+          || item.manifestHash !== parsed.manifestHash || item.barrierDbId !== parsed.barrierDbId
+          || item.barrierGeneration !== parsed.barrierGeneration
+          || item.repairGeneration !== parsed.repairGeneration
+          || item.candidatesHash !== sha256Canonical(parsed.candidates)
+          || item.fileCount !== parsed.candidates.length) {
+          throw new BarrierError('barrier_repair_evidence_invalid', 'cleanup_manifest 证据与文件不一致');
+        }
+      }
+    }
+    for (const count of remainingFiles.values()) {
+      if (count !== 0) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'canonical durable 文件缺少对应证据项');
+      }
+    }
+    let proofFiles;
+    try { proofFiles = await this.#scanProofFiles(); } catch (error) {
+      throw new BarrierError('barrier_repair_evidence_invalid', error?.message ?? 'proof-consumption 文件不可验证');
+    }
+    let quarantineFiles;
+    try { quarantineFiles = await scanQuarantineProofFiles(this.dataDir); } catch (error) {
+      throw new BarrierError('barrier_repair_evidence_invalid', error?.message ?? 'quarantine proof 文件不可验证');
+    }
+    const pcItems = items.filter((item) => item.kind === 'proof_consumption');
+    const hotPcItems = pcItems.filter((item) => !isQuarantineProof(item));
+    const quarantinePcItems = pcItems.filter((item) => isQuarantineProof(item));
+    if (proofFiles.length !== hotPcItems.length) {
+      throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 证据与 durable 文件数量不一致');
+    }
+    if (quarantineFiles.length !== quarantinePcItems.length) {
+      throw new BarrierError('barrier_repair_evidence_invalid', 'quarantine proof 证据与 durable 文件数量不一致');
+    }
+    const hotPcByNonce = new Map();
+    const quarantinePcByNonce = new Map();
+    const allNonceDigests = new Set();
+    const validatePcItem = (item) => {
+      if (typeof item.nonce !== 'string' || typeof item.nonceDigest !== 'string'
+        || item.nonceDigest !== sha256Hex(item.nonce)
+        || !/^[0-9a-f]{64}$/.test(String(item.scopeHash ?? ''))
+        || typeof item.holdToken !== 'string' || !Number.isInteger(item.attempt)
+        || !/^[0-9a-f]{64}$/.test(String(item.auditDigest ?? ''))
+        || !/^[0-9a-f]{64}$/.test(String(item.evidenceHash ?? ''))
+        || !/^[0-9a-f]{64}$/.test(String(item.proofMac ?? ''))
+        || !isObject(item.location) || typeof item.location.itemId !== 'string'
+        || typeof item.fileHash !== 'string' || !/^[0-9a-f]{64}$/.test(item.fileHash)) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 证据字段缺失/非法');
+      }
+      if (allNonceDigests.has(item.nonceDigest)) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 重复 nonceDigest');
+      }
+      allNonceDigests.add(item.nonceDigest);
+    };
+    for (const item of hotPcItems) {
+      validatePcItem(item);
+      hotPcByNonce.set(item.nonceDigest, item);
+    }
+    for (const item of quarantinePcItems) {
+      validatePcItem(item);
+      if (typeof item.cleanupId !== 'string' || typeof item.fileNameHash !== 'string') {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'quarantine proof 证据缺少 cleanupId/fileNameHash');
+      }
+      quarantinePcByNonce.set(item.nonceDigest, item);
+    }
+    for (const f of proofFiles) {
+      const item = hotPcByNonce.get(f.record.nonceDigest);
+      if (!item || item.fileHash !== f.fileHash || item.scopeHash !== f.record.scopeHash
+        || item.holdToken !== f.record.holdToken || item.attempt !== f.record.attempt
+        || item.outcome !== f.record.outcome || item.evidenceHash !== f.record.evidenceHash
+        || item.auditDigest !== f.record.auditDigest || item.tier !== f.tier
+        || item.location?.area !== f.record.location.area
+        || item.location?.itemId !== f.record.location.itemId) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 证据与文件不一致');
+      }
+    }
+    for (const qf of quarantineFiles) {
+      const item = quarantinePcByNonce.get(qf.record.nonceDigest);
+      if (!item || item.cleanupId !== qf.cleanupId || item.fileHash !== qf.fileHash
+        || item.fileSize !== qf.fileSize || item.tier !== 'history'
+        || item.scopeHash !== qf.record.scopeHash || item.holdToken !== qf.record.holdToken
+        || item.attempt !== qf.record.attempt || item.outcome !== qf.record.outcome
+        || item.evidenceHash !== qf.record.evidenceHash || item.auditDigest !== qf.record.auditDigest
+        || item.location?.area !== qf.record.location.area
+        || item.location?.itemId !== qf.record.location.itemId) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'quarantine proof 证据与文件不一致');
+      }
+    }
+    const cleanupManifestItems = new Map(
+      items.filter((item) => item.kind === 'cleanup_manifest').map((item) => [item.cleanupId, item]),
+    );
+    const cleanupPlanItems = new Map();
+    for (const item of items.filter((entry) => entry.kind === 'cleanup_plan')) {
+      const manifestItem = cleanupManifestItems.get(item.cleanupId);
+      if (!manifestItem || manifestItem.manifestHash !== item.manifestHash
+        || manifestItem.barrierDbId !== item.barrierDbId
+        || manifestItem.barrierGeneration !== item.barrierGeneration
+        || manifestItem.repairGeneration !== item.repairGeneration
+        || manifestItem.planKind !== item.planKind) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'cleanup_plan 缺少一致 manifest 证据');
+      }
+      if (!['planned', 'compacting', 'finalized', 'aborted', 'expired'].includes(item.planState)) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'cleanup_plan 状态非法');
+      }
+      cleanupPlanItems.set(item.cleanupId, item);
     }
     const guard = await acquireSafeLock(this.paths.migrateGuardPath, {
       ownerToken: `barrier_rebuild_${randomBytes(8).toString('hex')}`,
@@ -1643,9 +3946,16 @@ export class CapabilityBarrierRuntime {
         let restoredHolds = 0;
         let restoredProofConsumption = 0;
         let restoredReleasedAudits = 0;
+        let restoredCleanupPlans = 0;
         for (const item of items) {
           if (item.kind === 'reconcile_hold' || item.kind === 'intent_bound') {
             const bound = item.boundWorker ?? {};
+            const scopeHash = item.scopeHash ?? item.oldScopeHash;
+            if (!/^[0-9a-f]{64}$/.test(String(scopeHash ?? ''))
+              || typeof item.oldRequestId !== 'string' || typeof item.holdToken !== 'string'
+              || !Number.isInteger(item.attempt) || !isObject(item.boundWorker)) {
+              throw new BarrierError('barrier_repair_evidence_invalid', 'hold 证据字段缺失/非法');
+            }
             db.prepare(
               `INSERT INTO settlement_holds(
                 scope_hash, old_request_id, hold_token, state, outcome,
@@ -1656,7 +3966,7 @@ export class CapabilityBarrierRuntime {
                 created_at, updated_at, expires_at, orphan_since
               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
             ).run(
-              item.scopeHash ?? item.oldScopeHash,
+              scopeHash,
               item.oldRequestId,
               item.holdToken,
               'active',
@@ -1689,16 +3999,33 @@ export class CapabilityBarrierRuntime {
               || item.nonceDigest !== sha256Hex(item.nonce)) {
               throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 证据非法');
             }
-            const tier = item.tier === 'history' ? 'history' : 'active';
+            let tier = item.tier === 'history' ? 'history' : 'active';
+            let cleanupState = 'normal';
+            let cleanupId = null;
+            let cleanupManifestHash = null;
+            if (isQuarantineProof(item)) {
+              const plan = cleanupPlanItems.get(item.cleanupId);
+              if (!plan) throw new BarrierError('barrier_repair_evidence_invalid', 'quarantine proof 缺少 cleanup_plan 证据');
+              if (plan.planState !== 'planned' && plan.planState !== 'compacting') {
+                // finalized/aborted/expired 的 quarantine 残留属于审计期许可，不重建表行/nonce。
+                continue;
+              }
+              tier = 'history';
+              cleanupState = plan.planState;
+              cleanupId = item.cleanupId;
+              cleanupManifestHash = plan.manifestHash;
+            }
             const table = tier === 'history' ? 'proof_consumption_history' : 'proof_consumption_active';
             db.prepare(
               `INSERT INTO ${table}(
                 scope_hash, hold_token, attempt, nonce_digest, outcome, evidence_hash,
-                proof_mac, issued_at, expires_at, consumed_at, audit_digest, location_area, location_item_id
-              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                proof_mac, issued_at, expires_at, consumed_at, cleanup_state, cleanup_id, cleanup_manifest_hash,
+                audit_digest, location_area, location_item_id
+              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
             ).run(
               item.scopeHash, item.holdToken, item.attempt, item.nonceDigest, item.outcome,
               item.evidenceHash, item.proofMac, item.issuedAt, item.expiresAt, item.consumedAt,
+              cleanupState, cleanupId, cleanupManifestHash,
               item.auditDigest ?? sha256Hex(canonicalJson(item)), item.location?.area ?? 'active',
               item.itemId ?? item.location?.itemId ?? '',
             );
@@ -1706,9 +4033,46 @@ export class CapabilityBarrierRuntime {
               'INSERT INTO proof_nonce_digest(nonce_digest, namespace, scope_hash, hold_token, attempt, created_at) VALUES (?,?,?,?,?,?)',
             ).run(item.nonceDigest, tier, item.scopeHash, item.holdToken, item.attempt, now);
             restoredProofConsumption += 1;
+          } else if (item.kind === 'cleanup_plan') {
+            db.prepare(
+              `INSERT INTO cleanup_plans(
+                cleanup_id, kind, barrier_db_id, barrier_generation, repair_generation,
+                manifest_hash, state, lease_until, planned_at, finalized_at, finalized_generation,
+                result_hash, abort_reason, audit_seq, audit_hash, updated_at
+              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            ).run(
+              item.cleanupId, item.planKind, item.barrierDbId,
+              Number(item.barrierGeneration) || 0, Number(item.repairGeneration) || 0,
+              item.manifestHash, item.planState,
+              item.leaseUntil ?? null, Number(item.plannedAt) || now,
+              item.finalizedAt ?? null, item.finalizedGeneration ?? null,
+              item.resultHash ?? null, item.abortReason ?? null,
+              Number(item.seq) || 1, item.auditHash, item.updatedAt ?? now,
+            );
+            restoredCleanupPlans += 1;
           } else if (item.kind === 'terminal_evidence' && item.releaseReason) {
             restoredReleasedAudits += 1;
           }
+        }
+        // Recompute latest consumed pointers from restored proof_consumption rows.
+        const consumed = db.prepare(
+          `SELECT scope_hash, hold_token, attempt, nonce_digest, consumed_at
+           FROM (
+             SELECT scope_hash, hold_token, attempt, nonce_digest, consumed_at,
+                    ROW_NUMBER() OVER (PARTITION BY scope_hash, hold_token ORDER BY consumed_at DESC, attempt DESC) AS rn
+             FROM (
+               SELECT scope_hash, hold_token, attempt, nonce_digest, consumed_at FROM proof_consumption_active
+               UNION ALL
+               SELECT scope_hash, hold_token, attempt, nonce_digest, consumed_at FROM proof_consumption_history
+             )
+           ) WHERE rn = 1`,
+        ).all();
+        for (const c of consumed) {
+          db.prepare(
+            `UPDATE settlement_holds
+             SET latest_consumed_attempt = ?, latest_consumed_nonce_digest = ?, latest_consumed_at = ?
+             WHERE scope_hash = ? AND hold_token = ? AND attempt = ?`,
+          ).run(c.attempt, c.nonce_digest, c.consumed_at, c.scope_hash, c.hold_token, c.attempt);
         }
         db.exec('COMMIT');
         this.db = db;
@@ -1734,6 +4098,7 @@ export class CapabilityBarrierRuntime {
             rebuilt: true,
             restoredHolds,
             restoredProofConsumption,
+            restoredCleanupPlans,
             releasedAudits: restoredReleasedAudits,
             barrierDbId: newDbId,
             repairGeneration,
@@ -1887,23 +4252,192 @@ export class CapabilityBarrierRuntime {
         result.db.cleanupPlans.rows = cleanupRows;
         result.activeMigrationJournal.rows = amjRows;
         result.foldJournal.rows = foldRows;
+        const liveHoldPredicate = "state IN ('active','in_progress','supersedes') AND revoked_at IS NULL";
+        const activeProofRows = one('SELECT COUNT(*) AS n FROM proof_consumption_active');
+        const currentProofRows = one(`SELECT COUNT(*) AS n FROM proof_consumption_active p WHERE EXISTS (
+          SELECT 1 FROM settlement_holds h
+          WHERE h.scope_hash = p.scope_hash AND h.hold_token = p.hold_token AND h.attempt = p.attempt
+            AND h.${liveHoldPredicate}
+            AND h.latest_consumed_attempt = p.attempt AND h.latest_consumed_nonce_digest = p.nonce_digest
+        )`);
+        result.db.proofConsumption = {
+          ...result.db.proofConsumption,
+          activeCurrentRows: currentProofRows,
+          activeInflightRows: Math.max(0, activeProofRows - currentProofRows),
+          historyRows: proofHistory,
+        };
+        result.db.proofNonceDigest = {
+          ...result.db.proofNonceDigest,
+          rows: nonceRows,
+          activeRows: one("SELECT COUNT(*) AS n FROM proof_nonce_digest WHERE namespace='active'"),
+          historyRows: one("SELECT COUNT(*) AS n FROM proof_nonce_digest WHERE namespace='history'"),
+        };
+        // cleanup plans breakdown + files/bytes
+        const cleanupStates = Object.fromEntries(
+          this.db.prepare('SELECT state, COUNT(*) AS n FROM cleanup_plans GROUP BY state').all().map((r) => [r.state, Number(r.n)]),
+        );
+        const cleanupDir = join(this.paths.reconcileDir, 'cleanup-plans');
+        const cleanupDirStat = await dirSummaryRecursive(cleanupDir);
+        const cleanupEntries = await readdir(cleanupDir, { withFileTypes: true }).catch(() => []);
+        let snapshotFiles = 0;
+        let manifestFiles = 0;
+        for (const entry of cleanupEntries) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          if (entry.name.endsWith('.manifest.json')) manifestFiles += 1;
+          else snapshotFiles += 1;
+        }
+        const orphanStat = await dirSummaryRecursive(join(cleanupDir, '.orphan'));
+        result.db.cleanupPlans = {
+          ...result.db.cleanupPlans,
+          planned: cleanupStates.planned ?? 0,
+          compacting: cleanupStates.compacting ?? 0,
+          aborted: cleanupStates.aborted ?? 0,
+          expired: cleanupStates.expired ?? 0,
+          finalized24h: one(`SELECT COUNT(*) AS n FROM cleanup_plans WHERE state='finalized' AND finalized_at >= ${Number(this.now()) - 86_400_000}`),
+          files: cleanupDirStat.files,
+          bytes: cleanupDirStat.bytes,
+          snapshotFiles,
+          manifestFiles,
+          orphanFiles: orphanStat.files,
+          orphanBytes: orphanStat.bytes,
+        };
+        // active_migration_journal / fold_journal breakdown
+        const amjPrepared = one("SELECT COUNT(*) AS n FROM active_migration_journal WHERE state='prepared'");
+        const amjCommitted = one("SELECT COUNT(*) AS n FROM active_migration_journal WHERE state='committed'");
+        const preparedSpillStat = await dirSummaryRecursive(join(this.paths.proofSpillDir, '.prepared'));
+        result.activeMigrationJournal = {
+          ...result.activeMigrationJournal,
+          prepared: amjPrepared,
+          committed: amjCommitted,
+          targets: {
+            history: one("SELECT COUNT(*) AS n FROM active_migration_journal WHERE target_namespace='history'"),
+            spill: one("SELECT COUNT(*) AS n FROM active_migration_journal WHERE target_namespace='spill'"),
+          },
+          stagingPreparedFiles: preparedSpillStat.files,
+        };
+        result.foldJournal = {
+          ...result.foldJournal,
+          prepared: one("SELECT COUNT(*) AS n FROM fold_journal WHERE state='prepared'"),
+          committed: one("SELECT COUNT(*) AS n FROM fold_journal WHERE state='committed'"),
+          modes: {
+            fold: one("SELECT COUNT(*) AS n FROM fold_journal WHERE mode='fold'"),
+            refresh: one("SELECT COUNT(*) AS n FROM fold_journal WHERE mode='refresh'"),
+          },
+        };
+        // hot proof files
         const activeFiles = await dirSummary(this.paths.proofActiveDir);
         const historyFiles = await dirSummary(this.paths.proofHistoryDir);
-        const releasedActive = await dirSummary(this.paths.releasedActiveDir);
-        const releasedHistory = await dirSummary(this.paths.releasedHistoryDir);
         result.hotFiles = {
           ...result.hotFiles,
+          activeCurrent: currentProofRows,
+          activeInflight: Math.max(0, activeProofRows - currentProofRows),
           activeFiles: activeFiles.files,
           activeBytes: activeFiles.bytes,
           historyFiles: historyFiles.files,
           historyBytes: historyFiles.bytes,
           total: activeFiles.files + historyFiles.files,
         };
+        // spill / aborted / prepared
+        const spillStat = await dirSummary(this.paths.proofSpillDir);
+        const abortedStat = await dirSummaryRecursive(join(this.paths.proofSpillDir, '.aborted'));
+        result.spill = {
+          ...result.spill,
+          segments: spillStat.files,
+          bytes: spillStat.bytes,
+          diskBytes: spillStat.bytes + preparedSpillStat.bytes + abortedStat.bytes,
+          prepared: { ...result.spill.prepared, files: preparedSpillStat.files, bytes: preparedSpillStat.bytes },
+          aborted: { ...result.spill.aborted, files: abortedStat.files, bytes: abortedStat.bytes },
+        };
+        // folded canonical/staging
+        const foldedFound = await this.readFoldedLedger().catch(() => null);
+        const ladder = foldedFound?.ledger ?? null;
+        const bucketsStat = await dirSummary(join(this.paths.proofFoldedDir, 'buckets'));
+        const ledgerStat = await stat(join(this.paths.proofFoldedDir, 'ledger.json')).catch(() => null);
+        const stagingStat = await dirSummaryRecursive(join(this.paths.proofFoldedDir, '.staging'));
+        const foldedCanonicalFiles = bucketsStat.files + (ledgerStat?.isFile() ? 1 : 0);
+        const foldedCanonicalBytes = bucketsStat.bytes + (ledgerStat?.isFile() ? ledgerStat.size : 0);
+        result.folded = {
+          ...result.folded,
+          files: foldedCanonicalFiles,
+          bytes: foldedCanonicalBytes,
+          bucketsUsed: bucketsStat.files,
+          ledgerFile: ledgerStat?.isFile() ? 'ledger.json' : null,
+          ledgerBytes: ledgerStat?.isFile() ? ledgerStat.size : 0,
+          ledgerSeq: ladder?.ledgerSeq ?? 0,
+          foldSeq: ladder?.foldSeq ?? 0,
+          refreshSeq: ladder?.refreshSeq ?? 0,
+          epochSeq: ladder?.epochSeq ?? 0,
+          foldCommitRingEntries: ladder?.foldCommitRing?.length ?? 0,
+          foldCommitRingHash: ladder?.foldCommitRingHash ?? null,
+          lastRefreshSeq: ladder?.lastRefreshCommit?.refreshSeq ?? null,
+          prunedThroughFoldSeq: ladder?.prunedThroughFoldSeq ?? 0,
+          prunedFoldChainDigest: ladder?.prunedFoldChainDigest ?? null,
+          earliestEpoch: ladder?.foldCommitRing?.length ? Math.min(...ladder.foldCommitRing.map((r) => r.epochSeq)) : null,
+          latestEpoch: ladder?.foldCommitRing?.length ? Math.max(...ladder.foldCommitRing.map((r) => r.epochSeq)) : null,
+          prunedThroughEpochSeq: ladder?.prunedThroughEpochSeq ?? null,
+          staging: { ...result.folded.staging, files: stagingStat.files, bytes: stagingStat.bytes },
+        };
+        // quarantine / compacted
+        const quarantineStat = await dirSummaryRecursive(join(this.paths.reconcileDir, 'proof-consumption', '.quarantine'));
+        result.quarantine = { ...result.quarantine, files: quarantineStat.files, bytes: quarantineStat.bytes };
+        const compactedStat = await dirSummary(this.paths.proofCompactedDir);
+        const compactedEntries = await readdir(this.paths.proofCompactedDir, { withFileTypes: true }).catch(() => []);
+        let compactedEntryCount = 0;
+        for (const entry of compactedEntries) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          try {
+            const parsed = JSON.parse(await readFile(join(this.paths.proofCompactedDir, entry.name), 'utf8'));
+            if (Array.isArray(parsed.entries)) compactedEntryCount += parsed.entries.length;
+          } catch { /* ignore */ }
+        }
+        result.compacted = {
+          ...result.compacted,
+          files: compactedStat.files,
+          bytes: compactedStat.bytes,
+          entries: compactedEntryCount,
+        };
+        // released audit active/history/compacted/rollup
+        const releasedActive = await dirSummary(this.paths.releasedActiveDir);
+        const releasedHistory = await dirSummary(this.paths.releasedHistoryDir);
+        const releasedCompacted = await dirSummary(join(this.paths.reconcileDir, 'barrier-released', '.compacted'));
+        const rollupPath = join(this.paths.reconcileDir, 'barrier-released', 'rollup.json');
+        const rollupRaw = await readJsonSafe(rollupPath, null);
+        const rollupStat = await stat(rollupPath).catch(() => null);
         result.releasedAudit = {
           ...result.releasedAudit,
           files: releasedActive.files + releasedHistory.files,
           bytes: releasedActive.bytes + releasedHistory.bytes,
+          compacted: {
+            ...result.releasedAudit.compacted,
+            files: releasedCompacted.files,
+            bytes: releasedCompacted.bytes,
+          },
+          rollup: {
+            ...result.releasedAudit.rollup,
+            file: rollupStat?.isFile() ? rollupPath : null,
+            bytes: rollupStat?.isFile() ? rollupStat.size : 0,
+            rollupSeq: rollupRaw?.rollupSeq ?? 0,
+            epochSeq: rollupRaw?.epochSeq ?? 0,
+            entryCount: rollupRaw?.entryCount ?? 0,
+            rolledChunkCount: rollupRaw?.rolledChunkCount ?? 0,
+            lastRolledChunkSeq: rollupRaw?.lastRolledChunkSeq ?? 0,
+            earliestEpoch: rollupRaw?.earliestEpoch ?? null,
+            latestEpoch: rollupRaw?.latestEpoch ?? null,
+            prunedThroughEpochSeq: rollupRaw?.prunedThroughEpochSeq ?? null,
+          },
         };
+        const rebuildStat = await dirSummaryRecursive(join(this.paths.reconcileDir, 'rebuild-scan'));
+        result.rebuildScan = { ...result.rebuildScan, pages: rebuildStat.files, bytes: rebuildStat.bytes };
+        if (result.db.proofConsumption.activeCurrentRows >= 1600
+          || result.db.proofConsumption.activeInflightRows >= 1600
+          || result.db.proofConsumption.historyRows >= 1600) {
+          result.warnings.push('proof_consumption_near_full');
+        }
+        if (result.db.proofConsumption.historyRows >= BARRIER_PROOF_HISTORY_LIMIT) {
+          result.warnings.push('proof_consumption_history_full');
+        }
+        if (result.compacted.files >= 3200) result.warnings.push('proof_compacted_near_full');
+        if (result.compacted.files >= 4000) result.warnings.push('proof_compacted_full');
       } catch {
         // status 只读 best-effort；不抛错。
       }

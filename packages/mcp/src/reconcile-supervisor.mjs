@@ -4,14 +4,21 @@
 import { fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   canonicalJson,
+  ensurePrivateDir,
   fsyncDir,
   readJsonSafe,
   sha256Hex,
   writeJsonDurable,
 } from './reconcile-safe-lock.mjs';
+import {
+  REBUILD_SCAN_GENESIS,
+  pageDigestOf,
+  validateEvidenceItem,
+} from './reconcile-proof-protocol.mjs';
 import {
   createProcessIdentityProvider,
   evaluateMaintenanceGate,
@@ -349,6 +356,114 @@ export class ReconcileSupervisor {
     }
   }
 
+  async #handleRebuildBarrierPage(barrier, payload) {
+    const now = this.now();
+    const scanId = payload.scanId;
+    const pageIndex = payload.pageIndex;
+    const pageCount = payload.pageCount;
+    if (typeof scanId !== 'string' || !Number.isInteger(pageIndex) || !Number.isInteger(pageCount)
+      || pageIndex < 0 || pageCount < 1 || pageIndex >= pageCount) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page 参数非法', false);
+    }
+    const items = Array.isArray(payload.items) ? payload.items : null;
+    if (!items) throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page items 缺失', false);
+    try {
+      for (const item of items) validateEvidenceItem(item);
+    } catch (error) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', error?.message ?? '证据项非法', false);
+    }
+    let staging = await this.#readRebuildStaging(scanId);
+    if (staging && now - (staging.createdAt ?? 0) > 60 * 60 * 1000) {
+      await this.#deleteRebuildStaging(scanId);
+      staging = null;
+    }
+    if (staging) {
+      if (staging.workerPid !== this.childPid || staging.workerSession !== payload.workerSession
+        || staging.workerTokenHash !== payload.workerTokenHash) {
+        throw new SupervisorError('barrier_repair_in_progress', '并发 rebuild scan 冲突', true);
+      }
+      if (staging.pageCount !== pageCount) {
+        throw new SupervisorError('barrier_repair_evidence_invalid', 'pageCount 变化', false);
+      }
+      if (pageIndex < staging.nextPage) {
+        const prevDigest = staging.pageDigests?.[String(pageIndex)];
+        if (prevDigest && prevDigest === payload.pageDigest) {
+          return { acceptedPage: true, pageIndex, rebuilt: false, duplicate: true };
+        }
+        throw new SupervisorError('barrier_repair_evidence_invalid', '重复页 digest 冲突', false);
+      }
+      if (pageIndex !== staging.nextPage) {
+        throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild 页乱序/缺页', false);
+      }
+      if (payload.prevPageDigest !== staging.lastDigest) {
+        throw new SupervisorError('barrier_repair_evidence_invalid', 'prevPageDigest 链断裂', false);
+      }
+    } else {
+      if (pageIndex !== 0) {
+        throw new SupervisorError('barrier_repair_evidence_invalid', '缺少首页', false);
+      }
+      if (payload.prevPageDigest !== REBUILD_SCAN_GENESIS && payload.prevPageDigest !== sha256Hex('genesis')) {
+        throw new SupervisorError('barrier_repair_evidence_invalid', '首页 prevPageDigest 非 genesis', false);
+      }
+    }
+    const expectedDigest = pageDigestOf({
+      scanId,
+      pageIndex,
+      pageCount,
+      prevPageDigest: payload.prevPageDigest,
+      items,
+    });
+    if (expectedDigest !== payload.pageDigest) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'pageDigest 不一致', false);
+    }
+    const mergedItems = [...(staging?.items ?? []), ...items];
+    const pageDigests = { ...(staging?.pageDigests ?? {}), [String(pageIndex)]: payload.pageDigest };
+    if (!payload.isFinalPage || pageIndex < pageCount - 1) {
+      await this.#writeRebuildStaging(scanId, {
+        version: 1,
+        scanId,
+        workerPid: this.childPid,
+        workerSession: payload.workerSession,
+        workerTokenHash: payload.workerTokenHash,
+        pageCount,
+        nextPage: pageIndex + 1,
+        lastDigest: payload.pageDigest,
+        pageDigests,
+        items: mergedItems,
+        createdAt: staging?.createdAt ?? now,
+        updatedAt: now,
+      });
+      return { acceptedPage: true, pageIndex, pageCount, rebuilt: false };
+    }
+    if (pageIndex !== pageCount - 1) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'final page index 非末页', false);
+    }
+    const scanProof = payload.scanProof;
+    if (!scanProof || (scanProof.scanId && scanProof.scanId !== scanId)) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', '末页缺少匹配 scanProof', false);
+    }
+    try {
+      const rawRebuild = await barrier.rebuildBarrier({
+        v: 1,
+        scanId,
+        pageIndex,
+        pageCount,
+        prevPageDigest: payload.prevPageDigest,
+        items: mergedItems,
+        isFinalPage: true,
+        scanProof,
+        now,
+      });
+      const result = rawRebuild?.ok ? rawRebuild.result : rawRebuild;
+      await this.#deleteRebuildStaging(scanId);
+      return result;
+    } catch (error) {
+      await this.#deleteRebuildStaging(scanId).catch(() => undefined);
+      if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+      throw error;
+    }
+  }
+
   async #readLock() {
     return readMaintenanceLock(this.dataDir);
   }
@@ -460,6 +575,40 @@ export class ReconcileSupervisor {
     const coordinator = storage.getCoordinator?.() ?? null;
     if (!coordinator) throw new SupervisorError('idempotency_authority_unavailable', 'storage coordinator 不可用', true);
     return coordinator.withWriteLock(fn, { mode: 'default' });
+  }
+
+  async #withOptionalStorageWrite(fn) {
+    const app = this.getApp();
+    const storage = app?.storage ?? null;
+    if (!storage) return fn();
+    const coordinator = storage.getCoordinator?.() ?? null;
+    if (!coordinator) return fn();
+    return coordinator.withWriteLock(fn, { mode: 'default' });
+  }
+
+  #rebuildScanPath(scanId) {
+    if (!/^scan_[0-9a-f]{16,64}$/.test(String(scanId ?? ''))) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'scanId 非法', false);
+    }
+    return join(this.dataDir, 'reconcile', 'rebuild-scan', `${scanId}.json`);
+  }
+
+  async #readRebuildStaging(scanId) {
+    return readJsonSafe(this.#rebuildScanPath(scanId), null);
+  }
+
+  async #writeRebuildStaging(scanId, staging) {
+    const path = this.#rebuildScanPath(scanId);
+    await ensurePrivateDir(join(this.dataDir, 'reconcile', 'rebuild-scan'));
+    const text = JSON.stringify(staging);
+    if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild-scan 超过 4MiB', false);
+    }
+    await writeJsonDurable(path, staging);
+  }
+
+  async #deleteRebuildStaging(scanId) {
+    await rm(this.#rebuildScanPath(scanId), { force: true }).catch(() => undefined);
   }
 
   async handleRequest(method, payload, child, token) {
@@ -580,13 +729,13 @@ export class ReconcileSupervisor {
         const barrier = await this.requireBarrier();
         if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
         try {
-          const renewed = await barrier.confirmRenew({
+          const renewed = await this.#withOptionalStorageWrite(() => barrier.confirmRenew({
             ...payload,
             currentWorkerTokenHash: tokenHash,
             lockRecord: lock,
             proofKey: this.proofKey,
             now: this.now(),
-          });
+          }));
           return renewed?.ok ? renewed.result : renewed;
         } catch (error) {
           if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
@@ -598,13 +747,13 @@ export class ReconcileSupervisor {
         const barrier = await this.requireBarrier();
         if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
         try {
-          const adopted = await barrier.adopt({
+          const adopted = await this.#withOptionalStorageWrite(() => barrier.adopt({
             ...payload,
             currentWorkerTokenHash: tokenHash,
             lockRecord: lock,
             proofKey: this.proofKey,
             now: this.now(),
-          });
+          }));
           return adopted?.ok ? adopted.result : adopted;
         } catch (error) {
           if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
@@ -726,7 +875,7 @@ export class ReconcileSupervisor {
         const barrier = await this.requireBarrier();
         if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
         try {
-          return await barrier.release({
+          return await this.#withOptionalStorageWrite(async () => barrier.release({
             scopeHash: payload.scopeHash,
             oldRequestId: payload.oldRequestId,
             holdToken: payload.holdToken,
@@ -744,7 +893,7 @@ export class ReconcileSupervisor {
             evidence: payload.evidence ?? {},
             lockRecord: lock,
             now: this.now(),
-          });
+          }));
         } catch (error) {
           if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
           throw error;
@@ -755,8 +904,7 @@ export class ReconcileSupervisor {
         const { lock } = await this.#withVerifiedWorkerFence({ ...payload, fence: payload.fence });
         void lock;
         const barrier = await this.requireBarrier();
-        const rawRebuild = await barrier.rebuildBarrier({ ...payload, now: this.now() });
-        const result = rawRebuild?.ok ? rawRebuild.result : rawRebuild;
+        const result = await this.#handleRebuildBarrierPage(barrier, payload);
         // 重建成功后轮换 proofKey，旧 proof 全部失效（worker 重新握手）。
         if (result?.rebuilt) {
           const nextProofKey = randomBytes(32).toString('hex');
@@ -768,6 +916,40 @@ export class ReconcileSupervisor {
           }
         }
         return result;
+      }
+      case 'proofConsumption.planCleanup':
+      case 'proofConsumption.planCompaction':
+      case 'proofConsumption.finalizeCleanup':
+      case 'proofConsumption.finalizeCompaction':
+      case 'proofConsumption.abortCleanup': {
+        await this.#withVerifiedWorkerFence({ ...payload, fence: payload.fence });
+        const barrier = await this.requireBarrier();
+        if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
+        const now = this.now();
+        try {
+          if (method === 'proofConsumption.planCleanup') {
+            return await this.#withOptionalStorageWrite(() => barrier.planProofCleanup({ proofKey: this.proofKey, now }));
+          }
+          if (method === 'proofConsumption.planCompaction') {
+            return await this.#withOptionalStorageWrite(() => barrier.planProofCompaction({ proofKey: this.proofKey, now }));
+          }
+          if (method === 'proofConsumption.finalizeCleanup') {
+            return await this.#withOptionalStorageWrite(() => barrier.finalizeProofCleanup({
+              cleanupId: payload.cleanupId, manifestMac: payload.manifestMac, proofKey: this.proofKey, now,
+            }));
+          }
+          if (method === 'proofConsumption.finalizeCompaction') {
+            return await this.#withOptionalStorageWrite(() => barrier.finalizeProofCompaction({
+              cleanupId: payload.cleanupId, manifestMac: payload.manifestMac, proofKey: this.proofKey, now,
+            }));
+          }
+          return await this.#withOptionalStorageWrite(() => barrier.abortProofCleanup({
+            cleanupId: payload.cleanupId, reason: payload.reason, proofKey: this.proofKey, now,
+          }));
+        } catch (error) {
+          if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+          throw error;
+        }
       }
       case 'capability.internalCommit': {
         const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
@@ -902,12 +1084,29 @@ export class ReconcileSupervisor {
   async canAutoStartSidecar() {
     const lock = await readMaintenanceLock(this.dataDir);
     if (!lock) return true;
+    const now = this.now();
+    // LCK-3 live 判定：lease 新鲜且未 fenced/revoked；过期/显式 fence/revokedAt 均按无锁处理。
+    const leaseLive = typeof lock.leaseUntil === 'number' && now < lock.leaseUntil
+      && lock.fenced !== true && (lock.revokedAt === null || lock.revokedAt === undefined);
+    if (!leaseLive) return true;
+    // worker pid dead/start mismatch：gate 立即失效（不等 lease 90s）。
+    let pidAlive = false;
+    try { process.kill(lock.pid, 0); pidAlive = true; } catch (error) { pidAlive = error?.code === 'EPERM'; }
+    if (!pidAlive) return true;
+    // 身份 provider 读取 startTime；若可读且 mismatch 视为旧 worker 已死/被复用。
+    try {
+      const started = this.provider.readProcess?.(lock.pid);
+      if (started && Math.abs(started.processStartTime - lock.processStartTime) > 5000) return true;
+    } catch {
+      // provider 暂不可读时按 lease 仍 live 处理（保守阻断自动启动）。
+    }
     const gate = await readJsonSafe(maintenancePaths(this.dataDir).gatePath, null);
+    if (!gate) return false;
     return !evaluateMaintenanceGate({
       dataDir: this.dataDir,
       lock,
       gate,
-      now: this.now(),
+      now,
     });
   }
 

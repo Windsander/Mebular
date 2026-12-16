@@ -1070,6 +1070,8 @@ export async function startHttpServer({
   // 热初始化后同一会话内的 tools/call 直接转发到真实 MemoryService（不重连、不重新 initialize）。
   const runtimeReady = () => phase === 'READY' && Boolean(service);
   const serviceFacade = createServiceFacade({ getService: () => service, isReady: runtimeReady });
+  let reconcileSupervisor = null;
+  let pendingReconcileSignal = null;
 
   // 0.3 Memory Capability API：内部接口 `/internal/memory/v1`（读 + 写 + 内部对象 + sync）。
   // 只有 memoryRuntime.enabled=true 时挂载/生成 token；轻量模式零目录/文件/进程副作用。
@@ -1092,7 +1094,12 @@ export async function startHttpServer({
       return Number.isFinite(raw) && raw > 0 ? raw : undefined;
     })(),
     onReconcileSignal: (signal) => {
-      if (reconcileSupervisor) reconcileSupervisor.notify(signal);
+      pendingReconcileSignal = signal ?? true;
+      if (reconcileSupervisor) {
+        const pending = pendingReconcileSignal;
+        pendingReconcileSignal = null;
+        reconcileSupervisor.notify(pending);
+      }
     },
   });
 
@@ -1107,9 +1114,11 @@ export async function startHttpServer({
       profileId: () => cloudId,
       cloudId: () => null,
       mcpUrl: () => origin,
+      maintenanceGate: async () => (
+        reconcileSupervisor ? reconcileSupervisor.canAutoStartSidecar() : true
+      ),
     })
     : null;
-  let reconcileSupervisor = null;
   let reconcileSupervisorStart = null;
   const startReconcileSupervisor = () => {
     if (!manageMemoryRuntime || !isMemoryRuntimeEnabled(config)) return Promise.resolve(null);
@@ -1128,6 +1137,11 @@ export async function startHttpServer({
         });
         await supervisor.start();
         reconcileSupervisor = supervisor;
+        if (pendingReconcileSignal !== null) {
+          const pending = pendingReconcileSignal;
+          pendingReconcileSignal = null;
+          supervisor.notify(pending);
+        }
         return supervisor;
       } catch (error) {
         console.error(`RECONCILE_WORKER_START_FAILED ${error?.code ?? 'ERROR'}`);
@@ -1142,6 +1156,7 @@ export async function startHttpServer({
     if (reconcileSupervisorStart) await reconcileSupervisorStart.catch(() => null);
     const supervisor = reconcileSupervisor;
     reconcileSupervisor = null;
+    pendingReconcileSignal = null;
     if (supervisor) await supervisor.dispose().catch(() => undefined);
   };
   let memoryRuntimeLifecycle = Promise.resolve();

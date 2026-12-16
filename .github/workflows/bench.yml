@@ -176,6 +176,8 @@ jobs:
               fullTableComplete: g.fullTableComplete,
               diagnosticOnly: g.diagnosticOnly,
               originalBudgetsPassed: g.originalBudgetsPassed,
+              originalBudgetGatePassed: g.originalBudgetGatePassed,
+              originalAbsoluteBudgetsPassed: g.originalAbsoluteBudgetsPassed,
               claims: g.claims || null,
               budgetCalibration: {
                 requestedId: bc.requestedId ?? null,

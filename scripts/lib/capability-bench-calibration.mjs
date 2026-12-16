@@ -19,12 +19,11 @@ export const FIRST_ROUND_CALIBRATION = Object.freeze({
   title: 'C2 prep first-round mechanism calibration (calibrated scoped no-regression gate only)',
   statement: 'Chief-approved one-time, mechanism-limited, current-baseline-only (ebd72b0a) first-round calibration for the C2 prep scoped fast no-regression gate. It does not claim the original §6.1 budgets (enqueue 25/60ms, normalize.10000 1500/3000ms) or the full §6.1 table passed, and it does not accept ~2s/op enqueue as a long-term SLO. O(N) enqueue/normalize performance debt is tracked in an independent P1 optimization PR using the original §6.1 budgets as the target.',
   scope: Object.freeze({
-    purpose: 'C2 prep behavior-preserving extraction scoped gate on current Prep HEAD 580683fe',
+    purpose: 'C2 prep behavior-preserving extraction scoped fast no-regression gate against current baseline ebd72b0a (Linux/x64; first measured with Prep HEAD 580683fe but not candidate-pinned)',
     profile: 'fast',
     gateMode: 'fast',
     mode: 'interleaved',
     baselineCommit: 'ebd72b0a0b5b0e2de14913c828d42878eaf9330e',
-    baselineShort: 'ebd72b0a',
     platform: 'linux',
     arch: 'x64',
     runnerClass: 'github-actions ubuntu-latest shared non-quiet (Linux/x64 only; not transferable to macOS or other runners)',
@@ -34,6 +33,7 @@ export const FIRST_ROUND_CALIBRATION = Object.freeze({
       pauseMs: 250,
       seed: 20261215,
       orchestratorWarmup: true,
+      storageAdapter: 'sqlite',
       normalize: Object.freeze({ sizes: Object.freeze([10000]), dirsPerRun: 4, chainLength: 5 }),
       enqueue: Object.freeze({
         existingItems: 10000,
@@ -195,7 +195,8 @@ export function resolveBudgetCalibration({
   if (gateMode !== scope.gateMode) reasons.push(`gate_mode_mismatch:${gateMode}`);
   if (mode !== scope.mode) reasons.push(`mode_mismatch:${mode}`);
   const baseline = String(baselineCommit ?? '').toLowerCase();
-  if (!baseline || !baseline.startsWith(scope.baselineShort)) {
+  // fail-closed: baseline must be the exact full 40-hex approved commit (no short/prefix match).
+  if (!/^[0-9a-f]{40}$/.test(baseline) || baseline !== scope.baselineCommit) {
     reasons.push(`baseline_commit_mismatch:${baselineCommit ?? 'missing'}`);
   }
   const platform = environment?.platform ?? null;
@@ -214,6 +215,9 @@ export function resolveBudgetCalibration({
     if (config.seed !== scope.config.seed) reasons.push(`seed_mismatch:${config.seed}`);
     if (config.orchestratorWarmup !== scope.config.orchestratorWarmup) {
       reasons.push(`orchestrator_warmup_mismatch:${config.orchestratorWarmup}`);
+    }
+    if (config.storageAdapter !== scope.config.storageAdapter) {
+      reasons.push(`storage_adapter_mismatch:${config.storageAdapter}`);
     }
     const sizes = [...(config.normalize?.sizes ?? [])].sort((a, b) => a - b);
     if (JSON.stringify(sizes) !== JSON.stringify(scope.config.normalize.sizes)) {

@@ -764,9 +764,14 @@ async function selfTest() {
       assert.equal(calibrated.scope.scopeKind, 'calibrated_scoped_no_regression_fast_subset');
       assert.equal(calibrated.budgetCalibration.applied, true);
       assert.equal(calibrated.originalBudgetsPassed, false);
+      assert.equal(calibrated.originalAbsoluteBudgetsPassed, false);
+      assert.equal(calibrated.originalBudgetGatePassed, false);
+      assert.equal(calibrated.originalGate.verdict, 'fail');
       assert.equal(calibrated.fullTableComplete, false);
       assert.equal(calibrated.claims.calibratedScopedNoRegressionPass, true);
       assert.equal(calibrated.claims.originalBudgetsPassed, false);
+      assert.equal(calibrated.claims.originalBudgetGatePassed, false);
+      assert.ok(calibrated.claims.statement.includes('original §6.1 budget gate NOT passed'));
       const enqueueRow = calibrated.results.find((entry) => entry.workloadKey === 'enqueue.no_sidecar.10000');
       assert.equal(enqueueRow.originalBudgetP95Ms, 25);
       assert.equal(enqueueRow.calibratedBudgetP95Ms, 2800);
@@ -790,6 +795,46 @@ async function selfTest() {
       assert.equal(wrongBaseline.verdict, 'fail');
       const wrongMode = evaluateGate({ ...context, calibrationId: FIRST_ROUND_CALIBRATION_ID, gateMode: 'strict' });
       assert.equal(wrongMode.verdict, 'fail');
+      const wrongStorage = evaluateGate({
+        ...context,
+        calibrationId: FIRST_ROUND_CALIBRATION_ID,
+        config: { ...cfg, storageAdapter: 'json' },
+      });
+      assert.equal(wrongStorage.verdict, 'fail');
+      assert.ok(wrongStorage.failures.some((entry) => entry.reasons.includes('calibration_not_applicable:storage_adapter_mismatch:json')));
+      const samePrefix = evaluateGate({
+        ...context,
+        calibrationId: FIRST_ROUND_CALIBRATION_ID,
+        baselineCommit: `${'ebd72b0a'}${'f'.repeat(32)}`,
+      });
+      assert.equal(samePrefix.verdict, 'fail');
+      assert.ok(samePrefix.failures.some((entry) => entry.workloadKey === 'budgetCalibration'));
+      const shortBaseline = evaluateGate({
+        ...context,
+        calibrationId: FIRST_ROUND_CALIBRATION_ID,
+        baselineCommit: 'ebd72b0a',
+      });
+      assert.equal(shortBaseline.verdict, 'fail');
+      const allPass = evaluateGate({
+        ...context,
+        calibrationId: FIRST_ROUND_CALIBRATION_ID,
+        candidateAggregate: {
+          'enqueue.no_sidecar.10000': row(30, 40, 400),
+          'enqueue.sidecar_idle.10000': row(30, 40, 400),
+          'normalize.10000': row(500, 600, 8),
+        },
+        baselineAggregate: {
+          'enqueue.no_sidecar.10000': row(30, 40, 400),
+          'enqueue.sidecar_idle.10000': row(30, 40, 400),
+          'normalize.10000': row(500, 600, 8),
+        },
+      });
+      assert.equal(allPass.verdict, 'pass');
+      assert.equal(allPass.originalAbsoluteBudgetsPassed, true);
+      assert.equal(allPass.originalBudgetGatePassed, true);
+      assert.equal(allPass.originalBudgetsPassed, true);
+      assert.ok(allPass.claims.statement.includes('original §6.1 budget gate PASS'));
+      assert.ok(!allPass.claims.statement.includes('NOT passed'));
     });
 
     check('gate absolute/relative/samples/fast slack/linearity', () => {
@@ -1307,8 +1352,8 @@ async function main() {
       log(`[bench] gate mode=${gate.gateMode} slack=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()} scopeComplete=${gate.scopeComplete} fullTableComplete=${gate.fullTableComplete} diagnosticOnly=${gate.diagnosticOnly} scope=${gate.scope.workloads.join(',')}`);
       if (gate.budgetCalibration?.requested) {
         const bc = gate.budgetCalibration;
-        log(`[bench] budgetCalibration id=${bc.requestedId} applied=${bc.applied} approvedBy=${bc.approvedBy} approvedAt=${bc.approvedAt} originalBudgetsPassed=${gate.originalBudgetsPassed} reasons=${bc.reasons.join(',') || '-'}`);
-        log(`[bench] claims calibratedScopedNoRegressionPass=${gate.claims.calibratedScopedNoRegressionPass} originalBudgetsPassed=${gate.claims.originalBudgetsPassed} fullTableComplete=${gate.claims.fullTableComplete}`);
+        log(`[bench] budgetCalibration id=${bc.requestedId} applied=${bc.applied} approvedBy=${bc.approvedBy} approvedAt=${bc.approvedAt} originalBudgetsPassed=${gate.originalBudgetsPassed} originalBudgetGatePassed=${gate.originalBudgetGatePassed} originalAbsoluteBudgetsPassed=${gate.originalAbsoluteBudgetsPassed} reasons=${bc.reasons.join(',') || '-'}`);
+        log(`[bench] claims calibratedScopedNoRegressionPass=${gate.claims.calibratedScopedNoRegressionPass} originalBudgetsPassed=${gate.claims.originalBudgetsPassed} originalBudgetGatePassed=${gate.claims.originalBudgetGatePassed} originalAbsoluteBudgetsPassed=${gate.claims.originalAbsoluteBudgetsPassed} fullTableComplete=${gate.claims.fullTableComplete}`);
       }
       for (const result of gate.results) {
         const calibratedDetail = result.calibrationApplied

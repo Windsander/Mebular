@@ -1050,13 +1050,50 @@ export function evaluateGate({
     && incomplete.length === 0
     && fullTableMissingKeys.length === 0;
   const originalBudgetRows = results.filter((entry) => entry.budgetKey && Object.prototype.hasOwnProperty.call(BUDGETS, entry.budgetKey));
-  const originalBudgetsPassed = originalBudgetRows.length > 0
+  const originalAbsoluteBudgetsPassed = originalBudgetRows.length > 0
     ? originalBudgetRows.every((entry) => (
       entry.originalAbsoluteP95Pass === true
       && entry.originalAbsoluteP99Pass === true
       && entry.sampleCount >= entry.minSamples
     ))
     : null;
+  // calibration 请求时，用“原始无校准门禁”重算完整原预算结果（含 relative/required/status 等），
+  // 避免只看绝对项造成 originalBudgetsPassed 失真 / statement 矛盾。
+  let originalGateSummary = null;
+  if (calibration.requested) {
+    const originalGate = evaluateGate({
+      candidateAggregate,
+      baselineAggregate,
+      gateMode,
+      mode,
+      requiredKeys,
+      profile,
+      contractViolations,
+      fullTableExpected,
+      calibrationId: null,
+      config,
+      baselineCommit,
+      environment,
+    });
+    originalGateSummary = {
+      verdict: originalGate.verdict,
+      complete: originalGate.complete,
+      scopeComplete: originalGate.scopeComplete,
+      fullTableComplete: originalGate.fullTableComplete,
+      diagnosticOnly: originalGate.diagnosticOnly,
+      failures: originalGate.failures.map((entry) => ({
+        workloadKey: entry.workloadKey,
+        budgetKey: entry.budgetKey,
+        verdict: entry.verdict,
+        reasons: entry.reasons ?? [],
+      })),
+      incompleteReasons: originalGate.incompleteReasons,
+    };
+  }
+  const originalBudgetGatePassed = calibration.requested
+    ? originalGateSummary?.verdict === 'pass'
+    : baseVerdict === 'pass';
+  const originalBudgetsPassed = originalBudgetGatePassed;
   const budgetCalibration = {
     requested: calibration.requested,
     requestedId: calibration.requestedId,
@@ -1082,8 +1119,25 @@ export function evaluateGate({
     baselineCommit: baselineCommit ?? null,
     environment: environment ? { platform: environment.platform ?? null, arch: environment.arch ?? null } : null,
     evidence: calibration.requested ? FIRST_ROUND_CALIBRATION.evidence : null,
+    originalGate: originalGateSummary,
   };
   const calibratedScopedNoRegressionPass = calibration.applied && baseVerdict === 'pass';
+  let claimStatement;
+  if (calibration.applied) {
+    const calibratedClaim = calibratedScopedNoRegressionPass
+      ? 'calibrated scoped no-regression gate PASS'
+      : 'calibrated scoped no-regression gate did not pass';
+    const originalClaim = originalBudgetGatePassed
+      ? 'original §6.1 budget gate PASS for declared scope'
+      : 'original §6.1 budget gate NOT passed';
+    claimStatement = `${calibratedClaim}; ${originalClaim}; fullTableComplete=${fullTableComplete}; not a long-term SLO${calibratedScopedNoRegressionPass && !originalBudgetGatePassed ? ' / not full-table acceptance' : ''}`;
+  } else if (calibration.requested) {
+    claimStatement = `calibration requested but not applicable; original §6.1 budget gate ${originalBudgetGatePassed ? 'PASS for declared scope' : 'NOT passed'}; calibration cannot PASS; fullTableComplete=${fullTableComplete}`;
+  } else {
+    claimStatement = baseVerdict === 'pass'
+      ? 'original §6.1 budget gate PASS for declared scope; fullTableComplete and calibration claims remain separate'
+      : 'gate did not pass';
+  }
   return {
     verdict: baseVerdict,
     complete: scopeComplete,
@@ -1117,18 +1171,17 @@ export function evaluateGate({
     budgetsSource: BUDGETS_SOURCE,
     budgets: BUDGETS,
     budgetCalibration,
+    originalAbsoluteBudgetsPassed,
+    originalBudgetGatePassed,
     originalBudgetsPassed,
+    originalGate: originalGateSummary,
     claims: {
       calibratedScopedNoRegressionPass,
+      originalAbsoluteBudgetsPassed,
+      originalBudgetGatePassed,
       originalBudgetsPassed,
       fullTableComplete,
-      statement: calibration.applied
-        ? (calibratedScopedNoRegressionPass
-          ? 'calibrated scoped no-regression gate PASS only; original §6.1 budgets NOT passed; not full-table acceptance / not a long-term SLO'
-          : 'calibrated scoped no-regression gate did not pass; original §6.1 budgets NOT passed; not full-table acceptance')
-        : (baseVerdict === 'pass'
-          ? 'original §6.1 budget gate PASS for declared scope; fullTableComplete and calibration claims remain separate'
-          : 'gate did not pass'),
+      statement: claimStatement,
     },
     results,
     failures,
@@ -1179,7 +1232,7 @@ export function buildArtifactNotes({ config, singleBuild, gate, invocation = [],
     const calibration = gate.budgetCalibration;
     notes.push(`Budget calibration: id=${calibration.requestedId} applied=${calibration.applied} approvedBy=${calibration.approvedBy} approvedAt=${calibration.approvedAt}; ${calibration.statement}`);
     if (calibration.applied) {
-      notes.push(`Calibration record: originalBudgets=${JSON.stringify(calibration.originalBudgets)} calibratedBudgets=${JSON.stringify(calibration.calibratedBudgets)} effectiveCalibratedBudgets=${JSON.stringify(calibration.effectiveCalibratedBudgets)} originalBudgetsPassed=${gate.originalBudgetsPassed}; calibrated scoped no-regression gate only, fullTableComplete=${gate.fullTableComplete}.`);
+      notes.push(`Calibration record: originalBudgets=${JSON.stringify(calibration.originalBudgets)} calibratedBudgets=${JSON.stringify(calibration.calibratedBudgets)} effectiveCalibratedBudgets=${JSON.stringify(calibration.effectiveCalibratedBudgets)} originalBudgetsPassed=${gate.originalBudgetsPassed} originalBudgetGatePassed=${gate.originalBudgetGatePassed} originalAbsoluteBudgetsPassed=${gate.originalAbsoluteBudgetsPassed}; calibrated scoped no-regression gate only, fullTableComplete=${gate.fullTableComplete}.`);
     } else {
       notes.push(`Calibration not applied: reasons=${calibration.reasons.join(',')}; original §6.1 budgets remain active and calibration cannot PASS.`);
     }

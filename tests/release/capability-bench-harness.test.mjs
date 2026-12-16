@@ -499,12 +499,18 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     });
     expect(calibrated.budgetCalibration.evidence.originalGateRun.results).toHaveLength(3);
     expect(calibrated.originalBudgetsPassed).toBe(false);
+    expect(calibrated.originalAbsoluteBudgetsPassed).toBe(false);
+    expect(calibrated.originalBudgetGatePassed).toBe(false);
+    expect(calibrated.originalGate).toMatchObject({ verdict: 'fail', scopeComplete: false });
+    expect(calibrated.originalGate.failures.length).toBeGreaterThanOrEqual(3);
     expect(calibrated.claims).toMatchObject({
       calibratedScopedNoRegressionPass: true,
       originalBudgetsPassed: false,
+      originalBudgetGatePassed: false,
+      originalAbsoluteBudgetsPassed: false,
       fullTableComplete: false,
     });
-    expect(calibrated.claims.statement).toMatch(/original §6\.1 budgets NOT passed/);
+    expect(calibrated.claims.statement).toMatch(/original §6\.1 budget gate NOT passed/);
     const enqueueRow = calibrated.results.find((entry) => entry.workloadKey === 'enqueue.no_sidecar.10000');
     expect(enqueueRow).toMatchObject({
       verdict: 'pass',
@@ -542,16 +548,84 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     expect(relativeFail.verdict).toBe('fail');
     expect(relativeFail.failures[0].reasons).toEqual(['relative_p95_exceeded:1.25x>1.15x']);
 
+    // 绝对预算全过但 relative 回归：校准 gate fail；originalAbsoluteBudgetsPassed=true，
+    // 而完整 originalBudgetGatePassed/originalBudgetsPassed 必须为 false（不能只看绝对项）。
+    const relativeRegression = evaluateGate({
+      ...context,
+      calibrationId: FIRST_ROUND_CALIBRATION_ID,
+      candidateAggregate: {
+        'enqueue.no_sidecar.10000': row(30, 40, 400),
+        'enqueue.sidecar_idle.10000': row(30, 40, 400),
+        'normalize.10000': row(500, 600, 8),
+      },
+      baselineAggregate: {
+        'enqueue.no_sidecar.10000': row(10, 20, 400),
+        'enqueue.sidecar_idle.10000': row(10, 20, 400),
+        'normalize.10000': row(100, 200, 8),
+      },
+    });
+    expect(relativeRegression.verdict).toBe('fail');
+    expect(relativeRegression.claims.calibratedScopedNoRegressionPass).toBe(false);
+    expect(relativeRegression.originalAbsoluteBudgetsPassed).toBe(true);
+    expect(relativeRegression.originalBudgetGatePassed).toBe(false);
+    expect(relativeRegression.originalBudgetsPassed).toBe(false);
+    expect(relativeRegression.originalGate.verdict).toBe('fail');
+    expect(relativeRegression.originalGate.failures.some((entry) => entry.reasons.some((reason) => reason.startsWith('relative_p95_exceeded')))).toBe(true);
+    expect(relativeRegression.claims.statement).toMatch(/original §6\.1 budget gate NOT passed/);
+
+    // calibrated + original budget gate 全过：statement 必须动态承认 original gate PASS，不能仍写 NOT passed。
+    const allPass = evaluateGate({
+      ...context,
+      calibrationId: FIRST_ROUND_CALIBRATION_ID,
+      candidateAggregate: {
+        'enqueue.no_sidecar.10000': row(30, 40, 400),
+        'enqueue.sidecar_idle.10000': row(30, 40, 400),
+        'normalize.10000': row(500, 600, 8),
+      },
+      baselineAggregate: {
+        'enqueue.no_sidecar.10000': row(30, 40, 400),
+        'enqueue.sidecar_idle.10000': row(30, 40, 400),
+        'normalize.10000': row(500, 600, 8),
+      },
+    });
+    expect(allPass.verdict).toBe('pass');
+    expect(allPass.originalAbsoluteBudgetsPassed).toBe(true);
+    expect(allPass.originalBudgetGatePassed).toBe(true);
+    expect(allPass.originalBudgetsPassed).toBe(true);
+    expect(allPass.originalGate).toMatchObject({ verdict: 'pass', scopeComplete: true });
+    expect(allPass.claims).toMatchObject({
+      calibratedScopedNoRegressionPass: true,
+      originalBudgetsPassed: true,
+      originalBudgetGatePassed: true,
+      originalAbsoluteBudgetsPassed: true,
+      fullTableComplete: false,
+    });
+    expect(allPass.claims.statement).toContain('original §6.1 budget gate PASS');
+    expect(allPass.claims.statement).not.toContain('NOT passed');
+
     // 严格 scope 不匹配均不得放宽：明确 failure，不能 PASS。
     const mismatches = [
       { environment: { platform: 'darwin', arch: 'x64' } },
       { environment: { platform: 'linux', arch: 'arm64' } },
       { baselineCommit: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' },
+      { baselineCommit: 'ebd72b0a' },
+      { baselineCommit: 'ebd72b0a' + 'f'.repeat(32) },
       { gateMode: 'strict' },
       { profile: 'full' },
+      { mode: 'single-build' },
+      { config: null },
       { config: { ...cfg, rounds: 1 } },
+      { config: { ...cfg, pauseMs: 0 } },
+      { config: { ...cfg, seed: 1 } },
+      { config: { ...cfg, orchestratorWarmup: false } },
+      { config: { ...cfg, storageAdapter: 'json' } },
+      { config: { ...cfg, normalize: { ...cfg.normalize, sizes: [20000] } } },
       { config: { ...cfg, normalize: { ...cfg.normalize, dirsPerRun: 1 } } },
+      { config: { ...cfg, normalize: { ...cfg.normalize, chainLength: 10 } } },
+      { config: { ...cfg, enqueue: { ...cfg.enqueue, existingItems: 9999 } } },
       { config: { ...cfg, enqueue: { ...cfg.enqueue, samples: 199 } } },
+      { config: { ...cfg, enqueue: { ...cfg.enqueue, warmupSamples: 19 } } },
+      { config: { ...cfg, enqueue: { ...cfg.enqueue, includeSidecarIdle: false } } },
       { config: { ...cfg, workloads: ['enqueue'] } },
     ];
     for (const mismatch of mismatches) {
@@ -560,6 +634,16 @@ describe('C2 capability bench harness：聚合与门禁', () => {
       expect(blocked.claims.calibratedScopedNoRegressionPass).toBe(false);
       expect(blocked.failures.some((entry) => entry.workloadKey === 'budgetCalibration')).toBe(true);
     }
+    const storageJson = evaluateGate({ ...context, calibrationId: FIRST_ROUND_CALIBRATION_ID, config: { ...cfg, storageAdapter: 'json' } });
+    expect(storageJson.failures.find((entry) => entry.workloadKey === 'budgetCalibration').reasons)
+      .toContain('calibration_not_applicable:storage_adapter_mismatch:json');
+    const samePrefix = evaluateGate({
+      ...context,
+      calibrationId: FIRST_ROUND_CALIBRATION_ID,
+      baselineCommit: 'ebd72b0a' + 'f'.repeat(32),
+    });
+    expect(samePrefix.failures.find((entry) => entry.workloadKey === 'budgetCalibration').reasons)
+      .toContain(`calibration_not_applicable:baseline_commit_mismatch:${'ebd72b0a' + 'f'.repeat(32)}`);
     const unknownId = evaluateGate({ ...context, calibrationId: 'not-approved' });
     expect(unknownId.verdict).toBe('fail');
     expect(unknownId.failures[0].reasons).toContain('calibration_not_applicable:unknown_calibration_id:not-approved');

@@ -1,9 +1,12 @@
 name: Capability Benchmark
 
-# §6.1 C2 capability benchmark：
-# - PR fast：10k 小档（interleaved baseline=base branch vs candidate=PR；相对 1.15× +
-#   绝对预算 ×2 防抖硬门禁）；
-# - manual/nightly：full 档（10k/100k，interleaved，严格 §6.1 预算表）；
+# §6.1 C2 capability benchmark（注意：ubuntu-latest 是共享非安静 runner，不是专用 quiet 基准机；
+# 结果仅作 CI 相对/绝对门禁证据，严格 nightly 发布门禁建议在专用 quiet Linux runner 上复跑）。
+# - PR fast：fast hard-gate scope（默认仅 10k enqueue，200 samples×no_sidecar/sidecar_idle；
+#   normalize/rebuild 重型操作 n≥7 由 nightly full strict 覆盖，不静默降 n）；
+#   baseline 固定 AB/当前 main 基线 ebd72b0a；相对 1.15× + 绝对预算 ×2 防抖；
+# - manual/nightly full：full strict 10k/100k（7 轮 → normalize 每构建 n=7 独立目录；replay 全量 10k；
+#   ingest 10k/100k + unique-key 诊断；resolve 未实现时 verdict=incomplete，不宣称 §6.1 全表通过）；
 # - 结果 JSON 只上传为 CI artifact，不写入 docs/quality。
 on:
   workflow_dispatch:
@@ -11,19 +14,19 @@ on:
       profile:
         description: 'Benchmark profile'
         type: choice
-        options: [fast, full]
-        default: fast
+        options: [full, fast]
+        default: full
       baseline_ref:
-        description: 'Baseline git ref (default 76a4b9aa per §6.1)'
+        description: 'Baseline git ref (default ebd72b0a = AB/current main baseline)'
         type: string
-        default: '76a4b9aa'
+        default: 'ebd72b0a'
       gate_mode:
-        description: 'Gate mode (fast=absolute ×2 slack; strict=§6.1 table)'
+        description: 'Gate mode (strict for full; fast only for PR fast profile)'
         type: choice
-        options: [fast, strict]
-        default: fast
+        options: [strict, fast]
+        default: strict
   schedule:
-    # nightly strict full run (UTC 18:30)
+    # nightly strict full run (UTC 18:30) on shared non-quiet runner
     - cron: '30 18 * * *'
   pull_request:
     paths:
@@ -49,9 +52,11 @@ concurrency:
 jobs:
   pull-request-fast:
     if: github.event_name == 'pull_request'
-    name: PR fast 10k gate
+    name: PR fast 10k gate (shared non-quiet ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # PR fast hard-gate 默认 scope = enqueue 10k items（200 samples × no_sidecar/sidecar_idle）；
+    # normalize/rebuild 重型操作需 ≥7 独立样本，留给 nightly full strict；共享 runner 抖动大，预留 120min。
+    timeout-minutes: 120
     steps:
       - name: Checkout (full history for baseline ref)
         uses: actions/checkout@v4
@@ -70,7 +75,7 @@ jobs:
       - name: Run interleaved PR fast benchmark gate
         env:
           MEBULAR_BENCH: '1'
-          BASELINE_REF: origin/${{ github.base_ref }}
+          BASELINE_REF: ebd72b0a
         run: |
           node scripts/bench-capability.mjs \
             --profile fast \
@@ -90,9 +95,11 @@ jobs:
 
   nightly-full:
     if: github.event_name != 'pull_request'
-    name: Nightly full 10k/100k gate
+    name: Nightly full 10k/100k strict gate (shared non-quiet ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    # 共享 runner 估算：full 7 轮 ×2 构建 + 10k/100k ingest/replay/normalize 可能 > 60min；
+    # 预留 360min 硬超时；建议正式 gate 使用专用 quiet runner。
+    timeout-minutes: 360
     steps:
       - name: Checkout (full history for baseline ref)
         uses: actions/checkout@v4
@@ -112,7 +119,7 @@ jobs:
         env:
           MEBULAR_BENCH: '1'
           PROFILE: ${{ github.event.inputs.profile || 'full' }}
-          BASELINE_REF: ${{ github.event.inputs.baseline_ref || '76a4b9aa' }}
+          BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'ebd72b0a' }}
           GATE_MODE: ${{ github.event.inputs.gate_mode || 'strict' }}
         run: |
           node scripts/bench-capability.mjs \

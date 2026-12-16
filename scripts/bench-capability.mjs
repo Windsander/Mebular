@@ -42,6 +42,7 @@ import {
   BUDGETS_SOURCE,
   aggregateWorkloadRounds,
   budgetForWorkload,
+  buildArtifactNotes,
   buildInterleavePlan,
   evaluateGate,
   legacyFixtureItemSpec,
@@ -50,6 +51,7 @@ import {
   parseNonNegativeInt,
   parsePositiveInt,
   percentile,
+  requiredAggregateKeys,
   resolveBenchConfig,
   summarizeSamples,
 } from './lib/capability-bench.mjs';
@@ -59,6 +61,16 @@ const REPO_ROOT = resolve(HERE, '..');
 const WORKER_SCRIPT = join(HERE, 'bench-capability-worker.mjs');
 const activeChildren = new Set();
 let cancelledSignal = null;
+
+function killChildTree(child, signal) {
+  if (!child?.pid) return;
+  try {
+    if (process.platform !== 'win32') process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch {
+    try { child.kill(signal); } catch { /* already gone */ }
+  }
+}
 const REQUIRED_BUILD_FILES = [
   'dist/index.js',
   'packages/mcp/src/serve.mjs',
@@ -107,6 +119,8 @@ const VALUE_OPTIONS = [
   'ingest-single-corpus',
   'ingest-single-samples',
   'ingest-warmup',
+  'ingest-unique-batches',
+  'fast-replay-settle-limit',
 ];
 
 const USAGE = `用法:
@@ -115,7 +129,7 @@ const USAGE = `用法:
 必填模式:
   --candidate <git-ref|build-dir>   候选构建（默认 HEAD）
   --baseline <git-ref|build-dir>    基线构建；省略则单构建模式（仅绝对门禁）
-  --profile <smoke|fast|full>       档位（默认 full；fast=PR 10k；full=nightly 10k/100k）
+  --profile <smoke|fast|full>       档位（默认 full；fast=PR 10k hard-gate 子集 normalize+enqueue；full=nightly 10k/100k）
   --gate                            运行 §6.1 预算门禁（不通过退出码 1）
   --gate-mode <fast|strict>         fast 绝对预算×2 防抖；strict 严格表（默认按 profile）
   --output <path>                   私有 JSON artifact 输出路径（默认临时目录，0600）
@@ -138,6 +152,7 @@ const USAGE = `用法:
   --replay-items <n> --replay-settle-limit <n> --replay-warmup <n>
   --ingest-batch-facts <n> --ingest-batch-size <n> --ingest-batch-sample-limit <n>
   --ingest-single-corpus <csv> --ingest-single-samples <n> --ingest-warmup <n>
+  --ingest-unique-batches <n> --fast-replay-settle-limit <n>
   --skip-resolve-probe
 
 隐私/产物:
@@ -239,6 +254,7 @@ async function runBuild(worktreeDir, timeoutMs) {
       cwd: worktreeDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env },
+      detached: process.platform !== 'win32',
     });
     activeChildren.add(child);
     let stdout = '';
@@ -248,9 +264,9 @@ async function runBuild(worktreeDir, timeoutMs) {
     const timer = timeoutMs > 0
       ? setTimeout(() => {
         timedOut = true;
-        child.kill('SIGTERM');
+        killChildTree(child, 'SIGTERM');
         escalation = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+          killChildTree(child, 'SIGKILL');
         }, 3000);
         escalation.unref?.();
       }, timeoutMs)
@@ -415,6 +431,7 @@ async function runWorker({
       cwd: REPO_ROOT,
       env: cleanWorkerEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     });
     activeChildren.add(child);
     let stdout = '';
@@ -425,10 +442,10 @@ async function runWorker({
     const timer = timeoutMs > 0
       ? setTimeout(() => {
         timedOut = true;
-        process.stderr.write(`[bench:${label}] worker timeout ${timeoutMs}ms reached; sending SIGTERM\n`);
-        child.kill('SIGTERM');
+        process.stderr.write(`[bench:${label}] worker timeout ${timeoutMs}ms reached; killing process group (SIGTERM then SIGKILL)\n`);
+        killChildTree(child, 'SIGTERM');
         escalation = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+          killChildTree(child, 'SIGKILL');
         }, 5000);
         escalation.unref?.();
       }, timeoutMs)
@@ -655,19 +672,24 @@ async function selfTest() {
     check('profiles and budgets', () => {
       const fast = resolveBenchConfig({ profileName: 'fast' });
       assert.equal(fast.rounds, 2);
+      assert.deepEqual(fast.workloads, ['enqueue']);
       assert.deepEqual(fast.normalize.sizes, [10000]);
-      assert.equal(fast.normalize.chainLength, 100);
+      assert.equal(fast.normalize.chainLength, 5);
       assert.equal(fast.replay.settleLimit, 200);
       assert.ok(fast.workerTimeoutMs > 0);
-      assert.deepEqual(fast.ingest.singleCorpora, [{ facts: 1000, samples: 20 }]);
+      assert.equal(fast.enqueue.samples, 200);
+      assert.deepEqual(fast.ingest.singleCorpora, [{ facts: 10000, samples: 200 }]);
       const full = resolveBenchConfig({ profileName: 'full' });
       assert.equal(full.rounds, 7);
       assert.deepEqual(full.normalize.sizes, [10000, 100000]);
       assert.equal(full.enqueue.samples, 1000);
       assert.deepEqual(full.replay.items, 10000);
       assert.equal(full.replay.settleLimit, 0);
-      assert.equal(full.normalize.chainLength, 100);
+      assert.equal(full.normalize.chainLength, 5);
       assert.deepEqual(full.ingest.singleCorpora.map((entry) => entry.facts), [10000, 100000]);
+      assert.equal(budgetForWorkload('normalize.10000').minSamples, 7);
+      assert.equal(budgetForWorkload('normalize.100000').minSamples, 7);
+      assert.equal(budgetForWorkload('resolve.rebuild.100000').minSamples, 7);
       assert.equal(budgetForWorkload('normalize.10000').p95Ms, 1500);
       assert.equal(budgetForWorkload('normalize.100000').p99Ms, 30000);
       assert.equal(budgetForWorkload('enqueue.no_sidecar.10000').p95Ms, 25);
@@ -710,21 +732,53 @@ async function selfTest() {
       assert.equal(strictFail.verdict, 'fail');
       // 单构建模式：相对未评估，但绝对通过
       const singlePass = evaluateGate({ candidateAggregate: mk(10, 20), baselineAggregate: null, mode: 'single-build' });
-      assert.equal(singlePass.verdict, 'pass');
-      // normalize 线性比
+      assert.equal(singlePass.verdict, 'diagnostic');
+      // normalize 线性比 + heavy ≥7 样本下限
       const normBase = {
-        'normalize.10000': { status: 'ok', sampleCount: 1, medianP50: 100, medianP95: 100, medianP99: 105, rssPeakDeltaBytes: 0 },
-        'normalize.100000': { status: 'ok', sampleCount: 1, medianP50: 2000, medianP95: 2000, medianP99: 2100, rssPeakDeltaBytes: 0 },
+        'normalize.10000': { status: 'ok', sampleCount: 7, medianP50: 100, medianP95: 100, medianP99: 105, rssPeakDeltaBytes: 0 },
+        'normalize.100000': { status: 'ok', sampleCount: 7, medianP50: 2000, medianP95: 2000, medianP99: 2100, rssPeakDeltaBytes: 0 },
       };
-      const linearityFail = evaluateGate({ candidateAggregate: normBase, baselineAggregate: normBase });
+      const linearityFail = evaluateGate({
+        candidateAggregate: normBase, baselineAggregate: normBase,
+        requiredKeys: ['normalize.10000', 'normalize.100000'], profile: 'full',
+      });
       assert.equal(linearityFail.verdict, 'fail');
       assert.ok(linearityFail.failures.some((entry) => entry.budgetKey === 'normalize.linearity'));
-      // resolve placeholder -> not_applicable
+      const normTooFew = {
+        'normalize.10000': { ...normBase['normalize.10000'], sampleCount: 1 },
+      };
+      const heavyGate = evaluateGate({
+        candidateAggregate: normTooFew, baselineAggregate: null, mode: 'single-build',
+        requiredKeys: ['normalize.10000'], profile: 'fast',
+      });
+      assert.ok(heavyGate.failures.some((entry) => entry.reasons.includes('insufficient_samples:1<7')));
+      // resolve placeholder -> incomplete for pre-C2, never PASS
       const resolveGate = evaluateGate({
         candidateAggregate: { 'resolve.probe': { status: 'not_implemented', sampleCount: 0 } },
+        requiredKeys: ['resolve.probe'],
+        profile: 'full',
       });
-      assert.equal(resolveGate.verdict, 'pass');
-      assert.equal(resolveGate.results[0].verdict, 'not_applicable');
+      assert.equal(resolveGate.verdict, 'incomplete');
+      assert.equal(resolveGate.complete, false);
+      assert.equal(resolveGate.results[0].verdict, 'not_applicable_for_pre_c2');
+      // missing required subcase fails
+      const missingSubcase = evaluateGate({
+        candidateAggregate: mk(10, 20),
+        baselineAggregate: mk(10, 20),
+        requiredKeys: ['enqueue.no_sidecar.10000', 'enqueue.sidecar_idle.10000'],
+        profile: 'fast',
+      });
+      assert.equal(missingSubcase.verdict, 'fail');
+      assert.ok(missingSubcase.failures.some((entry) => entry.reasons.includes('missing_required_workload:enqueue.sidecar_idle.10000')));
+      // fast 模式样本下限同样是 200
+      const fastInsufficient = evaluateGate({
+        candidateAggregate: mk(10, 20, 20),
+        baselineAggregate: mk(10, 20, 20),
+        gateMode: 'fast',
+        requiredKeys: ['enqueue.no_sidecar.10000'],
+      });
+      assert.equal(fastInsufficient.verdict, 'fail');
+      assert.ok(fastInsufficient.failures[0].reasons.includes('insufficient_samples:20<200'));
     });
 
     check('aggregate median of round p95', () => {
@@ -838,6 +892,9 @@ async function main() {
   const gateRequested = opts.gate === true;
   const gateMode = opts['gate-mode'] ?? (profileName === 'fast' ? 'fast' : 'strict');
   if (!['fast', 'strict'].includes(gateMode)) throw new Error('--gate-mode must be fast or strict');
+  if (profileName === 'full' && gateMode === 'fast') {
+    throw new Error('full nightly gate cannot use --gate-mode fast (fast slack ×2 is PR-fast only)');
+  }
   const workerTimeoutMs = parseNonNegativeInt('worker-timeout-ms', opts['worker-timeout-ms'], config.workerTimeoutMs ?? 0);
   config.workerTimeoutMs = workerTimeoutMs;
   const buildTimeoutMs = parsePositiveInt('build-timeout-ms', opts['build-timeout-ms'], 600_000);
@@ -855,10 +912,12 @@ async function main() {
   const onSignal = (signal) => {
     if (cancelledSignal) return;
     cancelledSignal = signal;
-    process.stderr.write(`[bench] received ${signal}; cancelling active child processes and cleaning up...\n`);
-    for (const child of activeChildren) {
-      try { child.kill('SIGTERM'); } catch { /* already gone */ }
-    }
+    process.stderr.write(`[bench] received ${signal}; killing active child process groups and cleaning up...\n`);
+    for (const child of activeChildren) killChildTree(child, 'SIGTERM');
+    const escalation = setTimeout(() => {
+      for (const child of activeChildren) killChildTree(child, 'SIGKILL');
+    }, 5000);
+    escalation.unref?.();
   };
   const onSigint = () => onSignal('SIGINT');
   const onSigterm = () => onSignal('SIGTERM');
@@ -1022,6 +1081,8 @@ async function main() {
         baselineAggregate: singleBuild ? null : aggregate.baseline,
         gateMode,
         mode: singleBuild ? 'single-build' : 'interleaved',
+        requiredKeys: requiredAggregateKeys({ profile: profileName, workloads: config.workloads }),
+        profile: profileName,
       })
       : null;
 
@@ -1039,6 +1100,14 @@ async function main() {
       mode: singleBuild ? 'single-build' : 'interleaved',
       profile: config.profile,
       invocation: process.argv.slice(2),
+      scope: {
+        workloads: config.workloads,
+        profile: config.profile,
+        gateRequested,
+        gateMode: gateRequested ? gateMode : null,
+        hardGate: gateRequested && !singleBuild,
+        singleBuildDiagnostic: singleBuild,
+      },
       config,
       commits: {
         baseline: targets.baseline ? roleBuildMeta(targets.baseline) : null,
@@ -1071,14 +1140,9 @@ async function main() {
         docsQualityTouched: false,
       },
       notes: [
-        'Interleaved method: per round alternate baseline→candidate (even rounds) and candidate→baseline (odd rounds); one worker process at a time.',
-        'Per-round p95/p99 are computed from that round samples; comparison uses median of per-round p95/p99; pooled distributions are also reported.',
-        'Warmup rounds are discarded and not included in aggregate.',
-        'targeted resolve is explicitly marked not_implemented/pending_c2_2_integration for this baseline; no fabricated numbers.',
-        'normalize uses fresh independent directories per run; full profile runs one directory per interleaved round per build.',
-        'ingest batch fixture uses grouped same subject/predicate per batch to avoid O(N²) supersede lookups; single-item 10k corpus reuses the real batch-ingested corpus.',
-        'fast profile replay seeds a real 10k queue and samples 200 settles (partial sampling) to bound PR runtime; full profile drains all 10k items.',
-        'orchestrator enforces workerTimeoutMs (kill + temp/worktree cleanup) and cleans up worktrees/temp on SIGINT/SIGTERM.',
+        ...buildArtifactNotes({ config, singleBuild, gate, invocation: process.argv.slice(2) }),
+        'Gate sample policy: micro workloads require >=200 samples; heavy normalize/rebuild require >=7 independent samples (reported sampleCount, not claimed as 200).',
+        'orchestrator enforces workerTimeoutMs (process-group SIGTERM→SIGKILL + temp/worktree cleanup) and cleans up worktrees/temp on SIGINT/SIGTERM.',
       ],
     };
 
@@ -1104,7 +1168,7 @@ async function main() {
     }
     if (gate) {
       log('');
-      log(`[bench] gate mode=${gate.gateMode} absoluteSlackFactor=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()}`);
+      log(`[bench] gate mode=${gate.gateMode} slack=${gate.absoluteSlackFactor} verdict=${gate.verdict.toUpperCase()} complete=${gate.complete} diagnosticOnly=${gate.diagnosticOnly} scope=${gate.scope.workloads.join(',')}`);
       for (const result of gate.results) {
         const detail = result.verdict === 'not_applicable' || result.verdict === 'informational'
           ? (result.reason ?? '')
@@ -1113,6 +1177,9 @@ async function main() {
       }
       if (gate.failures.length > 0) {
         log(`[bench] failures: ${gate.failures.length}`);
+      }
+      if (gate.incompleteReasons?.length > 0) {
+        log(`[bench] incompleteReasons: ${gate.incompleteReasons.join(', ')}`);
       }
     }
     const erroredWorkloads = [];
@@ -1127,7 +1194,7 @@ async function main() {
     }
     log('');
     log(`[bench] artifact=${outputPath}`);
-    if (gate && gate.verdict === 'fail') process.exitCode = 1;
+    if (gate && (gate.verdict === 'fail' || gate.verdict === 'incomplete')) process.exitCode = 1;
   } finally {
     process.removeListener('SIGINT', onSigint);
     process.removeListener('SIGTERM', onSigterm);

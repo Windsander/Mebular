@@ -12,21 +12,23 @@ export const BUDGETS = Object.freeze({
   'ingest.single': Object.freeze({ p95Ms: 1000, p99Ms: 2000, relativeP95: 1.15, minSamples: 200 }),
   enqueue: Object.freeze({ p95Ms: 25, p99Ms: 60, relativeP95: 1.15, minSamples: 200 }),
   'replay.settle': Object.freeze({ p95Ms: 80, p99Ms: 200, relativeP95: 1.15, minSamples: 200 }),
-  'normalize.10000': Object.freeze({ p95Ms: 1500, p99Ms: 3000, relativeP95: 1.15, minSamples: 1 }),
-  'normalize.100000': Object.freeze({ p95Ms: 15000, p99Ms: 30000, relativeP95: 1.15, minSamples: 1 }),
-  'resolve.batch64.10000': Object.freeze({ p95Ms: 60, p99Ms: 150, relativeP95: 1.15, minSamples: 200 }),
-  'resolve.batch64.100000': Object.freeze({ p95Ms: 150, p99Ms: 350, relativeP95: 1.15, minSamples: 200 }),
-  'resolve.rebuild.100000': Object.freeze({ p95Ms: 3000, p99Ms: 6000, relativeP95: 1.15, minSamples: 1 }),
+  // 重型操作（normalize / FactIndex rebuild）：≥7 次独立目录/重跑样本，如实报告 sampleCount（不冒称 200）。
+  'normalize.10000': Object.freeze({ p95Ms: 1500, p99Ms: 3000, relativeP95: 1.15, minSamples: 7, sampleClass: 'heavy' }),
+  'normalize.100000': Object.freeze({ p95Ms: 15000, p99Ms: 30000, relativeP95: 1.15, minSamples: 7, sampleClass: 'heavy' }),
+  'resolve.batch64.10000': Object.freeze({ p95Ms: 60, p99Ms: 150, relativeP95: 1.15, minSamples: 200, sampleClass: 'micro' }),
+  'resolve.batch64.100000': Object.freeze({ p95Ms: 150, p99Ms: 350, relativeP95: 1.15, minSamples: 200, sampleClass: 'micro' }),
+  'resolve.rebuild.100000': Object.freeze({ p95Ms: 3000, p99Ms: 6000, relativeP95: 1.15, minSamples: 7, sampleClass: 'heavy' }),
 });
 
 export const RSS_100K_BUDGET_BYTES = 300 * 1024 * 1024;
 export const NORMALIZE_100K_TO_10K_MAX_RATIO = 15;
 export const MIN_MICRO_SAMPLES = 200;
-/** PR fast 小档的样本下限（仅 gateMode=fast；nightly strict 仍强制 §6.1 的 200）。 */
-export const FAST_MIN_SAMPLES = 20;
 export const REPLAY_10K_QUEUE = 10000;
 export const NORMALIZE_SIZES = Object.freeze([10000, 100000]);
-export const NORMALIZE_CHAIN_LENGTH = 100;
+/** §6.1 严格 fixture：5-chain / 2000-lineage 10k 混合 replacement/rotation。 */
+export const NORMALIZE_CHAIN_LENGTH = 5;
+
+export const ALL_WORKLOADS = Object.freeze(['normalize', 'enqueue', 'replay', 'ingest', 'resolve']);
 
 /**
  * 档位（fast = PR 10k 小档；full = nightly 10k/100k 严格表；smoke = 本地自检/smoke）。
@@ -38,11 +40,13 @@ export const BENCH_PROFILES = Object.freeze({
     pauseMs: 0,
     workerTimeoutMs: 180_000,
     storageAdapter: 'sqlite',
+    defaultWorkloads: Object.freeze([...ALL_WORKLOADS]),
     normalize: Object.freeze({ sizes: Object.freeze([50]), dirsPerRun: 1, chainLength: 5 }),
     enqueue: Object.freeze({ existingItems: 50, samples: 10, warmupSamples: 3, includeSidecarIdle: true }),
     replay: Object.freeze({ items: 8, settleLimit: 0, warmupItems: 2 }),
     ingest: Object.freeze({
       batch: Object.freeze({ facts: 10, batchSize: 5, sampleLimit: 0 }),
+      uniqueDiagnostic: Object.freeze({ enabled: true, batches: 5 }),
       singleCorpora: Object.freeze([Object.freeze({ facts: 10, samples: 4 })]),
       warmupSamples: 2,
     }),
@@ -56,14 +60,19 @@ export const BENCH_PROFILES = Object.freeze({
     pauseMs: 250,
     workerTimeoutMs: 1_200_000,
     storageAdapter: 'sqlite',
+    // PR fast hard gate：只含在 PR 时长可行且满足 §6.1 样本口径的 10k 子集（enqueue 10k items
+    // ×200 samples ×no_sidecar/sidecar_idle）。normalize/rebuild 重型操作需 ≥7 独立样本，移到
+    // nightly full strict（full rounds=7 => n=7）；replay/ingest/resolve 也由 nightly strict 覆盖。
+    // 显式 --workloads 选入其他 workload 时仍使用严格 10k/100k 口径（不映射 1000-fact 到预算行）。
+    defaultWorkloads: Object.freeze(['enqueue']),
     normalize: Object.freeze({ sizes: Object.freeze([10000]), dirsPerRun: 1, chainLength: NORMALIZE_CHAIN_LENGTH }),
-    enqueue: Object.freeze({ existingItems: 10000, samples: 20, warmupSamples: 5, includeSidecarIdle: true }),
-    replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 200, warmupItems: 2 }),
+    enqueue: Object.freeze({ existingItems: 10000, samples: 200, warmupSamples: 20, includeSidecarIdle: true }),
+    replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 200, warmupItems: 5 }),
     ingest: Object.freeze({
-      // PR fast 小档：真实 1000 facts（20 个 batch50）/ 1000 corpus 单条 20 样本；full 仍跑 10k/100k。
-      batch: Object.freeze({ facts: 1000, batchSize: 50, sampleLimit: 0 }),
-      singleCorpora: Object.freeze([Object.freeze({ facts: 1000, samples: 20 })]),
-      warmupSamples: 2,
+      batch: Object.freeze({ facts: 10000, batchSize: 50, sampleLimit: 0 }),
+      uniqueDiagnostic: Object.freeze({ enabled: true, batches: 20 }),
+      singleCorpora: Object.freeze([Object.freeze({ facts: 10000, samples: 200 })]),
+      warmupSamples: 5,
     }),
     resolve: Object.freeze({ probe: true }),
     orchestratorWarmup: true,
@@ -73,11 +82,13 @@ export const BENCH_PROFILES = Object.freeze({
     pauseMs: 1000,
     workerTimeoutMs: 14_400_000,
     storageAdapter: 'sqlite',
+    defaultWorkloads: Object.freeze([...ALL_WORKLOADS]),
     normalize: Object.freeze({ sizes: Object.freeze([10000, 100000]), dirsPerRun: 1, chainLength: NORMALIZE_CHAIN_LENGTH }),
     enqueue: Object.freeze({ existingItems: 10000, samples: 1000, warmupSamples: 20, includeSidecarIdle: true }),
     replay: Object.freeze({ items: REPLAY_10K_QUEUE, settleLimit: 0, warmupItems: 5 }),
     ingest: Object.freeze({
       batch: Object.freeze({ facts: 10000, batchSize: 50, sampleLimit: 0 }),
+      uniqueDiagnostic: Object.freeze({ enabled: true, batches: 20 }),
       singleCorpora: Object.freeze([
         Object.freeze({ facts: 10000, samples: 1000 }),
         Object.freeze({ facts: 100000, samples: 200 }),
@@ -88,8 +99,6 @@ export const BENCH_PROFILES = Object.freeze({
     orchestratorWarmup: true,
   }),
 });
-
-export const ALL_WORKLOADS = Object.freeze(['normalize', 'enqueue', 'replay', 'ingest', 'resolve']);
 
 export function cloneProfile(profile) {
   return JSON.parse(JSON.stringify(profile));
@@ -166,7 +175,7 @@ export function resolveBenchConfig({ profileName = 'full', workloads, overrides 
     profile: profileName,
     ...cloneProfile(profile),
   };
-  config.workloads = parseWorkloadList(workloads ?? overrides.workloads);
+  config.workloads = parseWorkloadList(workloads ?? overrides.workloads ?? config.defaultWorkloads);
   const seed = parsePositiveInt('seed', overrides.seed, 20261215);
   config.seed = seed;
   config.rounds = parsePositiveInt('rounds', overrides.rounds, config.rounds);
@@ -237,6 +246,13 @@ export function resolveBenchConfig({ profileName = 'full', workloads, overrides 
   if (overrides['ingest-warmup'] !== undefined) {
     config.ingest.warmupSamples = parseNonNegativeInt('ingest-warmup', overrides['ingest-warmup'], config.ingest.warmupSamples);
   }
+  if (overrides['ingest-unique-batches'] !== undefined) {
+    const batches = parseNonNegativeInt('ingest-unique-batches', overrides['ingest-unique-batches'], 20);
+    config.ingest.uniqueDiagnostic = { enabled: batches > 0, batches };
+  }
+  if (overrides['fast-replay-settle-limit'] !== undefined) {
+    config.replay.settleLimit = parseNonNegativeInt('fast-replay-settle-limit', overrides['fast-replay-settle-limit'], 0);
+  }
   if (overrides['skip-resolve-probe'] === true) config.resolve.probe = false;
   if (overrides.rounds !== undefined) config.rounds = parsePositiveInt('rounds', overrides.rounds, config.rounds);
   // 校验 batch 规模整除（batch 总数必须覆盖 facts）。
@@ -260,7 +276,8 @@ export function resolveBenchConfig({ profileName = 'full', workloads, overrides 
 
 /** 按 §6.1 预算表把原始 workload key 映射到预算行。 */
 export function budgetRuleKey(workloadKey) {
-  if (/^ingest\.single\.\d+$/.test(workloadKey)) return 'ingest.single';
+  // 只有 §6.1 的 10k/100k 数据集口径才映射预算行；1000-fact 诊断不映射 ingest.single。
+  if (/^ingest\.single\.(?:10000|100000)$/.test(workloadKey)) return 'ingest.single';
   if (/^enqueue\.(?:no_sidecar|sidecar_idle)\.10000$/.test(workloadKey)) return 'enqueue';
   if (/^replay\.settle\.10000$/.test(workloadKey)) return 'replay.settle';
   if (workloadKey === 'normalize.10000' || workloadKey === 'normalize.100000') return workloadKey;
@@ -272,6 +289,32 @@ export function budgetRuleKey(workloadKey) {
 export function budgetForWorkload(workloadKey) {
   const key = budgetRuleKey(workloadKey);
   return key ? { key, ...BUDGETS[key] } : null;
+}
+
+/**
+ * profile/workload 矩阵必需 artifact key（gate 不得缺项 PASS）：
+ * - normalize：strict/full 必需 10k+100k；fast 若显式选入必需 10k；
+ * - enqueue：yes 的子集必须同时记录 no_sidecar 与 sidecar_idle；
+ * - replay：10k queue；
+ * - ingest：必须同时记录 batch shared、batch unique_diagnostic、single 10k（full 还要 100k）；
+ * - resolve：resolve.probe（未实现时 full strict incomplete）。
+ */
+export function requiredAggregateKeys({ profile = 'full', workloads = [] } = {}) {
+  const keys = [];
+  if (workloads.includes('normalize')) {
+    keys.push('normalize.10000');
+    if (profile === 'full') keys.push('normalize.100000');
+  }
+  if (workloads.includes('enqueue')) {
+    keys.push('enqueue.no_sidecar.10000', 'enqueue.sidecar_idle.10000');
+  }
+  if (workloads.includes('replay')) keys.push('replay.settle.10000');
+  if (workloads.includes('ingest')) {
+    keys.push('ingest.batch50.10000', 'ingest.batch50.1000.unique_diagnostic', 'ingest.single.10000');
+    if (profile === 'full') keys.push('ingest.single.100000');
+  }
+  if (workloads.includes('resolve')) keys.push('resolve.probe');
+  return keys;
 }
 
 export function percentile(values, p) {
@@ -545,26 +588,32 @@ export function evaluateGate({
   baselineAggregate = null,
   gateMode = 'strict',
   mode = 'interleaved',
-  fastMinSamples = FAST_MIN_SAMPLES,
+  requiredKeys = null,
+  profile = null,
 }) {
   const absoluteSlackFactor = gateMode === 'fast' ? 2 : 1;
   const results = [];
   const failures = [];
-
+  const incomplete = [];
   const candidateKeys = Object.keys(candidateAggregate ?? {}).sort();
+  const required = Array.isArray(requiredKeys) ? [...new Set(requiredKeys)] : candidateKeys;
+  const missingRequired = required.filter((key) => !candidateAggregate || !candidateAggregate[key]);
+
   for (const workloadKey of candidateKeys) {
     const candidate = candidateAggregate[workloadKey];
     if (!candidate) continue;
     if (workloadKey.startsWith('resolve.probe')) {
+      const missingPreC2 = candidate.status === 'not_implemented';
       results.push({
         workloadKey,
         budgetKey: null,
-        status: candidate.status === 'not_implemented' ? 'not_applicable' : 'not_applicable',
-        verdict: 'not_applicable',
-        reason: candidate.status === 'not_implemented'
-          ? 'endpoint /facts/resolve not implemented in this build; C2.2 will wire real workload'
+        status: candidate.status,
+        verdict: missingPreC2 ? 'not_applicable_for_pre_c2' : 'not_applicable',
+        reason: missingPreC2
+          ? 'endpoint /facts/resolve not implemented in this build; full §6.1 table is incomplete until C2.2'
           : 'resolve probe is informational only',
       });
+      if (missingPreC2) incomplete.push('resolve_not_implemented_pre_c2');
       continue;
     }
     const budget = budgetForWorkload(workloadKey);
@@ -592,15 +641,28 @@ export function evaluateGate({
     const checks = [];
     const reasons = [];
     const sampleCount = candidate.sampleCount ?? 0;
-    const budgetMinSamples = budget.minSamples;
-    const minSamples = gateMode === 'fast'
-      ? Math.min(budgetMinSamples, Math.max(1, Math.floor(fastMinSamples)))
-      : budgetMinSamples;
+    const minSamples = budget.minSamples;
     if (sampleCount < minSamples) {
       reasons.push(`insufficient_samples:${sampleCount}<${minSamples}`);
-      checks.push({ name: 'minSamples', pass: false, actual: sampleCount, expected: minSamples, budgetMinSamples });
+      checks.push({
+        name: 'minSamples',
+        pass: false,
+        actual: sampleCount,
+        expected: minSamples,
+        sampleClass: budget.sampleClass ?? 'micro',
+      });
     } else {
-      checks.push({ name: 'minSamples', pass: true, actual: sampleCount, expected: minSamples, budgetMinSamples });
+      checks.push({
+        name: 'minSamples',
+        pass: true,
+        actual: sampleCount,
+        expected: minSamples,
+        sampleClass: budget.sampleClass ?? 'micro',
+      });
+    }
+    if (profile === 'full' && workloadKey.startsWith('replay.settle.') && candidate.lastMeta?.partialSampling === true) {
+      reasons.push('replay_partial_sampling_not_allowed_in_full');
+      checks.push({ name: 'replayFullDrain', pass: false, reason: 'partialSampling=true' });
     }
     const effectiveP95Budget = roundNumber(budget.p95Ms * absoluteSlackFactor);
     const effectiveP99Budget = roundNumber(budget.p99Ms * absoluteSlackFactor);
@@ -628,9 +690,14 @@ export function evaluateGate({
     let relative = null;
     if (mode !== 'single-build') {
       const baseline = baselineAggregate?.[workloadKey];
+      const baselineSampleCount = baseline?.sampleCount ?? 0;
       if (!baseline || baseline.status !== 'ok' || typeof baseline.medianP95 !== 'number' || baseline.medianP95 <= 0) {
         reasons.push(`baseline_unavailable:${baseline?.status ?? 'missing'}`);
         checks.push({ name: 'relativeP95', pass: false, reason: 'baseline_unavailable' });
+      } else if (baselineSampleCount < minSamples) {
+        reasons.push(`baseline_insufficient_samples:${baselineSampleCount}<${minSamples}`);
+        checks.push({ name: 'baselineMinSamples', pass: false, actual: baselineSampleCount, expected: minSamples });
+        relative = roundNumber(candidate.medianP95 / baseline.medianP95);
       } else {
         relative = roundNumber(candidate.medianP95 / baseline.medianP95);
         const relativePass = candidate.medianP95 <= baseline.medianP95 * budget.relativeP95;
@@ -655,7 +722,6 @@ export function evaluateGate({
       verdict,
       sampleCount,
       minSamples,
-      budgetMinSamples,
       candidateP95Ms: candidate.medianP95,
       candidateP99Ms: candidate.medianP99,
       candidateP50Ms: candidate.medianP50,
@@ -716,14 +782,68 @@ export function evaluateGate({
     if (!pass) failures.push(entry);
   }
 
+  if (missingRequired.length > 0) {
+    for (const key of missingRequired) {
+      const entry = {
+        workloadKey: key,
+        budgetKey: budgetRuleKey(key),
+        verdict: 'fail',
+        reasons: [`missing_required_workload:${key}`],
+      };
+      results.push(entry);
+      failures.push(entry);
+    }
+  }
+
+  const diagnosticOnly = mode === 'single-build';
+  const baseVerdict = failures.length > 0 ? 'fail'
+    : incomplete.length > 0 ? 'incomplete'
+      : diagnosticOnly ? 'diagnostic' : 'pass';
   return {
-    verdict: failures.length === 0 ? 'pass' : 'fail',
+    verdict: baseVerdict,
+    complete: failures.length === 0 && incomplete.length === 0 && !diagnosticOnly,
+    diagnosticOnly,
+    profile,
+    scope: {
+      workloads: candidateKeys,
+      requiredKeys: required,
+      missingRequiredKeys: missingRequired,
+      budgetRowsEvaluated: [...new Set(results.filter((entry) => entry.budgetKey).map((entry) => entry.budgetKey))],
+      incompleteReasons: [...new Set(incomplete)],
+      ...(incomplete.includes('resolve_not_implemented_pre_c2')
+        ? { status: 'not_applicable_for_pre_c2', missingBudgetRows: ['resolve.batch64.10000', 'resolve.batch64.100000', 'resolve.rebuild.100000'] }
+        : {}),
+    },
     gateMode,
     absoluteSlackFactor,
-    ...(gateMode === 'fast' ? { fastMinSamples: Math.max(1, Math.floor(fastMinSamples)) } : {}),
     budgetsSource: BUDGETS_SOURCE,
     budgets: BUDGETS,
     results,
     failures,
+    incompleteReasons: [...new Set(incomplete)],
   };
+}
+
+/**
+ * artifact notes 全部从 effective config / invocation 派生，避免硬编码与实际采样不一致。
+ */
+export function buildArtifactNotes({ config, singleBuild, gate, invocation = [] }) {
+  const notes = [
+    `Invocation: ${invocation.length > 0 ? invocation.join(' ') : '(none)'}`,
+    `Workload scope: ${config.workloads.join(',')}; profile=${config.profile}; mode=${singleBuild ? 'single-build' : 'interleaved'}; rounds=${config.rounds}`,
+    `normalize: sizes=${config.normalize.sizes.join(',')} dirsPerRun=${config.normalize.dirsPerRun} chainLength=${config.normalize.chainLength}`,
+    `enqueue: existingItems=${config.enqueue.existingItems} samples=${config.enqueue.samples} includeSidecarIdle=${config.enqueue.includeSidecarIdle}`,
+    `replay: queueItems=${config.replay.items} settleLimit=${config.replay.settleLimit}${config.replay.settleLimit > 0 ? ' (partial sampling; drainComplete=false)' : ' (full drain)'}`,
+    `ingest: batchFacts=${config.ingest.batch.facts} batchSize=${config.ingest.batch.batchSize} singleCorpora=${JSON.stringify(config.ingest.singleCorpora)} uniqueDiagnosticBatches=${config.ingest.uniqueDiagnostic?.enabled ? config.ingest.uniqueDiagnostic.batches : 0}`,
+    `ingest batch fixture: shared-key primary + unique-key diagnostic both recorded; no 1000-fact result mapped to 10k/100k budget rows`,
+    'Interleaved method: per round alternate baseline→candidate (even rounds) and candidate→baseline (odd rounds); one worker process at a time.',
+    'Per-round p95/p99 computed from each round samples; comparison uses median of per-round p95/p99; pooled distributions also reported.',
+    'Warmup rounds are discarded and not included in aggregate.',
+    'targeted resolve pre-C2 is recorded as not_implemented (no fabricated numbers); full strict gate is incomplete until C2.2.',
+  ];
+  if (gate?.scope) {
+    notes.push(`Gate scope: workloads=${gate.scope.workloads.join(',')} verdict=${gate.verdict} complete=${gate.complete} diagnosticOnly=${gate.diagnosticOnly}`);
+  }
+  if (singleBuild) notes.push('single-build mode: relative baseline gate is not evaluated; treat as diagnostic only.');
+  return notes;
 }

@@ -54,6 +54,25 @@ function delay(ms) {
 
 let progressStartedAt = performance.now();
 let workerDeadlineAt = null;
+let terminatingSignal = null;
+let cancelActiveRequest = null;
+const activeCleanups = new Set();
+
+function registerActiveCleanup(cleanup) {
+  activeCleanups.add(cleanup);
+  return () => activeCleanups.delete(cleanup);
+}
+
+async function runAllActiveCleanups() {
+  for (const cleanup of [...activeCleanups].reverse()) {
+    try {
+      await cleanup();
+    } catch {
+      // best effort cleanup
+    }
+  }
+  activeCleanups.clear();
+}
 
 function progress(event, fields = {}) {
   const elapsed = ((performance.now() - progressStartedAt) / 1000).toFixed(1);
@@ -64,6 +83,7 @@ function progress(event, fields = {}) {
 }
 
 function assertAlive(stage) {
+  if (terminatingSignal) throw new Error(`worker cancelled by ${terminatingSignal} at ${stage}`);
   if (workerDeadlineAt !== null && Date.now() > workerDeadlineAt) {
     throw new Error(`worker_timeout:${stage}`);
   }
@@ -363,11 +383,17 @@ async function createCapabilityServer({
   if (manageMemoryRuntime) {
     discovery = await waitForSidecarReady(home, { label: 'ingest sidecar' });
   }
+  let closed = false;
+  let unregisterCleanup = null;
   const close = async () => {
+    if (closed) return;
+    closed = true;
+    if (unregisterCleanup) unregisterCleanup();
     await server.close().catch(() => undefined);
-    if (discovery?.pid) await stopProcess(discovery.pid);
+    if (discovery?.pid) await stopProcess(discovery.pid, { graceMs: 2000 });
     await app.shutdown().catch(() => undefined);
   };
+  unregisterCleanup = registerActiveCleanup(close);
   return {
     home,
     app,
@@ -451,6 +477,8 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
         assertAlive(`normalize:${size}`);
         const dir = join(rootDir, `normalize-${size}-${dirIndex}`);
         const outboxDir = join(dir, 'outbox');
+        // RSS 峰值在 fixture seed 之前开始采样，覆盖 seed + normalize 整个 dataset 生命周期。
+        const tracker = startRssTracker();
         progress('normalize.fixture.start', { size, chainLength, dirIndex });
         const fixtureStarted = performance.now();
         await seedLegacyOutbox({ outboxDir, size, seed, now, chainLength });
@@ -469,7 +497,6 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
         const dirLock = instrumentOutboxLocks(outbox, [
           { name: 'acquireRotationLock', kind: 'lock' },
         ]);
-        const tracker = startRssTracker();
         const started = performance.now();
         progress('normalize.run.start', { size, chainLength, dirIndex, items: size });
         let report;
@@ -518,6 +545,7 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
       meta.lockConflicts = lockTotals.conflicts;
       meta.validation = 'normalized===size && blocked===0 && errors.length===0';
     } catch (error) {
+      if (terminatingSignal) throw error;
       status = 'error';
       errors.push(sanitizeError(error, mask));
     }
@@ -539,7 +567,17 @@ export async function runNormalizeWorkload({ build, config, rootDir, seed, now }
 
 async function spawnIdleSidecar({ buildDir, home }) {
   const bin = join(buildDir, 'packages/memory-runtime/bin/mebular-memory-runtime.mjs');
-  const child = spawn(process.execPath, [bin, 'serve', '--home', home, '--port', '0', '--skip-handshake'], {
+  const child = spawn(process.execPath, [
+    bin,
+    'serve',
+    '--home',
+    home,
+    '--port',
+    '0',
+    '--skip-handshake',
+    '--parent-pid',
+    String(process.pid),
+  ], {
     cwd: buildDir,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env },
@@ -550,11 +588,17 @@ async function spawnIdleSidecar({ buildDir, home }) {
   child.stderr.on('data', (chunk) => { stderr += String(chunk).slice(0, 4000); });
   let exited = false;
   child.once('exit', () => { exited = true; });
+  let unregisterCleanup = null;
+  const stop = async () => {
+    if (unregisterCleanup) unregisterCleanup();
+    if (!exited) await stopProcess(child.pid, { graceMs: 2000 });
+  };
   try {
     const discovery = await waitForSidecarReady(home, { label: 'idle sidecar' });
-    return { child, discovery, stdout: () => stdout, stderr: () => stderr };
+    unregisterCleanup = registerActiveCleanup(stop);
+    return { child, discovery, stop, stdout: () => stdout, stderr: () => stderr };
   } catch (error) {
-    if (!exited) await stopProcess(child.pid);
+    if (!exited) await stopProcess(child.pid, { graceMs: 2000 });
     throw new Error(`${sanitizeError(error)}; sidecar stderr=${stderr.slice(-500)}`);
   }
 }
@@ -700,13 +744,14 @@ async function runEnqueueVariant({
       conflicts: lock.conflicts,
     });
   } catch (error) {
+    if (terminatingSignal) throw error;
     status = 'error';
     errors.push(sanitizeError(error, mask));
     progress('enqueue.variant.error', { key, error: errors[errors.length - 1] });
   } finally {
     if (idle) {
       progress('enqueue.sidecar.stop', { key, pid: idle.discovery.pid });
-      await stopProcess(idle.discovery.pid);
+      await idle.stop();
     }
   }
   return {
@@ -758,6 +803,22 @@ function instrumentReplayOutbox(outbox, { onProgress = null } = {}) {
   const settleSamples = [];
   const startedAt = performance.now();
 
+  // 纯锁等待：只统计底层 acquireRotationLock 的调用耗时；不把 completeReplay/renew 的
+  // 文件 I/O、HTTP 结算或 onSettled 处理时间混入 lock wait。
+  const rawAcquireLock = outbox.acquireRotationLock;
+  if (typeof rawAcquireLock === 'function') {
+    const boundAcquireLock = rawAcquireLock.bind(outbox);
+    outbox.acquireRotationLock = async (...args) => {
+      const started = performance.now();
+      metrics.calls.acquireRotationLock = (metrics.calls.acquireRotationLock ?? 0) + 1;
+      try {
+        return await boundAcquireLock(...args);
+      } finally {
+        metrics.waitMs += performance.now() - started;
+      }
+    };
+  }
+
   const wrap = (name, handler) => {
     const original = outbox[name];
     if (typeof original !== 'function') return;
@@ -774,8 +835,6 @@ function instrumentReplayOutbox(outbox, { onProgress = null } = {}) {
           metrics.conflicts += 1;
         }
         throw error;
-      } finally {
-        metrics.waitMs += performance.now() - started;
       }
     };
   };
@@ -980,6 +1039,7 @@ export async function runReplayWorkload({ build, config, rootDir, seed, now, sto
       lockWaitMs: lock.waitMs,
     });
   } catch (error) {
+    if (terminatingSignal) throw error;
     status = 'error';
     errors.push(sanitizeError(error, mask));
     progress('replay.error', { error: errors[errors.length - 1] });
@@ -1072,12 +1132,142 @@ function validateIngestResponse(request, response, expectedRecords) {
   }
 }
 
+
+async function runUniqueKeyDiagnostic({
+  build,
+  rootDir,
+  storageAdapter,
+  seed,
+  batchSize,
+  batches,
+  warmupSamples,
+}) {
+  const facts = batches * batchSize;
+  const key = `ingest.batch${batchSize}.${facts}.unique_diagnostic`;
+  const meta = {
+    keyMode: 'unique_diagnostic',
+    subjectGrouping: 'unique subject/predicate per candidate (exposes O(N^2) sidecar supersede lookup path)',
+    informationalOnly: true,
+    budgetNote: 'diagnostic only; not mapped to §6.1 budget rows (batch50 budget row does not exist)',
+    seed,
+    storageAdapter,
+    batchSize,
+    batches,
+    facts,
+    warmupSamples: Math.min(1, warmupSamples),
+    sidecar: 'real sidecar process spawned via startHttpServer/memoryRuntime supervisor',
+    capability: 'real Mebular + MemoryService + startHttpServer',
+    extractor: 'host',
+    chunksPerRequest: 1,
+  };
+  const mask = [[rootDir, '<tmp>']];
+  const samples = [];
+  const errors = [];
+  let status = 'ok';
+  let rss = null;
+  const zeroRss = { startBytes: 0, endBytes: 0, peakBytes: 0, deltaBytes: 0 };
+  let capability = null;
+  try {
+    progress('ingest.unique_diagnostic.start', { batches, batchSize, facts });
+    capability = await createCapabilityServer({
+      build,
+      home: join(rootDir, 'ingest-unique-diagnostic'),
+      storageAdapter,
+      deviceId: 'device-bench-ingest-unique',
+      manageMemoryRuntime: true,
+    });
+    const sidecarUrl = capability.discovery.url;
+    const hostToken = await readTokenFile(capability.discovery.tokenFile);
+    let indexBase = 1;
+    const warmupBatches = Math.min(1, warmupSamples);
+    for (let index = 0; index < warmupBatches; index += 1) {
+      assertAlive('ingest.unique_diagnostic.warmup');
+      const request = factRequest({
+        requestId: `req_warm_unique_${seed}_${index}`,
+        baseIndex: indexBase,
+        count: batchSize,
+        seed,
+        grouped: false,
+        includeChunks: true,
+      });
+      const response = await postIngest(sidecarUrl, hostToken, request);
+      validateIngestResponse(request, response, batchSize);
+      indexBase += batchSize;
+    }
+    meta.warmupBatches = warmupBatches;
+    const tracker = startRssTracker();
+    const startedAll = performance.now();
+    const progressEvery = Math.max(1, Math.floor(batches / 10));
+    progress('ingest.unique_diagnostic.measure.start', { batches, batchSize, facts });
+    try {
+      for (let batchIndex = 0; batchIndex < batches; batchIndex += 1) {
+        assertAlive('ingest.unique_diagnostic');
+        const request = factRequest({
+          requestId: `req_bench_unique_${seed}_${batchIndex}`,
+          baseIndex: indexBase,
+          count: batchSize,
+          seed,
+          grouped: false,
+          includeChunks: true,
+        });
+        const response = await postIngest(sidecarUrl, hostToken, request);
+        validateIngestResponse(request, response, batchSize);
+        samples.push(response.elapsedMs);
+        indexBase += batchSize;
+        if ((batchIndex + 1) % progressEvery === 0 || batchIndex + 1 === batches) {
+          progress('ingest.unique_diagnostic.measure.progress', {
+            done: batchIndex + 1,
+            total: batches,
+            lastMs: Math.round(response.elapsedMs * 10) / 10,
+            totalMs: Math.round((performance.now() - startedAll) * 10) / 10,
+          });
+        }
+      }
+    } finally {
+      rss = tracker.stop();
+      meta.wallMs = Math.round((performance.now() - startedAll) * 1000) / 1000;
+    }
+    meta.requests = batches;
+    meta.factsIngested = facts;
+    meta.opsPerSec = meta.wallMs > 0 ? Math.round((samples.length * 1000 / meta.wallMs) * 1000) / 1000 : 0;
+    progress('ingest.unique_diagnostic.done', {
+      batches,
+      facts,
+      wallMs: meta.wallMs,
+      opsPerSec: meta.opsPerSec,
+    });
+  } catch (error) {
+    if (terminatingSignal) throw error;
+    status = 'error';
+    errors.push(sanitizeError(error, mask));
+    progress('ingest.unique_diagnostic.error', { error: errors[errors.length - 1] });
+  } finally {
+    if (capability) await capability.close();
+  }
+  return {
+    key,
+    result: {
+      status,
+      samples,
+      stats: summarizeSamples(samples, { wallMs: meta.wallMs ?? null }),
+      meta,
+      lock: emptyLock(),
+      rss: rss ?? zeroRss,
+      errors,
+    },
+  };
+}
+
 export async function runIngestWorkload({ build, config, rootDir, seed, storageAdapter }) {
   const { batch, singleCorpora, warmupSamples } = config.ingest;
   const results = {};
   const mask = [[rootDir, '<tmp>']];
   const batchKey = `ingest.batch${batch.batchSize}.${batch.facts}`;
-  const expectedKeys = [batchKey, ...singleCorpora.map((corpus) => `ingest.single.${corpus.facts}`)];
+  const uniqueCfg = config.ingest.uniqueDiagnostic ?? { enabled: false, batches: 0 };
+  const uniqueDiagKey = uniqueCfg.enabled && uniqueCfg.batches > 0
+    ? `ingest.batch${batch.batchSize}.${uniqueCfg.batches * batch.batchSize}.unique_diagnostic`
+    : null;
+  const expectedKeys = [batchKey, ...singleCorpora.map((corpus) => `ingest.single.${corpus.facts}`), ...(uniqueDiagKey ? [uniqueDiagKey] : [])];
   const common = {
     seed,
     storageAdapter,
@@ -1085,7 +1275,7 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
     capability: 'real Mebular + MemoryService + startHttpServer (SQLite/JSON per config)',
     extractor: 'host',
     model: 'heuristic/off (no model/embedding workload)',
-    fixtureNote: 'batch candidates share subject/predicate with distinct objects so sidecar supersede lookup skips O(n) queries; single requests use unique subject key',
+    fixtureNote: 'main batch candidates share subject/predicate with distinct objects (avoids O(n) supersede queries); single requests and separate unique_diagnostic batch use unique subject/predicate keys (exposes slow path and both are recorded)',
   };
   const home = join(rootDir, 'ingest');
   let capability = null;
@@ -1207,6 +1397,7 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
           opsPerSec: meta.opsPerSec,
         });
       } catch (error) {
+        if (terminatingSignal) throw error;
         status = 'error';
         errors.push(sanitizeError(error, mask));
         progress('ingest.batch.error', { error: errors[errors.length - 1] });
@@ -1237,9 +1428,12 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
       };
       const samples = [];
       let rss = null;
+      let tracker = null;
       let status = 'ok';
       const errors = [];
       try {
+        // RSS 100k tracker 在 corpus seed 之前开始，覆盖 seeding + warmup + measured samples。
+        tracker = startRssTracker();
         const corpusBefore = storeFacts;
         let seedRequests = 0;
         if (storeFacts < corpus.facts) {
@@ -1308,7 +1502,6 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
         }
         progress('ingest.single.warmup.done', { samples: warmupSamples });
         meta.storeFactsBeforeSamples = storeFacts;
-        const tracker = startRssTracker();
         const startedAll = performance.now();
         const progressEvery = Math.max(1, Math.floor(corpus.samples / 10));
         progress('ingest.single.measure.start', { samples: corpus.samples, corpusFacts: storeFacts });
@@ -1339,6 +1532,7 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
           }
         } finally {
           rss = tracker.stop();
+          tracker = null;
           meta.wallMs = Math.round((performance.now() - startedAll) * 1000) / 1000;
         }
         meta.requests = corpus.samples;
@@ -1354,8 +1548,10 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
           storeFacts,
         });
       } catch (error) {
+        if (terminatingSignal) throw error;
         status = 'error';
         errors.push(sanitizeError(error, mask));
+        if (tracker) rss = tracker.stop();
         progress('ingest.single.error', { corpus: corpus.facts, error: errors[errors.length - 1] });
       }
       results[key] = {
@@ -1368,7 +1564,26 @@ export async function runIngestWorkload({ build, config, rootDir, seed, storageA
         errors,
       };
     }
+
+    // 3) unique-key 诊断（真实 sidecar/capability HTTP）：保留被暴露的 O(N^2) 慢路径记录，不映射预算行。
+    if (uniqueDiagKey) {
+      if (capability) {
+        await capability.close();
+        capability = null;
+      }
+      const diagnostic = await runUniqueKeyDiagnostic({
+        build,
+        rootDir,
+        storageAdapter,
+        seed,
+        batchSize: batch.batchSize,
+        batches: uniqueCfg.batches,
+        warmupSamples,
+      });
+      results[diagnostic.key] = diagnostic.result;
+    }
   } catch (error) {
+    if (terminatingSignal) throw error;
     const message = sanitizeError(error, mask);
     progress('ingest.error', { error: message });
     for (const key of expectedKeys) {
@@ -1454,6 +1669,7 @@ export async function runResolveWorkload({ build, config, rootDir, storageAdapte
     }
     progress('resolve.probe.done', { status, evidence });
   } catch (error) {
+    if (terminatingSignal) throw error;
     status = 'error';
     errors.push(sanitizeError(error, mask));
     progress('resolve.probe.error', { error: errors[errors.length - 1] });
@@ -1514,6 +1730,21 @@ export async function runWorkerRequest(request) {
   const workerRssTracker = startRssTracker();
   const workerStarted = performance.now();
   progress('worker.temp.ready', {});
+  let rejectCancel = null;
+  const cancelPromise = new Promise((_, reject) => {
+    rejectCancel = reject;
+  });
+  cancelPromise.catch(() => undefined);
+  cancelActiveRequest = (signal) => {
+    rejectCancel?.(new Error(`worker cancelled by ${signal}`));
+  };
+  if (terminatingSignal) cancelActiveRequest(terminatingSignal);
+  const runOrCancel = async (operation) => {
+    if (terminatingSignal) throw new Error(`worker cancelled by ${terminatingSignal}`);
+    const pending = operation();
+    pending.catch(() => undefined);
+    return Promise.race([pending, cancelPromise]);
+  };
   try {
     const selected = config.workloads ?? [];
     for (const workload of selected) {
@@ -1522,15 +1753,15 @@ export async function runWorkerRequest(request) {
       const started = performance.now();
       try {
         if (workload === 'normalize') {
-          Object.assign(workloads, await runNormalizeWorkload({ build, config, rootDir, seed, now }));
+          Object.assign(workloads, await runOrCancel(() => runNormalizeWorkload({ build, config, rootDir, seed, now })));
         } else if (workload === 'enqueue') {
-          Object.assign(workloads, await runEnqueueWorkload({ build, buildDir, config, rootDir, seed, now }));
+          Object.assign(workloads, await runOrCancel(() => runEnqueueWorkload({ build, buildDir, config, rootDir, seed, now })));
         } else if (workload === 'replay') {
-          Object.assign(workloads, await runReplayWorkload({ build, config, rootDir, seed, now, storageAdapter }));
+          Object.assign(workloads, await runOrCancel(() => runReplayWorkload({ build, config, rootDir, seed, now, storageAdapter })));
         } else if (workload === 'ingest') {
-          Object.assign(workloads, await runIngestWorkload({ build, config, rootDir, seed, storageAdapter }));
+          Object.assign(workloads, await runOrCancel(() => runIngestWorkload({ build, config, rootDir, seed, storageAdapter })));
         } else if (workload === 'resolve') {
-          Object.assign(workloads, await runResolveWorkload({ build, config, rootDir, storageAdapter }));
+          Object.assign(workloads, await runOrCancel(() => runResolveWorkload({ build, config, rootDir, storageAdapter })));
         }
       } finally {
         progress(`${workload}.workload.done`, {
@@ -1542,27 +1773,31 @@ export async function runWorkerRequest(request) {
       workloads: Object.keys(workloads),
     });
   } finally {
+    cancelActiveRequest = null;
+    await runAllActiveCleanups();
     const workerRss = workerRssTracker.stop();
     await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => undefined);
-    const result = {
-      schemaVersion: 1,
-      workerWallMs: Math.round((performance.now() - workerStarted) * 1000) / 1000,
-      build: request.buildMeta ?? { buildDir },
-      workloads,
-      workerRss,
-      node: process.version,
-    };
-    await mkdir(dirname(resultPath), { recursive: true, mode: 0o700 }).catch(() => undefined);
-    await writeFile(resultPath, JSON.stringify(result), { mode: 0o600 });
+    if (!terminatingSignal) {
+      const result = {
+        schemaVersion: 1,
+        workerWallMs: Math.round((performance.now() - workerStarted) * 1000) / 1000,
+        build: request.buildMeta ?? { buildDir },
+        workloads,
+        workerRss,
+        node: process.version,
+      };
+      await mkdir(dirname(resultPath), { recursive: true, mode: 0o700 }).catch(() => undefined);
+      await writeFile(resultPath, JSON.stringify(result), { mode: 0o600 });
+    }
   }
 }
 
-let terminatingSignal = null;
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
+    if (terminatingSignal) return;
     terminatingSignal = signal;
     progress('worker.signal', { signal });
-    process.exit(signal === 'SIGINT' ? 130 : 143);
+    cancelActiveRequest?.(signal);
   });
 }
 
@@ -1588,11 +1823,10 @@ if (isMain) {
   } catch (error) {
     if (terminatingSignal) {
       progress('worker.terminated', { signal: terminatingSignal });
+      process.exitCode = terminatingSignal === 'SIGINT' ? 130 : 143;
     } else {
       process.stderr.write(`[bench-worker] fatal: ${sanitizeError(error)}\n`);
       process.exitCode = 1;
     }
   }
 }
-
-

@@ -2,7 +2,12 @@
 // 真实 HTTP/FS/sidecar smoke 由 `node scripts/bench-capability.mjs --self-test` 与
 // `--profile smoke` 覆盖；本测试不靠 sleep 断言。
 
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, afterEach } from '@jest/globals';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   BENCH_PROFILES,
   BUDGETS,
@@ -10,6 +15,7 @@ import {
   aggregateWorkloadRounds,
   budgetForWorkload,
   budgetRuleKey,
+  buildArtifactNotes,
   buildInterleavePlan,
   buildLegacyChainItem,
   buildReplayOutboxItem,
@@ -18,6 +24,7 @@ import {
   median,
   parseCliArgs,
   percentile,
+  requiredAggregateKeys,
   resolveBenchConfig,
   summarizeSamples,
 } from '../../scripts/lib/capability-bench.mjs';
@@ -27,11 +34,11 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     expect(BUDGETS['ingest.single']).toMatchObject({ p95Ms: 1000, p99Ms: 2000, relativeP95: 1.15, minSamples: 200 });
     expect(BUDGETS.enqueue).toMatchObject({ p95Ms: 25, p99Ms: 60, relativeP95: 1.15, minSamples: 200 });
     expect(BUDGETS['replay.settle']).toMatchObject({ p95Ms: 80, p99Ms: 200, relativeP95: 1.15, minSamples: 200 });
-    expect(BUDGETS['normalize.10000']).toMatchObject({ p95Ms: 1500, p99Ms: 3000, relativeP95: 1.15 });
-    expect(BUDGETS['normalize.100000']).toMatchObject({ p95Ms: 15000, p99Ms: 30000, relativeP95: 1.15 });
+    expect(BUDGETS['normalize.10000']).toMatchObject({ p95Ms: 1500, p99Ms: 3000, relativeP95: 1.15, minSamples: 7, sampleClass: 'heavy' });
+    expect(BUDGETS['normalize.100000']).toMatchObject({ p95Ms: 15000, p99Ms: 30000, relativeP95: 1.15, minSamples: 7, sampleClass: 'heavy' });
     expect(BUDGETS['resolve.batch64.10000']).toMatchObject({ p95Ms: 60, p99Ms: 150, relativeP95: 1.15 });
     expect(BUDGETS['resolve.batch64.100000']).toMatchObject({ p95Ms: 150, p99Ms: 350, relativeP95: 1.15 });
-    expect(BUDGETS['resolve.rebuild.100000']).toMatchObject({ p95Ms: 3000, p99Ms: 6000 });
+    expect(BUDGETS['resolve.rebuild.100000']).toMatchObject({ p95Ms: 3000, p99Ms: 6000, minSamples: 7, sampleClass: 'heavy' });
     expect(RSS_100K_BUDGET_BYTES).toBe(300 * 1024 * 1024);
   });
 
@@ -43,7 +50,7 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     expect(budgetRuleKey('replay.settle.200')).toBeNull();
     expect(budgetRuleKey('ingest.single.10000')).toBe('ingest.single');
     expect(budgetRuleKey('ingest.single.100000')).toBe('ingest.single');
-    expect(budgetRuleKey('ingest.single.1000')).toBe('ingest.single');
+    expect(budgetRuleKey('ingest.single.1000')).toBeNull();
     expect(budgetRuleKey('ingest.batch50.10000')).toBeNull();
     expect(budgetForWorkload('resolve.probe')).toBeNull();
   });
@@ -51,19 +58,21 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
   it('fast/full/smoke 档位符合 PR 10k 与 nightly 10k/100k 口径', () => {
     const fast = resolveBenchConfig({ profileName: 'fast' });
     expect(fast.rounds).toBe(2);
+    expect(fast.workloads).toEqual(['enqueue']);
     expect(fast.normalize.sizes).toEqual([10000]);
-    expect(fast.normalize.chainLength).toBe(100);
-    expect(fast.enqueue).toMatchObject({ existingItems: 10000, samples: 20, includeSidecarIdle: true });
+    expect(fast.normalize.chainLength).toBe(5);
+    expect(fast.enqueue).toMatchObject({ existingItems: 10000, samples: 200, includeSidecarIdle: true });
     expect(fast.replay).toMatchObject({ items: 10000, settleLimit: 200 });
-    expect(fast.ingest.batch).toMatchObject({ facts: 1000, batchSize: 50 });
-    expect(fast.ingest.singleCorpora).toEqual([{ facts: 1000, samples: 20 }]);
-    expect(fast.workloads).toEqual(['normalize', 'enqueue', 'replay', 'ingest', 'resolve']);
+    expect(fast.ingest.batch).toMatchObject({ facts: 10000, batchSize: 50 });
+    expect(fast.ingest.uniqueDiagnostic).toEqual({ enabled: true, batches: 20 });
+    expect(fast.ingest.singleCorpora).toEqual([{ facts: 10000, samples: 200 }]);
     expect(fast.workerTimeoutMs).toBeGreaterThan(0);
 
     const full = resolveBenchConfig({ profileName: 'full' });
     expect(full.rounds).toBe(7);
+    expect(full.workloads).toEqual(['normalize', 'enqueue', 'replay', 'ingest', 'resolve']);
     expect(full.normalize.sizes).toEqual([10000, 100000]);
-    expect(full.normalize.chainLength).toBe(100);
+    expect(full.normalize.chainLength).toBe(5);
     expect(full.enqueue.samples).toBe(1000);
     expect(full.replay).toMatchObject({ items: 10000, settleLimit: 0 });
     expect(full.ingest.singleCorpora).toEqual([
@@ -92,7 +101,7 @@ describe('C2 capability bench harness：§6.1 预算与档位', () => {
     expect(cfg.seed).toBe(7);
     expect(cfg.storageAdapter).toBe('json');
     expect(cfg.workloads).toEqual(['normalize', 'enqueue']);
-    expect(cfg.normalize).toEqual({ sizes: [100, 200], dirsPerRun: 2, chainLength: 100 });
+    expect(cfg.normalize).toEqual({ sizes: [100, 200], dirsPerRun: 2, chainLength: 5 });
     expect(cfg.enqueue).toMatchObject({ existingItems: 20, samples: 5, includeSidecarIdle: false });
     expect(() => resolveBenchConfig({ profileName: 'fast', workloads: 'bogus' })).toThrow(/unknown workload/);
     expect(() => resolveBenchConfig({ profileName: 'fast', overrides: { storage: 'memory' } })).toThrow(/sqlite or json/);
@@ -282,17 +291,23 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     const sample = evaluateGate({ candidateAggregate: workload(10, 20, { count: 199 }), baselineAggregate: base });
     expect(sample.verdict).toBe('fail');
     expect(sample.failures[0].reasons[0]).toBe('insufficient_samples:199<200');
-    // fast 小档样本下限 20（预算表原值仍记录在 budgetMinSamples）；strict 仍要求 200
-    expect(evaluateGate({
+    // fast 也不得放宽样本下限：20 samples 必须 fail insufficient_samples
+    const fastInsuff = evaluateGate({
       candidateAggregate: workload(10, 20, { count: 20 }),
       baselineAggregate: base,
       gateMode: 'fast',
-    }).verdict).toBe('pass');
-    expect(evaluateGate({
-      candidateAggregate: workload(10, 20, { count: 19 }),
-      baselineAggregate: base,
-      gateMode: 'fast',
-    }).verdict).toBe('fail');
+      requiredKeys: ['enqueue.no_sidecar.10000'],
+    });
+    expect(fastInsuff.verdict).toBe('fail');
+    expect(fastInsuff.failures[0].reasons).toEqual(expect.arrayContaining(['insufficient_samples:20<200']));
+    // baseline 最小样本数不达标也 fail
+    const weakBaseline = evaluateGate({
+      candidateAggregate: workload(10, 20, { count: 200 }),
+      baselineAggregate: workload(10, 20, { count: 199 }),
+      requiredKeys: ['enqueue.no_sidecar.10000'],
+    });
+    expect(weakBaseline.verdict).toBe('fail');
+    expect(weakBaseline.failures[0].reasons).toContain('baseline_insufficient_samples:199<200');
 
     // interleaved 模式下 baseline 缺失该 workload 必须 fail，不能静默跳过相对门禁
     const missingBaseline = evaluateGate({ candidateAggregate: workload(10, 20), baselineAggregate: {} });
@@ -317,7 +332,9 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     expect(strict.verdict).toBe('fail');
     expect(strict.absoluteSlackFactor).toBe(1);
     const singlePass = evaluateGate({ candidateAggregate: workload(10, 20), baselineAggregate: null, mode: 'single-build' });
-    expect(singlePass.verdict).toBe('pass');
+    expect(singlePass.verdict).toBe('diagnostic');
+    expect(singlePass.complete).toBe(false);
+    expect(singlePass.diagnosticOnly).toBe(true);
     expect(singlePass.results[0].checks.find((check) => check.name === 'relativeP95')).toMatchObject({
       pass: true,
       reason: 'not_evaluated_no_baseline',
@@ -352,9 +369,12 @@ describe('C2 capability bench harness：聚合与门禁', () => {
       candidateAggregate: {
         'resolve.probe': { status: 'not_implemented', sampleCount: 0 },
       },
+      requiredKeys: ['resolve.probe'],
+      profile: 'full',
     });
-    expect(resolve.verdict).toBe('pass');
-    expect(resolve.results[0]).toMatchObject({ workloadKey: 'resolve.probe', verdict: 'not_applicable' });
+    expect(resolve.verdict).toBe('incomplete');
+    expect(resolve.complete).toBe(false);
+    expect(resolve.results[0]).toMatchObject({ workloadKey: 'resolve.probe', verdict: 'not_applicable_for_pre_c2' });
 
     // fast replay 从 10k 队列采样 200 个 settle 样本（ok + partial metadata）时仍按预算门禁
     const replayPartial = {
@@ -379,4 +399,238 @@ describe('C2 capability bench harness：聚合与门禁', () => {
     expect(() => parseCliArgs(['--profile'], { booleans: [] })).toThrow(/requires a value/);
     expect(() => parseCliArgs(['--profile', '--gate'], { booleans: ['gate'] })).toThrow(/requires a value/);
   });
+});
+
+describe('C2 capability bench harness：口径/矩阵/notes 派生与集成', () => {
+  it('requiredAggregateKeys 覆盖必需 workload 矩阵与 subcase', () => {
+    expect(requiredAggregateKeys({ profile: 'fast', workloads: ['enqueue'] })).toEqual([
+      'enqueue.no_sidecar.10000',
+      'enqueue.sidecar_idle.10000',
+    ]);
+    expect(requiredAggregateKeys({ profile: 'full', workloads: ['normalize', 'enqueue', 'replay', 'ingest', 'resolve'] })).toEqual([
+      'normalize.10000',
+      'normalize.100000',
+      'enqueue.no_sidecar.10000',
+      'enqueue.sidecar_idle.10000',
+      'replay.settle.10000',
+      'ingest.batch50.10000',
+      'ingest.batch50.1000.unique_diagnostic',
+      'ingest.single.10000',
+      'ingest.single.100000',
+      'resolve.probe',
+    ]);
+    const gate = evaluateGate({
+      candidateAggregate: {
+        'enqueue.no_sidecar.10000': { status: 'ok', sampleCount: 200, medianP50: 1, medianP95: 2, medianP99: 3 },
+      },
+      baselineAggregate: {
+        'enqueue.no_sidecar.10000': { status: 'ok', sampleCount: 200, medianP50: 1, medianP95: 2, medianP99: 3 },
+      },
+      requiredKeys: requiredAggregateKeys({ profile: 'fast', workloads: ['enqueue'] }),
+    });
+    expect(gate.verdict).toBe('fail');
+    expect(gate.failures.some((entry) => entry.reasons.includes('missing_required_workload:enqueue.sidecar_idle.10000'))).toBe(true);
+    expect(gate.scope.missingRequiredKeys).toContain('enqueue.sidecar_idle.10000');
+  });
+
+  it('heavy normalize 需 n>=7 样本；resolve 未实现使 full strict incomplete', () => {
+    const heavy = (count) => ({
+      'normalize.10000': {
+        status: 'ok', sampleCount: count, medianP50: 100, medianP95: 100, medianP99: 110, rssPeakDeltaBytes: 0, lock: {},
+      },
+    });
+    const fail = evaluateGate({
+      candidateAggregate: heavy(6),
+      baselineAggregate: heavy(6),
+      requiredKeys: ['normalize.10000'],
+      profile: 'fast',
+    });
+    expect(fail.verdict).toBe('fail');
+    expect(fail.failures[0].reasons).toContain('insufficient_samples:6<7');
+    expect(fail.results[0].checks.find((check) => check.name === 'minSamples').sampleClass).toBe('heavy');
+    const pass = evaluateGate({
+      candidateAggregate: heavy(7),
+      baselineAggregate: heavy(7),
+      requiredKeys: ['normalize.10000'],
+      profile: 'fast',
+    });
+    expect(pass.verdict).toBe('pass');
+    expect(pass.results[0].sampleCount).toBe(7);
+    expect(pass.results[0].minSamples).toBe(7);
+
+    const incomplete = evaluateGate({
+      candidateAggregate: {
+        'normalize.10000': heavy(7)['normalize.10000'],
+        'resolve.probe': { status: 'not_implemented', sampleCount: 0 },
+      },
+      baselineAggregate: { 'normalize.10000': heavy(7)['normalize.10000'] },
+      requiredKeys: ['normalize.10000', 'resolve.probe'],
+      profile: 'full',
+      mode: 'single-build',
+    });
+    expect(incomplete.verdict).toBe('incomplete');
+    expect(incomplete.incompleteReasons).toContain('resolve_not_implemented_pre_c2');
+    expect(incomplete.failures).toHaveLength(0);
+  });
+
+  it('full 不允许 replay partialSampling；notes 从 effectiveConfig/invocation 派生', () => {
+    const replayPartial = {
+      'replay.settle.10000': {
+        status: 'ok', sampleCount: 200, medianP50: 10, medianP95: 20, medianP99: 30,
+        rssPeakDeltaBytes: 0, lock: {}, lastMeta: { partialSampling: true, drainComplete: false, settleLimit: 200, items: 10000 },
+      },
+    };
+    const gate = evaluateGate({
+      candidateAggregate: replayPartial,
+      baselineAggregate: replayPartial,
+      requiredKeys: ['replay.settle.10000'],
+      profile: 'full',
+    });
+    expect(gate.verdict).toBe('fail');
+    expect(gate.failures[0].reasons).toContain('replay_partial_sampling_not_allowed_in_full');
+
+    const config = resolveBenchConfig({ profileName: 'fast' });
+    config.replay.settleLimit = 20;
+    const notes20 = buildArtifactNotes({
+      config,
+      singleBuild: false,
+      gate,
+      invocation: ['--profile', 'fast', '--replay-settle-limit', '20'],
+    });
+    expect(notes20.join('\n')).toContain('settleLimit=20');
+    expect(notes20.join('\n')).toContain('Workload scope: enqueue');
+    expect(notes20.join('\n')).not.toContain('samples 200');
+    config.replay.settleLimit = 200;
+    const notes200 = buildArtifactNotes({ config, singleBuild: false, gate, invocation: [] });
+    expect(notes200.join('\n')).toContain('settleLimit=200');
+    expect(notes200.join('\n')).toContain('chainLength=5');
+  });
+});
+
+// 真实编排集成测试（spawn orchestrator/worker/sidecar；不靠 sleep 断言结束，事件驱动）。
+const here = fileURLToPath(new URL('.', import.meta.url));
+const repoRoot = join(here, '..', '..');
+const script = join(repoRoot, 'scripts', 'bench-capability.mjs');
+const distReady = existsSync(join(repoRoot, 'dist', 'index.js'))
+  && existsSync(join(repoRoot, 'packages', 'memory-runtime', 'dist', 'sidecar', 'index.js'));
+const tempDirs = [];
+
+function makeTemp(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function runOrchestrator(args, { env = {}, onStderr = null } = {}) {
+  const child = spawn(process.execPath, [script, ...args], {
+    cwd: repoRoot,
+    env: { ...process.env, MEBULAR_BENCH: '1', ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  let closeInfo = null;
+  const closed = new Promise((resolve) => {
+    child.once('close', (code, signal) => {
+      closeInfo = { code, signal, stdout, stderr };
+      resolve(closeInfo);
+    });
+  });
+  child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+  child.stderr.on('data', (chunk) => {
+    const text = String(chunk);
+    stderr += text;
+    if (onStderr) onStderr(text, child);
+  });
+  return { child, closed, get closeInfo() { return closeInfo; } };
+}
+
+function leftoverRunDirs(tempRoot) {
+  try {
+    return readdirSync(tempRoot).filter((name) => name.startsWith('mebular-capability-bench-run-'));
+  } catch {
+    return [];
+  }
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar smoke', () => {
+  it('worker 超时杀进程组并清理 temp/worktree', async () => {
+    if (!distReady) return;
+    const tempRoot = makeTemp('mebular-bench-timeout-test-');
+    const out = join(tempRoot, 'out.json');
+    const run = runOrchestrator([
+      '--profile', 'smoke', '--candidate', repoRoot, '--single',
+      '--workloads', 'enqueue', '--enqueue-items', '10', '--enqueue-samples', '5000',
+      '--worker-timeout-ms', '1500', '--output', out,
+    ], { env: { TMPDIR: tempRoot } });
+    const result = await run.closed;
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/worker timeout 1500ms reached|timed out after 1500ms/);
+    expect(existsSync(out)).toBe(false);
+    expect(leftoverRunDirs(tempRoot)).toEqual([]);
+  }, 60000);
+
+  it('SIGTERM 取消清理 worker/进程组/真实 sidecar/temp 并返回 143', async () => {
+    if (!distReady) return;
+    const tempRoot = makeTemp('mebular-bench-sigterm-test-');
+    const out = join(tempRoot, 'out.json');
+    let signaled = false;
+    const run = runOrchestrator([
+      '--profile', 'smoke', '--candidate', repoRoot, '--single',
+      '--workloads', 'ingest',
+      '--worker-timeout-ms', '120000', '--output', out,
+    ], {
+      env: { TMPDIR: tempRoot },
+      onStderr: (text, child) => {
+        if (!signaled && text.includes('ingest.capability.ready')) {
+          signaled = true;
+          child.kill('SIGTERM');
+        }
+      },
+    });
+    const result = await run.closed;
+    expect(signaled).toBe(true);
+    expect(result.code).toBe(143);
+    expect(result.stderr).toContain('ingest.capability.ready');
+    expect(result.stderr).toContain('cancelled by SIGTERM');
+    expect(result.stderr).toContain('cleanup complete');
+    expect(result.stderr).not.toContain('ingest.done');
+    expect(existsSync(out)).toBe(false);
+    expect(leftoverRunDirs(tempRoot)).toEqual([]);
+  }, 60000);
+
+  it('真实 sidecar smoke：ingest shared+unique diagnostic、replay、resolve 占位', async () => {
+    if (!distReady) return;
+    const tempRoot = makeTemp('mebular-bench-sidecar-test-');
+    const out = join(tempRoot, 'smoke.json');
+    const run = runOrchestrator([
+      '--profile', 'smoke', '--candidate', repoRoot, '--single',
+      '--workloads', 'ingest,replay,resolve',
+      '--output', out,
+    ], { env: { TMPDIR: tempRoot } });
+    const result = await run.closed;
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain('ingest.capability.ready');
+    expect(result.stderr).toContain('ingest.unique_diagnostic.done');
+    expect(result.stderr).toContain('replay.measure.done');
+    expect(result.stderr).toContain('resolve.probe.done');
+    const artifact = JSON.parse(readFileSync(out, 'utf8'));
+    const workloads = artifact.rounds[0].workloads;
+    expect(workloads['ingest.batch5.10'].status).toBe('ok');
+    expect(workloads['ingest.batch5.25.unique_diagnostic'].status).toBe('ok');
+    expect(workloads['ingest.batch5.25.unique_diagnostic'].meta.keyMode).toBe('unique_diagnostic');
+    expect(workloads['ingest.single.10'].status).toBe('ok');
+    expect(workloads['replay.settle.8'].status).toBe('ok');
+    expect(workloads['replay.settle.8'].lock.calls.acquireRotationLock).toBeGreaterThan(0);
+    expect(workloads['resolve.probe'].status).toBe('not_implemented');
+    expect(artifact.config.replay.settleLimit).toBe(0);
+    expect(artifact.notes.join('\n')).toContain('settleLimit=0');
+    expect(artifact.notes.join('\n')).toContain('Invocation:');
+    expect(artifact.invocation).toEqual(expect.arrayContaining(['--workloads', 'ingest,replay,resolve']));
+    expect(leftoverRunDirs(tempRoot)).toEqual([]);
+  }, 120000);
 });

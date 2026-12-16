@@ -606,7 +606,7 @@ function defaultOutputPath() {
   return join(tmpdir(), 'mebular-capability-bench', `capability-bench-${stamp}-${process.pid}.json`);
 }
 
-function assertOutputAllowed(outputPath, { profileName, singleBuild, gateMode } = {}) {
+function assertOutputAllowed(outputPath, { profileName, singleBuild, gateMode, gateRequested } = {}) {
   const resolved = resolve(outputPath);
   const rel = relative(REPO_ROOT, resolved);
   if (!rel.startsWith('..') && !rel.startsWith('/') && (rel.startsWith('docs/quality') || rel === 'docs')) {
@@ -614,8 +614,11 @@ function assertOutputAllowed(outputPath, { profileName, singleBuild, gateMode } 
   }
   const base = resolved.split(/[\\/]/).pop() ?? '';
   const claimsStrict = /(?:^|[-_.])strict(?:[-_.]|$)/i.test(base);
-  if (claimsStrict && (singleBuild || gateMode === 'fast' || profileName !== 'full')) {
-    throw new Error('refusing misleading "-strict" artifact filename for fast/single-build diagnostic run; use explicit diagnostic/scope name');
+  // -strict 文件名仅允许真正的 full strict interleaved gated run；纯测量 run（无 --gate）、
+  // fast/single-build/scoped diagnostic 均不得使用误导性 -strict 命名。
+  const validStrictClaim = gateRequested === true && singleBuild !== true && profileName === 'full' && gateMode === 'strict';
+  if (claimsStrict && !validStrictClaim) {
+    throw new Error('refusing misleading "-strict" artifact filename unless full strict interleaved gated run (need --gate --gate-mode strict --baseline); use explicit diagnostic/scope name');
   }
   return resolved;
 }
@@ -925,6 +928,7 @@ async function main() {
     profileName,
     singleBuild,
     gateMode,
+    gateRequested,
   });
   const runDir = await mkdtemp(join(tmpdir(), 'mebular-capability-bench-run-'));
   const startedAt = new Date().toISOString();

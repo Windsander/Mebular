@@ -915,12 +915,21 @@ function requireDist() {
   }
 }
 
+function tempEnv(tempRoot, extra = {}) {
+  return { TMPDIR: tempRoot, TEMP: tempRoot, TMP: tempRoot, ...extra };
+}
+
+const POSIX_SKIP_REASON = 'win32 has no POSIX detached process-group/SIGTERM semantics (Windows kill only direct child; no process-tree cleanup guarantee)';
+const posixIt = process.platform === 'win32'
+  ? (title, fn, timeout) => it.skip(`[win32 skip: ${POSIX_SKIP_REASON}] ${title}`, fn, timeout)
+  : it;
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar smoke', () => {
-  it('worker timeout：真实 git worktree、确定性 test hang、杀 sidecar 进程组并清理 temp/worktree', async () => {
+  posixIt('worker timeout：真实 git worktree、确定性 test hang、杀 sidecar 进程组并清理 temp/worktree', async () => {
     requireDist();
     const tempRoot = makeTemp('mebular-bench-timeout-test-');
     const workRoot = join(tempRoot, 'worktrees');
@@ -933,7 +942,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
       '--workloads', 'ingest',
       '--worker-timeout-ms', '6000', '--work-root', workRoot, '--output', out,
     ], {
-      env: { TMPDIR: tempRoot, MEBULAR_BENCH_TEST_HANG: 'after-capability-ready' },
+      env: tempEnv(tempRoot, { MEBULAR_BENCH_TEST_HANG: 'after-capability-ready' }),
       onStderr: (text) => {
         stderrBuf.text += text;
         if (!readySeen && stderrBuf.text.includes('ingest.capability.ready')) {
@@ -954,7 +963,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
     expect(dirEntries(workRoot)).toEqual([]);
   }, 180000);
 
-  it('SIGTERM：真实 git worktree + idle sidecar PID 死亡 + 清理并返回 143', async () => {
+  posixIt('SIGTERM：真实 git worktree + idle sidecar PID 死亡 + 清理并返回 143', async () => {
     requireDist();
     const tempRoot = makeTemp('mebular-bench-sigterm-test-');
     const workRoot = join(tempRoot, 'worktrees');
@@ -968,7 +977,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
       '--enqueue-items', '10', '--enqueue-samples', '1', '--enqueue-warmup', '0',
       '--worker-timeout-ms', '120000', '--work-root', workRoot, '--output', out,
     ], {
-      env: { TMPDIR: tempRoot, MEBULAR_BENCH_TEST_HANG: 'after-idle-sidecar-ready' },
+      env: tempEnv(tempRoot, { MEBULAR_BENCH_TEST_HANG: 'after-idle-sidecar-ready' }),
       onStderr: (text, child) => {
         stderrBuf.text += text;
         if (!idlePid) {
@@ -1003,7 +1012,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
       '--profile', 'fast', '--candidate', repoRoot, '--baseline', repoRoot,
       '--rounds', '1', '--pause-ms', '0', '--workloads', 'resolve',
       '--gate', '--gate-mode', 'fast', '--output', out,
-    ], { env: { TMPDIR: tempRoot } });
+    ], { env: tempEnv(tempRoot) });
     const result = await run.closed;
     expect(result.code).toBe(1);
     const artifact = JSON.parse(readFileSync(out, 'utf8'));
@@ -1024,7 +1033,21 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
     const run = runOrchestrator([
       '--profile', 'fast', '--candidate', repoRoot, '--single',
       '--workloads', 'resolve', '--output', out,
-    ], { env: { TMPDIR: tempRoot } });
+    ], { env: tempEnv(tempRoot) });
+    const result = await run.closed;
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('refusing misleading "-strict" artifact filename');
+    expect(existsSync(out)).toBe(false);
+  }, 30000);
+
+  it('纯测量 run（无 --gate）也不得使用误导性 -strict 文件名', async () => {
+    requireDist();
+    const tempRoot = makeTemp('mebular-bench-naming-nogate-');
+    const out = join(tempRoot, 'pure-measure-strict.json');
+    const run = runOrchestrator([
+      '--profile', 'full', '--candidate', repoRoot, '--baseline', repoRoot,
+      '--rounds', '1', '--workloads', 'resolve', '--output', out,
+    ], { env: tempEnv(tempRoot) });
     const result = await run.closed;
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('refusing misleading "-strict" artifact filename');
@@ -1039,7 +1062,7 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
       '--profile', 'smoke', '--candidate', repoRoot, '--single',
       '--workloads', 'ingest,replay,resolve',
       '--output', out,
-    ], { env: { TMPDIR: tempRoot } });
+    ], { env: tempEnv(tempRoot) });
     const result = await run.closed;
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('ingest.capability.ready');
@@ -1065,5 +1088,5 @@ describe('C2 capability bench harness：编排层 timeout/signal/真实 sidecar 
       process.platform === 'win32' ? 'windows_direct_child_only_not_process_tree' : 'posix_detached_process_group_sigterm_sigkill',
     );
     expect(leftoverRunDirs(tempRoot)).toEqual([]);
-  }, 120000);
+  }, 180000);
 });

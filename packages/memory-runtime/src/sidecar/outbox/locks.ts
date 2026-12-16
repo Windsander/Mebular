@@ -1,0 +1,493 @@
+// Outbox 跨进程锁（mutation/lineage/reclaim guard）与进程身份判定。
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { open, rename, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
+import { type BoundedOutbox } from '../local-layer.js';
+import { OUTBOX_ROTATION_LOCK_LEASE_MS, OUTBOX_ROTATION_RECLAIM_LEASE_MS, type OutboxReaderHeartbeat, type OutboxRotationArm, type OutboxRotationLockRecord, type OutboxRotationReclaimGuard } from '../outbox-rotation.js';
+import { SafeLockError, type SafeLockHandle, acquireSafeLock, fsyncParentDirectory, publishLinkNoClobber, readSafeLock } from '../safe-lock.js';
+import { LINEAGE_LOCK_WAIT_MS } from './paths.js';
+import { LocalLayerError } from './types.js';
+
+/** 进程启动时间近似值：用于识别 PID 复用，不依赖平台命令。 */
+export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 1000);
+
+export function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** 当前进程启动时间的可比容差；ps 精度与 Date.now()-uptime 近似值不会完全相等。 */
+export const PROCESS_START_TOLERANCE_MS = 5_000;
+
+/**
+ * 取得指定 PID 的启动时间。当前进程直接使用本进程近似值；其他进程用 POSIX
+ * `ps -o lstart=` 探测。Windows/探测失败返回 null：此时绝不因 lease 过期回收活进程。
+ */
+export function processStartTimeOf(pid: number): number | null {
+  if (pid === process.pid) return PROCESS_START_TIME;
+  if (process.platform === 'win32') return null;
+  try {
+    const output = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 1_000,
+    }).trim();
+    if (output.length === 0) return null;
+    const parsed = Date.parse(output);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * PID 存活且 processStartTime 匹配才是同一 reader/holder。lease 不参与身份判定：
+ * 过期 heartbeat 只说明漏发，不能把仍活着的进程当作已停止；lease 只用于清理已死 PID。
+ */
+export function processIdentityLive(pid: number, recordedStartTime: number): boolean {
+  if (!pidAlive(pid)) return false;
+  const actual = processStartTimeOf(pid);
+  if (actual === null) return true;
+  return Math.abs(actual - recordedStartTime) <= PROCESS_START_TOLERANCE_MS;
+}
+
+export function lockRecordOf(value: unknown): OutboxRotationLockRecord | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Partial<OutboxRotationLockRecord>;
+  return record.version === 1
+    && typeof record.owner === 'string'
+    && typeof record.pid === 'number'
+    && typeof record.processStartTime === 'number'
+    && typeof record.acquiredAt === 'number'
+    && typeof record.leaseUntil === 'number'
+    && typeof record.heartbeatAt === 'number'
+    && (record.kind === 'mutation' || record.kind === 'lineage')
+    ? record as OutboxRotationLockRecord
+    : null;
+}
+
+export function sameLockIdentity(left: OutboxRotationLockRecord | null, right: OutboxRotationLockRecord | null): boolean {
+  if (!left || !right) return left === right;
+  return left.owner === right.owner
+    && left.pid === right.pid
+    && left.processStartTime === right.processStartTime
+    && left.acquiredAt === right.acquiredAt
+    && left.kind === right.kind
+    && left.lineageRootId === right.lineageRootId;
+}
+
+export function sameReclaimGuard(left: OutboxRotationReclaimGuard, right: OutboxRotationReclaimGuard): boolean {
+  return left.owner === right.owner
+    && left.pid === right.pid
+    && left.processStartTime === right.processStartTime
+    && left.acquiredAt === right.acquiredAt;
+}
+
+export function armRecordOf(value: unknown): OutboxRotationArm | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const arm = value as Partial<OutboxRotationArm>;
+  if (!(arm.version === 1
+    && typeof arm.armedAt === 'number'
+    && typeof arm.expiresAt === 'number'
+    && arm.readersStopped === true)) return null;
+  return {
+    version: 1,
+    // 旧 arm 文件无 id/generation：用稳定派生值兼容；新 heartbeat 绑定当前 arm。
+    id: typeof arm.id === 'string' && arm.id.length > 0
+      ? arm.id : `arm_legacy_${arm.armedAt}_${arm.expiresAt}`,
+    generation: Number.isInteger(arm.generation) && (arm.generation as number) >= 0
+      ? arm.generation as number : 0,
+    armedAt: arm.armedAt,
+    expiresAt: arm.expiresAt,
+    readersStopped: true,
+  };
+}
+
+export function isBoundReadOnlyHeartbeat(
+  reader: OutboxReaderHeartbeat,
+  arm: OutboxRotationArm | null,
+): boolean {
+  return reader.version === 'C1'
+    && reader.readOnly === true
+    && arm !== null
+    && reader.armId === arm.id
+    && reader.armGeneration === arm.generation
+    && reader.armExpiresAt === arm.expiresAt;
+}
+
+// ---------------------------------------------------------------------------
+  // C1 lineage / rotation / reader heartbeat
+  // ---------------------------------------------------------------------------
+export function lockIsAlive(host: BoundedOutbox, record: Pick<OutboxRotationLockRecord, 'pid' | 'processStartTime'> | null,
+    _now: number,): boolean {
+    if (!record) return false;
+    // 活 PID 的 lease 过期不能成为抢锁理由；只有 PID 死亡/复用（startTime 不匹配）才 stale。
+    return processIdentityLive(record.pid, record.processStartTime);
+  }
+
+export async function mutationLockActive(host: BoundedOutbox, now = host.now()): Promise<boolean> {
+    const record = lockRecordOf(await readJsonFile<unknown>(host.rotationLockPath()));
+    return host.lockIsAlive(record, now);
+  }
+
+export async function readReclaimGuard(host: BoundedOutbox): Promise<OutboxRotationReclaimGuard | null> {
+    const observed = await readSafeLock(host.reclaimGuardPath());
+    if (observed.state !== 'live' || !observed.record) return null;
+    const record = observed.record;
+    return {
+      version: 1,
+      owner: record.ownerToken,
+      pid: record.pid,
+      processStartTime: record.processStartTime,
+      acquiredAt: record.acquiredAt,
+      leaseUntil: record.leaseUntil,
+      heartbeatAt: typeof record.heartbeatAt === 'number' ? record.heartbeatAt : record.acquiredAt,
+    };
+  }
+
+/**
+   * 无覆盖恢复：目标已存在（新 guard/lock）或 link 失败时保留 aside、绝不 clobber 新 owner。
+   * 任何失败都绝不删除 aside：保留现场供重试/人工恢复，避免丢失 live guard/lock。
+   */
+export async function restoreFileNoClobber(host: BoundedOutbox, aside: string, target: string): Promise<void> {
+    try {
+      // hard link 在同一目录内是原子且不覆盖已存在目标的（EEXIST）；禁止 wx 半写 fallback。
+      await host.restoreFault?.('link');
+      await publishLinkNoClobber(aside, target);
+      await rm(aside, { force: true }).catch(() => undefined);
+      await fsyncParentDirectory(target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') {
+        // 新 owner 已存在：保留 aside 现场，绝不覆盖/删除目标，也不静默删除 aside。
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          '锁文件无覆盖恢复遇到已存在目标；已保留 aside 不删除',
+        );
+      }
+      throw new LocalLayerError(
+        'rotation_lock_held',
+        `锁文件无覆盖恢复失败（${code ?? 'unknown'}）；已保留 aside 不删除，拒绝覆盖目标`,
+      );
+    }
+  }
+
+export async function restoreReclaimGuard(host: BoundedOutbox, aside: string): Promise<void> {
+    await host.restoreFileNoClobber(aside, host.reclaimGuardPath());
+  }
+
+/** 原子独占创建 JSON 文件：temp + hard-link no-clobber，避免读者看到半写空文件。 */
+export async function createExclusiveJsonFile(host: BoundedOutbox, path: string, value: unknown): Promise<void> {
+    const content = `${JSON.stringify(value)}\n`;
+    const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+    try {
+      const handle = await open(tmp, 'wx', 0o600);
+      try {
+        await handle.writeFile(content, 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      try {
+        // 仅允许 safe-lock hard link 原子无覆盖发布（含父目录 fsync；EEXIST 原样上抛）；不支持时 fail-closed。
+        await publishLinkNoClobber(tmp, path);
+      } catch (linkError) {
+        const code = (linkError as NodeJS.ErrnoException)?.code;
+        if (code === 'EEXIST') throw linkError;
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          `outbox 锁文件原子发布不可用（${code ?? 'unknown'}）；拒绝 unsafe wx fallback`,
+        );
+      }
+      await rm(tmp, { force: true }).catch(() => undefined);
+      await fsyncParentDirectory(path);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+/** 原子 reclaim guard（LCK-6b）：统一 safe-lock 完整 record + symlink/link 原子发布。 */
+export async function acquireReclaimGuard(host: BoundedOutbox, owner: string, now: number): Promise<OutboxRotationReclaimGuard> {
+    const path = host.reclaimGuardPath();
+    await ensurePrivateDir(dirname(path));
+    let handle: SafeLockHandle;
+    try {
+      handle = await acquireSafeLock(path, {
+        ownerToken: owner,
+        kind: 'reclaim',
+        now,
+        pid: process.pid,
+        processStartTime: PROCESS_START_TIME,
+        leaseMs: OUTBOX_ROTATION_RECLAIM_LEASE_MS,
+      }, { timeoutMs: 60, pollMs: 10 });
+    } catch (error) {
+      if (error instanceof SafeLockError) {
+        throw new LocalLayerError(
+          'rotation_lock_held',
+          `outbox stale-lock reclaim guard 不可用/被持有（${error.code}）`,
+        );
+      }
+      throw error;
+    }
+    host.reclaimGuardHandles.set(owner, handle);
+    return {
+      version: 1,
+      owner,
+      pid: process.pid,
+      processStartTime: PROCESS_START_TIME,
+      acquiredAt: now,
+      leaseUntil: now + OUTBOX_ROTATION_RECLAIM_LEASE_MS,
+      heartbeatAt: now,
+    };
+  }
+
+export async function releaseReclaimGuard(host: BoundedOutbox, owner: string): Promise<void> {
+    const handle = host.reclaimGuardHandles.get(owner);
+    if (handle) {
+      host.reclaimGuardHandles.delete(owner);
+      await handle.release().catch(() => false);
+      return;
+    }
+    const existing = await host.readReclaimGuard();
+    if (!existing || existing.owner !== owner) return;
+    // 无 handle 的兜底：仅在固定路径仍解析到同 owner 时移除。
+    await rm(host.reclaimGuardPath(), { force: true }).catch(() => undefined);
+  }
+
+export async function acquireRotationLock(host: BoundedOutbox, path: string,
+    kind: 'mutation' | 'lineage',
+    owner: string,
+    now: number,
+    lineageRootId?: string,): Promise<OutboxRotationLockRecord> {
+    const record: OutboxRotationLockRecord = {
+      version: 1,
+      owner,
+      pid: process.pid,
+      processStartTime: PROCESS_START_TIME,
+      acquiredAt: now,
+      leaseUntil: now + OUTBOX_ROTATION_LOCK_LEASE_MS,
+      heartbeatAt: now,
+      kind,
+      ...(lineageRootId !== undefined ? { lineageRootId } : {}),
+    };
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      // 新锁写入前先检查 reclaim guard；活 guard 时不直接写锁（短暂等待后重试，
+      // 避免 stale 回收 guard 释放的微任务窗口误伤另一个合法 owner）。
+      const guardObserved = await readSafeLock(host.reclaimGuardPath());
+      if (guardObserved.state === 'live') {
+        if (attempt < 5) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 20);
+          });
+          continue;
+        }
+        throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 正在被运行中的进程持有');
+      }
+      if (guardObserved.state === 'stale' || guardObserved.state === 'corrupt') {
+        const cleanupOwner = `guard_cleanup_${randomUUID()}`;
+        const cleaned = await host.acquireReclaimGuard(cleanupOwner, now);
+        await host.releaseReclaimGuard(cleaned.owner);
+      }
+
+      try {
+        await host.createExclusiveJsonFile(path, record);
+        return record;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') {
+          // 目录通常已由 init 建好；避免每次取锁都 mkdir+chmod 的固定开销。
+          await ensurePrivateDir(dirname(path));
+          try {
+            await host.createExclusiveJsonFile(path, record);
+            return record;
+          } catch (retryError) {
+            if ((retryError as NodeJS.ErrnoException).code !== 'EEXIST') throw retryError;
+          }
+        } else if (code !== 'EEXIST') {
+          throw error;
+        }
+      }
+
+      const existing = lockRecordOf(await readJsonFile<unknown>(path));
+      if (existing && host.lockIsAlive(existing, now)) {
+        throw new LocalLayerError('rotation_lock_held', `outbox ${kind} lock 正在被运行中的进程持有`);
+      }
+      await host.rotationLockFault?.('stale-observed');
+
+      const reclaimOwner = `reclaim_${randomUUID()}`;
+      const reclaimGuard = await host.acquireReclaimGuard(reclaimOwner, now);
+      try {
+        // fault hook 也必须在 try/finally 内；抛错时释放 guard，绝不泄漏 live guard。
+        await host.rotationLockFault?.('reclaim-guard-acquired');
+        const guardNow = await host.readReclaimGuard();
+        if (!guardNow || !sameReclaimGuard(guardNow, reclaimGuard)) {
+          throw new LocalLayerError('rotation_lock_held', 'outbox stale-lock reclaim guard 已被替换/丢失');
+        }
+        const current = lockRecordOf(await readJsonFile<unknown>(path));
+        if (current && host.lockIsAlive(current, now)) {
+          throw new LocalLayerError('rotation_lock_held', `outbox ${kind} lock 正在被运行中的进程持有`);
+        }
+        if (existing && current && !sameLockIdentity(existing, current)) {
+          throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前已被其他进程替换');
+        }
+        if (!existing && current) {
+          // 初次读为空/损坏，但 guard 内看到新锁：不能按旧快照删除。
+          throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前出现新持有者');
+        }
+        if (current) {
+          const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
+          try {
+            await rename(path, aside);
+            const claimed = lockRecordOf(await readJsonFile<unknown>(aside));
+            if (!claimed || !existing || !sameLockIdentity(existing, claimed)
+              || host.lockIsAlive(claimed, now)) {
+              // rename 到的是新锁或身份不符：无覆盖恢复，绝不误删新 owner。
+              await host.restoreFileNoClobber(aside, path);
+              throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 回收身份复核失败');
+            }
+            await rm(aside, { force: true }).catch(() => undefined);
+          } catch (error) {
+            if (error instanceof LocalLayerError) throw error;
+            // 其他进程已回收；下一轮重试。
+          }
+        } else {
+          // 损坏文件：同样只在 guard 内尝试移除；若 rename 到新锁则恢复。
+          const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
+          try {
+            await rename(path, aside);
+            const claimed = lockRecordOf(await readJsonFile<unknown>(aside));
+            if (claimed && host.lockIsAlive(claimed, now)) {
+              await host.restoreFileNoClobber(aside, path);
+              throw new LocalLayerError('rotation_lock_held', 'outbox rotation lock 在回收前出现新持有者');
+            }
+            await rm(aside, { force: true }).catch(() => undefined);
+          } catch (error) {
+            if (error instanceof LocalLayerError) throw error;
+          }
+        }
+      } finally {
+        await host.releaseReclaimGuard(reclaimGuard.owner);
+      }
+    }
+    throw new LocalLayerError('rotation_lock_held', '无法取得 outbox rotation lock');
+  }
+
+export async function releaseRotationLock(host: BoundedOutbox, path: string, owner: string): Promise<void> {
+    const existing = lockRecordOf(await readJsonFile<unknown>(path));
+    if (!existing || existing.owner !== owner) return;
+    await rm(path, { force: true }).catch(() => undefined);
+  }
+
+export async function refreshRotationLock(host: BoundedOutbox, path: string, owner: string, now: number): Promise<boolean> {
+    const existing = lockRecordOf(await readJsonFile<unknown>(path));
+    if (!existing || existing.owner !== owner) return false;
+    const refreshed: OutboxRotationLockRecord = {
+      ...existing,
+      leaseUntil: now + OUTBOX_ROTATION_LOCK_LEASE_MS,
+      heartbeatAt: now,
+    };
+    await writeJsonAtomic(path, refreshed);
+    return true;
+  }
+
+export async function withLineageLock<T>(host: BoundedOutbox, lineageRootId: string,
+    owner: string,
+    now: number,
+    operation: () => Promise<T>,): Promise<T> {
+    const path = host.lineageLockPath(lineageRootId);
+    await host.acquireRotationLock(path, 'lineage', owner, now, lineageRootId);
+    try {
+      return await operation();
+    } finally {
+      await host.releaseRotationLock(path, owner);
+    }
+  }
+
+/**
+   * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
+   * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
+   */
+export async function withLineageLocks<T>(host: BoundedOutbox, roots: readonly string[],
+    owner: string,
+    now: number,
+    operation: () => Promise<T>,): Promise<T> {
+    const sorted = [...new Set(roots.filter((root) => root.length > 0))].sort();
+    if (sorted.length === 0) return operation();
+    const waitMs = sorted.length > 1 ? Math.max(LINEAGE_LOCK_WAIT_MS, 3_000) : LINEAGE_LOCK_WAIT_MS;
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const acquired: string[] = [];
+      let failure: unknown = null;
+      for (const root of sorted) {
+        try {
+          await host.acquireRotationLock(
+            host.lineageLockPath(root),
+            'lineage',
+            owner,
+            now,
+            root,
+          );
+          acquired.push(root);
+        } catch (error) {
+          failure = error;
+          break;
+        }
+      }
+      if (!failure) {
+        try {
+          return await operation();
+        } finally {
+          for (let index = acquired.length - 1; index >= 0; index -= 1) {
+            await host.releaseRotationLock(
+              host.lineageLockPath(acquired[index]!),
+              owner,
+            );
+          }
+        }
+      }
+      for (let index = acquired.length - 1; index >= 0; index -= 1) {
+        await host.releaseRotationLock(
+          host.lineageLockPath(acquired[index]!),
+          owner,
+        );
+      }
+      const retryable = failure instanceof LocalLayerError
+        && failure.code === 'rotation_lock_held';
+      if (!retryable || Date.now() >= deadline) throw failure;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 20);
+        timer.unref?.();
+      });
+    }
+  }
+
+export async function readRotationArm(host: BoundedOutbox, now = host.now()): Promise<OutboxRotationArm | null> {
+    const arm = armRecordOf(await readJsonFile<unknown>(host.rotationArmPath()));
+    if (!arm || arm.expiresAt <= now) return null;
+    return arm;
+  }
+
+export async function rotationArmActive(host: BoundedOutbox, now = host.now()): Promise<boolean> {
+    return (await host.readRotationArm(now)) !== null;
+  }
+
+export async function liveLockPid(host: BoundedOutbox, path: string): Promise<number | null> {
+    const raw = await readJsonFile<Record<string, unknown>>(path);
+    if (!raw) return null;
+    const pid = typeof raw.pid === 'number' ? raw.pid : null;
+    if (pid === null || !Number.isInteger(pid) || pid <= 0) return null;
+    // C1 新锁若带 processStartTime，则按身份校验；旧 start.lock 没有该字段时退回 pidAlive。
+    const live = typeof raw.processStartTime === 'number'
+      ? processIdentityLive(pid, raw.processStartTime)
+      : pidAlive(pid);
+    return live ? pid : null;
+  }

@@ -34,7 +34,12 @@
 // invalid poison record if rollback itself fails) so an aborted batch is not
 // treated as committed.
 
-import { createHash, randomUUID } from 'node:crypto';
+import * as nodeCrypto from 'node:crypto';
+
+const { createHash, randomUUID } = nodeCrypto;
+const cryptoHash = (nodeCrypto as unknown as {
+  hash?: (algorithm: string, data: string, outputEncoding: 'hex') => string;
+}).hash;
 import { createReadStream } from 'node:fs';
 import {
   chmodSync,
@@ -44,12 +49,10 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  renameSync,
   unlinkSync,
-  writeFileSync,
   writeSync,
 } from 'node:fs';
-import { lstat, open, readFile, rename, rm } from 'node:fs/promises';
+import { chmod as chmodAsync, lstat, open, readFile, rename, rename as renameAsync, rm, writeFile as writeFileAsync } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { mapWithConcurrency } from './async-utils.js';
 import { isOutboxItem } from './codec.js';
@@ -86,6 +89,13 @@ const JOURNAL_FILE = '.normalize-journal.json';
 const JOURNAL_PREFIX = 'NORM1 ';
 const TEMP_PREFIX = `${process.pid}-${randomUUID().slice(0, 8)}`;
 const MATERIALIZE_WRITE_OPTIONS = { encoding: 'utf8', flag: 'wx', mode: 0o600 } as const;
+const MATERIALIZE_REQUIRES_CHMOD = (() => {
+  try {
+    return (0o600 & ~process.umask()) !== 0o600;
+  } catch {
+    return true;
+  }
+})();
 let tempCounter = 0;
 
 function nextTempPathFor(target: string): string {
@@ -99,18 +109,21 @@ const DIRECTORY_FSYNC_UNSUPPORTED_CODES = new Set([
 ]);
 
 export function hashNormalizeContent(text: string): string {
+  if (typeof cryptoHash === 'function') return cryptoHash('sha256', text, 'hex');
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 /** Atomic temp + chmod 0600 + rename without per-file fsync (journal covers durability). */
-export function writeNormalizedFileNoFsyncSync(path: string, content: string): void {
+export async function writeNormalizedFileNoFsync(path: string, content: string): Promise<void> {
   const tmp = nextTempPathFor(path);
   try {
-    writeFileSync(tmp, content, MATERIALIZE_WRITE_OPTIONS);
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
+    await writeFileAsync(tmp, content, MATERIALIZE_WRITE_OPTIONS);
+    // open(mode=0600) already yields 0600 under normal umasks; only pay the
+    // extra chmod syscall when an unusual umask can strip owner bits.
+    if (MATERIALIZE_REQUIRES_CHMOD) await chmodAsync(tmp, 0o600);
+    await renameAsync(tmp, path);
   } catch (error) {
-    try { unlinkSync(tmp); } catch { /* best effort cleanup */ }
+    await rm(tmp, { force: true }).catch(() => undefined);
     throw error;
   }
 }

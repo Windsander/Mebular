@@ -1,12 +1,12 @@
 // Outbox 跨进程锁（mutation/lineage/reclaim guard）与进程身份判定。
 import { execFileSync } from 'node:child_process';
-import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { link, open, rename, rm } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
-import { type OutboxHost } from './host.js';
-import { OUTBOX_ROTATION_LOCK_LEASE_MS, OUTBOX_ROTATION_RECLAIM_LEASE_MS, type OutboxReaderHeartbeat, type OutboxRotationArm, type OutboxRotationLockRecord, type OutboxRotationReclaimGuard } from '../outbox-rotation.js';
+import { type OutboxHost, type OutboxTransientLockRecord } from './host.js';
+import { OUTBOX_LINEAGE_LOCKS_DIR, OUTBOX_ROTATION_LOCK_LEASE_MS, OUTBOX_ROTATION_RECLAIM_LEASE_MS, type OutboxReaderHeartbeat, type OutboxRotationArm, type OutboxRotationLockRecord, type OutboxRotationReclaimGuard } from '../outbox-rotation.js';
 import { SafeLockError, type SafeLockHandle, acquireSafeLock, fsyncParentDirectory, publishLinkNoClobber, readSafeLock } from '../safe-lock.js';
 import { LINEAGE_LOCK_WAIT_MS } from './paths.js';
 import { LocalLayerError } from './types.js';
@@ -19,7 +19,10 @@ export const PROCESS_START_TIME = Math.floor(Date.now() - process.uptime() * 100
 // reclaim guard path; serialize stale reclaim within this process to avoid guard
 // contention stalls (cross-process races still fenced by the guard identity checks).
 const activeWriterRegistrations = new Map<string, { markerId: string; track: boolean }>();
-const transientFastLocks = new Set<string>();
+type TransientFastLockRegistration =
+  | { mode: 'sync' }
+  | { mode: 'shared'; dev: bigint; ino: bigint };
+const transientFastLocks = new Map<string, TransientFastLockRegistration>();
 
 const TRANSIENT_LOCK_TEMP_OPTIONS = { encoding: 'utf8', flag: 'wx', mode: 0o600 } as const;
 
@@ -95,6 +98,86 @@ function tryAcquireTransientLockFast(
     if (code === 'EEXIST' || code === 'ENOENT') return 'fallback';
     throw error;
   }
+}
+
+/**
+ * Create one complete immutable lock record for a batch of transient lineage
+ * locks (normalize). Each lineage lock path is then published as a single
+ * hard-link to this already-written complete record: fixed paths still only
+ * ever expose a complete record (no-clobber, no half-written wx fallback), while
+ * per-lock publication drops from open/write/close/link/unlink to one link.
+ * The record file is hidden under locks/lineage and disposed after the batch;
+ * a crash leaves only an unreferenced hidden record file (cleaned by the next
+ * normalize for dead pids; stale lock reclaim still observes the normal
+ * live/stale lock record at the fixed path). The shared record omits the
+ * optional per-lineage diagnostic lineageRootId (lockRecordOf does not require
+ * it; the returned in-memory record still carries it); fixed lock paths derive
+ * their fencing identity from the lineage lock filename hash.
+ */
+export function createTransientLineageLockBatch(
+  host: OutboxHost,
+  owner: string,
+  now: number,
+): OutboxTransientLockRecord {
+  const dir = join(host.root, OUTBOX_LINEAGE_LOCKS_DIR);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const record: OutboxRotationLockRecord = {
+    version: 1,
+    owner,
+    pid: process.pid,
+    processStartTime: PROCESS_START_TIME,
+    acquiredAt: now,
+    leaseUntil: now + OUTBOX_ROTATION_LOCK_LEASE_MS,
+    heartbeatAt: now,
+    kind: 'lineage',
+  };
+  const recordPath = join(dir, `.lock-record-${process.pid}-${randomUUID()}.json`);
+  try {
+    writeFileSync(recordPath, `${JSON.stringify(record)}\n`, TRANSIENT_LOCK_TEMP_OPTIONS);
+    const stats = statSync(recordPath, { bigint: true });
+    return {
+      kind: 'lineage',
+      owner,
+      acquiredAt: now,
+      recordPath,
+      dev: stats.dev,
+      ino: stats.ino,
+    };
+  } catch (error) {
+    try { unlinkSync(recordPath); } catch { /* best effort cleanup */ }
+    throw error;
+  }
+}
+
+export function disposeTransientLineageLockBatch(batch: OutboxTransientLockRecord): void {
+  try { unlinkSync(batch.recordPath); } catch { /* best effort cleanup */ }
+}
+
+function tryAcquireTransientLockSharedFast(
+  host: OutboxHost,
+  path: string,
+  batch: OutboxTransientLockRecord,
+): 'acquired' | 'fallback' {
+  try {
+    if (lstatSync(host.reclaimGuardPath(), { throwIfNoEntry: false }) !== undefined) return 'fallback';
+  } catch {
+    return 'fallback';
+  }
+  try {
+    linkSync(batch.recordPath, path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST' || code === 'ENOENT') return 'fallback';
+    if (code && TRANSIENT_LOCK_UNSUPPORTED_CODES.has(code)) {
+      throw new LocalLayerError(
+        'rotation_lock_held',
+        `outbox 锁文件原子发布不可用（${code}）：拒绝 unsafe wx fallback`,
+      );
+    }
+    throw error;
+  }
+  return 'acquired';
 }
 
 function registrationKey(path: string, owner: string): string {
@@ -421,6 +504,7 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
     lineageRootId?: string,
     options?: {
       durable?: boolean;
+      sharedRecord?: OutboxTransientLockRecord;
       beforePublish?: () => void | Promise<void>;
       afterPublish?: () => void | Promise<void>;
     },): Promise<OutboxRotationLockRecord> {
@@ -440,10 +524,29 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
       && !options?.beforePublish
       && !options?.afterPublish
     ) {
-      const fast = tryAcquireTransientLockFast(host, path, record);
-      if (fast === 'acquired') {
-        transientFastLocks.add(registrationKey(path, owner));
-        return record;
+      const shared = options.sharedRecord;
+      if (
+        shared
+        && kind === 'lineage'
+        && shared.kind === 'lineage'
+        && shared.owner === owner
+        && shared.acquiredAt === now
+      ) {
+        const fast = tryAcquireTransientLockSharedFast(host, path, shared);
+        if (fast === 'acquired') {
+          transientFastLocks.set(registrationKey(path, owner), {
+            mode: 'shared',
+            dev: shared.dev,
+            ino: shared.ino,
+          });
+          return record;
+        }
+      } else {
+        const fast = tryAcquireTransientLockFast(host, path, record);
+        if (fast === 'acquired') {
+          transientFastLocks.set(registrationKey(path, owner), { mode: 'sync' });
+          return record;
+        }
       }
     }
     for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -597,25 +700,56 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
 export async function releaseRotationLock(host: OutboxHost, path: string, owner: string,
     options?: { afterUnlink?: () => void | Promise<void> },): Promise<void> {
     const key = registrationKey(path, owner);
-    if (transientFastLocks.delete(key)) {
-      let handled = false;
-      try {
-        const raw = readFileSync(path, 'utf8');
-        const existing = lockRecordOf(JSON.parse(raw) as unknown);
-        if (!existing || existing.owner !== owner) return;
+    const fastMode = transientFastLocks.get(key);
+    if (fastMode !== undefined) {
+      transientFastLocks.delete(key);
+      if (fastMode.mode === 'shared') {
+        let handled = false;
         try {
-          unlinkSync(path);
+          if (process.platform === 'win32') {
+            // Windows inode identity is not relied on; verify owner content.
+            const raw = readFileSync(path, 'utf8');
+            const existing = lockRecordOf(JSON.parse(raw) as unknown);
+            if (!existing || existing.owner !== owner) return;
+          } else {
+            const stats = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+            if (stats === undefined) return;
+            if (stats.dev !== fastMode.dev || stats.ino !== fastMode.ino) return;
+          }
+          try {
+            unlinkSync(path);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+          }
+          handled = true;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+          // Fall through to async release for unexpected I/O/parse errors.
         }
-        handled = true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
-        // Fall through to async release for unexpected I/O/parse errors.
-      }
-      if (handled) {
-        await options?.afterUnlink?.();
-        return;
+        if (handled) {
+          await options?.afterUnlink?.();
+          return;
+        }
+      } else {
+        let handled = false;
+        try {
+          const raw = readFileSync(path, 'utf8');
+          const existing = lockRecordOf(JSON.parse(raw) as unknown);
+          if (!existing || existing.owner !== owner) return;
+          try {
+            unlinkSync(path);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+          }
+          handled = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+          // Fall through to async release for unexpected I/O/parse errors.
+        }
+        if (handled) {
+          await options?.afterUnlink?.();
+          return;
+        }
       }
     }
     const existing = lockRecordOf(await readJsonFile<unknown>(path));
@@ -693,26 +827,42 @@ export async function withLineageLocks<T>(host: OutboxHost, roots: readonly stri
     owner: string,
     now: number,
     operation: () => Promise<T>,
-    options?: { durableLocks?: boolean; waitMs?: number },): Promise<T> {
-    const sorted = [...new Set(roots.filter((root) => root.length > 0))].sort();
-    if (sorted.length === 0) return operation();
+    options?: { durableLocks?: boolean; sharedLockRecord?: OutboxTransientLockRecord; waitMs?: number },): Promise<T> {
+    let sorted: string[];
+    if (roots.length === 0) return operation();
+    if (roots.length === 1) {
+      if (roots[0]!.length === 0) return operation();
+      sorted = [roots[0]!];
+    } else {
+      sorted = [...new Set(roots.filter((root) => root.length > 0))].sort();
+      if (sorted.length === 0) return operation();
+    }
     const waitMs = options?.waitMs
       ?? (sorted.length > 1 ? Math.max(LINEAGE_LOCK_WAIT_MS, 3_000) : LINEAGE_LOCK_WAIT_MS);
     const deadline = Date.now() + waitMs;
+    // Cache sha256 lock paths per acquisition; release uses the exact same path.
+    const lockPaths = sorted.map((root) => host.lineageLockPath(root));
     for (;;) {
-      const acquired: string[] = [];
+      const acquired: Array<{ root: string; path: string }> = [];
       let failure: unknown = null;
-      for (const root of sorted) {
+      for (let sortedIndex = 0; sortedIndex < sorted.length; sortedIndex += 1) {
+        const root = sorted[sortedIndex]!;
+        const lockPath = lockPaths[sortedIndex]!;
         try {
           await host.acquireRotationLock(
-            host.lineageLockPath(root),
+            lockPath,
             'lineage',
             owner,
             now,
             root,
-            options?.durableLocks === false ? { durable: false } : undefined,
+            options?.durableLocks === false
+              ? {
+                durable: false,
+                ...(options.sharedLockRecord ? { sharedRecord: options.sharedLockRecord } : {}),
+              }
+              : undefined,
           );
-          acquired.push(root);
+          acquired.push({ root, path: lockPath });
         } catch (error) {
           failure = error;
           break;
@@ -723,18 +873,12 @@ export async function withLineageLocks<T>(host: OutboxHost, roots: readonly stri
           return await operation();
         } finally {
           for (let index = acquired.length - 1; index >= 0; index -= 1) {
-            await host.releaseRotationLock(
-              host.lineageLockPath(acquired[index]!),
-              owner,
-            );
+            await host.releaseRotationLock(acquired[index]!.path, owner);
           }
         }
       }
       for (let index = acquired.length - 1; index >= 0; index -= 1) {
-        await host.releaseRotationLock(
-          host.lineageLockPath(acquired[index]!),
-          owner,
-        );
+        await host.releaseRotationLock(acquired[index]!.path, owner);
       }
       const retryable = failure instanceof LocalLayerError
         && failure.code === 'rotation_lock_held';

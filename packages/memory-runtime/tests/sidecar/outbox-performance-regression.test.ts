@@ -17,6 +17,7 @@ import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { BoundedOutbox } from '../../src/sidecar/local-layer.js';
 import { createDurableJsonWriter } from '../../src/sidecar/outbox/durable-write.js';
+import { createTransientLineageLockBatch, disposeTransientLineageLockBatch } from '../../src/sidecar/outbox/locks.js';
 
 const homes: string[] = [];
 const children: ChildProcess[] = [];
@@ -1797,8 +1798,17 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect(entry.name).not.toContain('.tmp-');
     }
     await expectNoTempResidue(root);
+    // Structural perf guard: 520 items group-commit into a handful of journal
+    // records (not per-file records/fsyncs); shared transient lock record is disposed.
+    const journalLines = (await readFile(join(root, 'locks', '.normalize-journal.json'), 'utf-8'))
+      .trim().split('\n');
+    expect(journalLines.length).toBeGreaterThan(0);
+    expect(journalLines.length).toBeLessThanOrEqual(30);
+    expect(await readdir(join(root, 'locks', 'lineage'))).toEqual([]);
     const second = await outbox.normalizeLineages({ now: now + 2000 });
     expect(second).toEqual({ normalized: 0, blocked: 0, errors: [] });
+    await expect(stat(join(root, 'locks', '.normalize-journal.json')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
     await expectNoTempResidue(root);
   }, 120_000);
 
@@ -2070,6 +2080,145 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     expect((await readdir(dirname(lockPath))).filter((name) => name.includes('.tmp-'))).toEqual([]);
   });
 
+  it('shared transient lineage lock batch：多条 lineage 锁共用完整 record、冲突回退、释放清理隐藏 record', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-shared-lock-');
+    const now = 5_500_000;
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => now,
+    });
+    await outbox.init();
+    const owner = 'shared-batch-owner';
+    const batch = createTransientLineageLockBatch(outbox as any, owner, now);
+    const pathA = (outbox as any).lineageLockPath('ob_shared_a') as string;
+    const pathB = (outbox as any).lineageLockPath('ob_shared_b') as string;
+    try {
+      await (outbox as any).acquireRotationLock(
+        pathA,
+        'lineage',
+        owner,
+        now,
+        'ob_shared_a',
+        { durable: false, sharedRecord: batch },
+      );
+      await (outbox as any).acquireRotationLock(
+        pathB,
+        'lineage',
+        owner,
+        now,
+        'ob_shared_b',
+        { durable: false, sharedRecord: batch },
+      );
+      expect(await readJson(pathA)).toMatchObject({ owner, kind: 'lineage' });
+      expect(await readJson(pathB)).toMatchObject({ owner, kind: 'lineage' });
+      expect((await stat(pathA)).ino).toBe((await stat(pathB)).ino);
+      expect((await readdir(dirname(pathA))).filter((name) => name.includes('.tmp-'))).toEqual([]);
+
+      // Live conflict on shared-record path falls back to full protocol without clobbering.
+      await expect((outbox as any).acquireRotationLock(
+        pathA,
+        'lineage',
+        'shared-other-owner',
+        now,
+        'ob_shared_a',
+        { durable: false, sharedRecord: batch },
+      )).rejects.toMatchObject({ code: 'rotation_lock_held' });
+      expect(await readJson(pathA)).toMatchObject({ owner, kind: 'lineage' });
+
+      // Live reclaim guard forces fallback and blocks publication.
+      const guardPath = (outbox as any).reclaimGuardPath() as string;
+      await writeFile(guardPath, JSON.stringify({
+        version: 1,
+        owner: 'shared-live-guard',
+        pid: process.pid,
+        processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+        acquiredAt: now,
+        leaseUntil: now + 5_000,
+        heartbeatAt: now,
+      }), { mode: 0o600 });
+      try {
+        await expect((outbox as any).acquireRotationLock(
+          (outbox as any).lineageLockPath('ob_shared_c'),
+          'lineage',
+          owner,
+          now,
+          'ob_shared_c',
+          { durable: false, sharedRecord: batch },
+        )).rejects.toMatchObject({ code: 'rotation_lock_held' });
+        await expect(stat((outbox as any).lineageLockPath('ob_shared_c')))
+          .rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await rm(guardPath, { force: true });
+      }
+
+      await (outbox as any).releaseRotationLock(pathA, owner);
+      await (outbox as any).releaseRotationLock(pathB, owner);
+      await expect(stat(pathA)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(pathB)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      disposeTransientLineageLockBatch(batch);
+    }
+    await expect(stat(batch.recordPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(join(root, 'locks', 'lineage'))).toEqual([]);
+  });
+
+  it('normalize snapshot token 快路径：并发 replay lease 更新会触发 re-read 并保留 leaseOwner/splitDepth', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-token-fence-');
+    const now = 5_800_000;
+    const size = 10;
+    await seedLegacy(root, size, now);
+    let markEntered!: () => void;
+    let releaseLease!: () => void;
+    const entered = new Promise<void>((resolvePromise) => { markEntered = resolvePromise; });
+    const gate = new Promise<void>((resolvePromise) => { releaseLease = resolvePromise; });
+    let paused = false;
+    const holder = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+      replayLeaseFault: async (phase) => {
+        if (phase === 'after-lineage-lock' && !paused) {
+          paused = true;
+          markEntered();
+          await gate;
+        }
+      },
+    });
+    const leasePromise = holder.acquireReplayLease('ob_leg_0_4', { now, leaseMs: 60_000 });
+    await entered;
+    const normalizer = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    let settled = false;
+    const normalizePromise = normalizer.normalizeLineages({ now: now + 1000 }).then((report) => {
+      settled = true;
+      return report;
+    });
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 60));
+    expect(settled).toBe(false);
+    releaseLease();
+    const lease = await leasePromise;
+    expect(lease.state).toBe('acquired');
+    const leaseOwner = lease.state === 'acquired' ? lease.item.replayLeaseOwner : undefined;
+    const report = await normalizePromise;
+    expect(report).toMatchObject({ normalized: size, blocked: 0, errors: [] });
+    const leaf = await readJson(join(root, 'ob_leg_0_4.json'));
+    expect(leaf).toMatchObject({
+      splitDepth: expect.any(Number),
+      lineageRootId: 'ob_leg_0_0',
+      replayLeaseOwner: leaseOwner,
+    });
+  }, 120_000);
+
   it('normalize 重做日志：撕裂目标按日志恢复、外部有效修改保留、损坏日志 fail-closed', async () => {
     {
       const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-');
@@ -2227,7 +2376,7 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     {
       const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-group-fail-');
       const now = 6_900_000;
-      const size = 100;
+      const size = 200;
       await seedLegacy(root, size, now);
       let partialCalls = 0;
       const outbox = new BoundedOutbox({
@@ -2250,8 +2399,8 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect(journalText.match(/^NORM1 /gm)).toHaveLength(1);
       const afterFailure = await allOutboxJsonFiles(root);
       expect(afterFailure).toHaveLength(size);
-      expect(afterFailure.filter((entry) => entry.item.splitDepth !== undefined)).toHaveLength(80);
-      expect(afterFailure.filter((entry) => entry.item.splitDepth === undefined)).toHaveLength(20);
+      expect(afterFailure.filter((entry) => entry.item.splitDepth !== undefined)).toHaveLength(160);
+      expect(afterFailure.filter((entry) => entry.item.splitDepth === undefined)).toHaveLength(40);
       await expectNoTempResidue(root);
 
       const restarted = new BoundedOutbox({
@@ -2262,7 +2411,7 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
         now: () => now,
       });
       const report = await restarted.normalizeLineages({ now: now + 2000 });
-      expect(report).toEqual({ normalized: 20, blocked: 0, errors: [] });
+      expect(report).toEqual({ normalized: 40, blocked: 0, errors: [] });
       const final = await allOutboxJsonFiles(root);
       expect(final).toHaveLength(size);
       for (const entry of final) expect(entry.item.splitDepth).toEqual(expect.any(Number));

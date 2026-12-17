@@ -32,6 +32,7 @@
 //   residual constraint rather than claimed detected.
 
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { closeSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readJsonFile } from '../atomic-json.js';
@@ -236,6 +237,51 @@ async function readOutboxStateVersion(host: OutboxHost): Promise<string | null> 
   } catch {
     return null;
   }
+}
+
+/** Sync token read for normalize's in-lock fence fast path (one small file per lineage job). */
+export function readOutboxStateVersionSync(host: OutboxHost): string | null {
+  try {
+    const text = readFileSync(join(host.locksRoot, STATE_VERSION_FILE), 'utf8').trim();
+    return text.length > 0 ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface OutboxStateVersionReader {
+  read(): string | null;
+  close(): void;
+}
+
+/** Open one read-only fd for repeated in-lock token checks without per-job path open/close. */
+export function openOutboxStateVersionReader(host: OutboxHost): OutboxStateVersionReader | null {
+  let fd: number;
+  try {
+    fd = openSync(join(host.locksRoot, STATE_VERSION_FILE), 'r');
+  } catch {
+    return null;
+  }
+  const buffer = Buffer.alloc(512);
+  let closed = false;
+  return {
+    read(): string | null {
+      if (closed) return null;
+      try {
+        const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+        if (bytes <= 0) return null;
+        const text = buffer.toString('utf8', 0, bytes).trim();
+        return text.length > 0 ? text : null;
+      } catch {
+        return null;
+      }
+    },
+    close(): void {
+      if (closed) return;
+      closed = true;
+      try { closeSync(fd); } catch { /* best effort */ }
+    },
+  };
 }
 
 /**

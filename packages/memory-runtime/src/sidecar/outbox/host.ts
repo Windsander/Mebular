@@ -4,6 +4,15 @@ import { type OutboxReaderHeartbeat, type OutboxRotationArm, type OutboxRotation
 import { type SafeLockHandle } from '../safe-lock.js';
 import { type OutboxCleanupResult, type OutboxCommitted, type OutboxDetailFailure, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxFinalizeMarker, type OutboxItem, type OutboxReaderQuiesceOptions, type OutboxReaderQuiesceResult, type OutboxReplacementPhase, type OutboxReplacementResult, type OutboxReplayCompletion, type OutboxReplayLeaseResult, type OutboxRotationInput, type OutboxRotationPhase, type OutboxRotationResult, type OutboxRotationStatus, type OutboxStats, type StoredRevivalIntent } from './types.js';
 
+export interface OutboxTransientLockRecord {
+  readonly kind: 'lineage';
+  readonly owner: string;
+  readonly acquiredAt: number;
+  readonly recordPath: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
 export interface OutboxHost {
   readonly root: string;
   readonly deadRoot: string;
@@ -249,6 +258,7 @@ export interface OutboxHost {
   releaseReclaimGuard(owner: string): Promise<void>;
   acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string, options?: {
     durable?: boolean;
+    sharedRecord?: OutboxTransientLockRecord;
     beforePublish?: () => void | Promise<void>;
     afterPublish?: () => void | Promise<void>;
   }): Promise<OutboxRotationLockRecord>;
@@ -268,7 +278,7 @@ export interface OutboxHost {
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
    * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
    */
-  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>, options?: { durableLocks?: boolean; waitMs?: number }): Promise<T>;
+  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>, options?: { durableLocks?: boolean; sharedLockRecord?: OutboxTransientLockRecord; waitMs?: number }): Promise<T>;
   sameNormalizationMemberDefinition(current: OutboxItem, expected: OutboxItem): boolean;
   readRotationArm(now?: number): Promise<OutboxRotationArm | null>;
   rotationArmActive(now?: number): Promise<boolean>;

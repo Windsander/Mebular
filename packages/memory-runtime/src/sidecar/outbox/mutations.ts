@@ -1,6 +1,6 @@
 // Outbox enqueue/normalize/recovery/single-leaf mutation 入口。
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync, type Dirent } from 'node:fs';
+import { readFileSync, readdirSync, unlinkSync, type Dirent } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
@@ -9,10 +9,10 @@ import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } f
 import { isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
 import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLineageMembers } from './lineage.js';
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
-import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, rememberActiveItem } from './state-index.js';
+import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, openOutboxStateVersionReader, readOutboxStateVersionSync, rememberActiveItem } from './state-index.js';
 import { fsyncDirectoriesOnce } from './durable-write.js';
-import { hashNormalizeContent, NormalizeJournalWriter, replayNormalizeJournal, writeNormalizedFileNoFsyncSync } from './normalize-journal.js';
-import { pidAlive } from './locks.js';
+import { hashNormalizeContent, NormalizeJournalWriter, replayNormalizeJournal, writeNormalizedFileNoFsync } from './normalize-journal.js';
+import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
 export function setRecoveryBlocked(host: OutboxHost, blocked: boolean): void {
@@ -91,7 +91,7 @@ interface NormalizeJob {
   result: LineageNormalizationResult;
   lineageRootId: string;
   lockRoots: string[];
-  paths: Array<{ member: OutboxItem; path: string | undefined; dir: string | undefined }>;
+  paths: Array<{ member: OutboxItem; path: string | undefined; dir: string | undefined; raw: string | undefined }>;
 }
 
 interface NormalizeJobOutcome {
@@ -101,7 +101,7 @@ interface NormalizeJobOutcome {
   lockFailed: boolean;
 }
 
-const NORMALIZE_JOB_CONCURRENCY = 16;
+const NORMALIZE_JOB_CONCURRENCY = 32;
 
 async function runNormalizeJobs(
   jobs: readonly NormalizeJob[],
@@ -110,95 +110,95 @@ async function runNormalizeJobs(
 ): Promise<NormalizeJobOutcome[]> {
   const results = new Array<NormalizeJobOutcome>(jobs.length);
   const started = new Array<boolean>(jobs.length).fill(false);
-  const activeRoots = new Map<string, number>();
-  const waiters: Array<() => void> = [];
-  let firstError: unknown = null;
+  const maxWave = Math.max(1, Math.min(concurrency, jobs.length));
   let startedCount = 0;
-  let scanCursor = 0;
-  const notify = (): void => {
-    const pending = waiters.splice(0);
-    for (const wake of pending) wake();
-  };
-  const canStart = (job: NormalizeJob): boolean => (
-    job.lockRoots.every((root) => !activeRoots.has(root))
-  );
-  const acquireRoots = (job: NormalizeJob): void => {
-    for (const root of job.lockRoots) {
-      activeRoots.set(root, (activeRoots.get(root) ?? 0) + 1);
-    }
-  };
-  const releaseRoots = (job: NormalizeJob): void => {
-    for (const root of job.lockRoots) {
-      const next = (activeRoots.get(root) ?? 0) - 1;
-      if (next > 0) activeRoots.set(root, next);
-      else activeRoots.delete(root);
-    }
-    notify();
-  };
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      if (firstError) return;
-      let index = -1;
-      for (let step = 0; step < jobs.length; step += 1) {
-        const candidate = (scanCursor + step) % jobs.length;
-        if (started[candidate]) continue;
-        if (!canStart(jobs[candidate]!)) continue;
-        index = candidate;
-        scanCursor = (candidate + 1) % jobs.length;
-        break;
-      }
-      if (index === -1) {
-        if (startedCount === jobs.length) return;
-        await new Promise<void>((resolve) => { waiters.push(resolve); });
-        continue;
-      }
-      started[index] = true;
+  while (startedCount < jobs.length) {
+    // Select a disjoint wave of jobs: jobs sharing a lock root run in a later
+    // wave, preserving sorted per-job lock order while keeping all jobs in a
+    // wave aligned for one journal group-commit and parallel materialization.
+    const wave: Array<{ index: number; job: NormalizeJob }> = [];
+    const waveRoots = new Set<string>();
+    for (let candidate = 0; candidate < jobs.length && wave.length < maxWave; candidate += 1) {
+      if (started[candidate]) continue;
+      const job = jobs[candidate]!;
+      if (job.lockRoots.some((root) => waveRoots.has(root))) continue;
+      started[candidate] = true;
       startedCount += 1;
-      const job = jobs[index]!;
-      acquireRoots(job);
+      wave.push({ index: candidate, job });
+      for (const root of job.lockRoots) waveRoots.add(root);
+    }
+    if (wave.length === 0) {
+      throw new Error('normalize scheduler could not select a runnable lineage wave');
+    }
+    const errors = await Promise.all(wave.map(async ({ index, job }) => {
       try {
         results[index] = await runJob(job);
+        return null;
       } catch (error) {
-        if (!firstError) firstError = error;
-      } finally {
-        releaseRoots(job);
+        return error;
       }
-    }
-  };
-  const workers = Array.from(
-    { length: Math.max(1, Math.min(concurrency, jobs.length)) },
-    () => worker(),
-  );
-  await Promise.all(workers);
-  if (firstError) throw firstError;
+    }));
+    const firstError = errors.find((error) => error !== null);
+    if (firstError !== undefined && firstError !== null) throw firstError;
+  }
   return results;
 }
 
 const ORPHAN_TEMP_RE = /\.json\.tmp-(\d+)-[0-9a-f-]+$/i;
 
 /** Remove orphaned durable-write temp files left by dead processes (mutation lock held). */
-async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
-  for (const root of [host.root, host.deadRoot, host.replacedRoot, host.replacementPendingRoot]) {
-    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.includes('.tmp-')) continue;
-      const match = ORPHAN_TEMP_RE.exec(entry.name);
-      if (!match) continue;
-      const pid = Number(match[1]);
-      if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
-      await rm(join(root, entry.name), { force: true }).catch(() => undefined);
+const LOCK_RECORD_RE = /^\.lock-record-(\d+)-[0-9a-f-]+\.json$/i;
+
+function cleanupOrphanTempInEntries(root: string, entries: Dirent[]): void {
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.includes('.tmp-')) continue;
+    const match = ORPHAN_TEMP_RE.exec(entry.name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
+    try {
+      unlinkSync(join(root, entry.name));
+    } catch {
+      // best effort cleanup
     }
   }
 }
 
+async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
+  // Active/dead/replaced dirs are scanned synchronously by readNormalizeRawItemsSync,
+  // which also removes orphan temps in the same pass; here handle pending root and
+  // hidden shared lock-record files from dead normalize processes.
+  const pendingRoot = host.replacementPendingRoot;
+  const pendingEntries = await readdir(pendingRoot, { withFileTypes: true }).catch(() => []);
+  for (const entry of pendingEntries) {
+    if (!entry.isFile() || !entry.name.includes('.tmp-')) continue;
+    const match = ORPHAN_TEMP_RE.exec(entry.name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
+    await rm(join(pendingRoot, entry.name), { force: true }).catch(() => undefined);
+  }
+  const lineageDir = join(host.locksRoot, OUTBOX_LINEAGE_LOCKS_DIR);
+  const lineageEntries = await readdir(lineageDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of lineageEntries) {
+    if (!entry.isFile()) continue;
+    const match = LOCK_RECORD_RE.exec(entry.name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
+    await rm(join(lineageDir, entry.name), { force: true }).catch(() => undefined);
+  }
+}
+
 /** Sync snapshot read for normalize: cached small JSON files avoid thousands of libuv promise round-trips. */
-function readNormalizeRawItemsSync(root: string): OutboxItem[] {
+function readNormalizeRawItemsSync(root: string, rawByItem: Map<OutboxItem, string>): OutboxItem[] {
   let entries: Dirent[];
   try {
     entries = readdirSync(root, { withFileTypes: true });
   } catch {
     return [];
   }
+  cleanupOrphanTempInEntries(root, entries);
   const items: OutboxItem[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
@@ -215,7 +215,10 @@ function readNormalizeRawItemsSync(root: string): OutboxItem[] {
     } catch {
       continue;
     }
-    if (value !== null && typeof value === 'object' && isOutboxItem(value)) items.push(value);
+    if (value !== null && typeof value === 'object' && isOutboxItem(value)) {
+      items.push(value);
+      rawByItem.set(value, text);
+    }
   }
   items.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   return items;
@@ -228,14 +231,22 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
   }> {
     const replayed = await replayNormalizeJournal(host, now);
     await cleanupOrphanTempFiles(host);
-    const active = readNormalizeRawItemsSync(host.root);
-    const dead = readNormalizeRawItemsSync(host.deadRoot);
-    const replaced = readNormalizeRawItemsSync(host.replacedRoot);
+    // Protocol lock holders bump .state-version on every durable acquire/release.
+    // If the token is unchanged when a lineage job holds its lineage lock, the
+    // snapshot rows/raw text for that lineage are still current and no in-protocol
+    // replayer mutated them in between; token mismatch falls back to re-reading
+    // and re-validating every target under the lineage lock (direct-FS fenced).
+    const snapshotStateVersion = readOutboxStateVersionSync(host);
+    const rawByItem = new Map<OutboxItem, string>();
+    const active = readNormalizeRawItemsSync(host.root, rawByItem);
+    const dead = readNormalizeRawItemsSync(host.deadRoot, rawByItem);
+    const replaced = readNormalizeRawItemsSync(host.replacedRoot, rawByItem);
     const all = [...active, ...dead, ...replaced];
-    const paths = new Map<OutboxItem, { path: string; dir: string }>();
-    for (const item of active) paths.set(item, { path: host.pathFor(item.id), dir: host.root });
-    for (const item of dead) paths.set(item, { path: host.deadPathFor(item.id), dir: host.deadRoot });
-    for (const item of replaced) paths.set(item, { path: host.replacedPathFor(item.id), dir: host.replacedRoot });
+    const paths = new Map<OutboxItem, { path: string; dir: string; raw: string }>();
+    for (const item of active) paths.set(item, { path: host.pathFor(item.id), dir: host.root, raw: rawByItem.get(item)! });
+    for (const item of dead) paths.set(item, { path: host.deadPathFor(item.id), dir: host.deadRoot, raw: rawByItem.get(item)! });
+    for (const item of replaced) paths.set(item, { path: host.replacedPathFor(item.id), dir: host.replacedRoot, raw: rawByItem.get(item)! });
+    rawByItem.clear();
     const idCounts = new Map<string, number>();
     for (const item of all) idCounts.set(item.id, (idCounts.get(item.id) ?? 0) + 1);
     const duplicateIds = new Set([...idCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id));
@@ -317,7 +328,12 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
         lockRoots: [...lockRoots],
         paths: members.map((member) => {
           const location = paths.get(member);
-          return { member, path: location?.path, dir: location?.dir };
+          return {
+            member,
+            path: location?.path,
+            dir: location?.dir,
+            raw: location?.raw,
+          };
         }),
       });
     }
@@ -333,9 +349,18 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     }
     const writer = new NormalizeJournalWriter(host);
     const writtenDirs = new Set<string>();
+    const lineageOwner = `normalize_lineage_${randomUUID()}`;
+    let sharedLockRecord;
+    try {
+      sharedLockRecord = createTransientLineageLockBatch(host, lineageOwner, now);
+    } catch {
+      sharedLockRecord = undefined;
+    }
+    const stateVersionReader = snapshotStateVersion !== null
+      ? openOutboxStateVersionReader(host)
+      : null;
     try {
       const outcomes = await runNormalizeJobs(jobs, NORMALIZE_JOB_CONCURRENCY, async (job) => {
-        const lineageOwner = `normalize_lineage_${randomUUID()}`;
         let jobNormalized = 0;
         let jobBlocked = 0;
         const jobErrors: Array<{ lineageRootId: string; error: string }> = [];
@@ -345,27 +370,41 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
               jobBlocked += 1;
               jobErrors.push({ lineageRootId: job.lineageRootId, error: job.result.error });
             }
+            const stateVersion = stateVersionReader?.read() ?? null;
+            const snapshotCurrent = snapshotStateVersion !== null && stateVersion === snapshotStateVersion;
             const writes: Array<{ path: string; dir: string; text: string; beforeHash: string }> = [];
-            for (const { member, path, dir } of job.paths) {
+            for (const { member, path, dir, raw: snapshotRaw } of job.paths) {
               if (!path || !dir) continue;
               // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
               let raw: string;
-              try {
-                raw = readFileSync(path, 'utf8');
-              } catch (error) {
-                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
-                throw error;
+              let current: OutboxItem;
+              if (snapshotCurrent && snapshotRaw !== undefined) {
+                raw = snapshotRaw;
+                current = member;
+              } else {
+                try {
+                  raw = readFileSync(path, 'utf8');
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+                  throw error;
+                }
+                if (snapshotRaw !== undefined && raw === snapshotRaw) {
+                  // Unchanged since the snapshot read: reuse the already-validated item
+                  // and skip duplicate JSON.parse / canonical definition comparison.
+                  current = member;
+                } else {
+                  let parsed: unknown;
+                  try {
+                    parsed = JSON.parse(raw) as unknown;
+                  } catch {
+                    continue;
+                  }
+                  if (!isOutboxItem(parsed)) continue;
+                  current = parsed;
+                  if (current.id !== member.id) continue;
+                  if (!host.sameNormalizationMemberDefinition(current, member)) continue;
+                }
               }
-              let parsed: unknown;
-              try {
-                parsed = JSON.parse(raw) as unknown;
-              } catch {
-                continue;
-              }
-              if (!isOutboxItem(parsed)) continue;
-              const current = parsed;
-              if (current.id !== member.id) continue;
-              if (!host.sameNormalizationMemberDefinition(current, member)) continue;
               const desired = job.result.error ? null : job.result.values.get(member.id) ?? null;
               const meta = { ...(current.meta ?? {}) };
               if (job.result.error) {
@@ -439,13 +478,17 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
               await writer.writeBatch(writes, job.lockRoots);
               for (const { path, dir, text } of writes) {
                 if (host.normalizeFault) await host.normalizeFault('before-write', path);
-                writeNormalizedFileNoFsyncSync(path, text);
+                await writeNormalizedFileNoFsync(path, text);
                 jobNormalized += 1;
                 writtenDirs.add(dir);
                 if (host.normalizeFault) await host.normalizeFault('after-renamed', path);
               }
             }
-          }, { durableLocks: false, waitMs: 5_000 });
+          }, {
+            durableLocks: false,
+            ...(sharedLockRecord ? { sharedLockRecord } : {}),
+            waitMs: 5_000,
+          });
         } catch (error) {
           if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
             return {
@@ -471,6 +514,8 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
         if (outcome.lockFailed) allApplied = false;
       }
     } finally {
+      stateVersionReader?.close();
+      if (sharedLockRecord) disposeTransientLineageLockBatch(sharedLockRecord);
       writer.close();
       if (writtenDirs.size > 0) await fsyncDirectoriesOnce(writtenDirs);
     }

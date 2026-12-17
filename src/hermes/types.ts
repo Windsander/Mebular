@@ -10,6 +10,7 @@ import type {
   SkillInput,
   EpisodeType,
 } from '../memory/types.js';
+import type { ConflictGroupView } from '../memory/conflict-projection.js';
 
 export type { FactInput, EpisodeInput, SkillInput } from '../memory/types.js';
 
@@ -163,6 +164,12 @@ export interface Memory {
   relevance?: number;
   /** 命中来源与解释；仅查询读路径提供，顺序稳定。 */
   provenance?: RetrievalProvenance;
+  /** C2.2 冲突组元数据（记录属于冲突组时）。 */
+  conflict?: { conflictId: string; state: 'pending' | 'terminal'; sideCount: number; truncated?: boolean };
+  /** C2.2 冲突投影未核验/状态标注（provider stale/unavailable 时）。 */
+  conflictState?: 'pending' | 'terminal' | 'unknown' | 'none';
+  conflictUnverified?: boolean;
+  conflictId?: string | null;
 }
 
 export interface RetrievalResult {
@@ -174,6 +181,12 @@ export interface RetrievalResult {
    * 不代表完整匹配总数；分页 `hasMore` 必须继续为 true。
    */
   truncated?: boolean;
+  conflictProjection?: 'ready' | 'stale' | 'unavailable';
+  conflicts?: ConflictGroupView[];
+  warnings?: string[];
+  complete?: boolean;
+  offset?: number;
+  hasMore?: boolean;
 }
 
 // ---------- 用户画像 ----------
@@ -185,6 +198,9 @@ export interface Preference {
   confidence: number;
   validFrom: number;
   validTo?: number;
+  conflictState?: 'pending' | 'terminal' | 'unknown' | 'none';
+  conflictUnverified?: boolean;
+  conflictId?: string | null;
 }
 
 export interface UserProfile {
@@ -192,6 +208,10 @@ export interface UserProfile {
   preferences: Preference[];
   properties: Record<string, unknown>;
   updatedAt: number;
+  conflicts?: ConflictGroupView[];
+  warnings?: string[];
+  conflictProjection?: 'ready' | 'stale' | 'unavailable';
+  complete?: boolean;
 }
 
 // ---------- 技能 ----------
@@ -256,6 +276,12 @@ export interface SearchResult {
   queryTimeMs: number;
   /** 图扩展预算被截断时为 true；结果不是完整候选集。 */
   truncated?: boolean;
+  conflictProjection?: 'ready' | 'stale' | 'unavailable';
+  conflicts?: ConflictGroupView[];
+  warnings?: string[];
+  complete?: boolean;
+  total?: number;
+  hasMore?: boolean;
 }
 
 // ---------- 会话历史 ----------

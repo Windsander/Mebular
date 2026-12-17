@@ -67,6 +67,7 @@ import {
 } from './memory-runtime-token.mjs';
 import { APP_VERSION } from './version.mjs';
 import { openCapabilityBarrier } from './reconcile-barrier.mjs';
+import { createFactRuntime } from './fact-runtime.mjs';
 
 export { domainOfNamespace };
 
@@ -1549,6 +1550,8 @@ function recordView(memory, node, { userId = 'user', withScore = false, detailAv
       ? detailAvailability.get(id) === true
       : metadata.detailAvailable !== false,
     legacy: !isObject(metadata.provenance),
+    ...((memory?.conflict ?? node?.conflict) ? { conflict: memory?.conflict ?? node?.conflict } : {}),
+    ...((memory?.conflictState ?? node?.conflictState) ? { conflictState: memory?.conflictState ?? node?.conflictState, conflictUnverified: (memory?.conflictUnverified ?? node?.conflictUnverified) === true, conflictId: memory?.conflictId ?? node?.conflictId ?? null } : {}),
   };
   if (withScore) {
     if (typeof memory?.relevance === 'number') view.score = memory.relevance;
@@ -2070,6 +2073,13 @@ export function createMemoryCapabilityHandler({
   clearIntervalFn = clearInterval,
   onReconcileSignal = null,
 } = {}) {
+  const factRuntime = createFactRuntime({
+    home, env, now: () => now(), getConfig: () => getConfig(), getApp: () => getApp?.() ?? null,
+    getService: () => getService?.() ?? null, getIdentity: () => getIdentity?.() ?? {},
+    errorFactory: (status, code, message, details, retryable) => new CapabilityError(status, code, message, details, retryable),
+    parseActor: (value) => parseActor(value), parseThreadId: (value) => parseThreadId(value),
+    resolveDomains: (options) => resolveDomains(options),
+  });
   let tokenRecord = null;
   let tokenPromise = null;
   let tokenError = null;
@@ -2511,6 +2521,7 @@ export function createMemoryCapabilityHandler({
       const appValue = getApp?.() ?? null;
       if (!appValue || typeof appValue.onNamespacePurged !== 'function') return;
       purgeUnsubscribe = appValue.onNamespacePurged(async (namespace) => {
+        factRuntime.noteWrite();
         const hash = namespaceHashOf(normalizeNamespace(namespace));
         for (const [scope, entry] of [...l1Cache.entries()]) {
           if (!entry?.namespaceHash || entry.namespaceHash === hash) {
@@ -3442,7 +3453,7 @@ export function createMemoryCapabilityHandler({
       if (!value) {
         throw new CapabilityError(503, 'capability_unavailable', '记忆服务尚未初始化', undefined, true);
       }
-      return value;
+      return factRuntime.instrumentService(value);
     };
 
     const app = () => getApp?.() ?? null;
@@ -3571,6 +3582,7 @@ export function createMemoryCapabilityHandler({
       pendingIndexBatches = [];
       pendingIndexEventCount = 0;
       indexListenerUnsubscribe = coordinator.onCommittedLocalEvents((events) => {
+        factRuntime.noteWrite();
         if (!Array.isArray(events) || events.length === 0) return;
         // P2：仅 active keyed 请求窗口内缓冲必要索引事件；窗口外丢弃并令索引 stale（下次按 durable 重建）。
         if (activeKeyedWindows <= 0) {
@@ -7238,6 +7250,12 @@ export function createMemoryCapabilityHandler({
         return sendOk(result.data, result.warnings, 200, result.degraded);
       }
 
+      if (route === 'facts/resolve') {
+        if (!isPost) throw new CapabilityError(405, 'method_not_allowed', 'facts/resolve 仅接受 POST');
+        const result = await factRuntime.handleResolve(requireObjectBody());
+        return sendOk(result.data, result.warnings, 200, result.degraded);
+      }
+
       if (route === 'detail') {
         if (!isPost) throw new CapabilityError(405, 'method_not_allowed', 'detail 仅接受 POST');
         const payload = requireObjectBody();
@@ -7281,6 +7299,7 @@ export function createMemoryCapabilityHandler({
         const stats = await statsFor(currentService);
         const syncStatus = await syncStatusFor(currentService);
         const identity = identitySnapshot();
+        const factStatus = await factRuntime.status();
         const data = {
           initialized: Boolean(currentService)
             && (typeof app()?.isInitialized === 'function' ? app().isInitialized() : Boolean(app())),
@@ -7293,6 +7312,8 @@ export function createMemoryCapabilityHandler({
           detailQuota: detailLimitsForConfig(),
           detailRetentionDays: { ...DETAIL_RETENTION_DAYS, pinned: 0 },
           idempotency: await idempotencyStatusData(),
+          factIndex: factStatus.factIndex,
+          cardinality: factStatus.cardinality,
           domains: includeCounts
             ? stats.domains.map((entry) => ({
               domain: entry.domain,
@@ -7438,7 +7459,8 @@ export function createMemoryCapabilityHandler({
           ...(truncated ? { truncated: true } : {}),
           tookMs: typeof result?.queryTimeMs === 'number' ? result.queryTimeMs : 0,
           usedDomains: resolved.domains,
-        }, resolved.warnings);
+          ...factRuntime.responseExtras(result),
+        }, factRuntime.withWarnings(resolved.warnings, result));
       }
 
       if (route === 'search') {
@@ -7510,7 +7532,8 @@ export function createMemoryCapabilityHandler({
           ...(result?.truncated === true ? { truncated: true } : {}),
           tookMs: typeof result?.queryTimeMs === 'number' ? result.queryTimeMs : 0,
           usedDomains: resolved.domains,
-        }, resolved.warnings);
+          ...factRuntime.responseExtras(result),
+        }, factRuntime.withWarnings(resolved.warnings, result));
       }
 
       if (route === 'history') {
@@ -7707,7 +7730,8 @@ export function createMemoryCapabilityHandler({
           properties: profile?.properties ?? {},
           legacyCount,
           updatedAt: typeof profile?.updatedAt === 'number' ? profile.updatedAt : now(),
-        }, profileWarnings);
+          ...factRuntime.responseExtras(profile),
+        }, factRuntime.withWarnings(profileWarnings, profile));
       }
 
       if (route === 'graph') {
@@ -7817,7 +7841,8 @@ export function createMemoryCapabilityHandler({
           nodes,
           edges,
           truncated: false,
-        }, resolved.warnings);
+          ...factRuntime.responseExtras(result),
+        }, factRuntime.withWarnings(resolved.warnings, result));
       }
 
       throw new CapabilityError(404, 'not_found', '未知能力端点', { path: relative });
@@ -7875,6 +7900,7 @@ export function createMemoryCapabilityHandler({
         : null,
     }),
     barrier: () => capabilityBarrier,
+    factRuntime,
     ensureBarrier: () => ensureCapabilityBarrier(),
     verifySupersessionMapping: async ({ oldScopeHash, oldRequestId, reintentOpId }) => {
       const storage = getApp?.()?.storage;

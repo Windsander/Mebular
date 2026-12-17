@@ -86,6 +86,14 @@ import {
   type GraphExpandedHit,
 } from './graphRetrieval.js';
 import { normalizeEntityKey } from './entityKey.js';
+import {
+  buildConflictUnits,
+  type ConflictAccess,
+  type ConflictAnnotatedNode,
+  type ConflictGroupView,
+  type ConflictProvider,
+  type ConflictProviderResult,
+} from './conflict-projection.js';
 import type {
   ConversationFilters,
   ConversationHistory,
@@ -125,6 +133,8 @@ export interface MemoryServiceOptions {
    * 不是公共 MCP 参数，也不允许运行时按请求自由选择。
    */
   graphFusion?: GraphFusionMode;
+  /** C2.2 冲突投影端口（组合根注入：capability host=FactIndexProvider；stdio/core=Conservative）。 */
+  conflictProvider?: ConflictProvider;
 }
 
 /** 统一 MemoryRecord 语义类型（observation 始终落为 episode）。 */
@@ -422,6 +432,10 @@ export interface LifecycleOptions {
    * 默认 false；graph 等显式历史读面也复用同一语义。
    */
   includeHistory?: boolean;
+  /** C2.2 单次读路径冲突投影覆盖（优先于构造注入端口）。 */
+  conflictProvider?: ConflictProvider;
+  conflictAccess?: ConflictAccess;
+  conflictDeadlineAt?: number;
 }
 
 /**
@@ -632,6 +646,7 @@ export class MemoryService {
   private readonly userId: string;
   private readonly syncTimeoutMs: number;
   private readonly graphFusion: GraphFusionMode;
+  private readonly conflictProvider: ConflictProvider | null;
 
   constructor(mebular: Mebular, options: MemoryServiceOptions = {}) {
     this.mebular = mebular;
@@ -645,6 +660,7 @@ export class MemoryService {
     this.graphFusion = options.graphFusion === 'off' || options.graphFusion === 'rrf'
       ? options.graphFusion
       : 'post-fusion';
+    this.conflictProvider = options.conflictProvider ?? null;
 
     // 同步应用远端事件后索引可能落后：标记失效，下次向量查询增量回填（G2-R）
     try {
@@ -655,6 +671,55 @@ export class MemoryService {
     } catch {
       // 门面未初始化时 sync 不可访问；调用方应先 initialize 再构造服务
     }
+  }
+
+  // ---------- C2.2 冲突投影（只读端口；不写数据） ----------
+
+  private async requestConflictProjects(
+    nodes: Node[],
+    options: LifecycleOptions & ReadScopeOptions,
+  ): Promise<{ result: ConflictProviderResult; access: ConflictAccess; deadlineAt: number } | null> {
+    const provider = options.conflictProvider ?? this.conflictProvider;
+    if (!provider) return null;
+    const rawDomains = options.domains ?? (options as { filters?: { namespace?: string | string[] } }).filters?.namespace;
+    const domainList = Array.isArray(rawDomains)
+      ? rawDomains
+      : typeof rawDomains === 'string' ? [rawDomains] : [];
+    const access = options.conflictAccess ?? (() => {
+      const allowedDomains = new Set(domainList.length > 0
+        ? domainList
+        : nodes.map((node) => domainOfNamespace(node.namespace)).filter((domain) => !domain.startsWith('__')));
+      return {
+        allowedDomains,
+        canRead(node: Node): boolean {
+          if (!node || isInternalNode(node)) return false;
+          const domain = domainOfNamespace(node.namespace);
+          return allowedDomains.has(domain) && !domain.startsWith('__');
+        },
+      };
+    })();
+    const deadlineAt = options.conflictDeadlineAt ?? (Date.now() + 500);
+    const domains = [...access.allowedDomains];
+    let result = await provider.findGroupsForCandidateNodes({
+      candidates: nodes,
+      domains,
+      access,
+      deadlineAt,
+    });
+    if ((result.state === 'stale' || result.state === 'unavailable')
+      && result.retryable === true && Date.now() < deadlineAt) {
+      result = await provider.findGroupsForCandidateNodes({
+        candidates: nodes,
+        domains,
+        access,
+        deadlineAt,
+      });
+    }
+    return { result, access, deadlineAt };
+  }
+
+  private static isConflictFactNode(node: Node): boolean {
+    return node.type === 'fact' || node.type === 'preference';
   }
 
   // ---------- 写入 ----------
@@ -1973,10 +2038,74 @@ export class MemoryService {
       // 修正/retire 后旧记录保留为历史证据，但默认不再作为“当前事实”召回。
       && isReadableAtRecall(node, includeHistory, asOf));
 
+    const offset = query.offset ?? 0;
+    const conflictBundle = await this.requestConflictProjects(
+      filtered.map(({ node }) => node),
+      query as MemoryQuery & LifecycleOptions & ReadScopeOptions,
+    );
+    if (conflictBundle) {
+      if (conflictBundle.result.state === 'ready') {
+        const units = buildConflictUnits(
+          filtered.map(({ node }) => node),
+          conflictBundle.result,
+          {
+            offset,
+            limit: query.limit !== undefined ? query.limit : filtered.length,
+            maxSidesPerGroup: 64,
+          },
+        );
+        const metaById = new Map(filtered.map(({ node, relevance, provenance }) => [
+          node.id,
+          { relevance, provenance },
+        ]));
+        const memories = units.records.map((record) => {
+          const meta = metaById.get(record.id);
+          const memory = toMemory(record, meta?.relevance, meta?.provenance);
+          const conflict = (record as ConflictAnnotatedNode).conflict;
+          if (conflict) memory.conflict = conflict;
+          return memory;
+        });
+        return {
+          memories,
+          queryTimeMs: Date.now() - startedAt,
+          totalMatches: units.total,
+          ...(graphTruncated || units.truncated ? { truncated: true } : {}),
+          conflictProjection: 'ready',
+          conflicts: units.groups,
+          warnings: units.warnings,
+          complete: true,
+          offset: units.offset,
+          hasMore: units.hasMore,
+        };
+      }
+      const projection = conflictBundle.result.state === 'stale' ? 'stale' : 'unavailable';
+      const limited = query.limit !== undefined
+        ? filtered.slice(offset, offset + query.limit)
+        : filtered.slice(offset);
+      const memories = limited.map(({ node, relevance, provenance }) => {
+        const memory = toMemory(node, relevance, provenance);
+        if (MemoryService.isConflictFactNode(node)) {
+          memory.conflictState = 'unknown';
+          memory.conflictUnverified = true;
+          memory.conflictId = null;
+        }
+        return memory;
+      });
+      return {
+        memories,
+        queryTimeMs: Date.now() - startedAt,
+        totalMatches: query.query ? Math.max(filtered.length, totalMatchesHint ?? 0) : filtered.length,
+        ...(graphTruncated ? { truncated: true } : {}),
+        conflictProjection: projection,
+        conflicts: [],
+        warnings: [projection === 'stale' ? 'conflict_projection_stale' : 'conflict_projection_unavailable'],
+        complete: false,
+        offset,
+      };
+    }
     const totalMatches = query.query
       ? Math.max(filtered.length, totalMatchesHint ?? 0)
       : filtered.length;
-    const offset = query.offset ?? 0;
     const limited = query.limit !== undefined
       ? filtered.slice(offset, offset + query.limit)
       : filtered.slice(offset);
@@ -2081,7 +2210,42 @@ export class MemoryService {
     }
 
     const filtered = [...direct.map((hit) => hit.node), ...expanded];
-    const limited = query.limit !== undefined ? filtered.slice(0, query.limit) : filtered;
+    const conflictBundle = await this.requestConflictProjects(
+      filtered,
+      query as SearchQuery & LifecycleOptions & ReadScopeOptions,
+    );
+    let limited: Node[];
+    let conflictExtras: Partial<SearchResult> = {};
+    if (conflictBundle) {
+      if (conflictBundle.result.state === 'ready') {
+        const units = buildConflictUnits(filtered, conflictBundle.result, {
+          offset: 0,
+          limit: query.limit !== undefined ? query.limit : filtered.length,
+          maxSidesPerGroup: 64,
+        });
+        limited = units.records;
+        conflictExtras = {
+          conflictProjection: 'ready',
+          conflicts: units.groups,
+          warnings: units.warnings,
+          complete: true,
+          total: units.total,
+          hasMore: units.hasMore,
+          ...(units.truncated ? { truncated: true } : {}),
+        };
+      } else {
+        const projection = conflictBundle.result.state === 'stale' ? 'stale' : 'unavailable';
+        limited = query.limit !== undefined ? filtered.slice(0, query.limit) : filtered;
+        conflictExtras = {
+          conflictProjection: projection,
+          conflicts: [],
+          warnings: [projection === 'stale' ? 'conflict_projection_stale' : 'conflict_projection_unavailable'],
+          complete: false,
+        };
+      }
+    } else {
+      limited = query.limit !== undefined ? filtered.slice(0, query.limit) : filtered;
+    }
 
     const relations: Relation[] = [];
     if (query.includeRelations) {
@@ -2117,15 +2281,28 @@ export class MemoryService {
       }
     }
 
-    return {
-      memories: limited.map((node) => toMemory(
+    const memories = limited.map((node) => {
+      const memory = toMemory(
         node,
         lexicalRelevance.get(node.id),
         provenance.get(node.id),
-      )),
+      );
+      const conflict = (node as ConflictAnnotatedNode).conflict;
+      if (conflict) memory.conflict = conflict;
+      if (conflictBundle && conflictBundle.result.state !== 'ready'
+        && MemoryService.isConflictFactNode(node)) {
+        memory.conflictState = 'unknown';
+        memory.conflictUnverified = true;
+        memory.conflictId = null;
+      }
+      return memory;
+    });
+    return {
+      memories,
       relations,
       queryTimeMs: Date.now() - startedAt,
       ...(graphTruncated ? { truncated: true } : {}),
+      ...conflictExtras,
     };
   }
 
@@ -2184,13 +2361,47 @@ export class MemoryService {
       ...(namespace !== undefined ? { namespace } : {}),
     })).filter((fact) => (fact.tags ?? []).includes(PREFERENCE_TAG));
 
-    const preferences: Preference[] = preferenceFacts.map((fact) => ({
+    const conflictBundle = await this.requestConflictProjects(
+      preferenceFacts as unknown as Node[],
+      options,
+    );
+    let visibleFacts = preferenceFacts;
+    let conflictExtras: Partial<UserProfile> = {};
+    if (conflictBundle) {
+      if (conflictBundle.result.state === 'ready') {
+        const conflicted = new Set(conflictBundle.result.groups.flatMap((group) => group.sideIds));
+        visibleFacts = preferenceFacts.filter((fact) => !conflicted.has(fact.id));
+        const warnings = new Set<string>();
+        for (const group of conflictBundle.result.groups) {
+          warnings.add('conflict_unresolved');
+          if (group.state === 'terminal') warnings.add('conflict_terminal');
+        }
+        conflictExtras = {
+          conflicts: conflictBundle.result.groups,
+          warnings: [...warnings],
+          conflictProjection: 'ready',
+          complete: true,
+        };
+      } else {
+        const projection = conflictBundle.result.state === 'stale' ? 'stale' : 'unavailable';
+        conflictExtras = {
+          conflicts: [],
+          warnings: [projection === 'stale' ? 'conflict_projection_stale' : 'conflict_projection_unavailable'],
+          conflictProjection: projection,
+          complete: false,
+        };
+      }
+    }
+    const preferences: Preference[] = visibleFacts.map((fact) => ({
       id: fact.id,
       type: fact.content.predicate,
       value: fact.content.object,
       confidence: fact.content.confidence ?? 1,
       validFrom: fact.validFrom ?? fact.createdAt,
       validTo: fact.validTo === 9999999999999 ? undefined : fact.validTo,
+      ...(conflictBundle && conflictBundle.result.state !== 'ready'
+        ? { conflictState: 'unknown' as const, conflictUnverified: true, conflictId: null }
+        : {}),
     }));
 
     return {
@@ -2198,6 +2409,7 @@ export class MemoryService {
       preferences,
       properties: (userEntity?.content as { properties?: Record<string, unknown> })?.properties ?? {},
       updatedAt: Date.now(),
+      ...conflictExtras,
     };
   }
 
@@ -2897,13 +3109,95 @@ export class MemoryService {
       !isInternalNode(node)
       && (includeArchived || !isArchived(node))
       && isReadableAtRecall(node, includeHistory, asOf);
-    const keptIds = new Set(result.visitedNodes.filter(keep).map((n) => n.id));
+    const keptNodes = result.visitedNodes.filter(keep);
+    const keptIds = new Set(keptNodes.map((n) => n.id));
+    const visitedEdges = result.visitedEdges.filter((e) => keptIds.has(e.source) && keptIds.has(e.target));
+    const conflictBundle = await this.requestConflictProjects(
+      keptNodes.filter((node) => MemoryService.isConflictFactNode(node)),
+      options ?? {},
+    );
+    if (!conflictBundle) {
+      return {
+        ...result,
+        visitedNodes: keptNodes,
+        visitedEdges,
+      };
+    }
+    if (conflictBundle.result.state === 'ready') {
+      const groups = conflictBundle.result.groups;
+      const conflictByNode = new Map<string, ConflictGroupView>();
+      for (const group of groups) {
+        for (const id of group.sideIds) conflictByNode.set(id, group);
+      }
+      const cloned: Node[] = keptNodes.map((node) => {
+        const group = conflictByNode.get(node.id);
+        if (!group) return node;
+        return {
+          ...node,
+          conflict: {
+            conflictId: group.conflictId,
+            state: group.state,
+            sideCount: group.sideCount,
+            ...(group.truncated ? { truncated: true } : {}),
+          },
+        } as ConflictAnnotatedNode;
+      });
+      const present = new Set(cloned.map((node) => node.id));
+      const added: Node[] = [];
+      for (const group of groups) {
+        for (const id of [...group.sideIds].sort()) {
+          if (present.has(id)) continue;
+          const side = conflictBundle.result.sideNodes[id];
+          if (!side) continue;
+          present.add(id);
+          added.push({
+            ...side,
+            conflict: {
+              conflictId: group.conflictId,
+              state: group.state,
+              sideCount: group.sideCount,
+              ...(group.truncated ? { truncated: true } : {}),
+            },
+          } as ConflictAnnotatedNode);
+        }
+      }
+      const warnings = new Set<string>();
+      for (const group of groups) {
+        warnings.add('conflict_unresolved');
+        if (group.state === 'terminal') warnings.add('conflict_terminal');
+        if (group.truncated) warnings.add('conflict_group_truncated');
+        if (group.cardinality === 'unknown') warnings.add('cardinality_unknown');
+      }
+      return {
+        ...result,
+        visitedNodes: [...cloned, ...added],
+        visitedEdges,
+        conflicts: groups,
+        conflictProjection: 'ready',
+        complete: true,
+        warnings: [...warnings],
+      } as TraverseResult;
+    }
+    const projection = conflictBundle.result.state === 'stale' ? 'stale' : 'unavailable';
+    const marked = keptNodes.map((node) => (
+      MemoryService.isConflictFactNode(node)
+        ? ({
+          ...node,
+          conflictState: 'unknown',
+          conflictUnverified: true,
+          conflictId: null,
+        } as unknown as Node)
+        : node
+    ));
     return {
       ...result,
-      visitedNodes: result.visitedNodes.filter(keep),
-      // G-ML-1r：**两端都在可见集**才保留边——否则归档/内部/历史节点 id 会经端点泄漏
-      visitedEdges: result.visitedEdges.filter((e) => keptIds.has(e.source) && keptIds.has(e.target)),
-    };
+      visitedNodes: marked,
+      visitedEdges,
+      conflicts: [],
+      conflictProjection: projection,
+      complete: false,
+      warnings: [projection === 'stale' ? 'conflict_projection_stale' : 'conflict_projection_unavailable'],
+    } as TraverseResult;
   }
 
   async import(input: ImportInput): Promise<ImportResult> {

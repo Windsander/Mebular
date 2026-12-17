@@ -1153,6 +1153,30 @@ export class ReconcileSupervisor {
           payload, currentTokenId, tokenRecord,
         });
       }
+      case 'capability.factConflicts': {
+        await this.#withVerifiedWorkerFence(payload);
+        const runtime = this.capability?.factRuntime;
+        if (!runtime || typeof runtime.listConflictsPage !== 'function') {
+          return { state: 'ready', retryable: false, conflicts: [], nextAfterKeyHash: null, hasMore: false };
+        }
+        return await runtime.listConflictsPage({
+          afterKeyHash: typeof payload.afterKeyHash === 'string' ? payload.afterKeyHash : null,
+          limit: payload.limit,
+          deadlineAt: payload.deadlineAt,
+        });
+      }
+      case 'capability.factConflictInspect': {
+        await this.#withVerifiedWorkerFence(payload);
+        const runtime = this.capability?.factRuntime;
+        if (!runtime || typeof runtime.inspectConflict !== 'function') {
+          return { state: 'ready', complete: true, conflict: false, reason: 'runtime_unavailable' };
+        }
+        return await runtime.inspectConflict({
+          conflictId: typeof payload.conflictId === 'string' ? payload.conflictId : null,
+          keyHash: payload.conflictKeyHash,
+          deadlineAt: payload.deadlineAt,
+        });
+      }
       case 'capability.settle': {
         const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
         const barrier = await this.requireBarrier();

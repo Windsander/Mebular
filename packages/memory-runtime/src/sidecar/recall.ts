@@ -4018,11 +4018,11 @@ export class RecallService {
       candidates.push(candidate);
     }
 
-    this.assignConflictGroups(candidates, cue);
+    this.assignConflictGroups(candidates, cue, warnings);
     return candidates;
   }
 
-  private assignConflictGroups(candidates: Candidate[], cue: Cue): void {
+  private assignConflictGroups(candidates: Candidate[], cue: Cue, warnings: string[] = []): void {
     const groups = new Map<string, Candidate[]>();
     for (const candidate of candidates) {
       if (!candidate.conflictKey || candidate.filteredReason) continue;
@@ -4034,6 +4034,22 @@ export class RecallService {
       if (list.length < 2) continue;
       const objects = new Set(list.map((candidate) => candidate.conflictObject ?? ''));
       if (objects.size < 2) continue;
+      // C2.2：provider stale/unavailable（conflictUnverified/conflictState:'unknown'）或
+      // 组 sideCount > 实际出现 sides 数 → 整组未核验，抑制显示 + warning，绝不展示单侧。
+      const anyUnverified = list.some((candidate) => {
+        const record = candidate.record;
+        return record.conflictState === 'unknown' || record.conflictUnverified === true;
+      });
+      const maxSideCount = list.reduce((max, candidate) => {
+        const conflict = isObject(candidate.record.conflict) ? candidate.record.conflict : null;
+        const sideCount = conflict && typeof conflict.sideCount === 'number' ? conflict.sideCount : 0;
+        return Math.max(max, sideCount);
+      }, 0);
+      if (anyUnverified || maxSideCount > list.length) {
+        for (const candidate of list) candidate.filteredReason = 'conflict_unverified';
+        pushWarning(warnings, 'conflict_deferred_unverified');
+        continue;
+      }
       const groupId = `cg_${sha256(key).slice(0, 12)}`;
       for (const candidate of list) candidate.fragment.conflictGroup = groupId;
       if (!cue.detailIntent.reasons.includes('conflict')

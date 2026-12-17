@@ -17,6 +17,7 @@ import {
 import { ReconcileJobStore } from './reconcile-jobs.mjs';
 import { streamRepairScan, validateReintentTerminalSummary } from './reconcile-proof-protocol.mjs';
 import { readMaintenanceLock } from './reconcile-maintenance.mjs';
+import { processFactConflictJob, scanFactConflictsForTick } from './fact-reconcile-job.mjs';
 
 let outboxModulesPromise = null;
 
@@ -85,6 +86,39 @@ export class ReconcileCoordinator {
     this.maxJobsPerTick = options.maxJobsPerTick ?? 4;
     this.repairPageSize = options.repairPageSize ?? 40;
     this.log = options.log ?? (() => undefined);
+    this.factConflictScanCursor = null;
+  }
+
+  async scanFactConflicts(session, store) {
+    const result = await scanFactConflictsForTick({
+      store,
+      dataDir: this.dataDir,
+      session,
+      callIpc: (method, payload) => this.#ipcOrThrow(method, payload),
+      now: this.now,
+      afterKeyHash: this.factConflictScanCursor,
+    });
+    this.factConflictScanCursor = typeof result?.cursor === 'string' ? result.cursor : null;
+    return result;
+  }
+
+  async runFactConflictJobs(session, store, now) {
+    const jobs = await store.listJobs();
+    const runnable = jobs.filter((job) => (
+      job.kind === 'fact_conflict'
+      && (job.status === 'pending' || job.status === 'blocked' || job.status === 'leased')
+      && (job.notBefore ?? 0) <= now
+      && job.expiresAt > now
+    )).slice(0, this.maxJobsPerTick);
+    const processed = [];
+    for (const job of runnable) {
+      const fresh = await store.readJob(job.jobId);
+      if (!fresh) continue;
+      if (fresh.status === 'leased' && store.leaseLive(fresh, now)) continue;
+      const result = await this.runJobWithRetry(fresh, session);
+      processed.push({ jobId: job.jobId, ...result });
+    }
+    return processed;
   }
 
   async ensureJobStore() {
@@ -104,7 +138,8 @@ export class ReconcileCoordinator {
     const store = await this.ensureJobStore();
     const jobs = await store.listJobs();
     if (jobs.some((job) => (
-      ['pending', 'blocked', 'leased'].includes(job.status)
+      job.kind !== 'fact_conflict'
+      && ['pending', 'blocked', 'leased'].includes(job.status)
       && (job.notBefore ?? 0) <= now
       && job.expiresAt > now
     ))) return true;
@@ -804,6 +839,18 @@ export class ReconcileCoordinator {
   }
 
   async processJob(job, session, lease, leaseGuard = null) {
+    if (job.kind === 'fact_conflict') {
+      const store = await this.ensureJobStore();
+      return processFactConflictJob({
+        job,
+        store,
+        session,
+        lease,
+        callIpc: (method, payload) => this.#ipcOrThrow(method, payload),
+        fenceAssert: () => this.#fenceFor(session).assert(),
+        now: this.now,
+      });
+    }
     const store = await this.ensureJobStore();
     const now = this.now();
     const fence = {
@@ -2185,6 +2232,23 @@ export class ReconcileCoordinator {
     } catch (error) {
       const code = errorCode(error);
       const retryable = error.retryable === true || errorRetryable(error);
+      if (leasedJob.kind === 'fact_conflict') {
+        if (code === 'stale_generation' || leaseLost) return { status: 'skipped', code };
+        try {
+          await store.rescheduleJob({
+            jobId: leasedJob.jobId,
+            ownerToken: session.ownerToken,
+            fencingToken: lease.fencingToken,
+            code,
+            retryable,
+            notBefore: now + Math.min(300_000, 2000 * (2 ** Math.max(0, leasedJob.attempts - 1))),
+            now,
+          });
+          return { status: 'retry', code };
+        } catch {
+          return { status: 'skipped', code };
+        }
+      }
       let rawIntentStatus = null;
       try {
         const outboxRoot = join(this.dataDir, 'outbox');
@@ -2637,7 +2701,19 @@ export class ReconcileCoordinator {
     let processed = [];
     let scannedJobs = 0;
     let terminalArchiveRetry = null;
+    let factConflicts = null;
     const tickErrors = [];
+    try {
+      factConflicts = await this.scanFactConflicts(session, store);
+      if (factConflicts?.error) {
+        tickErrors.push({ area: 'fact_conflict_scan', code: factConflicts.error });
+      }
+    } catch (error) {
+      tickErrors.push({ area: 'fact_conflict_scan', code: errorCode(error) });
+    }
+    if (!reconcilePhase) {
+      processed = await this.runFactConflictJobs(session, store, now);
+    }
     if (reconcilePhase) {
       try {
         terminalArchiveRetry = await this.retryTerminalArchives(session);
@@ -2716,6 +2792,7 @@ export class ReconcileCoordinator {
       scannedJobs,
       proofMaintenance,
       jobCleanup,
+      ...(factConflicts ? { factConflicts } : {}),
       ...(terminalArchiveRetry ? { terminalArchiveRetry } : {}),
       ...(tickErrors.length > 0 ? { tickErrors } : {}),
     };

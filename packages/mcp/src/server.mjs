@@ -6,7 +6,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { existsSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MemoryService } from '@mebular/core';
+import { ConservativeConflictProvider, MemoryService } from '@mebular/core';
 import { createMebular, configPath, homeDir, loadConfigFile } from './config.mjs';
 import { registerTools } from './tools.mjs';
 import { startHttpServer, acquireLock, pidAlive } from './serve.mjs';
@@ -120,7 +120,7 @@ export async function startStdioServer() {
     }
   }
   const { app } = await createMebular();
-  const service = new MemoryService(app);
+  const service = new MemoryService(app, { conflictProvider: new ConservativeConflictProvider({ mebular: app }) });
   // stdio 也是「本进程唯一写者」：任务工具复用同一个 app（同一 EventLog），不再另开离线实例。
   const handle = serveStdio(() => buildServer(service, { toolContext: { home, mebular: app } }));
 
@@ -252,7 +252,7 @@ export async function startServeServer(options = {}) {
     try {
       const created = await createMebular();
       const { app, storagePath, deviceId, config, effective } = created;
-      const service = new MemoryService(app);
+      const service = new MemoryService(app, { conflictProvider: new ConservativeConflictProvider({ mebular: app }) });
       const httpCfg = config?.mcp?.http ?? {};
       const tlsKey = serverContext?.tlsKey ?? options.tlsKey ?? httpCfg.tlsKey;
       const tlsCert = serverContext?.tlsCert ?? options.tlsCert ?? httpCfg.tlsCert;

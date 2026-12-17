@@ -495,7 +495,7 @@ export class ReconcileJobStore {
     if (!Array.isArray(input.sideIds) || input.sideIds.some((id) => typeof id !== 'string')) {
       throw Object.assign(new Error('sideIds 非法'), { code: 'validation_error' });
     }
-    return this.#withConflictLock(input.conflictId, async () => {
+    const write = () => this.#withConflictLock(input.conflictId, async () => {
       const existing = await readJsonSafe(conflictPath(this.dataDir, input.conflictId), null);
       const conflict = {
         version: 1,
@@ -507,10 +507,87 @@ export class ReconcileJobStore {
         jobId: input.jobId ?? existing?.jobId ?? null,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
-        sideCount: new Set(input.sideIds).size,
+        sideCount: typeof input.sideCount === 'number' && Number.isFinite(input.sideCount)
+          ? Math.max(new Set(input.sideIds).size, Math.trunc(input.sideCount))
+          : new Set(input.sideIds).size,
       };
       await atomicWrite(conflictPath(this.dataDir, input.conflictId), conflict, 1024);
       return conflict;
+    });
+    if (input.lease) {
+      const lease = input.lease;
+      if (typeof lease.jobId !== 'string' || !/^rj_[0-9a-f]{32}$/.test(lease.jobId)) {
+        throw Object.assign(new Error('jobId 非法'), { code: 'validation_error' });
+      }
+      return this.#locked(lease.jobId, async () => {
+        const at = input.now ?? this.now();
+        const job = await this.readJob(lease.jobId);
+        if (!job || !job.lease || job.status === 'done' || job.status === 'cancelled'
+          || job.status === 'conflict_terminal'
+          || job.lease.ownerToken !== lease.ownerToken
+          || job.lease.fencingToken !== lease.fencingToken
+          || !this.leaseLive(job, at)) {
+          throw Object.assign(new Error('job lease fencingToken 不匹配或已过期'), { code: 'stale_generation' });
+        }
+        return write();
+      });
+    }
+    return write();
+  }
+
+  async readConflict(conflictId) {
+    this.#assertConflictId(conflictId);
+    const raw = await readJsonSafe(conflictPath(this.dataDir, conflictId), null);
+    return raw && raw.version === 1 && raw.conflictId === conflictId ? raw : null;
+  }
+
+  /** 内部取消：仅未终态 job 可取消；重复取消幂等；终态拒绝；lease guard 可选。 */
+  async cancelJob({ jobId, reason = 'cancelled', ownerToken, fencingToken, expectedRevision, now }) {
+    return this.#locked(jobId, async () => {
+      const at = now ?? this.now();
+      const job = await this.readJob(jobId);
+      if (!job) return { cancelled: false, reason: 'not_found', job: null };
+      if (job.status === 'cancelled') return { cancelled: true, duplicate: true, job };
+      if (job.status === 'done' || job.status === 'conflict_terminal') {
+        return { cancelled: false, reason: 'terminal', job };
+      }
+      if (ownerToken !== undefined || fencingToken !== undefined) {
+        if (!job.lease || job.lease.ownerToken !== ownerToken
+          || job.lease.fencingToken !== fencingToken) {
+          throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
+        }
+      }
+      if (expectedRevision !== undefined && (Number(job.revision) || 0) !== expectedRevision) {
+        throw Object.assign(new Error('job revision 不匹配'), { code: 'stale_generation' });
+      }
+      const next = {
+        ...job,
+        revision: (Number(job.revision) || 0) + 1,
+        status: 'cancelled',
+        outcome: 'cancelled',
+        result: { outcome: 'cancelled', outboxId: null, reason: typeof reason === 'string' ? reason : 'cancelled' },
+        lease: job.lease ? { ...job.lease, leaseUntil: 0, heartbeatAt: at } : null,
+        updatedAt: at,
+      };
+      await atomicWrite(jobPath(this.dataDir, jobId), next);
+      const done = {
+        version: 1,
+        kind: 'reconcile_job_done',
+        jobId,
+        dedupeKey: job.dedupeKey,
+        kindOfJob: job.kind,
+        status: 'cancelled',
+        outcome: 'cancelled',
+        result: next.result,
+        evidenceHash: job.evidenceHash ?? null,
+        reopenCondition: null,
+        finishedAt: at,
+        createdAt: job.createdAt,
+        updatedAt: at,
+        expiresAt: at + JOB_DONE_RETENTION_MS,
+      };
+      await atomicWrite(jobDonePath(this.dataDir, jobId), done);
+      return { cancelled: true, duplicate: false, job: next };
     });
   }
 

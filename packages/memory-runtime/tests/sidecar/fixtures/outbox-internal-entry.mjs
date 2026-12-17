@@ -4,7 +4,7 @@
 //
 // Required env:
 //   MEBULAR_TEST_OUTBOX_HOME       temp home (outbox at <home>/outbox)
-//   MEBULAR_TEST_OUTBOX_OP         enqueue | arm | rotate | replace | recover | resolve | cleanup
+//   MEBULAR_TEST_OUTBOX_OP         enqueue | arm | rotate | replace | recover | resolve | cleanup | normalize
 //   MEBULAR_TEST_OUTBOX_ARGS       JSON args for the operation
 // Optional env:
 //   MEBULAR_TEST_OUTBOX_PAUSE_PHASE  fault phase name to pause in (KILL target)
@@ -26,8 +26,10 @@ const moduleUrl = process.env.MEBULAR_TEST_OUTBOX_MODULE_URL
   ?? new URL('../../../dist/sidecar/local-layer.js', import.meta.url).href;
 const { BoundedOutbox } = await import(moduleUrl);
 
+let tmpCounter = 0;
 const writeJsonAtomic = async (path, value) => {
-  const tmp = `${path}.${process.pid}.tmp`;
+  tmpCounter += 1;
+  const tmp = `${path}.${process.pid}.${tmpCounter}.tmp`;
   await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
   await rename(tmp, path);
 };
@@ -48,6 +50,7 @@ const outbox = new BoundedOutbox({
   replacementFault: pauseAtPhase,
   replacementIoFault: pauseAtPhase,
   revivalFault: pauseAtPhase,
+  normalizeFault: pauseAtPhase,
 });
 await outbox.init();
 
@@ -71,6 +74,8 @@ if (op === 'enqueue') {
   result = await outbox.resolveAmbiguousNotCommitted(args.id);
 } else if (op === 'cleanup') {
   result = await outbox.cleanup();
+} else if (op === 'normalize') {
+  result = await outbox.normalizeLineages({ ...(args.now !== undefined ? { now: args.now } : {}) });
 } else {
   throw new Error(`unknown internal outbox test op: ${op}`);
 }

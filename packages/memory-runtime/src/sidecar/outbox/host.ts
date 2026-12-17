@@ -4,6 +4,15 @@ import { type OutboxReaderHeartbeat, type OutboxRotationArm, type OutboxRotation
 import { type SafeLockHandle } from '../safe-lock.js';
 import { type OutboxCleanupResult, type OutboxCommitted, type OutboxDetailFailure, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxFinalizeMarker, type OutboxItem, type OutboxReaderQuiesceOptions, type OutboxReaderQuiesceResult, type OutboxReplacementPhase, type OutboxReplacementResult, type OutboxReplayCompletion, type OutboxReplayLeaseResult, type OutboxRotationInput, type OutboxRotationPhase, type OutboxRotationResult, type OutboxRotationStatus, type OutboxStats, type StoredRevivalIntent } from './types.js';
 
+export interface OutboxTransientLockRecord {
+  readonly kind: 'lineage';
+  readonly owner: string;
+  readonly acquiredAt: number;
+  readonly recordPath: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
 export interface OutboxHost {
   readonly root: string;
   readonly deadRoot: string;
@@ -52,10 +61,14 @@ export interface OutboxHost {
   lineageLockPath(lineageRootId: string): string;
   readRawItems(root?: string): Promise<OutboxItem[]>;
   readReplacedItems(): Promise<OutboxItem[]>;
+  readonly normalizeFault?: (phase: 'before-write' | 'after-renamed' | 'replay-after-read', path: string) => void | Promise<void>;
+  readonly normalizeJournalFault?: (phase: 'partial-write' | 'before-fsync' | 'before-dir-fsync') => void;
   /**
    * C1.1 legacy 数据归一化：旧 replaceWithRetryChild 把 generation 当拆批计数，
    * 这里按 replacementOf/replacedBy 的真实 edge 重算 generation/splitDepth。
    * 幂等；active/dead/replaced 全部覆盖；无法判定的 lineage 写 fail-closed marker。
+   * Report `normalized` counts items durably restored from replayed redo journal
+   * plus items newly materialized by this call.
    */
   normalizeLineages({ now }?: {
       now?: number;
@@ -243,8 +256,13 @@ export interface OutboxHost {
   /** 原子 reclaim guard（LCK-6b）：统一 safe-lock 完整 record + symlink/link 原子发布。 */
   acquireReclaimGuard(owner: string, now: number): Promise<OutboxRotationReclaimGuard>;
   releaseReclaimGuard(owner: string): Promise<void>;
-  acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string): Promise<OutboxRotationLockRecord>;
-  releaseRotationLock(path: string, owner: string): Promise<void>;
+  acquireRotationLock(path: string, kind: 'mutation' | 'lineage', owner: string, now: number, lineageRootId?: string, options?: {
+    durable?: boolean;
+    sharedRecord?: OutboxTransientLockRecord;
+    beforePublish?: () => void | Promise<void>;
+    afterPublish?: () => void | Promise<void>;
+  }): Promise<OutboxRotationLockRecord>;
+  releaseRotationLock(path: string, owner: string, options?: { afterUnlink?: () => void | Promise<void> }): Promise<void>;
   refreshRotationLock(path: string, owner: string, now: number): Promise<boolean>;
   /** 收集 lineage 相关项：同 root + parentId/replacedBy/meta.replacementOf 链，覆盖 active/dead/replaced。 */
   readLineageMembers(item: OutboxItem): Promise<OutboxItem[]>;
@@ -255,12 +273,12 @@ export interface OutboxHost {
   assertNoOtherExecutableLeaf(item: OutboxItem, code?: 'outbox_conflict' | 'rotation_conflict'): Promise<void>;
   /** 找到 item 当前所在路径（active/dead/replaced）；不存在返回 null。 */
   findItemPath(id: string): Promise<string | null>;
-  withLineageLock<T>(lineageRootId: string, owner: string, now: number, operation: () => Promise<T>): Promise<T>;
+  withLineageLock<T>(lineageRootId: string, owner: string, now: number, operation: () => Promise<T>, options?: { durableLock?: boolean }): Promise<T>;
   /**
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
    * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
    */
-  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>): Promise<T>;
+  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: (state: { fastPath: boolean }) => Promise<T>, options?: { durableLocks?: boolean; sharedLockRecord?: OutboxTransientLockRecord; waitMs?: number }): Promise<T>;
   sameNormalizationMemberDefinition(current: OutboxItem, expected: OutboxItem): boolean;
   readRotationArm(now?: number): Promise<OutboxRotationArm | null>;
   rotationArmActive(now?: number): Promise<boolean>;

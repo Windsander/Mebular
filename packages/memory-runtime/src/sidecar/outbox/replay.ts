@@ -8,6 +8,7 @@ import { redactText } from '../text.js';
 import { ambiguityOfFailure, appendFailureHistory, finalizeSnapshot, isOutboxItem, itemBytes, mergeCommitted, mergeDetailFailures, minimizeOutboxValue } from './codec.js';
 import { DAY_MS, OUTBOX_DEAD_RETENTION_DAYS, OUTBOX_REPLAY_LEASE_MS } from './paths.js';
 import { LocalLayerError, type OutboxCleanupResult, type OutboxCommitted, type OutboxDetailFailure, type OutboxFailureView, type OutboxFinalizeMarker, type OutboxItem, type OutboxReplayCompletion, type OutboxReplayLeaseResult, type OutboxStats, type StoredFinalizeMarker } from './types.js';
+import { deadCleanupProtection } from './reintent.js';
 
 /**
    * 写 active outbox path 的统一临界区：先读 active 拿 lineageRootId，再取同一
@@ -454,7 +455,22 @@ export async function cleanupDependencies<T>(host: OutboxHost, now: number,
     operation: (protectedStagingIds: ReadonlySet<string>) => Promise<T> | T,
     onDead?: (item: OutboxItem) => void | Promise<void>,): Promise<{ expired: number; result: T }> {
     if (host.recoveryBlockedFlag) {
-      const result = await operation(new Set<string>());
+      // P1：recoveryBlocked 不得用空保护集清理 staging；从持久化 outbox 中仍持 live replay lease
+      // 的 item 构造保护集；读取失败时保守延迟所有候选 staging 清理。
+      const protectedStagingIds = new Set<string>();
+      let protectedAll = false;
+      try {
+        for (const item of await host.readItems()) {
+          if (typeof item.replayLeaseUntil !== 'number' || item.replayLeaseUntil <= now) continue;
+          for (const id of item.meta?.stagingChunkIds ?? []) protectedStagingIds.add(id);
+        }
+      } catch {
+        protectedAll = true;
+      }
+      if (protectedAll) {
+        for (const id of expiredStagingIds) protectedStagingIds.add(id);
+      }
+      const result = await operation(protectedStagingIds);
       return { expired: 0, result };
     }
     const deadItems: OutboxItem[] = [];
@@ -742,13 +758,7 @@ export async function cleanupDead(host: OutboxHost, now = host.now(), retentionD
     if (host.recoveryBlockedFlag) return 0;
     return host.exclusive(async () => {
       await host.init();
-      const mutationOwner = `cleanup_dead_mut_${randomUUID()}`;
-      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now);
-      try {
-        return await host.cleanupDeadUnlocked(now, retentionDays);
-      } finally {
-        await host.releaseRotationLock(host.rotationLockPath(), mutationOwner);
-      }
+      return cleanupDeadWithMutationLock(host, now, retentionDays);
     });
   }
 
@@ -757,8 +767,8 @@ export async function cleanup(host: OutboxHost, now = host.now(), retentionDays 
     if (host.recoveryBlockedFlag) return { expired: 0, deadRemoved: 0 };
     return host.exclusive(async () => {
       await host.init();
-      const mutationOwner = `cleanup_mut_${randomUUID()}`;
-      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now);
+      const owner = `cleanup_${process.pid}_${randomUUID()}`;
+      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', owner, now);
       try {
         let expired = 0;
         for (const item of await host.readItems()) {
@@ -771,9 +781,19 @@ export async function cleanup(host: OutboxHost, now = host.now(), retentionDays 
         const deadRemoved = await host.cleanupDeadUnlocked(now, retentionDays);
         return { expired, deadRemoved };
       } finally {
-        await host.releaseRotationLock(host.rotationLockPath(), mutationOwner);
+        await host.releaseRotationLock(host.rotationLockPath(), owner);
       }
     });
+  }
+
+async function cleanupDeadWithMutationLock(host: OutboxHost, now: number, retentionDays: number): Promise<number> {
+    const owner = `cleanup_dead_${process.pid}_${randomUUID()}`;
+    await host.acquireRotationLock(host.rotationLockPath(), 'mutation', owner, now);
+    try {
+      return await host.cleanupDeadUnlocked(now, retentionDays);
+    } finally {
+      await host.releaseRotationLock(host.rotationLockPath(), owner);
+    }
   }
 
 export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retentionDays: number): Promise<number> {
@@ -792,6 +812,8 @@ export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retenti
         await host.withLineageLock(lineageRootId, lineageOwner, now, async () => {
           const item = await readJsonFile<OutboxItem & { deadAt?: number }>(path);
           if (typeof item?.meta?.lineageNormalizationError === 'string') return;
+          if (item?.reconcileHold?.version === 1) return;
+          if (item && await deadItemHasProtection(host, item, now)) return;
           const deadAt = typeof item?.deadAt === 'number' ? item.deadAt : null;
           if (deadAt === null || deadAt <= cutoff) {
             await rm(path, { force: true });
@@ -804,6 +826,12 @@ export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retenti
       }
     }
     return removed;
+  }
+
+/** C2.1 dead 保护：reconcileHold / protected / done protectionUntil / active intent 引用一律跳过。 */
+async function deadItemHasProtection(host: OutboxHost, item: OutboxItem, now: number): Promise<boolean> {
+    const protection = await deadCleanupProtection(host, item, now);
+    return protection.protected;
   }
 
 export async function stats(host: OutboxHost): Promise<OutboxStats> {

@@ -1116,7 +1116,7 @@ export class SidecarLocalLayer {
       this.recoveryPending = false;
       this.outbox.setRecoveryBlocked(false);
     } catch (error) {
-      if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+      if (error instanceof LocalLayerError && (error.code === 'rotation_lock_held' || error.code === 'recovery_blocked')) {
         this.recoveryPending = true;
         this.outbox.setRecoveryBlocked(true);
       } else {
@@ -1142,7 +1142,7 @@ export class SidecarLocalLayer {
       this.outbox.setRecoveryBlocked(false);
       return true;
     } catch (error) {
-      if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+      if (error instanceof LocalLayerError && (error.code === 'rotation_lock_held' || error.code === 'recovery_blocked')) {
         this.outbox.setRecoveryBlocked(true);
         return false;
       }

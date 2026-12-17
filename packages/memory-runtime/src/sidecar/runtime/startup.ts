@@ -133,7 +133,18 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
   // 正常启动与 recovery/resume 统一：staged ready→activate→commit 前保持 mcp+dormant。
   let lifecycleMode: SidecarMode = 'mcp';
   let recoveryBlockedStartup = local.recoveryBlocked;
-  lifecycle.beginDrain(local.recoveryBlocked ? 'outbox_recovery_blocked' : 'startup');
+  const recoveryBlockWarning = (): string => {
+    const reason = (local.outbox as unknown as { recoveryBlockedReason?: string }).recoveryBlockedReason;
+    if (reason === 'maintenance_active' || reason === 'reconcile_hold'
+      || reason === 'terminal_archive_full') {
+      return reason;
+    }
+    if (reason === 'reintent_pending' || reason === 'outbox_reintent_pending') {
+      return 'outbox_reintent_pending';
+    }
+    return 'outbox_recovery_blocked';
+  };
+  lifecycle.beginDrain(local.recoveryBlocked ? recoveryBlockWarning() : 'startup');
   lifecycle.finishDrain();
   let dormantReason: string | null = null;
   let dormantIncomplete = false;
@@ -421,8 +432,9 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     const mergedWarnings = [...configWarnings, ...warnings];
     if (dormantReason && !mergedWarnings.includes(dormantReason)) mergedWarnings.push(dormantReason);
     if (dormantIncomplete && !mergedWarnings.includes('dormant_incomplete')) mergedWarnings.push('dormant_incomplete');
-    if (local.recoveryBlocked && !mergedWarnings.includes('outbox_recovery_blocked')) {
-      mergedWarnings.push('outbox_recovery_blocked');
+    if (local.recoveryBlocked) {
+      const warning = recoveryBlockWarning();
+      if (!mergedWarnings.includes(warning)) mergedWarnings.push(warning);
     }
     if (lifecycle.lateAmbiguous && !mergedWarnings.includes('replay_late_generation_ambiguous')) {
       mergedWarnings.push('replay_late_generation_ambiguous');

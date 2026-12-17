@@ -3,6 +3,7 @@
 
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import { createServer, type Server } from 'node:http';
+import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -1788,6 +1789,79 @@ describe('memory-runtime sidecar process', () => {
     await handle.settlement.replayer.replayOnce();
     expect(replayRequests(capability).length).toBe(requestsAfterRecovery);
   }, 25000);
+
+  it('recoveryBlocked status warning 细分：maintenance_active/reconcile_hold/terminal_archive_full/reintent_pending 不再只报 generic', async () => {
+    for (const reason of ['maintenance_active', 'reconcile_hold', 'terminal_archive_full', 'reintent_pending']) {
+      const home = await temp();
+      const token = `warn-${reason}`;
+      const capability = await controlledCapability(token);
+      const dataDir = join(home, 'memory-runtime');
+      const outboxDir = join(dataDir, 'outbox');
+      await mkdir(join(outboxDir, 'dead'), { recursive: true, mode: 0o700 });
+      await mkdir(join(outboxDir, 'reconcile'), { recursive: true, mode: 0o700 });
+      await mkdir(join(dataDir, 'reconcile'), { recursive: true, mode: 0o700 });
+      await writeFile(join(dataDir, 'capability-token'), JSON.stringify({
+        version: 1, token, issuedAt: Date.now(), expiresAt: 0, mcpPid: process.pid,
+      }), { mode: 0o600 });
+      const now = Date.now();
+      if (reason === 'maintenance_active') {
+        await writeFile(join(dataDir, 'reconcile', 'maintenance.lock'), JSON.stringify({
+          version: 1, ownerToken: 'maint_warn', epoch: 1, sessionId: 'ses_warn', pid: process.pid,
+          leaseUntil: now + 60_000, heartbeatAt: now, acquiredAt: now, fenced: false,
+        }), { mode: 0o600 });
+      } else if (reason === 'reconcile_hold') {
+        await writeFile(join(outboxDir, 'ob_hold_warn.json'), JSON.stringify({
+          version: 1, id: 'ob_hold_warn', requestId: 'req_hold_warn', endpoint: '/write', method: 'POST',
+          body: { items: [] }, createdAt: now - 1000, expiresAt: now + 600_000, attempts: 0,
+          lastAttemptAt: null, lastError: null, state: 'pending', lineageRootId: 'ob_hold_warn',
+          generation: 0, splitDepth: 0, parentId: null, reconcileHold: { version: 1 },
+        }), { mode: 0o600 });
+      } else {
+        const intent = {
+          version: 1,
+          kind: 'reintent',
+          oldLineageRootId: reason === 'terminal_archive_full' ? 'ob_term_warn' : 'ob_pending_warn',
+          reintentKey: reason === 'terminal_archive_full' ? 'b'.repeat(64) : 'c'.repeat(64),
+          status: reason === 'terminal_archive_full' ? 'conflict_terminal' : 'old-retired',
+          createdAt: now - 1000,
+          updatedAt: now,
+          attempts: 0,
+          reason: 'state_unknown',
+          old: { leafId: reason === 'terminal_archive_full' ? 'ob_term_warn' : 'ob_pending_warn' },
+          new: { id: reason === 'terminal_archive_full' ? 'ob_term_warn_new' : 'ob_pending_warn_new' },
+          supersedes: {},
+        };
+        await mkdir(join(outboxDir, 'reintent'), { recursive: true, mode: 0o700 });
+        const hash = createHash('sha256').update(intent.oldLineageRootId, 'utf8').digest('hex');
+        await writeFile(join(outboxDir, 'reintent', `${hash}.json`), JSON.stringify(intent), { mode: 0o600 });
+        if (reason === 'terminal_archive_full') {
+          await writeFile(join(outboxDir, 'reconcile', 'terminal-archive-full.json'), JSON.stringify({
+            version: 1, kind: 'terminal_archive_full', files: 1000, bytes: 4 * 1024 * 1024, at: now,
+          }), { mode: 0o600 });
+        }
+      }
+      const handle = await startSidecar({
+        home,
+        port: 0,
+        heartbeatMs: 5_000,
+        hostToken: 'host-token',
+        env: {
+          MEBULAR_HOME: home,
+          MEBULAR_CAPABILITY_URL: capability.url,
+          MEBULAR_CAPABILITY_TOKEN: token,
+        },
+      });
+      handles.push(handle);
+      expect(handle.local.recoveryBlocked).toBe(true);
+      const response = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
+      const data = (await response.json() as any).data;
+      expect(data).toMatchObject({ mode: 'mcp', degraded: true });
+      const expectedWarning = reason === 'reintent_pending' ? 'outbox_reintent_pending' : reason;
+      expect(data.warnings).toContain(expectedWarning);
+      expect(data.warnings).not.toContain('outbox_recovery_blocked');
+      await handle.stop();
+    }
+  }, 30000);
 
   it('recoveryBlocked 恢复 publish-after-write 抛错：停 replayer/回滚 mcp+degraded，后续成功 publish 才 ready/replay', async () => {
     const home = await temp();

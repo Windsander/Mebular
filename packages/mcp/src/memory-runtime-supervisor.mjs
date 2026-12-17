@@ -610,6 +610,8 @@ export class MemoryRuntimeSupervisor {
     restartBackoffMaxMs = MEMORY_RUNTIME_RESTART_BACKOFF_MAX_MS,
     restartCooldownMs = MEMORY_RUNTIME_RESTART_COOLDOWN_MS,
     restartOnFailure = true,
+    maintenanceGate = null,
+    maintenanceGateRetryMs = 250,
   } = {}) {
     this.home = resolveMemoryRuntimeHome({ home, env });
     this.env = env ?? process.env;
@@ -636,17 +638,21 @@ export class MemoryRuntimeSupervisor {
     this.restartBackoffMaxMs = restartBackoffMaxMs;
     this.restartCooldownMs = restartCooldownMs;
     this.restartOnFailure = restartOnFailure;
+    this.maintenanceGate = typeof maintenanceGate === 'function' ? maintenanceGate : null;
+    this.maintenanceGateRetryMs = Math.max(10, Number(maintenanceGateRetryMs) || 250);
 
     this.child = null;
     this.childToken = null;
     this.adminToken = null;
     this.childSecrets = [];
+    this.restoreCapabilityToken = null;
     this.managedInstance = null;
     this.dormantLock = null;
     this.dormantLockInvalidated = false;
     this.startPromise = null;
     this.restartTimer = null;
     this.cooldownTimer = null;
+    this.gateRetryTimer = null;
     this.watchdogTimer = null;
     this.healthFailures = 0;
     this.crashTimes = [];
@@ -681,6 +687,24 @@ export class MemoryRuntimeSupervisor {
 
   snapshot() {
     return JSON.parse(JSON.stringify(this.statusState));
+  }
+
+  /** 显式 sidecar 运行态 contract：供 reconcile maintenance 在 stop 前判定是否需要恢复启动。 */
+  isRunning() {
+    if (this.child && this.child.exitCode === null) return true;
+    if (this.managedInstance && Number.isInteger(this.managedInstance.pid) && pidAlive(this.managedInstance.pid)) return true;
+    const pid = this.statusState?.pid;
+    if (Number.isInteger(pid) && pidAlive(pid)) return true;
+    return this.statusState?.state === 'ready'
+      || (this.statusState?.state === 'degraded' && this.statusState?.available === true);
+  }
+
+  /** stop 前判断是否有启动/自动启动重试正在进行：被 maintenance stop 中断后必须记录 pending restore。 */
+  isPendingStart() {
+    if (this.startPromise) return true;
+    if (this.stopping) return false;
+    if (this.statusState?.state === 'starting') return true;
+    return this.statusState?.error?.code === 'maintenance_active';
   }
 
   #profileId() {
@@ -1948,7 +1972,7 @@ export class MemoryRuntimeSupervisor {
     return resolved;
   }
 
-  async #resolveCapabilityToken() {
+  async #readCapabilityTokenSource() {
     if (typeof this.getCapabilityToken === 'function') {
       try {
         const value = await this.getCapabilityToken();
@@ -1964,6 +1988,25 @@ export class MemoryRuntimeSupervisor {
     if (record?.version !== 1 || typeof record?.token !== 'string' || record.token.length === 0) return null;
     if (typeof record.expiresAt === 'number' && record.expiresAt > 0 && this.now() >= record.expiresAt) return null;
     return record.token;
+  }
+
+  async #resolveCapabilityToken() {
+    const source = await this.#readCapabilityTokenSource();
+    if (source) return source;
+    return typeof this.restoreCapabilityToken === 'string' && this.restoreCapabilityToken.length > 0
+      ? this.restoreCapabilityToken
+      : null;
+  }
+
+  /** 关闭撤销/删除 token 文件前捕获一次性恢复凭据，供 ReconcileSupervisor.dispose 恢复被维护暂停的 sidecar。 */
+  async captureCapabilityTokenForRestore() {
+    if (typeof this.restoreCapabilityToken === 'string' && this.restoreCapabilityToken.length > 0) return true;
+    const token = await this.#readCapabilityTokenSource();
+    if (typeof token === 'string' && token.length > 0) {
+      this.restoreCapabilityToken = token;
+      return true;
+    }
+    return false;
   }
 
   async #waitForDiscovery(deadline) {
@@ -2053,6 +2096,33 @@ export class MemoryRuntimeSupervisor {
       })().catch(() => undefined);
     }, this.healthCheckIntervalMs);
     this.watchdogTimer.unref?.();
+  }
+
+  #clearGateRetryTimer() {
+    if (!this.gateRetryTimer) return;
+    clearTimeout(this.gateRetryTimer);
+    this.gateRetryTimer = null;
+  }
+
+  async #maintenanceGateAllowsStart() {
+    if (!this.maintenanceGate) return true;
+    try {
+      return (await this.maintenanceGate()) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  #scheduleGateRetry() {
+    this.#clearGateRetryTimer();
+    if (this.disposed || this.stopping || this.manualStart) return;
+    if (!this.isEnabled()) return;
+    this.gateRetryTimer = setTimeout(() => {
+      this.gateRetryTimer = null;
+      if (this.disposed || this.stopping || !this.isEnabled()) return;
+      void this.start({ force: false }).catch(() => undefined);
+    }, this.maintenanceGateRetryMs);
+    this.gateRetryTimer.unref?.();
   }
 
   #pruneCrashTimes() {
@@ -2537,6 +2607,20 @@ export class MemoryRuntimeSupervisor {
     }
     // 陈旧/损坏锁交给 sidecar 自己原子接管；supervisor 不删除 start.lock，避免误删并发新实例。
     if (this.stopping || this.disposed) return this.snapshot();
+    if (!await this.#maintenanceGateAllowsStart()) {
+      this.#setState({
+        state: 'degraded',
+        available: false,
+        degraded: true,
+        managed: false,
+        attached: false,
+        error: publicError('maintenance_active', 'C2.1 自动维护持有 maintenance gate：暂不自动启动/重启 sidecar'),
+        lock: this.lockView,
+      });
+      this.#scheduleGateRetry();
+      return this.snapshot();
+    }
+    this.#clearGateRetryTimer();
     if (isRestart) this.#pruneCrashTimes();
     await this.#spawnSidecar({ manual });
     return this.snapshot();
@@ -2583,6 +2667,7 @@ export class MemoryRuntimeSupervisor {
     let dormantBaseline = null;
     this.#clearRestartTimer();
     this.#clearCooldownTimer();
+    this.#clearGateRetryTimer();
     this.#stopWatchdog();
 
     if (this.startPromise) await Promise.race([this.startPromise.catch(() => undefined), sleep(250)]);
@@ -2848,6 +2933,7 @@ export class MemoryRuntimeSupervisor {
       });
     }
     this.stopping = false;
+    this.restoreCapabilityToken = null;
     return this.snapshot();
   }
 
@@ -2871,10 +2957,40 @@ export class MemoryRuntimeSupervisor {
     return this.start({ force, manual });
   }
 
+  /**
+   * 释放本地管理句柄但不停止进程：用于 ReconcileSupervisor.dispose 已按 manual/detached
+   * 恢复被维护暂停的 sidecar 后，MCP 关闭阶段不得再次 dispose/stop 它。
+   */
+  async releaseRestoredInstance() {
+    this.disposed = true;
+    this.stopping = false;
+    this.#clearRestartTimer();
+    this.#clearCooldownTimer();
+    this.#clearGateRetryTimer();
+    this.#stopWatchdog();
+    const child = this.child;
+    this.child = null;
+    this.managedInstance = null;
+    this.childSecrets = [];
+    this.adminToken = null;
+    this.restoreCapabilityToken = null;
+    if (child) {
+      child.removeAllListeners?.('exit');
+      child.removeAllListeners?.('error');
+      child.stderr?.removeAllListeners?.('data');
+      child.unref?.();
+    }
+    this.#setState({
+      state: 'stopped', available: false, degraded: false, managed: false, attached: false,
+      pid: null, url: null, healthUrl: null, error: null, reason: 'disposed', lock: null,
+    });
+  }
+
   async dispose() {
     this.disposed = true;
     const status = await this.stop({ includeAttached: false, timeoutMs: 3000 });
     this.disposed = true;
+    this.restoreCapabilityToken = null;
     if (!status.error) this.#setState({ reason: 'disposed', available: false });
   }
 }

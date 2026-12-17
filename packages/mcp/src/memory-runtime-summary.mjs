@@ -150,7 +150,8 @@ async function summarizeReconcile(dataDir) {
     conflicts,
     reintentPending: await countJsonFiles(join(dataDir, 'outbox', 'reintent')),
     reintentTerminal: await countJsonFiles(join(dataDir, 'outbox', 'reintent-terminal')),
-    protected: await countJsonFiles(join(dataDir, 'reconcile', 'protected')),
+    protected: (await countJsonFiles(join(dataDir, 'outbox', 'reconcile', 'protected')))
+      + (await countJsonFiles(join(dataDir, 'reconcile', 'protected'))),
     terminalConflicts,
   };
 }

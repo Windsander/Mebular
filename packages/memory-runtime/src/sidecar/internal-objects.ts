@@ -817,6 +817,15 @@ export class MemoryObjectService implements SidecarObjectsApi {
     this.lifecycle?.assertAccepting('object.outbox');
     const id = outboxItemId(requestId);
     try {
+      const tokenId = this.client?.tokenId?.() ?? null;
+      const capabilityScope = tokenId ? {
+        v: 1 as const,
+        scopeHash: sha256Hex(canonicalJson({ v: 1, scope: 'capability-idempotency', tokenId, route: 'internal-object', key: requestId })),
+        route: 'internal-object',
+        requestId,
+        bodyHash: sha256Hex(canonicalJson(body)),
+        tokenId,
+      } : undefined;
       await this.local.outbox.enqueue({
         id,
         requestId,
@@ -824,6 +833,7 @@ export class MemoryObjectService implements SidecarObjectsApi {
         method: 'POST',
         body,
         createdAt: this.now(),
+        ...(capabilityScope ? { meta: { capabilityScope } } : {}),
         ...(typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt) && body.expiresAt > 0
           ? { expiresAt: body.expiresAt }
           : {}),

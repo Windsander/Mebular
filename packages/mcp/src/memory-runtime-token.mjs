@@ -10,12 +10,16 @@
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fsyncDir } from './reconcile-safe-lock.mjs';
 
 export const CAPABILITY_TOKEN_VERSION = 1;
 export const CAPABILITY_TOKEN_DIR = 'memory-runtime';
 export const CAPABILITY_TOKEN_FILE = 'capability-token';
+export const CAPABILITY_TOKEN_HISTORY_FILE = 'capability-token-history.json';
+export const CAPABILITY_TOKEN_HISTORY_VERSION = 1;
+export const CAPABILITY_TOKEN_HISTORY_LIMIT = 2048;
 export const DEFAULT_CAPABILITY_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** `<home>/memory-runtime`。 */
@@ -26,6 +30,104 @@ export function capabilityTokenDir(home) {
 /** `<home>/memory-runtime/capability-token`。 */
 export function capabilityTokenPath(home) {
   return join(capabilityTokenDir(home), CAPABILITY_TOKEN_FILE);
+}
+
+/** `<home>/memory-runtime/capability-token-history.json`（仅 tokenId/时间戳/pid，无 token 明文）。 */
+export function capabilityTokenHistoryPath(home) {
+  return join(capabilityTokenDir(home), CAPABILITY_TOKEN_HISTORY_FILE);
+}
+
+function isValidTokenId(value) {
+  return typeof value === 'string' && /^tok_[0-9a-f]{16,64}$/.test(value);
+}
+
+async function writeTokenFileDurable(path, text, mode) {
+  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    const handle = await open(tmp, 'w', mode);
+    try {
+      await handle.writeFile(text, 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await chmod(tmp, mode).catch(() => undefined);
+    await rename(tmp, path);
+    await chmod(path, mode).catch(() => undefined);
+    await fsyncDir(dirname(path));
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * 读取历史 tokenId 注册表（仅持久化 hash 前缀 tokenId，不含 token 明文）。
+ * 返回 { present, entries }；文件损坏 fail-closed 抛错，调用方不得把当前 token 当作历史替代。
+ */
+export async function readCapabilityTokenHistory({ home } = {}) {
+  if (typeof home !== 'string' || home.length === 0) {
+    return { present: false, entries: [] };
+  }
+  const file = capabilityTokenHistoryPath(home);
+  if (!existsSync(file)) return { present: false, entries: [] };
+  let raw;
+  try {
+    raw = JSON.parse(await readFile(file, 'utf-8'));
+  } catch {
+    throw new Error('capability_token_history_corrupt');
+  }
+  if (!raw || raw.version !== CAPABILITY_TOKEN_HISTORY_VERSION || !Array.isArray(raw.tokenIds)
+    || (raw.bootstrapUnknown !== undefined && typeof raw.bootstrapUnknown !== 'boolean')) {
+    throw new Error('capability_token_history_corrupt');
+  }
+  const seen = new Set();
+  const entries = [];
+  for (const entry of raw.tokenIds) {
+    if (!entry || typeof entry !== 'object' || !isValidTokenId(entry.tokenId)) {
+      throw new Error('capability_token_history_corrupt');
+    }
+    if (seen.has(entry.tokenId)) continue;
+    seen.add(entry.tokenId);
+    entries.push({
+      tokenId: entry.tokenId,
+      issuedAt: typeof entry.issuedAt === 'number' ? entry.issuedAt : 0,
+      expiresAt: typeof entry.expiresAt === 'number' ? entry.expiresAt : 0,
+      ...(typeof entry.mcpPid === 'number' ? { mcpPid: entry.mcpPid } : {}),
+    });
+  }
+  return { present: true, entries, bootstrapUnknown: raw.bootstrapUnknown === true };
+}
+
+/**
+ * 严格持久化历史注册表：读取现有文件（损坏/写失败一律抛错，不吞错），
+ * 原子追加 tokenId 并保留/写入 bootstrapUnknown 标记。
+ */
+async function persistCapabilityTokenHistory({ home, entry = null, bootstrapUnknown = false }) {
+  const history = await readCapabilityTokenHistory({ home });
+  const entries = [...history.entries];
+  let changed = false;
+  if (entry && isValidTokenId(entry.tokenId)
+    && !entries.some((existing) => existing.tokenId === entry.tokenId)) {
+    entries.push({
+      tokenId: entry.tokenId,
+      issuedAt: typeof entry.issuedAt === 'number' ? entry.issuedAt : 0,
+      expiresAt: typeof entry.expiresAt === 'number' ? entry.expiresAt : 0,
+      ...(typeof entry.mcpPid === 'number' ? { mcpPid: entry.mcpPid } : {}),
+    });
+    changed = true;
+  }
+  const nextBootstrapUnknown = history.bootstrapUnknown === true || bootstrapUnknown === true;
+  if (!changed && nextBootstrapUnknown === (history.bootstrapUnknown === true)) return history;
+  const sliced = entries.slice(-CAPABILITY_TOKEN_HISTORY_LIMIT);
+  const body = {
+    version: CAPABILITY_TOKEN_HISTORY_VERSION,
+    tokenIds: sliced,
+    ...(nextBootstrapUnknown ? { bootstrapUnknown: true } : {}),
+  };
+  const path = capabilityTokenHistoryPath(home);
+  await writeTokenFileDurable(path, JSON.stringify(body), 0o600);
+  return { present: true, entries: sliced, bootstrapUnknown: nextBootstrapUnknown };
 }
 
 /** 至少 32 字节随机 → base64url（约 43 字符）。 */
@@ -134,7 +236,11 @@ export async function ensureCapabilityToken({
   mcpPid = process.pid,
   dirMode = 0o700,
   fileMode = 0o600,
+  fault = null,
 } = {}) {
+  const runFault = async (phase) => {
+    if (typeof fault === 'function') await fault(phase);
+  };
   const override = env?.MEBULAR_CAPABILITY_TOKEN;
   if (typeof override === 'string' && override.length > 0) {
     return {
@@ -155,6 +261,28 @@ export async function ensureCapabilityToken({
 
   const dir = capabilityTokenDir(home);
   const file = capabilityTokenPath(home);
+  // P1-2：覆盖旧 token 文件前读取旧 tokenId；旧文件存在但不可解析时记录 bootstrapUnknown
+  // 标记，禁止 supervisor 把当前新 token 当作唯一历史证明（legacy 解析 fail-closed）。
+  let previousEntry = null;
+  let previousUnparseable = false;
+  if (existsSync(file)) {
+    try {
+      const previousRaw = JSON.parse(await readFile(file, 'utf-8'));
+      if (previousRaw && previousRaw.version === CAPABILITY_TOKEN_VERSION
+        && typeof previousRaw.token === 'string' && previousRaw.token.length > 0) {
+        previousEntry = {
+          tokenId: tokenIdForToken(previousRaw.token),
+          issuedAt: typeof previousRaw.issuedAt === 'number' ? previousRaw.issuedAt : 0,
+          expiresAt: typeof previousRaw.expiresAt === 'number' ? previousRaw.expiresAt : 0,
+          ...(typeof previousRaw.mcpPid === 'number' ? { mcpPid: previousRaw.mcpPid } : {}),
+        };
+      } else {
+        previousUnparseable = true;
+      }
+    } catch {
+      previousUnparseable = true;
+    }
+  }
   const token = generateCapabilityToken();
   const record = {
     version: CAPABILITY_TOKEN_VERSION,
@@ -163,23 +291,28 @@ export async function ensureCapabilityToken({
     expiresAt: now + (Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_CAPABILITY_TOKEN_TTL_MS),
     mcpPid,
   };
+  const tokenId = tokenIdForToken(token);
 
   await mkdir(dir, { recursive: true, mode: dirMode });
   await chmod(dir, dirMode);
-  const tmp = join(dir, `.${CAPABILITY_TOKEN_FILE}.tmp-${process.pid}-${randomUUID()}`);
-  try {
-    await writeFile(tmp, JSON.stringify(record), { encoding: 'utf-8', mode: fileMode });
-    await chmod(tmp, fileMode);
-    await rename(tmp, file);
-    await chmod(file, fileMode);
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw error;
+  // P1-2 崩溃一致性：先把 previousEntry 持久写入 history 成功，再 rename 覆盖 token 文件；
+  // 若此处失败（history 损坏/写失败/注入崩溃），旧 token 文件保持不变，T0 不会丢失。
+  await runFault('before-previous-history-write');
+  if (previousEntry && previousEntry.tokenId !== tokenId) {
+    await persistCapabilityTokenHistory({ home, entry: previousEntry });
+  } else if (previousUnparseable) {
+    await persistCapabilityTokenHistory({ home, bootstrapUnknown: true });
   }
+  await runFault('after-previous-history-write');
+  await writeTokenFileDurable(file, JSON.stringify(record), fileMode);
+  await persistCapabilityTokenHistory({
+    home,
+    entry: { tokenId, issuedAt: record.issuedAt, expiresAt: record.expiresAt, mcpPid },
+  });
 
   return {
     ...record,
-    tokenId: tokenIdForToken(token),
+    tokenId,
     tokenHash: hashCapabilityToken(token),
     source: 'file',
     file,

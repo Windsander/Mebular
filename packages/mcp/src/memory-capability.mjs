@@ -66,6 +66,7 @@ import {
   verifyCapabilityToken,
 } from './memory-runtime-token.mjs';
 import { APP_VERSION } from './version.mjs';
+import { openCapabilityBarrier } from './reconcile-barrier.mjs';
 
 export { domainOfNamespace };
 
@@ -2067,6 +2068,7 @@ export function createMemoryCapabilityHandler({
   idempotencyMaintenanceIntervalMs = IDEMPOTENCY_MAINTENANCE_INTERVAL_MS,
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
+  onReconcileSignal = null,
 } = {}) {
   let tokenRecord = null;
   let tokenPromise = null;
@@ -2094,6 +2096,9 @@ export function createMemoryCapabilityHandler({
   let revoked = false;
   let tokenGeneration = 0;
   let activeRequests = 0;
+  let capabilityBarrier = null;
+  let capabilityBarrierOpening = null;
+  let capabilityBarrierError = null;
   // 同一 composite key 的在途单飞：并发同键请求共享一次 execute，避免超时重试
   // 与原请求各写一份。条目随主请求 promise 结算在 finally 清理。
   const activeWaiters = new Set();
@@ -2207,6 +2212,30 @@ export function createMemoryCapabilityHandler({
     return tokenPromise;
   }
 
+  async function ensureCapabilityBarrier() {
+    if (graphOnlyMode() || idempotencyInternalMode() === 'l1-only' || !home) return null;
+    if (capabilityBarrier) return capabilityBarrier;
+    if (capabilityBarrierOpening) return capabilityBarrierOpening;
+    capabilityBarrierOpening = (async () => {
+      try {
+        capabilityBarrier = await openCapabilityBarrier({
+          dataDir: join(home, 'memory-runtime'),
+          now: () => now(),
+          requireFence: true,
+        });
+        capabilityBarrierError = null;
+        return capabilityBarrier;
+      } catch (error) {
+        capabilityBarrier = null;
+        capabilityBarrierError = error;
+        return null;
+      } finally {
+        capabilityBarrierOpening = null;
+      }
+    })();
+    return capabilityBarrierOpening;
+  }
+
   /** daemon 启动时/显式恢复时调用（仅 enabled）：准备 token 文件，sidecar 才能发现。 */
   async function prepare() {
     if (disposed) return { enabled: false, tokenId: null };
@@ -2215,6 +2244,7 @@ export function createMemoryCapabilityHandler({
     if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
       await ensureIdempotencyStore().catch(() => null);
     }
+    await ensureCapabilityBarrier();
     startIdempotencyMaintenance();
     // 先让上一代 token 生成收敛，再解除 revoke/draining 门闩；只有显式 prepare 能换发。
     const pending = tokenPromise;
@@ -2267,6 +2297,10 @@ export function createMemoryCapabilityHandler({
     if (l1State.l2) {
       await l1State.l2.close().catch(() => undefined);
       l1State.l2 = null;
+    }
+    if (capabilityBarrier) {
+      await capabilityBarrier.close().catch(() => undefined);
+      capabilityBarrier = null;
     }
   }
 
@@ -3273,6 +3307,10 @@ export function createMemoryCapabilityHandler({
       if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only' && !l1State.l2 && !l1State.l2Error) {
         await ensureIdempotencyStore();
       }
+      await ensureCapabilityBarrier();
+      const barrierRuntime = capabilityBarrier;
+      const barrierStatus = barrierRuntime ? await barrierRuntime.status().catch(() => null) : null;
+      const barrierReady = barrierRuntime ? barrierRuntime.isHealthy() : !capabilityBarrierError;
       const mode = currentStoreMode();
       let l2Stats = null;
       if (l1State.l2) {
@@ -3283,6 +3321,13 @@ export function createMemoryCapabilityHandler({
           l2Stats = null;
         }
       }
+      const barrierWarnings = [...(barrierStatus?.warnings ?? [])];
+      if (!barrierReady) {
+        const barrierWarning = barrierStatus?.state === 'recovery_pending'
+          ? 'barrier_recovery_pending'
+          : 'barrier_corrupt';
+        if (!barrierWarnings.includes(barrierWarning)) barrierWarnings.push(barrierWarning);
+      }
       return {
         running: idempotencyMaintenanceStatus.running,
         intervalMs: idempotencyMaintenanceStatus.intervalMs,
@@ -3290,7 +3335,7 @@ export function createMemoryCapabilityHandler({
         lastSuccessAt: idempotencyMaintenanceStatus.lastSuccessAt,
         lastError: idempotencyMaintenanceStatus.lastError,
         lastResult: idempotencyMaintenanceStatus.lastResult,
-        ready: true,
+        ready: barrierReady,
         store: {
           mode,
           sqlite: {
@@ -3302,7 +3347,11 @@ export function createMemoryCapabilityHandler({
           },
           l1: { entries: l1Cache.size, bytes: l1State.bytes, maxEntries: L1_MAX_ENTRIES, maxBytes: L1_MAX_BYTES },
         },
-        warnings: [...l1State.warnings],
+        ...(barrierStatus ? { barrier: barrierStatus } : {}),
+        warnings: [
+          ...l1State.warnings,
+          ...barrierWarnings,
+        ],
       };
     }
 
@@ -3751,9 +3800,19 @@ export function createMemoryCapabilityHandler({
       }
       const run = async (session) => {
         const permit = session?.permit;
+        // P1-1：所有写路径（含 keyless）在进入 execute 前都必须通过独立 durable barrier 健康检查；
+        // barrier 打开失败时 capabilityBarrier 为 null，绝不能当作“无需阻断”而跳过。
+        let barrier = null;
+        if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only' && home) {
+          await ensureCapabilityBarrier();
+          barrier = capabilityBarrier;
+          if (capabilityBarrierError || !barrier || !barrier.isHealthy()) {
+            throw new CapabilityError(503, 'barrier_corrupt', '独立 durable barrier 不可用/损坏，等待 rebuildBarrier 修复', undefined, false);
+          }
+        }
         if (key === null) {
+          // keyless 请求不持索引缓冲；但 barrier 健康检查不能跳过。
           const result = await execute({ permit, idempotency: null });
-          // P2：keyless 请求不持有索引缓冲；清理残留并确保 next keyed 请求按 durable 重建。
           pendingIndexBatches = [];
           pendingIndexEventCount = 0;
           return result;
@@ -3761,6 +3820,21 @@ export function createMemoryCapabilityHandler({
         const keyToken = tokenId ?? 'none';
         const requestHash = sha256Hex(canonicalJson(payload));
         const scopeHash = l2ScopeHash(keyToken, route, key);
+        if (barrier) {
+          try {
+            const activeHold = await barrier.findActiveHold({ scopeHash, oldRequestId: key });
+            if (activeHold) {
+              throw new CapabilityError(409, 'idempotency_reconcile_in_progress', '该幂等键正在自动 reconcile 中，稍后重试', {
+                scopeHash,
+                holdToken: activeHold.holdToken,
+                attempt: activeHold.attempt,
+              }, true);
+            }
+          } catch (error) {
+            if (error instanceof CapabilityError) throw error;
+            throw new CapabilityError(503, 'barrier_corrupt', '独立 durable barrier 读取失败', undefined, false);
+          }
+        }
         const context = {
           permit,
           idempotency: {
@@ -7749,6 +7823,11 @@ export function createMemoryCapabilityHandler({
       throw new CapabilityError(404, 'not_found', '未知能力端点', { path: relative });
     } catch (error) {
       if (error instanceof CapabilityError) {
+        if (typeof onReconcileSignal === 'function'
+          && ((error.status === 409 && (error.code === 'idempotency_state_unknown' || error.code === 'idempotency_conflict'))
+            || (error.status === 503 && error.code === 'idempotency_replay_pending'))) {
+          try { onReconcileSignal({ kind: error.code }); } catch { /* ignore */ }
+        }
         return sendError(error.status, error.code, error.message, error.details, error.retryable);
       }
       const mappedStorageError = mapStorageDomainError(error);
@@ -7795,5 +7874,30 @@ export function createMemoryCapabilityHandler({
         ? { ...idempotencyMaintenanceStatus.lastResult }
         : null,
     }),
+    barrier: () => capabilityBarrier,
+    ensureBarrier: () => ensureCapabilityBarrier(),
+    verifySupersessionMapping: async ({ oldScopeHash, oldRequestId, reintentOpId }) => {
+      const storage = getApp?.()?.storage;
+      if (!storage || typeof reintentOpId !== 'string') return false;
+      try {
+        const epoch = await storage.getCommittedWriteEpoch();
+        await supIndex.refreshIfStale(storage, epoch);
+        const entry = supIndex.lookup(oldScopeHash, oldRequestId);
+        return Boolean(entry
+          && entry.reintentOpId === reintentOpId
+          && entry.oldScopeHash === oldScopeHash
+          && entry.oldRequestId === oldRequestId);
+      } catch {
+        return false;
+      }
+    },
+    clearIdempotencyScope: async (scopeHash) => {
+      const entry = l1Cache.get(scopeHash);
+      if (entry) {
+        l1Cache.delete(scopeHash);
+        l1State.bytes = Math.max(0, l1State.bytes - (entry.bytes ?? 0));
+      }
+      if (l1State.l2) await l1State.l2.deleteByScopeHash(scopeHash).catch(() => undefined);
+    },
   });
 }

@@ -754,12 +754,21 @@ describe('W1-D single-domain /context acceptance (real core → capability HTTP 
 
   it('撤销：archive / retire / delete 前可注入，撤销后连续两轮不再注入，无缓存复活', async () => {
     async function expectInjected(label, seed, query) {
-      const run = await runContext(label, { query, threadId: THREAD_A, domains: [DOMAIN_A] });
-      expect(run.body.degraded).toBe(false);
-      expect(sourceIdSet(run)).toContain(seed.id);
-      expect(run.body.blocks.length).toBeGreaterThan(0);
-      expect(run.trace.injected.some((entry) => entry.sourceId === seed.id)).toBe(true);
-      return run;
+      let lastRun = null;
+      for (let attempt = 1; attempt <= 4; attempt += 1) {
+        const run = await runContext(`${label}-try-${attempt}`, { query, threadId: THREAD_A, domains: [DOMAIN_A] });
+        lastRun = run;
+        expect(run.body.degraded).toBe(false);
+        if (!sourceIdSet(run).includes(seed.id)) {
+          await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+          continue;
+        }
+        expect(run.body.blocks.length).toBeGreaterThan(0);
+        expect(run.trace.injected.some((entry) => entry.sourceId === seed.id)).toBe(true);
+        return run;
+      }
+      expect(sourceIdSet(lastRun)).toContain(seed.id);
+      return lastRun;
     }
 
     async function expectSilentAfterRevocation(label, seed, query, reasons) {

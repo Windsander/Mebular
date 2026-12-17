@@ -455,7 +455,22 @@ export async function cleanupDependencies<T>(host: OutboxHost, now: number,
     operation: (protectedStagingIds: ReadonlySet<string>) => Promise<T> | T,
     onDead?: (item: OutboxItem) => void | Promise<void>,): Promise<{ expired: number; result: T }> {
     if (host.recoveryBlockedFlag) {
-      const result = await operation(new Set<string>());
+      // P1：recoveryBlocked 不得用空保护集清理 staging；从持久化 outbox 中仍持 live replay lease
+      // 的 item 构造保护集；读取失败时保守延迟所有候选 staging 清理。
+      const protectedStagingIds = new Set<string>();
+      let protectedAll = false;
+      try {
+        for (const item of await host.readItems()) {
+          if (typeof item.replayLeaseUntil !== 'number' || item.replayLeaseUntil <= now) continue;
+          for (const id of item.meta?.stagingChunkIds ?? []) protectedStagingIds.add(id);
+        }
+      } catch {
+        protectedAll = true;
+      }
+      if (protectedAll) {
+        for (const id of expiredStagingIds) protectedStagingIds.add(id);
+      }
+      const result = await operation(protectedStagingIds);
       return { expired: 0, result };
     }
     const deadItems: OutboxItem[] = [];

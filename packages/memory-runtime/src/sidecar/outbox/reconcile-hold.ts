@@ -13,7 +13,6 @@ import { isOutboxItem } from './codec.js';
 import type { OutboxHost } from './host.js';
 import {
   buildNewItemFromIntent,
-  buildTerminalSummary,
   definitionDigestOf,
   deleteReintentRawIntent,
   expectedReintentIntent,
@@ -34,6 +33,7 @@ import {
   reintentIntentPath,
   reintentOpDataForIntent,
   writeProtectedRecord,
+  writeReintentDone,
   archiveReintentTerminalSummary,
   type ReintentDoneSummary,
   type ReintentIntent,
@@ -337,6 +337,42 @@ function consumptionMatchesSettleAudit(
     && audit.location.itemId === input.location.itemId;
 }
 
+async function readStrictEvidenceJson(path: string): Promise<Record<string, unknown> | null> {
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw new LocalLayerError('proof_consumption_corrupt', 'proof-consumption 历史证据读取失败');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new LocalLayerError('proof_consumption_corrupt', 'proof-consumption 历史证据损坏');
+  }
+  if (!isObject(parsed)) throw new LocalLayerError('proof_consumption_corrupt', 'proof-consumption 历史证据非对象');
+  return parsed;
+}
+
+function verifyEvidenceSeal(record: Record<string, unknown>, domain: string | null): void {
+  const zero: Record<string, unknown> = { ...record, byteLength: 0 };
+  delete zero.checksum;
+  const body = canonicalJson(zero);
+  const expectedLength = Buffer.byteLength(body, 'utf8');
+  const expectedChecksum = sha256Hex(domain ? `${domain}\n${body}` : body);
+  if (record.byteLength !== expectedLength || record.checksum !== expectedChecksum) {
+    throw new LocalLayerError('proof_consumption_corrupt', 'proof-consumption 历史证据 checksum 非法');
+  }
+}
+
+function foldedBucketMerkleRoot(buckets: Array<Record<string, unknown>>): string {
+  const roots = [...buckets]
+    .sort((a, b) => Number(a.bucketId) - Number(b.bucketId))
+    .map((b) => ({ bucketId: b.bucketId, rootHash: b.rootHash }));
+  return sha256Hex(`proof-folded-bucket-merkle-v1\n${canonicalJson(roots)}`);
+}
+
 async function scanProofConsumptionNonce(
   host: Pick<OutboxHost, 'root'>,
   proof: ReconcileProof,
@@ -365,18 +401,25 @@ async function scanProofConsumptionNonce(
   for (const dir of hotProofDirs) {
     for (const path of await collectFiles(dir)) {
       if (path === expectedPath) continue;
-      const raw = await readJsonFile<Record<string, unknown>>(path);
-      if (!isObject(raw)) continue;
-      if (raw.nonceDigest !== nonceDigest) continue;
-      const status = (raw.status ?? raw.outcome) as unknown;
-      void status;
-      return { conflict: true };
+      const raw = await readStrictEvidenceJson(path);
+      if (!raw) throw new LocalLayerError('proof_consumption_corrupt', 'proof-consumption 热文件缺失');
+      if (raw.kind !== 'proof_consumption') {
+        throw new LocalLayerError('proof_consumption_corrupt', 'proof-consumption 热文件 schema 非法');
+      }
+      if (raw.nonceDigest === nonceDigest) {
+        const status = (raw.status ?? raw.outcome) as unknown;
+        void status;
+        return { conflict: true };
+      }
     }
   }
-  // quarantine proof files（失败/压缩/清理计划中的历史层副本）
+  // quarantine proof files（失败/压缩/清理计划中的历史层副本）：读取/损坏 fail-closed。
   for (const path of await collectFiles(join(root, 'proof-consumption', '.quarantine'))) {
-    const raw = await readJsonFile<Record<string, unknown>>(path).catch(() => null);
-    if (raw && raw.nonceDigest === nonceDigest) return { conflict: true };
+    const raw = await readStrictEvidenceJson(path);
+    if (!raw || raw.kind !== 'proof_consumption') {
+      throw new LocalLayerError('proof_consumption_corrupt', 'quarantine proof 文件损坏');
+    }
+    if (raw.nonceDigest === nonceDigest) return { conflict: true };
   }
   const compactedRoot = join(root, 'proof-compacted');
   // compacted chunks（仅顶层 *.json）
@@ -388,29 +431,61 @@ async function scanProofConsumptionNonce(
   }
   for (const entry of compactedEntries) {
     if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
-    const raw = await readJsonFile<{ entries?: Array<{ nonceDigest?: string }> }>(join(compactedRoot, entry.name)).catch(() => null);
-    if (raw?.entries?.some((item) => item?.nonceDigest === nonceDigest)) return { conflict: true };
+    const raw = await readStrictEvidenceJson(join(compactedRoot, entry.name));
+    if (!raw || raw.kind !== 'proof_compacted' || !Array.isArray(raw.entries)) {
+      throw new LocalLayerError('proof_consumption_corrupt', `compacted chunk 损坏 ${entry.name}`);
+    }
+    verifyEvidenceSeal(raw, null);
+    if (raw.entries.some((item) => isObject(item) && item.nonceDigest === nonceDigest)) return { conflict: true };
   }
-  // spill live / .prepared / .aborted 的 entries 同属非热层历史 nonce 集合
+  // spill live / .prepared / .aborted 的 entries 同属非热层历史 nonce 集合；读取/损坏 fail-closed。
   const spillRoot = join(compactedRoot, 'spill');
   for (const dir of [spillRoot, join(spillRoot, '.prepared'), join(spillRoot, '.aborted')]) {
     for (const path of await collectFiles(dir)) {
-      const raw = await readJsonFile<{ entries?: Array<{ nonceDigest?: string }> }>(path).catch(() => null);
-      if (raw?.entries?.some((item) => item?.nonceDigest === nonceDigest)) return { conflict: true };
+      const raw = await readStrictEvidenceJson(path);
+      if (!raw || raw.kind !== 'proof_digest_spill' || !Array.isArray(raw.entries)) {
+        throw new LocalLayerError('proof_consumption_corrupt', 'spill 文件损坏');
+      }
+      verifyEvidenceSeal(raw, null);
+      if (raw.entries.some((item) => isObject(item) && item.nonceDigest === nonceDigest)) return { conflict: true };
     }
   }
-  // folded buckets 结构完整性校验（读错误/损坏 fail-closed）
-  for (const dir of [join(compactedRoot, 'folded', 'buckets'), join(compactedRoot, 'folded', '.staging')]) {
+  // folded ledger/buckets 结构完整性、root/merkle 与 folded nonceDigests 唯一性校验（fail-closed）。
+  const foldedDir = join(compactedRoot, 'folded');
+  const ledger = await readStrictEvidenceJson(join(foldedDir, 'ledger.json'));
+  const canonicalBuckets: Array<Record<string, unknown>> = [];
+  for (const dir of [join(foldedDir, 'buckets'), join(foldedDir, '.staging')]) {
+    let entries: Array<{ name: string; isFile: () => boolean }> = [];
     try {
-      const entries = await readdir(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        const text = await readFile(join(dir, entry.name), 'utf8');
-        JSON.parse(text);
-      }
+      entries = await readdir(dir, { withFileTypes: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return { conflict: true };
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      throw error;
     }
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^bucket-\d{3}\.json$/.test(entry.name)) continue;
+      const bucket = await readStrictEvidenceJson(join(dir, entry.name));
+      if (!bucket || bucket.kind !== 'proof_folded_bucket' || !Array.isArray(bucket.nonceDigests)) {
+        throw new LocalLayerError('proof_consumption_corrupt', `folded bucket 损坏 ${entry.name}`);
+      }
+      verifyEvidenceSeal(bucket, 'mebular-proof-folded-bucket-v1');
+      if (bucket.nonceDigests.some((d) => typeof d !== 'string' || !/^[0-9a-f]{64}$/.test(d))) {
+        throw new LocalLayerError('proof_consumption_corrupt', 'folded bucket nonceDigests 非法');
+      }
+      if (bucket.nonceDigests.includes(nonceDigest)) return { conflict: true };
+      if (dir.endsWith('buckets')) canonicalBuckets.push(bucket);
+    }
+  }
+  if (ledger) {
+    if (ledger.kind !== 'proof_folded_ledger') {
+      throw new LocalLayerError('proof_consumption_corrupt', 'folded ledger schema 非法');
+    }
+    verifyEvidenceSeal(ledger, 'mebular-proof-folded-ledger-v1');
+    if (ledger.bucketRootsMerkleRoot !== foldedBucketMerkleRoot(canonicalBuckets)) {
+      throw new LocalLayerError('proof_consumption_corrupt', 'folded ledger bucketRootsMerkleRoot 不一致');
+    }
+  } else if (canonicalBuckets.length > 0) {
+    throw new LocalLayerError('proof_consumption_corrupt', 'folded buckets 缺少 ledger');
   }
   return { conflict: false };
 }
@@ -503,6 +578,176 @@ export async function clearReconcileHold(
   delete next.reconcileHold;
   await writeJsonAtomic(path, next);
   await fsyncParentDirectory(path);
+}
+
+async function finalizeCommittedIntentCleanup(
+  host: OutboxHost,
+  input: SettleReconcileHoldInput,
+  proof: ReconcileProof,
+  auditDigest: string,
+  intentInfo: { intent: ReintentIntent; path: string },
+  leafInput: OutboxItem | null,
+  fence: MaintenanceFenceLike,
+  now: number,
+  options?: SettleReconcileHoldOptions,
+): Promise<ReintentDoneSummary> {
+  void proof;
+  const intent = intentInfo.intent;
+  const hold = intent.settlementHold;
+  if (!hold || hold.phase === 'installing'
+    || hold.scopeHash !== input.scopeHash
+    || hold.holdToken !== input.holdToken
+    || hold.attempt !== input.attempt
+    || hold.evidenceHash !== input.evidenceHash
+    || intent.old?.leafId !== input.location.itemId) {
+    throw new LocalLayerError('outbox_conflict', 'intent-bound committed cleanup 绑定不一致');
+  }
+  const area = input.location.area;
+  let leaf = leafInput;
+  if (area === 'dead' || area === 'replaced') {
+    const path = area === 'dead' ? host.deadPathFor(input.location.itemId) : host.replacedPathFor(input.location.itemId);
+    if (!leaf) leaf = await readJsonFile<OutboxItem>(path);
+    if (leaf) {
+      const currentMeta = leaf.meta ?? {};
+      const existingSettled = isObject(currentMeta.reintentCommittedSettled)
+        ? currentMeta.reintentCommittedSettled as { auditDigest?: string }
+        : null;
+      if (!existingSettled || existingSettled.auditDigest !== auditDigest) {
+        const next: OutboxItem = {
+          ...leaf,
+          state: area === 'dead' ? 'dead' : 'replaced',
+          meta: {
+            ...currentMeta,
+            reintentCommittedSettled: {
+              kind: 'reintent',
+              at: now,
+              holdToken: input.holdToken,
+              attempt: input.attempt,
+              evidenceHash: input.evidenceHash,
+              reintentKey: intent.reintentKey,
+              oldLineageRootId: intent.oldLineageRootId,
+              auditDigest,
+            },
+          },
+        };
+        delete next.reconcileHold;
+        await fence.assert();
+        await writeJsonAtomic(path, next);
+        await fsyncParentDirectory(path);
+        await options?.fault?.('after-intent-committed-leaf');
+        leaf = next;
+      }
+    }
+  }
+  const donePath = reintentDonePath(host, intent.reintentKey);
+  const existingDoneRaw = await readJsonFile<unknown>(donePath);
+  let done: ReintentDoneSummary;
+  if (existingDoneRaw !== null) {
+    if (!isObject(existingDoneRaw)
+      || existingDoneRaw.version !== 1 || existingDoneRaw.kind !== 'reintent_done'
+      || existingDoneRaw.reintentKey !== intent.reintentKey
+      || existingDoneRaw.outcome !== 'authority_committed'
+      || existingDoneRaw.settledCommitted !== true
+      || existingDoneRaw.auditDigest !== auditDigest) {
+      throw new LocalLayerError('outbox_conflict', 'authority_committed done 审计不一致');
+    }
+    done = existingDoneRaw as unknown as ReintentDoneSummary;
+  } else {
+    const snapshotDeadAt = typeof intent.old.oldSnapshot?.deadAt === 'number'
+      ? intent.old.oldSnapshot.deadAt : null;
+    if (area === 'dead') {
+      const dead = leaf ?? await readJsonFile<OutboxItem & { deadAt?: number }>(host.deadPathFor(input.location.itemId));
+      const deadAt = typeof dead?.deadAt === 'number' ? dead.deadAt : (snapshotDeadAt ?? now);
+      done = {
+        version: 1,
+        kind: 'reintent_done',
+        reintentKey: intent.reintentKey,
+        outcome: 'authority_committed',
+        status: 'authority_committed',
+        oldLineageRootId: intent.oldLineageRootId,
+        oldLeafId: intent.old.leafId,
+        oldLeafStateBefore: 'dead',
+        newId: intent.new.id,
+        ...(intent.ab?.opId ? { opId: intent.ab.opId } : {}),
+        settledCommitted: true,
+        auditDigest,
+        evidenceHash: input.evidenceHash,
+        terminalAt: now,
+        protectionUntil: protectionUntilOf(deadAt, now),
+        createdAt: now,
+        updatedAt: now,
+      };
+    } else if (area === 'replaced') {
+      done = {
+        version: 1,
+        kind: 'reintent_done',
+        reintentKey: intent.reintentKey,
+        outcome: 'authority_committed',
+        status: 'authority_committed',
+        oldLineageRootId: intent.oldLineageRootId,
+        oldLeafId: intent.old.leafId,
+        oldLeafStateBefore: 'active',
+        newId: intent.new.id,
+        ...(intent.ab?.opId ? { opId: intent.ab.opId } : {}),
+        settledCommitted: true,
+        auditDigest,
+        evidenceHash: input.evidenceHash,
+        terminalAt: now,
+        createdAt: now,
+        updatedAt: now,
+      };
+    } else {
+      done = {
+        version: 1,
+        kind: 'reintent_done',
+        reintentKey: intent.reintentKey,
+        outcome: 'authority_committed',
+        status: 'authority_committed',
+        oldLineageRootId: intent.oldLineageRootId,
+        oldLeafId: intent.old.leafId,
+        oldLeafStateBefore: intent.old.leafStateBefore,
+        newId: intent.new.id,
+        ...(intent.ab?.opId ? { opId: intent.ab.opId } : {}),
+        settledCommitted: true,
+        auditDigest,
+        evidenceHash: input.evidenceHash,
+        terminalAt: now,
+        protectionUntil: protectionUntilOf(snapshotDeadAt ?? now, now),
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    await fence.assert();
+    await writeReintentDone(host, done, { fence, now });
+  }
+  if (area === 'dead') {
+    const dead = leaf ?? await readJsonFile<OutboxItem & { deadAt?: number }>(host.deadPathFor(input.location.itemId));
+    const deadAt = typeof dead?.deadAt === 'number' ? dead.deadAt
+      : (typeof intent.old.oldSnapshot?.deadAt === 'number' ? intent.old.oldSnapshot.deadAt : now);
+    const protectionUntil = Math.max(
+      done.protectionUntil ?? 0,
+      protectionUntilOf(deadAt, now),
+    );
+    const protectedExisting = await readProtectedRecord(host.reconcileRoot, input.location.itemId);
+    if (!protectedExisting
+      || protectedExisting.protectionUntil !== Math.max(protectedExisting.protectionUntil, protectionUntil)
+      || protectedExisting.terminalAt < now
+      || protectedExisting.deadAt !== deadAt) {
+      await fence.assert();
+      await writeProtectedRecord(host, {
+        version: 1,
+        oldId: input.location.itemId,
+        lineageRootId: intent.oldLineageRootId,
+        reintentKey: intent.reintentKey,
+        deadAt,
+        terminalAt: Math.max(protectedExisting?.terminalAt ?? 0, now),
+        protectionUntil: Math.max(protectedExisting?.protectionUntil ?? 0, protectionUntil),
+      }, { fence, now });
+    }
+  }
+  await fence.assert();
+  await deleteReintentRawIntent(host, intent, { fence, now, allowOldRetiredCommit: true });
+  return done;
 }
 
 function isBoundWorkerMatch(worker: ReconcileBoundWorker, proof: ReconcileProof): boolean {
@@ -770,6 +1015,20 @@ export async function settleReconcileHold(
     // crash 后重试时 confirmRenew 会签发新 nonce；以 durable settle_audit + 对应 proof-consumption
     // 作为幂等依据：只要绑定/outcome/evidence 一致且 leaf 已消失（active committed 已删），即 duplicate。
     if (auditMatches && existingAuditConsumption) {
+      if (input.outcome === 'committed') {
+        const dupIntent = await resolveIntentBoundIntent(host, input, proof);
+        if (dupIntent && dupIntent.intent.settlementHold
+          && dupIntent.intent.settlementHold.phase !== 'installing'
+          && dupIntent.intent.settlementHold.scopeHash === input.scopeHash
+          && dupIntent.intent.settlementHold.holdToken === input.holdToken
+          && dupIntent.intent.settlementHold.attempt === input.attempt
+          && dupIntent.intent.old.leafId === input.location.itemId) {
+          await fence.assert();
+          await finalizeCommittedIntentCleanup(
+            host, input, proof, existingAuditConsumption.auditDigest, dupIntent, null, fence, now, options,
+          );
+        }
+      }
       return {
         status: 'duplicate',
         outcome: input.outcome,
@@ -812,6 +1071,20 @@ export async function settleReconcileHold(
       }
     }
     if (alreadyApplied) {
+      if (input.outcome === 'committed') {
+        const dupIntent = await resolveIntentBoundIntent(host, input, proof);
+        if (dupIntent && dupIntent.intent.settlementHold
+          && dupIntent.intent.settlementHold.phase !== 'installing'
+          && dupIntent.intent.settlementHold.scopeHash === input.scopeHash
+          && dupIntent.intent.settlementHold.holdToken === input.holdToken
+          && dupIntent.intent.settlementHold.attempt === input.attempt
+          && dupIntent.intent.old.leafId === input.location.itemId) {
+          await fence.assert();
+          await finalizeCommittedIntentCleanup(
+            host, input, proof, existingAuditConsumption.auditDigest, dupIntent, leaf, fence, now, options,
+          );
+        }
+      }
       return {
         status: 'duplicate',
         outcome: input.outcome,
@@ -924,7 +1197,12 @@ export async function settleReconcileHold(
       nonce: proof.nonce,
     });
     const existingConsumption = await readJsonFile<ProofConsumptionAudit>(consumptionPath);
-    const nonceScan = await scanProofConsumptionNonce(host, proof, consumptionPath);
+    let nonceScan: { conflict: boolean };
+    try {
+      nonceScan = await scanProofConsumptionNonce(host, proof, consumptionPath);
+    } catch {
+      return { status: 'conflict', reason: 'proof_consumption_corrupt', code: 'proof_consumption_corrupt' };
+    }
     if (nonceScan.conflict) {
       return { status: 'conflict', reason: 'proof_nonce_reused', code: 'proof_consumption_corrupt' };
     }
@@ -973,98 +1251,15 @@ export async function settleReconcileHold(
       await fsyncParentDirectory(leafPathFor(host, input));
       await options.fault?.('after-leaf-settled');
       if (intentInfo) {
-        const intent = intentInfo.intent;
-        const done: ReintentDoneSummary = {
-          version: 1,
-          kind: 'reintent_done',
-          reintentKey: intent.reintentKey,
-          outcome: 'authority_committed',
-          status: 'authority_committed',
-          oldLineageRootId: intent.oldLineageRootId,
-          oldLeafId: intent.old.leafId,
-          oldLeafStateBefore: intent.old.leafStateBefore,
-          newId: intent.new.id,
-          ...(intent.ab?.opId ? { opId: intent.ab.opId } : {}),
-          settledCommitted: true,
-          auditDigest,
-          evidenceHash: input.evidenceHash,
-          terminalAt: now,
-          protectionUntil: protectionUntilOf(
-            typeof intent.old.oldSnapshot?.deadAt === 'number' ? intent.old.oldSnapshot.deadAt : now,
-            now,
-          ),
-          createdAt: now,
-          updatedAt: now,
-        };
-        const donePath = reintentDonePath(host, intent.reintentKey);
-        await writeJsonAtomic(donePath, done);
-        await fsyncParentDirectory(donePath);
-        await deleteReintentRawIntent(host, intent, { fence, now, allowOldRetiredCommit: true });
+        await finalizeCommittedIntentCleanup(host, input, proof, auditDigest, intentInfo, null, fence, now, options);
       }
     } else if (input.location.area === 'dead') {
       await fence.assert();
       if (intentInfo) {
-        const intent = intentInfo.intent;
         const path = host.deadPathFor(input.location.itemId);
         const dead = await readJsonFile<OutboxItem>(path);
         if (!dead) return { status: 'conflict', reason: 'dead_missing_during_settle', code: 'stale_settlement_hold' };
-        const meta = {
-          ...(dead.meta ?? {}),
-          reintentCommittedSettled: {
-            kind: 'reintent' as const,
-            at: now,
-            holdToken: input.holdToken,
-            attempt: input.attempt,
-            evidenceHash: input.evidenceHash,
-            reintentKey: intent.reintentKey,
-            oldLineageRootId: intent.oldLineageRootId,
-            auditDigest,
-          },
-        };
-        const next: OutboxItem = { ...dead, state: 'dead', meta };
-        delete next.reconcileHold;
-        await writeJsonAtomic(path, next);
-        await fsyncParentDirectory(path);
-        const done: ReintentDoneSummary = {
-          version: 1,
-          kind: 'reintent_done',
-          reintentKey: intent.reintentKey,
-          outcome: 'authority_committed',
-          status: 'authority_committed',
-          oldLineageRootId: intent.oldLineageRootId,
-          oldLeafId: intent.old.leafId,
-          oldLeafStateBefore: 'dead',
-          newId: intent.new.id,
-          ...(intent.ab?.opId ? { opId: intent.ab.opId } : {}),
-          settledCommitted: true,
-          auditDigest,
-          evidenceHash: input.evidenceHash,
-          terminalAt: now,
-          protectionUntil: protectionUntilOf(
-            typeof dead.deadAt === 'number' ? dead.deadAt : now,
-            now,
-          ),
-          createdAt: now,
-          updatedAt: now,
-        };
-        const donePath = reintentDonePath(host, intent.reintentKey);
-        await writeJsonAtomic(donePath, done);
-        await fsyncParentDirectory(donePath);
-        const protectedExisting = await readProtectedRecord(host.reconcileRoot, dead.id);
-        const record: ReintentProtectedRecord = {
-          version: 1,
-          oldId: dead.id,
-          lineageRootId: intent.oldLineageRootId,
-          reintentKey: intent.reintentKey,
-          deadAt: typeof dead.deadAt === 'number' ? dead.deadAt : now,
-          terminalAt: now,
-          protectionUntil: Math.max(
-            protectedExisting?.protectionUntil ?? 0,
-            done.protectionUntil ?? protectionUntilOf(typeof dead.deadAt === 'number' ? dead.deadAt : now, now),
-          ),
-        };
-        await writeProtectedRecord(host, record, { fence, now });
-        await deleteReintentRawIntent(host, intent, { fence, now, allowOldRetiredCommit: true });
+        await finalizeCommittedIntentCleanup(host, input, proof, auditDigest, intentInfo, dead, fence, now, options);
       } else {
         await writeDeadSettlementAudit(host, input, proof, auditDigest, now, { fence });
         await options.fault?.('after-dead-settled');
@@ -1072,52 +1267,10 @@ export async function settleReconcileHold(
     } else if (input.location.area === 'replaced') {
       await fence.assert();
       if (!intentInfo) return { status: 'conflict', reason: 'replaced_requires_intent', code: 'stale_settlement_hold' };
-      const intent = intentInfo.intent;
       const path = host.replacedPathFor(input.location.itemId);
       const replaced = await readJsonFile<OutboxItem>(path);
       if (!replaced) return { status: 'conflict', reason: 'replaced_missing_during_settle', code: 'stale_settlement_hold' };
-      const meta = {
-        ...(replaced.meta ?? {}),
-        reintentCommittedSettled: {
-          kind: 'reintent' as const,
-          at: now,
-          holdToken: input.holdToken,
-          attempt: input.attempt,
-          evidenceHash: input.evidenceHash,
-          reintentKey: intent.reintentKey,
-          oldLineageRootId: intent.oldLineageRootId,
-          auditDigest,
-        },
-      };
-      const next: OutboxItem = { ...replaced, state: 'replaced', meta };
-      delete next.reconcileHold;
-      await writeJsonAtomic(path, next);
-      await fsyncParentDirectory(path);
-      const done: ReintentDoneSummary = {
-        version: 1,
-        kind: 'reintent_done',
-        reintentKey: intent.reintentKey,
-        outcome: 'authority_committed',
-        status: 'authority_committed',
-        oldLineageRootId: intent.oldLineageRootId,
-        oldLeafId: intent.old.leafId,
-        oldLeafStateBefore: 'active',
-        newId: intent.new.id,
-        ...(intent.ab?.opId ? { opId: intent.ab.opId } : {}),
-        settledCommitted: true,
-        auditDigest,
-        evidenceHash: input.evidenceHash,
-        terminalAt: now,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const donePath = reintentDonePath(host, intent.reintentKey);
-      await writeJsonAtomic(donePath, done);
-      await fsyncParentDirectory(donePath);
-      const summary = buildTerminalSummary(intent, { reason: 'authority_committed', opId: intent.ab?.opId, terminalAt: now });
-      // 仅写 done 审计 + 删除 raw intent；不发布新 active。
-      void summary;
-      await deleteReintentRawIntent(host, intent, { fence, now, allowOldRetiredCommit: true });
+      await finalizeCommittedIntentCleanup(host, input, proof, auditDigest, intentInfo, replaced, fence, now, options);
     }
     return {
       status: 'settled',

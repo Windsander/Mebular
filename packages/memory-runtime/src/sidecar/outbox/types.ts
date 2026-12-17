@@ -27,7 +27,9 @@ export type LocalLayerErrorCode =
   | 'outbox_not_found'
   | 'outbox_replaced'
   | 'body_unchanged'
-  | 'recovery_blocked';
+  | 'recovery_blocked'
+  | 'proof_consumption_corrupt'
+  | 'terminal_summary_invalid';
 
 export class LocalLayerError extends Error {
   readonly code: LocalLayerErrorCode;
@@ -217,7 +219,7 @@ export interface OutboxItem {
       auditDigest: string;
     };
     /** capability 入队时持久化的只读 scope 元数据（仅 IDs/hashes；无正文）。 */
-    capabilityScope?: { v: 1; scopeHash: string; route: string; requestId: string; bodyHash: string };
+    capabilityScope?: { v: 1; scopeHash: string; route: string; requestId: string; bodyHash: string; tokenId?: string };
   };
 }
 

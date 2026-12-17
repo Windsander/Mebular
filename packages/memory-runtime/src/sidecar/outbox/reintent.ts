@@ -52,6 +52,7 @@ export interface ReintentOldLeafInfo {
     route: string;
     requestId: string;
     bodyHash: string;
+    tokenId?: string;
   };
   oldScopeHash?: string;
   oldRequestId?: string;
@@ -557,6 +558,7 @@ export interface PlanReintentInput {
   now: number;
   leafStateBefore?: 'active' | 'dead';
   capabilityScope?: ReintentOldLeafInfo['capabilityScope'];
+  newCapabilityScope?: NonNullable<OutboxItem['meta']>['capabilityScope'];
   newEndpoint?: string;
   newMethod?: 'GET' | 'POST';
   newBody?: unknown;
@@ -564,6 +566,44 @@ export interface PlanReintentInput {
   expiresAt?: number;
   memberIds?: string[];
   oldRecordIds?: string[];
+}
+
+export function capabilityRouteForItem(item: Pick<OutboxItem, 'endpoint' | 'body' | 'meta'>): string | null {
+  const endpoint = item.endpoint;
+  if (endpoint === '/write' || endpoint === '/update' || endpoint === '/retire'
+    || endpoint === '/archive' || endpoint === '/delete' || endpoint === '/sync') {
+    return endpoint.slice(1);
+  }
+  if (endpoint === '/internal-object') return 'internal-object';
+  if (endpoint === '/detail') {
+    const op = isObject(item.body) && typeof item.body.op === 'string' ? item.body.op : 'write';
+    return `detail:${op}`;
+  }
+  const fallback = item.meta?.capabilityScope?.route;
+  return typeof fallback === 'string' && fallback.length > 0 && fallback !== 'reconcile' ? fallback : null;
+}
+
+export function rebaseCapabilityScope(input: {
+  oldScope?: ReintentOldLeafInfo['capabilityScope'];
+  route: string | null;
+  requestId: string;
+  body: unknown;
+}): NonNullable<OutboxItem['meta']>['capabilityScope'] | undefined {
+  const tokenId = input.oldScope?.tokenId;
+  if (typeof tokenId !== 'string' || !/^tok_[0-9a-f]{16,64}$/.test(tokenId)) return undefined;
+  if (typeof input.route !== 'string' || !input.route) return undefined;
+  const bodyHash = outboxBodyDigest(input.body);
+  const scopeHash = sha256Hex(canonicalJson({
+    v: 1, scope: 'capability-idempotency', tokenId, route: input.route, key: input.requestId,
+  }));
+  return {
+    v: 1,
+    scopeHash,
+    route: input.route,
+    requestId: input.requestId,
+    bodyHash,
+    tokenId,
+  };
 }
 
 export function planReintentIntent(input: PlanReintentInput): ReintentIntent {
@@ -594,6 +634,13 @@ export function planReintentIntent(input: PlanReintentInput): ReintentIntent {
   const leafStateBefore = input.leafStateBefore
     ?? (oldItem.state === 'dead' ? 'dead' : 'active');
   const capabilityScope = input.capabilityScope ?? oldItem.meta?.capabilityScope;
+  const newCapabilityScope = input.newCapabilityScope
+    ?? rebaseCapabilityScope({
+      oldScope: capabilityScope,
+      route: capabilityRouteForItem({ endpoint, body, meta: oldItem.meta }),
+      requestId: newRequestId,
+      body,
+    });
   const oldSnapshotHash = oldSnapshotHashOf(snapshot);
   void oldSnapshotHash;
   const expiresAt = Math.min(
@@ -633,14 +680,20 @@ export function planReintentIntent(input: PlanReintentInput): ReintentIntent {
       bodyHash,
       createdAt: input.now,
       expiresAt,
-      meta: {
-        ...stripReintentMeta(oldItem.meta),
-        ...(input.newMeta ? cloneJson(input.newMeta) : {}),
-        ...(capabilityScope ? { capabilityScope: cloneJson(capabilityScope) } : {}),
-        reintentOf: oldRoot,
-        supersedesLineageRootId: oldRoot,
-        reintentKey,
-      },
+      meta: (() => {
+        const baseMeta = stripReintentMeta(oldItem.meta);
+        delete baseMeta.capabilityScope;
+        const merged: Record<string, unknown> = {
+          ...baseMeta,
+          ...(input.newMeta ? cloneJson(input.newMeta) : {}),
+          reintentOf: oldRoot,
+          supersedesLineageRootId: oldRoot,
+          reintentKey,
+        };
+        if (newCapabilityScope) merged.capabilityScope = cloneJson(newCapabilityScope);
+        else delete merged.capabilityScope;
+        return merged;
+      })(),
     },
     supersedes: {
       oldLineageRootId: oldRoot,
@@ -1589,9 +1642,15 @@ async function cleanupTerminalSummaries(
   const dataDir = dirname(host.root);
   const auditExistsFor = async (summary: ReintentTerminalSummary): Promise<boolean> => {
     // conflict marker 30d 保留或任一 done/protected 审计文件存在；不依赖 24h 过期 job done。
-    const markerPath = join(conflictMarkerDir(dataDir), `${summary.reintentKey}.json`);
-    const markerRaw = await readJsonFile<unknown>(markerPath);
-    if (markerRaw !== null) return true;
+    const conflictDir = conflictMarkerDir(dataDir);
+    const conflictEntries = await readdir(conflictDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of conflictEntries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const marker = await readJsonFile<Record<string, unknown>>(join(conflictDir, entry.name));
+      if (!marker || marker.state !== 'conflict_terminal') continue;
+      if ((Array.isArray(marker.sideIds) && marker.sideIds.includes(summary.oldLeafId))
+        || marker.keyHash === sha256Hex(summary.oldLineageRootId)) return true;
+    }
     const donePaths = [
       reintentDonePath(host, summary.reintentKey),
       protectedRecordPath(host.reconcileRoot, summary.oldLeafId),
@@ -1611,13 +1670,21 @@ async function cleanupTerminalSummaries(
     const raw = await readJsonFile<unknown>(item.path);
     if (!isReintentTerminalSummary(raw)) continue;
     if (item.terminalAt + REINTENT_TERMINAL_RETENTION_MS > now) continue;
-    const markerPath = join(conflictMarkerDir(dataDir), `${raw.reintentKey}.json`);
-    const markerRaw = await readJsonFile<Record<string, unknown>>(markerPath);
-    if (markerRaw === null) {
+    const conflictDir = conflictMarkerDir(dataDir);
+    const conflictEntries = await readdir(conflictDir, { withFileTypes: true }).catch(() => []);
+    let markerAt = null;
+    for (const entry of conflictEntries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const marker = await readJsonFile<Record<string, unknown>>(join(conflictDir, entry.name));
+      if (!marker || marker.state !== 'conflict_terminal') continue;
+      if ((Array.isArray(marker.sideIds) && marker.sideIds.includes(raw.oldLeafId))
+        || marker.keyHash === sha256Hex(raw.oldLineageRootId)) {
+        markerAt = typeof marker.createdAt === 'number' ? marker.createdAt : 0;
+        break;
+      }
+    }
+    if (markerAt === null || markerAt + REINTENT_TERMINAL_RETENTION_MS <= now) {
       await removeSummary(item.path);
-    } else {
-      const markerAt = typeof markerRaw.createdAt === 'number' ? markerRaw.createdAt : 0;
-      if (markerAt + REINTENT_TERMINAL_RETENTION_MS <= now) await removeSummary(item.path);
     }
   }
   // ② 若超容量，删最旧且 terminalAt+7d<=now 且存在审计证据的摘要。
@@ -1651,11 +1718,20 @@ export async function deleteReintentRawIntent(
   if (!isReintentIntent(raw) || raw.reintentKey !== intent.reintentKey) {
     throw new LocalLayerError('outbox_conflict', '删除 raw intent 时 reintentKey 不一致');
   }
-  // P0-1：可恢复 S2/S3 证据的 raw intent 绝不能被删除（仅终态/已提交可清理）。
-  // 例外：settleReconcileHold 已写入 authority_committed/committed done 审计并显式允许时，
-  // old-retired intent 可在同一临界区删除；ab-committed（op record 已提交未发布）仍禁止。
-  if (raw.status === 'prepared' || raw.status === 'ab-committed'
-    || (raw.status === 'old-retired' && options?.allowOldRetiredCommit !== true)) {
+  // P0-1/P1-2：可恢复 S2/S3 证据的 raw intent 绝不能被删除（仅终态/已提交可清理）。
+  // 例外：settleReconcileHold 已写入 authority_committed done 审计并显式允许时，
+  // prepared/old-retired intent 可在同一临界区删除；ab-committed 仍禁止。
+  let authorityCommittedDone = false;
+  if (options?.allowOldRetiredCommit === true && (raw.status === 'prepared' || raw.status === 'old-retired')) {
+    const done = await readJsonFile<Record<string, unknown>>(reintentDonePath(host, intent.reintentKey));
+    authorityCommittedDone = done !== null
+      && done.version === 1 && done.kind === 'reintent_done'
+      && done.reintentKey === intent.reintentKey
+      && done.outcome === 'authority_committed'
+      && done.settledCommitted === true;
+  }
+  if (raw.status === 'ab-committed'
+    || ((raw.status === 'prepared' || raw.status === 'old-retired') && !authorityCommittedDone)) {
     throw new LocalLayerError('outbox_conflict', `禁止删除未终态 raw intent (${raw.status})`);
   }
   await removeDurable(path);

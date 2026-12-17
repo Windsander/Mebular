@@ -6,7 +6,7 @@
 
 import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { readdir, rm } from 'node:fs/promises';
+import { readdir, readFile as readFileText, rm } from 'node:fs/promises';
 import {
   canonicalJson,
   fsyncDir,
@@ -15,7 +15,7 @@ import {
   writeJsonDurable,
 } from './reconcile-safe-lock.mjs';
 import { ReconcileJobStore } from './reconcile-jobs.mjs';
-import { collectRepairScan } from './reconcile-proof-protocol.mjs';
+import { streamRepairScan, validateReintentTerminalSummary } from './reconcile-proof-protocol.mjs';
 import { readMaintenanceLock } from './reconcile-maintenance.mjs';
 
 let outboxModulesPromise = null;
@@ -39,6 +39,10 @@ export async function loadOutboxModules() {
 
 const BACKOFF_BASE_MS = 2000;
 const BACKOFF_CAP_MS = 300_000;
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 function errorCode(error) {
   return typeof error?.code === 'string' ? error.code : 'coordinator_error';
@@ -78,6 +82,7 @@ export class ReconcileCoordinator {
     this.ipc = options.ipc;
     this.proofKey = options.proofKey ?? null;
     this.maxJobsPerTick = options.maxJobsPerTick ?? 4;
+    this.repairPageSize = options.repairPageSize ?? 40;
     this.log = options.log ?? (() => undefined);
   }
 
@@ -325,6 +330,219 @@ export class ReconcileCoordinator {
     });
   }
 
+  #validateTerminalSummaryForIntent(intent, summary, rawText = null) {
+    const expected = {
+      reintentKey: intent.reintentKey,
+      oldLineageRootId: intent.oldLineageRootId,
+      oldLeafId: intent.old.leafId,
+      newId: intent.new.id,
+      hashes: {
+        oldSnapshotHash: this.#outboxSnapshotHash(intent.old.oldSnapshot),
+        newBodyHash: intent.new.bodyHash,
+        definitionDigest: this.#outboxDefinitionDigest(intent.old.oldSnapshot),
+      },
+    };
+    try {
+      validateReintentTerminalSummary(summary, expected);
+    } catch (error) {
+      throw Object.assign(new Error('terminal_summary_invalid'), {
+        code: 'terminal_summary_invalid', retryable: true, cause: error,
+      });
+    }
+    if (rawText !== null && rawText !== JSON.stringify(summary)) {
+      throw Object.assign(new Error('terminal_summary_invalid'), {
+        code: 'terminal_summary_invalid', retryable: true,
+      });
+    }
+    return summary;
+  }
+
+  #outboxBodyDigest(body) {
+    return sha256Hex(canonicalJson(body === undefined ? null : body));
+  }
+
+  #outboxDefinitionProjection(snapshot) {
+    return {
+      v: 1,
+      id: snapshot.id,
+      requestId: snapshot.requestId,
+      endpoint: snapshot.endpoint,
+      method: snapshot.method,
+      bodyHash: this.#outboxBodyDigest(snapshot.body),
+    };
+  }
+
+  #outboxDefinitionDigest(snapshot) {
+    if (!snapshot) return null;
+    return sha256Hex(canonicalJson(this.#outboxDefinitionProjection(snapshot)));
+  }
+
+  #stripReintentMeta(meta) {
+    if (!isObject(meta)) return {};
+    const copy = { ...meta };
+    delete copy.reintentRetired;
+    delete copy.reintentIntent;
+    delete copy.reintentPrepared;
+    delete copy.reintentCommittedSettled;
+    delete copy.deadSettlement;
+    delete copy.reintentOf;
+    delete copy.supersedesLineageRootId;
+    delete copy.reintentKey;
+    return copy;
+  }
+
+  #outboxSnapshotHash(snapshot) {
+    if (!snapshot) return null;
+    return sha256Hex(canonicalJson({
+      v: 1,
+      kind: 'reintent_old_snapshot',
+      projection: this.#outboxDefinitionProjection(snapshot),
+      bodyHash: this.#outboxBodyDigest(snapshot.body),
+      meta: this.#stripReintentMeta(snapshot.meta),
+    }));
+  }
+
+  async #readTerminalSummaryFile(modules, outboxRoot, intent) {
+    const summaryPath = modules.reintent.reintentTerminalSummaryPath(outboxRoot, intent.reintentKey);
+    let rawText = null;
+    try {
+      rawText = await readFileText(summaryPath, 'utf8');
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        throw Object.assign(new Error('terminal_summary_invalid'), {
+          code: 'terminal_summary_invalid', retryable: true,
+        });
+      }
+    }
+    if (rawText === null) return null;
+    let summary;
+    try { summary = JSON.parse(rawText); } catch {
+      throw Object.assign(new Error('terminal_summary_invalid'), {
+        code: 'terminal_summary_invalid', retryable: true,
+      });
+    }
+    return this.#validateTerminalSummaryForIntent(intent, summary, rawText);
+  }
+
+  async #completeCommittedIntentFromAudit(session, fence, audit, modules, host, workerHost, now) {
+    if (audit.outcome !== 'committed') return;
+    const { reintent } = modules;
+    const intents = await reintent.listReintentIntents(host.root);
+    const matches = intents.filter((intent) => (
+      intent.old?.leafId === audit.itemId
+      || intent.oldLineageRootId === audit.itemId
+      || (intent.settlementHold && intent.settlementHold.phase !== 'installing'
+        && intent.settlementHold.scopeHash === audit.scopeHash
+        && intent.settlementHold.holdToken === audit.holdToken
+        && intent.settlementHold.attempt === audit.attempt)
+    ));
+    if (matches.length > 1) {
+      throw Object.assign(new Error('ambiguous intent for settle audit'), {
+        code: 'stale_settlement_hold', retryable: true,
+      });
+    }
+    const intent = matches[0] ?? null;
+    if (!intent) return;
+    if (!isRecoverableIntentStatus(intent.status) && intent.status !== 'prepared') {
+      if (intent.status === 'conflict_terminal') {
+        throw Object.assign(new Error('recoverable_intent_present'), {
+          code: 'stale_settlement_hold', retryable: true,
+        });
+      }
+      return;
+    }
+    const hold = intent.settlementHold;
+    if (!hold || hold.phase === 'installing'
+      || hold.scopeHash !== audit.scopeHash
+      || hold.holdToken !== audit.holdToken
+      || hold.attempt !== audit.attempt
+      || hold.evidenceHash !== audit.evidenceHash) {
+      throw Object.assign(new Error('audit/intent hold mismatch'), {
+        code: 'stale_settlement_hold', retryable: true,
+      });
+    }
+    const area = audit.location?.area === 'dead' || audit.location?.area === 'replaced'
+      ? audit.location.area : 'active';
+    if (intent.old?.leafId !== audit.itemId) {
+      throw Object.assign(new Error('audit/intent leaf mismatch'), {
+        code: 'stale_settlement_hold', retryable: true,
+      });
+    }
+    await this.#withOutboxLocks(host, workerHost, session, intent.oldLineageRootId, fence, 'audit_intent_cleanup', async () => {
+      const leafPath = area === 'dead' ? host.deadPathFor(audit.itemId)
+        : area === 'replaced' ? host.replacedPathFor(audit.itemId) : host.pathFor(audit.itemId);
+      const leaf = await readJsonSafe(leafPath, null);
+      if (area === 'active') {
+        if (leaf) {
+          throw Object.assign(new Error('active committed leaf still present during audit recovery'), {
+            code: 'reconcile_retry', retryable: true,
+          });
+        }
+      } else {
+        const settled = leaf?.meta?.reintentCommittedSettled;
+        if (!leaf || !isObject(settled) || settled.auditDigest !== audit.auditDigest) {
+          throw Object.assign(new Error('intent committed leaf not applied during audit recovery'), {
+            code: 'reconcile_retry', retryable: true,
+          });
+        }
+      }
+      const doneFile = await reintent.readReintentDone({ reconcileRoot: host.reconcileRoot }, intent.reintentKey);
+      if (doneFile) {
+        if (doneFile.outcome !== 'authority_committed' || doneFile.settledCommitted !== true
+          || doneFile.auditDigest !== audit.auditDigest) {
+          throw Object.assign(new Error('authority_committed done mismatch'), {
+            code: 'stale_settlement_hold', retryable: true,
+          });
+        }
+      } else {
+        const oldSnap = intent.old.oldSnapshot;
+        const snapshotDeadAt = typeof oldSnap?.deadAt === 'number' ? oldSnap.deadAt : null;
+        const protectionMs = 30 * 24 * 60 * 60 * 1000;
+        const deadAt = typeof leaf?.deadAt === 'number' ? leaf.deadAt : (snapshotDeadAt ?? audit.at ?? now);
+        const protectionUntil = area === 'replaced' ? undefined
+          : area === 'dead'
+            ? Math.max(deadAt, audit.at ?? now) + protectionMs
+            : (snapshotDeadAt ?? audit.at ?? now) + protectionMs;
+        const done = {
+          version: 1,
+          kind: 'reintent_done',
+          reintentKey: intent.reintentKey,
+          outcome: 'authority_committed',
+          status: 'authority_committed',
+          oldLineageRootId: intent.oldLineageRootId,
+          oldLeafId: intent.old.leafId,
+          oldLeafStateBefore: area === 'dead' ? 'dead' : area === 'replaced' ? 'active' : intent.old.leafStateBefore,
+          newId: intent.new.id,
+          ...(intent.ab?.opId ? { opId: intent.ab.opId } : {}),
+          settledCommitted: true,
+          auditDigest: audit.auditDigest,
+          evidenceHash: audit.evidenceHash,
+          terminalAt: audit.at ?? now,
+          ...(protectionUntil !== undefined ? { protectionUntil } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+        await fence.assert();
+        await reintent.writeReintentDone(host, done, { now, fence });
+        if (area === 'dead') {
+          const existingProtected = await reintent.readProtectedRecord(host.reconcileRoot, audit.itemId);
+          await fence.assert();
+          await reintent.writeProtectedRecord(host, {
+            version: 1,
+            oldId: audit.itemId,
+            lineageRootId: intent.oldLineageRootId,
+            reintentKey: intent.reintentKey,
+            deadAt,
+            terminalAt: Math.max(existingProtected?.terminalAt ?? 0, audit.at ?? now),
+            protectionUntil: Math.max(existingProtected?.protectionUntil ?? 0, protectionUntil),
+          }, { now, fence });
+        }
+      }
+      await fence.assert();
+      await reintent.deleteReintentRawIntent(host, intent, { now, fence, allowOldRetiredCommit: true });
+    });
+  }
+
   async #recoverMissingJobItem(job, session, lease, store, now) {
     const itemId = typeof job.lineageRootId === 'string' ? job.lineageRootId : null;
     const fence = this.#fenceFor(session);
@@ -339,6 +557,11 @@ export class ReconcileCoordinator {
       if (!audit && job.scopeHash && raw.scopeHash === job.scopeHash) audit = raw;
     }
     if (audit) {
+      const modules = await loadOutboxModules();
+      const { workerHost, reintent } = modules;
+      const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now() });
+      void reintent;
+      await this.#completeCommittedIntentFromAudit(session, fence, audit, modules, host, workerHost, now);
       const releaseReason = audit.outcome === 'committed'
         ? 'settled_committed'
         : (audit.location?.area === 'dead' || audit.outcomeKind === 'restore_dead' ? 'restore_dead' : 'restore_active_retry');
@@ -372,22 +595,44 @@ export class ReconcileCoordinator {
     const terminalDir = join(this.dataDir, 'outbox', 'reintent-terminal');
     const termEntries = await readdir(terminalDir, { withFileTypes: true }).catch(() => []);
     let summary = null;
+    let summaryRawText = null;
     for (const entry of termEntries) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const raw = await readJsonSafe(join(terminalDir, entry.name), null);
+      const path = join(terminalDir, entry.name);
+      let rawText;
+      try { rawText = await readFileText(path, 'utf8'); } catch { continue; }
+      let raw;
+      try { raw = JSON.parse(rawText); } catch {
+        if (itemId && entry.name === `${itemId}.json`) {
+          throw Object.assign(new Error('terminal_summary_invalid'), { code: 'terminal_summary_invalid', retryable: true });
+        }
+        continue;
+      }
       if (!raw || raw.kind !== 'reintent_terminal_summary') continue;
-      if (itemId && (raw.oldLeafId === itemId || raw.oldLineageRootId === itemId)) { summary = raw; break; }
+      try { validateReintentTerminalSummary(raw); } catch {
+        throw Object.assign(new Error('terminal_summary_invalid'), { code: 'terminal_summary_invalid', retryable: true });
+      }
+      if (itemId && (raw.oldLeafId === itemId || raw.oldLineageRootId === itemId)) {
+        summary = raw; summaryRawText = rawText; break;
+      }
     }
     if (summary) {
       const modules = await loadOutboxModules();
       const { workerHost, reintent } = modules;
       const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
-      const rawIntent = itemId ? await reintent.readReintentIntent(host.root, summary.oldLineageRootId ?? itemId) : null;
+      const allIntents = await reintent.listReintentIntents(host.root);
+      const rawIntent = allIntents.find((candidate) => candidate.reintentKey === summary.reintentKey)
+        ?? (itemId ? await reintent.readReintentIntent(host.root, summary.oldLineageRootId ?? itemId) : null);
       const intentLike = rawIntent ?? {
         oldLineageRootId: summary.oldLineageRootId,
         reintentKey: summary.reintentKey,
         old: { leafId: summary.oldLeafId, leafStateBefore: summary.oldLeafStateBefore, oldSnapshot: null },
       };
+      if (rawIntent) {
+        this.#validateTerminalSummaryForIntent(rawIntent, summary, summaryRawText);
+      } else if (summaryRawText !== JSON.stringify(summary)) {
+        throw Object.assign(new Error('terminal_summary_invalid'), { code: 'terminal_summary_invalid', retryable: true });
+      }
       if (rawIntent && isRecoverableIntentStatus(rawIntent.status)) {
         // P0-1：可恢复 S2/S3 evidence 的 raw intent 绝不因摘要存在被删除/归档。
         throw Object.assign(new Error('recoverable_intent_present'), {
@@ -405,18 +650,29 @@ export class ReconcileCoordinator {
         if (activeOld) await this.#finalizeTerminalOldLeaf(session, fence, intentLike, now);
       }
       if (rawIntent) {
-        await this.#withOutboxLocks(host, workerHost, session, summary.oldLineageRootId ?? itemId, fence, 'terminal_missing_delete', async () => {
-          await reintent.deleteReintentRawIntent(host, rawIntent, { now: this.now(), fence });
-        }).catch(() => undefined);
-      } else {
-        // 扫描 raw intent 目录删除同 key 残留（若存在）。
-        const intentDir = join(this.dataDir, 'outbox', 'reintent');
-        for (const entry of await readdir(intentDir, { withFileTypes: true }).catch(() => [])) {
-          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-          const cand = await readJsonSafe(join(intentDir, entry.name), null);
-          if (cand?.reintentKey === summary.reintentKey) {
-            await rm(join(intentDir, entry.name), { force: true }).catch(() => undefined);
+        try {
+          await this.#withOutboxLocks(host, workerHost, session, rawIntent.oldLineageRootId, fence, 'terminal_missing_delete', async () => {
+            const fresh = await reintent.readReintentIntent(host.root, rawIntent.oldLineageRootId);
+            if (!fresh) return;
+            if (isRecoverableIntentStatus(fresh.status)) {
+              throw Object.assign(new Error('recoverable_intent_present'), {
+                code: 'stale_settlement_hold', retryable: true,
+              });
+            }
+            if (fresh.status !== 'conflict_terminal') {
+              throw Object.assign(new Error('raw intent status changed'), {
+                code: 'stale_settlement_hold', retryable: true,
+              });
+            }
+            await reintent.deleteReintentRawIntent(host, fresh, { now: this.now(), fence });
+          });
+        } catch (error) {
+          if (error?.code === 'outbox_conflict' || error?.retryable === true) {
+            throw Object.assign(new Error('raw intent cleanup failed'), {
+              code: 'stale_settlement_hold', retryable: true,
+            });
           }
+          throw error;
         }
       }
       const conflictId = `cf_${sha256Hex(`${job.jobId}:${summary.reintentKey}`).slice(0, 32)}`;
@@ -499,7 +755,7 @@ export class ReconcileCoordinator {
         const lock = await readMaintenanceLock(this.dataDir);
         if (!lock || lock.ownerToken !== session.ownerToken || lock.epoch !== session.epoch
           || lock.fenced === true || (lock.revokedAt !== null && lock.revokedAt !== undefined)
-          || !(at < lock.leaseUntil)) {
+          || lock.leaseUntil - at <= 5000) {
           session.fenced = true;
           session.lost = true;
           const error = new Error('maintenance_fence_failed');
@@ -541,7 +797,9 @@ export class ReconcileCoordinator {
     }
     let item = found.item;
     let area = found.area;
-    const scopeHash = item.meta?.capabilityScope?.scopeHash
+    const scopeInfo = await this.#ensureItemCapabilityScope(session, fence, host, workerHost, item, area, modules);
+    item = scopeInfo.item;
+    const scopeHash = scopeInfo.scopeHash
       ?? (typeof job.scopeHash === 'string' ? job.scopeHash : null);
     if (!scopeHash || !/^[0-9a-f]{64}$/.test(scopeHash)) {
       const error = new Error('old_scope_unresolvable');
@@ -549,7 +807,7 @@ export class ReconcileCoordinator {
       error.terminal = true;
       throw error;
     }
-    const oldRequestId = item.meta?.capabilityScope?.requestId ?? item.requestId;
+    const oldRequestId = scopeInfo.oldRequestId ?? item.meta?.capabilityScope?.requestId ?? item.requestId;
     const lineageRoot = item.lineageRootId ?? item.id;
 
     // Step 1: LCK-5/6 写 pending/dead + reconcileHold（若不存在）；已有 hold 则校验/接管。
@@ -816,6 +1074,21 @@ export class ReconcileCoordinator {
   }
 
 
+  async #findSettleAuditDigest(scopeHash, holdToken, attempt, expectedOutcome) {
+    const dir = join(this.dataDir, 'reconcile', 'done');
+    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isFile() || !entry.name.startsWith('settled-') || !entry.name.endsWith('.json')) continue;
+      const raw = await readJsonSafe(join(dir, entry.name), null);
+      if (!raw || raw.kind !== 'settle_audit') continue;
+      if (raw.scopeHash === scopeHash && raw.holdToken === holdToken
+        && raw.attempt === attempt && raw.outcome === expectedOutcome
+        && typeof raw.auditDigest === 'string') {
+        return raw.auditDigest;
+      }
+    }
+    return null;
+  }
+
   #fenceFor(session) {
     const dataDir = this.dataDir;
     const now = () => this.now();
@@ -833,7 +1106,7 @@ export class ReconcileCoordinator {
         const lock = await readMaintenanceLock(dataDir);
         if (!lock || lock.ownerToken !== session.ownerToken || lock.epoch !== session.epoch
           || lock.fenced === true || (lock.revokedAt !== null && lock.revokedAt !== undefined)
-          || !(at < lock.leaseUntil)) {
+          || lock.leaseUntil - at <= 5000) {
           session.fenced = true;
           session.lost = true;
           const error = new Error('maintenance_fence_failed');
@@ -854,6 +1127,156 @@ export class ReconcileCoordinator {
         return fn();
       })
     ));
+  }
+
+  #workerScopeFields(session, _fence) {
+    return {
+      workerPid: session.pid,
+      workerStartTime: session.processStartTime,
+      workerSession: session.sessionId,
+      workerTokenHash: session.workerTokenHash,
+      ownerToken: session.ownerToken,
+      epoch: session.epoch,
+      fence: { ownerToken: session.ownerToken, epoch: session.epoch },
+    };
+  }
+
+  async #resolveCapabilityScopeViaIpc(session, fence, route, requestId) {
+    const resolved = await this.#ipcOrThrow('capability.resolveLegacyScope', {
+      v: 1,
+      route,
+      requestId,
+      ...this.#workerScopeFields(session, fence),
+    });
+    if (!resolved || !/^[0-9a-f]{64}$/.test(String(resolved.scopeHash ?? ''))) {
+      const error = new Error('old_scope_unresolvable');
+      error.code = 'old_scope_unresolvable';
+      error.terminal = true;
+      throw error;
+    }
+    return {
+      scopeHash: resolved.scopeHash,
+      ...(typeof resolved.tokenId === 'string' && resolved.tokenId.length > 0 ? { tokenId: resolved.tokenId } : {}),
+    };
+  }
+
+  async #ensureItemCapabilityScope(session, fence, host, workerHost, item, area, modules) {
+    const requestId = item.requestId;
+    const bodyHash = sha256Hex(canonicalJson(item.body ?? {}));
+    const route = modules.reintent.capabilityRouteForItem(item);
+    const existing = item.meta?.capabilityScope;
+    const validExisting = isObject(existing) && existing.v === 1
+      && /^[0-9a-f]{64}$/.test(String(existing.scopeHash ?? ''))
+      && existing.route === route && existing.requestId === requestId && existing.bodyHash === bodyHash;
+    if (validExisting) {
+      return { item, scopeHash: existing.scopeHash, oldRequestId: existing.requestId ?? item.requestId, migrated: false };
+    }
+    const hold = item.reconcileHold;
+    if (hold?.version === 1 && /^[0-9a-f]{64}$/.test(String(hold.scopeHash ?? ''))) {
+      return { item, scopeHash: hold.scopeHash, oldRequestId: hold.oldRequestId ?? item.requestId, migrated: false };
+    }
+    if (typeof route !== 'string' || !route) {
+      const error = new Error('old_scope_unresolvable');
+      error.code = 'old_scope_unresolvable';
+      error.terminal = true;
+      throw error;
+    }
+    const resolved = await this.#resolveCapabilityScopeViaIpc(session, fence, route, requestId);
+    const scope = {
+      v: 1,
+      scopeHash: resolved.scopeHash,
+      route,
+      requestId,
+      bodyHash,
+      ...(resolved.tokenId ? { tokenId: resolved.tokenId } : {}),
+    };
+    const lineageRoot = item.lineageRootId ?? item.id;
+    let migratedItem = item;
+    await workerHost.withOutboxMutationLock(host, `coord_legacy_scope_${session.ownerToken}`, this.now(), async () => (
+      workerHost.withOutboxLineageLocks(host, [lineageRoot], `coord_legacy_scope_${session.ownerToken}`, this.now(), async () => {
+        await fence.assert();
+        const path = area === 'dead' ? host.deadPathFor(item.id) : host.pathFor(item.id);
+        const current = await readJsonSafe(path, null);
+        if (!current || current.version !== 1) {
+          throw Object.assign(new Error('legacy item changed'), { code: 'reconcile_retry', retryable: true });
+        }
+        if (current.reconcileHold?.version === 1) {
+          migratedItem = current;
+          return;
+        }
+        if (current.requestId !== requestId || sha256Hex(canonicalJson(current.body ?? {})) !== bodyHash) {
+          throw Object.assign(new Error('legacy item body changed'), { code: 'reconcile_retry', retryable: true });
+        }
+        const curScope = current.meta?.capabilityScope;
+        if (isObject(curScope) && curScope.v === 1 && curScope.scopeHash === scope.scopeHash
+          && curScope.route === route && curScope.requestId === requestId && curScope.bodyHash === bodyHash) {
+          migratedItem = current;
+          return;
+        }
+        await fence.assert();
+        const next = {
+          ...current,
+          meta: { ...(current.meta ?? {}), capabilityScope: scope },
+        };
+        await writeJsonDurable(path, next);
+        await fsyncDir(host.root).catch(() => undefined);
+        migratedItem = next;
+      })
+    ));
+    return {
+      item: migratedItem,
+      scopeHash: migratedItem.meta?.capabilityScope?.scopeHash ?? scope.scopeHash,
+      oldRequestId: migratedItem.meta?.capabilityScope?.requestId ?? requestId,
+      migrated: true,
+    };
+  }
+
+  async #ensureIntentNewCapabilityScope(session, fence, intent, host, workerHost, modules) {
+    const requestId = intent.new.requestId;
+    const bodyHash = sha256Hex(canonicalJson(intent.new.body ?? {}));
+    const route = modules.reintent.capabilityRouteForItem({
+      endpoint: intent.new.endpoint,
+      body: intent.new.body,
+      meta: { capabilityScope: intent.old.capabilityScope },
+    });
+    if (typeof route !== 'string' || !route) return intent;
+    const existing = intent.new.meta?.capabilityScope;
+    if (isObject(existing) && existing.v === 1
+      && /^[0-9a-f]{64}$/.test(String(existing.scopeHash ?? ''))
+      && existing.route === route && existing.requestId === requestId && existing.bodyHash === bodyHash
+      && typeof existing.tokenId === 'string') {
+      const expected = sha256Hex(canonicalJson({
+        v: 1, scope: 'capability-idempotency', tokenId: existing.tokenId, route, key: requestId,
+      }));
+      if (expected === existing.scopeHash) return intent;
+    }
+    const resolved = await this.#resolveCapabilityScopeViaIpc(session, fence, route, requestId);
+    const nextScope = {
+      v: 1,
+      scopeHash: resolved.scopeHash,
+      route,
+      requestId,
+      bodyHash,
+      ...(resolved.tokenId ? { tokenId: resolved.tokenId } : {}),
+    };
+    if (isObject(existing) && existing.v === 1 && existing.scopeHash === nextScope.scopeHash
+      && existing.route === route && existing.requestId === requestId && existing.bodyHash === bodyHash) {
+      return intent;
+    }
+    await this.#withOutboxLocks(host, workerHost, session, intent.oldLineageRootId, fence, 'new_scope_rebase', async () => {
+      await modules.reintent.updateReintentIntent(host, intent.oldLineageRootId, (current) => ({
+        ...current,
+        new: {
+          ...current.new,
+          meta: {
+            ...(current.new.meta ?? {}),
+            capabilityScope: nextScope,
+          },
+        },
+        updatedAt: this.now(),
+      }), { now: this.now(), fence, expectedReintentKey: intent.reintentKey });
+    });
+    return (await modules.reintent.readReintentIntent(host.root, intent.oldLineageRootId)) ?? intent;
   }
 
   #requestHashOfBody(body) {
@@ -906,33 +1329,21 @@ export class ReconcileCoordinator {
     }
     const proof = result.proof;
     if (proof.attempt !== hold.attempt
+      || proof.holdToken !== hold.holdToken
+      || proof.outcome !== hold.outcome
+      || proof.evidenceHash !== hold.evidenceHash
+      || (proof.outcome === 'committed' && hold.phase !== 'reintent-authority-committed')
       || proof.workerEpoch !== hold.boundWorker.epoch
       || proof.workerPid !== hold.boundWorker.pid
       || Math.abs(proof.workerStartTime - hold.boundWorker.startTime) > 5000
       || proof.workerSession !== hold.boundWorker.sessionId
       || proof.workerTokenHash !== hold.boundWorker.workerTokenHash) {
       await this.#withOutboxLocks(host, workerHost, session, intent.oldLineageRootId, fence, 'adopt', async () => {
-        await modules.reintent.updateReintentIntent(host, intent.oldLineageRootId, (current) => ({
-          ...current,
-          settlementHold: {
-            ...current.settlementHold,
-            holdToken: proof.holdToken,
-            attempt: proof.attempt,
-            boundWorker: {
-              ownerToken: fence.ownerToken,
-              epoch: proof.workerEpoch,
-              sessionId: proof.workerSession,
-              pid: proof.workerPid,
-              startTime: proof.workerStartTime,
-              workerTokenHash: proof.workerTokenHash,
-            },
-            updatedAt: this.now(),
-          },
-          updatedAt: this.now(),
-        }), { now: this.now(), fence });
+        await this.#bindIntentHoldFromProofUnlocked(session, fence, intent, proof, host, modules, {
+          verifyDefinition: true,
+        });
       });
     }
-    void proof;
     return result;
   }
 
@@ -958,6 +1369,69 @@ export class ReconcileCoordinator {
       throw error;
     }
     return result;
+  }
+
+  async #bindIntentHoldFromProofUnlocked(session, fence, intent, proof, host, modules, options = {}) {
+    const current = await modules.reintent.readReintentIntent(host.root, intent.oldLineageRootId);
+    if (!current || current.reintentKey !== intent.reintentKey) {
+      throw Object.assign(new Error('intent missing during proof rebind'), {
+        code: 'stale_settlement_hold', retryable: true,
+      });
+    }
+    if (options.verifyDefinition !== false) {
+      const originalSnap = intent.old?.oldSnapshot;
+      const currentSnap = current.old?.oldSnapshot;
+      if (!originalSnap || !currentSnap
+        || modules.reintent.oldSnapshotHashOf(currentSnap) !== modules.reintent.oldSnapshotHashOf(originalSnap)
+        || modules.reintent.definitionDigestOf(currentSnap) !== modules.reintent.definitionDigestOf(originalSnap)) {
+        throw Object.assign(new Error('intent definition changed during proof rebind'), {
+          code: 'stale_settlement_hold', retryable: true,
+        });
+      }
+    }
+    const hold = current.settlementHold;
+    if (!hold || hold.phase === 'installing') {
+      throw Object.assign(new Error('intent hold missing/installing'), {
+        code: 'reconcile_retry', retryable: true,
+      });
+    }
+    const nextOutcome = proof.outcome ?? hold.outcome;
+    const nextEvidenceHash = proof.evidenceHash ?? hold.evidenceHash;
+    let nextPhase = hold.phase;
+    if (nextOutcome === 'committed') nextPhase = 'reintent-authority-committed';
+    const changed = hold.attempt !== proof.attempt
+      || hold.holdToken !== proof.holdToken
+      || hold.outcome !== nextOutcome
+      || hold.evidenceHash !== nextEvidenceHash
+      || hold.phase !== nextPhase
+      || hold.boundWorker?.epoch !== proof.workerEpoch
+      || hold.boundWorker?.sessionId !== proof.workerSession
+      || hold.boundWorker?.pid !== proof.workerPid
+      || Math.abs((hold.boundWorker?.startTime ?? 0) - proof.workerStartTime) > 5000
+      || hold.boundWorker?.workerTokenHash !== proof.workerTokenHash;
+    if (!changed) return current;
+    await fence.assert();
+    return modules.reintent.updateReintentIntent(host, intent.oldLineageRootId, (cur) => ({
+      ...cur,
+      settlementHold: {
+        ...cur.settlementHold,
+        holdToken: proof.holdToken,
+        attempt: proof.attempt,
+        outcome: nextOutcome,
+        evidenceHash: nextEvidenceHash,
+        phase: nextPhase,
+        boundWorker: {
+          ownerToken: fence.ownerToken,
+          epoch: proof.workerEpoch,
+          sessionId: proof.workerSession,
+          pid: proof.workerPid,
+          startTime: proof.workerStartTime,
+          workerTokenHash: proof.workerTokenHash,
+        },
+        updatedAt: this.now(),
+      },
+      updatedAt: this.now(),
+    }), { now: this.now(), fence, expectedReintentKey: intent.reintentKey });
   }
 
   async #finishIntentBoundCommitted(job, session, lease, intent, hold, proofResult, location, modules, host, workerHost, fence, _now) {
@@ -986,6 +1460,12 @@ export class ReconcileCoordinator {
     };
     let settleResult;
     await this.#withOutboxLocks(host, workerHost, session, intent.oldLineageRootId, fence, 'intent_settle', async () => {
+      intent = await this.#bindIntentHoldFromProofUnlocked(session, fence, intent, proof, host, modules, {
+        verifyDefinition: true,
+      });
+      input.scopeHash = proof.scopeHash ?? input.scopeHash;
+      input.holdToken = proof.holdToken ?? input.holdToken;
+      input.attempt = proof.attempt ?? input.attempt;
       settleResult = await holdModule.settleReconcileHold(host, fence, input, {
         proofKey: this.proofKey,
         now: this.now(),
@@ -1225,8 +1705,7 @@ export class ReconcileCoordinator {
     }
 
     if (intent.status === 'conflict_terminal') {
-      const summaryPath = reintent.reintentTerminalSummaryPath(outboxRoot, intent.reintentKey);
-      let summary = await readJsonSafe(summaryPath, null);
+      let summary = await this.#readTerminalSummaryFile(modules, outboxRoot, intent);
       if (!summary) {
         const archived = await this.#withOutboxLocks(host, workerHost, session, lineageRoot, fence, 'terminal', async () => (
           reintent.archiveReintentTerminalSummary(host, intent, {
@@ -1288,9 +1767,21 @@ export class ReconcileCoordinator {
       const hold = intent?.settlementHold;
       if (hold && hold.phase !== 'installing') {
         const releaseReason = intent?.status === 'authority_committed' ? 'settled_committed' : 's2_supersedes';
-        const evidence = intent?.status === 'authority_committed'
-          ? { evidenceHash: hold.evidenceHash }
-          : { reintentOpId: intent?.ab?.opId };
+        let evidence;
+        if (intent?.status === 'authority_committed') {
+          const done = intent.reintentKey
+            ? await reintent.readReintentDone({ reconcileRoot: host.reconcileRoot }, intent.reintentKey)
+            : null;
+          const auditDigest = typeof done?.auditDigest === 'string'
+            ? done.auditDigest
+            : await this.#findSettleAuditDigest(hold.scopeHash, hold.holdToken, hold.attempt, 'committed');
+          evidence = {
+            evidenceHash: hold.evidenceHash,
+            ...(auditDigest ? { auditDigest } : {}),
+          };
+        } else {
+          evidence = { reintentOpId: intent?.ab?.opId };
+        }
         if (releaseReason === 'settled_committed' || evidence.reintentOpId) {
           await this.#releaseIntentBarrier(session, fence, intent, releaseReason, evidence);
         }
@@ -1354,30 +1845,18 @@ export class ReconcileCoordinator {
         const proof = auth.proof;
         if (currentHold.attempt !== proof.attempt
           || currentHold.holdToken !== proof.holdToken
+          || currentHold.outcome !== proof.outcome
+          || currentHold.evidenceHash !== proof.evidenceHash
+          || (proof.outcome === 'committed' && currentHold.phase !== 'reintent-authority-committed')
           || currentHold.boundWorker.epoch !== proof.workerEpoch
           || currentHold.boundWorker.sessionId !== proof.workerSession
           || currentHold.boundWorker.pid !== proof.workerPid
           || Math.abs(currentHold.boundWorker.startTime - proof.workerStartTime) > 5000
           || currentHold.boundWorker.workerTokenHash !== proof.workerTokenHash) {
           await this.#withOutboxLocks(host, workerHost, session, lineageRoot, fence, 'intent_rebind', async () => {
-            await reintent.updateReintentIntent(host, lineageRoot, (current) => ({
-              ...current,
-              settlementHold: {
-                ...current.settlementHold,
-                holdToken: proof.holdToken,
-                attempt: proof.attempt,
-                boundWorker: {
-                  ownerToken: fence.ownerToken,
-                  epoch: proof.workerEpoch,
-                  sessionId: proof.workerSession,
-                  pid: proof.workerPid,
-                  startTime: proof.workerStartTime,
-                  workerTokenHash: proof.workerTokenHash,
-                },
-                updatedAt: this.now(),
-              },
-              updatedAt: this.now(),
-            }), { now: this.now(), fence });
+            await this.#bindIntentHoldFromProofUnlocked(session, fence, intent, proof, host, modules, {
+              verifyDefinition: true,
+            });
           });
           intent = await reintent.readReintentIntent(outboxRoot, lineageRoot);
         }
@@ -1448,6 +1927,7 @@ export class ReconcileCoordinator {
           throw Object.assign(new Error('ab_committed_op_missing'), { code: 'stale_settlement_hold', retryable: true });
         }
         await this.#releaseIntentBarrier(session, fence, intent, 's2_supersedes', { reintentOpId: abOpId });
+        intent = await this.#ensureIntentNewCapabilityScope(session, fence, intent, host, workerHost, modules);
         await this.#withOutboxLocks(host, workerHost, session, lineageRoot, fence, 's3', async () => {
           await reintent.runReintentS3(host, lineageRoot, { now: this.now(), fence, expectedReintentKey: intent.reintentKey });
         });
@@ -1514,8 +1994,7 @@ export class ReconcileCoordinator {
     const { workerHost, reintent } = modules;
     const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
     const fence = this.#fenceFor(session);
-    const summaryPath = reintent.reintentTerminalSummaryPath(host.root, intent.reintentKey);
-    let summary = await readJsonSafe(summaryPath, null);
+    let summary = await this.#readTerminalSummaryFile(modules, host.root, intent);
     if (!summary) {
       const archived = await this.#withOutboxLocks(host, workerHost, session, intent.oldLineageRootId, fence, 'terminal_archive', async () => (
         reintent.archiveReintentTerminalSummary(host, intent, {
@@ -1563,7 +2042,7 @@ export class ReconcileCoordinator {
         now,
       }).catch(() => undefined);
       const result = await this.#archiveIntentTerminal(session, intent, intent.lastError?.code ?? 'reconcile_conflict', now)
-        .catch(() => ({ ok: false, code: 'terminal_archive_full' }));
+        .catch((error) => ({ ok: false, code: error?.code === 'terminal_archive_full' ? 'terminal_archive_full' : (error?.code ?? 'terminal_archive_failed') }));
       if (result.ok) archived += 1;
       else if (result.code === 'terminal_archive_full') full = true;
     }
@@ -1689,16 +2168,21 @@ export class ReconcileCoordinator {
   }
 
   async repairBarrierOnce(session) {
-    const scan = await collectRepairScan(this.dataDir, {
-      now: this.now(),
-      pageSize: this.repairPageSize ?? 40,
-    });
     let lastResult = null;
-    for (const page of scan.pages) {
+    for await (const page of streamRepairScan(this.dataDir, {
+      now: this.now(),
+      pageSize: this.repairPageSize,
+    })) {
       const payload = {
         v: 1,
-        ...page,
-        ...(page.isFinalPage ? { scanProof: scan.scanProof } : {}),
+        scanId: page.scanId,
+        pageIndex: page.pageIndex,
+        pageCount: page.pageCount,
+        prevPageDigest: page.prevPageDigest,
+        items: page.items,
+        pageDigest: page.pageDigest,
+        isFinalPage: page.isFinalPage,
+        ...(page.isFinalPage ? { scanProof: page.scanProof } : {}),
         workerPid: session.pid,
         workerStartTime: session.processStartTime,
         workerSession: session.sessionId,
@@ -1717,6 +2201,18 @@ export class ReconcileCoordinator {
       throw Object.assign(new Error('barrier_rebuild_failed'), { code: 'barrier_corrupt', retryable: true });
     }
     return lastResult;
+  }
+
+  #verifyRecoveryManifest(session, plan, manifest) {
+    if (!manifest || manifest.v !== 1 || manifest.cleanupId !== plan.cleanupId
+      || manifest.barrierDbId !== plan.barrierDbId
+      || !Array.isArray(manifest.files)
+      || typeof manifest.issuedAt !== 'number' || typeof manifest.expiresAt !== 'number'
+      || manifest.expiresAt <= manifest.issuedAt || manifest.expiresAt - manifest.issuedAt > 60_000
+      || this.now() > manifest.expiresAt + 60_000 || !this.proofKey) return false;
+    const { manifestMac, ...body } = manifest;
+    const expected = createHmac('sha256', this.proofKey).update(canonicalJson(body), 'utf8').digest('hex');
+    return expected === manifestMac;
   }
 
   #verifyPlanMac(plan) {
@@ -1761,6 +2257,7 @@ export class ReconcileCoordinator {
     await workerHost.withOutboxMutationLock(host, owner, now, async () => {
       await fence.assert();
       for (const file of manifest.files ?? []) {
+        await fence.assert();
         const rel = `proof-consumption/history/${file.fileName}`;
         if (sha256Hex(rel) !== file.originalPathHash) continue;
         const qrel = `proof-consumption/.quarantine/${cleanupId}/${file.fileName}`;
@@ -1773,7 +2270,11 @@ export class ReconcileCoordinator {
         const { writePrivateTextDurable } = await import('./reconcile-safe-lock.mjs');
         const existing = await (await import('node:fs/promises')).readFile(dst).catch(() => null);
         if (existing && sha256Hex(existing) !== file.fileHash) continue;
-        if (!existing) await writePrivateTextDurable(dst, bytes.toString('utf8'));
+        if (!existing) {
+          await fence.assert();
+          await writePrivateTextDurable(dst, bytes.toString('utf8'));
+        }
+        await fence.assert();
         await (await import('node:fs/promises')).rm(src, { force: true }).catch(() => undefined);
       }
     });
@@ -1819,10 +2320,13 @@ export class ReconcileCoordinator {
             throw Object.assign(new Error('candidate hash mismatch'), { code: 'proof_repair_evidence_invalid' });
           }
           const qDir = this.#resolveReconcileRel(`proof-consumption/.quarantine/${plan.cleanupId}`);
+          await this.#fenceFor(session).assert();
           await (await import('node:fs/promises')).mkdir(qDir, { recursive: true, mode: 0o700 });
           const dst = join(qDir, c.fileName);
           const { writePrivateTextDurable } = await import('./reconcile-safe-lock.mjs');
+          await this.#fenceFor(session).assert();
           await writePrivateTextDurable(dst, bytes.toString('utf8'));
+          await this.#fenceFor(session).assert();
           await (await import('node:fs/promises')).rm(src, { force: true });
           moved.push({ src, dst });
         }
@@ -1841,18 +2345,10 @@ export class ReconcileCoordinator {
       if (abortResp?.alreadyFinalized || abortResp?.state === 'finalized') {
         return { cleanupId: plan.cleanupId, finalized: true, alreadyFinalized: true };
       }
-      if (abortResp?.recoveryManifest && !abortResp?.alreadyAborted) {
-        if (this.proofKey) {
-          const { manifestMac: _ignoredMac, ...manifestBody } = abortResp.recoveryManifest;
-          const expected = createHmac('sha256', this.proofKey)
-            .update(canonicalJson(manifestBody), 'utf8')
-            .digest('hex');
-          if (expected === abortResp.recoveryManifest.manifestMac) {
-            await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId).catch(() => undefined);
-          }
-        } else {
-          await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId).catch(() => undefined);
-        }
+      if (abortResp?.recoveryManifest
+        && (abortResp.state === 'aborted' || abortResp.state === 'expired')
+        && this.#verifyRecoveryManifest(session, plan, abortResp.recoveryManifest)) {
+        await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId);
       }
       throw error;
     }
@@ -1939,6 +2435,7 @@ export class ReconcileCoordinator {
             entries,
           });
           validateCompactedChunk(record, `${target.hostHash}-${String(target.chunkSeq).padStart(8, '0')}.json`);
+          await this.#fenceFor(session).assert();
           await (await import('node:fs/promises')).mkdir(chunkDir, { recursive: true, mode: 0o700 });
           const chunkPath = join(chunkDir, `${target.hostHash}-${String(target.chunkSeq).padStart(8, '0')}.json`);
           const { writeJsonDurable } = await import('./reconcile-safe-lock.mjs');
@@ -1950,6 +2447,7 @@ export class ReconcileCoordinator {
             }
           } catch (error) {
             if (error?.code === 'ENOENT') {
+              await this.#fenceFor(session).assert();
               await writeJsonDurable(chunkPath, record);
               createdChunks.push(chunkPath);
             } else if (error?.code !== 'proof_compaction_invalid') {
@@ -1960,6 +2458,7 @@ export class ReconcileCoordinator {
           }
           // Move source files to quarantine.
           const qDir = this.#resolveReconcileRel(`proof-consumption/.quarantine/${plan.cleanupId}`);
+          await this.#fenceFor(session).assert();
           await (await import('node:fs/promises')).mkdir(qDir, { recursive: true, mode: 0o700 });
           for (const keyHash of target.sourceKeyHashes) {
             await this.#fenceFor(session).assert();
@@ -1969,7 +2468,9 @@ export class ReconcileCoordinator {
             const bytes = await (await import('node:fs/promises')).readFile(src);
             const dst = join(qDir, c.fileName);
             const { writePrivateTextDurable } = await import('./reconcile-safe-lock.mjs');
+            await this.#fenceFor(session).assert();
             await writePrivateTextDurable(dst, bytes.toString('utf8'));
+            await this.#fenceFor(session).assert();
             await (await import('node:fs/promises')).rm(src, { force: true });
           }
         }
@@ -1982,18 +2483,23 @@ export class ReconcileCoordinator {
       });
       return { cleanupId: plan.cleanupId, ...finalizeResp };
     } catch (error) {
-      // P1-5：IPC 响应丢失/超时可能发生在 finalize COMMIT 之后；必须先读 plan 状态，
-      // 已 finalized 时保留唯一 canonical chunk，不能盲目删除。
+      // P1/P1-P：finalize 响应丢失/abort 不可用时结果未知，必须保留 canonical chunk/proof；
+      // 仅当显式确认 finalized（保留）或显式确认 aborted/expired + 验证 manifest（非 canonical 恢复）才处理文件。
       const abortResp = await this.#ipcOrThrow('proofConsumption.abortCleanup', {
         v: 1, cleanupId: plan.cleanupId, reason: error?.code ?? 'compaction_failed', fence,
       }).catch(() => null);
       if (abortResp?.alreadyFinalized || abortResp?.state === 'finalized') {
         return { cleanupId: plan.cleanupId, finalized: true, alreadyFinalized: true };
       }
-      for (const path of createdChunks) await (await import('node:fs/promises')).rm(path, { force: true }).catch(() => undefined);
-      if (abortResp?.recoveryManifest && !abortResp?.alreadyAborted) {
-        await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId).catch(() => undefined);
+      if (!abortResp || (abortResp.state !== 'aborted' && abortResp.state !== 'expired')) {
+        // 未知结果：保留 createdChunks（可能已是唯一 canonical proof）以及 source/quarantine。
+        throw error;
       }
+      if (!this.#verifyRecoveryManifest(session, plan, abortResp.recoveryManifest)) {
+        throw Object.assign(new Error('recovery manifest invalid'), { code: 'proof_repair_evidence_invalid', retryable: true });
+      }
+      await this.#restoreQuarantineFiles(session, abortResp.recoveryManifest, plan.cleanupId);
+      for (const path of createdChunks) await (await import('node:fs/promises')).rm(path, { force: true }).catch(() => undefined);
       throw error;
     }
   }

@@ -688,6 +688,16 @@ export class MemoryRuntimeSupervisor {
     return JSON.parse(JSON.stringify(this.statusState));
   }
 
+  /** 显式 sidecar 运行态 contract：供 reconcile maintenance 在 stop 前判定是否需要恢复启动。 */
+  isRunning() {
+    if (this.child && this.child.exitCode === null) return true;
+    if (this.managedInstance && Number.isInteger(this.managedInstance.pid) && pidAlive(this.managedInstance.pid)) return true;
+    const pid = this.statusState?.pid;
+    if (Number.isInteger(pid) && pidAlive(pid)) return true;
+    return this.statusState?.state === 'ready'
+      || (this.statusState?.state === 'degraded' && this.statusState?.available === true);
+  }
+
   #profileId() {
     try {
       return stringOrNull(this.getProfileId());

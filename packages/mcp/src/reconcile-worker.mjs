@@ -160,6 +160,8 @@ async function runTickOnce() {
   tickPending = false;
   tickRunning = true;
   send({ type: 'tick.start', at: now() });
+  let sidecarRestoreNeeded = false;
+  let sidecarRestoreFencePayload = null;
   try {
     const lease = await acquireMaintenanceLease({
       dataDir,
@@ -220,13 +222,14 @@ async function runTickOnce() {
       workerTokenHash: session.workerTokenHash,
       fence: { ownerToken: session.ownerToken, epoch: session.epoch },
     };
-    let sidecarWasRunning = false;
     try {
       const stopResp = await request('sidecar.stop', { ...fencePayload, timeoutMs: 5000 });
       if (!stopResp?.ok) {
         throw Object.assign(new Error(stopResp?.error?.code ?? 'sidecar_stop_failed'), { code: 'sidecar_stop_failed' });
       }
-      sidecarWasRunning = stopResp.result?.wasRunning === true;
+      sidecarRestoreNeeded = stopResp.result?.wasRunning === true
+        || stopResp.result?.restorePending === true;
+      sidecarRestoreFencePayload = fencePayload;
     } catch (error) {
       await session.fence('sidecar_stop_failed').catch(() => undefined);
       send({ type: 'tick.error', error: { code: error?.code ?? 'sidecar_stop_failed' } });
@@ -243,24 +246,29 @@ async function runTickOnce() {
       proofKey,
       repairPageSize,
     });
-    try {
-      if (repairBarrierRequested) {
-        const repaired = await coordinator.repairBarrierOnce(session);
-        repairBarrierRequested = false;
-        send({ type: 'barrier.repaired', result: repaired });
-      }
-      const result = await coordinator.runTick(session);
-      send({ type: 'tick.result', result });
-    } finally {
-      if (sidecarWasRunning) {
-        await request('sidecar.start', fencePayload).catch(() => null);
-      }
+    if (repairBarrierRequested) {
+      const repaired = await coordinator.repairBarrierOnce(session);
+      repairBarrierRequested = false;
+      send({ type: 'barrier.repaired', result: repaired });
     }
+    const result = await coordinator.runTick(session);
+    send({ type: 'tick.result', result });
   } catch (error) {
     send({ type: 'tick.error', error: { code: error?.code ?? 'tick_error' } });
   } finally {
     send({ type: 'tick.end', at: now() });
+    // P1：必须先释放 LCK-3 并 gate.clear，再等待 sidecar.start；否则 maintenance gate 阻断启动。
     await stopSession();
+    if (sidecarRestoreNeeded && sidecarRestoreFencePayload) {
+      try {
+        const startResp = await request('sidecar.start', sidecarRestoreFencePayload);
+        if (!startResp?.ok) {
+          send({ type: 'tick.error', error: { code: startResp?.error?.code ?? 'sidecar_start_failed', retryable: true } });
+        }
+      } catch (error) {
+        send({ type: 'tick.error', error: { code: error?.code ?? 'sidecar_start_failed', retryable: true } });
+      }
+    }
     tickRunning = false;
     if (tickPending && !stopped) {
       tickPending = false;

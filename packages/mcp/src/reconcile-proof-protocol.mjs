@@ -130,11 +130,10 @@ export async function scanAllProofNonceBindings(dataDir) {
   // spill live + .prepared + .aborted（全部 spill entries 参与跨层 nonce unique）
   const spillRoot = join(compactedDir, 'spill');
   const spillFiles = [
-    ...await collectDurableFilesRecursive(spillRoot, '.json'),
-    ...await collectDurableFilesRecursive(join(spillRoot, '.prepared'), '.json'),
-    ...await collectDurableFilesRecursive(join(spillRoot, '.aborted'), '.json'),
+    ...(await collectDurableFilesRecursive(spillRoot, '.json')).map((file) => ({ ...file, source: 'live' })),
+    ...(await collectDurableFilesRecursive(join(spillRoot, '.prepared'), '.json')).map((file) => ({ ...file, source: '.prepared' })),
+    ...(await collectDurableFilesRecursive(join(spillRoot, '.aborted'), '.json')).map((file) => ({ ...file, source: '.aborted' })),
   ];
-  // collectDurableFilesRecursive ignores dot dirs at top; add explicit .prepared/.aborted above; but it skips hidden dir names inside.
   for (const file of spillFiles) {
     const bytes = await readFile(file.path);
     let parsed;
@@ -150,20 +149,26 @@ export async function scanAllProofNonceBindings(dataDir) {
         attempt: e.attempt,
         outcome: e.outcome,
         evidenceHash: e.evidenceHash,
-      }, `spill:${file.name}`);
+      }, `spill:${file.source}:${file.name}`);
     }
   }
-  // folded canonical/staging 结构校验（读错误/损坏 fail-closed）
+  // folded canonical/staging 结构校验（读错误/损坏 fail-closed）+ ledger/root 与实际 buckets 对账
+  // + folded nonceDigests 加入全层唯一性集合（source spill 移入 .aborted 后仍拒绝旧 nonce 重用）。
   const foldedDir = join(compactedDir, 'folded');
+  let foldedLedger = null;
   const ledgerStat = await statDurableOrAbsent(join(foldedDir, 'ledger.json'));
   if (ledgerStat && ledgerStat.isFile()) {
     const raw = await readFile(join(foldedDir, 'ledger.json'), 'utf8');
     let parsed;
     try { parsed = JSON.parse(raw); } catch { throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger 损坏'); }
     validateFoldedLedger(parsed);
+    foldedLedger = parsed;
   }
+  const canonicalBuckets = [];
+  const foldedSeenNonce = new Set();
   for (const spec of [join(foldedDir, 'buckets'), join(foldedDir, '.staging')]) {
     const files = await collectDurableFilesRecursive(spec, '.json');
+    const isCanonical = spec.endsWith('buckets');
     for (const file of files) {
       const m = /^bucket-(\d{3})\.json$/.exec(file.name);
       if (!m) continue;
@@ -173,6 +178,51 @@ export async function scanAllProofNonceBindings(dataDir) {
         throw new ProofProtocolError('proof_consumption_corrupt', `folded bucket 损坏 ${file.name}`);
       }
       validateFoldedBucket(parsed, Number(m[1]));
+      if (!isCanonical) continue;
+      canonicalBuckets.push(parsed);
+      for (const nonceDigest of parsed.nonceDigests ?? []) {
+        if (foldedSeenNonce.has(nonceDigest)) {
+          throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
+        }
+        foldedSeenNonce.add(nonceDigest);
+        const existing = map.get(nonceDigest);
+        if (existing) {
+          if (existing.foldedOnly) {
+            throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
+          }
+          if (existing.sources.some((src) => src.startsWith('folded:'))) {
+            throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
+          }
+          // 仅允许同源 spill .aborted/.prepared 残留与新 folded 摘要并存；hot/quarantine/compacted/live spill 冲突拒绝。
+          const onlyAuxSpill = existing.sources.every((src) => src.startsWith('spill:.aborted:'));
+          if (!onlyAuxSpill) {
+            throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 与 live 层冲突');
+          }
+          existing.sources.push(`folded:bucket-${String(parsed.bucketId).padStart(3, '0')}.json`);
+          continue;
+        }
+        map.set(nonceDigest, {
+          nonceDigest,
+          foldedOnly: true,
+          sources: [`folded:bucket-${String(parsed.bucketId).padStart(3, '0')}.json`],
+        });
+      }
+    }
+  }
+  if (foldedLedger) {
+    if (canonicalBuckets.length > FOLD_BUCKET_COUNT) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'folded buckets 超过 256');
+    }
+    const seenIds = new Set();
+    for (const bucket of canonicalBuckets) {
+      if (seenIds.has(bucket.bucketId)) {
+        throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucketId 重复');
+      }
+      seenIds.add(bucket.bucketId);
+    }
+    const actualMerkle = foldLedgerBucketMerkleRoot(canonicalBuckets);
+    if (foldedLedger.bucketRootsMerkleRoot !== actualMerkle) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger bucketRootsMerkleRoot 与实际 buckets 不一致');
     }
   }
   return map;
@@ -505,6 +555,13 @@ export function validateFoldedBucket(record, expectedBucketId = null) {
   if (!verifySealed(record, 'mebular-proof-folded-bucket-v1')) {
     throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket checksum 非法');
   }
+  if (record.nonceDigests !== undefined) {
+    if (!Array.isArray(record.nonceDigests) || record.nonceDigests.length > 8192
+      || !record.nonceDigests.every((d, i) => HEX64.test(String(d ?? ''))
+        && (i === 0 || record.nonceDigests[i - 1] < d))) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket nonceDigests 非法');
+    }
+  }
   if (record.byteLength > FOLD_BUCKET_MAX_BYTES) {
     throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket 超过 16KiB');
   }
@@ -833,9 +890,9 @@ async function collectDirFiles(dir, options = {}) {
   return out;
 }
 
-export async function listCanonicalFiles(dataDir) {
+export async function* iterateCanonicalFiles(dataDir, options = {}) {
+  const includeBytes = options.includeBytes === true;
   const specs = canonicalRootSpecs(dataDir);
-  const files = [];
   for (const spec of specs) {
     const rawFiles = [];
     if (spec.file) {
@@ -843,33 +900,36 @@ export async function listCanonicalFiles(dataDir) {
       if (st && st.isFile()) rawFiles.push({ path: spec.file, name: basename(spec.file), size: st.size });
     } else {
       rawFiles.push(...await collectDirFiles(spec.dir, { suffix: spec.suffix, filesOnly: spec.filesOnly }));
+      rawFiles.sort((a, b) => a.name.localeCompare(b.name));
     }
-    rawFiles.sort((a, b) => a.name.localeCompare(b.name));
     for (const file of rawFiles) {
       const bytes = await readFile(file.path);
-      const fileHash = rawSha256(bytes);
-      const nameHash = sha256Hex(file.name);
-      files.push({
+      const meta = {
         rootId: spec.id,
         path: file.path,
         name: file.name,
-        nameHash,
-        fileHash,
+        nameHash: sha256Hex(file.name),
+        fileHash: rawSha256(bytes),
         fileSize: bytes.length,
-        bytes,
-      });
+      };
+      if (includeBytes) meta.bytes = bytes;
+      yield meta;
     }
   }
-  return files;
+}
+
+export async function listCanonicalFiles(dataDir) {
+  const out = [];
+  for await (const file of iterateCanonicalFiles(dataDir, { includeBytes: true })) out.push(file);
+  return out;
 }
 
 export async function collectCanonicalRoots(dataDir, options = {}) {
   const includeFiles = options.includeFiles === true;
   const specs = canonicalRootSpecs(dataDir);
-  const files = await listCanonicalFiles(dataDir);
   const byRoot = new Map();
   for (const spec of specs) byRoot.set(spec.id, []);
-  for (const file of files) {
+  for await (const file of iterateCanonicalFiles(dataDir, { includeBytes: includeFiles })) {
     if (!byRoot.has(file.rootId)) byRoot.set(file.rootId, []);
     byRoot.get(file.rootId).push(file);
   }
@@ -1074,11 +1134,80 @@ export function validateCleanupPlansStrict(files, rootId = 'cleanup-plans') {
   return { manifests, snapshots, restored };
 }
 
-export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
-  const files = await listCanonicalFiles(dataDir);
-  const items = [];
-  const cleanupFiles = files.filter((f) => f.rootId === 'cleanup-plans');
+export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
+  const emit = (item) => {
+    validateEvidenceItem(item);
+    return item;
+  };
+  const readSpecDir = async (id) => {
+    const spec = canonicalRootSpecs(dataDir).find((entry) => entry.id === id);
+    if (!spec) return [];
+    const rawFiles = [];
+    if (spec.file) {
+      const st = await statDurableOrAbsent(spec.file);
+      if (st && st.isFile()) rawFiles.push({ path: spec.file, name: basename(spec.file) });
+    } else {
+      rawFiles.push(...await collectDirFiles(spec.dir, { suffix: spec.suffix, filesOnly: spec.filesOnly }));
+      rawFiles.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    const out = [];
+    for (const file of rawFiles) {
+      const bytes = await readFile(file.path);
+      out.push({ rootId: id, name: file.name, bytes });
+    }
+    return out;
+  };
+  const cleanupFiles = await readSpecDir('cleanup-plans');
   const cleanupPlans = validateCleanupPlansStrict(cleanupFiles);
+  const releasedHoldKeys = new Set();
+  const reintentTerminalKeys = new Set();
+  for (const [id, group] of [
+    ['outbox:done', await readSpecDir('outbox:done')],
+    ['outbox:terminal', await readSpecDir('outbox:terminal')],
+    ['barrier-released:active', await readSpecDir('barrier-released:active')],
+    ['barrier-released:history', await readSpecDir('barrier-released:history')],
+    ['barrier-released:compacted', await readSpecDir('barrier-released:compacted')],
+  ]) {
+    for (const file of group) {
+      if (id === 'outbox:done') {
+        const parsedDone = parseBytes(file.bytes);
+        if (parsedDone?.version === 1 && parsedDone.kind === 'reintent_done'
+          && typeof parsedDone.reintentKey === 'string') {
+          reintentTerminalKeys.add(parsedDone.reintentKey);
+        }
+        continue;
+      }
+      if (id === 'outbox:terminal') {
+        const parsedTerm = parseBytes(file.bytes);
+        if (parsedTerm?.version === 1 && parsedTerm.kind === 'reintent_terminal_summary'
+          && typeof parsedTerm.reintentKey === 'string') {
+          reintentTerminalKeys.add(parsedTerm.reintentKey);
+        }
+        continue;
+      }
+      if (id === 'barrier-released:active' || id === 'barrier-released:history') {
+        const parsedRelease = parseBytes(file.bytes);
+        if (parsedRelease?.kind === 'barrier_release'
+          && typeof parsedRelease.scopeHash === 'string'
+          && typeof parsedRelease.holdToken === 'string'
+          && Number.isInteger(parsedRelease.attempt)) {
+          releasedHoldKeys.add(`${parsedRelease.scopeHash}\u0000${parsedRelease.holdToken}\u0000${parsedRelease.attempt}`);
+        }
+        continue;
+      }
+      if (id === 'barrier-released:compacted') {
+        const parsedChunk = parseBytes(file.bytes);
+        if (parsedChunk?.kind === 'barrier_released_compacted' && Array.isArray(parsedChunk.entries)) {
+          for (const entry of parsedChunk.entries) {
+            if (typeof entry?.scopeHash === 'string' && typeof entry.holdToken === 'string'
+              && Number.isInteger(entry.attempt)) {
+              releasedHoldKeys.add(`${entry.scopeHash}\u0000${entry.holdToken}\u0000${entry.attempt}`);
+            }
+          }
+        }
+      }
+    }
+  }
   const cleanupSnapshotsByKey = new Map();
   if (cleanupPlans) {
     for (const restored of cleanupPlans.restored) {
@@ -1086,7 +1215,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
       cleanupSnapshotsByKey.set(`${restored.cleanupId}:${last.snapshot.seq}:${last.snapshot.state}`, last);
     }
   }
-  for (const file of files) {
+  for await (const file of iterateCanonicalFiles(dataDir, { includeBytes: true })) {
     const base = {
       fileNameHash: file.nameHash,
       fileHash: file.fileHash,
@@ -1098,7 +1227,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
       if (parsed?.reconcileHold?.version === 1) {
         const hold = parsed.reconcileHold;
         const bound = hold.boundWorker ?? {};
-        items.push({
+        yield emit({
           kind: 'reconcile_hold',
           ...base,
           location: { area: file.rootId === 'outbox:dead' ? 'dead' : file.rootId === 'outbox:replaced' ? 'replaced' : 'active', itemId: parsed.id },
@@ -1132,7 +1261,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
           orphanSince: hold.updatedAt,
         });
       } else {
-        items.push({
+        yield emit({
           kind: 'outbox_file',
           ...base,
           itemId: typeof parsed?.id === 'string' ? parsed.id : null,
@@ -1142,10 +1271,20 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
       continue;
     }
     if (file.rootId === 'outbox:intent') {
-      if (parsed?.version === 1 && parsed.kind === 'reintent' && parsed.settlementHold && parsed.settlementHold.phase !== 'installing') {
-        const hold = parsed.settlementHold;
+      const intentHold = parsed?.version === 1 && parsed.kind === 'reintent' ? parsed.settlementHold : null;
+      const releasedKey = intentHold && typeof intentHold.scopeHash === 'string'
+        && typeof intentHold.holdToken === 'string' && Number.isInteger(intentHold.attempt)
+        ? `${intentHold.scopeHash}\u0000${intentHold.holdToken}\u0000${intentHold.attempt}`
+        : null;
+      const terminalIntent = parsed?.reintentKey && reintentTerminalKeys.has(parsed.reintentKey);
+      const terminalStatus = parsed?.version === 1 && parsed?.kind === 'reintent'
+        && ['conflict_terminal', 'authority_committed', 'rolled_back', 'new-active'].includes(parsed.status);
+      if (parsed?.version === 1 && parsed.kind === 'reintent' && intentHold && intentHold.phase !== 'installing'
+        && !(releasedKey && releasedHoldKeys.has(releasedKey))
+        && !terminalIntent && !terminalStatus) {
+        const hold = intentHold;
         const bound = hold.boundWorker ?? {};
-        items.push({
+        yield emit({
           kind: 'intent_bound',
           ...base,
           location: { area: parsed.old?.leafStateBefore === 'dead' ? 'dead' : 'replaced', itemId: parsed.old?.leafId ?? '' },
@@ -1176,14 +1315,14 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
           orphanSince: parsed.updatedAt,
         });
       } else {
-        items.push({ kind: 'outbox_file', ...base, itemId: typeof parsed?.oldLineageRootId === 'string' ? parsed.oldLineageRootId : null, itemState: typeof parsed?.status === 'string' ? parsed.status : 'unknown' });
+        yield emit({ kind: 'outbox_file', ...base, itemId: typeof parsed?.oldLineageRootId === 'string' ? parsed.oldLineageRootId : null, itemState: typeof parsed?.status === 'string' ? parsed.status : 'unknown' });
       }
       continue;
     }
     if (file.rootId === 'proof-consumption:active' || file.rootId === 'proof-consumption:history') {
       validateProofConsumptionRecord(parsed, file.name);
       const tier = file.rootId === 'proof-consumption:active' ? 'active' : 'history';
-      items.push({
+      yield emit({
         kind: 'proof_consumption',
         ...base,
         tier,
@@ -1208,7 +1347,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
     }
     if (file.rootId === 'proof-compacted:chunk') {
       validateCompactedChunk(parsed, file.name);
-      items.push({
+      yield emit({
         kind: 'proof_compacted_chunk',
         ...base,
         chunkSeq: parsed.chunkSeq,
@@ -1225,7 +1364,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
     }
     if (file.rootId === 'proof-compacted:spill') {
       validateSpillRecord(parsed, file.name);
-      items.push({
+      yield emit({
         kind: 'proof_digest_spill',
         ...base,
         segmentSeq: parsed.segmentSeq,
@@ -1239,7 +1378,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
     }
     if (file.rootId === 'proof-compacted:folded-ledger') {
       validateFoldedLedger(parsed);
-      items.push({
+      yield emit({
         kind: 'proof_folded_ledger',
         ...base,
         barrierDbId: parsed.barrierDbId,
@@ -1259,7 +1398,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
     if (file.rootId === 'proof-compacted:folded-buckets') {
       const m = /^bucket-(\d{3})\.json$/.exec(file.name);
       validateFoldedBucket(parsed, m ? Number(m[1]) : null);
-      items.push({
+      yield emit({
         kind: 'proof_folded_bucket',
         ...base,
         bucketId: parsed.bucketId,
@@ -1287,7 +1426,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
     }
     if (file.rootId === 'barrier-released:compacted') {
       validateBarrierReleasedCompacted(parsed, file.name);
-      items.push({
+      yield emit({
         kind: 'barrier_released_compacted', ...base,
         chunkSeq: parsed.chunkSeq, chunkCount: parsed.chunkCount,
         entries: parsed.entries, checksum: parsed.checksum, byteLength: parsed.byteLength,
@@ -1296,7 +1435,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
     }
     if (file.rootId === 'barrier-released:rollup') {
       validateBarrierReleasedRollup(parsed);
-      items.push({
+      yield emit({
         kind: 'barrier_released_rollup', ...base,
         barrierDbId: parsed.barrierDbId, rollupSeq: parsed.rollupSeq,
         epochSeq: parsed.epochSeq, rootHash: parsed.rootHash,
@@ -1309,7 +1448,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
       const manifestMatch = /^([a-z0-9_]+)\.manifest\.json$/.exec(file.name);
       if (manifestMatch) {
         validateCleanupManifest(parsed);
-        items.push({
+        yield emit({
           kind: 'cleanup_manifest', ...base,
           cleanupId: parsed.cleanupId, planKind: parsed.planKind,
           manifestHash: parsed.manifestHash, barrierDbId: parsed.barrierDbId,
@@ -1323,7 +1462,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
       if (snapMatch) {
         const snap = cleanupSnapshotsByKey.get(`${parsed.cleanupId}:${parsed.seq}:${parsed.state}`);
         if (snap && snap.snapshot.seq === parsed.seq) {
-          items.push({
+          yield emit({
             kind: 'cleanup_plan', ...base,
             cleanupId: parsed.cleanupId, planKind: parsed.planKind,
             barrierDbId: parsed.barrierDbId, manifestHash: parsed.manifestHash,
@@ -1340,14 +1479,14 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
             fileCount: parsed.fileCount ?? null,
           });
         } else {
-          items.push({ kind: 'cleanup_snapshot', ...base, cleanupId: parsed.cleanupId, seq: parsed.seq, auditHash: parsed.auditHash });
+          yield emit({ kind: 'cleanup_snapshot', ...base, cleanupId: parsed.cleanupId, seq: parsed.seq, auditHash: parsed.auditHash });
         }
         continue;
       }
     }
     if (file.rootId === 'barrier-released:active' || file.rootId === 'barrier-released:history') {
       const releaseReason = typeof parsed?.releaseReason === 'string' ? parsed.releaseReason : undefined;
-      items.push({
+      yield emit({
         kind: 'terminal_evidence', ...base,
         source: file.rootId,
         itemId: typeof parsed?.scopeHash === 'string' ? null : null,
@@ -1364,7 +1503,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
       continue;
     }
     // terminal/done/protected/other files: minimal terminal evidence (IDs/hashes/enums only).
-    items.push({
+    yield emit({
       kind: 'terminal_evidence',
       ...base,
       source: file.rootId,
@@ -1382,7 +1521,7 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
   const quarantineFiles = await scanQuarantineProofFiles(dataDir);
   for (const qf of quarantineFiles) {
     const rec = qf.record;
-    items.push({
+    yield emit({
       kind: 'proof_consumption',
       source: 'quarantine',
       cleanupId: qf.cleanupId,
@@ -1410,41 +1549,83 @@ export async function collectRepairEvidenceItems(dataDir, _now = Date.now()) {
       itemId: rec.itemId,
     });
   }
-  // validate every item (privacy/enums only)
-  for (const item of items) validateEvidenceItem(item);
+}
+
+export async function collectRepairEvidenceItems(dataDir, now = Date.now()) {
+  const items = [];
+  for await (const item of iterateRepairEvidenceItems(dataDir, now)) items.push(item);
   return items;
 }
 
-export async function collectRepairScan(dataDir, { now = Date.now(), pageSize = 40 } = {}) {
+export async function* streamRepairScan(dataDir, { now = Date.now(), pageSize = 40 } = {}) {
+  const limitItems = Math.max(1, Math.min(100, Math.floor(Number(pageSize) || 40)));
+  const limitBytes = 63 * 1024;
   const before = await collectCanonicalRoots(dataDir);
-  const items = await collectRepairEvidenceItems(dataDir, now);
-  const after = await collectCanonicalRoots(dataDir, { startedAt: before.stableSnapshot.probeStartedAt, endedAt: Date.now() });
+  let pageCount = 0;
+  let currentCount = 0;
+  let currentBytes = 0;
+  let itemTotal = 0;
+  let holdCount = 0;
+  let proofCount = 0;
+  let compactedCount = 0;
+  let cleanupCount = 0;
+  for await (const item of iterateRepairEvidenceItems(dataDir, now)) {
+    const bytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+    if (currentCount > 0 && (currentCount + 1 > limitItems || currentBytes + bytes > limitBytes)) {
+      pageCount += 1;
+      currentCount = 0;
+      currentBytes = 0;
+    }
+    currentCount += 1;
+    currentBytes += bytes;
+    itemTotal += 1;
+    if (item.kind === 'reconcile_hold' || item.kind === 'intent_bound') holdCount += 1;
+    if (item.kind === 'proof_consumption') proofCount += 1;
+    if (item.kind === 'proof_compacted_chunk') compactedCount += 1;
+    if (item.kind === 'cleanup_plan' || item.kind === 'cleanup_manifest') cleanupCount += 1;
+  }
+  if (currentCount > 0) pageCount += 1;
+  if (itemTotal === 0) pageCount = 1;
+  const scanId = `scan_${randomBytes(8).toString('hex')}`;
+  let prev = REBUILD_SCAN_GENESIS;
+  let pageIndex = 0;
+  let items = [];
+  let usedBytes = 0;
+  for await (const item of iterateRepairEvidenceItems(dataDir, now)) {
+    const bytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+    if (items.length > 0 && (items.length + 1 > limitItems || usedBytes + bytes > limitBytes)) {
+      if (pageIndex >= pageCount - 1) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', 'rebuild 分页计数不稳定，需重扫');
+      }
+      const pageDigest = pageDigestOf({ scanId, pageIndex, pageCount, prevPageDigest: prev, items });
+      yield {
+        scanId,
+        pageIndex,
+        pageCount,
+        prevPageDigest: prev,
+        items,
+        pageDigest,
+        isFinalPage: false,
+      };
+      prev = pageDigest;
+      pageIndex += 1;
+      items = [];
+      usedBytes = 0;
+    }
+    items.push(item);
+    usedBytes += bytes;
+  }
+  if (pageIndex !== pageCount - 1) {
+    throw new ProofProtocolError('barrier_repair_evidence_invalid', 'rebuild 分页计数不一致，需重扫');
+  }
+  const after = await collectCanonicalRoots(dataDir, {
+    startedAt: before.stableSnapshot.probeStartedAt,
+    endedAt: Date.now(),
+  });
   if (before.stableSnapshot.rootMerkeDigest !== after.stableSnapshot.rootMerkeDigest
     || before.fileCount !== after.fileCount || before.totalBytes !== after.totalBytes) {
     throw new ProofProtocolError('barrier_repair_evidence_invalid', 'stable snapshot 扫描期间变化，需重扫');
   }
-  const scanId = `scan_${randomBytes(8).toString('hex')}`;
-  const pages = [];
-  const pageCount = Math.max(1, Math.ceil(items.length / Math.max(1, pageSize)));
-  let prev = REBUILD_SCAN_GENESIS;
-  for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
-    const pageItems = items.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize);
-    const pageDigest = pageDigestOf({ scanId, pageIndex, pageCount, prevPageDigest: prev, items: pageItems });
-    pages.push({
-      scanId,
-      pageIndex,
-      pageCount,
-      prevPageDigest: prev,
-      items: pageItems,
-      pageDigest,
-      isFinalPage: pageIndex === pageCount - 1,
-    });
-    prev = pageDigest;
-  }
-  const holdCount = items.filter((i) => i.kind === 'reconcile_hold' || i.kind === 'intent_bound').length;
-  const proofCount = items.filter((i) => i.kind === 'proof_consumption').length;
-  const compactedCount = items.filter((i) => i.kind === 'proof_compacted_chunk').length;
-  const cleanupCount = items.filter((i) => i.kind === 'cleanup_plan' || i.kind === 'cleanup_manifest').length;
   const scanProof = {
     scanId,
     scannedAt: now,
@@ -1460,7 +1641,31 @@ export async function collectRepairScan(dataDir, { now = Date.now(), pageSize = 
     noDurableReferences: after.fileCount === 0
       && Object.values(after.auxRoots).every((a) => a.count === 0),
   };
-  return { scanId, items, pages, scanProof };
+  const pageDigest = pageDigestOf({ scanId, pageIndex, pageCount, prevPageDigest: prev, items });
+  yield {
+    scanId,
+    pageIndex,
+    pageCount,
+    prevPageDigest: prev,
+    items,
+    pageDigest,
+    isFinalPage: true,
+    scanProof,
+  };
+}
+
+export async function collectRepairScan(dataDir, { now = Date.now(), pageSize = 40 } = {}) {
+  const pages = [];
+  let scanId = null;
+  let scanProof = null;
+  for await (const page of streamRepairScan(dataDir, { now, pageSize })) {
+    scanId = page.scanId;
+    if (page.scanProof) scanProof = page.scanProof;
+    const { scanProof: _ignored, ...rest } = page;
+    void _ignored;
+    pages.push(rest);
+  }
+  return { scanId, items: pages.flatMap((page) => page.items), pages, scanProof };
 }
 
 // ---------------------------------------------------------------------------
@@ -1605,4 +1810,44 @@ export function releasedRollupGenesis(barrierDbId, now) {
     prunedThroughEpochDigest: ZERO64,
     epochs: [],
   };
+}
+
+export function validateReintentTerminalSummary(record, expected = {}) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'reintent_terminal_summary') {
+    throw new ProofProtocolError('terminal_summary_invalid', 'reintent terminal summary schema 非法');
+  }
+  if (!HEX64.test(String(record.reintentKey ?? ''))
+    || typeof record.oldLineageRootId !== 'string' || !record.oldLineageRootId
+    || typeof record.oldLeafId !== 'string' || !record.oldLeafId
+    || !['active', 'dead'].includes(record.oldLeafStateBefore)
+    || typeof record.newId !== 'string' || !record.newId
+    || record.status !== 'conflict_terminal'
+    || typeof record.reason !== 'string'
+    || !isNum(record.terminalAt) || !isNum(record.protectionUntil)
+    || !isObj(record.hashes)
+    || !HEX64.test(String(record.hashes.oldSnapshotHash ?? ''))
+    || !HEX64.test(String(record.hashes.newBodyHash ?? ''))
+    || !HEX64.test(String(record.hashes.definitionDigest ?? ''))
+    || (record.opId !== undefined && typeof record.opId !== 'string')) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'reintent terminal summary 字段非法');
+  }
+  if (Buffer.byteLength(canonicalJson(record), 'utf8') > 4096) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'reintent terminal summary 超过 4KiB');
+  }
+  if (expected.reintentKey !== undefined && record.reintentKey !== expected.reintentKey) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary reintentKey 不匹配');
+  }
+  if (expected.oldLineageRootId !== undefined && record.oldLineageRootId !== expected.oldLineageRootId) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary oldLineageRootId 不匹配');
+  }
+  if (expected.oldLeafId !== undefined && record.oldLeafId !== expected.oldLeafId) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary oldLeafId 不匹配');
+  }
+  if (expected.newId !== undefined && record.newId !== expected.newId) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary newId 不匹配');
+  }
+  if (expected.hashes && canonicalJson(record.hashes) !== canonicalJson(expected.hashes)) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary hashes 不匹配');
+  }
+  return record;
 }

@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -305,6 +305,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const rows = await rawFoldJournalRows(dataDir);
     expect(rows).toHaveLength(1);
     expect(rows[0].mode).toBe('refresh');
+    const journalFoldId = rows[0].fold_id;
     const spillDir = join(dataDir, 'reconcile', 'proof-compacted', 'spill');
     // 崩溃时 replacement 仍在 .prepared，source 仍在 live。
     const liveBefore = (await readdir(spillDir)).filter((n) => /^\d{8}\.json$/.test(n));
@@ -314,7 +315,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(true);
     const ledger = (await reopened.readFoldedLedger()).ledger;
-    expect(ledger.lastRefreshCommit).toMatchObject({ refreshId: setup.folded.refreshId ? expect.any(String) : expect.any(String) });
+    expect(ledger.lastRefreshCommit).toMatchObject({ refreshId: journalFoldId });
     const liveFinal = await reopened.listSpillSegments();
     expect(liveFinal).toHaveLength(1);
     expect(liveFinal[0].sealed.foldedWatermark).toBeNull();
@@ -323,5 +324,31 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     await expect(stat(preparedDir)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await rawFoldJournalRows(dataDir)).toHaveLength(0);
     await reopened.close();
+  }, 30000);
+  it('P1：committed fold tail fail-closed（staging bucket 损坏）保留 fold_journal/source，不删 journal/不发布', async () => {
+    const dataDir = await tempDir();
+    const setup = await setupSpill(dataDir);
+    void setup;
+    const crash = await runCrash(dataDir, 'fold', 'after-fold-ledger-write');
+    expect(crash.signal).toBe('SIGKILL');
+    const rowsBefore = await rawFoldJournalRows(dataDir);
+    expect(rowsBefore).toHaveLength(1);
+    const foldId = rowsBefore[0].fold_id;
+    const stagingDir = join(dataDir, 'reconcile', 'proof-compacted', 'folded', '.staging', foldId);
+    const filesBefore = await readdir(stagingDir);
+    expect(filesBefore.length).toBeGreaterThanOrEqual(1);
+    // 注入损坏 bucket：committed tail 必须 fail-closed，保留 journal 与 live source
+    await writeFile(join(stagingDir, 'corrupt-bucket.json'), '{bad-json', { mode: 0o600 });
+    const spillDir = join(dataDir, 'reconcile', 'proof-compacted', 'spill');
+    const liveBefore = (await readdir(spillDir)).filter((n) => /^\d{8}\.json$/.test(n));
+    expect(liveBefore.length).toBeGreaterThanOrEqual(1);
+    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    expect(reopened.isHealthy()).toBe(false);
+    await reopened.close();
+    expect(await rawFoldJournalRows(dataDir)).toHaveLength(1);
+    const liveAfter = (await readdir(spillDir)).filter((n) => /^\d{8}\.json$/.test(n));
+    expect(liveAfter).toEqual(liveBefore);
+    const aborted = await readdir(join(spillDir, '.aborted')).catch(() => []);
+    expect(aborted.filter((n) => n.endsWith(`.${foldId}.json`))).toHaveLength(0);
   }, 30000);
 });

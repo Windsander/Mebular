@@ -81,6 +81,23 @@ async function atomicWrite(path, value, maxBytes = 4096) {
   await writeJsonDurable(path, value);
 }
 
+const jobMutationLocks = new Map();
+
+async function withJobMutationLock(key, fn) {
+  const prev = jobMutationLocks.get(key) ?? Promise.resolve();
+  let release;
+  const gate = new Promise((resolvePromise) => { release = resolvePromise; });
+  const tail = prev.then(() => gate);
+  jobMutationLocks.set(key, tail);
+  await prev.catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (jobMutationLocks.get(key) === tail) jobMutationLocks.delete(key);
+  }
+}
+
 export class ReconcileJobStore {
   constructor(options = {}) {
     this.dataDir = options.dataDir;
@@ -161,6 +178,7 @@ export class ReconcileJobStore {
     const at = now;
     const job = {
       version: 1,
+      revision: 1,
       jobId,
       dedupeKey,
       kind: input.kind,
@@ -204,110 +222,134 @@ export class ReconcileJobStore {
   }
 
   async leaseJob({ jobId, owner, ownerToken, pid = process.pid, processStartTime, now, leaseMs = JOB_LEASE_MS }) {
-    const at = now ?? this.now();
-    const job = await this.readJob(jobId);
-    if (!job) return { ok: false, reason: 'not_found' };
-    if (job.status === 'done' || job.status === 'cancelled' || job.status === 'conflict_terminal') {
-      return { ok: false, reason: 'terminal' };
-    }
-    if (job.notBefore && at < job.notBefore) return { ok: false, reason: 'backoff' };
-    if (job.expiresAt <= at) return { ok: false, reason: 'expired' };
-    if (this.leaseLive(job, at)) return { ok: false, reason: 'leased' };
-    const prevToken = typeof job.lease?.fencingToken === 'number' ? job.lease.fencingToken : 0;
-    const fencingToken = prevToken + 1;
-    const lease = {
-      owner,
-      ownerToken,
-      pid,
-      processStartTime: processStartTime ?? Math.floor(Date.now() - process.uptime() * 1000),
-      leaseUntil: at + leaseMs,
-      heartbeatAt: at,
-      fencingToken,
-    };
-    const next = {
-      ...job,
-      status: 'leased',
-      lease,
-      attempts: job.attempts + 1,
-      updatedAt: at,
-    };
-    await atomicWrite(jobPath(this.dataDir, jobId), next);
-    return { ok: true, job: next, fencingToken };
-  }
-
-  async renewJobLease({ jobId, ownerToken, fencingToken, now, leaseMs = JOB_LEASE_MS }) {
-    const at = now ?? this.now();
-    const job = await this.readJob(jobId);
-    if (!job || !job.lease) return { ok: false, reason: 'not_found' };
-    if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
-      return { ok: false, reason: 'stale_generation' };
-    }
-    if (job.status !== 'leased' && job.status !== 'blocked') return { ok: false, reason: 'not_leased' };
-    if (!(at < job.lease.leaseUntil)) return { ok: false, reason: 'lease_expired' };
-    if (!identityLive(job.lease.pid, job.lease.processStartTime, {
-      pidAlive: this.pidAlive,
-      startTimeOf: this.startTimeOf,
-    })) return { ok: false, reason: 'owner_dead' };
-    const next = {
-      ...job,
-      lease: { ...job.lease, leaseUntil: at + leaseMs, heartbeatAt: at },
-      updatedAt: at,
-    };
-    await atomicWrite(jobPath(this.dataDir, jobId), next);
-    return { ok: true, job: next };
-  }
-
-  async updateJob({ jobId, ownerToken, fencingToken, cursor, phase, status, lastError, notBefore, reopenCondition, now }) {
-    const at = now ?? this.now();
-    const job = await this.readJob(jobId);
-    if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
-    if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
-      throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
-    }
-    if (!(at < job.lease.leaseUntil)) {
-      throw Object.assign(new Error('job lease 已过期'), { code: 'stale_generation' });
-    }
-    if (phase !== undefined && !JOB_PHASES.has(phase)) {
-      throw Object.assign(new Error('job phase 非法'), { code: 'validation_error' });
-    }
-    if (status !== undefined && !JOB_STATUSES.has(status)) {
-      throw Object.assign(new Error('job status 非法'), { code: 'validation_error' });
-    }
-    const next = {
-      ...job,
-      ...(cursor ? { cursor: { ...job.cursor, ...cursor } } : {}),
-      ...(phase ? { phase } : {}),
-      ...(status ? { status } : {}),
-      ...(lastError !== undefined ? { lastError } : {}),
-      ...(notBefore !== undefined ? { notBefore } : {}),
-      ...(reopenCondition !== undefined ? { reopenCondition } : {}),
-      updatedAt: at,
-    };
-    await atomicWrite(jobPath(this.dataDir, jobId), next);
-    return next;
-  }
-
-  async rescheduleJob({ jobId, ownerToken, fencingToken, code, retryable, notBefore, now }) {
-    const at = now ?? this.now();
-    const job = await this.readJob(jobId);
-    if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
-    if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
-      throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
-    }
-    const next = {
-      ...job,
-      status: 'pending',
-      lease: {
-        ...job.lease,
-        leaseUntil: 0,
+    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+      const at = now ?? this.now();
+      const job = await this.readJob(jobId);
+      if (!job) return { ok: false, reason: 'not_found' };
+      if (job.status === 'done' || job.status === 'cancelled' || job.status === 'conflict_terminal') {
+        return { ok: false, reason: 'terminal' };
+      }
+      if (job.notBefore && at < job.notBefore) return { ok: false, reason: 'backoff' };
+      if (job.expiresAt <= at) return { ok: false, reason: 'expired' };
+      if (this.leaseLive(job, at)) return { ok: false, reason: 'leased' };
+      const prevToken = typeof job.lease?.fencingToken === 'number' ? job.lease.fencingToken : 0;
+      const fencingToken = prevToken + 1;
+      const lease = {
+        owner,
+        ownerToken,
+        pid,
+        processStartTime: processStartTime ?? Math.floor(Date.now() - process.uptime() * 1000),
+        leaseUntil: at + leaseMs,
         heartbeatAt: at,
-      },
-      lastError: { code, at, retryable: retryable === true },
-      notBefore: typeof notBefore === 'number' ? notBefore : at,
-      updatedAt: at,
-    };
-    await atomicWrite(jobPath(this.dataDir, jobId), next);
-    return next;
+        fencingToken,
+      };
+      const next = {
+        ...job,
+        revision: (Number(job.revision) || 0) + 1,
+        status: 'leased',
+        lease,
+        attempts: job.attempts + 1,
+        updatedAt: at,
+      };
+      await atomicWrite(jobPath(this.dataDir, jobId), next);
+      return { ok: true, job: next, fencingToken };
+    });
+  }
+
+  async renewJobLease({ jobId, ownerToken, fencingToken, expectedRevision, now, leaseMs = JOB_LEASE_MS }) {
+    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+      const at = now ?? this.now();
+      const job = await this.readJob(jobId);
+      if (!job || !job.lease) return { ok: false, reason: 'not_found' };
+      if (job.status !== 'leased' && job.status !== 'blocked') return { ok: false, reason: 'not_leased' };
+      if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
+        return { ok: false, reason: 'stale_generation' };
+      }
+      if (expectedRevision !== undefined && (Number(job.revision) || 0) !== expectedRevision) {
+        return { ok: false, reason: 'stale_generation' };
+      }
+      if (!(at < job.lease.leaseUntil)) return { ok: false, reason: 'lease_expired' };
+      if (!identityLive(job.lease.pid, job.lease.processStartTime, {
+        pidAlive: this.pidAlive,
+        startTimeOf: this.startTimeOf,
+      })) return { ok: false, reason: 'owner_dead' };
+      const next = {
+        ...job,
+        revision: (Number(job.revision) || 0) + 1,
+        lease: { ...job.lease, leaseUntil: at + leaseMs, heartbeatAt: at },
+        updatedAt: at,
+      };
+      await atomicWrite(jobPath(this.dataDir, jobId), next);
+      return { ok: true, job: next };
+    });
+  }
+
+  async updateJob({ jobId, ownerToken, fencingToken, expectedRevision, cursor, phase, status, lastError, notBefore, reopenCondition, now }) {
+    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+      const at = now ?? this.now();
+      const job = await this.readJob(jobId);
+      if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
+      if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
+        throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
+      }
+      if (expectedRevision !== undefined && (Number(job.revision) || 0) !== expectedRevision) {
+        throw Object.assign(new Error('job revision 不匹配'), { code: 'stale_generation' });
+      }
+      if (!(at < job.lease.leaseUntil)) {
+        throw Object.assign(new Error('job lease 已过期'), { code: 'stale_generation' });
+      }
+      if (phase !== undefined && !JOB_PHASES.has(phase)) {
+        throw Object.assign(new Error('job phase 非法'), { code: 'validation_error' });
+      }
+      if (status !== undefined && !JOB_STATUSES.has(status)) {
+        throw Object.assign(new Error('job status 非法'), { code: 'validation_error' });
+      }
+      const next = {
+        ...job,
+        revision: (Number(job.revision) || 0) + 1,
+        ...(cursor ? { cursor: { ...job.cursor, ...cursor } } : {}),
+        ...(phase ? { phase } : {}),
+        ...(status ? { status } : {}),
+        ...(lastError !== undefined ? { lastError } : {}),
+        ...(notBefore !== undefined ? { notBefore } : {}),
+        ...(reopenCondition !== undefined ? { reopenCondition } : {}),
+        updatedAt: at,
+      };
+      await atomicWrite(jobPath(this.dataDir, jobId), next);
+      return next;
+    });
+  }
+
+  async rescheduleJob({ jobId, ownerToken, fencingToken, expectedRevision, code, retryable, notBefore, now }) {
+    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+      const at = now ?? this.now();
+      const job = await this.readJob(jobId);
+      if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
+      if (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken) {
+        throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
+      }
+      if (expectedRevision !== undefined && (Number(job.revision) || 0) !== expectedRevision) {
+        throw Object.assign(new Error('job revision 不匹配'), { code: 'stale_generation' });
+      }
+      if (job.status === 'done' || job.status === 'cancelled' || job.status === 'conflict_terminal') {
+        throw Object.assign(new Error('job 已终态'), { code: 'stale_generation' });
+      }
+      const next = {
+        ...job,
+        revision: (Number(job.revision) || 0) + 1,
+        status: 'pending',
+        lease: {
+          ...job.lease,
+          leaseUntil: 0,
+          heartbeatAt: at,
+        },
+        lastError: { code, at, retryable: retryable === true },
+        notBefore: typeof notBefore === 'number' ? notBefore : at,
+        updatedAt: at,
+      };
+      await atomicWrite(jobPath(this.dataDir, jobId), next);
+      return next;
+    });
   }
 
   async finishJob({
@@ -320,48 +362,63 @@ export class ReconcileJobStore {
     phase = 'verify',
     conflictTerminal = false,
     reopenCondition = null,
+    expectedRevision,
     now,
   }) {
-    const at = now ?? this.now();
-    const job = await this.readJob(jobId);
-    if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
-    if (ownerToken !== undefined && (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken)) {
-      throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
-    }
-    if (!(at < job.lease.leaseUntil)) {
-      throw Object.assign(new Error('job lease 已过期'), { code: 'stale_generation' });
-    }
-    const finalOutcome = outcome ?? (status === 'conflict_terminal' ? 'conflict_terminal' : status === 'done' ? 'completed' : null);
-    const next = {
-      ...job,
-      status,
-      phase,
-      outcome: finalOutcome,
-      result: result ?? null,
-      reopenCondition: reopenCondition ?? (conflictTerminal ? (job.reopenCondition ?? null) : null),
-      updatedAt: at,
-    };
-    await atomicWrite(jobPath(this.dataDir, jobId), next);
-    if (status === 'done' || status === 'conflict_terminal' || status === 'cancelled') {
-      const done = {
-        version: 1,
-        kind: 'reconcile_job_done',
-        jobId,
-        dedupeKey: job.dedupeKey,
-        kindOfJob: job.kind,
+    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+      const at = now ?? this.now();
+      const job = await this.readJob(jobId);
+      if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
+      if (ownerToken !== undefined && (job.lease.ownerToken !== ownerToken || job.lease.fencingToken !== fencingToken)) {
+        throw Object.assign(new Error('job lease fencingToken 不匹配'), { code: 'stale_generation' });
+      }
+      if (expectedRevision !== undefined && (Number(job.revision) || 0) !== expectedRevision) {
+        throw Object.assign(new Error('job revision 不匹配'), { code: 'stale_generation' });
+      }
+      const terminal = job.status === 'done' || job.status === 'cancelled' || job.status === 'conflict_terminal';
+      if (terminal) {
+        if (job.status === status && (ownerToken === undefined
+          || (job.lease.ownerToken === ownerToken && job.lease.fencingToken === fencingToken))) {
+          return { job, done: true, duplicate: true };
+        }
+        throw Object.assign(new Error('job 已终态/stale finish'), { code: 'stale_generation' });
+      }
+      if (!(at < job.lease.leaseUntil)) {
+        throw Object.assign(new Error('job lease 已过期'), { code: 'stale_generation' });
+      }
+      const finalOutcome = outcome ?? (status === 'conflict_terminal' ? 'conflict_terminal' : status === 'done' ? 'completed' : null);
+      const next = {
+        ...job,
+        revision: (Number(job.revision) || 0) + 1,
         status,
+        phase,
         outcome: finalOutcome,
         result: result ?? null,
-        evidenceHash: job.evidenceHash ?? null,
-        reopenCondition: next.reopenCondition,
-        finishedAt: at,
-        createdAt: job.createdAt,
+        reopenCondition: reopenCondition ?? (conflictTerminal ? (job.reopenCondition ?? null) : null),
         updatedAt: at,
-        expiresAt: at + JOB_DONE_RETENTION_MS,
       };
-      await atomicWrite(jobDonePath(this.dataDir, jobId), done);
-    }
-    return { job: next, done: status === 'done' || status === 'conflict_terminal' || status === 'cancelled' };
+      await atomicWrite(jobPath(this.dataDir, jobId), next);
+      if (status === 'done' || status === 'conflict_terminal' || status === 'cancelled') {
+        const done = {
+          version: 1,
+          kind: 'reconcile_job_done',
+          jobId,
+          dedupeKey: job.dedupeKey,
+          kindOfJob: job.kind,
+          status,
+          outcome: finalOutcome,
+          result: result ?? null,
+          evidenceHash: job.evidenceHash ?? null,
+          reopenCondition: next.reopenCondition,
+          finishedAt: at,
+          createdAt: job.createdAt,
+          updatedAt: at,
+          expiresAt: at + JOB_DONE_RETENTION_MS,
+        };
+        await atomicWrite(jobDonePath(this.dataDir, jobId), done);
+      }
+      return { job: next, done: status === 'done' || status === 'conflict_terminal' || status === 'cancelled' };
+    });
   }
 
   async writeConflict(input) {

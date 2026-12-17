@@ -824,6 +824,7 @@ export class MemoryObjectService implements SidecarObjectsApi {
         route: 'internal-object',
         requestId,
         bodyHash: sha256Hex(canonicalJson(body)),
+        tokenId,
       } : undefined;
       await this.local.outbox.enqueue({
         id,

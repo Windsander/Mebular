@@ -399,6 +399,7 @@ function capabilityScopeFor(
       route,
       requestId: key,
       bodyHash: sha256Hex(canonicalJson(body)),
+      tokenId,
     },
   };
 }
@@ -1650,12 +1651,13 @@ export class IngestService {
     if ((permanentFailures.length > 0 || permanentDetail) && permanentFailure) {
       if (retryableItems.length > 0) {
         const retryRequestId = this.writeRequestId(agentId, retryableItems);
+        const retryBody = { ...body, requestId: retryRequestId, items: retryableItems };
         const replacement = await this.local.outbox.replaceWithRetryChild(item.id, {
           id: `ob_${sha256Hex(retryRequestId).slice(0, 40)}`,
           requestId: retryRequestId,
           endpoint: item.endpoint,
           method: item.method,
-          body: { ...body, requestId: retryRequestId, items: retryableItems },
+          body: retryBody,
           createdAt: item.createdAt,
           ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
           meta: {
@@ -1664,6 +1666,7 @@ export class IngestService {
             stagingChunkIds: [...stagingChunkIds],
             ...(item.meta?.extractionIds ? { extractionIds: [...item.meta.extractionIds] } : {}),
             ...(item.meta?.evidence ? { evidence: item.meta.evidence } : {}),
+            ...(capabilityScopeFor(this.client, 'write', retryRequestId, retryBody) ?? {}),
           },
         }, {
           owner: item.replayLeaseOwner,

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BoundedOutbox, SidecarLocalLayer } from '../../src/sidecar/local-layer.js';
 import { readJsonFile, writeJsonAtomic } from '../../src/sidecar/atomic-json.js';
+import { cleanupDependencies } from '../../src/sidecar/outbox/replay.js';
 import {
   archiveReintentTerminalSummary,
   cleanupTerminalArchive,
@@ -78,7 +79,7 @@ function makeItem(overrides: Partial<OutboxItem> = {}): OutboxItem {
     parentId: null,
     state: 'active',
     meta: {
-      capabilityScope: { v: 1, scopeHash: SCOPE, route: 'write', requestId: 'req_old', bodyHash: 'b'.repeat(64) },
+      capabilityScope: { v: 1, scopeHash: SCOPE, route: 'write', requestId: 'req_old', bodyHash: 'b'.repeat(64), tokenId: 'tok_0123456789abcdef' },
     },
     ...overrides,
   };
@@ -238,7 +239,12 @@ describe('C2.1 re-intent canonical + 状态机 S0-S4（真实 FS）', () => {
       expect(s3.item.lineageRootId).toBe(s3.item.id);
       expect(s3.item.generation).toBe(0);
       expect(s3.item.meta?.reintentOf).toBe(old.id);
-      expect(s3.item.meta?.capabilityScope).toEqual(old.meta?.capabilityScope);
+      expect(s3.item.meta?.capabilityScope).toMatchObject({
+        v: 1, route: 'write', requestId: intent.new.requestId,
+        bodyHash: s3.intent.new.bodyHash, tokenId: 'tok_0123456789abcdef',
+      });
+      expect(s3.item.meta?.capabilityScope?.scopeHash).not.toBe(old.meta?.capabilityScope?.scopeHash);
+      expect(s3.item.meta?.capabilityScope?.requestId).not.toBe(old.meta?.capabilityScope?.requestId);
       const done = await runReintentS4(ctx.host, old.id, { now: NOW + 100 });
       expect(done.outcome).toBe('completed');
       expect(done.newId).toBe(intent.new.id);
@@ -944,6 +950,124 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
       expect(await readJsonFile<OutboxItem>(join(ctx.deadRoot, 'ob_cleanup_locked.json'))).not.toBeNull();
       expect(await ctx.outbox.cleanupDead(NOW, 30)).toBe(1);
       expect(await readJsonFile<OutboxItem>(join(ctx.deadRoot, 'ob_cleanup_locked.json'))).toBeNull();
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+  it('P1-2：prepared raw intent + authority_committed done 审计允许 committed settle 删除 raw，不抛 outbox_conflict', async () => {
+    const ctx = await makeHost();
+    try {
+      const old = makeItem({ id: 'ob_prep_c', requestId: 'req_prep_c' });
+      await writeActive(ctx.root, old);
+      const planned = planReintentIntent({ oldItem: old, reason: 'state_unknown', now: NOW });
+      const raw = await writePreparedReintentIntent(ctx.host, { oldItem: old, reason: 'state_unknown', now: NOW }, { now: NOW });
+      expect(raw.status).toBe('prepared');
+      const finalHold: ReintentSettlementHoldFinal = {
+        holdToken: 'hold_prep_c', scopeHash: SCOPE, oldRequestId: old.requestId,
+        evidenceHash: EVIDENCE, outcome: 'committed', phase: 'reintent-authority-committed',
+        reintentKey: raw.reintentKey, oldLineageRootId: old.id, oldRoot: old.id, attempt: 1,
+        boundWorker: { ownerToken: 'owner_1', epoch: 1, sessionId: SESSION, pid: process.pid, startTime: 1, workerTokenHash: WORKER_TOKEN_HASH },
+        updatedAt: NOW,
+      };
+      await installReintentFinalHold(ctx.host, old.id, {
+        settlementHold: finalHold, oldScopeHash: SCOPE, oldRequestId: old.requestId,
+      }, { now: NOW, expectedReintentKey: raw.reintentKey });
+      const proof = makeProof({
+        holdToken: 'hold_prep_c', oldRequestId: old.requestId, outcome: 'committed',
+        reintentKey: planned.reintentKey, oldLineageRootId: old.id, nonce: '6'.repeat(32),
+      });
+      const result = await settleReconcileHold(ctx.host, fence(), {
+        scopeHash: SCOPE, holdToken: 'hold_prep_c', attempt: 1,
+        definitionDigest: definitionDigestOf(old), latchSnapshot: sha('latch-prep-c'),
+        oldState: 'active', location: { area: 'active', itemId: old.id }, outcome: 'committed',
+        evidenceIds: ['node:p1'], evidenceHashes: [EVIDENCE], evidenceHash: EVIDENCE, proof,
+      }, { proofKey: PROOF_KEY, now: NOW });
+      expect(result.status).toBe('settled');
+      expect(await readReintentIntent(ctx.root, old.id)).toBeNull();
+      expect(await readJsonFile(join(ctx.root, `${old.id}.json`))).toBeNull();
+      expect(await readReintentDone({ reconcileRoot: ctx.host.reconcileRoot }, raw.reintentKey)).toMatchObject({
+        outcome: 'authority_committed', settledCommitted: true,
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('P1-3：crash after intent committed leaf before done，重试 duplicate 完成 done/raw 清理（不遗留 recoveryBlocked）', async () => {
+    const ctx = await makeHost();
+    try {
+      const old = makeItem({ id: 'ob_dup_c', requestId: 'req_dup_c' });
+      await writeActive(ctx.root, old);
+      const planned = planReintentIntent({ oldItem: old, reason: 'state_unknown', now: NOW });
+      const raw = await writePreparedReintentIntent(ctx.host, { oldItem: old, reason: 'state_unknown', now: NOW }, { now: NOW });
+      const initialHold: ReintentSettlementHoldFinal = {
+        holdToken: 'hold_dup_c', scopeHash: SCOPE, oldRequestId: old.requestId,
+        evidenceHash: EVIDENCE, outcome: 'not_committed', phase: 'reintent-prepare',
+        reintentKey: raw.reintentKey, oldLineageRootId: old.id, oldRoot: old.id, attempt: 1,
+        boundWorker: { ownerToken: 'owner_1', epoch: 1, sessionId: SESSION, pid: process.pid, startTime: 1, workerTokenHash: WORKER_TOKEN_HASH },
+        updatedAt: NOW,
+      };
+      await installReintentFinalHold(ctx.host, old.id, {
+        settlementHold: initialHold, oldScopeHash: SCOPE, oldRequestId: old.requestId,
+      }, { now: NOW, expectedReintentKey: raw.reintentKey });
+      await runReintentS1(ctx.host, old.id, { now: NOW });
+      const proof = makeProof({
+        holdToken: 'hold_dup_c', oldRequestId: old.requestId, outcome: 'committed',
+        reintentKey: planned.reintentKey, oldLineageRootId: old.id, nonce: '8'.repeat(32),
+      });
+      const input: SettleReconcileHoldInput = {
+        scopeHash: SCOPE, holdToken: 'hold_dup_c', attempt: 1,
+        definitionDigest: definitionDigestOf(old), latchSnapshot: sha('latch-dup'),
+        oldState: 'active', location: { area: 'replaced', itemId: old.id }, outcome: 'committed',
+        evidenceIds: ['node:d1'], evidenceHashes: [EVIDENCE], evidenceHash: EVIDENCE, proof,
+      };
+      let crashed = false;
+      try {
+        await settleReconcileHold(ctx.host, fence(), input, {
+          proofKey: PROOF_KEY, now: NOW,
+          fault: (phase) => { if (phase === 'after-intent-committed-leaf') throw new Error('crash after intent leaf'); },
+        });
+      } catch { crashed = true; }
+      expect(crashed).toBe(true);
+      const leafAfterCrash = await readJsonFile<OutboxItem>(join(ctx.root, 'replaced', `${old.id}.json`));
+      expect(leafAfterCrash?.meta?.reintentCommittedSettled).toMatchObject({ kind: 'reintent', oldLineageRootId: old.id });
+      expect(await readReintentDone({ reconcileRoot: ctx.host.reconcileRoot }, raw.reintentKey)).toBeNull();
+      expect(await readReintentIntent(ctx.root, old.id)).not.toBeNull();
+      const proof2 = makeProof({
+        holdToken: 'hold_dup_c', oldRequestId: old.requestId, outcome: 'committed',
+        reintentKey: planned.reintentKey, oldLineageRootId: old.id, nonce: '9'.repeat(32), now: NOW + 1000,
+      });
+      const retried = await settleReconcileHold(ctx.host, fence(), { ...input, proof: proof2 }, {
+        proofKey: PROOF_KEY, now: NOW + 1000,
+      });
+      expect(retried.status).toBe('duplicate');
+      expect(await readReintentDone({ reconcileRoot: ctx.host.reconcileRoot }, raw.reintentKey)).toMatchObject({
+        outcome: 'authority_committed', settledCommitted: true,
+      });
+      expect(await readReintentIntent(ctx.root, old.id)).toBeNull();
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('P1-W：recoveryBlocked staging cleanup 从持久 live replay lease 构造保护集（不物理删 leased staging）', async () => {
+    const ctx = await makeHost();
+    try {
+      ctx.host.recoveryBlockedFlag = true;
+      const item = makeItem({ id: 'ob_stage_lease', requestId: 'req_stage_lease', state: 'active' });
+      await writeActive(ctx.root, {
+        ...item,
+        meta: { ...item.meta, stagingChunkIds: ['stg_live'] },
+        replayLeaseUntil: NOW + 60_000,
+      } as OutboxItem);
+      let protectedIds = new Set<string>();
+      const { result } = await cleanupDependencies(
+        ctx.host, NOW, ['stg_live', 'stg_expired'],
+        (protectedStagingIds) => { protectedIds = new Set(protectedStagingIds); return 0; },
+      );
+      expect(result).toBe(0);
+      expect(protectedIds.has('stg_live')).toBe(true);
+      expect(protectedIds.has('stg_expired')).toBe(false);
     } finally {
       await ctx.cleanup();
     }

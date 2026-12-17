@@ -9,7 +9,7 @@ import {
   verifyBarrierProofMac,
   listReleaseAudits,
 } from '../../packages/mcp/src/reconcile-barrier.mjs';
-import { sha256Hex } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
+import { canonicalJson, sha256Hex, writeJsonDurable } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
 import { collectCanonicalRoots } from '../../packages/mcp/src/reconcile-proof-protocol.mjs';
 
 const cleanups = [];
@@ -84,6 +84,19 @@ async function installSampleHold(barrier, overrides = {}) {
   return { lock, row };
 }
 
+
+async function writeSettleAuditEvidence(dataDir, { scopeHash, oldRequestId, holdToken, attempt = 1, outcome = 'not_committed', evidenceHash = 'd'.repeat(64), auditDigest, at = Date.now() }) {
+  const dir = join(dataDir, 'reconcile', 'done');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const digest = auditDigest ?? sha256Hex(canonicalJson({ scopeHash, holdToken, attempt, outcome }));
+  await writeJsonDurable(join(dir, `settled-${sha256Hex(`active:ob_${holdToken}`)}.json`), {
+    v: 1, kind: 'settle_audit', location: { area: 'active', itemId: `ob_${holdToken}` },
+    itemId: `ob_${holdToken}`, scopeHash, oldRequestId, holdToken, attempt,
+    outcome, evidenceHash, proofNonce: 'nonce', proofAttempt: attempt,
+    auditDigest: digest, outcomeKind: outcome === 'committed' ? 'committed' : 'restore_active', at,
+  });
+  return digest;
+}
 describe('C2.1 durable capability barrier（独立 SQLite）', () => {
   afterEach(async () => { await cleanupAll(); });
 
@@ -300,12 +313,16 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
         evidence: {}, lockRecord: lock, now: 1000,
       })).rejects.toMatchObject({ code: 'hold_release_not_authorized' });
       // restore_active_retry 合法：写 active audit -> 删 row -> generation++ / audit 迁移
+      const auditDigest = await writeSettleAuditEvidence(dataDir, {
+        scopeHash: SCOPE, oldRequestId: 'key-old-1', holdToken: 'hold_1', attempt: 1,
+        outcome: 'not_committed', evidenceHash: 'd'.repeat(64), auditDigest: 'f'.repeat(64), at: 1000,
+      });
       const released = await barrier.release({
         scopeHash: SCOPE, oldRequestId: 'key-old-1', holdToken: 'hold_1', attempt: 1,
         ownerToken: lock.ownerToken, workerEpoch: 3, workerPid: lock.pid,
         workerStartTime: lock.processStartTime, workerSession: lock.sessionId,
         workerTokenHash: lock.workerTokenHash, releaseReason: 'restore_active_retry',
-        evidence: { auditDigest: 'f'.repeat(64) }, lockRecord: lock, now: 1000,
+        evidence: { auditDigest }, lockRecord: lock, now: 1000,
       });
       expect(released).toMatchObject({ released: true, state: 'released', releaseReason: 'restore_active_retry' });
       expect(await barrier.findActiveHold({ scopeHash: SCOPE, oldRequestId: 'key-old-1' })).toBeNull();
@@ -322,7 +339,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
         ownerToken: lock.ownerToken, workerEpoch: 3, workerPid: lock.pid,
         workerStartTime: lock.processStartTime, workerSession: lock.sessionId,
         workerTokenHash: lock.workerTokenHash, releaseReason: 'restore_active_retry',
-        evidence: { auditDigest: 'f'.repeat(64) }, lockRecord: lock, now: 1001,
+        evidence: { auditDigest }, lockRecord: lock, now: 1001,
       });
       expect(again.released).toBe(true);
     } finally {

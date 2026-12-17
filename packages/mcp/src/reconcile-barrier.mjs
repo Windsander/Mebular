@@ -5,6 +5,7 @@
 // LCK-3 tick lease/expires_at 自动解除；只有显式授权 release 证据解除。
 // 缺失/损坏/不一致进入 barrierCorrupt fail-closed，等待 rebuildBarrier 专用修复。
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmod, copyFile, lstat, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
@@ -32,6 +33,7 @@ import {
   sealReleasedCompactedChunk,
   sealReleasedRollup,
   validateReleaseAudit,
+  validateReintentTerminalSummary,
   validateReleasedCompactedChunk,
   validateReleasedRollup,
   releasedRollupGenesis,
@@ -69,6 +71,12 @@ import {
   validateSpillRecord,
 } from './reconcile-proof-protocol.mjs';
 
+
+const barrierFenceStorage = new AsyncLocalStorage();
+
+export async function withBarrierFence(assertFence, fn) {
+  return barrierFenceStorage.run(assertFence, fn);
+}
 
 export const BARRIER_DB_FILE = 'capability-barriers.sqlite';
 export const BARRIER_MARKER_FILE = 'capability-barriers.initialized.json';
@@ -114,6 +122,15 @@ export class BarrierError extends Error {
     this.name = 'BarrierError';
     this.code = code;
     this.retryable = retryable;
+  }
+}
+
+async function readDirStrictOrAbsent(dir) {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw new BarrierError('proof_consumption_corrupt', `目录读取失败 ${dir}`, true);
   }
 }
 
@@ -263,7 +280,7 @@ const SCHEMA_SQL = [
     scope_hash TEXT NOT NULL,
     attempt INTEGER NOT NULL,
     barrier_generation INTEGER NOT NULL,
-    target_namespace TEXT NOT NULL CHECK(target_namespace IN ('history','spill')),
+    target_namespace TEXT NOT NULL CHECK(target_namespace IN ('active','history','spill')),
     prepared_files_json TEXT NOT NULL DEFAULT '[]',
     state TEXT NOT NULL CHECK(state IN ('prepared','committed')),
     created_at INTEGER NOT NULL,
@@ -959,6 +976,11 @@ export class CapabilityBarrierRuntime {
     }
   }
 
+  async #assertFence() {
+    const assertFence = barrierFenceStorage.getStore();
+    if (typeof assertFence === 'function') await assertFence();
+  }
+
   async commitMutation(fn) {
     this.ensureHealthy();
     await this.maybeCheckpoint();
@@ -968,12 +990,21 @@ export class CapabilityBarrierRuntime {
     db.exec('BEGIN IMMEDIATE');
     try {
       const result = await fn(db, bump);
+      const previousGeneration = this.barrierGeneration;
+      const nextGeneration = this.barrierGeneration + generationIncrement;
       if (generationIncrement > 0) {
-        this.barrierGeneration += generationIncrement;
-        setSchemaMeta(db, 'barrier_generation', String(this.barrierGeneration));
+        setSchemaMeta(db, 'barrier_generation', String(nextGeneration));
+        // P2：migration journal committed 行 barrier_generation 对齐本次提交后的真实 generation。
+        db.prepare(
+          `UPDATE active_migration_journal
+           SET barrier_generation = ?
+           WHERE state = 'committed' AND barrier_generation > ? AND barrier_generation <= ?`,
+        ).run(nextGeneration, previousGeneration, nextGeneration);
       }
       setSchemaMeta(db, 'updated_at', String(this.now()));
+      await this.#assertFence();
       db.exec('COMMIT');
+      if (generationIncrement > 0) this.barrierGeneration = nextGeneration;
       await this.syncGenerationMirror();
       await chmodDbFiles(this.paths).catch(() => undefined);
       return result;
@@ -1641,7 +1672,7 @@ export class CapabilityBarrierRuntime {
         || !/^[0-9a-f]{64}$/.test(String(e.scopeHash ?? ''))
         || typeof e.holdToken !== 'string' || !Number.isInteger(e.attempt)
         || !/^[0-9a-f]{64}$/.test(String(e.nonceDigest ?? ''))
-        || (e.targetNamespace !== 'history' && e.targetNamespace !== 'spill')
+        || (e.targetNamespace !== 'active' && e.targetNamespace !== 'history' && e.targetNamespace !== 'spill')
         || (e.targetPathHash !== undefined && !/^[0-9a-f]{64}$/.test(String(e.targetPathHash)))
         || (e.targetFileHash !== undefined && !/^[0-9a-f]{64}$/.test(String(e.targetFileHash)))) {
         throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entry 非法');
@@ -1677,7 +1708,20 @@ export class CapabilityBarrierRuntime {
     if (!ids.length) return;
     await this.commitMutation((db) => {
       for (const id of ids) db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(id);
-    }).catch(() => undefined);
+    });
+  }
+
+  async #cleanupPathsStrict(paths) {
+    for (const path of paths) {
+      await this.#assertFence();
+      try {
+        await rm(path, { force: true });
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          throw new BarrierError('proof_consumption_corrupt', 'migration target cleanup 失败', true);
+        }
+      }
+    }
   }
 
   async #findJournalFilePath(pathHash) {
@@ -1704,26 +1748,57 @@ export class CapabilityBarrierRuntime {
     const rows = this.db.prepare('SELECT * FROM active_migration_journal').all();
     if (!rows.length) return;
     for (const row of rows) {
-      let entries = [];
-      try { entries = JSON.parse(row.prepared_files_json ?? '[]'); } catch { entries = []; }
-      for (const e of Array.isArray(entries) ? entries : []) {
+      let entries;
+      try {
+        entries = JSON.parse(row.prepared_files_json ?? '[]');
+      } catch {
+        throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entries 损坏', false);
+      }
+      this.#validateMigrationJournalEntries(entries);
+      await this.#assertFence();
+      for (const e of entries) {
         // 兼容旧行绝对 fromPath/toPath（若存在）；新行只保存 pathHash，不落本地路径。
         if (row.state === 'prepared') {
           const targetPath = e.toPath ?? await this.#findJournalFilePath(e.targetPathHash);
           const sourcePath = e.fromPath ?? await this.#findJournalFilePath(e.sourceActivePathHash);
           if (targetPath) {
-            const targetBytes = await readFile(targetPath).catch(() => null);
+            let targetBytes = null;
+            try {
+              targetBytes = await readFile(targetPath);
+            } catch (error) {
+              if (error?.code !== 'ENOENT') {
+                throw new BarrierError('proof_consumption_corrupt', 'migration prepared target 读取失败', true);
+              }
+            }
             if (targetBytes && e.sourceFileHash && rawSha256(targetBytes) === e.sourceFileHash && sourcePath) {
               const sourceExists = await fileExists(sourcePath);
               if (!sourceExists) {
-                await writePrivateTextDurable(sourcePath, targetBytes.toString('utf8')).catch(() => undefined);
+                await writePrivateTextDurable(sourcePath, targetBytes.toString('utf8')).catch(() => {
+                  throw new BarrierError('proof_consumption_corrupt', 'migration source 恢复失败', true);
+                });
               }
             }
-            if (targetPath !== sourcePath) await rm(targetPath, { force: true }).catch(() => undefined);
+            if (targetPath !== sourcePath) {
+              try {
+                await rm(targetPath, { force: true });
+              } catch (error) {
+                if (error?.code !== 'ENOENT') {
+                  throw new BarrierError('proof_consumption_corrupt', 'migration prepared target 清理失败', true);
+                }
+              }
+            }
           }
         } else if (row.state === 'committed') {
           const sourcePath = e.fromPath ?? await this.#findJournalFilePath(e.sourceActivePathHash);
-          if (sourcePath) await rm(sourcePath, { force: true }).catch(() => undefined);
+          if (sourcePath) {
+            try {
+              await rm(sourcePath, { force: true });
+            } catch (error) {
+              if (error?.code !== 'ENOENT') {
+                throw new BarrierError('proof_consumption_corrupt', 'migration committed source 清理失败', true);
+              }
+            }
+          }
         }
       }
       this.db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(row.id);
@@ -1842,7 +1917,9 @@ export class CapabilityBarrierRuntime {
       throw new BarrierError('proof_compaction_history_overflow', 'spill 配额已满', true);
     }
     const { planned, refs } = await this.#planSpillSegments(entries, await this.#nextSpillSegmentSeq(), options.foldedWatermark ?? null);
-    if (quota.files + planned.length > PROOF_SPILL_LIMIT_SEGMENTS) {
+    const plannedBytes = planned.reduce((sum, item) => sum + item.sealed.byteLength, 0);
+    if (quota.files + planned.length > PROOF_SPILL_LIMIT_SEGMENTS
+      || quota.bytes + plannedBytes > PROOF_SPILL_LIMIT_BYTES) {
       throw new BarrierError('proof_compaction_history_overflow', 'spill 配额已满', true);
     }
     await ensurePrivateDir(this.paths.proofSpillDir);
@@ -2045,11 +2122,12 @@ export class CapabilityBarrierRuntime {
     const journalPlans = [];
     for (const op of moveOps) {
       const rec = op.move.file.record;
+      const targetNamespace = op.move.to === 'active' ? 'active' : 'history';
       journalPlans.push({
         holdToken: rec.holdToken,
         scopeHash: rec.scopeHash,
         attempt: rec.attempt,
-        targetNamespace: 'history',
+        targetNamespace,
         entries: [this.#migrationJournalEntry({
           sourcePath: op.source,
           targetPath: op.target,
@@ -2061,7 +2139,7 @@ export class CapabilityBarrierRuntime {
             fileHash: op.move.file.fileHash,
             targetFileHash: op.move.file.fileHash,
           },
-          targetNamespace: 'history',
+          targetNamespace,
         })],
       });
     }
@@ -2088,6 +2166,16 @@ export class CapabilityBarrierRuntime {
         })),
       });
     }
+    if (spillPlans.length > 0) {
+      const quota = await this.#spillQuota();
+      const plannedSegments = spillPlans.reduce((sum, plan) => sum + plan.planned.length, 0);
+      const plannedBytes = spillPlans.reduce((sum, plan) => sum
+        + plan.planned.reduce((inner, item) => inner + item.sealed.byteLength, 0), 0);
+      if (quota.files + plannedSegments > PROOF_SPILL_LIMIT_SEGMENTS
+        || quota.bytes + plannedBytes > PROOF_SPILL_LIMIT_BYTES) {
+        throw new BarrierError('proof_compaction_history_overflow', 'spill 配额已满（迁移计划包含 incoming bytes）', true);
+      }
+    }
     let journalIds = [];
     const writtenTargets = [];
     let committed = false;
@@ -2101,6 +2189,7 @@ export class CapabilityBarrierRuntime {
           throw new BarrierError('proof_consumption_corrupt', 'proof 迁移源文件 hash/size 不一致');
         }
         await ensurePrivateDir(op.move.to === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir);
+        await this.#assertFence();
         await writePrivateTextDurable(op.target, bytes.toString('utf8'));
         await chmod(op.target, 0o600).catch(() => undefined);
         writtenTargets.push(op.target);
@@ -2108,6 +2197,7 @@ export class CapabilityBarrierRuntime {
       for (const plan of spillPlans) {
         await ensurePrivateDir(this.paths.proofSpillDir);
         for (const p of plan.planned) {
+          await this.#assertFence();
           await writeJsonDurable(p.path, p.sealed);
           await chmod(p.path, 0o600).catch(() => undefined);
           writtenTargets.push(p.path);
@@ -2255,20 +2345,30 @@ export class CapabilityBarrierRuntime {
       committed = true;
       await this.#fault('after-proof-db-commit');
       for (const op of moveOps) {
-        await rm(op.source, { force: true }).catch(() => undefined);
-        await fsyncDir(op.move.from === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir).catch(() => undefined);
+        await this.#assertFence();
+        await rm(op.source, { force: true }).catch((error) => {
+          if (error?.code !== 'ENOENT') throw new BarrierError('proof_consumption_corrupt', 'proof 迁移源清理失败', true);
+        });
+        await fsyncDir(op.move.from === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir);
       }
       for (const plan of spillPlans) {
-        await rm(plan.sourcePath, { force: true }).catch(() => undefined);
-        await fsyncDir(this.paths.proofActiveDir).catch(() => undefined);
+        await this.#assertFence();
+        await rm(plan.sourcePath, { force: true }).catch((error) => {
+          if (error?.code !== 'ENOENT') throw new BarrierError('proof_consumption_corrupt', 'proof 迁移源清理失败', true);
+        });
+        await fsyncDir(this.paths.proofActiveDir);
       }
       await this.#fault('after-proof-source-removed');
       await this.#deleteMigrationJournalRows(journalIds);
       return { ok: true, files: filesAfter, moved: plannedMoves.length, spilled: plannedSpills.length };
     } catch (error) {
       if (!committed) {
-        for (const path of writtenTargets.reverse()) await rm(path, { force: true }).catch(() => undefined);
-        await this.#deleteMigrationJournalRows(journalIds);
+        try {
+          await this.#cleanupPathsStrict([...writtenTargets].reverse());
+          await this.#deleteMigrationJournalRows(journalIds);
+        } catch {
+          // 清理失败保留 prepared journal 供重启恢复，不删除唯一恢复记录。
+        }
       }
       if (error instanceof BarrierError) throw error;
       if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
@@ -2326,13 +2426,18 @@ export class CapabilityBarrierRuntime {
           if (rawSha256(bytes) !== jf.fileHash) {
             throw new BarrierError('proof_consumption_corrupt', 'release 迁移期间文件 hash 变化');
           }
+          await this.#assertFence();
           await writePrivateTextDurable(jf.toPath, bytes.toString('utf8'));
           await chmod(jf.toPath, 0o600).catch(() => undefined);
           copies.push(jf);
         }
       } catch (error) {
-        for (const copy of copies) await rm(copy.toPath, { force: true }).catch(() => undefined);
-        await this.#deleteMigrationJournalRows(journalIds);
+        try {
+          await this.#cleanupPathsStrict(copies.map((copy) => copy.toPath).reverse());
+          await this.#deleteMigrationJournalRows(journalIds);
+        } catch {
+          // 保留 prepared journal 供恢复，不删除唯一恢复记录。
+        }
         throw error;
       }
       return { action: 'history', files: activeHoldFiles, journalIds, journalFiles };
@@ -2386,6 +2491,14 @@ export class CapabilityBarrierRuntime {
         refs,
       });
     }
+    const quota = await this.#spillQuota();
+    const plannedSegments = plannedSources.reduce((sum, source) => sum + source.planned.length, 0);
+    const plannedBytes = plannedSources.reduce((sum, source) => sum
+      + source.planned.reduce((inner, item) => inner + item.sealed.byteLength, 0), 0);
+    if (quota.files + plannedSegments > PROOF_SPILL_LIMIT_SEGMENTS
+      || quota.bytes + plannedBytes > PROOF_SPILL_LIMIT_BYTES) {
+      throw new BarrierError('proof_compaction_history_overflow', 'release spill 配额已满（含 incoming bytes）', true);
+    }
     const journalIds = await this.#insertMigrationJournalRows(plans, now);
     const spillRefs = [];
     const spillTargets = [];
@@ -2393,6 +2506,7 @@ export class CapabilityBarrierRuntime {
       await ensurePrivateDir(this.paths.proofSpillDir);
       for (const source of plannedSources) {
         for (const p of source.planned) {
+          await this.#assertFence();
           await writeJsonDurable(p.path, p.sealed);
           await chmod(p.path, 0o600).catch(() => undefined);
           spillTargets.push(p.path);
@@ -2401,8 +2515,12 @@ export class CapabilityBarrierRuntime {
       }
       await this.#fault('after-release-targets-written');
     } catch (error) {
-      for (const path of spillTargets.reverse()) await rm(path, { force: true }).catch(() => undefined);
-      await this.#deleteMigrationJournalRows(journalIds);
+      try {
+        await this.#cleanupPathsStrict([...spillTargets].reverse());
+        await this.#deleteMigrationJournalRows(journalIds);
+      } catch {
+        // 保留 prepared journal 供恢复。
+      }
       throw error;
     }
     return { action: 'spill', files: activeHoldFiles, journalIds, journalFiles: plannedSources, spillRefs, spillTargets };
@@ -2530,7 +2648,10 @@ export class CapabilityBarrierRuntime {
     // Clean >24h committed aborted first so current move fits.
     for (const file of [...files]) {
       if (now - file.mtimeMs >= 24 * 60 * 60 * 1000) {
-        await rm(file.path, { force: true }).catch(() => undefined);
+        await this.#assertFence();
+        await rm(file.path, { force: true }).catch((error) => {
+          if (error?.code !== 'ENOENT') throw new BarrierError('proof_consumption_corrupt', 'aborted spill 清理失败', true);
+        });
         totalBytes -= file.size;
         files = files.filter((f) => f.path !== file.path);
       }
@@ -2538,33 +2659,47 @@ export class CapabilityBarrierRuntime {
     for (const ref of sourceRefs) {
       const seq = ref.segmentSeq;
       const src = join(this.paths.proofSpillDir, `${String(seq).padStart(8, '0')}.json`);
-      const exists = await stat(src).then(() => true, () => false);
-      if (!exists) continue;
-      const size = (await stat(src)).size;
+      const srcStat = await stat(src).catch((error) => {
+        if (error?.code === 'ENOENT') return null;
+        throw new BarrierError('proof_consumption_corrupt', 'live spill stat 失败', true);
+      });
+      if (!srcStat) continue;
+      const size = srcStat.size;
       const tooMany = files.length >= 256 || totalBytes + size > 64 * 1024 * 1024;
       if (tooMany) {
-        await rm(src, { force: true }).catch(() => undefined);
+        await this.#assertFence();
+        await rm(src, { force: true }).catch((error) => {
+          if (error?.code !== 'ENOENT') throw new BarrierError('proof_consumption_corrupt', 'aborted 超限源段删除失败', true);
+        });
         continue;
       }
       const destName = `${String(seq).padStart(8, '0')}.${operationId}.json`;
       const dest = join(abortedDir, destName);
-      await rename(src, dest).catch(async () => {
-        await copyFile(src, dest).catch(() => undefined);
-        await rm(src, { force: true }).catch(() => undefined);
-      });
-      await utimes(dest, new Date(committedAt), new Date(committedAt)).catch(() => undefined);
+      await this.#assertFence();
+      try {
+        await rename(src, dest);
+      } catch {
+        await copyFile(src, dest).catch(() => {
+          throw new BarrierError('proof_consumption_corrupt', 'spill 源段迁移失败', true);
+        });
+        await rm(src, { force: true }).catch((error) => {
+          if (error?.code !== 'ENOENT') throw new BarrierError('proof_consumption_corrupt', 'spill 源段删除失败', true);
+        });
+      }
+      await utimes(dest, new Date(committedAt), new Date(committedAt)).catch(() => null);
       await chmod(dest, 0o600).catch(() => undefined);
       files.push({ path: dest, name: destName, size, mtimeMs: committedAt });
       totalBytes += size;
     }
-    await fsyncDir(abortedDir).catch(() => undefined);
-    await fsyncDir(this.paths.proofSpillDir).catch(() => undefined);
+    await fsyncDir(abortedDir);
+    await fsyncDir(this.paths.proofSpillDir);
   }
 
   async #writeStagingBuckets(foldId, updates) {
     const stagingDir = join(this.paths.proofFoldedDir, '.staging', foldId);
     await ensurePrivateDir(stagingDir);
     for (const [bucketId, sealed] of updates) {
+      await this.#assertFence();
       const path = join(stagingDir, `bucket-${String(bucketId).padStart(3, '0')}.json`);
       await writeJsonDurable(path, sealed);
       await chmod(path, 0o600).catch(() => undefined);
@@ -2577,36 +2712,70 @@ export class CapabilityBarrierRuntime {
     const stagingDir = join(this.paths.proofFoldedDir, '.staging', operationId);
     const canonicalBucketsDir = join(this.paths.proofFoldedDir, 'buckets');
     await ensurePrivateDir(canonicalBucketsDir);
-    const stagingEntries = await readdir(stagingDir, { withFileTypes: true }).catch(() => []);
+    // P1：committed tail fail-closed：readdir/read/parse/validate/fsync/rm 任一失败保留 fold_journal 供恢复。
+    const stagingEntries = await readDirStrictOrAbsent(stagingDir);
     for (const entry of stagingEntries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const bytes = await readFile(join(stagingDir, entry.name));
+      if (!entry.isFile() || !entry.name.endsWith('.json')) {
+        throw new BarrierError('proof_consumption_corrupt', `folded staging 文件非法 ${entry.name}`, false);
+      }
+      const bytes = await readFile(join(stagingDir, entry.name)).catch(() => {
+        throw new BarrierError('proof_consumption_corrupt', `folded staging 读取失败 ${entry.name}`, true);
+      });
       let record;
-      try { record = JSON.parse(bytes.toString('utf8')); } catch { continue; }
-      try { validateFoldedBucket(record); } catch { continue; }
+      try { record = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new BarrierError('proof_consumption_corrupt', `folded staging bucket 损坏 ${entry.name}`, false);
+      }
+      try { validateFoldedBucket(record); } catch (error) {
+        throw new BarrierError('proof_consumption_corrupt', error?.message ?? `folded staging bucket 非法 ${entry.name}`, false);
+      }
+      await this.#assertFence();
       const dest = join(canonicalBucketsDir, entry.name);
       await writePrivateTextDurable(dest, bytes.toString('utf8'));
       await chmod(dest, 0o600).catch(() => undefined);
     }
-    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    await fsyncDir(canonicalBucketsDir);
     const preparedDir = join(this.paths.proofSpillDir, '.prepared', operationId);
-    const preparedEntries = await readdir(preparedDir, { withFileTypes: true }).catch(() => []);
+    const preparedEntries = await readDirStrictOrAbsent(preparedDir);
     for (const entry of preparedEntries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const bytes = await readFile(join(preparedDir, entry.name));
+      if (!entry.isFile() || !entry.name.endsWith('.json')) {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件非法 ${entry.name}`, false);
+      }
+      const bytes = await readFile(join(preparedDir, entry.name)).catch(() => {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 读取失败 ${entry.name}`, true);
+      });
+      let record;
+      try { record = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 损坏 ${entry.name}`, false);
+      }
+      validateSpillRecord(record, entry.name);
+      await this.#assertFence();
       const dest = join(this.paths.proofSpillDir, entry.name);
       await writePrivateTextDurable(dest, bytes.toString('utf8'));
       await chmod(dest, 0o600).catch(() => undefined);
-      await rm(join(preparedDir, entry.name), { force: true }).catch(() => undefined);
+      await fsyncDir(this.paths.proofSpillDir);
+      await rm(join(preparedDir, entry.name)).catch(() => {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 清理失败 ${entry.name}`, true);
+      });
     }
-    await rm(preparedDir, { recursive: true, force: true }).catch(() => undefined);
-    const sourceRefs = journalRow.mode === 'refresh'
-      ? JSON.parse(journalRow.source_segments_json ?? '[]')
-      : JSON.parse(journalRow.source_segments_json ?? '[]');
+    await rm(preparedDir, { recursive: true, force: true }).catch((error) => {
+      if (error?.code !== 'ENOENT') {
+        throw new BarrierError('proof_consumption_corrupt', 'spill prepared 目录清理失败', true);
+      }
+    });
+    const sourceRefs = JSON.parse(journalRow.source_segments_json ?? '[]');
+    if (!Array.isArray(sourceRefs)) throw new BarrierError('proof_consumption_corrupt', 'fold_journal source refs 非法', false);
     const committedAt = journalRow.mode === 'refresh'
       ? (ledger?.lastRefreshCommit?.committedAt ?? Date.now())
       : (ledger?.lastFoldCommit?.committedAt ?? Date.now());
     await this.#moveSpillSourcesToAborted(sourceRefs, operationId, committedAt, this.now());
+    // 仅在所有文件操作验证成功后删除 journal；任何早退/异常都由 recoverFoldJournal 重试。
+    await this.#assertFence();
+    await rm(stagingDir, { recursive: true, force: true }).catch((error) => {
+      if (error?.code !== 'ENOENT') {
+        throw new BarrierError('proof_consumption_corrupt', 'folded staging 清理失败', true);
+      }
+    });
+    await fsyncDir(this.paths.proofFoldedDir);
     await this.db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(operationId);
   }
 
@@ -2778,6 +2947,13 @@ export class CapabilityBarrierRuntime {
       nextBase.rootHash = foldLedgerRootHash({ ...nextBase, foldCommitRing: ring });
       const sealedLedger = sealFoldedLedger(nextBase);
       validateFoldedLedger(sealedLedger);
+      const refreshQuota = await this.#spillQuota();
+      const sourceBytes = source.reduce((sum, seg) => sum + Number(seg.sealed?.byteLength ?? 0), 0);
+      const replacementBytes = planned.reduce((sum, entry) => sum + entry.sealed.byteLength, 0);
+      if (refreshQuota.files - source.length + planned.length > PROOF_SPILL_LIMIT_SEGMENTS
+        || refreshQuota.bytes - sourceBytes + replacementBytes > PROOF_SPILL_LIMIT_BYTES) {
+        throw new BarrierError('proof_compaction_history_overflow', 'refresh replacement spill 配额超限', true);
+      }
       await this.commitMutation((db, bump) => {
         const count = Number(db.prepare('SELECT COUNT(*) AS n FROM fold_journal').get()?.n ?? 0);
         if (count >= 4) throw new BarrierError('proof_consumption_corrupt', 'fold_journal 超过 4 行');
@@ -2795,12 +2971,14 @@ export class CapabilityBarrierRuntime {
       const preparedDir = join(this.paths.proofSpillDir, '.prepared', refreshId);
       await ensurePrivateDir(preparedDir);
       for (const chunk of planned) {
+        await this.#assertFence();
         await writeJsonDurable(join(preparedDir, chunk.fileName), chunk.sealed);
         await chmod(join(preparedDir, chunk.fileName), 0o600).catch(() => undefined);
       }
       await this.#fault('after-fold-refresh-prepared');
       const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
       await ensurePrivateDir(this.paths.proofFoldedDir);
+      await this.#assertFence();
       await writeJsonDurable(ledgerPath, sealedLedger);
       await chmod(ledgerPath, 0o600).catch(() => undefined);
       await this.#fault('after-fold-ledger-write');
@@ -2904,6 +3082,10 @@ export class CapabilityBarrierRuntime {
       const maxAttempt = Math.max(...attempts);
       const oldestAttempt = existing.entryCount > 0 ? Math.min(existing.oldestAttempt, minAttempt) : minAttempt;
       const newestAttempt = existing.entryCount > 0 ? Math.max(existing.newestAttempt, maxAttempt) : maxAttempt;
+      const nonceDigests = [...new Set([
+        ...((existingEntry?.bucket?.nonceDigests ?? [])),
+        ...group.map((e) => e.nonceDigest),
+      ])].sort();
       const bucket = {
         version: 1,
         kind: 'proof_folded_bucket',
@@ -2923,6 +3105,7 @@ export class CapabilityBarrierRuntime {
         prunedThroughEpochDigest: existing.prunedThroughEpochDigest ?? '0'.repeat(64),
         epochs: trimmedEpochs,
         frontier,
+        nonceDigests,
         updatedAt: now,
       };
       bucket.rootHash = foldBucketRootHash(bucket);
@@ -3036,6 +3219,7 @@ export class CapabilityBarrierRuntime {
     await this.#fault('after-fold-staging-written');
     const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
     await ensurePrivateDir(this.paths.proofFoldedDir);
+    await this.#assertFence();
     await writeJsonDurable(ledgerPath, sealedLedger);
     await chmod(ledgerPath, 0o600).catch(() => undefined);
     await this.#fault('after-fold-ledger-write');
@@ -3453,6 +3637,7 @@ export class CapabilityBarrierRuntime {
     };
     const snap = sealCleanupSnapshot(snapshotBody);
     const snapPath = this.#cleanupPlanPaths(cleanupId).snapshotPath(nextSeq, 'finalized');
+    await this.#assertFence();
     await writeJsonDurable(snapPath, snap);
     await chmod(snapPath, 0o600).catch(() => undefined);
     await this.commitMutation((db, bump) => {
@@ -3489,7 +3674,42 @@ export class CapabilityBarrierRuntime {
       return { ok: true, state: 'finalized', alreadyFinalized: true, barrierGeneration: this.barrierGeneration };
     }
     if (plan.state === 'aborted' || plan.state === 'expired') {
-      return { ok: true, state: plan.state, alreadyAborted: true, barrierGeneration: this.barrierGeneration };
+      // 幂等重试必须返回可恢复 manifest（abort commit 后响应丢失 -> coordinator 可恢复 quarantine 文件）。
+      const { manifest } = await this.#readCleanupManifest(cleanupId);
+      const files = manifest.candidates.map((c) => {
+        const rel = this.#relativeProofPath('history', c.fileName);
+        const qrel = `proof-consumption/.quarantine/${cleanupId}/${c.fileName}`;
+        return {
+          cleanupId,
+          fileName: c.fileName,
+          originalPathHash: sha256Hex(rel),
+          quarantinePathHash: sha256Hex(qrel),
+          fileHash: c.fileHash,
+          fileSize: c.fileSize,
+        };
+      });
+      const issuedAt = now;
+      const expiresAt = Math.min(issuedAt + 60_000, leaseCheckExpiry(now));
+      const base = {
+        v: 1,
+        recoveryId: `rec_${randomBytes(12).toString('hex')}`,
+        cleanupId,
+        kind: plan.kind,
+        barrierDbId: this.barrierDbId,
+        barrierGeneration: this.barrierGeneration,
+        repairGeneration: this.repairGeneration,
+        issuedAt,
+        expiresAt,
+        files,
+      };
+      const manifestMac = this.#hmacManifest(proofKey, base);
+      return {
+        ok: true,
+        state: plan.state,
+        alreadyAborted: true,
+        recoveryManifest: { ...base, manifestMac },
+        barrierGeneration: this.barrierGeneration,
+      };
     }
     const { manifest } = await this.#readCleanupManifest(cleanupId);
     const expired = plan.lease_until !== null && plan.lease_until < now;
@@ -3516,6 +3736,7 @@ export class CapabilityBarrierRuntime {
     };
     const snap = sealCleanupSnapshot(snapshotBody);
     const snapPath = this.#cleanupPlanPaths(cleanupId).snapshotPath(nextSeq, newState);
+    await this.#assertFence();
     await writeJsonDurable(snapPath, snap);
     await chmod(snapPath, 0o600).catch(() => undefined);
     await this.commitMutation((db, bump) => {
@@ -3884,12 +4105,21 @@ export class CapabilityBarrierRuntime {
 
   async #readReleasedRollup() {
     const path = this.paths.releasedRollupPath;
-    const raw = await readJsonSafe(path, null);
-    if (!raw) return { rollup: null, rawDigest: '0'.repeat(64), path };
-    try { validateReleasedRollup(raw); } catch (error) {
-      throw error instanceof BarrierError ? error : new BarrierError(error?.code ?? 'barrier_corrupt', error?.message ?? 'released rollup 损坏');
+    let text;
+    try {
+      text = await readFile(path, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { rollup: null, rawDigest: '0'.repeat(64), path };
+      throw new BarrierError('barrier_corrupt', 'released rollup 读取失败', false);
     }
-    const text = await readFile(path, 'utf8');
+    let raw;
+    try {
+      raw = JSON.parse(text);
+      validateReleasedRollup(raw);
+    } catch (error) {
+      if (error instanceof BarrierError) throw error;
+      throw new BarrierError('barrier_corrupt', error?.message ?? 'released rollup 损坏', false);
+    }
     return { rollup: raw, rawDigest: rawSha256(Buffer.from(text, 'utf8')), path };
   }
 
@@ -3949,60 +4179,6 @@ export class CapabilityBarrierRuntime {
     for (const item of selected) await rm(item.path, { force: true }).catch(() => undefined);
     await fsyncDir(this.paths.releasedHistoryDir);
     return true;
-  }
-
-  async #hasIndependentReleaseEvidence(entry, cache) {
-    if (!cache.loaded) {
-      cache.loaded = true;
-      cache.settled = [];
-      cache.terminal = [];
-      cache.conflicts = [];
-      cache.outboxRequests = new Set();
-      const doneDir = join(this.dataDir, 'outbox', 'reconcile', 'done');
-      for (const e of await readdir(doneDir, { withFileTypes: true }).catch(() => [])) {
-        if (!e.isFile() || !e.name.endsWith('.json')) continue;
-        const raw = await readJsonSafe(join(doneDir, e.name), null);
-        if (raw?.kind === 'settle_audit') cache.settled.push(raw);
-      }
-      const termDir = join(this.dataDir, 'outbox', 'reintent-terminal');
-      for (const e of await readdir(termDir, { withFileTypes: true }).catch(() => [])) {
-        if (!e.isFile() || !e.name.endsWith('.json')) continue;
-        const raw = await readJsonSafe(join(termDir, e.name), null);
-        if (raw?.kind === 'reintent_terminal_summary') cache.terminal.push(raw);
-      }
-      const conflictDir = join(this.paths.reconcileDir, 'conflicts');
-      for (const e of await readdir(conflictDir, { withFileTypes: true }).catch(() => [])) {
-        if (!e.isFile() || !e.name.endsWith('.json')) continue;
-        const raw = await readJsonSafe(join(conflictDir, e.name), null);
-        if (raw) cache.conflicts.push(raw);
-      }
-      for (const [dir] of [[join(this.dataDir, 'outbox')], [join(this.dataDir, 'outbox', 'dead')]]) {
-        for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-          if (!e.isFile() || !e.name.endsWith('.json')) continue;
-          const raw = await readJsonSafe(join(dir, e.name), null);
-          if (raw && typeof raw.requestId === 'string') cache.outboxRequests.add(raw.requestId);
-        }
-      }
-    }
-    const matchSettle = cache.settled.some((a) => a.scopeHash === entry.scopeHash
-      && a.holdToken === entry.holdToken && a.attempt === entry.attempt);
-    if (entry.releaseReason === 'settled_committed' || entry.releaseReason === 'restore_active_retry'
-      || entry.releaseReason === 'restore_dead') {
-      if (matchSettle) return true;
-      if (entry.releaseReason !== 'settled_committed' && cache.outboxRequests.has(entry.oldRequestId)) return true;
-      return false;
-    }
-    if (entry.releaseReason === 'terminal') {
-      if (cache.terminal.length > 0) {
-        // terminal summary 无 scopeHash/holdToken；conflict marker 以 scopeHash 关联。
-        if (cache.conflicts.some((c) => c.keyHash === entry.scopeHash)) return true;
-      }
-      return false;
-    }
-    if (entry.releaseReason === 's2_supersedes') {
-      return false;
-    }
-    return false;
   }
 
   async #rollupOldestReleasedChunk(now) {
@@ -4170,6 +4346,296 @@ export class CapabilityBarrierRuntime {
     }
   }
 
+  async #readStrictEvidenceJson(path) {
+    let text;
+    try {
+      text = await readFile(path, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw new BarrierError('barrier_corrupt', 'release 证据读取失败', false);
+    }
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('not object');
+      }
+      return parsed;
+    } catch {
+      throw new BarrierError('barrier_corrupt', 'release 证据 JSON 损坏', false);
+    }
+  }
+
+  async #readJsonDirStrict(dir, filterName = () => true) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') return [];
+      throw new BarrierError('barrier_corrupt', 'release 证据目录读取失败', false);
+    }
+    const out = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
+      if (!filterName(entry.name)) continue;
+      const raw = await this.#readStrictEvidenceJson(join(dir, entry.name));
+      if (raw) out.push({ name: entry.name, raw });
+    }
+    return out;
+  }
+
+  async #readReleaseEvidenceCaches() {
+    const doneDir = join(this.dataDir, 'reconcile', 'done');
+    const settled = [];
+    for (const { raw } of await this.#readJsonDirStrict(doneDir, (n) => n.startsWith('settled-'))) {
+      if (raw.kind !== 'settle_audit') continue;
+      settled.push(raw);
+    }
+    const deadDone = [];
+    for (const { raw } of await this.#readJsonDirStrict(doneDir, (n) => n.startsWith('dead-'))) {
+      if (raw.kind === 'dead_settlement_done') deadDone.push(raw);
+    }
+    const terminal = [];
+    const termDir = join(this.dataDir, 'outbox', 'reintent-terminal');
+    for (const { raw } of await this.#readJsonDirStrict(termDir)) {
+      try { validateReintentTerminalSummary(raw); } catch { continue; }
+      terminal.push(raw);
+    }
+    const conflicts = [];
+    for (const { raw } of await this.#readJsonDirStrict(join(this.paths.reconcileDir, 'conflicts'))) {
+      if (raw.state === 'conflict_terminal') conflicts.push(raw);
+    }
+    const outboxRequests = new Set();
+    const outboxStates = new Map();
+    for (const dir of [join(this.dataDir, 'outbox'), join(this.dataDir, 'outbox', 'dead')]) {
+      for (const { raw } of await this.#readJsonDirStrict(dir)) {
+        if (typeof raw.requestId === 'string') {
+          outboxRequests.add(raw.requestId);
+          if (!outboxStates.has(raw.requestId)) outboxStates.set(raw.requestId, []);
+          outboxStates.get(raw.requestId).push(raw);
+        }
+      }
+    }
+    const intents = [];
+    for (const { raw } of await this.#readJsonDirStrict(join(this.dataDir, 'outbox', 'reintent'))) {
+      if (raw.version === 1 && raw.kind === 'reintent') intents.push(raw);
+    }
+    const reintentDone = [];
+    for (const { raw } of await this.#readJsonDirStrict(join(this.dataDir, 'outbox', 'reconcile', 'done'), (n) => n.startsWith('reintent-'))) {
+      if (raw.version === 1 && raw.kind === 'reintent_done') reintentDone.push(raw);
+    }
+    return { settled, deadDone, terminal, conflicts, outboxRequests, outboxStates, intents, reintentDone };
+  }
+
+  #releaseEvidenceMatchesSettle(entry, hold, releaseReason, evidence, caches) {
+    const expectedOutcome = releaseReason === 'settled_committed' ? 'committed' : 'not_committed';
+    const auditDigest = evidence?.auditDigest;
+    if (typeof auditDigest !== 'string' || !/^[0-9a-f]{64}$/.test(auditDigest)) return false;
+    return caches.settled.some((a) => a.kind === 'settle_audit'
+      && a.outcome === expectedOutcome
+      && a.scopeHash === hold.scopeHash
+      && a.oldRequestId === hold.oldRequestId
+      && a.holdToken === hold.holdToken
+      && a.attempt === hold.attempt
+      && a.evidenceHash === hold.evidenceHash
+      && a.auditDigest === auditDigest);
+  }
+
+  async #verifyReleaseAuthorization(hold, releaseReason, evidence) {
+    const caches = await this.#readReleaseEvidenceCaches();
+    if (releaseReason === 'settled_committed') {
+      if (hold.outcome !== 'committed' && hold.phase !== 'reintent-authority-committed') {
+        throw new BarrierError('hold_release_not_authorized', 'settled_committed hold 未提交');
+      }
+      if (!this.#releaseEvidenceMatchesSettle(hold, hold, releaseReason, evidence, caches)) {
+        throw new BarrierError('hold_release_not_authorized', 'settled_committed 缺少匹配 durable settle audit');
+      }
+      return;
+    }
+    if (releaseReason === 'restore_active_retry' || releaseReason === 'restore_dead') {
+      if (hold.outcome === 'committed') {
+        throw new BarrierError('hold_release_not_authorized', 'committed hold 不允许 restore release');
+      }
+      if (hold.outcome === 'pending') {
+        // pending restore：验证 outbox 权威当前状态仍处于可执行/待恢复语义（无 ambiguous possibleCommit/hold）。
+        const candidates = caches.outboxStates.get(hold.oldRequestId) ?? [];
+        const matching = candidates.some((item) => item.meta?.capabilityScope?.scopeHash === hold.scopeHash);
+        if (!matching) {
+          throw new BarrierError('hold_release_not_authorized', 'pending restore 缺少匹配 outbox 状态证据');
+        }
+        const valid = candidates.some((item) => {
+          if (item.meta?.capabilityScope?.scopeHash !== hold.scopeHash) return false;
+          if (item.reconcileHold?.version === 1 || item.reintentIntent !== undefined) return false;
+          if (item.ambiguousUnresolved?.possibleCommit === true || item.lastFailure?.possibleCommit === true) return false;
+          if (releaseReason === 'restore_dead') return item.state === 'dead';
+          return item.state === undefined || item.state === 'active' || item.state === 'pending';
+        });
+        if (!valid) throw new BarrierError('hold_release_not_authorized', 'pending restore outbox 状态不允许恢复');
+        return;
+      }
+      if (hold.outcome !== 'not_committed') {
+        throw new BarrierError('hold_release_not_authorized', `${releaseReason} 证据不足`);
+      }
+      if (!this.#releaseEvidenceMatchesSettle(hold, hold, releaseReason, evidence, caches)) {
+        throw new BarrierError('hold_release_not_authorized', `${releaseReason} 缺少匹配 durable settle audit`);
+      }
+      return;
+    }
+    if (releaseReason === 's2_supersedes') {
+      const opId = evidence?.reintentOpId;
+      if (typeof opId !== 'string' || !opId || hold.phase !== 'reintent-ab-committed'
+        || (hold.reintentOpId && hold.reintentOpId !== opId)) {
+        throw new BarrierError('hold_release_not_authorized', 's2_supersedes 映射未持久化或 opId 不匹配');
+      }
+      const intentMatch = caches.intents.some((intent) => (
+        intent.oldLineageRootId === hold.oldLineageRootId
+        && intent.reintentKey === hold.reintentKey
+        && intent.settlementHold && intent.settlementHold.phase !== 'installing'
+        && intent.settlementHold.scopeHash === hold.scopeHash
+        && intent.settlementHold.holdToken === hold.holdToken
+        && intent.settlementHold.attempt === hold.attempt
+        && intent.ab && intent.ab.opId === opId
+        && ['ab-committed', 'old-retired', 'new-active', 'authority_committed'].includes(intent.status)
+      ));
+      const doneMatch = caches.reintentDone.some((done) => done.opId === opId
+        && (done.outcome === 'completed' || done.outcome === 'authority_committed'));
+      if (!intentMatch && !doneMatch) {
+        throw new BarrierError('hold_release_not_authorized', 's2_supersedes 缺少 durable op record/done 证据');
+      }
+      return;
+    }
+    if (releaseReason === 'terminal') {
+      const digest = evidence?.terminalDigest;
+      if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+        throw new BarrierError('hold_release_not_authorized', 'terminal 证据 digest 缺失/非法');
+      }
+      const summary = caches.terminal.find((s) => sha256Hex(canonicalJson(s)) === digest);
+      if (!summary
+        || (hold.reintentKey && summary.reintentKey !== hold.reintentKey)
+        || (hold.oldLineageRootId && summary.oldLineageRootId !== hold.oldLineageRootId)) {
+        throw new BarrierError('hold_release_not_authorized', 'terminal 缺少匹配 durable summary');
+      }
+      const markerMatch = caches.conflicts.some((marker) => (
+        marker.state === 'conflict_terminal'
+        && (marker.keyHash === hold.scopeHash
+          || (hold.oldLineageRootId && marker.keyHash === sha256Hex(hold.oldLineageRootId)))
+      ));
+      if (!markerMatch) {
+        throw new BarrierError('hold_release_not_authorized', 'terminal 缺少 conflict marker 证据');
+      }
+      return;
+    }
+    throw new BarrierError('hold_release_not_authorized', '未知 releaseReason');
+  }
+
+  async #isReleaseAuditIdempotent(input, auditHash, releaseReason) {
+    const matchesFields = (raw) => Boolean(raw)
+      && raw.releaseIdHash === auditHash
+      && raw.barrierDbId === this.barrierDbId
+      && raw.scopeHash === input.scopeHash
+      && raw.oldRequestId === input.oldRequestId
+      && raw.holdToken === input.holdToken
+      && raw.attempt === input.attempt
+      && raw.releaseReason === releaseReason;
+    for (const dir of [this.paths.releasedActiveDir, this.paths.releasedHistoryDir]) {
+      const raw = await readJsonSafe(join(dir, `${auditHash}.json`), null);
+      if (raw?.kind === 'barrier_release' && matchesFields(raw)) return true;
+    }
+    const chunks = await this.#readReleasedCompactedChunks();
+    for (const chunk of chunks) {
+      if (chunk.chunk.entries.some((entry) => matchesFields(entry))) return true;
+    }
+    const { rollup } = await this.#readReleasedRollup();
+    if (rollup && rollup.barrierDbId === this.barrierDbId) {
+      const caches = await this.#readReleaseEvidenceCaches();
+      const reason = releaseReason;
+      if (reason === 'settled_committed' || reason === 'restore_active_retry' || reason === 'restore_dead') {
+        const expectedOutcome = reason === 'settled_committed' ? 'committed' : 'not_committed';
+        const evidence = isObject(input.evidence) ? input.evidence : {};
+        if (typeof evidence.auditDigest === 'string' && caches.settled.some((a) => a.kind === 'settle_audit'
+          && a.outcome === expectedOutcome && a.scopeHash === input.scopeHash
+          && a.holdToken === input.holdToken && a.attempt === input.attempt
+          && a.auditDigest === evidence.auditDigest)) return true;
+        if (reason !== 'settled_committed' && evidence.auditDigest === undefined) {
+          const candidates = caches.outboxStates.get(input.oldRequestId) ?? [];
+          if (candidates.some((item) => item.meta?.capabilityScope?.scopeHash === input.scopeHash
+            && item.reconcileHold?.version !== 1)) return true;
+        }
+      } else if (reason === 's2_supersedes') {
+        const opId = input.evidence?.reintentOpId;
+        if (opId && caches.intents.some((intent) => intent.ab?.opId === opId)
+          || opId && caches.reintentDone.some((done) => done.opId === opId)) return true;
+      } else if (reason === 'terminal') {
+        const digest = input.evidence?.terminalDigest;
+        if (digest && caches.terminal.some((s) => sha256Hex(canonicalJson(s)) === digest)) return true;
+      }
+    }
+    return false;
+  }
+
+  async #hasIndependentReleaseEvidence(entry, cache) {
+    if (!cache.loaded) {
+      cache.loaded = true;
+      const caches = await this.#readReleaseEvidenceCaches();
+      cache.settled = caches.settled;
+      cache.deadDone = caches.deadDone;
+      cache.terminal = caches.terminal;
+      cache.conflicts = caches.conflicts;
+      cache.outboxRequests = caches.outboxRequests;
+      cache.outboxStates = caches.outboxStates;
+      cache.intents = caches.intents;
+      cache.reintentDone = caches.reintentDone;
+    }
+    const expectedOutcome = entry.releaseReason === 'settled_committed' ? 'committed' : 'not_committed';
+    const matchSettle = cache.settled.some((a) => a.kind === 'settle_audit'
+      && a.outcome === expectedOutcome
+      && a.scopeHash === entry.scopeHash
+      && a.holdToken === entry.holdToken
+      && a.attempt === entry.attempt);
+    if (entry.releaseReason === 'settled_committed' || entry.releaseReason === 'restore_active_retry'
+      || entry.releaseReason === 'restore_dead') {
+      if (matchSettle) return true;
+      if (entry.releaseReason === 'restore_dead' && cache.deadDone.some((d) => d.holdToken === entry.holdToken
+        && d.attempt === entry.attempt && d.outcome === 'committed')) return true;
+      const candidates = cache.outboxStates.get(entry.oldRequestId) ?? [];
+      if (entry.releaseReason !== 'settled_committed' && candidates.some((item) =>
+        item.meta?.capabilityScope?.scopeHash === entry.scopeHash && item.reconcileHold?.version !== 1)) return true;
+      return false;
+    }
+    if (entry.releaseReason === 'terminal') {
+      const summaryDigest = sha256Hex(canonicalJson({ terminalDigest: '' }));
+      void summaryDigest;
+      // releaseEvidenceHash = sha256(canonical({terminalDigest: sha256(canonical(summary))}))
+      return cache.terminal.some((summary) => {
+        const digest = sha256Hex(canonicalJson(summary));
+        const evidenceHash = sha256Hex(canonicalJson({ terminalDigest: digest }));
+        if (entry.releaseEvidenceHash && entry.releaseEvidenceHash !== evidenceHash) return false;
+        return (entry.oldRequestId === undefined || summary.oldLeafId !== undefined)
+          && cache.conflicts.some((marker) => marker.state === 'conflict_terminal'
+            && (marker.keyHash === entry.scopeHash
+              || (typeof summary.oldLineageRootId === 'string' && marker.keyHash === sha256Hex(summary.oldLineageRootId))));
+      });
+    }
+    if (entry.releaseReason === 's2_supersedes') {
+      const doneMatch = cache.reintentDone.some((done) => {
+        if (!done.opId || (done.outcome !== 'completed' && done.outcome !== 'authority_committed')) return false;
+        const evidenceHash = sha256Hex(canonicalJson({ reintentOpId: done.opId }));
+        return entry.releaseEvidenceHash === evidenceHash;
+      });
+      if (doneMatch) return true;
+      return cache.intents.some((intent) => {
+        const opId = intent.ab?.opId;
+        if (!opId) return false;
+        const evidenceHash = sha256Hex(canonicalJson({ reintentOpId: opId }));
+        return entry.releaseEvidenceHash === evidenceHash
+          && (intent.old?.oldScopeHash === entry.scopeHash
+            || intent.settlementHold?.scopeHash === entry.scopeHash)
+          && intent.settlementHold?.holdToken === entry.holdToken
+          && intent.settlementHold?.attempt === entry.attempt;
+      });
+    }
+    return false;
+  }
+
   async release(input) {
     this.ensureHealthy();
     const now = input.now ?? this.now();
@@ -4191,11 +4657,8 @@ export class CapabilityBarrierRuntime {
         holdToken: input.holdToken,
         attempt: input.attempt,
       });
-      for (const dir of [this.paths.releasedActiveDir, this.paths.releasedHistoryDir]) {
-        const raw = await readJsonSafe(join(dir, `${auditHash}.json`), null);
-        if (raw && raw.holdToken === input.holdToken && raw.releaseReason === releaseReason) {
-          return { released: true, state: 'released', releaseReason };
-        }
+      if (await this.#isReleaseAuditIdempotent(input, auditHash, releaseReason)) {
+        return { released: true, state: 'released', releaseReason };
       }
       throw new BarrierError('stale_settlement_hold', 'release 目标 barrier 行缺失');
     }
@@ -4224,37 +4687,8 @@ export class CapabilityBarrierRuntime {
       throw new BarrierError('stale_settlement_hold', 'release fence/session 无效');
     }
     const evidence = isObject(input.evidence) ? input.evidence : {};
-    // 授权理由校验。
-    if (releaseReason === 'settled_committed') {
-      const ok = hold.outcome === 'committed'
-        || hold.phase === 'reintent-authority-committed'
-        || (typeof evidence.auditDigest === 'string' && hold.outcome === 'committed');
-      if (!ok) throw new BarrierError('hold_release_not_authorized', 'settled_committed 证据不足');
-    } else if (releaseReason === 's2_supersedes') {
-      const opId = evidence.reintentOpId;
-      if (typeof opId !== 'string' || !opId || hold.phase !== 'reintent-ab-committed'
-        || (hold.reintentOpId && hold.reintentOpId !== opId)) {
-        throw new BarrierError('hold_release_not_authorized', 's2_supersedes 映射未持久化或 opId 不匹配');
-      }
-    } else if (releaseReason === 'terminal') {
-      if (typeof evidence.terminalDigest !== 'string' || !evidence.terminalDigest
-        || (hold.phase !== 'terminal' && hold.phase !== 'reintent-authority-committed' && hold.phase !== 'reconciling')) {
-        // 允许 evidence 标记 raw 已删但要求 terminal summary digest。
-        if (typeof evidence.terminalDigest !== 'string' || !evidence.terminalDigest) {
-          throw new BarrierError('hold_release_not_authorized', 'terminal 证据缺失');
-        }
-      }
-    } else if (releaseReason === 'restore_active_retry' || releaseReason === 'restore_dead') {
-      if (hold.outcome === 'committed') {
-        throw new BarrierError('hold_release_not_authorized', 'committed hold 不允许 restore release');
-      }
-      if (releaseReason === 'restore_active_retry' && hold.outcome !== 'not_committed' && hold.outcome !== 'pending') {
-        throw new BarrierError('hold_release_not_authorized', 'restore_active_retry 证据不足');
-      }
-      if (releaseReason === 'restore_dead' && hold.outcome !== 'not_committed' && hold.outcome !== 'pending') {
-        throw new BarrierError('hold_release_not_authorized', 'restore_dead 证据不足');
-      }
-    }
+    // 授权理由校验：每种 releaseReason 都必须有 durable authoritative evidence。
+    await this.#verifyReleaseAuthorization(hold, releaseReason, evidence);
     await this.reconcileProofConsumption({ now });
     const migration = await this.#prepareReleaseProofMigration(hold, now);
     const releaseEvidenceHash = sha256Hex(canonicalJson(evidence));
@@ -4290,6 +4724,7 @@ export class CapabilityBarrierRuntime {
       throw new BarrierError('idempotency_authority_unavailable', 'barrier-released active 保留槽已满', true);
     }
     const auditPath = join(this.paths.releasedActiveDir, `${auditHash}.json`);
+    await this.#assertFence();
     await writeJsonDurable(auditPath, audit);
     await chmod(auditPath, 0o600).catch(() => undefined);
     try {
@@ -4334,21 +4769,29 @@ export class CapabilityBarrierRuntime {
         bump();
       });
     } catch (error) {
-      // rollback prepared copies/spill files and journal row.
-      if (migration.action === 'history') {
-        for (const jf of migration.journalFiles ?? []) await rm(jf.toPath, { force: true }).catch(() => undefined);
-      } else if (migration.action === 'spill') {
-        for (const path of migration.spillTargets ?? []) await rm(path, { force: true }).catch(() => undefined);
+      // rollback prepared copies/spill files；清理失败时保留 journal 供恢复，绝不删除唯一恢复记录。
+      try {
+        if (migration.action === 'history') {
+          await this.#cleanupPathsStrict((migration.journalFiles ?? []).map((jf) => jf.toPath).reverse());
+        } else if (migration.action === 'spill') {
+          await this.#cleanupPathsStrict([...(migration.spillTargets ?? [])].reverse());
+        }
+        await this.#deleteMigrationJournalRows(migration.journalIds ?? []);
+      } catch {
+        // 保留 prepared journal。
       }
-      await this.#deleteMigrationJournalRows(migration.journalIds ?? []);
       // DB 删除失败：audit 已持久化，保留 audit 供重试；行仍 active（不计审计失败）。
       this.warnings.add('released_audit_pending');
       throw error;
     }
     if (migration.action !== 'none') {
       for (const f of migration.files) {
-        await rm(join(this.paths.proofActiveDir, f.fileName), { force: true }).catch(() => undefined);
+        await this.#assertFence();
+        await rm(join(this.paths.proofActiveDir, f.fileName), { force: true }).catch((error) => {
+          if (error?.code !== 'ENOENT') throw new BarrierError('proof_consumption_corrupt', 'release 迁移源清理失败', true);
+        });
       }
+      await fsyncDir(this.paths.proofActiveDir);
       await this.#deleteMigrationJournalRows(migration.journalIds ?? []);
     }
     // active -> history 迁移（history 有空间时）；失败保留 active 不阻塞。
@@ -4359,6 +4802,7 @@ export class CapabilityBarrierRuntime {
       if (histStat.files + 1 <= BARRIER_RELEASE_HISTORY_FILES
         && histStat.bytes + 1024 <= BARRIER_RELEASE_HISTORY_BYTES) {
         const dest = join(histDir, `${auditHash}.json`);
+        await this.#assertFence();
         await rename(auditPath, dest);
         await fsyncDir(histDir);
         await fsyncDir(this.paths.releasedActiveDir);
@@ -4371,6 +4815,7 @@ export class CapabilityBarrierRuntime {
   }
 
   async rebuildBarrier(input) {
+    await this.#assertFence();
     const now = input.now ?? this.now();
     const scanProof = input.scanProof;
     const items = Array.isArray(input.items) ? input.items : null;
@@ -4414,7 +4859,9 @@ export class CapabilityBarrierRuntime {
     }
     let actualRoots;
     try {
+      await this.#assertFence();
       actualRoots = await collectCanonicalRoots(this.dataDir, { includeFiles: true });
+      await this.#assertFence();
       validateScanProofAgainstRoots(scanProof, actualRoots);
     } catch (error) {
       throw new BarrierError('barrier_repair_evidence_invalid', error?.message ?? 'scanProof 与 durable roots 不一致');
@@ -4513,6 +4960,7 @@ export class CapabilityBarrierRuntime {
     const hotPcByNonce = new Map();
     const quarantinePcByNonce = new Map();
     const allNonceDigests = new Set();
+    const duplicateQuarantineNonces = new Set();
     const validatePcItem = (item) => {
       if (typeof item.nonce !== 'string' || typeof item.nonceDigest !== 'string'
         || item.nonceDigest !== sha256Hex(item.nonce)
@@ -4525,19 +4973,44 @@ export class CapabilityBarrierRuntime {
         || typeof item.fileHash !== 'string' || !/^[0-9a-f]{64}$/.test(item.fileHash)) {
         throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 证据字段缺失/非法');
       }
+    };
+    for (const item of hotPcItems) {
+      validatePcItem(item);
       if (allNonceDigests.has(item.nonceDigest)) {
         throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 重复 nonceDigest');
       }
       allNonceDigests.add(item.nonceDigest);
-    };
-    for (const item of hotPcItems) {
-      validatePcItem(item);
       hotPcByNonce.set(item.nonceDigest, item);
     }
     for (const item of quarantinePcItems) {
       validatePcItem(item);
       if (typeof item.cleanupId !== 'string' || typeof item.fileNameHash !== 'string') {
         throw new BarrierError('barrier_repair_evidence_invalid', 'quarantine proof 证据缺少 cleanupId/fileNameHash');
+      }
+      const hot = hotPcByNonce.get(item.nonceDigest);
+      if (hot) {
+        const same = hot.nonceDigest === item.nonceDigest
+          && hot.nonce === item.nonce
+          && hot.scopeHash === item.scopeHash
+          && hot.holdToken === item.holdToken
+          && hot.attempt === item.attempt
+          && hot.outcome === item.outcome
+          && hot.evidenceHash === item.evidenceHash
+          && hot.auditDigest === item.auditDigest
+          && hot.proofMac === item.proofMac
+          && hot.fileHash === item.fileHash
+          && hot.fileSize === item.fileSize
+          && hot.fileNameHash === item.fileNameHash
+          && hot.location?.area === item.location?.area
+          && hot.location?.itemId === item.location?.itemId;
+        if (!same) {
+          throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 重复 nonceDigest（内容不一致）');
+        }
+        duplicateQuarantineNonces.add(item.nonceDigest);
+      } else if (allNonceDigests.has(item.nonceDigest)) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'proof_consumption 重复 nonceDigest');
+      } else {
+        allNonceDigests.add(item.nonceDigest);
       }
       quarantinePcByNonce.set(item.nonceDigest, item);
     }
@@ -4582,6 +5055,24 @@ export class CapabilityBarrierRuntime {
       }
       cleanupPlanItems.set(item.cleanupId, item);
     }
+    const releasedHoldKeys = new Set();
+    for (const item of items) {
+      if (item.kind === 'terminal_evidence'
+        && (item.source === 'barrier-released:active' || item.source === 'barrier-released:history')
+        && typeof item.scopeHash === 'string' && typeof item.holdToken === 'string'
+        && Number.isInteger(item.attempt)) {
+        releasedHoldKeys.add(`${item.scopeHash}\u0000${item.holdToken}\u0000${item.attempt}`);
+      }
+      if (item.kind === 'barrier_released_compacted' && Array.isArray(item.entries)) {
+        for (const entry of item.entries) {
+          if (typeof entry?.scopeHash === 'string' && typeof entry.holdToken === 'string'
+            && Number.isInteger(entry.attempt)) {
+            releasedHoldKeys.add(`${entry.scopeHash}\u0000${entry.holdToken}\u0000${entry.attempt}`);
+          }
+        }
+      }
+    }
+    await this.#assertFence();
     const guard = await acquireSafeLock(this.paths.migrateGuardPath, {
       ownerToken: `barrier_rebuild_${randomBytes(8).toString('hex')}`,
       kind: 'barrier-migrate-guard',
@@ -4613,11 +5104,13 @@ export class CapabilityBarrierRuntime {
       } catch {
         oldDbReadable = false;
       }
+      await this.#assertFence();
       if (this.db) {
         try { this.db.close(); } catch { /* ignore */ }
         this.db = null;
       }
       const ts = now;
+      await this.#assertFence();
       if (await fileExists(this.paths.dbPath)) {
         await rename(this.paths.dbPath, `${this.paths.dbPath}.corrupt-${ts}`).catch(() => undefined);
       }
@@ -4627,12 +5120,14 @@ export class CapabilityBarrierRuntime {
           await rename(path, `${path}.corrupt-${ts}`).catch(() => undefined);
         }
       }
+      await this.#assertFence();
       const newDbId = markerValid ? markerRaw.barrierDbId : barrierDbIdOf(now);
       const db = new this.DbClass(this.paths.dbPath);
       applySqlitePragmas(db);
       createSchema(db);
       const barrierGeneration = Math.max(oldDbReadable ? oldGeneration : 0, Number(scanProof.barrierGeneration) || 0) + 1;
       const repairGeneration = Math.max(oldRepair, Number(scanProof.repairGeneration) || 0) + 1;
+      await this.#assertFence();
       db.exec('BEGIN IMMEDIATE');
       try {
         setSchemaMeta(db, 'barrier_db_id', newDbId);
@@ -4648,6 +5143,10 @@ export class CapabilityBarrierRuntime {
           if (item.kind === 'reconcile_hold' || item.kind === 'intent_bound') {
             const bound = item.boundWorker ?? {};
             const scopeHash = item.scopeHash ?? item.oldScopeHash;
+            if (releasedHoldKeys.has(`${scopeHash}\u0000${item.holdToken}\u0000${item.attempt}`)
+              || (item.kind === 'intent_bound' && item.phase === 'terminal')) {
+              continue;
+            }
             if (!/^[0-9a-f]{64}$/.test(String(scopeHash ?? ''))
               || typeof item.oldRequestId !== 'string' || typeof item.holdToken !== 'string'
               || !Number.isInteger(item.attempt) || !isObject(item.boundWorker)) {
@@ -4705,6 +5204,9 @@ export class CapabilityBarrierRuntime {
               if (!plan) throw new BarrierError('barrier_repair_evidence_invalid', 'quarantine proof 缺少 cleanup_plan 证据');
               if (plan.planState !== 'planned' && plan.planState !== 'compacting') {
                 // finalized/aborted/expired 的 quarantine 残留属于审计期许可，不重建表行/nonce。
+                continue;
+              }
+              if (duplicateQuarantineNonces.has(item.nonceDigest)) {
                 continue;
               }
               tier = 'history';
@@ -4771,6 +5273,7 @@ export class CapabilityBarrierRuntime {
              WHERE scope_hash = ? AND hold_token = ? AND attempt = ?`,
           ).run(c.attempt, c.nonce_digest, c.consumed_at, c.scope_hash, c.hold_token, c.attempt);
         }
+        await this.#assertFence();
         db.exec('COMMIT');
         this.db = db;
         this.barrierDbId = newDbId;
@@ -5177,6 +5680,16 @@ export async function listReleaseAudits(dataDir) {
       const raw = await readJsonSafe(join(dir, entry.name), null);
       if (raw) out.push(raw);
     }
+  }
+  const compactedEntries = await readdir(paths.releasedCompactedDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of compactedEntries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const raw = await readJsonSafe(join(paths.releasedCompactedDir, entry.name), null);
+    if (!raw) continue;
+    try {
+      validateReleasedCompactedChunk(raw, entry.name);
+      for (const chunkEntry of raw.entries) out.push(chunkEntry);
+    } catch { /* corrupt chunk fail-closed elsewhere */ }
   }
   return out;
 }

@@ -150,6 +150,19 @@ async function writeReleaseAudit(dataDir, barrier, input) {
   return audit;
 }
 
+
+async function writeSettleAuditEvidence(dataDir, { scopeHash, oldRequestId, holdToken, attempt = 1, outcome = 'not_committed', evidenceHash = 'd'.repeat(64), auditDigest, at = 2000 }) {
+  const dir = join(dataDir, 'reconcile', 'done');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const digest = auditDigest ?? sha256Hex(canonicalJson({ scopeHash, holdToken, attempt, outcome }));
+  await writeJsonDurable(join(dir, `settled-${sha256Hex(`active:${oldRequestId}:${holdToken}:${attempt}`)}.json`), {
+    v: 1, kind: 'settle_audit', location: { area: 'active', itemId: `ob_${holdToken}` },
+    itemId: `ob_${holdToken}`, scopeHash, oldRequestId, holdToken, attempt,
+    outcome, evidenceHash, proofNonce: 'nonce', proofAttempt: attempt,
+    auditDigest: digest, outcomeKind: outcome === 'committed' ? 'committed' : 'restore_active', at,
+  });
+  return digest;
+}
 describe('C2.1 §2.5 proof-consumption reconciliation / release migration', () => {
   it('confirmRenew 对账 proof-consumption 文件→active 表/nonce 索引/latest_consumed；损坏/重复 nonce fail-closed', async () => {
     const dataDir = await tempDir();
@@ -215,12 +228,16 @@ describe('C2.1 §2.5 proof-consumption reconciliation / release migration', () =
       await rm(dupFile.path, { force: true });
 
       // release migrates active proof files/rows -> history atomically with journal cleanup.
+      const auditDigest = await writeSettleAuditEvidence(dataDir, {
+        scopeHash: 'a'.repeat(64), oldRequestId: 'key-old-1', holdToken: 'hold_1', attempt: 1,
+        outcome: 'not_committed', evidenceHash: 'd'.repeat(64), auditDigest: 'e'.repeat(64), at: 2300,
+      });
       const released = await barrier.release({
         scopeHash: 'a'.repeat(64), oldRequestId: 'key-old-1', holdToken: 'hold_1', attempt: 1,
         ownerToken: lock.ownerToken, workerEpoch: lock.epoch, workerPid: lock.pid,
         workerStartTime: lock.processStartTime, workerSession: lock.sessionId,
         workerTokenHash: lock.workerTokenHash, releaseReason: 'restore_active_retry',
-        evidence: { auditDigest: 'e'.repeat(64) }, lockRecord: lock, now: 2400,
+        evidence: { auditDigest }, lockRecord: lock, now: 2400,
       });
       expect(released).toMatchObject({ released: true, state: 'released' });
       await expect(stat(join(dataDir, 'reconcile', 'proof-consumption', 'active', file.fileName))).rejects.toThrow();
@@ -379,12 +396,16 @@ describe('C2.1 §5.6 cleanup/compaction 两阶段协议 + 审计/恢复 manifest
         scopeHash, holdToken: 'hold_1', attempt: 1, oldRequestId: 'key-old-1', consumedAt: t0,
       });
       await barrier.reconcileProofConsumption({ now: t0 });
+      const auditDigest2 = await writeSettleAuditEvidence(dataDir, {
+        scopeHash, oldRequestId: 'key-old-1', holdToken: 'hold_1', attempt: 1,
+        outcome: 'not_committed', evidenceHash: 'd'.repeat(64), auditDigest: 'e'.repeat(64), at: t0,
+      });
       const released = await barrier.release({
         scopeHash, oldRequestId: 'key-old-1', holdToken: 'hold_1', attempt: 1,
         ownerToken: lock.ownerToken, workerEpoch: lock.epoch, workerPid: lock.pid,
         workerStartTime: lock.processStartTime, workerSession: lock.sessionId,
         workerTokenHash: lock.workerTokenHash, releaseReason: 'restore_active_retry',
-        evidence: { auditDigest: 'e'.repeat(64) }, lockRecord: lock, now: t0,
+        evidence: { auditDigest: auditDigest2 }, lockRecord: lock, now: t0,
       });
       expect(released.released).toBe(true);
       const histFileName = proof.fileName;
@@ -537,12 +558,16 @@ describe('C2.1 §2.5 cleanup planned/quarantine 混合 rebuild 与表行差异�
       tier: 'history', scopeHash, holdToken: 'hold_q', attempt: 1,
       oldRequestId: 'key-old-q', consumedAt: t0 - 20_000, nonce: randomBytes(16).toString('hex'),
     });
+    const auditDigest3 = await writeSettleAuditEvidence(dataDir, {
+      scopeHash, oldRequestId: 'key-old-q', holdToken: 'hold_q', attempt: 1,
+      outcome: 'not_committed', evidenceHash: 'd'.repeat(64), auditDigest: 'e'.repeat(64), at: t0,
+    });
     const released = await barrier.release({
       scopeHash, oldRequestId: 'key-old-q', holdToken: 'hold_q', attempt: 1,
       ownerToken: lock.ownerToken, workerEpoch: lock.epoch, workerPid: lock.pid,
       workerStartTime: lock.processStartTime, workerSession: lock.sessionId,
       workerTokenHash: lock.workerTokenHash, releaseReason: 'restore_active_retry',
-      evidence: { auditDigest: 'e'.repeat(64) }, lockRecord: lock, now: t0,
+      evidence: { auditDigest: auditDigest3 }, lockRecord: lock, now: t0,
     });
     expect(released.released).toBe(true);
     await writeReleaseAudit(dataDir, barrier, {

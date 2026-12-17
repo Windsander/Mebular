@@ -269,6 +269,16 @@ describe('record replay permanent-mixed settlement', () => {
       },
     });
     expect(child?.body).not.toEqual(item.body);
+    const childScope = child?.meta?.capabilityScope;
+    expect(childScope).toMatchObject({
+      v: 1, route: 'write', requestId: childIdentity.requestId,
+      tokenId: harness.client.tokenId(),
+      bodyHash: sha256Hex(canonicalJson(child?.body)),
+    });
+    expect(childScope?.scopeHash).toBe(sha256Hex(canonicalJson({
+      v: 1, scope: 'capability-idempotency', tokenId: harness.client.tokenId(),
+      route: 'write', key: childIdentity.requestId,
+    })));
     expect(await harness.local.outbox.getDead(item.id)).toMatchObject({ error: 'validation_failed' });
     expect(await harness.service.getExtraction(queued.data.extraction.id)).toMatchObject({ status: 'failed' });
 

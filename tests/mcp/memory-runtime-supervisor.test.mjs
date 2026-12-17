@@ -12,6 +12,9 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ReconcileSupervisor } from '../../packages/mcp/src/reconcile-supervisor.mjs';
+import { maintenancePaths } from '../../packages/mcp/src/reconcile-maintenance.mjs';
+import { sha256Hex, writeJsonDurable } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
 import {
   MemoryRuntimeSupervisor,
   pidAlive,
@@ -1333,5 +1336,62 @@ describe('MemoryRuntimeSupervisor：命令解析', () => {
       config: {},
       env: envFor(home, { MEBULAR_MEMORY_RUNTIME_BIN: join(home, 'missing') }),
     })).toMatchObject({ ok: false, source: 'env', reason: 'not_installed' });
+  });
+});
+
+describe('MemoryRuntimeSupervisor isRunning contract + reconcile lifecycle', () => {
+  it('P1/P1-8：real MemoryRuntimeSupervisor.isRunning 驱动 reconcile sidecar.stop/start：stop->wasRunning true->start->ready', async () => {
+    const home = await tempDir();
+    await writeCapabilityToken(home);
+    const runtimeSupervisor = new MemoryRuntimeSupervisor({
+      home,
+      config: enabledConfig(),
+      env: envFor(home),
+      profileId: () => 'default',
+      mcpUrl: () => 'http://127.0.0.1:7331',
+    });
+    cleanups.push(() => runtimeSupervisor.dispose());
+    const ready = await runtimeSupervisor.start();
+    expect(ready).toMatchObject({ state: 'ready', available: true });
+    expect(runtimeSupervisor.isRunning()).toBe(true);
+    expect(runtimeSupervisor.snapshot()).not.toHaveProperty('running');
+
+    const dataDir = join(home, 'memory-runtime');
+    const token = 'r'.repeat(64);
+    const lock = {
+      version: 1, ownerToken: 'maint_real', epoch: 1, sessionId: 'ses_real',
+      pid: process.pid, processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      workerTokenHash: sha256Hex(token), workerEntry: 'packages/mcp/src/reconcile-worker.mjs',
+      commandHash: '1'.repeat(64), argsFingerprint: '2'.repeat(64), homeHash: '3'.repeat(64), dataDirHash: '4'.repeat(64),
+      acquiredAt: Date.now(), heartbeatAt: Date.now(), leaseUntil: Date.now() + 600_000, fenced: false,
+    };
+    await writeJsonDurable(maintenancePaths(dataDir).lockPath, lock);
+    const reconcile = new ReconcileSupervisor({
+      home, dataDir, now: () => Date.now(),
+      getApp: () => null, capability: null, sidecarSupervisor: runtimeSupervisor,
+      provider: { readProcess: () => null },
+    });
+    const child = { exitCode: null, connected: false, send() {}, kill() {} };
+    reconcile.child = child;
+    reconcile.childPid = process.pid;
+    reconcile.workerToken = token;
+    const payload = {
+      ownerToken: lock.ownerToken, epoch: lock.epoch,
+      workerPid: lock.pid, workerStartTime: lock.processStartTime,
+      workerSession: lock.sessionId, workerTokenHash: lock.workerTokenHash,
+      fence: { ownerToken: lock.ownerToken, epoch: lock.epoch },
+      timeoutMs: 3000,
+    };
+    const stopped = await reconcile.handleRequest('sidecar.stop', payload, child, token);
+    expect(stopped).toMatchObject({ stopped: true, wasRunning: true, restorePending: true });
+    expect(runtimeSupervisor.isRunning()).toBe(false);
+    expect((await runtimeSupervisor.status()).state).toBe('stopped');
+    const started = await reconcile.handleRequest('sidecar.start', payload, child, token);
+    expect(started).toEqual({ started: true });
+    expect(runtimeSupervisor.isRunning()).toBe(true);
+    expect((await runtimeSupervisor.status()).state).toBe('ready');
+    expect(reconcile.sidecarStoppedByWorker).toBe(false);
+    reconcile.child = null;
+    reconcile.workerToken = null;
   });
 });

@@ -3,9 +3,10 @@
 
 import { fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCapabilityToken, tokenIdForToken } from './memory-runtime-token.mjs';
 import {
   canonicalJson,
   ensurePrivateDir,
@@ -23,6 +24,7 @@ import {
 import {
   createProcessIdentityProvider,
   evaluateMaintenanceGate,
+  isMaintenanceLockShape,
   maintenancePaths,
   processIdentityMatchesRecord,
   readMaintenanceLock,
@@ -30,6 +32,7 @@ import {
 import {
   BarrierError,
   openCapabilityBarrier,
+  withBarrierFence,
 } from './reconcile-barrier.mjs';
 
 const WORKER_ENTRY_REL = 'packages/mcp/src/reconcile-worker.mjs';
@@ -77,6 +80,8 @@ export class ReconcileSupervisor {
     this.startPromise = null;
     this.barrierFallback = null;
     this.sidecarStoppedByWorker = false;
+    this.sidecarRestoreTimer = null;
+    this.sidecarRestoreAttempts = 0;
     this.pendingRequests = new Map();
     this.requestSeq = 0;
     this.lastError = null;
@@ -179,6 +184,7 @@ export class ReconcileSupervisor {
       }
       this.stopping = false;
       await this.#reclaimOrphanBeforeFork();
+      await this.#cleanupAllRebuildScans();
       this.#spawnWorker();
       this.#startWatchdog();
       return this.snapshot();
@@ -232,15 +238,9 @@ export class ReconcileSupervisor {
           this.gate = null;
           void rm(maintenancePaths(this.dataDir).gatePath, { force: true }).catch(() => undefined);
         }
-        // P1-6：worker 在 tick 中 SIGKILL 后 sidecar 可能仍停在 quiesce；由 supervisor 负责恢复启动。
+        // P1-6/P1-4：worker 在 tick 中退出后 sidecar 可能仍停在 quiesce；持久 pending restore。
         if (this.sidecarStoppedByWorker && !this.disposed && !this.stopping) {
-          this.sidecarStoppedByWorker = false;
-          setTimeout(() => {
-            if (this.disposed || this.stopping) return;
-            if (this.sidecarSupervisor && typeof this.sidecarSupervisor.start === 'function') {
-              void this.sidecarSupervisor.start().catch(() => undefined);
-            }
-          }, 100).unref?.();
+          this.#scheduleSidecarRestore(100);
         }
       }
       if (!this.disposed && !this.stopping) {
@@ -320,6 +320,98 @@ export class ReconcileSupervisor {
     }
   }
 
+  #sidecarIsRunning() {
+    const sup = this.sidecarSupervisor;
+    if (!sup) return false;
+    if (typeof sup.isRunning === 'function') {
+      try { return sup.isRunning() === true; } catch { return false; }
+    }
+    if (typeof sup.snapshot === 'function') {
+      try {
+        const snap = sup.snapshot();
+        if (!snap) return false;
+        if (typeof snap.running === 'boolean') return snap.running;
+        return snap.available === true && (snap.state === 'ready' || snap.state === 'degraded');
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /** 读取 LCK-3 lock：损坏/无法证明非 live 时 fail-closed 视为仍占用。 */
+  async #maintenanceLockBlocksStart() {
+    const lockPath = maintenancePaths(this.dataDir).lockPath;
+    let text;
+    try {
+      text = await readFile(lockPath, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      return true;
+    }
+    let lock;
+    try { lock = JSON.parse(text); } catch { return true; }
+    if (!isMaintenanceLockShape(lock)) return true;
+    const now = this.now();
+    if (lock.fenced === true || (lock.revokedAt !== null && lock.revokedAt !== undefined)
+      || !(now < lock.leaseUntil)) return false;
+    if (!pidAlive(lock.pid)) return false;
+    try {
+      const started = this.provider.readProcess?.(lock.pid);
+      if (started && Math.abs(started.processStartTime - lock.processStartTime) > 5000) return false;
+    } catch {
+      return true;
+    }
+    return true;
+  }
+
+  #clearSidecarRestoreTimer() {
+    if (this.sidecarRestoreTimer) {
+      clearTimeout(this.sidecarRestoreTimer);
+      this.sidecarRestoreTimer = null;
+    }
+  }
+
+  #scheduleSidecarRestore(delayMs = 250) {
+    if (this.disposed || this.stopping || !this.sidecarStoppedByWorker) return;
+    if (this.sidecarRestoreTimer) return;
+    if (this.sidecarRestoreAttempts >= 20) return;
+    this.sidecarRestoreTimer = setTimeout(() => {
+      this.sidecarRestoreTimer = null;
+      void this.#tryRestorePendingSidecar().catch(() => undefined);
+    }, Math.max(10, delayMs));
+    this.sidecarRestoreTimer.unref?.();
+  }
+
+  async #tryRestorePendingSidecar() {
+    if (this.disposed || this.stopping || !this.sidecarStoppedByWorker) return false;
+    const sup = this.sidecarSupervisor;
+    if (!sup || typeof sup.start !== 'function') {
+      this.sidecarStoppedByWorker = false;
+      this.sidecarRestoreAttempts = 0;
+      return true;
+    }
+    if (await this.#maintenanceLockBlocksStart()) {
+      this.#scheduleSidecarRestore(250);
+      return false;
+    }
+    this.sidecarRestoreAttempts += 1;
+    try {
+      await sup.start();
+    } catch {
+      this.#scheduleSidecarRestore(Math.min(5000, 250 * (2 ** Math.min(5, this.sidecarRestoreAttempts))));
+      return false;
+    }
+    if (this.#sidecarIsRunning()) {
+      this.sidecarStoppedByWorker = false;
+      this.sidecarRestoreAttempts = 0;
+      this.#clearSidecarRestoreTimer();
+      return true;
+    }
+    this.#scheduleSidecarRestore(Math.min(5000, 250 * (2 ** Math.min(5, this.sidecarRestoreAttempts))));
+    return false;
+  }
+
   async #handleWorkerMessage(child, token, message) {
     if (!isObject(message)) return;
     if (message.token !== token || child !== this.child) return;
@@ -338,6 +430,10 @@ export class ReconcileSupervisor {
     }
     if (message.type === 'tick.end') {
       this.tickStartedAt = null;
+      if (this.sidecarStoppedByWorker) {
+        this.sidecarRestoreAttempts = 0;
+        this.#scheduleSidecarRestore(150);
+      }
       return;
     }
     if (message.type === 'tick.error') {
@@ -382,6 +478,12 @@ export class ReconcileSupervisor {
     }
     const items = Array.isArray(payload.items) ? payload.items : null;
     if (!items) throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page items 缺失', false);
+    if (items.length > 100) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page items 超过 100', false);
+    }
+    if (Buffer.byteLength(JSON.stringify(items), 'utf8') > 64 * 1024) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page items 超过 64KiB', false);
+    }
     try {
       for (const item of items) validateEvidenceItem(item);
     } catch (error) {
@@ -420,6 +522,7 @@ export class ReconcileSupervisor {
       if (payload.prevPageDigest !== REBUILD_SCAN_GENESIS && payload.prevPageDigest !== sha256Hex('genesis')) {
         throw new SupervisorError('barrier_repair_evidence_invalid', '首页 prevPageDigest 非 genesis', false);
       }
+      await this.#cleanupAllRebuildScans(scanId);
     }
     const expectedDigest = pageDigestOf({
       scanId,
@@ -503,12 +606,13 @@ export class ReconcileSupervisor {
     }
     const now = this.now();
     const expectedTokenHash = sha256Hex(this.workerToken);
+    const commitBudgetMs = Number.isFinite(payload.commitBudgetMs) ? Math.max(0, payload.commitBudgetMs) : 0;
     if (!lock
       || lock.ownerToken !== fence.ownerToken
       || lock.epoch !== fence.epoch
       || lock.fenced === true
       || (lock.revokedAt !== null && lock.revokedAt !== undefined)
-      || !(now < lock.leaseUntil)) {
+      || lock.leaseUntil - now <= Math.max(5000, commitBudgetMs)) {
       throw new SupervisorError('maintenance_fence_failed', 'maintenance fence 无效/过期/被接管', true);
     }
     if (lock.pid !== this.childPid || lock.workerTokenHash !== expectedTokenHash
@@ -550,7 +654,7 @@ export class ReconcileSupervisor {
           || current.epoch !== epoch
           || current.fenced === true
           || (current.revokedAt !== null && current.revokedAt !== undefined)
-          || !(at < current.leaseUntil)
+          || current.leaseUntil - at <= 5000
           || current.pid !== lock.pid
           || Math.abs(current.processStartTime - lock.processStartTime) > 5000
           || current.workerTokenHash !== expectedTokenHash) {
@@ -703,9 +807,12 @@ export class ReconcileSupervisor {
   async #writeRebuildPage(scanId, pageIndex, page) {
     const path = this.#rebuildPagePath(scanId, pageIndex);
     await ensurePrivateDir(join(this.dataDir, 'reconcile', 'rebuild-scan', scanId));
+    if (!Array.isArray(page.items) || page.items.length > 100) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page items 超过 100', false);
+    }
     const text = JSON.stringify(page);
-    if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) {
-      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page 超过 4MiB', false);
+    if (Buffer.byteLength(text, 'utf8') > 64 * 1024) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page 超过 64KiB', false);
     }
     await writeJsonDurable(path, page);
   }
@@ -713,8 +820,10 @@ export class ReconcileSupervisor {
   async #readRebuildPage(scanId, pageIndex, expectedDigest) {
     const page = await readJsonSafe(this.#rebuildPagePath(scanId, pageIndex), null);
     if (!page || page.scanId !== scanId || page.pageIndex !== pageIndex
-      || !Array.isArray(page.items) || page.pageDigest !== expectedDigest) {
-      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild staging page 缺失/损坏', false);
+      || !Array.isArray(page.items) || page.items.length > 100
+      || Buffer.byteLength(JSON.stringify(page), 'utf8') > 64 * 1024
+      || page.pageDigest !== expectedDigest) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild staging page 缺失/损坏/超限', false);
     }
     return page;
   }
@@ -724,6 +833,23 @@ export class ReconcileSupervisor {
     await rm(join(this.dataDir, 'reconcile', 'rebuild-scan', scanId), { recursive: true, force: true }).catch(() => undefined);
   }
 
+  async #cleanupAllRebuildScans(exceptScanId = null) {
+    const dir = join(this.dataDir, 'reconcile', 'rebuild-scan');
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (exceptScanId) {
+        if (entry.name === exceptScanId || entry.name === `${exceptScanId}.json`) continue;
+      }
+      await rm(join(dir, entry.name), { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
   async handleRequest(method, payload, child, token) {
     // P0-2：仅当前在运行的 worker 子进程 + 当前 plaintext token 可进入任意 mutation handler；
     // 旧 worker 晚到消息一律 ipc_unauthorized 零写（即使 async 链路在 restart 后才继续）。
@@ -731,6 +857,18 @@ export class ReconcileSupervisor {
       || this.workerToken === null || token !== this.workerToken) {
       throw new SupervisorError('ipc_unauthorized', '非当前 worker 请求', false);
     }
+    // P0-2 correction：fence verifier 注入 barrier/migration 异步临界区（commitMutation/重建/文件写
+    // 前立即复核当前 child+token+session+fresh LCK-3），不仅限于 wrapper/entry。
+    if (payload && isObject(payload.fence)) {
+      return withBarrierFence(
+        () => this.#withVerifiedWorkerFence(payload),
+        () => this.#dispatchRequest(method, payload, child, token),
+      );
+    }
+    return this.#dispatchRequest(method, payload, child, token);
+  }
+
+  async #dispatchRequest(method, payload, child, token) {
     switch (method) {
       case 'gate.confirm': {
         const { lock } = await this.#withVerifiedWorkerFence({
@@ -776,26 +914,87 @@ export class ReconcileSupervisor {
       case 'sidecar.stop': {
         await this.#withVerifiedWorkerFence(payload);
         if (!this.sidecarSupervisor || typeof this.sidecarSupervisor.stop !== 'function') {
-          return { stopped: true, skipped: true, wasRunning: false };
+          return { stopped: true, skipped: true, wasRunning: false, restorePending: false };
         }
-        const wasRunning = typeof this.sidecarSupervisor.snapshot === 'function'
-          && this.sidecarSupervisor.snapshot()?.running === true;
-        await this.sidecarSupervisor.stop({
+        const wasRunning = this.#sidecarIsRunning();
+        const stopResult = await this.sidecarSupervisor.stop({
           includeAttached: true,
           timeoutMs: typeof payload.timeoutMs === 'number' ? payload.timeoutMs : 5000,
         });
-        this.sidecarStoppedByWorker = wasRunning;
-        return { stopped: true, wasRunning };
+        if (stopResult && stopResult.error
+          && ['stop_incomplete', 'disable_incomplete'].includes(stopResult.error.code)) {
+          throw new SupervisorError('sidecar_stop_incomplete', 'sidecar 未完整停止，拒绝执行维护', true);
+        }
+        if (wasRunning) {
+          this.sidecarStoppedByWorker = true;
+          this.sidecarRestoreAttempts = 0;
+          this.#clearSidecarRestoreTimer();
+        }
+        return { stopped: true, wasRunning, restorePending: this.sidecarStoppedByWorker };
       }
       case 'sidecar.start': {
-        await this.#withVerifiedWorkerFence(payload);
+        let fenceError = null;
+        try {
+          await this.#withVerifiedWorkerFence(payload);
+        } catch (error) {
+          fenceError = error;
+        }
+        if (fenceError) {
+          // P1-4：tick 内 session 被 fence/lost 后旧 fence 的 sidecar.start 仍允许在无其它 live
+          // maintenance lock 时恢复本 worker 暂停的 sidecar；否则保留 pending 等待新 session/重试。
+          if (this.sidecarStoppedByWorker && !(await this.#maintenanceLockBlocksStart())) {
+            fenceError = null;
+          } else {
+            throw fenceError;
+          }
+        }
         if (!this.sidecarSupervisor || typeof this.sidecarSupervisor.start !== 'function') {
           this.sidecarStoppedByWorker = false;
+          this.sidecarRestoreAttempts = 0;
           return { started: true, skipped: true };
         }
-        await this.sidecarSupervisor.start().catch(() => undefined);
+        try {
+          await this.sidecarSupervisor.start();
+        } catch (error) {
+          this.#scheduleSidecarRestore(250);
+          throw new SupervisorError(
+            error?.code ?? 'sidecar_start_failed',
+            'sidecar 启动失败，保持 pending 恢复重试',
+            true,
+          );
+        }
+        if (!this.#sidecarIsRunning()) {
+          this.#scheduleSidecarRestore(250);
+          throw new SupervisorError('sidecar_start_pending', 'sidecar 尚未就绪，保持 pending 恢复重试', true);
+        }
         this.sidecarStoppedByWorker = false;
+        this.sidecarRestoreAttempts = 0;
+        this.#clearSidecarRestoreTimer();
         return { started: true };
+      }
+      case 'capability.resolveLegacyScope': {
+        await this.#withVerifiedWorkerFence(payload);
+        if (typeof payload.route !== 'string' || !/^[a-z][a-z0-9:_-]{0,64}$/.test(payload.route)
+          || typeof payload.requestId !== 'string' || payload.requestId.length === 0 || payload.requestId.length > 512) {
+          throw new SupervisorError('validation_error', 'legacy scope route/requestId 非法', false);
+        }
+        let tokenId = this.capability && typeof this.capability.tokenId === 'function'
+          ? this.capability.tokenId() : null;
+        if ((typeof tokenId !== 'string' || tokenId.length === 0) && this.home) {
+          try {
+            const record = await readCapabilityToken({ home: this.home, env: this.env, now: this.now() });
+            if (record && !record.expired && typeof record.token === 'string' && record.token.length > 0) {
+              tokenId = tokenIdForToken(record.token);
+            }
+          } catch { /* fail-closed below */ }
+        }
+        if (typeof tokenId !== 'string' || tokenId.length === 0) {
+          throw new SupervisorError('idempotency_authority_unavailable', 'capability tokenId 不可用', true);
+        }
+        const scopeHash = sha256Hex(canonicalJson({
+          v: 1, scope: 'capability-idempotency', tokenId, route: payload.route, key: payload.requestId,
+        }));
+        return { scopeHash, route: payload.route, requestId: payload.requestId, tokenId };
       }
       case 'capability.settle': {
         const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);
@@ -1307,17 +1506,24 @@ export class ReconcileSupervisor {
   }
 
   async canAutoStartSidecar() {
-    const lock = await readMaintenanceLock(this.dataDir);
-    if (!lock) return true;
+    const lockPath = maintenancePaths(this.dataDir).lockPath;
+    let text;
+    try {
+      text = await readFile(lockPath, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return true;
+      return false; // P2：lock 读取失败 fail-closed
+    }
+    let lock;
+    try { lock = JSON.parse(text); } catch { return false; } // 损坏 JSON fail-closed
+    if (!isMaintenanceLockShape(lock)) return false; // 缺失 pid/字段损坏不得误判无锁
     const now = this.now();
     // LCK-3 live 判定：lease 新鲜且未 fenced/revoked；过期/显式 fence/revokedAt 均按无锁处理。
     const leaseLive = typeof lock.leaseUntil === 'number' && now < lock.leaseUntil
       && lock.fenced !== true && (lock.revokedAt === null || lock.revokedAt === undefined);
     if (!leaseLive) return true;
     // worker pid dead/start mismatch：gate 立即失效（不等 lease 90s）。
-    let pidAlive = false;
-    try { process.kill(lock.pid, 0); pidAlive = true; } catch (error) { pidAlive = error?.code === 'EPERM'; }
-    if (!pidAlive) return true;
+    if (!pidAlive(lock.pid)) return true;
     // 身份 provider 读取 startTime；若可读且 mismatch 视为旧 worker 已死/被复用。
     try {
       const started = this.provider.readProcess?.(lock.pid);
@@ -1341,6 +1547,7 @@ export class ReconcileSupervisor {
   async dispose() {
     this.disposed = true;
     this.stopping = true;
+    this.#clearSidecarRestoreTimer();
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;

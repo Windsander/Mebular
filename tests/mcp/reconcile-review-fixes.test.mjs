@@ -154,7 +154,7 @@ describe('C2.1 二轮 review P0/P1 回归', () => {
     const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
     const paths = barrierPaths(dataDir);
     await mkdir(paths.releasedHistoryDir, { recursive: true, mode: 0o700 });
-    await mkdir(join(dataDir, 'outbox', 'reconcile', 'done'), { recursive: true, mode: 0o700 });
+    await mkdir(join(dataDir, 'reconcile', 'done'), { recursive: true, mode: 0o700 });
     const audits = [];
     for (let i = 0; i < 3; i += 1) {
       const scopeHash = sha256Hex(`scope-${i}`);
@@ -171,7 +171,7 @@ describe('C2.1 二轮 review P0/P1 回归', () => {
       };
       await writeJsonDurable(join(paths.releasedHistoryDir, `${idHash}.json`), audit);
       audits.push(audit);
-      await writeJsonDurable(join(dataDir, 'outbox', 'reconcile', 'done', `settled-${sha256Hex(audit.holdToken)}.json`), {
+      await writeJsonDurable(join(dataDir, 'reconcile', 'done', `settled-${sha256Hex(audit.holdToken)}.json`), {
         version: 1, kind: 'settle_audit', location: { area: 'dead', itemId: `ob_${i}` }, itemId: `ob_${i}`,
         scopeHash, oldRequestId: `req-${i}`, holdToken: `hold_${i}`, attempt: 1,
         outcome: 'committed', evidenceHash: 'd'.repeat(64), proofNonce: 'n', proofAttempt: 1,
@@ -543,7 +543,11 @@ describe('C2.1 review P1/P2 追加：canonical filesOnly / coordinator finalize-
     const stoppedAgain = await supervisor.handleRequest('sidecar.stop', payload, child, token);
     expect(stoppedAgain).toMatchObject({ stopped: true, wasRunning: true });
     const stoppedIdle = await supervisor.handleRequest('sidecar.stop', payload, child, token);
-    expect(stoppedIdle).toMatchObject({ stopped: true, wasRunning: false });
+    expect(stoppedIdle).toMatchObject({ stopped: true, wasRunning: false, restorePending: true });
+    expect(supervisor.sidecarStoppedByWorker).toBe(true);
+    const startedAgain = await supervisor.handleRequest('sidecar.start', payload, child, token);
+    expect(startedAgain).toEqual({ started: true });
+    expect(sidecar.starts).toBe(2);
     expect(supervisor.sidecarStoppedByWorker).toBe(false);
   });
 });

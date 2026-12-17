@@ -11,7 +11,7 @@ import {
   barrierPaths,
   listReleaseAudits,
 } from '../../packages/mcp/src/reconcile-barrier.mjs';
-import { sha256Hex } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
+import { sha256Hex, writeJsonDurable } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
 
 jest.setTimeout(90000);
 const savedEnv = {};
@@ -211,6 +211,14 @@ describe('C2.1 capability durable barrier HTTP 集成（真实 HTTP/SQLite/FS）
       workerTokenHash: lock.workerTokenHash, releaseReason: 'settled_committed',
       evidence: {}, lockRecord: lock, now: Date.now(),
     })).rejects.toMatchObject({ code: 'hold_release_not_authorized' });
+    const auditDir = join(ctx.home, 'memory-runtime', 'reconcile', 'done');
+    await mkdir(auditDir, { recursive: true, mode: 0o700 });
+    await writeJsonDurable(join(auditDir, `settled-${sha256Hex(`active:${headers['idempotency-key']}`)}.json`), {
+      v: 1, kind: 'settle_audit', location: { area: 'active', itemId: headers['idempotency-key'] },
+      itemId: headers['idempotency-key'], scopeHash, oldRequestId: headers['idempotency-key'],
+      holdToken: 'hold_live_1', attempt: 1, outcome: 'not_committed', evidenceHash: 'b'.repeat(64),
+      proofNonce: 'n', proofAttempt: 1, auditDigest: 'c'.repeat(64), outcomeKind: 'restore_active', at: Date.now(),
+    });
     const released = await barrier.release({
       scopeHash, oldRequestId: headers['idempotency-key'], holdToken: 'hold_live_1', attempt: 1,
       ownerToken: lock.ownerToken, workerEpoch: lock.epoch, workerPid: lock.pid,

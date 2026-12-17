@@ -107,7 +107,7 @@ async function startDaemonCapability({ wired = false } = {}) {
   return { home: dir, dataDir: join(dir, 'memory-runtime'), app, service, server, token, tokenId: tokenRecord?.tokenId, request, post };
 }
 
-async function writeAmbiguousOutboxItem({ dataDir, id, scopeHash, requestId, body = { item: 'ambiguous' } }) {
+async function writeAmbiguousOutboxItem({ dataDir, id, scopeHash, requestId, body = { item: 'ambiguous' }, includeMeta = true }) {
   const outboxRoot = join(dataDir, 'outbox');
   await mkdir(join(outboxRoot, 'dead'), { recursive: true, mode: 0o700 });
   const now = Date.now();
@@ -129,15 +129,17 @@ async function writeAmbiguousOutboxItem({ dataDir, id, scopeHash, requestId, bod
     parentId: null,
     state: 'active',
     ambiguousUnresolved: { code: 'timeout', at: now, possibleCommit: true },
-    meta: {
-      capabilityScope: {
-        v: 1,
-        scopeHash,
-        route: 'write',
-        requestId,
-        bodyHash: 'b'.repeat(64),
+    ...(includeMeta ? {
+      meta: {
+        capabilityScope: {
+          v: 1,
+          scopeHash,
+          route: 'write',
+          requestId,
+          bodyHash: 'b'.repeat(64),
+        },
       },
-    },
+    } : {}),
   };
   const itemPath = join(outboxRoot, `${id}.json`);
   await writeFile(itemPath, JSON.stringify(item));
@@ -439,6 +441,37 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
       if (!lock) return true;
       return !pidAlive(lock.pid);
     }, 8000);
+  });
+
+  it('legacy pre-upgrade outbox item（无 meta.capabilityScope）：worker 经 capability.resolveLegacyScope 派生/持久迁移后自动 settle/release', async () => {
+    const daemon = await startDaemonCapability();
+    const key = unique('idem-legacy-key');
+    const headers = { 'idempotency-key': key, 'x-mebular-idempotency-scope': '2' };
+    const body = { actor: actorUser, items: [factItem(unique('legacy-fact'))] };
+    const first = await daemon.post('/write', body, headers);
+    expect(first.status).toBe(200);
+    const scopeHash = l2ScopeHash(daemon.tokenId ?? 'none', 'write', key);
+    const itemPath = await writeAmbiguousOutboxItem({
+      dataDir: daemon.dataDir,
+      id: 'ob_e2e_legacy_scope',
+      scopeHash,
+      requestId: key,
+      body,
+      includeMeta: false,
+    });
+    const supervisor = await startWorker(daemon);
+    await waitFor(async () => {
+      try {
+        await stat(itemPath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 15000);
+    await waitFor(async () => (await listReleaseAudits(daemon.dataDir)).length >= 1, 10000);
+    const audits = await listReleaseAudits(daemon.dataDir);
+    expect(audits.some((audit) => audit.releaseReason === 'settled_committed' && audit.scopeHash === scopeHash)).toBe(true);
+    expect(supervisor.snapshot().running).toBe(true);
   });
 });
 

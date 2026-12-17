@@ -13,7 +13,7 @@ import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLin
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, openOutboxStateVersionReader, readOutboxStateVersionSync, rememberActiveItem } from './state-index.js';
 import { fsyncDirectoriesOnce } from './durable-write.js';
-import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, replayNormalizeJournal, writeNormalizedFileNoFsync } from './normalize-journal.js';
+import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, prewarmNormalizeMaterializePool, replayNormalizeJournal, writeNormalizedFileNoFsync, writeNormalizedFilesNoFsync } from './normalize-journal.js';
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
@@ -89,11 +89,11 @@ export async function normalizeLineages(host: OutboxHost, { now = host.now() }: 
   }
 
 const SNAPSHOT_DIR = Symbol('normalizeSnapshotDir');
-const SNAPSHOT_DEF = Symbol('normalizeSnapshotDefinition');
+const SNAPSHOT_RAW = Symbol('normalizeSnapshotRaw');
 
 type SnapshotOutboxItem = OutboxItem & {
   [SNAPSHOT_DIR]?: string;
-  [SNAPSHOT_DEF]?: string;
+  [SNAPSHOT_RAW]?: string;
 };
 
 interface NormalizeJob {
@@ -113,8 +113,14 @@ interface NormalizeJobOutcome {
 // Bounded lineage jobs per wave balance journal group-commit amortization
 // against concurrent parsed/write/journal buffers for the 300MiB RSS budget.
 const NORMALIZE_JOB_CONCURRENCY = 128;
+const NORMALIZE_MATERIALIZE_POOL_MIN_ITEMS = 4_096;
+const NORMALIZE_MATERIALIZE_POOL_PREWARM_DIR_ITEMS = 1_024;
+const NORMALIZE_MATERIALIZE_CHUNKS = 12;
+const NORMALIZE_MATERIALIZE_CHUNK_CHARS = 256 * 1024;
 const NORMALIZE_GC_MIN_ITEMS = 16_384;
 const NORMALIZE_GC_PROGRESS_STEP = 16_384;
+const NORMALIZE_GC_WAVE_JOB_STEP = 4_096;
+const NORMALIZE_SNAPSHOT_READ_CONCURRENCY = 16;
 
 let normalizeGcResolver: (() => void) | null | undefined;
 function normalizeGarbageCollector(): (() => void) | null {
@@ -126,11 +132,6 @@ function normalizeGarbageCollector(): (() => void) | null {
   }
   let candidate: unknown;
   try {
-    // Best-effort full GC for large normalize runs. Without a prompt major GC,
-    // V8 keeps tens of MB of dead JSON.parse/string garbage from the 100k
-    // snapshot alive across graph/wave phases and inflates the RSS peak. The
-    // flag is restored immediately after resolving the function; if the runtime
-    // does not expose it, normalize falls back to its normal allocation profile.
     setFlagsFromString('--expose_gc');
     try {
       candidate = runInNewContext('gc');
@@ -144,9 +145,24 @@ function normalizeGarbageCollector(): (() => void) | null {
   return normalizeGcResolver;
 }
 
-function collectNormalizeGarbage(minimumItems: number, itemCount: number): void {
+function runNormalizeGarbageCollection(diagnostic: NormalizeDiagnostic | null): void {
+  const gc = normalizeGarbageCollector();
+  if (!gc) return;
+  const startedAt = diagnostic ? performance.now() : 0;
+  gc();
+  if (diagnostic) {
+    diagnostic.addMetric('gc.count', 1);
+    diagnostic.addMetric('gc.ms', performance.now() - startedAt);
+  }
+}
+
+function collectNormalizeGarbage(
+  minimumItems: number,
+  itemCount: number,
+  diagnostic: NormalizeDiagnostic | null,
+): void {
   if (itemCount < minimumItems) return;
-  normalizeGarbageCollector()?.();
+  runNormalizeGarbageCollection(diagnostic);
 }
 
 interface NormalizeDiagnostic {
@@ -155,7 +171,9 @@ interface NormalizeDiagnostic {
   startedAt: number;
   timer: NodeJS.Timeout | null;
   stages: Record<string, { ms: number; rss: number; heapUsed: number; heapTotal: number; external: number }>;
+  metrics: Record<string, number>;
   stage(name: string): void;
+  addMetric(name: string, value: number): void;
   finish(): void;
 }
 
@@ -164,12 +182,17 @@ function createNormalizeDiagnostic(): NormalizeDiagnostic | null {
   const startedAt = performance.now();
   const startRss = process.memoryUsage.rss();
   const stages: Record<string, { ms: number; rss: number; heapUsed: number; heapTotal: number; external: number }> = {};
+  const metrics: Record<string, number> = {};
   const diagnostic: NormalizeDiagnostic = {
     startRss,
     peakRss: startRss,
     startedAt,
     timer: null,
     stages,
+    metrics,
+    addMetric(name: string, value: number): void {
+      metrics[name] = (metrics[name] ?? 0) + value;
+    },
     stage(name: string): void {
       sample();
       const usage = process.memoryUsage();
@@ -189,6 +212,10 @@ function createNormalizeDiagnostic(): NormalizeDiagnostic | null {
         peakRss: diagnostic.peakRss,
         peakDeltaRss: Math.max(0, diagnostic.peakRss - diagnostic.startRss),
         stages: diagnostic.stages,
+        metrics: Object.fromEntries(Object.entries(diagnostic.metrics).map(([key, value]) => [
+          key,
+          Math.round(value * 100) / 100,
+        ])),
       });
       process.stderr.write(`[normalize.diagnostic] ${payload}\n`);
     },
@@ -207,6 +234,8 @@ async function runNormalizeJobs(
   jobs: readonly NormalizeJob[],
   concurrency: number,
   runJob: (job: NormalizeJob) => Promise<NormalizeJobOutcome>,
+  onWaveComplete?: (waveJobCount: number, waveDurationMs: number) => void,
+  runWave?: (wave: Array<{ index: number; job: NormalizeJob }>) => Promise<NormalizeJobOutcome[]>,
 ): Promise<NormalizeJobOutcome[]> {
   const results = new Array<NormalizeJobOutcome>(jobs.length);
   const started = new Array<boolean>(jobs.length).fill(false);
@@ -230,22 +259,266 @@ async function runNormalizeJobs(
     if (wave.length === 0) {
       throw new Error('normalize scheduler could not select a runnable lineage wave');
     }
-    const errors = await Promise.all(wave.map(async ({ index, job }) => {
-      try {
-        results[index] = await runJob(job);
-        return null;
-      } catch (error) {
-        return error;
-      } finally {
-        // Snapshot members are no longer needed after their job completes; release
-        // them wave-by-wave so 100k runs can reclaim item objects during execution.
-        job.members.length = 0;
+    const waveStartedAt = performance.now();
+    if (runWave) {
+      const waveOutcomes = await runWave(wave);
+      for (let waveIndex = 0; waveIndex < wave.length; waveIndex += 1) {
+        results[wave[waveIndex]!.index] = waveOutcomes[waveIndex]!;
       }
-    }));
-    const firstError = errors.find((error) => error !== null);
-    if (firstError !== undefined && firstError !== null) throw firstError;
+    } else {
+      const errors = await Promise.all(wave.map(async ({ index, job }) => {
+        try {
+          results[index] = await runJob(job);
+          return null;
+        } catch (error) {
+          return error;
+        } finally {
+          // Snapshot members are no longer needed after their job completes; release
+          // them wave-by-wave so 100k runs can reclaim item objects during execution.
+          job.members.length = 0;
+        }
+      }));
+      const firstError = errors.find((error) => error !== null);
+      if (firstError !== undefined && firstError !== null) throw firstError;
+    }
+    onWaveComplete?.(wave.length, performance.now() - waveStartedAt);
   }
   return results;
+}
+
+interface NormalizeWrite {
+  path: string;
+  dir: string;
+  text: string;
+  beforeHash: string;
+}
+
+interface PreparedNormalizeJob {
+  job: NormalizeJob;
+  writes: NormalizeWrite[];
+  blocked: number;
+  errors: Array<{ lineageRootId: string; error: string }>;
+}
+
+function prepareNormalizeJob(
+  host: OutboxHost,
+  job: NormalizeJob,
+  snapshotCurrent: boolean,
+  diagnostic: NormalizeDiagnostic | null,
+): PreparedNormalizeJob {
+  const prepareStartedAt = diagnostic ? performance.now() : 0;
+  let jobBlocked = 0;
+  const jobErrors: Array<{ lineageRootId: string; error: string }> = [];
+  const membersStartedAt = diagnostic ? performance.now() : 0;
+  const jobResult: LineageNormalizationResult = job.error
+    ? { values: new Map(), resetRootIds: new Set(), error: job.error }
+    : normalizeLineageMembers(job.members);
+  if (diagnostic) diagnostic.addMetric('wave.membersMs', performance.now() - membersStartedAt);
+  if (jobResult.error) {
+    jobBlocked += 1;
+    jobErrors.push({ lineageRootId: job.lineageRootId, error: jobResult.error });
+  }
+  const writes: Array<{ path: string; dir: string; text: string; beforeHash: string }> = [];
+  for (const member of job.members) {
+    const snapshotMember = member as SnapshotOutboxItem;
+    const dir = snapshotMember[SNAPSHOT_DIR];
+    const snapshotRaw = snapshotMember[SNAPSHOT_RAW];
+    if (!dir || snapshotRaw === undefined) continue;
+    const path = dir === host.root
+      ? host.pathFor(member.id)
+      : dir === host.deadRoot
+        ? host.deadPathFor(member.id)
+        : host.replacedPathFor(member.id);
+    // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
+    let current: OutboxItem;
+    let rawForHash: string | null = null;
+    if (snapshotCurrent) {
+      const parseStartedAt = diagnostic ? performance.now() : 0;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(snapshotRaw) as unknown;
+      } catch {
+        continue;
+      }
+      if (diagnostic) {
+        diagnostic.addMetric('wave.fastParseMs', performance.now() - parseStartedAt);
+        diagnostic.addMetric('wave.fastParseCount', 1);
+      }
+      if (!isOutboxItem(parsed) || parsed.id !== member.id) continue;
+      current = parsed;
+      rawForHash = snapshotRaw;
+    } else {
+      let raw: string;
+      const readStartedAt = diagnostic ? performance.now() : 0;
+      try {
+        raw = readFileSync(path, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        throw error;
+      }
+      if (diagnostic) {
+        diagnostic.addMetric('wave.readMs', performance.now() - readStartedAt);
+        diagnostic.addMetric('wave.readCount', 1);
+      }
+      const parseStartedAt = diagnostic ? performance.now() : 0;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw) as unknown;
+      } catch {
+        continue;
+      }
+      if (diagnostic) {
+        diagnostic.addMetric('wave.parseMs', performance.now() - parseStartedAt);
+        diagnostic.addMetric('wave.parseCount', 1);
+      }
+      if (!isOutboxItem(parsed) || parsed.id !== member.id) continue;
+      current = parsed;
+      let expected: unknown;
+      try {
+        expected = JSON.parse(snapshotRaw) as unknown;
+      } catch {
+        continue;
+      }
+      if (!isOutboxItem(expected)) continue;
+      if (!host.sameNormalizationMemberDefinition(current, expected)) continue;
+      rawForHash = raw;
+    }
+    const desired = jobResult.error ? null : jobResult.values.get(member.id) ?? null;
+    const currentMeta = current.meta;
+    let nextMeta = currentMeta;
+    let metaChanged = false;
+    if (jobResult.error) {
+      const errorText = jobResult.error.slice(0, 256);
+      if (currentMeta?.lineageNormalizationError !== errorText) {
+        nextMeta = { ...(currentMeta ?? {}), lineageNormalizationError: errorText };
+        metaChanged = true;
+      }
+    } else {
+      const hadError = currentMeta?.lineageNormalizationError !== undefined;
+      const reset = jobResult.resetRootIds.has(current.id);
+      const hadReset = !reset && (
+        currentMeta?.lineageResetAt !== undefined
+        || currentMeta?.lineageResetFromGeneration !== undefined
+      );
+      if (hadError || hadReset) {
+        const clone = { ...(currentMeta ?? {}) };
+        delete clone.lineageNormalizationError;
+        if (!reset) {
+          delete clone.lineageResetAt;
+          delete clone.lineageResetFromGeneration;
+        }
+        let hasKey = false;
+        for (const _key in clone) { hasKey = true; break; }
+        nextMeta = hasKey ? clone : undefined;
+        metaChanged = true;
+      }
+    }
+    // Original normalize always dropped an empty meta object when writing.
+    if (nextMeta !== undefined) {
+      let hasMetaKey = false;
+      for (const _key in nextMeta) { hasMetaKey = true; break; }
+      if (!hasMetaKey) nextMeta = undefined;
+    }
+    let nextRotationIntent = current.rotationIntent;
+    let rotationChanged = false;
+    let nextReplacementIntent = current.replacementIntent;
+    let replacementChanged = false;
+    if (desired && !jobResult.error) {
+      const root = desired.lineageRootId;
+      const currentRotation = current.rotationIntent;
+      if (isRotationIntent(currentRotation) && isOutboxItem(currentRotation.child)) {
+        const childGeneration = desired.generation + 1;
+        const child = currentRotation.child;
+        if (
+          currentRotation.generation !== childGeneration
+          || child.lineageRootId !== root
+          || child.parentId !== current.id
+          || child.generation !== childGeneration
+          || child.splitDepth !== desired.splitDepth
+        ) {
+          nextRotationIntent = {
+            ...currentRotation,
+            generation: childGeneration,
+            child: {
+              ...child,
+              lineageRootId: root,
+              parentId: current.id,
+              generation: childGeneration,
+              splitDepth: desired.splitDepth,
+            },
+          };
+          rotationChanged = true;
+        }
+      }
+      const currentReplacement = current.replacementIntent;
+      if (isReplacementIntent(currentReplacement) && isOutboxItem(currentReplacement.child)) {
+        const childGeneration = desired.generation;
+        const childSplitDepth = desired.splitDepth + 1;
+        const child = currentReplacement.child;
+        if (
+          currentReplacement.generation !== childGeneration
+          || currentReplacement.lineageRootId !== root
+          || child.lineageRootId !== root
+          || child.parentId !== current.id
+          || child.generation !== childGeneration
+          || child.splitDepth !== childSplitDepth
+        ) {
+          nextReplacementIntent = {
+            ...currentReplacement,
+            generation: childGeneration,
+            lineageRootId: root,
+            child: {
+              ...child,
+              lineageRootId: root,
+              parentId: current.id,
+              generation: childGeneration,
+              splitDepth: childSplitDepth,
+            },
+          };
+          replacementChanged = true;
+        }
+      }
+    }
+    const changed = metaChanged || rotationChanged || replacementChanged
+      || (desired !== null && (
+        current.generation !== desired.generation
+        || current.splitDepth !== desired.splitDepth
+        || current.lineageRootId !== desired.lineageRootId
+        || current.createdAt !== desired.createdAt
+      ));
+    if (!changed) continue;
+    const next: OutboxItem = { ...current };
+    if (desired) {
+      next.lineageRootId = desired.lineageRootId;
+      next.generation = desired.generation;
+      next.splitDepth = desired.splitDepth;
+      next.createdAt = desired.createdAt;
+    }
+    if (rotationChanged) next.rotationIntent = nextRotationIntent;
+    if (replacementChanged) next.replacementIntent = nextReplacementIntent;
+    if (nextMeta !== undefined) next.meta = nextMeta;
+    else delete next.meta;
+    const stringifyStartedAt = diagnostic ? performance.now() : 0;
+    const text = JSON.stringify(next);
+    if (diagnostic) {
+      diagnostic.addMetric('wave.stringifyMs', performance.now() - stringifyStartedAt);
+      diagnostic.addMetric('wave.writeCount', 1);
+    }
+    const hashStartedAt = diagnostic ? performance.now() : 0;
+    const beforeHash = hashNormalizeBeforeContent(rawForHash ?? '');
+    if (diagnostic) {
+      diagnostic.addMetric('wave.hashMs', performance.now() - hashStartedAt);
+      diagnostic.addMetric('wave.hashCount', 1);
+    }
+    writes.push({
+      path,
+      dir,
+      text,
+      beforeHash,
+    });
+  }
+  if (diagnostic) diagnostic.addMetric('wave.innerMs', performance.now() - prepareStartedAt);
+  return { job, writes, blocked: jobBlocked, errors: jobErrors };
 }
 
 const ORPHAN_TEMP_RE = /\.json\.tmp-(\d+)-[0-9a-f-]+$/i;
@@ -312,105 +585,6 @@ function retainSnapshotMeta(meta: OutboxItem['meta']): OutboxItem['meta'] | unde
   };
 }
 
-let definitionH1 = 0;
-let definitionH2 = 0;
-let definitionH3 = 0;
-let definitionH4 = 0;
-
-function definitionMixCode(code: number): void {
-  definitionH1 = Math.imul(definitionH1 ^ code, 0x01000193);
-  definitionH2 = Math.imul(definitionH2 ^ code, 0x85ebca6b);
-  definitionH3 = Math.imul(definitionH3 ^ code, 0xc2b2ae35);
-  definitionH4 = Math.imul(definitionH4 ^ code, 0x27d4eb2f);
-}
-
-function definitionMixInt(value: number): void {
-  definitionMixCode(value & 0xff);
-  definitionMixCode((value >>> 8) & 0xff);
-  definitionMixCode((value >>> 16) & 0xff);
-  definitionMixCode((value >>> 24) & 0xff);
-}
-
-function definitionMixString(value: string): void {
-  definitionMixInt(value.length);
-  for (let index = 0; index < value.length; index += 1) {
-    definitionMixCode(value.charCodeAt(index));
-  }
-}
-
-function definitionMixValue(value: unknown): void {
-  if (value === null) {
-    definitionMixCode(0);
-    return;
-  }
-  const type = typeof value;
-  if (type === 'string') {
-    definitionMixCode(1);
-    definitionMixString(value as string);
-    return;
-  }
-  if (type === 'number') {
-    definitionMixCode(2);
-    definitionMixString(String(value));
-    return;
-  }
-  if (type === 'boolean') {
-    definitionMixCode(value ? 3 : 4);
-    return;
-  }
-  if (Array.isArray(value)) {
-    definitionMixCode(5);
-    definitionMixInt(value.length);
-    for (let index = 0; index < value.length; index += 1) {
-      definitionMixValue(value[index]);
-    }
-    return;
-  }
-  if (type === 'object') {
-    definitionMixCode(6);
-    const record = value as Record<string, unknown>;
-    const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort();
-    definitionMixInt(keys.length);
-    for (const key of keys) {
-      definitionMixString(key);
-      definitionMixValue(record[key]);
-    }
-    return;
-  }
-  definitionMixCode(7);
-}
-
-/**
- * Compact 128-bit definition fingerprint mirroring
- * sameNormalizationMemberDefinition (canonical body key order, undefined keys
- * ignored). Hashing fields in place avoids building canonical JSON strings for
- * 100k items; snapshot rows store only lineage metadata plus this digest and
- * re-read item files under their lineage lock instead of retaining raw JSON.
- */
-function normalizationDefinitionFingerprint(item: OutboxItem): string {
-  definitionH1 = 0x811c9dc5;
-  definitionH2 = 0x9e3779b9;
-  definitionH3 = 0x85ebca6b;
-  definitionH4 = 0xc2b2ae35;
-  definitionMixCode(1);
-  definitionMixString(item.id);
-  definitionMixString(item.requestId);
-  definitionMixString(item.endpoint);
-  definitionMixString(item.method);
-  definitionMixValue(item.body);
-  definitionMixValue(item.createdAt);
-  definitionMixValue(item.expiresAt ?? null);
-  definitionMixValue(item.parentId ?? null);
-  definitionMixValue(item.meta?.replacementOf ?? null);
-  definitionMixValue(item.replacedBy ?? null);
-  return `${(definitionH1 >>> 0).toString(16).padStart(8, '0')}`
-    + `${(definitionH2 >>> 0).toString(16).padStart(8, '0')}`
-    + `${(definitionH3 >>> 0).toString(16).padStart(8, '0')}`
-    + `${(definitionH4 >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-const NORMALIZE_SNAPSHOT_READ_CONCURRENCY = 16;
-
 function readUtf8SnapshotFile(path: string): Promise<string | null> {
   return new Promise<string | null>((resolvePromise, rejectPromise) => {
     readFileCallback(path, 'utf8', (error, text) => {
@@ -428,15 +602,17 @@ function readUtf8SnapshotFile(path: string): Promise<string | null> {
 }
 
 /**
- * Metadata-only snapshot read for normalize. Raw item JSON is intentionally not
- * retained: on Linux/Node 24 retaining ~100k raw strings alongside parsed
- * metadata pushed the 100k normalize RSS peak over 300MiB. Each job re-reads
- * its member files under its lineage lock and validates the definition digest.
- * Bounded callback reads use the libuv pool to hide small-file open/read
- * latency while keeping only metadata, a compact definition digest and the
- * current read buffer live.
+ * Bounded-concurrency snapshot read for normalize. Retains fixed-shape lineage
+ * metadata plus raw JSON text and its compact pre-image hash; jobs reparse raw
+ * text in memory on the snapshot-current fast path (no second disk read), and
+ * fall back to a locked disk reread + sameNormalizationMemberDefinition check
+ * on token mismatch. Large snapshots trigger phase GCs to bound V8 heap
+ * high-water while small runs avoid any forced-GC cost.
  */
-async function readNormalizeSnapshotItems(root: string): Promise<OutboxItem[]> {
+async function readNormalizeSnapshotItems(
+  root: string,
+  diagnostic: NormalizeDiagnostic | null,
+): Promise<OutboxItem[]> {
   let entries: Dirent[];
   try {
     entries = readdirSync(root, { withFileTypes: true });
@@ -450,8 +626,9 @@ async function readNormalizeSnapshotItems(root: string): Promise<OutboxItem[]> {
     files.push(join(root, entry.name));
   }
   if (files.length === 0) return [];
+  if (files.length >= NORMALIZE_MATERIALIZE_POOL_PREWARM_DIR_ITEMS) prewarmNormalizeMaterializePool();
   const collectGarbage = files.length >= NORMALIZE_GC_MIN_ITEMS;
-  if (collectGarbage) normalizeGarbageCollector()?.();
+  if (collectGarbage) runNormalizeGarbageCollection(diagnostic);
   const items: OutboxItem[] = [];
   let cursor = 0;
   let processed = 0;
@@ -463,16 +640,20 @@ async function readNormalizeSnapshotItems(root: string): Promise<OutboxItem[]> {
       const text = await readUtf8SnapshotFile(files[index]!);
       if (text === null) continue;
       processed += 1;
+      const parseStartedAt = diagnostic ? performance.now() : 0;
       let value: unknown;
       try {
         value = JSON.parse(text) as unknown;
       } catch {
         value = null;
       }
+      if (diagnostic) {
+        diagnostic.addMetric('snapshot.parseMs', performance.now() - parseStartedAt);
+        diagnostic.addMetric('snapshot.parseCount', 1);
+      }
       if (value !== null && typeof value === 'object' && isOutboxItem(value)) {
         const full = value as OutboxItem;
         const retainedMeta = retainSnapshotMeta(full.meta);
-        // Fixed object shape for all snapshot rows avoids 100k hidden-class transitions.
         const item = {
           id: full.id,
           createdAt: full.createdAt,
@@ -483,12 +664,12 @@ async function readNormalizeSnapshotItems(root: string): Promise<OutboxItem[]> {
           replacedBy: full.replacedBy,
           meta: retainedMeta,
           [SNAPSHOT_DIR]: root,
-          [SNAPSHOT_DEF]: normalizationDefinitionFingerprint(full),
+          [SNAPSHOT_RAW]: text,
         } as SnapshotOutboxItem;
         items.push(item);
       }
       if (collectGarbage && processed > 0 && processed % NORMALIZE_GC_PROGRESS_STEP === 0) {
-        normalizeGarbageCollector()?.();
+        runNormalizeGarbageCollection(diagnostic);
       }
     }
   };
@@ -521,15 +702,16 @@ async function normalizeLineagesUnlockedInternal(host: OutboxHost, now: number, 
     diagnostic?.stage('afterReplay');
     // Protocol lock holders bump .state-version on every durable acquire/release.
     // If the token is unchanged when a lineage job holds its lineage lock, the
-    // snapshot rows for that lineage are still current and no in-protocol
-    // replayer mutated them in between; token mismatch validates each disk row
-    // against the snapshot definition digest under the lineage lock.
+    // snapshot rows/raw text for that lineage are still current and no
+    // in-protocol replayer mutated them in between; token mismatch validates
+    // each disk row against the snapshot raw definition under the lineage lock.
     const snapshotStateVersion = readOutboxStateVersionSync(host);
-    const active = await readNormalizeSnapshotItems(host.root);
-    const dead = await readNormalizeSnapshotItems(host.deadRoot);
-    const replaced = await readNormalizeSnapshotItems(host.replacedRoot);
+    const active = await readNormalizeSnapshotItems(host.root, diagnostic);
+    const dead = await readNormalizeSnapshotItems(host.deadRoot, diagnostic);
+    const replaced = await readNormalizeSnapshotItems(host.replacedRoot, diagnostic);
     const snapshotCount = active.length + dead.length + replaced.length;
-    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount);
+    const useMaterializePool = snapshotCount >= NORMALIZE_MATERIALIZE_POOL_MIN_ITEMS && !host.normalizeFault;
+    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount, diagnostic);
     diagnostic?.stage('afterSnapshot');
     const all = [...active, ...dead, ...replaced];
     const byId = new Map<string, OutboxItem>();
@@ -599,8 +781,6 @@ async function normalizeLineagesUnlockedInternal(host: OutboxHost, now: number, 
     dead.length = 0;
     replaced.length = 0;
     all.length = 0;
-    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount);
-
     const jobs: NormalizeJob[] = [];
     for (const members of components.values()) {
       const hasDuplicateIds = members.some((member) => duplicateIds.has(member.id));
@@ -638,7 +818,7 @@ async function normalizeLineagesUnlockedInternal(host: OutboxHost, now: number, 
     }
     components.clear();
     duplicateIds.clear();
-    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount);
+    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount, diagnostic);
     diagnostic?.stage('afterGraphJobs');
 
     // Contract: normalized = replayed durable restores + items materialized by this call.
@@ -664,221 +844,209 @@ async function normalizeLineagesUnlockedInternal(host: OutboxHost, now: number, 
     const stateVersionReader = snapshotStateVersion !== null
       ? openOutboxStateVersionReader(host)
       : null;
-    try {
-      const outcomes = await runNormalizeJobs(jobs, NORMALIZE_JOB_CONCURRENCY, async (job) => {
-        let jobNormalized = 0;
-        let jobBlocked = 0;
-        const jobErrors: Array<{ lineageRootId: string; error: string }> = [];
-        try {
-          await host.withLineageLocks(job.lockRoots, lineageOwner, now, async (lockState) => {
-            const jobResult: LineageNormalizationResult = job.error
-              ? { values: new Map(), resetRootIds: new Set(), error: job.error }
-              : normalizeLineageMembers(job.members);
-            if (jobResult.error) {
-              jobBlocked += 1;
-              jobErrors.push({ lineageRootId: job.lineageRootId, error: jobResult.error });
-            }
-            const stateVersion = lockState.fastPath ? (stateVersionReader?.read() ?? null) : null;
-            const snapshotCurrent = lockState.fastPath
-              && snapshotStateVersion !== null
-              && stateVersion === snapshotStateVersion;
-            const writes: Array<{ path: string; dir: string; text: string; beforeHash: string }> = [];
-            for (const member of job.members) {
-              const snapshotMember = member as SnapshotOutboxItem;
-              const dir = snapshotMember[SNAPSHOT_DIR];
-              const snapshotDef = snapshotMember[SNAPSHOT_DEF];
-              if (!dir || snapshotDef === undefined) continue;
-              const path = dir === host.root
-                ? host.pathFor(member.id)
-                : dir === host.deadRoot
-                  ? host.deadPathFor(member.id)
-                  : host.replacedPathFor(member.id);
-              // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
-              // Synchronous read keeps all jobs in a wave aligned for one journal
-              // group-commit flush and avoids retaining libuv read buffers.
-              let raw: string;
-              try {
-                raw = readFileSync(path, 'utf8');
-              } catch (error) {
-                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
-                throw error;
+    let completedJobs = 0;
+    let nextWaveGcAt = NORMALIZE_GC_WAVE_JOB_STEP;
+    const maybeCollectWaveGarbage = (waveJobCount: number, waveDurationMs: number): void => {
+      if (diagnostic) {
+        diagnostic.addMetric('wave.wallMs', waveDurationMs);
+        diagnostic.addMetric('wave.wallCount', 1);
+        diagnostic.addMetric('wave.jobsTotal', waveJobCount);
+      }
+      if (snapshotCount < NORMALIZE_GC_MIN_ITEMS) return;
+      completedJobs += waveJobCount;
+      if (completedJobs < nextWaveGcAt) return;
+      while (nextWaveGcAt <= completedJobs) nextWaveGcAt += NORMALIZE_GC_WAVE_JOB_STEP;
+      runNormalizeGarbageCollection(diagnostic);
+    };
+    const runSingleJob = async (job: NormalizeJob): Promise<NormalizeJobOutcome> => {
+      let jobNormalized = 0;
+      let jobBlocked = 0;
+      let jobErrors: Array<{ lineageRootId: string; error: string }> = [];
+      const lockOuterStartedAt = diagnostic ? performance.now() : 0;
+      try {
+        await host.withLineageLocks(job.lockRoots, lineageOwner, now, async (lockState) => {
+          const stateVersionStartedAt = diagnostic ? performance.now() : 0;
+          const stateVersion = lockState.fastPath ? (stateVersionReader?.read() ?? null) : null;
+          if (diagnostic) diagnostic.addMetric('wave.stateVersionMs', performance.now() - stateVersionStartedAt);
+          const snapshotCurrent = lockState.fastPath
+            && snapshotStateVersion !== null
+            && stateVersion === snapshotStateVersion;
+          const prepared = prepareNormalizeJob(host, job, snapshotCurrent, diagnostic);
+          jobBlocked = prepared.blocked;
+          jobErrors = prepared.errors;
+          const writes = prepared.writes;
+          if (writes.length > 0) {
+            const journalStartedAt = diagnostic ? performance.now() : 0;
+            await writer.writeBatch(writes, job.lockRoots);
+            if (diagnostic) diagnostic.addMetric('wave.journalWaitMs', performance.now() - journalStartedAt);
+            const materializeStartedAt = diagnostic ? performance.now() : 0;
+            if (host.normalizeFault) {
+              for (const { path, dir, text } of writes) {
+                await host.normalizeFault('before-write', path);
+                await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
+                jobNormalized += 1;
+                writtenDirs.add(dir);
+                await host.normalizeFault('after-renamed', path);
               }
-              let parsed: unknown;
-              try {
-                parsed = JSON.parse(raw) as unknown;
-              } catch {
-                continue;
-              }
-              if (!isOutboxItem(parsed) || parsed.id !== member.id) continue;
-              const current: OutboxItem = parsed;
-              // Revalidate the full definition against the compact snapshot digest
-              // whenever the state-version snapshot fast path is not provably current.
-              if (!snapshotCurrent && normalizationDefinitionFingerprint(current) !== snapshotDef) continue;
-              const desired = jobResult.error ? null : jobResult.values.get(member.id) ?? null;
-              const currentMeta = current.meta;
-              let nextMeta = currentMeta;
-              let metaChanged = false;
-              if (jobResult.error) {
-                const errorText = jobResult.error.slice(0, 256);
-                if (currentMeta?.lineageNormalizationError !== errorText) {
-                  nextMeta = { ...(currentMeta ?? {}), lineageNormalizationError: errorText };
-                  metaChanged = true;
-                }
-              } else {
-                const hadError = currentMeta?.lineageNormalizationError !== undefined;
-                const reset = jobResult.resetRootIds.has(current.id);
-                const hadReset = !reset && (
-                  currentMeta?.lineageResetAt !== undefined
-                  || currentMeta?.lineageResetFromGeneration !== undefined
-                );
-                if (hadError || hadReset) {
-                  const clone = { ...(currentMeta ?? {}) };
-                  delete clone.lineageNormalizationError;
-                  if (!reset) {
-                    delete clone.lineageResetAt;
-                    delete clone.lineageResetFromGeneration;
-                  }
-                  let hasKey = false;
-                  for (const _key in clone) { hasKey = true; break; }
-                  nextMeta = hasKey ? clone : undefined;
-                  metaChanged = true;
-                }
-              }
-              // Original normalize always dropped an empty meta object when writing.
-              if (nextMeta !== undefined) {
-                let hasMetaKey = false;
-                for (const _key in nextMeta) { hasMetaKey = true; break; }
-                if (!hasMetaKey) nextMeta = undefined;
-              }
-              let nextRotationIntent = current.rotationIntent;
-              let rotationChanged = false;
-              let nextReplacementIntent = current.replacementIntent;
-              let replacementChanged = false;
-              if (desired && !jobResult.error) {
-                const root = desired.lineageRootId;
-                const currentRotation = current.rotationIntent;
-                if (isRotationIntent(currentRotation) && isOutboxItem(currentRotation.child)) {
-                  const childGeneration = desired.generation + 1;
-                  const child = currentRotation.child;
-                  if (
-                    currentRotation.generation !== childGeneration
-                    || child.lineageRootId !== root
-                    || child.parentId !== current.id
-                    || child.generation !== childGeneration
-                    || child.splitDepth !== desired.splitDepth
-                  ) {
-                    nextRotationIntent = {
-                      ...currentRotation,
-                      generation: childGeneration,
-                      child: {
-                        ...child,
-                        lineageRootId: root,
-                        parentId: current.id,
-                        generation: childGeneration,
-                        splitDepth: desired.splitDepth,
-                      },
-                    };
-                    rotationChanged = true;
-                  }
-                }
-                const currentReplacement = current.replacementIntent;
-                if (isReplacementIntent(currentReplacement) && isOutboxItem(currentReplacement.child)) {
-                  const childGeneration = desired.generation;
-                  const childSplitDepth = desired.splitDepth + 1;
-                  const child = currentReplacement.child;
-                  if (
-                    currentReplacement.generation !== childGeneration
-                    || currentReplacement.lineageRootId !== root
-                    || child.lineageRootId !== root
-                    || child.parentId !== current.id
-                    || child.generation !== childGeneration
-                    || child.splitDepth !== childSplitDepth
-                  ) {
-                    nextReplacementIntent = {
-                      ...currentReplacement,
-                      generation: childGeneration,
-                      lineageRootId: root,
-                      child: {
-                        ...child,
-                        lineageRootId: root,
-                        parentId: current.id,
-                        generation: childGeneration,
-                        splitDepth: childSplitDepth,
-                      },
-                    };
-                    replacementChanged = true;
-                  }
-                }
-              }
-              const changed = metaChanged || rotationChanged || replacementChanged
-                || (desired !== null && (
-                  current.generation !== desired.generation
-                  || current.splitDepth !== desired.splitDepth
-                  || current.lineageRootId !== desired.lineageRootId
-                  || current.createdAt !== desired.createdAt
-                ));
-              if (!changed) continue;
-              const next: OutboxItem = { ...current };
-              if (desired) {
-                next.lineageRootId = desired.lineageRootId;
-                next.generation = desired.generation;
-                next.splitDepth = desired.splitDepth;
-                next.createdAt = desired.createdAt;
-              }
-              if (rotationChanged) next.rotationIntent = nextRotationIntent;
-              if (replacementChanged) next.replacementIntent = nextReplacementIntent;
-              if (nextMeta !== undefined) next.meta = nextMeta;
-              else delete next.meta;
-              writes.push({
-                path,
-                dir,
-                text: JSON.stringify(next),
-                beforeHash: hashNormalizeBeforeContent(raw),
-              });
-            }
-            if (writes.length > 0) {
-              // Group-commit the lineage's desired contents into the durable redo journal
-              // before any target rename; then materialize targets atomically without per-file fsync.
-              await writer.writeBatch(writes, job.lockRoots);
-              if (host.normalizeFault) {
-                for (const { path, dir, text } of writes) {
-                  await host.normalizeFault('before-write', path);
-                  await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
-                  jobNormalized += 1;
-                  writtenDirs.add(dir);
-                  await host.normalizeFault('after-renamed', path);
-                }
-              } else {
-                for (const { path, dir, text } of writes) {
-                  await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
-                  jobNormalized += 1;
-                  writtenDirs.add(dir);
-                }
+            } else if (useMaterializePool) {
+              for (const { dir } of writes) writtenDirs.add(dir);
+              await writeNormalizedFilesNoFsync(
+                writes.map(({ path, text }) => ({ path, text })),
+                materializeRequiresChmod,
+              );
+              jobNormalized += writes.length;
+            } else {
+              for (const { path, dir, text } of writes) {
+                await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
+                jobNormalized += 1;
+                writtenDirs.add(dir);
               }
             }
-          }, {
-            durableLocks: false,
-            ...(sharedLockRecord ? { sharedLockRecord } : {}),
-            waitMs: 5_000,
-          });
-        } catch (error) {
-          if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
-            return {
-              normalized: jobNormalized,
-              blocked: jobBlocked + 1,
-              errors: [...jobErrors, { lineageRootId: job.lineageRootId, error: 'rotation_lock_held' }],
-              lockFailed: true,
-            };
+            if (diagnostic) diagnostic.addMetric('wave.materializeMs', performance.now() - materializeStartedAt);
           }
-          throw error;
+        }, {
+          durableLocks: false,
+          ...(sharedLockRecord ? { sharedLockRecord } : {}),
+          waitMs: 5_000,
+        });
+        if (diagnostic) diagnostic.addMetric('wave.lockOuterMs', performance.now() - lockOuterStartedAt);
+      } catch (error) {
+        if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+          return {
+            normalized: jobNormalized,
+            blocked: jobBlocked + 1,
+            errors: [...jobErrors, { lineageRootId: job.lineageRootId, error: 'rotation_lock_held' }],
+            lockFailed: true,
+          };
         }
-        return {
-          normalized: jobNormalized,
-          blocked: jobBlocked,
-          errors: jobErrors,
-          lockFailed: false,
-        };
-      });
+        throw error;
+      }
+      return {
+        normalized: jobNormalized,
+        blocked: jobBlocked,
+        errors: jobErrors,
+        lockFailed: false,
+      };
+    };
+
+    const runWavePerJob = async (waveJobs: NormalizeJob[]): Promise<NormalizeJobOutcome[]> => {
+      const settled = await Promise.all(waveJobs.map(async (job) => {
+        try {
+          return { ok: true as const, outcome: await runSingleJob(job) };
+        } catch (error) {
+          return { ok: false as const, error };
+        } finally {
+          job.members.length = 0;
+        }
+      }));
+      const failed = settled.find((entry) => !entry.ok);
+      if (failed && !failed.ok) throw failed.error;
+      return settled.map((entry) => (entry.ok ? entry.outcome : (undefined as unknown as NormalizeJobOutcome)));
+    };
+
+    const useWaveLockPath = useMaterializePool && !host.normalizeFault && !host.normalizeJournalFault;
+    const runWaveOptimized = async (
+      wave: Array<{ index: number; job: NormalizeJob }>,
+    ): Promise<NormalizeJobOutcome[]> => {
+      const waveJobs = wave.map(({ job }) => job);
+      const lockRootsSet = new Set<string>();
+      for (const job of waveJobs) {
+        for (const root of job.lockRoots) lockRootsSet.add(root);
+      }
+      let enteredLock = false;
+      try {
+        return await host.withLineageLocks([...lockRootsSet], lineageOwner, now, async (lockState) => {
+          enteredLock = true;
+          const waveInnerStartedAt = diagnostic ? performance.now() : 0;
+          const stateVersionStartedAt = diagnostic ? performance.now() : 0;
+          const stateVersion = lockState.fastPath ? (stateVersionReader?.read() ?? null) : null;
+          if (diagnostic) diagnostic.addMetric('wave.stateVersionMs', performance.now() - stateVersionStartedAt);
+          const snapshotCurrent = lockState.fastPath
+            && snapshotStateVersion !== null
+            && stateVersion === snapshotStateVersion;
+          const preparedJobs: PreparedNormalizeJob[] = [];
+          for (const job of waveJobs) {
+            preparedJobs.push(prepareNormalizeJob(host, job, snapshotCurrent, diagnostic));
+            job.members.length = 0;
+          }
+          const journalBatches = preparedJobs
+            .filter((prepared) => prepared.writes.length > 0)
+            .map((prepared) => ({ writes: prepared.writes, lockRoots: prepared.job.lockRoots }));
+          if (journalBatches.length > 0) {
+            const journalStartedAt = diagnostic ? performance.now() : 0;
+            await writer.writeBatches(journalBatches);
+            if (diagnostic) diagnostic.addMetric('wave.journalWaitMs', performance.now() - journalStartedAt);
+          }
+          const allWrites: NormalizeWrite[] = [];
+          for (const prepared of preparedJobs) {
+            for (const write of prepared.writes) allWrites.push(write);
+          }
+          if (allWrites.length > 0) {
+            const materializeStartedAt = diagnostic ? performance.now() : 0;
+            for (const write of allWrites) writtenDirs.add(write.dir);
+            const chunkCount = Math.min(NORMALIZE_MATERIALIZE_CHUNKS, allWrites.length);
+            const chunkSize = Math.ceil(allWrites.length / chunkCount);
+            const chunks: Array<Array<{ path: string; text: string }>> = [];
+            let currentChunk: Array<{ path: string; text: string }> = [];
+            let currentChars = 0;
+            for (const write of allWrites) {
+              if (currentChunk.length > 0 && (
+                currentChunk.length >= chunkSize
+                || currentChars + write.text.length > NORMALIZE_MATERIALIZE_CHUNK_CHARS
+              )) {
+                chunks.push(currentChunk);
+                currentChunk = [];
+                currentChars = 0;
+              }
+              currentChunk.push({ path: write.path, text: write.text });
+              currentChars += write.text.length;
+            }
+            if (currentChunk.length > 0) chunks.push(currentChunk);
+            const settled = await Promise.allSettled(
+              chunks.map((chunk) => writeNormalizedFilesNoFsync(chunk, materializeRequiresChmod)),
+            );
+            const rejected = settled.find((entry) => entry.status === 'rejected');
+            if (rejected && rejected.status === 'rejected') throw rejected.reason;
+            if (diagnostic) diagnostic.addMetric('wave.materializeMs', performance.now() - materializeStartedAt);
+          }
+          if (diagnostic) diagnostic.addMetric('wave.innerMs', performance.now() - waveInnerStartedAt);
+          return preparedJobs.map((prepared) => ({
+            normalized: prepared.writes.length,
+            blocked: prepared.blocked,
+            errors: prepared.errors,
+            lockFailed: false,
+          }));
+        }, {
+          durableLocks: false,
+          ...(sharedLockRecord ? { sharedLockRecord } : {}),
+          waitMs: 0,
+        });
+      } catch (error) {
+        if (!enteredLock && error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+          return runWavePerJob(waveJobs);
+        }
+        throw error;
+      } finally {
+        for (const job of waveJobs) job.members.length = 0;
+      }
+    };
+
+    try {
+      const outcomes = await runNormalizeJobs(
+        jobs,
+        NORMALIZE_JOB_CONCURRENCY,
+        runSingleJob,
+        maybeCollectWaveGarbage,
+        useWaveLockPath ? runWaveOptimized : undefined,
+      );
+      if (diagnostic) {
+        const stats = writer.stats();
+        diagnostic.addMetric('journal.records', stats.records);
+        diagnostic.addMetric('journal.bytes', stats.bytes);
+        diagnostic.addMetric('journal.encodeMs', stats.encodeMs);
+        diagnostic.addMetric('journal.writeMs', stats.writeMs);
+        diagnostic.addMetric('journal.fsyncMs', stats.fsyncMs);
+      }
       for (const outcome of outcomes) {
         normalized += outcome.normalized;
         blocked += outcome.blocked;

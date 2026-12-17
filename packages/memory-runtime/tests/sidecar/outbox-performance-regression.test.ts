@@ -2513,9 +2513,9 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       for (const key of bodyKeys) reorderedBody[key] = reordered.body[key];
       reordered.body = reorderedBody;
       await writeFile(reorderedPath, JSON.stringify(reordered), { mode: 0o600 });
-      finishEdits();
       releaseLock();
       await holding;
+      finishEdits();
       const report = await normalizePromise;
       expect(report).toEqual({ normalized: size - 1, blocked: 0, errors: [] });
       const kept = await readJson(leafPath);

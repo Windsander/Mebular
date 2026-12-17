@@ -38,9 +38,10 @@ import * as nodeCrypto from 'node:crypto';
 
 const { createHash, randomUUID } = nodeCrypto;
 const cryptoHash = (nodeCrypto as unknown as {
-  hash?: (algorithm: string, data: string, outputEncoding: 'hex') => string;
+  hash?: (algorithm: string, data: string | Uint8Array, outputEncoding: 'hex') => string;
 }).hash;
 import { createReadStream } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import {
   chmod as chmodCallback,
   chmodSync,
@@ -113,9 +114,9 @@ const DIRECTORY_FSYNC_UNSUPPORTED_CODES = new Set([
   'EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EBADF', 'EPERM', 'EACCES', 'ENOENT',
 ]);
 
-export function hashNormalizeContent(text: string): string {
+export function hashNormalizeContent(text: string | Uint8Array): string {
   if (typeof cryptoHash === 'function') return cryptoHash('sha256', text, 'hex');
-  return createHash('sha256').update(text, 'utf8').digest('hex');
+  return createHash('sha256').update(text).digest('hex');
 }
 
 /**
@@ -166,6 +167,240 @@ export function writeNormalizedFileNoFsync(path: string, content: string, forceC
       }
     });
   });
+}
+
+export interface NormalizeMaterializeFile {
+  path: string;
+  text: string;
+}
+
+const MATERIALIZE_POOL_SIZE = 8;
+const MATERIALIZE_POOL_IDLE_MS = 180_000;
+
+const MATERIALIZE_WORKER_SCRIPT = `
+(async () => {
+  const { parentPort } = await import('node:worker_threads');
+  const { writeFileSync, chmodSync, renameSync, unlinkSync } = await import('node:fs');
+  const { randomUUID } = await import('node:crypto');
+  const prefix = randomUUID().slice(0, 8);
+  let counter = 0;
+  parentPort.on('message', (task) => {
+    if (task === null) {
+      parentPort.close();
+      return;
+    }
+    let done = 0;
+    try {
+      for (const file of task.files) {
+        counter += 1;
+        const tmp = file.path + '.tmp-' + process.pid + '-' + prefix + '-' + counter.toString(16);
+        try {
+          writeFileSync(tmp, file.text, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+          if (task.forceChmod) chmodSync(tmp, 0o600);
+          renameSync(tmp, file.path);
+          done += 1;
+        } catch (error) {
+          try { unlinkSync(tmp); } catch {}
+          throw error;
+        }
+      }
+      parentPort.postMessage({ id: task.id, ok: true, done });
+    } catch (error) {
+      parentPort.postMessage({
+        id: task.id,
+        ok: false,
+        done,
+        code: error && error.code ? String(error.code) : null,
+        message: error && error.message ? String(error.message) : String(error),
+      });
+    }
+  });
+})();
+`;
+
+interface MaterializePoolTask {
+  id: number;
+  files: NormalizeMaterializeFile[];
+  forceChmod: boolean;
+}
+
+interface PendingMaterializeTask {
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
+class NormalizeMaterializePool {
+  private readonly workers: Worker[] = [];
+  private readonly idle: Worker[] = [];
+  private readonly pending = new Map<number, PendingMaterializeTask>();
+  private readonly queue: MaterializePoolTask[] = [];
+  private readonly currentTask = new Map<Worker, number>();
+  private nextTaskId = 1;
+  private closed = false;
+
+  constructor(size: number) {
+    for (let index = 0; index < size; index += 1) {
+      const worker = new Worker(MATERIALIZE_WORKER_SCRIPT, {
+        eval: true,
+        resourceLimits: { maxOldGenerationSizeMb: 8, maxYoungGenerationSizeMb: 2 },
+      });
+      worker.on('message', (message: { id: number; ok: boolean; code?: string | null; message?: string }) => {
+        this.handleResult(worker, message);
+      });
+      worker.on('error', (error) => {
+        this.failWorker(worker, error instanceof Error ? error : new Error(String(error)));
+      });
+      worker.on('exit', (code) => {
+        this.failWorker(worker, new Error(`normalize materialize worker exited (${code})`));
+      });
+      // unref must follow listener registration: adding a listener refs the worker.
+      worker.unref();
+      this.workers.push(worker);
+      this.idle.push(worker);
+    }
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  writeBatch(files: NormalizeMaterializeFile[], forceChmod: boolean): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('normalize materialize pool is closed'));
+    if (files.length === 0) return Promise.resolve();
+    const task: MaterializePoolTask = { id: this.nextTaskId, files, forceChmod };
+    this.nextTaskId += 1;
+    return new Promise<void>((resolvePromise, rejectPromise) => {
+      this.pending.set(task.id, { resolve: resolvePromise, reject: rejectPromise });
+      this.queue.push(task);
+      for (const worker of this.workers) worker.ref();
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    while (!this.closed && this.queue.length > 0 && this.idle.length > 0) {
+      const worker = this.idle.pop()!;
+      const task = this.queue.shift()!;
+      this.currentTask.set(worker, task.id);
+      worker.postMessage(task);
+    }
+  }
+
+  private handleResult(
+    worker: Worker,
+    message: { id: number; ok: boolean; code?: string | null; message?: string },
+  ): void {
+    this.currentTask.delete(worker);
+    const pending = this.pending.get(message.id);
+    this.pending.delete(message.id);
+    if (pending) {
+      if (message.ok) {
+        pending.resolve();
+      } else {
+        const error = new Error(message.message ?? 'normalize materialize failed') as NodeJS.ErrnoException;
+        if (message.code) error.code = message.code;
+        pending.reject(error);
+      }
+    }
+    if (!this.closed) {
+      this.idle.push(worker);
+      this.pump();
+    }
+    if (this.pending.size === 0 && this.queue.length === 0) {
+      for (const idleWorker of this.workers) idleWorker.unref();
+    }
+  }
+
+  private failWorker(worker: Worker, error: Error): void {
+    const index = this.workers.indexOf(worker);
+    if (index >= 0) this.workers.splice(index, 1);
+    const idleIndex = this.idle.indexOf(worker);
+    if (idleIndex >= 0) this.idle.splice(idleIndex, 1);
+    const taskId = this.currentTask.get(worker);
+    this.currentTask.delete(worker);
+    if (taskId !== undefined) {
+      const pending = this.pending.get(taskId);
+      this.pending.delete(taskId);
+      pending?.reject(error);
+    }
+    if (this.workers.length === 0 && !this.closed) {
+      this.closed = true;
+      this.rejectQueued(error);
+    }
+  }
+
+  private rejectQueued(error: Error): void {
+    while (this.queue.length > 0) {
+      const task = this.queue.shift()!;
+      const pending = this.pending.get(task.id);
+      this.pending.delete(task.id);
+      pending?.reject(error);
+    }
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+    for (const worker of this.workers) worker.unref();
+  }
+
+  async close(): Promise<void> {
+    if (this.closed && this.workers.length === 0) return;
+    if (!this.closed) {
+      this.closed = true;
+      this.rejectQueued(new Error('normalize materialize pool closed with pending writes'));
+    }
+    const workers = this.workers.splice(0);
+    this.idle.length = 0;
+    this.currentTask.clear();
+    await Promise.all(workers.map(async (worker) => {
+      try {
+        await worker.terminate();
+      } catch {
+        // best effort
+      }
+    }));
+  }
+}
+
+let materializePool: NormalizeMaterializePool | null = null;
+let materializePoolIdleTimer: NodeJS.Timeout | null = null;
+
+function touchMaterializePoolIdleTimer(): void {
+  if (materializePoolIdleTimer) clearTimeout(materializePoolIdleTimer);
+  materializePoolIdleTimer = setTimeout(() => {
+    materializePoolIdleTimer = null;
+    const pool = materializePool;
+    materializePool = null;
+    if (pool) void pool.close().catch(() => undefined);
+  }, MATERIALIZE_POOL_IDLE_MS);
+  materializePoolIdleTimer.unref?.();
+}
+
+/**
+ * Materialize a lineage job's normalized files via the shared small worker pool.
+ * Each worker writes a same-directory 0600 temp file and atomically renames it
+ * (no per-file fsync; the durable normalize journal covers recovery). Workers
+ * avoid libuv-threadpool round-trip latency on 100k-file normalize waves while
+ * bounding concurrency and memory to a fixed small pool.
+ */
+function ensureMaterializePool(): NormalizeMaterializePool {
+  if (!materializePool || materializePool.isClosed()) {
+    materializePool = new NormalizeMaterializePool(MATERIALIZE_POOL_SIZE);
+  }
+  touchMaterializePoolIdleTimer();
+  return materializePool;
+}
+
+export function prewarmNormalizeMaterializePool(): void {
+  ensureMaterializePool();
+}
+
+export async function writeNormalizedFilesNoFsync(
+  files: readonly NormalizeMaterializeFile[],
+  forceChmod = true,
+): Promise<void> {
+  if (files.length === 0) return;
+  const pool = ensureMaterializePool();
+  await pool.writeBatch([...files], forceChmod);
+  touchMaterializePoolIdleTimer();
 }
 
 export function fsyncDirectoryStrictSync(dir: string): void {
@@ -266,14 +501,20 @@ function resolveJournalTarget(root: string, target: string): string {
   return resolved;
 }
 
-function encodeJournalRecord(entries: readonly JournalEntryWire[], locks: readonly string[]): string {
-  const payload = JSON.stringify({ locks, entries });
-  const length = Buffer.byteLength(payload, 'utf8');
+function encodeJournalRecordParts(
+  entries: readonly JournalEntryWire[],
+  locks: readonly string[],
+): { header: Buffer; payload: Buffer; newline: Buffer; totalLength: number } {
+  const payloadText = JSON.stringify({ locks, entries });
+  const payload = Buffer.from(payloadText, 'utf8');
+  const length = payload.length;
   if (length > MAX_JOURNAL_RECORD_BYTES) {
     throw new LocalLayerError('storage_full', 'normalize journal record 超过字节上限');
   }
   const hash = hashNormalizeContent(payload);
-  return `${JOURNAL_PREFIX}${length} ${hash} ${payload}\n`;
+  const header = Buffer.from(`${JOURNAL_PREFIX}${length} ${hash} `, 'utf8');
+  const newline = Buffer.from('\n', 'utf8');
+  return { header, payload, newline, totalLength: header.length + payload.length + newline.length };
 }
 
 function decodeJournalRecord(line: string): DecodedJournalRecord {
@@ -361,9 +602,26 @@ export class NormalizeJournalWriter {
   private created = false;
   private committedRecords = 0;
   private failure: Error | null = null;
+  private encodeMs = 0;
+  private writeMs = 0;
+  private fsyncMs = 0;
+  private bytesWritten = 0;
 
   constructor(private readonly host: OutboxHost) {
     this.journalPath = join(host.locksRoot, JOURNAL_FILE);
+  }
+
+  private enqueueBatch(entries: JournalEntryWire[], roots: string[]): Promise<void> {
+    return new Promise<void>((resolvePromise, rejectPromise) => {
+      this.pending.push({ entries, lockRoots: roots, resolve: resolvePromise, reject: rejectPromise });
+      if (!this.flushScheduled) {
+        this.flushScheduled = true;
+        setImmediate(() => {
+          this.flushScheduled = false;
+          this.flushPending();
+        });
+      }
+    });
   }
 
   writeBatch(writes: readonly NormalizeJournalWrite[], lockRoots: readonly string[]): Promise<void> {
@@ -376,16 +634,32 @@ export class NormalizeJournalWriter {
       c: write.text,
     }));
     const roots = [...new Set(lockRoots.filter((root) => root.length > 0))];
-    return new Promise<void>((resolvePromise, rejectPromise) => {
-      this.pending.push({ entries, lockRoots: roots, resolve: resolvePromise, reject: rejectPromise });
-      if (!this.flushScheduled) {
-        this.flushScheduled = true;
-        setImmediate(() => {
-          this.flushScheduled = false;
-          this.flushPending();
+    return this.enqueueBatch(entries, roots);
+  }
+
+  /** Queue multiple lineage batches created in one synchronous wave turn as one group-commit record. */
+  writeBatches(batches: ReadonlyArray<{
+    writes: readonly NormalizeJournalWrite[];
+    lockRoots: readonly string[];
+  }>): Promise<void> {
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.closed) return Promise.reject(new Error('outbox normalize journal is closed'));
+    const entries: JournalEntryWire[] = [];
+    const lockRootSet = new Set<string>();
+    for (const batch of batches) {
+      for (const write of batch.writes) {
+        entries.push({
+          t: journalTargetOf(this.host.root, write.path),
+          h: write.beforeHash,
+          c: write.text,
         });
       }
-    });
+      for (const root of batch.lockRoots) {
+        if (root.length > 0) lockRootSet.add(root);
+      }
+    }
+    if (entries.length === 0) return Promise.resolve();
+    return this.enqueueBatch(entries, [...lockRootSet]);
   }
 
   private ensureJournalFile(): void {
@@ -455,30 +729,46 @@ export class NormalizeJournalWriter {
       if (lockRoots.size === 0) {
         throw new LocalLayerError('storage_full', 'normalize journal 缺少 lineage lock 域');
       }
-      const line = encodeJournalRecord(entries, [...lockRoots].sort());
-      const buffer = Buffer.from(line, 'utf8');
-      let written = 0;
+      const encodeStartedAt = performance.now();
+      const record = encodeJournalRecordParts(entries, [...lockRoots].sort());
+      this.encodeMs += performance.now() - encodeStartedAt;
       const journalFault = this.host.normalizeJournalFault;
-      if (journalFault && buffer.length > 1) {
+      const writeStartedAt = performance.now();
+      if (journalFault) {
         // Deterministic partial-write fault injection: write half the record,
         // run the hook, then finish on success (hook throws in failure tests).
+        const buffer = Buffer.concat([record.header, record.payload, record.newline], record.totalLength);
         const partial = Math.max(1, Math.floor(buffer.length / 2));
+        let written = 0;
         while (written < partial) {
           written += writeSync(this.fd!, buffer, written, partial - written, recordStart + written);
         }
         journalFault('partial-write');
+        while (written < buffer.length) {
+          written += writeSync(this.fd!, buffer, written, buffer.length - written, recordStart + written);
+        }
+      } else {
+        let position = recordStart;
+        for (const part of [record.header, record.payload, record.newline]) {
+          let offset = 0;
+          while (offset < part.length) {
+            offset += writeSync(this.fd!, part, offset, part.length - offset, position + offset);
+          }
+          position += part.length;
+        }
       }
-      while (written < buffer.length) {
-        written += writeSync(this.fd!, buffer, written, buffer.length - written, recordStart + written);
-      }
+      this.writeMs += performance.now() - writeStartedAt;
       journalFault?.('before-fsync');
+      const fsyncStartedAt = performance.now();
       fsyncSync(this.fd!);
       if (!this.directorySynced) {
         journalFault?.('before-dir-fsync');
         fsyncDirectoryStrictSync(this.host.locksRoot);
         this.directorySynced = true;
       }
-      this.offset = recordStart + buffer.length;
+      this.fsyncMs += performance.now() - fsyncStartedAt;
+      this.offset = recordStart + record.totalLength;
+      this.bytesWritten += record.totalLength;
       this.committedRecords += 1;
       for (const batch of batches) batch.resolve();
     } catch (error) {
@@ -490,6 +780,16 @@ export class NormalizeJournalWriter {
       this.failure = finalFailure;
       for (const batch of batches) batch.reject(finalFailure);
     }
+  }
+
+  stats(): { records: number; bytes: number; encodeMs: number; writeMs: number; fsyncMs: number } {
+    return {
+      records: this.committedRecords,
+      bytes: this.bytesWritten,
+      encodeMs: this.encodeMs,
+      writeMs: this.writeMs,
+      fsyncMs: this.fsyncMs,
+    };
   }
 
   close(): void {

@@ -10,6 +10,7 @@ import { join } from 'path';
 import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
+import { ConservativeConflictProvider } from '../../src/memory/conflict-projection.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { withLegacyPermit } from '../helpers/legacy-permit.js';
@@ -297,6 +298,46 @@ describe('MemoryService', () => {
     expect(await service.query({ types: ['preference'] }).then((r) => r.totalMatches)).toBe(1);
     expect(provider.getService()).toBeInstanceOf(MemoryService);
     expect(stored.type).toBe('preference');
+    await app.shutdown();
+  });
+
+  it('ConservativeConflictProvider：公开 fact note 不误判冲突组，archive includeArchived/解除归档 query totalMatches 保持 1 且无额外记录', async () => {
+    const app = new Mebular({
+      storagePath: join(dir, 'device-note-conflict.jsonl'),
+      deviceId: 'device-note-conflict',
+      encryption: masterKeys,
+      sync: { autoSync: false },
+    });
+    await app.initialize();
+    const service = new MemoryService(app, {
+      conflictProvider: new ConservativeConflictProvider({ mebular: app }),
+    });
+    const [noteA, noteB] = await withLegacyPermit(service, (permit) => service.write([
+      { type: 'fact', content: 'mcp-smoke-memory' },
+      { type: 'fact', content: 'mcp-gml-lifecycle' },
+    ], { permit }));
+    await withLegacyPermit(service, (permit) => service.archive([noteB!.id], true, { permit }));
+
+    const hidden = await service.query({ query: 'mcp-gml-lifecycle' });
+    expect(hidden.totalMatches).toBe(0);
+    expect(hidden.memories).toHaveLength(0);
+    expect(hidden.conflictProjection).toBe('ready');
+    expect(hidden.conflicts).toHaveLength(0);
+
+    const shown = await service.query({ query: 'mcp-gml-lifecycle', includeArchived: true });
+    expect(shown.totalMatches).toBe(1);
+    expect(shown.memories.map((m) => m.id)).toEqual([noteB!.id]);
+    expect(shown.conflictProjection).toBe('ready');
+    expect(shown.conflicts).toHaveLength(0);
+    expect(shown.memories[0]!.conflict).toBeUndefined();
+    expect(shown.memories.some((m) => m.id === noteA!.id)).toBe(false);
+
+    const unarchived = await withLegacyPermit(service, (permit) => service.archive([noteB!.id], false, { permit }));
+    expect(unarchived.unarchived).toEqual([noteB!.id]);
+    const recalled = await service.query({ query: 'mcp-gml-lifecycle' });
+    expect(recalled.totalMatches).toBe(1);
+    expect(recalled.memories.map((m) => m.id)).toEqual([noteB!.id]);
+    expect(recalled.conflicts).toHaveLength(0);
     await app.shutdown();
   });
 });

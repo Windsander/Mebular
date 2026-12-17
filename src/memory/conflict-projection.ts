@@ -367,6 +367,15 @@ export function buildConflictUnits(
   };
 }
 
+/**
+ * 公共 memory_write(type='fact') 的 legacy 自由文本信封固定落为
+ * content:{subject:userId, predicate:'note', object:text}；多条 note 是独立笔记，
+ * 不构成同一结构化谓词的单值断言冲突。ConservativeConflictProvider 无 cardinality
+ * registry，若不排除 'note' 会把任意两条公开 fact 笔记误判为 unknown conflict group，
+ * 导致 query/search 冲突组原子展开把未命中查询的另一条笔记也返回（破坏 G-ML-1 生命周期）。
+ */
+const LEGACY_FREEFORM_NOTE_PREDICATE = 'note';
+
 export interface ConservativeConflictProviderOptions {
   storage?: Pick<StorageAdapter, 'beginConsistentRead'> | null;
   mebular?: { storage?: Pick<StorageAdapter, 'beginConsistentRead'> | null } | null;
@@ -465,6 +474,7 @@ export class ConservativeConflictProvider implements ConflictProvider {
           if (!readable) continue;
           const triple = conflictFactTriple(node.content);
           if (!triple) continue;
+          if (triple.predicate === LEGACY_FREEFORM_NOTE_PREDICATE) continue;
           const keyHash = conflictKeyHash(domain, triple.subject, triple.predicate);
           if (!wantedKeys.has(keyHash)) continue;
           let bucket = grouped.get(keyHash);
@@ -545,6 +555,7 @@ export class ConservativeConflictProvider implements ConflictProvider {
       if (input.domains?.length && !input.domains.includes(domain)) continue;
       const triple = conflictFactTriple(node.content);
       if (!triple) continue;
+      if (triple.predicate === LEGACY_FREEFORM_NOTE_PREDICATE) continue;
       keys.push({ domain, subject: triple.subject, predicate: triple.predicate });
     }
     if (keys.length === 0) {
@@ -570,6 +581,7 @@ export class ConservativeConflictProvider implements ConflictProvider {
       && (allowed.size === 0 || allowed.has(key.domain))
       && typeof key.subject === 'string'
       && typeof key.predicate === 'string'
+      && key.predicate !== LEGACY_FREEFORM_NOTE_PREDICATE
     ));
     if (filtered.length === 0) {
       return { state: 'ready', groups: [], sideNodes: {}, retryable: false };

@@ -256,6 +256,44 @@ describe('C2.2 ConservativeConflictProvider（core 保守 fallback）', () => {
     expect(found.sideNodes.n_b?.id).toBe('n_b');
   });
 
+  it('legacy 公开 memory_write fact 自由文本 note 不进入 Conservative conflict group（不误扩出未命中笔记）；unknown 结构化谓词仍保守分组', async () => {
+    const noteA = factNode('n_note_a', 'default', 'user', 'note', 'mcp-smoke-memory');
+    const noteB = factNode('n_note_b', 'default', 'user', 'note', 'mcp-gml-lifecycle');
+    const favA = factNode('n_fav_a', 'default', 'project', 'favoriteFood', 'apple');
+    const favB = factNode('n_fav_b', 'default', 'project', 'favoriteFood', 'banana');
+    const provider = new ConservativeConflictProvider({
+      storage: fakeStorage([noteA, noteB, favA, favB]),
+      now: () => now,
+    });
+    const access = accessFor(['default']);
+    const result = await provider.forKeys({
+      keys: [
+        { domain: 'default', subject: 'user', predicate: 'note' },
+        { domain: 'default', subject: 'project', predicate: 'favoriteFood' },
+      ],
+      domains: ['default'],
+      access,
+      deadlineAt: now + 200,
+    });
+    expect(result.state).toBe('ready');
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({
+      domain: 'default',
+      keyHash: conflictKeyHash('default', 'project', 'favoriteFood'),
+      sideIds: ['n_fav_a', 'n_fav_b'],
+      cardinality: 'unknown',
+    });
+    expect(result.sideNodes).not.toHaveProperty('n_note_a');
+    expect(result.sideNodes).not.toHaveProperty('n_note_b');
+    const candidateNotes = await provider.findGroupsForCandidateNodes({
+      candidates: [noteA],
+      domains: ['default'],
+      access,
+      deadlineAt: now + 200,
+    });
+    expect(candidateNotes).toMatchObject({ state: 'ready', groups: [], sideNodes: {} });
+  });
+
   it('预算超限/扫描失败返回 unavailable(retryable:false)；end epoch 不一致返回 stale(retryable:true)；绝不返回单侧结论', async () => {
     const nodes = Array.from({ length: 6 }, (_, i) => factNode(`n_${i}`, 'default', 'p', 'q', i % 2 === 0 ? 'x' : 'y'));
     const providerBudget = new ConservativeConflictProvider({

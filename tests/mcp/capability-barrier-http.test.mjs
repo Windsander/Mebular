@@ -298,4 +298,39 @@ describe('C2.1 capability durable barrier HTTP 集成（真实 HTTP/SQLite/FS）
     expect(write.status).toBe(503);
     expect(write.body.error.code).toBe('barrier_corrupt');
   });
+
+  it('P1-1 keyless 写路径（write/update/retire/delete/archive/internal-object/detail/sync）barrierCorrupt 503 零写', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'capability-c21-keyless-corrupt-'));
+    cleanups.push(() => rm(home, { recursive: true, force: true }));
+    const dataDir = join(home, 'memory-runtime');
+    const paths = barrierPaths(dataDir);
+    await mkdir(paths.reconcileDir, { recursive: true, mode: 0o700 });
+    const dbId = `bdi_${'b'.repeat(64)}`;
+    await writeFile(paths.markerPath, JSON.stringify({ version: 1, kind: 'barrier_initialized', barrierDbId: dbId, createdAt: 1 }));
+    await writeFile(paths.dbPath, 'corrupt-barrier-db-bytes');
+    const ctx = await startCapability({ home });
+    const status = await ctx.capability('/status?actor=user');
+    expect(status.body.data.idempotency.ready).toBe(false);
+    const epochBefore = await ctx.app.storage.getCommittedWriteEpoch();
+    const eventsBefore = (await ctx.app.storage.listEvents()).length;
+    const cases = [
+      ['/write', { actor: actorUser, items: [factItem(unique('keyless-blocked'))] }],
+      ['/update', { actor: actorUser }],
+      ['/retire', { actor: actorUser }],
+      ['/delete', { actor: actorUser }],
+      ['/archive', { actor: actorUser }],
+      ['/internal-object', { actor: actorUser }],
+      ['/detail', { actor: actorUser, op: 'write' }],
+      ['/detail', { actor: actorUser, op: 'delete' }],
+      ['/sync', {}],
+    ];
+    for (const [path, body] of cases) {
+      const res = await ctx.post(path, body);
+      expect({ path, status: res.status, code: res.body?.error?.code }).toEqual({ path, status: 503, code: 'barrier_corrupt' });
+      expect(res.body.error.code).toBe('barrier_corrupt');
+      expect(res.body.error.retryable).toBe(false);
+    }
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+    expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
+  });
 });

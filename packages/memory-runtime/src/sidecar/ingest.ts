@@ -383,6 +383,26 @@ function mayAutoSupersede(record: Record<string, unknown>, agentId: string): boo
   return true;
 }
 
+function capabilityScopeFor(
+  client: CapabilityClient | null,
+  route: string,
+  key: string,
+  body: unknown,
+): OutboxItem['meta'] {
+  const tokenId = client?.tokenId?.() ?? null;
+  if (!tokenId) return undefined;
+  const scopeHash = sha256Hex(canonicalJson({ v: 1, scope: 'capability-idempotency', tokenId, route, key }));
+  return {
+    capabilityScope: {
+      v: 1,
+      scopeHash,
+      route,
+      requestId: key,
+      bodyHash: sha256Hex(canonicalJson(body)),
+    },
+  };
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -2979,6 +2999,7 @@ export class IngestService {
           ...(items[0]?.domain ? { domain: items[0].domain } : {}),
           stagingChunkIds: [...stagingChunkIds],
           ...(extractionIds.length > 0 ? { extractionIds: [...new Set(extractionIds)] } : {}),
+          ...(capabilityScopeFor(this.client, 'detail:write', requestId, body) ?? {}),
         },
       });
       outcome.queued += queuedCount;
@@ -3210,6 +3231,7 @@ export class IngestService {
         ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
         ...(evidence ? { evidence } : {}),
         ...(context.threadId ? { domain: context.threadId } : {}),
+        ...(capabilityScopeFor(this.client, 'write', requestId, { requestId, actor, items }) ?? {}),
       },
     });
   }

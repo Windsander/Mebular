@@ -14,6 +14,170 @@ export class ProofProtocolError extends Error {
   }
 }
 
+async function readdirDurableOrAbsent(dir, options = { withFileTypes: true }) {
+  try {
+    return await readdir(dir, options);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function statDurableOrAbsent(path) {
+  try {
+    return await stat(path);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function collectDurableFilesRecursive(dir, suffix = '.json') {
+  const out = [];
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') return out;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...await collectDurableFilesRecursive(path, suffix));
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    if (suffix && !entry.name.endsWith(suffix)) continue;
+    if (entry.name.includes('.tmp-')) continue;
+    out.push({ path, name: entry.name });
+  }
+  return out;
+}
+
+export async function scanAllProofNonceBindings(dataDir) {
+  const map = new Map();
+  const addBinding = (binding, sourceKey) => {
+    if (!HEX64.test(String(binding.nonceDigest ?? '')) || !HEX64.test(String(binding.scopeHash ?? ''))
+      || typeof binding.holdToken !== 'string' || !isInt(binding.attempt)) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'all-layer nonce binding 非法');
+    }
+    const existing = map.get(binding.nonceDigest);
+    if (existing) {
+      if (existing.scopeHash !== binding.scopeHash
+        || existing.holdToken !== binding.holdToken
+        || existing.attempt !== binding.attempt
+        || (binding.outcome !== undefined && existing.outcome !== undefined && existing.outcome !== binding.outcome)
+        || (binding.evidenceHash !== undefined && existing.evidenceHash !== undefined && existing.evidenceHash !== binding.evidenceHash)) {
+        throw new ProofProtocolError('proof_consumption_corrupt', '跨层 nonceDigest 绑定冲突');
+      }
+      if (existing.sources.includes(sourceKey)) {
+        throw new ProofProtocolError('proof_consumption_corrupt', '同层 nonceDigest 重复');
+      }
+      existing.sources.push(sourceKey);
+      return;
+    }
+    map.set(binding.nonceDigest, { ...binding, sources: [sourceKey] });
+  };
+  // hot active/history
+  const hot = await scanProofConsumptionFiles(dataDir);
+  for (const f of hot) {
+    addBinding({
+      nonceDigest: f.record.nonceDigest,
+      scopeHash: f.record.scopeHash,
+      holdToken: f.record.holdToken,
+      attempt: f.record.attempt,
+      outcome: f.record.outcome,
+      evidenceHash: f.record.evidenceHash,
+    }, `hot:${f.tier}:${f.fileName}`);
+  }
+  // quarantine proof files
+  const quarantine = await scanQuarantineProofFiles(dataDir);
+  for (const qf of quarantine) {
+    addBinding({
+      nonceDigest: qf.record.nonceDigest,
+      scopeHash: qf.record.scopeHash,
+      holdToken: qf.record.holdToken,
+      attempt: qf.record.attempt,
+      outcome: qf.record.outcome,
+      evidenceHash: qf.record.evidenceHash,
+    }, `quarantine:${qf.cleanupId}:${qf.fileName}`);
+  }
+  const reconcileRoot = join(dataDir, 'reconcile');
+  const compactedDir = join(reconcileRoot, 'proof-compacted');
+  // compacted chunks（仅顶层 *.json）
+  const compactedEntries = await readdirDurableOrAbsent(compactedDir, { withFileTypes: true });
+  for (const entry of compactedEntries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+    const bytes = await readFile(join(compactedDir, entry.name));
+    let parsed;
+    try { parsed = JSON.parse(bytes.toString('utf8')); } catch {
+      throw new ProofProtocolError('proof_compaction_invalid', `compacted chunk 损坏 ${entry.name}`);
+    }
+    validateCompactedChunk(parsed, entry.name);
+    for (const e of parsed.entries) {
+      addBinding({
+        nonceDigest: e.nonceDigest,
+        scopeHash: parsed.scopeHash,
+        holdToken: parsed.holdToken,
+        attempt: e.attempt,
+        outcome: e.outcome,
+        evidenceHash: e.evidenceHash,
+      }, `compacted:${entry.name}`);
+    }
+  }
+  // spill live + .prepared + .aborted（全部 spill entries 参与跨层 nonce unique）
+  const spillRoot = join(compactedDir, 'spill');
+  const spillFiles = [
+    ...await collectDurableFilesRecursive(spillRoot, '.json'),
+    ...await collectDurableFilesRecursive(join(spillRoot, '.prepared'), '.json'),
+    ...await collectDurableFilesRecursive(join(spillRoot, '.aborted'), '.json'),
+  ];
+  // collectDurableFilesRecursive ignores dot dirs at top; add explicit .prepared/.aborted above; but it skips hidden dir names inside.
+  for (const file of spillFiles) {
+    const bytes = await readFile(file.path);
+    let parsed;
+    try { parsed = JSON.parse(bytes.toString('utf8')); } catch {
+      throw new ProofProtocolError('proof_consumption_corrupt', `spill 文件损坏 ${file.name}`);
+    }
+    validateSpillRecord(parsed);
+    for (const e of parsed.entries) {
+      addBinding({
+        nonceDigest: e.nonceDigest,
+        scopeHash: e.scopeHash,
+        holdToken: e.holdToken,
+        attempt: e.attempt,
+        outcome: e.outcome,
+        evidenceHash: e.evidenceHash,
+      }, `spill:${file.name}`);
+    }
+  }
+  // folded canonical/staging 结构校验（读错误/损坏 fail-closed）
+  const foldedDir = join(compactedDir, 'folded');
+  const ledgerStat = await statDurableOrAbsent(join(foldedDir, 'ledger.json'));
+  if (ledgerStat && ledgerStat.isFile()) {
+    const raw = await readFile(join(foldedDir, 'ledger.json'), 'utf8');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { throw new ProofProtocolError('proof_consumption_corrupt', 'folded ledger 损坏'); }
+    validateFoldedLedger(parsed);
+  }
+  for (const spec of [join(foldedDir, 'buckets'), join(foldedDir, '.staging')]) {
+    const files = await collectDurableFilesRecursive(spec, '.json');
+    for (const file of files) {
+      const m = /^bucket-(\d{3})\.json$/.exec(file.name);
+      if (!m) continue;
+      const bytes = await readFile(file.path);
+      let parsed;
+      try { parsed = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new ProofProtocolError('proof_consumption_corrupt', `folded bucket 损坏 ${file.name}`);
+      }
+      validateFoldedBucket(parsed, Number(m[1]));
+    }
+  }
+  return map;
+}
+
 export function sha256Canonical(value) {
   return sha256Hex(canonicalJson(value));
 }
@@ -123,7 +287,7 @@ export async function scanProofConsumptionFiles(dataDir) {
   const seenNonce = new Map();
   for (const tier of ['active', 'history']) {
     const dir = tier === 'active' ? paths.activeDir : paths.historyDir;
-    const list = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const list = await readdirDurableOrAbsent(dir, { withFileTypes: true });
     for (const entry of list) {
       if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
       const filePath = join(dir, entry.name);
@@ -161,12 +325,12 @@ export async function scanProofConsumptionFiles(dataDir) {
 export async function scanQuarantineProofFiles(dataDir) {
   const paths = proofConsumptionPaths(dataDir);
   const entries = [];
-  const cleanupDirs = await readdir(paths.quarantineDir, { withFileTypes: true }).catch(() => []);
+  const cleanupDirs = await readdirDurableOrAbsent(paths.quarantineDir, { withFileTypes: true });
   for (const dirEntry of cleanupDirs) {
     if (!dirEntry.isDirectory()) continue;
     const cleanupId = dirEntry.name;
     const dir = join(paths.quarantineDir, cleanupId);
-    const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const files = await readdirDurableOrAbsent(dir, { withFileTypes: true });
     for (const entry of files) {
       if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
       const bytes = await readFile(join(dir, entry.name));
@@ -615,7 +779,7 @@ export function canonicalRootSpecs(dataDir) {
   const outboxRoot = join(dataDir, 'outbox');
   const reconcileRoot = join(dataDir, 'reconcile');
   return [
-    { id: 'outbox:active', dir: outboxRoot, suffix: '.json' },
+    { id: 'outbox:active', dir: outboxRoot, suffix: '.json', filesOnly: true },
     { id: 'outbox:dead', dir: join(outboxRoot, 'dead'), suffix: '.json' },
     { id: 'outbox:replaced', dir: join(outboxRoot, 'replaced'), suffix: '.json' },
     { id: 'outbox:intent', dir: join(outboxRoot, 'reintent'), suffix: '.json' },
@@ -651,7 +815,7 @@ export function auxRootSpecs(dataDir) {
 
 async function collectDirFiles(dir, options = {}) {
   const out = [];
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const entries = await readdirDurableOrAbsent(dir, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue;
     const path = join(dir, entry.name);
@@ -675,10 +839,8 @@ export async function listCanonicalFiles(dataDir) {
   for (const spec of specs) {
     const rawFiles = [];
     if (spec.file) {
-      try {
-        const st = await stat(spec.file);
-        if (st.isFile()) rawFiles.push({ path: spec.file, name: basename(spec.file), size: st.size });
-      } catch { /* absent */ }
+      const st = await statDurableOrAbsent(spec.file);
+      if (st && st.isFile()) rawFiles.push({ path: spec.file, name: basename(spec.file), size: st.size });
     } else {
       rawFiles.push(...await collectDirFiles(spec.dir, { suffix: spec.suffix, filesOnly: spec.filesOnly }));
     }
@@ -1301,4 +1463,146 @@ export async function collectRepairScan(dataDir, { now = Date.now(), pageSize = 
   return { scanId, items, pages, scanProof };
 }
 
-// Need randomBytes import at top? add lazily via crypto import already createHash; import randomBytes
+// ---------------------------------------------------------------------------
+// barrier-released audit compacted chunks / rollup（§2.5）
+// ---------------------------------------------------------------------------
+
+export const RELEASED_COMPACTED_MAX_FILES = 256;
+export const RELEASED_COMPACTED_MAX_BYTES = 16 * 1024 * 1024;
+export const RELEASED_COMPACTED_CHUNK_MAX_BYTES = 64 * 1024;
+export const RELEASED_COMPACTED_CHUNK_MAX_ENTRIES = 64;
+export const RELEASED_ROLLUP_MAX_BYTES = 64 * 1024;
+const ZERO64 = '0'.repeat(64);
+
+export function releasedAuditEntryOf(audit) {
+  return {
+    releaseIdHash: audit.releaseIdHash,
+    barrierDbId: audit.barrierDbId,
+    scopeHash: audit.scopeHash,
+    oldRequestId: audit.oldRequestId,
+    holdToken: audit.holdToken,
+    attempt: audit.attempt,
+    outcome: audit.outcome,
+    phase: audit.phase,
+    evidenceHash: audit.evidenceHash,
+    releaseReason: audit.releaseReason,
+    releaseEvidenceHash: audit.releaseEvidenceHash,
+    releasedAt: audit.releasedAt,
+    barrierGeneration: audit.barrierGeneration,
+  };
+}
+
+export function validateReleaseAudit(record) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'barrier_release') {
+    throw new ProofProtocolError('barrier_corrupt', 'release audit schema 非法');
+  }
+  for (const key of ['releaseIdHash', 'barrierDbId', 'scopeHash', 'evidenceHash', 'releaseEvidenceHash']) {
+    if (typeof record[key] !== 'string') throw new ProofProtocolError('barrier_corrupt', `release audit ${key} 缺失`);
+  }
+  if (typeof record.oldRequestId !== 'string' || typeof record.holdToken !== 'string'
+    || !isInt(record.attempt) || !isNum(record.releasedAt)
+    || typeof record.outcome !== 'string' || typeof record.phase !== 'string'
+    || typeof record.releaseReason !== 'string' || !isInt(record.barrierGeneration)) {
+    throw new ProofProtocolError('barrier_corrupt', 'release audit 字段非法');
+  }
+  return record;
+}
+
+export function sealReleasedCompactedChunk(record) {
+  return domainSeal(record, 'mebular-barrier-released-compacted-v1');
+}
+
+export function validateReleasedCompactedChunk(record, fileName = null) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'barrier_released_compacted') {
+    throw new ProofProtocolError('barrier_corrupt', 'released compacted chunk schema 非法');
+  }
+  if (!isInt(record.chunkSeq) || record.chunkSeq < 1) throw new ProofProtocolError('barrier_corrupt', 'released chunkSeq 非法');
+  if (fileName && fileName !== `${String(record.chunkSeq).padStart(8, '0')}.json`) {
+    throw new ProofProtocolError('barrier_corrupt', 'released chunk 文件名不匹配');
+  }
+  if (!Array.isArray(record.entries) || record.entries.length < 1
+    || record.entries.length > RELEASED_COMPACTED_CHUNK_MAX_ENTRIES
+    || record.chunkCount !== record.entries.length) {
+    throw new ProofProtocolError('barrier_corrupt', 'released chunk entries 非法');
+  }
+  const seen = new Set();
+  for (const entry of record.entries) {
+    if (!isObj(entry) || !HEX64.test(String(entry.releaseIdHash ?? ''))
+      || !/^bdi_[0-9a-f]{64}$/.test(String(entry.barrierDbId ?? '')) || !HEX64.test(String(entry.scopeHash ?? ''))
+      || typeof entry.oldRequestId !== 'string' || typeof entry.holdToken !== 'string'
+      || !isInt(entry.attempt) || !isNum(entry.releasedAt)
+      || !HEX64.test(String(entry.evidenceHash ?? '')) || !HEX64.test(String(entry.releaseEvidenceHash ?? ''))) {
+      throw new ProofProtocolError('barrier_corrupt', 'released chunk entry 非法');
+    }
+    if (seen.has(entry.releaseIdHash)) throw new ProofProtocolError('barrier_corrupt', 'released chunk 重复 entry');
+    seen.add(entry.releaseIdHash);
+  }
+  if (!verifySealed(record, 'mebular-barrier-released-compacted-v1')) {
+    throw new ProofProtocolError('barrier_corrupt', 'released chunk checksum 非法');
+  }
+  if (record.byteLength > RELEASED_COMPACTED_CHUNK_MAX_BYTES) {
+    throw new ProofProtocolError('barrier_corrupt', 'released chunk 超过 64KiB');
+  }
+  return record;
+}
+
+export function releasedRollupRootHash(rollup) {
+  return sha256Hex(`barrier-released-rollup-root-v1\n${canonicalJson({
+    barrierDbId: rollup.barrierDbId,
+    epochSeq: rollup.epochSeq,
+    epochs: rollup.epochs,
+    prunedThroughEpochDigest: rollup.prunedThroughEpochDigest,
+    lastRolledChunkSeq: rollup.lastRolledChunkSeq,
+  })}`);
+}
+
+export function sealReleasedRollup(record) {
+  const base = { ...record, rootHash: releasedRollupRootHash(record) };
+  return domainSeal(base, 'mebular-barrier-released-rollup-v1');
+}
+
+export function validateReleasedRollup(record) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'barrier_released_rollup') {
+    throw new ProofProtocolError('barrier_corrupt', 'released rollup schema 非法');
+  }
+  if (!/^bdi_[0-9a-f]{64}$/.test(String(record.barrierDbId ?? '')) || !isInt(record.rollupSeq) || !isInt(record.epochSeq)
+    || !Array.isArray(record.epochs) || record.epochs.length > 37
+    || !isInt(record.entryCount) || !isInt(record.rolledChunkCount)
+    || !isInt(record.lastRolledChunkSeq)) {
+    throw new ProofProtocolError('barrier_corrupt', 'released rollup 字段非法');
+  }
+  if (!verifySealed(record, 'mebular-barrier-released-rollup-v1')) {
+    throw new ProofProtocolError('barrier_corrupt', 'released rollup checksum 非法');
+  }
+  if (record.byteLength > RELEASED_ROLLUP_MAX_BYTES) {
+    throw new ProofProtocolError('barrier_corrupt', 'released rollup 超过 64KiB');
+  }
+  if (releasedRollupRootHash(record) !== record.rootHash) {
+    throw new ProofProtocolError('barrier_corrupt', 'released rollup rootHash 不一致');
+  }
+  return record;
+}
+
+export function releasedRollupGenesis(barrierDbId, now) {
+  const epochSeq = Math.floor((now ?? 0) / 86400000);
+  return {
+    version: 1,
+    kind: 'barrier_released_rollup',
+    barrierDbId,
+    rollupSeq: 0,
+    epochSeq,
+    rootHash: ZERO64,
+    previousRollupDigest: ZERO64,
+    previousEpochRoot: ZERO64,
+    auditDigest: ZERO64,
+    entryCount: 0,
+    rolledChunkCount: 0,
+    oldestReleasedAt: null,
+    newestReleasedAt: null,
+    releaseReasonDigest: sha256Canonical([]),
+    lastRolledChunkSeq: 0,
+    prunedThroughEpochSeq: 0,
+    prunedThroughEpochDigest: ZERO64,
+    epochs: [],
+  };
+}

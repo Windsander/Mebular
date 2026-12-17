@@ -190,6 +190,7 @@ export async function acquireMaintenanceLease(input) {
 
 function makeMaintenanceSession({ dataDir, record, now, leaseMs, identityCheck }) {
   const paths = maintenancePaths(dataDir);
+  let heartbeatInFlight = null;
   const session = {
     ownerToken: record.ownerToken,
     epoch: record.epoch,
@@ -236,42 +237,56 @@ function makeMaintenanceSession({ dataDir, record, now, leaseMs, identityCheck }
       }
     },
     async heartbeat(options = {}) {
-      const at = options.now ?? now();
-      if (session.fenced || session.lost || session.expired) return false;
-      let guard;
-      try {
-        guard = await acquireSafeLock(paths.guardPath, {
-          ownerToken: `mguard_hb_${randomUUID()}`,
-          kind: 'maintenance-guard',
-          now: at,
-          leaseMs: 30_000,
-          timeoutMs: 200,
-          pollMs: 10,
-        });
-      } catch (error) {
-        if (error instanceof SafeLockBusyError) return false;
-        throw error;
-      }
-      try {
-        const lock = await readJsonSafe(paths.lockPath, null);
-        // 完整 CAS：owner/epoch/now<leaseUntil/!fenced/!revoked/locals。
-        if (!sessionValid(session, lock, at)) {
-          session.fenced = true;
-          session.lost = true;
-          return false;
+      if (heartbeatInFlight) return heartbeatInFlight;
+      heartbeatInFlight = (async () => {
+        const at = options.now ?? now();
+        if (session.fenced || session.lost || session.expired) return false;
+        let guard;
+        try {
+          guard = await acquireSafeLock(paths.guardPath, {
+            ownerToken: `mguard_hb_${randomUUID()}`,
+            kind: 'maintenance-guard',
+            now: at,
+            leaseMs: 30_000,
+            timeoutMs: 200,
+            pollMs: 10,
+          });
+        } catch (error) {
+          if (error instanceof SafeLockBusyError) {
+            // P1-7：heartbeat 无法取得 guard 等同续租失败，立即 fence/lost，后续 assert/写入零容忍。
+            session.fenced = true;
+            session.lost = true;
+            session.fenceError = { code: 'maintenance_fence_failed', reason: 'heartbeat_guard_busy', at };
+            return false;
+          }
+          throw error;
         }
-        const next = {
-          ...lock,
-          heartbeatAt: at,
-          leaseUntil: at + leaseMs,
-        };
-        await writeJsonDurable(paths.lockPath, next);
-        record.heartbeatAt = at;
-        record.leaseUntil = next.leaseUntil;
-        session.leaseUntil = next.leaseUntil;
-        return true;
+        try {
+          const lock = await readJsonSafe(paths.lockPath, null);
+          // 完整 CAS：owner/epoch/now<leaseUntil/!fenced/!revoked/locals。
+          if (!sessionValid(session, lock, at)) {
+            session.fenced = true;
+            session.lost = true;
+            return false;
+          }
+          const next = {
+            ...lock,
+            heartbeatAt: at,
+            leaseUntil: at + leaseMs,
+          };
+          await writeJsonDurable(paths.lockPath, next);
+          record.heartbeatAt = at;
+          record.leaseUntil = next.leaseUntil;
+          session.leaseUntil = next.leaseUntil;
+          return true;
+        } finally {
+          await guard.release().catch(() => false);
+        }
+      })();
+      try {
+        return await heartbeatInFlight;
       } finally {
-        await guard.release().catch(() => false);
+        heartbeatInFlight = null;
       }
     },
     async fence(reason = 'explicit') {

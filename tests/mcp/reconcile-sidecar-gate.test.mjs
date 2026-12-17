@@ -205,8 +205,8 @@ describe('C2.1 supervisor maintenance gate -> MemoryRuntimeSupervisor auto-start
     await writeJsonDurable(first.paths.lockPath, first.record);
     await rm(first.paths.gatePath, { force: true });
     expect(await reconcile.canAutoStartSidecar()).toBe(false);
-    // gate 与 lock 身份不匹配 → gate 无效（允许）
+    // P1-6：live LCK-3 下 gate 与 lock 身份不匹配仍必须 fail-closed 阻断（不自动启动 sidecar）
     await writeJsonDurable(first.paths.gatePath, { ...first.gate, ownerToken: 'other' });
-    expect(await reconcile.canAutoStartSidecar()).toBe(true);
+    expect(await reconcile.canAutoStartSidecar()).toBe(false);
   });
 });

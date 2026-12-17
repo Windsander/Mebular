@@ -10,7 +10,7 @@
 // - 覆盖 version/status/namespaces/query/search/history/profile/skills/graph/
 //   write/update/delete/archive/internal-object/detail/sync。
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { normalizeCapabilityBaseUrl } from './config.js';
 
 export const CAPABILITY_API_PREFIX = '/internal/memory/v1';
@@ -292,6 +292,12 @@ export class CapabilityClient {
   /** 更新内存中的 token（由调用方在轮换后主动同步）。 */
   setToken(token: string | null): void {
     this.token = typeof token === 'string' && token.length > 0 ? token : null;
+  }
+
+  /** 与 MCP capability 同源的可持久化 tokenId（不可逆 hash 前缀，不暴露 token 明文）。 */
+  tokenId(): string | null {
+    if (typeof this.token !== 'string' || this.token.length === 0) return null;
+    return `tok_${createHash('sha256').update(this.token).digest('hex').slice(0, 16)}`;
   }
 
   private async currentToken({ refresh = false }: { refresh?: boolean } = {}): Promise<string> {

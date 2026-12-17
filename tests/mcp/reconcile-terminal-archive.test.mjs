@@ -127,12 +127,16 @@ describe('C2.1 terminal archive full 暂停新 job / 清理后归档恢复', () 
       kind: 'reintent_terminal_summary', status: 'conflict_terminal', reintentKey: terminalIntent.reintentKey,
     });
     await expect(stat(markerPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    // 新 job 扫描恢复：waiting ambiguous 与旧 pending intent-bound 项产生 job，其中 waiting 有 pending job
+    // 新 job 扫描恢复：旧 pending+reintentIntent 已清理为 terminal dead（不重建 active/job），waiting ambiguous 产生新 job
+    await expect(stat(join(dataDir, 'outbox', 'ob_term_full.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const terminalDead = JSON.parse(await readFile(join(dataDir, 'outbox', 'dead', 'ob_term_full.json'), 'utf8'));
+    expect(terminalDead).toMatchObject({ id: 'ob_term_full', state: 'dead', error: 'reconcile_conflict_ambiguous' });
+    expect(terminalDead.reintentIntent).toBeUndefined();
     const jobFiles = (await readdir(jobDir)).filter((n) => n.endsWith('.json'));
-    expect(jobFiles.length).toBeGreaterThanOrEqual(2);
+    expect(jobFiles.length).toBeGreaterThanOrEqual(1);
     const jobs = [];
     for (const name of jobFiles) jobs.push(JSON.parse(await readFile(join(jobDir, name), 'utf8')));
     expect(jobs.some((job) => job.lineageRootId === 'ob_waiting' && job.status === 'pending')).toBe(true);
-    expect(secondTick.scannedJobs).toBeGreaterThanOrEqual(2);
+    expect(secondTick.scannedJobs).toBeGreaterThanOrEqual(1);
   }, 30000);
 });

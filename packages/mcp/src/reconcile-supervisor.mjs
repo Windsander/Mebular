@@ -10,6 +10,7 @@ import {
   canonicalJson,
   ensurePrivateDir,
   fsyncDir,
+  pidAlive,
   readJsonSafe,
   sha256Hex,
   writeJsonDurable,
@@ -69,11 +70,13 @@ export class ReconcileSupervisor {
     this.proofKey = null;
     this.gate = null;
     this.lastHeartbeatAt = null;
+    this.spawnedAt = null;
     this.tickStartedAt = null;
     this.restartTimer = null;
     this.watchdogTimer = null;
     this.startPromise = null;
     this.barrierFallback = null;
+    this.sidecarStoppedByWorker = false;
     this.pendingRequests = new Map();
     this.requestSeq = 0;
     this.lastError = null;
@@ -194,6 +197,7 @@ export class ReconcileSupervisor {
     this.workerToken = workerToken;
     this.proofKey = Buffer.from(proofKey, 'hex');
     this.lastHeartbeatAt = null;
+    this.spawnedAt = this.now();
     this.tickStartedAt = null;
     const child = fork(this.workerEntryPath, [], {
       env: {
@@ -227,6 +231,16 @@ export class ReconcileSupervisor {
         if (this.gate && this.gate.workerPid === child.pid) {
           this.gate = null;
           void rm(maintenancePaths(this.dataDir).gatePath, { force: true }).catch(() => undefined);
+        }
+        // P1-6：worker 在 tick 中 SIGKILL 后 sidecar 可能仍停在 quiesce；由 supervisor 负责恢复启动。
+        if (this.sidecarStoppedByWorker && !this.disposed && !this.stopping) {
+          this.sidecarStoppedByWorker = false;
+          setTimeout(() => {
+            if (this.disposed || this.stopping) return;
+            if (this.sidecarSupervisor && typeof this.sidecarSupervisor.start === 'function') {
+              void this.sidecarSupervisor.start().catch(() => undefined);
+            }
+          }, 100).unref?.();
         }
       }
       if (!this.disposed && !this.stopping) {
@@ -270,8 +284,9 @@ export class ReconcileSupervisor {
       const child = this.child;
       if (!child || child.exitCode !== null) return;
       const now = this.now();
-      const heartbeatStale = this.lastHeartbeatAt !== null
-        && now - this.lastHeartbeatAt > this.heartbeatTimeoutMs;
+      const heartbeatBase = this.lastHeartbeatAt ?? this.spawnedAt;
+      const heartbeatStale = heartbeatBase !== null
+        && now - heartbeatBase > this.heartbeatTimeoutMs;
       const tickStale = this.tickStartedAt !== null
         && now - this.tickStartedAt > this.tickTimeoutMs;
       if (heartbeatStale || tickStale) {
@@ -416,8 +431,9 @@ export class ReconcileSupervisor {
     if (expectedDigest !== payload.pageDigest) {
       throw new SupervisorError('barrier_repair_evidence_invalid', 'pageDigest 不一致', false);
     }
-    const mergedItems = [...(staging?.items ?? []), ...items];
     const pageDigests = { ...(staging?.pageDigests ?? {}), [String(pageIndex)]: payload.pageDigest };
+    const pageRecord = { version: 1, scanId, pageIndex, pageCount, pageDigest: payload.pageDigest, items };
+    await this.#writeRebuildPage(scanId, pageIndex, pageRecord);
     if (!payload.isFinalPage || pageIndex < pageCount - 1) {
       await this.#writeRebuildStaging(scanId, {
         version: 1,
@@ -429,7 +445,6 @@ export class ReconcileSupervisor {
         nextPage: pageIndex + 1,
         lastDigest: payload.pageDigest,
         pageDigests,
-        items: mergedItems,
         createdAt: staging?.createdAt ?? now,
         updatedAt: now,
       });
@@ -442,7 +457,15 @@ export class ReconcileSupervisor {
     if (!scanProof || (scanProof.scanId && scanProof.scanId !== scanId)) {
       throw new SupervisorError('barrier_repair_evidence_invalid', '末页缺少匹配 scanProof', false);
     }
+    const mergedItems = [];
+    for (let index = 0; index < pageCount - 1; index += 1) {
+      const expectedDigest = pageDigests[String(index)];
+      const page = await this.#readRebuildPage(scanId, index, expectedDigest);
+      mergedItems.push(...page.items);
+    }
+    mergedItems.push(...items);
     try {
+      await this.#withVerifiedWorkerFence(payload);
       const rawRebuild = await barrier.rebuildBarrier({
         v: 1,
         scanId,
@@ -488,8 +511,9 @@ export class ReconcileSupervisor {
       || !(now < lock.leaseUntil)) {
       throw new SupervisorError('maintenance_fence_failed', 'maintenance fence 无效/过期/被接管', true);
     }
-    if (lock.pid !== this.childPid || lock.workerTokenHash !== expectedTokenHash) {
-      throw new SupervisorError('maintenance_fence_failed', 'maintenance lock 与当前 worker 不匹配', true);
+    if (lock.pid !== this.childPid || lock.workerTokenHash !== expectedTokenHash
+      || !pidAlive(lock.pid)) {
+      throw new SupervisorError('maintenance_fence_failed', 'maintenance lock 与当前 worker 不匹配/已死亡', true);
     }
     if (requireSessionMatch) {
       if (payload.workerSession !== undefined && payload.workerSession !== lock.sessionId) {
@@ -536,12 +560,76 @@ export class ReconcileSupervisor {
     };
   }
 
-  async #readAuthorityEvidence(storage, scopeHash, oldRequestId) {
+  async #authoritativeRefreshHold(barrier, hold, now, expectedRequestHash, assertFence = null) {
+    const storage = this.getApp()?.storage;
+    if (!storage || !hold) return hold;
+    // 崩溃恢复的 release/adopt 可能只持 durable audit（无原始 bodyHash）：仍允许重绑 authorization，
+    // 但任何来自普通 settle/confirm/adopt 的权威证据刷新必须绑定 expectedRequestHash。
+    if (typeof expectedRequestHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRequestHash)) return hold;
+    const evidence = await this.#readAuthorityEvidence(storage, hold.scopeHash, hold.oldRequestId, expectedRequestHash);
+    let phase = hold.phase;
+    const reintentBound = Boolean(hold.reintentKey || hold.oldLineageRootId || hold.phase?.startsWith('reintent-'));
+    if (evidence.outcome === 'committed' && reintentBound
+      && hold.phase !== 'reintent-authority-committed' && hold.phase !== 'reintent-ab-committed') {
+      phase = 'reintent-authority-committed';
+    }
+    if (assertFence) await assertFence();
+    await barrier.updateHoldPhase({
+      scopeHash: hold.scopeHash,
+      holdToken: hold.holdToken,
+      attempt: hold.attempt,
+      outcome: evidence.outcome,
+      evidenceHash: evidence.evidenceHash,
+      evidenceIds: evidence.evidenceIds,
+      evidenceHashes: evidence.evidenceHashes,
+      phase,
+      now,
+    });
+    return (await barrier.getHoldByToken({
+      scopeHash: hold.scopeHash,
+      holdToken: hold.holdToken,
+      attempt: hold.attempt,
+    })) ?? hold;
+  }
+
+  async #verifySupersessionRelease(payload) {
+    const opId = payload?.evidence?.reintentOpId;
+    if (typeof opId !== 'string' || opId.length === 0) {
+      throw new SupervisorError('hold_release_not_authorized', 's2_supersedes 缺少 reintentOpId', false);
+    }
+    if (this.capability && typeof this.capability.verifySupersessionMapping === 'function') {
+      const ok = await this.capability.verifySupersessionMapping({
+        oldScopeHash: payload.scopeHash,
+        oldRequestId: payload.oldRequestId,
+        reintentOpId: opId,
+      }).catch(() => false);
+      if (!ok) throw new SupervisorError('hold_release_not_authorized', 's2_supersedes SupersessionIndex 映射不可验证', false);
+      return;
+    }
+    const storage = this.getApp()?.storage;
+    if (!storage) throw new SupervisorError('hold_release_not_authorized', 's2_supersedes 缺少权威 storage', false);
+    const events = await storage.listEvents();
+    const matched = events.some((event) => event?.type === 'internal_object_op'
+      && event.data?.op === 'reintent'
+      && event.data?.opId === opId
+      && event.data?.oldScopeHash === payload.scopeHash
+      && event.data?.oldRequestId === payload.oldRequestId);
+    if (!matched) throw new SupervisorError('hold_release_not_authorized', 's2_supersedes op record 映射不匹配', false);
+  }
+
+  async #readAuthorityEvidence(storage, scopeHash, oldRequestId, expectedRequestHash) {
+    if (typeof expectedRequestHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRequestHash)) {
+      throw new SupervisorError('validation_error', 'expectedRequestHash 缺失/非法', false);
+    }
     const nodes = await storage.listNodes();
     const events = await storage.listEvents();
-    const markerNodes = nodes.filter((node) => node?.metadata?.idempotency?.scopeHash === scopeHash);
+    const markerNodes = nodes.filter((node) => {
+      const marker = node?.metadata?.idempotency;
+      return marker?.scopeHash === scopeHash && marker?.requestHash === expectedRequestHash;
+    });
     const opEvents = events.filter((event) => event?.type === 'internal_object_op'
-      && event.data && event.data.scopeHash === scopeHash);
+      && event.data && event.data.scopeHash === scopeHash
+      && event.data.requestHash === expectedRequestHash);
     const evidenceIds = [];
     const evidenceHashes = [];
     for (const node of markerNodes) {
@@ -561,6 +649,7 @@ export class ReconcileSupervisor {
       kind: 'capability_settle_evidence',
       scopeHash,
       oldRequestId: oldRequestId ?? null,
+      requestHash: expectedRequestHash,
       outcome,
       evidenceIds,
       evidenceHashes,
@@ -593,6 +682,10 @@ export class ReconcileSupervisor {
     return join(this.dataDir, 'reconcile', 'rebuild-scan', `${scanId}.json`);
   }
 
+  #rebuildPagePath(scanId, pageIndex) {
+    return join(this.dataDir, 'reconcile', 'rebuild-scan', scanId, `page-${String(pageIndex).padStart(6, '0')}.json`);
+  }
+
   async #readRebuildStaging(scanId) {
     return readJsonSafe(this.#rebuildScanPath(scanId), null);
   }
@@ -602,16 +695,42 @@ export class ReconcileSupervisor {
     await ensurePrivateDir(join(this.dataDir, 'reconcile', 'rebuild-scan'));
     const text = JSON.stringify(staging);
     if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) {
-      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild-scan 超过 4MiB', false);
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild-scan manifest 超过 4MiB', false);
     }
     await writeJsonDurable(path, staging);
   }
 
+  async #writeRebuildPage(scanId, pageIndex, page) {
+    const path = this.#rebuildPagePath(scanId, pageIndex);
+    await ensurePrivateDir(join(this.dataDir, 'reconcile', 'rebuild-scan', scanId));
+    const text = JSON.stringify(page);
+    if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild page 超过 4MiB', false);
+    }
+    await writeJsonDurable(path, page);
+  }
+
+  async #readRebuildPage(scanId, pageIndex, expectedDigest) {
+    const page = await readJsonSafe(this.#rebuildPagePath(scanId, pageIndex), null);
+    if (!page || page.scanId !== scanId || page.pageIndex !== pageIndex
+      || !Array.isArray(page.items) || page.pageDigest !== expectedDigest) {
+      throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild staging page 缺失/损坏', false);
+    }
+    return page;
+  }
+
   async #deleteRebuildStaging(scanId) {
     await rm(this.#rebuildScanPath(scanId), { force: true }).catch(() => undefined);
+    await rm(join(this.dataDir, 'reconcile', 'rebuild-scan', scanId), { recursive: true, force: true }).catch(() => undefined);
   }
 
   async handleRequest(method, payload, child, token) {
+    // P0-2：仅当前在运行的 worker 子进程 + 当前 plaintext token 可进入任意 mutation handler；
+    // 旧 worker 晚到消息一律 ipc_unauthorized 零写（即使 async 链路在 restart 后才继续）。
+    if (!child || child !== this.child || typeof token !== 'string'
+      || this.workerToken === null || token !== this.workerToken) {
+      throw new SupervisorError('ipc_unauthorized', '非当前 worker 请求', false);
+    }
     switch (method) {
       case 'gate.confirm': {
         const { lock } = await this.#withVerifiedWorkerFence({
@@ -657,20 +776,25 @@ export class ReconcileSupervisor {
       case 'sidecar.stop': {
         await this.#withVerifiedWorkerFence(payload);
         if (!this.sidecarSupervisor || typeof this.sidecarSupervisor.stop !== 'function') {
-          return { stopped: true, skipped: true };
+          return { stopped: true, skipped: true, wasRunning: false };
         }
+        const wasRunning = typeof this.sidecarSupervisor.snapshot === 'function'
+          && this.sidecarSupervisor.snapshot()?.running === true;
         await this.sidecarSupervisor.stop({
           includeAttached: true,
           timeoutMs: typeof payload.timeoutMs === 'number' ? payload.timeoutMs : 5000,
         });
-        return { stopped: true };
+        this.sidecarStoppedByWorker = wasRunning;
+        return { stopped: true, wasRunning };
       }
       case 'sidecar.start': {
         await this.#withVerifiedWorkerFence(payload);
         if (!this.sidecarSupervisor || typeof this.sidecarSupervisor.start !== 'function') {
+          this.sidecarStoppedByWorker = false;
           return { started: true, skipped: true };
         }
-        await this.sidecarSupervisor.start();
+        await this.sidecarSupervisor.start().catch(() => undefined);
+        this.sidecarStoppedByWorker = false;
         return { started: true };
       }
       case 'capability.settle': {
@@ -680,8 +804,43 @@ export class ReconcileSupervisor {
         const now = this.now();
         return this.#withStorageWrite(async () => {
           await this.#withVerifiedWorkerFence(payload);
-          const evidence = await this.#readAuthorityEvidence(this.getApp().storage, payload.scopeHash, payload.oldRequestId);
+          const evidence = await this.#readAuthorityEvidence(this.getApp().storage, payload.scopeHash, payload.oldRequestId, payload.expectedRequestHash);
+          const existing = await barrier.findActiveHold({
+            scopeHash: payload.scopeHash,
+            oldRequestId: payload.oldRequestId,
+          });
+          let allowReplace = false;
+          if (existing) {
+            if (existing.oldRequestId !== payload.oldRequestId) {
+              throw new SupervisorError('stale_settlement_hold', '同 scope active barrier oldRequestId 不匹配', false);
+            }
+            const sameWorker = existing.ownerToken === lock.ownerToken
+              && existing.workerEpoch === lock.epoch
+              && existing.workerSession === lock.sessionId
+              && existing.workerTokenHash === tokenHash
+              && existing.workerPid === lock.pid
+              && Math.abs(existing.workerStartTime - lock.processStartTime) <= 5000;
+            if (sameWorker) {
+              allowReplace = true;
+            } else {
+              let oldPidDead = false;
+              try { process.kill(existing.workerPid, 0); } catch (error) { oldPidDead = error?.code !== 'EPERM'; }
+              if (!oldPidDead) {
+                try {
+                  const info = this.provider.readProcess?.(existing.workerPid);
+                  if (info && Math.abs(info.processStartTime - existing.workerStartTime) > 5000) oldPidDead = true;
+                } catch { /* conservative */ }
+              }
+              const supersededEpoch = lock.epoch > existing.workerEpoch;
+              const graceExpired = typeof existing.orphanSince === 'number' && existing.orphanSince + 30_000 <= now;
+              if (!oldPidDead && !supersededEpoch && !graceExpired) {
+                throw new SupervisorError('stale_generation', '旧 reconcileHold authorization 仍有效，拒绝并发 settle', false);
+              }
+              allowReplace = true;
+            }
+          }
           try {
+            await this.#withVerifiedWorkerFence(payload);
             await barrier.installHold({
               scopeHash: payload.scopeHash,
               oldRequestId: payload.oldRequestId,
@@ -703,11 +862,13 @@ export class ReconcileSupervisor {
               attempt: payload.attempt ?? 1,
               now,
               expiresAt: now + 60_000,
+              allowReplace,
             });
           } catch (error) {
             if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
             throw error;
           }
+          await this.#withVerifiedWorkerFence(payload);
           if (this.capability && typeof this.capability.clearIdempotencyScope === 'function') {
             await this.capability.clearIdempotencyScope(payload.scopeHash);
           }
@@ -729,13 +890,27 @@ export class ReconcileSupervisor {
         const barrier = await this.requireBarrier();
         if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
         try {
-          const renewed = await this.#withOptionalStorageWrite(() => barrier.confirmRenew({
-            ...payload,
-            currentWorkerTokenHash: tokenHash,
-            lockRecord: lock,
-            proofKey: this.proofKey,
-            now: this.now(),
-          }));
+          const renewed = await this.#withOptionalStorageWrite(async () => {
+            await this.#withVerifiedWorkerFence(payload);
+            const now = this.now();
+            const hold = await barrier.getHoldByToken({
+              scopeHash: payload.scopeHash,
+              holdToken: payload.holdToken,
+              attempt: payload.attempt,
+            });
+            if (hold && hold.state !== 'released' && hold.revokedAt === null) {
+              await this.#authoritativeRefreshHold(barrier, hold, now, payload.expectedRequestHash,
+                () => this.#withVerifiedWorkerFence(payload));
+            }
+            await this.#withVerifiedWorkerFence(payload);
+            return barrier.confirmRenew({
+              ...payload,
+              currentWorkerTokenHash: tokenHash,
+              lockRecord: lock,
+              proofKey: this.proofKey,
+              now,
+            });
+          });
           return renewed?.ok ? renewed.result : renewed;
         } catch (error) {
           if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
@@ -747,13 +922,33 @@ export class ReconcileSupervisor {
         const barrier = await this.requireBarrier();
         if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
         try {
-          const adopted = await this.#withOptionalStorageWrite(() => barrier.adopt({
-            ...payload,
-            currentWorkerTokenHash: tokenHash,
-            lockRecord: lock,
-            proofKey: this.proofKey,
-            now: this.now(),
-          }));
+          const adopted = await this.#withOptionalStorageWrite(async () => {
+            await this.#withVerifiedWorkerFence(payload);
+            const now = this.now();
+            let hold = await barrier.getHoldByToken({
+              scopeHash: payload.scopeHash,
+              holdToken: payload.holdToken,
+              attempt: payload.attempt,
+            });
+            if (!hold) {
+              hold = await barrier.getHoldByToken({
+                scopeHash: payload.scopeHash,
+                holdToken: payload.holdToken,
+              });
+            }
+            if (hold && hold.state !== 'released' && hold.revokedAt === null) {
+              await this.#authoritativeRefreshHold(barrier, hold, now, payload.expectedRequestHash,
+                () => this.#withVerifiedWorkerFence(payload));
+            }
+            await this.#withVerifiedWorkerFence(payload);
+            return barrier.adopt({
+              ...payload,
+              currentWorkerTokenHash: tokenHash,
+              lockRecord: lock,
+              proofKey: this.proofKey,
+              now,
+            });
+          });
           return adopted?.ok ? adopted.result : adopted;
         } catch (error) {
           if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
@@ -772,7 +967,7 @@ export class ReconcileSupervisor {
         const now = this.now();
         return this.#withStorageWrite(async () => {
           await this.#withVerifiedWorkerFence(payload);
-          const evidence = await this.#readAuthorityEvidence(this.getApp().storage, oldScopeHash, payload.oldRequestId);
+          const evidence = await this.#readAuthorityEvidence(this.getApp().storage, oldScopeHash, payload.oldRequestId, payload.expectedRequestHash);
           const existing = await barrier.findActiveHold({ scopeHash: oldScopeHash, oldRequestId: payload.oldRequestId });
           let holdToken;
           let attempt;
@@ -805,6 +1000,7 @@ export class ReconcileSupervisor {
             ? 'reintent-authority-committed'
             : (payload.mode === 'ordinary_s0' ? 'reintent-prepare' : (payload.phase ?? 'reintent-prepare'));
           try {
+            await this.#withVerifiedWorkerFence(payload);
             await barrier.installHold({
               scopeHash: oldScopeHash,
               oldRequestId: payload.oldRequestId,
@@ -832,6 +1028,7 @@ export class ReconcileSupervisor {
             if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
             throw error;
           }
+          await this.#withVerifiedWorkerFence(payload);
           const renew = await barrier.confirmRenew({
             scopeHash: oldScopeHash,
             holdToken,
@@ -875,7 +1072,13 @@ export class ReconcileSupervisor {
         const barrier = await this.requireBarrier();
         if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
         try {
-          return await this.#withOptionalStorageWrite(async () => barrier.release({
+          return await this.#withOptionalStorageWrite(async () => {
+            await this.#withVerifiedWorkerFence(payload);
+            if (payload.releaseReason === 's2_supersedes') {
+              await this.#verifySupersessionRelease(payload);
+            }
+            await this.#withVerifiedWorkerFence(payload);
+            return barrier.release({
             scopeHash: payload.scopeHash,
             oldRequestId: payload.oldRequestId,
             holdToken: payload.holdToken,
@@ -893,7 +1096,8 @@ export class ReconcileSupervisor {
             evidence: payload.evidence ?? {},
             lockRecord: lock,
             now: this.now(),
-          }));
+            });
+          });
         } catch (error) {
           if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
           throw error;
@@ -904,9 +1108,13 @@ export class ReconcileSupervisor {
         const { lock } = await this.#withVerifiedWorkerFence({ ...payload, fence: payload.fence });
         void lock;
         const barrier = await this.requireBarrier();
-        const result = await this.#handleRebuildBarrierPage(barrier, payload);
+        const result = await this.#withOptionalStorageWrite(async () => {
+          await this.#withVerifiedWorkerFence(payload);
+          return this.#handleRebuildBarrierPage(barrier, payload);
+        });
         // 重建成功后轮换 proofKey，旧 proof 全部失效（worker 重新握手）。
         if (result?.rebuilt) {
+          await this.#withVerifiedWorkerFence(payload);
           const nextProofKey = randomBytes(32).toString('hex');
           this.proofKey = Buffer.from(nextProofKey, 'hex');
           if (this.child?.connected) {
@@ -921,29 +1129,38 @@ export class ReconcileSupervisor {
       case 'proofConsumption.planCompaction':
       case 'proofConsumption.finalizeCleanup':
       case 'proofConsumption.finalizeCompaction':
-      case 'proofConsumption.abortCleanup': {
+      case 'proofConsumption.abortCleanup':
+      case 'proofConsumption.foldSpill': {
         await this.#withVerifiedWorkerFence({ ...payload, fence: payload.fence });
         const barrier = await this.requireBarrier();
         if (!barrier.isHealthy()) throw new SupervisorError('barrier_corrupt', 'barrier 损坏', false);
         const now = this.now();
         try {
+          const guarded = (fn) => this.#withOptionalStorageWrite(async () => {
+            await this.#withVerifiedWorkerFence(payload);
+            return fn();
+          });
           if (method === 'proofConsumption.planCleanup') {
-            return await this.#withOptionalStorageWrite(() => barrier.planProofCleanup({ proofKey: this.proofKey, now }));
+            return await guarded(() => barrier.planProofCleanup({ proofKey: this.proofKey, now }));
           }
           if (method === 'proofConsumption.planCompaction') {
-            return await this.#withOptionalStorageWrite(() => barrier.planProofCompaction({ proofKey: this.proofKey, now }));
+            return await guarded(() => barrier.planProofCompaction({ proofKey: this.proofKey, now }));
           }
           if (method === 'proofConsumption.finalizeCleanup') {
-            return await this.#withOptionalStorageWrite(() => barrier.finalizeProofCleanup({
+            return await guarded(() => barrier.finalizeProofCleanup({
               cleanupId: payload.cleanupId, manifestMac: payload.manifestMac, proofKey: this.proofKey, now,
             }));
           }
           if (method === 'proofConsumption.finalizeCompaction') {
-            return await this.#withOptionalStorageWrite(() => barrier.finalizeProofCompaction({
+            return await guarded(() => barrier.finalizeProofCompaction({
               cleanupId: payload.cleanupId, manifestMac: payload.manifestMac, proofKey: this.proofKey, now,
             }));
           }
-          return await this.#withOptionalStorageWrite(() => barrier.abortProofCleanup({
+          if (method === 'proofConsumption.foldSpill') {
+            const mode = payload.mode === 'refresh' ? 'refresh' : 'fold';
+            return await guarded(() => barrier.foldProofSpill({ mode, now }));
+          }
+          return await guarded(() => barrier.abortProofCleanup({
             cleanupId: payload.cleanupId, reason: payload.reason, proofKey: this.proofKey, now,
           }));
         } catch (error) {
@@ -988,10 +1205,13 @@ export class ReconcileSupervisor {
         const maintenanceFence = this.#makeMaintenanceFence(lock, tokenHash);
         const now = this.now();
         return this.#withStorageWrite(async (session) => {
+          await this.#withVerifiedWorkerFence(payload);
           await maintenanceFence.assert();
           const storage = this.getApp().storage;
-          const evidence = await this.#readAuthorityEvidence(storage, payload.oldScopeHash, payload.oldRequestId);
+          const evidence = await this.#readAuthorityEvidence(storage, payload.oldScopeHash, payload.oldRequestId, payload.expectedRequestHash);
           if (evidence.outcome === 'committed') {
+            await this.#withVerifiedWorkerFence(payload);
+            await maintenanceFence.assert();
             await barrier.updateHoldPhase({
               scopeHash: payload.oldScopeHash,
               holdToken: payload.holdToken,
@@ -1016,6 +1236,8 @@ export class ReconcileSupervisor {
             throw new SupervisorError('idempotency_authority_unavailable', '旧 key 权威状态未定', true);
           }
           if (hold.outcome !== 'not_committed') {
+            await this.#withVerifiedWorkerFence(payload);
+            await maintenanceFence.assert();
             await barrier.updateHoldPhase({
               scopeHash: payload.oldScopeHash,
               holdToken: payload.holdToken,
@@ -1026,6 +1248,8 @@ export class ReconcileSupervisor {
               now,
             });
           }
+          await this.#withVerifiedWorkerFence(payload);
+          await maintenanceFence.assert();
           const commitResult = await storage.commitMaintenanceInternalObject({
             eventSpecs: [{ type: 'internal_object_op', data }],
             puts: [],
@@ -1034,6 +1258,7 @@ export class ReconcileSupervisor {
             expect: { marker: null },
           }, session.permit, maintenanceFence);
           const opId = commitResult.opId ?? data.opId;
+          await this.#withVerifiedWorkerFence(payload);
           await barrier.updateHoldPhase({
             scopeHash: payload.oldScopeHash,
             holdToken: payload.holdToken,
@@ -1100,14 +1325,17 @@ export class ReconcileSupervisor {
     } catch {
       // provider 暂不可读时按 lease 仍 live 处理（保守阻断自动启动）。
     }
+    // P1-6：只要 LCK-3 仍被存活 worker 持有，任何缺失/不匹配/损坏 gate 都必须 fail-closed 阻断，
+    // 不得因为 gate identity mismatch 返回 true 让 sidecar 与 maintenance worker 并发启动。
     const gate = await readJsonSafe(maintenancePaths(this.dataDir).gatePath, null);
     if (!gate) return false;
-    return !evaluateMaintenanceGate({
+    evaluateMaintenanceGate({
       dataDir: this.dataDir,
       lock,
       gate,
       now,
     });
+    return false;
   }
 
   async dispose() {

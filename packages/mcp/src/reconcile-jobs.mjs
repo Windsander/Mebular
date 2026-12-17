@@ -70,7 +70,14 @@ export function jobDonePath(dataDir, jobId) {
   return join(reconcileJobPaths(dataDir).doneDir, `rj_${jobId}.json`);
 }
 
-async function atomicWrite(path, value) {
+async function atomicWrite(path, value, maxBytes = 4096) {
+  const text = JSON.stringify(value);
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw Object.assign(new Error('reconcile 元数据超过硬上限'), {
+      code: 'validation_error',
+      details: { maxBytes },
+    });
+  }
   await writeJsonDurable(path, value);
 }
 
@@ -379,7 +386,7 @@ export class ReconcileJobStore {
       updatedAt: now,
       sideCount: new Set(input.sideIds).size,
     };
-    await atomicWrite(conflictPath(this.dataDir, input.conflictId), conflict);
+    await atomicWrite(conflictPath(this.dataDir, input.conflictId), conflict, 1024);
     return conflict;
   }
 

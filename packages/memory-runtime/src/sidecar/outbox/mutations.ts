@@ -16,7 +16,7 @@ import { fsyncDirectoriesOnce } from './durable-write.js';
 import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, prewarmNormalizeMaterializePool, replayNormalizeJournal, writeNormalizedFileNoFsync, writeNormalizedFilesNoFsync } from './normalize-journal.js';
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
-import { recoverReintentsUnderMutationLock } from './reintent.js';
+import { maintenanceLeaseFreshForOutbox, recoverReintentsUnderMutationLock } from './reintent.js';
 
 export function setRecoveryBlocked(host: OutboxHost, blocked: boolean): void {
     host.recoveryBlockedFlag = blocked;
@@ -1334,6 +1334,13 @@ export async function recoverRotations(host: OutboxHost, { now = host.now() }: {
 
 /** 调用方已持有 mutation lock。normalize 有 error 时 fail closed，绝不在 legacy generation 上继续。 */
 export async function recoverRotationsUnderMutationLock(host: OutboxHost, now: number): Promise<void> {
+    // P2：LCK-3 live maintenance lease 必须先于 C1.1 normalize/rotation/replacement/revival 阻断启动 recovery。
+    if (await maintenanceLeaseFreshForOutbox(host.root, now)) {
+      const reasonHost = host as unknown as { recoveryBlockedReason?: string };
+      reasonHost.recoveryBlockedReason = 'maintenance_active';
+      host.setRecoveryBlocked(true);
+      throw new LocalLayerError('recovery_blocked', 'live LCK-3 maintenance lease');
+    }
     const report = await host.normalizeLineagesUnlocked(now);
     const lockError = report.errors.find((entry) => entry.error === 'rotation_lock_held');
     if (lockError) {

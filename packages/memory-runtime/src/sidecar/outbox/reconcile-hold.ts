@@ -5,7 +5,7 @@
 // hasExecutionFence 拒绝 reconcileHold/reintentIntent。本模块不写记忆图。
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { readdir, rm } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { canonicalJson, fsyncParentDirectory, sha256Hex } from '../safe-lock.js';
@@ -116,6 +116,7 @@ export interface SettleAudit {
   location: { area: 'active' | 'dead' | 'replaced'; itemId: string };
   itemId: string;
   scopeHash: string;
+  oldRequestId?: string;
   holdToken: string;
   attempt: number;
   outcome: 'committed' | 'not_committed';
@@ -306,26 +307,109 @@ function consumptionBindingMatches(
     && audit.location.itemId === input.location.itemId;
 }
 
+function settleAuditMatchesInput(audit: SettleAudit, input: SettleReconcileHoldInput): boolean {
+  return audit.kind === 'settle_audit'
+    && audit.location?.area === input.location.area
+    && audit.location?.itemId === input.location.itemId
+    && audit.itemId === input.location.itemId
+    && audit.scopeHash === input.scopeHash
+    && audit.holdToken === input.holdToken
+    && audit.attempt === input.attempt
+    && audit.outcome === input.outcome
+    && audit.evidenceHash === input.evidenceHash;
+}
+
+function consumptionMatchesSettleAudit(
+  audit: ProofConsumptionAudit,
+  input: SettleReconcileHoldInput,
+  settleAudit: SettleAudit,
+): boolean {
+  return isProofConsumptionAudit(audit)
+    && audit.scopeHash === input.scopeHash
+    && audit.holdToken === input.holdToken
+    && audit.attempt === input.attempt
+    && audit.outcome === input.outcome
+    && audit.evidenceHash === input.evidenceHash
+    && audit.nonce === settleAudit.proofNonce
+    && audit.nonceDigest === sha256Hex(settleAudit.proofNonce)
+    && audit.auditDigest === settleAudit.auditDigest
+    && audit.location.area === input.location.area
+    && audit.location.itemId === input.location.itemId;
+}
+
 async function scanProofConsumptionNonce(
   host: Pick<OutboxHost, 'root'>,
   proof: ReconcileProof,
   expectedPath: string,
 ): Promise<{ conflict: boolean }> {
-  const dirs = [
-    join(proofConsumptionDir(host), 'active'),
-    join(proofConsumptionDir(host), 'history'),
-  ];
+  const root = reconcileStateRoot(host);
   const nonceDigest = sha256Hex(proof.nonce);
-  for (const dir of dirs) {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const collectFiles = async (dir: string): Promise<string[]> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+      throw error;
+    }
+    const out: string[] = [];
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      if (entry.name.startsWith('.')) continue;
       const path = join(dir, entry.name);
-      const raw = await readJsonFile<ProofConsumptionAudit>(path);
-      if (!isProofConsumptionAudit(raw)) continue;
-      if (raw.nonceDigest !== nonceDigest) continue;
+      if (entry.isDirectory()) out.push(...await collectFiles(path));
+      else if (entry.isFile() && entry.name.endsWith('.json')) out.push(path);
+    }
+    return out;
+  };
+  const hotProofDirs = [join(root, 'proof-consumption', 'active'), join(root, 'proof-consumption', 'history')];
+  for (const dir of hotProofDirs) {
+    for (const path of await collectFiles(dir)) {
       if (path === expectedPath) continue;
+      const raw = await readJsonFile<Record<string, unknown>>(path);
+      if (!isObject(raw)) continue;
+      if (raw.nonceDigest !== nonceDigest) continue;
+      const status = (raw.status ?? raw.outcome) as unknown;
+      void status;
       return { conflict: true };
+    }
+  }
+  // quarantine proof files（失败/压缩/清理计划中的历史层副本）
+  for (const path of await collectFiles(join(root, 'proof-consumption', '.quarantine'))) {
+    const raw = await readJsonFile<Record<string, unknown>>(path).catch(() => null);
+    if (raw && raw.nonceDigest === nonceDigest) return { conflict: true };
+  }
+  const compactedRoot = join(root, 'proof-compacted');
+  // compacted chunks（仅顶层 *.json）
+  let compactedEntries: Array<{ name: string; isFile: () => boolean; isDirectory: () => boolean }> = [];
+  try {
+    compactedEntries = await readdir(compactedRoot, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+  }
+  for (const entry of compactedEntries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+    const raw = await readJsonFile<{ entries?: Array<{ nonceDigest?: string }> }>(join(compactedRoot, entry.name)).catch(() => null);
+    if (raw?.entries?.some((item) => item?.nonceDigest === nonceDigest)) return { conflict: true };
+  }
+  // spill live / .prepared / .aborted 的 entries 同属非热层历史 nonce 集合
+  const spillRoot = join(compactedRoot, 'spill');
+  for (const dir of [spillRoot, join(spillRoot, '.prepared'), join(spillRoot, '.aborted')]) {
+    for (const path of await collectFiles(dir)) {
+      const raw = await readJsonFile<{ entries?: Array<{ nonceDigest?: string }> }>(path).catch(() => null);
+      if (raw?.entries?.some((item) => item?.nonceDigest === nonceDigest)) return { conflict: true };
+    }
+  }
+  // folded buckets 结构完整性校验（读错误/损坏 fail-closed）
+  for (const dir of [join(compactedRoot, 'folded', 'buckets'), join(compactedRoot, 'folded', '.staging')]) {
+    try {
+      const entries = await readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        const text = await readFile(join(dir, entry.name), 'utf8');
+        JSON.parse(text);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return { conflict: true };
     }
   }
   return { conflict: false };
@@ -588,6 +672,7 @@ async function writeSettleAudit(
     location: { area: input.location.area, itemId: input.location.itemId },
     itemId: input.location.itemId,
     scopeHash: input.scopeHash,
+    oldRequestId: input.proof.oldRequestId,
     holdToken: input.holdToken,
     attempt: input.attempt,
     outcome: input.outcome,
@@ -657,33 +742,41 @@ export async function settleReconcileHold(
       return { status: 'conflict', reason: 'barrier_not_authorized', code: 'stale_settlement_hold' };
     }
   }
+  const auditPathInfo = settleAuditPath(host, input.location);
+  const existingAuditRaw = await readJsonFile<unknown>(auditPathInfo);
+  const existingAudit = isObject(existingAuditRaw) && existingAuditRaw.kind === 'settle_audit'
+    ? existingAuditRaw as unknown as SettleAudit
+    : null;
+  const auditMatches = existingAudit !== null && settleAuditMatchesInput(existingAudit, input);
+  let existingAuditConsumption: ProofConsumptionAudit | null = null;
+  if (auditMatches && existingAudit) {
+    const oldConsumptionPath = proofConsumptionFilePath(host, {
+      scopeHash: input.scopeHash,
+      holdToken: input.holdToken,
+      attempt: input.attempt,
+      nonce: existingAudit.proofNonce,
+    });
+    const oldConsumption = await readJsonFile<ProofConsumptionAudit>(oldConsumptionPath);
+    if (!isProofConsumptionAudit(oldConsumption)
+      || !consumptionMatchesSettleAudit(oldConsumption, input, existingAudit)) {
+      return { status: 'conflict', reason: 'settle_audit_consumption_missing', code: 'proof_consumption_corrupt' };
+    }
+    existingAuditConsumption = oldConsumption;
+  } else if (existingAudit && existingAudit.outcome === input.outcome) {
+    return { status: 'conflict', reason: 'settle_audit_exists_other_nonce', code: 'stale_settlement_hold' };
+  }
   const leaf = await leafForInput(host, input);
   if (!isOutboxItem(leaf)) {
-    // 可能已经应用完成：检查 settle_audit/nonce 匹配则 duplicate。
-    const auditPath = settleAuditPath(host, input.location);
-    const existingAudit = await readJsonFile<unknown>(auditPath);
-    if (isObject(existingAudit)
-      && existingAudit.kind === 'settle_audit'
-      && existingAudit.proofNonce === proof.nonce
-      && existingAudit.outcome === input.outcome
-      && existingAudit.scopeHash === input.scopeHash
-      && existingAudit.holdToken === input.holdToken) {
-      const consumptionPath = proofConsumptionFilePath(host, {
-        scopeHash: input.scopeHash,
-        holdToken: input.holdToken,
-        attempt: input.attempt,
-        nonce: proof.nonce,
-      });
-      const existingConsumption = await readJsonFile<ProofConsumptionAudit>(consumptionPath);
-      if (isProofConsumptionAudit(existingConsumption) && consumptionBindingMatches(existingConsumption, input)) {
-        return {
-          status: 'duplicate',
-          outcome: input.outcome,
-          auditDigest: existingConsumption.auditDigest,
-        };
-      }
+    // crash 后重试时 confirmRenew 会签发新 nonce；以 durable settle_audit + 对应 proof-consumption
+    // 作为幂等依据：只要绑定/outcome/evidence 一致且 leaf 已消失（active committed 已删），即 duplicate。
+    if (auditMatches && existingAuditConsumption) {
+      return {
+        status: 'duplicate',
+        outcome: input.outcome,
+        auditDigest: existingAuditConsumption.auditDigest,
+      };
     }
-    // 若存在 proof-consumption 但 leaf 缺失且无匹配审计：conflict，保留审计。
+    // 若存在当前 proof nonce 的 proof-consumption 但 leaf 缺失且无匹配审计：conflict，保留审计。
     const consumptionPath = proofConsumptionFilePath(host, {
       scopeHash: input.scopeHash,
       holdToken: input.holdToken,
@@ -695,6 +788,36 @@ export async function settleReconcileHold(
       return { status: 'conflict', reason: 'leaf_missing_after_consumption', code: 'stale_settlement_hold' };
     }
     return { status: 'conflict', reason: 'leaf_not_found', code: 'stale_settlement_hold' };
+  }
+  if (auditMatches && existingAuditConsumption) {
+    // after-settle-audit / after-leaf 故障重试：若 leaf 已反映本次 settle 终态则幂等 duplicate。
+    let alreadyApplied = false;
+    if (input.outcome === 'committed') {
+      const settledMeta = (isObject(leaf.meta?.reintentCommittedSettled) ? leaf.meta.reintentCommittedSettled : null)
+        ?? (isObject(leaf.meta?.deadSettlement) ? leaf.meta.deadSettlement : null);
+      if (isObject(settledMeta) && settledMeta.auditDigest === existingAuditConsumption.auditDigest) alreadyApplied = true;
+    } else {
+      const holdStillMatches = isReconcileHold(leaf.reconcileHold)
+        && leaf.reconcileHold.holdToken === input.holdToken
+        && leaf.reconcileHold.attempt === input.attempt
+        && leaf.reconcileHold.scopeHash === input.scopeHash;
+      if (!holdStillMatches) {
+        if (input.decision === 'to_reintent_prepare') {
+          if (isReintentIntentRef(leaf.reintentIntent)) alreadyApplied = true;
+        } else if (input.location.area === 'dead' || input.decision === 'restore_dead') {
+          if (leaf.state === 'dead') alreadyApplied = true;
+        } else if (input.location.area === 'active' && leaf.state === 'active') {
+          alreadyApplied = true;
+        }
+      }
+    }
+    if (alreadyApplied) {
+      return {
+        status: 'duplicate',
+        outcome: input.outcome,
+        auditDigest: existingAuditConsumption.auditDigest,
+      };
+    }
   }
 
   // 解析模式：reconcileHold 或 intent-bound。
@@ -779,73 +902,69 @@ export async function settleReconcileHold(
     }
   }
 
-  // proof-consumption 审计（先审计后改 leaf；已有同绑定 continue）。
-  const consumptionPath = proofConsumptionFilePath(host, {
-    scopeHash: input.scopeHash,
-    holdToken: input.holdToken,
-    attempt: input.attempt,
-    nonce: proof.nonce,
-  });
-  const existingConsumption = await readJsonFile<ProofConsumptionAudit>(consumptionPath);
-  const nonceScan = await scanProofConsumptionNonce(host, proof, consumptionPath);
-  if (nonceScan.conflict) {
-    return { status: 'conflict', reason: 'proof_nonce_reused', code: 'proof_consumption_corrupt' };
-  }
-  let auditDigest: string;
-  if (existingConsumption) {
-    if (!isProofConsumptionAudit(existingConsumption) || !consumptionBindingMatches(existingConsumption, input)) {
-      return { status: 'conflict', reason: 'proof_consumption_binding_conflict', code: 'stale_settlement_hold' };
-    }
-    auditDigest = existingConsumption.auditDigest;
-  } else {
-    const consumedAt = now;
-    const base = {
-      v: 1 as const,
-      kind: 'proof_consumption' as const,
-      scopeHash: input.scopeHash,
-      oldScopeHash: input.scopeHash,
-      oldRequestId: proof.oldRequestId,
-      holdToken: input.holdToken,
-      attempt: input.attempt,
-      nonce: proof.nonce,
-      nonceDigest: sha256Hex(proof.nonce),
-      outcome: input.outcome,
-      evidenceHash: input.evidenceHash,
-      proofMac: proof.proofMac,
-      issuedAt: proof.issuedAt,
-      expiresAt: proof.expiresAt,
-      location: { area: input.location.area, itemId: input.location.itemId },
-      itemId: input.location.itemId,
-      consumedAt,
-    };
-    auditDigest = sha256Canonical(base);
-    const audit: ProofConsumptionAudit = { ...base, auditDigest };
-    await fence.assert();
-    await writeJsonAtomic(consumptionPath, audit);
-    await fsyncParentDirectory(consumptionPath);
-    await options.fault?.('after-proof-consumption');
-  }
-
-  const auditPathInfo = settleAuditPath(host, input.location);
-  const existingAudit = await readJsonFile<SettleAudit>(auditPathInfo);
-  // If leaf seems already applied in a previous crash path for non-active (e.g. dead cleared hold), detect:
-  // For active leaf deleted we handled leaf missing above; here leaf still exists.
-  if (existingAudit && existingAudit.proofNonce !== proof.nonce) {
-    // 同 location 已有不同 nonce 的结算审计：拒绝覆盖。
-    if (existingAudit.outcome === input.outcome) {
-      return { status: 'conflict', reason: 'settle_audit_exists_other_nonce', code: 'stale_settlement_hold' };
-    }
-  }
-
   // Decide outcomeKind for audit.
   const outcomeKind = input.outcome === 'committed'
     ? (intentInfo ? 'authority_committed' : input.location.area === 'dead' ? 'dead_committed' : 'committed')
     : (input.decision === 'to_reintent_prepare' ? 'to_reintent_prepare'
       : input.location.area === 'dead' ? 'restore_dead' : 'restore_active');
 
-  await fence.assert();
-  await writeSettleAudit(host, input, proof, auditDigest, outcomeKind, now);
-  await options.fault?.('after-settle-audit');
+  let auditDigest: string;
+  const resumeFromExistingAudit = auditMatches && existingAuditConsumption !== null;
+  if (resumeFromExistingAudit && existingAuditConsumption) {
+    auditDigest = existingAuditConsumption.auditDigest;
+    if (existingAudit && existingAudit.outcomeKind !== outcomeKind) {
+      return { status: 'conflict', reason: 'settle_audit_outcome_kind_mismatch', code: 'stale_settlement_hold' };
+    }
+  } else {
+    // proof-consumption 审计（先审计后改 leaf；已有同绑定 continue）。
+    const consumptionPath = proofConsumptionFilePath(host, {
+      scopeHash: input.scopeHash,
+      holdToken: input.holdToken,
+      attempt: input.attempt,
+      nonce: proof.nonce,
+    });
+    const existingConsumption = await readJsonFile<ProofConsumptionAudit>(consumptionPath);
+    const nonceScan = await scanProofConsumptionNonce(host, proof, consumptionPath);
+    if (nonceScan.conflict) {
+      return { status: 'conflict', reason: 'proof_nonce_reused', code: 'proof_consumption_corrupt' };
+    }
+    if (existingConsumption) {
+      if (!isProofConsumptionAudit(existingConsumption) || !consumptionBindingMatches(existingConsumption, input)) {
+        return { status: 'conflict', reason: 'proof_consumption_binding_conflict', code: 'stale_settlement_hold' };
+      }
+      auditDigest = existingConsumption.auditDigest;
+    } else {
+      const consumedAt = now;
+      const base = {
+        v: 1 as const,
+        kind: 'proof_consumption' as const,
+        scopeHash: input.scopeHash,
+        oldScopeHash: input.scopeHash,
+        oldRequestId: proof.oldRequestId,
+        holdToken: input.holdToken,
+        attempt: input.attempt,
+        nonce: proof.nonce,
+        nonceDigest: sha256Hex(proof.nonce),
+        outcome: input.outcome,
+        evidenceHash: input.evidenceHash,
+        proofMac: proof.proofMac,
+        issuedAt: proof.issuedAt,
+        expiresAt: proof.expiresAt,
+        location: { area: input.location.area, itemId: input.location.itemId },
+        itemId: input.location.itemId,
+        consumedAt,
+      };
+      auditDigest = sha256Canonical(base);
+      const audit: ProofConsumptionAudit = { ...base, auditDigest };
+      await fence.assert();
+      await writeJsonAtomic(consumptionPath, audit);
+      await fsyncParentDirectory(consumptionPath);
+      await options.fault?.('after-proof-consumption');
+    }
+    await fence.assert();
+    await writeSettleAudit(host, input, proof, auditDigest, outcomeKind, now);
+    await options.fault?.('after-settle-audit');
+  }
 
   if (input.outcome === 'committed') {
     if (input.location.area === 'active') {
@@ -880,7 +999,7 @@ export async function settleReconcileHold(
         const donePath = reintentDonePath(host, intent.reintentKey);
         await writeJsonAtomic(donePath, done);
         await fsyncParentDirectory(donePath);
-        await deleteReintentRawIntent(host, intent, { fence, now });
+        await deleteReintentRawIntent(host, intent, { fence, now, allowOldRetiredCommit: true });
       }
     } else if (input.location.area === 'dead') {
       await fence.assert();
@@ -945,7 +1064,7 @@ export async function settleReconcileHold(
           ),
         };
         await writeProtectedRecord(host, record, { fence, now });
-        await deleteReintentRawIntent(host, intent, { fence, now });
+        await deleteReintentRawIntent(host, intent, { fence, now, allowOldRetiredCommit: true });
       } else {
         await writeDeadSettlementAudit(host, input, proof, auditDigest, now, { fence });
         await options.fault?.('after-dead-settled');
@@ -998,7 +1117,7 @@ export async function settleReconcileHold(
       const summary = buildTerminalSummary(intent, { reason: 'authority_committed', opId: intent.ab?.opId, terminalAt: now });
       // 仅写 done 审计 + 删除 raw intent；不发布新 active。
       void summary;
-      await deleteReintentRawIntent(host, intent, { fence, now });
+      await deleteReintentRawIntent(host, intent, { fence, now, allowOldRetiredCommit: true });
     }
     return {
       status: 'settled',
@@ -1095,6 +1214,7 @@ export async function settleReconcileHold(
     }
     // 再原子写旧 leaf：清除 reconcileHold；active/pending→pending+reintentIntent；dead 保持 dead+markers。
     const expected = expectedReintentIntent(intentInfo.intent);
+    const capabilityScope = intentInfo.intent.old.capabilityScope;
     const path = leafPathFor(host, input);
     if (input.location.area === 'dead') {
       const dead = await readJsonFile<OutboxItem & { deadAt?: number }>(path);
@@ -1105,6 +1225,10 @@ export async function settleReconcileHold(
         ...dead,
         state: 'dead',
         reintentIntent: expected,
+        meta: {
+          ...(dead.meta ?? {}),
+          ...(capabilityScope ? { capabilityScope } : {}),
+        },
         reintentPrepared: {
           reintentKey: intentInfo.intent.reintentKey,
           holdToken: input.holdToken,
@@ -1134,7 +1258,10 @@ export async function settleReconcileHold(
         ...current,
         state: 'pending',
         reintentIntent: expected,
-        meta: { ...(current.meta ?? {}) },
+        meta: {
+          ...(current.meta ?? {}),
+          ...(capabilityScope ? { capabilityScope } : {}),
+        },
       };
       delete next.reconcileHold;
       delete next.reintentPrepared;

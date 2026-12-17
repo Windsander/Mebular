@@ -7,9 +7,10 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmod, copyFile, lstat, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  SafeLockBusyError,
   acquireSafeLock,
   canonicalJson,
   ensurePrivateDir,
@@ -23,6 +24,17 @@ import { pidAlive, processStartTimeOf, identityLive } from './reconcile-safe-loc
 import {
   FOLD_RING_LIMIT,
   PROOF_SPILL_LIMIT_BYTES,
+  RELEASED_COMPACTED_CHUNK_MAX_BYTES,
+  RELEASED_COMPACTED_CHUNK_MAX_ENTRIES,
+  RELEASED_COMPACTED_MAX_BYTES,
+  RELEASED_COMPACTED_MAX_FILES,
+  releasedAuditEntryOf,
+  sealReleasedCompactedChunk,
+  sealReleasedRollup,
+  validateReleaseAudit,
+  validateReleasedCompactedChunk,
+  validateReleasedRollup,
+  releasedRollupGenesis,
   PROOF_SPILL_LIMIT_SEGMENTS,
   PROOF_SPILL_MAX_BYTES,
   PROOF_SPILL_MAX_ENTRIES,
@@ -37,6 +49,7 @@ import {
   pageDigestOf,
   rawSha256,
   refreshIdOf,
+  scanAllProofNonceBindings,
   scanProofConsumptionFiles,
   scanQuarantineProofFiles,
   sealCleanupManifest,
@@ -410,7 +423,13 @@ async function dirSummaryRecursive(dir, suffix = '.json') {
 export async function probeDurableReferences(dataDir, options = {}) {
   const refs = [];
   const checkDir = async (dir, label, suffix = '.json') => {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw error;
+    }
     for (const entry of entries) {
       if (entry.name.startsWith('.') && suffix !== '') continue;
       if (entry.isDirectory()) {
@@ -542,7 +561,7 @@ async function chmodDbFiles(paths) {
 }
 
 export async function openCapabilityBarrier(options = {}) {
-  const { dataDir, now = () => Date.now(), DatabaseSync: DbClass } = options;
+  const { dataDir, now = () => Date.now(), DatabaseSync: DbClass, fault = null } = options;
   if (typeof dataDir !== 'string' || !dataDir) throw new Error('dataDir required');
   const paths = barrierPaths(dataDir);
   await ensurePrivateDir(dataDir).catch(() => undefined);
@@ -552,14 +571,16 @@ export async function openCapabilityBarrier(options = {}) {
     paths,
     now,
     DbClass,
+    fault,
   });
   await runtime.open();
   return runtime;
 }
 
 export class CapabilityBarrierRuntime {
-  constructor({ dataDir, paths, now, DbClass }) {
+  constructor({ dataDir, paths, now, DbClass, fault = null }) {
     this.dataDir = dataDir;
+    this.fault = typeof fault === 'function' ? fault : null;
     this.paths = paths;
     this.now = now;
     this.DbClass = DbClass ?? DatabaseSync;
@@ -586,6 +607,10 @@ export class CapabilityBarrierRuntime {
     }
   }
 
+  async #fault(phase) {
+    if (typeof this.fault === 'function') await this.fault(phase);
+  }
+
   markCorrupt(reason) {
     this.state = 'corrupt';
     this.repairPending = true;
@@ -606,32 +631,52 @@ export class CapabilityBarrierRuntime {
   }
 
   async open() {
-    try {
-      const markerRaw = await readJsonSafe(this.paths.markerPath, null);
-      const dbExists = await fileExists(this.paths.dbPath);
-      if (!markerRaw) {
-        if (dbExists) {
-          await this.handleMarkerMissingWithDb();
+    let bootstrapped = false;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const markerRaw = await readJsonSafe(this.paths.markerPath, null);
+        const dbExists = await fileExists(this.paths.dbPath);
+        if (!markerRaw) {
+          if (dbExists) {
+            await this.handleMarkerMissingWithDb();
+          } else {
+            await this.freshBootstrap();
+          }
         } else {
-          await this.freshBootstrap();
+          await this.validateExisting(markerRaw);
         }
-      } else {
-        await this.validateExisting(markerRaw);
-      }
-    } catch (error) {
-      const code = error?.code === 'barrier_corrupt'
-        ? error.code
-        : error?.code === 'barrier_repair_in_progress'
+        bootstrapped = true;
+        break;
+      } catch (error) {
+        // P2：并发首开 guard 忙不是 barrier 损坏；短暂重试，不 markCorrupt/不覆盖 durable 文件。
+        if (error instanceof SafeLockBusyError || error?.code === 'SAFE_LOCK_BUSY') {
+          if (attempt < 3) {
+            await new Promise((resolvePromise) => setTimeout(resolvePromise, 60 * (attempt + 1)));
+            continue;
+          }
+          this.corruptReason = null;
+          throw new BarrierError('barrier_busy', 'barrier open guard busy，请重试', true);
+        }
+        const code = error?.code === 'barrier_corrupt'
           ? error.code
-          : 'barrier_corrupt';
-      this.corruptReason = error?.message ?? String(error);
-      this.markCorrupt(code === 'barrier_repair_in_progress' ? error.message : this.corruptReason);
+          : error?.code === 'barrier_repair_in_progress'
+            ? error.code
+            : 'barrier_corrupt';
+        this.corruptReason = error?.message ?? String(error);
+        this.markCorrupt(code === 'barrier_repair_in_progress' ? error.message : this.corruptReason);
+        break;
+      }
+    }
+    if (!bootstrapped && this.state !== 'corrupt') {
+      this.corruptReason = this.corruptReason ?? 'barrier_bootstrap_failed';
+      this.markCorrupt(this.corruptReason);
     }
     await chmodDbFiles(this.paths).catch(() => undefined);
     if (this.isHealthy()) {
       try {
         await this.#recoverActiveMigrationJournal();
         if (typeof this.recoverFoldJournal === 'function') await this.recoverFoldJournal();
+        await scanAllProofNonceBindings(this.dataDir);
         await this.reconcileProofConsumption({ now: this.now() });
       } catch (error) {
         this.corruptReason = error?.message ?? 'proof_consumption_corrupt';
@@ -1033,8 +1078,48 @@ export class CapabilityBarrierRuntime {
            WHERE scope_hash = ? AND state IN ('active','in_progress','supersedes') AND revoked_at IS NULL
            ORDER BY updated_at DESC LIMIT 1`,
         ).get(input.scopeHash);
+        const nextOutcome = input.outcome ?? 'pending';
+        const nextEvidenceIds = JSON.stringify(input.evidenceIds ?? []);
+        const nextEvidenceHashes = JSON.stringify(input.evidenceHashes ?? []);
+        const nextEvidenceHash = input.evidenceHash ?? '';
+        const nextPhase = input.phase ?? 'reconciling';
         if (existing && existing.hold_token === input.holdToken && existing.attempt === input.attempt) {
-          return { duplicate: true, row: this.rowToHold(existing) };
+          const changed = existing.old_request_id !== input.oldRequestId
+            || existing.state !== (input.state ?? 'active')
+            || existing.outcome !== nextOutcome
+            || existing.evidence_ids_json !== nextEvidenceIds
+            || existing.evidence_hashes_json !== nextEvidenceHashes
+            || existing.evidence_hash !== nextEvidenceHash
+            || existing.phase !== nextPhase
+            || (existing.reintent_key ?? null) !== (input.reintentKey ?? null)
+            || (existing.old_lineage_root_id ?? null) !== (input.oldLineageRootId ?? null)
+            || existing.owner_token !== input.ownerToken
+            || existing.worker_epoch !== input.workerEpoch
+            || existing.worker_pid !== input.workerPid
+            || Math.abs(existing.worker_start_time - input.workerStartTime) > 5000
+            || existing.worker_token_hash !== input.workerTokenHash
+            || existing.worker_session !== input.workerSession;
+          if (changed) {
+            db.prepare(
+              `UPDATE settlement_holds
+               SET old_request_id = ?, state = ?, outcome = ?, evidence_ids_json = ?, evidence_hashes_json = ?,
+                   evidence_hash = ?, phase = ?, reintent_key = ?, old_lineage_root_id = ?,
+                   owner_token = ?, worker_epoch = ?, worker_pid = ?, worker_start_time = ?,
+                   worker_token_hash = ?, worker_session = ?, updated_at = ?, expires_at = MAX(expires_at, ?),
+                   orphan_since = ?
+               WHERE scope_hash = ? AND hold_token = ? AND attempt = ?`,
+            ).run(
+              input.oldRequestId, input.state ?? 'active', nextOutcome, nextEvidenceIds, nextEvidenceHashes,
+              nextEvidenceHash, nextPhase, input.reintentKey ?? null, input.oldLineageRootId ?? null,
+              input.ownerToken, input.workerEpoch, input.workerPid, input.workerStartTime,
+              input.workerTokenHash, input.workerSession, now, input.expiresAt ?? now + 300_000,
+              input.orphanSince ?? now, input.scopeHash, input.holdToken, input.attempt,
+            );
+            bump();
+          }
+          const row = db.prepare('SELECT * FROM settlement_holds WHERE scope_hash = ? AND hold_token = ? AND attempt = ?')
+            .get(input.scopeHash, input.holdToken, input.attempt);
+          return { duplicate: !changed, row: this.rowToHold(row) };
         }
         if (existing && input.allowReplace !== true) {
           throw new BarrierError('stale_settlement_hold', '同 scope 已存在 active barrier', false);
@@ -1042,7 +1127,9 @@ export class CapabilityBarrierRuntime {
         if (activeCount + (existing ? 0 : 1) > BARRIER_ACTIVE_HOLD_LIMIT) {
           throw new BarrierError('idempotency_authority_unavailable', 'active barrier 行达上限', true);
         }
+        let preservedCreatedAt = now;
         if (existing) {
+          preservedCreatedAt = existing.hold_token === input.holdToken ? existing.created_at : now;
           db.prepare('DELETE FROM settlement_holds WHERE scope_hash = ? AND hold_token = ? AND attempt = ?')
             .run(existing.scope_hash, existing.hold_token, existing.attempt);
         }
@@ -1059,11 +1146,11 @@ export class CapabilityBarrierRuntime {
           input.oldRequestId,
           input.holdToken,
           input.state ?? 'active',
-          input.outcome ?? 'pending',
-          JSON.stringify(input.evidenceIds ?? []),
-          JSON.stringify(input.evidenceHashes ?? []),
-          input.evidenceHash ?? '',
-          input.phase ?? 'reconciling',
+          nextOutcome,
+          nextEvidenceIds,
+          nextEvidenceHashes,
+          nextEvidenceHash,
+          nextPhase,
           input.reintentKey ?? null,
           input.oldLineageRootId ?? null,
           input.ownerToken,
@@ -1074,13 +1161,15 @@ export class CapabilityBarrierRuntime {
           input.workerSession,
           input.attempt,
           input.attempt,
-          now,
+          preservedCreatedAt,
           now,
           input.expiresAt ?? now + 300_000,
           input.orphanSince ?? now,
         );
         bump();
-        return { duplicate: false };
+        const row = db.prepare('SELECT * FROM settlement_holds WHERE scope_hash = ? AND hold_token = ? AND attempt = ?')
+          .get(input.scopeHash, input.holdToken, input.attempt);
+        return { duplicate: false, row: this.rowToHold(row) };
       });
       return result;
     } catch (error) {
@@ -1245,14 +1334,23 @@ export class CapabilityBarrierRuntime {
   async adopt(input) {
     this.ensureHealthy();
     const now = input.now ?? this.now();
-    const hold = await this.getHoldByToken({
+    let hold = await this.getHoldByToken({
       scopeHash: input.scopeHash,
       holdToken: input.holdToken,
       attempt: input.attempt,
     });
-    if (!hold) throw new BarrierError('barrier_corrupt', 'adopt 目标 barrier 行缺失');
-    if (hold.state === 'released' || hold.revokedAt !== null) {
-      throw new BarrierError('stale_settlement_hold', 'barrier 行已释放');
+    if (!hold || hold.state === 'released' || hold.revokedAt !== null) {
+      // 崩溃恢复：此前 adopt 已递增 attempt 但调用方仍持旧 attempt/审计快照时，允许按同 holdToken
+      // 解析到最新 active 行并继续重绑。
+      const latest = await this.getHoldByToken({
+        scopeHash: input.scopeHash,
+        holdToken: input.holdToken,
+      });
+      if (latest && latest.state !== 'released' && latest.revokedAt === null) {
+        hold = latest;
+      } else {
+        throw new BarrierError('barrier_corrupt', 'adopt 目标 barrier 行缺失');
+      }
     }
     const oldAlive = hold.ownerToken === input.ownerToken
       && hold.workerEpoch === input.epoch
@@ -1288,7 +1386,7 @@ export class CapabilityBarrierRuntime {
     const expiresAt = Math.min(issuedAt + PROOF_TTL_MS_MAX, lock.leaseUntil);
     await this.commitMutation((db, bump) => {
       const row = db.prepare('SELECT * FROM settlement_holds WHERE scope_hash = ? AND hold_token = ? AND attempt = ?')
-        .get(input.scopeHash, input.holdToken, input.attempt);
+        .get(input.scopeHash, input.holdToken, hold.attempt);
       if (!row) throw new BarrierError('stale_settlement_hold', 'adopt 行缺失');
       if (oldAlive) {
         db.prepare(
@@ -1300,11 +1398,11 @@ export class CapabilityBarrierRuntime {
         ).run(
           input.ownerToken, input.epoch, input.workerPid, input.workerStartTime,
           input.workerTokenHash, input.workerSession, attempt, sha256Hex(nonce), issuedAt,
-          now, now, now + 60_000, input.scopeHash, input.holdToken, input.attempt,
+          now, now, now + 60_000, input.scopeHash, input.holdToken, hold.attempt,
         );
       } else {
         db.prepare('DELETE FROM settlement_holds WHERE scope_hash=? AND hold_token=? AND attempt=?')
-          .run(input.scopeHash, input.holdToken, input.attempt);
+          .run(input.scopeHash, input.holdToken, hold.attempt);
         db.prepare(
           `INSERT INTO settlement_holds(
             scope_hash, old_request_id, hold_token, state, outcome,
@@ -1312,8 +1410,8 @@ export class CapabilityBarrierRuntime {
             reintent_key, old_lineage_root_id,
             owner_token, worker_epoch, worker_pid, worker_start_time, worker_token_hash, worker_session,
             attempt, latest_attempt, last_proof_nonce_digest, last_proof_at,
-            created_at, updated_at, expires_at, orphan_since
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            created_at, updated_at, expires_at, orphan_since, reintent_op_id, release_eligible
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         ).run(
           row.scope_hash, row.old_request_id, row.hold_token, row.state, row.outcome,
           row.evidence_ids_json, row.evidence_hashes_json, row.evidence_hash, row.phase,
@@ -1321,6 +1419,7 @@ export class CapabilityBarrierRuntime {
           input.ownerToken, input.epoch, input.workerPid, input.workerStartTime,
           input.workerTokenHash, input.workerSession, attempt, attempt, sha256Hex(nonce), issuedAt,
           row.created_at, now, Math.max(row.expires_at, now + 60_000), now,
+          row.reintent_op_id ?? null, row.release_eligible ?? 0,
         );
       }
       bump();
@@ -1376,6 +1475,8 @@ export class CapabilityBarrierRuntime {
       db.prepare(
         `UPDATE settlement_holds
          SET outcome = COALESCE(?, outcome), evidence_hash = COALESCE(?, evidence_hash),
+             evidence_ids_json = COALESCE(?, evidence_ids_json),
+             evidence_hashes_json = COALESCE(?, evidence_hashes_json),
              phase = COALESCE(?, phase), reintent_key = COALESCE(?, reintent_key),
              old_lineage_root_id = COALESCE(?, old_lineage_root_id),
              reintent_op_id = COALESCE(?, reintent_op_id),
@@ -1385,6 +1486,8 @@ export class CapabilityBarrierRuntime {
       ).run(
         input.outcome ?? null,
         input.evidenceHash ?? null,
+        input.evidenceIds !== undefined ? JSON.stringify(input.evidenceIds) : null,
+        input.evidenceHashes !== undefined ? JSON.stringify(input.evidenceHashes) : null,
         input.phase ?? null,
         input.reintentKey ?? null,
         input.oldLineageRootId ?? null,
@@ -1404,16 +1507,37 @@ export class CapabilityBarrierRuntime {
   async recordProofConsumption(audit, now = this.now()) {
     this.ensureHealthy();
     const nonceDigest = audit.nonceDigest ?? sha256Hex(audit.nonce);
+    let allLayer;
+    try { allLayer = await scanAllProofNonceBindings(this.dataDir); } catch (error) {
+      if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
+      throw error;
+    }
+    const layerEntry = allLayer.get(nonceDigest);
+    if (layerEntry && (layerEntry.scopeHash !== audit.scopeHash
+      || layerEntry.holdToken !== audit.holdToken || layerEntry.attempt !== audit.attempt)) {
+      throw new BarrierError('proof_consumption_corrupt', 'nonceDigest 跨层绑定冲突');
+    }
     const existing = this.db.prepare('SELECT * FROM proof_nonce_digest WHERE nonce_digest = ?').get(nonceDigest);
     if (existing) {
       const active = this.db.prepare('SELECT * FROM proof_consumption_active WHERE nonce_digest = ?').get(nonceDigest);
       const history = this.db.prepare('SELECT * FROM proof_consumption_history WHERE nonce_digest = ?').get(nonceDigest);
-      const same = (active || history)
-        && (active?.scope_hash ?? history?.scope_hash) === audit.scopeHash
-        && (active?.hold_token ?? history?.hold_token) === audit.holdToken
-        && (active?.attempt ?? history?.attempt) === audit.attempt;
-      if (!same) throw new BarrierError('proof_consumption_corrupt', 'nonceDigest 全局冲突');
+      const row = active || history;
+      const sameBinding = row
+        && row.scope_hash === audit.scopeHash
+        && row.hold_token === audit.holdToken
+        && row.attempt === audit.attempt;
+      if (!sameBinding) throw new BarrierError('proof_consumption_corrupt', 'nonceDigest 全局冲突');
+      const sameRecord = row.outcome === audit.outcome
+        && row.evidence_hash === audit.evidenceHash
+        && row.proof_mac === audit.proofMac
+        && row.audit_digest === audit.auditDigest
+        && row.location_area === (audit.location?.area ?? 'active')
+        && row.location_item_id === (audit.location?.itemId ?? audit.itemId ?? '');
+      if (!sameRecord) throw new BarrierError('proof_consumption_corrupt', 'proof-consumption duplicate 字段不一致');
       return { duplicate: true };
+    }
+    if (layerEntry) {
+      throw new BarrierError('proof_consumption_corrupt', 'nonceDigest 已存在于历史/压缩/折叠层，拒绝重用', false);
     }
     // 动态 tier：匹配当前 hold 的 issued/latest_consumed 指针为 active，其余 history。
     const holdRow = this.db.prepare(
@@ -1481,20 +1605,125 @@ export class CapabilityBarrierRuntime {
     }
   }
 
+  #reconcileRelPath(path) {
+    return relative(this.paths.reconcileDir, path).split(sep).join('/');
+  }
+
+  #reconcilePathHash(path) {
+    return sha256Hex(this.#reconcileRelPath(path));
+  }
+
+  #migrationJournalEntry({ sourcePath, targetPath, record, targetNamespace, segmentSeq }) {
+    const entry = {
+      sourceActivePathHash: this.#reconcilePathHash(sourcePath),
+      sourceFileHash: record.fileHash,
+      scopeHash: record.scopeHash,
+      holdToken: record.holdToken,
+      attempt: record.attempt,
+      nonceDigest: record.nonceDigest,
+      targetNamespace,
+    };
+    if (targetPath) {
+      entry.targetPathHash = this.#reconcilePathHash(targetPath);
+      entry.targetFileHash = record.targetFileHash ?? record.fileHash;
+    }
+    if (segmentSeq !== undefined) entry.segmentSeq = segmentSeq;
+    return entry;
+  }
+
+  #validateMigrationJournalEntries(entries) {
+    if (!Array.isArray(entries) || entries.length === 0 || entries.length > 4) {
+      throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entries 数量非法');
+    }
+    for (const e of entries) {
+      if (!/^[0-9a-f]{64}$/.test(String(e.sourceActivePathHash ?? ''))
+        || !/^[0-9a-f]{64}$/.test(String(e.sourceFileHash ?? ''))
+        || !/^[0-9a-f]{64}$/.test(String(e.scopeHash ?? ''))
+        || typeof e.holdToken !== 'string' || !Number.isInteger(e.attempt)
+        || !/^[0-9a-f]{64}$/.test(String(e.nonceDigest ?? ''))
+        || (e.targetNamespace !== 'history' && e.targetNamespace !== 'spill')
+        || (e.targetPathHash !== undefined && !/^[0-9a-f]{64}$/.test(String(e.targetPathHash)))
+        || (e.targetFileHash !== undefined && !/^[0-9a-f]{64}$/.test(String(e.targetFileHash)))) {
+        throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entry 非法');
+      }
+    }
+    const text = JSON.stringify(entries);
+    if (Buffer.byteLength(text, 'utf8') > 2048) {
+      throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal row 超过 2KiB');
+    }
+  }
+
+  async #insertMigrationJournalRows(plans, now) {
+    const ids = [];
+    await this.commitMutation((db) => {
+      for (const plan of plans) {
+        this.#validateMigrationJournalEntries(plan.entries);
+        const result = db.prepare(
+          `INSERT INTO active_migration_journal(
+            hold_token, scope_hash, attempt, barrier_generation, target_namespace,
+            prepared_files_json, state, created_at, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?)`,
+        ).run(
+          plan.holdToken, plan.scopeHash, plan.attempt, this.barrierGeneration + 1,
+          plan.targetNamespace, JSON.stringify(plan.entries), 'prepared', now, now,
+        );
+        ids.push(Number(result.lastInsertRowid));
+      }
+    });
+    return ids;
+  }
+
+  async #deleteMigrationJournalRows(ids) {
+    if (!ids.length) return;
+    await this.commitMutation((db) => {
+      for (const id of ids) db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(id);
+    }).catch(() => undefined);
+  }
+
+  async #findJournalFilePath(pathHash) {
+    if (!pathHash) return null;
+    const dirs = [
+      this.paths.proofActiveDir,
+      this.paths.proofHistoryDir,
+      this.paths.proofSpillDir,
+      join(this.paths.proofSpillDir, '.prepared'),
+    ];
+    for (const dir of dirs) {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const path = join(dir, entry.name);
+        if (this.#reconcilePathHash(path) === pathHash) return path;
+      }
+    }
+    return null;
+  }
+
   async #recoverActiveMigrationJournal() {
     if (!this.db) return;
     const rows = this.db.prepare('SELECT * FROM active_migration_journal').all();
     if (!rows.length) return;
     for (const row of rows) {
-      let files = [];
-      try { files = JSON.parse(row.prepared_files_json ?? '[]'); } catch { files = []; }
-      if (row.state === 'prepared') {
-        for (const f of files) {
-          if (f.toPath) await rm(f.toPath, { force: true }).catch(() => undefined);
-        }
-      } else if (row.state === 'committed') {
-        for (const f of files) {
-          if (f.fromPath) await rm(f.fromPath, { force: true }).catch(() => undefined);
+      let entries = [];
+      try { entries = JSON.parse(row.prepared_files_json ?? '[]'); } catch { entries = []; }
+      for (const e of Array.isArray(entries) ? entries : []) {
+        // 兼容旧行绝对 fromPath/toPath（若存在）；新行只保存 pathHash，不落本地路径。
+        if (row.state === 'prepared') {
+          const targetPath = e.toPath ?? await this.#findJournalFilePath(e.targetPathHash);
+          const sourcePath = e.fromPath ?? await this.#findJournalFilePath(e.sourceActivePathHash);
+          if (targetPath) {
+            const targetBytes = await readFile(targetPath).catch(() => null);
+            if (targetBytes && e.sourceFileHash && rawSha256(targetBytes) === e.sourceFileHash && sourcePath) {
+              const sourceExists = await fileExists(sourcePath);
+              if (!sourceExists) {
+                await writePrivateTextDurable(sourcePath, targetBytes.toString('utf8')).catch(() => undefined);
+              }
+            }
+            if (targetPath !== sourcePath) await rm(targetPath, { force: true }).catch(() => undefined);
+          }
+        } else if (row.state === 'committed') {
+          const sourcePath = e.fromPath ?? await this.#findJournalFilePath(e.sourceActivePathHash);
+          if (sourcePath) await rm(sourcePath, { force: true }).catch(() => undefined);
         }
       }
       this.db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(row.id);
@@ -1537,15 +1766,8 @@ export class CapabilityBarrierRuntime {
     return { files, bytes };
   }
 
-  async appendSpillEntries(entries, options = {}) {
-    this.ensureHealthy();
+  async #planSpillSegments(entries, startSeq, foldedWatermark = null) {
     if (!Array.isArray(entries)) throw new BarrierError('validation_error', 'spill entries 必须是数组');
-    if (entries.length === 0) return [];
-    const quota = await this.#spillQuota();
-    if (quota.files + 1 > PROOF_SPILL_LIMIT_SEGMENTS || quota.bytes > PROOF_SPILL_LIMIT_BYTES) {
-      throw new BarrierError('proof_compaction_history_overflow', 'spill 配额已满', true);
-    }
-    await ensurePrivateDir(this.paths.proofSpillDir);
     const chunks = [];
     let current = [];
     let currentBytes = 0;
@@ -1577,8 +1799,9 @@ export class CapabilityBarrierRuntime {
       currentBytes += size;
     }
     if (current.length) chunks.push(current);
+    const planned = [];
     const refs = [];
-    let seq = await this.#nextSpillSegmentSeq();
+    let seq = startSeq;
     for (const chunk of chunks) {
       const fileName = `${String(seq).padStart(8, '0')}.json`;
       const sealed = sealSpillRecord({
@@ -1587,24 +1810,45 @@ export class CapabilityBarrierRuntime {
         segmentSeq: seq,
         barrierDbId: this.barrierDbId,
         entries: chunk,
-        foldedWatermark: options.foldedWatermark ?? null,
+        foldedWatermark,
       });
       if (sealed.byteLength > PROOF_SPILL_MAX_BYTES) {
         throw new BarrierError('proof_compaction_invalid', 'spill 段超过 256KiB');
       }
       const path = join(this.paths.proofSpillDir, fileName);
-      await writeJsonDurable(path, sealed);
-      await chmod(path, 0o600).catch(() => undefined);
-      refs.push({
+      const fileHash = rawSha256(Buffer.from(JSON.stringify(sealed), 'utf8'));
+      const ref = {
         segmentSeq: seq,
         segmentFileNameHash: sha256Hex(fileName),
-        segmentFileHash: rawSha256(Buffer.from(JSON.stringify(sealed), 'utf8')),
+        segmentFileHash: fileHash,
         byteLength: sealed.byteLength,
         entryCount: chunk.length,
         entriesDigest: spillEntriesDigest(chunk),
         fileName,
-      });
+      };
+      planned.push({ seq, fileName, sealed, entries: chunk, path, fileHash, byteLength: sealed.byteLength, ref });
+      refs.push(ref);
       seq += 1;
+    }
+    return { planned, refs };
+  }
+
+  async appendSpillEntries(entries, options = {}) {
+    this.ensureHealthy();
+    if (!Array.isArray(entries)) throw new BarrierError('validation_error', 'spill entries 必须是数组');
+    if (entries.length === 0) return [];
+    const quota = await this.#spillQuota();
+    if (quota.files + 1 > PROOF_SPILL_LIMIT_SEGMENTS || quota.bytes > PROOF_SPILL_LIMIT_BYTES) {
+      throw new BarrierError('proof_compaction_history_overflow', 'spill 配额已满', true);
+    }
+    const { planned, refs } = await this.#planSpillSegments(entries, await this.#nextSpillSegmentSeq(), options.foldedWatermark ?? null);
+    if (quota.files + planned.length > PROOF_SPILL_LIMIT_SEGMENTS) {
+      throw new BarrierError('proof_compaction_history_overflow', 'spill 配额已满', true);
+    }
+    await ensurePrivateDir(this.paths.proofSpillDir);
+    for (const p of planned) {
+      await writeJsonDurable(p.path, p.sealed);
+      await chmod(p.path, 0o600).catch(() => undefined);
     }
     return refs;
   }
@@ -1708,6 +1952,10 @@ export class CapabilityBarrierRuntime {
     this.ensureHealthy();
     const now = options.now ?? this.now();
     await this.#expireStaleCleanupPlans(now);
+    try { await scanAllProofNonceBindings(this.dataDir); } catch (error) {
+      if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
+      throw error;
+    }
     const rawFiles = await this.#scanProofFiles();
     const activeFiles = rawFiles.filter((f) => f.tier === 'active');
     const historyFiles = rawFiles.filter((f) => f.tier === 'history');
@@ -1770,46 +2018,116 @@ export class CapabilityBarrierRuntime {
         }
       }
     }
-    const undo = [];
-    const movedKeys = new Set();
-    const spilledKeys = new Set();
+    // P1-2：文件迁移/溢出全部先写 active_migration_journal(prepared)，再写目标副本；
+    // DB 事务提交(表移动 + journal committed)后才删除 active 源文件，崩溃可确定性前滚/回滚。
+    let nextSpillSeq = await this.#nextSpillSegmentSeq();
+    const spillPlans = [];
+    for (const f of plannedSpills) {
+      const entries = [{
+        nonceDigest: f.record.nonceDigest,
+        attempt: f.record.attempt,
+        outcome: f.record.outcome,
+        evidenceHash: f.record.evidenceHash,
+        auditDigest: f.record.auditDigest,
+        consumedAt: f.record.consumedAt,
+        scopeHash: f.record.scopeHash,
+        holdToken: f.record.holdToken,
+      }];
+      const { planned, refs } = await this.#planSpillSegments(entries, nextSpillSeq, null);
+      nextSpillSeq += planned.length;
+      spillPlans.push({ source: f, sourcePath: join(this.paths.proofActiveDir, f.fileName), planned, refs });
+    }
+    const moveOps = plannedMoves.map((move) => ({
+      move,
+      source: join(move.from === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir, move.file.fileName),
+      target: join(move.to === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir, move.file.fileName),
+    }));
+    const journalPlans = [];
+    for (const op of moveOps) {
+      const rec = op.move.file.record;
+      journalPlans.push({
+        holdToken: rec.holdToken,
+        scopeHash: rec.scopeHash,
+        attempt: rec.attempt,
+        targetNamespace: 'history',
+        entries: [this.#migrationJournalEntry({
+          sourcePath: op.source,
+          targetPath: op.target,
+          record: {
+            scopeHash: rec.scopeHash,
+            holdToken: rec.holdToken,
+            attempt: rec.attempt,
+            nonceDigest: rec.nonceDigest,
+            fileHash: op.move.file.fileHash,
+            targetFileHash: op.move.file.fileHash,
+          },
+          targetNamespace: 'history',
+        })],
+      });
+    }
+    for (const plan of spillPlans) {
+      const rec = plan.source.record;
+      journalPlans.push({
+        holdToken: rec.holdToken,
+        scopeHash: rec.scopeHash,
+        attempt: rec.attempt,
+        targetNamespace: 'spill',
+        entries: plan.planned.map((p) => this.#migrationJournalEntry({
+          sourcePath: plan.sourcePath,
+          targetPath: p.path,
+          record: {
+            scopeHash: rec.scopeHash,
+            holdToken: rec.holdToken,
+            attempt: rec.attempt,
+            nonceDigest: rec.nonceDigest,
+            fileHash: plan.source.fileHash,
+            targetFileHash: p.fileHash,
+          },
+          targetNamespace: 'spill',
+          segmentSeq: p.seq,
+        })),
+      });
+    }
+    let journalIds = [];
+    const writtenTargets = [];
+    let committed = false;
     try {
+      if (journalPlans.length > 0) {
+        journalIds = await this.#insertMigrationJournalRows(journalPlans, now);
+      }
+      for (const op of moveOps) {
+        const bytes = await readFile(op.source);
+        if (rawSha256(bytes) !== op.move.file.fileHash || bytes.length !== op.move.file.fileSize) {
+          throw new BarrierError('proof_consumption_corrupt', 'proof 迁移源文件 hash/size 不一致');
+        }
+        await ensurePrivateDir(op.move.to === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir);
+        await writePrivateTextDurable(op.target, bytes.toString('utf8'));
+        await chmod(op.target, 0o600).catch(() => undefined);
+        writtenTargets.push(op.target);
+      }
+      for (const plan of spillPlans) {
+        await ensurePrivateDir(this.paths.proofSpillDir);
+        for (const p of plan.planned) {
+          await writeJsonDurable(p.path, p.sealed);
+          await chmod(p.path, 0o600).catch(() => undefined);
+          writtenTargets.push(p.path);
+        }
+      }
+      await this.#fault('after-proof-targets-written');
+      const movedFromKeys = new Set(plannedMoves.map((move) => move.file.keyHash));
+      const spilledKeys2 = new Set(plannedSpills.map((file) => file.keyHash));
+      const filesAfter = [];
+      for (const f of rawFiles) {
+        if (movedFromKeys.has(f.keyHash) || spilledKeys2.has(f.keyHash)) continue;
+        filesAfter.push(f);
+      }
       for (const move of plannedMoves) {
-        const fromDir = move.from === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir;
-        const toDir = move.to === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir;
-        const source = join(fromDir, move.file.fileName);
-        const target = join(toDir, move.file.fileName);
-        await ensurePrivateDir(toDir);
-        const bytes = await readFile(source);
-        await writePrivateTextDurable(target, bytes.toString('utf8'));
-        await rm(source, { force: true });
-        undo.push(async () => {
-          await writePrivateTextDurable(source, bytes.toString('utf8')).catch(() => undefined);
-          await rm(target, { force: true }).catch(() => undefined);
-        });
-        movedKeys.add(move.file.keyHash);
-      }
-      for (const f of plannedSpills) {
-        const refs = await this.appendSpillEntries([{
-          nonceDigest: f.record.nonceDigest,
-          attempt: f.record.attempt,
-          outcome: f.record.outcome,
-          evidenceHash: f.record.evidenceHash,
-          auditDigest: f.record.auditDigest,
-          consumedAt: f.record.consumedAt,
-          scopeHash: f.record.scopeHash,
-          holdToken: f.record.holdToken,
-        }], { now });
-        const sourcePath = join(this.paths.proofActiveDir, f.fileName);
-        const bytes = await readFile(sourcePath);
-        await rm(sourcePath, { force: true });
-        spilledKeys.add(f.keyHash);
-        undo.push(async () => {
-          await writePrivateTextDurable(sourcePath, bytes.toString('utf8')).catch(() => undefined);
-          for (const ref of refs) await rm(join(this.paths.proofSpillDir, ref.fileName), { force: true }).catch(() => undefined);
+        filesAfter.push({
+          ...move.file,
+          tier: move.to,
+          filePath: join(move.to === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir, move.file.fileName),
         });
       }
-      const filesAfter = await this.#scanProofFiles();
       await this.commitMutation((db, bump) => {
         // Apply moves/spills to tables first.
         for (const move of plannedMoves) {
@@ -1929,10 +2247,29 @@ export class CapabilityBarrierRuntime {
             bump();
           }
         }
+        for (const id of journalIds) {
+          db.prepare("UPDATE active_migration_journal SET state = 'committed', updated_at = ? WHERE id = ?").run(now, id);
+        }
+        if (journalIds.length > 0) bump();
       });
+      committed = true;
+      await this.#fault('after-proof-db-commit');
+      for (const op of moveOps) {
+        await rm(op.source, { force: true }).catch(() => undefined);
+        await fsyncDir(op.move.from === 'active' ? this.paths.proofActiveDir : this.paths.proofHistoryDir).catch(() => undefined);
+      }
+      for (const plan of spillPlans) {
+        await rm(plan.sourcePath, { force: true }).catch(() => undefined);
+        await fsyncDir(this.paths.proofActiveDir).catch(() => undefined);
+      }
+      await this.#fault('after-proof-source-removed');
+      await this.#deleteMigrationJournalRows(journalIds);
       return { ok: true, files: filesAfter, moved: plannedMoves.length, spilled: plannedSpills.length };
     } catch (error) {
-      for (const fn of undo.reverse()) await fn().catch(() => undefined);
+      if (!committed) {
+        for (const path of writtenTargets.reverse()) await rm(path, { force: true }).catch(() => undefined);
+        await this.#deleteMigrationJournalRows(journalIds);
+      }
       if (error instanceof BarrierError) throw error;
       if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
       throw error;
@@ -1961,18 +2298,26 @@ export class CapabilityBarrierRuntime {
         fileSize: f.fileSize,
         nonceDigest: f.record.nonceDigest,
       }));
-      let journalId = null;
-      await this.commitMutation((db, bump) => {
-        const result = db.prepare(
-          `INSERT INTO active_migration_journal(
-            hold_token, scope_hash, attempt, barrier_generation, target_namespace,
-            prepared_files_json, state, created_at, updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?)`,
-        ).run(hold.holdToken, hold.scopeHash, hold.attempt, this.barrierGeneration + 1, 'history',
-          JSON.stringify(journalFiles), 'prepared', now, now);
-        journalId = Number(result.lastInsertRowid);
-        bump();
-      });
+      const plans = activeHoldFiles.map((f) => ({
+        holdToken: hold.holdToken,
+        scopeHash: hold.scopeHash,
+        attempt: hold.attempt,
+        targetNamespace: 'history',
+        entries: [this.#migrationJournalEntry({
+          sourcePath: join(this.paths.proofActiveDir, f.fileName),
+          targetPath: join(this.paths.proofHistoryDir, f.fileName),
+          record: {
+            scopeHash: hold.scopeHash,
+            holdToken: hold.holdToken,
+            attempt: hold.attempt,
+            nonceDigest: f.record.nonceDigest,
+            fileHash: f.fileHash,
+            targetFileHash: f.fileHash,
+          },
+          targetNamespace: 'history',
+        })],
+      }));
+      const journalIds = await this.#insertMigrationJournalRows(plans, now);
       await ensurePrivateDir(this.paths.proofHistoryDir);
       const copies = [];
       try {
@@ -1987,54 +2332,80 @@ export class CapabilityBarrierRuntime {
         }
       } catch (error) {
         for (const copy of copies) await rm(copy.toPath, { force: true }).catch(() => undefined);
-        await this.commitMutation((db) => {
-          db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(journalId);
-        }).catch(() => undefined);
+        await this.#deleteMigrationJournalRows(journalIds);
         throw error;
       }
-      return { action: 'history', files: activeHoldFiles, journalId, journalFiles };
+      return { action: 'history', files: activeHoldFiles, journalIds, journalFiles };
     }
-    // spill target
-    const entries = activeHoldFiles.map((f) => ({
-      nonceDigest: f.record.nonceDigest,
-      attempt: f.record.attempt,
-      outcome: f.record.outcome,
-      evidenceHash: f.record.evidenceHash,
-      auditDigest: f.record.auditDigest,
-      consumedAt: f.record.consumedAt,
-      scopeHash: f.record.scopeHash,
-      holdToken: f.record.holdToken,
-    }));
-    let journalId = null;
-    const planned = activeHoldFiles.map((f) => ({
-      keyHash: f.keyHash,
-      fileName: f.fileName,
-      fromPath: join(this.paths.proofActiveDir, f.fileName),
-      fileHash: f.fileHash,
-      fileSize: f.fileSize,
-      nonceDigest: f.record.nonceDigest,
-    }));
-    await this.commitMutation((db, bump) => {
-      const result = db.prepare(
-        `INSERT INTO active_migration_journal(
-          hold_token, scope_hash, attempt, barrier_generation, target_namespace,
-          prepared_files_json, state, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?)`,
-      ).run(hold.holdToken, hold.scopeHash, hold.attempt, this.barrierGeneration + 1, 'spill',
-        JSON.stringify(planned), 'prepared', now, now);
-      journalId = Number(result.lastInsertRowid);
-      bump();
-    });
-    let spillRefs = [];
+    // spill target：逐 active 文件预生成 spill 段，journal prepared 先记录源+目标 hash，再写目标段。
+    let nextSeq = await this.#nextSpillSegmentSeq();
+    const plannedSources = [];
+    const plans = [];
+    for (const f of activeHoldFiles) {
+      const entries = [{
+        nonceDigest: f.record.nonceDigest,
+        attempt: f.record.attempt,
+        outcome: f.record.outcome,
+        evidenceHash: f.record.evidenceHash,
+        auditDigest: f.record.auditDigest,
+        consumedAt: f.record.consumedAt,
+        scopeHash: f.record.scopeHash,
+        holdToken: f.record.holdToken,
+      }];
+      const { planned, refs } = await this.#planSpillSegments(entries, nextSeq, null);
+      nextSeq += planned.length;
+      const sourcePath = join(this.paths.proofActiveDir, f.fileName);
+      plans.push({
+        holdToken: hold.holdToken,
+        scopeHash: hold.scopeHash,
+        attempt: hold.attempt,
+        targetNamespace: 'spill',
+        entries: planned.map((p) => this.#migrationJournalEntry({
+          sourcePath,
+          targetPath: p.path,
+          record: {
+            scopeHash: hold.scopeHash,
+            holdToken: hold.holdToken,
+            attempt: hold.attempt,
+            nonceDigest: f.record.nonceDigest,
+            fileHash: f.fileHash,
+            targetFileHash: p.fileHash,
+          },
+          targetNamespace: 'spill',
+          segmentSeq: p.seq,
+        })),
+      });
+      plannedSources.push({
+        keyHash: f.keyHash,
+        fileName: f.fileName,
+        fromPath: sourcePath,
+        fileHash: f.fileHash,
+        fileSize: f.fileSize,
+        nonceDigest: f.record.nonceDigest,
+        planned,
+        refs,
+      });
+    }
+    const journalIds = await this.#insertMigrationJournalRows(plans, now);
+    const spillRefs = [];
+    const spillTargets = [];
     try {
-      spillRefs = await this.appendSpillEntries(entries, { now });
+      await ensurePrivateDir(this.paths.proofSpillDir);
+      for (const source of plannedSources) {
+        for (const p of source.planned) {
+          await writeJsonDurable(p.path, p.sealed);
+          await chmod(p.path, 0o600).catch(() => undefined);
+          spillTargets.push(p.path);
+          spillRefs.push(p.ref);
+        }
+      }
+      await this.#fault('after-release-targets-written');
     } catch (error) {
-      await this.commitMutation((db) => {
-        db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(journalId);
-      }).catch(() => undefined);
+      for (const path of spillTargets.reverse()) await rm(path, { force: true }).catch(() => undefined);
+      await this.#deleteMigrationJournalRows(journalIds);
       throw error;
     }
-    return { action: 'spill', files: activeHoldFiles, journalId, journalFiles: planned, spillRefs };
+    return { action: 'spill', files: activeHoldFiles, journalIds, journalFiles: plannedSources, spillRefs, spillTargets };
   }
 
   async #ledgerForUpdate(now) {
@@ -2427,26 +2798,23 @@ export class CapabilityBarrierRuntime {
         await writeJsonDurable(join(preparedDir, chunk.fileName), chunk.sealed);
         await chmod(join(preparedDir, chunk.fileName), 0o600).catch(() => undefined);
       }
-      // Move prepared spill files to live spill before ledger commit (replacement refs must exist).
-      for (const chunk of planned) {
-        const bytes = await readFile(join(preparedDir, chunk.fileName));
-        const dest = join(this.paths.proofSpillDir, chunk.fileName);
-        await writePrivateTextDurable(dest, bytes.toString('utf8'));
-        await chmod(dest, 0o600).catch(() => undefined);
-      }
+      await this.#fault('after-fold-refresh-prepared');
       const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
       await ensurePrivateDir(this.paths.proofFoldedDir);
       await writeJsonDurable(ledgerPath, sealedLedger);
       await chmod(ledgerPath, 0o600).catch(() => undefined);
+      await this.#fault('after-fold-ledger-write');
       await this.commitMutation((db, bump) => {
         db.prepare("UPDATE fold_journal SET state = 'committed', updated_at = ? WHERE fold_id = ?").run(now, refreshId);
         bump();
       });
-      await this.#moveSpillSourcesToAborted(sourceRefs, refreshId, now, now);
-      await rm(preparedDir, { recursive: true, force: true }).catch(() => undefined);
-      await this.commitMutation((db) => {
-        db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(refreshId);
-      });
+      await this.#fault('after-fold-journal-committed');
+      await this.#finalizeFoldTail({
+        fold_id: refreshId,
+        mode: 'refresh',
+        source_segments_json: JSON.stringify(sourceRefs),
+        created_at: now,
+      }, sealedLedger);
       return {
         folded: 0, refresh: true, refreshId, refreshSeq,
         replacedSegments: replacementRefs, sourceSegments: sourceRefs,
@@ -2665,27 +3033,24 @@ export class CapabilityBarrierRuntime {
       void bump;
     });
     const stagingDir = await this.#writeStagingBuckets(foldId, updates);
-    // Commit canonical buckets then ledger.
-    const canonicalBucketsDir = join(this.paths.proofFoldedDir, 'buckets');
-    await ensurePrivateDir(canonicalBucketsDir);
-    for (const [bucketId, sealed] of updates) {
-      const dest = join(canonicalBucketsDir, `bucket-${String(bucketId).padStart(3, '0')}.json`);
-      await writeJsonDurable(dest, sealed);
-      await chmod(dest, 0o600).catch(() => undefined);
-    }
+    await this.#fault('after-fold-staging-written');
     const ledgerPath = join(this.paths.proofFoldedDir, 'ledger.json');
     await ensurePrivateDir(this.paths.proofFoldedDir);
     await writeJsonDurable(ledgerPath, sealedLedger);
     await chmod(ledgerPath, 0o600).catch(() => undefined);
+    await this.#fault('after-fold-ledger-write');
     await this.commitMutation((db, bump) => {
       db.prepare("UPDATE fold_journal SET state = 'committed', updated_at = ? WHERE fold_id = ?").run(now, foldId);
       bump();
     });
-    await this.#moveSpillSourcesToAborted(sourceRefs, foldId, now, now);
-    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
-    await this.commitMutation((db) => {
-      db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(foldId);
-    });
+    await this.#fault('after-fold-journal-committed');
+    await this.#finalizeFoldTail({
+      fold_id: foldId,
+      mode: 'fold',
+      source_segments_json: JSON.stringify(sourceRefs),
+      created_at: now,
+    }, sealedLedger);
+    void stagingDir;
     return {
       folded: entries.length,
       foldId,
@@ -3120,8 +3485,11 @@ export class CapabilityBarrierRuntime {
     const { cleanupId, proofKey } = input;
     const plan = this.db.prepare('SELECT * FROM cleanup_plans WHERE cleanup_id = ?').get(cleanupId);
     if (!plan) throw new BarrierError('proof_cleanup_generation_changed', 'cleanup plan 不存在', false);
-    if (plan.state === 'finalized' || plan.state === 'aborted' || plan.state === 'expired') {
-      throw new BarrierError('proof_cleanup_aborted', 'cleanup plan 已终态', false);
+    if (plan.state === 'finalized') {
+      return { ok: true, state: 'finalized', alreadyFinalized: true, barrierGeneration: this.barrierGeneration };
+    }
+    if (plan.state === 'aborted' || plan.state === 'expired') {
+      return { ok: true, state: plan.state, alreadyAborted: true, barrierGeneration: this.barrierGeneration };
     }
     const { manifest } = await this.#readCleanupManifest(cleanupId);
     const expired = plan.lease_until !== null && plan.lease_until < now;
@@ -3466,6 +3834,342 @@ export class CapabilityBarrierRuntime {
     return { finalized: true, alreadyFinalized: false, cleanupId, barrierGeneration: nextGeneration, resultHash };
   }
 
+
+  /** 维护入口：释放审计 active→history 迁移、history→.compacted 压缩与 rollup（§2.5）。 */
+  async compactReleasedAudits(options = {}) {
+    this.ensureHealthy();
+    const now = options.now ?? this.now();
+    if (options.force) return this.#compactReleasedHistoryBatch(now);
+    if (options.rollup) return this.#rollupOldestReleasedChunk(now);
+    await this.#reclaimReleasedAuditCapacity(now);
+    return true;
+  }
+
+  async #readReleaseAuditDir(dir) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const out = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+      const path = join(dir, entry.name);
+      const raw = await readJsonSafe(path, null);
+      if (!raw) throw new BarrierError('barrier_corrupt', 'release audit 不可读');
+      try { validateReleaseAudit(raw); } catch (error) {
+        if (error instanceof BarrierError) throw error;
+        throw new BarrierError(error?.code ?? 'barrier_corrupt', error?.message ?? 'release audit 损坏');
+      }
+      out.push({ fileName: entry.name, path, audit: raw });
+    }
+    out.sort((a, b) => (a.audit.releasedAt - b.audit.releasedAt)
+      || a.audit.releaseIdHash.localeCompare(b.audit.releaseIdHash));
+    return out;
+  }
+
+  async #readReleasedCompactedChunks() {
+    const dir = this.paths.releasedCompactedDir;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const chunks = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+      const path = join(dir, entry.name);
+      const raw = await readJsonSafe(path, null);
+      if (!raw) throw new BarrierError('barrier_corrupt', `released compacted chunk 不可读 ${entry.name}`);
+      try { validateReleasedCompactedChunk(raw, entry.name); } catch (error) {
+        throw error instanceof BarrierError ? error : new BarrierError(error?.code ?? 'barrier_corrupt', error?.message ?? 'released compacted 损坏');
+      }
+      chunks.push({ fileName: entry.name, path, chunk: raw });
+    }
+    chunks.sort((a, b) => a.chunk.chunkSeq - b.chunk.chunkSeq);
+    return chunks;
+  }
+
+  async #readReleasedRollup() {
+    const path = this.paths.releasedRollupPath;
+    const raw = await readJsonSafe(path, null);
+    if (!raw) return { rollup: null, rawDigest: '0'.repeat(64), path };
+    try { validateReleasedRollup(raw); } catch (error) {
+      throw error instanceof BarrierError ? error : new BarrierError(error?.code ?? 'barrier_corrupt', error?.message ?? 'released rollup 损坏');
+    }
+    const text = await readFile(path, 'utf8');
+    return { rollup: raw, rawDigest: rawSha256(Buffer.from(text, 'utf8')), path };
+  }
+
+  async #compactReleasedHistoryBatch(_now) {
+    await ensurePrivateDir(this.paths.releasedHistoryDir);
+    await ensurePrivateDir(this.paths.releasedCompactedDir);
+    const chunks = await this.#readReleasedCompactedChunks();
+    const { rollup } = await this.#readReleasedRollup();
+    const chunkBytes = chunks.reduce((sum, c) => sum + Buffer.byteLength(JSON.stringify(c.chunk), 'utf8'), 0);
+    if (chunks.length >= RELEASED_COMPACTED_MAX_FILES || chunkBytes >= RELEASED_COMPACTED_MAX_BYTES) return false;
+    const compactedIds = new Set();
+    for (const c of chunks) for (const e of c.chunk.entries) compactedIds.add(e.releaseIdHash);
+    const history = await this.#readReleaseAuditDir(this.paths.releasedHistoryDir);
+    // Crash recovery: chunk 已持久化但源 history 尚未删除 -> 清理重复 history。
+    for (const item of history) {
+      if (compactedIds.has(item.audit.releaseIdHash)) {
+        await rm(item.path, { force: true }).catch(() => undefined);
+      }
+    }
+    const remaining = history.filter((item) => !compactedIds.has(item.audit.releaseIdHash));
+    if (remaining.length === 0) return false;
+    let nextSeq = Math.max(0, rollup?.lastRolledChunkSeq ?? 0, ...chunks.map((c) => c.chunk.chunkSeq)) + 1;
+    let selected = [];
+    for (const item of remaining) {
+      if (selected.length >= RELEASED_COMPACTED_CHUNK_MAX_ENTRIES) break;
+      const candidate = [
+        ...selected.map((s) => releasedAuditEntryOf(s.audit)),
+        releasedAuditEntryOf(item.audit),
+      ];
+      const sealedCandidate = sealReleasedCompactedChunk({
+        version: 1,
+        kind: 'barrier_released_compacted',
+        chunkSeq: nextSeq,
+        chunkCount: candidate.length,
+        entries: candidate,
+      });
+      if (sealedCandidate.byteLength > RELEASED_COMPACTED_CHUNK_MAX_BYTES) {
+        if (selected.length === 0) throw new BarrierError('barrier_corrupt', 'release audit 超过 compacted entry 上限');
+        break;
+      }
+      selected.push(item);
+    }
+    if (selected.length === 0) return false;
+    const entries = selected.map((s) => releasedAuditEntryOf(s.audit));
+    const sealed = sealReleasedCompactedChunk({
+      version: 1,
+      kind: 'barrier_released_compacted',
+      chunkSeq: nextSeq,
+      chunkCount: entries.length,
+      entries,
+    });
+    validateReleasedCompactedChunk(sealed, `${String(nextSeq).padStart(8, '0')}.json`);
+    const path = join(this.paths.releasedCompactedDir, `${String(nextSeq).padStart(8, '0')}.json`);
+    await writeJsonDurable(path, sealed);
+    await chmod(path, 0o600).catch(() => undefined);
+    await fsyncDir(this.paths.releasedCompactedDir);
+    for (const item of selected) await rm(item.path, { force: true }).catch(() => undefined);
+    await fsyncDir(this.paths.releasedHistoryDir);
+    return true;
+  }
+
+  async #hasIndependentReleaseEvidence(entry, cache) {
+    if (!cache.loaded) {
+      cache.loaded = true;
+      cache.settled = [];
+      cache.terminal = [];
+      cache.conflicts = [];
+      cache.outboxRequests = new Set();
+      const doneDir = join(this.dataDir, 'outbox', 'reconcile', 'done');
+      for (const e of await readdir(doneDir, { withFileTypes: true }).catch(() => [])) {
+        if (!e.isFile() || !e.name.endsWith('.json')) continue;
+        const raw = await readJsonSafe(join(doneDir, e.name), null);
+        if (raw?.kind === 'settle_audit') cache.settled.push(raw);
+      }
+      const termDir = join(this.dataDir, 'outbox', 'reintent-terminal');
+      for (const e of await readdir(termDir, { withFileTypes: true }).catch(() => [])) {
+        if (!e.isFile() || !e.name.endsWith('.json')) continue;
+        const raw = await readJsonSafe(join(termDir, e.name), null);
+        if (raw?.kind === 'reintent_terminal_summary') cache.terminal.push(raw);
+      }
+      const conflictDir = join(this.paths.reconcileDir, 'conflicts');
+      for (const e of await readdir(conflictDir, { withFileTypes: true }).catch(() => [])) {
+        if (!e.isFile() || !e.name.endsWith('.json')) continue;
+        const raw = await readJsonSafe(join(conflictDir, e.name), null);
+        if (raw) cache.conflicts.push(raw);
+      }
+      for (const [dir] of [[join(this.dataDir, 'outbox')], [join(this.dataDir, 'outbox', 'dead')]]) {
+        for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+          if (!e.isFile() || !e.name.endsWith('.json')) continue;
+          const raw = await readJsonSafe(join(dir, e.name), null);
+          if (raw && typeof raw.requestId === 'string') cache.outboxRequests.add(raw.requestId);
+        }
+      }
+    }
+    const matchSettle = cache.settled.some((a) => a.scopeHash === entry.scopeHash
+      && a.holdToken === entry.holdToken && a.attempt === entry.attempt);
+    if (entry.releaseReason === 'settled_committed' || entry.releaseReason === 'restore_active_retry'
+      || entry.releaseReason === 'restore_dead') {
+      if (matchSettle) return true;
+      if (entry.releaseReason !== 'settled_committed' && cache.outboxRequests.has(entry.oldRequestId)) return true;
+      return false;
+    }
+    if (entry.releaseReason === 'terminal') {
+      if (cache.terminal.length > 0) {
+        // terminal summary 无 scopeHash/holdToken；conflict marker 以 scopeHash 关联。
+        if (cache.conflicts.some((c) => c.keyHash === entry.scopeHash)) return true;
+      }
+      return false;
+    }
+    if (entry.releaseReason === 's2_supersedes') {
+      return false;
+    }
+    return false;
+  }
+
+  async #rollupOldestReleasedChunk(now) {
+    await ensurePrivateDir(this.paths.releasedCompactedDir);
+    const { rollup: existing, rawDigest, path: rollupPath } = await this.#readReleasedRollup();
+    const chunks = await this.#readReleasedCompactedChunks();
+    const lastRolled = existing?.lastRolledChunkSeq ?? 0;
+    // crash 恢复：rollup 已覆盖的旧 chunk 幂等清理。
+    const remaining = [];
+    for (const c of chunks) {
+      if (c.chunk.chunkSeq <= lastRolled) {
+        await rm(c.path, { force: true }).catch(() => undefined);
+      } else {
+        remaining.push(c);
+      }
+    }
+    if (remaining.length === 0) return false;
+    const chunk = remaining[0];
+    const cache = {};
+    for (const entry of chunk.chunk.entries) {
+      if (!(await this.#hasIndependentReleaseEvidence(entry, cache))) {
+        this.warnings.add('released_terminal_evidence_missing');
+        return false;
+      }
+    }
+    const base = existing ?? releasedRollupGenesis(this.barrierDbId, now);
+    const day = Math.floor(now / 86400000);
+    const prevEpochRoot = base.rootHash ?? '0'.repeat(64);
+    const entries = chunk.chunk.entries;
+    const entryReasons = entries.map((e) => e.releaseReason).sort();
+    const releaseReasonDigest = sha256Hex(`barrier-released-reasons-v1\n${canonicalJson({
+      previous: base.releaseReasonDigest ?? '0'.repeat(64),
+      reasons: entryReasons,
+    })}`);
+    const epochs = [...(base.epochs ?? [])].map((e) => ({ ...e }));
+    const chunkEpochRoot = sha256Hex(`barrier-released-epoch-root-v1\n${canonicalJson({
+      epochSeq: day,
+      previousRoot: epochs.find((e) => e.epochSeq === day)?.epochRoot ?? '0'.repeat(64),
+      entries: entries.map((e) => releasedAuditEntryOf(e)),
+    })}`);
+    const oldest = Math.min(...entries.map((e) => e.releasedAt));
+    const newest = Math.max(...entries.map((e) => e.releasedAt));
+    const existingEpoch = epochs.find((e) => e.epochSeq === day);
+    if (existingEpoch) {
+      existingEpoch.entryCount += entries.length;
+      existingEpoch.rolledChunkCount += 1;
+      existingEpoch.oldestReleasedAt = Math.min(existingEpoch.oldestReleasedAt ?? oldest, oldest);
+      existingEpoch.newestReleasedAt = Math.max(existingEpoch.newestReleasedAt ?? newest, newest);
+      existingEpoch.lastChunkSeq = chunk.chunk.chunkSeq;
+      existingEpoch.epochRoot = chunkEpochRoot;
+    } else {
+      epochs.push({
+        epochSeq: day,
+        epochRoot: chunkEpochRoot,
+        entryCount: entries.length,
+        rolledChunkCount: 1,
+        oldestReleasedAt: oldest,
+        newestReleasedAt: newest,
+        lastChunkSeq: chunk.chunk.chunkSeq,
+      });
+    }
+    epochs.sort((a, b) => a.epochSeq - b.epochSeq);
+    let prunedThroughEpochSeq = base.prunedThroughEpochSeq ?? 0;
+    let prunedThroughEpochDigest = base.prunedThroughEpochDigest ?? '0'.repeat(64);
+    const keep = epochs.filter((e) => e.epochSeq >= day - 36);
+    for (const old of epochs.filter((e) => e.epochSeq < day - 36)) {
+      prunedThroughEpochDigest = sha256Hex(`barrier-released-epoch-prune-v1\n${canonicalJson({
+        previous: prunedThroughEpochDigest,
+        epochSeq: old.epochSeq,
+        epochRoot: old.epochRoot,
+        entryCount: old.entryCount,
+      })}`);
+      prunedThroughEpochSeq = Math.max(prunedThroughEpochSeq, old.epochSeq);
+    }
+    const entryCount = keep.reduce((sum, e) => sum + e.entryCount, 0);
+    const rolledChunkCount = keep.reduce((sum, e) => sum + e.rolledChunkCount, 0);
+    const allOldest = Math.min(...keep.map((e) => e.oldestReleasedAt).filter((v) => typeof v === 'number'));
+    const allNewest = Math.max(...keep.map((e) => e.newestReleasedAt).filter((v) => typeof v === 'number'));
+    const record = {
+      version: 1,
+      kind: 'barrier_released_rollup',
+      barrierDbId: this.barrierDbId,
+      rollupSeq: (base.rollupSeq ?? 0) + 1,
+      epochSeq: day,
+      previousRollupDigest: rawDigest,
+      previousEpochRoot: prevEpochRoot,
+      auditDigest: base.auditDigest ?? '0'.repeat(64),
+      entryCount,
+      rolledChunkCount,
+      oldestReleasedAt: Number.isFinite(allOldest) ? allOldest : null,
+      newestReleasedAt: Number.isFinite(allNewest) ? allNewest : null,
+      releaseReasonDigest,
+      lastRolledChunkSeq: chunk.chunk.chunkSeq,
+      prunedThroughEpochSeq,
+      prunedThroughEpochDigest,
+      epochs: keep,
+      updatedAt: now,
+    };
+    const sealed = sealReleasedRollup(record);
+    validateReleasedRollup(sealed);
+    await writeJsonDurable(rollupPath, sealed);
+    await chmod(rollupPath, 0o600).catch(() => undefined);
+    await fsyncDir(join(this.paths.reconcileDir, 'barrier-released'));
+    await rm(chunk.path, { force: true }).catch(() => undefined);
+    await fsyncDir(this.paths.releasedCompactedDir);
+    return true;
+  }
+
+  async #reclaimReleasedAuditCapacity(now) {
+    await ensurePrivateDir(this.paths.releasedActiveDir);
+    await ensurePrivateDir(this.paths.releasedHistoryDir);
+    const maxHistoryFiles = BARRIER_RELEASE_HISTORY_FILES;
+    const maxHistoryBytes = BARRIER_RELEASE_HISTORY_BYTES;
+    const moveActiveToHistory = async (needSlots = 0) => {
+      const active = await this.#readReleaseAuditDir(this.paths.releasedActiveDir);
+      let histStat = await dirSummary(this.paths.releasedHistoryDir);
+      for (const item of active) {
+        if (needSlots > 0 && histStat.files < needSlots) break;
+        if (histStat.files + 1 > maxHistoryFiles || histStat.bytes + 1024 > maxHistoryBytes) break;
+        const dest = join(this.paths.releasedHistoryDir, item.fileName);
+        await rename(item.path, dest);
+        await chmod(dest, 0o600).catch(() => undefined);
+        histStat = { files: histStat.files + 1, bytes: histStat.bytes + 1024 };
+        needSlots = Math.max(0, needSlots - 1);
+      }
+      await fsyncDir(this.paths.releasedHistoryDir).catch(() => undefined);
+      await fsyncDir(this.paths.releasedActiveDir).catch(() => undefined);
+    };
+    const activeStat = await dirSummary(this.paths.releasedActiveDir);
+    const activeFull = activeStat.files + 1 > BARRIER_RELEASE_ACTIVE_FILES
+      || activeStat.bytes + 1024 > BARRIER_RELEASE_ACTIVE_BYTES;
+    if (!activeFull) return;
+    // active 满：先把 active 审计迁入 history；history 满则压缩旧 history 到 .compacted。
+    let histStat = await dirSummary(this.paths.releasedHistoryDir);
+    const historyNeedsSpace = histStat.files + 1 > maxHistoryFiles || histStat.bytes + 1024 > maxHistoryBytes;
+    if (historyNeedsSpace) {
+      for (let i = 0; i < 64; i += 1) {
+        const compacted = await this.#compactReleasedHistoryBatch(now);
+        if (!compacted) {
+          const rolled = await this.#rollupOldestReleasedChunk(now).catch(() => false);
+          if (!rolled) break;
+          continue;
+        }
+        histStat = await dirSummary(this.paths.releasedHistoryDir);
+        if (histStat.files + 1 <= maxHistoryFiles && histStat.bytes + 1024 <= maxHistoryBytes) break;
+      }
+    }
+    await moveActiveToHistory(1);
+    // 仍需释放 active 槽：持续迁移（含压缩 history）。
+    for (let i = 0; i < 64; i += 1) {
+      const after = await dirSummary(this.paths.releasedActiveDir);
+      if (after.files + 1 <= BARRIER_RELEASE_ACTIVE_FILES && after.bytes + 1024 <= BARRIER_RELEASE_ACTIVE_BYTES) return;
+      histStat = await dirSummary(this.paths.releasedHistoryDir);
+      if (histStat.files + 1 > maxHistoryFiles || histStat.bytes + 1024 > maxHistoryBytes) {
+        const compacted = await this.#compactReleasedHistoryBatch(now);
+        if (!compacted) {
+          const rolled = await this.#rollupOldestReleasedChunk(now).catch(() => false);
+          if (!rolled) break;
+        }
+      }
+      const before = (await dirSummary(this.paths.releasedActiveDir)).files;
+      await moveActiveToHistory(1);
+      const nowFiles = (await dirSummary(this.paths.releasedActiveDir)).files;
+      if (nowFiles >= before) break;
+    }
+  }
+
   async release(input) {
     this.ensureHealthy();
     const now = input.now ?? this.now();
@@ -3578,6 +4282,7 @@ export class CapabilityBarrierRuntime {
       releasedAt: now,
       barrierGeneration: this.barrierGeneration + 1,
     };
+    await this.#reclaimReleasedAuditCapacity(now);
     await ensurePrivateDir(this.paths.releasedActiveDir);
     const activeStat = await dirSummary(this.paths.releasedActiveDir);
     if (activeStat.files + 1 > BARRIER_RELEASE_ACTIVE_FILES
@@ -3619,11 +4324,11 @@ export class CapabilityBarrierRuntime {
             bump();
           }
         }
-        if (migration.journalId !== null && migration.journalId !== undefined) {
+        for (const id of migration.journalIds ?? []) {
           db.prepare('UPDATE active_migration_journal SET state = ?, updated_at = ? WHERE id = ?')
-            .run('committed', now, migration.journalId);
-          bump();
+            .run('committed', now, id);
         }
+        if ((migration.journalIds ?? []).length > 0) bump();
         db.prepare('DELETE FROM settlement_holds WHERE scope_hash=? AND hold_token=? AND attempt=?')
           .run(hold.scopeHash, hold.holdToken, hold.attempt);
         bump();
@@ -3633,13 +4338,9 @@ export class CapabilityBarrierRuntime {
       if (migration.action === 'history') {
         for (const jf of migration.journalFiles ?? []) await rm(jf.toPath, { force: true }).catch(() => undefined);
       } else if (migration.action === 'spill') {
-        for (const ref of migration.spillRefs ?? []) await rm(join(this.paths.proofSpillDir, ref.fileName), { force: true }).catch(() => undefined);
+        for (const path of migration.spillTargets ?? []) await rm(path, { force: true }).catch(() => undefined);
       }
-      if (migration.journalId !== null && migration.journalId !== undefined) {
-        await this.commitMutation((db) => {
-          db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(migration.journalId);
-        }).catch(() => undefined);
-      }
+      await this.#deleteMigrationJournalRows(migration.journalIds ?? []);
       // DB 删除失败：audit 已持久化，保留 audit 供重试；行仍 active（不计审计失败）。
       this.warnings.add('released_audit_pending');
       throw error;
@@ -3648,11 +4349,7 @@ export class CapabilityBarrierRuntime {
       for (const f of migration.files) {
         await rm(join(this.paths.proofActiveDir, f.fileName), { force: true }).catch(() => undefined);
       }
-      if (migration.journalId !== null && migration.journalId !== undefined) {
-        await this.commitMutation((db) => {
-          db.prepare('DELETE FROM active_migration_journal WHERE id = ?').run(migration.journalId);
-        }).catch(() => undefined);
-      }
+      await this.#deleteMigrationJournalRows(migration.journalIds ?? []);
     }
     // active -> history 迁移（history 有空间时）；失败保留 active 不阻塞。
     try {

@@ -1072,6 +1072,8 @@ export async function startHttpServer({
   const serviceFacade = createServiceFacade({ getService: () => service, isReady: runtimeReady });
   let reconcileSupervisor = null;
   let pendingReconcileSignal = null;
+  let reconcileSupervisorRetryTimer = null;
+  let reconcileSupervisorRetryAllowed = false;
 
   // 0.3 Memory Capability API：内部接口 `/internal/memory/v1`（读 + 写 + 内部对象 + sync）。
   // 只有 memoryRuntime.enabled=true 时挂载/生成 token；轻量模式零目录/文件/进程副作用。
@@ -1115,7 +1117,7 @@ export async function startHttpServer({
       cloudId: () => null,
       mcpUrl: () => origin,
       maintenanceGate: async () => (
-        reconcileSupervisor ? reconcileSupervisor.canAutoStartSidecar() : true
+        reconcileSupervisor ? reconcileSupervisor.canAutoStartSidecar() : false
       ),
     })
     : null;
@@ -1124,6 +1126,11 @@ export async function startHttpServer({
     if (!manageMemoryRuntime || !isMemoryRuntimeEnabled(config)) return Promise.resolve(null);
     if (reconcileSupervisor) return Promise.resolve(reconcileSupervisor);
     if (reconcileSupervisorStart) return reconcileSupervisorStart;
+    reconcileSupervisorRetryAllowed = true;
+    if (reconcileSupervisorRetryTimer) {
+      clearTimeout(reconcileSupervisorRetryTimer);
+      reconcileSupervisorRetryTimer = null;
+    }
     reconcileSupervisorStart = (async () => {
       try {
         const { dataDir } = resolveMemoryRuntimePaths({ home, env: process.env });
@@ -1145,6 +1152,14 @@ export async function startHttpServer({
         return supervisor;
       } catch (error) {
         console.error(`RECONCILE_WORKER_START_FAILED ${error?.code ?? 'ERROR'}`);
+        if (reconcileSupervisorRetryAllowed && !reconcileSupervisorRetryTimer) {
+          reconcileSupervisorRetryTimer = setTimeout(() => {
+            reconcileSupervisorRetryTimer = null;
+            if (!reconcileSupervisorRetryAllowed || reconcileSupervisor) return;
+            void startReconcileSupervisor().catch(() => undefined);
+          }, 1000);
+          reconcileSupervisorRetryTimer.unref?.();
+        }
         return null;
       } finally {
         reconcileSupervisorStart = null;
@@ -1153,6 +1168,11 @@ export async function startHttpServer({
     return reconcileSupervisorStart;
   };
   const disposeReconcileSupervisor = async () => {
+    reconcileSupervisorRetryAllowed = false;
+    if (reconcileSupervisorRetryTimer) {
+      clearTimeout(reconcileSupervisorRetryTimer);
+      reconcileSupervisorRetryTimer = null;
+    }
     if (reconcileSupervisorStart) await reconcileSupervisorStart.catch(() => null);
     const supervisor = reconcileSupervisor;
     reconcileSupervisor = null;

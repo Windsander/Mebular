@@ -3793,9 +3793,19 @@ export function createMemoryCapabilityHandler({
       }
       const run = async (session) => {
         const permit = session?.permit;
+        // P1-1：所有写路径（含 keyless）在进入 execute 前都必须通过独立 durable barrier 健康检查；
+        // barrier 打开失败时 capabilityBarrier 为 null，绝不能当作“无需阻断”而跳过。
+        let barrier = null;
+        if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only' && home) {
+          await ensureCapabilityBarrier();
+          barrier = capabilityBarrier;
+          if (capabilityBarrierError || !barrier || !barrier.isHealthy()) {
+            throw new CapabilityError(503, 'barrier_corrupt', '独立 durable barrier 不可用/损坏，等待 rebuildBarrier 修复', undefined, false);
+          }
+        }
         if (key === null) {
+          // keyless 请求不持索引缓冲；但 barrier 健康检查不能跳过。
           const result = await execute({ permit, idempotency: null });
-          // P2：keyless 请求不持有索引缓冲；清理残留并确保 next keyed 请求按 durable 重建。
           pendingIndexBatches = [];
           pendingIndexEventCount = 0;
           return result;
@@ -3803,13 +3813,9 @@ export function createMemoryCapabilityHandler({
         const keyToken = tokenId ?? 'none';
         const requestHash = sha256Hex(canonicalJson(payload));
         const scopeHash = l2ScopeHash(keyToken, route, key);
-        await ensureCapabilityBarrier();
-        if (capabilityBarrier) {
-          if (!capabilityBarrier.isHealthy()) {
-            throw new CapabilityError(503, 'barrier_corrupt', '独立 durable barrier 不可用/损坏，等待 rebuildBarrier 修复', undefined, false);
-          }
+        if (barrier) {
           try {
-            const activeHold = await capabilityBarrier.findActiveHold({ scopeHash, oldRequestId: key });
+            const activeHold = await barrier.findActiveHold({ scopeHash, oldRequestId: key });
             if (activeHold) {
               throw new CapabilityError(409, 'idempotency_reconcile_in_progress', '该幂等键正在自动 reconcile 中，稍后重试', {
                 scopeHash,
@@ -7863,6 +7869,21 @@ export function createMemoryCapabilityHandler({
     }),
     barrier: () => capabilityBarrier,
     ensureBarrier: () => ensureCapabilityBarrier(),
+    verifySupersessionMapping: async ({ oldScopeHash, oldRequestId, reintentOpId }) => {
+      const storage = getApp?.()?.storage;
+      if (!storage || typeof reintentOpId !== 'string') return false;
+      try {
+        const epoch = await storage.getCommittedWriteEpoch();
+        await supIndex.refreshIfStale(storage, epoch);
+        const entry = supIndex.lookup(oldScopeHash, oldRequestId);
+        return Boolean(entry
+          && entry.reintentOpId === reintentOpId
+          && entry.oldScopeHash === oldScopeHash
+          && entry.oldRequestId === oldRequestId);
+      } catch {
+        return false;
+      }
+    },
     clearIdempotencyScope: async (scopeHash) => {
       const entry = l1Cache.get(scopeHash);
       if (entry) {

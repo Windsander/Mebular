@@ -634,7 +634,9 @@ export function planReintentIntent(input: PlanReintentInput): ReintentIntent {
       createdAt: input.now,
       expiresAt,
       meta: {
+        ...stripReintentMeta(oldItem.meta),
         ...(input.newMeta ? cloneJson(input.newMeta) : {}),
+        ...(capabilityScope ? { capabilityScope: cloneJson(capabilityScope) } : {}),
         reintentOf: oldRoot,
         supersedesLineageRootId: oldRoot,
         reintentKey,
@@ -1024,6 +1026,88 @@ function stripOldLeafTransient(item: OutboxItem): OutboxItem {
 /**
  * S1：原子退休旧 lineage（active→replaced 或 dead 更新 intent）。调用方已持 LCK-5/6。
  */
+/**
+ * C1p/C1i：intent 已有最终 settlementHold 但旧 leaf 仍缺 pending+reintentIntent / dead markers 时，
+ * 由 coordinator 在同一 LCK-5/6 临界区补齐转换，随后 S1 才能继续。
+ */
+export async function ensurePreparedOldLeafConverted(
+  host: OutboxHost,
+  oldLineageRootId: string,
+  options?: ReintentWriteOptions & { expectedReintentKey?: string },
+): Promise<boolean> {
+  await assertFence(options);
+  const intent = await readIntentOrThrow(host.root, oldLineageRootId);
+  if (intent.status !== 'prepared' || !intent.settlementHold || intent.settlementHold.phase === 'installing') return false;
+  if (options?.expectedReintentKey && intent.reintentKey !== options.expectedReintentKey) {
+    throw new LocalLayerError('outbox_conflict', 'reintentKey 不一致');
+  }
+  const oldSnapshot = intent.old.oldSnapshot;
+  if (!oldSnapshot) throw new LocalLayerError('outbox_conflict', 'intent 缺少 oldSnapshot');
+  const expected = expectedReintentIntent(intent);
+  const now = options?.now ?? Date.now();
+  if (intent.old.leafStateBefore === 'active') {
+    const activePath = host.pathFor(intent.old.leafId);
+    const active = await readJsonFile<OutboxItem>(activePath);
+    const replacedPath = host.replacedPathFor(intent.old.leafId);
+    if (await readJsonFile<OutboxItem>(replacedPath)) return false;
+    if (!isOutboxItem(active)) {
+      throw new LocalLayerError('outbox_conflict', '旧 active leaf 缺失且 replaced 不存在');
+    }
+    if (!itemMatchesOldSnapshot(active, oldSnapshot)) {
+      throw new LocalLayerError('outbox_conflict', '旧 active leaf 定义与 oldSnapshot 不一致');
+    }
+    const already = active.state === 'pending'
+      && active.reconcileHold === undefined
+      && active.reintentIntent !== undefined
+      && canonicalJson(active.reintentIntent) === canonicalJson(expected);
+    if (already) return false;
+    const capabilityScope = intent.old.capabilityScope ?? active.meta?.capabilityScope;
+    const converted: OutboxItem = {
+      ...cloneJson(active),
+      state: 'pending',
+      reintentIntent: expected,
+      meta: {
+        ...stripReintentMeta(active.meta),
+        ...(capabilityScope ? { capabilityScope } : {}),
+      },
+    };
+    delete converted.reconcileHold;
+    delete converted.reintentPrepared;
+    await writeJsonDurable(activePath, converted);
+    await options?.fault?.('after-old-converted');
+    return true;
+  }
+  if (intent.old.leafStateBefore === 'dead') {
+    const deadPath = host.deadPathFor(intent.old.leafId);
+    const dead = await readJsonFile<OutboxItem>(deadPath);
+    if (!isOutboxItem(dead) || dead.state !== 'dead' || !itemMatchesOldSnapshot(dead, oldSnapshot)) {
+      throw new LocalLayerError('outbox_conflict', '旧 dead leaf 缺失或定义不一致');
+    }
+    const already = dead.reconcileHold === undefined
+      && dead.reintentIntent !== undefined
+      && canonicalJson(dead.reintentIntent) === canonicalJson(expected)
+      && dead.reintentPrepared !== undefined;
+    if (already) return false;
+    const converted: OutboxItem = {
+      ...cloneJson(dead),
+      state: 'dead',
+      reintentIntent: expected,
+      reintentPrepared: {
+        reintentKey: intent.reintentKey,
+        holdToken: intent.settlementHold.holdToken,
+        attempt: intent.settlementHold.attempt,
+        updatedAt: now,
+      },
+      meta: { ...(dead.meta ?? {}) },
+    };
+    delete converted.reconcileHold;
+    await writeJsonDurable(deadPath, converted);
+    await options?.fault?.('after-old-converted');
+    return true;
+  }
+  return false;
+}
+
 export async function runReintentS1(
   host: OutboxHost,
   oldLineageRootId: string,
@@ -1558,7 +1642,7 @@ async function cleanupTerminalSummaries(
 export async function deleteReintentRawIntent(
   host: OutboxHost,
   intent: ReintentIntent,
-  options?: ReintentWriteOptions,
+  options?: ReintentWriteOptions & { allowOldRetiredCommit?: boolean },
 ): Promise<void> {
   await assertFence(options);
   const path = reintentIntentPath(host.root, intent.oldLineageRootId);
@@ -1567,8 +1651,21 @@ export async function deleteReintentRawIntent(
   if (!isReintentIntent(raw) || raw.reintentKey !== intent.reintentKey) {
     throw new LocalLayerError('outbox_conflict', '删除 raw intent 时 reintentKey 不一致');
   }
+  // P0-1：可恢复 S2/S3 证据的 raw intent 绝不能被删除（仅终态/已提交可清理）。
+  // 例外：settleReconcileHold 已写入 authority_committed/committed done 审计并显式允许时，
+  // old-retired intent 可在同一临界区删除；ab-committed（op record 已提交未发布）仍禁止。
+  if (raw.status === 'prepared' || raw.status === 'ab-committed'
+    || (raw.status === 'old-retired' && options?.allowOldRetiredCommit !== true)) {
+    throw new LocalLayerError('outbox_conflict', `禁止删除未终态 raw intent (${raw.status})`);
+  }
   await removeDurable(path);
   await options?.fault?.('after-raw-delete');
+}
+
+export async function maintenanceLeaseFreshForOutbox(outboxRoot: string, now: number): Promise<boolean> {
+  const dataDir = dirname(outboxRoot);
+  const lock = await readMaintenanceLock(dataDir);
+  return maintenanceLeaseFresh(lock, now);
 }
 
 async function readMaintenanceLock(dataDir: string): Promise<Record<string, unknown> | null> {
@@ -1588,6 +1685,26 @@ function maintenanceLeaseFresh(lock: Record<string, unknown> | null, now: number
  * 仅执行普通 S0 S0-initial prepared 的 C1/C2/C1d 本地回滚；存在 live maintenance
  * lease / reconcileHold / 不可本地回滚 intent 时 return blocked（调用方置 recoveryBlocked）。
  */
+async function terminalSummaryStateValid(
+  host: OutboxHost,
+  summary: ReintentTerminalSummary,
+): Promise<boolean> {
+  const activeOld = await readJsonFile<OutboxItem>(host.pathFor(summary.oldLeafId));
+  const activeNew = await readJsonFile<OutboxItem>(host.pathFor(summary.newId));
+  if (activeOld || activeNew) return false;
+  const replaced = await readJsonFile<OutboxItem>(host.replacedPathFor(summary.oldLeafId));
+  const dead = await readJsonFile<OutboxItem>(host.deadPathFor(summary.oldLeafId));
+  if (summary.oldLeafStateBefore === 'dead') {
+    if (!isOutboxItem(dead) || dead.state !== 'dead') return false;
+    return oldSnapshotHashOf(dead) === summary.hashes.oldSnapshotHash;
+  }
+  const candidate = isOutboxItem(replaced) && replaced.state === 'replaced'
+    ? replaced
+    : (isOutboxItem(dead) && dead.state === 'dead' ? dead : null);
+  if (!candidate) return false;
+  return oldSnapshotHashOf(candidate) === summary.hashes.oldSnapshotHash;
+}
+
 export async function recoverReintentsUnderMutationLock(
   host: ReintentOutboxHost,
   now: number,
@@ -1621,17 +1738,18 @@ export async function recoverReintentsUnderMutationLock(
   if (typeof fullHost.replacedRoot === 'string') await scanHold(fullHost.replacedRoot);
 
   const intents = await listReintentIntents(outboxRoot);
+  const rawIntentKeys = new Set<string>();
   for (const intent of intents) {
     try {
       if (intent.status === 'conflict_terminal') {
+        rawIntentKeys.add(intent.reintentKey);
         const summaryRaw = await readJsonFile<unknown>(reintentTerminalSummaryPath(outboxRoot, intent.reintentKey));
         if (isReintentTerminalSummary(summaryRaw)
           && summaryRaw.reintentKey === intent.reintentKey
-          && summaryRaw.oldLineageRootId === intent.oldLineageRootId) {
-          // 已有 sanitized summary：sidecar 只读校验旧 leaf 不可执行/新 active 未发布后忽略 raw 残留。
-          const activeOld = await readJsonFile<OutboxItem>(fullHost.pathFor(intent.old.leafId));
-          const activeNew = await readJsonFile<OutboxItem>(fullHost.pathFor(intent.new.id));
-          if (!activeOld && !activeNew) continue;
+          && summaryRaw.oldLineageRootId === intent.oldLineageRootId
+          && await terminalSummaryStateValid(fullHost, summaryRaw)) {
+          // 已有 sanitized summary 且旧 leaf 为合法 replaced/dead 终态、新旧 active 均未发布。
+          continue;
         }
         report.blocked += 1;
         if (summaryRaw === null && await isTerminalArchiveFull(fullHost)) {
@@ -1746,6 +1864,16 @@ export async function recoverReintentsUnderMutationLock(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+  const terminalDir = reintentTerminalDir(outboxRoot);
+  const terminalEntries = await readdir(terminalDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of terminalEntries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+    const raw = await readJsonFile<unknown>(join(terminalDir, entry.name));
+    if (!isReintentTerminalSummary(raw)) continue;
+    if (rawIntentKeys.has(raw.reintentKey)) continue;
+    if (await terminalSummaryStateValid(fullHost, raw)) continue;
+    report.blocked += 1;
   }
   if (report.blocked > 0) {
     reasonHost.recoveryBlockedReason = hasReconcileHold

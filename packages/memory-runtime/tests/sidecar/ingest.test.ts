@@ -13,6 +13,7 @@ import { SidecarLocalLayer } from '../../src/sidecar/local-layer.js';
 import { OutboxReplayer } from '../../src/sidecar/outbox-replayer.js';
 import { SettlementRuntime } from '../../src/sidecar/settlement.js';
 import { sha256Hex } from '../../src/runtime/local-store.js';
+import { canonicalJson } from '../../src/sidecar/safe-lock.js';
 import { startFakeCapability, type FakeCapabilityServer } from './fake-capability.js';
 
 interface Harness {
@@ -451,6 +452,13 @@ describe('IngestService settlements', () => {
     expect(await local.outbox.stats()).toMatchObject({ items: 1 });
     expect(queued.data.warnings).toEqual(expect.arrayContaining(['capability_unavailable', 'queued_outbox']));
     expect(await local.store.countStagingChunks()).toBe(1);
+    const queuedWrite = (await local.outbox.list())[0]!;
+    const writeScope = queuedWrite.meta?.capabilityScope as any;
+    expect(writeScope).toMatchObject({ v: 1, route: 'write', requestId: queuedWrite.requestId });
+    expect(writeScope.scopeHash).toBe(sha256Hex(canonicalJson({
+      v: 1, scope: 'capability-idempotency', tokenId: client.tokenId(), route: 'write', key: queuedWrite.requestId,
+    })));
+    expect(writeScope.bodyHash).toBe(sha256Hex(canonicalJson(queuedWrite.body)));
 
     fake.setFailure(null);
     const replayer = new OutboxReplayer({
@@ -487,6 +495,12 @@ describe('IngestService settlements', () => {
     expect(outboxItem.endpoint).toBe('/detail');
     expect(outboxItem.meta?.kind).toBe('detail');
     expect(outboxItem.expiresAt).toBe((outboxItem.body as any).items[0].expiresAt);
+    const detailScope = outboxItem.meta?.capabilityScope as any;
+    expect(detailScope).toMatchObject({ v: 1, route: 'detail:write', requestId: outboxItem.requestId });
+    expect(detailScope.scopeHash).toBe(sha256Hex(canonicalJson({
+      v: 1, scope: 'capability-idempotency', tokenId: client.tokenId(), route: 'detail:write', key: outboxItem.requestId,
+    })));
+    expect(detailScope.bodyHash).toBe(sha256Hex(canonicalJson(outboxItem.body)));
     expect(await local.store.countStagingChunks()).toBe(1);
 
     fake.setDetailFailure(null);

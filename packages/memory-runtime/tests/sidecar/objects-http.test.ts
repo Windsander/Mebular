@@ -11,6 +11,8 @@ import { defaultSidecarPolicy } from '../../src/sidecar/domains.js';
 import { SidecarLocalLayer } from '../../src/sidecar/local-layer.js';
 import { LifecycleGate } from '../../src/sidecar/lifecycle-gate.js';
 import { SidecarServer } from '../../src/sidecar/server.js';
+import { canonicalJson } from '../../src/sidecar/safe-lock.js';
+import { sha256Hex } from '../../src/runtime/local-store.js';
 import { SettlementRuntime } from '../../src/sidecar/settlement.js';
 import {
   startFakeCapability,
@@ -659,6 +661,13 @@ describe('sidecar compact / self / checkpoint HTTP', () => {
     expect(item).toBeDefined();
     expect(item!).toMatchObject({ expiresAt });
     expect((item!.body as any).expiresAt).toBe(expiresAt);
+    const objectScope = item!.meta?.capabilityScope as any;
+    expect(objectScope).toMatchObject({ v: 1, route: 'internal-object', requestId: item!.requestId });
+    expect(objectScope.scopeHash).toBe(sha256Hex(canonicalJson({
+      v: 1, scope: 'capability-idempotency', tokenId: `tok_${sha256Hex('cap-token').slice(0, 16)}`,
+      route: 'internal-object', key: item!.requestId,
+    })));
+    expect(objectScope.bodyHash).toBe(sha256Hex(canonicalJson(item!.body)));
   });
 
   it('checkpoint：域/权限约束拒绝其他 Agent 与非法域', async () => {

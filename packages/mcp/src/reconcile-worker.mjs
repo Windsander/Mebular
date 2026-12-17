@@ -179,12 +179,18 @@ async function runTickOnce() {
     }
     const session = lease.session;
     activeSession = session;
+    const fenceOnHeartbeatFailure = (reason) => {
+      session.fenced = true;
+      session.lost = true;
+      session.fenceError = { code: 'maintenance_fence_failed', reason, at: now() };
+      cleanupSessionTimers();
+      void session.fence(reason).catch(() => false);
+      send({ type: 'tick.error', error: { code: 'maintenance_fence_failed' } });
+    };
     activeHeartbeatTimer = setInterval(() => {
       session.heartbeat().then((ok) => {
-        if (!ok) {
-          cleanupSessionTimers();
-        }
-      }).catch(() => undefined);
+        if (!ok) fenceOnHeartbeatFailure('heartbeat_failed');
+      }).catch(() => fenceOnHeartbeatFailure('heartbeat_failed'));
     }, Math.max(25, Math.min(heartbeatMs, Math.floor(leaseMs / 3))));
     activeHeartbeatTimer.unref?.();
     activeTickTimeoutTimer = setTimeout(() => {
@@ -205,6 +211,27 @@ async function runTickOnce() {
       await session.fence('gate_confirm_failed').catch(() => undefined);
       return;
     }
+    const fencePayload = {
+      ownerToken: session.ownerToken,
+      epoch: session.epoch,
+      workerSession: session.sessionId,
+      workerPid: session.pid,
+      workerStartTime: session.processStartTime,
+      workerTokenHash: session.workerTokenHash,
+      fence: { ownerToken: session.ownerToken, epoch: session.epoch },
+    };
+    let sidecarWasRunning = false;
+    try {
+      const stopResp = await request('sidecar.stop', { ...fencePayload, timeoutMs: 5000 });
+      if (!stopResp?.ok) {
+        throw Object.assign(new Error(stopResp?.error?.code ?? 'sidecar_stop_failed'), { code: 'sidecar_stop_failed' });
+      }
+      sidecarWasRunning = stopResp.result?.wasRunning === true;
+    } catch (error) {
+      await session.fence('sidecar_stop_failed').catch(() => undefined);
+      send({ type: 'tick.error', error: { code: error?.code ?? 'sidecar_stop_failed' } });
+      return;
+    }
     const coordinator = new ReconcileCoordinator({
       dataDir,
       home,
@@ -216,13 +243,19 @@ async function runTickOnce() {
       proofKey,
       repairPageSize,
     });
-    if (repairBarrierRequested) {
-      const repaired = await coordinator.repairBarrierOnce(session);
-      repairBarrierRequested = false;
-      send({ type: 'barrier.repaired', result: repaired });
+    try {
+      if (repairBarrierRequested) {
+        const repaired = await coordinator.repairBarrierOnce(session);
+        repairBarrierRequested = false;
+        send({ type: 'barrier.repaired', result: repaired });
+      }
+      const result = await coordinator.runTick(session);
+      send({ type: 'tick.result', result });
+    } finally {
+      if (sidecarWasRunning) {
+        await request('sidecar.start', fencePayload).catch(() => null);
+      }
     }
-    const result = await coordinator.runTick(session);
-    send({ type: 'tick.result', result });
   } catch (error) {
     send({ type: 'tick.error', error: { code: error?.code ?? 'tick_error' } });
   } finally {

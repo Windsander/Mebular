@@ -209,6 +209,28 @@ describe('C2.1 LCK-3 maintenance lease / guard / epoch / heartbeat / fencing / g
     await ok.session.release();
   });
 
+  it('heartbeat guard busy：续租失败立即 fence/lost（不续 lease、后续 assert 拒绝）', async () => {
+    const dataDir = await tempDir();
+    const paths = maintenancePaths(dataDir);
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(paths.reconcileDir, { recursive: true, mode: 0o700 });
+    const held = await lease(dataDir);
+    expect(held.acquired).toBe(true);
+    const guard = await acquireSafeLock(paths.guardPath, {
+      ownerToken: 'mguard_other_holder',
+      kind: 'maintenance-guard',
+      leaseMs: 30_000,
+      timeoutMs: 1000,
+    });
+    const renewed = await held.session.heartbeat();
+    expect(renewed).toBe(false);
+    expect(held.session.fenced).toBe(true);
+    expect(held.session.lost).toBe(true);
+    expect(held.session.fenceError).toMatchObject({ reason: 'heartbeat_guard_busy' });
+    await expect(held.session.assert()).rejects.toBeInstanceOf(MaintenanceFenceError);
+    await guard.release();
+  });
+
   it('真实多进程：子进程持有 LCK-3 → 父 acquire lease_active；SIGKILL 后按 pid dead 立即回收 epoch+1', async () => {
     const dataDir = await tempDir();
     const code = `

@@ -107,7 +107,7 @@ async function startDaemonCapability({ wired = false } = {}) {
   return { home: dir, dataDir: join(dir, 'memory-runtime'), app, service, server, token, tokenId: tokenRecord?.tokenId, request, post };
 }
 
-async function writeAmbiguousOutboxItem({ dataDir, id, scopeHash, requestId }) {
+async function writeAmbiguousOutboxItem({ dataDir, id, scopeHash, requestId, body = { item: 'ambiguous' } }) {
   const outboxRoot = join(dataDir, 'outbox');
   await mkdir(join(outboxRoot, 'dead'), { recursive: true, mode: 0o700 });
   const now = Date.now();
@@ -117,7 +117,7 @@ async function writeAmbiguousOutboxItem({ dataDir, id, scopeHash, requestId }) {
     requestId,
     endpoint: '/write',
     method: 'POST',
-    body: { item: 'ambiguous' },
+    body,
     createdAt: now,
     expiresAt: now + 30 * 24 * 60 * 60 * 1000,
     attempts: 1,
@@ -196,6 +196,7 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
       id: 'ob_e2e_committed',
       scopeHash,
       requestId: key,
+      body,
     });
     const supervisor = await startWorker(daemon);
     await waitFor(async () => {
@@ -415,6 +416,7 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
       id: 'ob_wired_committed',
       scopeHash,
       requestId: key,
+      body,
     });
     // 生产事件触发：同 key 不同 body 的 409 idempotency_conflict 经私有 IPC job.notify 触发 worker 立即 tick（无需等 30s timer）。
     const conflict = await daemon.post('/write', { actor: actorUser, items: [factItem(unique('wired-different'))] }, headers);

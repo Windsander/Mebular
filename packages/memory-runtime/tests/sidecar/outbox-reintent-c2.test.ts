@@ -238,6 +238,7 @@ describe('C2.1 re-intent canonical + 状态机 S0-S4（真实 FS）', () => {
       expect(s3.item.lineageRootId).toBe(s3.item.id);
       expect(s3.item.generation).toBe(0);
       expect(s3.item.meta?.reintentOf).toBe(old.id);
+      expect(s3.item.meta?.capabilityScope).toEqual(old.meta?.capabilityScope);
       const done = await runReintentS4(ctx.host, old.id, { now: NOW + 100 });
       expect(done.outcome).toBe('completed');
       expect(done.newId).toBe(intent.new.id);
@@ -705,6 +706,38 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
     }
   });
 
+  it('first-review P1-4：crash 后重试持新 nonce proof（confirmRenew 重签）仍按 durable settle_audit + 旧 proof-consumption 返回 duplicate', async () => {
+    const { ctx, item, hold } = await setupHold();
+    try {
+      const proof = makeProof({ holdToken: hold.holdToken, outcome: 'committed' });
+      const first = await settleReconcileHold(ctx.host, fence(), inputFor(item, hold, proof, { outcome: 'committed' }), {
+        proofKey: PROOF_KEY, now: NOW,
+      });
+      expect(first.status).toBe('settled');
+      if (first.status !== 'settled') return;
+      const audit = await readJsonFile<Record<string, unknown>>(settleAuditPath(ctx.host, { area: 'active', itemId: item.id }));
+      expect(audit).toMatchObject({ kind: 'settle_audit', oldRequestId: 'req_old', proofNonce: proof.nonce });
+      // 新 nonce 的 proof（模拟 confirmRenew 在重试前签发新 proof；旧 nonce 不重用）
+      const proof2 = makeProof({
+        holdToken: hold.holdToken, outcome: 'committed', nonce: '9'.repeat(32), now: NOW + 1000,
+      });
+      const retried = await settleReconcileHold(
+        ctx.host, fence(), inputFor(item, hold, proof2, { outcome: 'committed' }), { proofKey: PROOF_KEY, now: NOW + 1000 },
+      );
+      expect(retried.status).toBe('duplicate');
+      if (retried.status === 'duplicate') {
+        expect(retried.outcome).toBe('committed');
+        expect(retried.auditDigest).toBe(first.auditDigest);
+      }
+      // 新 nonce 不得覆盖/重写旧 settle_audit 或旧 consumption
+      const auditAfter = await readJsonFile<Record<string, unknown>>(settleAuditPath(ctx.host, { area: 'active', itemId: item.id }));
+      expect(auditAfter).toMatchObject({ proofNonce: proof.nonce });
+      expect(await readJsonFile(settleAuditPath(ctx.host, { area: 'active', itemId: item.id }))).toEqual(audit);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it('not_committed restore_active / restore_dead；to_reintent_prepare 先写 intent 再清 hold+转换 leaf', async () => {
     const { ctx, item, hold } = await setupHold();
     try {
@@ -722,7 +755,8 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
       expect(leaf?.meta?.ambiguousResolution).toBe('c2_not_committed');
 
       // 第二个 active item：to_reintent_prepare
-      const item2 = makeItem({ id: 'ob_prep', requestId: 'req_prep', ambiguousUnresolved: { code: 'timeout', at: NOW, possibleCommit: true } });
+      // 旧版本已入队 outbox item 无 meta.capabilityScope：由 hold/proof scopeHash 派生补齐 intent/leaf。
+      const item2 = makeItem({ id: 'ob_prep', requestId: 'req_prep', meta: {}, ambiguousUnresolved: { code: 'timeout', at: NOW, possibleCommit: true } });
       await writeActive(ctx.root, item2);
       const hold2 = buildReconcileHold({
         scopeHash: SCOPE,
@@ -735,7 +769,7 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
         now: NOW,
       });
       await applyReconcileHold(ctx.host, item2, 'active', hold2, { fence: fence(), now: NOW });
-      const proof2 = makeProof({ holdToken: hold2.holdToken, outcome: 'not_committed', nonce: '2'.repeat(32) });
+      const proof2 = makeProof({ holdToken: hold2.holdToken, oldRequestId: 'req_prep', outcome: 'not_committed', nonce: '2'.repeat(32) });
       const prep = await settleReconcileHold(ctx.host, fence(), inputFor(item2, hold2, proof2, {
         outcome: 'not_committed',
         decision: 'to_reintent_prepare',
@@ -746,6 +780,8 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
       const intent = await readReintentIntent(ctx.root, item2.id);
       expect(intent?.status).toBe('prepared');
       expect(intent?.s0Stage).toBe('installed');
+      expect(intent?.old?.capabilityScope).toMatchObject({ v: 1, scopeHash: SCOPE, requestId: 'req_prep' });
+      expect(intent?.old?.oldScopeHash).toBe(SCOPE);
       expect(intent?.settlementHold).toMatchObject({
         phase: 'reintent-prepare',
         outcome: 'not_committed',
@@ -756,6 +792,7 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
       expect(converted?.state).toBe('pending');
       expect(converted?.reconcileHold).toBeUndefined();
       expect(converted?.reintentIntent).toEqual(expectedReintentIntent(intent!));
+      expect(converted?.meta?.capabilityScope).toMatchObject({ v: 1, scopeHash: SCOPE, requestId: 'req_prep' });
 
       // dead restore_dead
       const dead = makeItem({ id: 'ob_dead2', requestId: 'req_dead2', state: 'dead', deadAt: NOW - 5000, ambiguousUnresolved: { code: 'timeout', at: NOW, possibleCommit: true } });
@@ -887,6 +924,26 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
       // 不写 reintent 目录残留（intent 已删）
       expect(await listReintentIntents(ctx.root)).toHaveLength(0);
       expect(intent0.reintentKey).toBe(planned.reintentKey);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+  it('first-review P1-8：cleanupDead 在 lineage lock 被占用时跳过（不删除），锁释放后按保留期删除', async () => {
+    const ctx = await makeHost();
+    try {
+      const dead = makeItem({
+        id: 'ob_cleanup_locked', requestId: 'req_cl', state: 'dead',
+        deadAt: NOW - 31 * 24 * 60 * 60 * 1000,
+      });
+      await writeDead(ctx.deadRoot, dead);
+      let inside = -1;
+      await ctx.host.withLineageLock(dead.lineageRootId ?? dead.id, 'other_owner_hold', NOW, async () => {
+        inside = await ctx.outbox.cleanupDead(NOW, 30);
+      });
+      expect(inside).toBe(0);
+      expect(await readJsonFile<OutboxItem>(join(ctx.deadRoot, 'ob_cleanup_locked.json'))).not.toBeNull();
+      expect(await ctx.outbox.cleanupDead(NOW, 30)).toBe(1);
+      expect(await readJsonFile<OutboxItem>(join(ctx.deadRoot, 'ob_cleanup_locked.json'))).toBeNull();
     } finally {
       await ctx.cleanup();
     }

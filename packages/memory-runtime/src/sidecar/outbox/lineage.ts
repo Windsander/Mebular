@@ -15,6 +15,178 @@ export interface LineageNormalizationResult {
   error?: string;
 }
 
+/** Allocation-light path for the common small lineages (<=8 unique-id items). */
+function normalizeSmallLineageMembers(members: readonly OutboxItem[]): LineageNormalizationResult {
+  const count = members.length;
+  type SmallEdge = { parentId: string; kind: 'rotation' | 'replacement' };
+  const parentOf = new Array<SmallEdge | null>(count).fill(null);
+  const resetRootIds = new Set<string>();
+  const candidates: Array<{ parentId: string; replacement: boolean; rotation: boolean }> = [];
+  let error: string | undefined;
+  for (let index = 0; index < count; index += 1) {
+    const member = members[index]!;
+    if (typeof member.meta?.lineageResetAt === 'number'
+      && (member.parentId === null || member.parentId === undefined)) {
+      resetRootIds.add(member.id);
+      parentOf[index] = null;
+      continue;
+    }
+    candidates.length = 0;
+    const addCandidate = (parentId: string, kind: 'rotation' | 'replacement' | null): void => {
+      let candidate: { parentId: string; replacement: boolean; rotation: boolean } | undefined;
+      for (let cursor = 0; cursor < candidates.length; cursor += 1) {
+        if (candidates[cursor]!.parentId === parentId) {
+          candidate = candidates[cursor];
+          break;
+        }
+      }
+      if (!candidate) {
+        candidate = { parentId, replacement: false, rotation: false };
+        candidates.push(candidate);
+      }
+      if (kind === 'replacement') candidate.replacement = true;
+      else if (kind === 'rotation') candidate.rotation = true;
+    };
+    if (typeof member.parentId === 'string') {
+      let exists = false;
+      for (let cursor = 0; cursor < count; cursor += 1) {
+        if (members[cursor]!.id === member.parentId) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        error = `lineage chain broken：${member.id} parentId=${member.parentId} 不存在`;
+      } else {
+        addCandidate(member.parentId, null);
+      }
+    }
+    if (typeof member.meta?.replacementOf === 'string') {
+      const parentId = member.meta.replacementOf;
+      let exists = false;
+      for (let cursor = 0; cursor < count; cursor += 1) {
+        if (members[cursor]!.id === parentId) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        error = `lineage chain broken：${member.id} replacementOf=${parentId} 不存在`;
+      } else {
+        addCandidate(parentId, 'replacement');
+      }
+    }
+    for (let cursor = 0; cursor < count; cursor += 1) {
+      const parent = members[cursor]!;
+      if (parent.replacedBy === member.id) addCandidate(parent.id, 'rotation');
+    }
+    if (candidates.length > 1) {
+      error = `lineage chain ambiguous：${member.id} 有多个 parent`;
+      parentOf[index] = null;
+      continue;
+    }
+    if (candidates.length === 0) {
+      parentOf[index] = null;
+      continue;
+    }
+    const candidate = candidates[0]!;
+    if (candidate.replacement && candidate.rotation) {
+      error = `lineage edge ambiguous：${member.id} 同时像 rotation 与 replacement`;
+      parentOf[index] = null;
+      continue;
+    }
+    if (!candidate.replacement && !candidate.rotation) {
+      error = `lineage edge undecidable：${member.id} parentId=${candidate.parentId} 缺少 replacementOf/replacedBy`;
+      parentOf[index] = null;
+      continue;
+    }
+    parentOf[index] = {
+      parentId: candidate.parentId,
+      kind: candidate.replacement ? 'replacement' : 'rotation',
+    };
+  }
+
+  const roots: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    if (parentOf[index] === null) roots.push(index);
+  }
+  if (roots.length === 0) {
+    error = 'lineage 没有 root（可能存在环）';
+  }
+  let resetRootCount = 0;
+  for (const rootIndex of roots) {
+    if (typeof members[rootIndex]!.meta?.lineageResetAt === 'number') resetRootCount += 1;
+  }
+  if (roots.length > 1 && resetRootCount === 0) {
+    error = 'lineage 存在多个 root（链断裂或混合 lineage）';
+  }
+
+  const values = new Map<string, NormalizedLineageValue>();
+  const queue: Array<{
+    index: number;
+    generation: number;
+    splitDepth: number;
+    lineageRootId: string;
+    createdAt: number;
+  }> = [];
+  for (const rootIndex of roots) {
+    const root = members[rootIndex]!;
+    const reset = resetRootIds.has(root.id);
+    queue.push({
+      index: rootIndex,
+      generation: reset ? 0
+        : typeof root.generation === 'number' && root.generation >= 0
+          ? root.generation
+          : 0,
+      splitDepth: typeof root.splitDepth === 'number' && root.splitDepth >= 0
+        ? root.splitDepth
+        : 0,
+      lineageRootId: root.id,
+      createdAt: root.createdAt,
+    });
+  }
+  let cursor = 0;
+  while (cursor < queue.length) {
+    const current = queue[cursor]!;
+    cursor += 1;
+    const currentMember = members[current.index]!;
+    if (values.has(currentMember.id)) {
+      error = `lineage 节点存在多父/环：${currentMember.id}`;
+      continue;
+    }
+    values.set(currentMember.id, {
+      generation: current.generation,
+      splitDepth: current.splitDepth,
+      lineageRootId: current.lineageRootId,
+      createdAt: current.createdAt,
+    });
+    for (let childIndex = 0; childIndex < count; childIndex += 1) {
+      const edge = parentOf[childIndex];
+      if (!edge || edge.parentId !== currentMember.id) continue;
+      const child = members[childIndex]!;
+      queue.push({
+        index: childIndex,
+        generation: current.generation + (edge.kind === 'rotation' ? 1 : 0),
+        splitDepth: current.splitDepth + (edge.kind === 'replacement' ? 1 : 0),
+        lineageRootId: current.lineageRootId,
+        createdAt: edge.kind === 'replacement'
+          ? Math.max(child.createdAt, current.createdAt + 1)
+          : child.createdAt,
+      });
+    }
+  }
+  if (values.size !== count) {
+    if (error === undefined) {
+      const missing: string[] = [];
+      for (const member of members) {
+        if (!values.has(member.id)) missing.push(member.id);
+      }
+      error = `lineage 存在不可达/孤立节点：${missing.join(',')}`;
+    }
+  }
+  return { values, resetRootIds, ...(error ? { error } : {}) };
+}
+
 /**
  * 按真实 lineage edge 重算 generation/splitDepth：
  * - meta.replacementOf / parent dead + replacementOf -> splitDepth+1
@@ -22,6 +194,18 @@ export interface LineageNormalizationResult {
  * 旧 generation 不参与推导；无法判定 edge 类型/链断裂时整条 lineage fail closed。
  */
 export function normalizeLineageMembers(members: readonly OutboxItem[]): LineageNormalizationResult {
+  if (members.length > 0 && members.length <= 8) {
+    const ids = new Set<string>();
+    let unique = true;
+    for (const member of members) {
+      if (ids.has(member.id)) {
+        unique = false;
+        break;
+      }
+      ids.add(member.id);
+    }
+    if (unique) return normalizeSmallLineageMembers(members);
+  }
   const byId = new Map(members.map((member) => [member.id, member]));
   const rotationParentsByChild = new Map<string, string[]>();
   for (const parent of members) {
@@ -168,16 +352,29 @@ export function normalizeLineageMembers(members: readonly OutboxItem[]): Lineage
 }
 
 export function hasLegacyLineageMetadata(members: readonly OutboxItem[]): boolean {
-  const byId = new Map(members.map((member) => [member.id, member]));
-  return members.some((member) => (
-    !(Number.isInteger(member.splitDepth) && (member.splitDepth as number) >= 0)
-    || typeof member.meta?.lineageNormalizationError === 'string'
-    || (typeof member.meta?.lineageResetAt === 'number'
-      && member.parentId !== null && member.parentId !== undefined)
-    || (typeof member.meta?.replacementOf === 'string'
-      && byId.get(member.meta.replacementOf)?.createdAt !== undefined
-      && member.createdAt <= byId.get(member.meta.replacementOf)!.createdAt)
-  ));
+  // Small lineages (the common 5-item chain) avoid per-component Map allocation.
+  const byId = members.length > 8
+    ? new Map(members.map((member) => [member.id, member]))
+    : null;
+  const createdAtOf = (id: string): number | undefined => {
+    if (byId) return byId.get(id)?.createdAt;
+    for (let index = 0; index < members.length; index += 1) {
+      const candidate = members[index]!;
+      if (candidate.id === id) return candidate.createdAt;
+    }
+    return undefined;
+  };
+  for (const member of members) {
+    if (!(Number.isInteger(member.splitDepth) && (member.splitDepth as number) >= 0)) return true;
+    if (typeof member.meta?.lineageNormalizationError === 'string') return true;
+    if (typeof member.meta?.lineageResetAt === 'number'
+      && member.parentId !== null && member.parentId !== undefined) return true;
+    if (typeof member.meta?.replacementOf === 'string') {
+      const parentCreatedAt = createdAtOf(member.meta.replacementOf);
+      if (parentCreatedAt !== undefined && member.createdAt <= parentCreatedAt) return true;
+    }
+  }
+  return false;
 }
 
 /**

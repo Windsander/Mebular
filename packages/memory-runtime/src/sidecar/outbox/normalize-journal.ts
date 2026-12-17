@@ -42,6 +42,7 @@ const cryptoHash = (nodeCrypto as unknown as {
 }).hash;
 import { createReadStream } from 'node:fs';
 import {
+  chmod as chmodCallback,
   chmodSync,
   closeSync,
   fsyncSync,
@@ -49,10 +50,12 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  rename as renameCallback,
   unlinkSync,
+  writeFile as writeFileCallback,
   writeSync,
 } from 'node:fs';
-import { chmod as chmodAsync, lstat, open, readFile, rename, rename as renameAsync, rm, writeFile as writeFileAsync } from 'node:fs/promises';
+import { lstat, open, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { mapWithConcurrency } from './async-utils.js';
 import { isOutboxItem } from './codec.js';
@@ -115,19 +118,54 @@ export function hashNormalizeContent(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
+/**
+ * Pre-image content fingerprint stored in the normalize journal. New records use
+ * a compact 32-hex (128-bit) truncated SHA-256 digest, saving 32 bytes per entry
+ * versus the legacy 64-hex full SHA-256 digest; both remain accepted during
+ * replay so journals written by earlier versions recover correctly.
+ */
+export function hashNormalizeBeforeContent(text: string): string {
+  return hashNormalizeContent(text).slice(0, 32);
+}
+
+function hashMatchesBeforeContent(text: string, expected: string): boolean {
+  if (expected.length === 64) return hashNormalizeContent(text) === expected;
+  return hashNormalizeBeforeContent(text) === expected;
+}
+
 /** Atomic temp + chmod 0600 + rename without per-file fsync (journal covers durability). */
-export async function writeNormalizedFileNoFsync(path: string, content: string, forceChmod = true): Promise<void> {
+export function writeNormalizedFileNoFsync(path: string, content: string, forceChmod = true): Promise<void> {
   const tmp = nextTempPathFor(path);
-  try {
-    await writeFileAsync(tmp, content, MATERIALIZE_WRITE_OPTIONS);
-    // open(mode=0600) already yields 0600 under normal umasks; only pay the
-    // extra chmod syscall when an unusual umask can strip owner bits.
-    if (forceChmod) await chmodAsync(tmp, 0o600);
-    await renameAsync(tmp, path);
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  return new Promise<void>((resolvePromise, rejectPromise) => {
+    writeFileCallback(tmp, content, MATERIALIZE_WRITE_OPTIONS, (writeError) => {
+      if (writeError) {
+        rm(tmp, { force: true }).catch(() => undefined).finally(() => rejectPromise(writeError));
+        return;
+      }
+      const finishRename = (): void => {
+        renameCallback(tmp, path, (renameError) => {
+          if (renameError) {
+            rm(tmp, { force: true }).catch(() => undefined).finally(() => rejectPromise(renameError));
+            return;
+          }
+          resolvePromise();
+        });
+      };
+      // open(mode=0600) already yields 0600 under normal umasks; only pay the
+      // extra chmod syscall when an unusual umask can strip owner bits.
+      if (forceChmod) {
+        chmodCallback(tmp, 0o600, (chmodError) => {
+          if (chmodError) {
+            rm(tmp, { force: true }).catch(() => undefined).finally(() => rejectPromise(chmodError));
+            return;
+          }
+          finishRename();
+        });
+      } else {
+        finishRename();
+      }
+    });
+  });
 }
 
 export function fsyncDirectoryStrictSync(dir: string): void {
@@ -512,7 +550,7 @@ function needsDurableRestore(currentText: string, entry: NormalizeJournalEntry):
     currentValid = false;
   }
   if (!currentValid) return true;
-  return hashNormalizeContent(currentText) === entry.beforeHash;
+  return hashMatchesBeforeContent(currentText, entry.beforeHash);
 }
 
 async function readTargetText(targetPath: string): Promise<string | null> {

@@ -10,6 +10,7 @@
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -101,6 +102,27 @@ function legacyFixtureSpec(lineage: number, depth: number, now: number): { dir: 
       ...(depth > 0 && !incomingRotation ? { meta: { replacementOf: parentId } } : {}),
     },
   };
+}
+
+/**
+ * Two independent 5-item legacy lineages whose items carry the same legacy
+ * lineageRootId. Components stay separate (edges are parentId/replacementOf/
+ * replacedBy), but their jobs share a lock root, so the wave scheduler must
+ * serialize them into two journal batches regardless of job concurrency.
+ */
+async function seedSharedLockRootLegacy(root: string, now: number): Promise<void> {
+  const dirs = {
+    active: root,
+    dead: join(root, 'dead'),
+    replaced: join(root, 'replaced'),
+  };
+  for (let lineage = 0; lineage < 2; lineage += 1) {
+    for (let depth = 0; depth < 5; depth += 1) {
+      const { dir, item } = legacyFixtureSpec(lineage, depth, now);
+      if (lineage === 1) item.lineageRootId = 'ob_leg_0_0';
+      await writeFile(join(dirs[dir], `${String(item.id)}.json`), JSON.stringify(item), { mode: 0o600 });
+    }
+  }
 }
 
 async function seedLegacy(root: string, size: number, now: number): Promise<void> {
@@ -1834,6 +1856,189 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     await expectNoTempResidue(root);
   }, 120_000);
 
+  it('normalize scaled 结构回归：并发快照完整、波次 journal 聚合、紧凑前像指纹且无临时残留', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-scaled-');
+    const now = 2_100_000;
+    const size = 300; // 300 single-item legacy lineages => 3 bounded waves (>128, >256 jobs)
+    const batch: Array<Promise<void>> = [];
+    for (let index = 0; index < size; index += 1) {
+      const id = `ob_scaled_${index}`;
+      const item = activeItem(id, now - 600_000 + index, {
+        lineageRootId: id,
+        parentId: null,
+      });
+      delete (item as Record<string, unknown>).splitDepth;
+      batch.push(writeFile(join(root, `${id}.json`), JSON.stringify(item), { mode: 0o600 }));
+      if (batch.length >= 200) {
+        await Promise.all(batch.splice(0));
+      }
+    }
+    if (batch.length > 0) await Promise.all(batch);
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    const report = await outbox.normalizeLineages({ now: now + 1000 });
+    expect(report).toEqual({ normalized: size, blocked: 0, errors: [] });
+    const files = await allOutboxJsonFiles(root);
+    expect(files).toHaveLength(size);
+    for (const entry of files) {
+      expect(entry.item.splitDepth).toEqual(0);
+      expect(entry.item.lineageRootId).toEqual(entry.item.id);
+      expect(entry.name).not.toContain('.tmp-');
+    }
+    await expectNoTempResidue(root);
+    const journalPath = join(root, 'locks', '.normalize-journal.json');
+    const journalText = await readFile(journalPath, 'utf-8');
+    const lines = journalText.trim().split('\n');
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    // 300 jobs in bounded waves of 128 aggregate into 3 durable records
+    // (old per-wave size 32 produced 10 records); each stays below 32MiB.
+    expect(lines.length).toBeLessThanOrEqual(4);
+    expect(Buffer.byteLength(journalText, 'utf8')).toBeLessThan(size * 800);
+    const firstPayload = JSON.parse(lines[0]!.split(' ').slice(3).join(' ')) as {
+      locks: string[];
+      entries: Array<{ t: string; h: string; c: string }>;
+    };
+    expect(firstPayload.locks.length).toBeGreaterThan(0);
+    expect(firstPayload.entries.length).toBeGreaterThan(0);
+    for (const entry of firstPayload.entries) {
+      expect(entry.h).toHaveLength(32); // new compact 128-bit pre-image fingerprint
+      expect(entry.t.endsWith('.json')).toBe(true);
+    }
+    expect(await readdir(join(root, 'locks', 'lineage'))).toEqual([]);
+  }, 120_000);
+
+  it('normalize journal 兼容旧 SHA-256 前像指纹：匹配恢复目标、不匹配的有效目标保留', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-legacy-hash-');
+    const now = 2_200_000;
+    const old = activeItem('ob_legacy_hash', now - 1_000);
+    delete old.splitDepth;
+    const desired = { ...old, splitDepth: 0 };
+    const oldText = JSON.stringify(old);
+    const desiredText = JSON.stringify(desired);
+    await writeFile(join(root, 'ob_legacy_hash.json'), oldText, { mode: 0o600 });
+    const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+    const payload = JSON.stringify({
+      locks: ['ob_legacy_hash'],
+      entries: [{
+        t: 'ob_legacy_hash.json',
+        h: sha256(oldText),
+        c: desiredText,
+      }],
+    });
+    await mkdir(join(root, 'locks'), { recursive: true, mode: 0o700 });
+    const journalPath = join(root, 'locks', '.normalize-journal.json');
+    await writeFile(
+      journalPath,
+      `NORM1 ${Buffer.byteLength(payload, 'utf8')} ${sha256(payload)} ${payload}\n`,
+      { mode: 0o600 },
+    );
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 16,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => now,
+    });
+    const report = await outbox.normalizeLineages({ now: now + 1000 });
+    expect(report).toEqual({ normalized: 1, blocked: 0, errors: [] });
+    expect(await readJson(join(root, 'ob_legacy_hash.json'))).toEqual(desired);
+    await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectNoTempResidue(root);
+
+    // External valid modification (fingerprint mismatch) is preserved by replay.
+    const { root: editedRoot, deadRoot: editedDeadRoot } = await makeHome('mebular-p1-norm-legacy-hash-edited-');
+    const external = { ...old, splitDepth: 0, meta: { externalMarker: 'keep' } };
+    const externalText = JSON.stringify(external);
+    await writeFile(join(editedRoot, 'ob_legacy_hash.json'), externalText, { mode: 0o600 });
+    const payload2 = JSON.stringify({
+      locks: ['ob_legacy_hash'],
+      entries: [{
+        t: 'ob_legacy_hash.json',
+        h: sha256(oldText),
+        c: desiredText,
+      }],
+    });
+    await mkdir(join(editedRoot, 'locks'), { recursive: true, mode: 0o700 });
+    await writeFile(
+      join(editedRoot, 'locks', '.normalize-journal.json'),
+      `NORM1 ${Buffer.byteLength(payload2, 'utf8')} ${sha256(payload2)} ${payload2}\n`,
+      { mode: 0o600 },
+    );
+    const editedOutbox = new BoundedOutbox({
+      root: editedRoot,
+      deadRoot: editedDeadRoot,
+      maxItems: 16,
+      maxBytes: 4 * 1024 * 1024,
+      now: () => now + 1000,
+    });
+    const editedReport = await editedOutbox.normalizeLineages({ now: now + 2000 });
+    expect(editedReport.normalized).toBe(0);
+    expect(await readJson(join(editedRoot, 'ob_legacy_hash.json'))).toEqual(external);
+  }, 120_000);
+
+  if (process.env.MEBULAR_OUTBOX_100K_DIAGNOSTIC === '1') {
+    it('normalize 100k scaled diagnostic：完整归一化、journal 聚合/上限、RSS 预算与无临时残留', async () => {
+      const { home, root, deadRoot } = await makeHome('mebular-p1-norm-100k-diag-');
+      const now = 2_300_000;
+      const size = 100_000;
+      const rssStart = process.memoryUsage.rss();
+      let rssPeak = rssStart;
+      const rssTimer = setInterval(() => {
+        const current = process.memoryUsage.rss();
+        if (current > rssPeak) rssPeak = current;
+      }, 50);
+      rssTimer.unref?.();
+      try {
+        await seedLegacy(root, size, now);
+        const outbox = new BoundedOutbox({
+          root,
+          deadRoot,
+          maxItems: size + 64,
+          maxBytes: 512 * 1024 * 1024,
+          now: () => now,
+        });
+        const started = performance.now();
+        const report = await outbox.normalizeLineages({ now: now + 1000 });
+        const elapsedMs = performance.now() - started;
+        expect(report).toEqual({ normalized: size, blocked: 0, errors: [] });
+        const journalPath = join(root, 'locks', '.normalize-journal.json');
+        const journalText = await readFile(journalPath, 'utf-8');
+        const lines = journalText.trim().split('\n');
+        expect(lines.length).toBeGreaterThan(0);
+        expect(lines.length).toBeLessThanOrEqual(160); // 20k lineages / 128 bounded waves = 157 records
+        const journalBytes = Buffer.byteLength(journalText, 'utf8');
+        expect(journalBytes).toBeLessThan(80 * 1024 * 1024);
+        for (const line of lines) expect(line.startsWith('NORM1 ')).toBe(true);
+        const active = (await readdir(root)).filter((name) => name.endsWith('.json'));
+        const dead = (await readdir(deadRoot)).filter((name) => name.endsWith('.json'));
+        const replaced = (await readdir(join(root, 'replaced'))).filter((name) => name.endsWith('.json'));
+        expect(active.length + dead.length + replaced.length).toBe(size);
+        expect((await readdir(root)).filter((name) => name.includes('.tmp-'))).toEqual([]);
+        const leaf = await readJson(join(root, `ob_leg_${(size / 5) - 1}_4.json`));
+        expect(leaf).toMatchObject({
+          generation: 2,
+          splitDepth: 2,
+          lineageRootId: `ob_leg_${(size / 5) - 1}_0`,
+        });
+        const rssPeakDelta = Math.max(0, rssPeak - rssStart);
+        // Diagnostic output for manual runs (hidden in default suite since gated).
+        process.stderr.write(
+          `[normalize.100k.diagnostic] elapsedMs=${elapsedMs.toFixed(1)} journalRecords=${lines.length} ` +
+          `journalBytes=${journalBytes} rssPeakDeltaBytes=${rssPeakDelta}\n`,
+        );
+        expect(rssPeakDelta).toBeLessThanOrEqual(300 * 1024 * 1024);
+        await rm(home, { recursive: true, force: true });
+      } finally {
+        clearInterval(rssTimer);
+      }
+    }, 600_000);
+  }
+
   it('durable writer worker 路径真实写盘保留 0600 权限与完整 JSON', async () => {
     const { home } = await makeHome('mebular-p1-writer-');
     const target = join(home, 'ob_writer.json');
@@ -2402,8 +2607,8 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     {
       const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-group-fail-');
       const now = 6_900_000;
-      const size = 200;
-      await seedLegacy(root, size, now);
+      const size = 10;
+      await seedSharedLockRootLegacy(root, now);
       let partialCalls = 0;
       const outbox = new BoundedOutbox({
         root,
@@ -2425,8 +2630,8 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect(journalText.match(/^NORM1 /gm)).toHaveLength(1);
       const afterFailure = await allOutboxJsonFiles(root);
       expect(afterFailure).toHaveLength(size);
-      expect(afterFailure.filter((entry) => entry.item.splitDepth !== undefined)).toHaveLength(160);
-      expect(afterFailure.filter((entry) => entry.item.splitDepth === undefined)).toHaveLength(40);
+      expect(afterFailure.filter((entry) => entry.item.splitDepth !== undefined)).toHaveLength(5);
+      expect(afterFailure.filter((entry) => entry.item.splitDepth === undefined)).toHaveLength(5);
       await expectNoTempResidue(root);
 
       const restarted = new BoundedOutbox({
@@ -2437,7 +2642,7 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
         now: () => now,
       });
       const report = await restarted.normalizeLineages({ now: now + 2000 });
-      expect(report).toEqual({ normalized: 40, blocked: 0, errors: [] });
+      expect(report).toEqual({ normalized: 5, blocked: 0, errors: [] });
       const final = await allOutboxJsonFiles(root);
       expect(final).toHaveLength(size);
       for (const entry of final) expect(entry.item.splitDepth).toEqual(expect.any(Number));

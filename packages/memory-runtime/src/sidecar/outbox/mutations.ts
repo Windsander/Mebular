@@ -1,6 +1,6 @@
 // Outbox enqueue/normalize/recovery/single-leaf mutation 入口。
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync, unlinkSync, type Dirent } from 'node:fs';
+import { readFile as readFileCallback, readFileSync, readdirSync, unlinkSync, type Dirent } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
@@ -11,7 +11,7 @@ import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLin
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, openOutboxStateVersionReader, readOutboxStateVersionSync, rememberActiveItem } from './state-index.js';
 import { fsyncDirectoriesOnce } from './durable-write.js';
-import { hashNormalizeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, replayNormalizeJournal, writeNormalizedFileNoFsync } from './normalize-journal.js';
+import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, replayNormalizeJournal, writeNormalizedFileNoFsync } from './normalize-journal.js';
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
@@ -110,7 +110,11 @@ interface NormalizeJobOutcome {
   lockFailed: boolean;
 }
 
-const NORMALIZE_JOB_CONCURRENCY = 32;
+// 128 disjoint lineage roots per wave keeps 20k lineage jobs at 100k to ~157
+// journal group-commit records (vs 625 at 32) while bounding concurrent locks,
+// writes, and pending journal buffers for the 300MiB RSS budget.
+const NORMALIZE_JOB_CONCURRENCY = 128;
+const NORMALIZE_SNAPSHOT_READ_CONCURRENCY = 16;
 
 async function runNormalizeJobs(
   jobs: readonly NormalizeJob[],
@@ -203,8 +207,48 @@ async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
   }
 }
 
-/** Sync snapshot read for normalize: cached small JSON files avoid thousands of libuv promise round-trips. */
-function readNormalizeRawItemsSync(root: string): OutboxItem[] {
+function readUtf8SnapshotFile(path: string): Promise<string | null> {
+  return new Promise<string | null>((resolvePromise, rejectPromise) => {
+    readFileCallback(path, 'utf8', (error, text) => {
+      if (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          resolvePromise(null);
+          return;
+        }
+        rejectPromise(error);
+        return;
+      }
+      resolvePromise(text);
+    });
+  });
+}
+
+function retainSnapshotMeta(meta: OutboxItem['meta']): OutboxItem['meta'] | undefined {
+  if (!meta) return undefined;
+  if (
+    meta.replacementOf === undefined
+    && meta.lineageNormalizationError === undefined
+    && meta.lineageResetAt === undefined
+    && meta.lineageResetFromGeneration === undefined
+  ) return undefined;
+  return {
+    ...(meta.replacementOf !== undefined ? { replacementOf: meta.replacementOf } : {}),
+    ...(meta.lineageNormalizationError !== undefined
+      ? { lineageNormalizationError: meta.lineageNormalizationError } : {}),
+    ...(meta.lineageResetAt !== undefined ? { lineageResetAt: meta.lineageResetAt } : {}),
+    ...(meta.lineageResetFromGeneration !== undefined
+      ? { lineageResetFromGeneration: meta.lineageResetFromGeneration } : {}),
+  };
+}
+
+/**
+ * Bounded-concurrency snapshot read for normalize: callback readFile uses the
+ * libuv pool to parallelize the 100k small-file opens/reads while JSON parse +
+ * fingerprint happen on the main thread. Retains only lineage/graph fields plus
+ * raw text (full parsed items cost ~140MB at 100k; raw is reparsed under its
+ * lineage lock when materializing), keeping peak RSS low.
+ */
+async function readNormalizeRawItems(root: string): Promise<OutboxItem[]> {
   let entries: Dirent[];
   try {
     entries = readdirSync(root, { withFileTypes: true });
@@ -212,59 +256,50 @@ function readNormalizeRawItemsSync(root: string): OutboxItem[] {
     return [];
   }
   cleanupOrphanTempInEntries(root, entries);
-  const items: OutboxItem[] = [];
+  const files: string[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-    const path = join(root, entry.name);
-    let text: string;
-    try {
-      text = readFileSync(path, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
-      throw error;
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(text) as unknown;
-    } catch {
-      continue;
-    }
-    if (value !== null && typeof value === 'object' && isOutboxItem(value)) {
+    files.push(join(root, entry.name));
+  }
+  if (files.length === 0) return [];
+  const items: OutboxItem[] = [];
+  let cursor = 0;
+  const workers = Math.min(NORMALIZE_SNAPSHOT_READ_CONCURRENCY, files.length);
+  const readWorker = async (): Promise<void> => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= files.length) return;
+      const text = await readUtf8SnapshotFile(files[index]!);
+      if (text === null) continue;
+      let value: unknown;
+      try {
+        value = JSON.parse(text) as unknown;
+      } catch {
+        continue;
+      }
+      if (value === null || typeof value !== 'object' || !isOutboxItem(value)) continue;
       const full = value as OutboxItem;
-      // Retain only lineage/graph fields plus raw text. Keeping full parsed items
-      // for 100k snapshots costs ~140MB; raw text (~45MB) is reparsed per item
-      // under its lineage lock when materializing, keeping peak RSS low.
-      const meta = full.meta;
-      const hasRetainedMeta = Boolean(meta && (
-        meta.replacementOf !== undefined
-        || meta.lineageNormalizationError !== undefined
-        || meta.lineageResetAt !== undefined
-        || meta.lineageResetFromGeneration !== undefined
-      ));
-      const retainedMeta = hasRetainedMeta ? {
-        ...(meta!.replacementOf !== undefined ? { replacementOf: meta!.replacementOf } : {}),
-        ...(meta!.lineageNormalizationError !== undefined
-          ? { lineageNormalizationError: meta!.lineageNormalizationError } : {}),
-        ...(meta!.lineageResetAt !== undefined ? { lineageResetAt: meta!.lineageResetAt } : {}),
-        ...(meta!.lineageResetFromGeneration !== undefined
-          ? { lineageResetFromGeneration: meta!.lineageResetFromGeneration } : {}),
-      } : undefined;
+      const retainedMeta = retainSnapshotMeta(full.meta);
+      // Fixed object shape for all snapshot rows avoids 100k hidden-class transitions
+      // and keeps heap usage lower at 100k.
       const item = {
         id: full.id,
         createdAt: full.createdAt,
-        ...(full.lineageRootId !== undefined ? { lineageRootId: full.lineageRootId } : {}),
-        ...(full.generation !== undefined ? { generation: full.generation } : {}),
-        ...(full.splitDepth !== undefined ? { splitDepth: full.splitDepth } : {}),
-        ...(full.parentId !== undefined ? { parentId: full.parentId } : {}),
-        ...(full.replacedBy !== undefined ? { replacedBy: full.replacedBy } : {}),
-        ...(retainedMeta ? { meta: retainedMeta } : {}),
+        lineageRootId: full.lineageRootId,
+        generation: full.generation,
+        splitDepth: full.splitDepth,
+        parentId: full.parentId,
+        replacedBy: full.replacedBy,
+        meta: retainedMeta,
         [SNAPSHOT_DIR]: root,
-        [SNAPSHOT_HASH]: hashNormalizeContent(text),
+        [SNAPSHOT_HASH]: hashNormalizeBeforeContent(text),
         [SNAPSHOT_RAW]: text,
       } as SnapshotOutboxItem;
       items.push(item);
     }
-  }
+  };
+  await Promise.all(Array.from({ length: workers }, () => readWorker()));
   items.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   return items;
 }
@@ -282,9 +317,9 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     // replayer mutated them in between; token mismatch falls back to re-reading
     // and re-validating every target under the lineage lock (direct-FS fenced).
     const snapshotStateVersion = readOutboxStateVersionSync(host);
-    const active = readNormalizeRawItemsSync(host.root);
-    const dead = readNormalizeRawItemsSync(host.deadRoot);
-    const replaced = readNormalizeRawItemsSync(host.replacedRoot);
+    const active = await readNormalizeRawItems(host.root);
+    const dead = await readNormalizeRawItems(host.deadRoot);
+    const replaced = await readNormalizeRawItems(host.replacedRoot);
     const all = [...active, ...dead, ...replaced];
     const byId = new Map<string, OutboxItem>();
     const duplicateIds = new Set<string>();
@@ -405,7 +440,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
               jobBlocked += 1;
               jobErrors.push({ lineageRootId: job.lineageRootId, error: jobResult.error });
             }
-            const stateVersion = stateVersionReader?.read() ?? null;
+            const stateVersion = lockState.fastPath ? (stateVersionReader?.read() ?? null) : null;
             const snapshotCurrent = lockState.fastPath
               && snapshotStateVersion !== null
               && stateVersion === snapshotStateVersion;
@@ -466,71 +501,121 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
                 continue;
               }
               const desired = jobResult.error ? null : jobResult.values.get(member.id) ?? null;
-              const meta = { ...(current.meta ?? {}) };
+              const currentMeta = current.meta;
+              let nextMeta = currentMeta;
+              let metaChanged = false;
               if (jobResult.error) {
-                meta.lineageNormalizationError = jobResult.error.slice(0, 256);
+                const errorText = jobResult.error.slice(0, 256);
+                if (currentMeta?.lineageNormalizationError !== errorText) {
+                  nextMeta = { ...(currentMeta ?? {}), lineageNormalizationError: errorText };
+                  metaChanged = true;
+                }
               } else {
-                delete meta.lineageNormalizationError;
-                if (!jobResult.resetRootIds.has(current.id)) {
-                  delete meta.lineageResetAt;
-                  delete meta.lineageResetFromGeneration;
+                const hadError = currentMeta?.lineageNormalizationError !== undefined;
+                const reset = jobResult.resetRootIds.has(current.id);
+                const hadReset = !reset && (
+                  currentMeta?.lineageResetAt !== undefined
+                  || currentMeta?.lineageResetFromGeneration !== undefined
+                );
+                if (hadError || hadReset) {
+                  const clone = { ...(currentMeta ?? {}) };
+                  delete clone.lineageNormalizationError;
+                  if (!reset) {
+                    delete clone.lineageResetAt;
+                    delete clone.lineageResetFromGeneration;
+                  }
+                  let hasKey = false;
+                  for (const _key in clone) { hasKey = true; break; }
+                  nextMeta = hasKey ? clone : undefined;
+                  metaChanged = true;
                 }
               }
-              const next: OutboxItem = {
-                ...current,
-                ...(desired
-                  ? {
-                    lineageRootId: desired.lineageRootId,
-                    generation: desired.generation,
-                    splitDepth: desired.splitDepth,
-                    createdAt: desired.createdAt,
-                  }
-                  : {}),
-              };
+              // Original normalize always dropped an empty meta object when writing.
+              if (nextMeta !== undefined) {
+                let hasMetaKey = false;
+                for (const _key in nextMeta) { hasMetaKey = true; break; }
+                if (!hasMetaKey) nextMeta = undefined;
+              }
+              let nextRotationIntent = current.rotationIntent;
+              let rotationChanged = false;
+              let nextReplacementIntent = current.replacementIntent;
+              let replacementChanged = false;
               if (desired && !jobResult.error) {
                 const root = desired.lineageRootId;
-                if (isRotationIntent(next.rotationIntent) && isOutboxItem(next.rotationIntent.child)) {
+                const currentRotation = current.rotationIntent;
+                if (isRotationIntent(currentRotation) && isOutboxItem(currentRotation.child)) {
                   const childGeneration = desired.generation + 1;
-                  next.rotationIntent = {
-                    ...next.rotationIntent,
-                    generation: childGeneration,
-                    child: {
-                      ...next.rotationIntent.child,
-                      lineageRootId: root,
-                      parentId: next.id,
+                  const child = currentRotation.child;
+                  if (
+                    currentRotation.generation !== childGeneration
+                    || child.lineageRootId !== root
+                    || child.parentId !== current.id
+                    || child.generation !== childGeneration
+                    || child.splitDepth !== desired.splitDepth
+                  ) {
+                    nextRotationIntent = {
+                      ...currentRotation,
                       generation: childGeneration,
-                      splitDepth: desired.splitDepth,
-                    },
-                  };
+                      child: {
+                        ...child,
+                        lineageRootId: root,
+                        parentId: current.id,
+                        generation: childGeneration,
+                        splitDepth: desired.splitDepth,
+                      },
+                    };
+                    rotationChanged = true;
+                  }
                 }
-                if (isReplacementIntent(next.replacementIntent) && isOutboxItem(next.replacementIntent.child)) {
+                const currentReplacement = current.replacementIntent;
+                if (isReplacementIntent(currentReplacement) && isOutboxItem(currentReplacement.child)) {
                   const childGeneration = desired.generation;
                   const childSplitDepth = desired.splitDepth + 1;
-                  next.replacementIntent = {
-                    ...next.replacementIntent,
-                    generation: childGeneration,
-                    lineageRootId: root,
-                    child: {
-                      ...next.replacementIntent.child,
-                      lineageRootId: root,
-                      parentId: next.id,
+                  const child = currentReplacement.child;
+                  if (
+                    currentReplacement.generation !== childGeneration
+                    || currentReplacement.lineageRootId !== root
+                    || child.lineageRootId !== root
+                    || child.parentId !== current.id
+                    || child.generation !== childGeneration
+                    || child.splitDepth !== childSplitDepth
+                  ) {
+                    nextReplacementIntent = {
+                      ...currentReplacement,
                       generation: childGeneration,
-                      splitDepth: childSplitDepth,
-                    },
-                  };
+                      lineageRootId: root,
+                      child: {
+                        ...child,
+                        lineageRootId: root,
+                        parentId: current.id,
+                        generation: childGeneration,
+                        splitDepth: childSplitDepth,
+                      },
+                    };
+                    replacementChanged = true;
+                  }
                 }
               }
-              if (Object.keys(meta).length > 0) next.meta = meta;
-              else delete next.meta;
-              const changed = next.generation !== current.generation
-                || next.splitDepth !== current.splitDepth
-                || next.lineageRootId !== current.lineageRootId
-                || next.createdAt !== current.createdAt
-                || JSON.stringify(next.meta ?? {}) !== JSON.stringify(current.meta ?? {})
-                || JSON.stringify(next.rotationIntent ?? null) !== JSON.stringify(current.rotationIntent ?? null)
-                || JSON.stringify(next.replacementIntent ?? null) !== JSON.stringify(current.replacementIntent ?? null);
+              const changed = metaChanged || rotationChanged || replacementChanged
+                || (desired !== null && (
+                  current.generation !== desired.generation
+                  || current.splitDepth !== desired.splitDepth
+                  || current.lineageRootId !== desired.lineageRootId
+                  || current.createdAt !== desired.createdAt
+                ));
               if (!changed) continue;
-              const resolvedBeforeHash = beforeHash ?? hashNormalizeContent(rawForHash ?? '');
+              const next: OutboxItem = { ...current };
+              if (desired) {
+                next.lineageRootId = desired.lineageRootId;
+                next.generation = desired.generation;
+                next.splitDepth = desired.splitDepth;
+                next.createdAt = desired.createdAt;
+              }
+              if (rotationChanged) next.rotationIntent = nextRotationIntent;
+              if (replacementChanged) next.replacementIntent = nextReplacementIntent;
+              if (nextMeta !== undefined) next.meta = nextMeta;
+              else delete next.meta;
+              const resolvedBeforeHash = beforeHash ?? hashNormalizeBeforeContent(rawForHash ?? '');
               writes.push({ path, dir, text: JSON.stringify(next), beforeHash: resolvedBeforeHash });
             }
             if (writes.length > 0) {

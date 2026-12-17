@@ -108,6 +108,11 @@ export interface FakeMemoryRecord {
   retiredAt?: number;
   supersededBy?: string;
   deletedAt?: number | null;
+  /** C2.2 capability conflict projection metadata（真实 capability HTTP 响应投影字段）。 */
+  conflict?: { conflictId?: string; state?: string; sideCount?: number; truncated?: boolean };
+  conflictState?: string;
+  conflictUnverified?: boolean;
+  conflictId?: string | null;
 }
 
 export interface FakeCompact {

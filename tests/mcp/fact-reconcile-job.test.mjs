@@ -15,6 +15,7 @@ import {
 } from '../../packages/mcp/src/reconcile-jobs.mjs';
 import { canonicalJson } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
 import { openCapabilityBarrier } from '../../packages/mcp/src/reconcile-barrier.mjs';
+import { ReconcileCoordinator } from '../../packages/mcp/src/reconcile-coordinator.mjs';
 import {
   FACT_CONFLICT_MARKER_MAX_BYTES,
   FACT_CONFLICT_PAGE_BUDGET_MS,
@@ -214,6 +215,52 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     });
     expect(second.status).toBe('conflict_terminal');
     expect((await store.readJob(jobId)).cursor).toMatchObject({ pageIndex: 2, scanned: 4, matched: 4 });
+  });
+
+  it('预算在 decide 后超限（慢盘 recheck/写元数据）：保存 cursor/phase=decide 无退避回 pending，下一 tick 跳过重复 decide 写入完成', async () => {
+    const dataDir = await tempDir();
+    let now = 25_000;
+    const store = new ReconcileJobStore({ dataDir, now: () => now });
+    await store.init();
+    const { job, lease, jobId } = await createLeasedJob(store, now);
+    let calls = 0;
+    let slowRecheck = true;
+    const callIpc = async () => {
+      calls += 1;
+      if (slowRecheck && calls === 2) now += FACT_CONFLICT_PAGE_BUDGET_MS + 50;
+      return inspectPayload();
+    };
+    const first = await processFactConflictJob({
+      job, store, session, lease, callIpc,
+      fenceAssert: async () => undefined, now: () => now,
+    });
+    expect(first).toMatchObject({ status: 'retry', code: 'fact_page_budget_exceeded' });
+    const pending = await store.readJob(jobId);
+    expect(pending).toMatchObject({
+      status: 'pending',
+      phase: 'decide',
+      cursor: { pageIndex: 1, scanned: 2, matched: 2 },
+      lastError: { code: 'fact_page_budget_exceeded', retryable: true },
+    });
+    expect(pending.notBefore).toBe(now);
+    await expect(stat(conflictPath(dataDir, CONFLICT_ID))).rejects.toThrow();
+    slowRecheck = false;
+    const lease2 = await store.leaseJob({
+      jobId, owner: 'coordinator', ownerToken: session.ownerToken, pid: session.pid,
+      processStartTime: session.processStartTime, now,
+    });
+    expect(lease2.ok).toBe(true);
+    const second = await processFactConflictJob({
+      job: lease2.job, store, session, lease: lease2, callIpc,
+      fenceAssert: async () => undefined, now: () => now,
+    });
+    expect(second).toMatchObject({
+      status: 'conflict_terminal', jobId, conflictId: CONFLICT_ID, sideCount: 2,
+    });
+    const marker = await readConflictMarker(dataDir, CONFLICT_ID);
+    expect(marker).toMatchObject({
+      conflictId: CONFLICT_ID, state: 'conflict_terminal', sideCount: 2,
+    });
   });
 
   it('冲突已消失/证据变化：job done completed 不写冲突 marker；不自动重排；冲突变化产生新 dedupeKey', async () => {
@@ -468,6 +515,133 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     });
     expect(limitResult.created).toBe(0);
     expect(limitResult.skipped + (limitResult.full ? 1 : 0)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('scanFactConflictsForTick：200ms 预算逐 conflict 检查，超限保存 last keyHash cursor 返回 budgetExceeded', async () => {
+    const dataDir = await tempDir();
+    const store = new ReconcileJobStore({ dataDir, now: () => 100_000, maxOpenJobs: 10 });
+    await store.init();
+    const conflicts = [1, 2, 3].map((n) => ({
+      keyHash: String(n).repeat(64),
+      conflictId: `cf_${String(n).repeat(32)}`,
+      sideIds: [`n_${n}_a`, `n_${n}_b`],
+      sideCount: 2,
+      evidenceHash: String(n + 3).repeat(64),
+    }));
+    let nowCalls = 0;
+    const now = () => {
+      nowCalls += 1;
+      return 100_000 + nowCalls * 90;
+    };
+    const result = await scanFactConflictsForTick({
+      store,
+      dataDir,
+      session,
+      now,
+      budgetMs: 200,
+      callIpc: async (method, payload) => {
+        expect(method).toBe('capability.factConflicts');
+        expect(payload.afterKeyHash).toBeNull();
+        return {
+          state: 'ready',
+          retryable: false,
+          conflicts,
+          nextAfterKeyHash: null,
+          hasMore: false,
+        };
+      },
+    });
+    expect(result).toMatchObject({
+      created: 1,
+      reused: 0,
+      skipped: 0,
+      pages: 0,
+      cursor: conflicts[0].keyHash,
+      budgetExceeded: true,
+    });
+    const jobs = await store.listJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({
+      kind: 'fact_conflict',
+      scopeHash: conflicts[0].keyHash,
+      conflictId: conflicts[0].conflictId,
+    });
+  });
+
+  it('ReconcileCoordinator fact 扫描 cursor 持久化：worker 重启后携带 afterKeyHash 从 last keyHash 续扫，完成后清理', async () => {
+    const dataDir = await tempDir();
+    const store = new ReconcileJobStore({ dataDir, now: () => 50_000, maxOpenJobs: 10 });
+    await store.init();
+    const keyA = '1'.repeat(64);
+    const keyB = '2'.repeat(64);
+    const conflictA = {
+      keyHash: keyA, conflictId: `cf_${'a'.repeat(32)}`,
+      sideIds: ['n_a', 'n_b'], sideCount: 2, evidenceHash: 'b'.repeat(64),
+    };
+    const conflictB = {
+      keyHash: keyB, conflictId: `cf_${'c'.repeat(32)}`,
+      sideIds: ['n_c', 'n_d'], sideCount: 2, evidenceHash: 'd'.repeat(64),
+    };
+    let nowCalls = 0;
+    const firstNow = () => {
+      nowCalls += 1;
+      return nowCalls <= 3 ? 10_000 : 20_000;
+    };
+    const firstPages = [];
+    const coordinator1 = new ReconcileCoordinator({
+      dataDir,
+      now: firstNow,
+      ipc: {
+        request: async (method, payload) => {
+          expect(method).toBe('capability.factConflicts');
+          firstPages.push(payload);
+          return {
+            ok: true,
+            result: {
+              state: 'ready',
+              retryable: false,
+              conflicts: payload.afterKeyHash ? [] : [conflictA],
+              nextAfterKeyHash: payload.afterKeyHash ? null : keyA,
+              hasMore: !payload.afterKeyHash,
+            },
+          };
+        },
+      },
+    });
+    const first = await coordinator1.scanFactConflicts(session, store);
+    expect(first.cursor).toBe(keyA);
+    expect(firstPages[0].afterKeyHash).toBeNull();
+    const cursorPath = join(dataDir, 'reconcile', 'fact-scan-cursor.json');
+    expect(JSON.parse(await readFile(cursorPath, 'utf8'))).toEqual({ version: 1, cursor: keyA });
+
+    const secondPages = [];
+    const coordinator2 = new ReconcileCoordinator({
+      dataDir,
+      now: () => 30_000,
+      ipc: {
+        request: async (method, payload) => {
+          expect(method).toBe('capability.factConflicts');
+          secondPages.push(payload);
+          return {
+            ok: true,
+            result: {
+              state: 'ready',
+              retryable: false,
+              conflicts: payload.afterKeyHash === keyA ? [conflictB] : [],
+              nextAfterKeyHash: null,
+              hasMore: false,
+            },
+          };
+        },
+      },
+    });
+    const second = await coordinator2.scanFactConflicts(session, store);
+    expect(secondPages[0].afterKeyHash).toBe(keyA);
+    expect(second).toMatchObject({ created: 1, reused: 0, skipped: 0, pages: 1, cursor: null });
+    await expect(stat(cursorPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const jobs = await store.listJobs();
+    expect(jobs).toHaveLength(2);
+    expect(jobs.map((job) => job.scopeHash).sort()).toEqual([keyA, keyB].sort());
   });
 
   it('marker 冻结契约：17..64 侧确定性排序/截断前缀/sideIdsHash/truncated/≤1024B + read/cleanup/barrier；>64/非法 ID fail-closed', async () => {
@@ -759,7 +933,7 @@ const callIpc = async () => {
 };
 await processFactConflictJob({
   job: lease.job, store, session, lease, callIpc,
-  fenceAssert: async () => undefined, now,
+  fenceAssert: async () => undefined, now, pageBudgetMs: 60000,
 });
 `, { mode: 0o600 });
     const child = spawn(process.execPath, [scriptPath, dataDir, readyFile, applyFile], {
@@ -816,6 +990,7 @@ await processFactConflictJob({
         callIpc: async () => inspectPayload(),
         fenceAssert: async () => undefined,
         now: () => Date.now(),
+        pageBudgetMs: 60000,
       });
       expect(result).toMatchObject({
         status: 'conflict_terminal', jobId, conflictId: CONFLICT_ID, sideCount: 2,

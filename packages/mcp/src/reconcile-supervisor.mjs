@@ -34,6 +34,7 @@ import {
   openCapabilityBarrier,
   withBarrierFence,
 } from './reconcile-barrier.mjs';
+import { validateFactConflictIpcPayload } from './fact-runtime.mjs';
 
 const WORKER_ENTRY_REL = 'packages/mcp/src/reconcile-worker.mjs';
 
@@ -1155,26 +1156,38 @@ export class ReconcileSupervisor {
       }
       case 'capability.factConflicts': {
         await this.#withVerifiedWorkerFence(payload);
+        let validated;
+        try {
+          validated = validateFactConflictIpcPayload('capability.factConflicts', payload, { now: () => this.now() });
+        } catch (error) {
+          throw new SupervisorError('validation_error', error?.message ?? 'factConflicts payload 非法', false);
+        }
         const runtime = this.capability?.factRuntime;
         if (!runtime || typeof runtime.listConflictsPage !== 'function') {
           return { state: 'ready', retryable: false, conflicts: [], nextAfterKeyHash: null, hasMore: false };
         }
         return await runtime.listConflictsPage({
-          afterKeyHash: typeof payload.afterKeyHash === 'string' ? payload.afterKeyHash : null,
-          limit: payload.limit,
-          deadlineAt: payload.deadlineAt,
+          afterKeyHash: typeof validated.afterKeyHash === 'string' ? validated.afterKeyHash : null,
+          limit: validated.limit ?? 100,
+          deadlineAt: validated.deadlineAt,
         });
       }
       case 'capability.factConflictInspect': {
         await this.#withVerifiedWorkerFence(payload);
+        let validated;
+        try {
+          validated = validateFactConflictIpcPayload('capability.factConflictInspect', payload, { now: () => this.now() });
+        } catch (error) {
+          throw new SupervisorError('validation_error', error?.message ?? 'factConflictInspect payload 非法', false);
+        }
         const runtime = this.capability?.factRuntime;
         if (!runtime || typeof runtime.inspectConflict !== 'function') {
           return { state: 'ready', complete: true, conflict: false, reason: 'runtime_unavailable' };
         }
         return await runtime.inspectConflict({
-          conflictId: typeof payload.conflictId === 'string' ? payload.conflictId : null,
-          keyHash: payload.conflictKeyHash,
-          deadlineAt: payload.deadlineAt,
+          conflictId: validated.conflictId,
+          keyHash: validated.conflictKeyHash,
+          deadlineAt: validated.deadlineAt,
         });
       }
       case 'capability.settle': {

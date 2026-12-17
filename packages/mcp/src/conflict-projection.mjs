@@ -65,7 +65,19 @@ export class FactIndexConflictProvider {
     this.registry = options.registry;
     this.markerReader = options.markerReader ?? (async () => null);
     this.now = options.now ?? (() => Date.now());
+    this.userId = options.userId ?? 'user';
     this.ensureFresh = options.ensureFresh ?? ((opts) => this.factIndex.ensureFresh(opts));
+  }
+
+  #resolveUserId() {
+    if (typeof this.userId === 'function') {
+      try {
+        const value = this.userId();
+        if (typeof value === 'string' && value.length > 0) return value;
+      } catch { /* fallback */ }
+      return 'user';
+    }
+    return typeof this.userId === 'string' && this.userId.length > 0 ? this.userId : 'user';
   }
 
   async #markerState(conflictId) {
@@ -174,9 +186,10 @@ export class FactIndexConflictProvider {
           const conflictId = factConflictIdFor(keyHash, allIds);
           const shown = allIds.slice(0, MAX_SIDES_PER_GROUP);
           const sides = {};
+          const effectiveUserId = this.#resolveUserId();
           for (const item of sorted) {
             if (!shown.includes(item.entry.nodeId)) continue;
-            const value = projectFactValue(item.entry, item.node, { userId: 'user' });
+            const value = projectFactValue(item.entry, item.node, { userId: effectiveUserId });
             sides[item.entry.nodeId] = {
               subject: value.subject,
               predicate: value.predicate,

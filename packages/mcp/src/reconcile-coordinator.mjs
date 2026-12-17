@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { readdir, readFile as readFileText, rm } from 'node:fs/promises';
 import {
   canonicalJson,
+  ensurePrivateDir,
   fsyncDir,
   readJsonSafe,
   sha256Hex,
@@ -87,9 +88,45 @@ export class ReconcileCoordinator {
     this.repairPageSize = options.repairPageSize ?? 40;
     this.log = options.log ?? (() => undefined);
     this.factConflictScanCursor = null;
+    this.factConflictScanCursorLoaded = false;
+  }
+
+  #factConflictScanCursorPath() {
+    if (typeof this.dataDir !== 'string' || this.dataDir.length === 0) return null;
+    return join(this.dataDir, 'reconcile', 'fact-scan-cursor.json');
+  }
+
+  async #loadFactConflictScanCursor() {
+    if (this.factConflictScanCursorLoaded) return this.factConflictScanCursor;
+    this.factConflictScanCursorLoaded = true;
+    const path = this.#factConflictScanCursorPath();
+    if (!path) return null;
+    const raw = await readJsonSafe(path, null);
+    const cursor = raw && raw.version === 1 && typeof raw.cursor === 'string'
+      && /^[0-9a-f]{64}$/.test(raw.cursor)
+      ? raw.cursor
+      : null;
+    this.factConflictScanCursor = cursor;
+    return cursor;
+  }
+
+  async #persistFactConflictScanCursor(cursor) {
+    const path = this.#factConflictScanCursorPath();
+    if (!path) return;
+    try {
+      if (typeof cursor === 'string' && /^[0-9a-f]{64}$/.test(cursor)) {
+        await ensurePrivateDir(join(this.dataDir, 'reconcile'));
+        await writeJsonDurable(path, { version: 1, cursor });
+      } else {
+        await rm(path, { force: true });
+      }
+    } catch {
+      // cursor 仅用于跨 worker 重启公平性；持久化失败不阻断 tick（退化为从页首重扫，job 去重幂等）。
+    }
   }
 
   async scanFactConflicts(session, store) {
+    await this.#loadFactConflictScanCursor();
     const result = await scanFactConflictsForTick({
       store,
       dataDir: this.dataDir,
@@ -98,7 +135,11 @@ export class ReconcileCoordinator {
       now: this.now,
       afterKeyHash: this.factConflictScanCursor,
     });
-    this.factConflictScanCursor = typeof result?.cursor === 'string' ? result.cursor : null;
+    const nextCursor = typeof result?.cursor === 'string' && /^[0-9a-f]{64}$/.test(result.cursor)
+      ? result.cursor
+      : null;
+    this.factConflictScanCursor = nextCursor;
+    await this.#persistFactConflictScanCursor(nextCursor);
     return result;
   }
 

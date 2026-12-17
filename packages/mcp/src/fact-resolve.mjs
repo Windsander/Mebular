@@ -345,6 +345,10 @@ export async function resolveFacts({
   )));
   const registryVersion = registry?.version ?? 1;
   const evaluatedAt = startedAt;
+  const hardDataLimit = Math.min(
+    request.maxBytes,
+    FACT_RESOLVE_MAX_BYTES - FACT_RESOLVE_ENVELOPE_RESERVE_BYTES,
+  );
 
   const buildData = ({
     results,
@@ -357,6 +361,7 @@ export async function resolveFacts({
     warnings,
     complete,
     truncated,
+    omittedCount = 0,
   }) => {
     const deferredCount = results.filter((entry) => entry.status === 'deferred').length;
     const truncatedCount = results.filter((entry) => entry.truncated === true).length;
@@ -367,6 +372,7 @@ export async function resolveFacts({
       results,
       deferredCount,
       truncatedCount,
+      ...(omittedCount > 0 ? { omittedCount } : {}),
       budget: {
         keys: request.keys.length,
         records: request.maxRecords,
@@ -388,6 +394,65 @@ export async function resolveFacts({
     };
   };
 
+  const rebuildTrimmedData = (source, results, omittedCount) => {
+    const concrete = results.filter((entry) => entry.status !== 'deferred');
+    const recordsUsed = results.reduce((sum, entry) => sum + resultRecordsUsed(entry), 0);
+    const bytesUsed = concrete.reduce((sum, entry) => sum + byteLength(JSON.stringify(entry)), 0);
+    const warnings = uniqueStrings([
+      ...(source.warnings ?? []).filter((warning) => warning !== 'results_truncated'),
+      ...results.flatMap((entry) => entry.warnings ?? []),
+      ...(omittedCount > 0 ? ['results_truncated'] : []),
+    ]);
+    return buildData({
+      results,
+      recordsUsed,
+      bytesUsed,
+      indexState: source.index.state,
+      builtStorageEpoch: source.index.builtStorageEpoch,
+      storageEpoch: source.index.storageEpoch,
+      degraded: source.degraded,
+      warnings,
+      complete: false,
+      truncated: true,
+      omittedCount,
+    });
+  };
+
+  // 最终响应大小契约：data 序列化 UTF-8 字节 ≤ min(request.maxBytes, 256KiB-reserve)。
+  // 依次将最后 concrete result 降级 deferred/budget；全部 deferred 仍超限时从尾部省略
+  // 可容纳数量之外的 result（top-level omittedCount + warning results_truncated 明示），
+  // 绝不输出超 maxBytes 的 data（64 keys×maxBytes=1024/4096 边界同样成立）。
+  const trimData = (initial) => {
+    let data = initial;
+    while (byteLength(JSON.stringify(data)) > hardDataLimit) {
+      const results = data.results;
+      let omittedCount = data.omittedCount ?? 0;
+      let lastConcrete = -1;
+      for (let i = results.length - 1; i >= 0; i -= 1) {
+        if (results[i].status !== 'deferred') { lastConcrete = i; break; }
+      }
+      if (lastConcrete >= 0) {
+        const next = results.slice();
+        const prev = next[lastConcrete];
+        next[lastConcrete] = makeDeferredResult(
+          prev.key,
+          'budget',
+          prev.cardinality ?? combineCardinalityInfo(
+            allowedDomains, request.keys[lastConcrete]?.predicate ?? '', registry,
+          ).cardinality,
+          ['conflict_deferred_budget'],
+        );
+        data = rebuildTrimmedData(data, next, omittedCount);
+      } else if (results.length > 0) {
+        omittedCount += 1;
+        data = rebuildTrimmedData(data, results.slice(0, -1), omittedCount);
+      } else {
+        break;
+      }
+    }
+    return data;
+  };
+
   const allDeferredData = (reason, extraWarnings = [], indexStateOverride = null) => {
     const results = request.keys.map((key) => {
       const cardinality = combineCardinalityInfo(allowedDomains, key.predicate, registry).cardinality;
@@ -406,7 +471,7 @@ export async function resolveFacts({
       ...extraWarnings,
       ...results.flatMap((entry) => entry.warnings),
     ]);
-    return buildData({
+    return trimData(buildData({
       results,
       recordsUsed: 0,
       bytesUsed: 0,
@@ -417,26 +482,27 @@ export async function resolveFacts({
       warnings,
       complete: false,
       truncated: false,
-    });
+    }));
   };
 
   if (allowedDomains.length === 0) {
     const results = request.keys.map((key) => makeForbiddenResult(key.key, 'unknown', ['domain_read_forbidden']));
     const warnings = uniqueStrings([...domainCodes, 'domain_read_forbidden']);
-    return {
-      data: buildData({
-        results,
-        recordsUsed: 0,
-        bytesUsed: 0,
-        indexState: mapIndexState(factIndex),
-        builtStorageEpoch: typeof factIndex?.builtStorageEpoch === 'number' ? factIndex.builtStorageEpoch : 0,
-        storageEpoch: typeof factIndex?.builtStorageEpoch === 'number' ? factIndex.builtStorageEpoch : 0,
-        degraded: false,
-        warnings,
-        complete: true,
-        truncated: false,
-      }),
+    const data = trimData(buildData({
+      results,
+      recordsUsed: 0,
+      bytesUsed: 0,
+      indexState: mapIndexState(factIndex),
+      builtStorageEpoch: typeof factIndex?.builtStorageEpoch === 'number' ? factIndex.builtStorageEpoch : 0,
+      storageEpoch: typeof factIndex?.builtStorageEpoch === 'number' ? factIndex.builtStorageEpoch : 0,
+      degraded: false,
       warnings,
+      complete: true,
+      truncated: false,
+    }));
+    return {
+      data,
+      warnings: data.warnings,
       degraded: false,
     };
   }
@@ -840,46 +906,7 @@ export async function resolveFacts({
         complete,
         truncated: resultTruncated,
       });
-      // 最终响应大小兜底：若因 deferred placeholder/envelope 超 maxBytes，逐次将最后一个完整 result
-      // 及其后 keys 降级为 deferred budget；同时保证 data 序列化 ≤ 硬上限 256KiB - envelope 余量。
-      const hardDataLimit = Math.min(
-        request.maxBytes,
-        FACT_RESOLVE_MAX_BYTES - FACT_RESOLVE_ENVELOPE_RESERVE_BYTES,
-      );
-      while (byteLength(JSON.stringify(data)) > hardDataLimit) {
-        let lastConcrete = -1;
-        for (let i = data.results.length - 1; i >= 0; i -= 1) {
-          if (data.results[i].status !== 'deferred') { lastConcrete = i; break; }
-        }
-        if (lastConcrete < 0) break;
-        const nextResults = data.results.slice();
-        for (let i = lastConcrete; i < nextResults.length; i += 1) {
-          const prev = nextResults[i];
-          if (prev.status === 'deferred' && prev.reason === 'budget') continue;
-          const cardinality = prev.cardinality ?? combineCardinalityInfo(
-            allowedDomains, request.keys[i].predicate, registry,
-          ).cardinality;
-          nextResults[i] = makeDeferredResult(
-            request.keys[i].key, 'budget', cardinality, ['conflict_deferred_budget'],
-          );
-        }
-        const recordsAfter = nextResults.reduce((sum, entry) => sum + resultRecordsUsed(entry), 0);
-        const bytesAfter = nextResults.reduce((sum, entry) => (
-          entry.status === 'deferred' ? sum : sum + byteLength(JSON.stringify(entry))
-        ), 0);
-        data = buildData({
-          results: nextResults,
-          recordsUsed: recordsAfter,
-          bytesUsed: bytesAfter,
-          indexState: 'ready',
-          builtStorageEpoch: factIndex.builtStorageEpoch,
-          storageEpoch: viewEpoch,
-          degraded: false,
-          warnings: uniqueStrings([...domainCodes, ...nextResults.flatMap((entry) => entry.warnings ?? [])]),
-          complete: false,
-          truncated: true,
-        });
-      }
+      data = trimData(data);
       return { data, warnings: data.warnings, degraded: data.degraded };
     } catch (error) {
       if (view) await view.end().catch(() => undefined);

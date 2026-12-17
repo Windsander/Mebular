@@ -60,6 +60,101 @@ function activeEntry(entry, now) {
     && (typeof entry.validTo === 'number' ? entry.validTo : 9999999999999) > now;
 }
 
+export const FACT_IPC_MAX_PAYLOAD_BYTES = 2048;
+export const FACT_IPC_MAX_DEADLINE_MS = 1000;
+export const FACT_IPC_MAX_LIMIT = 100;
+
+const FACT_IPC_COMMON_FIELDS = new Set([
+  'v', 'workerPid', 'workerStartTime', 'workerSession', 'workerTokenHash',
+  'ownerToken', 'epoch', 'fence',
+]);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export class FactConflictIpcValidationError extends Error {
+  constructor(code, message) {
+    super(message ?? code);
+    this.name = 'FactConflictIpcValidationError';
+    this.code = code ?? 'validation_error';
+    this.retryable = false;
+  }
+}
+
+/**
+ * 冻结 supervisor -> FactRuntime 私有 IPC payload schema（零写校验）：
+ * - canonical JSON ≤ 2048 bytes；
+ * - v=1；仅允许方法专属字段 + worker 鉴权/fence 字段；
+ * - deadlineAt 必须是有限数字且 ≤ now()+1000ms（防任意拉长巡检）；
+ * - listConflictsPage: afterKeyHash null|64hex, limit int 1..100；
+ * - inspectConflict: conflictKeyHash 64hex, conflictId cf_<32hex>。
+ */
+export function validateFactConflictIpcPayload(method, payload, { now = () => Date.now() } = {}) {
+  if (!isPlainObject(payload)) {
+    throw new FactConflictIpcValidationError('validation_error', 'payload 必须是对象');
+  }
+  let bytes;
+  try {
+    bytes = Buffer.byteLength(canonicalJson(payload), 'utf8');
+  } catch {
+    throw new FactConflictIpcValidationError('validation_error', 'payload 不可序列化');
+  }
+  if (bytes > FACT_IPC_MAX_PAYLOAD_BYTES) {
+    throw new FactConflictIpcValidationError('validation_error', `payload 超过 ${FACT_IPC_MAX_PAYLOAD_BYTES} bytes`);
+  }
+  if (payload.v !== 1) {
+    throw new FactConflictIpcValidationError('validation_error', 'payload.v 必须为 1');
+  }
+  if (payload.deadlineAt !== undefined) {
+    if (typeof payload.deadlineAt !== 'number' || !Number.isFinite(payload.deadlineAt)
+      || payload.deadlineAt <= 0 || payload.deadlineAt > now() + FACT_IPC_MAX_DEADLINE_MS) {
+      throw new FactConflictIpcValidationError('validation_error', 'deadlineAt 非法或超过上限');
+    }
+  }
+  if (payload.fence !== undefined) {
+    if (!isPlainObject(payload.fence)
+      || typeof payload.fence.ownerToken !== 'string'
+      || typeof payload.fence.epoch !== 'number') {
+      throw new FactConflictIpcValidationError('validation_error', 'fence 形状非法');
+    }
+  }
+  const allowed = new Set(FACT_IPC_COMMON_FIELDS);
+  if (method === 'capability.factConflicts') {
+    allowed.add('afterKeyHash');
+    allowed.add('limit');
+    allowed.add('deadlineAt');
+    if (payload.afterKeyHash !== undefined && payload.afterKeyHash !== null
+      && (typeof payload.afterKeyHash !== 'string' || !/^[0-9a-f]{64}$/.test(payload.afterKeyHash))) {
+      throw new FactConflictIpcValidationError('validation_error', 'afterKeyHash 非法');
+    }
+    if (payload.limit !== undefined && (
+      typeof payload.limit !== 'number' || !Number.isInteger(payload.limit)
+      || payload.limit < 1 || payload.limit > FACT_IPC_MAX_LIMIT
+    )) {
+      throw new FactConflictIpcValidationError('validation_error', 'limit 必须在 1..100');
+    }
+  } else if (method === 'capability.factConflictInspect') {
+    allowed.add('conflictKeyHash');
+    allowed.add('conflictId');
+    allowed.add('deadlineAt');
+    if (typeof payload.conflictKeyHash !== 'string' || !/^[0-9a-f]{64}$/.test(payload.conflictKeyHash)) {
+      throw new FactConflictIpcValidationError('validation_error', 'conflictKeyHash 非法');
+    }
+    if (typeof payload.conflictId !== 'string' || !/^cf_[0-9a-f]{32}$/.test(payload.conflictId)) {
+      throw new FactConflictIpcValidationError('validation_error', 'conflictId 非法');
+    }
+  } else {
+    throw new FactConflictIpcValidationError('validation_error', '未知 fact IPC method');
+  }
+  for (const key of Object.keys(payload)) {
+    if (!allowed.has(key)) {
+      throw new FactConflictIpcValidationError('validation_error', `payload 含未知字段 ${key}`);
+    }
+  }
+  return payload;
+}
+
 export function createFactRuntime(options = {}) {
   const {
     home,
@@ -215,7 +310,8 @@ export function createFactRuntime(options = {}) {
 
   // 冲突键索引缓存（keyHash -> {domain, subjectKey, predicateKey}）；按索引版本/epoch 失效。
   let keyMapCache = { version: -1, epoch: -1, map: null };
-  function keyMapForIndex() {
+  function keyMapForIndex(deadlineAt) {
+    if (typeof deadlineAt === 'number' && now() > deadlineAt) return null;
     if (keyMapCache.version === factIndex.version && keyMapCache.epoch === factIndex.builtStorageEpoch
       && keyMapCache.map) {
       return keyMapCache.map;
@@ -223,6 +319,7 @@ export function createFactRuntime(options = {}) {
     const map = new Map();
     for (const [domain, buckets] of factIndex.byDomainKey.entries()) {
       for (const bucketKey of buckets.keys()) {
+        if (typeof deadlineAt === 'number' && now() > deadlineAt) return null;
         const sep = bucketKey.indexOf('\u0000');
         const subjectKey = sep >= 0 ? bucketKey.slice(0, sep) : bucketKey;
         const predicateKey = sep >= 0 ? bucketKey.slice(sep + 1) : '';
@@ -230,6 +327,7 @@ export function createFactRuntime(options = {}) {
         map.set(keyHash, { domain, subjectKey, predicateKey });
       }
     }
+    if (typeof deadlineAt === 'number' && now() > deadlineAt) return null;
     keyMapCache = { version: factIndex.version, epoch: factIndex.builtStorageEpoch, map };
     return map;
   }
@@ -271,47 +369,158 @@ export function createFactRuntime(options = {}) {
     };
   }
 
+  function effectiveIpcDeadline(deadlineAt) {
+    const at = now();
+    const max = at + FACT_IPC_MAX_DEADLINE_MS;
+    if (typeof deadlineAt === 'number' && Number.isFinite(deadlineAt)) {
+      return Math.min(deadlineAt, max);
+    }
+    return Math.min(at + 200, max);
+  }
+
+  let rebuildKickScheduled = false;
+  function scheduleBackgroundRebuild() {
+    if (rebuildKickScheduled) return;
+    rebuildKickScheduled = true;
+    const timer = setTimeout(() => {
+      rebuildKickScheduled = false;
+      if (factIndex.state === 'ready' || factIndex.state === 'stale') {
+        void factIndex.rebuild();
+      }
+    }, 0);
+    timer.unref?.();
+  }
+
+  async function openFreshFactView(deadlineAt) {
+    const storage = getApp?.()?.storage;
+    if (!storage || typeof storage.beginConsistentRead !== 'function') {
+      return { ok: false, state: 'unavailable', retryable: true, code: 'authority_unavailable' };
+    }
+    let view = null;
+    try {
+      view = await storage.beginConsistentRead();
+      const frozenEpoch = view.frozenEpoch;
+      const stateAtOpen = factIndex.state;
+      // ready 但 epoch 已落后于 durable view：绝不基于旧索引返回冲突；本次 stale/deferred，
+      // 后台单飞重建，下一次调用重新从 durable 视图校验（不阻塞/不写）。
+      if (stateAtOpen === 'ready' && factIndex.builtStorageEpoch !== frozenEpoch) {
+        await view.end().catch(() => undefined);
+        scheduleBackgroundRebuild();
+        return { ok: false, state: 'stale', retryable: true, code: 'index_stale' };
+      }
+      if (stateAtOpen === 'ready') {
+        return { ok: true, view, frozenEpoch };
+      }
+      if (stateAtOpen === 'building') {
+        await view.end().catch(() => undefined);
+        return { ok: false, state: 'stale', retryable: true, code: 'index_building' };
+      }
+      if (stateAtOpen === 'oversized' || stateAtOpen === 'failed') {
+        await view.end().catch(() => undefined);
+        return {
+          ok: false,
+          state: 'unavailable',
+          retryable: true,
+          code: stateAtOpen === 'oversized' ? 'index_oversized' : 'authority_unavailable',
+        };
+      }
+      // empty/stale（本地失效）：等待单飞重建，但必须以同一 durable view frozenEpoch 验收。
+      const fresh = await factIndex.ensureFresh({ expectedEpoch: frozenEpoch, deadlineAt });
+      if (fresh?.ok) return { ok: true, view, frozenEpoch };
+      await view.end().catch(() => undefined);
+      const freshState = factIndex.state;
+      if (freshState === 'ready' && factIndex.builtStorageEpoch !== frozenEpoch) {
+        // 重建安装到更新 epoch：本次视图已过期，返回 stale；下一次调用重新取新视图。
+        return { ok: false, state: 'stale', retryable: true, code: 'index_stale' };
+      }
+      return {
+        ok: false,
+        state: freshState === 'failed' || freshState === 'oversized' ? 'unavailable' : 'stale',
+        retryable: true,
+        code: fresh?.reason ?? 'index_stale',
+      };
+    } catch {
+      if (view) await view.end().catch(() => undefined);
+      return { ok: false, state: 'unavailable', retryable: true, code: 'authority_unavailable' };
+    }
+  }
+
+  async function finishFreshFactView({ view, frozenEpoch }) {
+    try {
+      const end = await view.end();
+      const ok = Boolean(end)
+        && end.consistent === true
+        && end.epoch === frozenEpoch
+        && end.epoch === factIndex.builtStorageEpoch;
+      if (!ok) factIndex.invalidate('query_epoch_mismatch');
+      return ok;
+    } catch {
+      factIndex.invalidate('query_epoch_mismatch');
+      return false;
+    }
+  }
+
   /**
    * daemon 内部只读冲突页（worker IPC capability.factConflicts）：
    * 返回 IDs/hashes/enums，不含 key 文本/对象内容；预算 ≤100 entries 且序列化 ≤64KiB。
+   * 每次调用必须绑定 storage.beginConsistentRead() 的 frozenEpoch 并以 end() 独立新连接
+   * 校验 currentEpoch/builtStorageEpoch 一致；任何 stale/unavailable 零 conflicts 返回。
    */
   async function listConflictsPage({ afterKeyHash = null, limit = 100, deadlineAt } = {}) {
     syncRegistry();
     if (registry.registryError) {
       throw errorFactory(503, 'cardinality_registry_conflict', 'predicate cardinality 配置冲突', undefined, false);
     }
-    const effectiveDeadline = typeof deadlineAt === 'number' ? deadlineAt : now() + 200;
+    const effectiveDeadline = effectiveIpcDeadline(deadlineAt);
     const maxEntries = Math.max(1, Math.min(100, Math.trunc(limit) || 100));
-    const fresh = await factIndex.ensureFresh({ deadlineAt: effectiveDeadline });
-    if (!fresh?.ok) {
-      return {
-        state: factIndex.state === 'ready' ? 'stale' : 'unavailable',
-        retryable: true,
-        conflicts: [],
-        nextAfterKeyHash: afterKeyHash,
-        hasMore: false,
-      };
-    }
-    const evaluatedAt = now();
-    const candidates = [];
-    for (const [domain, buckets] of factIndex.byDomainKey.entries()) {
-      for (const [bucketKey, entries] of buckets.entries()) {
-        const sep = bucketKey.indexOf('\u0000');
-        const subjectKey = sep >= 0 ? bucketKey.slice(0, sep) : bucketKey;
-        const predicateKey = sep >= 0 ? bucketKey.slice(sep + 1) : '';
-        const summary = conflictSummaryForBucket(domain, subjectKey, predicateKey, entries, evaluatedAt);
-        if (!summary) continue;
-        // >64 sides fail-closed（不创建 marker/job；由 resolver 以 truncated 展示并以 warning 指示）。
-        if (summary.sideCount > 64 || summary.sideIds.length > 64) continue;
-        if (afterKeyHash && !(summary.keyHash > afterKeyHash)) continue;
-        candidates.push(summary);
+    const fail = (state, code) => ({
+      state,
+      retryable: true,
+      code,
+      conflicts: [],
+      nextAfterKeyHash: afterKeyHash,
+      hasMore: false,
+    });
+    if (now() > effectiveDeadline) return fail('stale', 'fact_page_budget_exceeded');
+    const opened = await openFreshFactView(effectiveDeadline);
+    if (!opened.ok) return fail(opened.state, opened.code);
+    let candidates = null;
+    let budgetExceeded = false;
+    try {
+      const evaluatedAt = now();
+      candidates = [];
+      outer: for (const [domain, buckets] of factIndex.byDomainKey.entries()) {
+        if (now() > effectiveDeadline) { budgetExceeded = true; break; }
+        for (const [bucketKey, entries] of buckets.entries()) {
+          if (now() > effectiveDeadline) { budgetExceeded = true; break outer; }
+          const sep = bucketKey.indexOf('\u0000');
+          const subjectKey = sep >= 0 ? bucketKey.slice(0, sep) : bucketKey;
+          const predicateKey = sep >= 0 ? bucketKey.slice(sep + 1) : '';
+          const summary = conflictSummaryForBucket(domain, subjectKey, predicateKey, entries, evaluatedAt);
+          if (!summary) continue;
+          // >64 sides fail-closed（不创建 marker/job；由 resolver 以 truncated 展示并以 warning 指示）。
+          if (summary.sideCount > 64 || summary.sideIds.length > 64) continue;
+          if (afterKeyHash && !(summary.keyHash > afterKeyHash)) continue;
+          candidates.push(summary);
+        }
       }
+    } catch {
+      candidates = null;
     }
+    const endOk = await finishFreshFactView(opened);
+    if (!endOk) return fail('stale', 'index_stale');
+    if (budgetExceeded) return fail('stale', 'fact_page_budget_exceeded');
+    if (candidates === null) return fail('unavailable', 'fact_conflicts_scan_failed');
+    if (now() > effectiveDeadline) return fail('stale', 'fact_page_budget_exceeded');
     candidates.sort((a, b) => a.keyHash.localeCompare(b.keyHash) || a.conflictId.localeCompare(b.conflictId));
     const page = [];
     let bytes = 2;
     let hasMore = false;
     for (let i = 0; i < candidates.length; i += 1) {
+      if (now() > effectiveDeadline) {
+        if (i < candidates.length) hasMore = true;
+        break;
+      }
       const entry = candidates[i];
       if (page.length >= maxEntries) { hasMore = true; break; }
       const projected = {
@@ -327,10 +536,6 @@ export function createFactRuntime(options = {}) {
       if (bytes + size > 64 * 1024) { hasMore = true; break; }
       page.push(projected);
       bytes += size;
-      if (now() > effectiveDeadline) {
-        if (i + 1 < candidates.length) hasMore = true;
-        break;
-      }
     }
     const last = page[page.length - 1];
     return {
@@ -341,7 +546,7 @@ export function createFactRuntime(options = {}) {
       hasMore,
       index: {
         state: 'ready',
-        builtStorageEpoch: factIndex.builtStorageEpoch,
+        builtStorageEpoch: opened.frozenEpoch,
       },
     };
   }
@@ -349,83 +554,104 @@ export function createFactRuntime(options = {}) {
   /**
    * daemon 内部只读单 conflict 验证（worker IPC capability.factConflictInspect）：
    * 冷读完整组（不因 16 展示上限只取子集）；只返回 IDs/hashes/enums。
+   * 每次调用绑定 beginConsistentRead frozenEpoch + end() 独立新连接 currentEpoch 校验；
+   * stale/unavailable/budget 返回 retryable/complete=false，调用方零 job/marker 写。
    */
   async function inspectConflict({ conflictId, keyHash, deadlineAt } = {}) {
     syncRegistry();
     if (registry.registryError) {
       throw errorFactory(503, 'cardinality_registry_conflict', 'predicate cardinality 配置冲突', undefined, false);
     }
-    const effectiveDeadline = typeof deadlineAt === 'number' ? deadlineAt : now() + 200;
-    const fresh = await factIndex.ensureFresh({ deadlineAt: effectiveDeadline });
-    if (!fresh?.ok) {
-      return {
-        state: 'stale',
-        retryable: true,
-        code: 'index_stale',
-        complete: false,
-      };
-    }
+    const effectiveDeadline = effectiveIpcDeadline(deadlineAt);
     if (typeof keyHash !== 'string' || !/^[0-9a-f]{64}$/.test(keyHash)) {
       return { state: 'ready', complete: true, conflict: false, reason: 'key_invalid' };
     }
-    const keyInfo = keyMapForIndex().get(keyHash);
-    if (!keyInfo) {
-      return {
-        state: 'ready',
-        complete: true,
-        conflict: false,
-        reason: 'key_absent',
-        keyHash,
-        index: { state: 'ready', builtStorageEpoch: factIndex.builtStorageEpoch },
-      };
+    const fail = (state, code) => ({
+      state,
+      retryable: true,
+      code,
+      complete: false,
+    });
+    if (now() > effectiveDeadline) return fail('stale', 'fact_page_budget_exceeded');
+    const opened = await openFreshFactView(effectiveDeadline);
+    if (!opened.ok) return fail(opened.state, opened.code);
+    let response = null;
+    let budgetExceeded = false;
+    let computeError = false;
+    try {
+      const keyInfoMap = keyMapForIndex(effectiveDeadline);
+      if (keyInfoMap === null) {
+        budgetExceeded = true;
+      } else {
+        const keyInfo = keyInfoMap.get(keyHash);
+        if (!keyInfo) {
+          response = {
+            state: 'ready',
+            complete: true,
+            conflict: false,
+            reason: 'key_absent',
+            keyHash,
+            index: { state: 'ready', builtStorageEpoch: opened.frozenEpoch },
+          };
+        } else if (now() > effectiveDeadline) {
+          budgetExceeded = true;
+        } else {
+          const evaluatedAt = now();
+          const entries = factIndex.lookup(keyInfo.domain, keyInfo.subjectKey, keyInfo.predicateKey);
+          const summary = conflictSummaryForBucket(
+            keyInfo.domain, keyInfo.subjectKey, keyInfo.predicateKey, entries, evaluatedAt,
+          );
+          if (now() > effectiveDeadline) {
+            budgetExceeded = true;
+          } else if (!summary) {
+            response = {
+              state: 'ready',
+              complete: true,
+              conflict: false,
+              reason: 'resolved_or_non_functional',
+              keyHash,
+              index: { state: 'ready', builtStorageEpoch: opened.frozenEpoch },
+            };
+          } else if (typeof conflictId === 'string' && conflictId !== summary.conflictId) {
+            response = {
+              state: 'ready',
+              complete: true,
+              conflict: summary.distinctObjects > 1,
+              reason: 'conflict_changed',
+              keyHash,
+              conflictId: summary.conflictId,
+              previousConflictId: conflictId,
+              sideIds: summary.sideIds,
+              sideCount: summary.sideCount,
+              distinctObjects: summary.distinctObjects,
+              cardinality: summary.cardinality,
+              evidenceHash: summary.evidenceHash,
+            };
+          } else {
+            response = {
+              state: 'ready',
+              complete: true,
+              conflict: true,
+              keyHash,
+              conflictId: summary.conflictId,
+              sideIds: summary.sideIds,
+              sideCount: summary.sideCount,
+              distinctObjects: summary.distinctObjects,
+              cardinality: summary.cardinality,
+              evidenceHash: summary.evidenceHash,
+              index: { state: 'ready', builtStorageEpoch: opened.frozenEpoch },
+            };
+          }
+        }
+      }
+    } catch {
+      computeError = true;
     }
-    const evaluatedAt = now();
-    const entries = factIndex.lookup(keyInfo.domain, keyInfo.subjectKey, keyInfo.predicateKey);
-    const summary = conflictSummaryForBucket(
-      keyInfo.domain, keyInfo.subjectKey, keyInfo.predicateKey, entries, evaluatedAt,
-    );
-    if (!summary) {
-      return {
-        state: 'ready',
-        complete: true,
-        conflict: false,
-        reason: 'resolved_or_non_functional',
-        keyHash,
-        index: { state: 'ready', builtStorageEpoch: factIndex.builtStorageEpoch },
-      };
-    }
-    if (now() > effectiveDeadline) {
-      return { state: 'ready', complete: false, retryable: true, code: 'fact_page_budget_exceeded' };
-    }
-    if (typeof conflictId === 'string' && conflictId !== summary.conflictId) {
-      return {
-        state: 'ready',
-        complete: true,
-        conflict: summary.distinctObjects > 1,
-        reason: 'conflict_changed',
-        keyHash,
-        conflictId: summary.conflictId,
-        previousConflictId: conflictId,
-        sideIds: summary.sideIds,
-        sideCount: summary.sideCount,
-        distinctObjects: summary.distinctObjects,
-        cardinality: summary.cardinality,
-        evidenceHash: summary.evidenceHash,
-      };
-    }
-    return {
-      state: 'ready',
-      complete: true,
-      conflict: true,
-      keyHash,
-      conflictId: summary.conflictId,
-      sideIds: summary.sideIds,
-      sideCount: summary.sideCount,
-      distinctObjects: summary.distinctObjects,
-      cardinality: summary.cardinality,
-      evidenceHash: summary.evidenceHash,
-      index: { state: 'ready', builtStorageEpoch: factIndex.builtStorageEpoch },
-    };
+    const endOk = await finishFreshFactView(opened);
+    if (!endOk) return fail('stale', 'index_stale');
+    if (computeError) return fail('unavailable', 'fact_conflict_inspect_failed');
+    if (budgetExceeded) return fail('stale', 'fact_page_budget_exceeded');
+    return response;
   }
 
   const provider = new FactIndexConflictProvider({
@@ -434,6 +660,7 @@ export function createFactRuntime(options = {}) {
     registry,
     markerReader,
     now,
+    userId: () => userId(),
     getStorage: () => getApp?.()?.storage ?? null,
     ensureFresh: (opts) => factIndex.ensureFresh(opts),
   });

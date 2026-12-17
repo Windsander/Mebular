@@ -399,10 +399,16 @@ export async function processFactConflictJob({
   }
   const sideIds = sideValidation.sideIds;
   const totalSideCount = sideValidation.sideCount;
+  // 预算超限后已持久化 cursor/phase=decide：下一 tick 直接续做 decide/apply（不再重写
+  // 135ms+ 的 cursor 元数据），避免慢盘（fsync 慢）每 tick 都因预算回 pending 而无法推进；
+  // 首次/crash 恢复（lastError 非 budget）仍按原语义重算 cursor。
+  const budgetResume = current.phase === 'decide'
+    && current.lastError?.code === 'fact_page_budget_exceeded'
+    && Number(current.cursor?.pageIndex) > 0;
   const pageIndex = (Number(current.cursor?.pageIndex) || 0) + 1;
   const scanned = (Number(current.cursor?.scanned) || 0) + totalSideCount;
   const matched = (Number(current.cursor?.matched) || 0) + totalSideCount;
-  const cursor = {
+  const cursor = budgetResume ? current.cursor : {
     afterId: sideIds.length > 0 ? sideIds[sideIds.length - 1] : (current.cursor?.afterId ?? null),
     pageIndex,
     scanned,
@@ -423,11 +429,11 @@ export async function processFactConflictJob({
   const elapsed = now() - startedAt;
   if (elapsed > pageBudgetMs) {
     // 单页预算超限：保存 cursor/phase 回 pending 等下一 tick，不写 marker（不丢进度）。
-    await updateJob({ cursor, phase: 'resolve' }).catch(() => current);
+    if (!budgetResume) await updateJob({ cursor, phase: 'resolve' }).catch(() => current);
     return reschedule('fact_page_budget_exceeded', { notBefore: now() });
   }
 
-  await updateJob({ cursor, phase: 'decide' });
+  if (!budgetResume) await updateJob({ cursor, phase: 'decide' });
   const fresh = await freshLeaseValid();
   if (!fresh || !(await safeFenceAssert(fenceAssert))) {
     return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
@@ -462,6 +468,10 @@ export async function processFactConflictJob({
     const code = typeof recheck.code === 'string' ? recheck.code : 'index_stale';
     if (current.attempts >= current.maxAttempts) {
       return terminalize(code, 'fact_conflict_recheck_retry_exhausted', [], { skipMarker: true });
+    }
+    if (code === 'fact_page_budget_exceeded') {
+      // 已保存 cursor/phase=decide；预算耗尽立即回 pending，下一 tick 续做（不做指数退避）。
+      return reschedule(code, { notBefore: now() });
     }
     return reschedule(code, { notBefore: now() + backoffMsFor(current.attempts) });
   }
@@ -636,7 +646,19 @@ export async function scanFactConflictsForTick({
     if (!isObject(resp) || resp.state !== 'ready' || !Array.isArray(resp.conflicts)) {
       return { created, reused, skipped, pages, cursor, error: resp?.state ? `fact_conflicts_${resp.state}` : 'fact_conflicts_scan_failed' };
     }
+    let lastProcessedKeyHash = null;
     for (const conflict of resp.conflicts) {
+      if (now() > budgetDeadline) {
+        // 单 tick 200ms 预算逐 conflict 检查：保存已完成 keyHash cursor，未处理项留待下一 tick。
+        return {
+          created,
+          reused,
+          skipped,
+          pages,
+          cursor: lastProcessedKeyHash ?? cursor,
+          budgetExceeded: true,
+        };
+      }
       if (!isObject(conflict) || !HEX64.test(String(conflict.keyHash ?? ''))
         || !FACT_CONFLICT_ID_RE.test(String(conflict.conflictId ?? ''))
         || !HEX64.test(String(conflict.evidenceHash ?? ''))) {
@@ -702,6 +724,9 @@ export async function scanFactConflictsForTick({
           break;
         }
         throw error;
+      }
+      if (typeof conflict.keyHash === 'string' && HEX64.test(conflict.keyHash)) {
+        lastProcessedKeyHash = conflict.keyHash;
       }
     }
     pages += 1;

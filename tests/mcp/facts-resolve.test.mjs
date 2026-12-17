@@ -2,6 +2,7 @@
 // ConflictProjection 读路径（query/search/graph/profile）、错误码与边界。
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import http from 'node:http';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -23,7 +24,14 @@ import {
   resolveFacts,
   validateFactsResolveRequest,
 } from '../../packages/mcp/src/fact-resolve.mjs';
-import { createFactRuntime } from '../../packages/mcp/src/fact-runtime.mjs';
+import {
+  createFactRuntime,
+  validateFactConflictIpcPayload,
+} from '../../packages/mcp/src/fact-runtime.mjs';
+import {
+  FactIndexConflictProvider,
+  createConflictAccessForDomains,
+} from '../../packages/mcp/src/conflict-projection.mjs';
 import { ReconcileJobStore } from '../../packages/mcp/src/reconcile-jobs.mjs';
 import { buildFactConflictMarker } from '../../packages/mcp/src/fact-reconcile-job.mjs';
 
@@ -509,6 +517,178 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     expect(marked.body.warnings).toContain('conflict_terminal');
   });
 
+  it('conflict IPC 一致读/epoch 绑定：真实第二进程写图后 factConflicts/inspect 返回 stale/retryable 零写，重建后恢复新证据', async () => {
+    const ctx = await startCapability();
+    const left = await addFact(ctx.app, {
+      subject: 'epoch', predicate: 'timezone', object: 'UTC',
+    });
+    const right = await addFact(ctx.app, {
+      subject: 'epoch', predicate: 'timezone', object: 'CET',
+    });
+    const makeRuntime = () => createFactRuntime({
+      home: ctx.home,
+      env: process.env,
+      getConfig: () => ctx.config,
+      getApp: () => ctx.app,
+      getService: () => ctx.service,
+      getIdentity: () => ({ userId: 'user' }),
+      now: () => Date.now(),
+    });
+    const inspectRuntime = makeRuntime();
+    const listRuntime = makeRuntime();
+    const keyHash = conflictKeyHash('default', 'epoch', 'timezone');
+    const conflictId0 = factConflictIdFor(keyHash, [left.id, right.id].sort());
+    const warmInspect = await inspectRuntime.inspectConflict({
+      keyHash, conflictId: conflictId0, deadlineAt: Date.now() + 1000,
+    });
+    expect(warmInspect).toMatchObject({
+      state: 'ready', complete: true, conflict: true, sideCount: 2, conflictId: conflictId0,
+    });
+    const warmList = await listRuntime.listConflictsPage({
+      limit: 100, deadlineAt: Date.now() + 1000,
+    });
+    expect(warmList.state).toBe('ready');
+    const entry0 = warmList.conflicts.find((entry) => entry.keyHash === keyHash);
+    expect(entry0).toMatchObject({ conflictId: conflictId0, sideCount: 2 });
+
+    // 真实第二进程追加第三个同 key object：父进程 FactIndex 仍停留在旧 epoch。
+    const script = `
+      import { Mebular } from '@mebular/core';
+      const app = new Mebular({
+        storagePath: process.env.C22_STORE,
+        deviceId: 'device-c22',
+        sync: { autoSync: false },
+      });
+      await app.initialize();
+      await app.storage.getCoordinator().withWriteLock(async (session) => {
+        await app.graph.createNode(
+          'fact',
+          { subject: 'epoch', predicate: 'timezone', object: 'PST' },
+          undefined,
+          {
+            namespace: 'default',
+            validFrom: Date.now() - 10_000,
+            validTo: 9_999_999_999_999,
+            metadata: {},
+          },
+          session.permit,
+        );
+      });
+      await app.shutdown();
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
+      cwd: process.cwd(),
+      env: { ...process.env, C22_STORE: join(ctx.home, 'store.jsonl') },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+    const exit = await new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+    expect({ ...exit, stderr }).toMatchObject({ code: 0, signal: null, stderr: '' });
+    const epochAfterChild = await ctx.app.storage.getCommittedWriteEpoch();
+    const nodesBefore = (await ctx.app.storage.listNodes()).length;
+    const eventsBefore = (await ctx.app.storage.listEvents()).length;
+    const reconcileBefore = await snapshotTree(join(ctx.dataDir, 'reconcile'));
+
+    const staleInspect = await inspectRuntime.inspectConflict({
+      keyHash, conflictId: conflictId0, deadlineAt: Date.now() + 1000,
+    });
+    expect(staleInspect).toMatchObject({
+      state: 'stale', retryable: true, complete: false, code: 'index_stale',
+    });
+    expect(staleInspect.conflict).toBeUndefined();
+    expect(staleInspect.evidenceHash).toBeUndefined();
+    expect(staleInspect.sideIds).toBeUndefined();
+    const staleList = await listRuntime.listConflictsPage({
+      limit: 100, deadlineAt: Date.now() + 1000,
+    });
+    expect(staleList).toMatchObject({
+      state: 'stale', retryable: true, code: 'index_stale', conflicts: [], hasMore: false,
+    });
+    // 只读零写：epoch/节点/事件不变，不产生 job/marker。
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochAfterChild);
+    expect((await ctx.app.storage.listNodes()).length).toBe(nodesBefore);
+    expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
+    expect(await snapshotTree(join(ctx.dataDir, 'reconcile'))).toEqual(reconcileBefore);
+
+    // 后台单飞重建完成后，新调用重新绑定新 epoch 并看到 3 侧新 conflictId/evidenceHash。
+    let recovered = null;
+    for (let i = 0; i < 100 && !recovered; i += 1) {
+      const page = await listRuntime.listConflictsPage({
+        limit: 100, deadlineAt: Date.now() + 1000,
+      });
+      if (page.state === 'ready') recovered = page;
+      else await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(recovered).not.toBeNull();
+    const entry1 = recovered.conflicts.find((entry) => entry.keyHash === keyHash);
+    expect(entry1).toBeDefined();
+    expect(entry1.sideCount).toBe(3);
+    expect(entry1.conflictId).not.toBe(conflictId0);
+    expect(entry1.evidenceHash).not.toBe(entry0.evidenceHash);
+    const recoveredInspect = await inspectRuntime.inspectConflict({
+      keyHash, conflictId: entry1.conflictId, deadlineAt: Date.now() + 1000,
+    });
+    expect(recoveredInspect).toMatchObject({
+      state: 'ready',
+      complete: true,
+      conflict: true,
+      keyHash,
+      conflictId: entry1.conflictId,
+      sideCount: 3,
+      evidenceHash: entry1.evidenceHash,
+    });
+    expect(recoveredInspect.sideIds).toEqual(entry1.sideIds);
+  });
+
+  it('conflict IPC 逐 bucket 预算：慢扫描超时返回 stale/fact_page_budget_exceeded 零冲突零写', async () => {
+    const ctx = await startCapability();
+    for (let i = 0; i < 6; i += 1) {
+      await addFact(ctx.app, {
+        subject: `slow-${i}`, predicate: 'timezone', object: 'UTC',
+      });
+      await addFact(ctx.app, {
+        subject: `slow-${i}`, predicate: 'timezone', object: 'CET',
+      });
+    }
+    const base = 1_000_000;
+    let advancing = false;
+    let clock = base;
+    const now = () => {
+      if (advancing) clock += 150;
+      return clock;
+    };
+    const runtime = createFactRuntime({
+      home: ctx.home,
+      env: process.env,
+      getConfig: () => ctx.config,
+      getApp: () => ctx.app,
+      getService: () => ctx.service,
+      getIdentity: () => ({ userId: 'user' }),
+      now,
+    });
+    const warm = await runtime.listConflictsPage({
+      limit: 100, deadlineAt: base + 1000,
+    });
+    expect(warm.state).toBe('ready');
+    expect(warm.conflicts.length).toBeGreaterThanOrEqual(6);
+    const epochBefore = await ctx.app.storage.getCommittedWriteEpoch();
+    const reconcileBefore = await snapshotTree(join(ctx.dataDir, 'reconcile'));
+    advancing = true;
+    const slow = await runtime.listConflictsPage({
+      limit: 100, deadlineAt: base + 1000,
+    });
+    expect(slow).toMatchObject({
+      state: 'stale',
+      retryable: true,
+      code: 'fact_page_budget_exceeded',
+      conflicts: [],
+      hasMore: false,
+    });
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+    expect(await snapshotTree(join(ctx.dataDir, 'reconcile'))).toEqual(reconcileBefore);
+  });
+
   it('index authority 失败/恢复：deferred authority_unavailable + fact_index_unavailable，零写；恢复后重建 ready', async () => {
     const ctx = await startCapability();
     const node = await addFact(ctx.app, {
@@ -646,6 +826,64 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     expect(tinyRes.body.data.budget.bytesUsed).toBe(0);
     expect(Buffer.byteLength(JSON.stringify(tinyRes.body.data), 'utf8')).toBeLessThanOrEqual(1024);
     expect(Buffer.byteLength(tinyRes.text, 'utf8')).toBeLessThanOrEqual(FACT_RESOLVE_MAX_BYTES);
+  });
+
+  it('maxBytes 契约：64 keys × maxBytes=1024/4096 真实响应 data≤maxBytes、省略明示、bytesUsed 仅非 deferred', async () => {
+    const ctx = await startCapability();
+    await addFact(ctx.app, {
+      subject: 'cap', predicate: 'timezone', object: 'UTC',
+    });
+    for (const maxBytes of [1024, 4096]) {
+      const keys = Array.from({ length: 64 }, (_, i) => ({
+        key: `cap-${i}`,
+        subject: i === 0 ? 'cap' : `missing-${i}`,
+        predicate: 'timezone',
+      }));
+      const res = await ctx.resolve({
+        domains: ['default'], maxBytes, maxRecords: 64, keys,
+      });
+      expect(res.status).toBe(200);
+      const data = res.body.data;
+      expect(Buffer.byteLength(JSON.stringify(data), 'utf8')).toBeLessThanOrEqual(maxBytes);
+      expect(Buffer.byteLength(res.text, 'utf8')).toBeLessThanOrEqual(FACT_RESOLVE_MAX_BYTES);
+      expect(data.budget).toMatchObject({ keys: 64, records: 64, bytes: maxBytes });
+      expect(data.budget.bytesUsed).toBe(data.results.reduce((sum, entry) => (
+        entry.status === 'deferred' ? sum : sum + Buffer.byteLength(JSON.stringify(entry), 'utf8')
+      ), 0));
+      expect(data.truncated).toBe(true);
+      expect(data.complete).toBe(false);
+      expect(data.results.length).toBeLessThan(64);
+      expect(data.omittedCount).toBe(64 - data.results.length);
+      expect(data.warnings).toContain('results_truncated');
+    }
+
+    // 全 deferred（authority 失败）64 keys 同样不得超 maxBytes，必须省略 results 并给 omittedCount。
+    for (const maxBytes of [1024, 4096]) {
+      const spy = jest.spyOn(ctx.app.storage, 'beginConsistentRead')
+        .mockRejectedValueOnce(new Error('authority down'));
+      const res = await ctx.resolve({
+        domains: ['default'],
+        maxBytes,
+        keys: Array.from({ length: 64 }, (_, i) => ({
+          key: `deferred-${i}`, subject: 'cap', predicate: 'timezone',
+        })),
+      });
+      spy.mockRestore();
+      expect(res.status).toBe(200);
+      const data = res.body.data;
+      expect(data.results.every((entry) => (
+        entry.status === 'deferred' && entry.reason === 'authority_unavailable'
+      ))).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(data), 'utf8')).toBeLessThanOrEqual(maxBytes);
+      expect(Buffer.byteLength(res.text, 'utf8')).toBeLessThanOrEqual(FACT_RESOLVE_MAX_BYTES);
+      expect(data.budget.keys).toBe(64);
+      expect(data.budget.bytesUsed).toBe(0);
+      expect(data.truncated).toBe(true);
+      expect(data.complete).toBe(false);
+      expect(data.results.length).toBeLessThan(64);
+      expect(data.omittedCount).toBe(64 - data.results.length);
+      expect(data.warnings).toContain('results_truncated');
+    }
   });
 
   it('输入错误/边界/权限：400/403/405/413 零读零写；未知字段忽略；非法 cardinality env -> 503 fail closed', async () => {
@@ -1113,5 +1351,107 @@ describe('C2.2 resolveFacts 直接单测：deadline / index_building / oversized
     expect(result.data.truncated).toBe(true);
     expect(result.data.complete).toBe(false);
     expect(result.data.budget.recordsUsed).toBe(1);
+  });
+});
+
+
+describe('C2.2 conflict provider identity / supervisor fact IPC payload 冻结', () => {
+  it('FactIndexConflictProvider 投影使用注入 actor userId：user 域 sides.provenance writerId/owner 与真实身份一致', async () => {
+    const ctx = await startCapability();
+    const left = await addFact(ctx.app, {
+      domain: 'user', subject: 'actor', predicate: 'locale', object: 'zh-CN',
+    });
+    const right = await addFact(ctx.app, {
+      domain: 'user', subject: 'actor', predicate: 'locale', object: 'en-US',
+    });
+    const index = new FactIndex({
+      storage: ctx.app.storage,
+      now: () => Date.now(),
+    });
+    const built = await index.rebuild();
+    expect(built.ok).toBe(true);
+    const provider = new FactIndexConflictProvider({
+      storage: ctx.app.storage,
+      getStorage: () => ctx.app.storage,
+      factIndex: index,
+      registry: new PredicateCardinalityRegistry(),
+      markerReader: async () => null,
+      now: () => Date.now(),
+      userId: () => 'u_actor_custom',
+    });
+    const access = createConflictAccessForDomains(['user']);
+    const result = await provider.forKeys({
+      keys: [{ domain: 'user', subject: 'actor', predicate: 'locale' }],
+      domains: ['user'],
+      access,
+      deadlineAt: Date.now() + 1000,
+    });
+    expect(result.state).toBe('ready');
+    expect(result.groups).toHaveLength(1);
+    const group = result.groups[0];
+    expect(group.sideIds.sort()).toEqual([left.id, right.id].sort());
+    for (const id of [left.id, right.id]) {
+      expect(group.sides[id].provenance).toMatchObject({
+        writerType: 'user',
+        writerId: 'u_actor_custom',
+      });
+    }
+  });
+
+  it('supervisor fact IPC payload schema 冻结：canonical≤2048B / deadline≤1000ms / 字段/ID/limit 非法 validation_error', () => {
+    const now = () => 1_000_000;
+    const validList = {
+      v: 1,
+      afterKeyHash: 'a'.repeat(64),
+      limit: 100,
+      deadlineAt: 1_000_500,
+      workerPid: 123,
+      workerStartTime: 900_000,
+      workerSession: 'ses_1',
+      workerTokenHash: 'b'.repeat(64),
+      ownerToken: 'owner_1',
+      epoch: 1,
+      fence: { ownerToken: 'owner_1', epoch: 1 },
+    };
+    expect(validateFactConflictIpcPayload('capability.factConflicts', validList, { now })).toBe(validList);
+    const validInspect = {
+      v: 1,
+      conflictKeyHash: 'a'.repeat(64),
+      conflictId: `cf_${'b'.repeat(32)}`,
+      deadlineAt: 1_000_500,
+      fence: { ownerToken: 'owner_1', epoch: 1 },
+    };
+    expect(validateFactConflictIpcPayload('capability.factConflictInspect', validInspect, { now }))
+      .toBe(validInspect);
+    expect(() => validateFactConflictIpcPayload('capability.factConflicts', {
+      ...validList, afterKeyHash: null,
+    }, { now })).not.toThrow();
+
+    const badCases = [
+      ['capability.factConflicts', null],
+      ['capability.factConflicts', { ...validList, v: 2 }],
+      ['capability.factConflicts', { ...validList, deadlineAt: 1_002_000 }],
+      ['capability.factConflicts', { ...validList, deadlineAt: 'soon' }],
+      ['capability.factConflicts', { ...validList, afterKeyHash: 'not-hex' }],
+      ['capability.factConflicts', { ...validList, limit: 0 }],
+      ['capability.factConflicts', { ...validList, limit: 101 }],
+      ['capability.factConflicts', { ...validList, limit: 1.5 }],
+      ['capability.factConflicts', { ...validList, forged: true }],
+      ['capability.factConflicts', { ...validList, workerSession: 'x'.repeat(2100) }],
+      ['capability.factConflictInspect', { ...validInspect, conflictKeyHash: 'short' }],
+      ['capability.factConflictInspect', { ...validInspect, conflictId: 'cf_short' }],
+      ['capability.factConflictInspect', { ...validInspect, forged: 1 }],
+      ['capability.factConflictInspect', { ...validInspect, fence: { ownerToken: 'o' } }],
+      ['unknown.method', validInspect],
+    ];
+    for (const [method, payload] of badCases) {
+      let error = null;
+      try {
+        validateFactConflictIpcPayload(method, payload, { now });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toMatchObject({ name: 'FactConflictIpcValidationError', code: 'validation_error', retryable: false });
+    }
   });
 });

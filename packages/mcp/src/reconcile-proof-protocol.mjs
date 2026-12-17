@@ -166,6 +166,33 @@ export async function scanAllProofNonceBindings(dataDir) {
   }
   const canonicalBuckets = [];
   const foldedSeenNonce = new Set();
+  const addFoldedNonce = (nonceDigest, sourceLabel) => {
+    if (foldedSeenNonce.has(nonceDigest)) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
+    }
+    foldedSeenNonce.add(nonceDigest);
+    const existing = map.get(nonceDigest);
+    if (existing) {
+      if (existing.foldedOnly) {
+        throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
+      }
+      if (existing.sources.some((src) => src.startsWith('folded:'))) {
+        throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
+      }
+      // 仅允许同源 spill .aborted/.prepared 残留与新 folded 摘要并存；hot/quarantine/compacted/live spill 冲突拒绝。
+      const onlyAuxSpill = existing.sources.every((src) => src.startsWith('spill:.aborted:'));
+      if (!onlyAuxSpill) {
+        throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 与 live 层冲突');
+      }
+      existing.sources.push(sourceLabel);
+      return;
+    }
+    map.set(nonceDigest, {
+      nonceDigest,
+      foldedOnly: true,
+      sources: [sourceLabel],
+    });
+  };
   for (const spec of [join(foldedDir, 'buckets'), join(foldedDir, '.staging')]) {
     const files = await collectDurableFilesRecursive(spec, '.json');
     const isCanonical = spec.endsWith('buckets');
@@ -180,33 +207,77 @@ export async function scanAllProofNonceBindings(dataDir) {
       validateFoldedBucket(parsed, Number(m[1]));
       if (!isCanonical) continue;
       canonicalBuckets.push(parsed);
-      for (const nonceDigest of parsed.nonceDigests ?? []) {
-        if (foldedSeenNonce.has(nonceDigest)) {
-          throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
-        }
-        foldedSeenNonce.add(nonceDigest);
-        const existing = map.get(nonceDigest);
-        if (existing) {
-          if (existing.foldedOnly) {
-            throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
-          }
-          if (existing.sources.some((src) => src.startsWith('folded:'))) {
-            throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 重复');
-          }
-          // 仅允许同源 spill .aborted/.prepared 残留与新 folded 摘要并存；hot/quarantine/compacted/live spill 冲突拒绝。
-          const onlyAuxSpill = existing.sources.every((src) => src.startsWith('spill:.aborted:'));
-          if (!onlyAuxSpill) {
-            throw new ProofProtocolError('proof_consumption_corrupt', 'folded 层 nonceDigest 与 live 层冲突');
-          }
-          existing.sources.push(`folded:bucket-${String(parsed.bucketId).padStart(3, '0')}.json`);
-          continue;
-        }
-        map.set(nonceDigest, {
-          nonceDigest,
-          foldedOnly: true,
-          sources: [`folded:bucket-${String(parsed.bucketId).padStart(3, '0')}.json`],
-        });
+    }
+  }
+  // 分段 folded nonce 段（有界 16KiB/段，替代 bucket 内无限累积 nonceDigests）。
+  const segmentsByBucket = new Map();
+  const nonceSegmentFiles = await collectDurableFilesRecursive(join(foldedDir, 'nonces'), '.json');
+  for (const file of nonceSegmentFiles) {
+    const bytes = await readFile(file.path);
+    let parsed;
+    try { parsed = JSON.parse(bytes.toString('utf8')); } catch {
+      throw new ProofProtocolError('proof_consumption_corrupt', `folded nonce segment 损坏 ${file.name}`);
+    }
+    const m = /^bucket-(\d{3})-\d{8}-\d{4}\.json$/.exec(file.name);
+    validateFoldedNonceSegment(parsed, file.name, m ? Number(m[1]) : null);
+    const list = segmentsByBucket.get(parsed.bucketId) ?? [];
+    list.push(parsed);
+    segmentsByBucket.set(parsed.bucketId, list);
+  }
+  const bucketById = new Map(canonicalBuckets.map((b) => [b.bucketId, b]));
+  for (const [bucketId] of segmentsByBucket) {
+    if (!bucketById.has(bucketId)) {
+      throw new ProofProtocolError('proof_consumption_corrupt', `folded nonce segment 缺少 bucket ${bucketId}`);
+    }
+  }
+  for (const bucket of canonicalBuckets) {
+    const sourceBucket = `folded:bucket-${String(bucket.bucketId).padStart(3, '0')}.json`;
+    if (Array.isArray(bucket.nonceDigests)) {
+      for (const nonceDigest of bucket.nonceDigests) addFoldedNonce(nonceDigest, sourceBucket);
+    }
+    const hasSegmentMeta = bucket.nonceSegmentCount !== undefined || bucket.nonceDigestsDigest !== undefined;
+    const segments = (segmentsByBucket.get(bucket.bucketId) ?? []).slice()
+      .sort((a, b) => a.foldSeq - b.foldSeq || a.partIndex - b.partIndex);
+    if (hasSegmentMeta) {
+      const count = Number(bucket.nonceSegmentCount ?? 0);
+      if (!Number.isInteger(count) || count < 0 || segments.length !== count) {
+        throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket nonce segment 数量不一致');
       }
+      let previousDigest = FOLD_NONCE_CHAIN_GENESIS;
+      const byFold = new Map();
+      for (const seg of segments) {
+        const foldList = byFold.get(seg.foldSeq) ?? [];
+        foldList.push(seg);
+        byFold.set(seg.foldSeq, foldList);
+      }
+      for (const foldList of byFold.values()) {
+        const partCount = foldList[0].partCount;
+        if (foldList.length !== partCount) {
+          throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment fold partCount 不一致');
+        }
+        for (let i = 0; i < partCount; i += 1) {
+          const seg = foldList.find((s) => s.partIndex === i);
+          if (!seg || seg.partCount !== partCount) {
+            throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment part 缺失/重复');
+          }
+        }
+      }
+      for (const seg of segments) {
+        if (seg.previousDigest !== previousDigest) {
+          throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment chain 断裂');
+        }
+        previousDigest = seg.digest;
+        for (const nonceDigest of seg.nonces) addFoldedNonce(nonceDigest, sourceBucket);
+      }
+      if (count === 0) {
+        if (bucket.nonceDigestsDigest !== FOLD_NONCE_CHAIN_GENESIS) {
+          throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket empty nonce chain digest 非法');
+        }
+      } else if (previousDigest !== bucket.nonceDigestsDigest) {
+        throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket nonce chain digest 不一致');
+      }
+    } else if (segments.length > 0) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket 缺少 nonce segment 元数据');
     }
   }
   if (foldedLedger) {
@@ -427,6 +498,9 @@ export const FOLD_BUCKET_COUNT = 256;
 export const FOLD_BUCKET_MAX_BYTES = 16 * 1024;
 export const FOLD_LEDGER_MAX_BYTES = 512 * 1024;
 export const FOLD_RING_LIMIT = 1024;
+export const FOLD_NONCE_SEGMENT_MAX_BYTES = 16 * 1024;
+export const FOLD_NONCE_SEGMENT_MAX_ENTRIES = 200;
+export const FOLD_NONCE_CHAIN_GENESIS = '0'.repeat(64);
 
 export function spillEntriesDigest(entries) {
   return sha256Canonical(entries);
@@ -517,7 +591,7 @@ export function foldBucketFrontierHash(frontier) {
 }
 
 export function foldBucketRootHash(bucket) {
-  return sha256Hex(`proof-folded-bucket-root-v1\n${canonicalJson({
+  const body = {
     bucketId: bucket.bucketId,
     epochSeq: bucket.epochSeq,
     epochs: bucket.epochs,
@@ -530,11 +604,87 @@ export function foldBucketRootHash(bucket) {
     foldedNonceCount: bucket.foldedNonceCount,
     oldestAttempt: bucket.oldestAttempt,
     newestAttempt: bucket.newestAttempt,
-  })}`);
+  };
+  // 新桶绑定分段 nonce 链（nonceSegmentCount + nonceDigestsDigest）；旧桶（legacy nonceDigests）保持兼容。
+  if (bucket.nonceDigests !== undefined) {
+    body.nonceDigestsDigest = sha256Canonical(bucket.nonceDigests);
+  } else if (bucket.nonceDigestsDigest !== undefined) {
+    body.nonceDigestsDigest = bucket.nonceDigestsDigest;
+  }
+  if (bucket.nonceSegmentCount !== undefined) {
+    body.nonceSegmentCount = bucket.nonceSegmentCount;
+  }
+  return sha256Hex(`proof-folded-bucket-root-v1\n${canonicalJson(body)}`);
 }
 
 export function sealFoldedBucket(bucket) {
   return domainSeal(bucket, 'mebular-proof-folded-bucket-v1');
+}
+
+export function foldedNonceSegmentDigest({ bucketId, foldSeq, partIndex, partCount, previousDigest, nonces }) {
+  return sha256Canonical({
+    v: 1,
+    kind: 'proof_folded_nonce_chain',
+    bucketId,
+    foldSeq,
+    partIndex,
+    partCount,
+    previousDigest,
+    nonces,
+  });
+}
+
+export function sealFoldedNonceSegment(record) {
+  return domainSeal(record, 'mebular-proof-folded-nonce-segment-v1');
+}
+
+export function validateFoldedNonceSegment(record, fileName = null, expectedBucketId = null) {
+  if (!isObj(record) || record.version !== 1 || record.kind !== 'proof_folded_nonce_segment') {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment schema 非法');
+  }
+  if (!isInt(record.bucketId) || record.bucketId < 0 || record.bucketId >= FOLD_BUCKET_COUNT) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment bucketId 非法');
+  }
+  if (expectedBucketId !== null && record.bucketId !== expectedBucketId) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment bucketId 不匹配');
+  }
+  if (!isInt(record.foldSeq) || record.foldSeq < 1
+    || !isInt(record.partIndex) || record.partIndex < 0
+    || !isInt(record.partCount) || record.partCount < 1 || record.partIndex >= record.partCount) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment seq/part 非法');
+  }
+  if (!HEX64.test(String(record.previousDigest ?? '')) || !HEX64.test(String(record.digest ?? ''))) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment digest 非法');
+  }
+  if (!Array.isArray(record.nonces) || record.nonces.length > FOLD_NONCE_SEGMENT_MAX_ENTRIES
+    || !record.nonces.every((d, i) => HEX64.test(String(d ?? ''))
+      && (i === 0 || record.nonces[i - 1] < d))) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment nonces 非法');
+  }
+  if (!verifySealed(record, 'mebular-proof-folded-nonce-segment-v1')) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment checksum 非法');
+  }
+  if (record.byteLength > FOLD_NONCE_SEGMENT_MAX_BYTES) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment 超过 16KiB');
+  }
+  const expectedDigest = foldedNonceSegmentDigest({
+    bucketId: record.bucketId,
+    foldSeq: record.foldSeq,
+    partIndex: record.partIndex,
+    partCount: record.partCount,
+    previousDigest: record.previousDigest,
+    nonces: record.nonces,
+  });
+  if (record.digest !== expectedDigest) {
+    throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment digest 不一致');
+  }
+  if (fileName) {
+    const m = /^bucket-(\d{3})-(\d{8})-(\d{4})\.json$/.exec(fileName);
+    if (!m || Number(m[1]) !== record.bucketId || Number(m[2]) !== record.foldSeq || Number(m[3]) !== record.partIndex) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'folded nonce segment 文件名不匹配');
+    }
+  }
+  return record;
 }
 
 export function validateFoldedBucket(record, expectedBucketId = null) {
@@ -560,6 +710,12 @@ export function validateFoldedBucket(record, expectedBucketId = null) {
       || !record.nonceDigests.every((d, i) => HEX64.test(String(d ?? ''))
         && (i === 0 || record.nonceDigests[i - 1] < d))) {
       throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket nonceDigests 非法');
+    }
+  }
+  if (record.nonceSegmentCount !== undefined) {
+    if (!isInt(record.nonceSegmentCount) || record.nonceSegmentCount < 0 || record.nonceSegmentCount > 100000
+      || !HEX64.test(String(record.nonceDigestsDigest ?? ''))) {
+      throw new ProofProtocolError('proof_consumption_corrupt', 'folded bucket nonce segment 元数据非法');
     }
   }
   if (record.byteLength > FOLD_BUCKET_MAX_BYTES) {
@@ -850,6 +1006,7 @@ export function canonicalRootSpecs(dataDir) {
     { id: 'proof-compacted:chunk', dir: join(reconcileRoot, 'proof-compacted'), suffix: '.json', filesOnly: true },
     { id: 'proof-compacted:spill', dir: join(reconcileRoot, 'proof-compacted', 'spill'), suffix: '.json', filesOnly: true },
     { id: 'proof-compacted:folded-buckets', dir: join(reconcileRoot, 'proof-compacted', 'folded', 'buckets'), suffix: '.json' },
+    { id: 'proof-compacted:folded-nonces', dir: join(reconcileRoot, 'proof-compacted', 'folded', 'nonces'), suffix: '.json', filesOnly: true },
     { id: 'proof-compacted:folded-ledger', file: join(reconcileRoot, 'proof-compacted', 'folded', 'ledger.json') },
     { id: 'barrier-released:active', dir: join(reconcileRoot, 'barrier-released', 'active'), suffix: '.json' },
     { id: 'barrier-released:history', dir: join(reconcileRoot, 'barrier-released', 'history'), suffix: '.json' },
@@ -926,10 +1083,11 @@ export async function listCanonicalFiles(dataDir) {
 
 export async function collectCanonicalRoots(dataDir, options = {}) {
   const includeFiles = options.includeFiles === true;
+  const includeBytes = includeFiles && options.includeBytes !== false;
   const specs = canonicalRootSpecs(dataDir);
   const byRoot = new Map();
   for (const spec of specs) byRoot.set(spec.id, []);
-  for await (const file of iterateCanonicalFiles(dataDir, { includeBytes: includeFiles })) {
+  for await (const file of iterateCanonicalFiles(dataDir, { includeBytes })) {
     if (!byRoot.has(file.rootId)) byRoot.set(file.rootId, []);
     byRoot.get(file.rootId).push(file);
   }
@@ -1160,31 +1318,12 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
   const cleanupFiles = await readSpecDir('cleanup-plans');
   const cleanupPlans = validateCleanupPlansStrict(cleanupFiles);
   const releasedHoldKeys = new Set();
-  const reintentTerminalKeys = new Set();
   for (const [id, group] of [
-    ['outbox:done', await readSpecDir('outbox:done')],
-    ['outbox:terminal', await readSpecDir('outbox:terminal')],
     ['barrier-released:active', await readSpecDir('barrier-released:active')],
     ['barrier-released:history', await readSpecDir('barrier-released:history')],
     ['barrier-released:compacted', await readSpecDir('barrier-released:compacted')],
   ]) {
     for (const file of group) {
-      if (id === 'outbox:done') {
-        const parsedDone = parseBytes(file.bytes);
-        if (parsedDone?.version === 1 && parsedDone.kind === 'reintent_done'
-          && typeof parsedDone.reintentKey === 'string') {
-          reintentTerminalKeys.add(parsedDone.reintentKey);
-        }
-        continue;
-      }
-      if (id === 'outbox:terminal') {
-        const parsedTerm = parseBytes(file.bytes);
-        if (parsedTerm?.version === 1 && parsedTerm.kind === 'reintent_terminal_summary'
-          && typeof parsedTerm.reintentKey === 'string') {
-          reintentTerminalKeys.add(parsedTerm.reintentKey);
-        }
-        continue;
-      }
       if (id === 'barrier-released:active' || id === 'barrier-released:history') {
         const parsedRelease = parseBytes(file.bytes);
         if (parsedRelease?.kind === 'barrier_release'
@@ -1276,12 +1415,13 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
         && typeof intentHold.holdToken === 'string' && Number.isInteger(intentHold.attempt)
         ? `${intentHold.scopeHash}\u0000${intentHold.holdToken}\u0000${intentHold.attempt}`
         : null;
-      const terminalIntent = parsed?.reintentKey && reintentTerminalKeys.has(parsed.reintentKey);
+      // P1(C4)：仅按当前 intent 终态/真实 release audit 过滤；旧 reintent_done/rolled_back 同 key 记录
+      // 不得压掉新 prepared active intent 的 barrier。
       const terminalStatus = parsed?.version === 1 && parsed?.kind === 'reintent'
         && ['conflict_terminal', 'authority_committed', 'rolled_back', 'new-active'].includes(parsed.status);
       if (parsed?.version === 1 && parsed.kind === 'reintent' && intentHold && intentHold.phase !== 'installing'
         && !(releasedKey && releasedHoldKeys.has(releasedKey))
-        && !terminalIntent && !terminalStatus) {
+        && !terminalStatus) {
         const hold = intentHold;
         const bound = hold.boundWorker ?? {};
         yield emit({
@@ -1364,16 +1504,54 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
     }
     if (file.rootId === 'proof-compacted:spill') {
       validateSpillRecord(parsed, file.name);
-      yield emit({
+      const common = {
         kind: 'proof_digest_spill',
         ...base,
         segmentSeq: parsed.segmentSeq,
         barrierDbId: parsed.barrierDbId,
-        entries: parsed.entries,
         foldedWatermark: parsed.foldedWatermark ?? null,
         checksum: parsed.checksum,
         byteLength: parsed.byteLength,
-      });
+      };
+      const fullItem = { ...common, entries: parsed.entries };
+      // 单个合法 256-entry spill item 可达 >100KiB；超过分页预算时按 entries 拆分 part evidence，
+      // 保证每项 < 64KiB 且 supervisor/barrier 可重组验证同一 canonical 文件。
+      if (Buffer.byteLength(JSON.stringify(fullItem), 'utf8') <= 48 * 1024) {
+        yield emit(fullItem);
+      } else {
+        const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+        const chunks = [];
+        let current = [];
+        for (const entry of entries) {
+          const candidate = [...current, entry];
+          const probe = {
+            ...common,
+            entriesTotal: entries.length,
+            entriesDigest: spillEntriesDigest(entries),
+            partIndex: 0,
+            partCount: 99,
+            entries: candidate,
+          };
+          if (current.length > 0 && Buffer.byteLength(JSON.stringify(probe), 'utf8') > 40 * 1024) {
+            chunks.push(current);
+            current = [entry];
+          } else {
+            current = candidate;
+          }
+        }
+        if (current.length > 0 || chunks.length === 0) chunks.push(current);
+        const entriesDigest = spillEntriesDigest(entries);
+        for (let partIndex = 0; partIndex < chunks.length; partIndex += 1) {
+          yield emit({
+            ...common,
+            entriesTotal: entries.length,
+            entriesDigest,
+            partIndex,
+            partCount: chunks.length,
+            entries: chunks[partIndex],
+          });
+        }
+      }
       continue;
     }
     if (file.rootId === 'proof-compacted:folded-ledger') {
@@ -1418,19 +1596,78 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
         epochs: parsed.epochs,
         frontier: parsed.frontier,
         frontierHash: foldBucketFrontierHash(parsed.frontier),
+        nonceSegmentCount: parsed.nonceSegmentCount ?? null,
+        nonceDigestsDigest: parsed.nonceDigestsDigest ?? null,
         checksum: parsed.checksum,
         byteLength: parsed.byteLength,
         updatedAt: parsed.updatedAt,
       });
       continue;
     }
+    if (file.rootId === 'proof-compacted:folded-nonces') {
+      const m = /^bucket-(\d{3})-\d{8}-\d{4}\.json$/.exec(file.name);
+      validateFoldedNonceSegment(parsed, file.name, m ? Number(m[1]) : null);
+      yield emit({
+        kind: 'proof_folded_nonce_segment',
+        ...base,
+        bucketId: parsed.bucketId,
+        foldSeq: parsed.foldSeq,
+        partIndex: parsed.partIndex,
+        partCount: parsed.partCount,
+        previousDigest: parsed.previousDigest,
+        digest: parsed.digest,
+        nonceCount: parsed.nonces.length,
+        checksum: parsed.checksum,
+        byteLength: parsed.byteLength,
+      });
+      continue;
+    }
     if (file.rootId === 'barrier-released:compacted') {
       validateBarrierReleasedCompacted(parsed, file.name);
-      yield emit({
-        kind: 'barrier_released_compacted', ...base,
-        chunkSeq: parsed.chunkSeq, chunkCount: parsed.chunkCount,
-        entries: parsed.entries, checksum: parsed.checksum, byteLength: parsed.byteLength,
-      });
+      const common = {
+        kind: 'barrier_released_compacted',
+        ...base,
+        chunkSeq: parsed.chunkSeq,
+        chunkCount: parsed.chunkCount,
+        checksum: parsed.checksum,
+        byteLength: parsed.byteLength,
+      };
+      const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+      const fullItem = { ...common, entries };
+      if (Buffer.byteLength(JSON.stringify(fullItem), 'utf8') <= 40 * 1024) {
+        yield emit(fullItem);
+      } else {
+        const chunks = [];
+        let current = [];
+        for (const entry of entries) {
+          const probe = {
+            ...common,
+            entriesTotal: entries.length,
+            entriesDigest: sha256Canonical(entries),
+            partIndex: 0,
+            partCount: 99,
+            entries: [...current, entry],
+          };
+          if (current.length > 0 && Buffer.byteLength(JSON.stringify(probe), 'utf8') > 36 * 1024) {
+            chunks.push(current);
+            current = [entry];
+          } else {
+            current.push(entry);
+          }
+        }
+        if (current.length > 0 || chunks.length === 0) chunks.push(current);
+        const entriesDigest = sha256Canonical(entries);
+        for (let partIndex = 0; partIndex < chunks.length; partIndex += 1) {
+          yield emit({
+            ...common,
+            entriesTotal: entries.length,
+            entriesDigest,
+            partIndex,
+            partCount: chunks.length,
+            entries: chunks[partIndex],
+          });
+        }
+      }
       continue;
     }
     if (file.rootId === 'barrier-released:rollup') {
@@ -1824,6 +2061,7 @@ export function validateReintentTerminalSummary(record, expected = {}) {
     || record.status !== 'conflict_terminal'
     || typeof record.reason !== 'string'
     || !isNum(record.terminalAt) || !isNum(record.protectionUntil)
+    || record.terminalAt < 0 || record.protectionUntil < record.terminalAt
     || !isObj(record.hashes)
     || !HEX64.test(String(record.hashes.oldSnapshotHash ?? ''))
     || !HEX64.test(String(record.hashes.newBodyHash ?? ''))
@@ -1842,6 +2080,9 @@ export function validateReintentTerminalSummary(record, expected = {}) {
   }
   if (expected.oldLeafId !== undefined && record.oldLeafId !== expected.oldLeafId) {
     throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary oldLeafId 不匹配');
+  }
+  if (expected.oldLeafStateBefore !== undefined && record.oldLeafStateBefore !== expected.oldLeafStateBefore) {
+    throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary oldLeafStateBefore 不匹配');
   }
   if (expected.newId !== undefined && record.newId !== expected.newId) {
     throw new ProofProtocolError('terminal_summary_invalid', 'terminal summary newId 不匹配');

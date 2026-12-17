@@ -6,7 +6,7 @@
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readdir, readFile, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { canonicalJson, fsyncParentDirectory, sha256Hex } from '../safe-lock.js';
 import { isOutboxItem } from './codec.js';
@@ -373,6 +373,60 @@ function foldedBucketMerkleRoot(buckets: Array<Record<string, unknown>>): string
   return sha256Hex(`proof-folded-bucket-merkle-v1\n${canonicalJson(roots)}`);
 }
 
+const FOLD_NONCE_CHAIN_GENESIS = '0'.repeat(64);
+const FOLD_NONCE_SEGMENT_MAX_BYTES = 16 * 1024;
+
+function foldBucketRootHashOf(bucket: Record<string, unknown>): string {
+  const body: Record<string, unknown> = {
+    bucketId: bucket.bucketId,
+    epochSeq: bucket.epochSeq,
+    epochs: bucket.epochs,
+    frontier: bucket.frontier,
+    prunedThroughEpochDigest: bucket.prunedThroughEpochDigest,
+    lastFoldId: bucket.lastFoldId,
+    foldSeq: bucket.foldSeq,
+    watermark: bucket.watermark,
+    entryCount: bucket.entryCount,
+    foldedNonceCount: bucket.foldedNonceCount,
+    oldestAttempt: bucket.oldestAttempt,
+    newestAttempt: bucket.newestAttempt,
+  };
+  if (bucket.nonceDigests !== undefined) {
+    body.nonceDigestsDigest = sha256Hex(canonicalJson(bucket.nonceDigests));
+  } else if (bucket.nonceDigestsDigest !== undefined) {
+    body.nonceDigestsDigest = bucket.nonceDigestsDigest;
+  }
+  if (bucket.nonceSegmentCount !== undefined) body.nonceSegmentCount = bucket.nonceSegmentCount;
+  return sha256Hex(`proof-folded-bucket-root-v1\n${canonicalJson(body)}`);
+}
+
+function foldLedgerRootHashOf(ledger: Record<string, unknown>): string {
+  return sha256Hex(`proof-folded-root-v1\n${canonicalJson({
+    barrierDbId: ledger.barrierDbId,
+    epochSeq: ledger.epochSeq,
+    bucketRootsMerkleRoot: ledger.bucketRootsMerkleRoot,
+    foldSeq: ledger.foldSeq,
+    watermark: ledger.watermark,
+    entryCount: ledger.entryCount,
+    foldedNonceCount: ledger.foldedNonceCount,
+    prunedThroughEpochDigest: ledger.prunedThroughEpochDigest,
+    prunedFoldChainDigest: ledger.prunedFoldChainDigest,
+  })}`);
+}
+
+function foldedNonceSegmentDigestOf(seg: Record<string, unknown>): string {
+  return sha256Hex(canonicalJson({
+    v: 1,
+    kind: 'proof_folded_nonce_chain',
+    bucketId: seg.bucketId,
+    foldSeq: seg.foldSeq,
+    partIndex: seg.partIndex,
+    partCount: seg.partCount,
+    previousDigest: seg.previousDigest,
+    nonces: seg.nonces,
+  }));
+}
+
 async function scanProofConsumptionNonce(
   host: Pick<OutboxHost, 'root'>,
   proof: ReconcileProof,
@@ -450,10 +504,19 @@ async function scanProofConsumptionNonce(
       if (raw.entries.some((item) => isObject(item) && item.nonceDigest === nonceDigest)) return { conflict: true };
     }
   }
-  // folded ledger/buckets 结构完整性、root/merkle 与 folded nonceDigests 唯一性校验（fail-closed）。
+  // folded ledger/buckets/分段 nonce 段结构完整性、root/merkle/chain 与唯一性校验（fail-closed）。
   const foldedDir = join(compactedRoot, 'folded');
   const ledger = await readStrictEvidenceJson(join(foldedDir, 'ledger.json'));
   const canonicalBuckets: Array<Record<string, unknown>> = [];
+  const canonicalBucketById = new Map<number, Record<string, unknown>>();
+  const checkBucketNonceList = (bucket: Record<string, unknown>, label: string): boolean => {
+    const list = bucket.nonceDigests;
+    if (list === undefined) return false;
+    if (!Array.isArray(list) || !list.every((d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d))) {
+      throw new LocalLayerError('proof_consumption_corrupt', `${label} nonceDigests 非法`);
+    }
+    return list.includes(nonceDigest);
+  };
   for (const dir of [join(foldedDir, 'buckets'), join(foldedDir, '.staging')]) {
     let entries: Array<{ name: string; isFile: () => boolean }> = [];
     try {
@@ -465,15 +528,111 @@ async function scanProofConsumptionNonce(
     for (const entry of entries) {
       if (!entry.isFile() || !/^bucket-\d{3}\.json$/.test(entry.name)) continue;
       const bucket = await readStrictEvidenceJson(join(dir, entry.name));
-      if (!bucket || bucket.kind !== 'proof_folded_bucket' || !Array.isArray(bucket.nonceDigests)) {
+      if (!bucket || bucket.kind !== 'proof_folded_bucket') {
         throw new LocalLayerError('proof_consumption_corrupt', `folded bucket 损坏 ${entry.name}`);
       }
       verifyEvidenceSeal(bucket, 'mebular-proof-folded-bucket-v1');
-      if (bucket.nonceDigests.some((d) => typeof d !== 'string' || !/^[0-9a-f]{64}$/.test(d))) {
-        throw new LocalLayerError('proof_consumption_corrupt', 'folded bucket nonceDigests 非法');
+      if (bucket.rootHash !== foldBucketRootHashOf(bucket)) {
+        throw new LocalLayerError('proof_consumption_corrupt', `folded bucket rootHash 不一致 ${entry.name}`);
       }
-      if (bucket.nonceDigests.includes(nonceDigest)) return { conflict: true };
-      if (dir.endsWith('buckets')) canonicalBuckets.push(bucket);
+      if (checkBucketNonceList(bucket, `folded bucket ${entry.name}`)) return { conflict: true };
+      if (dir.endsWith('buckets')) {
+        const bucketId = Number(entry.name.slice(7, 10));
+        if (bucket.bucketId !== bucketId) {
+          throw new LocalLayerError('proof_consumption_corrupt', `folded bucket bucketId 不匹配 ${entry.name}`);
+        }
+        canonicalBuckets.push(bucket);
+        canonicalBucketById.set(bucketId, bucket);
+      }
+    }
+  }
+  // 分段 folded nonce 段：读取/校验/链验证 + 与 bucket 的 count/digest 对账。
+  const segmentsByBucket = new Map<number, Array<Record<string, unknown>>>();
+  for (const path of await collectFiles(join(foldedDir, 'nonces'))) {
+    const name = basename(path);
+    const m = /^bucket-(\d{3})-(\d{8})-(\d{4})\.json$/.exec(name);
+    if (!m) throw new LocalLayerError('proof_consumption_corrupt', `folded nonce segment 文件名非法 ${name}`);
+    const seg = await readStrictEvidenceJson(path);
+    if (!seg || seg.kind !== 'proof_folded_nonce_segment') {
+      throw new LocalLayerError('proof_consumption_corrupt', `folded nonce segment 损坏 ${name}`);
+    }
+    verifyEvidenceSeal(seg, 'mebular-proof-folded-nonce-segment-v1');
+    const nonceList = Array.isArray(seg.nonces) ? seg.nonces : [];
+    if (seg.bucketId !== Number(m[1]) || seg.foldSeq !== Number(m[2]) || seg.partIndex !== Number(m[3])
+      || typeof seg.foldSeq !== 'number' || !Number.isInteger(seg.foldSeq) || seg.foldSeq < 1
+      || typeof seg.partIndex !== 'number' || !Number.isInteger(seg.partIndex)
+      || typeof seg.partCount !== 'number' || !Number.isInteger(seg.partCount) || seg.partIndex >= seg.partCount
+      || typeof seg.previousDigest !== 'string' || !/^[0-9a-f]{64}$/.test(seg.previousDigest)
+      || typeof seg.digest !== 'string' || !/^[0-9a-f]{64}$/.test(seg.digest)
+      || typeof seg.byteLength !== 'number' || seg.byteLength > FOLD_NONCE_SEGMENT_MAX_BYTES
+      || !Array.isArray(seg.nonces) || nonceList.length > 200
+      || !nonceList.every((d, i) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d)
+        && (i === 0 || String(nonceList[i - 1]) < d))) {
+      throw new LocalLayerError('proof_consumption_corrupt', `folded nonce segment 字段非法 ${name}`);
+    }
+    if (seg.digest !== foldedNonceSegmentDigestOf(seg)) {
+      throw new LocalLayerError('proof_consumption_corrupt', `folded nonce segment digest 不一致 ${name}`);
+    }
+    const bucketId = Number(seg.bucketId);
+    const list = segmentsByBucket.get(bucketId) ?? [];
+    list.push(seg);
+    segmentsByBucket.set(bucketId, list);
+  }
+  for (const bucketId of segmentsByBucket.keys()) {
+    if (!canonicalBucketById.has(bucketId)) {
+      throw new LocalLayerError('proof_consumption_corrupt', `folded nonce segment 缺少 bucket ${bucketId}`);
+    }
+  }
+  for (const bucket of canonicalBuckets) {
+    const bucketId = Number(bucket.bucketId);
+    const segments = (segmentsByBucket.get(bucketId) ?? []).slice()
+      .sort((a, b) => Number(a.foldSeq) - Number(b.foldSeq) || Number(a.partIndex) - Number(b.partIndex));
+    const hasSegmentMeta = bucket.nonceSegmentCount !== undefined || bucket.nonceDigestsDigest !== undefined;
+    if (hasSegmentMeta) {
+      const count = Number(bucket.nonceSegmentCount ?? 0);
+      if (!Number.isInteger(count) || count < 0 || segments.length !== count) {
+        throw new LocalLayerError('proof_consumption_corrupt', 'folded bucket nonce segment 数量不一致');
+      }
+      const byFold = new Map<number, Array<Record<string, unknown>>>();
+      for (const seg of segments) {
+        const seq = Number(seg.foldSeq);
+        const list = byFold.get(seq) ?? [];
+        list.push(seg);
+        byFold.set(seq, list);
+      }
+      for (const list of byFold.values()) {
+        const first = list[0];
+        if (!first) continue;
+        const partCount = Number(first.partCount);
+        if (list.length !== partCount) {
+          throw new LocalLayerError('proof_consumption_corrupt', 'folded nonce segment fold partCount 不一致');
+        }
+        for (let i = 0; i < partCount; i += 1) {
+          const seg = list.find((s) => s.partIndex === i);
+          if (!seg || seg.partCount !== partCount) {
+            throw new LocalLayerError('proof_consumption_corrupt', 'folded nonce segment part 缺失/重复');
+          }
+        }
+      }
+      let previousDigest = FOLD_NONCE_CHAIN_GENESIS;
+      for (const seg of segments) {
+        if (seg.previousDigest !== previousDigest) {
+          throw new LocalLayerError('proof_consumption_corrupt', 'folded nonce segment chain 断裂');
+        }
+        previousDigest = String(seg.digest);
+        for (const d of seg.nonces as string[]) {
+          if (d === nonceDigest) return { conflict: true };
+        }
+      }
+      if (count === 0) {
+        if (bucket.nonceDigestsDigest !== FOLD_NONCE_CHAIN_GENESIS) {
+          throw new LocalLayerError('proof_consumption_corrupt', 'folded bucket empty nonce chain digest 非法');
+        }
+      } else if (previousDigest !== bucket.nonceDigestsDigest) {
+        throw new LocalLayerError('proof_consumption_corrupt', 'folded bucket nonce chain digest 不一致');
+      }
+    } else if (segments.length > 0) {
+      throw new LocalLayerError('proof_consumption_corrupt', 'folded bucket 缺少 nonce segment 元数据');
     }
   }
   if (ledger) {
@@ -481,6 +640,9 @@ async function scanProofConsumptionNonce(
       throw new LocalLayerError('proof_consumption_corrupt', 'folded ledger schema 非法');
     }
     verifyEvidenceSeal(ledger, 'mebular-proof-folded-ledger-v1');
+    if (ledger.rootHash !== foldLedgerRootHashOf(ledger)) {
+      throw new LocalLayerError('proof_consumption_corrupt', 'folded ledger rootHash 不一致');
+    }
     if (ledger.bucketRootsMerkleRoot !== foldedBucketMerkleRoot(canonicalBuckets)) {
       throw new LocalLayerError('proof_consumption_corrupt', 'folded ledger bucketRootsMerkleRoot 不一致');
     }

@@ -127,8 +127,20 @@ describe('C2.1 round4: job CAS, folded nonce, spill hard cap, journal fail-close
     for (const file of bucketFiles) {
       const bucket = JSON.parse(await (await import('node:fs/promises')).readFile(join(bucketsDir, file), 'utf8'));
       bucketRecords.push(bucket);
-      expect(bucket.nonceDigests).toContain(nonceDigest);
+      // C5：folded nonce 改存分段链（bucket 不再内嵌无限 nonceDigests 数组）
+      expect(bucket.nonceDigests).toBeUndefined();
+      expect(bucket.nonceSegmentCount).toBeGreaterThanOrEqual(1);
     }
+    const noncesDir = join(dataDir, 'reconcile', 'proof-compacted', 'folded', 'nonces');
+    const { readdir: readdirNonces, readFile: readFileNonces } = await import('node:fs/promises');
+    const segmentFiles = (await readdirNonces(noncesDir)).filter((f) => f.startsWith('bucket-'));
+    expect(segmentFiles.length).toBeGreaterThanOrEqual(1);
+    const segmentNonces = [];
+    for (const file of segmentFiles) {
+      const seg = JSON.parse(await readFileNonces(join(noncesDir, file), 'utf8'));
+      segmentNonces.push(...seg.nonces);
+    }
+    expect(segmentNonces).toContain(nonceDigest);
     // 跨层旧 nonce 重放：在 hot history 写入同 nonce 不同绑定 -> scan fail-closed
     const scopeHash = hex('replay_scope');
     const location = { area: 'active', itemId: 'ob_replay' };

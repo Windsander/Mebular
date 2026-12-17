@@ -698,6 +698,14 @@ export class MemoryRuntimeSupervisor {
       || (this.statusState?.state === 'degraded' && this.statusState?.available === true);
   }
 
+  /** stop 前判断是否有启动/自动启动重试正在进行：被 maintenance stop 中断后必须记录 pending restore。 */
+  isPendingStart() {
+    if (this.startPromise) return true;
+    if (this.stopping) return false;
+    if (this.statusState?.state === 'starting') return true;
+    return this.statusState?.error?.code === 'maintenance_active';
+  }
+
   #profileId() {
     try {
       return stringOrNull(this.getProfileId());

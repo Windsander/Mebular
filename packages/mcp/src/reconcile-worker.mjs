@@ -222,19 +222,6 @@ async function runTickOnce() {
       workerTokenHash: session.workerTokenHash,
       fence: { ownerToken: session.ownerToken, epoch: session.epoch },
     };
-    try {
-      const stopResp = await request('sidecar.stop', { ...fencePayload, timeoutMs: 5000 });
-      if (!stopResp?.ok) {
-        throw Object.assign(new Error(stopResp?.error?.code ?? 'sidecar_stop_failed'), { code: 'sidecar_stop_failed' });
-      }
-      sidecarRestoreNeeded = stopResp.result?.wasRunning === true
-        || stopResp.result?.restorePending === true;
-      sidecarRestoreFencePayload = fencePayload;
-    } catch (error) {
-      await session.fence('sidecar_stop_failed').catch(() => undefined);
-      send({ type: 'tick.error', error: { code: error?.code ?? 'sidecar_stop_failed' } });
-      return;
-    }
     const coordinator = new ReconcileCoordinator({
       dataDir,
       home,
@@ -246,12 +233,37 @@ async function runTickOnce() {
       proofKey,
       repairPageSize,
     });
+    // 仅当确实存在 outbox/reconcile 工作（或需要 barrier 修复）时才停止 sidecar；
+    // 空 tick 只运行 proof 维护，避免每 30s 打断宿主 sidecar 请求。
+    let needsQuiesce = repairBarrierRequested;
+    if (!needsQuiesce) {
+      try {
+        needsQuiesce = await coordinator.hasPendingReconcileWork() === true;
+      } catch {
+        needsQuiesce = true; // fail-closed：预检失败时仍按维护停 sidecar
+      }
+    }
+    if (needsQuiesce) {
+      try {
+        const stopResp = await request('sidecar.stop', { ...fencePayload, timeoutMs: 5000 });
+        if (!stopResp?.ok) {
+          throw Object.assign(new Error(stopResp?.error?.code ?? 'sidecar_stop_failed'), { code: 'sidecar_stop_failed' });
+        }
+        sidecarRestoreNeeded = stopResp.result?.wasRunning === true
+          || stopResp.result?.restorePending === true;
+        sidecarRestoreFencePayload = fencePayload;
+      } catch (error) {
+        await session.fence('sidecar_stop_failed').catch(() => undefined);
+        send({ type: 'tick.error', error: { code: error?.code ?? 'sidecar_stop_failed' } });
+        return;
+      }
+    }
     if (repairBarrierRequested) {
       const repaired = await coordinator.repairBarrierOnce(session);
       repairBarrierRequested = false;
       send({ type: 'barrier.repaired', result: repaired });
     }
-    const result = await coordinator.runTick(session);
+    const result = await coordinator.runTick(session, { reconcile: needsQuiesce });
     send({ type: 'tick.result', result });
   } catch (error) {
     send({ type: 'tick.error', error: { code: error?.code ?? 'tick_error' } });

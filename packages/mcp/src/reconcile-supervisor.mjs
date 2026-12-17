@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readCapabilityToken, tokenIdForToken } from './memory-runtime-token.mjs';
+import { readCapabilityToken, readCapabilityTokenHistory, tokenIdForToken } from './memory-runtime-token.mjs';
 import {
   canonicalJson,
   ensurePrivateDir,
@@ -320,6 +320,15 @@ export class ReconcileSupervisor {
     }
   }
 
+  #sidecarIsPendingStart() {
+    const sup = this.sidecarSupervisor;
+    if (!sup) return false;
+    if (typeof sup.isPendingStart === 'function') {
+      try { return sup.isPendingStart() === true; } catch { return false; }
+    }
+    return false;
+  }
+
   #sidecarIsRunning() {
     const sup = this.sidecarSupervisor;
     if (!sup) return false;
@@ -535,7 +544,11 @@ export class ReconcileSupervisor {
       throw new SupervisorError('barrier_repair_evidence_invalid', 'pageDigest 不一致', false);
     }
     const pageDigests = { ...(staging?.pageDigests ?? {}), [String(pageIndex)]: payload.pageDigest };
-    const pageRecord = { version: 1, scanId, pageIndex, pageCount, pageDigest: payload.pageDigest, items };
+    const pageRecord = {
+      version: 1, scanId, pageIndex, pageCount,
+      prevPageDigest: payload.prevPageDigest,
+      pageDigest: payload.pageDigest, items,
+    };
     await this.#writeRebuildPage(scanId, pageIndex, pageRecord);
     if (!payload.isFinalPage || pageIndex < pageCount - 1) {
       await this.#writeRebuildStaging(scanId, {
@@ -560,13 +573,7 @@ export class ReconcileSupervisor {
     if (!scanProof || (scanProof.scanId && scanProof.scanId !== scanId)) {
       throw new SupervisorError('barrier_repair_evidence_invalid', '末页缺少匹配 scanProof', false);
     }
-    const mergedItems = [];
-    for (let index = 0; index < pageCount - 1; index += 1) {
-      const expectedDigest = pageDigests[String(index)];
-      const page = await this.#readRebuildPage(scanId, index, expectedDigest);
-      mergedItems.push(...page.items);
-    }
-    mergedItems.push(...items);
+    // C7：不在此处 mergedItems 全量读取/拼接；barrier 按页从 staging 文件流式读取/验证。
     try {
       await this.#withVerifiedWorkerFence(payload);
       const rawRebuild = await barrier.rebuildBarrier({
@@ -575,7 +582,9 @@ export class ReconcileSupervisor {
         pageIndex,
         pageCount,
         prevPageDigest: payload.prevPageDigest,
-        items: mergedItems,
+        items,
+        stagedPages: { scanId, pageCount },
+        pageDigest: payload.pageDigest,
         isFinalPage: true,
         scanProof,
         now,
@@ -661,6 +670,113 @@ export class ReconcileSupervisor {
           throw new SupervisorError('maintenance_fence_failed', 'maintenance fence assert 失败', true);
         }
       },
+    };
+  }
+
+  #scopeHashForTokenId(tokenId, route, requestId) {
+    return sha256Hex(canonicalJson({
+      v: 1, scope: 'capability-idempotency', tokenId, route, key: requestId,
+    }));
+  }
+
+  async #resolveCurrentCapabilityTokenId() {
+    let currentTokenId = this.capability && typeof this.capability.tokenId === 'function'
+      ? this.capability.tokenId() : null;
+    let tokenRecord = null;
+    if (this.home) {
+      try {
+        tokenRecord = await readCapabilityToken({ home: this.home, env: this.env, now: this.now() });
+      } catch { tokenRecord = null; }
+    }
+    if ((typeof currentTokenId !== 'string' || currentTokenId.length === 0)
+      && tokenRecord && !tokenRecord.expired && typeof tokenRecord.token === 'string' && tokenRecord.token.length > 0) {
+      currentTokenId = tokenIdForToken(tokenRecord.token);
+    }
+    return { currentTokenId, tokenRecord };
+  }
+
+  async #discoverDurableScopeHashesForRequest(requestHash, storage) {
+    if (typeof requestHash !== 'string' || !/^[0-9a-f]{64}$/.test(requestHash)) return null;
+    const app = this.getApp();
+    const store = storage ?? app?.storage ?? null;
+    if (!store || typeof store.listNodes !== 'function' || typeof store.listEvents !== 'function') return null;
+    const nodes = await store.listNodes();
+    const events = await store.listEvents();
+    const scopes = new Set();
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      const marker = node?.metadata?.idempotency;
+      if (marker && marker.requestHash === requestHash
+        && typeof marker.scopeHash === 'string' && /^[0-9a-f]{64}$/.test(marker.scopeHash)) {
+        scopes.add(marker.scopeHash);
+      }
+    }
+    for (const event of Array.isArray(events) ? events : []) {
+      if (event?.type !== 'internal_object_op') continue;
+      const data = event.data;
+      if (data && data.requestHash === requestHash
+        && typeof data.scopeHash === 'string' && /^[0-9a-f]{64}$/.test(data.scopeHash)) {
+        scopes.add(data.scopeHash);
+      }
+    }
+    return scopes;
+  }
+
+  async #resolveLegacyScopeSafe({ payload, currentTokenId, tokenRecord }) {
+    const route = payload.route;
+    const requestId = payload.requestId;
+    const expectedRequestHash = typeof payload.expectedRequestHash === 'string'
+      && /^[0-9a-f]{64}$/.test(payload.expectedRequestHash) ? payload.expectedRequestHash : null;
+    if (payload.expectedRequestHash !== undefined && payload.expectedRequestHash !== null && !expectedRequestHash) {
+      throw new SupervisorError('validation_error', 'legacy scope expectedRequestHash 非法', false);
+    }
+    let history;
+    try {
+      history = this.home
+        ? await readCapabilityTokenHistory({ home: this.home })
+        : { present: false, entries: [] };
+    } catch {
+      throw new SupervisorError('old_scope_unresolvable', 'capability token history 不可验证', false);
+    }
+    const candidateTokenIds = new Set();
+    if (history.present) for (const entry of history.entries) candidateTokenIds.add(entry.tokenId);
+    candidateTokenIds.add(currentTokenId);
+    const candidates = new Map();
+    for (const tokenId of candidateTokenIds) {
+      candidates.set(tokenId, this.#scopeHashForTokenId(tokenId, route, requestId));
+    }
+    const scopeToToken = new Map();
+    for (const [tokenId, scopeHash] of candidates) scopeToToken.set(scopeHash, tokenId);
+
+    // 1) 可验证旧证据优先：storage 中同一 requestHash 的 durable marker/op event 精确唯一 scopeHash。
+    const durableScopes = await this.#discoverDurableScopeHashesForRequest(expectedRequestHash, this.getApp()?.storage);
+    if (durableScopes) {
+      if (durableScopes.size > 1) {
+        throw new SupervisorError('old_scope_unresolvable', 'legacy scope 存在多个 durable 候选，拒绝猜测', false);
+      }
+      if (durableScopes.size === 1) {
+        const [scopeHash] = [...durableScopes];
+        const tokenId = scopeToToken.get(scopeHash) ?? null;
+        return { scopeHash, route, requestId, ...(tokenId ? { tokenId } : {}), source: 'durable_evidence' };
+      }
+    }
+    // 2) 无 durable 证据：仅历史 tokenId 注册表证明唯一候选（或 env/测试注入单一 token）才允许派生；
+    //    当前 token 不能替代历史 token（token 轮换后无法确定旧 scope 必须 fail-closed）。
+    const historyPresent = history.present === true;
+    const sourceIsEnv = tokenRecord?.source === 'env';
+    const hasInProcessInjected = Boolean(this.capability && typeof this.capability.tokenId === 'function'
+      && typeof this.capability.tokenId() === 'string' && this.capability.tokenId().length > 0 && !tokenRecord);
+    const singleCandidate = candidateTokenIds.size === 1;
+    const canDerive = singleCandidate && (historyPresent || sourceIsEnv || hasInProcessInjected);
+    if (!canDerive) {
+      throw new SupervisorError('old_scope_unresolvable', '无法确定 legacy 历史 tokenId/scope（token 轮换或历史注册表缺失）', false);
+    }
+    const [tokenId] = [...candidateTokenIds];
+    return {
+      scopeHash: this.#scopeHashForTokenId(tokenId, route, requestId),
+      route,
+      requestId,
+      tokenId,
+      source: historyPresent ? 'token_history' : 'single_token',
     };
   }
 
@@ -822,7 +938,8 @@ export class ReconcileSupervisor {
     if (!page || page.scanId !== scanId || page.pageIndex !== pageIndex
       || !Array.isArray(page.items) || page.items.length > 100
       || Buffer.byteLength(JSON.stringify(page), 'utf8') > 64 * 1024
-      || page.pageDigest !== expectedDigest) {
+      || page.pageDigest !== expectedDigest
+      || typeof page.prevPageDigest !== 'string') {
       throw new SupervisorError('barrier_repair_evidence_invalid', 'rebuild staging page 缺失/损坏/超限', false);
     }
     return page;
@@ -917,18 +1034,29 @@ export class ReconcileSupervisor {
           return { stopped: true, skipped: true, wasRunning: false, restorePending: false };
         }
         const wasRunning = this.#sidecarIsRunning();
+        const wasPendingStart = this.#sidecarIsPendingStart();
         const stopResult = await this.sidecarSupervisor.stop({
           includeAttached: true,
           timeoutMs: typeof payload.timeoutMs === 'number' ? payload.timeoutMs : 5000,
         });
-        if (stopResult && stopResult.error
-          && ['stop_incomplete', 'disable_incomplete'].includes(stopResult.error.code)) {
-          throw new SupervisorError('sidecar_stop_incomplete', 'sidecar 未完整停止，拒绝执行维护', true);
-        }
-        if (wasRunning) {
+        const markRestorePending = () => {
           this.sidecarStoppedByWorker = true;
           this.sidecarRestoreAttempts = 0;
           this.#clearSidecarRestoreTimer();
+        };
+        if (stopResult && stopResult.error
+          && ['stop_incomplete', 'disable_incomplete'].includes(stopResult.error.code)) {
+          // P1(C3)：stop_incomplete 也必须先记录 pending restore（进程可能已退出但 discovery/lock cleanup 失败），
+          // 否则下轮 wasRunning=false 永远不会恢复 sidecar。
+          const stillRunning = this.#sidecarIsRunning();
+          if (wasRunning || wasPendingStart || !stillRunning || stopResult?.state === 'stopped') {
+            markRestorePending();
+            this.#scheduleSidecarRestore(250);
+          }
+          throw new SupervisorError('sidecar_stop_incomplete', 'sidecar 未完整停止，拒绝执行维护', true);
+        }
+        if (wasRunning || wasPendingStart || this.sidecarStoppedByWorker) {
+          markRestorePending();
         }
         return { stopped: true, wasRunning, restorePending: this.sidecarStoppedByWorker };
       }
@@ -978,23 +1106,17 @@ export class ReconcileSupervisor {
           || typeof payload.requestId !== 'string' || payload.requestId.length === 0 || payload.requestId.length > 512) {
           throw new SupervisorError('validation_error', 'legacy scope route/requestId 非法', false);
         }
-        let tokenId = this.capability && typeof this.capability.tokenId === 'function'
-          ? this.capability.tokenId() : null;
-        if ((typeof tokenId !== 'string' || tokenId.length === 0) && this.home) {
-          try {
-            const record = await readCapabilityToken({ home: this.home, env: this.env, now: this.now() });
-            if (record && !record.expired && typeof record.token === 'string' && record.token.length > 0) {
-              tokenId = tokenIdForToken(record.token);
-            }
-          } catch { /* fail-closed below */ }
-        }
-        if (typeof tokenId !== 'string' || tokenId.length === 0) {
+        const { currentTokenId, tokenRecord } = await this.#resolveCurrentCapabilityTokenId();
+        if (typeof currentTokenId !== 'string' || currentTokenId.length === 0) {
           throw new SupervisorError('idempotency_authority_unavailable', 'capability tokenId 不可用', true);
         }
-        const scopeHash = sha256Hex(canonicalJson({
-          v: 1, scope: 'capability-idempotency', tokenId, route: payload.route, key: payload.requestId,
-        }));
-        return { scopeHash, route: payload.route, requestId: payload.requestId, tokenId };
+        if (payload.mode !== 'legacy') {
+          const scopeHash = this.#scopeHashForTokenId(currentTokenId, payload.route, payload.requestId);
+          return { scopeHash, route: payload.route, requestId: payload.requestId, tokenId: currentTokenId };
+        }
+        return this.#resolveLegacyScopeSafe({
+          payload, currentTokenId, tokenRecord,
+        });
       }
       case 'capability.settle': {
         const { lock, tokenHash } = await this.#withVerifiedWorkerFence(payload);

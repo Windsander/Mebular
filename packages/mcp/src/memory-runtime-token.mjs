@@ -16,6 +16,9 @@ import { join } from 'node:path';
 export const CAPABILITY_TOKEN_VERSION = 1;
 export const CAPABILITY_TOKEN_DIR = 'memory-runtime';
 export const CAPABILITY_TOKEN_FILE = 'capability-token';
+export const CAPABILITY_TOKEN_HISTORY_FILE = 'capability-token-history.json';
+export const CAPABILITY_TOKEN_HISTORY_VERSION = 1;
+export const CAPABILITY_TOKEN_HISTORY_LIMIT = 2048;
 export const DEFAULT_CAPABILITY_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** `<home>/memory-runtime`。 */
@@ -26,6 +29,83 @@ export function capabilityTokenDir(home) {
 /** `<home>/memory-runtime/capability-token`。 */
 export function capabilityTokenPath(home) {
   return join(capabilityTokenDir(home), CAPABILITY_TOKEN_FILE);
+}
+
+/** `<home>/memory-runtime/capability-token-history.json`（仅 tokenId/时间戳/pid，无 token 明文）。 */
+export function capabilityTokenHistoryPath(home) {
+  return join(capabilityTokenDir(home), CAPABILITY_TOKEN_HISTORY_FILE);
+}
+
+function isValidTokenId(value) {
+  return typeof value === 'string' && /^tok_[0-9a-f]{16,64}$/.test(value);
+}
+
+/**
+ * 读取历史 tokenId 注册表（仅持久化 hash 前缀 tokenId，不含 token 明文）。
+ * 返回 { present, entries }；文件损坏 fail-closed 抛错，调用方不得把当前 token 当作历史替代。
+ */
+export async function readCapabilityTokenHistory({ home } = {}) {
+  if (typeof home !== 'string' || home.length === 0) {
+    return { present: false, entries: [] };
+  }
+  const file = capabilityTokenHistoryPath(home);
+  if (!existsSync(file)) return { present: false, entries: [] };
+  let raw;
+  try {
+    raw = JSON.parse(await readFile(file, 'utf-8'));
+  } catch {
+    throw new Error('capability_token_history_corrupt');
+  }
+  if (!raw || raw.version !== CAPABILITY_TOKEN_HISTORY_VERSION || !Array.isArray(raw.tokenIds)) {
+    throw new Error('capability_token_history_corrupt');
+  }
+  const seen = new Set();
+  const entries = [];
+  for (const entry of raw.tokenIds) {
+    if (!entry || typeof entry !== 'object' || !isValidTokenId(entry.tokenId)) {
+      throw new Error('capability_token_history_corrupt');
+    }
+    if (seen.has(entry.tokenId)) continue;
+    seen.add(entry.tokenId);
+    entries.push({
+      tokenId: entry.tokenId,
+      issuedAt: typeof entry.issuedAt === 'number' ? entry.issuedAt : 0,
+      expiresAt: typeof entry.expiresAt === 'number' ? entry.expiresAt : 0,
+      ...(typeof entry.mcpPid === 'number' ? { mcpPid: entry.mcpPid } : {}),
+    });
+  }
+  return { present: true, entries };
+}
+
+async function appendCapabilityTokenHistory({ home, tokenId, issuedAt, expiresAt, mcpPid }) {
+  if (!isValidTokenId(tokenId)) return;
+  let history = { present: false, entries: [] };
+  try {
+    history = await readCapabilityTokenHistory({ home });
+  } catch {
+    // 损坏的注册表不覆盖；保留 fail-closed 证据，后续 legacy 解析会拒绝。
+    return;
+  }
+  if (history.entries.some((entry) => entry.tokenId === tokenId)) return;
+  const entries = [
+    ...history.entries,
+    {
+      tokenId,
+      issuedAt: typeof issuedAt === 'number' ? issuedAt : 0,
+      expiresAt: typeof expiresAt === 'number' ? expiresAt : 0,
+      ...(typeof mcpPid === 'number' ? { mcpPid } : {}),
+    },
+  ].slice(-CAPABILITY_TOKEN_HISTORY_LIMIT);
+  const text = JSON.stringify({ version: CAPABILITY_TOKEN_HISTORY_VERSION, tokenIds: entries });
+  const tmp = `${capabilityTokenHistoryPath(home)}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await writeFile(tmp, text, { encoding: 'utf-8', mode: 0o600 });
+    await chmod(tmp, 0o600);
+    await rename(tmp, capabilityTokenHistoryPath(home));
+    await chmod(capabilityTokenHistoryPath(home), 0o600).catch(() => undefined);
+  } catch {
+    await rm(tmp, { force: true }).catch(() => undefined);
+  }
 }
 
 /** 至少 32 字节随机 → base64url（约 43 字符）。 */
@@ -176,10 +256,12 @@ export async function ensureCapabilityToken({
     await rm(tmp, { force: true }).catch(() => undefined);
     throw error;
   }
+  const tokenId = tokenIdForToken(token);
+  await appendCapabilityTokenHistory({ home, tokenId, issuedAt: record.issuedAt, expiresAt: record.expiresAt, mcpPid });
 
   return {
     ...record,
-    tokenId: tokenIdForToken(token),
+    tokenId,
     tokenHash: hashCapabilityToken(token),
     source: 'file',
     file,

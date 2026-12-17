@@ -461,6 +461,11 @@ export async function resolveFacts({
     return state;
   };
 
+  // 预算契约：budget.bytesUsed 仅累计非 deferred results 的 canonical JSON 字节
+  // （JSON.stringify 结果数组项，顺序无关字段长度；deferred placeholder 不计入 bytesUsed）；
+  // 组装前预留 FACT_RESOLVE_ENVELOPE_RESERVE_BYTES 信封余量；最终 data 序列化字节若超
+  // request.maxBytes 则逐个回退最后完整 result 为 deferred/budget；硬响应上限
+  // FACT_RESOLVE_MAX_BYTES=256KiB 永不超过。
   const effectiveBytesLimit = Math.max(
     64,
     request.maxBytes - FACT_RESOLVE_ENVELOPE_RESERVE_BYTES,
@@ -571,6 +576,42 @@ export async function resolveFacts({
             registry,
           );
           const cardinality = cardinalityInfo.cardinality ?? 'unknown';
+          // C2.2 Chief 决策：conflict units/markers 严格 per-domain。
+          // 先按 domain 分组并各自按 registry 判定；不得把跨域不同 domain 的值聚合进同一
+          // conflictId/keyHash/marker（coordinator 也按域扫描/写 job+marker）。
+          const byDomain = new Map();
+          for (const entry of activeEntries) {
+            const list = byDomain.get(entry.domain) ?? [];
+            list.push(entry);
+            byDomain.set(entry.domain, list);
+          }
+          const domainGroups = [...byDomain.keys()].sort().map((domain) => {
+            const entries = byDomain.get(domain);
+            const objects = [];
+            for (const entry of entries) {
+              if (!objects.includes(entry.objectKey)) objects.push(entry.objectKey);
+            }
+            const groupCardinality = (registry && typeof registry.lookup === 'function'
+              ? registry.lookup(domain, key.predicate).cardinality
+              : 'unknown') ?? 'unknown';
+            return {
+              domain,
+              entries,
+              objects,
+              cardinality: groupCardinality,
+              conflict: groupCardinality === 'functional' && objects.length > 1,
+              multiple: (groupCardinality === 'multi' || groupCardinality === 'unknown') && objects.length > 1,
+            };
+          });
+          const conflictGroups = domainGroups.filter((group) => group.conflict);
+          const multipleGroups = domainGroups.filter((group) => group.multiple);
+          const crossDomain = domainGroups.length > 1;
+          const conflictIdentity = async (group) => {
+            const keyHash = conflictKeyHashCompat(group.domain, key.subject, key.predicate);
+            const conflictId = conflictIdForCompat(keyHash, group.entries.map((entry) => entry.nodeId));
+            const markerState = await readMarkerState(conflictId);
+            return { keyHash, conflictId, markerState };
+          };
           let result;
 
           if (activeEntries.length === 0) {
@@ -590,14 +631,15 @@ export async function resolveFacts({
             const warnings = [];
             let conflictId;
             let conflictState = 'none';
+            if (conflictGroups.length > 0) {
+              const identity = await conflictIdentity(conflictGroups[0]);
+              conflictId = identity.conflictId;
+              conflictState = identity.markerState;
+              if (identity.markerState === 'terminal') warnings.push('conflict_terminal');
+            }
             if (otherEntries.length > 0) {
-              const primaryDomain = activeEntries[0].domain;
-              const keyHash = conflictKeyHashCompat(primaryDomain, key.subject, key.predicate);
-              conflictId = conflictIdForCompat(keyHash, activeEntries.map((entry) => entry.nodeId));
-              const markerState = await readMarkerState(conflictId);
-              conflictState = markerState;
               warnings.push('key_has_other_active_values');
-              if (markerState === 'terminal') warnings.push('conflict_terminal');
+              if (crossDomain) warnings.push('multi_domain_key');
             }
             if (exactEntries.length === 0) {
               result = {
@@ -637,6 +679,35 @@ export async function resolveFacts({
                 warnings: uniqueStrings(warnings),
               };
             }
+          } else if (conflictGroups.length > 0) {
+            // 只取确定性最早的 per-domain conflict group（domain 字典序）；其他域冲突仍各自
+            // 有独立 coordinator job/marker，可通过按域查询取得；跨域时显式 warning。
+            const primaryConflict = conflictGroups[0];
+            const identity = await conflictIdentity(primaryConflict);
+            const groupEntries = primaryConflict.entries;
+            const total = groupEntries.length;
+            const truncated = total > FACT_RESOLVE_CANDIDATE_LIMIT;
+            const displayed = groupEntries.slice(0, FACT_RESOLVE_CANDIDATE_LIMIT);
+            const candidates = [];
+            for (const entry of displayed) candidates.push(await projectEntry(entry));
+            const warnings = [];
+            if (identity.markerState === 'terminal') warnings.push('conflict_terminal');
+            else warnings.push('conflict_unresolved');
+            if (crossDomain) warnings.push('multi_domain_key');
+            if (conflictGroups.length > 1) warnings.push('conflict_multiple_domains');
+            if (truncated) anyTruncated = true;
+            result = {
+              key: key.key,
+              status: 'conflict',
+              cardinality: primaryConflict.cardinality,
+              candidates,
+              truncated,
+              candidateCount: total,
+              reconcilePending: true,
+              conflictState: identity.markerState,
+              conflictId: identity.conflictId,
+              warnings: uniqueStrings(warnings),
+            };
           } else {
             const distinctObjects = [];
             for (const entry of activeEntries) {
@@ -663,43 +734,24 @@ export async function resolveFacts({
                 candidateCount: 0,
                 reconcilePending: false,
                 conflictState: 'none',
-                ...(matches.length > 1 ? { warnings: ['duplicate_fact_nodes'] } : { warnings: [] }),
-              };
-            } else if (cardinality === 'functional') {
-              const primaryDomain = activeEntries[0].domain;
-              const keyHash = conflictKeyHashCompat(primaryDomain, key.subject, key.predicate);
-              const sideIds = activeEntries.map((entry) => entry.nodeId);
-              const conflictId = conflictIdForCompat(keyHash, sideIds);
-              const markerState = await readMarkerState(conflictId);
-              const total = activeEntries.length;
-              const truncated = total > FACT_RESOLVE_CANDIDATE_LIMIT;
-              const displayed = activeEntries.slice(0, FACT_RESOLVE_CANDIDATE_LIMIT);
-              const candidates = [];
-              for (const entry of displayed) candidates.push(await projectEntry(entry));
-              const warnings = [];
-              if (markerState === 'terminal') warnings.push('conflict_terminal');
-              else warnings.push('conflict_unresolved');
-              if (truncated) anyTruncated = true;
-              result = {
-                key: key.key,
-                status: 'conflict',
-                cardinality,
-                candidates,
-                truncated,
-                candidateCount: total,
-                reconcilePending: true,
-                conflictState: markerState,
-                conflictId,
-                warnings: uniqueStrings(warnings),
+                warnings: uniqueStrings([
+                  ...(matches.length > 1 ? ['duplicate_fact_nodes'] : []),
+                  ...(crossDomain ? ['multi_domain_key'] : []),
+                ]),
               };
             } else {
+              // 跨域不同值（每个域自身单值/非 conflict）或 per-domain multi/unknown：
+              // 不标记冲突 marker；返回全部可读域 candidates + multi_domain_key/cardinality_unknown。
               const total = activeEntries.length;
               const truncated = total > FACT_RESOLVE_CANDIDATE_LIMIT;
               const displayed = activeEntries.slice(0, FACT_RESOLVE_CANDIDATE_LIMIT);
               const candidates = [];
               for (const entry of displayed) candidates.push(await projectEntry(entry));
               const warnings = [];
-              if (cardinality === 'unknown') warnings.push('cardinality_unknown');
+              if (cardinality === 'unknown' || multipleGroups.some((group) => group.cardinality === 'unknown')) {
+                warnings.push('cardinality_unknown');
+              }
+              if (crossDomain) warnings.push('multi_domain_key');
               if (truncated) anyTruncated = true;
               result = {
                 key: key.key,
@@ -789,8 +841,12 @@ export async function resolveFacts({
         truncated: resultTruncated,
       });
       // 最终响应大小兜底：若因 deferred placeholder/envelope 超 maxBytes，逐次将最后一个完整 result
-      // 及其后 keys 降级为 deferred budget，绝不发送依赖 pm 估算外的超限 JSON。
-      while (byteLength(JSON.stringify(data)) > request.maxBytes) {
+      // 及其后 keys 降级为 deferred budget；同时保证 data 序列化 ≤ 硬上限 256KiB - envelope 余量。
+      const hardDataLimit = Math.min(
+        request.maxBytes,
+        FACT_RESOLVE_MAX_BYTES - FACT_RESOLVE_ENVELOPE_RESERVE_BYTES,
+      );
+      while (byteLength(JSON.stringify(data)) > hardDataLimit) {
         let lastConcrete = -1;
         for (let i = data.results.length - 1; i >= 0; i -= 1) {
           if (data.results[i].status !== 'deferred') { lastConcrete = i; break; }
@@ -859,7 +915,7 @@ function conflictKeyHashCompat(domain, subjectKey, predicateKey) {
 
 function conflictIdForCompat(keyHash, sideIds) {
   const sorted = [...new Set(sideIds)].sort();
-  return sha256HexText(`${keyHash}\u0000${sorted.join('\u0000')}`);
+  return `cf_${sha256HexText(`${keyHash}\u0000${sorted.join('\u0000')}`).slice(0, 32)}`;
 }
 
 export function factConflictKeyHash(domain, subjectKey, predicateKey) {
@@ -877,7 +933,7 @@ export function factConflictIdFor(keyHash, sideIds) {
 export function createConflictMarkerReader({ dataDir, now = () => Date.now() } = {}) {
   void now;
   return async (conflictId) => {
-    if (typeof conflictId !== 'string' || !/^[0-9a-f]{64}$/.test(conflictId)) return null;
+    if (typeof conflictId !== 'string' || !/^cf_[0-9a-f]{32}$/.test(conflictId)) return null;
     try {
       const bytes = await readFile(join(dataDir, 'reconcile', 'conflicts', `${conflictId}.json`), 'utf8');
       if (Buffer.byteLength(bytes, 'utf8') > 1024) return null;

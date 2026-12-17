@@ -301,6 +301,8 @@ export function createFactRuntime(options = {}) {
         const predicateKey = sep >= 0 ? bucketKey.slice(sep + 1) : '';
         const summary = conflictSummaryForBucket(domain, subjectKey, predicateKey, entries, evaluatedAt);
         if (!summary) continue;
+        // >64 sides fail-closed（不创建 marker/job；由 resolver 以 truncated 展示并以 warning 指示）。
+        if (summary.sideCount > 64 || summary.sideIds.length > 64) continue;
         if (afterKeyHash && !(summary.keyHash > afterKeyHash)) continue;
         candidates.push(summary);
       }

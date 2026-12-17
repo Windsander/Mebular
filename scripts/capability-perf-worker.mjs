@@ -1687,9 +1687,10 @@ export async function runResolveWorkload({ build, config, rootDir, storageAdapte
     const response = await postJson(`${capability.capabilityUrl}/facts/resolve`, {
       token,
       body: {
+        v: 1,
         actor: { type: 'user' },
-        keys: [{ subject: 'perf-probe', predicate: 'value' }],
-        limit: 1,
+        keys: [{ key: 'perf-probe', subject: 'perf-probe', predicate: 'value' }],
+        maxRecords: 1,
       },
       timeoutMs: 15_000,
     });

@@ -201,6 +201,50 @@ async function checkMemoryCapabilityWritePath(errors) {
 }
 
 /**
+ * C2.2 路由表面守卫：capability 路由只允许只读 `facts/resolve` 这一 facts 路径；
+ * 禁止 outbox/reconcile/reintent/facts mutation 路由；WRITE_ENDPOINTS 固定不变；
+ * facts/resolve handler 块不得引入幂等写 receipt/写锁/图写/文件写。
+ */
+async function checkCapabilityRouteSurface(errors) {
+  const text = await readFile(CAPABILITY_FILE, 'utf-8');
+  const writeMatch = /const WRITE_ENDPOINTS = new Set\(\[([^\]]+)\]\)/.exec(text);
+  if (!writeMatch) {
+    errors.push('memory-capability.mjs 缺少 WRITE_ENDPOINTS 声明');
+    return;
+  }
+  const writeEndpoints = [...writeMatch[1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
+  const expected = ['write', 'update', 'retire', 'delete', 'archive', 'internal-object', 'sync'];
+  if (JSON.stringify(writeEndpoints) !== JSON.stringify(expected)) {
+    errors.push(`memory-capability.mjs WRITE_ENDPOINTS 必须保持 ${expected.join(',')}；实际 ${writeEndpoints.join(',')}`);
+  }
+  if (writeEndpoints.some((route) => /outbox|reconcile|reintent|facts/i.test(route))) {
+    errors.push('memory-capability.mjs WRITE_ENDPOINTS 不得包含 outbox/reconcile/reintent/facts 写端点');
+  }
+  const routes = [
+    ...[...text.matchAll(/route === '([^']+)'/g)].map((match) => match[1]),
+    ...[...text.matchAll(/else if \(route === '([^']+)'\)/g)].map((match) => match[1]),
+  ];
+  const factsRoutes = [...new Set(routes.filter((route) => /facts/i.test(route)))];
+  if (JSON.stringify(factsRoutes) !== JSON.stringify(['facts/resolve'])) {
+    errors.push(`memory-capability.mjs 仅允许只读 facts/resolve 路由；实际 facts 路由：${factsRoutes.join(',') || 'none'}`);
+  }
+  for (const route of routes) {
+    if (route === 'facts/resolve') continue;
+    if (/outbox|reconcile|reintent|facts/i.test(route)) {
+      errors.push(`memory-capability.mjs 不得新增 outbox/reconcile/reintent/facts 路由：${route}`);
+    }
+  }
+  const factsStart = text.indexOf("if (route === 'facts/resolve')");
+  if (factsStart > 0) {
+    const nextRoute = text.indexOf('if (route ===', factsStart + 1);
+    const block = text.slice(factsStart, nextRoute > factsStart ? nextRoute : factsStart + 800);
+    if (/withIdempotency|withWriteLock|handle(?:Write|Update|Retire|Delete|Archive|InternalObject|Sync)|\.graph\.(?:create|update|delete)|writeFile|appendFile/.test(block)) {
+      errors.push('memory-capability.mjs /facts/resolve handler 必须严格只读（禁止写锁/幂等 receipt/图写/文件写）');
+    }
+  }
+}
+
+/**
  * W10c 守卫：任务 handler 只有 @mebular/fleet 一份。
  * - MCP 只能适配 fleet 根入口的 TASK_TOOLS，不得 import fleet 内部 store/runtime；
  * - sidecar 本次不暴露任务，不得 import fleet；
@@ -632,6 +676,7 @@ export async function checkArchitecture() {
   await checkRuntime(errors);
   await checkSidecar(errors);
   await checkMemoryCapabilityWritePath(errors);
+  await checkCapabilityRouteSurface(errors);
   await checkTaskSurface(errors);
   await checkAdminMemoryReadPath(errors);
   await checkLegacyRuntimePath(errors);

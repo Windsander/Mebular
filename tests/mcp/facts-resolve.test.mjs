@@ -6,19 +6,26 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
+import { IdentityManager, Mebular, MemoryService, conflictIdFor, conflictKeyHash } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import {
   FactIndex,
+  factIndexKeyHash,
 } from '../../packages/mcp/src/fact-index.mjs';
 import {
   PredicateCardinalityRegistry,
 } from '../../packages/mcp/src/predicate-cardinality.mjs';
 import {
+  FACT_RESOLVE_MAX_BYTES,
+  factConflictIdFor,
+  factConflictKeyHash,
   resolveFacts,
   validateFactsResolveRequest,
 } from '../../packages/mcp/src/fact-resolve.mjs';
+import { createFactRuntime } from '../../packages/mcp/src/fact-runtime.mjs';
+import { ReconcileJobStore } from '../../packages/mcp/src/reconcile-jobs.mjs';
+import { buildFactConflictMarker } from '../../packages/mcp/src/fact-reconcile-job.mjs';
 
 jest.setTimeout(120000);
 const savedEnv = {};
@@ -165,6 +172,18 @@ function byKey(data, key) {
 }
 
 describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、marker enrichment', () => {
+  it('冻结 hash/formula 一致：core / fact-index / fact-resolve 的 keyHash 与 cf_<32hex> conflictId 相同', () => {
+    const keyHash = conflictKeyHash('default', 'team', 'timezone');
+    expect(factIndexKeyHash('default', 'team', 'timezone')).toBe(keyHash);
+    expect(factConflictKeyHash('default', 'team', 'timezone')).toBe(keyHash);
+    expect(keyHash).toBe(createHash('sha256').update('default\u0000team\u0000timezone').digest('hex'));
+    const ids = ['n_b', 'n_a'];
+    const cid = conflictIdFor(keyHash, ids);
+    expect(cid).toBe(`cf_${createHash('sha256').update(`${keyHash}\u0000n_a\u0000n_b`).digest('hex').slice(0, 32)}`);
+    expect(cid).toMatch(/^cf_[0-9a-f]{32}$/);
+    expect(factConflictIdFor(keyHash, ids)).toBe(cid);
+  });
+
   it('resolved/multiple/conflict/missing/exact/duplicate/excluded 完整语义 + 预算字段 + 零写（graph/event/outbox/L2/barrier 文件不变）', async () => {
     const ctx = await startCapability({
       configExtra: { factCardinality: { projectTool: 'functional' } },
@@ -264,7 +283,7 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     expect(conflict.candidates.map((c) => c.nodeId)).toEqual(
       [tzA.id, tzA2.id, tzB.id].sort(),
     );
-    expect(conflict.conflictId).toMatch(/^[0-9a-f]{64}$/);
+    expect(conflict.conflictId).toMatch(/^cf_[0-9a-f]{32}$/);
     expect(conflict.warnings).toEqual(expect.arrayContaining(['conflict_unresolved']));
     expect(conflict.candidates.map((c) => c.object).sort()).toEqual(['CET', 'UTC', 'UTC']);
 
@@ -343,17 +362,20 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     const markerDir = join(ctx.dataDir, 'reconcile', 'conflicts');
     await mkdir(markerDir, { recursive: true, mode: 0o700 });
     const markerPath = join(markerDir, `${conflict.conflictId}.json`);
+    const markerSideIds = conflict.candidates.map((c) => c.nodeId).sort();
     const markerBody = JSON.stringify({
       version: 1,
       conflictId: conflict.conflictId,
-      keyHash: 'f'.repeat(64),
-      sideIds: conflict.candidates.map((c) => c.nodeId),
+      keyHash: conflictKeyHash('default', 'project', 'timezone'),
+      sideIds: markerSideIds,
       state: 'conflict_terminal',
       reason: 'functional_multiple_values',
       jobId: null,
       createdAt: Date.now(),
       updatedAt: Date.now(),
-      sideCount: conflict.candidates.length,
+      sideCount: markerSideIds.length,
+      truncated: false,
+      sideIdsHash: createHash('sha256').update(JSON.stringify(markerSideIds)).digest('hex'),
     });
     await writeFile(markerPath, markerBody, { mode: 0o600 });
     const markerBefore = await readFile(markerPath, 'utf8');
@@ -371,6 +393,169 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     expect(terminalRes.body.warnings).toContain('conflict_terminal');
     expect(await readFile(markerPath, 'utf8')).toBe(markerBefore);
     expect(await snapshotTree(ctx.dataDir)).toEqual(treeWithMarker);
+  });
+
+  it('跨域同 key per-domain 语义：resolver/coordinator/job/marker 的 keyHash/cf conflictId 一致，无跨域假冲突/重复或漏冲突', async () => {
+    const ctx = await startCapability();
+    const defA = await addFact(ctx.app, {
+      domain: 'default', subject: 'team', predicate: 'timezone', object: 'UTC',
+    });
+    const defB = await addFact(ctx.app, {
+      domain: 'default', subject: 'team', predicate: 'timezone', object: 'CET',
+    });
+    const userA = await addFact(ctx.app, {
+      domain: 'user', subject: 'team', predicate: 'timezone', object: 'PST',
+    });
+    // 每个域自身单值不同对象：per-domain 非冲突，不得生成跨域 marker/job
+    const crossDef = await addFact(ctx.app, {
+      domain: 'default', subject: 'cross', predicate: 'timezone', object: 'UTC',
+    });
+    const crossUser = await addFact(ctx.app, {
+      domain: 'user', subject: 'cross', predicate: 'timezone', object: 'CET',
+    });
+    const keyHashDefaultTeam = conflictKeyHash('default', 'team', 'timezone');
+    const cidDefaultTeam = factConflictIdFor(keyHashDefaultTeam, [defA.id, defB.id].sort());
+
+    const both = await ctx.resolve({
+      domains: ['default', 'user'],
+      keys: [
+        { key: 'team', subject: 'team', predicate: 'timezone' },
+        { key: 'cross', subject: 'cross', predicate: 'timezone' },
+      ],
+    });
+    expect(both.status).toBe(200);
+    const teamResult = byKey(both.body.data, 'team');
+    expect(teamResult).toMatchObject({
+      status: 'conflict',
+      cardinality: 'functional',
+      candidateCount: 2,
+      conflictId: cidDefaultTeam,
+      conflictState: 'pending',
+      reconcilePending: true,
+    });
+    // 仅 default 域的 per-domain conflict sides；user PST 不混入同一 conflict unit/marker
+    expect(teamResult.candidates.map((c) => c.nodeId)).toEqual([defA.id, defB.id].sort());
+    expect(teamResult.warnings).toEqual(expect.arrayContaining(['conflict_unresolved', 'multi_domain_key']));
+    const crossResult = byKey(both.body.data, 'cross');
+    expect(crossResult).toMatchObject({
+      status: 'multiple',
+      cardinality: 'functional',
+      reconcilePending: false,
+      conflictState: 'none',
+    });
+    expect(crossResult.conflictId).toBeUndefined();
+    expect(crossResult.candidates.map((c) => c.nodeId)).toEqual([crossDef.id, crossUser.id].sort());
+    expect(crossResult.warnings).toContain('multi_domain_key');
+
+    // 按 user 域单独查询解析为单值 resolved
+    const userOnly = await ctx.resolve({
+      domains: ['user'],
+      keys: [{ key: 'team', subject: 'team', predicate: 'timezone' }],
+    });
+    expect(userOnly.body.data.results[0]).toMatchObject({ status: 'resolved' });
+    expect(userOnly.body.data.results[0].value.nodeId).toBe(userA.id);
+
+    // coordinator 按域扫描：只产生 default team 冲突，无跨域 cross/user 重复冲突
+    const runtime = createFactRuntime({
+      home: ctx.home,
+      env: process.env,
+      getConfig: () => ctx.config,
+      getApp: () => ctx.app,
+      getService: () => ctx.service,
+      getIdentity: () => ({ userId: 'user' }),
+      now: () => Date.now(),
+    });
+    const page = await runtime.listConflictsPage({ limit: 100, deadlineAt: Date.now() + 1000 });
+    expect(page.state).toBe('ready');
+    const teamConflicts = page.conflicts.filter((entry) => entry.keyHash === keyHashDefaultTeam);
+    expect(teamConflicts).toHaveLength(1);
+    expect(teamConflicts[0]).toMatchObject({
+      keyHash: keyHashDefaultTeam,
+      conflictId: cidDefaultTeam,
+      sideIds: [defA.id, defB.id].sort(),
+      sideCount: 2,
+    });
+    expect(page.conflicts.some((entry) => entry.keyHash === conflictKeyHash('user', 'team', 'timezone'))).toBe(false);
+    expect(page.conflicts.some((entry) => entry.keyHash === conflictKeyHash('default', 'cross', 'timezone'))).toBe(false);
+    expect(page.conflicts.some((entry) => entry.keyHash === conflictKeyHash('user', 'cross', 'timezone'))).toBe(false);
+
+    // marker（per-domain keyHash/cf conflictId）被 resolver 精确识别为 terminal
+    const store = new ReconcileJobStore({ dataDir: ctx.dataDir, now: () => Date.now() });
+    await store.init();
+    const marker = buildFactConflictMarker({
+      conflictId: cidDefaultTeam,
+      keyHash: keyHashDefaultTeam,
+      jobId: `rj_${'2'.repeat(32)}`,
+      reason: 'functional_multiple_values',
+      state: 'conflict_terminal',
+      sideIds: teamConflicts[0].sideIds,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    await store.writeConflict({ ...marker, now: Date.now() });
+    const marked = await ctx.resolve({
+      domains: ['default', 'user'],
+      keys: [{ key: 'team', subject: 'team', predicate: 'timezone' }],
+    });
+    const markedResult = marked.body.data.results[0];
+    expect(markedResult).toMatchObject({
+      status: 'conflict',
+      conflictState: 'terminal',
+      conflictId: cidDefaultTeam,
+      candidateCount: 2,
+    });
+    expect(markedResult.candidates.map((c) => c.nodeId)).toEqual([defA.id, defB.id].sort());
+    expect(markedResult.warnings).toContain('conflict_terminal');
+    expect(marked.body.warnings).toContain('conflict_terminal');
+  });
+
+  it('index authority 失败/恢复：deferred authority_unavailable + fact_index_unavailable，零写；恢复后重建 ready', async () => {
+    const ctx = await startCapability();
+    const node = await addFact(ctx.app, {
+      subject: 'fail', predicate: 'locale', object: 'zh-CN',
+    });
+    const epochBefore = await ctx.app.storage.getCommittedWriteEpoch();
+    const eventsBefore = (await ctx.app.storage.listEvents()).length;
+    const treeBefore = await snapshotTree(ctx.dataDir);
+    const spy = jest.spyOn(ctx.app.storage, 'beginConsistentRead')
+      .mockRejectedValueOnce(new Error('authority down'));
+    const failed = await ctx.resolve({
+      domains: ['default'],
+      keys: [{ key: 'k', subject: 'fail', predicate: 'locale' }],
+    });
+    spy.mockRestore();
+    expect(failed.status).toBe(200);
+    expect(failed.body.data).toMatchObject({
+      complete: false,
+      truncated: false,
+      degraded: true,
+      index: { state: 'deferred' },
+    });
+    expect(failed.body.data.results[0]).toMatchObject({
+      status: 'deferred', reason: 'authority_unavailable', cardinality: 'functional',
+    });
+    expect(failed.body.data.results[0].value).toBeUndefined();
+    expect(failed.body.data.warnings).toEqual(expect.arrayContaining([
+      'authority_unavailable', 'fact_index_unavailable',
+    ]));
+    expect(failed.body.data.budget.bytesUsed).toBe(0);
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+    expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
+    expect(await snapshotTree(ctx.dataDir)).toEqual(treeBefore);
+
+    const recovered = await ctx.resolve({
+      domains: ['default'],
+      keys: [{ key: 'k', subject: 'fail', predicate: 'locale' }],
+    });
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.data).toMatchObject({
+      complete: true, degraded: false, index: { state: 'ready', builtStorageEpoch: epochBefore },
+    });
+    expect(recovered.body.data.results[0]).toMatchObject({ status: 'resolved' });
+    expect(recovered.body.data.results[0].value.nodeId).toBe(node.id);
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+    expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
+    expect(await snapshotTree(ctx.dataDir)).toEqual(treeBefore);
   });
 
   it('>16 candidates 显式 truncated/candidateCount/reconcilePending；records/bytes budget 整 key deferred 不 partial；死线不置 truncated', async () => {
@@ -430,8 +615,14 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     expect(bytesRes.status).toBe(200);
     const bytesData = bytesRes.body.data;
     expect(bytesData.budget.bytes).toBe(4096);
+    const concreteResultBytes = bytesData.results.reduce((sum, entry) => (
+      entry.status === 'deferred' ? sum : sum + Buffer.byteLength(JSON.stringify(entry), 'utf8')
+    ), 0);
+    // decision 7 冻结：budget.bytesUsed 只累计非 deferred results 的序列化字节；data 序列化 ≤ maxBytes；硬响应 ≤256KiB。
+    expect(bytesData.budget.bytesUsed).toBe(concreteResultBytes);
     expect(bytesData.budget.bytesUsed).toBeLessThanOrEqual(4096);
     expect(Buffer.byteLength(JSON.stringify(bytesData), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(bytesRes.text, 'utf8')).toBeLessThanOrEqual(FACT_RESOLVE_MAX_BYTES);
     expect(bytesData.results.some((entry) => entry.status === 'deferred' && entry.reason === 'budget')).toBe(true);
     expect(bytesData.truncated).toBe(true);
     expect(bytesData.complete).toBe(false);
@@ -452,7 +643,9 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     expect(tinyRes.status).toBe(200);
     expect(tinyRes.body.data.results.map((entry) => entry.status)).toEqual(['deferred', 'deferred']);
     expect(tinyRes.body.data.results.every((entry) => entry.reason === 'budget')).toBe(true);
+    expect(tinyRes.body.data.budget.bytesUsed).toBe(0);
     expect(Buffer.byteLength(JSON.stringify(tinyRes.body.data), 'utf8')).toBeLessThanOrEqual(1024);
+    expect(Buffer.byteLength(tinyRes.text, 'utf8')).toBeLessThanOrEqual(FACT_RESOLVE_MAX_BYTES);
   });
 
   it('输入错误/边界/权限：400/403/405/413 零读零写；未知字段忽略；非法 cardinality env -> 503 fail closed', async () => {

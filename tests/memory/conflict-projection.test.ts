@@ -1,5 +1,6 @@
 // C2.2 ConflictProjection core：buildConflictUnits 原子组分页 + ConservativeConflictProvider 权限/预算/一致性。
 import { describe, it, expect } from '@jest/globals';
+import { createHash } from 'node:crypto';
 import {
   buildConflictUnits,
   conflictFactTriple,
@@ -63,6 +64,22 @@ function groupView(domain: string, subject: string, predicate: string, nodes: No
 function readyResult(groups: ConflictGroupView[], sideNodes: Record<string, Node>): ConflictProviderResult {
   return { state: 'ready', groups, sideNodes, retryable: false };
 }
+
+describe('C2.2 冻结 hash / conflictId 契约（Chief 决策 1/3）', () => {
+  it('keyHash=sha256(domain\\0subject\\0predicate)，conflictId=cf_+sha256(keyHash\\0sorted sideIds NUL)[0:32]', () => {
+    const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+    const keyHash = conflictKeyHash('default', 'project', 'timezone');
+    expect(keyHash).toBe(sha('default\u0000project\u0000timezone'));
+    expect(keyHash).toMatch(/^[0-9a-f]{64}$/);
+    const conflictId = conflictIdFor(keyHash, ['n_b', 'n_a', 'n_b']);
+    expect(conflictId).toBe(`cf_${sha(`${keyHash}\u0000n_a\u0000n_b`).slice(0, 32)}`);
+    expect(conflictId).toMatch(/^cf_[0-9a-f]{32}$/);
+    // 逐字节精确：不做 trim/NFC/case fold
+    expect(conflictKeyHash('default', 'Project', 'timezone')).not.toBe(keyHash);
+    expect(conflictKeyHash('default', 'project ', 'timezone')).not.toBe(keyHash);
+    expect(conflictKeyHash('user', 'project', 'timezone')).not.toBe(keyHash);
+  });
+});
 
 describe('C2.2 buildConflictUnits（冲突组原子分页契约）', () => {
   it('冲突组不可拆分：total 计入全部 sides；offset 落组内向下对齐并 warning；组内按 nodeId 排序并附 conflict metadata', () => {

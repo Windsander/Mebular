@@ -495,6 +495,9 @@ export class ReconcileJobStore {
     if (!Array.isArray(input.sideIds) || input.sideIds.some((id) => typeof id !== 'string')) {
       throw Object.assign(new Error('sideIds 非法'), { code: 'validation_error' });
     }
+    if (input.state !== undefined && input.state !== 'reconcile_pending' && input.state !== 'conflict_terminal') {
+      throw Object.assign(new Error('conflict marker state 非法'), { code: 'validation_error' });
+    }
     const write = () => this.#withConflictLock(input.conflictId, async () => {
       const existing = await readJsonSafe(conflictPath(this.dataDir, input.conflictId), null);
       const conflict = {
@@ -510,6 +513,8 @@ export class ReconcileJobStore {
         sideCount: typeof input.sideCount === 'number' && Number.isFinite(input.sideCount)
           ? Math.max(new Set(input.sideIds).size, Math.trunc(input.sideCount))
           : new Set(input.sideIds).size,
+        ...(typeof input.sideIdsHash === 'string' ? { sideIdsHash: input.sideIdsHash } : {}),
+        ...(typeof input.truncated === 'boolean' ? { truncated: input.truncated } : {}),
       };
       await atomicWrite(conflictPath(this.dataDir, input.conflictId), conflict, 1024);
       return conflict;

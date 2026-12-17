@@ -1291,7 +1291,7 @@ describe('C2 capability perf harness：编排层 timeout/signal/真实 sidecar s
     expect(existsSync(out)).toBe(false);
   }, 30000);
 
-  it('真实 sidecar smoke：ingest shared+unique diagnostic、replay、resolve 占位', async () => {
+  it('真实 sidecar smoke：ingest shared+unique diagnostic、replay、resolve 只读 probe（C2.2 endpoint 可用）', async () => {
     requireDist();
     const tempRoot = makeTemp('mebular-perf-sidecar-test-');
     const out = join(tempRoot, 'smoke.json');
@@ -1317,11 +1317,12 @@ describe('C2 capability perf harness：编排层 timeout/signal/真实 sidecar s
     expect(workloads['ingest.single.10'].status).toBe('ok');
     expect(workloads['replay.settle.8'].status).toBe('ok');
     expect(workloads['replay.settle.8'].lock.calls.acquireRotationLock).toBeGreaterThan(0);
-    expect(workloads['resolve.probe'].status).toBe('not_implemented');
+    expect(workloads['resolve.probe'].status).toBe('pending_c2_2_integration');
+    expect(workloads['resolve.probe'].meta.evidence).toMatchObject({ httpStatus: 200, code: null });
     expect(artifact.config.replay.settleLimit).toBe(0);
     expect(artifact.notes.join('\n')).toContain('settleLimit=0');
     expect(artifact.notes.join('\n')).toContain('ingest actual keys:');
-    expect(artifact.notes.join('\n')).toContain('resolve.probe actual status=not_implemented');
+    expect(artifact.notes.join('\n')).toContain('resolve.probe actual status=pending_c2_2_integration');
     expect(artifact.notes.join('\n')).toContain('Invocation:');
     expect(artifact.invocation).toEqual(expect.arrayContaining(['--workloads', 'ingest,replay,resolve']));
     expect(artifact.environment.processTreeKill).toBe(

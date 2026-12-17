@@ -1,8 +1,10 @@
 // C2.2 paged fact_conflict reconcile job：状态机/分页预算/取消/幂等/lease fencing/扫描 reopening 上限 + 真实 worker E2E。
 import { describe, it, expect, afterEach } from '@jest/globals';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ReconcileJobStore,
   conflictPath,
@@ -11,11 +13,19 @@ import {
   jobIdOf,
   readConflictMarker,
 } from '../../packages/mcp/src/reconcile-jobs.mjs';
+import { canonicalJson } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
+import { openCapabilityBarrier } from '../../packages/mcp/src/reconcile-barrier.mjs';
 import {
+  FACT_CONFLICT_MARKER_MAX_BYTES,
   FACT_CONFLICT_PAGE_BUDGET_MS,
+  FactConflictMarkerError,
+  buildFactConflictMarker,
+  factConflictSideIdsHash,
   processFactConflictJob,
   scanFactConflictsForTick,
 } from '../../packages/mcp/src/fact-reconcile-job.mjs';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
 const cleanups = [];
 afterEach(async () => {
@@ -28,8 +38,20 @@ async function tempDir(prefix = 'c22-job-') {
   return dir;
 }
 
+async function waitForFile(path, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const st = await stat(path);
+      if (st.isFile()) return;
+    } catch { /* wait */ }
+    if (Date.now() > deadline) throw new Error(`waitForFile timeout: ${path}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 const KEY_HASH = 'a'.repeat(64);
-const CONFLICT_ID = 'b'.repeat(64);
+const CONFLICT_ID = `cf_${'b'.repeat(32)}`;
 const EVIDENCE_HASH = 'c'.repeat(64);
 const session = {
   ownerToken: 'owner_1',
@@ -84,6 +106,10 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     let now = 10_000;
     const store = new ReconcileJobStore({ dataDir, now: () => now });
     await store.init();
+    // 先初始化独立 barrier DB（真实 fresh barrier 会拒绝已有 durable 引用，这是设计行为）。
+    const initialBarrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    expect(initialBarrier.isHealthy()).toBe(true);
+    await initialBarrier.close();
     const { job, lease, jobId } = await createLeasedJob(store, now);
     const result = await processFactConflictJob({
       job,
@@ -121,11 +147,26 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
       reason: 'functional_multiple_values',
       jobId,
       sideIds: ['n_side_a', 'n_side_b'],
+      sideIdsHash: factConflictSideIdsHash(['n_side_a', 'n_side_b']),
       sideCount: 2,
+      truncated: false,
+      createdAt: 10_000,
+      updatedAt: 10_000,
     });
     const markerRaw = await readFile(conflictPath(dataDir, CONFLICT_ID), 'utf8');
-    expect(Buffer.byteLength(markerRaw, 'utf8')).toBeLessThanOrEqual(1024);
+    expect(Buffer.byteLength(markerRaw, 'utf8')).toBeLessThanOrEqual(FACT_CONFLICT_MARKER_MAX_BYTES);
+    expect(Buffer.byteLength(canonicalJson(marker), 'utf8')).toBeLessThanOrEqual(FACT_CONFLICT_MARKER_MAX_BYTES);
     expect(markerRaw).not.toContain('subject');
+    // conflictId 使用既有 cf_<32hex> marker 命名空间
+    expect(marker.conflictId).toMatch(/^cf_[0-9a-f]{32}$/);
+    // barrier 读取/状态健康（独立 barrier DB 不因 marker 字段不兼容损坏）
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    try {
+      expect(barrier.isHealthy()).toBe(true);
+      expect((await barrier.status()).state).toBe('ok');
+    } finally {
+      await barrier.close().catch(() => undefined);
+    }
     if (process.platform !== 'win32') {
       expect((await stat(conflictPath(dataDir, CONFLICT_ID))).mode & 0o777).toBe(0o600);
     }
@@ -192,13 +233,13 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     await expect(stat(conflictPath(dataDir, CONFLICT_ID))).rejects.toThrow();
 
     const changed = await createLeasedJob(store, now, {
-      conflictId: 'e'.repeat(64),
+      conflictId: `cf_${'e'.repeat(32)}`,
       evidenceHash: 'f'.repeat(64),
     });
     const res2 = await processFactConflictJob({
       job: changed.job, store, session, lease: changed.lease,
       callIpc: async () => inspectPayload({
-        conflictId: '1'.repeat(64), evidenceHash: '2'.repeat(64),
+        conflictId: `cf_${'1'.repeat(32)}`, evidenceHash: '2'.repeat(64),
       }),
       fenceAssert: async () => undefined, now: () => now,
     });
@@ -310,7 +351,7 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     const store2 = new ReconcileJobStore({ dataDir: dir2, now: () => now });
     await store2.init();
     const { job: job2, lease: lease2, jobId: jobId2 } = await createLeasedJob(store2, now, {
-      conflictId: '3'.repeat(64), evidenceHash: '4'.repeat(64),
+      conflictId: `cf_${'3'.repeat(32)}`, evidenceHash: '4'.repeat(64),
     });
     const retry = await processFactConflictJob({
       job: job2, store: store2, session, lease: lease2,
@@ -332,7 +373,7 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     await store.init();
     const conflicts = [
       { keyHash: KEY_HASH, conflictId: CONFLICT_ID, sideIds: ['n_a', 'n_b'], sideCount: 2, evidenceHash: EVIDENCE_HASH },
-      { keyHash: '5'.repeat(64), conflictId: '6'.repeat(64), sideIds: ['n_c', 'n_d'], sideCount: 2, evidenceHash: '7'.repeat(64) },
+      { keyHash: '5'.repeat(64), conflictId: `cf_${'6'.repeat(32)}`, sideIds: ['n_c', 'n_d'], sideCount: 2, evidenceHash: '7'.repeat(64) },
     ];
     const calls = [];
     const callIpc = async (method, payload) => {
@@ -428,8 +469,381 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     expect(limitResult.created).toBe(0);
     expect(limitResult.skipped + (limitResult.full ? 1 : 0)).toBeGreaterThanOrEqual(1);
   });
+
+  it('marker 冻结契约：17..64 侧确定性排序/截断前缀/sideIdsHash/truncated/≤1024B + read/cleanup/barrier；>64/非法 ID fail-closed', async () => {
+    const dataDir = await tempDir();
+    let now = 80_000;
+    const store = new ReconcileJobStore({ dataDir, now: () => now });
+    await store.init();
+    const initialBarrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    expect(initialBarrier.isHealthy()).toBe(true);
+    await initialBarrier.close();
+    for (const total of [17, 33, 64]) {
+      // 80-byte 合法 ID（≤128）：17 侧即已超过 1KiB，必须真实截断。
+      const rawIds = Array.from({ length: total }, (_, i) => (
+        `node_${String(total - i).padStart(75, '0')}`
+      ));
+      const expectedSorted = [...rawIds].sort();
+      const cid = `cf_${total.toString(16).padStart(32, '0')}`;
+      const marker = buildFactConflictMarker({
+        conflictId: cid,
+        keyHash: KEY_HASH,
+        jobId: `rj_${'1'.repeat(32)}`,
+        reason: 'functional_multiple_values',
+        state: 'conflict_terminal',
+        sideIds: rawIds,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(marker).toMatchObject({
+        version: 1,
+        conflictId: cid,
+        keyHash: KEY_HASH,
+        state: 'conflict_terminal',
+        reason: 'functional_multiple_values',
+        jobId: `rj_${'1'.repeat(32)}`,
+        sideCount: total,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(marker.sideIds).toEqual(expectedSorted.slice(0, marker.sideIds.length));
+      expect(marker.sideIds.length).toBeLessThanOrEqual(total);
+      expect(marker.truncated).toBe(marker.sideIds.length < total);
+      expect(marker.sideIdsHash).toBe(factConflictSideIdsHash(marker.sideIds));
+      expect(marker.sideIdsHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(Buffer.byteLength(JSON.stringify(marker), 'utf8')).toBeLessThanOrEqual(FACT_CONFLICT_MARKER_MAX_BYTES);
+      expect(Buffer.byteLength(canonicalJson(marker), 'utf8')).toBeLessThanOrEqual(FACT_CONFLICT_MARKER_MAX_BYTES);
+      // 17..64 侧必须真实发生截断（64/33/17 个 ID 均超过 1KiB 预算）
+      if (total >= 17) expect(marker.truncated).toBe(true);
+      await store.writeConflict({ ...marker, now, sideCount: total });
+      const persisted = await store.readConflict(cid);
+      expect(persisted).toMatchObject({
+        version: 1,
+        conflictId: cid,
+        keyHash: KEY_HASH,
+        state: 'conflict_terminal',
+        reason: 'functional_multiple_values',
+        jobId: `rj_${'1'.repeat(32)}`,
+        sideCount: total,
+        truncated: marker.truncated,
+        sideIdsHash: marker.sideIdsHash,
+        sideIds: marker.sideIds,
+      });
+      const rawBytes = await readFile(conflictPath(dataDir, cid), 'utf8');
+      expect(Buffer.byteLength(rawBytes, 'utf8')).toBeLessThanOrEqual(FACT_CONFLICT_MARKER_MAX_BYTES);
+      expect(rawBytes).not.toContain('subject');
+    }
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    try {
+      expect(barrier.isHealthy()).toBe(true);
+      expect((await barrier.status()).state).toBe('ok');
+    } finally {
+      await barrier.close().catch(() => undefined);
+    }
+    // cleanup：30d 内保留，>=30d 清理 terminal marker（cleanup 精确识别 state/updatedAt）
+    const cleanupId = `cf_${'c'.repeat(32)}`;
+    await store.writeConflict({
+      ...buildFactConflictMarker({
+        conflictId: cleanupId,
+        keyHash: KEY_HASH,
+        jobId: null,
+        reason: 'functional_multiple_values',
+        state: 'conflict_terminal',
+        sideIds: ['n_a', 'n_b'],
+        createdAt: now,
+        updatedAt: now,
+      }),
+      now,
+    });
+    expect((await store.cleanup(now + 29 * 24 * 60 * 60 * 1000)).removed).toBe(0);
+    await expect(stat(conflictPath(dataDir, cleanupId))).resolves.toBeTruthy();
+    const removed = await store.cleanup(now + 31 * 24 * 60 * 60 * 1000);
+    expect(removed.removed).toBeGreaterThanOrEqual(1);
+    await expect(stat(conflictPath(dataDir, cleanupId))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // >64 sides fail-closed
+    const tooMany = Array.from({ length: 65 }, (_, i) => `node_${String(i).padStart(3, '0')}`);
+    expect(() => buildFactConflictMarker({
+      conflictId: `cf_${'d'.repeat(32)}`,
+      keyHash: KEY_HASH,
+      sideIds: tooMany,
+      now,
+    })).toThrow(FactConflictMarkerError);
+    try {
+      buildFactConflictMarker({
+        conflictId: `cf_${'d'.repeat(32)}`, keyHash: KEY_HASH, sideIds: tooMany, updatedAt: now,
+      });
+      throw new Error('expected fail-closed');
+    } catch (error) {
+      expect(error).toBeInstanceOf(FactConflictMarkerError);
+      expect(error.code).toBe('fact_conflict_side_limit_exceeded');
+    }
+    for (const badIds of [
+      ['bad id'],
+      ['../evil'],
+      [''],
+      ['n_a', 'n_a'],
+      ['n_a', 42],
+    ]) {
+      try {
+        buildFactConflictMarker({
+          conflictId: `cf_${'e'.repeat(32)}`, keyHash: KEY_HASH, sideIds: badIds, updatedAt: now,
+        });
+        throw new Error('expected fail-closed');
+      } catch (error) {
+        expect(error).toBeInstanceOf(FactConflictMarkerError);
+        expect(['fact_conflict_side_id_invalid', 'fact_conflict_marker_invalid']).toContain(error.code);
+      }
+    }
+    // processFactConflictJob 对非法/>64 侧 fail-closed：零 marker，job conflict_terminal 记录 code
+    const { job, lease, jobId } = await createLeasedJob(store, now, {
+      conflictId: `cf_${'f'.repeat(32)}`, evidenceHash: 'f'.repeat(64),
+    });
+    const failRes = await processFactConflictJob({
+      job, store, session, lease,
+      callIpc: async () => inspectPayload({
+        conflictId: `cf_${'f'.repeat(32)}`, evidenceHash: 'f'.repeat(64),
+        sideIds: tooMany.slice(0, 64), sideCount: 65,
+      }),
+      fenceAssert: async () => undefined, now: () => now,
+    });
+    expect(failRes).toMatchObject({ status: 'conflict_terminal', code: 'fact_conflict_side_limit_exceeded' });
+    await expect(stat(conflictPath(dataDir, `cf_${'f'.repeat(32)}`))).rejects.toMatchObject({ code: 'ENOENT' });
+    const failJob = await store.readJob(jobId);
+    expect(failJob).toMatchObject({
+      status: 'conflict_terminal',
+      outcome: 'conflict_terminal',
+      result: { outcome: 'conflict_terminal', reason: 'fact_conflict_side_limit_exceeded' },
+    });
+  });
+
+  it('apply 前 fresh evidence 重校验：resolved/evidence_changed/sides 变化/lease 过期均零旧 marker/apply；stale 退避保留 cursor', async () => {
+    const scenarios = [
+      {
+        name: 'resolved',
+        second: () => inspectPayload({ conflict: false, reason: 'resolved_or_non_functional' }),
+        expect: { status: 'done', reason: 'resolved_or_non_functional' },
+        jobStatus: 'done',
+        jobPhase: 'verify',
+      },
+      {
+        name: 'evidence_changed',
+        second: () => inspectPayload({
+          conflictId: `cf_${'9'.repeat(32)}`, evidenceHash: '9'.repeat(64),
+        }),
+        expect: { status: 'done', reason: 'evidence_changed' },
+        jobStatus: 'done',
+        jobPhase: 'verify',
+      },
+      {
+        name: 'sides_changed',
+        second: () => inspectPayload({ sideIds: ['n_side_c', 'n_side_d'], sideCount: 2 }),
+        expect: { status: 'done', reason: 'evidence_changed' },
+        jobStatus: 'done',
+        jobPhase: 'verify',
+      },
+      {
+        name: 'stale_recheck',
+        second: () => inspectPayload({
+          state: 'stale', complete: false, retryable: true, code: 'index_stale',
+        }),
+        expect: { status: 'retry', code: 'index_stale' },
+        jobStatus: 'pending',
+        jobPhase: 'decide',
+      },
+    ];
+    for (const scenario of scenarios) {
+      const dataDir = await tempDir();
+      let now = 90_000;
+      const store = new ReconcileJobStore({ dataDir, now: () => now });
+      await store.init();
+      const { job, lease, jobId } = await createLeasedJob(store, now);
+      let calls = 0;
+      const res = await processFactConflictJob({
+        job, store, session, lease,
+        callIpc: async () => {
+          calls += 1;
+          return calls === 1 ? inspectPayload() : scenario.second();
+        },
+        fenceAssert: async () => undefined,
+        now: () => now,
+      });
+      expect(res).toMatchObject(scenario.expect);
+      expect(calls).toBe(2);
+      const stored = await store.readJob(jobId);
+      expect(stored).toMatchObject({
+        status: scenario.jobStatus,
+        phase: scenario.jobPhase,
+        cursor: { pageIndex: 1, scanned: 2, matched: 2 },
+      });
+      await expect(stat(conflictPath(dataDir, CONFLICT_ID))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    // fresh recheck 期间 lease 过期：skipped stale_generation，零 marker
+    const dataDir = await tempDir();
+    let now = 95_000;
+    const store = new ReconcileJobStore({ dataDir, now: () => now });
+    await store.init();
+    const { job, lease, jobId } = await createLeasedJob(store, now);
+    let calls = 0;
+    const expired = await processFactConflictJob({
+      job, store, session, lease,
+      callIpc: async () => {
+        calls += 1;
+        if (calls === 2) now += 40_000;
+        return inspectPayload();
+      },
+      fenceAssert: async () => undefined,
+      now: () => now,
+    });
+    expect(expired).toMatchObject({ status: 'skipped', reason: 'stale_generation' });
+    await expect(stat(conflictPath(dataDir, CONFLICT_ID))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await store.readJob(jobId)).status).toBe('leased');
+    // 新 owner 接管后完成且仅写一份 marker
+    const lease2 = await store.leaseJob({
+      jobId, owner: 'coord2', ownerToken: 'owner_2', pid: process.pid,
+      processStartTime: session.processStartTime, now,
+    });
+    expect(lease2.ok).toBe(true);
+    expect(lease2.fencingToken).toBe(2);
+    const recovered = await processFactConflictJob({
+      job: lease2.job, store,
+      session: { ...session, ownerToken: 'owner_2' },
+      lease: lease2,
+      callIpc: async () => inspectPayload(),
+      fenceAssert: async () => undefined,
+      now: () => now,
+    });
+    expect(recovered.status).toBe('conflict_terminal');
+    expect((await store.listConflicts()).filter((entry) => entry.conflictId === CONFLICT_ID)).toHaveLength(1);
+  });
+
+  it('SIGKILL/cursor 回归：apply 前 page kill -9 后新 lease 从持久 cursor/phase 接管，仅一份 marker/done', async () => {
+    if (process.platform === 'win32') return;
+    const dataDir = await tempDir();
+    const readyFile = join(dataDir, 'ready.txt');
+    const applyFile = join(dataDir, 'apply.txt');
+    const scriptPath = join(dataDir, 'child-job.mjs');
+    const jobsUrl = pathToFileURL(join(ROOT, 'packages/mcp/src/reconcile-jobs.mjs')).href;
+    const jobRunnerUrl = pathToFileURL(join(ROOT, 'packages/mcp/src/fact-reconcile-job.mjs')).href;
+    const inspectJson = JSON.stringify(inspectPayload());
+    await writeFile(scriptPath, `
+import { writeFile } from 'node:fs/promises';
+import { ReconcileJobStore } from ${JSON.stringify(jobsUrl)};
+import { processFactConflictJob } from ${JSON.stringify(jobRunnerUrl)};
+const [dataDir, readyFile, applyFile] = process.argv.slice(2);
+const now = () => Date.now();
+const store = new ReconcileJobStore({ dataDir, now });
+await store.init();
+const session = {
+  ownerToken: 'owner_sig', epoch: 1, sessionId: 'ses_sig', pid: process.pid,
+  processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+  workerTokenHash: 'd'.repeat(64),
+};
+const created = await store.createOrGetJob({
+  kind: 'fact_conflict', scopeHash: ${JSON.stringify(KEY_HASH)},
+  conflictId: ${JSON.stringify(CONFLICT_ID)}, evidenceHash: ${JSON.stringify(EVIDENCE_HASH)},
+  options: { allowPlanner: false, pageSize: 100 }, reopenCondition: 'evidence_changed',
+});
+const lease = await store.leaseJob({
+  jobId: created.job.jobId, owner: 'coordinator', ownerToken: session.ownerToken,
+  pid: session.pid, processStartTime: session.processStartTime, now: now(),
+});
+await writeFile(readyFile, created.job.jobId);
+let calls = 0;
+const callIpc = async () => {
+  calls += 1;
+  if (calls === 1) return ${inspectJson};
+  await writeFile(applyFile, 'blocked-before-apply');
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+};
+await processFactConflictJob({
+  job: lease.job, store, session, lease, callIpc,
+  fenceAssert: async () => undefined, now,
+});
+`, { mode: 0o600 });
+    const child = spawn(process.execPath, [scriptPath, dataDir, readyFile, applyFile], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let childStderr = '';
+    child.stderr?.on('data', (chunk) => { childStderr += String(chunk); });
+    const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+    cleanups.push(async () => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    });
+    try {
+      await waitForFile(readyFile).catch((error) => {
+        throw new Error(`${error.message}; childStderr=${childStderr.slice(-2000)}`);
+      });
+      await waitForFile(applyFile).catch((error) => {
+        throw new Error(`${error.message}; childStderr=${childStderr.slice(-2000)}`);
+      });
+      const jobId = (await readFile(readyFile, 'utf8')).trim();
+      expect(jobId).toMatch(/^rj_[0-9a-f]{32}$/);
+      child.kill('SIGKILL');
+      const exitInfo = await exited;
+      expect(exitInfo.signal).toBe('SIGKILL');
+      // 崩溃点：cursor/phase 已持久化，无 marker/apply 残留
+      const store = new ReconcileJobStore({ dataDir, now: () => Date.now() });
+      await store.init();
+      const crashed = await store.readJob(jobId);
+      expect(crashed).toMatchObject({
+        status: 'leased',
+        phase: 'decide',
+        cursor: { pageIndex: 1, scanned: 2, matched: 2 },
+      });
+      await expect(stat(conflictPath(dataDir, CONFLICT_ID))).rejects.toMatchObject({ code: 'ENOENT' });
+      // 新 owner 接管（旧 pid dead 立即可回收，不等 lease TTL），从 cursor 续跑完成
+      const takeover = await store.leaseJob({
+        jobId,
+        owner: 'coordinator2',
+        ownerToken: 'owner_after_sigkill',
+        pid: process.pid,
+        processStartTime: session.processStartTime,
+        now: Date.now(),
+      });
+      expect(takeover.ok).toBe(true);
+      expect(takeover.fencingToken).toBe(2);
+      const recoveredSession = {
+        ...session, ownerToken: 'owner_after_sigkill', pid: process.pid,
+        workerTokenHash: 'e'.repeat(64),
+      };
+      const result = await processFactConflictJob({
+        job: takeover.job,
+        store,
+        session: recoveredSession,
+        lease: takeover,
+        callIpc: async () => inspectPayload(),
+        fenceAssert: async () => undefined,
+        now: () => Date.now(),
+      });
+      expect(result).toMatchObject({
+        status: 'conflict_terminal', jobId, conflictId: CONFLICT_ID, sideCount: 2,
+      });
+      const finished = await store.readJob(jobId);
+      expect(finished).toMatchObject({
+        status: 'conflict_terminal',
+        cursor: { pageIndex: 2, scanned: 4, matched: 4 },
+      });
+      const marker = await readConflictMarker(dataDir, CONFLICT_ID);
+      expect(marker).toMatchObject({
+        conflictId: CONFLICT_ID, state: 'conflict_terminal', sideCount: 2,
+        sideIds: ['n_side_a', 'n_side_b'],
+        sideIdsHash: factConflictSideIdsHash(['n_side_a', 'n_side_b']),
+        truncated: false,
+      });
+      expect(await store.listConflicts()).toHaveLength(1);
+      const done = JSON.parse(await readFile(jobDonePath(dataDir, jobId), 'utf8'));
+      expect(done).toMatchObject({ status: 'conflict_terminal', outcome: 'conflict_terminal' });
+    } finally {
+      if (child.exitCode === null) {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }
+  }, 60000);
 });
 
 function conflictId(prefix) {
-  return String(prefix).padStart(64, '0').slice(-64).replace(/[^0-9a-f]/g, '0');
+  const hex = String(prefix).replace(/[^0-9a-f]/g, '0');
+  return `cf_${hex.padStart(32, '0').slice(-32)}`;
 }

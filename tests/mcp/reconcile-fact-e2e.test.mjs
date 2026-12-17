@@ -11,6 +11,8 @@ import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import { ReconcileSupervisor } from '../../packages/mcp/src/reconcile-supervisor.mjs';
 import { createFactRuntime } from '../../packages/mcp/src/fact-runtime.mjs';
+import { factConflictIdFor, factConflictKeyHash } from '../../packages/mcp/src/fact-resolve.mjs';
+import { factConflictSideIdsHash } from '../../packages/mcp/src/fact-reconcile-job.mjs';
 import { readConflictMarker } from '../../packages/mcp/src/reconcile-jobs.mjs';
 
 jest.setTimeout(120000);
@@ -100,14 +102,14 @@ describe('C2.2 zero-human fact_conflict job E2E（真实 worker/supervisor/HTTP/
     const post = (path, body) => request(`/internal/memory/v1${path}`, { method: 'POST', body });
     const resolveFacts = (body) => post('/facts/resolve', { v: 1, actor: { type: 'user' }, ...body });
 
-    async function addFact(subject, predicate, object) {
+    async function addFact(subject, predicate, object, domain = 'default') {
       let created;
       await app.storage.getCoordinator().withWriteLock(async (session) => {
         created = await app.graph.createNode(
           'fact',
           { subject, predicate, object },
           undefined,
-          { namespace: 'default', validFrom: Date.now() - 1000, validTo: 9_999_999_999_999 },
+          { namespace: domain, validFrom: Date.now() - 1000, validTo: 9_999_999_999_999 },
           session.permit,
         );
       });
@@ -115,6 +117,11 @@ describe('C2.2 zero-human fact_conflict job E2E（真实 worker/supervisor/HTTP/
     }
     const left = await addFact('team', 'timezone', 'UTC');
     const right = await addFact('team', 'timezone', 'CET');
+    await addFact('team', 'timezone', 'PST', 'user');
+    const crossDef = await addFact('cross', 'timezone', 'UTC', 'default');
+    const crossUser = await addFact('cross', 'timezone', 'CET', 'user');
+    const expectedKeyHash = factConflictKeyHash('default', 'team', 'timezone');
+    const expectedConflictId = factConflictIdFor(expectedKeyHash, [left.id, right.id].sort());
     const nodesBefore = await app.storage.listNodes();
     const eventsBefore = await app.storage.listEvents();
     const epochBefore = await app.storage.getCommittedWriteEpoch();
@@ -155,16 +162,23 @@ describe('C2.2 zero-human fact_conflict job E2E（真实 worker/supervisor/HTTP/
       const raw = await readConflictMarker(dataDir, names[0].replace(/\.json$/, ''));
       return raw?.state === 'conflict_terminal' ? names[0] : null;
     });
+    expect(markerFile).toBe(`${expectedConflictId}.json`);
     const conflictId = markerFile.replace(/\.json$/, '');
+    const markerFiles = (await readdir(conflictsDir)).filter((name) => name.endsWith('.json'));
+    expect(markerFiles).toHaveLength(1);
+    expect(conflictId).toMatch(/^cf_[0-9a-f]{32}$/);
     const marker = await readConflictMarker(dataDir, conflictId);
     expect(marker).toMatchObject({
       version: 1,
       conflictId,
+      keyHash: expectedKeyHash,
       state: 'conflict_terminal',
       reason: 'functional_multiple_values',
       sideCount: 2,
+      truncated: false,
     });
-    expect(marker.sideIds.slice().sort()).toEqual([left.id, right.id].sort());
+    expect(marker.sideIds).toEqual([left.id, right.id].sort());
+    expect(marker.sideIdsHash).toBe(factConflictSideIdsHash([left.id, right.id].sort()));
     const markerRaw = await readFile(join(conflictsDir, markerFile), 'utf8');
     expect(Buffer.byteLength(markerRaw, 'utf8')).toBeLessThanOrEqual(1024);
     if (process.platform !== 'win32') {
@@ -214,14 +228,42 @@ describe('C2.2 zero-human fact_conflict job E2E（真实 worker/supervisor/HTTP/
       conflictId,
       candidateCount: 2,
     });
+    expect(conflictId).toBe(expectedConflictId);
     expect(result.candidates.map((c) => c.nodeId).sort()).toEqual([left.id, right.id].sort());
     expect(result.warnings).toEqual(expect.arrayContaining(['conflict_terminal']));
     expect(resolved.body.warnings).toContain('conflict_terminal');
 
+    // 跨域同 key：per-domain conflict 仍匹配同一 default marker；cross 每域单值不产生 marker/job
+    const crossResolved = await resolveFacts({
+      domains: ['default', 'user'],
+      keys: [
+        { key: 'tz', subject: 'team', predicate: 'timezone' },
+        { key: 'cross', subject: 'cross', predicate: 'timezone' },
+      ],
+    });
+    expect(crossResolved.status).toBe(200);
+    const crossTeam = crossResolved.body.data.results.find((entry) => entry.key === 'tz');
+    expect(crossTeam).toMatchObject({
+      status: 'conflict', conflictState: 'terminal', conflictId: expectedConflictId, candidateCount: 2,
+    });
+    expect(crossTeam.candidates.map((c) => c.nodeId).sort()).toEqual([left.id, right.id].sort());
+    expect(crossTeam.warnings).toContain('multi_domain_key');
+    const crossKey = crossResolved.body.data.results.find((entry) => entry.key === 'cross');
+    expect(crossKey).toMatchObject({
+      status: 'multiple', cardinality: 'functional', reconcilePending: false, conflictState: 'none',
+    });
+    expect(crossKey.conflictId).toBeUndefined();
+    expect(crossKey.candidates.map((c) => c.nodeId).sort()).toEqual([crossDef.id, crossUser.id].sort());
+    expect(crossKey.warnings).toContain('multi_domain_key');
+    expect((await readdir(conflictsDir)).filter((name) => name.endsWith('.json'))).toHaveLength(1);
+    expect((await readdir(jobsDir)).filter((name) => name.startsWith('rj_'))).toHaveLength(1);
+
     const query = await post('/query', { actor: { type: 'user' }, domains: ['default'], limit: 10 });
     expect(query.status).toBe(200);
     expect(query.body.data.conflictProjection).toBe('ready');
-    const tzRecords = query.body.data.records.filter((r) => r.content?.predicate === 'timezone');
+    const tzRecords = query.body.data.records.filter((r) => (
+      r.content?.subject === 'team' && r.content?.predicate === 'timezone'
+    ));
     expect(tzRecords.map((r) => r.id).sort()).toEqual([left.id, right.id].sort());
     for (const record of tzRecords) {
       expect(record.conflict).toMatchObject({ conflictId, state: 'terminal', sideCount: 2 });

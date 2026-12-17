@@ -14,6 +14,7 @@ import {
   jobIdOf,
   readConflictMarker,
 } from './reconcile-jobs.mjs';
+import { canonicalJson, sha256Hex } from './reconcile-safe-lock.mjs';
 
 export const FACT_CONFLICT_PAGE_BUDGET_MS = 200;
 export const FACT_CONFLICT_PAGE_SIZE = 100;
@@ -23,9 +24,15 @@ export const FACT_CONFLICT_MAX_PAGES = 200;
 export const FACT_CONFLICT_REOPEN_LIMIT = 3;
 export const FACT_CONFLICT_MAX_JOBS_PER_KEY_24H = 1 + FACT_CONFLICT_REOPEN_LIMIT;
 export const FACT_CONFLICT_MARKER_REASON = 'functional_multiple_values';
+export const FACT_CONFLICT_MARKER_MAX_BYTES = 1024;
+export const FACT_CONFLICT_MAX_MARKER_SIDES = 64;
+export const FACT_CONFLICT_SIDE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export const FACT_CONFLICT_ID_RE = /^cf_[0-9a-f]{32}$/;
+export const FACT_CONFLICT_STATES = Object.freeze(['reconcile_pending', 'conflict_terminal']);
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEAP_JOB_ID = /^rj_[0-9a-f]{32}$/;
+const MARKER_PARAM_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -48,32 +55,117 @@ function backoffMsFor(attempts) {
   return Math.min(300_000, 2000 * (2 ** n));
 }
 
-function markerSideIdsForLimit({ conflictId, keyHash, jobId, reason, state, sideIds, now }) {
-  let ids = [...new Set(Array.isArray(sideIds) ? sideIds.filter((id) => typeof id === 'string') : [])].sort();
-  if (ids.length > 64) ids = ids.slice(0, 64);
-  const build = (candidateIds) => ({
-    version: 1,
-    conflictId,
-    keyHash,
-    sideIds: candidateIds,
-    state,
-    reason,
-    jobId,
-    createdAt: now,
-    updatedAt: now,
-    sideCount: candidateIds.length,
-  });
-  while (ids.length > 0 && Buffer.byteLength(JSON.stringify(build(ids)), 'utf8') > 1024) {
-    ids = ids.slice(0, -1);
+export class FactConflictMarkerError extends Error {
+  constructor(code, message) {
+    super(message ?? code);
+    this.name = 'FactConflictMarkerError';
+    this.code = code;
   }
-  const marker = build(ids);
-  if (Buffer.byteLength(JSON.stringify(marker), 'utf8') > 1024) {
-    return {
-      version: 1, conflictId, keyHash, sideIds: [], state, reason, jobId,
-      createdAt: now, updatedAt: now, sideCount: 0,
+}
+
+/** sideIdsHash = sha256(canonicalJson(实际写入 marker 的 sorted sideIds 前缀))。 */
+export function factConflictSideIdsHash(sideIds) {
+  return sha256Hex(canonicalJson(sideIds));
+}
+
+/**
+ * 冻结 fact_conflict marker 契约（≤1024 canonical/JSON bytes）：
+ * {version:1, conflictId:'cf_<32hex>', keyHash:'<64hex>', sideIds:[sorted prefix],
+ *  state:'reconcile_pending'|'conflict_terminal', reason, jobId, createdAt, updatedAt,
+ *  sideCount: 真实总 sides 数, truncated: boolean, sideIdsHash: sha256(canonicalJson(sideIds前缀))}
+ * - sideIds 必须为合法 ID 字符串、无重复、≤64；>64 / 非法 ID fail-closed（抛错）；
+ * - 先按字典序排序，再取满足 ≤1024B 的最大前缀；sideCount 永远保留真实总数；
+ * - sideIdsHash 仅覆盖实际写入的截断前缀。
+ */
+export function buildFactConflictMarker({
+  conflictId,
+  keyHash,
+  jobId = null,
+  reason = FACT_CONFLICT_MARKER_REASON,
+  state = 'conflict_terminal',
+  sideIds = [],
+  createdAt,
+  updatedAt,
+} = {}) {
+  if (typeof conflictId !== 'string' || !FACT_CONFLICT_ID_RE.test(conflictId)) {
+    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'conflictId 非法');
+  }
+  if (typeof keyHash !== 'string' || !HEX64.test(keyHash)) {
+    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'keyHash 非法');
+  }
+  if (!FACT_CONFLICT_STATES.includes(state)) {
+    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'marker state 非法');
+  }
+  if (typeof reason !== 'string' || !MARKER_PARAM_RE.test(reason)) {
+    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'reason 非法');
+  }
+  if (jobId !== null && (typeof jobId !== 'string' || !MARKER_PARAM_RE.test(jobId))) {
+    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'jobId 非法');
+  }
+  if (!Array.isArray(sideIds)) {
+    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'sideIds 必须是数组');
+  }
+  if (sideIds.length > FACT_CONFLICT_MAX_MARKER_SIDES) {
+    throw new FactConflictMarkerError('fact_conflict_side_limit_exceeded', 'sideIds 超过 64 fail-closed');
+  }
+  const unique = new Set();
+  for (const id of sideIds) {
+    if (typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id)) {
+      throw new FactConflictMarkerError('fact_conflict_side_id_invalid', 'sideId 非法 fail-closed');
+    }
+    if (unique.has(id)) {
+      throw new FactConflictMarkerError('fact_conflict_side_id_invalid', 'sideId 重复 fail-closed');
+    }
+    unique.add(id);
+  }
+  const at = typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now();
+  const created = typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : at;
+  const sorted = [...sideIds].sort();
+  const total = sorted.length;
+  for (let n = total; n >= 0; n -= 1) {
+    const prefix = sorted.slice(0, n);
+    const marker = {
+      version: 1,
+      conflictId,
+      keyHash,
+      sideIds: prefix,
+      state,
+      reason,
+      jobId,
+      createdAt: created,
+      updatedAt: at,
+      sideCount: total,
+      truncated: n < total,
+      sideIdsHash: factConflictSideIdsHash(prefix),
     };
+    const jsonBytes = Buffer.byteLength(JSON.stringify(marker), 'utf8');
+    const canonicalBytes = Buffer.byteLength(canonicalJson(marker), 'utf8');
+    if (jsonBytes <= FACT_CONFLICT_MARKER_MAX_BYTES && canonicalBytes <= FACT_CONFLICT_MARKER_MAX_BYTES) {
+      return marker;
+    }
   }
-  return marker;
+  throw new FactConflictMarkerError('fact_conflict_marker_too_large', 'marker 超过 1024B fail-closed');
+}
+
+function validateInspectSides(rawSideIds, rawSideCount) {
+  if (!Array.isArray(rawSideIds)) {
+    return { ok: false, code: 'fact_conflict_side_ids_invalid' };
+  }
+  const sideCount = typeof rawSideCount === 'number' && Number.isFinite(rawSideCount)
+    ? Math.trunc(rawSideCount)
+    : rawSideIds.length;
+  if (sideCount > FACT_CONFLICT_MAX_MARKER_SIDES || rawSideIds.length > FACT_CONFLICT_MAX_MARKER_SIDES) {
+    return { ok: false, code: 'fact_conflict_side_limit_exceeded' };
+  }
+  if (sideCount < rawSideIds.length) return { ok: false, code: 'fact_conflict_side_ids_invalid' };
+  const unique = new Set();
+  for (const id of rawSideIds) {
+    if (typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id) || unique.has(id)) {
+      return { ok: false, code: 'fact_conflict_side_ids_invalid' };
+    }
+    unique.add(id);
+  }
+  return { ok: true, sideIds: [...rawSideIds].sort(), sideCount: Math.max(sideCount, rawSideIds.length) };
 }
 
 async function safeFenceAssert(fenceAssert) {
@@ -137,36 +229,74 @@ export async function processFactConflictJob({
     if (!(now() < fresh.lease.leaseUntil)) return null;
     return fresh;
   };
-  const terminalize = async (code, reason, sideIds = []) => {
+  const finishCompleted = async (reason, { cursorPatch = null, reopenCondition = null } = {}) => {
+    if (!(await safeFenceAssert(fenceAssert))) {
+      return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
+    }
+    const fresh = await freshLeaseValid();
+    if (!fresh) return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
+    try {
+      if (cursorPatch) await updateJob({ ...cursorPatch, phase: 'verify' });
+      else await updateJob({ phase: 'verify' });
+      await store.finishJob({
+        jobId: current.jobId,
+        ownerToken,
+        fencingToken,
+        status: 'done',
+        outcome: 'completed',
+        result: { outcome: 'settled', outboxId: null, reason },
+        ...(reopenCondition ? { reopenCondition } : {}),
+        now: now(),
+      });
+    } catch (error) {
+      if (error?.code === 'stale_generation') {
+        return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
+      }
+      throw error;
+    }
+    return { status: 'done', jobId: current.jobId, reason };
+  };
+  const terminalize = async (code, reason, sideIds = [], { skipMarker = false } = {}) => {
     if (!(await safeFenceAssert(fenceAssert))) {
       return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
     }
     const fresh = await freshLeaseValid();
     if (!fresh) return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
     const at = now();
-    if (typeof current.conflictId === 'string' && HEX64.test(current.conflictId)
+    if (!skipMarker && typeof current.conflictId === 'string' && FACT_CONFLICT_ID_RE.test(current.conflictId)
       && typeof current.scopeHash === 'string' && HEX64.test(current.scopeHash)) {
+      let marker = null;
       try {
-        await store.writeConflict({
-          ...markerSideIdsForLimit({
-            conflictId: current.conflictId,
-            keyHash: current.scopeHash,
-            jobId: current.jobId,
-            reason,
-            state: 'conflict_terminal',
-            sideIds,
-            now: at,
-          }),
-          now: at,
-          lease: { jobId: current.jobId, ownerToken, fencingToken },
+        marker = buildFactConflictMarker({
+          conflictId: current.conflictId,
+          keyHash: current.scopeHash,
+          jobId: current.jobId,
+          reason,
+          state: 'conflict_terminal',
+          sideIds,
+          createdAt: at,
+          updatedAt: at,
         });
       } catch (error) {
-        if (error?.code === 'stale_generation') {
-          return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
+        // 非法 ID/>64/超限 fail-closed：绝不写坏 marker；继续把 job 收口为终态（无 marker）。
+        if (!(error instanceof FactConflictMarkerError)) throw error;
+        marker = null;
+      }
+      if (marker) {
+        try {
+          await store.writeConflict({
+            ...marker,
+            now: at,
+            lease: { jobId: current.jobId, ownerToken, fencingToken },
+          });
+        } catch (error) {
+          if (error?.code === 'stale_generation') {
+            return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
+          }
+          if (error?.code === 'validation_error') { /* conservative: finish terminal job without marker */ }
+          else if (error?.retryable === true) return reschedule(error.code ?? 'marker_write_failed', { notBefore: now() + backoffMsFor(current.attempts) });
+          else throw error;
         }
-        if (error?.code === 'validation_error') { /* marker 超限不应发生（已截断）；保守继续 terminal job */ }
-        else if (error?.retryable === true) return reschedule(error.code ?? 'marker_write_failed', { notBefore: now() + backoffMsFor(current.attempts) });
-        else throw error;
       }
     }
     if (!(await safeFenceAssert(fenceAssert))) {
@@ -240,16 +370,38 @@ export async function processFactConflictJob({
   if (inspect.state === 'stale' || inspect.retryable === true || inspect.complete === false) {
     const code = typeof inspect.code === 'string' ? inspect.code : 'index_stale';
     if (current.attempts >= current.maxAttempts) {
-      return terminalize(code, 'fact_conflict_inspect_retry_exhausted', []);
+      return terminalize(code, 'fact_conflict_inspect_retry_exhausted', [], { skipMarker: true });
     }
     return reschedule(code, { notBefore: now() + backoffMsFor(current.attempts) });
   }
-  const sideIds = Array.isArray(inspect.sideIds)
-    ? inspect.sideIds.filter((id) => typeof id === 'string').slice(0, 100)
-    : [];
+  if (inspect.conflict !== true) {
+    const count = Number.isFinite(inspect.sideCount)
+      ? Math.max(0, Math.trunc(inspect.sideCount))
+      : (Array.isArray(inspect.sideIds) ? inspect.sideIds.length : 0);
+    const lastId = Array.isArray(inspect.sideIds) && typeof inspect.sideIds[inspect.sideIds.length - 1] === 'string'
+      ? inspect.sideIds[inspect.sideIds.length - 1]
+      : (current.cursor?.afterId ?? null);
+    const cursorFalse = {
+      afterId: lastId,
+      pageIndex: (Number(current.cursor?.pageIndex) || 0) + 1,
+      scanned: (Number(current.cursor?.scanned) || 0) + count,
+      matched: Number(current.cursor?.matched) || 0,
+    };
+    return finishCompleted(
+      typeof inspect.reason === 'string' ? inspect.reason : 'conflict_resolved',
+      { cursorPatch: cursorFalse },
+    );
+  }
+  const sideValidation = validateInspectSides(inspect.sideIds, inspect.sideCount);
+  if (!sideValidation.ok) {
+    // 非法 ID / 重复 / >64 fail-closed：零 marker，job 终态记录错误码。
+    return terminalize(sideValidation.code, sideValidation.code, [], { skipMarker: true });
+  }
+  const sideIds = sideValidation.sideIds;
+  const totalSideCount = sideValidation.sideCount;
   const pageIndex = (Number(current.cursor?.pageIndex) || 0) + 1;
-  const scanned = (Number(current.cursor?.scanned) || 0) + (Number(inspect.sideCount) || sideIds.length);
-  const matched = (Number(current.cursor?.matched) || 0) + (inspect.conflict === true ? (Number(inspect.sideCount) || sideIds.length) : 0);
+  const scanned = (Number(current.cursor?.scanned) || 0) + totalSideCount;
+  const matched = (Number(current.cursor?.matched) || 0) + totalSideCount;
   const cursor = {
     afterId: sideIds.length > 0 ? sideIds[sideIds.length - 1] : (current.cursor?.afterId ?? null),
     pageIndex,
@@ -257,61 +409,15 @@ export async function processFactConflictJob({
     matched,
   };
 
-  if (inspect.conflict !== true) {
-    if (!(await safeFenceAssert(fenceAssert))) {
-      return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
-    }
-    try {
-      await updateJob({ cursor, phase: 'verify' });
-      await store.finishJob({
-        jobId: current.jobId,
-        ownerToken,
-        fencingToken,
-        status: 'done',
-        outcome: 'completed',
-        result: {
-          outcome: 'settled',
-          outboxId: null,
-          reason: typeof inspect.reason === 'string' ? inspect.reason : 'conflict_resolved',
-        },
-        now: now(),
-      });
-    } catch (error) {
-      if (error?.code === 'stale_generation') {
-        return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
-      }
-      throw error;
-    }
-    return { status: 'done', jobId: current.jobId, reason: inspect.reason ?? 'conflict_resolved' };
-  }
-
   // 证据/冲突变化：当前 job 不再匹配；结束为 completed（由 scan 按新 evidence 新建 job，受 reopen 上限）。
   if (inspect.conflictId !== current.conflictId
     || (typeof inspect.evidenceHash === 'string'
       && typeof current.evidenceHash === 'string'
       && inspect.evidenceHash !== current.evidenceHash)) {
-    if (!(await safeFenceAssert(fenceAssert))) {
-      return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
-    }
-    await updateJob({ cursor, phase: 'verify' }).catch(() => current);
-    try {
-      await store.finishJob({
-        jobId: current.jobId,
-        ownerToken,
-        fencingToken,
-        status: 'done',
-        outcome: 'completed',
-        result: { outcome: 'settled', outboxId: null, reason: 'evidence_changed' },
-        reopenCondition: 'evidence_changed',
-        now: now(),
-      });
-    } catch (error) {
-      if (error?.code === 'stale_generation') {
-        return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
-      }
-      throw error;
-    }
-    return { status: 'done', jobId: current.jobId, reason: 'evidence_changed' };
+    return finishCompleted('evidence_changed', {
+      cursorPatch: cursor,
+      reopenCondition: 'evidence_changed',
+    });
   }
 
   const elapsed = now() - startedAt;
@@ -326,16 +432,90 @@ export async function processFactConflictJob({
   if (!fresh || !(await safeFenceAssert(fenceAssert))) {
     return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
   }
-  const marker = markerSideIdsForLimit({
-    conflictId: inspect.conflictId,
-    keyHash: inspect.keyHash ?? current.scopeHash,
-    jobId: current.jobId,
-    reason: FACT_CONFLICT_MARKER_REASON,
-    state: 'conflict_terminal',
-    sideIds,
-    now: now(),
+  // Apply 前 fresh evidence 重校验：stale/retryable 退避；冲突消失/证据或 sides 变化 → 零旧 marker/apply。
+  const inspectRequest = () => callIpc('capability.factConflictInspect', {
+    v: 1,
+    conflictKeyHash: current.scopeHash,
+    conflictId: current.conflictId,
+    deadlineAt: startedAt + pageBudgetMs,
+    ...workerScopeFields(session),
   });
-  marker.sideCount = Number(inspect.sideCount) || marker.sideIds.length;
+  let recheck;
+  try {
+    recheck = await inspectRequest();
+  } catch (error) {
+    const code = typeof error?.code === 'string' ? error.code : 'fact_conflict_recheck_failed';
+    const retryable = error?.retryable === true
+      || ['maintenance_fence_failed', 'ipc_unavailable', 'index_stale', 'reconcile_retry'].includes(code);
+    if (!retryable || current.attempts >= current.maxAttempts) {
+      return terminalize(code, 'fact_conflict_recheck_retry_exhausted', [], { skipMarker: true });
+    }
+    return reschedule(code, { notBefore: now() + backoffMsFor(current.attempts) });
+  }
+  if (!isObject(recheck)) {
+    if (current.attempts >= current.maxAttempts) {
+      return terminalize('fact_inspect_invalid', 'fact_conflict_recheck_invalid', [], { skipMarker: true });
+    }
+    return reschedule('fact_inspect_invalid', { notBefore: now() + backoffMsFor(current.attempts) });
+  }
+  if (recheck.state === 'stale' || recheck.retryable === true || recheck.complete === false) {
+    const code = typeof recheck.code === 'string' ? recheck.code : 'index_stale';
+    if (current.attempts >= current.maxAttempts) {
+      return terminalize(code, 'fact_conflict_recheck_retry_exhausted', [], { skipMarker: true });
+    }
+    return reschedule(code, { notBefore: now() + backoffMsFor(current.attempts) });
+  }
+  if (!(await freshLeaseValid())) {
+    return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
+  }
+  if (recheck.conflict !== true) {
+    return finishCompleted(
+      typeof recheck.reason === 'string' ? recheck.reason : 'conflict_resolved',
+    );
+  }
+  if (recheck.conflictId !== current.conflictId
+    || recheck.conflictId !== inspect.conflictId
+    || (typeof recheck.evidenceHash === 'string'
+      && typeof inspect.evidenceHash === 'string'
+      && recheck.evidenceHash !== inspect.evidenceHash)
+    || (typeof recheck.evidenceHash === 'string'
+      && typeof current.evidenceHash === 'string'
+      && recheck.evidenceHash !== current.evidenceHash)) {
+    return finishCompleted('evidence_changed', { reopenCondition: 'evidence_changed' });
+  }
+  const recheckSides = validateInspectSides(recheck.sideIds, recheck.sideCount);
+  if (!recheckSides.ok) {
+    return terminalize(recheckSides.code, recheckSides.code, [], { skipMarker: true });
+  }
+  if (recheckSides.sideCount !== totalSideCount
+    || recheckSides.sideIds.length !== sideIds.length
+    || recheckSides.sideIds.some((id, index) => id !== sideIds[index])) {
+    return finishCompleted('evidence_changed', { reopenCondition: 'evidence_changed' });
+  }
+  if (!(await safeFenceAssert(fenceAssert))) {
+    return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
+  }
+  if (now() - startedAt > pageBudgetMs) {
+    await updateJob({ phase: 'decide' }).catch(() => current);
+    return reschedule('fact_page_budget_exceeded', { notBefore: now() });
+  }
+  let marker;
+  try {
+    marker = buildFactConflictMarker({
+      conflictId: inspect.conflictId,
+      keyHash: inspect.keyHash ?? current.scopeHash,
+      jobId: current.jobId,
+      reason: FACT_CONFLICT_MARKER_REASON,
+      state: 'conflict_terminal',
+      sideIds,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+  } catch (error) {
+    if (!(error instanceof FactConflictMarkerError)) throw error;
+    return terminalize(error.code, error.code, [], { skipMarker: true });
+  }
+  marker.sideCount = totalSideCount;
   try {
     await store.writeConflict({
       ...marker,
@@ -348,7 +528,7 @@ export async function processFactConflictJob({
     }
     const code = typeof error?.code === 'string' ? error.code : 'marker_write_failed';
     if (current.attempts >= current.maxAttempts) {
-      return terminalize(code, 'fact_marker_write_failed', sideIds);
+      return terminalize(code, 'fact_marker_write_failed', [], { skipMarker: true });
     }
     return reschedule(code, { notBefore: now() + backoffMsFor(current.attempts) });
   }
@@ -356,11 +536,22 @@ export async function processFactConflictJob({
     return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
   }
   await updateJob({ phase: 'apply' }).catch(() => current);
-  // verify marker（只读）
+  // verify marker（只读）：字段/截断/hash 精确匹配
   const written = await store.readConflict(inspect.conflictId).catch(() => null);
-  if (!written || written.state !== 'conflict_terminal' || written.conflictId !== inspect.conflictId) {
+  const markerMatches = Boolean(written)
+    && written.version === 1
+    && written.conflictId === marker.conflictId
+    && written.keyHash === marker.keyHash
+    && written.state === 'conflict_terminal'
+    && written.sideCount === marker.sideCount
+    && written.truncated === marker.truncated
+    && written.sideIdsHash === marker.sideIdsHash
+    && Array.isArray(written.sideIds)
+    && written.sideIds.length === marker.sideIds.length
+    && written.sideIds.every((id, index) => id === marker.sideIds[index]);
+  if (!markerMatches) {
     if (current.attempts >= current.maxAttempts) {
-      return terminalize('fact_marker_verify_failed', 'fact_marker_verify_failed', sideIds);
+      return terminalize('fact_marker_verify_failed', 'fact_marker_verify_failed', [], { skipMarker: true });
     }
     return reschedule('fact_marker_verify_failed', { notBefore: now() + backoffMsFor(current.attempts) });
   }
@@ -387,7 +578,7 @@ export async function processFactConflictJob({
     status: 'conflict_terminal',
     jobId: current.jobId,
     conflictId: inspect.conflictId,
-    sideCount: Number(inspect.sideCount) || sideIds.length,
+    sideCount: totalSideCount,
   };
 }
 
@@ -447,12 +638,13 @@ export async function scanFactConflictsForTick({
     }
     for (const conflict of resp.conflicts) {
       if (!isObject(conflict) || !HEX64.test(String(conflict.keyHash ?? ''))
-        || !HEX64.test(String(conflict.conflictId ?? ''))
+        || !FACT_CONFLICT_ID_RE.test(String(conflict.conflictId ?? ''))
         || !HEX64.test(String(conflict.evidenceHash ?? ''))) {
         skipped += 1;
         continue;
       }
-      if (Array.isArray(conflict.sideIds) && conflict.sideIds.length > 100) {
+      const scanSides = validateInspectSides(conflict.sideIds, conflict.sideCount);
+      if (!scanSides.ok || scanSides.sideCount > FACT_CONFLICT_MAX_MARKER_SIDES) {
         skipped += 1;
         continue;
       }

@@ -98,10 +98,13 @@ export function conflictKeyHash(domain: string, subjectKey: string, predicateKey
   return sha256Hex(`${domain}\u0000${subjectKey}\u0000${predicateKey}`);
 }
 
-/** 稳定 conflictId：sha256(keyHash \0 sorted unique sideIds joined by \0)。 */
+/**
+ * 稳定 conflictId：既有 reconcile marker 命名空间 `cf_<32hex>`。
+ * 冻结公式：cf_ + sha256(keyHash \0 sorted unique sideIds joined by \0).slice(0, 32)。
+ */
 export function conflictIdFor(keyHash: string, sideIds: readonly string[]): string {
   const sorted = [...new Set(sideIds)].sort();
-  return sha256Hex(`${keyHash}\u0000${sorted.join('\u0000')}`);
+  return `cf_${sha256Hex(`${keyHash}\u0000${sorted.join('\u0000')}`).slice(0, 32)}`;
 }
 
 export interface FactTripleLike {

@@ -256,42 +256,98 @@ describe('C2.2 ConservativeConflictProvider（core 保守 fallback）', () => {
     expect(found.sideNodes.n_b?.id).toBe('n_b');
   });
 
-  it('legacy 公开 memory_write fact 自由文本 note 不进入 Conservative conflict group（不误扩出未命中笔记）；unknown 结构化谓词仍保守分组', async () => {
-    const noteA = factNode('n_note_a', 'default', 'user', 'note', 'mcp-smoke-memory');
-    const noteB = factNode('n_note_b', 'default', 'user', 'note', 'mcp-gml-lifecycle');
+  it('legacy 自由文本信封排除收窄：仅 marker 或严格历史形状（subject=userId/default/非 preference/无 provenance）排除；结构化 note/preference(note) 仍分组；三条 provider 路径共享判定', async () => {
+    const legacyA = factNode('n_legacy_a', 'default', 'user', 'note', 'mcp-smoke-memory');
+    const legacyB = factNode('n_legacy_b', 'default', 'user', 'note', 'mcp-gml-lifecycle');
+    legacyA.metadata = {};
+    legacyB.metadata = {};
+    const marked = factNode('n_marked', 'notes', 'user', 'note', 'marked public write');
+    marked.metadata = { mebularEnvelope: 'legacy-freeform-note-v1' };
+    const structuredA = factNode('n_struct_a', 'default', 'project', 'note', 'alpha');
+    const structuredB = factNode('n_struct_b', 'default', 'project', 'note', 'beta');
+    const prefA = factNode('n_pref_a', 'default', 'user', 'note', 'dark');
+    const prefB = factNode('n_pref_b', 'default', 'user', 'note', 'light');
+    prefA.tags = ['preference'];
+    prefB.tags = ['preference'];
+    prefA.metadata = {};
+    prefB.metadata = {};
     const favA = factNode('n_fav_a', 'default', 'project', 'favoriteFood', 'apple');
     const favB = factNode('n_fav_b', 'default', 'project', 'favoriteFood', 'banana');
+    const nodes = [legacyA, legacyB, marked, structuredA, structuredB, prefA, prefB, favA, favB];
     const provider = new ConservativeConflictProvider({
-      storage: fakeStorage([noteA, noteB, favA, favB]),
+      storage: fakeStorage(nodes),
       now: () => now,
     });
-    const access = accessFor(['default']);
+    const access = accessFor(['default', 'notes']);
     const result = await provider.forKeys({
       keys: [
         { domain: 'default', subject: 'user', predicate: 'note' },
+        { domain: 'notes', subject: 'user', predicate: 'note' },
+        { domain: 'default', subject: 'project', predicate: 'note' },
         { domain: 'default', subject: 'project', predicate: 'favoriteFood' },
       ],
-      domains: ['default'],
+      domains: ['default', 'notes'],
       access,
       deadlineAt: now + 200,
     });
     expect(result.state).toBe('ready');
-    expect(result.groups).toHaveLength(1);
-    expect(result.groups[0]).toMatchObject({
-      domain: 'default',
-      keyHash: conflictKeyHash('default', 'project', 'favoriteFood'),
-      sideIds: ['n_fav_a', 'n_fav_b'],
-      cardinality: 'unknown',
+    // structured fact(note)、preference(note) 与 favoriteFood 三组保留；legacy/marked 被排除。
+    const byKey = new Map(result.groups.map((group) => [group.keyHash, group]));
+    const structuredKey = conflictKeyHash('default', 'project', 'note');
+    const prefKey = conflictKeyHash('default', 'user', 'note');
+    const favKey = conflictKeyHash('default', 'project', 'favoriteFood');
+    expect(byKey.get(structuredKey)?.sideIds).toEqual(['n_struct_a', 'n_struct_b']);
+    expect(byKey.get(prefKey)?.sideIds).toEqual(['n_pref_a', 'n_pref_b']);
+    expect(byKey.get(favKey)?.sideIds).toEqual(['n_fav_a', 'n_fav_b']);
+    expect(byKey.size).toBe(3);
+    expect(result.sideNodes).not.toHaveProperty('n_legacy_a');
+    expect(result.sideNodes).not.toHaveProperty('n_legacy_b');
+    expect(result.sideNodes).not.toHaveProperty('n_marked');
+    expect(Object.keys(result.sideNodes).sort()).toEqual([
+      'n_fav_a', 'n_fav_b', 'n_pref_a', 'n_pref_b', 'n_struct_a', 'n_struct_b',
+    ]);
+
+    // candidate 模式（findGroupsForCandidateNodes -> scanGroups 同一 helper）：legacy/marked 不产组；
+    // 结构化 note 候选只命中一侧也补入另一侧；preference(note) 候选同样成组。
+    const legacyCandidates = await provider.findGroupsForCandidateNodes({
+      candidates: [legacyA, marked],
+      domains: ['default', 'notes'],
+      access,
+      deadlineAt: now + 200,
     });
-    expect(result.sideNodes).not.toHaveProperty('n_note_a');
-    expect(result.sideNodes).not.toHaveProperty('n_note_b');
-    const candidateNotes = await provider.findGroupsForCandidateNodes({
-      candidates: [noteA],
+    expect(legacyCandidates).toMatchObject({ state: 'ready', groups: [], sideNodes: {} });
+    const structuredCandidates = await provider.findGroupsForCandidateNodes({
+      candidates: [structuredA],
       domains: ['default'],
       access,
       deadlineAt: now + 200,
     });
-    expect(candidateNotes).toMatchObject({ state: 'ready', groups: [], sideNodes: {} });
+    expect(structuredCandidates.state).toBe('ready');
+    expect(structuredCandidates.groups).toHaveLength(1);
+    expect(structuredCandidates.groups[0]!.keyHash).toBe(structuredKey);
+    expect(structuredCandidates.groups[0]!.sideIds).toEqual(['n_struct_a', 'n_struct_b']);
+    expect(structuredCandidates.sideNodes.n_struct_b?.id).toBe('n_struct_b');
+    const prefCandidates = await provider.findGroupsForCandidateNodes({
+      candidates: [prefA],
+      domains: ['default'],
+      access,
+      deadlineAt: now + 200,
+    });
+    expect(prefCandidates.groups).toHaveLength(1);
+    expect(prefCandidates.groups[0]!.sideIds).toEqual(['n_pref_a', 'n_pref_b']);
+
+    // 混合候选：legacy note + favoriteFood 候选只返回 favoriteFood 组，不混入 legacy note。
+    const mixed = await provider.findGroupsForCandidateNodes({
+      candidates: [legacyA, favA],
+      domains: ['default'],
+      access,
+      deadlineAt: now + 200,
+    });
+    expect(mixed.state).toBe('ready');
+    expect(mixed.groups).toHaveLength(1);
+    expect(mixed.groups[0]!.keyHash).toBe(favKey);
+    expect(mixed.sideNodes).not.toHaveProperty('n_legacy_a');
+    expect(mixed.sideNodes).not.toHaveProperty('n_legacy_b');
   });
 
   it('预算超限/扫描失败返回 unavailable(retryable:false)；end epoch 不一致返回 stale(retryable:true)；绝不返回单侧结论', async () => {

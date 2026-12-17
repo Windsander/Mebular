@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IdentityManager, Mebular, MemoryService, conflictIdFor, conflictKeyHash } from '@mebular/core';
+import { IdentityManager, Mebular, MemoryService, ConservativeConflictProvider, conflictIdFor, conflictKeyHash } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import {
@@ -1293,6 +1293,85 @@ describe('C2.2 ConflictProjection 读路径真实 HTTP（query/search/graph/prof
     expect((await ctx.app.storage.listNodes()).length).toBe(nodesBefore.length);
     expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
     expect(await snapshotTree(ctx.dataDir)).toEqual(treeBefore);
+  });
+  it('FactIndex/Conservative 两路径一致性：functional 结构化 fact(note) 冲突分组同 keyHash/conflictId/sideIds；默认 registry legacy 公开 note 两路径均不冲突', async () => {
+    // 1) 配置 note=functional：结构化 fact(note) 在 capability FactIndexProvider 与 Conservative 均成组且 ID 一致。
+    const structured = await startCapability({
+      env: { MEBULAR_FACT_CARDINALITY: '{"note":"functional"}' },
+    });
+    const a = await addFact(structured.app, {
+      subject: 'project', predicate: 'note', object: 'alpha',
+    });
+    const b = await addFact(structured.app, {
+      subject: 'project', predicate: 'note', object: 'beta',
+    });
+    const keyHash = conflictKeyHash('default', 'project', 'note');
+    const q = await structured.post('/query', {
+      actor: actorUser, domains: ['default'], types: ['fact'], limit: 10,
+    });
+    expect(q.status).toBe(200);
+    expect(q.body.data.conflictProjection).toBe('ready');
+    const idxGroup = q.body.data.conflicts.find((group) => group.keyHash === keyHash);
+    expect(idxGroup).toMatchObject({
+      keyHash,
+      conflictId: factConflictIdFor(keyHash, [a.id, b.id].sort()),
+      sideIds: [a.id, b.id].sort(),
+      sideCount: 2,
+      domain: 'default',
+      cardinality: 'functional',
+    });
+    const conservative = new ConservativeConflictProvider({ mebular: structured.app });
+    const cons = await conservative.forKeys({
+      keys: [{ domain: 'default', subject: 'project', predicate: 'note' }],
+      domains: ['default'],
+      access: {
+        allowedDomains: new Set(['default']),
+        userId: 'user',
+        canRead: () => true,
+      },
+      deadlineAt: Date.now() + 1000,
+    });
+    expect(cons.state).toBe('ready');
+    const consGroup = cons.groups.find((group) => group.keyHash === keyHash);
+    expect(consGroup).toMatchObject({
+      keyHash,
+      sideIds: [a.id, b.id].sort(),
+      sideCount: 2,
+      cardinality: 'unknown',
+    });
+    expect(consGroup.conflictId).toBe(idxGroup.conflictId);
+    expect(Object.keys(cons.sideNodes).sort()).toEqual([a.id, b.id].sort());
+
+    // 2) 默认 registry（note=unknown）：legacy 公开 memory_write note 两路径均不产生 conflict group。
+    const legacyCtx = await startCapability();
+    await legacyCtx.app.storage.getCoordinator().withWriteLock(async (session) => {
+      await legacyCtx.service.write([
+        { type: 'fact', content: 'legacy one' },
+        { type: 'fact', content: 'legacy two' },
+      ], { permit: session.permit });
+    });
+    const legacyQuery = await legacyCtx.post('/query', {
+      actor: actorUser, domains: ['default'], types: ['fact'], limit: 10,
+    });
+    expect(legacyQuery.status).toBe(200);
+    expect(legacyQuery.body.data.conflictProjection).toBe('ready');
+    expect(legacyQuery.body.data.conflicts).toEqual([]);
+    expect(legacyQuery.body.data.records).toHaveLength(2);
+    for (const record of legacyQuery.body.data.records) {
+      expect(record.conflict).toBeUndefined();
+    }
+    const legacyConservative = new ConservativeConflictProvider({ mebular: legacyCtx.app });
+    const legacyCons = await legacyConservative.forKeys({
+      keys: [{ domain: 'default', subject: 'user', predicate: 'note' }],
+      domains: ['default'],
+      access: {
+        allowedDomains: new Set(['default']),
+        userId: 'user',
+        canRead: () => true,
+      },
+      deadlineAt: Date.now() + 1000,
+    });
+    expect(legacyCons).toMatchObject({ state: 'ready', groups: [], sideNodes: {} });
   });
 });
 

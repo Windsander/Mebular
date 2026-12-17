@@ -45,6 +45,8 @@ export interface ConflictProviderResult {
 export interface ConflictAccess {
   allowedDomains: ReadonlySet<string>;
   canRead(node: Node): boolean;
+  /** 解析后的 actor userId（legacy 自由文本 note 历史兼容判定用；缺省 provider legacyFreeformUserId）。 */
+  userId?: string;
 }
 
 export interface ConflictProvider {
@@ -369,12 +371,27 @@ export function buildConflictUnits(
 
 /**
  * 公共 memory_write(type='fact') 的 legacy 自由文本信封固定落为
- * content:{subject:userId, predicate:'note', object:text}；多条 note 是独立笔记，
- * 不构成同一结构化谓词的单值断言冲突。ConservativeConflictProvider 无 cardinality
- * registry，若不排除 'note' 会把任意两条公开 fact 笔记误判为 unknown conflict group，
- * 导致 query/search 冲突组原子展开把未命中查询的另一条笔记也返回（破坏 G-ML-1 生命周期）。
+ * content:{subject:userId, predicate:'note', object:text}；多条自由文本笔记是独立笔记，
+ * 不构成同一结构化谓词的单值断言冲突。仅排除该 legacy 信封（新写入带 marker；历史数据
+ * 走严格 subject/namespace/非 preference/无 provenance 兼容形状），不得按 predicate 名称
+ * 全局豁免结构化 fact(note) 或 preferenceType='note'。
  */
-const LEGACY_FREEFORM_NOTE_PREDICATE = 'note';
+export const LEGACY_FREEFORM_NOTE_ENVELOPE_KEY = 'mebularEnvelope';
+export const LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE = 'legacy-freeform-note-v1';
+
+function isLegacyFreeformNoteNode(node: Node, triple: FactTripleLike, userId: string): boolean {
+  if (node.type !== 'fact' || triple.predicate !== 'note') return false;
+  const metadata = (node.metadata ?? {}) as Record<string, unknown>;
+  if (metadata[LEGACY_FREEFORM_NOTE_ENVELOPE_KEY] === LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE) {
+    return true;
+  }
+  // 历史数据（marker 引入前）：仅匹配严格 legacy envelope 形状，避免误伤结构化 note/preference(note)。
+  if (Array.isArray(node.tags) && node.tags.includes('preference')) return false;
+  if ((node.namespace ?? 'default') !== 'default') return false;
+  if (metadata.provenance !== undefined || metadata.internal === true) return false;
+  if (triple.subject !== userId) return false;
+  return typeof triple.object === 'string' && triple.object.trim().length > 0;
+}
 
 export interface ConservativeConflictProviderOptions {
   storage?: Pick<StorageAdapter, 'beginConsistentRead'> | null;
@@ -383,6 +400,8 @@ export interface ConservativeConflictProviderOptions {
   budgetNodes?: number;
   budgetMs?: number;
   pageSize?: number;
+  /** 历史 legacy freeform note 兼容判定的默认 subject（缺省 'user'；MemoryService 会经 access.userId 传入实际值）。 */
+  legacyFreeformUserId?: string;
 }
 
 interface ScannedFact {
@@ -405,6 +424,7 @@ export class ConservativeConflictProvider implements ConflictProvider {
   private readonly budgetNodes: number;
   private readonly budgetMs: number;
   private readonly pageSize: number;
+  private readonly legacyFreeformUserId: string;
 
   constructor(options: ConservativeConflictProviderOptions = {}) {
     this.storage = options.storage ?? options.mebular?.storage ?? null;
@@ -412,6 +432,19 @@ export class ConservativeConflictProvider implements ConflictProvider {
     this.budgetNodes = Math.max(1, Math.trunc(options.budgetNodes ?? 5000));
     this.budgetMs = Math.max(1, Math.trunc(options.budgetMs ?? 200));
     this.pageSize = Math.max(1, Math.trunc(options.pageSize ?? 500));
+    this.legacyFreeformUserId = typeof options.legacyFreeformUserId === 'string'
+      && options.legacyFreeformUserId.length > 0
+      ? options.legacyFreeformUserId
+      : 'user';
+  }
+
+  #conflictableTriple(node: Node, access: ConflictAccess): FactTripleLike | null {
+    const triple = conflictFactTriple(node.content);
+    if (!triple) return null;
+    const userId = typeof access.userId === 'string' && access.userId.length > 0
+      ? access.userId
+      : this.legacyFreeformUserId;
+    return isLegacyFreeformNoteNode(node, triple, userId) ? null : triple;
   }
 
   private async scanGroups(input: {
@@ -472,9 +505,8 @@ export class ConservativeConflictProvider implements ConflictProvider {
             readable = false;
           }
           if (!readable) continue;
-          const triple = conflictFactTriple(node.content);
+          const triple = this.#conflictableTriple(node, input.access);
           if (!triple) continue;
-          if (triple.predicate === LEGACY_FREEFORM_NOTE_PREDICATE) continue;
           const keyHash = conflictKeyHash(domain, triple.subject, triple.predicate);
           if (!wantedKeys.has(keyHash)) continue;
           let bucket = grouped.get(keyHash);
@@ -553,9 +585,8 @@ export class ConservativeConflictProvider implements ConflictProvider {
       const domain = domainOfNamespace(node.namespace);
       if (!input.access.allowedDomains.has(domain)) continue;
       if (input.domains?.length && !input.domains.includes(domain)) continue;
-      const triple = conflictFactTriple(node.content);
+      const triple = this.#conflictableTriple(node, input.access);
       if (!triple) continue;
-      if (triple.predicate === LEGACY_FREEFORM_NOTE_PREDICATE) continue;
       keys.push({ domain, subject: triple.subject, predicate: triple.predicate });
     }
     if (keys.length === 0) {
@@ -575,13 +606,14 @@ export class ConservativeConflictProvider implements ConflictProvider {
     access: ConflictAccess;
     deadlineAt: number;
   }): Promise<ConflictProviderResult> {
+    // 不按 predicate 名称过滤 keys：legacy envelope 判定必须基于节点 marker/历史严格形状，
+    // 统一由 scanGroups 的 #conflictableTriple（与 findGroupsForCandidateNodes 同一 helper）执行。
     const allowed = new Set(input.domains?.length ? input.domains : []);
     const filtered = (input.keys ?? []).filter((key) => (
       input.access.allowedDomains.has(key.domain)
       && (allowed.size === 0 || allowed.has(key.domain))
       && typeof key.subject === 'string'
       && typeof key.predicate === 'string'
-      && key.predicate !== LEGACY_FREEFORM_NOTE_PREDICATE
     ));
     if (filtered.length === 0) {
       return { state: 'ready', groups: [], sideNodes: {}, retryable: false };

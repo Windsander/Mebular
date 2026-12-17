@@ -87,6 +87,8 @@ import {
 } from './graphRetrieval.js';
 import { normalizeEntityKey } from './entityKey.js';
 import {
+  LEGACY_FREEFORM_NOTE_ENVELOPE_KEY,
+  LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE,
   buildConflictUnits,
   type ConflictAccess,
   type ConflictAnnotatedNode,
@@ -691,6 +693,7 @@ export class MemoryService {
         : nodes.map((node) => domainOfNamespace(node.namespace)).filter((domain) => !domain.startsWith('__')));
       return {
         allowedDomains,
+        userId: this.userId,
         canRead(node: Node): boolean {
           if (!node || isInternalNode(node)) return false;
           const domain = domainOfNamespace(node.namespace);
@@ -3346,6 +3349,11 @@ export class MemoryService {
           content: { subject: this.userId, predicate: 'note', object: input.content },
           confidence: input.metadata?.confidence,
           source: input.metadata?.source,
+          // 可识别 legacy 自由文本信封标记：仅此公开 memory_write 路径产生；
+          // 结构化 fact(note)/preferenceType=note/导入器不会带此标记。
+          metadata: {
+            [LEGACY_FREEFORM_NOTE_ENVELOPE_KEY]: LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE,
+          },
           ...temporal,
           ...derivedValidity,
           ...(tags !== undefined ? { tags } : {}),

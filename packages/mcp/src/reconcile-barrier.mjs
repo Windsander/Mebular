@@ -1084,22 +1084,22 @@ export class CapabilityBarrierRuntime {
     return authorized;
   }
 
-  async #cleanupAbortedCompactionChunks(compactionPlans) {
-    if (!compactionPlans || compactionPlans.size === 0) return 0;
-    const entries = await readdir(this.paths.proofCompactedDir, { withFileTypes: true }).catch((error) => {
-      if (error?.code === 'ENOENT') return [];
-      throw new BarrierError('proof_consumption_corrupt', 'proof-compacted 目录读取失败', false);
-    });
+  async #cleanupCompactionChunks(cleanupId, manifest) {
+    const targets = Array.isArray(manifest?.chunkTargets) ? manifest.chunkTargets : [];
     let removed = 0;
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const chunkPath = join(this.paths.proofCompactedDir, entry.name);
+    for (const target of targets) {
+      if (!isObject(target)
+        || !/^[0-9a-f]{64}$/.test(String(target.hostHash ?? ''))
+        || !Number.isInteger(target.chunkSeq) || target.chunkSeq < 1) {
+        throw new BarrierError('proof_consumption_corrupt', 'compaction manifest chunkTarget 非法', false);
+      }
+      const fileName = `${target.hostHash}-${String(target.chunkSeq).padStart(8, '0')}.json`;
+      const chunkPath = join(this.paths.proofCompactedDir, fileName);
       const raw = await readJsonSafe(chunkPath, null);
-      if (!raw || typeof raw.cleanupId !== 'string' || typeof raw.cleanupManifestHash !== 'string') continue;
-      const plan = compactionPlans.get(raw.cleanupId);
-      if (!plan || plan.manifestHash !== raw.cleanupManifestHash) continue;
+      if (!raw) continue;
+      if (raw.cleanupId !== cleanupId || raw.cleanupManifestHash !== manifest.manifestHash) continue;
       try {
-        validateCompactedChunk(raw, entry.name);
+        validateCompactedChunk(raw, fileName);
       } catch (error) {
         throw new BarrierError('proof_consumption_corrupt', error?.message ?? 'aborted compaction chunk 非法', false);
       }
@@ -1131,15 +1131,10 @@ export class CapabilityBarrierRuntime {
         throw new BarrierError('proof_consumption_corrupt', 'quarantine 根目录读取失败', false);
       }
     }
-    // P2：仅处理 quarantine 目录实际存在的 aborted/expired plan，避免每次 reconcile 对历史 4000 行做 O(N) manifest I/O。
+    // P2：仅处理 quarantine 目录实际存在的 aborted/expired plan，避免每次 reconcile 对历史 4000 行做 O(N) manifest/chunk I/O。
     const pendingQuarantineIds = qRootEntries
       .filter((entry) => entry.isDirectory() && planById.has(entry.name))
       .map((entry) => entry.name);
-    const compactionPlans = new Map(
-      plans.filter((plan) => plan.kind === 'compaction')
-        .map((plan) => [plan.cleanup_id, { manifestHash: plan.manifest_hash }]),
-    );
-    await this.#cleanupAbortedCompactionChunks(compactionPlans);
     if (pendingQuarantineIds.length === 0) return 0;
     const manifestCache = new Map();
     let restored = 0;
@@ -1147,6 +1142,7 @@ export class CapabilityBarrierRuntime {
       const plan = planById.get(cleanupId);
       if (!plan) continue;
       const manifest = await this.#readValidatedCleanupManifest(plan, manifestCache);
+      if (plan.kind === 'compaction') await this.#cleanupCompactionChunks(cleanupId, manifest);
       const qDir = this.#cleanupPlanPaths(cleanupId).quarantineDir;
       for (const c of manifest.candidates) {
         const rel = this.#relativeProofPath('history', c.fileName);
@@ -1193,11 +1189,30 @@ export class CapabilityBarrierRuntime {
           }
         });
       }
-      const remaining = await readdir(qDir).catch((error) => {
+      const remainingEntries = await readdir(qDir, { withFileTypes: true }).catch((error) => {
         if (error?.code === 'ENOENT') return [];
         throw new BarrierError('proof_consumption_corrupt', 'aborted quarantine 目录读取失败', false);
       });
-      if (remaining.length === 0) {
+      const candidateNames = new Set(manifest.candidates.map((c) => c.fileName));
+      let remainingFiles = 0;
+      for (const entry of remainingEntries) {
+        const isTempOrFragment = entry.isFile()
+          && (entry.name.startsWith('.') || entry.name.includes('.tmp-') || !entry.name.endsWith('.json'));
+        if (isTempOrFragment) {
+          await this.#assertFence();
+          await rm(join(qDir, entry.name), { force: true }).catch((error) => {
+            if (error?.code !== 'ENOENT') {
+              throw new BarrierError('proof_consumption_corrupt', 'aborted quarantine 残片清理失败', true);
+            }
+          });
+          continue;
+        }
+        if (!entry.isFile() || !candidateNames.has(entry.name)) {
+          throw new BarrierError('proof_consumption_corrupt', `aborted quarantine 未知条目 ${entry.name}`, false);
+        }
+        remainingFiles += 1;
+      }
+      if (remainingFiles === 0) {
         await this.#assertFence();
         await rm(qDir, { recursive: true, force: true }).catch((error) => {
           if (error?.code !== 'ENOENT') {
@@ -1444,7 +1459,8 @@ export class CapabilityBarrierRuntime {
         throw new BarrierError('proof_consumption_corrupt', 'proof_nonce_digest 行缺少对应热文件');
       }
     }
-    // P2-4：aborted/expired plan 有 quarantine 文件但 row/nonce row 均缺失时也必须是可恢复 pending。
+    // P2-4/P2-2：aborted/expired plan 校验每个 manifest candidate 必须存在 quarantine 或 hot 文件；
+    // 缺 row/nonce 但 qfile 存在仍是可恢复 pending；qfile+hot+row/nonce 全缺失则 corrupt。
     const abortedPlanIds = new Set(
       [...cleanupPlans.values()]
         .filter((plan) => plan.state === 'aborted' || plan.state === 'expired')
@@ -1454,30 +1470,56 @@ export class CapabilityBarrierRuntime {
       const presentDirs = await getQuarantineDirIds();
       const presentAborted = [...presentDirs].filter((cleanupId) => abortedPlanIds.has(cleanupId));
       if (presentAborted.length > 0) {
-        const candidates = await getAbortedCandidates();
+        await getAbortedCandidates();
         const qMap = await getQuarantineByCleanupNonce();
-        for (const [key, qf] of qMap) {
-          if (!abortedPlanIds.has(qf.cleanupId)) continue;
-          const entries = candidates.get(qf.record.nonceDigest) ?? [];
-          const matched = entries.find((entry) => entry.cleanupId === qf.cleanupId
-            && entry.candidate.fileName === qf.fileName
-            && entry.candidate.fileHash === qf.fileHash
-            && entry.candidate.fileSize === qf.fileSize
-            && entry.candidate.scopeHash === qf.record.scopeHash
-            && entry.candidate.holdToken === qf.record.holdToken
-            && entry.candidate.attempt === qf.record.attempt);
-          if (!matched) {
-            throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup quarantine 与 manifest 不一致', false);
+        const hotFileByNonce = new Map(rawFiles.map((f) => [f.record.nonceDigest, f]));
+        let pendingAborted = false;
+        for (const planRow of cleanupPlans.values()) {
+          if ((planRow.state !== 'aborted' && planRow.state !== 'expired')
+            || !presentDirs.has(planRow.cleanup_id)) continue;
+          const manifest = await getPlanManifest(planRow);
+          const qDir = this.#cleanupPlanPaths(planRow.cleanup_id).quarantineDir;
+          const expectedNames = new Set(manifest.candidates.map((c) => c.fileName));
+          for (const c of manifest.candidates) {
+            const qf = qMap.get(`${planRow.cleanup_id}\u0000${c.nonceDigest}`);
+            const hot = hotFileByNonce.get(c.nonceDigest);
+            const row = activeRows.get(c.nonceDigest) ?? historyRows.get(c.nonceDigest) ?? null;
+            if (qf) {
+              if (qf.cleanupId !== planRow.cleanup_id || qf.fileName !== c.fileName
+                || qf.fileHash !== c.fileHash || qf.fileSize !== c.fileSize
+                || qf.record.scopeHash !== c.scopeHash || qf.record.holdToken !== c.holdToken
+                || qf.record.attempt !== c.attempt || qf.record.nonceDigest !== c.nonceDigest) {
+                throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup quarantine 与 manifest 不一致', false);
+              }
+              if (row && !this.#proofRowMatches(row, this.#rowForFile(qf))) {
+                throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup quarantine 与表行不一致', false);
+              }
+              pendingAborted = true;
+            } else if (hot) {
+              if (hot.fileName !== c.fileName || hot.fileHash !== c.fileHash || hot.fileSize !== c.fileSize
+                || hot.record.scopeHash !== c.scopeHash || hot.record.holdToken !== c.holdToken
+                || hot.record.attempt !== c.attempt) {
+                throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup hot 文件与 manifest 不一致', false);
+              }
+              if (!row || !nonceRows.has(c.nonceDigest)) pendingAborted = true;
+            } else {
+              throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup candidate 文件缺失', false);
+            }
           }
-          const row = activeRows.get(qf.record.nonceDigest) ?? historyRows.get(qf.record.nonceDigest) ?? null;
-          if (row && !this.#proofRowMatches(row, this.#rowForFile(qf))) {
-            throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup quarantine 与表行不一致', false);
+          const qEntries = await readdir(qDir, { withFileTypes: true }).catch((error) => {
+            if (error?.code === 'ENOENT') return [];
+            throw new BarrierError('proof_consumption_corrupt', 'aborted quarantine 目录读取失败', false);
+          });
+          for (const entry of qEntries) {
+            if (entry.isFile() && (entry.name.startsWith('.') || entry.name.includes('.tmp-')
+              || !entry.name.endsWith('.json'))) continue; // 残片由 fenced restore 清理
+            if (!entry.isFile() || !expectedNames.has(entry.name)) {
+              throw new BarrierError('proof_consumption_corrupt', `aborted quarantine 未知条目 ${entry.name}`, false);
+            }
           }
-          void key;
-          needsReconcile = true;
+          pendingAborted = true;
         }
-        // 即使目录已空，也需 fenced reconcile 清理空 quarantine 目录。
-        needsReconcile = true;
+        if (pendingAborted) needsReconcile = true;
       }
     }
     if (activeRows.size > BARRIER_PROOF_ACTIVE_LIMIT || historyRows.size > BARRIER_PROOF_HISTORY_LIMIT
@@ -3710,6 +3752,7 @@ export class CapabilityBarrierRuntime {
       await chmod(dest, 0o600).catch(() => undefined);
       files.push({ path: dest, name: destName, size, mtimeMs: committedAt });
       totalBytes += size;
+      await this.#fault('after-fold-source-moved');
     }
     await fsyncDir(abortedDir);
     await fsyncDir(this.paths.proofSpillDir);
@@ -3778,26 +3821,48 @@ export class CapabilityBarrierRuntime {
     const canonicalBucketsDir = join(this.paths.proofFoldedDir, 'buckets');
     const preparedDir = join(this.paths.proofSpillDir, '.prepared', operationId);
 
-    // P1：committed refresh 的 .prepared 文件必须与 replacementRefs 精确一一绑定；
-    // 缺文件/多文件/错文件全部在写入/迁移任何文件前 fail-closed。
-    const expectedPrepared = new Map();
+    // P1：committed refresh 的 replacement 段必须精确绑定 replacementRefs；
+    // 每个 ref 接受 .prepared 未晋升文件或已晋升 live spill 文件（两者并存必须一致），
+    // 缺文件/多文件/错文件全部在写入/迁移任何文件前 fail-closed；已晋升场景保证 finalize 幂等恢复。
+    const expectedReplacement = new Map();
     for (const ref of replacementRefs) {
       const fileName = `${String(ref.segmentSeq).padStart(8, '0')}.json`;
-      if (sha256Hex(fileName) !== ref.segmentFileNameHash || expectedPrepared.has(fileName)) {
+      if (sha256Hex(fileName) !== ref.segmentFileNameHash || expectedReplacement.has(fileName)) {
         throw new BarrierError('proof_consumption_corrupt', 'fold_journal replacement 文件名 hash 非法', false);
       }
-      expectedPrepared.set(fileName, ref);
+      expectedReplacement.set(fileName, ref);
     }
+    const validateReplacementBytes = (bytes, fileName, ref, sourceLabel) => {
+      if (rawSha256(bytes) !== ref.segmentFileHash) {
+        throw new BarrierError('proof_consumption_corrupt', `${sourceLabel} 文件 hash 不一致 ${fileName}`, false);
+      }
+      let record;
+      try { record = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new BarrierError('proof_consumption_corrupt', `${sourceLabel} 损坏 ${fileName}`, false);
+      }
+      try {
+        validateSpillRecord(record, fileName);
+      } catch (error) {
+        throw new BarrierError('proof_consumption_corrupt', error?.message ?? `${sourceLabel} 非法 ${fileName}`, false);
+      }
+      if (record.segmentSeq !== ref.segmentSeq
+        || record.byteLength !== ref.byteLength
+        || !Array.isArray(record.entries)
+        || record.entries.length !== ref.entryCount
+        || spillEntriesDigest(record.entries) !== ref.entriesDigest) {
+        throw new BarrierError('proof_consumption_corrupt', `${sourceLabel} 与 replacement refs 不一致 ${fileName}`, false);
+      }
+      return record;
+    };
     const preparedEntries = await readDirStrictOrAbsent(preparedDir);
-    const seenPrepared = new Set();
-    const validatedPrepared = [];
+    const preparedByFile = new Map();
     for (const entry of preparedEntries) {
       if (isAtomicTempName(entry.name)) continue;
       if (!entry.isFile() || !entry.name.endsWith('.json')) {
         throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件非法 ${entry.name}`, false);
       }
-      const ref = expectedPrepared.get(entry.name);
-      if (!ref || seenPrepared.has(entry.name)) {
+      const ref = expectedReplacement.get(entry.name);
+      if (!ref || preparedByFile.has(entry.name)) {
         throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件多余/不匹配 ${entry.name}`, false);
       }
       let bytes;
@@ -3810,37 +3875,45 @@ export class CapabilityBarrierRuntime {
           error?.code === 'ENOENT',
         );
       }
-      if (rawSha256(bytes) !== ref.segmentFileHash) {
-        throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件 hash 不一致 ${entry.name}`, false);
-      }
-      let record;
-      try { record = JSON.parse(bytes.toString('utf8')); } catch {
-        throw new BarrierError('proof_consumption_corrupt', `spill prepared 损坏 ${entry.name}`, false);
-      }
-      try {
-        validateSpillRecord(record, entry.name);
-      } catch (error) {
-        throw new BarrierError('proof_consumption_corrupt', error?.message ?? `spill prepared 非法 ${entry.name}`, false);
-      }
-      if (record.segmentSeq !== ref.segmentSeq
-        || record.byteLength !== ref.byteLength
-        || !Array.isArray(record.entries)
-        || record.entries.length !== ref.entryCount
-        || spillEntriesDigest(record.entries) !== ref.entriesDigest) {
-        throw new BarrierError('proof_consumption_corrupt', `spill prepared 与 replacement refs 不一致 ${entry.name}`, false);
-      }
-      seenPrepared.add(entry.name);
-      validatedPrepared.push({ fileName: entry.name, bytes, ref, record });
+      const record = validateReplacementBytes(bytes, entry.name, ref, 'spill prepared');
+      preparedByFile.set(entry.name, { bytes, ref, record });
     }
-    if (seenPrepared.size !== expectedPrepared.size) {
-      throw new BarrierError('proof_consumption_corrupt', 'spill prepared 文件集合缺失', false);
+    const validatedReplacement = new Map();
+    for (const [fileName, ref] of expectedReplacement) {
+      let liveBytes = null;
+      let liveExists = false;
+      try {
+        liveBytes = await readFile(join(this.paths.proofSpillDir, fileName));
+        liveExists = true;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          throw new BarrierError('proof_consumption_corrupt', `live spill 读取失败 ${fileName}`, true);
+        }
+      }
+      const liveRecord = liveExists
+        ? validateReplacementBytes(liveBytes, fileName, ref, 'live spill')
+        : null;
+      const prepared = preparedByFile.get(fileName);
+      if (liveExists && prepared && rawSha256(liveBytes) !== rawSha256(prepared.bytes)) {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 与 live spill 不一致 ${fileName}`, false);
+      }
+      if (!liveExists && !prepared) {
+        throw new BarrierError('proof_consumption_corrupt', `replacement segment 缺失 ${fileName}`, false);
+      }
+      validatedReplacement.set(fileName, {
+        ref,
+        record: prepared?.record ?? liveRecord,
+        hasLive: liveExists,
+        hasPrepared: Boolean(prepared),
+      });
     }
     if (mode === 'refresh' && expectedFoldedChecksum !== null) {
-      const allEntries = [...validatedPrepared]
+      const allEntries = [...validatedReplacement.entries()]
+        .map(([fileName, entry]) => ({ ref: expectedReplacement.get(fileName), record: entry.record }))
         .sort((a, b) => a.ref.segmentSeq - b.ref.segmentSeq)
         .flatMap((item) => item.record.entries);
       if (spillEntriesDigest(allEntries) !== expectedFoldedChecksum) {
-        throw new BarrierError('proof_consumption_corrupt', 'fold_journal refresh folded_checksum 与 prepared 不一致', false);
+        throw new BarrierError('proof_consumption_corrupt', 'fold_journal refresh folded_checksum 与 prepared/live 不一致', false);
       }
     }
 
@@ -3898,18 +3971,27 @@ export class CapabilityBarrierRuntime {
       }
       await fsyncDir(canonicalNoncesDir);
     }
-    for (const prepared of validatedPrepared) {
-      await this.#assertFence();
-      const dest = join(this.paths.proofSpillDir, prepared.fileName);
-      await writePrivateTextDurable(dest, prepared.bytes.toString('utf8'));
-      await chmod(dest, 0o600).catch(() => undefined);
-      await fsyncDir(this.paths.proofSpillDir);
-      await this.#assertFence();
-      await rm(join(preparedDir, prepared.fileName)).catch((error) => {
-        if (error?.code !== 'ENOENT') {
-          throw new BarrierError('proof_consumption_corrupt', `spill prepared 清理失败 ${prepared.fileName}`, true);
-        }
-      });
+    for (const [fileName, entry] of validatedReplacement) {
+      const prepared = preparedByFile.get(fileName);
+      const dest = join(this.paths.proofSpillDir, fileName);
+      if (prepared && !entry.hasLive) {
+        await this.#assertFence();
+        await writePrivateTextDurable(dest, prepared.bytes.toString('utf8'));
+        await chmod(dest, 0o600).catch(() => undefined);
+        await fsyncDir(this.paths.proofSpillDir);
+      }
+      if (prepared) {
+        await this.#assertFence();
+        await rm(join(preparedDir, fileName)).catch((error) => {
+          if (error?.code !== 'ENOENT') {
+            throw new BarrierError('proof_consumption_corrupt', `spill prepared 清理失败 ${fileName}`, true);
+          }
+        });
+        await this.#fault('after-fold-prepared-promoted');
+      }
+      if (!(await fileExists(dest))) {
+        throw new BarrierError('proof_consumption_corrupt', `replacement live spill 缺失 ${fileName}`, false);
+      }
     }
     await this.#assertFence();
     await rm(preparedDir, { recursive: true, force: true }).catch((error) => {
@@ -3917,6 +3999,7 @@ export class CapabilityBarrierRuntime {
         throw new BarrierError('proof_consumption_corrupt', 'spill prepared 目录清理失败', true);
       }
     });
+    await this.#fault('after-fold-prepared-cleaned');
     const committedAt = mode === 'refresh'
       ? (ledger?.lastRefreshCommit?.committedAt ?? this.now())
       : (ledger?.lastFoldCommit?.committedAt ?? this.now());
@@ -3929,6 +4012,7 @@ export class CapabilityBarrierRuntime {
       }
     });
     await fsyncDir(this.paths.proofFoldedDir);
+    await this.#fault('after-fold-staging-cleaned');
     await this.db.prepare('DELETE FROM fold_journal WHERE fold_id = ?').run(operationId);
   }
 
@@ -4637,22 +4721,7 @@ export class CapabilityBarrierRuntime {
         await rm(qPath, { force: true }).catch(() => undefined);
       }
       if (plan.kind === 'compaction') {
-        let chunkEntries;
-        try {
-          chunkEntries = await readdir(this.paths.proofCompactedDir, { withFileTypes: true });
-        } catch (error) {
-          if (error?.code === 'ENOENT') chunkEntries = [];
-          else throw new BarrierError('proof_consumption_corrupt', 'proof-compacted 目录读取失败', false);
-        }
-        for (const entry of chunkEntries) {
-          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-          const chunkPath = join(this.paths.proofCompactedDir, entry.name);
-          const raw = await readJsonSafe(chunkPath, null);
-          if (raw && raw.cleanupId === plan.cleanup_id && raw.cleanupManifestHash === plan.manifest_hash) {
-            await this.#assertFence();
-            await rm(chunkPath, { force: true }).catch(() => undefined);
-          }
-        }
+        await this.#cleanupCompactionChunks(plan.cleanup_id, manifest);
       }
       const remaining = await readdir(paths.quarantineDir).catch(() => []);
       if (remaining.length === 0) {
@@ -4969,6 +5038,7 @@ export class CapabilityBarrierRuntime {
     if (plan.state === 'aborted' || plan.state === 'expired') {
       // 幂等重试必须返回可恢复 manifest（abort commit 后响应丢失 -> coordinator 可恢复 quarantine 文件）。
       const { manifest } = await this.#readCleanupManifest(cleanupId);
+      if (plan.kind === 'compaction') await this.#cleanupCompactionChunks(cleanupId, manifest);
       const files = manifest.candidates.map((c) => {
         const rel = this.#relativeProofPath('history', c.fileName);
         const qrel = `proof-consumption/.quarantine/${cleanupId}/${c.fileName}`;
@@ -5005,6 +5075,7 @@ export class CapabilityBarrierRuntime {
       };
     }
     const { manifest } = await this.#readCleanupManifest(cleanupId);
+    if (plan.kind === 'compaction') await this.#cleanupCompactionChunks(cleanupId, manifest);
     const expired = plan.lease_until !== null && plan.lease_until < now;
     const newState = expired ? 'expired' : 'aborted';
     const reason = expired ? 'lease_expired' : (input.reason ?? 'aborted');
@@ -6628,12 +6699,6 @@ export class CapabilityBarrierRuntime {
       const markerValid = isObject(markerRaw)
         && markerRaw.version === 1 && markerRaw.kind === 'barrier_initialized'
         && typeof markerRaw.barrierDbId === 'string' && /^bdi_[0-9a-f]{64}$/.test(markerRaw.barrierDbId);
-      const abortedCompactionPlans = new Map(
-        [...cleanupPlanItems.values()]
-          .filter((item) => (item.planState === 'aborted' || item.planState === 'expired')
-            && item.planKind === 'compaction')
-          .map((item) => [item.cleanupId, { manifestHash: item.manifestHash }]),
-      );
       let oldGeneration = 0;
       let oldRepair = 0;
       let oldDbId = null;
@@ -6680,7 +6745,22 @@ export class CapabilityBarrierRuntime {
       if (markerValid && evidenceDbId && markerRaw.barrierDbId !== evidenceDbId) {
         throw new BarrierError('barrier_repair_evidence_invalid', 'marker barrierDbId 与 cleanup manifest 不一致');
       }
-      await this.#cleanupAbortedCompactionChunks(abortedCompactionPlans);
+      for (const item of cleanupPlanItems.values()) {
+        if ((item.planState !== 'aborted' && item.planState !== 'expired')
+          || item.planKind !== 'compaction') continue;
+        let manifest;
+        try {
+          manifest = (await this.#readCleanupManifest(item.cleanupId)).manifest;
+        } catch (error) {
+          throw new BarrierError('barrier_repair_evidence_invalid', error?.message ?? 'compaction manifest 读取失败');
+        }
+        if (manifest.cleanupId !== item.cleanupId || manifest.planKind !== item.planKind
+          || manifest.manifestHash !== item.manifestHash) {
+          throw new BarrierError('barrier_repair_evidence_invalid', 'compaction manifest 与 plan 证据不一致');
+        }
+        await this.#cleanupCompactionChunks(item.cleanupId, manifest);
+      }
+      await this.#fault('after-rebuild-chunks-cleaned');
       await this.#assertFence();
       if (this.db) {
         try { this.db.close(); } catch { /* ignore */ }

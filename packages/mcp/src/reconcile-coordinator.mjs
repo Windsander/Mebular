@@ -2246,6 +2246,7 @@ export class ReconcileCoordinator {
         return { status: 'conflict_terminal', code };
       }
       const backoffMs = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * (2 ** Math.max(0, leasedJob.attempts - 1)));
+      const barrierRepairRequired = code === 'barrier_corrupt' || code === 'proof_consumption_corrupt';
       await store.rescheduleJob({
         jobId: leasedJob.jobId,
         ownerToken: session.ownerToken,
@@ -2253,15 +2254,14 @@ export class ReconcileCoordinator {
         code,
         retryable: true,
         notBefore: now + backoffMs,
+        barrierRepairRequired,
         now,
       }).catch(() => undefined);
       return {
         status: 'retry',
         code,
         notBefore: now + backoffMs,
-        ...(code === 'barrier_corrupt' || code === 'proof_consumption_corrupt'
-          ? { barrierRepairRequired: true }
-          : {}),
+        ...(barrierRepairRequired ? { barrierRepairRequired: true } : {}),
       };
     } finally {
       clearInterval(leaseHeartbeat);

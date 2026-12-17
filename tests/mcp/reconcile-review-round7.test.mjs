@@ -1055,8 +1055,120 @@ describe('C2.1 round7: strict open recoverable journal states, token rotation cr
     await expect(scanAllProofNonceBindings(dataDir)).resolves.toBeTruthy();
   }, 30000);
 
-  it('P2-3：compaction abort 崩溃残留 chunk 在 recover 与 rebuild 均被清理并还原源文件', async () => {
-    for (const mode of ['recover', 'rebuild']) {
+  it('P2：aborted plan 同目录仍有 qfile 但另一 manifest candidate 的 row/nonce/qfile 全缺失 -> strict open corrupt', async () => {
+    const { dataDir } = await tempHome();
+    const now = Date.now();
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    const historyDir = join(dataDir, 'reconcile', 'proof-consumption', 'history');
+    const releasedDir = barrierPaths(dataDir).releasedHistoryDir;
+    await mkdir(historyDir, { recursive: true, mode: 0o700 });
+    await mkdir(releasedDir, { recursive: true, mode: 0o700 });
+    const proofs = [];
+    for (const idx of [0, 1]) {
+      const scopeHash = hex(`r10_two_scope_${idx}`);
+      const holdToken = `hold_r10_${idx}`;
+      const nonce = sha256Hex(`r10-nonce-${idx}`).slice(0, 32);
+      const consumedAt = now - 40 * DAY_MS;
+      const proof = proofRecord({ scopeHash, holdToken, nonce, consumedAt });
+      await writeJsonDurable(join(historyDir, proof.fileName), proof.record);
+      const releaseIdHash = barrierReleaseIdHash({
+        barrierDbId: barrier.barrierDbId, scopeHash, oldRequestId: proof.record.oldRequestId,
+        holdToken, attempt: 1,
+      });
+      await writeJsonDurable(join(releasedDir, `${releaseIdHash}.json`), {
+        version: 1, kind: 'barrier_release', releaseIdHash, barrierDbId: barrier.barrierDbId,
+        scopeHash, oldRequestId: proof.record.oldRequestId, holdToken, attempt: 1,
+        outcome: 'not_committed', phase: 'reintent-prepare', evidenceHash: EVIDENCE,
+        releaseReason: 'restore_active_retry', releaseEvidenceHash: hex(`r10_rel_${idx}`),
+        releasedAt: consumedAt, barrierGeneration: 1,
+      });
+      proofs.push(proof);
+    }
+    await barrier.reconcileProofConsumption({ now });
+    const planned = await barrier.planProofCleanup({ proofKey: PROOF_KEY, now });
+    expect(planned.plan.manifest.candidates).toHaveLength(2);
+    const plan = planned.plan;
+    for (const proof of proofs) await moveProofToQuarantine(dataDir, plan, proof.fileName);
+    await barrier.abortProofCleanup({
+      cleanupId: plan.cleanupId, proofKey: PROOF_KEY, reason: 'crash_before_restore', now: now + 1,
+    });
+    await barrier.close();
+    const missing = proofs[0];
+    await rm(join(dataDir, 'reconcile', 'proof-consumption', '.quarantine', plan.cleanupId, missing.fileName));
+    const dbCheck = await import('node:sqlite');
+    const rawDb = new dbCheck.DatabaseSync(barrierPaths(dataDir).dbPath);
+    try {
+      rawDb.prepare('DELETE FROM proof_consumption_history WHERE nonce_digest = ?').run(missing.nonceDigest);
+      rawDb.prepare('DELETE FROM proof_nonce_digest WHERE nonce_digest = ?').run(missing.nonceDigest);
+    } finally { rawDb.close(); }
+    const strict = await openCapabilityBarrier({ dataDir, now: () => now });
+    cleanups.push(() => strict.close());
+    expect(strict.isHealthy()).toBe(false);
+    expect(strict.warnings.has('proof_consumption_corrupt')).toBe(true);
+    expect((await strict.status()).state).toBe('corrupt');
+  }, 30000);
+
+  it('P2：aborted quarantine 仅含 .tmp/非 json 残片 -> 单次 fenced recover 清理目录后 strict reopen healthy', async () => {
+    const { dataDir } = await tempHome();
+    const now = Date.now();
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    const setup = await setupCleanupableProof(dataDir, barrier, now, 'r10_temp_fragment');
+    await barrier.abortProofCleanup({
+      cleanupId: setup.plan.cleanupId, proofKey: PROOF_KEY, reason: 'abort_no_move', now: now + 1,
+    });
+    const qDir = join(dataDir, 'reconcile', 'proof-consumption', '.quarantine', setup.plan.cleanupId);
+    await mkdir(qDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(qDir, '.tmp-fragment'), 'x', { mode: 0o600 });
+    await writeFile(join(qDir, 'notes.txt'), 'x', { mode: 0o600 });
+    await barrier.close();
+    const strict = await openCapabilityBarrier({ dataDir, now: () => now });
+    cleanups.push(() => strict.close());
+    expect(strict.isHealthy()).toBe(false);
+    expect(strict.corruptReason).toBe('proof_consumption_db_file_mismatch');
+    expect((await strict.status()).state).toBe('recovery_pending');
+    await expect(withBarrierFence(async () => {}, () => strict.recoverPendingState({ now: now + 2 })))
+      .resolves.toMatchObject({ healthy: true });
+    expect(strict.isHealthy()).toBe(true);
+    await expect(stat(qDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    await strict.close();
+    const reopenedStrict = await openCapabilityBarrier({ dataDir, now: () => now });
+    cleanups.push(() => reopenedStrict.close());
+    expect(reopenedStrict.isHealthy()).toBe(true);
+    expect((await reopenedStrict.status()).state).toBe('ok');
+  }, 30000);
+
+  it('P2：marker 有效但 cleanup manifest barrierDbId 不一致 -> rebuild fail-closed 且旧 DB 未 rename', async () => {
+    const { dataDir } = await tempHome();
+    const now = Date.now();
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    const setup = await setupCleanupableProof(dataDir, barrier, now, 'r10_marker_mismatch');
+    await moveProofToQuarantine(dataDir, setup.plan, setup.proof.fileName);
+    await barrier.abortProofCleanup({
+      cleanupId: setup.plan.cleanupId, proofKey: PROOF_KEY, reason: 'crash_before_restore', now: now + 1,
+    });
+    await barrier.close();
+    const otherDbId = `bdi_${'b'.repeat(64)}`;
+    await writeJsonDurable(barrierPaths(dataDir).markerPath, {
+      version: 1, kind: 'barrier_initialized', barrierDbId: otherDbId, createdAt: now,
+    });
+    const corrupt = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+    cleanups.push(() => corrupt.close());
+    expect(corrupt.isHealthy()).toBe(false);
+    const dbBefore = await readFile(barrierPaths(dataDir).dbPath);
+    const scan = await collectRepairScan(dataDir, { now: now + 2, pageSize: 100 });
+    const lastPage = scan.pages[scan.pages.length - 1];
+    await expect(corrupt.rebuildBarrier({
+      scanId: scan.scanId, pageIndex: scan.pages.length - 1, pageCount: scan.pages.length,
+      prevPageDigest: lastPage.prevPageDigest, items: scan.items,
+      scanProof: scan.scanProof, now: now + 2,
+    })).rejects.toMatchObject({ code: 'barrier_repair_evidence_invalid' });
+    await expect(readFile(barrierPaths(dataDir).dbPath)).resolves.toEqual(dbBefore);
+    const reconcileEntries = await readdir(barrierPaths(dataDir).reconcileDir);
+    expect(reconcileEntries.some((name) => name.includes('.corrupt-'))).toBe(false);
+  }, 30000);
+
+  it('P2-3：compaction abort 清理 chunk；残留 chunk 在 recover/rebuild/失败重试均清理并还原源文件', async () => {
+    for (const mode of ['recover', 'rebuild', 'rebuild-retry']) {
       const { dataDir } = await tempHome();
       const now = Date.now();
       const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
@@ -1100,6 +1212,9 @@ describe('C2.1 round7: strict open recoverable journal states, token rotation cr
       await barrier.abortProofCleanup({
         cleanupId: plan.cleanupId, proofKey: PROOF_KEY, reason: 'crash_before_restore', now: now + 1,
       });
+      // abortProofCleanup 自身在提交前清理 manifest chunkTargets；此处再写回以模拟旧残留/崩溃窗口。
+      await expect(stat(chunkPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await writeFile(chunkPath, JSON.stringify(chunkRecord), { mode: 0o600 });
       await barrier.close();
       if (mode === 'recover') {
         const strict = await openCapabilityBarrier({ dataDir, now: () => now });
@@ -1112,8 +1227,28 @@ describe('C2.1 round7: strict open recoverable journal states, token rotation cr
         await expect(stat(chunkPath)).rejects.toMatchObject({ code: 'ENOENT' });
       } else {
         await writeFile(barrierPaths(dataDir).dbPath, 'corrupt-compaction-chunk-db', { mode: 0o600 });
-        const corrupt = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
+        let failRebuildOnce = mode === 'rebuild-retry';
+        const corrupt = await openCapabilityBarrier({
+          allowUnfenced: true, dataDir, now: () => now,
+          fault: async (phase) => {
+            if (failRebuildOnce && phase === 'after-rebuild-chunks-cleaned') {
+              failRebuildOnce = false;
+              throw Object.assign(new Error('injected_rebuild_retry'), { code: 'injected_rebuild_retry' });
+            }
+          },
+        });
         cleanups.push(() => corrupt.close());
+        if (mode === 'rebuild-retry') {
+          const scan1 = await collectRepairScan(dataDir, { now: now + 2, pageSize: 100 });
+          const lastPage1 = scan1.pages[scan1.pages.length - 1];
+          await expect(corrupt.rebuildBarrier({
+            scanId: scan1.scanId, pageIndex: scan1.pages.length - 1, pageCount: scan1.pages.length,
+            prevPageDigest: lastPage1.prevPageDigest, items: scan1.items,
+            scanProof: scan1.scanProof, now: now + 2,
+          })).rejects.toMatchObject({ code: 'injected_rebuild_retry' });
+          // chunk 已在失败前删除；重试必须以新的 canonical roots 重新扫描并成功。
+          await expect(stat(chunkPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        }
         const scan = await collectRepairScan(dataDir, { now: now + 2, pageSize: 100 });
         const lastPage = scan.pages[scan.pages.length - 1];
         const rebuilt = await corrupt.rebuildBarrier({
@@ -1126,6 +1261,7 @@ describe('C2.1 round7: strict open recoverable journal states, token rotation cr
         await expect(readFile(histPath)).resolves.toEqual(movedBytes);
         await expect(stat(qPath)).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(stat(chunkPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(scanAllProofNonceBindings(dataDir)).resolves.toBeTruthy();
       }
     }
   }, 60000);
@@ -1205,6 +1341,25 @@ describe('C2.1 round7: strict open recoverable journal states, token rotation cr
     ]));
     await expect(stat(invalidConflictPath)).resolves.toBeTruthy();
     await expect(stat(wrongDonePath)).resolves.toBeTruthy();
+    const { job: rescheduleTarget } = await store.createOrGetJob({
+      kind: 'ambiguous', scopeHash: hex('r10_job_scope'), evidenceHash: hex('r10_job_ev'),
+    });
+    const rescheduleLease = await store.leaseJob({
+      jobId: rescheduleTarget.jobId, owner: 'coord-r10', ownerToken: 'owner_r10',
+      pid: process.pid, processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      now, leaseMs: 30_000,
+    });
+    await store.rescheduleJob({
+      jobId: rescheduleTarget.jobId, ownerToken: 'owner_r10', fencingToken: rescheduleLease.fencingToken,
+      code: 'proof_consumption_corrupt', retryable: true, notBefore: now + 1000,
+      barrierRepairRequired: true, now,
+    });
+    const rescheduledJob = JSON.parse(
+      await readFile(join(dataDir, 'reconcile', 'jobs', `${rescheduleTarget.jobId}.json`), 'utf8'),
+    );
+    expect(rescheduledJob.lastError).toMatchObject({
+      code: 'proof_consumption_corrupt', retryable: true, barrierRepairRequired: true,
+    });
 
     const coordinator = new ReconcileCoordinator({
       dataDir, home, now: () => now,

@@ -379,7 +379,10 @@ export class ReconcileJobStore {
     });
   }
 
-  async rescheduleJob({ jobId, ownerToken, fencingToken, expectedRevision, code, retryable, notBefore, now }) {
+  async rescheduleJob({
+    jobId, ownerToken, fencingToken, expectedRevision, code, retryable, notBefore, now,
+    barrierRepairRequired = false,
+  }) {
     return this.#locked(jobId, async () => {
       const at = now ?? this.now();
       const job = await this.readJob(jobId);
@@ -402,7 +405,12 @@ export class ReconcileJobStore {
           leaseUntil: 0,
           heartbeatAt: at,
         },
-        lastError: { code, at, retryable: retryable === true },
+        lastError: {
+          code,
+          at,
+          retryable: retryable === true,
+          ...(barrierRepairRequired ? { barrierRepairRequired: true } : {}),
+        },
         notBefore: typeof notBefore === 'number' ? notBefore : at,
         updatedAt: at,
       };

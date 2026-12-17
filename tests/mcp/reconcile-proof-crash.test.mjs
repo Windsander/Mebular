@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openCapabilityBarrier, barrierPaths } from '../../packages/mcp/src/reconcile-barrier.mjs';
 import { canonicalJson, sha256Hex, writeJsonDurable } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
+import { scanAllProofNonceBindings } from '../../packages/mcp/src/reconcile-proof-protocol.mjs';
 
 const BARRIER_URL = new URL('../../packages/mcp/src/reconcile-barrier.mjs', import.meta.url).href;
 const cleanups = [];
@@ -356,6 +357,43 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     expect(await rawFoldJournalRows(dataDir)).toHaveLength(0);
     await reopened.close();
   }, 30000);
+  it.each([
+    'after-fold-prepared-promoted',
+    'after-fold-prepared-cleaned',
+    'after-fold-source-moved',
+    'after-fold-staging-cleaned',
+  ])('refresh finalize 中途崩溃 %s -> 重开幂等完成，无 ghost ledger/缺 replacement/残留 prepared', async (phase) => {
+    const dataDir = await tempDir();
+    const setup = await setupRefresh(dataDir);
+    const crash = await runCrash(dataDir, 'refresh', phase);
+    expectCrashTerminated(crash);
+    const rows = await rawFoldJournalRows(dataDir);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].mode).toBe('refresh');
+    const journalFoldId = rows[0].fold_id;
+    const spillDir = join(dataDir, 'reconcile', 'proof-compacted', 'spill');
+    const preparedDir = join(spillDir, '.prepared', journalFoldId);
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
+    cleanups.push(() => reopened.close());
+    expect(reopened.isHealthy()).toBe(true);
+    const found = await reopened.readFoldedLedger();
+    expect(found.ledger.lastRefreshCommit).toMatchObject({ refreshId: journalFoldId });
+    expect(found.ledger.lastRefreshCommit.replacementSegments.length).toBeGreaterThanOrEqual(1);
+    expect(await rawFoldJournalRows(dataDir)).toHaveLength(0);
+    await expect(stat(preparedDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    const live = await reopened.listSpillSegments();
+    expect(live).toHaveLength(1);
+    expect(live[0].entries.map((e) => e.nonceDigest).sort())
+      .toEqual(setup.second.map((e) => e.nonceDigest).sort());
+    for (const ref of found.ledger.lastRefreshCommit.replacementSegments) {
+      await expect(stat(join(spillDir, `${String(ref.segmentSeq).padStart(8, '0')}.json`))).resolves.toBeTruthy();
+    }
+    const aborted = (await readdir(join(spillDir, '.aborted'))).filter((name) => /^\d{8}\.\w+\.json$/.test(name));
+    expect(aborted.length).toBeGreaterThanOrEqual(1);
+    await expect(scanAllProofNonceBindings(dataDir)).resolves.toBeTruthy();
+    await reopened.close();
+  }, 30000);
+
   it('P1：committed fold tail fail-closed（staging bucket 损坏）保留 fold_journal/source，不删 journal/不发布', async () => {
     const dataDir = await tempDir();
     const setup = await setupSpill(dataDir);

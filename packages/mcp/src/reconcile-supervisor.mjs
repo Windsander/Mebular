@@ -318,21 +318,29 @@ export class ReconcileSupervisor {
 
   async #killChild() {
     const child = this.child;
-    if (!child) return;
+    if (!child) return true;
     this.stopping = true;
+    const pid = child.pid;
+    const hasPid = Number.isInteger(pid) && pid > 0;
+    const isGone = () => child.exitCode !== null || (hasPid && !pidAlive(pid));
     try { child.kill('SIGTERM'); } catch { /* ignore */ }
     const deadline = this.now() + 1000;
-    while (child.exitCode === null && this.now() < deadline) {
+    while (!isGone() && this.now() < deadline) {
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
     }
-    if (child.exitCode === null) {
+    if (!isGone()) {
       try { child.kill('SIGKILL'); } catch { /* ignore */ }
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+      const killDeadline = this.now() + 500;
+      while (!isGone() && this.now() < killDeadline) {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+      }
     }
-    if (this.child === child) {
+    const confirmed = isGone();
+    if (this.child === child && confirmed) {
       this.child = null;
       this.childPid = null;
     }
+    return confirmed;
   }
 
   #sidecarIsPendingStart() {
@@ -1720,11 +1728,13 @@ export class ReconcileSupervisor {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;
     }
-    await this.#killChild();
-    this.disposeWorkerExited = true;
-    this.gate = null;
-    await rm(maintenancePaths(this.dataDir).gatePath, { force: true }).catch(() => undefined);
-    if (this.sidecarStoppedByWorker) {
+    const workerExited = await this.#killChild();
+    this.disposeWorkerExited = workerExited === true;
+    if (this.disposeWorkerExited) {
+      this.gate = null;
+      await rm(maintenancePaths(this.dataDir).gatePath, { force: true }).catch(() => undefined);
+    }
+    if (this.sidecarStoppedByWorker && this.disposeWorkerExited) {
       // P1-3：dispose 时若仍有被维护暂停的 sidecar 未恢复，收口前恢复一次并清除 pending，
       // 避免 attached 外部 sidecar 因 worker 退出/关闭永久停摆。使用 manual 启动使其不随本进程退出被父监督杀死。
       try {

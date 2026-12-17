@@ -60,6 +60,13 @@ function activeEntry(entry, now) {
     && (typeof entry.validTo === 'number' ? entry.validTo : 9999999999999) > now;
 }
 
+function isLegacyFreeformNoteEntry(entry, userId) {
+  return Boolean(entry)
+    && entry.legacyFreeformNoteCandidate === true
+    && entry.subjectKey === userId
+    && entry.predicateKey === 'note';
+}
+
 export const FACT_IPC_MAX_PAYLOAD_BYTES = 2048;
 export const FACT_IPC_MAX_DEADLINE_MS = 1000;
 export const FACT_IPC_MAX_LIMIT = 100;
@@ -376,8 +383,10 @@ export function createFactRuntime(options = {}) {
     }));
   }
 
-  function conflictSummaryForBucket(domain, subjectKey, predicateKey, entries, evaluatedAt) {
-    const active = entries.filter((entry) => activeEntry(entry, evaluatedAt));
+  function conflictSummaryForBucket(domain, subjectKey, predicateKey, entries, evaluatedAt, userId) {
+    const active = entries.filter((entry) => (
+      activeEntry(entry, evaluatedAt) && !isLegacyFreeformNoteEntry(entry, userId)
+    ));
     if (active.length === 0) return null;
     const distinct = [];
     for (const entry of active) {
@@ -531,7 +540,7 @@ export function createFactRuntime(options = {}) {
           const sep = bucketKey.indexOf('\u0000');
           const subjectKey = sep >= 0 ? bucketKey.slice(0, sep) : bucketKey;
           const predicateKey = sep >= 0 ? bucketKey.slice(sep + 1) : '';
-          const summary = conflictSummaryForBucket(domain, subjectKey, predicateKey, entries, evaluatedAt);
+          const summary = conflictSummaryForBucket(domain, subjectKey, predicateKey, entries, evaluatedAt, userId());
           if (!summary) continue;
           // >64 sides fail-closed（不创建 marker/job；由 resolver 以 truncated 展示并以 warning 指示）。
           if (summary.sideCount > 64 || summary.sideIds.length > 64) continue;
@@ -640,7 +649,7 @@ export function createFactRuntime(options = {}) {
           const evaluatedAt = now();
           const entries = factIndex.lookup(keyInfo.domain, keyInfo.subjectKey, keyInfo.predicateKey);
           const summary = conflictSummaryForBucket(
-            keyInfo.domain, keyInfo.subjectKey, keyInfo.predicateKey, entries, evaluatedAt,
+            keyInfo.domain, keyInfo.subjectKey, keyInfo.predicateKey, entries, evaluatedAt, userId(),
           );
           if (now() > effectiveDeadline) {
             budgetExceeded = true;

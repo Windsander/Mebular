@@ -132,6 +132,7 @@ const SOURCE_VALUES = new Set(['mcp', 'runtime', 'host', 'import', 'legacy']);
 const EXTRACTOR_VALUES = new Set(['user', 'heuristic', 'local', 'host', 'api']);
 const CONFIRMATION_VALUES = new Set(['explicit', 'policy', 'none']);
 const PROTECTED_METADATA_KEYS = new Set([
+  'mebularEnvelope',
   'internal',
   'internalObject',
   'provenance',

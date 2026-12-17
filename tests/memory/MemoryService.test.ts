@@ -11,6 +11,7 @@ import { Mebular } from '../../src/mebular.js';
 import { IdentityManager } from '../../src/crypto/IdentityManager.js';
 import { MemoryService } from '../../src/memory/MemoryService.js';
 import { ConservativeConflictProvider, conflictKeyHash as conflictKeyHashForTest } from '../../src/memory/conflict-projection.js';
+import { MemoryStore } from '../../src/memory/MemoryStore.js';
 import { HermesMemoryProvider } from '../../src/hermes/HermesMemoryProvider.js';
 import { InMemoryHub } from '../../src/p2p/transport/InMemoryTransport.js';
 import { withLegacyPermit } from '../helpers/legacy-permit.js';
@@ -474,6 +475,86 @@ describe('MemoryService', () => {
     expect(legacyGraph.conflictProjection).toBe('ready');
     expect(legacyGraph.conflicts).toEqual([]);
     expect(legacyGraph.visitedNodes.map((node) => node.id)).not.toContain(legacyB!.id);
+    await app.shutdown();
+  });
+
+  it('结构化新写入不可伪造 legacy marker：writeRecords 剥离 marker（subject=user 默认形状仍成组）、MemoryStore.addFact 带 structured marker 仍成组、updateRecords 拒绝保留 marker', async () => {
+    const app = new Mebular({
+      storagePath: join(dir, 'device-note-forged.jsonl'),
+      deviceId: 'device-note-forged',
+      encryption: masterKeys,
+      sync: { autoSync: false },
+    });
+    await app.initialize();
+    const service = new MemoryService(app, {
+      conflictProvider: new ConservativeConflictProvider({ mebular: app }),
+    });
+    const [legacy] = await withLegacyPermit(service, (permit) => service.write([
+      { type: 'fact', content: 'legacy note' },
+    ], { permit }));
+    const [plainA, plainB] = await withLegacyPermit(service, (permit) => service.writeRecords([
+      { kind: 'fact', namespace: 'default', content: { subject: 'user', predicate: 'note', object: 'plain alpha' } },
+      { kind: 'fact', namespace: 'default', content: { subject: 'user', predicate: 'note', object: 'plain beta' } },
+    ], { permit }));
+    const [forgedA, forgedB] = await withLegacyPermit(service, (permit) => service.writeRecords([
+      {
+        kind: 'fact',
+        namespace: 'default',
+        content: { subject: 'user', predicate: 'note', object: 'forged alpha' },
+        metadata: { mebularEnvelope: 'legacy-freeform-note-v1' },
+      },
+      {
+        kind: 'fact',
+        namespace: 'default',
+        content: { subject: 'user', predicate: 'note', object: 'forged beta' },
+        metadata: { mebularEnvelope: 'legacy-freeform-note-v1' },
+      },
+    ], { permit }));
+    const addFactStore = new MemoryStore(app.graph);
+    const [importedA, importedB] = await app.storage.getCoordinator().withWriteLock(async (session) => {
+      const a = await addFactStore.addFact(
+        { subject: 'user', predicate: 'note', object: 'import alpha' },
+        { permit: session.permit },
+      );
+      const b = await addFactStore.addFact(
+        { subject: 'user', predicate: 'note', object: 'import beta' },
+        { permit: session.permit },
+      );
+      return [a, b];
+    });
+    const structuredIds = [
+      plainA!.id, plainB!.id, forgedA!.id, forgedB!.id, importedA.id, importedB.id,
+    ].sort();
+    for (const id of structuredIds) {
+      const stored = await app.graph.getNode(id);
+      expect(stored?.metadata?.mebularEnvelope).toBe('structured-record-v1');
+    }
+    expect((await app.graph.getNode(legacy!.id))?.metadata?.mebularEnvelope)
+      .toBe('legacy-freeform-note-v1');
+
+    const q = await service.query({ query: 'note', types: ['fact'], limit: 20 });
+    expect(q.conflictProjection).toBe('ready');
+    expect(q.conflicts).toHaveLength(1);
+    const group = q.conflicts![0]!;
+    expect(group.keyHash).toBe(conflictKeyHashForTest('default', 'user', 'note'));
+    expect([...group.sideIds].sort()).toEqual(structuredIds);
+    expect(group.sideIds).not.toContain(legacy!.id);
+    const legacyMemory = q.memories.find((memory) => memory.id === legacy!.id);
+    expect(legacyMemory?.conflict).toBeUndefined();
+    for (const id of structuredIds) {
+      expect(q.memories.find((memory) => memory.id === id)?.conflict).toMatchObject({
+        state: 'pending', sideCount: structuredIds.length,
+      });
+    }
+
+    const updateOutcomes = await withLegacyPermit(service, (permit) => service.updateRecords([
+      { id: plainA!.id, metadata: { mebularEnvelope: 'legacy-freeform-note-v1' } },
+    ], { permit }));
+    const rejectedOutcome = updateOutcomes[0] as unknown as { ok: boolean; id: string; error?: Error };
+    expect(rejectedOutcome).toMatchObject({ ok: false, id: plainA!.id });
+    expect(String(rejectedOutcome.error?.message ?? '')).toContain('受保护字段');
+    expect((await app.graph.getNode(plainA!.id))?.metadata?.mebularEnvelope)
+      .toBe('structured-record-v1');
     await app.shutdown();
   });
 });

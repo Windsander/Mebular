@@ -263,17 +263,25 @@ describe('C2.2 ConservativeConflictProvider（core 保守 fallback）', () => {
     legacyB.metadata = {};
     const marked = factNode('n_marked', 'notes', 'user', 'note', 'marked public write');
     marked.metadata = { mebularEnvelope: 'legacy-freeform-note-v1' };
+    // 历史非 default namespace 公共 note（无 marker）也应命中 legacy 兼容豁免。
+    const oldNsA = factNode('n_old_ns_a', 'notes', 'user', 'note', 'old notes a');
+    const oldNsB = factNode('n_old_ns_b', 'notes', 'user', 'note', 'old notes b');
+    oldNsA.metadata = {};
+    oldNsB.metadata = {};
+    // 伪造 marker 的结构化 fact(note)（subject=project）与 preference(note) 仍必须成组。
     const structuredA = factNode('n_struct_a', 'default', 'project', 'note', 'alpha');
     const structuredB = factNode('n_struct_b', 'default', 'project', 'note', 'beta');
+    structuredA.metadata = { mebularEnvelope: 'legacy-freeform-note-v1' };
+    structuredB.metadata = { mebularEnvelope: 'legacy-freeform-note-v1' };
     const prefA = factNode('n_pref_a', 'default', 'user', 'note', 'dark');
     const prefB = factNode('n_pref_b', 'default', 'user', 'note', 'light');
     prefA.tags = ['preference'];
     prefB.tags = ['preference'];
-    prefA.metadata = {};
-    prefB.metadata = {};
+    prefA.metadata = { mebularEnvelope: 'legacy-freeform-note-v1' };
+    prefB.metadata = { mebularEnvelope: 'legacy-freeform-note-v1' };
     const favA = factNode('n_fav_a', 'default', 'project', 'favoriteFood', 'apple');
     const favB = factNode('n_fav_b', 'default', 'project', 'favoriteFood', 'banana');
-    const nodes = [legacyA, legacyB, marked, structuredA, structuredB, prefA, prefB, favA, favB];
+    const nodes = [legacyA, legacyB, marked, oldNsA, oldNsB, structuredA, structuredB, prefA, prefB, favA, favB];
     const provider = new ConservativeConflictProvider({
       storage: fakeStorage(nodes),
       now: () => now,
@@ -303,6 +311,8 @@ describe('C2.2 ConservativeConflictProvider（core 保守 fallback）', () => {
     expect(result.sideNodes).not.toHaveProperty('n_legacy_a');
     expect(result.sideNodes).not.toHaveProperty('n_legacy_b');
     expect(result.sideNodes).not.toHaveProperty('n_marked');
+    expect(result.sideNodes).not.toHaveProperty('n_old_ns_a');
+    expect(result.sideNodes).not.toHaveProperty('n_old_ns_b');
     expect(Object.keys(result.sideNodes).sort()).toEqual([
       'n_fav_a', 'n_fav_b', 'n_pref_a', 'n_pref_b', 'n_struct_a', 'n_struct_b',
     ]);
@@ -310,7 +320,7 @@ describe('C2.2 ConservativeConflictProvider（core 保守 fallback）', () => {
     // candidate 模式（findGroupsForCandidateNodes -> scanGroups 同一 helper）：legacy/marked 不产组；
     // 结构化 note 候选只命中一侧也补入另一侧；preference(note) 候选同样成组。
     const legacyCandidates = await provider.findGroupsForCandidateNodes({
-      candidates: [legacyA, marked],
+      candidates: [legacyA, marked, oldNsA],
       domains: ['default', 'notes'],
       access,
       deadlineAt: now + 200,
@@ -348,6 +358,28 @@ describe('C2.2 ConservativeConflictProvider（core 保守 fallback）', () => {
     expect(mixed.groups[0]!.keyHash).toBe(favKey);
     expect(mixed.sideNodes).not.toHaveProperty('n_legacy_a');
     expect(mixed.sideNodes).not.toHaveProperty('n_legacy_b');
+  });
+
+  it('历史遗留边界披露：pre-marker 公开 fact note 若自带 preference 标签与 preference(note) 不可区分，保持非豁免（fail-safe 上报冲突而非静默隐藏）', async () => {
+    const oldPrefTagA = factNode('n_old_tag_a', 'default', 'user', 'note', 'old public note with preference tag a');
+    const oldPrefTagB = factNode('n_old_tag_b', 'default', 'user', 'note', 'old public note with preference tag b');
+    oldPrefTagA.tags = ['preference'];
+    oldPrefTagB.tags = ['preference'];
+    oldPrefTagA.metadata = {};
+    oldPrefTagB.metadata = {};
+    const provider = new ConservativeConflictProvider({
+      storage: fakeStorage([oldPrefTagA, oldPrefTagB]),
+      now: () => now,
+    });
+    const result = await provider.forKeys({
+      keys: [{ domain: 'default', subject: 'user', predicate: 'note' }],
+      domains: ['default'],
+      access: accessFor(['default']),
+      deadlineAt: now + 200,
+    });
+    expect(result.state).toBe('ready');
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]!.sideIds).toEqual(['n_old_tag_a', 'n_old_tag_b']);
   });
 
   it('预算超限/扫描失败返回 unavailable(retryable:false)；end epoch 不一致返回 stale(retryable:true)；绝不返回单侧结论', async () => {

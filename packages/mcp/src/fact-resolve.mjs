@@ -657,7 +657,13 @@ export async function resolveFacts({
             byDomain.set(entry.domain, list);
           }
           const domainGroups = [...byDomain.keys()].sort().map((domain) => {
-            const entries = byDomain.get(domain);
+            const allEntries = byDomain.get(domain);
+            // legacy 公开自由文本 note 永不成组（与 Conservative/FactIndexConflictProvider 同一判定）。
+            const entries = allEntries.filter((entry) => !(
+              entry.legacyFreeformNoteCandidate === true
+              && entry.subjectKey === userId
+              && entry.predicateKey === 'note'
+            ));
             const objects = [];
             for (const entry of entries) {
               if (!objects.includes(entry.objectKey)) objects.push(entry.objectKey);

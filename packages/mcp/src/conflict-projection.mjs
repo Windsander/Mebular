@@ -7,7 +7,7 @@
 // - marker 只读 enrichment（缺失默认 pending）；
 // - 不写任何数据；不 import planner。
 
-import { domainOfNamespace } from '@mebular/core';
+import { domainOfNamespace, isLegacyFreeformNoteNode } from '@mebular/core';
 import {
   conflictFactTriple,
   factConflictIdFor,
@@ -100,6 +100,7 @@ export class FactIndexConflictProvider {
     if (!allowedDomains || typeof allowedDomains.has !== 'function' || typeof access?.canRead !== 'function') {
       return { state: 'unavailable', groups: [], sideNodes: {}, retryable: false };
     }
+    const effectiveUserId = this.#resolveUserId();
     const domainFilter = domains && domains.length > 0 ? new Set(domains) : null;
     const filteredKeys = [];
     const seen = new Set();
@@ -173,6 +174,8 @@ export class FactIndexConflictProvider {
             if (!activeReadableNode(node, key.domain, access, allowedDomains, evaluatedAt)) continue;
             const triple = conflictFactTriple(node.content);
             if (!triple) continue;
+            // legacy 公开自由文本 note 永不成组（与 Conservative/FactRuntime 同一共享判定）。
+            if (isLegacyFreeformNoteNode(node, triple, effectiveUserId)) continue;
             readable.push({ entry, node, triple });
           }
           const sorted = readable.sort((a, b) => (a.entry.nodeId < b.entry.nodeId ? -1 : a.entry.nodeId > b.entry.nodeId ? 1 : 0));
@@ -186,7 +189,6 @@ export class FactIndexConflictProvider {
           const conflictId = factConflictIdFor(keyHash, allIds);
           const shown = allIds.slice(0, MAX_SIDES_PER_GROUP);
           const sides = {};
-          const effectiveUserId = this.#resolveUserId();
           for (const item of sorted) {
             if (!shown.includes(item.entry.nodeId)) continue;
             const value = projectFactValue(item.entry, item.node, { userId: effectiveUserId });

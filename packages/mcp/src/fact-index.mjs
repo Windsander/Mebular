@@ -8,7 +8,7 @@
 // - 内部只保存 FactEntry 必要字段，硬上限 250k entries；超限 oversized 不继续增长内存。
 
 import { createHash } from 'node:crypto';
-import { domainOfNamespace } from '@mebular/core';
+import { domainOfNamespace, isLegacyFreeformNoteEnvelopeCandidate } from '@mebular/core';
 
 export const FACT_INDEX_MAX_ENTRIES = 250_000;
 export const FACT_INDEX_PAGE_SIZE = 1000;
@@ -248,6 +248,14 @@ export class FactIndex {
             const subjectKey = triple.subject;
             const predicateKey = triple.predicate;
             const objectKey = triple.object;
+            const legacyFreeformNoteCandidate = isLegacyFreeformNoteEnvelopeCandidate({
+              nodeType: node.type,
+              predicate: triple.predicate,
+              subject: triple.subject,
+              object: triple.object,
+              tags: node.tags,
+              metadata: node.metadata ?? null,
+            });
             const entry = {
               nodeId: node.id,
               domain,
@@ -264,6 +272,7 @@ export class FactIndex {
               updatedAt: typeof node.updatedAt === 'number' ? node.updatedAt
                 : typeof node.createdAt === 'number' ? node.createdAt : 0,
               sourceEpoch: snapshotEpoch,
+              legacyFreeformNoteCandidate,
             };
             let domainMap = localByDomain.get(domain);
             if (!domainMap) {

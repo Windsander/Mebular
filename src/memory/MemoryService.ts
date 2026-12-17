@@ -87,8 +87,11 @@ import {
 } from './graphRetrieval.js';
 import { normalizeEntityKey } from './entityKey.js';
 import {
-  LEGACY_FREEFORM_NOTE_ENVELOPE_KEY,
-  LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE,
+  MEMORY_ENVELOPE_METADATA_KEY,
+  LEGACY_FREEFORM_NOTE_ENVELOPE,
+  STRUCTURED_RECORD_ENVELOPE,
+} from './envelope.js';
+import {
   buildConflictUnits,
   type ConflictAccess,
   type ConflictAnnotatedNode,
@@ -114,6 +117,9 @@ import type {
   UserProfile,
   Relation,
 } from '../hermes/types.js';
+
+/** @internal 仅供 buildPublicRecord 标记公开 memory_write fact 自由文本信封（Symbol 不可从输入 metadata 伪造）。 */
+const LEGACY_FREEFORM_NOTE_RECORD = Symbol('mebularLegacyFreeformNoteRecord');
 
 /**
  * 内部检索图融合模式（P1c-1，不暴露为 MCP 参数）：
@@ -600,6 +606,7 @@ const MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE = 50_000;
 const MEMORY_NODE_TYPES = new Set<Node['type']>(['entity', 'fact', 'episode', 'skill', 'meta']);
 const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const DETAIL_PROTECTED_METADATA_KEYS = new Set([
+  MEMORY_ENVELOPE_METADATA_KEY,
   'internal',
   'internalObject',
   'provenance',
@@ -942,9 +949,20 @@ export class MemoryService {
             default:
               throw new ValidationError(`Unknown memory kind: ${record.kind as string}`);
           }
-          const metadata = (record.metadata ?? {}) as Record<string, unknown>;
+          const rawMetadata = (record.metadata ?? {}) as Record<string, unknown>;
+          // 保留 marker 不可由调用方 metadata 伪造：剥离输入中的 marker，仅内部 marker 生成。
+          const metadata: Record<string, unknown> = { ...rawMetadata };
+          delete metadata[MEMORY_ENVELOPE_METADATA_KEY];
+          const isLegacyFreeformNote = record.kind === 'fact'
+            && (record as unknown as Record<symbol, unknown>)[LEGACY_FREEFORM_NOTE_RECORD] === true;
+          const envelope = isLegacyFreeformNote
+            ? LEGACY_FREEFORM_NOTE_ENVELOPE
+            : (record.kind === 'fact' || record.kind === 'preference'
+              ? STRUCTURED_RECORD_ENVELOPE
+              : null);
           const writeMetadata: Record<string, unknown> = {
             ...metadata,
+            ...(envelope !== null ? { [MEMORY_ENVELOPE_METADATA_KEY]: envelope } : {}),
             contentHash,
             ...(hashValidFrom !== undefined ? { contentHashValidFrom: hashValidFrom } : {}),
           };
@@ -3349,11 +3367,6 @@ export class MemoryService {
           content: { subject: this.userId, predicate: 'note', object: input.content },
           confidence: input.metadata?.confidence,
           source: input.metadata?.source,
-          // 可识别 legacy 自由文本信封标记：仅此公开 memory_write 路径产生；
-          // 结构化 fact(note)/preferenceType=note/导入器不会带此标记。
-          metadata: {
-            [LEGACY_FREEFORM_NOTE_ENVELOPE_KEY]: LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE,
-          },
           ...temporal,
           ...derivedValidity,
           ...(tags !== undefined ? { tags } : {}),
@@ -3414,6 +3427,9 @@ export class MemoryService {
         break;
       default:
         throw new ValidationError(`Unknown memory type: ${input.type as string}`);
+    }
+    if (input.type === 'fact') {
+      (record as unknown as Record<symbol, unknown>)[LEGACY_FREEFORM_NOTE_RECORD] = true;
     }
     return record;
   }
@@ -3497,6 +3513,15 @@ export class MemoryService {
                     validTo: currentValidTo,
                   });
                 }
+              }
+              if (input.metadata !== undefined
+                && Object.prototype.hasOwnProperty.call(input.metadata, MEMORY_ENVELOPE_METADATA_KEY)
+                && input.metadata[MEMORY_ENVELOPE_METADATA_KEY]
+                  !== (existing.metadata as Record<string, unknown> | undefined)?.[MEMORY_ENVELOPE_METADATA_KEY]) {
+                throw new ValidationError('metadata 含受保护字段', {
+                  id: input.id,
+                  field: MEMORY_ENVELOPE_METADATA_KEY,
+                });
               }
               const providedContentHash = typeof input.metadata?.contentHash === 'string'
                 ? input.metadata.contentHash
@@ -3665,6 +3690,15 @@ export class MemoryService {
               validTo: currentValidTo,
             });
           }
+        }
+        if (input.metadata !== undefined
+          && Object.prototype.hasOwnProperty.call(input.metadata, MEMORY_ENVELOPE_METADATA_KEY)
+          && input.metadata[MEMORY_ENVELOPE_METADATA_KEY]
+            !== (existing.metadata as Record<string, unknown> | undefined)?.[MEMORY_ENVELOPE_METADATA_KEY]) {
+          throw new ValidationError('metadata 含受保护字段', {
+            id: input.id,
+            field: MEMORY_ENVELOPE_METADATA_KEY,
+          });
         }
         const providedContentHash = typeof input.metadata?.contentHash === 'string'
           ? input.metadata.contentHash

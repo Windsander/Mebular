@@ -1342,6 +1342,62 @@ describe('C2.2 ConflictProjection 读路径真实 HTTP（query/search/graph/prof
     expect(consGroup.conflictId).toBe(idxGroup.conflictId);
     expect(Object.keys(cons.sideNodes).sort()).toEqual([a.id, b.id].sort());
 
+    // capability /update 不得伪造 legacy marker（受保护 metadata key -> 422 validation_failed，节点不变）。
+    const forgedUpdate = await structured.post('/update', {
+      actor: actorUser,
+      items: [{ id: a.id, patch: { metadata: { mebularEnvelope: 'legacy-freeform-note-v1' } } }],
+    });
+    expect(forgedUpdate.status).toBe(422);
+    expect(forgedUpdate.body.error).toMatchObject({
+      code: 'validation_failed',
+      details: { field: 'mebularEnvelope' },
+    });
+    expect((await structured.app.graph.getNode(a.id))?.metadata?.mebularEnvelope)
+      .not.toBe('legacy-freeform-note-v1');
+
+    // 3) note=functional + legacy 公开 freeform note：FactIndex/Conservative 均永不将其成组。
+    await structured.app.storage.getCoordinator().withWriteLock(async (session) => {
+      await structured.service.write([
+        { type: 'fact', content: 'functional legacy one' },
+        { type: 'fact', content: 'functional legacy two' },
+      ], { permit: session.permit });
+    });
+    const legacyKeyHash = conflictKeyHash('default', 'user', 'note');
+    const functionalQuery = await structured.post('/query', {
+      actor: actorUser, domains: ['default'], types: ['fact'], limit: 20,
+    });
+    expect(functionalQuery.status).toBe(200);
+    expect(functionalQuery.body.data.conflictProjection).toBe('ready');
+    expect(functionalQuery.body.data.conflicts.some((group) => group.keyHash === legacyKeyHash)).toBe(false);
+    expect(functionalQuery.body.data.conflicts.some((group) => group.keyHash === keyHash)).toBe(true);
+    const legacyRecords = functionalQuery.body.data.records.filter((record) => (
+      record.content?.subject === 'user' && record.content?.predicate === 'note'
+    ));
+    expect(legacyRecords).toHaveLength(2);
+    for (const record of legacyRecords) expect(record.conflict).toBeUndefined();
+    const functionalCons = await conservative.forKeys({
+      keys: [
+        { domain: 'default', subject: 'user', predicate: 'note' },
+        { domain: 'default', subject: 'project', predicate: 'note' },
+      ],
+      domains: ['default'],
+      access: {
+        allowedDomains: new Set(['default']),
+        userId: 'user',
+        canRead: () => true,
+      },
+      deadlineAt: Date.now() + 1000,
+    });
+    expect(functionalCons.state).toBe('ready');
+    expect(functionalCons.groups.some((group) => group.keyHash === legacyKeyHash)).toBe(false);
+    expect(functionalCons.groups.find((group) => group.keyHash === keyHash)).toMatchObject({
+      conflictId: idxGroup.conflictId,
+      sideIds: [a.id, b.id].sort(),
+    });
+    expect(functionalCons.sideNodes).not.toHaveProperty(
+      legacyRecords[0].id,
+    );
+
     // 2) 默认 registry（note=unknown）：legacy 公开 memory_write note 两路径均不产生 conflict group。
     const legacyCtx = await startCapability();
     await legacyCtx.app.storage.getCoordinator().withWriteLock(async (session) => {

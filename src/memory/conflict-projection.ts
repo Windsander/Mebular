@@ -11,6 +11,7 @@ import type { ConsistentReadView, StorageAdapter } from '../storage/StorageAdapt
 import { domainOfNamespace } from '../core/namespace.js';
 import { isInternalNode } from './visibility.js';
 import { isLifecycleInactive } from './MemoryStore.js';
+import { isLegacyFreeformNoteNode } from './envelope.js';
 
 export interface ConflictGroupView {
   conflictId: string;
@@ -369,29 +370,6 @@ export function buildConflictUnits(
   };
 }
 
-/**
- * 公共 memory_write(type='fact') 的 legacy 自由文本信封固定落为
- * content:{subject:userId, predicate:'note', object:text}；多条自由文本笔记是独立笔记，
- * 不构成同一结构化谓词的单值断言冲突。仅排除该 legacy 信封（新写入带 marker；历史数据
- * 走严格 subject/namespace/非 preference/无 provenance 兼容形状），不得按 predicate 名称
- * 全局豁免结构化 fact(note) 或 preferenceType='note'。
- */
-export const LEGACY_FREEFORM_NOTE_ENVELOPE_KEY = 'mebularEnvelope';
-export const LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE = 'legacy-freeform-note-v1';
-
-function isLegacyFreeformNoteNode(node: Node, triple: FactTripleLike, userId: string): boolean {
-  if (node.type !== 'fact' || triple.predicate !== 'note') return false;
-  const metadata = (node.metadata ?? {}) as Record<string, unknown>;
-  if (metadata[LEGACY_FREEFORM_NOTE_ENVELOPE_KEY] === LEGACY_FREEFORM_NOTE_ENVELOPE_VALUE) {
-    return true;
-  }
-  // 历史数据（marker 引入前）：仅匹配严格 legacy envelope 形状，避免误伤结构化 note/preference(note)。
-  if (Array.isArray(node.tags) && node.tags.includes('preference')) return false;
-  if ((node.namespace ?? 'default') !== 'default') return false;
-  if (metadata.provenance !== undefined || metadata.internal === true) return false;
-  if (triple.subject !== userId) return false;
-  return typeof triple.object === 'string' && triple.object.trim().length > 0;
-}
 
 export interface ConservativeConflictProviderOptions {
   storage?: Pick<StorageAdapter, 'beginConsistentRead'> | null;

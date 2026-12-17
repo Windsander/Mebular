@@ -89,13 +89,15 @@ const JOURNAL_FILE = '.normalize-journal.json';
 const JOURNAL_PREFIX = 'NORM1 ';
 const TEMP_PREFIX = `${process.pid}-${randomUUID().slice(0, 8)}`;
 const MATERIALIZE_WRITE_OPTIONS = { encoding: 'utf8', flag: 'wx', mode: 0o600 } as const;
-const MATERIALIZE_REQUIRES_CHMOD = (() => {
+const MAX_JOURNAL_RECORD_BYTES = 32 * 1024 * 1024;
+
+export function normalizeMaterializeRequiresChmod(): boolean {
   try {
     return (0o600 & ~process.umask()) !== 0o600;
   } catch {
     return true;
   }
-})();
+}
 let tempCounter = 0;
 
 function nextTempPathFor(target: string): string {
@@ -114,13 +116,13 @@ export function hashNormalizeContent(text: string): string {
 }
 
 /** Atomic temp + chmod 0600 + rename without per-file fsync (journal covers durability). */
-export async function writeNormalizedFileNoFsync(path: string, content: string): Promise<void> {
+export async function writeNormalizedFileNoFsync(path: string, content: string, forceChmod = true): Promise<void> {
   const tmp = nextTempPathFor(path);
   try {
     await writeFileAsync(tmp, content, MATERIALIZE_WRITE_OPTIONS);
     // open(mode=0600) already yields 0600 under normal umasks; only pay the
     // extra chmod syscall when an unusual umask can strip owner bits.
-    if (MATERIALIZE_REQUIRES_CHMOD) await chmodAsync(tmp, 0o600);
+    if (forceChmod) await chmodAsync(tmp, 0o600);
     await renameAsync(tmp, path);
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined);
@@ -229,6 +231,9 @@ function resolveJournalTarget(root: string, target: string): string {
 function encodeJournalRecord(entries: readonly JournalEntryWire[], locks: readonly string[]): string {
   const payload = JSON.stringify({ locks, entries });
   const length = Buffer.byteLength(payload, 'utf8');
+  if (length > MAX_JOURNAL_RECORD_BYTES) {
+    throw new LocalLayerError('storage_full', 'normalize journal record 超过字节上限');
+  }
   const hash = hashNormalizeContent(payload);
   return `${JOURNAL_PREFIX}${length} ${hash} ${payload}\n`;
 }
@@ -245,7 +250,7 @@ function decodeJournalRecord(line: string): DecodedJournalRecord {
   const length = Number(rest.slice(0, firstSpace));
   const afterLength = rest.slice(firstSpace + 1);
   const secondSpace = afterLength.indexOf(' ');
-  if (!Number.isInteger(length) || length <= 0 || secondSpace <= 0) {
+  if (!Number.isInteger(length) || length <= 0 || length > MAX_JOURNAL_RECORD_BYTES || secondSpace <= 0) {
     throw new LocalLayerError('storage_full', 'normalize journal record 头非法');
   }
   const expectedHash = afterLength.slice(0, secondSpace);

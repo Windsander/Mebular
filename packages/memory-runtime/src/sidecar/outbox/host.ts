@@ -278,7 +278,7 @@ export interface OutboxHost {
    * 按字典序同时持有多个 lineage lock（去重），避免 old-root/canonical-root 两套 fencing
    * 域交叉与 ABBA 死锁；若锁被并发持有时有界等待，超时 fail closed rotation_lock_held。
    */
-  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: () => Promise<T>, options?: { durableLocks?: boolean; sharedLockRecord?: OutboxTransientLockRecord; waitMs?: number }): Promise<T>;
+  withLineageLocks<T>(roots: readonly string[], owner: string, now: number, operation: (state: { fastPath: boolean }) => Promise<T>, options?: { durableLocks?: boolean; sharedLockRecord?: OutboxTransientLockRecord; waitMs?: number }): Promise<T>;
   sameNormalizationMemberDefinition(current: OutboxItem, expected: OutboxItem): boolean;
   readRotationArm(now?: number): Promise<OutboxRotationArm | null>;
   rotationArmActive(now?: number): Promise<boolean>;

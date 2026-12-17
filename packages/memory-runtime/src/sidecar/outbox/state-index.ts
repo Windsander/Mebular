@@ -32,7 +32,7 @@
 //   residual constraint rather than claimed detected.
 
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { closeSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readJsonFile } from '../atomic-json.js';
@@ -256,19 +256,44 @@ export interface OutboxStateVersionReader {
 
 /** Open one read-only fd for repeated in-lock token checks without per-job path open/close. */
 export function openOutboxStateVersionReader(host: OutboxHost): OutboxStateVersionReader | null {
-  let fd: number;
-  try {
-    fd = openSync(join(host.locksRoot, STATE_VERSION_FILE), 'r');
-  } catch {
-    return null;
-  }
+  const tokenPath = join(host.locksRoot, STATE_VERSION_FILE);
+  let fd: number | null = null;
+  let identity: { dev: bigint; ino: bigint } | null = null;
+  const openFresh = (): boolean => {
+    try {
+      const latest = statSync(tokenPath, { throwIfNoEntry: false, bigint: true });
+      if (!latest) return false;
+      if (fd !== null) {
+        try { closeSync(fd); } catch { /* best effort */ }
+        fd = null;
+      }
+      const nextFd = openSync(tokenPath, 'r');
+      const stat = fstatSync(nextFd, { bigint: true });
+      if (stat.dev !== latest.dev || stat.ino !== latest.ino) {
+        try { closeSync(nextFd); } catch { /* best effort */ }
+        return false;
+      }
+      fd = nextFd;
+      identity = { dev: stat.dev, ino: stat.ino };
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!openFresh()) return null;
   const buffer = Buffer.alloc(512);
   let closed = false;
   return {
     read(): string | null {
       if (closed) return null;
       try {
-        const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+        // Reject a token path replaced by atomic rename (stale fd would hide a bump).
+        const latest = statSync(tokenPath, { throwIfNoEntry: false, bigint: true });
+        if (!latest) return null;
+        if (fd === null || !identity || latest.dev !== identity.dev || latest.ino !== identity.ino) {
+          if (!openFresh()) return null;
+        }
+        const bytes = readSync(fd!, buffer, 0, buffer.length, 0);
         if (bytes <= 0) return null;
         const text = buffer.toString('utf8', 0, bytes).trim();
         return text.length > 0 ? text : null;
@@ -279,7 +304,10 @@ export function openOutboxStateVersionReader(host: OutboxHost): OutboxStateVersi
     close(): void {
       if (closed) return;
       closed = true;
-      try { closeSync(fd); } catch { /* best effort */ }
+      if (fd !== null) {
+        try { closeSync(fd); } catch { /* best effort */ }
+        fd = null;
+      }
     },
   };
 }

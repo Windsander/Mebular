@@ -742,7 +742,13 @@ export async function cleanupDead(host: OutboxHost, now = host.now(), retentionD
     if (host.recoveryBlockedFlag) return 0;
     return host.exclusive(async () => {
       await host.init();
-      return host.cleanupDeadUnlocked(now, retentionDays);
+      const mutationOwner = `cleanup_dead_mut_${randomUUID()}`;
+      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now);
+      try {
+        return await host.cleanupDeadUnlocked(now, retentionDays);
+      } finally {
+        await host.releaseRotationLock(host.rotationLockPath(), mutationOwner);
+      }
     });
   }
 
@@ -751,16 +757,22 @@ export async function cleanup(host: OutboxHost, now = host.now(), retentionDays 
     if (host.recoveryBlockedFlag) return { expired: 0, deadRemoved: 0 };
     return host.exclusive(async () => {
       await host.init();
-      let expired = 0;
-      for (const item of await host.readItems()) {
-        if (host.deadlineOf(item) > now) continue;
-        if (typeof item.replayLeaseUntil === 'number' && item.replayLeaseUntil > now) continue;
-        if (await host.deadLetterUnderLineageLock(item.id, 'retention_expired', undefined, now)) {
-          expired += 1;
+      const mutationOwner = `cleanup_mut_${randomUUID()}`;
+      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now);
+      try {
+        let expired = 0;
+        for (const item of await host.readItems()) {
+          if (host.deadlineOf(item) > now) continue;
+          if (typeof item.replayLeaseUntil === 'number' && item.replayLeaseUntil > now) continue;
+          if (await host.deadLetterUnderLineageLock(item.id, 'retention_expired', undefined, now)) {
+            expired += 1;
+          }
         }
+        const deadRemoved = await host.cleanupDeadUnlocked(now, retentionDays);
+        return { expired, deadRemoved };
+      } finally {
+        await host.releaseRotationLock(host.rotationLockPath(), mutationOwner);
       }
-      const deadRemoved = await host.cleanupDeadUnlocked(now, retentionDays);
-      return { expired, deadRemoved };
     });
   }
 
@@ -771,12 +783,24 @@ export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retenti
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
       const path = join(host.deadRoot, entry.name);
-      const item = await readJsonFile<OutboxItem & { deadAt?: number }>(path);
-      if (typeof item?.meta?.lineageNormalizationError === 'string') continue;
-      const deadAt = typeof item?.deadAt === 'number' ? item.deadAt : null;
-      if (deadAt === null || deadAt <= cutoff) {
-        await rm(path, { force: true });
-        removed += 1;
+      const initial = await readJsonFile<OutboxItem & { deadAt?: number }>(path);
+      const lineageRootId = (isOutboxItem(initial) && (initial.lineageRootId ?? initial.id))
+        || entry.name.slice(0, -'.json'.length);
+      if (!lineageRootId) continue;
+      const lineageOwner = `cleanup_dead_lineage_${randomUUID()}`;
+      try {
+        await host.withLineageLock(lineageRootId, lineageOwner, now, async () => {
+          const item = await readJsonFile<OutboxItem & { deadAt?: number }>(path);
+          if (typeof item?.meta?.lineageNormalizationError === 'string') return;
+          const deadAt = typeof item?.deadAt === 'number' ? item.deadAt : null;
+          if (deadAt === null || deadAt <= cutoff) {
+            await rm(path, { force: true });
+            removed += 1;
+          }
+        });
+      } catch (error) {
+        if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') continue;
+        throw error;
       }
     }
     return removed;

@@ -11,7 +11,7 @@ import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLin
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, openOutboxStateVersionReader, readOutboxStateVersionSync, rememberActiveItem } from './state-index.js';
 import { fsyncDirectoriesOnce } from './durable-write.js';
-import { hashNormalizeContent, NormalizeJournalWriter, replayNormalizeJournal, writeNormalizedFileNoFsync } from './normalize-journal.js';
+import { hashNormalizeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, replayNormalizeJournal, writeNormalizedFileNoFsync } from './normalize-journal.js';
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 
@@ -86,12 +86,21 @@ export async function normalizeLineages(host: OutboxHost, { now = host.now() }: 
     });
   }
 
+const SNAPSHOT_DIR = Symbol('normalizeSnapshotDir');
+const SNAPSHOT_HASH = Symbol('normalizeSnapshotHash');
+const SNAPSHOT_RAW = Symbol('normalizeSnapshotRaw');
+
+type SnapshotOutboxItem = OutboxItem & {
+  [SNAPSHOT_DIR]?: string;
+  [SNAPSHOT_HASH]?: string;
+  [SNAPSHOT_RAW]?: string;
+};
+
 interface NormalizeJob {
   members: OutboxItem[];
-  result: LineageNormalizationResult;
+  error?: string;
   lineageRootId: string;
   lockRoots: string[];
-  paths: Array<{ member: OutboxItem; path: string | undefined; dir: string | undefined; raw: string | undefined }>;
 }
 
 interface NormalizeJobOutcome {
@@ -136,6 +145,10 @@ async function runNormalizeJobs(
         return null;
       } catch (error) {
         return error;
+      } finally {
+        // Snapshot members are no longer needed after their job completes; release
+        // them wave-by-wave so 100k runs can reclaim item objects during execution.
+        job.members.length = 0;
       }
     }));
     const firstError = errors.find((error) => error !== null);
@@ -191,7 +204,7 @@ async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
 }
 
 /** Sync snapshot read for normalize: cached small JSON files avoid thousands of libuv promise round-trips. */
-function readNormalizeRawItemsSync(root: string, rawByItem: Map<OutboxItem, string>): OutboxItem[] {
+function readNormalizeRawItemsSync(root: string): OutboxItem[] {
   let entries: Dirent[];
   try {
     entries = readdirSync(root, { withFileTypes: true });
@@ -202,9 +215,10 @@ function readNormalizeRawItemsSync(root: string, rawByItem: Map<OutboxItem, stri
   const items: OutboxItem[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const path = join(root, entry.name);
     let text: string;
     try {
-      text = readFileSync(join(root, entry.name), 'utf8');
+      text = readFileSync(path, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
       throw error;
@@ -216,8 +230,39 @@ function readNormalizeRawItemsSync(root: string, rawByItem: Map<OutboxItem, stri
       continue;
     }
     if (value !== null && typeof value === 'object' && isOutboxItem(value)) {
-      items.push(value);
-      rawByItem.set(value, text);
+      const full = value as OutboxItem;
+      // Retain only lineage/graph fields plus raw text. Keeping full parsed items
+      // for 100k snapshots costs ~140MB; raw text (~45MB) is reparsed per item
+      // under its lineage lock when materializing, keeping peak RSS low.
+      const meta = full.meta;
+      const hasRetainedMeta = Boolean(meta && (
+        meta.replacementOf !== undefined
+        || meta.lineageNormalizationError !== undefined
+        || meta.lineageResetAt !== undefined
+        || meta.lineageResetFromGeneration !== undefined
+      ));
+      const retainedMeta = hasRetainedMeta ? {
+        ...(meta!.replacementOf !== undefined ? { replacementOf: meta!.replacementOf } : {}),
+        ...(meta!.lineageNormalizationError !== undefined
+          ? { lineageNormalizationError: meta!.lineageNormalizationError } : {}),
+        ...(meta!.lineageResetAt !== undefined ? { lineageResetAt: meta!.lineageResetAt } : {}),
+        ...(meta!.lineageResetFromGeneration !== undefined
+          ? { lineageResetFromGeneration: meta!.lineageResetFromGeneration } : {}),
+      } : undefined;
+      const item = {
+        id: full.id,
+        createdAt: full.createdAt,
+        ...(full.lineageRootId !== undefined ? { lineageRootId: full.lineageRootId } : {}),
+        ...(full.generation !== undefined ? { generation: full.generation } : {}),
+        ...(full.splitDepth !== undefined ? { splitDepth: full.splitDepth } : {}),
+        ...(full.parentId !== undefined ? { parentId: full.parentId } : {}),
+        ...(full.replacedBy !== undefined ? { replacedBy: full.replacedBy } : {}),
+        ...(retainedMeta ? { meta: retainedMeta } : {}),
+        [SNAPSHOT_DIR]: root,
+        [SNAPSHOT_HASH]: hashNormalizeContent(text),
+        [SNAPSHOT_RAW]: text,
+      } as SnapshotOutboxItem;
+      items.push(item);
     }
   }
   items.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
@@ -237,21 +282,16 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     // replayer mutated them in between; token mismatch falls back to re-reading
     // and re-validating every target under the lineage lock (direct-FS fenced).
     const snapshotStateVersion = readOutboxStateVersionSync(host);
-    const rawByItem = new Map<OutboxItem, string>();
-    const active = readNormalizeRawItemsSync(host.root, rawByItem);
-    const dead = readNormalizeRawItemsSync(host.deadRoot, rawByItem);
-    const replaced = readNormalizeRawItemsSync(host.replacedRoot, rawByItem);
+    const active = readNormalizeRawItemsSync(host.root);
+    const dead = readNormalizeRawItemsSync(host.deadRoot);
+    const replaced = readNormalizeRawItemsSync(host.replacedRoot);
     const all = [...active, ...dead, ...replaced];
-    const paths = new Map<OutboxItem, { path: string; dir: string; raw: string }>();
-    for (const item of active) paths.set(item, { path: host.pathFor(item.id), dir: host.root, raw: rawByItem.get(item)! });
-    for (const item of dead) paths.set(item, { path: host.deadPathFor(item.id), dir: host.deadRoot, raw: rawByItem.get(item)! });
-    for (const item of replaced) paths.set(item, { path: host.replacedPathFor(item.id), dir: host.replacedRoot, raw: rawByItem.get(item)! });
-    rawByItem.clear();
-    const idCounts = new Map<string, number>();
-    for (const item of all) idCounts.set(item.id, (idCounts.get(item.id) ?? 0) + 1);
-    const duplicateIds = new Set([...idCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id));
-
-    const byId = new Map(all.map((item) => [item.id, item]));
+    const byId = new Map<string, OutboxItem>();
+    const duplicateIds = new Set<string>();
+    for (const item of all) {
+      if (byId.has(item.id)) duplicateIds.add(item.id);
+      byId.set(item.id, item);
+    }
     // 按真实 lineage 链接做连通分量（不信任 lineageRootId）；无链接的项各自成组。
     const parent = new Map<string, string>();
     for (const item of all) parent.set(item.id, item.id);
@@ -271,22 +311,13 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
       const rootRight = find(right);
       if (rootLeft !== rootRight) parent.set(rootRight, rootLeft);
     };
-    const childrenByReplacedBy = new Map<string, string[]>();
     for (const item of all) {
-      if (typeof item.replacedBy !== 'string') continue;
-      const children = childrenByReplacedBy.get(item.replacedBy) ?? [];
-      children.push(item.id);
-      childrenByReplacedBy.set(item.replacedBy, children);
-    }
-    for (const item of all) {
-      const links = [
-        typeof item.parentId === 'string' ? item.parentId : null,
-        typeof item.meta?.replacementOf === 'string' ? item.meta.replacementOf : null,
-        typeof item.replacedBy === 'string' ? item.replacedBy : null,
-        ...(childrenByReplacedBy.get(item.id) ?? []),
-      ];
-      for (const link of links) {
-        if (link && byId.has(link)) union(item.id, link);
+      if (typeof item.parentId === 'string' && byId.has(item.parentId)) union(item.id, item.parentId);
+      if (typeof item.meta?.replacementOf === 'string' && byId.has(item.meta.replacementOf)) {
+        union(item.id, item.meta.replacementOf);
+      }
+      if (typeof item.replacedBy === 'string' && byId.has(item.replacedBy)) {
+        union(item.id, item.replacedBy);
       }
     }
     const components = new Map<string, OutboxItem[]>();
@@ -323,20 +354,20 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
       }
       jobs.push({
         members,
-        result,
+        ...(result.error ? { error: result.error } : {}),
         lineageRootId,
         lockRoots: [...lockRoots],
-        paths: members.map((member) => {
-          const location = paths.get(member);
-          return {
-            member,
-            path: location?.path,
-            dir: location?.dir,
-            raw: location?.raw,
-          };
-        }),
       });
     }
+    // Release snapshot-only graph maps/arrays before jobs/journal allocation peak.
+    byId.clear();
+    parent.clear();
+    components.clear();
+    duplicateIds.clear();
+    active.length = 0;
+    dead.length = 0;
+    replaced.length = 0;
+    all.length = 0;
 
     // Contract: normalized = replayed durable restores + items materialized by this call.
     let normalized = replayed;
@@ -349,6 +380,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     }
     const writer = new NormalizeJournalWriter(host);
     const writtenDirs = new Set<string>();
+    const materializeRequiresChmod = normalizeMaterializeRequiresChmod();
     const lineageOwner = `normalize_lineage_${randomUUID()}`;
     let sharedLockRecord;
     try {
@@ -365,53 +397,81 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
         let jobBlocked = 0;
         const jobErrors: Array<{ lineageRootId: string; error: string }> = [];
         try {
-          await host.withLineageLocks(job.lockRoots, lineageOwner, now, async () => {
-            if (job.result.error) {
+          await host.withLineageLocks(job.lockRoots, lineageOwner, now, async (lockState) => {
+            const jobResult: LineageNormalizationResult = job.error
+              ? { values: new Map(), resetRootIds: new Set(), error: job.error }
+              : normalizeLineageMembers(job.members);
+            if (jobResult.error) {
               jobBlocked += 1;
-              jobErrors.push({ lineageRootId: job.lineageRootId, error: job.result.error });
+              jobErrors.push({ lineageRootId: job.lineageRootId, error: jobResult.error });
             }
             const stateVersion = stateVersionReader?.read() ?? null;
-            const snapshotCurrent = snapshotStateVersion !== null && stateVersion === snapshotStateVersion;
+            const snapshotCurrent = lockState.fastPath
+              && snapshotStateVersion !== null
+              && stateVersion === snapshotStateVersion;
             const writes: Array<{ path: string; dir: string; text: string; beforeHash: string }> = [];
-            for (const { member, path, dir, raw: snapshotRaw } of job.paths) {
-              if (!path || !dir) continue;
+            for (const member of job.members) {
+              const snapshotMember = member as SnapshotOutboxItem;
+              const dir = snapshotMember[SNAPSHOT_DIR];
+              const snapshotHash = snapshotMember[SNAPSHOT_HASH];
+              const snapshotRaw = snapshotMember[SNAPSHOT_RAW];
+              if (!dir) continue;
+              const path = dir === host.root
+                ? host.pathFor(member.id)
+                : dir === host.deadRoot
+                  ? host.deadPathFor(member.id)
+                  : host.replacedPathFor(member.id);
               // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
-              let raw: string;
               let current: OutboxItem;
-              if (snapshotCurrent && snapshotRaw !== undefined) {
-                raw = snapshotRaw;
-                current = member;
-              } else {
+              let rawForHash: string | null = null;
+              let beforeHash: string | undefined;
+              if (snapshotCurrent && snapshotHash !== undefined && snapshotRaw !== undefined) {
+                let parsed: unknown;
+                try {
+                  parsed = JSON.parse(snapshotRaw) as unknown;
+                } catch {
+                  continue;
+                }
+                if (!isOutboxItem(parsed) || parsed.id !== member.id) continue;
+                current = parsed;
+                beforeHash = snapshotHash;
+              } else if (snapshotRaw !== undefined) {
+                let raw: string;
                 try {
                   raw = readFileSync(path, 'utf8');
                 } catch (error) {
                   if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
                   throw error;
                 }
-                if (snapshotRaw !== undefined && raw === snapshotRaw) {
-                  // Unchanged since the snapshot read: reuse the already-validated item
-                  // and skip duplicate JSON.parse / canonical definition comparison.
-                  current = member;
-                } else {
-                  let parsed: unknown;
-                  try {
-                    parsed = JSON.parse(raw) as unknown;
-                  } catch {
-                    continue;
-                  }
-                  if (!isOutboxItem(parsed)) continue;
-                  current = parsed;
-                  if (current.id !== member.id) continue;
-                  if (!host.sameNormalizationMemberDefinition(current, member)) continue;
+                let parsed: unknown;
+                try {
+                  parsed = JSON.parse(raw) as unknown;
+                } catch {
+                  continue;
                 }
+                if (!isOutboxItem(parsed)) continue;
+                current = parsed;
+                if (current.id !== member.id) continue;
+                // Compare against the full snapshot definition (body etc) retained as raw text.
+                let expected: unknown;
+                try {
+                  expected = JSON.parse(snapshotRaw) as unknown;
+                } catch {
+                  continue;
+                }
+                if (!isOutboxItem(expected)) continue;
+                if (!host.sameNormalizationMemberDefinition(current, expected)) continue;
+                rawForHash = raw;
+              } else {
+                continue;
               }
-              const desired = job.result.error ? null : job.result.values.get(member.id) ?? null;
+              const desired = jobResult.error ? null : jobResult.values.get(member.id) ?? null;
               const meta = { ...(current.meta ?? {}) };
-              if (job.result.error) {
-                meta.lineageNormalizationError = job.result.error.slice(0, 256);
+              if (jobResult.error) {
+                meta.lineageNormalizationError = jobResult.error.slice(0, 256);
               } else {
                 delete meta.lineageNormalizationError;
-                if (!job.result.resetRootIds.has(current.id)) {
+                if (!jobResult.resetRootIds.has(current.id)) {
                   delete meta.lineageResetAt;
                   delete meta.lineageResetFromGeneration;
                 }
@@ -427,7 +487,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
                   }
                   : {}),
               };
-              if (desired && !job.result.error) {
+              if (desired && !jobResult.error) {
                 const root = desired.lineageRootId;
                 if (isRotationIntent(next.rotationIntent) && isOutboxItem(next.rotationIntent.child)) {
                   const childGeneration = desired.generation + 1;
@@ -470,7 +530,8 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
                 || JSON.stringify(next.rotationIntent ?? null) !== JSON.stringify(current.rotationIntent ?? null)
                 || JSON.stringify(next.replacementIntent ?? null) !== JSON.stringify(current.replacementIntent ?? null);
               if (!changed) continue;
-              writes.push({ path, dir, text: JSON.stringify(next), beforeHash: hashNormalizeContent(raw) });
+              const resolvedBeforeHash = beforeHash ?? hashNormalizeContent(rawForHash ?? '');
+              writes.push({ path, dir, text: JSON.stringify(next), beforeHash: resolvedBeforeHash });
             }
             if (writes.length > 0) {
               // Group-commit the lineage's desired contents into the durable redo journal
@@ -478,7 +539,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
               await writer.writeBatch(writes, job.lockRoots);
               for (const { path, dir, text } of writes) {
                 if (host.normalizeFault) await host.normalizeFault('before-write', path);
-                await writeNormalizedFileNoFsync(path, text);
+                await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
                 jobNormalized += 1;
                 writtenDirs.add(dir);
                 if (host.normalizeFault) await host.normalizeFault('after-renamed', path);

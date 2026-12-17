@@ -200,6 +200,28 @@ async function runRecordAttemptChild(
   return JSON.parse(stdout) as any | null;
 }
 
+async function runCleanupDeadChild(
+  root: string,
+  deadRoot: string,
+  now: number,
+): Promise<{ ok: boolean; removed?: number; code?: string }> {
+  const stdout = await runNodeScript(`
+    const { BoundedOutbox } = await import(${JSON.stringify(DIST_LOCAL_LAYER_URL)});
+    const outbox = new BoundedOutbox({
+      root: ${JSON.stringify(root)},
+      deadRoot: ${JSON.stringify(deadRoot)},
+      now: () => ${now},
+    });
+    try {
+      const removed = await outbox.cleanupDead(${now}, 0);
+      console.log(JSON.stringify({ ok: true, removed }));
+    } catch (error) {
+      console.log(JSON.stringify({ ok: false, code: error && error.code ? String(error.code) : 'error' }));
+    }
+  `);
+  return JSON.parse(stdout) as { ok: boolean; removed?: number; code?: string };
+}
+
 async function createPendingNormalizeJournal(
   root: string,
   deadRoot: string,
@@ -2278,6 +2300,10 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
         .rejects.toMatchObject({ code: 'storage_full' });
       expect((await stat(journalPath)).isFile()).toBe(true);
       expect(await readFile(leafPath, 'utf-8')).toBe(before);
+      await writeFile(journalPath, `NORM1 ${32 * 1024 * 1024 + 1} deadbeef []\n`, { mode: 0o600 });
+      await expect(outbox.normalizeLineages({ now: now + 2500 }))
+        .rejects.toMatchObject({ code: 'storage_full' });
+      expect((await stat(journalPath)).isFile()).toBe(true);
     }
   });
 
@@ -2568,6 +2594,252 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       expect((await readJson(join(root, 'ob_leg_0_4.json'))).splitDepth).toEqual(expect.any(Number));
       await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
     }
+  }, 120_000);
+
+  it('durable release completion-token 失败：保留锁并阻塞 stale fast path，权限恢复后台重试后保留 lease 且幂等', async () => {
+    if (process.platform === 'win32') return; // POSIX chmod 0400 fault
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-release-token-fail-');
+    const now = 6_100_000;
+    await writeFile(join(root, 'ob_x.json'), JSON.stringify({
+      version: 1,
+      id: 'ob_x',
+      requestId: 'req_ob_x',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 86_400_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      lineageRootId: 'ob_x',
+      generation: 0,
+      parentId: null,
+      state: 'active',
+    }), { mode: 0o600 });
+    const holder = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    await holder.init();
+    let markLeasePaused!: () => void;
+    let releaseLease!: () => void;
+    const leasePaused = new Promise<void>((resolvePromise) => { markLeasePaused = resolvePromise; });
+    const leaseGate = new Promise<void>((resolvePromise) => { releaseLease = resolvePromise; });
+    let leaseIntercepted = false;
+    const holderWithFault = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+      replayLeaseFault: async (phase) => {
+        if (phase === 'after-lineage-lock' && !leaseIntercepted) {
+          leaseIntercepted = true;
+          markLeasePaused();
+          await leaseGate;
+        }
+      },
+    });
+    const leasePromise = holderWithFault.acquireReplayLease('ob_x', { now, leaseMs: 60_000 }).then(
+      (value) => ({ ok: true as const, value }),
+      (error) => ({ ok: false as const, error }),
+    );
+    await leasePaused;
+
+    let markNormalizeWaiting!: () => void;
+    const normalizeWaiting = new Promise<void>((resolvePromise) => { markNormalizeWaiting = resolvePromise; });
+    let announcedWaiting = false;
+    const normalizer = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    const originalWithLineageLocks = (normalizer as any).withLineageLocks.bind(normalizer);
+    (normalizer as any).withLineageLocks = async (...args: unknown[]) => {
+      if (!announcedWaiting) {
+        announcedWaiting = true;
+        markNormalizeWaiting();
+      }
+      return originalWithLineageLocks(...args);
+    };
+    let normalizeSettled = false;
+    const normalizePromise = normalizer.normalizeLineages({ now: now + 1_000 }).then(
+      (value) => { normalizeSettled = true; return { ok: true as const, value }; },
+      (error) => { normalizeSettled = true; return { ok: false as const, error }; },
+    );
+    await normalizeWaiting;
+    expect((await readJson(join(root, 'ob_x.json'))).splitDepth).toBeUndefined();
+
+    const tokenPath = join(root, 'locks', '.state-version');
+    const originalHolderRelease = (holderWithFault as any).releaseRotationLock.bind(holderWithFault);
+    let releaseIntercepted = false;
+    (holderWithFault as any).releaseRotationLock = async (...args: unknown[]) => {
+      if (!releaseIntercepted) {
+        releaseIntercepted = true;
+        await chmod(tokenPath, 0o400);
+      }
+      return originalHolderRelease(...args);
+    };
+    releaseLease();
+    const leaseResult = await leasePromise;
+    expect(leaseResult.ok).toBe(false);
+    if (!leaseResult.ok) {
+      expect(leaseResult.error).toMatchObject({ code: 'storage_full' });
+    }
+    const afterLease = await readJson(join(root, 'ob_x.json'));
+    expect(afterLease.replayLeaseOwner).toEqual(expect.any(String));
+    expect(afterLease.replayLeaseUntil).toBe(now + 60_000);
+    const leaseOwner = afterLease.replayLeaseOwner as string;
+    const lockPath = (holder as any).lineageLockPath('ob_x') as string;
+    await expect(stat(lockPath)).resolves.toBeDefined();
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 120));
+    expect(normalizeSettled).toBe(false);
+    expect((await readJson(join(root, 'ob_x.json'))).replayLeaseOwner).toBe(leaseOwner);
+
+    await chmod(tokenPath, 0o600);
+    const normalizeResult = await normalizePromise;
+    expect(normalizeResult.ok).toBe(true);
+    if (normalizeResult.ok) {
+      expect(normalizeResult.value).toEqual({ normalized: 1, blocked: 0, errors: [] });
+    }
+    await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const finalItem = await readJson(join(root, 'ob_x.json'));
+    expect(finalItem).toMatchObject({
+      splitDepth: 0,
+      replayLeaseOwner: leaseOwner,
+      replayLeaseUntil: now + 60_000,
+    });
+    expect(await normalizer.normalizeLineages({ now: now + 2_000 }))
+      .toEqual({ normalized: 0, blocked: 0, errors: [] });
+  }, 120_000);
+
+  it('normalize token fast path：stale-reclaim 强制 re-read，不覆盖 crash-after-write-before-release-bump 的新状态', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-stale-reclaim-');
+    const now = 6_200_000;
+    await writeFile(join(root, 'ob_y.json'), JSON.stringify({
+      version: 1,
+      id: 'ob_y',
+      requestId: 'req_ob_y',
+      endpoint: '/internal-object',
+      method: 'POST',
+      body: { kind: 'context_checkpoint', expectedRevision: 1, seed: 1 },
+      createdAt: now - 1_000,
+      expiresAt: now + 86_400_000,
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      lineageRootId: 'ob_y',
+      generation: 0,
+      parentId: null,
+      state: 'active',
+    }), { mode: 0o600 });
+    const setupOutbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    await setupOutbox.init();
+    const lockPath = (setupOutbox as any).lineageLockPath('ob_y') as string;
+    await writeFile(lockPath, JSON.stringify({
+      version: 1,
+      owner: 'crashed-writer',
+      pid: 2_147_483_647,
+      processStartTime: 1,
+      acquiredAt: now - 1_000,
+      leaseUntil: now + 60_000,
+      heartbeatAt: now - 1_000,
+      kind: 'lineage',
+      lineageRootId: 'ob_y',
+    }), { mode: 0o600 });
+
+    let markPaused!: () => void;
+    let releaseGate!: () => void;
+    const paused = new Promise<void>((resolvePromise) => { markPaused = resolvePromise; });
+    const gate = new Promise<void>((resolvePromise) => { releaseGate = resolvePromise; });
+    let pausedOnce = false;
+    const normalizer = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: 10,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    const originalWithLineageLocks = (normalizer as any).withLineageLocks.bind(normalizer);
+    (normalizer as any).withLineageLocks = async (...args: unknown[]) => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        markPaused();
+        await gate;
+      }
+      return originalWithLineageLocks(...args);
+    };
+    const normalizePromise = normalizer.normalizeLineages({ now: now + 1_000 });
+    await paused;
+    const fresh = await readJson(join(root, 'ob_y.json'));
+    fresh.replayLeaseOwner = 'crashed-lease-owner';
+    fresh.replayLeaseUntil = now + 60_000;
+    await writeFile(join(root, 'ob_y.json'), JSON.stringify(fresh), { mode: 0o600 });
+    releaseGate();
+    const report = await normalizePromise;
+    expect(report).toEqual({ normalized: 1, blocked: 0, errors: [] });
+    const finalItem = await readJson(join(root, 'ob_y.json'));
+    expect(finalItem).toMatchObject({
+      splitDepth: 0,
+      replayLeaseOwner: 'crashed-lease-owner',
+      replayLeaseUntil: now + 60_000,
+    });
+    await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 120_000);
+
+  it('cleanupDead 跨进程与 normalize 互斥并 bump token：不删进行中 dead、不复活已删 dead', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-cleanup-dead-lock-');
+    const now = 6_300_000;
+    const size = 5;
+    await seedLegacy(root, size, now);
+    const deadPath = join(deadRoot, 'ob_leg_0_0.json');
+    await expect(stat(deadPath)).resolves.toBeDefined();
+    let markPaused!: () => void;
+    let releaseGate!: () => void;
+    const paused = new Promise<void>((resolvePromise) => { markPaused = resolvePromise; });
+    const gate = new Promise<void>((resolvePromise) => { releaseGate = resolvePromise; });
+    let pausedOnce = false;
+    const normalizer = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+      normalizeFault: async (phase, path) => {
+        if (phase === 'before-write' && !pausedOnce && path === deadPath) {
+          pausedOnce = true;
+          markPaused();
+          await gate;
+        }
+      },
+    });
+    const normalizePromise = normalizer.normalizeLineages({ now: now + 1_000 });
+    await paused;
+    const cleanupResult = await runCleanupDeadChild(root, deadRoot, now + 1_000_000_000);
+    expect(cleanupResult).toMatchObject({ ok: false, code: 'rotation_lock_held' });
+    await expect(stat(deadPath)).resolves.toBeDefined();
+    releaseGate();
+    expect(await normalizePromise).toEqual({ normalized: size, blocked: 0, errors: [] });
+    const normalizedDead = await readJson(deadPath);
+    expect(normalizedDead.splitDepth).toEqual(expect.any(Number));
+    expect(await normalizer.cleanupDead(now + 1_000_000_000, 0)).toBeGreaterThanOrEqual(1);
+    await expect(stat(deadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await normalizer.recoverRotations({ now: now + 2_000 });
+    await expect(stat(deadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await normalizer.normalizeLineages({ now: now + 3_000 }))
+      .toEqual({ normalized: 0, blocked: 0, errors: [] });
   }, 120_000);
 
 });

@@ -24,6 +24,26 @@ type TransientFastLockRegistration =
   | { mode: 'shared'; dev: bigint; ino: bigint };
 const transientFastLocks = new Map<string, TransientFastLockRegistration>();
 
+interface PendingDurableRelease {
+  host: OutboxHost;
+  path: string;
+  key: string;
+  owner: string;
+  markerId: string;
+  track: boolean;
+  afterUnlink?: () => void | Promise<void>;
+  timer: NodeJS.Timeout | null;
+  inFlight: boolean;
+  attempts: number;
+  released: boolean;
+}
+
+// Durable releases whose completion state-version bump failed: the lock file is
+// retained (blocking other writers) until a later retry can persist the
+// completion bump and then unlink it. Timers are unref'd; if the process exits,
+// stale reclaim acquisition is marked non-fast-path so normalize re-reads.
+const pendingDurableReleases = new Map<string, PendingDurableRelease>();
+
 const TRANSIENT_LOCK_TEMP_OPTIONS = { encoding: 'utf8', flag: 'wx', mode: 0o600 } as const;
 
 const TRANSIENT_LOCK_UNSUPPORTED_CODES = new Set([
@@ -697,6 +717,65 @@ export async function acquireRotationLock(host: OutboxHost, path: string,
     throw new LocalLayerError('rotation_lock_held', '无法取得 outbox rotation lock');
   }
 
+async function attemptDurableCompletionBump(host: OutboxHost, attempts: number): Promise<Error | null> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      await bumpOutboxStateVersion(host);
+      return null;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  return lastError instanceof Error ? lastError : new Error(String(lastError ?? 'unknown'));
+}
+
+function schedulePendingDurableRelease(entry: PendingDurableRelease, delayMs = 20): void {
+  if (entry.released || entry.timer !== null) return;
+  const timer = setTimeout(() => {
+    entry.timer = null;
+    void retryPendingDurableRelease(entry).catch(() => undefined);
+  }, delayMs);
+  timer.unref?.();
+  entry.timer = timer;
+}
+
+async function retryPendingDurableRelease(entry: PendingDurableRelease): Promise<void> {
+  if (entry.released || entry.inFlight) return;
+  entry.inFlight = true;
+  entry.attempts += 1;
+  try {
+    const existing = lockRecordOf(await readJsonFile<unknown>(entry.path));
+    if (!existing || existing.owner !== entry.owner) {
+      // Lock disappeared or was replaced: stop retrying; clean our marker only.
+      activeWriterRegistrations.delete(entry.key);
+      pendingDurableReleases.delete(entry.key);
+      entry.released = true;
+      await endOutboxDurableActivity(entry.host, entry.markerId, entry.track).catch(() => undefined);
+      return;
+    }
+    const bumpError = await attemptDurableCompletionBump(entry.host, 1);
+    if (bumpError) {
+      invalidateOutboxIndex(entry.host);
+      schedulePendingDurableRelease(entry, 20);
+      return;
+    }
+    activeWriterRegistrations.delete(entry.key);
+    pendingDurableReleases.delete(entry.key);
+    entry.released = true;
+    await rm(entry.path, { force: true }).catch(() => undefined);
+    try {
+      await entry.afterUnlink?.();
+    } catch {
+      // Caller already received the release error; background finalize is best effort.
+    } finally {
+      await endOutboxDurableActivity(entry.host, entry.markerId, entry.track).catch(() => undefined);
+    }
+  } finally {
+    entry.inFlight = false;
+  }
+}
+
 export async function releaseRotationLock(host: OutboxHost, path: string, owner: string,
     options?: { afterUnlink?: () => void | Promise<void> },): Promise<void> {
     const key = registrationKey(path, owner);
@@ -755,28 +834,49 @@ export async function releaseRotationLock(host: OutboxHost, path: string, owner:
     const existing = lockRecordOf(await readJsonFile<unknown>(path));
     if (!existing || existing.owner !== owner) return;
     const registration = activeWriterRegistrations.get(key);
-    activeWriterRegistrations.delete(key);
-    await rm(path, { force: true }).catch(() => undefined);
     if (registration) {
-      try {
-        try {
-          await bumpOutboxStateVersion(host);
-        } catch (firstError) {
-          const firstCode = (firstError as NodeJS.ErrnoException)?.code ?? 'unknown';
-          try {
-            await bumpOutboxStateVersion(host);
-          } catch (retryError) {
-            const retryCode = (retryError as NodeJS.ErrnoException)?.code ?? firstCode;
-            invalidateOutboxIndex(host);
-            process.stderr.write(
-              `[outbox] warning: state-version completion bump failed after retry (code=${retryCode})\n`,
-            );
-          }
+      // Cancel any scheduled background retry for this owner before retrying inline.
+      const pending = pendingDurableReleases.get(key);
+      if (pending) {
+        if (pending.timer !== null) {
+          clearTimeout(pending.timer);
+          pending.timer = null;
         }
-      } finally {
-        // Keep own marker active through afterUnlink finalize; remove it afterwards.
+        if (!pending.inFlight) pendingDurableReleases.delete(key);
       }
+      // Completion token must be durable BEFORE the lock is unlinked; otherwise a
+      // fast-path normalize on another host could reuse a pre-write snapshot.
+      const bumpError = await attemptDurableCompletionBump(host, 2);
+      if (bumpError) {
+        const code = (bumpError as NodeJS.ErrnoException)?.code ?? 'unknown';
+        invalidateOutboxIndex(host);
+        process.stderr.write(
+          `[outbox] warning: state-version completion bump failed after retry (code=${code}); ` +
+          'retaining durable lock for retry\n',
+        );
+        const pendingEntry: PendingDurableRelease = {
+          host,
+          path,
+          key,
+          owner,
+          markerId: registration.markerId,
+          track: registration.track,
+          ...(options?.afterUnlink ? { afterUnlink: options.afterUnlink } : {}),
+          timer: null,
+          inFlight: false,
+          attempts: 0,
+          released: false,
+        };
+        pendingDurableReleases.set(key, pendingEntry);
+        schedulePendingDurableRelease(pendingEntry);
+        throw new LocalLayerError(
+          'storage_full',
+          `outbox state-version completion 写入失败（${code}）：保留 durable lock 并后台重试`,
+        );
+      }
+      activeWriterRegistrations.delete(key);
     }
+    await rm(path, { force: true }).catch(() => undefined);
     try {
       await options?.afterUnlink?.();
     } finally {
@@ -826,16 +926,16 @@ export async function withLineageLock<T>(host: OutboxHost, lineageRootId: string
 export async function withLineageLocks<T>(host: OutboxHost, roots: readonly string[],
     owner: string,
     now: number,
-    operation: () => Promise<T>,
+    operation: (state: { fastPath: boolean }) => Promise<T>,
     options?: { durableLocks?: boolean; sharedLockRecord?: OutboxTransientLockRecord; waitMs?: number },): Promise<T> {
     let sorted: string[];
-    if (roots.length === 0) return operation();
+    if (roots.length === 0) return operation({ fastPath: false });
     if (roots.length === 1) {
-      if (roots[0]!.length === 0) return operation();
+      if (roots[0]!.length === 0) return operation({ fastPath: false });
       sorted = [roots[0]!];
     } else {
       sorted = [...new Set(roots.filter((root) => root.length > 0))].sort();
-      if (sorted.length === 0) return operation();
+      if (sorted.length === 0) return operation({ fastPath: false });
     }
     const waitMs = options?.waitMs
       ?? (sorted.length > 1 ? Math.max(LINEAGE_LOCK_WAIT_MS, 3_000) : LINEAGE_LOCK_WAIT_MS);
@@ -845,6 +945,7 @@ export async function withLineageLocks<T>(host: OutboxHost, roots: readonly stri
     for (;;) {
       const acquired: Array<{ root: string; path: string }> = [];
       let failure: unknown = null;
+      let allFastPath = options?.durableLocks === false;
       for (let sortedIndex = 0; sortedIndex < sorted.length; sortedIndex += 1) {
         const root = sorted[sortedIndex]!;
         const lockPath = lockPaths[sortedIndex]!;
@@ -862,6 +963,7 @@ export async function withLineageLocks<T>(host: OutboxHost, roots: readonly stri
               }
               : undefined,
           );
+          if (!transientFastLocks.has(registrationKey(lockPath, owner))) allFastPath = false;
           acquired.push({ root, path: lockPath });
         } catch (error) {
           failure = error;
@@ -870,7 +972,7 @@ export async function withLineageLocks<T>(host: OutboxHost, roots: readonly stri
       }
       if (!failure) {
         try {
-          return await operation();
+          return await operation({ fastPath: allFastPath });
         } finally {
           for (let index = acquired.length - 1; index >= 0; index -= 1) {
             await host.releaseRotationLock(acquired[index]!.path, owner);

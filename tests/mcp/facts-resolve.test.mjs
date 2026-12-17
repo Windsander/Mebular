@@ -641,6 +641,135 @@ describe('C2.2 /facts/resolve 真实 HTTP：语义、只读零写、status、mar
     expect(recoveredInspect.sideIds).toEqual(entry1.sideIds);
   });
 
+  it('conflict IPC 打包阶段空页超时：返回 stale/fact_page_budget_exceeded 不返回 ready 空页丢 cursor', async () => {
+    const ctx = await startCapability();
+    for (const subject of ['pack-a', 'pack-b']) {
+      await addFact(ctx.app, { subject, predicate: 'timezone', object: 'UTC' });
+      await addFact(ctx.app, { subject, predicate: 'timezone', object: 'CET' });
+    }
+    const base = 1_000_000;
+    let calls = 0;
+    let jumpAt = Infinity;
+    const now = () => {
+      calls += 1;
+      return calls >= jumpAt ? base + 500 : base;
+    };
+    const runtime = createFactRuntime({
+      home: ctx.home,
+      env: process.env,
+      getConfig: () => ctx.config,
+      getApp: () => ctx.app,
+      getService: () => ctx.service,
+      getIdentity: () => ({ userId: 'user' }),
+      now,
+    });
+    const warm = await runtime.listConflictsPage({ limit: 100, deadlineAt: base + 1000 });
+    expect(warm.state).toBe('ready');
+    expect(warm.conflicts).toHaveLength(2);
+    calls = 0;
+    jumpAt = 8; // #1 effectiveDeadline..#7 pre-pack check 都 <= deadline；#8 首个 entry 打包检查超时
+    const cursor = '0'.repeat(64);
+    const packed = await runtime.listConflictsPage({
+      limit: 100,
+      afterKeyHash: cursor,
+      deadlineAt: base + 200,
+    });
+    expect(packed).toMatchObject({
+      state: 'stale',
+      retryable: true,
+      code: 'fact_page_budget_exceeded',
+      conflicts: [],
+      nextAfterKeyHash: cursor,
+      hasMore: false,
+    });
+  });
+
+  it('conflict IPC transient storage 失败一次：failed 不缓存为永久不可用，factConflicts/inspect 自动重试重建恢复且零写', async () => {
+    const ctx = await startCapability();
+    const left = await addFact(ctx.app, {
+      subject: 'recover', predicate: 'timezone', object: 'UTC',
+    });
+    const right = await addFact(ctx.app, {
+      subject: 'recover', predicate: 'timezone', object: 'CET',
+    });
+    const makeRuntime = () => createFactRuntime({
+      home: ctx.home,
+      env: process.env,
+      getConfig: () => ctx.config,
+      getApp: () => ctx.app,
+      getService: () => ctx.service,
+      getIdentity: () => ({ userId: 'user' }),
+      now: () => Date.now(),
+    });
+    const keyHash = conflictKeyHash('default', 'recover', 'timezone');
+    const conflictId = factConflictIdFor(keyHash, [left.id, right.id].sort());
+    const originalBegin = ctx.app.storage.beginConsistentRead.bind(ctx.app.storage);
+    let calls = 0;
+    let failSecond = false;
+    const spy = jest.spyOn(ctx.app.storage, 'beginConsistentRead').mockImplementation(async () => {
+      calls += 1;
+      if (failSecond && calls === 2) throw new Error('transient authority down');
+      return originalBegin();
+    });
+    const epochBefore = await ctx.app.storage.getCommittedWriteEpoch();
+    const nodesBefore = (await ctx.app.storage.listNodes()).length;
+    const eventsBefore = (await ctx.app.storage.listEvents()).length;
+    const reconcileBefore = await snapshotTree(join(ctx.dataDir, 'reconcile'));
+    try {
+      // listConflictsPage：首次 open view 成功，FactIndex.rebuild 内 begin 失败一次 -> state=failed/unavailable。
+      calls = 0;
+      failSecond = true;
+      const listRuntime = makeRuntime();
+      const failedList = await listRuntime.listConflictsPage({
+        limit: 100, deadlineAt: Date.now() + 1000,
+      });
+      expect(failedList).toMatchObject({
+        state: 'unavailable',
+        retryable: true,
+        code: 'authority_unavailable',
+        conflicts: [],
+        hasMore: false,
+      });
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+      expect((await ctx.app.storage.listNodes()).length).toBe(nodesBefore);
+      expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
+      expect(await snapshotTree(join(ctx.dataDir, 'reconcile'))).toEqual(reconcileBefore);
+      // storage 恢复后无需 daemon 重启：下一次调用重试 failed -> 重建 -> ready。
+      failSecond = false;
+      const recoveredList = await listRuntime.listConflictsPage({
+        limit: 100, deadlineAt: Date.now() + 1000,
+      });
+      expect(recoveredList.state).toBe('ready');
+      const entry = recoveredList.conflicts.find((item) => item.keyHash === keyHash);
+      expect(entry).toMatchObject({ keyHash, conflictId, sideCount: 2 });
+
+      // inspectConflict：同样经历 failed -> 下一次调用自动重建并返回 ready conflict。
+      calls = 0;
+      failSecond = true;
+      const inspectRuntime = makeRuntime();
+      const failedInspect = await inspectRuntime.inspectConflict({
+        keyHash, conflictId, deadlineAt: Date.now() + 1000,
+      });
+      expect(failedInspect).toMatchObject({
+        state: 'unavailable', retryable: true, complete: false, code: 'authority_unavailable',
+      });
+      failSecond = false;
+      const recoveredInspect = await inspectRuntime.inspectConflict({
+        keyHash, conflictId, deadlineAt: Date.now() + 1000,
+      });
+      expect(recoveredInspect).toMatchObject({
+        state: 'ready', complete: true, conflict: true, keyHash, conflictId, sideCount: 2,
+      });
+      // 失败/恢复均只读：epoch/nodes/events/reconcile 元数据零变化。
+      expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+      expect((await ctx.app.storage.listNodes()).length).toBe(nodesBefore);
+      expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
+      expect(await snapshotTree(join(ctx.dataDir, 'reconcile'))).toEqual(reconcileBefore);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('conflict IPC 逐 bucket 预算：慢扫描超时返回 stale/fact_page_budget_exceeded 零冲突零写', async () => {
     const ctx = await startCapability();
     for (let i = 0; i < 6; i += 1) {
@@ -1400,11 +1529,8 @@ describe('C2.2 conflict provider identity / supervisor fact IPC payload 冻结',
 
   it('supervisor fact IPC payload schema 冻结：canonical≤2048B / deadline≤1000ms / 字段/ID/limit 非法 validation_error', () => {
     const now = () => 1_000_000;
-    const validList = {
+    const common = {
       v: 1,
-      afterKeyHash: 'a'.repeat(64),
-      limit: 100,
-      deadlineAt: 1_000_500,
       workerPid: 123,
       workerStartTime: 900_000,
       workerSession: 'ses_1',
@@ -1413,13 +1539,18 @@ describe('C2.2 conflict provider identity / supervisor fact IPC payload 冻结',
       epoch: 1,
       fence: { ownerToken: 'owner_1', epoch: 1 },
     };
+    const validList = {
+      ...common,
+      afterKeyHash: 'a'.repeat(64),
+      limit: 100,
+      deadlineAt: 1_000_500,
+    };
     expect(validateFactConflictIpcPayload('capability.factConflicts', validList, { now })).toBe(validList);
     const validInspect = {
-      v: 1,
+      ...common,
       conflictKeyHash: 'a'.repeat(64),
       conflictId: `cf_${'b'.repeat(32)}`,
       deadlineAt: 1_000_500,
-      fence: { ownerToken: 'owner_1', epoch: 1 },
     };
     expect(validateFactConflictIpcPayload('capability.factConflictInspect', validInspect, { now }))
       .toBe(validInspect);
@@ -1427,11 +1558,32 @@ describe('C2.2 conflict provider identity / supervisor fact IPC payload 冻结',
       ...validList, afterKeyHash: null,
     }, { now })).not.toThrow();
 
+    const { deadlineAt: _missingDeadline, ...listWithoutDeadline } = validList;
     const badCases = [
       ['capability.factConflicts', null],
       ['capability.factConflicts', { ...validList, v: 2 }],
+      ['capability.factConflicts', listWithoutDeadline],
       ['capability.factConflicts', { ...validList, deadlineAt: 1_002_000 }],
       ['capability.factConflicts', { ...validList, deadlineAt: 'soon' }],
+      ['capability.factConflicts', { ...validList, workerPid: '123' }],
+      ['capability.factConflicts', { ...validList, workerPid: 0 }],
+      ['capability.factConflicts', { ...validList, workerPid: 1.5 }],
+      ['capability.factConflicts', { ...validList, workerStartTime: Infinity }],
+      ['capability.factConflicts', { ...validList, workerStartTime: -1 }],
+      ['capability.factConflicts', { ...validList, workerSession: '' }],
+      ['capability.factConflicts', { ...validList, workerSession: 's'.repeat(129) }],
+      ['capability.factConflicts', { ...validList, workerSession: 42 }],
+      ['capability.factConflicts', { ...validList, workerTokenHash: 'not-hex' }],
+      ['capability.factConflicts', { ...validList, ownerToken: 'o'.repeat(129) }],
+      ['capability.factConflicts', { ...validList, epoch: -1 }],
+      ['capability.factConflicts', { ...validList, epoch: 1.5 }],
+      ['capability.factConflicts', { ...validList, epoch: '1' }],
+      ['capability.factConflicts', { ...validList, fence: { ownerToken: 'owner_1', epoch: 1.5 } }],
+      ['capability.factConflicts', { ...validList, fence: { ownerToken: 'owner_1', epoch: Infinity } }],
+      ['capability.factConflicts', { ...validList, fence: { ownerToken: 'other', epoch: 1 } }],
+      ['capability.factConflicts', { ...validList, ownerToken: 'other' }],
+      ['capability.factConflicts', { ...validList, epoch: 2 }],
+      ['capability.factConflicts', { ...validList, fence: { ownerToken: 'owner_1', epoch: 1, extra: 1 } }],
       ['capability.factConflicts', { ...validList, afterKeyHash: 'not-hex' }],
       ['capability.factConflicts', { ...validList, limit: 0 }],
       ['capability.factConflicts', { ...validList, limit: 101 }],
@@ -1442,6 +1594,7 @@ describe('C2.2 conflict provider identity / supervisor fact IPC payload 冻结',
       ['capability.factConflictInspect', { ...validInspect, conflictId: 'cf_short' }],
       ['capability.factConflictInspect', { ...validInspect, forged: 1 }],
       ['capability.factConflictInspect', { ...validInspect, fence: { ownerToken: 'o' } }],
+      ['capability.factConflictInspect', { ...validInspect, afterKeyHash: 'a'.repeat(64) }],
       ['unknown.method', validInspect],
     ];
     for (const [method, payload] of badCases) {
@@ -1453,5 +1606,76 @@ describe('C2.2 conflict provider identity / supervisor fact IPC payload 冻结',
       }
       expect(error).toMatchObject({ name: 'FactConflictIpcValidationError', code: 'validation_error', retryable: false });
     }
+  });
+
+  it('resolveFacts forbidden 早返回路径 bytesUsed 累计非 deferred 序列化字节；maxBytes 裁剪后仍一致', async () => {
+    const nodes = [{
+      id: 'n_x', type: 'fact', content: { subject: 's', predicate: 'locale', object: 'zh-CN' },
+      createdBy: 'd', signature: '', createdAt: 1, updatedAt: 1,
+      validFrom: 1, validTo: 9_999_999_999_999, namespace: 'default', tags: [],
+    }];
+    const storage = {
+      async beginConsistentRead() {
+        return {
+          frozenEpoch: 3,
+          async getNode(id) { return nodes.find((node) => node.id === id) ?? null; },
+          async listNodes() { return nodes; },
+          async listEdges() { return []; },
+          async getEdge() { return null; },
+          async listEvents() { return []; },
+          async getEvent() { return null; },
+          async getStorageMeta() { return {}; },
+          async end() { return { epoch: 3, consistent: true }; },
+        };
+      },
+    };
+    const index = new FactIndex({ storage, now: () => 1000 });
+    await index.rebuild();
+    const registry = new PredicateCardinalityRegistry();
+    const single = await resolveFacts({
+      request: validateFactsResolveRequest({
+        v: 1, keys: [{ key: 'f0', subject: 's', predicate: 'locale' }],
+      }),
+      domains: [],
+      domainWarnings: [],
+      storage,
+      factIndex: index,
+      registry,
+      markerReader: async () => null,
+      now: () => 1000,
+    });
+    expect(single.data.results[0]).toMatchObject({
+      key: 'f0', status: 'forbidden',
+    });
+    expect(single.data.results[0].warnings).toContain('domain_read_forbidden');
+    const singleBytes = Buffer.byteLength(JSON.stringify(single.data.results[0]), 'utf8');
+    expect(singleBytes).toBeGreaterThan(0);
+    expect(single.data.budget.bytesUsed).toBe(singleBytes);
+    expect(Buffer.byteLength(JSON.stringify(single.data), 'utf8'))
+      .toBeLessThanOrEqual(single.data.budget.bytes);
+
+    const multi = await resolveFacts({
+      request: validateFactsResolveRequest({
+        v: 1,
+        maxBytes: 1024,
+        keys: Array.from({ length: 8 }, (_, i) => ({
+          key: `f${i}`, subject: 's', predicate: 'locale',
+        })),
+      }),
+      domains: [],
+      domainWarnings: [],
+      storage,
+      factIndex: index,
+      registry,
+      markerReader: async () => null,
+      now: () => 1000,
+    });
+    const concreteBytes = multi.data.results.reduce((sum, entry) => (
+      entry.status === 'deferred' ? sum : sum + Buffer.byteLength(JSON.stringify(entry), 'utf8')
+    ), 0);
+    expect(multi.data.budget.bytesUsed).toBe(concreteBytes);
+    expect(Buffer.byteLength(JSON.stringify(multi.data), 'utf8')).toBeLessThanOrEqual(1024);
+    expect(multi.data.truncated).toBe(true);
+    expect(multi.data.omittedCount).toBe(8 - multi.data.results.length);
   });
 });

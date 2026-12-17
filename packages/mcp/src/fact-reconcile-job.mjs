@@ -399,16 +399,16 @@ export async function processFactConflictJob({
   }
   const sideIds = sideValidation.sideIds;
   const totalSideCount = sideValidation.sideCount;
-  // 预算超限后已持久化 cursor/phase=decide：下一 tick 直接续做 decide/apply（不再重写
-  // 135ms+ 的 cursor 元数据），避免慢盘（fsync 慢）每 tick 都因预算回 pending 而无法推进；
-  // 首次/crash 恢复（lastError 非 budget）仍按原语义重算 cursor。
+  // 预算超限后已持久化 cursor/phase=decide：下一 tick 直接续做 decide/apply（跳过重复的
+  // cursor/phase=decide 元数据写），避免慢盘（fsync 慢）每 tick 都因预算回 pending 而无法推进；
+  // 首次/crash 恢复（lastError 非 budget）仍按原语义在 decide 前持久化 cursor。
   const budgetResume = current.phase === 'decide'
     && current.lastError?.code === 'fact_page_budget_exceeded'
     && Number(current.cursor?.pageIndex) > 0;
   const pageIndex = (Number(current.cursor?.pageIndex) || 0) + 1;
   const scanned = (Number(current.cursor?.scanned) || 0) + totalSideCount;
   const matched = (Number(current.cursor?.matched) || 0) + totalSideCount;
-  const cursor = budgetResume ? current.cursor : {
+  const cursor = {
     afterId: sideIds.length > 0 ? sideIds[sideIds.length - 1] : (current.cursor?.afterId ?? null),
     pageIndex,
     scanned,
@@ -545,7 +545,8 @@ export async function processFactConflictJob({
   if (!(await safeFenceAssert(fenceAssert))) {
     return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
   }
-  await updateJob({ phase: 'apply' }).catch(() => current);
+  // budgetResume 跳过 decide 写入时，这里将本次 conflict 的已完成 cursor 持久化（apply/verify/finish 前）。
+  await updateJob({ phase: 'apply', cursor }).catch(() => current);
   // verify marker（只读）：字段/截断/hash 精确匹配
   const written = await store.readConflict(inspect.conflictId).catch(() => null);
   const markerMatches = Boolean(written)
@@ -647,6 +648,13 @@ export async function scanFactConflictsForTick({
       return { created, reused, skipped, pages, cursor, error: resp?.state ? `fact_conflicts_${resp.state}` : 'fact_conflicts_scan_failed' };
     }
     let lastProcessedKeyHash = null;
+    // 每个合法 keyHash 的条目无论 create/reused/skipped/invalid 都在处理完成后推进 cursor，
+    // 避免慢盘预算耗尽时因页面前缀全是跳过项而 cursor 停在页首导致下一 tick 重复扫描/饥饿。
+    const advanceCursor = (entry) => {
+      if (isObject(entry) && typeof entry.keyHash === 'string' && HEX64.test(entry.keyHash)) {
+        lastProcessedKeyHash = entry.keyHash;
+      }
+    };
     for (const conflict of resp.conflicts) {
       if (now() > budgetDeadline) {
         // 单 tick 200ms 预算逐 conflict 检查：保存已完成 keyHash cursor，未处理项留待下一 tick。
@@ -663,11 +671,13 @@ export async function scanFactConflictsForTick({
         || !FACT_CONFLICT_ID_RE.test(String(conflict.conflictId ?? ''))
         || !HEX64.test(String(conflict.evidenceHash ?? ''))) {
         skipped += 1;
+        advanceCursor(conflict);
         continue;
       }
       const scanSides = validateInspectSides(conflict.sideIds, conflict.sideCount);
       if (!scanSides.ok || scanSides.sideCount > FACT_CONFLICT_MAX_MARKER_SIDES) {
         skipped += 1;
+        advanceCursor(conflict);
         continue;
       }
       const dedupe = jobDedupeKey({
@@ -680,12 +690,14 @@ export async function scanFactConflictsForTick({
       const existing = jobsById.get(jobId) ?? await store.readJob(jobId);
       if (existing && !['done', 'cancelled', 'conflict_terminal'].includes(existing.status)) {
         reused += 1;
+        advanceCursor(conflict);
         continue;
       }
       if (existing && existing.status === 'conflict_terminal'
         && existing.evidenceHash === conflict.evidenceHash
         && existing.conflictId === conflict.conflictId) {
         reused += 1;
+        advanceCursor(conflict);
         continue;
       }
       if (!markerCache.has(conflict.conflictId)) {
@@ -695,11 +707,13 @@ export async function scanFactConflictsForTick({
       if (marker && marker.version === 1 && marker.conflictId === conflict.conflictId
         && marker.state === 'conflict_terminal') {
         skipped += 1;
+        advanceCursor(conflict);
         continue;
       }
       const dayCount = countByKey.get(conflict.keyHash) ?? 0;
       if (dayCount >= FACT_CONFLICT_MAX_JOBS_PER_KEY_24H) {
         skipped += 1;
+        advanceCursor(conflict);
         continue;
       }
       try {
@@ -725,9 +739,7 @@ export async function scanFactConflictsForTick({
         }
         throw error;
       }
-      if (typeof conflict.keyHash === 'string' && HEX64.test(conflict.keyHash)) {
-        lastProcessedKeyHash = conflict.keyHash;
-      }
+      advanceCursor(conflict);
     }
     pages += 1;
     if (full) break;

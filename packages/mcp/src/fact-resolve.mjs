@@ -488,10 +488,15 @@ export async function resolveFacts({
   if (allowedDomains.length === 0) {
     const results = request.keys.map((key) => makeForbiddenResult(key.key, 'unknown', ['domain_read_forbidden']));
     const warnings = uniqueStrings([...domainCodes, 'domain_read_forbidden']);
+    // forbidden 属非 deferred results：bytesUsed 必须累计其序列化字节（与通用契约一致）。
+    const forbiddenBytesUsed = results.reduce(
+      (sum, entry) => sum + byteLength(JSON.stringify(entry)),
+      0,
+    );
     const data = trimData(buildData({
       results,
       recordsUsed: 0,
-      bytesUsed: 0,
+      bytesUsed: forbiddenBytesUsed,
       indexState: mapIndexState(factIndex),
       builtStorageEpoch: typeof factIndex?.builtStorageEpoch === 'number' ? factIndex.builtStorageEpoch : 0,
       storageEpoch: typeof factIndex?.builtStorageEpoch === 'number' ? factIndex.builtStorageEpoch : 0,

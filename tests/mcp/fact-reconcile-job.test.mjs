@@ -261,6 +261,13 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
     expect(marker).toMatchObject({
       conflictId: CONFLICT_ID, state: 'conflict_terminal', sideCount: 2,
     });
+    // budgetResume 成功完成 marker/apply 前必须写回本次已完成 cursor（不能停留上一 attempt）。
+    const finished = await store.readJob(jobId);
+    expect(finished).toMatchObject({
+      status: 'conflict_terminal',
+      phase: 'verify',
+      cursor: { afterId: 'n_side_b', pageIndex: 2, scanned: 4, matched: 4 },
+    });
   });
 
   it('冲突已消失/证据变化：job done completed 不写冲突 marker；不自动重排；冲突变化产生新 dedupeKey', async () => {
@@ -566,6 +573,99 @@ describe('C2.2 fact_conflict paged job runner（unit/real FS）', () => {
       scopeHash: conflicts[0].keyHash,
       conflictId: conflicts[0].conflictId,
     });
+  });
+
+  it('scanFactConflictsForTick：invalid/reused/skipped 前缀也推进 cursor，慢盘预算耗尽不回退页首', async () => {
+    const dataDir = await tempDir();
+    const store = new ReconcileJobStore({ dataDir, now: () => 100_000, maxOpenJobs: 10 });
+    await store.init();
+    const invalidKey = '0'.repeat(64);
+    const reusedKey = '1'.repeat(64);
+    const markerKey = '2'.repeat(64);
+    const nextKey = '3'.repeat(64);
+    const conflictA = {
+      keyHash: reusedKey,
+      conflictId: `cf_${'a'.repeat(32)}`,
+      sideIds: ['n_a', 'n_b'],
+      sideCount: 2,
+      evidenceHash: 'b'.repeat(64),
+    };
+    await store.createOrGetJob({
+      kind: 'fact_conflict',
+      scopeHash: reusedKey,
+      conflictId: conflictA.conflictId,
+      evidenceHash: conflictA.evidenceHash,
+    });
+    const markerConflict = {
+      keyHash: markerKey,
+      conflictId: `cf_${'c'.repeat(32)}`,
+      sideIds: ['n_c', 'n_d'],
+      sideCount: 2,
+      evidenceHash: 'd'.repeat(64),
+    };
+    await store.writeConflict({
+      conflictId: markerConflict.conflictId,
+      keyHash: markerKey,
+      sideIds: ['n_c', 'n_d'],
+      state: 'conflict_terminal',
+      reason: 'functional_multiple_values',
+      jobId: null,
+      now: 100_000,
+    });
+    const nextConflict = {
+      keyHash: nextKey,
+      conflictId: `cf_${'e'.repeat(32)}`,
+      sideIds: ['n_e', 'n_f'],
+      sideCount: 2,
+      evidenceHash: 'f'.repeat(64),
+    };
+    const conflicts = [
+      {
+        keyHash: invalidKey,
+        conflictId: 'cf_short',
+        sideIds: ['n_x'],
+        sideCount: 1,
+        evidenceHash: '1'.repeat(64),
+      },
+      conflictA,
+      markerConflict,
+      nextConflict,
+    ];
+    let nowCalls = 0;
+    const now = () => {
+      nowCalls += 1;
+      return nowCalls <= 5 ? 100_000 : 100_500;
+    };
+    const result = await scanFactConflictsForTick({
+      store,
+      dataDir,
+      session,
+      now,
+      budgetMs: 200,
+      callIpc: async () => ({
+        state: 'ready',
+        retryable: false,
+        conflicts,
+        nextAfterKeyHash: null,
+        hasMore: false,
+      }),
+    });
+    expect(result).toMatchObject({
+      created: 0,
+      reused: 1,
+      skipped: 2,
+      pages: 0,
+      cursor: markerKey,
+      budgetExceeded: true,
+    });
+    const jobs = await store.listJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({
+      kind: 'fact_conflict',
+      scopeHash: reusedKey,
+      conflictId: conflictA.conflictId,
+    });
+    expect(jobs.some((job) => job.conflictId === nextConflict.conflictId)).toBe(false);
   });
 
   it('ReconcileCoordinator fact 扫描 cursor 持久化：worker 重启后携带 afterKeyHash 从 last keyHash 续扫，完成后清理', async () => {

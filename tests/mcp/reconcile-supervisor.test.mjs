@@ -223,9 +223,18 @@ describe('C2.1 daemon-side reconcile supervisor（fork/private IPC/token+proofKe
       return current && current.pid === supervisor.childPid ? current : false;
     }, 10000);
     const fence = { ownerToken: lock.ownerToken, epoch: lock.epoch };
+    const workerScope = {
+      workerPid: lock.pid,
+      workerStartTime: lock.processStartTime,
+      workerSession: lock.sessionId,
+      workerTokenHash: lock.workerTokenHash,
+      ownerToken: lock.ownerToken,
+      epoch: lock.epoch,
+    };
     const token = supervisor.workerToken;
     const validList = {
       v: 1,
+      ...workerScope,
       afterKeyHash: 'a'.repeat(64),
       limit: 2,
       deadlineAt: Date.now() + 500,
@@ -239,11 +248,15 @@ describe('C2.1 daemon-side reconcile supervisor（fork/private IPC/token+proofKe
       afterKeyHash: 'a'.repeat(64), limit: 2,
     }));
 
+    const { deadlineAt: _ignoreDeadline, ...listNoDeadline } = validList;
     const invalidListCases = [
       { ...validList, afterKeyHash: 'b'.repeat(64), deadlineAt: Date.now() + 5000 },
       { ...validList, afterKeyHash: 'b'.repeat(64), forged: true },
       { ...validList, afterKeyHash: 'b'.repeat(64), limit: 101 },
       { ...validList, afterKeyHash: 'b'.repeat(64), forged: 'x'.repeat(2100) },
+      { ...listNoDeadline, afterKeyHash: 'b'.repeat(64) },
+      { ...validList, afterKeyHash: 'b'.repeat(64), ownerToken: 'owner_mismatch' },
+      { ...validList, afterKeyHash: 'b'.repeat(64), epoch: lock.epoch + 1 },
     ];
     for (const payload of invalidListCases) {
       await expect(supervisor.handleRequest(
@@ -255,6 +268,7 @@ describe('C2.1 daemon-side reconcile supervisor（fork/private IPC/token+proofKe
     const conflictId = `cf_${'c'.repeat(32)}`;
     const validInspect = {
       v: 1,
+      ...workerScope,
       conflictKeyHash: 'a'.repeat(64),
       conflictId,
       deadlineAt: Date.now() + 500,

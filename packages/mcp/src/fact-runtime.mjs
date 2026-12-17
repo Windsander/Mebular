@@ -66,8 +66,12 @@ export const FACT_IPC_MAX_LIMIT = 100;
 
 const FACT_IPC_COMMON_FIELDS = new Set([
   'v', 'workerPid', 'workerStartTime', 'workerSession', 'workerTokenHash',
-  'ownerToken', 'epoch', 'fence',
+  'ownerToken', 'epoch', 'fence', 'deadlineAt',
 ]);
+const FACT_IPC_MAX_FIELD_LEN = 128;
+const FACT_IPC_MAX_UINT32 = 0xffffffff;
+const FACT_IPC_MAX_INT32 = 2_147_483_647;
+const FACT_IPC_HEX64 = /^[0-9a-f]{64}$/;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -82,13 +86,27 @@ export class FactConflictIpcValidationError extends Error {
   }
 }
 
+function requireValid(condition, message) {
+  if (!condition) throw new FactConflictIpcValidationError('validation_error', message);
+}
+
+function validBoundedString(value, maxLen = FACT_IPC_MAX_FIELD_LEN) {
+  return typeof value === 'string' && value.length >= 1 && value.length <= maxLen;
+}
+
+function validUint32(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= FACT_IPC_MAX_UINT32;
+}
+
 /**
  * 冻结 supervisor -> FactRuntime 私有 IPC payload schema（零写校验）：
  * - canonical JSON ≤ 2048 bytes；
- * - v=1；仅允许方法专属字段 + worker 鉴权/fence 字段；
- * - deadlineAt 必须是有限数字且 ≤ now()+1000ms（防任意拉长巡检）；
+ * - 必填 v=1 + worker/fence common 字段（workerPid int、workerStartTime finite≥0、
+ *   workerSession/ownerToken 1..128、workerTokenHash 64hex、epoch/fence.epoch uint32 整数）；
+ * - deadlineAt 必填：有限数字且 ≤ now()+1000ms（防任意拉长巡检/缺省静默退化）；
  * - listConflictsPage: afterKeyHash null|64hex, limit int 1..100；
- * - inspectConflict: conflictKeyHash 64hex, conflictId cf_<32hex>。
+ * - inspectConflict: conflictKeyHash 64hex, conflictId cf_<32hex>；
+ * - 仅允许 common + 方法专属字段，未知字段/超长/非法类型一律 validation_error。
  */
 export function validateFactConflictIpcPayload(method, payload, { now = () => Date.now() } = {}) {
   if (!isPlainObject(payload)) {
@@ -103,29 +121,45 @@ export function validateFactConflictIpcPayload(method, payload, { now = () => Da
   if (bytes > FACT_IPC_MAX_PAYLOAD_BYTES) {
     throw new FactConflictIpcValidationError('validation_error', `payload 超过 ${FACT_IPC_MAX_PAYLOAD_BYTES} bytes`);
   }
-  if (payload.v !== 1) {
-    throw new FactConflictIpcValidationError('validation_error', 'payload.v 必须为 1');
+  requireValid(payload.v === 1, 'payload.v 必须为 1');
+  requireValid(
+    typeof payload.workerPid === 'number' && Number.isInteger(payload.workerPid)
+      && payload.workerPid > 0 && payload.workerPid <= FACT_IPC_MAX_INT32,
+    'workerPid 必须为正 int32 整数',
+  );
+  requireValid(
+    typeof payload.workerStartTime === 'number' && Number.isFinite(payload.workerStartTime)
+      && payload.workerStartTime >= 0,
+    'workerStartTime 必须为有限非负数',
+  );
+  requireValid(validBoundedString(payload.workerSession), 'workerSession 必须为 1..128 字符串');
+  requireValid(
+    typeof payload.workerTokenHash === 'string' && FACT_IPC_HEX64.test(payload.workerTokenHash),
+    'workerTokenHash 必须为 64hex',
+  );
+  requireValid(validBoundedString(payload.ownerToken), 'ownerToken 必须为 1..128 字符串');
+  requireValid(validUint32(payload.epoch), 'epoch 必须为 uint32 整数');
+  requireValid(isPlainObject(payload.fence), 'fence 必须为对象');
+  for (const key of Object.keys(payload.fence)) {
+    requireValid(key === 'ownerToken' || key === 'epoch', `fence 含未知字段 ${key}`);
   }
-  if (payload.deadlineAt !== undefined) {
-    if (typeof payload.deadlineAt !== 'number' || !Number.isFinite(payload.deadlineAt)
-      || payload.deadlineAt <= 0 || payload.deadlineAt > now() + FACT_IPC_MAX_DEADLINE_MS) {
-      throw new FactConflictIpcValidationError('validation_error', 'deadlineAt 非法或超过上限');
-    }
-  }
-  if (payload.fence !== undefined) {
-    if (!isPlainObject(payload.fence)
-      || typeof payload.fence.ownerToken !== 'string'
-      || typeof payload.fence.epoch !== 'number') {
-      throw new FactConflictIpcValidationError('validation_error', 'fence 形状非法');
-    }
-  }
+  requireValid(validBoundedString(payload.fence.ownerToken), 'fence.ownerToken 必须为 1..128 字符串');
+  requireValid(validUint32(payload.fence.epoch), 'fence.epoch 必须为 uint32 整数');
+  requireValid(
+    payload.ownerToken === payload.fence.ownerToken && payload.epoch === payload.fence.epoch,
+    'ownerToken/epoch 必须与 fence 一致',
+  );
+  requireValid(
+    typeof payload.deadlineAt === 'number' && Number.isFinite(payload.deadlineAt)
+      && payload.deadlineAt > 0 && payload.deadlineAt <= now() + FACT_IPC_MAX_DEADLINE_MS,
+    'deadlineAt 必填且为有限数字 ≤ now()+1000ms',
+  );
   const allowed = new Set(FACT_IPC_COMMON_FIELDS);
   if (method === 'capability.factConflicts') {
     allowed.add('afterKeyHash');
     allowed.add('limit');
-    allowed.add('deadlineAt');
     if (payload.afterKeyHash !== undefined && payload.afterKeyHash !== null
-      && (typeof payload.afterKeyHash !== 'string' || !/^[0-9a-f]{64}$/.test(payload.afterKeyHash))) {
+      && (typeof payload.afterKeyHash !== 'string' || !FACT_IPC_HEX64.test(payload.afterKeyHash))) {
       throw new FactConflictIpcValidationError('validation_error', 'afterKeyHash 非法');
     }
     if (payload.limit !== undefined && (
@@ -137,8 +171,7 @@ export function validateFactConflictIpcPayload(method, payload, { now = () => Da
   } else if (method === 'capability.factConflictInspect') {
     allowed.add('conflictKeyHash');
     allowed.add('conflictId');
-    allowed.add('deadlineAt');
-    if (typeof payload.conflictKeyHash !== 'string' || !/^[0-9a-f]{64}$/.test(payload.conflictKeyHash)) {
+    if (typeof payload.conflictKeyHash !== 'string' || !FACT_IPC_HEX64.test(payload.conflictKeyHash)) {
       throw new FactConflictIpcValidationError('validation_error', 'conflictKeyHash 非法');
     }
     if (typeof payload.conflictId !== 'string' || !/^cf_[0-9a-f]{32}$/.test(payload.conflictId)) {
@@ -384,7 +417,7 @@ export function createFactRuntime(options = {}) {
     rebuildKickScheduled = true;
     const timer = setTimeout(() => {
       rebuildKickScheduled = false;
-      if (factIndex.state === 'ready' || factIndex.state === 'stale') {
+      if (factIndex.state === 'ready' || factIndex.state === 'stale' || factIndex.state === 'failed') {
         void factIndex.rebuild();
       }
     }, 0);
@@ -415,16 +448,18 @@ export function createFactRuntime(options = {}) {
         await view.end().catch(() => undefined);
         return { ok: false, state: 'stale', retryable: true, code: 'index_building' };
       }
-      if (stateAtOpen === 'oversized' || stateAtOpen === 'failed') {
+      if (stateAtOpen === 'oversized') {
         await view.end().catch(() => undefined);
         return {
           ok: false,
           state: 'unavailable',
           retryable: true,
-          code: stateAtOpen === 'oversized' ? 'index_oversized' : 'authority_unavailable',
+          code: 'index_oversized',
         };
       }
-      // empty/stale（本地失效）：等待单飞重建，但必须以同一 durable view frozenEpoch 验收。
+      // empty/stale/failed（含 transient authority 失败）：ensureFresh 触发单飞重建并在
+      // deadline 内等待，仍以同一 durable view frozenEpoch 验收；failed 不缓存为永久不可用，
+      // 每次调用都可重试构建，storage 恢复后自动回到 ready。
       const fresh = await factIndex.ensureFresh({ expectedEpoch: frozenEpoch, deadlineAt });
       if (fresh?.ok) return { ok: true, view, frozenEpoch };
       await view.end().catch(() => undefined);
@@ -516,8 +551,10 @@ export function createFactRuntime(options = {}) {
     const page = [];
     let bytes = 2;
     let hasMore = false;
+    let timedOut = false;
     for (let i = 0; i < candidates.length; i += 1) {
       if (now() > effectiveDeadline) {
+        timedOut = true;
         if (i < candidates.length) hasMore = true;
         break;
       }
@@ -537,13 +574,17 @@ export function createFactRuntime(options = {}) {
       page.push(projected);
       bytes += size;
     }
+    // 打包阶段超时且尚未产出任何 entry：绝不能返回 state:'ready'+空页+旧 cursor，
+    // 否则 worker 会把 nextAfterKeyHash===cursor 误判为扫描完成并清空 cursor/丢后段进度。
+    if (page.length === 0 && timedOut) return fail('stale', 'fact_page_budget_exceeded');
+    if (page.length === 0 && hasMore) return fail('unavailable', 'fact_conflicts_page_overflow');
     const last = page[page.length - 1];
     return {
       state: 'ready',
       retryable: false,
       conflicts: page,
       nextAfterKeyHash: last ? last.keyHash : afterKeyHash,
-      hasMore,
+      hasMore: timedOut ? true : hasMore,
       index: {
         state: 'ready',
         builtStorageEpoch: opened.frozenEpoch,

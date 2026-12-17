@@ -25,6 +25,7 @@
     "dist:mac": "node scripts/package.mjs --target mac",
     "dist:win": "node scripts/package.mjs --target win",
     "dist:linux": "node scripts/package.mjs --target linux",
+    "verify:dmg": "node scripts/verify-macos-dmg.mjs",
     "probe:packaged": "node scripts/probe-electron-package.mjs"
   },
   "devDependencies": {

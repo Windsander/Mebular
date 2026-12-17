@@ -147,6 +147,14 @@ run('packaged Electron probe（AB+D gate）', process.execPath, [
   '--target-arch', targetArch,
   ...(parsed.slice ? ['--slice', parsed.slice] : []),
 ]);
+if (parsed.target === 'mac' && process.platform === 'darwin') {
+  const dmgVerifyScript = join(here, 'verify-macos-dmg.mjs');
+  run('macOS DMG 验证（SHA256 / hdiutil / 架构 / ABI / build info）', process.execPath, [
+    dmgVerifyScript,
+    '--dist', join(appDir, 'dist'),
+    ...(parsed.allowL1Only ? ['--allow-l1-only'] : []),
+  ]);
+}
 
 const buildInfoPath = join(appDir, 'runtime', 'build-info.json');
 if (!existsSync(buildInfoPath)) fail('prepare-runtime 未生成 runtime/build-info.json');

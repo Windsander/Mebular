@@ -120,10 +120,32 @@ describe('D/Electron 锁定版本与打包配置', () => {
     for (const target of ['dir', 'mac', 'win', 'linux']) {
       expect(desktopPackage.scripts[`dist:${target}`]).toBe(`node scripts/package.mjs --target ${target}`);
     }
+    expect(desktopPackage.scripts['verify:dmg']).toBe('node scripts/verify-macos-dmg.mjs');
     expect(desktopPackage.scripts['probe:packaged']).toBe('node scripts/probe-electron-package.mjs');
     const packageScript = readFileSync(join(repoRoot, 'apps', 'desktop', 'scripts', 'package.mjs'), 'utf-8');
     expect(packageScript).toContain("'--allow-l1-only'");
     expect(packageScript).toContain('probe-electron-package.mjs');
+    expect(packageScript).toContain('verify-macos-dmg.mjs');
+  });
+
+  it('三平台 AB+D CI / publish：darwin 双 slice + Rosetta、win/linux probe、默认拒绝 L1-only', () => {
+    const ci = readFileSync(join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf-8');
+    const publish = readFileSync(join(repoRoot, '.github', 'workflows', 'publish.yml'), 'utf-8');
+    expect(ci).toContain('desktop-ab-d-darwin:');
+    expect(ci).toContain('desktop-ab-d-win32:');
+    expect(ci).toContain('desktop-ab-d-summary:');
+    expect(ci).toContain('desktop-ab-d-linux-report');
+    expect(ci).toContain('desktop-ab-d-darwin-report');
+    expect(ci).toContain('desktop-ab-d-win32-report');
+    expect(ci).toContain('--expect-platforms darwin,win32,linux');
+    expect(ci).toContain('softwareupdate --install-rosetta');
+    expect(ci).toMatch(/desktop-ab-d-darwin:[\s\S]{0,300}runs-on:\s*macos-15/);
+    expect(ci).toMatch(/desktop-ab-d-win32:[\s\S]{0,300}runs-on:\s*windows-latest/);
+    expect(publish).toMatch(/desktop-macos:[\s\S]{0,500}runs-on:\s*macos-15/);
+    expect(publish).toContain('softwareupdate --install-rosetta');
+    // 发布/CI 组合门禁不得静默传 --allow-l1-only（仅显式诊断/披露验证可单独传）。
+    expect(ci).not.toContain('--allow-l1-only');
+    expect(publish).not.toContain('--allow-l1-only');
   });
 
   it('本地已安装 @electron/rebuild 时 CLI 存在且版本 pinned', () => {

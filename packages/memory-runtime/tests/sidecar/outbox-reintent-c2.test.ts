@@ -1,6 +1,6 @@
 import { describe, it, expect } from '@jest/globals';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BoundedOutbox, SidecarLocalLayer } from '../../src/sidecar/local-layer.js';
@@ -954,6 +954,50 @@ describe('C2.1 reconcileHold settle 维护原语（真实 FS + HMAC proof + proo
       await ctx.cleanup();
     }
   });
+  it('rebase P1：cleanupDead/cleanup 对 corrupt dead JSON、非 OutboxItem dead 文件按文件名 fallback 加锁清理', async () => {
+    for (const op of ['cleanupDead', 'cleanup']) {
+      const ctx = await makeHost();
+      try {
+        await writeFile(join(ctx.deadRoot, 'corrupt-dead.json'), '{bad-json', { mode: 0o600 });
+        await writeFile(join(ctx.deadRoot, 'odd-dead.json'), JSON.stringify({ foo: 1 }), { mode: 0o600 });
+        if (op === 'cleanupDead') {
+          expect(await ctx.outbox.cleanupDead(NOW, 0)).toBe(2);
+        } else {
+          expect(await ctx.outbox.cleanup(NOW, 0)).toMatchObject({ expired: 0, deadRemoved: 2 });
+        }
+        await expect(stat(join(ctx.deadRoot, 'corrupt-dead.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(join(ctx.deadRoot, 'odd-dead.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await ctx.cleanup();
+      }
+    }
+  });
+
+  const posixIt = process.platform === 'win32' ? it.skip : it;
+  posixIt('rebase P1：cleanupDead/cleanup 对 dead 初始读取 I/O 错误（EACCES）透传不吞错', async () => {
+    for (const op of ['cleanupDead', 'cleanup']) {
+      const ctx = await makeHost();
+      try {
+        const dead = makeItem({
+          id: 'ob_blocked_read', requestId: 'req_blocked', state: 'dead',
+          deadAt: NOW - 31 * 24 * 60 * 60 * 1000,
+        });
+        const blockedPath = join(ctx.deadRoot, `${dead.id}.json`);
+        await writeDead(ctx.deadRoot, dead);
+        await chmod(blockedPath, 0o000);
+        const run = op === 'cleanupDead'
+          ? ctx.outbox.cleanupDead(NOW, 30)
+          : ctx.outbox.cleanup(NOW, 30);
+        await expect(run).rejects.toMatchObject({ code: 'EACCES' });
+        await chmod(blockedPath, 0o600);
+        await expect(stat(blockedPath)).resolves.toBeTruthy();
+      } finally {
+        await chmod(join(ctx.deadRoot, 'ob_blocked_read.json'), 0o600).catch(() => undefined);
+        await ctx.cleanup();
+      }
+    }
+  });
+
   it('P1-2：prepared raw intent + authority_committed done 审计允许 committed settle 删除 raw，不抛 outbox_conflict', async () => {
     const ctx = await makeHost();
     try {

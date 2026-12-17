@@ -778,10 +778,10 @@ export async function cleanup(host: OutboxHost, now = host.now(), retentionDays 
             expired += 1;
           }
         }
-        const deadRemoved = await cleanupDeadWithLineageLocks(host, now, retentionDays);
+        const deadRemoved = await host.cleanupDeadUnlocked(now, retentionDays);
         return { expired, deadRemoved };
       } finally {
-        await host.releaseRotationLock(host.rotationLockPath(), owner).catch(() => undefined);
+        await host.releaseRotationLock(host.rotationLockPath(), owner);
       }
     });
   }
@@ -790,48 +790,10 @@ async function cleanupDeadWithMutationLock(host: OutboxHost, now: number, retent
     const owner = `cleanup_dead_${process.pid}_${randomUUID()}`;
     await host.acquireRotationLock(host.rotationLockPath(), 'mutation', owner, now);
     try {
-      return await cleanupDeadWithLineageLocks(host, now, retentionDays);
+      return await host.cleanupDeadUnlocked(now, retentionDays);
     } finally {
-      await host.releaseRotationLock(host.rotationLockPath(), owner).catch(() => undefined);
+      await host.releaseRotationLock(host.rotationLockPath(), owner);
     }
-  }
-
-/**
- * P1-8：cleanupDead 的 LCK-5 临界区内逐 dead 项取 LCK-6 lineage lock，再重读 dead/protected/
- * done/intent/terminal/conflict/hold 判定并删除，避免与 coordinator re-intent/S4 并发删除。
- */
-async function cleanupDeadWithLineageLocks(host: OutboxHost, now: number, retentionDays: number): Promise<number> {
-    const entries = await readdir(host.deadRoot, { withFileTypes: true }).catch(() => []);
-    const cutoff = now - Math.max(0, retentionDays) * DAY_MS;
-    let removed = 0;
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const path = join(host.deadRoot, entry.name);
-      const initial = await readJsonFile<OutboxItem & { deadAt?: number }>(path).catch(() => null);
-      if (!initial) continue;
-      const lineageRootId = typeof initial.lineageRootId === 'string' && initial.lineageRootId.length > 0
-        ? initial.lineageRootId : initial.id;
-      const lineageOwner = `cleanup_dead_ln_${process.pid}_${randomUUID()}`;
-      try {
-        const removedOne = await host.withLineageLock(lineageRootId, lineageOwner, now, async () => {
-          const item = await readJsonFile<OutboxItem & { deadAt?: number }>(path);
-          if (!item || typeof item.meta?.lineageNormalizationError === 'string') return 0;
-          if (item.reconcileHold?.version === 1) return 0;
-          if (await deadItemHasProtection(host, item, now)) return 0;
-          const deadAt = typeof item.deadAt === 'number' ? item.deadAt : null;
-          if (deadAt === null || deadAt <= cutoff) {
-            await rm(path, { force: true });
-            return 1;
-          }
-          return 0;
-        });
-        removed += removedOne;
-      } catch (error) {
-        if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') continue;
-        throw error;
-      }
-    }
-    return removed;
   }
 
 export async function cleanupDeadUnlocked(host: OutboxHost, now: number, retentionDays: number): Promise<number> {

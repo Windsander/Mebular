@@ -740,7 +740,7 @@ export class CapabilityBarrierRuntime {
           // 先只读检测 pending journal（含 malformed 校验）与 DB/file 不一致：
           // - pending journal / 可 reconcile 的 DB-file 差异 -> recovery_pending，等待 worker fenced 恢复；
           // - 其它结构性损坏（含表行存在但文件缺失）-> 只读 scan/校验抛出并 markCorrupt。
-          const pending = this.#inspectPendingJournals();
+          const pending = await this.#inspectPendingJournals();
           if (pending.pending) {
             this.#markRecoveryPending(pending.reason);
           } else {
@@ -761,7 +761,7 @@ export class CapabilityBarrierRuntime {
     return this;
   }
 
-  #inspectPendingJournals() {
+  async #inspectPendingJournals() {
     if (!this.db) return { pending: false, activeMigrationRows: 0, foldRows: 0, reason: null };
     const activeRows = this.db.prepare('SELECT * FROM active_migration_journal').all();
     for (const row of activeRows) {
@@ -774,8 +774,47 @@ export class CapabilityBarrierRuntime {
       this.#validateMigrationJournalEntries(entries);
     }
     const foldRows = this.db.prepare('SELECT * FROM fold_journal').all();
+    let ledgerLoaded = false;
+    let foldLedger = null;
+    const loadFoldLedger = async () => {
+      if (!ledgerLoaded) {
+        const found = await this.readFoldedLedger();
+        foldLedger = found?.ledger ?? null;
+        ledgerLoaded = true;
+      }
+      return foldLedger;
+    };
     for (const row of foldRows) {
-      this.#validateFoldJournalRow(row);
+      const { sourceRefs, replacementRefs } = this.#validateFoldJournalRow(row);
+      if (row.mode === 'refresh') {
+        // P2-1：strict open 即重算 refreshId 并与 ledger 对齐；随机/篡改 refresh fold_id 直接 corrupt。
+        const ledger = await loadFoldLedger();
+        if (!ledger) {
+          throw new BarrierError('proof_consumption_corrupt', 'fold_journal refresh 缺少 folded ledger', false);
+        }
+        const committed = ledger.lastRefreshCommit?.refreshId === row.fold_id;
+        if (committed) {
+          this.#validateFoldCommitAlignment(row, ledger, ledger.lastRefreshCommit, sourceRefs, replacementRefs);
+        } else {
+          if (row.state === 'committed') {
+            throw new BarrierError('proof_consumption_corrupt', 'fold_journal committed refresh 缺少匹配 ledger commit', false);
+          }
+          const recomputed = refreshIdOf({
+            barrierDbId: this.barrierDbId,
+            refreshSeq: row.refresh_seq,
+            sourceSegments: sourceRefs,
+            replacementPlan: replacementRefs.map((ref) => ({
+              segmentSeq: ref.segmentSeq,
+              entryCount: ref.entryCount,
+              entriesDigest: ref.entriesDigest,
+            })),
+            targetRootHash: ledger.rootHash,
+          });
+          if (recomputed !== row.fold_id) {
+            throw new BarrierError('proof_consumption_corrupt', 'fold_journal refresh_id 重算不一致', false);
+          }
+        }
+      }
     }
     if (activeRows.length > 0) {
       return {
@@ -811,6 +850,7 @@ export class CapabilityBarrierRuntime {
     const hex64 = (value) => /^[0-9a-f]{64}$/.test(String(value ?? ''));
     if (!Number.isInteger(ref.segmentSeq) || ref.segmentSeq < 1 || ref.segmentSeq > 99_999_999) return false;
     if (!hex64(ref.segmentFileNameHash) || !hex64(ref.segmentFileHash)) return false;
+    if (ref.segmentFileNameHash !== sha256Hex(`${String(ref.segmentSeq).padStart(8, '0')}.json`)) return false;
     if (!Number.isInteger(ref.byteLength) || ref.byteLength < 1 || ref.byteLength > PROOF_SPILL_MAX_BYTES) return false;
     if (replacement) {
       if (!Number.isInteger(ref.entryCount) || ref.entryCount < 1 || ref.entryCount > PROOF_SPILL_MAX_ENTRIES) return false;
@@ -1044,17 +1084,70 @@ export class CapabilityBarrierRuntime {
     return authorized;
   }
 
+  async #cleanupAbortedCompactionChunks(compactionPlans) {
+    if (!compactionPlans || compactionPlans.size === 0) return 0;
+    const entries = await readdir(this.paths.proofCompactedDir, { withFileTypes: true }).catch((error) => {
+      if (error?.code === 'ENOENT') return [];
+      throw new BarrierError('proof_consumption_corrupt', 'proof-compacted 目录读取失败', false);
+    });
+    let removed = 0;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const chunkPath = join(this.paths.proofCompactedDir, entry.name);
+      const raw = await readJsonSafe(chunkPath, null);
+      if (!raw || typeof raw.cleanupId !== 'string' || typeof raw.cleanupManifestHash !== 'string') continue;
+      const plan = compactionPlans.get(raw.cleanupId);
+      if (!plan || plan.manifestHash !== raw.cleanupManifestHash) continue;
+      try {
+        validateCompactedChunk(raw, entry.name);
+      } catch (error) {
+        throw new BarrierError('proof_consumption_corrupt', error?.message ?? 'aborted compaction chunk 非法', false);
+      }
+      await this.#assertFence();
+      await rm(chunkPath, { force: true }).catch((error) => {
+        if (error?.code !== 'ENOENT') {
+          throw new BarrierError('proof_consumption_corrupt', 'aborted compaction chunk 清理失败', true);
+        }
+      });
+      removed += 1;
+    }
+    if (removed > 0) await fsyncDir(this.paths.proofCompactedDir).catch(() => undefined);
+    return removed;
+  }
+
   async #restoreAbortedCleanupQuarantine() {
     if (!this.db) return 0;
     const plans = this.db.prepare(
       "SELECT * FROM cleanup_plans WHERE state IN ('aborted','expired')",
     ).all();
     if (plans.length === 0) return 0;
+    const planById = new Map(plans.map((plan) => [plan.cleanup_id, plan]));
+    const quarantineRoot = join(this.paths.proofConsumptionRoot, '.quarantine');
+    let qRootEntries = [];
+    try {
+      qRootEntries = await readdir(quarantineRoot, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        throw new BarrierError('proof_consumption_corrupt', 'quarantine 根目录读取失败', false);
+      }
+    }
+    // P2：仅处理 quarantine 目录实际存在的 aborted/expired plan，避免每次 reconcile 对历史 4000 行做 O(N) manifest I/O。
+    const pendingQuarantineIds = qRootEntries
+      .filter((entry) => entry.isDirectory() && planById.has(entry.name))
+      .map((entry) => entry.name);
+    const compactionPlans = new Map(
+      plans.filter((plan) => plan.kind === 'compaction')
+        .map((plan) => [plan.cleanup_id, { manifestHash: plan.manifest_hash }]),
+    );
+    await this.#cleanupAbortedCompactionChunks(compactionPlans);
+    if (pendingQuarantineIds.length === 0) return 0;
     const manifestCache = new Map();
     let restored = 0;
-    for (const plan of plans) {
+    for (const cleanupId of pendingQuarantineIds) {
+      const plan = planById.get(cleanupId);
+      if (!plan) continue;
       const manifest = await this.#readValidatedCleanupManifest(plan, manifestCache);
-      const qDir = this.#cleanupPlanPaths(plan.cleanup_id).quarantineDir;
+      const qDir = this.#cleanupPlanPaths(cleanupId).quarantineDir;
       for (const c of manifest.candidates) {
         const rel = this.#relativeProofPath('history', c.fileName);
         if (c.pathHash !== sha256Hex(rel)
@@ -1113,7 +1206,7 @@ export class CapabilityBarrierRuntime {
         });
       }
     }
-    if (restored > 0) await fsyncDir(join(this.paths.proofConsumptionRoot, '.quarantine')).catch(() => undefined);
+    if (restored > 0) await fsyncDir(quarantineRoot).catch(() => undefined);
     return restored;
   }
 
@@ -1228,12 +1321,29 @@ export class CapabilityBarrierRuntime {
       }
       return quarantineByCleanupNonce;
     };
+    let quarantineDirIds = null;
+    const getQuarantineDirIds = async () => {
+      if (!quarantineDirIds) {
+        let entries = [];
+        try {
+          entries = await readdir(join(this.paths.proofConsumptionRoot, '.quarantine'), { withFileTypes: true });
+        } catch (error) {
+          if (error?.code !== 'ENOENT') {
+            throw new BarrierError('proof_consumption_corrupt', 'quarantine 根目录读取失败', false);
+          }
+        }
+        quarantineDirIds = new Set(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+      }
+      return quarantineDirIds;
+    };
     let abortedCandidatesByNonce = null;
     const getAbortedCandidates = async () => {
       if (abortedCandidatesByNonce) return abortedCandidatesByNonce;
+      const presentDirs = await getQuarantineDirIds();
       const map = new Map();
       for (const planRow of cleanupPlans.values()) {
         if (planRow.state !== 'aborted' && planRow.state !== 'expired') continue;
+        if (!presentDirs.has(planRow.cleanup_id)) continue;
         const manifest = await getPlanManifest(planRow);
         for (const candidate of manifest.candidates) {
           const rel = this.#relativeProofPath('history', candidate.fileName);
@@ -1332,6 +1442,42 @@ export class CapabilityBarrierRuntime {
     for (const [nonceDigest] of nonceRows) {
       if (!fileNonceSet.has(nonceDigest) && !authorizedMissing.has(nonceDigest)) {
         throw new BarrierError('proof_consumption_corrupt', 'proof_nonce_digest 行缺少对应热文件');
+      }
+    }
+    // P2-4：aborted/expired plan 有 quarantine 文件但 row/nonce row 均缺失时也必须是可恢复 pending。
+    const abortedPlanIds = new Set(
+      [...cleanupPlans.values()]
+        .filter((plan) => plan.state === 'aborted' || plan.state === 'expired')
+        .map((plan) => plan.cleanup_id),
+    );
+    if (abortedPlanIds.size > 0) {
+      const presentDirs = await getQuarantineDirIds();
+      const presentAborted = [...presentDirs].filter((cleanupId) => abortedPlanIds.has(cleanupId));
+      if (presentAborted.length > 0) {
+        const candidates = await getAbortedCandidates();
+        const qMap = await getQuarantineByCleanupNonce();
+        for (const [key, qf] of qMap) {
+          if (!abortedPlanIds.has(qf.cleanupId)) continue;
+          const entries = candidates.get(qf.record.nonceDigest) ?? [];
+          const matched = entries.find((entry) => entry.cleanupId === qf.cleanupId
+            && entry.candidate.fileName === qf.fileName
+            && entry.candidate.fileHash === qf.fileHash
+            && entry.candidate.fileSize === qf.fileSize
+            && entry.candidate.scopeHash === qf.record.scopeHash
+            && entry.candidate.holdToken === qf.record.holdToken
+            && entry.candidate.attempt === qf.record.attempt);
+          if (!matched) {
+            throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup quarantine 与 manifest 不一致', false);
+          }
+          const row = activeRows.get(qf.record.nonceDigest) ?? historyRows.get(qf.record.nonceDigest) ?? null;
+          if (row && !this.#proofRowMatches(row, this.#rowForFile(qf))) {
+            throw new BarrierError('proof_consumption_corrupt', 'aborted cleanup quarantine 与表行不一致', false);
+          }
+          void key;
+          needsReconcile = true;
+        }
+        // 即使目录已空，也需 fenced reconcile 清理空 quarantine 目录。
+        needsReconcile = true;
       }
     }
     if (activeRows.size > BARRIER_PROOF_ACTIVE_LIMIT || historyRows.size > BARRIER_PROOF_HISTORY_LIMIT
@@ -2476,7 +2622,18 @@ export class CapabilityBarrierRuntime {
     if (!Array.isArray(entries) || entries.length === 0 || entries.length > 4) {
       throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entries 数量非法');
     }
+    const allowedKeys = new Set([
+      'sourceActivePathHash', 'sourceFileHash', 'scopeHash', 'holdToken', 'attempt',
+      'nonceDigest', 'targetNamespace', 'targetPathHash', 'targetFileHash', 'segmentSeq',
+    ]);
     for (const e of entries) {
+      if (!isObject(e)) {
+        throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entry 非法');
+      }
+      // P1-A：严格白名单键，拒绝 legacy fromPath/toPath 等任意路径字段。
+      if (Object.keys(e).some((key) => !allowedKeys.has(key))) {
+        throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entry 含非法键');
+      }
       if (!/^[0-9a-f]{64}$/.test(String(e.sourceActivePathHash ?? ''))
         || !/^[0-9a-f]{64}$/.test(String(e.sourceFileHash ?? ''))
         || !/^[0-9a-f]{64}$/.test(String(e.scopeHash ?? ''))
@@ -2484,7 +2641,9 @@ export class CapabilityBarrierRuntime {
         || !/^[0-9a-f]{64}$/.test(String(e.nonceDigest ?? ''))
         || (e.targetNamespace !== 'active' && e.targetNamespace !== 'history' && e.targetNamespace !== 'spill')
         || (e.targetPathHash !== undefined && !/^[0-9a-f]{64}$/.test(String(e.targetPathHash)))
-        || (e.targetFileHash !== undefined && !/^[0-9a-f]{64}$/.test(String(e.targetFileHash)))) {
+        || (e.targetFileHash !== undefined && !/^[0-9a-f]{64}$/.test(String(e.targetFileHash)))
+        || (e.segmentSeq !== undefined
+          && (!Number.isInteger(e.segmentSeq) || e.segmentSeq < 1 || e.segmentSeq > 99_999_999))) {
         throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entry 非法');
       }
     }
@@ -2588,7 +2747,8 @@ export class CapabilityBarrierRuntime {
     if (!this.db) return;
     const rows = this.db.prepare('SELECT * FROM active_migration_journal').all();
     if (!rows.length) return;
-    for (const row of rows) {
+    // 所有文件操作前先完整解析/校验全部 journal 行，malformed 行 fail-closed 且零删除/写入。
+    const validatedRows = rows.map((row) => {
       let entries;
       try {
         entries = JSON.parse(row.prepared_files_json ?? '[]');
@@ -2596,12 +2756,15 @@ export class CapabilityBarrierRuntime {
         throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entries 损坏', false);
       }
       this.#validateMigrationJournalEntries(entries);
+      return { row, entries };
+    });
+    for (const { row, entries } of validatedRows) {
       await this.#assertFence();
       for (const e of entries) {
-        // 兼容旧行绝对 fromPath/toPath（若存在）；新行只保存 pathHash，不落本地路径。
+        // 仅通过 canonical 目录内 pathHash 查找恢复路径；不再使用任何 legacy 绝对路径字段。
         if (row.state === 'prepared') {
-          const targetPath = e.toPath ?? await this.#findJournalFilePath(e.targetPathHash);
-          const sourcePath = e.fromPath ?? await this.#findJournalFilePath(e.sourceActivePathHash);
+          const targetPath = await this.#findJournalFilePath(e.targetPathHash);
+          const sourcePath = await this.#findJournalFilePath(e.sourceActivePathHash);
           if (targetPath) {
             let targetBytes = null;
             try {
@@ -2632,7 +2795,7 @@ export class CapabilityBarrierRuntime {
             }
           }
         } else if (row.state === 'committed') {
-          const sourcePath = e.fromPath ?? await this.#findJournalFilePath(e.sourceActivePathHash);
+          const sourcePath = await this.#findJournalFilePath(e.sourceActivePathHash);
           if (sourcePath) {
             try {
               await this.#assertFence();
@@ -3574,17 +3737,117 @@ export class CapabilityBarrierRuntime {
     return stagingDir;
   }
 
-  async #finalizeFoldTail(journalRow, ledger, validatedSourceRefs = null) {
+  async #finalizeFoldTail(journalRow, ledger, validated = null) {
     const operationId = journalRow.fold_id;
     if (!/^[0-9a-f]{64}$/.test(String(operationId ?? ''))) {
       throw new BarrierError('proof_consumption_corrupt', 'fold finalize operationId 非法', false);
     }
+    const mode = journalRow.mode;
+    if (mode !== 'fold' && mode !== 'refresh') {
+      throw new BarrierError('proof_consumption_corrupt', 'fold finalize mode 非法', false);
+    }
+    const sourceRefs = validated?.sourceSegments
+      ?? this.#parseFoldSegmentRefs(journalRow.source_segments_json, { replacement: false, allowEmpty: false });
+    if (!Array.isArray(sourceRefs) || sourceRefs.length === 0
+      || sourceRefs.some((ref) => !this.#isValidFoldSpillRef(ref, { replacement: false }))) {
+      throw new BarrierError('proof_consumption_corrupt', 'fold_journal source refs 非法', false);
+    }
+    let replacementRefs;
+    if (validated && Array.isArray(validated.replacementSegments)) {
+      replacementRefs = validated.replacementSegments;
+    } else if (typeof journalRow.replacement_segments_json === 'string') {
+      replacementRefs = this.#parseFoldSegmentRefs(journalRow.replacement_segments_json, {
+        replacement: true,
+        allowEmpty: mode === 'fold',
+      });
+    } else if (mode === 'refresh') {
+      replacementRefs = ledger?.lastRefreshCommit?.replacementSegments ?? null;
+    } else {
+      replacementRefs = [];
+    }
+    if (!Array.isArray(replacementRefs)
+      || replacementRefs.length > 16
+      || replacementRefs.some((ref) => !this.#isValidFoldSpillRef(ref, { replacement: true }))
+      || (mode === 'fold' && replacementRefs.length !== 0)
+      || (mode === 'refresh' && replacementRefs.length === 0)) {
+      throw new BarrierError('proof_consumption_corrupt', 'fold_journal replacement refs 非法', false);
+    }
+    const expectedFoldedChecksum = validated?.foldedChecksum ?? journalRow.folded_checksum ?? null;
+    const isAtomicTempName = (name) => name.startsWith('.') || name.includes('.tmp-');
     const stagingDir = join(this.paths.proofFoldedDir, '.staging', operationId);
     const canonicalBucketsDir = join(this.paths.proofFoldedDir, 'buckets');
+    const preparedDir = join(this.paths.proofSpillDir, '.prepared', operationId);
+
+    // P1：committed refresh 的 .prepared 文件必须与 replacementRefs 精确一一绑定；
+    // 缺文件/多文件/错文件全部在写入/迁移任何文件前 fail-closed。
+    const expectedPrepared = new Map();
+    for (const ref of replacementRefs) {
+      const fileName = `${String(ref.segmentSeq).padStart(8, '0')}.json`;
+      if (sha256Hex(fileName) !== ref.segmentFileNameHash || expectedPrepared.has(fileName)) {
+        throw new BarrierError('proof_consumption_corrupt', 'fold_journal replacement 文件名 hash 非法', false);
+      }
+      expectedPrepared.set(fileName, ref);
+    }
+    const preparedEntries = await readDirStrictOrAbsent(preparedDir);
+    const seenPrepared = new Set();
+    const validatedPrepared = [];
+    for (const entry of preparedEntries) {
+      if (isAtomicTempName(entry.name)) continue;
+      if (!entry.isFile() || !entry.name.endsWith('.json')) {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件非法 ${entry.name}`, false);
+      }
+      const ref = expectedPrepared.get(entry.name);
+      if (!ref || seenPrepared.has(entry.name)) {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件多余/不匹配 ${entry.name}`, false);
+      }
+      let bytes;
+      try {
+        bytes = await readFile(join(preparedDir, entry.name));
+      } catch (error) {
+        throw new BarrierError(
+          'proof_consumption_corrupt',
+          `spill prepared 读取失败 ${entry.name}`,
+          error?.code === 'ENOENT',
+        );
+      }
+      if (rawSha256(bytes) !== ref.segmentFileHash) {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件 hash 不一致 ${entry.name}`, false);
+      }
+      let record;
+      try { record = JSON.parse(bytes.toString('utf8')); } catch {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 损坏 ${entry.name}`, false);
+      }
+      try {
+        validateSpillRecord(record, entry.name);
+      } catch (error) {
+        throw new BarrierError('proof_consumption_corrupt', error?.message ?? `spill prepared 非法 ${entry.name}`, false);
+      }
+      if (record.segmentSeq !== ref.segmentSeq
+        || record.byteLength !== ref.byteLength
+        || !Array.isArray(record.entries)
+        || record.entries.length !== ref.entryCount
+        || spillEntriesDigest(record.entries) !== ref.entriesDigest) {
+        throw new BarrierError('proof_consumption_corrupt', `spill prepared 与 replacement refs 不一致 ${entry.name}`, false);
+      }
+      seenPrepared.add(entry.name);
+      validatedPrepared.push({ fileName: entry.name, bytes, ref, record });
+    }
+    if (seenPrepared.size !== expectedPrepared.size) {
+      throw new BarrierError('proof_consumption_corrupt', 'spill prepared 文件集合缺失', false);
+    }
+    if (mode === 'refresh' && expectedFoldedChecksum !== null) {
+      const allEntries = [...validatedPrepared]
+        .sort((a, b) => a.ref.segmentSeq - b.ref.segmentSeq)
+        .flatMap((item) => item.record.entries);
+      if (spillEntriesDigest(allEntries) !== expectedFoldedChecksum) {
+        throw new BarrierError('proof_consumption_corrupt', 'fold_journal refresh folded_checksum 与 prepared 不一致', false);
+      }
+    }
+
+    // 以上校验全部通过后才开始任何文件写入/迁移。
     await ensurePrivateDir(canonicalBucketsDir);
     // P1：committed tail fail-closed：readdir/read/parse/validate/fsync/rm 任一失败保留 fold_journal 供恢复。
     const stagingEntries = await readDirStrictOrAbsent(stagingDir);
-    const isAtomicTempName = (name) => name.startsWith('.') || name.includes('.tmp-');
     for (const entry of stagingEntries) {
       // P2：忽略/清理 canonical atomic write 崩溃残留的 .tmp 文件（不作为 bucket 校验，也不升级为 corrupt）。
       if (isAtomicTempName(entry.name)) continue;
@@ -3635,29 +3898,17 @@ export class CapabilityBarrierRuntime {
       }
       await fsyncDir(canonicalNoncesDir);
     }
-    const preparedDir = join(this.paths.proofSpillDir, '.prepared', operationId);
-    const preparedEntries = await readDirStrictOrAbsent(preparedDir);
-    for (const entry of preparedEntries) {
-      if (isAtomicTempName(entry.name)) continue;
-      if (!entry.isFile() || !entry.name.endsWith('.json')) {
-        throw new BarrierError('proof_consumption_corrupt', `spill prepared 文件非法 ${entry.name}`, false);
-      }
-      const bytes = await readFile(join(preparedDir, entry.name)).catch(() => {
-        throw new BarrierError('proof_consumption_corrupt', `spill prepared 读取失败 ${entry.name}`, true);
-      });
-      let record;
-      try { record = JSON.parse(bytes.toString('utf8')); } catch {
-        throw new BarrierError('proof_consumption_corrupt', `spill prepared 损坏 ${entry.name}`, false);
-      }
-      validateSpillRecord(record, entry.name);
+    for (const prepared of validatedPrepared) {
       await this.#assertFence();
-      const dest = join(this.paths.proofSpillDir, entry.name);
-      await writePrivateTextDurable(dest, bytes.toString('utf8'));
+      const dest = join(this.paths.proofSpillDir, prepared.fileName);
+      await writePrivateTextDurable(dest, prepared.bytes.toString('utf8'));
       await chmod(dest, 0o600).catch(() => undefined);
       await fsyncDir(this.paths.proofSpillDir);
       await this.#assertFence();
-      await rm(join(preparedDir, entry.name)).catch(() => {
-        throw new BarrierError('proof_consumption_corrupt', `spill prepared 清理失败 ${entry.name}`, true);
+      await rm(join(preparedDir, prepared.fileName)).catch((error) => {
+        if (error?.code !== 'ENOENT') {
+          throw new BarrierError('proof_consumption_corrupt', `spill prepared 清理失败 ${prepared.fileName}`, true);
+        }
       });
     }
     await this.#assertFence();
@@ -3666,13 +3917,7 @@ export class CapabilityBarrierRuntime {
         throw new BarrierError('proof_consumption_corrupt', 'spill prepared 目录清理失败', true);
       }
     });
-    const sourceRefs = validatedSourceRefs
-      ?? this.#parseFoldSegmentRefs(journalRow.source_segments_json, { replacement: false, allowEmpty: false });
-    if (!Array.isArray(sourceRefs) || sourceRefs.length === 0
-      || sourceRefs.some((ref) => !this.#isValidFoldSpillRef(ref, { replacement: false }))) {
-      throw new BarrierError('proof_consumption_corrupt', 'fold_journal source refs 非法', false);
-    }
-    const committedAt = journalRow.mode === 'refresh'
+    const committedAt = mode === 'refresh'
       ? (ledger?.lastRefreshCommit?.committedAt ?? this.now())
       : (ledger?.lastFoldCommit?.committedAt ?? this.now());
     await this.#moveSpillSourcesToAborted(sourceRefs, operationId, committedAt, this.now());
@@ -3724,8 +3969,12 @@ export class CapabilityBarrierRuntime {
       if (ledgerCommitted) {
         const commit = row.mode === 'fold' ? ledger.lastFoldCommit : ledger.lastRefreshCommit;
         this.#validateFoldCommitAlignment(row, ledger, commit, sourceRefs, replacementRefs);
-        // committed 恢复以 ledger commit 的 sourceSegments 为权威（已与 journal 逐项对齐）。
-        await this.#finalizeFoldTail(row, ledger, commit.sourceSegments);
+        // committed 恢复以 ledger commit 的 source/replacement segments 为权威（已与 journal 逐项对齐）。
+        await this.#finalizeFoldTail(row, ledger, {
+          sourceSegments: commit.sourceSegments,
+          replacementSegments: commit.replacementSegments,
+          foldedChecksum: row.folded_checksum,
+        });
       } else if (row.state === 'committed') {
         throw new BarrierError('proof_consumption_corrupt', 'fold_journal committed 行缺少匹配 ledger commit', false);
       } else {
@@ -3950,7 +4199,11 @@ export class CapabilityBarrierRuntime {
         mode: 'refresh',
         source_segments_json: JSON.stringify(sourceRefs),
         created_at: now,
-      }, sealedLedger);
+      }, sealedLedger, {
+        sourceSegments: sourceRefs,
+        replacementSegments: replacementRefs,
+        foldedChecksum: spillEntriesDigest(allEntries),
+      });
       return {
         folded: 0, refresh: true, refreshId, refreshSeq,
         replacedSegments: replacementRefs, sourceSegments: sourceRefs,
@@ -4231,7 +4484,11 @@ export class CapabilityBarrierRuntime {
       mode: 'fold',
       source_segments_json: JSON.stringify(sourceRefs),
       created_at: now,
-    }, sealedLedger);
+    }, sealedLedger, {
+      sourceSegments: sourceRefs,
+      replacementSegments: [],
+      foldedChecksum: foldedEntriesDigest,
+    });
     void stagingDir;
     return {
       folded: entries.length,
@@ -6371,8 +6628,15 @@ export class CapabilityBarrierRuntime {
       const markerValid = isObject(markerRaw)
         && markerRaw.version === 1 && markerRaw.kind === 'barrier_initialized'
         && typeof markerRaw.barrierDbId === 'string' && /^bdi_[0-9a-f]{64}$/.test(markerRaw.barrierDbId);
+      const abortedCompactionPlans = new Map(
+        [...cleanupPlanItems.values()]
+          .filter((item) => (item.planState === 'aborted' || item.planState === 'expired')
+            && item.planKind === 'compaction')
+          .map((item) => [item.cleanupId, { manifestHash: item.manifestHash }]),
+      );
       let oldGeneration = 0;
       let oldRepair = 0;
+      let oldDbId = null;
       let oldDbReadable = false;
       try {
         if (await fileExists(this.paths.dbPath)) {
@@ -6380,6 +6644,10 @@ export class CapabilityBarrierRuntime {
           try {
             oldGeneration = Number(schemaMeta(oldDb, 'barrier_generation') ?? 0) || 0;
             oldRepair = Number(schemaMeta(oldDb, 'repair_generation') ?? 0) || 0;
+            const candidateDbId = schemaMeta(oldDb, 'barrier_db_id');
+            if (typeof candidateDbId === 'string' && /^bdi_[0-9a-f]{64}$/.test(candidateDbId)) {
+              oldDbId = candidateDbId;
+            }
             oldDbReadable = true;
           } catch {
             oldDbReadable = false;
@@ -6390,6 +6658,29 @@ export class CapabilityBarrierRuntime {
       } catch {
         oldDbReadable = false;
       }
+      const evidenceDbIds = new Set();
+      for (const item of cleanupPlanList) {
+        if (typeof item.barrierDbId === 'string' && /^bdi_[0-9a-f]{64}$/.test(item.barrierDbId)) {
+          evidenceDbIds.add(item.barrierDbId);
+        }
+      }
+      for (const item of cleanupManifestItems.values()) {
+        if (typeof item.barrierDbId === 'string' && /^bdi_[0-9a-f]{64}$/.test(item.barrierDbId)) {
+          evidenceDbIds.add(item.barrierDbId);
+        }
+      }
+      if (evidenceDbIds.size > 1) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'cleanup_plan barrierDbId 不一致');
+      }
+      const evidenceDbId = evidenceDbIds.size === 1 ? [...evidenceDbIds][0] : null;
+      // P2：marker 无效/缺失时保留旧 DB 或 durable cleanup manifest 的 barrierDbId，避免新 id 与既有 manifest/plan 绑定失配。
+      const newDbId = markerValid
+        ? markerRaw.barrierDbId
+        : (evidenceDbId ?? oldDbId ?? barrierDbIdOf(now));
+      if (markerValid && evidenceDbId && markerRaw.barrierDbId !== evidenceDbId) {
+        throw new BarrierError('barrier_repair_evidence_invalid', 'marker barrierDbId 与 cleanup manifest 不一致');
+      }
+      await this.#cleanupAbortedCompactionChunks(abortedCompactionPlans);
       await this.#assertFence();
       if (this.db) {
         try { this.db.close(); } catch { /* ignore */ }
@@ -6409,7 +6700,6 @@ export class CapabilityBarrierRuntime {
         }
       }
       await this.#assertFence();
-      const newDbId = markerValid ? markerRaw.barrierDbId : barrierDbIdOf(now);
       const db = new this.DbClass(this.paths.dbPath);
       applySqlitePragmas(db);
       createSchema(db);

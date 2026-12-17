@@ -62,7 +62,7 @@ const fakeService = {
   }),
 };
 
-async function start({ enabled, beforeConfigWrite = null, afterConfigRename = null }) {
+async function start({ enabled, beforeConfigWrite = null, afterConfigRename = null, ...extra }) {
   const home = await tempDir();
   process.env.MEBULAR_CLOUD_ROOT = join(home, 'cloud');
   delete process.env.MEBULAR_CAPABILITY_TOKEN;
@@ -82,6 +82,7 @@ async function start({ enabled, beforeConfigWrite = null, afterConfigRename = nu
     manageMemoryRuntime: true,
     ...(beforeConfigWrite ? { beforeConfigWrite } : {}),
     ...(afterConfigRename ? { afterConfigRename } : {}),
+    ...extra,
   });
   servers.push(server);
   return { home, server, base: `http://127.0.0.1:${server.port}` };
@@ -449,6 +450,48 @@ describe('serve + Memory Runtime supervisor', () => {
     servers.splice(servers.indexOf(server), 1);
     await waitFor(() => !pidAlive(ready.pid), { timeoutMs: 10000 });
     await waitFor(() => !existsSync(join(home, 'memory-runtime.json')), { timeoutMs: 10000 });
+  }, 30000);
+
+  it('P2-6：serve close 撤销 token 后仍用捕获凭据恢复 pending sidecar，且不再次 dispose/stop', async () => {
+    let captured = null;
+    const { home, server, base } = await start({
+      enabled: true,
+      onReconcileSupervisor: (supervisor) => { captured = supervisor; },
+    });
+    const ready = await waitFor(async () => {
+      const body = await overview(base);
+      return body.memoryRuntime?.state === 'ready' ? body.memoryRuntime : null;
+    }, { timeoutMs: 15000 });
+    expect(captured).toBeTruthy();
+    const initialPid = ready.pid;
+    const runtimeSupervisor = captured.sidecarSupervisor;
+    expect(typeof initialPid).toBe('number');
+    const stopped = await runtimeSupervisor.stop({ includeAttached: true, timeoutMs: 3000 });
+    expect(stopped).toMatchObject({ state: 'stopped' });
+    expect(runtimeSupervisor.isRunning()).toBe(false);
+    // 模拟维护 worker 暂停 sidecar 后尚未恢复时 MCP 开始关闭。
+    captured.sidecarStoppedByWorker = true;
+    let restoredPid = null;
+    try {
+      await server.close();
+      servers.splice(servers.indexOf(server), 1);
+      // memoryCapability.close clean 已撤销并删除 token 文件。
+      expect(existsSync(join(home, 'memory-runtime', 'capability-token'))).toBe(false);
+      const discoveryPath = join(home, 'memory-runtime.json');
+      await waitFor(() => existsSync(discoveryPath), { timeoutMs: 10000 });
+      const discovery = JSON.parse(await readFile(discoveryPath, 'utf-8'));
+      restoredPid = discovery.pid;
+      expect(restoredPid).not.toBe(initialPid);
+      expect(pidAlive(restoredPid)).toBe(true);
+    } finally {
+      if (restoredPid && pidAlive(restoredPid)) {
+        try { process.kill(restoredPid, 'SIGTERM'); } catch { /* ignore */ }
+        await waitFor(() => !pidAlive(restoredPid), { timeoutMs: 5000 }).catch(() => {
+          try { process.kill(restoredPid, 'SIGKILL'); } catch { /* ignore */ }
+        });
+      }
+      await rm(join(home, 'memory-runtime.json'), { force: true }).catch(() => undefined);
+    }
   }, 30000);
 
   it('disabled：轻量模式零 sidecar 目录/token/discovery/进程', async () => {

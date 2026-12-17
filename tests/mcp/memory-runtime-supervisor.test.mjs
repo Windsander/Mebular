@@ -1444,6 +1444,19 @@ describe('MemoryRuntimeSupervisor isRunning contract + reconcile lifecycle', () 
     const stopped = await reconcile.handleRequest('sidecar.stop', payload, child, token);
     expect(stopped).toMatchObject({ stopped: true, wasRunning: true, restorePending: true });
     expect(runtimeSupervisor.isRunning()).toBe(false);
+    // 模拟 serve close 真实顺序：memoryCapability.close 删除 token 文件前先捕获恢复凭据。
+    expect(await runtimeSupervisor.captureCapabilityTokenForRestore()).toBe(true);
+    await rm(join(home, 'memory-runtime', 'capability-token'), { force: true });
+    // dispose 未确认 worker 退出前不得放行 sidecar 自动启动。
+    const gateProbe = new ReconcileSupervisor({
+      home, dataDir, now: () => Date.now(), getApp: () => null, capability: null,
+      sidecarSupervisor: runtimeSupervisor, provider: { readProcess: () => null },
+    });
+    gateProbe.disposed = true;
+    gateProbe.disposeWorkerExited = false;
+    await expect(gateProbe.canAutoStartSidecar()).resolves.toBe(false);
+    gateProbe.disposeWorkerExited = true;
+    await expect(gateProbe.canAutoStartSidecar()).resolves.toBe(true);
     // 模拟 serve disposeReconcileSupervisor：引用保留到 dispose 完成，disposed gate 放行恢复。
     child.exitCode = 0;
     try {

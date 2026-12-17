@@ -645,6 +645,7 @@ export class MemoryRuntimeSupervisor {
     this.childToken = null;
     this.adminToken = null;
     this.childSecrets = [];
+    this.restoreCapabilityToken = null;
     this.managedInstance = null;
     this.dormantLock = null;
     this.dormantLockInvalidated = false;
@@ -1971,7 +1972,7 @@ export class MemoryRuntimeSupervisor {
     return resolved;
   }
 
-  async #resolveCapabilityToken() {
+  async #readCapabilityTokenSource() {
     if (typeof this.getCapabilityToken === 'function') {
       try {
         const value = await this.getCapabilityToken();
@@ -1987,6 +1988,25 @@ export class MemoryRuntimeSupervisor {
     if (record?.version !== 1 || typeof record?.token !== 'string' || record.token.length === 0) return null;
     if (typeof record.expiresAt === 'number' && record.expiresAt > 0 && this.now() >= record.expiresAt) return null;
     return record.token;
+  }
+
+  async #resolveCapabilityToken() {
+    const source = await this.#readCapabilityTokenSource();
+    if (source) return source;
+    return typeof this.restoreCapabilityToken === 'string' && this.restoreCapabilityToken.length > 0
+      ? this.restoreCapabilityToken
+      : null;
+  }
+
+  /** 关闭撤销/删除 token 文件前捕获一次性恢复凭据，供 ReconcileSupervisor.dispose 恢复被维护暂停的 sidecar。 */
+  async captureCapabilityTokenForRestore() {
+    if (typeof this.restoreCapabilityToken === 'string' && this.restoreCapabilityToken.length > 0) return true;
+    const token = await this.#readCapabilityTokenSource();
+    if (typeof token === 'string' && token.length > 0) {
+      this.restoreCapabilityToken = token;
+      return true;
+    }
+    return false;
   }
 
   async #waitForDiscovery(deadline) {
@@ -2913,6 +2933,7 @@ export class MemoryRuntimeSupervisor {
       });
     }
     this.stopping = false;
+    this.restoreCapabilityToken = null;
     return this.snapshot();
   }
 
@@ -2952,6 +2973,7 @@ export class MemoryRuntimeSupervisor {
     this.managedInstance = null;
     this.childSecrets = [];
     this.adminToken = null;
+    this.restoreCapabilityToken = null;
     if (child) {
       child.removeAllListeners?.('exit');
       child.removeAllListeners?.('error');
@@ -2968,6 +2990,7 @@ export class MemoryRuntimeSupervisor {
     this.disposed = true;
     const status = await this.stop({ includeAttached: false, timeoutMs: 3000 });
     this.disposed = true;
+    this.restoreCapabilityToken = null;
     if (!status.error) this.#setState({ reason: 'disposed', available: false });
   }
 }

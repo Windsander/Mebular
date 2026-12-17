@@ -971,6 +971,8 @@ export async function startHttpServer({
   initializeRuntime = null,
   // 关闭钩子：热初始化后由 server.mjs 关闭 app / join / 广播计时器（HTTP server 本身由本函数关闭）
   onClose = null,
+  // 测试注入：ReconcileSupervisor 启动后回调（验证真实 serve close/dispose 恢复链路）。
+  onReconcileSupervisor = null,
   // Memory Runtime sidecar 生命周期：只在 MCP daemon（HTTP 模式）启用。
   // 测试可直接关掉；生产入口 server.mjs 显式传 true。
   manageMemoryRuntime = true,
@@ -1144,6 +1146,9 @@ export async function startHttpServer({
         });
         await supervisor.start();
         reconcileSupervisor = supervisor;
+        if (typeof onReconcileSupervisor === 'function') {
+          await onReconcileSupervisor(supervisor);
+        }
         if (pendingReconcileSignal !== null) {
           const pending = pendingReconcileSignal;
           pendingReconcileSignal = null;
@@ -4181,6 +4186,7 @@ export async function startHttpServer({
               }
             } else {
               // 先进入 draining 并等待在途写，再撤销 capability；drain 不清时保留 token 并报告 incomplete。
+              await memoryRuntimeSupervisor?.captureCapabilityTokenForRestore?.().catch(() => undefined);
               const drain = await memoryCapability.close({ timeoutMs: 5000 })
                 .catch(() => ({ clean: false }));
               if (!drain.clean) console.error('MEMORY_CAPABILITY_DRAIN_INCOMPLETE');
@@ -5880,6 +5886,8 @@ export async function startHttpServer({
       // 先排空热生命周期，再在 listener 仍可达时撤销 capability。
       // attached/manual 同时由 dispose 撤销匹配 discovery，覆盖网络已断开的场景。
       await memoryRuntimeLifecycle.catch(() => undefined);
+      // 在 memoryCapability.close revoke/删除 token 文件前捕获恢复凭据，供 dispose 恢复被维护暂停的 sidecar。
+      await memoryRuntimeSupervisor?.captureCapabilityTokenForRestore?.().catch(() => undefined);
       capabilityDrain = await memoryCapability.close({ timeoutMs: 5000 }).catch(() => ({ clean: false }));
       if (!capabilityDrain.clean) {
         console.error('MEMORY_CAPABILITY_DRAIN_INCOMPLETE');

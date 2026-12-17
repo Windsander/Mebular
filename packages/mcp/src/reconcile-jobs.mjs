@@ -556,6 +556,10 @@ export class ReconcileJobStore {
           warnings.push({ code: 'done_job_id_invalid', file: entry.name });
           continue;
         }
+        if (entry.name !== `rj_${jobId}.json`) {
+          warnings.push({ code: 'done_filename_mismatch', file: entry.name });
+          continue;
+        }
         if (typeof raw.expiresAt !== 'number' || raw.expiresAt > now) continue;
         await this.#locked(jobId, async () => {
           const fresh = await readJsonSafe(path, null);

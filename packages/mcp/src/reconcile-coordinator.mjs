@@ -2255,7 +2255,14 @@ export class ReconcileCoordinator {
         notBefore: now + backoffMs,
         now,
       }).catch(() => undefined);
-      return { status: 'retry', code, notBefore: now + backoffMs };
+      return {
+        status: 'retry',
+        code,
+        notBefore: now + backoffMs,
+        ...(code === 'barrier_corrupt' || code === 'proof_consumption_corrupt'
+          ? { barrierRepairRequired: true }
+          : {}),
+      };
     } finally {
       clearInterval(leaseHeartbeat);
     }
@@ -2620,7 +2627,13 @@ export class ReconcileCoordinator {
     const store = await this.ensureJobStore();
     const now = this.now();
     const reconcilePhase = options.reconcile !== false;
-    await store.cleanup(now);
+    const cleanup = await store.cleanup(now);
+    const jobCleanup = {
+      removed: cleanup?.removed ?? 0,
+      ...(Array.isArray(cleanup?.warnings) && cleanup.warnings.length > 0
+        ? { warnings: cleanup.warnings, invalid: cleanup.warnings.length }
+        : {}),
+    };
     let processed = [];
     let scannedJobs = 0;
     let terminalArchiveRetry = null;
@@ -2702,6 +2715,7 @@ export class ReconcileCoordinator {
       processed,
       scannedJobs,
       proofMaintenance,
+      jobCleanup,
       ...(terminalArchiveRetry ? { terminalArchiveRetry } : {}),
       ...(tickErrors.length > 0 ? { tickErrors } : {}),
     };

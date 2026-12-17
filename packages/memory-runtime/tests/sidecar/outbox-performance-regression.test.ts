@@ -2002,8 +2002,16 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
           maxBytes: 512 * 1024 * 1024,
           now: () => now,
         });
+        const previousDiagnostic = process.env.MEBULAR_OUTBOX_NORMALIZE_DIAGNOSTIC;
+        process.env.MEBULAR_OUTBOX_NORMALIZE_DIAGNOSTIC = '1';
         const started = performance.now();
-        const report = await outbox.normalizeLineages({ now: now + 1000 });
+        let report;
+        try {
+          report = await outbox.normalizeLineages({ now: now + 1000 });
+        } finally {
+          if (previousDiagnostic === undefined) delete process.env.MEBULAR_OUTBOX_NORMALIZE_DIAGNOSTIC;
+          else process.env.MEBULAR_OUTBOX_NORMALIZE_DIAGNOSTIC = previousDiagnostic;
+        }
         const elapsedMs = performance.now() - started;
         expect(report).toEqual({ normalized: size, blocked: 0, errors: [] });
         const journalPath = join(root, 'locks', '.normalize-journal.json');
@@ -2444,6 +2452,85 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
       lineageRootId: 'ob_leg_0_0',
       replayLeaseOwner: leaseOwner,
     });
+  }, 120_000);
+
+  it('normalize snapshot 定义指纹：token 变更后定义变化成员不写回，其他成员正常归一化', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-def-fence-');
+    const now = 5_900_000;
+    const size = 10;
+    await seedLegacy(root, size, now);
+    let markLocked!: () => void;
+    let releaseLock!: () => void;
+    const locked = new Promise<void>((resolvePromise) => { markLocked = resolvePromise; });
+    const gate = new Promise<void>((resolvePromise) => { releaseLock = resolvePromise; });
+    const holder = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    const holding = (holder as any).withLineageLock('ob_leg_0_0', 'def-fence-holder', now, async () => {
+      markLocked();
+      await gate;
+    });
+    await locked;
+    const normalizer = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 64 * 1024 * 1024,
+      now: () => now,
+    });
+    const original = (normalizer as any).withLineageLocks.bind(normalizer) as (...args: unknown[]) => Promise<unknown>;
+    let markSnapshotReady!: () => void;
+    let releaseEdits!: () => void;
+    const snapshotReady = new Promise<void>((resolvePromise) => { markSnapshotReady = resolvePromise; });
+    const editGate = new Promise<void>((resolvePromise) => { releaseEdits = resolvePromise; });
+    let intercepted = false;
+    let editsDone = false;
+    const finishEdits = (): void => { editsDone = true; releaseEdits(); };
+    (normalizer as any).withLineageLocks = async (...args: unknown[]) => {
+      if (!intercepted) {
+        intercepted = true;
+        markSnapshotReady();
+      }
+      if (!editsDone) await editGate;
+      return original(...args);
+    };
+    try {
+      const normalizePromise = normalizer.normalizeLineages({ now: now + 1000 });
+      await snapshotReady;
+      const leafPath = join(root, 'ob_leg_0_4.json');
+      const leaf = await readJson(leafPath);
+      leaf.body = { ...leaf.body, expectedRevision: 999 };
+      await writeFile(leafPath, JSON.stringify(leaf), { mode: 0o600 });
+      // 同一 lineage 的另一成员只重排 body key 顺序（定义语义未变），应正常归一化。
+      const reorderedPath = join(root, 'ob_leg_1_4.json');
+      const reordered = await readJson(reorderedPath);
+      const bodyKeys = Object.keys(reordered.body).reverse();
+      const reorderedBody: Record<string, unknown> = {};
+      for (const key of bodyKeys) reorderedBody[key] = reordered.body[key];
+      reordered.body = reorderedBody;
+      await writeFile(reorderedPath, JSON.stringify(reordered), { mode: 0o600 });
+      finishEdits();
+      releaseLock();
+      await holding;
+      const report = await normalizePromise;
+      expect(report).toEqual({ normalized: size - 1, blocked: 0, errors: [] });
+      const kept = await readJson(leafPath);
+      expect(kept.body).toMatchObject({ expectedRevision: 999 });
+      expect(kept.splitDepth).toBeUndefined();
+      const other = await readJson(reorderedPath);
+      expect(other.splitDepth).toEqual(expect.any(Number));
+      expect(Object.keys(other.body)).toEqual(bodyKeys);
+      expect(other.body).toEqual(reorderedBody);
+    } finally {
+      finishEdits();
+      releaseLock();
+      await holding.catch(() => undefined);
+      delete (normalizer as any).withLineageLocks;
+    }
   }, 120_000);
 
   it('normalize 重做日志：撕裂目标按日志恢复、外部有效修改保留、损坏日志 fail-closed', async () => {

@@ -1,6 +1,8 @@
 // Outbox enqueue/normalize/recovery/single-leaf mutation 入口。
 import { randomUUID } from 'node:crypto';
 import { readFile as readFileCallback, readFileSync, readdirSync, unlinkSync, type Dirent } from 'node:fs';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
@@ -87,13 +89,11 @@ export async function normalizeLineages(host: OutboxHost, { now = host.now() }: 
   }
 
 const SNAPSHOT_DIR = Symbol('normalizeSnapshotDir');
-const SNAPSHOT_HASH = Symbol('normalizeSnapshotHash');
-const SNAPSHOT_RAW = Symbol('normalizeSnapshotRaw');
+const SNAPSHOT_DEF = Symbol('normalizeSnapshotDefinition');
 
 type SnapshotOutboxItem = OutboxItem & {
   [SNAPSHOT_DIR]?: string;
-  [SNAPSHOT_HASH]?: string;
-  [SNAPSHOT_RAW]?: string;
+  [SNAPSHOT_DEF]?: string;
 };
 
 interface NormalizeJob {
@@ -110,11 +110,98 @@ interface NormalizeJobOutcome {
   lockFailed: boolean;
 }
 
-// 128 disjoint lineage roots per wave keeps 20k lineage jobs at 100k to ~157
-// journal group-commit records (vs 625 at 32) while bounding concurrent locks,
-// writes, and pending journal buffers for the 300MiB RSS budget.
+// Bounded lineage jobs per wave balance journal group-commit amortization
+// against concurrent parsed/write/journal buffers for the 300MiB RSS budget.
 const NORMALIZE_JOB_CONCURRENCY = 128;
-const NORMALIZE_SNAPSHOT_READ_CONCURRENCY = 16;
+const NORMALIZE_GC_MIN_ITEMS = 16_384;
+const NORMALIZE_GC_PROGRESS_STEP = 16_384;
+
+let normalizeGcResolver: (() => void) | null | undefined;
+function normalizeGarbageCollector(): (() => void) | null {
+  if (normalizeGcResolver !== undefined) return normalizeGcResolver;
+  const exposed = (globalThis as { gc?: () => void }).gc;
+  if (typeof exposed === 'function') {
+    normalizeGcResolver = exposed;
+    return normalizeGcResolver;
+  }
+  let candidate: unknown;
+  try {
+    // Best-effort full GC for large normalize runs. Without a prompt major GC,
+    // V8 keeps tens of MB of dead JSON.parse/string garbage from the 100k
+    // snapshot alive across graph/wave phases and inflates the RSS peak. The
+    // flag is restored immediately after resolving the function; if the runtime
+    // does not expose it, normalize falls back to its normal allocation profile.
+    setFlagsFromString('--expose_gc');
+    try {
+      candidate = runInNewContext('gc');
+    } finally {
+      try { setFlagsFromString('--no-expose_gc'); } catch { /* best effort flag restore */ }
+    }
+    normalizeGcResolver = typeof candidate === 'function' ? candidate as () => void : null;
+  } catch {
+    normalizeGcResolver = null;
+  }
+  return normalizeGcResolver;
+}
+
+function collectNormalizeGarbage(minimumItems: number, itemCount: number): void {
+  if (itemCount < minimumItems) return;
+  normalizeGarbageCollector()?.();
+}
+
+interface NormalizeDiagnostic {
+  startRss: number;
+  peakRss: number;
+  startedAt: number;
+  timer: NodeJS.Timeout | null;
+  stages: Record<string, { ms: number; rss: number; heapUsed: number; heapTotal: number; external: number }>;
+  stage(name: string): void;
+  finish(): void;
+}
+
+function createNormalizeDiagnostic(): NormalizeDiagnostic | null {
+  if (process.env.MEBULAR_OUTBOX_NORMALIZE_DIAGNOSTIC !== '1') return null;
+  const startedAt = performance.now();
+  const startRss = process.memoryUsage.rss();
+  const stages: Record<string, { ms: number; rss: number; heapUsed: number; heapTotal: number; external: number }> = {};
+  const diagnostic: NormalizeDiagnostic = {
+    startRss,
+    peakRss: startRss,
+    startedAt,
+    timer: null,
+    stages,
+    stage(name: string): void {
+      sample();
+      const usage = process.memoryUsage();
+      stages[name] = {
+        ms: Math.round((performance.now() - startedAt) * 10) / 10,
+        rss: usage.rss,
+        heapUsed: usage.heapUsed,
+        heapTotal: usage.heapTotal,
+        external: usage.external,
+      };
+    },
+    finish(): void {
+      if (diagnostic.timer) clearInterval(diagnostic.timer);
+      sample();
+      const payload = JSON.stringify({
+        elapsedMs: Math.round((performance.now() - startedAt) * 10) / 10,
+        peakRss: diagnostic.peakRss,
+        peakDeltaRss: Math.max(0, diagnostic.peakRss - diagnostic.startRss),
+        stages: diagnostic.stages,
+      });
+      process.stderr.write(`[normalize.diagnostic] ${payload}\n`);
+    },
+  };
+  const sample = (): number => {
+    const rss = process.memoryUsage.rss();
+    if (rss > diagnostic.peakRss) diagnostic.peakRss = rss;
+    return rss;
+  };
+  diagnostic.timer = setInterval(sample, 50);
+  diagnostic.timer.unref?.();
+  return diagnostic;
+}
 
 async function runNormalizeJobs(
   jobs: readonly NormalizeJob[],
@@ -182,8 +269,8 @@ function cleanupOrphanTempInEntries(root: string, entries: Dirent[]): void {
 }
 
 async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
-  // Active/dead/replaced dirs are scanned synchronously by readNormalizeRawItemsSync,
-  // which also removes orphan temps in the same pass; here handle pending root and
+  // Active/dead/replaced dirs are scanned by readNormalizeSnapshotItems, which
+  // also removes orphan temps in the same pass; here handle pending root and
   // hidden shared lock-record files from dead normalize processes.
   const pendingRoot = host.replacementPendingRoot;
   const pendingEntries = await readdir(pendingRoot, { withFileTypes: true }).catch(() => []);
@@ -207,22 +294,6 @@ async function cleanupOrphanTempFiles(host: OutboxHost): Promise<void> {
   }
 }
 
-function readUtf8SnapshotFile(path: string): Promise<string | null> {
-  return new Promise<string | null>((resolvePromise, rejectPromise) => {
-    readFileCallback(path, 'utf8', (error, text) => {
-      if (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-          resolvePromise(null);
-          return;
-        }
-        rejectPromise(error);
-        return;
-      }
-      resolvePromise(text);
-    });
-  });
-}
-
 function retainSnapshotMeta(meta: OutboxItem['meta']): OutboxItem['meta'] | undefined {
   if (!meta) return undefined;
   if (
@@ -241,14 +312,131 @@ function retainSnapshotMeta(meta: OutboxItem['meta']): OutboxItem['meta'] | unde
   };
 }
 
+let definitionH1 = 0;
+let definitionH2 = 0;
+let definitionH3 = 0;
+let definitionH4 = 0;
+
+function definitionMixCode(code: number): void {
+  definitionH1 = Math.imul(definitionH1 ^ code, 0x01000193);
+  definitionH2 = Math.imul(definitionH2 ^ code, 0x85ebca6b);
+  definitionH3 = Math.imul(definitionH3 ^ code, 0xc2b2ae35);
+  definitionH4 = Math.imul(definitionH4 ^ code, 0x27d4eb2f);
+}
+
+function definitionMixInt(value: number): void {
+  definitionMixCode(value & 0xff);
+  definitionMixCode((value >>> 8) & 0xff);
+  definitionMixCode((value >>> 16) & 0xff);
+  definitionMixCode((value >>> 24) & 0xff);
+}
+
+function definitionMixString(value: string): void {
+  definitionMixInt(value.length);
+  for (let index = 0; index < value.length; index += 1) {
+    definitionMixCode(value.charCodeAt(index));
+  }
+}
+
+function definitionMixValue(value: unknown): void {
+  if (value === null) {
+    definitionMixCode(0);
+    return;
+  }
+  const type = typeof value;
+  if (type === 'string') {
+    definitionMixCode(1);
+    definitionMixString(value as string);
+    return;
+  }
+  if (type === 'number') {
+    definitionMixCode(2);
+    definitionMixString(String(value));
+    return;
+  }
+  if (type === 'boolean') {
+    definitionMixCode(value ? 3 : 4);
+    return;
+  }
+  if (Array.isArray(value)) {
+    definitionMixCode(5);
+    definitionMixInt(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      definitionMixValue(value[index]);
+    }
+    return;
+  }
+  if (type === 'object') {
+    definitionMixCode(6);
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort();
+    definitionMixInt(keys.length);
+    for (const key of keys) {
+      definitionMixString(key);
+      definitionMixValue(record[key]);
+    }
+    return;
+  }
+  definitionMixCode(7);
+}
+
 /**
- * Bounded-concurrency snapshot read for normalize: callback readFile uses the
- * libuv pool to parallelize the 100k small-file opens/reads while JSON parse +
- * fingerprint happen on the main thread. Retains only lineage/graph fields plus
- * raw text (full parsed items cost ~140MB at 100k; raw is reparsed under its
- * lineage lock when materializing), keeping peak RSS low.
+ * Compact 128-bit definition fingerprint mirroring
+ * sameNormalizationMemberDefinition (canonical body key order, undefined keys
+ * ignored). Hashing fields in place avoids building canonical JSON strings for
+ * 100k items; snapshot rows store only lineage metadata plus this digest and
+ * re-read item files under their lineage lock instead of retaining raw JSON.
  */
-async function readNormalizeRawItems(root: string): Promise<OutboxItem[]> {
+function normalizationDefinitionFingerprint(item: OutboxItem): string {
+  definitionH1 = 0x811c9dc5;
+  definitionH2 = 0x9e3779b9;
+  definitionH3 = 0x85ebca6b;
+  definitionH4 = 0xc2b2ae35;
+  definitionMixCode(1);
+  definitionMixString(item.id);
+  definitionMixString(item.requestId);
+  definitionMixString(item.endpoint);
+  definitionMixString(item.method);
+  definitionMixValue(item.body);
+  definitionMixValue(item.createdAt);
+  definitionMixValue(item.expiresAt ?? null);
+  definitionMixValue(item.parentId ?? null);
+  definitionMixValue(item.meta?.replacementOf ?? null);
+  definitionMixValue(item.replacedBy ?? null);
+  return `${(definitionH1 >>> 0).toString(16).padStart(8, '0')}`
+    + `${(definitionH2 >>> 0).toString(16).padStart(8, '0')}`
+    + `${(definitionH3 >>> 0).toString(16).padStart(8, '0')}`
+    + `${(definitionH4 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+const NORMALIZE_SNAPSHOT_READ_CONCURRENCY = 16;
+
+function readUtf8SnapshotFile(path: string): Promise<string | null> {
+  return new Promise<string | null>((resolvePromise, rejectPromise) => {
+    readFileCallback(path, 'utf8', (error, text) => {
+      if (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          resolvePromise(null);
+          return;
+        }
+        rejectPromise(error);
+        return;
+      }
+      resolvePromise(text);
+    });
+  });
+}
+
+/**
+ * Metadata-only snapshot read for normalize. Raw item JSON is intentionally not
+ * retained: on Linux/Node 24 retaining ~100k raw strings alongside parsed
+ * metadata pushed the 100k normalize RSS peak over 300MiB. Each job re-reads
+ * its member files under its lineage lock and validates the definition digest.
+ * Bounded callback reads use the libuv pool to hide small-file open/read
+ * latency while keeping only metadata, a compact definition digest and the
+ * current read buffer live.
+ */
+async function readNormalizeSnapshotItems(root: string): Promise<OutboxItem[]> {
   let entries: Dirent[];
   try {
     entries = readdirSync(root, { withFileTypes: true });
@@ -262,9 +450,11 @@ async function readNormalizeRawItems(root: string): Promise<OutboxItem[]> {
     files.push(join(root, entry.name));
   }
   if (files.length === 0) return [];
+  const collectGarbage = files.length >= NORMALIZE_GC_MIN_ITEMS;
+  if (collectGarbage) normalizeGarbageCollector()?.();
   const items: OutboxItem[] = [];
   let cursor = 0;
-  const workers = Math.min(NORMALIZE_SNAPSHOT_READ_CONCURRENCY, files.length);
+  let processed = 0;
   const readWorker = async (): Promise<void> => {
     for (;;) {
       const index = cursor;
@@ -272,33 +462,37 @@ async function readNormalizeRawItems(root: string): Promise<OutboxItem[]> {
       if (index >= files.length) return;
       const text = await readUtf8SnapshotFile(files[index]!);
       if (text === null) continue;
+      processed += 1;
       let value: unknown;
       try {
         value = JSON.parse(text) as unknown;
       } catch {
-        continue;
+        value = null;
       }
-      if (value === null || typeof value !== 'object' || !isOutboxItem(value)) continue;
-      const full = value as OutboxItem;
-      const retainedMeta = retainSnapshotMeta(full.meta);
-      // Fixed object shape for all snapshot rows avoids 100k hidden-class transitions
-      // and keeps heap usage lower at 100k.
-      const item = {
-        id: full.id,
-        createdAt: full.createdAt,
-        lineageRootId: full.lineageRootId,
-        generation: full.generation,
-        splitDepth: full.splitDepth,
-        parentId: full.parentId,
-        replacedBy: full.replacedBy,
-        meta: retainedMeta,
-        [SNAPSHOT_DIR]: root,
-        [SNAPSHOT_HASH]: hashNormalizeBeforeContent(text),
-        [SNAPSHOT_RAW]: text,
-      } as SnapshotOutboxItem;
-      items.push(item);
+      if (value !== null && typeof value === 'object' && isOutboxItem(value)) {
+        const full = value as OutboxItem;
+        const retainedMeta = retainSnapshotMeta(full.meta);
+        // Fixed object shape for all snapshot rows avoids 100k hidden-class transitions.
+        const item = {
+          id: full.id,
+          createdAt: full.createdAt,
+          lineageRootId: full.lineageRootId,
+          generation: full.generation,
+          splitDepth: full.splitDepth,
+          parentId: full.parentId,
+          replacedBy: full.replacedBy,
+          meta: retainedMeta,
+          [SNAPSHOT_DIR]: root,
+          [SNAPSHOT_DEF]: normalizationDefinitionFingerprint(full),
+        } as SnapshotOutboxItem;
+        items.push(item);
+      }
+      if (collectGarbage && processed > 0 && processed % NORMALIZE_GC_PROGRESS_STEP === 0) {
+        normalizeGarbageCollector()?.();
+      }
     }
   };
+  const workers = Math.min(NORMALIZE_SNAPSHOT_READ_CONCURRENCY, files.length);
   await Promise.all(Array.from({ length: workers }, () => readWorker()));
   items.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   return items;
@@ -309,23 +503,58 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
   }> {
+    const diagnostic = createNormalizeDiagnostic();
+    try {
+      return await normalizeLineagesUnlockedInternal(host, now, diagnostic);
+    } finally {
+      diagnostic?.finish();
+    }
+  }
+
+async function normalizeLineagesUnlockedInternal(host: OutboxHost, now: number, diagnostic: NormalizeDiagnostic | null): Promise<{
+    normalized: number;
+    blocked: number;
+    errors: Array<{ lineageRootId: string; error: string }>;
+  }> {
     const replayed = await replayNormalizeJournal(host, now);
     await cleanupOrphanTempFiles(host);
+    diagnostic?.stage('afterReplay');
     // Protocol lock holders bump .state-version on every durable acquire/release.
     // If the token is unchanged when a lineage job holds its lineage lock, the
-    // snapshot rows/raw text for that lineage are still current and no in-protocol
-    // replayer mutated them in between; token mismatch falls back to re-reading
-    // and re-validating every target under the lineage lock (direct-FS fenced).
+    // snapshot rows for that lineage are still current and no in-protocol
+    // replayer mutated them in between; token mismatch validates each disk row
+    // against the snapshot definition digest under the lineage lock.
     const snapshotStateVersion = readOutboxStateVersionSync(host);
-    const active = await readNormalizeRawItems(host.root);
-    const dead = await readNormalizeRawItems(host.deadRoot);
-    const replaced = await readNormalizeRawItems(host.replacedRoot);
+    const active = await readNormalizeSnapshotItems(host.root);
+    const dead = await readNormalizeSnapshotItems(host.deadRoot);
+    const replaced = await readNormalizeSnapshotItems(host.replacedRoot);
+    const snapshotCount = active.length + dead.length + replaced.length;
+    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount);
+    diagnostic?.stage('afterSnapshot');
     const all = [...active, ...dead, ...replaced];
     const byId = new Map<string, OutboxItem>();
     const duplicateIds = new Set<string>();
     for (const item of all) {
       if (byId.has(item.id)) duplicateIds.add(item.id);
       byId.set(item.id, item);
+    }
+    // Share one string instance per id across id/parentId/replacedBy/lineageRootId/
+    // replacementOf; JSON.parse allocates a fresh string for every reference.
+    for (const item of all) {
+      if (typeof item.parentId === 'string') {
+        item.parentId = byId.get(item.parentId)?.id ?? item.parentId;
+      }
+      if (typeof item.replacedBy === 'string') {
+        item.replacedBy = byId.get(item.replacedBy)?.id ?? item.replacedBy;
+      }
+      if (typeof item.lineageRootId === 'string') {
+        item.lineageRootId = byId.get(item.lineageRootId)?.id ?? item.lineageRootId;
+      }
+      const replacementOf = item.meta?.replacementOf;
+      if (typeof replacementOf === 'string' && item.meta) {
+        const canonical = byId.get(replacementOf)?.id;
+        if (canonical !== undefined) item.meta.replacementOf = canonical;
+      }
     }
     // 按真实 lineage 链接做连通分量（不信任 lineageRootId）；无链接的项各自成组。
     const parent = new Map<string, string>();
@@ -362,6 +591,15 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
       group.push(item);
       components.set(key, group);
     }
+    // Release graph-index structures before allocating jobs/lock roots so the
+    // two memory peaks do not overlap.
+    byId.clear();
+    parent.clear();
+    active.length = 0;
+    dead.length = 0;
+    replaced.length = 0;
+    all.length = 0;
+    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount);
 
     const jobs: NormalizeJob[] = [];
     for (const members of components.values()) {
@@ -381,28 +619,27 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
           ?? members[0]?.lineageRootId
           ?? members[0]?.id
           ?? 'unknown');
-      const lockRoots = new Set<string>([lineageRootId]);
+      const lockRoots: string[] = [lineageRootId];
+      const addLockRoot = (root: string | undefined): void => {
+        if (!root || lockRoots.includes(root)) return;
+        lockRoots.push(root);
+      };
       for (const member of members) {
-        lockRoots.add(member.lineageRootId ?? member.id);
+        addLockRoot(member.lineageRootId ?? member.id);
         const value = result.values.get(member.id);
-        if (value) lockRoots.add(value.lineageRootId);
+        if (value) addLockRoot(value.lineageRootId);
       }
       jobs.push({
         members,
         ...(result.error ? { error: result.error } : {}),
         lineageRootId,
-        lockRoots: [...lockRoots],
+        lockRoots,
       });
     }
-    // Release snapshot-only graph maps/arrays before jobs/journal allocation peak.
-    byId.clear();
-    parent.clear();
     components.clear();
     duplicateIds.clear();
-    active.length = 0;
-    dead.length = 0;
-    replaced.length = 0;
-    all.length = 0;
+    collectNormalizeGarbage(NORMALIZE_GC_MIN_ITEMS, snapshotCount);
+    diagnostic?.stage('afterGraphJobs');
 
     // Contract: normalized = replayed durable restores + items materialized by this call.
     let normalized = replayed;
@@ -410,6 +647,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     let allApplied = true;
     const errors: Array<{ lineageRootId: string; error: string }> = [];
     if (jobs.length === 0) {
+      diagnostic?.stage('end');
       host.lineagesNormalized = true;
       return { normalized, blocked: 0, errors: [] };
     }
@@ -448,58 +686,34 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
             for (const member of job.members) {
               const snapshotMember = member as SnapshotOutboxItem;
               const dir = snapshotMember[SNAPSHOT_DIR];
-              const snapshotHash = snapshotMember[SNAPSHOT_HASH];
-              const snapshotRaw = snapshotMember[SNAPSHOT_RAW];
-              if (!dir) continue;
+              const snapshotDef = snapshotMember[SNAPSHOT_DEF];
+              if (!dir || snapshotDef === undefined) continue;
               const path = dir === host.root
                 ? host.pathFor(member.id)
                 : dir === host.deadRoot
                   ? host.deadPathFor(member.id)
                   : host.replacedPathFor(member.id);
               // 双锁内重新读取当前路径/身份/定义；缺失或定义已变绝不写回，lease/owner 等并发字段保留。
-              let current: OutboxItem;
-              let rawForHash: string | null = null;
-              let beforeHash: string | undefined;
-              if (snapshotCurrent && snapshotHash !== undefined && snapshotRaw !== undefined) {
-                let parsed: unknown;
-                try {
-                  parsed = JSON.parse(snapshotRaw) as unknown;
-                } catch {
-                  continue;
-                }
-                if (!isOutboxItem(parsed) || parsed.id !== member.id) continue;
-                current = parsed;
-                beforeHash = snapshotHash;
-              } else if (snapshotRaw !== undefined) {
-                let raw: string;
-                try {
-                  raw = readFileSync(path, 'utf8');
-                } catch (error) {
-                  if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
-                  throw error;
-                }
-                let parsed: unknown;
-                try {
-                  parsed = JSON.parse(raw) as unknown;
-                } catch {
-                  continue;
-                }
-                if (!isOutboxItem(parsed)) continue;
-                current = parsed;
-                if (current.id !== member.id) continue;
-                // Compare against the full snapshot definition (body etc) retained as raw text.
-                let expected: unknown;
-                try {
-                  expected = JSON.parse(snapshotRaw) as unknown;
-                } catch {
-                  continue;
-                }
-                if (!isOutboxItem(expected)) continue;
-                if (!host.sameNormalizationMemberDefinition(current, expected)) continue;
-                rawForHash = raw;
-              } else {
+              // Synchronous read keeps all jobs in a wave aligned for one journal
+              // group-commit flush and avoids retaining libuv read buffers.
+              let raw: string;
+              try {
+                raw = readFileSync(path, 'utf8');
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+                throw error;
+              }
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(raw) as unknown;
+              } catch {
                 continue;
               }
+              if (!isOutboxItem(parsed) || parsed.id !== member.id) continue;
+              const current: OutboxItem = parsed;
+              // Revalidate the full definition against the compact snapshot digest
+              // whenever the state-version snapshot fast path is not provably current.
+              if (!snapshotCurrent && normalizationDefinitionFingerprint(current) !== snapshotDef) continue;
               const desired = jobResult.error ? null : jobResult.values.get(member.id) ?? null;
               const currentMeta = current.meta;
               let nextMeta = currentMeta;
@@ -615,19 +829,31 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
               if (replacementChanged) next.replacementIntent = nextReplacementIntent;
               if (nextMeta !== undefined) next.meta = nextMeta;
               else delete next.meta;
-              const resolvedBeforeHash = beforeHash ?? hashNormalizeBeforeContent(rawForHash ?? '');
-              writes.push({ path, dir, text: JSON.stringify(next), beforeHash: resolvedBeforeHash });
+              writes.push({
+                path,
+                dir,
+                text: JSON.stringify(next),
+                beforeHash: hashNormalizeBeforeContent(raw),
+              });
             }
             if (writes.length > 0) {
               // Group-commit the lineage's desired contents into the durable redo journal
               // before any target rename; then materialize targets atomically without per-file fsync.
               await writer.writeBatch(writes, job.lockRoots);
-              for (const { path, dir, text } of writes) {
-                if (host.normalizeFault) await host.normalizeFault('before-write', path);
-                await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
-                jobNormalized += 1;
-                writtenDirs.add(dir);
-                if (host.normalizeFault) await host.normalizeFault('after-renamed', path);
+              if (host.normalizeFault) {
+                for (const { path, dir, text } of writes) {
+                  await host.normalizeFault('before-write', path);
+                  await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
+                  jobNormalized += 1;
+                  writtenDirs.add(dir);
+                  await host.normalizeFault('after-renamed', path);
+                }
+              } else {
+                for (const { path, dir, text } of writes) {
+                  await writeNormalizedFileNoFsync(path, text, materializeRequiresChmod);
+                  jobNormalized += 1;
+                  writtenDirs.add(dir);
+                }
               }
             }
           }, {
@@ -659,6 +885,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
         errors.push(...outcome.errors);
         if (outcome.lockFailed) allApplied = false;
       }
+      diagnostic?.stage('afterWaves');
     } finally {
       stateVersionReader?.close();
       if (sharedLockRecord) disposeTransientLineageLockBatch(sharedLockRecord);
@@ -666,6 +893,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
       if (writtenDirs.size > 0) await fsyncDirectoriesOnce(writtenDirs);
     }
     if (allApplied) host.lineagesNormalized = true;
+    diagnostic?.stage('end');
     return { normalized, blocked, errors };
   }
 

@@ -56,7 +56,8 @@ export async function readCapabilityTokenHistory({ home } = {}) {
   } catch {
     throw new Error('capability_token_history_corrupt');
   }
-  if (!raw || raw.version !== CAPABILITY_TOKEN_HISTORY_VERSION || !Array.isArray(raw.tokenIds)) {
+  if (!raw || raw.version !== CAPABILITY_TOKEN_HISTORY_VERSION || !Array.isArray(raw.tokenIds)
+    || (raw.bootstrapUnknown !== undefined && typeof raw.bootstrapUnknown !== 'boolean')) {
     throw new Error('capability_token_history_corrupt');
   }
   const seen = new Set();
@@ -74,38 +75,47 @@ export async function readCapabilityTokenHistory({ home } = {}) {
       ...(typeof entry.mcpPid === 'number' ? { mcpPid: entry.mcpPid } : {}),
     });
   }
-  return { present: true, entries };
+  return { present: true, entries, bootstrapUnknown: raw.bootstrapUnknown === true };
 }
 
-async function appendCapabilityTokenHistory({ home, tokenId, issuedAt, expiresAt, mcpPid }) {
-  if (!isValidTokenId(tokenId)) return;
-  let history = { present: false, entries: [] };
-  try {
-    history = await readCapabilityTokenHistory({ home });
-  } catch {
-    // 损坏的注册表不覆盖；保留 fail-closed 证据，后续 legacy 解析会拒绝。
-    return;
+/**
+ * 严格持久化历史注册表：读取现有文件（损坏/写失败一律抛错，不吞错），
+ * 原子追加 tokenId 并保留/写入 bootstrapUnknown 标记。
+ */
+async function persistCapabilityTokenHistory({ home, entry = null, bootstrapUnknown = false }) {
+  const history = await readCapabilityTokenHistory({ home });
+  const entries = [...history.entries];
+  let changed = false;
+  if (entry && isValidTokenId(entry.tokenId)
+    && !entries.some((existing) => existing.tokenId === entry.tokenId)) {
+    entries.push({
+      tokenId: entry.tokenId,
+      issuedAt: typeof entry.issuedAt === 'number' ? entry.issuedAt : 0,
+      expiresAt: typeof entry.expiresAt === 'number' ? entry.expiresAt : 0,
+      ...(typeof entry.mcpPid === 'number' ? { mcpPid: entry.mcpPid } : {}),
+    });
+    changed = true;
   }
-  if (history.entries.some((entry) => entry.tokenId === tokenId)) return;
-  const entries = [
-    ...history.entries,
-    {
-      tokenId,
-      issuedAt: typeof issuedAt === 'number' ? issuedAt : 0,
-      expiresAt: typeof expiresAt === 'number' ? expiresAt : 0,
-      ...(typeof mcpPid === 'number' ? { mcpPid } : {}),
-    },
-  ].slice(-CAPABILITY_TOKEN_HISTORY_LIMIT);
-  const text = JSON.stringify({ version: CAPABILITY_TOKEN_HISTORY_VERSION, tokenIds: entries });
-  const tmp = `${capabilityTokenHistoryPath(home)}.tmp-${process.pid}-${randomUUID()}`;
+  const nextBootstrapUnknown = history.bootstrapUnknown === true || bootstrapUnknown === true;
+  if (!changed && nextBootstrapUnknown === (history.bootstrapUnknown === true)) return history;
+  const sliced = entries.slice(-CAPABILITY_TOKEN_HISTORY_LIMIT);
+  const body = {
+    version: CAPABILITY_TOKEN_HISTORY_VERSION,
+    tokenIds: sliced,
+    ...(nextBootstrapUnknown ? { bootstrapUnknown: true } : {}),
+  };
+  const path = capabilityTokenHistoryPath(home);
+  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
   try {
-    await writeFile(tmp, text, { encoding: 'utf-8', mode: 0o600 });
+    await writeFile(tmp, JSON.stringify(body), { encoding: 'utf-8', mode: 0o600 });
     await chmod(tmp, 0o600);
-    await rename(tmp, capabilityTokenHistoryPath(home));
-    await chmod(capabilityTokenHistoryPath(home), 0o600).catch(() => undefined);
-  } catch {
+    await rename(tmp, path);
+    await chmod(path, 0o600).catch(() => undefined);
+  } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
   }
+  return { present: true, entries: sliced, bootstrapUnknown: nextBootstrapUnknown };
 }
 
 /** 至少 32 字节随机 → base64url（约 43 字符）。 */
@@ -214,7 +224,11 @@ export async function ensureCapabilityToken({
   mcpPid = process.pid,
   dirMode = 0o700,
   fileMode = 0o600,
+  fault = null,
 } = {}) {
+  const runFault = async (phase) => {
+    if (typeof fault === 'function') await fault(phase);
+  };
   const override = env?.MEBULAR_CAPABILITY_TOKEN;
   if (typeof override === 'string' && override.length > 0) {
     return {
@@ -235,10 +249,12 @@ export async function ensureCapabilityToken({
 
   const dir = capabilityTokenDir(home);
   const file = capabilityTokenPath(home);
-  // P1：覆盖旧 token 文件前记录旧 tokenId 到历史注册表；首次升级（旧版无 history）也能保留 T0。
+  // P1-2：覆盖旧 token 文件前读取旧 tokenId；旧文件存在但不可解析时记录 bootstrapUnknown
+  // 标记，禁止 supervisor 把当前新 token 当作唯一历史证明（legacy 解析 fail-closed）。
   let previousEntry = null;
-  try {
-    if (existsSync(file)) {
+  let previousUnparseable = false;
+  if (existsSync(file)) {
+    try {
       const previousRaw = JSON.parse(await readFile(file, 'utf-8'));
       if (previousRaw && previousRaw.version === CAPABILITY_TOKEN_VERSION
         && typeof previousRaw.token === 'string' && previousRaw.token.length > 0) {
@@ -248,10 +264,12 @@ export async function ensureCapabilityToken({
           expiresAt: typeof previousRaw.expiresAt === 'number' ? previousRaw.expiresAt : 0,
           ...(typeof previousRaw.mcpPid === 'number' ? { mcpPid: previousRaw.mcpPid } : {}),
         };
+      } else {
+        previousUnparseable = true;
       }
+    } catch {
+      previousUnparseable = true;
     }
-  } catch {
-    previousEntry = null;
   }
   const token = generateCapabilityToken();
   const record = {
@@ -261,9 +279,19 @@ export async function ensureCapabilityToken({
     expiresAt: now + (Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_CAPABILITY_TOKEN_TTL_MS),
     mcpPid,
   };
+  const tokenId = tokenIdForToken(token);
 
   await mkdir(dir, { recursive: true, mode: dirMode });
   await chmod(dir, dirMode);
+  // P1-2 崩溃一致性：先把 previousEntry 持久写入 history 成功，再 rename 覆盖 token 文件；
+  // 若此处失败（history 损坏/写失败/注入崩溃），旧 token 文件保持不变，T0 不会丢失。
+  await runFault('before-previous-history-write');
+  if (previousEntry && previousEntry.tokenId !== tokenId) {
+    await persistCapabilityTokenHistory({ home, entry: previousEntry });
+  } else if (previousUnparseable) {
+    await persistCapabilityTokenHistory({ home, bootstrapUnknown: true });
+  }
+  await runFault('after-previous-history-write');
   const tmp = join(dir, `.${CAPABILITY_TOKEN_FILE}.tmp-${process.pid}-${randomUUID()}`);
   try {
     await writeFile(tmp, JSON.stringify(record), { encoding: 'utf-8', mode: fileMode });
@@ -274,11 +302,10 @@ export async function ensureCapabilityToken({
     await rm(tmp, { force: true }).catch(() => undefined);
     throw error;
   }
-  const tokenId = tokenIdForToken(token);
-  if (previousEntry && previousEntry.tokenId !== tokenId) {
-    await appendCapabilityTokenHistory({ home, ...previousEntry });
-  }
-  await appendCapabilityTokenHistory({ home, tokenId, issuedAt: record.issuedAt, expiresAt: record.expiresAt, mcpPid });
+  await persistCapabilityTokenHistory({
+    home,
+    entry: { tokenId, issuedAt: record.issuedAt, expiresAt: record.expiresAt, mcpPid },
+  });
 
   return {
     ...record,

@@ -110,9 +110,9 @@ export class ReconcileJobStore {
     this.maxOpenJobs = Math.max(1, Math.floor(Number(options.maxOpenJobs) || MAX_OPEN_JOBS));
   }
 
-  async #locked(jobId, fn) {
-    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
-      const lockPath = join(this.paths.jobsDir, '.locks', `${jobId}.lock`);
+  async #withFileLock(lockName, fn) {
+    return withJobMutationLock(`${this.dataDir}:${lockName}`, async () => {
+      const lockPath = join(this.paths.jobsDir, '.locks', `${lockName}.lock`);
       let guard;
       try {
         guard = await acquireSafeLock(lockPath, {
@@ -138,6 +138,27 @@ export class ReconcileJobStore {
     });
   }
 
+  async #withStoreLock(fn) {
+    return this.#withFileLock('store', fn);
+  }
+
+  async #withConflictLock(conflictId, fn) {
+    if (typeof conflictId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(conflictId)
+      || conflictId.includes('..')) {
+      throw Object.assign(new Error('conflictId 非法'), { code: 'validation_error' });
+    }
+    // 文件名用 hash，避免跨平台非法/过长字符；逻辑仍按 conflictId 串行。
+    return this.#withFileLock(`conflict-${sha256Hex(conflictId).slice(0, 32)}`, fn);
+  }
+
+  async #locked(jobId, fn) {
+    if (typeof jobId !== 'string' || !/^rj_[0-9a-f]{32}$/.test(jobId)) {
+      throw Object.assign(new Error('jobId 非法'), { code: 'validation_error' });
+    }
+    // 锁文件固定为 .locks/<jobId>.lock（既有跨进程契约/测试直接持锁路径）。
+    return this.#withFileLock(jobId, fn);
+  }
+
   async init() {
     await Promise.all([
       ensurePrivateDir(this.dataDir),
@@ -145,6 +166,7 @@ export class ReconcileJobStore {
       ensurePrivateDir(this.paths.jobsDir),
       ensurePrivateDir(this.paths.conflictsDir),
       ensurePrivateDir(this.paths.doneDir),
+      ensurePrivateDir(join(this.paths.jobsDir, '.locks')),
     ]);
   }
 
@@ -182,7 +204,8 @@ export class ReconcileJobStore {
     }
     const dedupeKey = jobDedupeKey(input);
     const jobId = jobIdOf(dedupeKey);
-    return this.#locked(jobId, async () => {
+    // 全局 store 锁串行化 openJobs 容量检查与跨 job 创建；内部再持对应 job 锁。
+    return this.#withStoreLock(() => this.#locked(jobId, async () => {
       const existing = await this.readJob(jobId);
       if (existing && existing.status !== 'done' && existing.status !== 'cancelled'
         && existing.status !== 'conflict_terminal') {
@@ -238,7 +261,7 @@ export class ReconcileJobStore {
       };
       await atomicWrite(jobPath(this.dataDir, jobId), job);
       return { job, reused: false };
-    });
+    }));
   }
 
   leaseLive(job, now) {
@@ -462,21 +485,23 @@ export class ReconcileJobStore {
     if (!Array.isArray(input.sideIds) || input.sideIds.some((id) => typeof id !== 'string')) {
       throw Object.assign(new Error('sideIds 非法'), { code: 'validation_error' });
     }
-    const existing = await readJsonSafe(conflictPath(this.dataDir, input.conflictId), null);
-    const conflict = {
-      version: 1,
-      conflictId: input.conflictId,
-      keyHash: input.keyHash,
-      sideIds: [...new Set(input.sideIds)],
-      state: input.state ?? existing?.state ?? 'reconcile_pending',
-      reason: input.reason ?? existing?.reason ?? 'fact_conflict',
-      jobId: input.jobId ?? existing?.jobId ?? null,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      sideCount: new Set(input.sideIds).size,
-    };
-    await atomicWrite(conflictPath(this.dataDir, input.conflictId), conflict, 1024);
-    return conflict;
+    return this.#withConflictLock(input.conflictId, async () => {
+      const existing = await readJsonSafe(conflictPath(this.dataDir, input.conflictId), null);
+      const conflict = {
+        version: 1,
+        conflictId: input.conflictId,
+        keyHash: input.keyHash,
+        sideIds: [...new Set(input.sideIds)],
+        state: input.state ?? existing?.state ?? 'reconcile_pending',
+        reason: input.reason ?? existing?.reason ?? 'fact_conflict',
+        jobId: input.jobId ?? existing?.jobId ?? null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        sideCount: new Set(input.sideIds).size,
+      };
+      await atomicWrite(conflictPath(this.dataDir, input.conflictId), conflict, 1024);
+      return conflict;
+    });
   }
 
   async listConflicts() {
@@ -514,42 +539,55 @@ export class ReconcileJobStore {
   }
 
   async cleanup(now = this.now()) {
-    let removed = 0;
-    const entries = await readdir(this.paths.doneDir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const path = join(this.paths.doneDir, entry.name);
-      const raw = await readJsonSafe(path, null);
-      if (!raw || typeof raw.expiresAt !== 'number') continue;
-      if (raw.expiresAt <= now) {
-        await rm(path, { force: true });
-        removed += 1;
+    return this.#withStoreLock(async () => {
+      let removed = 0;
+      const entries = await readdir(this.paths.doneDir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        const path = join(this.paths.doneDir, entry.name);
+        const raw = await readJsonSafe(path, null);
+        if (!raw || typeof raw.expiresAt !== 'number') continue;
+        if (raw.expiresAt <= now) {
+          const jobId = typeof raw.jobId === 'string' ? raw.jobId : null;
+          const doRemove = async () => {
+            await rm(path, { force: true });
+            removed += 1;
+          };
+          if (jobId && /^rj_[0-9a-f]{32}$/.test(jobId)) await this.#locked(jobId, doRemove);
+          else await doRemove();
+        }
       }
-    }
-    if (removed > 0) await fsyncDir(this.paths.doneDir);
-    const jobs = await this.listJobs();
-    for (const job of jobs) {
-      if (job.status !== 'done' && job.status !== 'cancelled' && job.status !== 'conflict_terminal') continue;
-      if (job.expiresAt <= now) {
-        await rm(jobPath(this.dataDir, job.jobId), { force: true });
-        removed += 1;
+      if (removed > 0) await fsyncDir(this.paths.doneDir);
+      const jobs = await this.listJobs();
+      for (const job of jobs) {
+        if (job.status !== 'done' && job.status !== 'cancelled' && job.status !== 'conflict_terminal') continue;
+        if (job.expiresAt <= now && /^rj_[0-9a-f]{32}$/.test(String(job.jobId))) {
+          await this.#locked(job.jobId, async () => {
+            await rm(jobPath(this.dataDir, job.jobId), { force: true });
+            removed += 1;
+          });
+        }
       }
-    }
-    const conflictRetentionMs = 30 * 24 * 60 * 60 * 1000;
-    const conflictEntries = await readdir(this.paths.conflictsDir, { withFileTypes: true }).catch(() => []);
-    for (const entry of conflictEntries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const path = join(this.paths.conflictsDir, entry.name);
-      const raw = await readJsonSafe(path, null);
-      if (!raw || raw.state !== 'conflict_terminal') continue;
-      const at = typeof raw.updatedAt === 'number' ? raw.updatedAt
-        : typeof raw.createdAt === 'number' ? raw.createdAt : null;
-      if (at !== null && at + conflictRetentionMs <= now) {
-        await rm(path, { force: true });
-        removed += 1;
+      const conflictRetentionMs = 30 * 24 * 60 * 60 * 1000;
+      const conflictEntries = await readdir(this.paths.conflictsDir, { withFileTypes: true }).catch(() => []);
+      for (const entry of conflictEntries) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        const path = join(this.paths.conflictsDir, entry.name);
+        const raw = await readJsonSafe(path, null);
+        if (!raw || raw.state !== 'conflict_terminal') continue;
+        const at = typeof raw.updatedAt === 'number' ? raw.updatedAt
+          : typeof raw.createdAt === 'number' ? raw.createdAt : null;
+        if (at !== null && at + conflictRetentionMs <= now) {
+          await this.#withConflictLock(String(raw.conflictId ?? ''), async () => {
+            await rm(path, { force: true });
+            removed += 1;
+          }).catch((error) => {
+            if (error?.code !== 'validation_error') throw error;
+          });
+        }
       }
-    }
-    return { removed };
+      return { removed };
+    });
   }
 }
 

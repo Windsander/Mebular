@@ -64,6 +64,16 @@ async function rawFoldJournalRows(dataDir) {
   }
 }
 
+function expectCrashTerminated(result) {
+  if (process.platform === 'win32') {
+    // Windows 上 process.kill(pid, 'SIGKILL') 由 TerminateProcess 模拟：child exit 常为
+    // signal=null + 非零 code（或无 code）；继续执行恢复断言，不因平台 signal 语义中止。
+    expect(result.signal === 'SIGKILL' || result.code !== 0).toBe(true);
+    return;
+  }
+  expect(result.signal).toBe('SIGKILL');
+}
+
 async function runCrash(dataDir, op, phase, args = {}) {
   const script = `
     const { openCapabilityBarrier } = await import(${JSON.stringify(BARRIER_URL)});
@@ -125,7 +135,7 @@ describe('C2.1 P1-2 reconcileProofConsumption active_migration_journal SIGKILL �
         nonce: randomBytes(16).toString('hex'), consumedAt: Date.now(),
       });
       const crash = await runCrash(dataDir, 'reconcile', phase);
-      expect(crash.signal).toBe('SIGKILL');
+      expectCrashTerminated(crash);
       const rows = await rawJournalRows(dataDir);
       expect(rows).toHaveLength(1);
       expect(rows[0].state).toBe(expectedState);
@@ -170,7 +180,7 @@ describe('C2.1 P1-2 reconcileProofConsumption active_migration_journal SIGKILL �
       nonce: randomBytes(16).toString('hex'), consumedAt: now,
     });
     const crash = await runCrash(dataDir, 'reconcile', 'after-proof-targets-written');
-    expect(crash.signal).toBe('SIGKILL');
+    expectCrashTerminated(crash);
     const rows = await rawJournalRows(dataDir);
     expect(rows).toHaveLength(1);
     expect(rows[0].state).toBe('prepared');
@@ -205,7 +215,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const dataDir = await tempDir();
     await setupSpill(dataDir);
     const crash = await runCrash(dataDir, 'fold', 'after-fold-staging-written');
-    expect(crash.signal).toBe('SIGKILL');
+    expectCrashTerminated(crash);
     expect(await rawFoldJournalRows(dataDir)).toMatchObject([{ mode: 'fold', state: 'prepared' }]);
     const stagedLedger = JSON.parse(await readFile(join(dataDir, 'reconcile', 'proof-compacted', 'folded', 'ledger.json'), 'utf8').catch(() => 'null'));
     expect(stagedLedger?.lastFoldCommit ?? null).toBeNull();
@@ -226,7 +236,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const dataDir = await tempDir();
     await setupSpill(dataDir);
     const crash = await runCrash(dataDir, 'fold', phase);
-    expect(crash.signal).toBe('SIGKILL');
+    expectCrashTerminated(crash);
     const beforeRows = await rawFoldJournalRows(dataDir);
     expect(beforeRows).toHaveLength(1);
     expect(beforeRows[0].mode).toBe('fold');
@@ -270,7 +280,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const dataDir = await tempDir();
     const setup = await setupRefresh(dataDir);
     const crash = await runCrash(dataDir, 'refresh', 'after-fold-refresh-prepared');
-    expect(crash.signal).toBe('SIGKILL');
+    expectCrashTerminated(crash);
     expect(await rawFoldJournalRows(dataDir)).toMatchObject([{ mode: 'refresh', state: 'prepared' }]);
     const spillDir = join(dataDir, 'reconcile', 'proof-compacted', 'spill');
     const liveBefore = (await readdir(spillDir)).filter((n) => /^\d{8}\.json$/.test(n));
@@ -300,7 +310,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const dataDir = await tempDir();
     const setup = await setupRefresh(dataDir);
     const crash = await runCrash(dataDir, 'refresh', 'after-fold-ledger-write');
-    expect(crash.signal).toBe('SIGKILL');
+    expectCrashTerminated(crash);
     const rows = await rawFoldJournalRows(dataDir);
     expect(rows).toHaveLength(1);
     expect(rows[0].mode).toBe('refresh');
@@ -329,7 +339,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const setup = await setupSpill(dataDir);
     void setup;
     const crash = await runCrash(dataDir, 'fold', 'after-fold-ledger-write');
-    expect(crash.signal).toBe('SIGKILL');
+    expectCrashTerminated(crash);
     const rowsBefore = await rawFoldJournalRows(dataDir);
     expect(rowsBefore).toHaveLength(1);
     const foldId = rowsBefore[0].fold_id;

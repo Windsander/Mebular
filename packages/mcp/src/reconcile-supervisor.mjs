@@ -114,7 +114,7 @@ export class ReconcileSupervisor {
     };
   }
 
-  async requireBarrier() {
+  async requireBarrier(options = {}) {
     let barrier = null;
     if (this.capability && typeof this.capability.barrier === 'function') {
       barrier = this.capability.barrier();
@@ -131,6 +131,17 @@ export class ReconcileSupervisor {
       barrier = this.barrierFallback;
     }
     if (!barrier) throw new SupervisorError('barrier_corrupt', 'barrier runtime unavailable');
+    // P1-1：strict open 留下的 recovery_pending 在当前 worker fence context 内自动恢复（journal/reconcile），
+    // 使已打开 fallback barrier 或重启后首次 fenced 操作即可自愈；专用 recover/rebuild 入口自行控制时机。
+    if (options.autoRecover !== false && barrier.state === 'recovery_pending'
+      && typeof barrier.recoverPendingState === 'function') {
+      try {
+        await barrier.recoverPendingState({ now: this.now() });
+      } catch (error) {
+        if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+        throw error;
+      }
+    }
     return barrier;
   }
 
@@ -735,7 +746,7 @@ export class ReconcileSupervisor {
     try {
       history = this.home
         ? await readCapabilityTokenHistory({ home: this.home })
-        : { present: false, entries: [] };
+        : { present: false, entries: [], bootstrapUnknown: false };
     } catch {
       throw new SupervisorError('old_scope_unresolvable', 'capability token history 不可验证', false);
     }
@@ -777,7 +788,10 @@ export class ReconcileSupervisor {
     const hasInProcessInjected = Boolean(this.capability && typeof this.capability.tokenId === 'function'
       && typeof this.capability.tokenId() === 'string' && this.capability.tokenId().length > 0 && !tokenRecord);
     const singleCandidate = candidateTokenIds.size === 1;
-    const canDerive = singleCandidate && (historyPresent || sourceIsEnv || hasInProcessInjected);
+    // 旧 token 文件不可解析时已记录 bootstrapUnknown：历史不完整，无 durable evidence 必须 fail-closed，
+    // 不得把当前新 token 当作唯一历史证明。
+    const canDerive = singleCandidate && history.bootstrapUnknown !== true
+      && (historyPresent || sourceIsEnv || hasInProcessInjected);
     if (!canDerive) {
       throw new SupervisorError('old_scope_unresolvable', '无法确定 legacy 历史 tokenId/scope（token 轮换或历史注册表缺失）', false);
     }
@@ -1435,11 +1449,22 @@ export class ReconcileSupervisor {
           throw error;
         }
       }
+      case 'settlementHold.recoverBarrier': {
+        await this.#withVerifiedWorkerFence(payload);
+        const barrier = await this.requireBarrier({ autoRecover: false });
+        try {
+          await this.#withVerifiedWorkerFence(payload);
+          return await barrier.recoverPendingState({ now: this.now() });
+        } catch (error) {
+          if (error instanceof BarrierError) throw new SupervisorError(error.code, error.message, error.retryable);
+          throw error;
+        }
+      }
       case 'settlementHold.rebuildBarrier':
       case 'settlementHold.repairFromEvidence': {
         const { lock } = await this.#withVerifiedWorkerFence({ ...payload, fence: payload.fence });
         void lock;
-        const barrier = await this.requireBarrier();
+        const barrier = await this.requireBarrier({ autoRecover: false });
         const result = await this.#withOptionalStorageWrite(async () => {
           await this.#withVerifiedWorkerFence(payload);
           return this.#handleRebuildBarrierPage(barrier, payload);
@@ -1690,6 +1715,17 @@ export class ReconcileSupervisor {
       this.watchdogTimer = null;
     }
     await this.#killChild();
+    if (this.sidecarStoppedByWorker) {
+      // P1-3：dispose 时若仍有被维护暂停的 sidecar 未恢复，收口前恢复一次并清除 pending，
+      // 避免 attached 外部 sidecar 因 worker 退出/关闭永久停摆。
+      try {
+        if (this.sidecarSupervisor && typeof this.sidecarSupervisor.start === 'function') {
+          await this.sidecarSupervisor.start();
+        }
+      } catch { /* dispose 不抛出 */ }
+      this.sidecarStoppedByWorker = false;
+      this.sidecarRestoreAttempts = 0;
+    }
     if (this.barrierFallback) {
       await this.barrierFallback.close().catch(() => undefined);
       this.barrierFallback = null;

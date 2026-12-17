@@ -7,8 +7,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, copyFile, lstat, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
-import { basename, join, relative, sep } from 'node:path';
+import { chmod, copyFile, lstat, open, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   SafeLockBusyError,
@@ -21,7 +21,7 @@ import {
   writeJsonDurable,
   writePrivateTextDurable,
 } from './reconcile-safe-lock.mjs';
-import { pidAlive, processStartTimeOf, identityLive } from './reconcile-safe-lock.mjs';
+import { pidAlive, processStartTimeOf } from './reconcile-safe-lock.mjs';
 import {
   FOLD_RING_LIMIT,
   FOLD_NONCE_CHAIN_GENESIS,
@@ -485,27 +485,10 @@ export async function probeDurableReferences(dataDir, options = {}) {
   await checkDir(join(dataDir, 'reconcile', 'barrier-released'), 'barrier-released');
   await checkDir(join(dataDir, 'reconcile', 'protected'), 'protected');
   await checkDir(join(dataDir, 'reconcile', 'done'), 'done');
-  // live writers 探测：sidecar start.lock / outbox mutation lock / maintenance lock / guard.
-  const lockPaths = [
-    join(dataDir, 'start.lock'),
-    join(dataDir, 'outbox', 'rotation.lock'),
-    join(dataDir, 'outbox', 'rotation.reclaim'),
-    join(dataDir, 'reconcile', 'maintenance.lock'),
-  ].filter((lockPath) => !(options.ignoreMaintenanceLock && lockPath.endsWith('maintenance.lock')));
-  for (const lockPath of lockPaths) {
-    const raw = await readJsonSafe(lockPath, null);
-    if (raw && typeof raw.pid === 'number') {
-      if (identityLive(raw.pid, typeof raw.processStartTime === 'number' ? raw.processStartTime : raw.pid, {
-        pidAlive,
-        startTimeOf: typeof raw.processStartTime === 'number' ? processStartTimeOf : () => null,
-      })) {
-        refs.push(`live-lock:${lockPath}`);
-      }
-    } else if (await fileExists(lockPath)) {
-      // 损坏/未知锁：保守按存在处理。
-      refs.push(`lock:${lockPath}`);
-    }
-  }
+  // 注意：sidecar start.lock / outbox rotation.lock / maintenance.lock 是运行期锁，不是 durable
+  // 记忆证据；正常启动顺序允许外部 attached sidecar 先于 fresh barrier 存在，不得因此把 barrier
+  // 判成 corrupt 并触发 maintenance 误停 attached sidecar。真正 durable 证据由上方目录检查覆盖。
+  void options;
   return { refs, count: refs.length };
 }
 
@@ -692,6 +675,16 @@ export class CapabilityBarrierRuntime {
     return mirror;
   }
 
+  #markRecoveryPending(reason) {
+    // P1-1：strict open 只读发现 pending journal / 可 reconcile 的 DB-file 差异时，保持 DB
+    // 打开但报告不健康，等待当前 worker 在 fenced 上下文执行 recoverPendingState；
+    // 不在这里做无 context 文件恢复，也不把它误判为需销毁旧 DB 的不可恢复 corrupt。
+    this.state = 'recovery_pending';
+    this.repairPending = true;
+    this.corruptReason = String(reason ?? 'barrier_recovery_pending');
+    this.warnings.add('barrier_recovery_pending');
+  }
+
   async open() {
     this.starting = true;
     let bootstrapped = false;
@@ -737,14 +730,27 @@ export class CapabilityBarrierRuntime {
     await chmodDbFiles(this.paths).catch(() => undefined);
     if (this.isHealthy()) {
       try {
-        // P1：requireFence（daemon/memory-capability 独立 runtime）open 时不做无 context 破坏性恢复/迁移；
-        // 仅做只读全层扫描 fail-closed；实际恢复/迁移由当前 worker fenced 请求执行。
         if (!this.requireFence) {
           await this.#recoverActiveMigrationJournal();
           if (typeof this.recoverFoldJournal === 'function') await this.recoverFoldJournal();
+          await scanAllProofNonceBindings(this.dataDir);
+          await this.reconcileProofConsumption({ now: this.now() });
+        } else {
+          // P1-1：strict requireFence open 不做无 context 破坏性恢复/迁移；
+          // 先只读检测 pending journal（含 malformed 校验）与 DB/file 不一致：
+          // - pending journal / 可 reconcile 的 DB-file 差异 -> recovery_pending，等待 worker fenced 恢复；
+          // - 其它结构性损坏（含表行存在但文件缺失）-> 只读 scan/校验抛出并 markCorrupt。
+          const pending = this.#inspectPendingJournals();
+          if (pending.pending) {
+            this.#markRecoveryPending(pending.reason);
+          } else {
+            await scanAllProofNonceBindings(this.dataDir);
+            const consistency = await this.#verifyProofConsumptionConsistencyReadOnly();
+            if (consistency.needsReconcile) {
+              this.#markRecoveryPending('proof_consumption_db_file_mismatch');
+            }
+          }
         }
-        await scanAllProofNonceBindings(this.dataDir);
-        if (!this.requireFence) await this.reconcileProofConsumption({ now: this.now() });
       } catch (error) {
         this.corruptReason = error?.message ?? 'proof_consumption_corrupt';
         if (typeof error?.code === 'string') this.warnings.add(error.code);
@@ -753,6 +759,174 @@ export class CapabilityBarrierRuntime {
     }
     this.starting = false;
     return this;
+  }
+
+  #inspectPendingJournals() {
+    if (!this.db) return { pending: false, activeMigrationRows: 0, foldRows: 0, reason: null };
+    const activeRows = this.db.prepare('SELECT * FROM active_migration_journal').all();
+    for (const row of activeRows) {
+      let entries;
+      try {
+        entries = JSON.parse(row.prepared_files_json ?? '[]');
+      } catch {
+        throw new BarrierError('proof_consumption_corrupt', 'active_migration_journal entries 损坏', false);
+      }
+      this.#validateMigrationJournalEntries(entries);
+    }
+    const foldRows = this.db.prepare('SELECT * FROM fold_journal').all();
+    for (const row of foldRows) {
+      if (row.mode !== 'fold' && row.mode !== 'refresh') {
+        throw new BarrierError('proof_consumption_corrupt', 'fold_journal mode 非法', false);
+      }
+      let refs;
+      try { refs = JSON.parse(row.source_segments_json ?? '[]'); } catch {
+        throw new BarrierError('proof_consumption_corrupt', 'fold_journal source refs 损坏', false);
+      }
+      if (!Array.isArray(refs)) {
+        throw new BarrierError('proof_consumption_corrupt', 'fold_journal source refs 非法', false);
+      }
+    }
+    if (activeRows.length > 0) {
+      return {
+        pending: true,
+        activeMigrationRows: activeRows.length,
+        foldRows: foldRows.length,
+        reason: 'pending_active_migration_journal',
+      };
+    }
+    if (foldRows.length > 0) {
+      return {
+        pending: true,
+        activeMigrationRows: 0,
+        foldRows: foldRows.length,
+        reason: 'pending_fold_journal',
+      };
+    }
+    return { pending: false, activeMigrationRows: 0, foldRows: 0, reason: null };
+  }
+
+  /**
+   * P1-1：strict open 只读核对 proof_consumption hot 表与 hot 文件一致性。
+   * - 表行与同层文件字段不一致 / 表行层级不一致 / 表行缺文件（非 cleanup 授权缺失）-> 结构性 corrupt；
+   * - 文件缺表行 / 缺 nonce 行 -> 可由 fenced reconcileProofConsumption 幂等补写，返回 needsReconcile。
+   */
+  async #verifyProofConsumptionConsistencyReadOnly() {
+    const rawFiles = await this.#scanProofFiles();
+    const activeRows = new Map(
+      this.db.prepare('SELECT * FROM proof_consumption_active').all().map((r) => [r.nonce_digest, r]),
+    );
+    const historyRows = new Map(
+      this.db.prepare('SELECT * FROM proof_consumption_history').all().map((r) => [r.nonce_digest, r]),
+    );
+    const nonceRows = new Map(
+      this.db.prepare('SELECT * FROM proof_nonce_digest').all().map((r) => [r.nonce_digest, r]),
+    );
+    const cleanupPlanStates = new Map(
+      this.db.prepare('SELECT cleanup_id, state FROM cleanup_plans').all().map((r) => [r.cleanup_id, r.state]),
+    );
+    const fileNonceSet = new Set();
+    let needsReconcile = false;
+    for (const f of rawFiles) {
+      const rec = f.record;
+      fileNonceSet.add(rec.nonceDigest);
+      const targetMap = f.tier === 'active' ? activeRows : historyRows;
+      const otherMap = f.tier === 'active' ? historyRows : activeRows;
+      const expected = this.#rowForFile(f);
+      const existing = targetMap.get(rec.nonceDigest);
+      if (existing) {
+        if (!this.#proofRowMatches(existing, expected)) {
+          throw new BarrierError('proof_consumption_corrupt', 'proof-consumption 表行与文件不一致');
+        }
+      } else if (otherMap.has(rec.nonceDigest)) {
+        throw new BarrierError('proof_consumption_corrupt', 'proof-consumption 表行层级与文件不一致');
+      } else {
+        needsReconcile = true;
+      }
+      const nonceRow = nonceRows.get(rec.nonceDigest);
+      if (nonceRow) {
+        if (nonceRow.namespace !== f.tier || nonceRow.scope_hash !== rec.scopeHash
+          || nonceRow.hold_token !== rec.holdToken || nonceRow.attempt !== rec.attempt) {
+          throw new BarrierError('proof_consumption_corrupt', 'proof_nonce_digest 与文件不一致');
+        }
+      } else {
+        needsReconcile = true;
+      }
+    }
+    const authorizedMissing = new Set();
+    for (const row of [...activeRows.values(), ...historyRows.values()]) {
+      if (fileNonceSet.has(row.nonce_digest)) continue;
+      const planState = row.cleanup_id ? cleanupPlanStates.get(row.cleanup_id) : null;
+      if ((row.cleanup_state === 'planned' && planState === 'planned')
+        || (row.cleanup_state === 'compacting' && planState === 'compacting')) {
+        authorizedMissing.add(row.nonce_digest);
+      }
+    }
+    for (const [nonceDigest] of activeRows) {
+      if (!fileNonceSet.has(nonceDigest) && !authorizedMissing.has(nonceDigest)) {
+        throw new BarrierError('proof_consumption_corrupt', 'proof_consumption_active 行缺少对应文件');
+      }
+    }
+    for (const [nonceDigest] of historyRows) {
+      if (!fileNonceSet.has(nonceDigest) && !authorizedMissing.has(nonceDigest)) {
+        throw new BarrierError('proof_consumption_corrupt', 'proof_consumption_history 行缺少对应文件');
+      }
+    }
+    for (const [nonceDigest] of nonceRows) {
+      if (!fileNonceSet.has(nonceDigest) && !authorizedMissing.has(nonceDigest)) {
+        throw new BarrierError('proof_consumption_corrupt', 'proof_nonce_digest 行缺少对应热文件');
+      }
+    }
+    if (activeRows.size > BARRIER_PROOF_ACTIVE_LIMIT || historyRows.size > BARRIER_PROOF_HISTORY_LIMIT
+      || nonceRows.size > BARRIER_PROOF_NONCE_LIMIT) {
+      throw new BarrierError('proof_consumption_capacity_exceeded', 'proof-consumption 热表超过容量上限', true);
+    }
+    return { needsReconcile };
+  }
+
+  async recoverPendingState(options = {}) {
+    await this.#assertFence();
+    if (!this.db) {
+      throw new BarrierError('barrier_corrupt', 'barrier DB 不可用，需 rebuildBarrier', false);
+    }
+    if (this.isHealthy()) {
+      return { ok: true, recovered: false, healthy: true, alreadyHealthy: true };
+    }
+    if (this.state !== 'recovery_pending') {
+      throw new BarrierError('barrier_corrupt', this.corruptReason ?? 'barrier 不可恢复', false);
+    }
+    const now = options.now ?? this.now();
+    return await this.#withMutationGuard(async () => {
+      await this.#assertFence();
+      try {
+        await this.#recoverActiveMigrationJournal();
+        await this.recoverFoldJournal();
+        // journals/files 已恢复后进入正常 reconcile：补写缺失行、迁移 tier、清理过期计划并做全层扫描。
+        this.state = 'ok';
+        this.repairPending = false;
+        this.corruptReason = null;
+        await this.reconcileProofConsumption({ now });
+        this.warnings.delete('barrier_corrupt');
+        this.warnings.delete('barrier_recovery_pending');
+        return { ok: true, recovered: true, healthy: true, alreadyHealthy: false };
+      } catch (error) {
+        if (error instanceof BarrierError && error.retryable) {
+          this.state = 'recovery_pending';
+          this.repairPending = true;
+          this.corruptReason = error.message;
+          if (typeof error.code === 'string') this.warnings.add(error.code);
+          throw error;
+        }
+        this.markCorrupt(error?.message ?? 'barrier_recovery_failed');
+        if (typeof error?.code === 'string') this.warnings.add(error.code);
+        if (error instanceof BarrierError) throw error;
+        throw new BarrierError('barrier_corrupt', error?.message ?? 'barrier recovery failed', false);
+      }
+    }, {
+      ownerToken: `barrier_recover_${randomBytes(8).toString('hex')}`,
+      kind: 'barrier-migrate-guard',
+      timeoutMs: 3000,
+      pollMs: 10,
+    });
   }
 
   async freshBootstrap() {
@@ -1047,6 +1221,7 @@ export class CapabilityBarrierRuntime {
   }
 
   async #writeMirrorSnapshot({ barrierDbId, barrierGeneration, repairGeneration }) {
+    await this.#assertFence();
     const existing = await readJsonSafe(this.paths.generationPath, null);
     if (existing
       && existing.barrierDbId === barrierDbId
@@ -1061,8 +1236,27 @@ export class CapabilityBarrierRuntime {
       repairGeneration,
       updatedAt: this.now(),
     };
-    await writeJsonDurable(this.paths.generationPath, mirror);
-    await chmod(this.paths.generationPath, 0o600).catch(() => undefined);
+    const path = this.paths.generationPath;
+    await ensurePrivateDir(dirname(path));
+    const tmp = `${path}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`;
+    try {
+      await this.#assertFence();
+      const handle = await open(tmp, 'w', 0o600);
+      try {
+        await handle.writeFile(JSON.stringify(mirror), 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await chmod(tmp, 0o600).catch(() => undefined);
+      await this.#assertFence();
+      await rename(tmp, path);
+      await chmod(path, 0o600).catch(() => undefined);
+      await fsyncDir(dirname(path));
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   async #readDbGenerationAuthoritative() {
@@ -2200,6 +2394,7 @@ export class CapabilityBarrierRuntime {
     // P1-2：同实例 release/confirm 失败后若有遗留 prepared/committed migration journal，先严格自愈再扫描，
     // 避免 active/history 同 nonceDigest 让当前实例永久证明消费损坏。
     await this.#recoverActiveMigrationJournal();
+    await this.recoverFoldJournal();
     await this.#expireStaleCleanupPlans(now);
     try { await scanAllProofNonceBindings(this.dataDir); } catch (error) {
       if (error instanceof ProofProtocolError) throw new BarrierError(error.code, error.message, false);
@@ -3014,6 +3209,19 @@ export class CapabilityBarrierRuntime {
   async foldProofSpill(options = {}) {
     this.ensureHealthy();
     await this.#assertFence();
+    // P2：fold ledger/staging/prepared 文件写入与 DB commit 共享同一 mutation guard 串行域。
+    return await this.#withMutationGuard(
+      () => this.#foldProofSpillImpl(options),
+      {
+        ownerToken: `barrier_fold_${randomBytes(8).toString('hex')}`,
+        kind: 'barrier-migrate-guard',
+        timeoutMs: 3000,
+        pollMs: 10,
+      },
+    );
+  }
+
+  async #foldProofSpillImpl(options = {}) {
     const mode = options.mode === 'refresh' ? 'refresh' : 'fold';
     const now = options.now ?? this.now();
     if (this.db.prepare('SELECT COUNT(*) AS n FROM fold_journal').get()?.n > 0) {
@@ -4983,6 +5191,19 @@ export class CapabilityBarrierRuntime {
   async release(input) {
     this.ensureHealthy();
     await this.#assertFence();
+    // P2：release prepare/finish 多步文件操作与 DB commit 共享同一 mutation guard 串行域。
+    return await this.#withMutationGuard(
+      () => this.#releaseImpl(input),
+      {
+        ownerToken: `barrier_release_${randomBytes(8).toString('hex')}`,
+        kind: 'barrier-migrate-guard',
+        timeoutMs: 3000,
+        pollMs: 10,
+      },
+    );
+  }
+
+  async #releaseImpl(input) {
     const now = input.now ?? this.now();
     const releaseReason = input.releaseReason;
     if (!RELEASE_REASONS.has(releaseReason)) {
@@ -5198,6 +5419,25 @@ export class CapabilityBarrierRuntime {
 
   async rebuildBarrier(input) {
     await this.#assertFence();
+    if (this.state === 'recovery_pending') {
+      const recovered = await this.recoverPendingState({ now: input.now ?? this.now() });
+      if (recovered?.healthy) {
+        return {
+          ok: true,
+          result: {
+            rebuilt: false,
+            recovered: true,
+            alreadyHealthy: true,
+            acceptedPage: true,
+            barrierDbId: this.barrierDbId,
+            barrierGeneration: this.barrierGeneration,
+            repairGeneration: this.repairGeneration,
+            scanId: input.scanId ?? null,
+            pageIndex: input.pageIndex ?? 0,
+          },
+        };
+      }
+    }
     const now = input.now ?? this.now();
     const scanProof = input.scanProof;
     const inlineItems = Array.isArray(input.items) ? input.items : null;

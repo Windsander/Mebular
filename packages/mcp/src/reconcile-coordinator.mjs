@@ -2260,13 +2260,38 @@ export class ReconcileCoordinator {
   }
 
   async repairBarrierOnce(session) {
+    const basePayload = {
+      v: 1,
+      workerPid: session.pid,
+      workerStartTime: session.processStartTime,
+      workerSession: session.sessionId,
+      workerTokenHash: session.workerTokenHash,
+      ownerToken: session.ownerToken,
+      epoch: session.epoch,
+      fence: { ownerToken: session.ownerToken, epoch: session.epoch },
+    };
+    // P1-1：先让当前 worker 在 fenced 上下文恢复 pending journal / 可 reconcile DB-file 差异；
+    // 只有不可恢复（db 不可用/结构性 corrupt）才继续走证据扫描 + rebuild，避免销毁可恢复 journal。
+    try {
+      const recovered = await this.#ipcOrThrow('settlementHold.recoverBarrier', basePayload, false);
+      if (recovered?.healthy === true) {
+        return {
+          recovered: recovered.recovered === true,
+          alreadyHealthy: true,
+          rebuilt: false,
+          ...(recovered.pending ? { pending: recovered.pending } : {}),
+        };
+      }
+    } catch (error) {
+      if (error?.code !== 'barrier_corrupt') throw error;
+    }
     let lastResult = null;
     for await (const page of streamRepairScan(this.dataDir, {
       now: this.now(),
       pageSize: this.repairPageSize,
     })) {
       const payload = {
-        v: 1,
+        ...basePayload,
         scanId: page.scanId,
         pageIndex: page.pageIndex,
         pageCount: page.pageCount,
@@ -2275,13 +2300,6 @@ export class ReconcileCoordinator {
         pageDigest: page.pageDigest,
         isFinalPage: page.isFinalPage,
         ...(page.isFinalPage ? { scanProof: page.scanProof } : {}),
-        workerPid: session.pid,
-        workerStartTime: session.processStartTime,
-        workerSession: session.sessionId,
-        workerTokenHash: session.workerTokenHash,
-        ownerToken: session.ownerToken,
-        epoch: session.epoch,
-        fence: { ownerToken: session.ownerToken, epoch: session.epoch },
       };
       const result = await this.#ipcOrThrow('settlementHold.rebuildBarrier', payload, false);
       lastResult = result;
@@ -2603,8 +2621,16 @@ export class ReconcileCoordinator {
     await store.cleanup(now);
     let processed = [];
     let scannedJobs = 0;
+    let terminalArchiveRetry = null;
+    const tickErrors = [];
     if (reconcilePhase) {
-      await this.retryTerminalArchives(session).catch(() => ({ archived: 0, full: true }));
+      try {
+        terminalArchiveRetry = await this.retryTerminalArchives(session);
+      } catch (error) {
+        const code = error?.code ?? 'terminal_archive_retry_failed';
+        terminalArchiveRetry = { archived: 0, full: false, error: code };
+        tickErrors.push({ area: 'terminal_archive_retry', code });
+      }
       const archiveFull = await this.#terminalArchiveFull();
       await this.scanAmbiguousOutbox({ allowNewJobs: !archiveFull });
       const jobs = await store.listJobs();
@@ -2670,7 +2696,13 @@ export class ReconcileCoordinator {
     if (maintenanceErrors.length > 0) {
       proofMaintenance.error = maintenanceErrors[0]?.code ?? 'proof_maintenance_failed';
     }
-    return { processed, scannedJobs, proofMaintenance };
+    return {
+      processed,
+      scannedJobs,
+      proofMaintenance,
+      ...(terminalArchiveRetry ? { terminalArchiveRetry } : {}),
+      ...(tickErrors.length > 0 ? { tickErrors } : {}),
+    };
   }
 }
 

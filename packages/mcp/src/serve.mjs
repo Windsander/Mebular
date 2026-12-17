@@ -1175,9 +1175,19 @@ export async function startHttpServer({
     }
     if (reconcileSupervisorStart) await reconcileSupervisorStart.catch(() => null);
     const supervisor = reconcileSupervisor;
-    reconcileSupervisor = null;
     pendingReconcileSignal = null;
-    if (supervisor) await supervisor.dispose().catch(() => undefined);
+    if (!supervisor) return false;
+    let restoredSidecar = false;
+    try {
+      // 保留 reconcileSupervisor 引用直到 dispose 完成，使 maintenanceGate 在 disposed 后放行 sidecar 恢复。
+      await supervisor.dispose();
+      restoredSidecar = supervisor.sidecarRestoredOnDispose === true;
+    } catch {
+      // dispose 不抛出
+    } finally {
+      if (reconcileSupervisor === supervisor) reconcileSupervisor = null;
+    }
+    return restoredSidecar;
   };
   let memoryRuntimeLifecycle = Promise.resolve();
   let lifecycleClosing = false;
@@ -5926,8 +5936,13 @@ export async function startHttpServer({
         // 5) 本地模型进程由 sidecar 拥有；MCP 不持有推理引擎，无需本地清理。
         // 6) 保留最新 main 的生命周期收尾：root 单活锁 + 热初始化上下文（app/join/广播）。
         //    capability 只有 drain clean 后才撤销；drain 失败时明确放弃，不声明已撤销。
-        await disposeReconcileSupervisor();
-        await memoryRuntimeSupervisor?.dispose().catch(() => undefined);
+        const restoredSidecar = await disposeReconcileSupervisor();
+        if (restoredSidecar && typeof memoryRuntimeSupervisor?.releaseRestoredInstance === 'function') {
+          // ReconcileSupervisor 已按 manual/detached 恢复被维护暂停的 sidecar：关闭 MCP 时释放本地句柄但不再次 stop 它。
+          await memoryRuntimeSupervisor.releaseRestoredInstance().catch(() => undefined);
+        } else {
+          await memoryRuntimeSupervisor?.dispose().catch(() => undefined);
+        }
         if (capabilityDrain?.clean) {
           await memoryCapability.dispose().catch(() => undefined);
         } else {

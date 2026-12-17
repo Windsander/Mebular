@@ -81,12 +81,14 @@ describe('C2.1 daemon-side reconcile supervisor（fork/private IPC/token+proofKe
     expect(pidAlive(oldPid)).toBe(false);
     expect(supervisor.snapshot().workerTokenHash).not.toBe(oldTokenHash);
     await waitFor(() => supervisor.snapshot().lastHeartbeatAt !== null);
+    // 新 worker 启动即发心跳，但 LCK-3 需在其首轮 tick 异步取得；等待 lock 真正切换到新 pid。
+    const lock = await waitFor(async () => {
+      const current = await readMaintenanceLock(dataDir);
+      return current && current.pid === newPid ? current : false;
+    }, 10000);
     // 新 worker 取得 LCK-3 时 epoch 单调递增（旧 lock 即使 lease 新鲜也因 pid dead 被回收）。
-    const lock = await readMaintenanceLock(dataDir);
-    if (lock) {
-      expect(lock.pid).toBe(newPid);
-      expect(lock.epoch).toBeGreaterThanOrEqual(1);
-    }
+    expect(lock.pid).toBe(newPid);
+    expect(lock.epoch).toBeGreaterThanOrEqual(1);
     await supervisor.dispose();
   });
 

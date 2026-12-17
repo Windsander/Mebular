@@ -58,6 +58,7 @@ function errorRetryable(error) {
     || code === 'maintenance_guard_busy'
     || code === 'idempotency_authority_unavailable'
     || code === 'barrier_corrupt'
+    || code === 'proof_consumption_corrupt'
     || code === 'terminal_archive_full'
     || code === 'maintenance_guard_busy'
     || code === 'rotation_lock_held'
@@ -2199,7 +2200,8 @@ export class ReconcileCoordinator {
       } catch { /* ignore */ }
       const recoverableIntent = isRecoverableIntentStatus(rawIntentStatus);
       const neverTerminal = recoverableIntent
-        || code === 'barrier_corrupt' || code === 'terminal_archive_full'
+        || code === 'barrier_corrupt' || code === 'proof_consumption_corrupt'
+        || code === 'terminal_archive_full'
         || code === 'maintenance_fence_failed' || code === 'idempotency_authority_unavailable'
         || code === 'maintenance_guard_busy';
       const terminal = !neverTerminal && (error.terminal === true || !retryable || leasedJob.attempts >= leasedJob.maxAttempts);

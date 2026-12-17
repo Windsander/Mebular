@@ -3321,6 +3321,13 @@ export function createMemoryCapabilityHandler({
           l2Stats = null;
         }
       }
+      const barrierWarnings = [...(barrierStatus?.warnings ?? [])];
+      if (!barrierReady) {
+        const barrierWarning = barrierStatus?.state === 'recovery_pending'
+          ? 'barrier_recovery_pending'
+          : 'barrier_corrupt';
+        if (!barrierWarnings.includes(barrierWarning)) barrierWarnings.push(barrierWarning);
+      }
       return {
         running: idempotencyMaintenanceStatus.running,
         intervalMs: idempotencyMaintenanceStatus.intervalMs,
@@ -3343,8 +3350,7 @@ export function createMemoryCapabilityHandler({
         ...(barrierStatus ? { barrier: barrierStatus } : {}),
         warnings: [
           ...l1State.warnings,
-          ...(barrierStatus?.warnings ?? []),
-          ...(barrierReady ? [] : ['barrier_corrupt']),
+          ...barrierWarnings,
         ],
       };
     }

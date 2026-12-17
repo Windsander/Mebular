@@ -2936,6 +2936,34 @@ export class MemoryRuntimeSupervisor {
     return this.start({ force, manual });
   }
 
+  /**
+   * 释放本地管理句柄但不停止进程：用于 ReconcileSupervisor.dispose 已按 manual/detached
+   * 恢复被维护暂停的 sidecar 后，MCP 关闭阶段不得再次 dispose/stop 它。
+   */
+  async releaseRestoredInstance() {
+    this.disposed = true;
+    this.stopping = false;
+    this.#clearRestartTimer();
+    this.#clearCooldownTimer();
+    this.#clearGateRetryTimer();
+    this.#stopWatchdog();
+    const child = this.child;
+    this.child = null;
+    this.managedInstance = null;
+    this.childSecrets = [];
+    this.adminToken = null;
+    if (child) {
+      child.removeAllListeners?.('exit');
+      child.removeAllListeners?.('error');
+      child.stderr?.removeAllListeners?.('data');
+      child.unref?.();
+    }
+    this.#setState({
+      state: 'stopped', available: false, degraded: false, managed: false, attached: false,
+      pid: null, url: null, healthUrl: null, error: null, reason: 'disposed', lock: null,
+    });
+  }
+
   async dispose() {
     this.disposed = true;
     const status = await this.stop({ includeAttached: false, timeoutMs: 3000 });

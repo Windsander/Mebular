@@ -142,11 +142,15 @@ export class ReconcileJobStore {
     return this.#withFileLock('store', fn);
   }
 
-  async #withConflictLock(conflictId, fn) {
+  #assertConflictId(conflictId) {
     if (typeof conflictId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(conflictId)
       || conflictId.includes('..')) {
       throw Object.assign(new Error('conflictId 非法'), { code: 'validation_error' });
     }
+  }
+
+  async #withConflictLock(conflictId, fn) {
+    this.#assertConflictId(conflictId);
     // 文件名用 hash，避免跨平台非法/过长字符；逻辑仍按 conflictId 串行。
     return this.#withFileLock(`conflict-${sha256Hex(conflictId).slice(0, 32)}`, fn);
   }
@@ -479,9 +483,7 @@ export class ReconcileJobStore {
   async writeConflict(input) {
     await this.init();
     const now = input.now ?? this.now();
-    if (!input.conflictId || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.conflictId)) {
-      throw Object.assign(new Error('conflictId 非法'), { code: 'validation_error' });
-    }
+    this.#assertConflictId(input.conflictId);
     if (!Array.isArray(input.sideIds) || input.sideIds.some((id) => typeof id !== 'string')) {
       throw Object.assign(new Error('sideIds 非法'), { code: 'validation_error' });
     }
@@ -541,32 +543,41 @@ export class ReconcileJobStore {
   async cleanup(now = this.now()) {
     return this.#withStoreLock(async () => {
       let removed = 0;
+      const warnings = [];
+      // 所有删除都在对应 job/conflict 跨进程锁内重新读取并 re-validate，避免扫描后到持锁前状态被改写。
       const entries = await readdir(this.paths.doneDir, { withFileTypes: true }).catch(() => []);
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
         const path = join(this.paths.doneDir, entry.name);
         const raw = await readJsonSafe(path, null);
-        if (!raw || typeof raw.expiresAt !== 'number') continue;
-        if (raw.expiresAt <= now) {
-          const jobId = typeof raw.jobId === 'string' ? raw.jobId : null;
-          const doRemove = async () => {
-            await rm(path, { force: true });
-            removed += 1;
-          };
-          if (jobId && /^rj_[0-9a-f]{32}$/.test(jobId)) await this.#locked(jobId, doRemove);
-          else await doRemove();
+        if (!raw) continue;
+        const jobId = typeof raw.jobId === 'string' ? raw.jobId : null;
+        if (!jobId || !/^rj_[0-9a-f]{32}$/.test(jobId)) {
+          warnings.push({ code: 'done_job_id_invalid', file: entry.name });
+          continue;
         }
+        if (typeof raw.expiresAt !== 'number' || raw.expiresAt > now) continue;
+        await this.#locked(jobId, async () => {
+          const fresh = await readJsonSafe(path, null);
+          if (!fresh || fresh.jobId !== jobId || typeof fresh.expiresAt !== 'number' || fresh.expiresAt > now) return;
+          await rm(path, { force: true });
+          removed += 1;
+        });
       }
       if (removed > 0) await fsyncDir(this.paths.doneDir);
       const jobs = await this.listJobs();
       for (const job of jobs) {
         if (job.status !== 'done' && job.status !== 'cancelled' && job.status !== 'conflict_terminal') continue;
-        if (job.expiresAt <= now && /^rj_[0-9a-f]{32}$/.test(String(job.jobId))) {
-          await this.#locked(job.jobId, async () => {
-            await rm(jobPath(this.dataDir, job.jobId), { force: true });
-            removed += 1;
-          });
-        }
+        if (!/^rj_[0-9a-f]{32}$/.test(String(job.jobId))) continue;
+        if (typeof job.expiresAt !== 'number' || job.expiresAt > now) continue;
+        await this.#locked(job.jobId, async () => {
+          const fresh = await readJsonSafe(jobPath(this.dataDir, job.jobId), null);
+          if (!fresh || fresh.jobId !== job.jobId) return;
+          if (!['done', 'cancelled', 'conflict_terminal'].includes(fresh.status)) return;
+          if (typeof fresh.expiresAt !== 'number' || fresh.expiresAt > now) return;
+          await rm(jobPath(this.dataDir, fresh.jobId), { force: true });
+          removed += 1;
+        });
       }
       const conflictRetentionMs = 30 * 24 * 60 * 60 * 1000;
       const conflictEntries = await readdir(this.paths.conflictsDir, { withFileTypes: true }).catch(() => []);
@@ -574,19 +585,33 @@ export class ReconcileJobStore {
         if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
         const path = join(this.paths.conflictsDir, entry.name);
         const raw = await readJsonSafe(path, null);
-        if (!raw || raw.state !== 'conflict_terminal') continue;
+        if (!raw) continue;
+        const conflictId = typeof raw.conflictId === 'string' ? raw.conflictId : '';
+        try {
+          this.#assertConflictId(conflictId);
+        } catch {
+          warnings.push({ code: 'conflict_id_invalid', file: entry.name });
+          continue;
+        }
+        if (entry.name !== `${conflictId}.json`) {
+          warnings.push({ code: 'conflict_filename_mismatch', file: entry.name });
+          continue;
+        }
+        if (raw.state !== 'conflict_terminal') continue;
         const at = typeof raw.updatedAt === 'number' ? raw.updatedAt
           : typeof raw.createdAt === 'number' ? raw.createdAt : null;
-        if (at !== null && at + conflictRetentionMs <= now) {
-          await this.#withConflictLock(String(raw.conflictId ?? ''), async () => {
-            await rm(path, { force: true });
-            removed += 1;
-          }).catch((error) => {
-            if (error?.code !== 'validation_error') throw error;
-          });
-        }
+        if (at === null || at + conflictRetentionMs > now) continue;
+        await this.#withConflictLock(conflictId, async () => {
+          const fresh = await readJsonSafe(path, null);
+          if (!fresh || fresh.conflictId !== conflictId || fresh.state !== 'conflict_terminal') return;
+          const freshAt = typeof fresh.updatedAt === 'number' ? fresh.updatedAt
+            : typeof fresh.createdAt === 'number' ? fresh.createdAt : null;
+          if (freshAt === null || freshAt + conflictRetentionMs > now) return;
+          await rm(path, { force: true });
+          removed += 1;
+        });
       }
-      return { removed };
+      return { removed, ...(warnings.length > 0 ? { warnings, invalid: warnings.length } : {}) };
     });
   }
 }

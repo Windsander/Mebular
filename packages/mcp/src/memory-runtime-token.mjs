@@ -10,8 +10,9 @@
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fsyncDir } from './reconcile-safe-lock.mjs';
 
 export const CAPABILITY_TOKEN_VERSION = 1;
 export const CAPABILITY_TOKEN_DIR = 'memory-runtime';
@@ -38,6 +39,26 @@ export function capabilityTokenHistoryPath(home) {
 
 function isValidTokenId(value) {
   return typeof value === 'string' && /^tok_[0-9a-f]{16,64}$/.test(value);
+}
+
+async function writeTokenFileDurable(path, text, mode) {
+  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    const handle = await open(tmp, 'w', mode);
+    try {
+      await handle.writeFile(text, 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await chmod(tmp, mode).catch(() => undefined);
+    await rename(tmp, path);
+    await chmod(path, mode).catch(() => undefined);
+    await fsyncDir(dirname(path));
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -105,16 +126,7 @@ async function persistCapabilityTokenHistory({ home, entry = null, bootstrapUnkn
     ...(nextBootstrapUnknown ? { bootstrapUnknown: true } : {}),
   };
   const path = capabilityTokenHistoryPath(home);
-  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    await writeFile(tmp, JSON.stringify(body), { encoding: 'utf-8', mode: 0o600 });
-    await chmod(tmp, 0o600);
-    await rename(tmp, path);
-    await chmod(path, 0o600).catch(() => undefined);
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await writeTokenFileDurable(path, JSON.stringify(body), 0o600);
   return { present: true, entries: sliced, bootstrapUnknown: nextBootstrapUnknown };
 }
 
@@ -292,16 +304,7 @@ export async function ensureCapabilityToken({
     await persistCapabilityTokenHistory({ home, bootstrapUnknown: true });
   }
   await runFault('after-previous-history-write');
-  const tmp = join(dir, `.${CAPABILITY_TOKEN_FILE}.tmp-${process.pid}-${randomUUID()}`);
-  try {
-    await writeFile(tmp, JSON.stringify(record), { encoding: 'utf-8', mode: fileMode });
-    await chmod(tmp, fileMode);
-    await rename(tmp, file);
-    await chmod(file, fileMode);
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await writeTokenFileDurable(file, JSON.stringify(record), fileMode);
   await persistCapabilityTokenHistory({
     home,
     entry: { tokenId, issuedAt: record.issuedAt, expiresAt: record.expiresAt, mcpPid },

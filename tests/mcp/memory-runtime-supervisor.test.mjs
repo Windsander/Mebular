@@ -1394,4 +1394,78 @@ describe('MemoryRuntimeSupervisor isRunning contract + reconcile lifecycle', () 
     reconcile.child = null;
     reconcile.workerToken = null;
   });
+
+  it('P2-4：真实 dispose gate 路径允许恢复被维护暂停的 sidecar（manual/detached），releaseRestoredInstance 不再 stop', async () => {
+    const home = await tempDir();
+    await writeCapabilityToken(home);
+    const reconcileRef = { current: null };
+    const runtimeSupervisor = new MemoryRuntimeSupervisor({
+      home,
+      config: enabledConfig(),
+      env: envFor(home),
+      profileId: () => 'default',
+      mcpUrl: () => 'http://127.0.0.1:7331',
+      maintenanceGate: async () => (
+        reconcileRef.current ? reconcileRef.current.canAutoStartSidecar() : false
+      ),
+    });
+    cleanups.push(() => runtimeSupervisor.dispose());
+    reconcileRef.current = { disposed: false, canAutoStartSidecar: async () => true };
+    await runtimeSupervisor.start();
+    expect((await runtimeSupervisor.status()).state).toBe('ready');
+
+    const dataDir = join(home, 'memory-runtime');
+    const token = 'q'.repeat(64);
+    const lock = {
+      version: 1, ownerToken: 'maint_dispose_real', epoch: 1, sessionId: 'ses_dispose_real',
+      pid: process.pid, processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      workerTokenHash: sha256Hex(token), workerEntry: 'packages/mcp/src/reconcile-worker.mjs',
+      commandHash: '1'.repeat(64), argsFingerprint: '2'.repeat(64), homeHash: '3'.repeat(64), dataDirHash: '4'.repeat(64),
+      acquiredAt: Date.now(), heartbeatAt: Date.now(), leaseUntil: Date.now() + 600_000, fenced: false,
+    };
+    await writeJsonDurable(maintenancePaths(dataDir).lockPath, lock);
+    const reconcile = new ReconcileSupervisor({
+      home, dataDir, now: () => Date.now(),
+      getApp: () => null, capability: null, sidecarSupervisor: runtimeSupervisor,
+      provider: { readProcess: () => null },
+    });
+    reconcileRef.current = reconcile;
+    const child = { exitCode: null, connected: false, send() {}, kill() {} };
+    reconcile.child = child;
+    reconcile.childPid = process.pid;
+    reconcile.workerToken = token;
+    const payload = {
+      ownerToken: lock.ownerToken, epoch: lock.epoch,
+      workerPid: lock.pid, workerStartTime: lock.processStartTime,
+      workerSession: lock.sessionId, workerTokenHash: lock.workerTokenHash,
+      fence: { ownerToken: lock.ownerToken, epoch: lock.epoch },
+      timeoutMs: 3000,
+    };
+    const stopped = await reconcile.handleRequest('sidecar.stop', payload, child, token);
+    expect(stopped).toMatchObject({ stopped: true, wasRunning: true, restorePending: true });
+    expect(runtimeSupervisor.isRunning()).toBe(false);
+    // 模拟 serve disposeReconcileSupervisor：引用保留到 dispose 完成，disposed gate 放行恢复。
+    child.exitCode = 0;
+    try {
+      await reconcile.dispose();
+      expect(reconcile.sidecarRestoredOnDispose).toBe(true);
+    } finally {
+      reconcileRef.current = null;
+    }
+    expect(runtimeSupervisor.isRunning()).toBe(true);
+    expect((await runtimeSupervisor.status()).state).toBe('ready');
+    const restoredPid = runtimeSupervisor.snapshot().pid;
+    expect(Number.isInteger(restoredPid)).toBe(true);
+    cleanups.push(async () => {
+      try { process.kill(restoredPid, 'SIGTERM'); } catch { /* ignore */ }
+      const deadline = Date.now() + 3000;
+      while (pidAlive(restoredPid) && Date.now() < deadline) await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+      if (pidAlive(restoredPid)) {
+        try { process.kill(restoredPid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+    });
+    await runtimeSupervisor.releaseRestoredInstance();
+    expect(runtimeSupervisor.isRunning()).toBe(false);
+    expect(pidAlive(restoredPid)).toBe(true);
+  }, 30000);
 });

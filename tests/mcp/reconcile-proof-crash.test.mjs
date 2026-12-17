@@ -65,16 +65,21 @@ async function rawFoldJournalRows(dataDir) {
 }
 
 function expectCrashTerminated(result) {
+  // 超时由测试 timer 强制 SIGKILL 也会满足 signal=SIGKILL/非零 code，必须用崩溃点 sentinel 与 timedOut 排除。
+  expect(result.timedOut).toBe(false);
+  expect(result.reached).toBe(true);
   if (process.platform === 'win32') {
-    // Windows 上 process.kill(pid, 'SIGKILL') 由 TerminateProcess 模拟：child exit 常为
-    // signal=null + 非零 code（或无 code）；继续执行恢复断言，不因平台 signal 语义中止。
+    // Windows 上 process.kill(pid, 'SIGKILL') 由 TerminateProcess 模拟：要求确实到达崩溃点且
+    // 以 SIGKILL 或非零/空 code 终止（不把普通成功退出当成预期崩溃）。
     expect(result.signal === 'SIGKILL' || result.code !== 0).toBe(true);
     return;
   }
   expect(result.signal).toBe('SIGKILL');
+  expect(result.code).toBeNull();
 }
 
 async function runCrash(dataDir, op, phase, args = {}) {
+  const sentinel = join(dataDir, `.crash-reached-${process.pid}-${Date.now()}`);
   const script = `
     const { openCapabilityBarrier } = await import(${JSON.stringify(BARRIER_URL)});
     const dataDir = process.env.C21_CRASH_DATA_DIR;
@@ -84,7 +89,11 @@ async function runCrash(dataDir, op, phase, args = {}) {
       dataDir,
       now: () => Date.now(),
       fault: async (name) => {
-        if (name === phase) process.kill(process.pid, 'SIGKILL');
+        if (name === phase) {
+          const { writeFileSync } = await import('node:fs');
+          writeFileSync(process.env.C21_CRASH_SENTINEL, '1');
+          process.kill(process.pid, 'SIGKILL');
+        }
       },
     });
     if (op === 'reconcile') await barrier.reconcileProofConsumption({ now: Date.now() });
@@ -94,17 +103,30 @@ async function runCrash(dataDir, op, phase, args = {}) {
   `;
   const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
     cwd: process.cwd(),
-    env: { ...process.env, C21_CRASH_DATA_DIR: dataDir, C21_CRASH_OP: op, C21_CRASH_PHASE: phase, C21_CRASH_ARGS: JSON.stringify(args) },
+    env: {
+      ...process.env,
+      C21_CRASH_DATA_DIR: dataDir,
+      C21_CRASH_OP: op,
+      C21_CRASH_PHASE: phase,
+      C21_CRASH_ARGS: JSON.stringify(args),
+      C21_CRASH_SENTINEL: sentinel,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  let timedOut = false;
   const result = await new Promise((resolvePromise) => {
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 15000);
-    child.on('exit', (code, signal) => { clearTimeout(timer); resolvePromise({ code, signal, stderr }); });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    }, 15000);
+    child.on('exit', (code, signal) => { clearTimeout(timer); resolvePromise({ code, signal, stderr, timedOut }); });
   });
+  const reached = await readFile(sentinel, 'utf8').then((text) => text === '1', () => false);
+  await rm(sentinel, { force: true }).catch(() => undefined);
   expect(result.stderr).not.toMatch(/Error|SyntaxError/);
-  return result;
+  return { ...result, reached };
 }
 
 async function spillEntries(count, prefix) {

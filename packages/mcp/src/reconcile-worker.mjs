@@ -60,6 +60,7 @@ let tickRunning = false;
 let repairBarrierRequested = false;
 let tickPending = false;
 let tickTimer = null;
+let repairRetryTimer = null;
 let heartbeatTimer = null;
 let ppidTimer = null;
 let activeSession = null;
@@ -134,6 +135,7 @@ async function shutdown(code = 0) {
   if (stopped) return;
   stopped = true;
   if (tickTimer) clearInterval(tickTimer);
+  if (repairRetryTimer) clearTimeout(repairRetryTimer);
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   if (ppidTimer) clearInterval(ppidTimer);
   const session = activeSession;
@@ -258,12 +260,29 @@ async function runTickOnce() {
         return;
       }
     }
+    let barrierRepairError = null;
     if (repairBarrierRequested) {
-      const repaired = await coordinator.repairBarrierOnce(session);
+      // P2：先消费请求标记；repair 失败不得卡住下一 tick 的 runTick fold/drain maintenance。
       repairBarrierRequested = false;
-      send({ type: 'barrier.repaired', result: repaired });
+      try {
+        const repaired = await coordinator.repairBarrierOnce(session);
+        if (repairRetryTimer) {
+          clearTimeout(repairRetryTimer);
+          repairRetryTimer = null;
+        }
+        send({ type: 'barrier.repaired', result: repaired });
+      } catch (error) {
+        barrierRepairError = {
+          code: error?.code ?? 'barrier_repair_failed',
+          retryable: error?.retryable === true,
+        };
+        send({ type: 'tick.error', error: barrierRepairError });
+        send({ type: 'barrier.repaired', result: { repaired: false, error: barrierRepairError } });
+        if (barrierRepairError.retryable) scheduleRepairRetry();
+      }
     }
     const result = await coordinator.runTick(session, { reconcile: needsQuiesce });
+    if (barrierRepairError) result.barrierRepairError = barrierRepairError;
     send({ type: 'tick.result', result });
   } catch (error) {
     send({ type: 'tick.error', error: { code: error?.code ?? 'tick_error' } });
@@ -287,6 +306,21 @@ async function runTickOnce() {
       setTimeout(() => { void runTickOnce(); }, 0).unref?.();
     }
   }
+}
+
+function scheduleRepairRetry(delayMs = 5000) {
+  if (stopped || repairRetryTimer) return;
+  repairRetryTimer = setTimeout(() => {
+    repairRetryTimer = null;
+    if (stopped) return;
+    repairBarrierRequested = true;
+    tickPending = true;
+    if (!tickRunning) {
+      tickPending = false;
+      void runTickOnce();
+    }
+  }, Math.max(100, Number(delayMs) || 5000));
+  repairRetryTimer.unref?.();
 }
 
 function scheduleTicks() {

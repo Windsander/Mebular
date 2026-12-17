@@ -80,6 +80,7 @@ export class ReconcileSupervisor {
     this.startPromise = null;
     this.barrierFallback = null;
     this.sidecarStoppedByWorker = false;
+    this.sidecarRestoredOnDispose = false;
     this.sidecarRestoreTimer = null;
     this.sidecarRestoreAttempts = 0;
     this.pendingRequests = new Map();
@@ -1664,6 +1665,8 @@ export class ReconcileSupervisor {
   }
 
   async canAutoStartSidecar() {
+    // dispose 收口阶段已终止 worker 并清理 gate/lock；需允许恢复被维护暂停的 sidecar。
+    if (this.disposed) return true;
     const lockPath = maintenancePaths(this.dataDir).lockPath;
     let text;
     try {
@@ -1705,6 +1708,7 @@ export class ReconcileSupervisor {
   async dispose() {
     this.disposed = true;
     this.stopping = true;
+    this.sidecarRestoredOnDispose = false;
     this.#clearSidecarRestoreTimer();
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
@@ -1717,10 +1721,11 @@ export class ReconcileSupervisor {
     await this.#killChild();
     if (this.sidecarStoppedByWorker) {
       // P1-3：dispose 时若仍有被维护暂停的 sidecar 未恢复，收口前恢复一次并清除 pending，
-      // 避免 attached 外部 sidecar 因 worker 退出/关闭永久停摆。
+      // 避免 attached 外部 sidecar 因 worker 退出/关闭永久停摆。使用 manual 启动使其不随本进程退出被父监督杀死。
       try {
         if (this.sidecarSupervisor && typeof this.sidecarSupervisor.start === 'function') {
-          await this.sidecarSupervisor.start();
+          await this.sidecarSupervisor.start({ manual: true });
+          this.sidecarRestoredOnDispose = this.#sidecarIsRunning();
         }
       } catch { /* dispose 不抛出 */ }
       this.sidecarStoppedByWorker = false;

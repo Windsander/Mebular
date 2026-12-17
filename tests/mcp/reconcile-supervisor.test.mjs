@@ -196,4 +196,104 @@ describe('C2.1 daemon-side reconcile supervisor（fork/private IPC/token+proofKe
     expect(pidAlive(ourPid)).toBe(true);
     await supervisor2.dispose();
   });
+
+  it('fact conflict IPC 冻结 payload：合法 fence 请求通过；伪造/超限/deadline 拉长/非法 ID 返回 validation_error 零 runtime 调用', async () => {
+    const { home, dataDir } = await tempDirs();
+    const listCalls = [];
+    const inspectCalls = [];
+    const capability = {
+      factRuntime: {
+        listConflictsPage: async (args) => {
+          listCalls.push(args);
+          return {
+            state: 'ready', retryable: false, conflicts: [],
+            nextAfterKeyHash: null, hasMore: false,
+          };
+        },
+        inspectConflict: async (args) => {
+          inspectCalls.push(args);
+          return { state: 'ready', complete: true, conflict: false, reason: 'key_absent' };
+        },
+      },
+    };
+    const supervisor = makeSupervisor(home, dataDir, { capability });
+    await supervisor.start();
+    const lock = await waitFor(async () => {
+      const current = await readMaintenanceLock(dataDir);
+      return current && current.pid === supervisor.childPid ? current : false;
+    }, 10000);
+    const fence = { ownerToken: lock.ownerToken, epoch: lock.epoch };
+    const workerScope = {
+      workerPid: lock.pid,
+      workerStartTime: lock.processStartTime,
+      workerSession: lock.sessionId,
+      workerTokenHash: lock.workerTokenHash,
+      ownerToken: lock.ownerToken,
+      epoch: lock.epoch,
+    };
+    const token = supervisor.workerToken;
+    const validList = {
+      v: 1,
+      ...workerScope,
+      afterKeyHash: 'a'.repeat(64),
+      limit: 2,
+      deadlineAt: Date.now() + 500,
+      fence,
+    };
+    const listResult = await supervisor.handleRequest(
+      'capability.factConflicts', validList, supervisor.child, token,
+    );
+    expect(listResult).toMatchObject({ state: 'ready', conflicts: [], hasMore: false });
+    expect(listCalls).toContainEqual(expect.objectContaining({
+      afterKeyHash: 'a'.repeat(64), limit: 2,
+    }));
+
+    const { deadlineAt: _ignoreDeadline, ...listNoDeadline } = validList;
+    const invalidListCases = [
+      { ...validList, afterKeyHash: 'b'.repeat(64), deadlineAt: Date.now() + 5000 },
+      { ...validList, afterKeyHash: 'b'.repeat(64), forged: true },
+      { ...validList, afterKeyHash: 'b'.repeat(64), limit: 101 },
+      { ...validList, afterKeyHash: 'b'.repeat(64), forged: 'x'.repeat(2100) },
+      { ...listNoDeadline, afterKeyHash: 'b'.repeat(64) },
+      { ...validList, afterKeyHash: 'b'.repeat(64), ownerToken: 'owner_mismatch' },
+      { ...validList, afterKeyHash: 'b'.repeat(64), epoch: lock.epoch + 1 },
+    ];
+    for (const payload of invalidListCases) {
+      await expect(supervisor.handleRequest(
+        'capability.factConflicts', payload, supervisor.child, token,
+      )).rejects.toMatchObject({ code: 'validation_error', retryable: false });
+    }
+    expect(listCalls.some((args) => args.afterKeyHash === 'b'.repeat(64))).toBe(false);
+
+    const conflictId = `cf_${'c'.repeat(32)}`;
+    const validInspect = {
+      v: 1,
+      ...workerScope,
+      conflictKeyHash: 'a'.repeat(64),
+      conflictId,
+      deadlineAt: Date.now() + 500,
+      fence,
+    };
+    const inspectResult = await supervisor.handleRequest(
+      'capability.factConflictInspect', validInspect, supervisor.child, token,
+    );
+    expect(inspectResult).toMatchObject({ state: 'ready', conflict: false, reason: 'key_absent' });
+    expect(inspectCalls).toContainEqual(expect.objectContaining({
+      conflictId, keyHash: 'a'.repeat(64),
+    }));
+    const inspectInvalidCases = [
+      { ...validInspect, conflictId: 'cf_short' },
+      { ...validInspect, conflictKeyHash: 'short' },
+      { ...validInspect, deadlineAt: Date.now() + 5000 },
+      { ...validInspect, conflictId: `cf_${'d'.repeat(32)}`, forged: 'y'.repeat(2100) },
+    ];
+    for (const payload of inspectInvalidCases) {
+      await expect(supervisor.handleRequest(
+        'capability.factConflictInspect', payload, supervisor.child, token,
+      )).rejects.toMatchObject({ code: 'validation_error', retryable: false });
+    }
+    expect(inspectCalls.some((args) => args.conflictId === 'cf_short')).toBe(false);
+    expect(inspectCalls.some((args) => args.conflictId === `cf_${'d'.repeat(32)}`)).toBe(false);
+    await supervisor.dispose();
+  });
 });

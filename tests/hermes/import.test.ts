@@ -11,6 +11,7 @@ import { GraphStore } from '../../src/core/GraphStore.js';
 import { EventLog } from '../../src/eventlog/EventLog.js';
 import { MemoryStorage } from '../../src/storage/MemoryStorage.js';
 import { MemoryStore } from '../../src/memory/MemoryStore.js';
+import { ConservativeConflictProvider } from '../../src/memory/conflict-projection.js';
 import { EdgeTypes, type EntityContent, type EpisodeContent, type FactNode, type SkillContent } from '../../src/memory/types.js';
 import { HermesImporter } from '../../src/hermes/import/HermesImporter.js';
 import { ValidationError } from '../../src/errors.js';
@@ -199,5 +200,42 @@ describe('HermesImporter', () => {
     await expect(
       importer.importSessionsDirectory(join(root, 'sessions')),
     ).rejects.toThrow(/broken\.json/);
+  });
+
+  it('USER.md 无标题 section 的 fact(note) 由导入路径带 structured marker，Conservative 仍成组（不落入 legacy 豁免）', async () => {
+    const customRoot = await mkdtemp(join(tmpdir(), 'mebular-hermes-note-'));
+    try {
+      await writeFile(join(customRoot, 'USER.md'), '- 无标题用户条目甲\n- 无标题用户条目乙\n', 'utf-8');
+      const customStorage = new MemoryStorage();
+      const customEventLog = new EventLog(customStorage, 'device-A');
+      const customGraph = new GraphStore({ storage: customStorage, author: 'device-A', eventLog: customEventLog });
+      const customMemory = new MemoryStore(customGraph);
+      const customImporter = new HermesImporter(customMemory);
+      const report = await customImporter.importHermesDirectory(customRoot);
+      expect(report.facts.filter((fact) => fact.created)).toHaveLength(2);
+      const noteFacts = ((await customMemory.listByType('fact')) as FactNode[])
+        .filter((fact) => fact.content.predicate === 'note');
+      expect(noteFacts).toHaveLength(2);
+      for (const fact of noteFacts) {
+        expect(fact.content.subject).toBe('user');
+        expect(fact.metadata?.mebularEnvelope).toBe('structured-record-v1');
+      }
+      const provider = new ConservativeConflictProvider({ storage: customStorage, now: () => Date.now() });
+      const result = await provider.forKeys({
+        keys: [{ domain: 'default', subject: 'user', predicate: 'note' }],
+        domains: ['default'],
+        access: {
+          allowedDomains: new Set(['default']),
+          userId: 'user',
+          canRead: () => true,
+        },
+        deadlineAt: Date.now() + 1000,
+      });
+      expect(result.state).toBe('ready');
+      expect(result.groups).toHaveLength(1);
+      expect(result.groups[0]!.sideIds).toEqual(noteFacts.map((fact) => fact.id).sort());
+    } finally {
+      await rm(customRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -652,6 +652,8 @@ interface Candidate {
   gistHash: string;
   conflictKey: string | null;
   conflictObject: string | null;
+  conflictSideCount?: number;
+  conflictUnverified?: boolean;
   detailIds: string[];
   detail?: FragmentDetail;
   expandReason?: string;
@@ -1232,17 +1234,31 @@ function isArchived(record: Record<string, unknown>): boolean {
 
 function conflictKeyOf(record: Record<string, unknown>, kind: string): { key: string; object: string } | null {
   const content = contentOf(record);
+  const metadata = isObject(record.metadata) ? record.metadata : {};
+  // C2.2 per-domain：conflict group key 必须含 domain，禁止 default/user 等跨域同 key 误合并。
+  const domain = firstString(
+    record.domain,
+    record.namespace,
+    metadata.domain,
+    metadata.namespace,
+    content.domain,
+    content.namespace,
+  ) ?? '';
   if (kind === 'fact' || kind === 'observation') {
     const subject = asString(content.subject);
     const predicate = asString(content.predicate);
     const object = asString(content.object);
-    if (subject && predicate && object) return { key: `${subject}\u0000${predicate}`, object };
+    if (subject && predicate && object) {
+      return { key: `${domain}\u0000${subject}\u0000${predicate}`, object };
+    }
   }
   if (kind === 'preference') {
     const entity = asString(content.entity);
     const preferenceType = firstString(content.preferenceType, content.type);
     const value = firstString(content.value, content.object);
-    if (entity && preferenceType && value) return { key: `${entity}\u0000preference:${preferenceType}`, object: value };
+    if (entity && preferenceType && value) {
+      return { key: `${domain}\u0000${entity}\u0000preference:${preferenceType}`, object: value };
+    }
   }
   return null;
 }
@@ -4013,24 +4029,54 @@ export class RecallService {
       if (conflict) {
         candidate.conflictKey = conflict.key;
         candidate.conflictObject = conflict.object;
+        const conflictMeta = isObject(record.conflict) ? record.conflict : null;
+        const sideCount = conflictMeta && typeof conflictMeta.sideCount === 'number'
+          ? Math.trunc(conflictMeta.sideCount)
+          : 0;
+        if (sideCount > 0) candidate.conflictSideCount = sideCount;
+        if (record.conflictState === 'unknown' || record.conflictUnverified === true) {
+          candidate.conflictUnverified = true;
+        }
       }
       if (record.detailAvailable === false) pushWarning(warnings, 'detail_unavailable');
       candidates.push(candidate);
     }
 
-    this.assignConflictGroups(candidates, cue);
+    this.assignConflictGroups(candidates, cue, warnings);
     return candidates;
   }
 
-  private assignConflictGroups(candidates: Candidate[], cue: Cue): void {
+  private assignConflictGroups(candidates: Candidate[], cue: Cue, warnings: string[] = []): void {
+    // 先按 domain-scoped conflictKey 聚合全部候选（含已被其他规则过滤的候选），再判断
+    // 未核验/缺侧：即便本次只出现 1 侧（list.length=1 或同 object）也必须整组抑制 + warning。
     const groups = new Map<string, Candidate[]>();
     for (const candidate of candidates) {
-      if (!candidate.conflictKey || candidate.filteredReason) continue;
+      if (!candidate.conflictKey) continue;
       const list = groups.get(candidate.conflictKey) ?? [];
       list.push(candidate);
       groups.set(candidate.conflictKey, list);
     }
-    for (const [key, list] of groups) {
+    for (const [key, all] of groups) {
+      const list = all.filter((candidate) => !candidate.filteredReason);
+      if (list.length === 0) continue;
+      const anyUnverified = all.some((candidate) => (
+        candidate.conflictUnverified === true
+        || candidate.record.conflictState === 'unknown'
+        || candidate.record.conflictUnverified === true
+      ));
+      const maxSideCount = all.reduce((max, candidate) => {
+        const conflict = isObject(candidate.record.conflict) ? candidate.record.conflict : null;
+        const sideCount = conflict && typeof conflict.sideCount === 'number'
+          ? Math.trunc(conflict.sideCount)
+          : 0;
+        return Math.max(max, sideCount, candidate.conflictSideCount ?? 0);
+      }, 0);
+      if (anyUnverified || maxSideCount > list.length) {
+        // 整组未核验/缺侧（含 1-of-N）：绝不展示单侧确定性事实。
+        for (const candidate of list) candidate.filteredReason = 'conflict_unverified';
+        pushWarning(warnings, 'conflict_deferred_unverified');
+        continue;
+      }
       if (list.length < 2) continue;
       const objects = new Set(list.map((candidate) => candidate.conflictObject ?? ''));
       if (objects.size < 2) continue;

@@ -14,7 +14,34 @@ export {
   type ResolveVectorIndexOptions,
 } from './transformers.js';
 export { nodeSearchText, nodeMatchesKeyword } from './text.js';
+export {
+  MEMORY_ENVELOPE_METADATA_KEY,
+  LEGACY_FREEFORM_NOTE_ENVELOPE,
+  STRUCTURED_RECORD_ENVELOPE,
+  isLegacyFreeformNoteEnvelopeCandidate,
+  isLegacyFreeformNoteNode,
+  type LegacyFreeformNoteCandidateInput,
+  type LegacyFreeformNoteTriple,
+} from './envelope.js';
 export { normalizeEntityKey } from './entityKey.js';
+export {
+  buildConflictUnits,
+  conflictFactTriple,
+  conflictIdFor,
+  conflictKeyHash,
+  conflictLifecycleState,
+  ConservativeConflictProvider,
+  isActiveConflictFactNode,
+  type ConflictAccess,
+  type ConflictAnnotatedNode,
+  type ConflictGroupView,
+  type ConflictProvider,
+  type ConflictProviderResult,
+  type ConflictRecordMeta,
+  type ConflictUnitOptions,
+  type ConflictUnitsResult,
+  type ConservativeConflictProviderOptions,
+} from './conflict-projection.js';
 export {
   GRAPH_EXPANSION_RELATIONS,
   MAX_GRAPH_CANDIDATES,

@@ -4,6 +4,7 @@
 // 所有写入经 GraphStore，自动进入事件日志参与同步；
 // Fact 的时间有效性语义（validFrom/validTo）与 Phase 3 冲突规则贯通。
 
+import { MEMORY_ENVELOPE_METADATA_KEY, STRUCTURED_RECORD_ENVELOPE } from './envelope.js';
 import type { GraphStore } from '../core/GraphStore.js';
 import type { WritePermit } from '../storage/WritePermit.js';
 import type { Node, NodeFilter } from '../types/index.js';
@@ -89,6 +90,7 @@ export function isLifecycleInactive(
   return typeof metadata.supersededBy === 'string' || typeof metadata.retiredAt === 'number';
 }
 
+
 export class MemoryStore {
   private graph: GraphStore;
   private vectorIndex: VectorIndex | null;
@@ -168,6 +170,7 @@ export class MemoryStore {
     const node = await this.graph.createNode('fact', content, input.labels, {
       validFrom,
       validTo,
+      metadata: { [MEMORY_ENVELOPE_METADATA_KEY]: STRUCTURED_RECORD_ENVELOPE },
       ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
     }, permit);
     if (input.tags?.length) {

@@ -1732,6 +1732,84 @@ describe('RecallService', () => {
     expect(response.data.blocks[1]?.citations[0]?.id).toMatch(/01JPORT733[12]/);
   });
 
+  it('C2.2 recall 缺侧整组抑制：仅召回 1-of-2 / 1-of-3 冲突侧时不展示单侧，warning conflict_deferred_unverified', async () => {
+    for (const sideCount of [2, 3]) {
+      const { service } = await setup({
+        records: [record({
+          id: `01JSINGLESIDE${sideCount}`,
+          type: 'fact',
+          kind: 'fact',
+          domain: 'agent:opencode',
+          content: { subject: 'mebular', predicate: 'localPort', object: '7331', confidence: 0.9 },
+          text: 'mebular localPort 7331',
+          conflict: { conflictId: `cf_${'1'.repeat(32)}`, state: 'pending', sideCount },
+          conflictState: 'pending',
+        })],
+      });
+      const response = await service.handleRecall({
+        agentId: 'opencode',
+        threadId: 'th_recall',
+        query: 'mebular localPort 7331 还是 7332？',
+      });
+      expect(response.status).toBe(200);
+      expect(response.data.fragments).toEqual([]);
+      expect(response.data.warnings).toContain('conflict_deferred_unverified');
+    }
+    // provider stale/unverified：即使只有单条记录且 sideCount 缺失也保守抑制
+    const { service: unverifiedService } = await setup({
+      records: [record({
+        id: '01JUNVERIFIED1',
+        type: 'fact',
+        kind: 'fact',
+        domain: 'agent:opencode',
+        content: { subject: 'mebular', predicate: 'localPort', object: '7331', confidence: 0.9 },
+        text: 'mebular localPort 7331',
+        conflictState: 'unknown',
+        conflictUnverified: true,
+        conflictId: null,
+      })],
+    });
+    const unverifiedResponse = await unverifiedService.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'mebular localPort 7331 还是 7332？',
+    });
+    expect(unverifiedResponse.data.fragments).toEqual([]);
+    expect(unverifiedResponse.data.warnings).toContain('conflict_deferred_unverified');
+  });
+
+  it('C2.2 recall per-domain conflict key：同 subject/predicate 跨 user/default 域不同 object 不误合并 conflict group', async () => {
+    const { service } = await setup({
+      records: [
+        record({
+          id: '01JCROSSUSER1',
+          type: 'fact',
+          kind: 'fact',
+          domain: 'user',
+          content: { subject: 'mebular', predicate: 'localPort', object: '7331', confidence: 0.9 },
+          text: 'mebular localPort 7331 user',
+        }),
+        record({
+          id: '01JCROSSDEF1',
+          type: 'fact',
+          kind: 'fact',
+          domain: 'default',
+          content: { subject: 'mebular', predicate: 'localPort', object: '7332', confidence: 0.9 },
+          text: 'mebular localPort 7332 default',
+        }),
+      ],
+    });
+    const response = await service.handleRecall({
+      agentId: 'opencode',
+      threadId: 'th_recall',
+      query: 'mebular localPort 7331 还是 7332？',
+    });
+    expect(response.status).toBe(200);
+    for (const fragment of response.data.fragments) {
+      expect(fragment.conflictGroup).toBeUndefined();
+    }
+  });
+
   it('定向 query 的低置信度观察会展开以核对，不把猜测当事实', async () => {
     const { service } = await setup({
       records: [record({

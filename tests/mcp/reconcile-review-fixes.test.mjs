@@ -151,7 +151,7 @@ describe('C2.1 二轮 review P0/P1 回归', () => {
   it('P1-6：release 审计 history→.compacted 压缩（checksum/entry schema）与 rollup 聚合（独立 terminal evidence 校验）', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     const paths = barrierPaths(dataDir);
     await mkdir(paths.releasedHistoryDir, { recursive: true, mode: 0o700 });
     await mkdir(join(dataDir, 'reconcile', 'done'), { recursive: true, mode: 0o700 });
@@ -207,7 +207,7 @@ describe('C2.1 二轮 review P0/P1 回归', () => {
   it('P1-5：跨层 proof nonce 冲突（hot + compacted 不同绑定）fail-closed proof_consumption_corrupt', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     const nonce = '1'.repeat(32);
     const nonceDigest = sha256Hex(nonce);
     const scopeA = 'a'.repeat(64);
@@ -246,7 +246,7 @@ describe('C2.1 二轮 review P0/P1 回归', () => {
   it('P0-2/P1-2：supervisor 拒绝非当前 worker/旧 fence；写事务内重校验 fence；authority evidence 绑定 expectedRequestHash', async () => {
     const { home, dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const scopeHash = 'a'.repeat(64);
     const storage = {
@@ -438,7 +438,7 @@ describe('C2.1 review P1/P2 追加：canonical filesOnly / coordinator finalize-
   it('first-review P1-5：barrier installHold allowReplace 更新同 row；adopt 旧 attempt 回退 latest active 且保留 reintent_op_id/release_eligible', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const scopeHash = 'e'.repeat(64);
     const holdToken = 'hold_adopt';
@@ -503,7 +503,7 @@ describe('C2.1 review P1/P2 追加：canonical filesOnly / coordinator finalize-
   it('P1-6：shepherd sidecar.stop/start 生命周期（wasRunning 计数与 sidecarStoppedByWorker 状态复位）', async () => {
     const { home, dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const sidecar = {
       running: true, stops: 0, starts: 0,

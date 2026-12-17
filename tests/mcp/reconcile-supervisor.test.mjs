@@ -90,7 +90,8 @@ describe('C2.1 daemon-side reconcile supervisor（fork/private IPC/token+proofKe
     await supervisor.dispose();
   });
 
-  it('SIGSTOP 挂死 worker：心跳超时 watchdog SIGTERM→SIGKILL 重启；gate 自动失效/清理', async () => {
+  const posixIt = process.platform === 'win32' ? it.skip : it;
+  posixIt('SIGSTOP 挂死 worker：心跳超时 watchdog SIGTERM→SIGKILL 重启；gate 自动失效/清理', async () => {
     const { home, dataDir } = await tempDirs();
     const supervisor = makeSupervisor(home, dataDir, { heartbeatTimeoutMs: 700 });
     await supervisor.start();
@@ -119,7 +120,7 @@ describe('C2.1 daemon-side reconcile supervisor（fork/private IPC/token+proofKe
     const dbId = `bdi_${'a'.repeat(64)}`;
     await writeFile(paths.markerPath, JSON.stringify({ version: 1, kind: 'barrier_initialized', barrierDbId: dbId, createdAt: 1 }));
     await writeFile(paths.dbPath, 'corrupt-barrier-db');
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(barrier.isHealthy()).toBe(false);
     cleanups.push(() => barrier.close());
     const capability = { barrier: () => barrier };

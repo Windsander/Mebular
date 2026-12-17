@@ -1,7 +1,7 @@
 import { describe, it, expect } from '@jest/globals';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BoundedOutbox, SidecarLocalLayer } from '../../src/sidecar/local-layer.js';
 import { readJsonFile, writeJsonAtomic } from '../../src/sidecar/atomic-json.js';
@@ -538,7 +538,7 @@ describe('C2.1 re-intent canonical + 状态机 S0-S4（真实 FS）', () => {
         status: 'conflict_terminal',
         lastError: { code: 'idempotency_conflict', at: NOW, retryable: false },
       }), { now: NOW });
-      await mkdir(terminalArchiveFullMarkerPath(ctx.host).replace(/\/terminal-archive-full\.json$/, ''), { recursive: true, mode: 0o700 });
+      await mkdir(dirname(terminalArchiveFullMarkerPath(ctx.host)), { recursive: true, mode: 0o700 });
       await writeFile(terminalArchiveFullMarkerPath(ctx.host), JSON.stringify({ version: 1, kind: 'terminal_archive_full', at: NOW }), { mode: 0o600 });
       report = await recoverReintentsUnderMutationLock(ctx.host, NOW);
       expect(report.blocked).toBeGreaterThan(0);

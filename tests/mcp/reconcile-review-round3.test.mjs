@@ -46,7 +46,7 @@ async function makeSessionLock(dataDir, token, overrides = {}) {
 
 async function setupHarness({ tokenId = 'tok_0123456789abcdef' } = {}) {
   const { home, dataDir } = await tempHome();
-  const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+  const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
   cleanups.push(() => barrier.close().catch(() => undefined));
   const storage = {
     nodes: [],

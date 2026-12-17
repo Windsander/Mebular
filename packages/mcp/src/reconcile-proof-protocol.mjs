@@ -605,10 +605,9 @@ export function foldBucketRootHash(bucket) {
     oldestAttempt: bucket.oldestAttempt,
     newestAttempt: bucket.newestAttempt,
   };
-  // 新桶绑定分段 nonce 链（nonceSegmentCount + nonceDigestsDigest）；旧桶（legacy nonceDigests）保持兼容。
-  if (bucket.nonceDigests !== undefined) {
-    body.nonceDigestsDigest = sha256Canonical(bucket.nonceDigests);
-  } else if (bucket.nonceDigestsDigest !== undefined) {
+  // P1-1：旧格式 bucket（legacy nonceDigests 数组）rootHash 按旧算法（不含任何 nonce 摘要字段）验证，
+  // 确保 66339a6f 合法旧桶在迁移前可通过 root/ledger 校验；新格式仅绑定显式 segment 元数据。
+  if (bucket.nonceDigestsDigest !== undefined) {
     body.nonceDigestsDigest = bucket.nonceDigestsDigest;
   }
   if (bucket.nonceSegmentCount !== undefined) {
@@ -1085,11 +1084,30 @@ export async function collectCanonicalRoots(dataDir, options = {}) {
   const includeFiles = options.includeFiles === true;
   const includeBytes = includeFiles && options.includeBytes !== false;
   const specs = canonicalRootSpecs(dataDir);
-  const byRoot = new Map();
-  for (const spec of specs) byRoot.set(spec.id, []);
+  const states = new Map();
+  for (const spec of specs) {
+    const hash = createHash('sha256');
+    // 流式累积 canonicalJson({ v: 1, root: spec.id, entries })：对象键排序 entries/root/v。
+    hash.update('{"entries":[');
+    states.set(spec.id, { hash, count: 0, bytes: 0, files: includeFiles ? [] : null });
+  }
   for await (const file of iterateCanonicalFiles(dataDir, { includeBytes })) {
-    if (!byRoot.has(file.rootId)) byRoot.set(file.rootId, []);
-    byRoot.get(file.rootId).push(file);
+    let state = states.get(file.rootId);
+    if (!state) {
+      const hash = createHash('sha256');
+      hash.update('{"entries":[');
+      state = { hash, count: 0, bytes: 0, files: includeFiles ? [] : null };
+      states.set(file.rootId, state);
+    }
+    if (state.count > 0) state.hash.update(',');
+    state.hash.update(canonicalJson({
+      nameHash: file.nameHash,
+      fileHash: file.fileHash,
+      fileSize: file.fileSize,
+    }));
+    state.count += 1;
+    state.bytes += file.fileSize;
+    if (includeFiles) state.files.push(file);
   }
   const rootDigests = {};
   const counts = {};
@@ -1097,18 +1115,22 @@ export async function collectCanonicalRoots(dataDir, options = {}) {
   let fileCount = 0;
   let totalBytes = 0;
   for (const spec of specs) {
-    const entries = (byRoot.get(spec.id) ?? []).map((f) => ({
-      nameHash: f.nameHash,
-      fileHash: f.fileHash,
-      fileSize: f.fileSize,
-    }));
-    const digest = sha256Canonical({ v: 1, root: spec.id, entries });
+    const state = states.get(spec.id) ?? {
+      count: 0, bytes: 0, files: includeFiles ? [] : null,
+    };
+    let digest;
+    if (state.hash) {
+      state.hash.update(`],"root":${JSON.stringify(spec.id)},"v":1}`);
+      digest = state.hash.digest('hex');
+    } else {
+      digest = sha256Canonical({ v: 1, root: spec.id, entries: [] });
+    }
     rootDigests[spec.id] = digest;
-    counts[spec.id] = { files: entries.length, bytes: entries.reduce((sum, e) => sum + e.fileSize, 0) };
-    fileCount += entries.length;
-    totalBytes += counts[spec.id].bytes;
+    counts[spec.id] = { files: state.count, bytes: state.bytes };
+    fileCount += state.count;
+    totalBytes += state.bytes;
     if (includeFiles) {
-      for (const f of byRoot.get(spec.id) ?? []) fileList.push(f);
+      for (const f of state.files) fileList.push(f);
     }
   }
   const auxRootDigests = {};
@@ -1297,7 +1319,7 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
     validateEvidenceItem(item);
     return item;
   };
-  const readSpecDir = async (id) => {
+  const listSpecFiles = async (id) => {
     const spec = canonicalRootSpecs(dataDir).find((entry) => entry.id === id);
     if (!spec) return [];
     const rawFiles = [];
@@ -1308,24 +1330,68 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
       rawFiles.push(...await collectDirFiles(spec.dir, { suffix: spec.suffix, filesOnly: spec.filesOnly }));
       rawFiles.sort((a, b) => a.name.localeCompare(b.name));
     }
-    const out = [];
-    for (const file of rawFiles) {
-      const bytes = await readFile(file.path);
-      out.push({ rootId: id, name: file.name, bytes });
-    }
-    return out;
+    return rawFiles;
   };
-  const cleanupFiles = await readSpecDir('cleanup-plans');
-  const cleanupPlans = validateCleanupPlansStrict(cleanupFiles);
+  // P1：cleanup plans / release active+history+compacted 逐文件流式读取校验，不预读整目录 bytes。
+  const finalCleanupSnapshots = new Map();
+  {
+    const cleanupFiles = await listSpecFiles('cleanup-plans');
+    const manifests = new Map();
+    const snapshots = new Map();
+    for (const file of cleanupFiles) {
+      if (!file.name.endsWith('.json')) continue;
+      const bytes = await readFile(file.path);
+      const parsed = parseBytes(bytes);
+      if (!parsed) throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup-plans 文件损坏 ${file.name}`);
+      const manifestMatch = /^([a-z0-9_]+)\.manifest\.json$/.exec(file.name);
+      if (manifestMatch) {
+        validateCleanupManifest(parsed);
+        if (parsed.cleanupId !== manifestMatch[1]) {
+          throw new ProofProtocolError('barrier_repair_evidence_invalid', 'manifest cleanupId 与文件名不一致');
+        }
+        manifests.set(parsed.cleanupId, { manifestHash: parsed.manifestHash });
+        continue;
+      }
+      const snapMatch = /^([a-z0-9_]+)\.(\d+)\.(planned|compacting|finalized|aborted|expired)\.json$/.exec(file.name);
+      if (!snapMatch) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup-plans 未识别文件 ${file.name}`);
+      }
+      validateCleanupSnapshot(parsed);
+      if (parsed.cleanupId !== snapMatch[1] || parsed.seq !== Number(snapMatch[2]) || parsed.state !== snapMatch[3]) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot 文件名/字段不一致');
+      }
+      const list = snapshots.get(parsed.cleanupId) ?? [];
+      list.push({ seq: parsed.seq, state: parsed.state, manifestHash: parsed.manifestHash });
+      snapshots.set(parsed.cleanupId, list);
+    }
+    for (const [cleanupId, list] of snapshots) {
+      list.sort((a, b) => a.seq - b.seq);
+      if (list[0].seq !== 1) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup snapshot 缺少 seq1 ${cleanupId}`);
+      }
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i].seq !== i + 1) {
+          throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup snapshot seq 断链 ${cleanupId}`);
+        }
+      }
+      const manifestEntry = manifests.get(cleanupId);
+      if (!manifestEntry) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', `cleanup plan 缺少 manifest ${cleanupId}`);
+      }
+      const last = list[list.length - 1];
+      if (last.manifestHash !== manifestEntry.manifestHash) {
+        throw new ProofProtocolError('barrier_repair_evidence_invalid', 'cleanup snapshot manifestHash 不一致');
+      }
+      finalCleanupSnapshots.set(cleanupId, { seq: last.seq, state: last.state });
+    }
+  }
   const releasedHoldKeys = new Set();
-  for (const [id, group] of [
-    ['barrier-released:active', await readSpecDir('barrier-released:active')],
-    ['barrier-released:history', await readSpecDir('barrier-released:history')],
-    ['barrier-released:compacted', await readSpecDir('barrier-released:compacted')],
-  ]) {
-    for (const file of group) {
+  for (const id of ['barrier-released:active', 'barrier-released:history', 'barrier-released:compacted']) {
+    const files = await listSpecFiles(id);
+    for (const file of files) {
+      const bytes = await readFile(file.path);
       if (id === 'barrier-released:active' || id === 'barrier-released:history') {
-        const parsedRelease = parseBytes(file.bytes);
+        const parsedRelease = parseBytes(bytes);
         if (parsedRelease?.kind === 'barrier_release'
           && typeof parsedRelease.scopeHash === 'string'
           && typeof parsedRelease.holdToken === 'string'
@@ -1335,7 +1401,7 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
         continue;
       }
       if (id === 'barrier-released:compacted') {
-        const parsedChunk = parseBytes(file.bytes);
+        const parsedChunk = parseBytes(bytes);
         if (parsedChunk?.kind === 'barrier_released_compacted' && Array.isArray(parsedChunk.entries)) {
           for (const entry of parsedChunk.entries) {
             if (typeof entry?.scopeHash === 'string' && typeof entry.holdToken === 'string'
@@ -1345,13 +1411,6 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
           }
         }
       }
-    }
-  }
-  const cleanupSnapshotsByKey = new Map();
-  if (cleanupPlans) {
-    for (const restored of cleanupPlans.restored) {
-      const last = restored.snapshots[restored.snapshots.length - 1];
-      cleanupSnapshotsByKey.set(`${restored.cleanupId}:${last.snapshot.seq}:${last.snapshot.state}`, last);
     }
   }
   for await (const file of iterateCanonicalFiles(dataDir, { includeBytes: true })) {
@@ -1415,13 +1474,10 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
         && typeof intentHold.holdToken === 'string' && Number.isInteger(intentHold.attempt)
         ? `${intentHold.scopeHash}\u0000${intentHold.holdToken}\u0000${intentHold.attempt}`
         : null;
-      // P1(C4)：仅按当前 intent 终态/真实 release audit 过滤；旧 reintent_done/rolled_back 同 key 记录
-      // 不得压掉新 prepared active intent 的 barrier。
-      const terminalStatus = parsed?.version === 1 && parsed?.kind === 'reintent'
-        && ['conflict_terminal', 'authority_committed', 'rolled_back', 'new-active'].includes(parsed.status);
+      // P1-2：不得仅凭 intent.status 抑制 active barrier；conflict_terminal/rolled_back 等可能停在
+      // summary/marker/release 之前，必须保留 intent_bound 直到真实 release audit 证据存在。
       if (parsed?.version === 1 && parsed.kind === 'reintent' && intentHold && intentHold.phase !== 'installing'
-        && !(releasedKey && releasedHoldKeys.has(releasedKey))
-        && !terminalStatus) {
+        && !(releasedKey && releasedHoldKeys.has(releasedKey))) {
         const hold = intentHold;
         const bound = hold.boundWorker ?? {};
         yield emit({
@@ -1697,8 +1753,8 @@ export async function* iterateRepairEvidenceItems(dataDir, _now = Date.now()) {
       }
       const snapMatch = /^([a-z0-9_]+)\.(\d+)\.(planned|compacting|finalized|aborted|expired)\.json$/.exec(file.name);
       if (snapMatch) {
-        const snap = cleanupSnapshotsByKey.get(`${parsed.cleanupId}:${parsed.seq}:${parsed.state}`);
-        if (snap && snap.snapshot.seq === parsed.seq) {
+        const finalSnap = finalCleanupSnapshots.get(parsed.cleanupId);
+        if (finalSnap && finalSnap.seq === parsed.seq && finalSnap.state === parsed.state) {
           yield emit({
             kind: 'cleanup_plan', ...base,
             cleanupId: parsed.cleanupId, planKind: parsed.planKind,

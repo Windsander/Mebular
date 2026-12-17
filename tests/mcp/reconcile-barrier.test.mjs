@@ -102,14 +102,16 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
 
   it('fresh bootstrap：DB/marker/generation 镜像；0600/0700；status schema 完整；无内容 sentinel', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1_700_000_000_000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1_700_000_000_000 });
     try {
       expect(barrier.isHealthy()).toBe(true);
       const paths = barrierPaths(dataDir);
-      expect((await stat(paths.dbPath)).mode & 0o777).toBe(0o600);
-      expect((await stat(paths.markerPath)).mode & 0o777).toBe(0o600);
-      expect((await stat(paths.generationPath)).mode & 0o777).toBe(0o600);
-      expect((await stat(paths.reconcileDir)).mode & 0o777).toBe(0o700);
+      if (process.platform !== 'win32') {
+        expect((await stat(paths.dbPath)).mode & 0o777).toBe(0o600);
+        expect((await stat(paths.markerPath)).mode & 0o777).toBe(0o600);
+        expect((await stat(paths.generationPath)).mode & 0o777).toBe(0o600);
+        expect((await stat(paths.reconcileDir)).mode & 0o777).toBe(0o700);
+      }
       const marker = JSON.parse(await readFile(paths.markerPath, 'utf8'));
       expect(marker).toMatchObject({ version: 1, kind: 'barrier_initialized' });
       expect(marker.barrierDbId).toMatch(/^bdi_[0-9a-f]{64}$/);
@@ -155,7 +157,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
     const p1 = barrierPaths(dataDir1);
     await writeFile(p1.markerPath, JSON.stringify({ version: 1, kind: 'barrier_initialized', barrierDbId: `bdi_${'a'.repeat(64)}`, createdAt: 1 }));
     await writeFile(p1.dbPath, 'not-a-sqlite-db');
-    const b1 = await openCapabilityBarrier({ dataDir: dataDir1, now: () => 1000 });
+    const b1 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir1, now: () => 1000 });
     expect(b1.isHealthy()).toBe(false);
     const s1 = await b1.status();
     expect(s1.state).toBe('corrupt');
@@ -170,7 +172,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
     const dataDir2 = join(home2, 'memory-runtime');
     await mkdir(join(dataDir2, 'outbox'), { recursive: true, mode: 0o700 });
     await writeFile(join(dataDir2, 'outbox', 'ob_x.json'), '{"version":1}');
-    const b2 = await openCapabilityBarrier({ dataDir: dataDir2, now: () => 1000 });
+    const b2 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir2, now: () => 1000 });
     expect(b2.isHealthy()).toBe(false);
     expect((await b2.status()).state).toBe('corrupt');
     await b2.close();
@@ -180,18 +182,18 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
     const dataDir3 = join(home3, 'memory-runtime');
     await mkdir(join(dataDir3, 'reconcile'), { recursive: true, mode: 0o700 });
     await writeFile(barrierPaths(dataDir3).markerPath, JSON.stringify({ version: 1, kind: 'barrier_initialized', barrierDbId: `bdi_${'b'.repeat(64)}`, createdAt: 1 }));
-    const b3 = await openCapabilityBarrier({ dataDir: dataDir3, now: () => 1000 });
+    const b3 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir3, now: () => 1000 });
     expect(b3.isHealthy()).toBe(false);
     await b3.close();
 
     // 4) marker 与 DB barrier_db_id 不一致
     const home4 = await tempDir();
     const dataDir4 = join(home4, 'memory-runtime');
-    const b4a = await openCapabilityBarrier({ dataDir: dataDir4, now: () => 1000 });
+    const b4a = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir4, now: () => 1000 });
     const marker4 = JSON.parse(await readFile(barrierPaths(dataDir4).markerPath, 'utf8'));
     await b4a.close();
     await writeFile(barrierPaths(dataDir4).markerPath, JSON.stringify({ ...marker4, barrierDbId: `bdi_${'c'.repeat(64)}` }));
-    const b4 = await openCapabilityBarrier({ dataDir: dataDir4, now: () => 1000 });
+    const b4 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir4, now: () => 1000 });
     expect(b4.isHealthy()).toBe(false);
     await b4.close();
   });
@@ -199,7 +201,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
   it('L2 cache 损坏/删除不影响独立 barrier；generation 镜像缺失从 DB 重建', async () => {
     const home = await tempDir();
     const dataDir = join(home, 'memory-runtime');
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1000 });
     const { lock } = await installSampleHold(barrier);
     expect(barrier.barrierGeneration).toBe(1);
     // 损坏 L2 cache 文件（不同文件）
@@ -207,7 +209,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
     await barrier.close();
     // 删除 generation 镜像
     await rm(barrierPaths(dataDir).generationPath, { force: true });
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => 1000 });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1000 });
     expect(reopened.isHealthy()).toBe(true);
     const status = await reopened.status();
     expect(status.state).toBe('ok');
@@ -232,7 +234,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
 
   it('install/confirmRenew proof HMAC/短 TTL/完整鉴权；adopt 重绑 authorization；release 授权理由与持久审计', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1000 });
     try {
       const lock = fakeLock();
       await installSampleHold(barrier, { lock });
@@ -349,7 +351,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
 
   it('adopt：旧 authorization 存活拒绝 stale_generation；旧 pid dead/新 epoch 可重绑并签发新 proof', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1000 });
     try {
       const lock = fakeLock();
       await installSampleHold(barrier, { lock });
@@ -383,11 +385,11 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
 
   it('barrierCorrupt 修复：rebuildBarrier 隔离旧 DB/新 DB/marker 保持/epoch 递增；invalid 证据拒绝且保持 corrupt', async () => {
     const dataDir = await tempDir();
-    const first = await openCapabilityBarrier({ dataDir, now: () => 2000 });
+    const first = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 2000 });
     const markerOld = JSON.parse(await readFile(barrierPaths(dataDir).markerPath, 'utf8'));
     await first.close();
     await writeFile(barrierPaths(dataDir).dbPath, 'corrupt-db-bytes');
-    const corrupt = await openCapabilityBarrier({ dataDir, now: () => 3000 });
+    const corrupt = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 3000 });
     expect(corrupt.isHealthy()).toBe(false);
     await expect(corrupt.rebuildBarrier({
       scanId: 'scan_1', pageIndex: 0, pageCount: 1, isFinalPage: true,
@@ -426,7 +428,7 @@ describe('C2.1 durable capability barrier（独立 SQLite）', () => {
 
   it('proof consumption 热表/全局 nonceDigest/唯一约束/容量计数', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1000 });
     try {
       const lock = fakeLock();
       await installSampleHold(barrier, { lock });

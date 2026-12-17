@@ -100,7 +100,7 @@ describe('C2.1 proofConsumption.* IPC + worker 自动 cleanup/compaction（真�
   it('fork worker 自动经私有 IPC planCleanup/finalizeCleanup 与 planCompaction/finalizeCompaction：quarantine/chunk/plan finalized/行清理', async () => {
     const home = await tempDir();
     const dataDir = join(home, 'memory-runtime');
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     const barrierDbId = barrier.barrierDbId;
     const now = Date.now();
     const scopeCleanup = 'a'.repeat(64);
@@ -160,7 +160,7 @@ describe('C2.1 proofConsumption.* IPC + worker 自动 cleanup/compaction（真�
     expect(validateCompactedChunk(chunkRecord, chunks[0].name)).toMatchObject({ tier: 'history', chunkSeq: 1 });
     expect(chunkRecord.entries[0].nonceDigest).toBe(compactFile.record.nonceDigest);
     // barrier tables cleaned and plans finalized
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(true);
     const status = await reopened.status();
     expect(status.db.proofConsumption.historyRows).toBe(0);

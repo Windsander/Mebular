@@ -162,7 +162,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
       expect(Buffer.byteLength(JSON.stringify(page.items), 'utf8')).toBeLessThanOrEqual(64 * 1024);
     }
 
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     cleanups.push(() => barrier.close());
     expect(barrier.isHealthy()).toBe(false);
     const token = 'p'.repeat(64);
@@ -209,7 +209,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
   it('P1(A2)：release proof migration prepared 后 fence 失效 -> 统一 strict rollback 清理 target/journal/audit，重试成功', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const lock = fakeLock();
     const scopeHash = hex('release_mig_scope');
@@ -279,7 +279,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
   it('P1(A3/C1)：release audit compaction/rollup 在每个 rm/rename/write 前 assert fence；fence 失配零破坏', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const lock = fakeLock();
     const scopeHash = hex('compact_fence_scope');
@@ -359,7 +359,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
       version: 1, kind: 'barrier_initialized', barrierDbId: `bdi_${'a'.repeat(64)}`, createdAt: 1,
     });
     await writeFile(paths.dbPath, 'corrupt-c4-db');
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     cleanups.push(() => barrier.close());
     expect(barrier.isHealthy()).toBe(false);
     const scan = await collectRepairScan(dataDir, { now: Date.now(), pageSize: 100 });
@@ -378,7 +378,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
   it('P1(C5)：folded nonce 分段链超出旧 16KiB 单桶限制仍可 fold/scan；二次 fold 追加链；跨层重复拒绝', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const scopeHash = hex('fold_seg_scope');
     const holdToken = 'hold_fold_seg';
@@ -474,7 +474,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
     // C8
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     const spillDir = barrierPaths(dataDir).proofSpillDir;
     await mkdir(spillDir, { recursive: true, mode: 0o700 });
     await writeFile(join(spillDir, '.prepared'), 'not-a-directory');
@@ -492,7 +492,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
       ) VALUES (?,?,?,?,?,?,?,?,?)`,
     ).run('h', hex('c8-scope'), 1, 1, 'history', JSON.stringify(entries), 'prepared', now, now);
     await barrier.close();
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => now });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => reopened.close());
     expect(reopened.isHealthy()).toBe(false);
     const rawDb = new DatabaseSync(barrierPaths(dataDir).dbPath, { readOnly: true });
@@ -504,7 +504,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
 
     // C9 旧 schema CHECK('history','spill') 升级
     const { dataDir: dataDir2 } = await tempHome();
-    const fresh = await openCapabilityBarrier({ dataDir: dataDir2, now: () => now });
+    const fresh = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir2, now: () => now });
     await fresh.close();
     const db = new DatabaseSync(barrierPaths(dataDir2).dbPath);
     try {
@@ -532,7 +532,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
     } finally {
       db.close();
     }
-    const migrated = await openCapabilityBarrier({ dataDir: dataDir2, now: () => now });
+    const migrated = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir2, now: () => now });
     cleanups.push(() => migrated.close());
     expect(migrated.isHealthy()).toBe(true);
     // 旧 CHECK 不存在，新 target_namespace='active' 可写入
@@ -555,7 +555,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
     const history = await readCapabilityTokenHistory({ home });
     expect(history.present).toBe(true);
     expect(history.entries.map((e) => e.tokenId)).toEqual(expect.arrayContaining([tokenA.tokenId, tokenB.tokenId]));
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const workerToken = 'r'.repeat(64);
     const lock = fakeLock({
@@ -621,7 +621,7 @@ describe('C2.1 round5: 256-entry spill paging/rebuild, release fence rollback, f
 
   it('P1(B1)：legacy dead/generation_exhausted direct reintent 路径创建 raw 前安全派生/持久迁移 capabilityScope', async () => {
     const { home, dataDir } = await tempHome();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     cleanups.push(() => barrier.close());
     const storage = {
       nodes: [], events: [],

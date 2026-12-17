@@ -42,7 +42,7 @@ describe('C2.1 paged reconcile job / conflict marker 持久化（真实 FS）', 
       lease: null, attempts: 0, maxAttempts: 8, outcome: null, result: null,
     });
     const path = join(dataDir, 'reconcile', 'jobs', `${jobId}.json`);
-    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
     const reused = await store.createOrGetJob({ kind: 'ambiguous', scopeHash: SCOPE, lineageRootId: 'ob_1', evidenceHash: EVIDENCE });
     expect(reused.reused).toBe(true);
     expect(reused.job.jobId).toBe(jobId);
@@ -183,7 +183,7 @@ describe('C2.1 paged reconcile job / conflict marker 持久化（真实 FS）', 
     const conflictPath = join(dataDir, 'reconcile', 'conflicts', `${conflictId}.json`);
     const rawText = await readFile(conflictPath, 'utf8');
     expect(rawText).not.toContain('SECRET_CONTENT');
-    expect((await stat(conflictPath)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(conflictPath)).mode & 0o777).toBe(0o600);
     expect(await readConflictMarker(dataDir, conflictId)).toMatchObject({ state: 'reconcile_pending' });
     await store.writeConflict({
       conflictId, keyHash: 'c'.repeat(64), sideIds: ['node_a', 'node_b'],

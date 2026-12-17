@@ -166,7 +166,7 @@ async function writeSettleAuditEvidence(dataDir, { scopeHash, oldRequestId, hold
 describe('C2.1 §2.5 proof-consumption reconciliation / release migration', () => {
   it('confirmRenew 对账 proof-consumption 文件→active 表/nonce 索引/latest_consumed；损坏/重复 nonce fail-closed', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1000 });
     try {
       const lock = fakeLock();
       await installHold(barrier, lock);
@@ -250,7 +250,7 @@ describe('C2.1 §2.5 proof-consumption reconciliation / release migration', () =
       expect(statusAfter.activeMigrationJournal.rows).toBe(0);
       // reopen validates files/tables consistency (no corrupt).
       await barrier.close();
-      const reopened = await openCapabilityBarrier({ dataDir, now: () => 2500 });
+      const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 2500 });
       expect(reopened.isHealthy()).toBe(true);
       expect((await reopened.status()).db.proofConsumption.historyRows).toBe(1);
       await reopened.close();
@@ -261,7 +261,7 @@ describe('C2.1 §2.5 proof-consumption reconciliation / release migration', () =
 
   it('文件缺失但表行存在 → barrierCorrupt proof_consumption_corrupt fail-closed；缺失表行可从有效文件幂等补写', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1000 });
     const lock = fakeLock();
     await installHold(barrier, lock, { scopeHash: 'a'.repeat(64), holdToken: 'hold_1' });
     const file = await writeProofFile(dataDir, {
@@ -272,7 +272,7 @@ describe('C2.1 §2.5 proof-consumption reconciliation / release migration', () =
     await barrier.close();
     // remove file while row remains -> reopened barrier must enter corrupt fail-closed
     await rm(file.path, { force: true });
-    const corrupt = await openCapabilityBarrier({ dataDir, now: () => 1600 });
+    const corrupt = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1600 });
     expect(corrupt.isHealthy()).toBe(false);
     expect((await corrupt.status()).state).toBe('corrupt');
     await corrupt.close();
@@ -282,7 +282,7 @@ describe('C2.1 §2.5 proof-consumption reconciliation / release migration', () =
 describe('C2.1 §2.5 proof spill / folded ledger+buckets / refresh', () => {
   it('appendSpillEntries → foldProofSpill 写 journal/staging/buckets/ledger/aborted；重复 fold + refresh 公式校验', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1_700_000_000_000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1_700_000_000_000 });
     try {
       const makeEntry = (i) => {
         const nonce = randomBytes(16).toString('hex');
@@ -357,7 +357,7 @@ describe('C2.1 §2.5 proof spill / folded ledger+buckets / refresh', () => {
 
   it('spill 配额/单段上限：257 entries 拆分多段且每段≤256 entries/≤256KiB；checksum/byteLength 校验', async () => {
     const dataDir = await tempDir();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => 1_700_000_000_000 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => 1_700_000_000_000 });
     try {
       const entries = Array.from({ length: 257 }, (_, i) => ({
         nonceDigest: sha256Hex(`nonce-${i}`),
@@ -387,7 +387,7 @@ describe('C2.1 §5.6 cleanup/compaction 两阶段协议 + 审计/恢复 manifest
   it('planCleanup → quarantine → finalizeCleanup 幂等；abortCleanup 返回签名 recovery manifest；容量/generation 检查', async () => {
     const dataDir = await tempDir();
     const t0 = 1_700_000_000_000;
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => t0 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => t0 });
     try {
       const scopeHash = 'a'.repeat(64);
       const lock = fakeLock();
@@ -479,7 +479,7 @@ describe('C2.1 §5.6 cleanup/compaction 两阶段协议 + 审计/恢复 manifest
   it('planCompaction → chunk 生成/quarantine → finalizeCompaction 删源行保留 chunk；chunk 篡改拒绝', async () => {
     const dataDir = await tempDir();
     const t0 = 1_700_000_000_000;
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => t0 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => t0 });
     try {
       const scopeHash = 'c'.repeat(64);
       const file = await writeProofFile(dataDir, {
@@ -550,7 +550,7 @@ describe('C2.1 §2.5 cleanup planned/quarantine 混合 rebuild 与表行差异�
   it('planned 状态文件移 quarantine 后 reconcile 不误报 corrupt（授权差异）；rebuild 从 quarantine+cleanup_plan 恢复 planned 行/状态', async () => {
     const dataDir = await tempDir();
     const t0 = 1_700_000_000_000;
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => t0 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => t0 });
     const scopeHash = 'e'.repeat(64);
     const lock = fakeLock({});
     await installHold(barrier, lock, { scopeHash, holdToken: 'hold_q', oldRequestId: 'key-old-q', now: t0 });
@@ -592,7 +592,7 @@ describe('C2.1 §2.5 cleanup planned/quarantine 混合 rebuild 与表行差异�
     await barrier.close();
     // corrupt DB → rebuild 应合并 canonical cleanup-plans 与 aux quarantine 证据恢复
     await writeFile(barrierPaths(dataDir).dbPath, 'corrupt-planned-db');
-    const corrupt = await openCapabilityBarrier({ dataDir, now: () => t0 });
+    const corrupt = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => t0 });
     expect(corrupt.isHealthy()).toBe(false);
     const scan = await collectRepairScan(dataDir, { now: t0, pageSize: 100 });
     expect(scan.scanProof.auxRoots['proof-consumption:quarantine'].count).toBe(1);
@@ -636,7 +636,7 @@ describe('C2.1 §1.3/§2.5 rebuild 分页证据 canonical rootDigests/scanProof 
   it('collectRepairScan 生成 paged 证据/rootDigests/counts/auxRoots/stableSnapshot；页面链与 digest 校验；rebuild 恢复 hold/proof/cleanup 并拒绝篡改 root', async () => {
     const dataDir = await tempDir();
     const t0 = 1_700_000_000_000;
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => t0 });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => t0 });
     const scopeHash = 'd'.repeat(64);
     const lock = fakeLock();
     await installHold(barrier, lock, { scopeHash, holdToken: 'hold_d', now: t0 });
@@ -679,7 +679,7 @@ describe('C2.1 §1.3/§2.5 rebuild 分页证据 canonical rootDigests/scanProof 
     // corrupt barrier DB then rebuild from canonical evidence
     await barrier.close();
     await writeFile(barrierPaths(dataDir).dbPath, 'corrupt-rebuild-db');
-    const corrupt = await openCapabilityBarrier({ dataDir, now: () => t0 });
+    const corrupt = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => t0 });
     expect(corrupt.isHealthy()).toBe(false);
     // tampered rootDigests -> invalid zero write
     const tamperedProof = {

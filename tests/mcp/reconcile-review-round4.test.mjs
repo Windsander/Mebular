@@ -108,7 +108,7 @@ describe('C2.1 round4: job CAS, folded nonce, spill hard cap, journal fail-close
   it('P1/P2：folded nonceDigests 加入全层唯一性（旧 nonce 重放/跨层冲突拒绝）；ledger bucketRootsMerkleRoot 对账；spill hard cap 含 incoming bytes/1024 段', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const nonce = '1'.repeat(32);
     const nonceDigest = sha256Hex(nonce);
@@ -179,7 +179,7 @@ describe('C2.1 round4: job CAS, folded nonce, spill hard cap, journal fail-close
     // spill hard cap：incoming planned bytes 计入（稀疏大文件 + incoming 小段超限）
     const dataDir2 = join(await tempHome().then((x) => x.home), 'memory-runtime');
     await mkdir(join(dataDir2, 'reconcile'), { recursive: true, mode: 0o700 });
-    const barrier2 = await openCapabilityBarrier({ dataDir: dataDir2, now: () => now });
+    const barrier2 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir2, now: () => now });
     cleanups.push(() => barrier2.close());
     const spillDir = join(dataDir2, 'reconcile', 'proof-compacted', 'spill');
     await mkdir(spillDir, { recursive: true, mode: 0o700 });
@@ -195,7 +195,7 @@ describe('C2.1 round4: job CAS, folded nonce, spill hard cap, journal fail-close
     // 1024 段硬上限（即使字节很小）
     const dataDir3 = join(await tempHome().then((x) => x.home), 'memory-runtime');
     await mkdir(join(dataDir3, 'reconcile'), { recursive: true, mode: 0o700 });
-    const barrier3 = await openCapabilityBarrier({ dataDir: dataDir3, now: () => now });
+    const barrier3 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir3, now: () => now });
     cleanups.push(() => barrier3.close());
     const spillDir3 = join(dataDir3, 'reconcile', 'proof-compacted', 'spill');
     await mkdir(spillDir3, { recursive: true, mode: 0o700 });
@@ -208,7 +208,7 @@ describe('C2.1 round4: job CAS, folded nonce, spill hard cap, journal fail-close
   it('P1：active_migration_journal malformed entries fail-closed 保留恢复记录；history→active 迁移 target_namespace=active 且 commit 后 generation 对齐', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     barrier.fault = async (phase) => {
       if (phase === 'after-proof-db-commit') throw new Error('fault-after-commit');
     };
@@ -243,7 +243,7 @@ describe('C2.1 round4: job CAS, folded nonce, spill hard cap, journal fail-close
 
     // malformed journal entries：重启 fail-closed 且保留 row
     const { dataDir: dataDir2 } = await tempHome();
-    const barrier2 = await openCapabilityBarrier({ dataDir: dataDir2, now: () => now });
+    const barrier2 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir2, now: () => now });
     barrier2.db.prepare(
       `INSERT INTO active_migration_journal(
         hold_token, scope_hash, attempt, barrier_generation, target_namespace,
@@ -251,7 +251,7 @@ describe('C2.1 round4: job CAS, folded nonce, spill hard cap, journal fail-close
       ) VALUES (?,?,?,?,?,?,?,?,?)`,
     ).run('h', hex('bad_scope'), 1, 1, 'history', '{malformed-json', 'prepared', now, now);
     await barrier2.close();
-    const reopened = await openCapabilityBarrier({ dataDir: dataDir2, now: () => now });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir: dataDir2, now: () => now });
     cleanups.push(() => reopened.close());
     expect(reopened.isHealthy()).toBe(false);
     const rawDb = new DatabaseSync(join(dataDir2, 'reconcile', 'capability-barriers.sqlite'), { readOnly: true });

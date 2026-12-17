@@ -718,7 +718,7 @@ export class ReconcileCoordinator {
         reason: summary.reason ?? 'reconcile_conflict',
         jobId: job.jobId,
         now,
-      }).catch(() => undefined);
+      });
       if (rawIntent?.status === 'conflict_terminal') {
         await this.#releaseIntentBarrier(session, fence, rawIntent, 'terminal', {
           terminalDigest: sha256Hex(canonicalJson(summary)),
@@ -2132,7 +2132,7 @@ export class ReconcileCoordinator {
         reason: intent.lastError?.code ?? 'reconcile_conflict',
         jobId: null,
         now,
-      }).catch(() => undefined);
+      });
       const result = await this.#archiveIntentTerminal(session, intent, intent.lastError?.code ?? 'reconcile_conflict', now)
         .catch((error) => ({ ok: false, code: error?.code === 'terminal_archive_full' ? 'terminal_archive_full' : (error?.code ?? 'terminal_archive_failed') }));
       if (result.ok) archived += 1;

@@ -151,7 +151,7 @@ describe('C2.1 capability durable barrier HTTP 集成（真实 HTTP/SQLite/FS）
     // 扫描 reconcile 目录（含 barrier sqlite/wal/shm/marker/generation/guard records）无 sentinel 内容
     const dataDir = join(ctx.home, 'memory-runtime');
     const paths = barrierPaths(dataDir);
-    expect((await stat(paths.dbPath)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(paths.dbPath)).mode & 0o777).toBe(0o600);
     expect((await stat(paths.dbPath)).isFile()).toBe(true);
     const scan = async (dir) => {
       const out = [];
@@ -171,7 +171,7 @@ describe('C2.1 capability durable barrier HTTP 集成（真实 HTTP/SQLite/FS）
 
     // 独立 barrier 写入 active hold 阻止同 key 写/重试 409 idempotency_reconcile_in_progress 零写
     const scopeHash = l2ScopeHash(ctx.tokenId ?? 'none', 'write', headers['idempotency-key']);
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     const lock = fakeLock();
     await barrier.installHold({
       scopeHash,
@@ -282,7 +282,7 @@ describe('C2.1 capability durable barrier HTTP 集成（真实 HTTP/SQLite/FS）
     const l2Files = await readdir(join(home2, 'memory-runtime'));
     expect(l2Files.some((name) => name.startsWith('capability-idempotency.sqlite.corrupt-'))).toBe(true);
     // L2 损坏隔离后 barrier DB 仍健康可写
-    const barrier2 = await openCapabilityBarrier({ dataDir: join(home2, 'memory-runtime'), now: () => Date.now() });
+    const barrier2 = await openCapabilityBarrier({ allowUnfenced: true, dataDir: join(home2, 'memory-runtime'), now: () => Date.now() });
     expect(barrier2.isHealthy()).toBe(true);
     await barrier2.close();
   });

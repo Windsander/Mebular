@@ -2221,6 +2221,7 @@ export function createMemoryCapabilityHandler({
         capabilityBarrier = await openCapabilityBarrier({
           dataDir: join(home, 'memory-runtime'),
           now: () => now(),
+          requireFence: true,
         });
         capabilityBarrierError = null;
         return capabilityBarrier;

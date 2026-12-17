@@ -113,7 +113,7 @@ describe('C2.1 re-review round2: release auth/compaction/rollup, rebuild release
   it('P1：每种 releaseReason 需 durable authoritative evidence；restore/settled/terminal/s2/pending 缺证据拒绝；compacted/rollup 幂等重试与 corrupt rollup fail-closed', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const lock = fakeLock();
     const s1 = hex('s1'); const s2 = hex('s2'); const s3 = hex('s3'); const s4 = hex('s4'); const s5 = hex('s5');
@@ -320,7 +320,7 @@ describe('C2.1 re-review round2: release auth/compaction/rollup, rebuild release
       version: 1, kind: 'barrier_initialized', barrierDbId: `bdi_${'a'.repeat(64)}`, createdAt: 1,
     });
     await writeFile(paths.dbPath, 'corrupt-released-rebuild');
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     cleanups.push(() => barrier.close());
     expect(barrier.isHealthy()).toBe(false);
     const scan = await collectRepairScan(dataDir, { now: Date.now(), pageSize: 100 });
@@ -337,7 +337,7 @@ describe('C2.1 re-review round2: release auth/compaction/rollup, rebuild release
   it('P0-2：barrier commitMutation 在 COMMIT 前执行 fence verifier；失败回滚且不泄漏 generation/内存状态', async () => {
     const { dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     const lock = fakeLock();
     await installHold(barrier, lock, { scopeHash: SCOPE, holdToken: 'hold_f', outcome: 'not_committed' });
@@ -363,7 +363,7 @@ describe('C2.1 re-review round2: release auth/compaction/rollup, rebuild release
   it('P1：abortCleanup 重复调用返回 recoveryManifest（响应丢失可恢复）；finalize 响应/abort 均不可用保留 canonical chunk', async () => {
     const { home, dataDir } = await tempHome();
     const now = Date.now();
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => now });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => now });
     cleanups.push(() => barrier.close());
     // 构造可 cleanup 的旧 history proof 文件 + release audit
     const proofKey = Buffer.alloc(32, 9);

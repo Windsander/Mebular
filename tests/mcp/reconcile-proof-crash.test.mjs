@@ -5,12 +5,11 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { openCapabilityBarrier, barrierPaths } from '../../packages/mcp/src/reconcile-barrier.mjs';
 import { canonicalJson, sha256Hex, writeJsonDurable } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
 
-const BARRIER_URL = pathToFileURL(new URL('../../packages/mcp/src/reconcile-barrier.mjs', import.meta.url).pathname).href;
+const BARRIER_URL = new URL('../../packages/mcp/src/reconcile-barrier.mjs', import.meta.url).href;
 const cleanups = [];
 async function tempDir() {
   const dir = await mkdtemp(join(tmpdir(), 'c21-proof-crash-'));
@@ -71,7 +70,7 @@ async function runCrash(dataDir, op, phase, args = {}) {
     const dataDir = process.env.C21_CRASH_DATA_DIR;
     const phase = process.env.C21_CRASH_PHASE;
     const op = process.env.C21_CRASH_OP;
-    const barrier = await openCapabilityBarrier({
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true,
       dataDir,
       now: () => Date.now(),
       fault: async (name) => {
@@ -119,7 +118,7 @@ describe('C2.1 P1-2 reconcileProofConsumption active_migration_journal SIGKILL �
       ['after-proof-source-removed', 'committed'],
     ]) {
       const dataDir = await tempDir();
-      const boot = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+      const boot = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
       await boot.close();
       const file = await writeProofFile(dataDir, 'active', {
         scopeHash: 'a'.repeat(64), holdToken: `hold_${phase}`, oldRequestId: `key_${phase}`,
@@ -141,7 +140,7 @@ describe('C2.1 P1-2 reconcileProofConsumption active_migration_journal SIGKILL �
       } else {
         await expect(stat(file.path)).rejects.toMatchObject({ code: 'ENOENT' });
       }
-      const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+      const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
       expect(reopened.isHealthy()).toBe(true);
       const status = await reopened.status();
       expect(status.db.proofConsumption.historyRows).toBe(1);
@@ -156,7 +155,7 @@ describe('C2.1 P1-2 reconcileProofConsumption active_migration_journal SIGKILL �
 
   it('spill 溢出 SIGKILL：journal prepared 记录 spill target hash；恢复清理未提交 spill 段且 active 保留，重试后唯一 spill 段', async () => {
     const dataDir = await tempDir();
-    const boot = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const boot = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     await boot.close();
     const now = Date.now();
     // 填满 history 4MiB 配额（70 个 ~70KiB 真实 proof 文件），使 active 文件只能 spill。
@@ -180,7 +179,7 @@ describe('C2.1 P1-2 reconcileProofConsumption active_migration_journal SIGKILL �
     const spillDir = join(dataDir, 'reconcile', 'proof-compacted', 'spill');
     expect((await readdir(spillDir)).filter((n) => /^\d{8}\.json$/.test(n))).toHaveLength(1);
     await expect(stat(activeFile.path)).resolves.toBeTruthy();
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(true);
     const status = await reopened.status();
     expect(status.activeMigrationJournal.rows).toBe(0);
@@ -195,7 +194,7 @@ describe('C2.1 P1-2 reconcileProofConsumption active_migration_journal SIGKILL �
 
 describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → ledger 提交 → tail publish）', () => {
   async function setupSpill(dataDir) {
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     const entries = await spillEntries(3, 'fold');
     await barrier.appendSpillEntries(entries, { now: Date.now() });
     await barrier.close();
@@ -213,7 +212,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     expect(stagedLedger?.entryCount ?? 0).toBe(0);
     const bucketsDir = join(dataDir, 'reconcile', 'proof-compacted', 'folded', 'buckets');
     expect(await readdir(bucketsDir).catch(() => [])).toHaveLength(0);
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(true);
     expect(await rawFoldJournalRows(dataDir)).toHaveLength(0);
     expect(await reopened.listSpillSegments()).toHaveLength(1);
@@ -234,7 +233,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     // 崩溃时 canonical buckets 尚未发布，ledger 已提交。
     const bucketsDir = join(dataDir, 'reconcile', 'proof-compacted', 'folded', 'buckets');
     expect(await readdir(bucketsDir).catch(() => [])).toHaveLength(0);
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(true);
     const found = await reopened.readFoldedLedger();
     expect(found.ledger.lastFoldCommit).toMatchObject({ mode: 'fold', targetEntryCount: 3 });
@@ -248,7 +247,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
   }, 30000);
 
   async function setupRefresh(dataDir) {
-    const barrier = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     const first = await spillEntries(3, 'refresh');
     await barrier.appendSpillEntries(first, { now: Date.now() });
     const folded = await barrier.foldProofSpill({ mode: 'fold', now: Date.now() });
@@ -278,7 +277,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     expect(liveBefore).toHaveLength(1);
     const preparedDir = join(spillDir, '.prepared', (await rawFoldJournalRows(dataDir))[0].fold_id);
     expect((await readdir(preparedDir)).length).toBeGreaterThanOrEqual(1);
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(true);
     expect(await rawFoldJournalRows(dataDir)).toHaveLength(0);
     expect((await readdir(preparedDir).catch(() => [])).length).toBe(0);
@@ -312,7 +311,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     expect(liveBefore).toHaveLength(1);
     const preparedDir = join(spillDir, '.prepared', rows[0].fold_id);
     expect((await readdir(preparedDir)).length).toBeGreaterThanOrEqual(1);
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(true);
     const ledger = (await reopened.readFoldedLedger()).ledger;
     expect(ledger.lastRefreshCommit).toMatchObject({ refreshId: journalFoldId });
@@ -342,7 +341,7 @@ describe('C2.1 P1-3 fold/refresh SIGKILL journal 恢复（staging/prepared → l
     const spillDir = join(dataDir, 'reconcile', 'proof-compacted', 'spill');
     const liveBefore = (await readdir(spillDir)).filter((n) => /^\d{8}\.json$/.test(n));
     expect(liveBefore.length).toBeGreaterThanOrEqual(1);
-    const reopened = await openCapabilityBarrier({ dataDir, now: () => Date.now() });
+    const reopened = await openCapabilityBarrier({ allowUnfenced: true, dataDir, now: () => Date.now() });
     expect(reopened.isHealthy()).toBe(false);
     await reopened.close();
     expect(await rawFoldJournalRows(dataDir)).toHaveLength(1);

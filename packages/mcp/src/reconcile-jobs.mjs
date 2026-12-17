@@ -5,6 +5,8 @@ import { randomBytes } from 'node:crypto';
 import { readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  SafeLockBusyError,
+  acquireSafeLock,
   canonicalJson,
   ensurePrivateDir,
   fsyncDir,
@@ -108,6 +110,34 @@ export class ReconcileJobStore {
     this.maxOpenJobs = Math.max(1, Math.floor(Number(options.maxOpenJobs) || MAX_OPEN_JOBS));
   }
 
+  async #locked(jobId, fn) {
+    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+      const lockPath = join(this.paths.jobsDir, '.locks', `${jobId}.lock`);
+      let guard;
+      try {
+        guard = await acquireSafeLock(lockPath, {
+          ownerToken: `job_${process.pid}_${randomBytes(8).toString('hex')}`,
+          kind: 'reconcile-job',
+          now: this.now(),
+          timeoutMs: 2000,
+          pollMs: 10,
+        });
+      } catch (error) {
+        if (error instanceof SafeLockBusyError || error?.code === 'SAFE_LOCK_BUSY') {
+          throw Object.assign(new Error('job store 跨进程锁忙'), {
+            code: 'reconcile_jobs_busy', retryable: true, cause: error,
+          });
+        }
+        throw error;
+      }
+      try {
+        return await fn();
+      } finally {
+        await guard.release().catch(() => false);
+      }
+    });
+  }
+
   async init() {
     await Promise.all([
       ensurePrivateDir(this.dataDir),
@@ -152,61 +182,63 @@ export class ReconcileJobStore {
     }
     const dedupeKey = jobDedupeKey(input);
     const jobId = jobIdOf(dedupeKey);
-    const existing = await this.readJob(jobId);
-    if (existing && existing.status !== 'done' && existing.status !== 'cancelled'
-      && existing.status !== 'conflict_terminal') {
-      return { job: existing, reused: true };
-    }
-    const done = await this.readDone(jobId);
-    const now = this.now();
-    if (done && done.outcome === 'completed' && typeof done.expiresAt === 'number' && done.expiresAt > now) {
-      return { job: existing ?? null, done, reused: true, completed: true };
-    }
-    // conflict_terminal/cancelled/rolled_back 不视为 completed；允许按 evidenceHash/reopen 规则新建。
-    if (done && done.outcome === 'conflict_terminal'
-      && done.reopenCondition === null
-      && done.evidenceHash === (input.evidenceHash ?? null)
-      && typeof done.expiresAt === 'number' && done.expiresAt > now) {
-      return { job: existing ?? null, done, reused: true, terminal: true };
-    }
-    const openJobs = (await this.listJobs()).filter((job) => (
-      job.status === 'pending' || job.status === 'leased' || job.status === 'blocked'
-    ));
-    if (openJobs.length >= this.maxOpenJobs) {
-      throw Object.assign(new Error('reconcile open jobs 超过 1000'), { code: 'reconcile_jobs_full', retryable: true });
-    }
-    const at = now;
-    const job = {
-      version: 1,
-      revision: 1,
-      jobId,
-      dedupeKey,
-      kind: input.kind,
-      scopeHash: input.scopeHash ?? null,
-      lineageRootId: input.lineageRootId ?? null,
-      conflictId: input.conflictId ?? null,
-      evidenceHash: input.evidenceHash ?? null,
-      status: 'pending',
-      phase: 'scan',
-      cursor: { afterId: null, pageIndex: 0, scanned: 0, matched: 0 },
-      lease: null,
-      attempts: 0,
-      maxAttempts: typeof input.maxAttempts === 'number' ? input.maxAttempts : 8,
-      notBefore: typeof input.notBefore === 'number' ? input.notBefore : 0,
-      createdAt: at,
-      updatedAt: at,
-      expiresAt: at + (typeof input.ttlMs === 'number' ? input.ttlMs : JOB_DEFAULT_TTL_MS),
-      options: {
-        allowPlanner: input.options?.allowPlanner === true,
-        pageSize: Math.max(1, Math.min(1000, Number(input.options?.pageSize) || 100)),
-      },
-      lastError: null,
-      outcome: null,
-      result: null,
-      reopenCondition: input.reopenCondition ?? null,
-    };
-    await atomicWrite(jobPath(this.dataDir, jobId), job);
-    return { job, reused: false };
+    return this.#locked(jobId, async () => {
+      const existing = await this.readJob(jobId);
+      if (existing && existing.status !== 'done' && existing.status !== 'cancelled'
+        && existing.status !== 'conflict_terminal') {
+        return { job: existing, reused: true };
+      }
+      const done = await this.readDone(jobId);
+      const now = this.now();
+      if (done && done.outcome === 'completed' && typeof done.expiresAt === 'number' && done.expiresAt > now) {
+        return { job: existing ?? null, done, reused: true, completed: true };
+      }
+      // conflict_terminal/cancelled/rolled_back 不视为 completed；允许按 evidenceHash/reopen 规则新建。
+      if (done && done.outcome === 'conflict_terminal'
+        && done.reopenCondition === null
+        && done.evidenceHash === (input.evidenceHash ?? null)
+        && typeof done.expiresAt === 'number' && done.expiresAt > now) {
+        return { job: existing ?? null, done, reused: true, terminal: true };
+      }
+      const openJobs = (await this.listJobs()).filter((job) => (
+        job.status === 'pending' || job.status === 'leased' || job.status === 'blocked'
+      ));
+      if (openJobs.length >= this.maxOpenJobs) {
+        throw Object.assign(new Error('reconcile open jobs 超过 1000'), { code: 'reconcile_jobs_full', retryable: true });
+      }
+      const at = now;
+      const job = {
+        version: 1,
+        revision: 1,
+        jobId,
+        dedupeKey,
+        kind: input.kind,
+        scopeHash: input.scopeHash ?? null,
+        lineageRootId: input.lineageRootId ?? null,
+        conflictId: input.conflictId ?? null,
+        evidenceHash: input.evidenceHash ?? null,
+        status: 'pending',
+        phase: 'scan',
+        cursor: { afterId: null, pageIndex: 0, scanned: 0, matched: 0 },
+        lease: null,
+        attempts: 0,
+        maxAttempts: typeof input.maxAttempts === 'number' ? input.maxAttempts : 8,
+        notBefore: typeof input.notBefore === 'number' ? input.notBefore : 0,
+        createdAt: at,
+        updatedAt: at,
+        expiresAt: at + (typeof input.ttlMs === 'number' ? input.ttlMs : JOB_DEFAULT_TTL_MS),
+        options: {
+          allowPlanner: input.options?.allowPlanner === true,
+          pageSize: Math.max(1, Math.min(1000, Number(input.options?.pageSize) || 100)),
+        },
+        lastError: null,
+        outcome: null,
+        result: null,
+        reopenCondition: input.reopenCondition ?? null,
+      };
+      await atomicWrite(jobPath(this.dataDir, jobId), job);
+      return { job, reused: false };
+    });
   }
 
   leaseLive(job, now) {
@@ -222,7 +254,7 @@ export class ReconcileJobStore {
   }
 
   async leaseJob({ jobId, owner, ownerToken, pid = process.pid, processStartTime, now, leaseMs = JOB_LEASE_MS }) {
-    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+    return this.#locked(jobId, async () => {
       const at = now ?? this.now();
       const job = await this.readJob(jobId);
       if (!job) return { ok: false, reason: 'not_found' };
@@ -257,7 +289,7 @@ export class ReconcileJobStore {
   }
 
   async renewJobLease({ jobId, ownerToken, fencingToken, expectedRevision, now, leaseMs = JOB_LEASE_MS }) {
-    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+    return this.#locked(jobId, async () => {
       const at = now ?? this.now();
       const job = await this.readJob(jobId);
       if (!job || !job.lease) return { ok: false, reason: 'not_found' };
@@ -285,7 +317,7 @@ export class ReconcileJobStore {
   }
 
   async updateJob({ jobId, ownerToken, fencingToken, expectedRevision, cursor, phase, status, lastError, notBefore, reopenCondition, now }) {
-    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+    return this.#locked(jobId, async () => {
       const at = now ?? this.now();
       const job = await this.readJob(jobId);
       if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
@@ -321,7 +353,7 @@ export class ReconcileJobStore {
   }
 
   async rescheduleJob({ jobId, ownerToken, fencingToken, expectedRevision, code, retryable, notBefore, now }) {
-    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+    return this.#locked(jobId, async () => {
       const at = now ?? this.now();
       const job = await this.readJob(jobId);
       if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });
@@ -365,7 +397,7 @@ export class ReconcileJobStore {
     expectedRevision,
     now,
   }) {
-    return withJobMutationLock(jobPath(this.dataDir, jobId), async () => {
+    return this.#locked(jobId, async () => {
       const at = now ?? this.now();
       const job = await this.readJob(jobId);
       if (!job || !job.lease) throw Object.assign(new Error('job 不存在'), { code: 'not_found' });

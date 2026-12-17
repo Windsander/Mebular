@@ -235,7 +235,7 @@ describe('C2.1 零人工 E2E：daemon + fork worker 自动 reconcile/retire/rest
     expect(audits[0]).toMatchObject({
       scopeHash, oldRequestId: key, releaseReason: 'settled_committed',
     });
-    const barrier = await openCapabilityBarrier({ dataDir: daemon.dataDir, now: () => Date.now() });
+    const barrier = await openCapabilityBarrier({ allowUnfenced: true, dataDir: daemon.dataDir, now: () => Date.now() });
     expect(barrier.isHealthy()).toBe(true);
     expect(await barrier.findActiveHold({ scopeHash, oldRequestId: key })).toBeNull();
     expect((await barrier.status()).db.settlementHolds.active).toBe(0);

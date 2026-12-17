@@ -124,7 +124,9 @@ export class ReconcileSupervisor {
     }
     if (!barrier) {
       if (!this.barrierFallback) {
-        this.barrierFallback = await openCapabilityBarrier({ dataDir: this.dataDir, now: this.now });
+        this.barrierFallback = await openCapabilityBarrier({
+          dataDir: this.dataDir, now: this.now, requireFence: true,
+        });
       }
       barrier = this.barrierFallback;
     }
@@ -755,8 +757,17 @@ export class ReconcileSupervisor {
       }
       if (durableScopes.size === 1) {
         const [scopeHash] = [...durableScopes];
-        const tokenId = scopeToToken.get(scopeHash) ?? null;
-        return { scopeHash, route, requestId, ...(tokenId ? { tokenId } : {}), source: 'durable_evidence' };
+        // P1：durable evidence 仅按 requestHash 发现，必须再用 route/key 绑定的历史 token 候选校验 scope；
+        // 同 canonical body 不同 key/route 的另一 operation 不得使未提交 legacy 项被误判 committed。
+        const tokenId = scopeToToken.get(scopeHash);
+        if (!tokenId) {
+          throw new SupervisorError(
+            'old_scope_unresolvable',
+            'durable evidence scope 不属于该 route/key 的历史 token 候选，拒绝猜测',
+            false,
+          );
+        }
+        return { scopeHash, route, requestId, tokenId, source: 'durable_evidence' };
       }
     }
     // 2) 无 durable 证据：仅历史 tokenId 注册表证明唯一候选（或 env/测试注入单一 token）才允许派生；

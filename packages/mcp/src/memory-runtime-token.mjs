@@ -235,6 +235,24 @@ export async function ensureCapabilityToken({
 
   const dir = capabilityTokenDir(home);
   const file = capabilityTokenPath(home);
+  // P1：覆盖旧 token 文件前记录旧 tokenId 到历史注册表；首次升级（旧版无 history）也能保留 T0。
+  let previousEntry = null;
+  try {
+    if (existsSync(file)) {
+      const previousRaw = JSON.parse(await readFile(file, 'utf-8'));
+      if (previousRaw && previousRaw.version === CAPABILITY_TOKEN_VERSION
+        && typeof previousRaw.token === 'string' && previousRaw.token.length > 0) {
+        previousEntry = {
+          tokenId: tokenIdForToken(previousRaw.token),
+          issuedAt: typeof previousRaw.issuedAt === 'number' ? previousRaw.issuedAt : 0,
+          expiresAt: typeof previousRaw.expiresAt === 'number' ? previousRaw.expiresAt : 0,
+          ...(typeof previousRaw.mcpPid === 'number' ? { mcpPid: previousRaw.mcpPid } : {}),
+        };
+      }
+    }
+  } catch {
+    previousEntry = null;
+  }
   const token = generateCapabilityToken();
   const record = {
     version: CAPABILITY_TOKEN_VERSION,
@@ -257,6 +275,9 @@ export async function ensureCapabilityToken({
     throw error;
   }
   const tokenId = tokenIdForToken(token);
+  if (previousEntry && previousEntry.tokenId !== tokenId) {
+    await appendCapabilityTokenHistory({ home, ...previousEntry });
+  }
   await appendCapabilityTokenHistory({ home, tokenId, issuedAt: record.issuedAt, expiresAt: record.expiresAt, mcpPid });
 
   return {

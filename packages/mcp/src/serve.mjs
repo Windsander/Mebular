@@ -5850,12 +5850,14 @@ export async function startHttpServer({
     console.error(`RUNTIME_FILE_WRITE_FAILED ${error?.code ?? 'ERROR'}`);
   });
   // MCP 已就绪后再异步拉起 sidecar：失败只影响沉浸式记忆，不阻塞 READY/29 工具。
+  let memoryRuntimeStartup = Promise.resolve(null);
   if (memoryRuntimeSupervisor && isMemoryRuntimeEnabled(config)) {
-    void enqueueMemoryRuntimeLifecycle(async () => {
+    memoryRuntimeStartup = enqueueMemoryRuntimeLifecycle(async () => {
       await startReconcileSupervisor();
       return memoryRuntimeSupervisor.start();
     }).catch((error) => {
       console.error(`MEMORY_RUNTIME_START_FAILED ${error?.code ?? 'ERROR'}`);
+      return null;
     });
   }
   // 详情保留维护同样在 listen 后异步启动：过期扫描失败只记录状态，不影响 MCP。
@@ -5944,6 +5946,8 @@ export async function startHttpServer({
     auth,
     issuer,
     close,
+    /** 等待 listen 后异步 sidecar 启动/挂接完成（测试/诊断用；不阻塞 READY）。 */
+    waitForMemoryRuntimeStartup: () => memoryRuntimeStartup,
     getState: () => ({
       phase,
       hotInitialized,

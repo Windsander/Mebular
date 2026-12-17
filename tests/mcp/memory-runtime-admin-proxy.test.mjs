@@ -780,6 +780,7 @@ describe('MCP admin · Memory Runtime sidecar 只读代理', () => {
     await waitFor(() => !existsSync(join(home, 'memory-runtime.json')));
 
     const second = await start({ enabled: true, home, env: { FAKE_SIDECAR_AUTH_OUT: authOut } });
+    await second.server.waitForMemoryRuntimeStartup();
     expect(await readyStatus(second.base)).toMatchObject({ attached: true, pid: firstExternal.child.pid });
 
     const exited = new Promise((resolve) => firstExternal.child.once('exit', resolve));

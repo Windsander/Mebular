@@ -391,9 +391,7 @@ function foldBucketRootHashOf(bucket: Record<string, unknown>): string {
     oldestAttempt: bucket.oldestAttempt,
     newestAttempt: bucket.newestAttempt,
   };
-  if (bucket.nonceDigests !== undefined) {
-    body.nonceDigestsDigest = sha256Hex(canonicalJson(bucket.nonceDigests));
-  } else if (bucket.nonceDigestsDigest !== undefined) {
+  if (bucket.nonceDigestsDigest !== undefined) {
     body.nonceDigestsDigest = bucket.nonceDigestsDigest;
   }
   if (bucket.nonceSegmentCount !== undefined) body.nonceSegmentCount = bucket.nonceSegmentCount;

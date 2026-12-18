@@ -1,6 +1,5 @@
 # Mebular 架构 Wiki
 <!-- wiki-meta {"id":"_Sidebar","audience":["human","agent"],"status":"guide","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["docs/architecture/ARCHITECT.md"],"related":["Home","Status-and-Roadmap","Maintenance-Guide"]} -->
-> 状态：导航指南 · 基线：`origin/main@adf0bddd` · 核验：2026-12-18
 
 **入口**
 - [Home](Home)
@@ -25,13 +24,5 @@
 - [Diagrams](Diagrams)
 - [Wiki 维护指南](Maintenance-Guide)
 - [覆盖矩阵与维护说明](MAINTENANCE)
-
-```mermaid
-flowchart LR
-  Home["Home"] --> Rules["准则"]
-  Home --> Knowledge["知识页"]
-  Home --> Status["状态 / 图索引"]
-  Home --> Maintainer["维护"]
-```
 
 **旧链接**：[Capability/Outbox](Capability-Outbox-Sidecar) · [AB/C2 状态](AB-C2-Status-and-L2-Boundary)

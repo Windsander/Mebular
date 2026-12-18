@@ -33,7 +33,7 @@ flowchart LR
 
 ## 3. 每页统一规范
 
-H1 后立即放置一行隐藏注释，JSON 必须可解析：
+内容页（Home、准则层、知识层、状态与维护页）H1 后立即放置一行隐藏注释，JSON 必须可解析：
 
 ```text
 <!-- wiki-meta {"id":"Page-Slug","audience":["human","agent"],"status":"main","baseline":"<full-sha>","verified":"YYYY-MM-DD","sources":["repo/relative/path"],"related":["Related-Page"]} -->
@@ -54,6 +54,7 @@ H1 后立即放置一行隐藏注释，JSON 必须可解析：
 - 正文包含定位/边界、主题内容、至少一个 Mermaid 图、关联页面与核验来源。
 - main 用实线；设计/计划用虚线并显式标注，必要时独立泳道。节点约 15 个以内。
 - 旧 URL 用简短 landing stub 指向新页，不在 stub 复制正文或旧状态表。
+- `_Sidebar.md` 与 `_Footer.md` 是 GitHub Wiki 的特殊导航页：保留隐藏 `wiki-meta` 与简洁导航/脚注，不放大段状态块或 Mermaid 图，避免在每个页面重复占用视觉空间。
 
 ## 4. 状态与证据纪律
 
@@ -81,7 +82,7 @@ H1 后立即放置一行隐藏注释，JSON 必须可解析：
 ### 结构与渲染文本
 
 - [ ] 目标页面全部存在；旧 slug stub 可点击；Home/_Sidebar/_Footer 链接有效且不带 `.md`。
-- [ ] 每页恰好一个可解析 `wiki-meta`，字段合法、ID 与文件名一致、baseline 全站一致。
+- [ ] 每页恰好一个可解析 `wiki-meta`，字段合法、ID 与文件名一致、baseline 全站一致；`_Sidebar`/`_Footer` 保持简洁导航/脚注。
 - [ ] Mermaid/其他代码围栏成对；图类型为 flowchart、sequenceDiagram 或 stateDiagram-v2。
 - [ ] 计划节点用虚线并标注；sidecar/worker 没有直接连到权威 storage 的错误边。
 - [ ] Home 保持入口页而非另一份状态长表；Diagrams 索引覆盖新增/改名的图。

@@ -37,7 +37,6 @@ flowchart LR
 | [维护指南](Maintenance-Guide) | flowchart | 基线、编辑、自检、复核和发布顺序 |
 | [MAINTENANCE](MAINTENANCE) | flowchart | 源码变化到页面覆盖矩阵的映射 |
 | [Diagrams](Diagrams) | flowchart | main 实线与计划虚线的统一图例 |
-| `_Sidebar.md` / `_Footer.md` | flowchart | 导航分组与“源码 → Wiki → 复核”关系 |
 | 旧 slug landing stub | flowchart | 从旧 URL 到拆分后页面的导航 |
 
 ## 3. 审图清单

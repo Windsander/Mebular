@@ -14,7 +14,7 @@
 | main 已合入工作包 | AB #401 `ebd72b0a`、C2.1 #408 `f2f6ee10`、C2.2 #409 `adf0bddd` |
 | 计划边界 | C2.3 专项 planner；D 的原生 SQLite/L2 发布门禁专项 |
 | 证据方式 | 只读源码/公开文档核验；本次未运行产品测试，未执行官方 Wiki 发布或线上渲染验收 |
-| 文档自检 | 20/20 页面元数据/链接/围栏/隐私模式检查通过；26/26 Mermaid 本地 SVG 渲染通过；官方页面视觉验收待发布后进行 |
+| 文档自检 | 20/20 页面元数据/链接/围栏/隐私模式检查通过；内容页 Mermaid 本地 SVG 渲染通过（导航页不设图）；官方页面视觉验收待发布后进行 |
 | 发布归属 | `wiki` 分支为内容源；`Mebular.wiki.git` 由维护者确认后同步 |
 
 ## 2. 页面清单与主要来源
@@ -22,8 +22,8 @@
 | 页面文件 | 用途 | 主要核验来源 |
 |---|---|---|
 | `Home.md` | 三入口、状态横幅、页面地图 | `docs/architecture/ARCHITECT.md`、`ROADMAP_CN.md` |
-| `_Sidebar.md` | 分组导航 | 本页面清单 |
-| `_Footer.md` | 基线与入口脚注 | `Home.md` |
+| `_Sidebar.md` | 分组导航（无图、无状态块） | 本页面清单 |
+| `_Footer.md` | 基线与发布口径脚注（无图、无状态块） | `Home.md` |
 | `Principles-and-Invariants.md` | 权威、写入、删除、状态红线 | `SEALING.md`、`src/storage/StorageAdapter.ts`、`src/core/GraphStore.ts` |
 | `Agent-Entry.md` | Agent 阅读顺序、核验模板、禁止事项 | `CONTRIBUTING.md`、`SECURITY.md` |
 | `Glossary.md` | 术语与易混概念 | `src/storage/*`、`src/sync/*`、`packages/mcp/src/fact-*.mjs` |
@@ -111,7 +111,7 @@ flowchart LR
 
 - 本次只做源码/文档事实核验和 Markdown 文本自检，不运行或宣称运行产品测试。
 - C2.3/D 的“未检出”仅限登记路径、符号与基线；Electron 运行时对静态 `node:sqlite` barrier import 的兼容性仍需专项验证。
-- Mermaid 已完成 26/26 本地 SVG 渲染；导出图片的视觉读取在当前环境不可用。GitHub Wiki 的实际 HTML 渲染、移动端宽度和全部页面 HTTP 状态仍必须在官方发布后人工验收。
+- 内容页 Mermaid 已完成本地 SVG 渲染（导航页 `_Sidebar`/`_Footer` 已精简为无图导航/脚注）；导出图片的视觉读取在当前环境不可用。GitHub Wiki 的实际 HTML 渲染、移动端宽度和全部页面 HTTP 状态仍必须在官方发布后人工验收。
 - `/version` 广告与 capability 文件头注释属于上游源码内部不一致；Wiki 已披露，不能用文档修改代替上游修正。
 - 跨多次 durable commit、跨 outbox/barrier/主库没有单一全局原子事务；维护状态机依赖可恢复步骤，不应被图示误读为跨库事务。
 

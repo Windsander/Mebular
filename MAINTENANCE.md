@@ -14,8 +14,8 @@
 | main 已合入工作包 | AB #401 `ebd72b0a`、C2.1 #408 `f2f6ee10`、C2.2 #409 `adf0bddd` |
 | 计划边界 | C2.3 专项 planner；D 的原生 SQLite/L2 发布门禁专项 |
 | 证据方式 | 只读源码/公开文档核验；未运行产品测试；官方 Wiki 发布后已检查页面 HTTP/HTML 渲染 |
-| 文档自检 | 20/20 页面元数据/链接/围栏/隐私模式检查通过；内容页 Mermaid 本地 SVG 渲染通过（导航页不设图）；官方页面 HTTP/HTML 检查通过（移动端视觉未逐屏复核） |
-| 发布归属 | `wiki` 分支为内容源；`Mebular.wiki.git`（`master`）已发布：`fbc1434`（来源 `wiki@51e96638`，随后续记录同步更新） |
+| 文档自检 | 20/20 页面元数据/链接/围栏/隐私模式检查通过；24/24 内容页 Mermaid 本地 SVG 渲染通过（导航页不设图）；官方 20/20 页面 HTTP 200 与 24/24 原生 Mermaid 容器检查通过（移动端视觉未逐屏复核） |
+| 发布归属 | `wiki` 分支为内容源；`Mebular.wiki.git`（`master`）已发布：`5f76a24e449217e3b7406e261f7177e1751a03b5`（来源 `wiki-refactor-2026-12-18@0baa5c8768b953d3777b9e54423f1937efa6ae48`，随后续记录同步更新） |
 
 ## 2. 页面清单与主要来源
 
@@ -115,7 +115,7 @@ flowchart LR
 
 - 本次只做源码/文档事实核验和 Markdown 文本自检，不运行或宣称运行产品测试。
 - C2.3/D 的“未检出”仅限登记路径、符号与基线；Electron 运行时对静态 `node:sqlite` barrier import 的兼容性仍需专项验证。
-- 内容页 Mermaid 已完成本地 SVG 渲染（导航页 `_Sidebar`/`_Footer` 已精简为无图导航/脚注）；导出图片的视觉读取在当前环境不可用。官方 Wiki 发布后已检查 18 个内容页及旧 slug stub 全部返回 `200`，Home/Sidebar/Footer 与 Mermaid 标记渲染正常；移动端逐屏视觉未人工复核，后续改版继续检查。
+- 内容页 24/24 Mermaid 已完成本地 SVG 渲染（导航页 `_Sidebar`/`_Footer` 已精简为无图导航/脚注）；导出图片的视觉读取在当前环境不可用。官方发布 `5f76a24e449217e3b7406e261f7177e1751a03b5` 后，20/20 页面返回 `200`，24/24 原生 Mermaid 容器齐全；Outbox 新版状态名、reader 例外、Sidebar/Footer 与浏览器 Mermaid frames 已核验。移动端逐屏视觉未人工复核，后续改版继续检查。
 - `/version` 广告与 capability 文件头注释属于上游源码内部不一致；Wiki 已披露，不能用文档修改代替上游修正。
 - `SEALING.md` 的绝对移出语义与 `applyOffer` 已持有重复事件分支存在实现/规范差异；Wiki 只记录当前行为，需上游决定后续对齐方式。
 - 跨多次 durable commit、跨 outbox/barrier/主库没有单一全局原子事务；维护状态机依赖可恢复步骤，不应被图示误读为跨库事务。

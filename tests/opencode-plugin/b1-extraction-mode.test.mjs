@@ -19,8 +19,13 @@ import {
 
 const BASE = 'http://127.0.0.1:7331';
 const temporaryDirectories = [];
+const createdControllers = [];
 
 afterEach(async () => {
+  while (createdControllers.length > 0) {
+    const controller = createdControllers.pop();
+    await controller.dispose().catch(() => undefined);
+  }
   while (temporaryDirectories.length > 0) {
     await rm(temporaryDirectories.pop(), { recursive: true, force: true });
   }
@@ -197,6 +202,7 @@ async function makeController({ routes = {}, ctxOptions = {}, overrides = {} } =
     config: { runtimeUrl: BASE },
     ...overrides,
   });
+  createdControllers.push(controller);
   return { controller, fetchImpl, calls, homeDir };
 }
 

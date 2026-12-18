@@ -802,11 +802,19 @@ export class ExtractionSpool {
     this.dir = options.dir ?? join(options.home, B1_SPOOL_DIR_NAME);
     this.now = typeof options.now === 'function' ? options.now : Date.now;
     this.auditFile = join(this.dir, '_dead-letter-audit.json');
+    this.platform = typeof options.platform === 'string' && options.platform.length > 0
+      ? options.platform
+      : process.platform;
+    const directorySyncUnsupported = this.platform === 'win32';
     this.durability = {
       degraded: false,
       errors: 0,
       lastErrorCode: null,
       commitUnknown: false,
+      directorySyncSupported: !directorySyncUnsupported,
+      directorySyncUnsupported,
+      directorySyncMode: directorySyncUnsupported ? 'unsupported_win32' : 'fsync_dir',
+      directorySyncSkipped: 0,
     };
     this.commitUnknownFiles = new Map();
     this.stats = {
@@ -841,11 +849,31 @@ export class ExtractionSpool {
   }
 
   fsyncDir() {
+    // Windows does not support fsync on directory handles (libuv fsync of a
+    // directory fd returns EPERM). Skip explicitly and expose the platform
+    // durability limitation instead of crashing or pretending it succeeded.
+    if (this.platform === 'win32' || process.platform === 'win32') {
+      this.durability.directorySyncSupported = false;
+      this.durability.directorySyncUnsupported = true;
+      this.durability.directorySyncMode = 'unsupported_win32';
+      this.durability.directorySyncSkipped += 1;
+      return;
+    }
     let fd = null;
     try {
       fd = openSync(this.dir, 'r');
       fsyncSync(fd);
     } catch (error) {
+      // Only the directory open/fsync path may classify platform/filesystem
+      // unsupported errors; real I/O errors (EIO/EACCES etc.) remain failures.
+      const code = typeof error?.code === 'string' ? error.code : '';
+      if (code === 'EPERM' || code === 'EISDIR' || code === 'ENOTSUP' || code === 'EINVAL') {
+        this.durability.directorySyncSupported = false;
+        this.durability.directorySyncUnsupported = true;
+        this.durability.directorySyncMode = 'unsupported_dir_fsync';
+        this.durability.directorySyncSkipped += 1;
+        return;
+      }
       this.recordDurabilityFailure(error);
       throw error;
     } finally {

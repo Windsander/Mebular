@@ -300,9 +300,15 @@ describe('crash-safe spool storage, metadata reserve and dead-letter audit', () 
     const written = spool.writeEntry(entry);
     expect(written.ok).toBe(true);
     const dir = join(home, 'opencode-plugin-spool');
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
     const file = join(dir, `${entry.batchId}.json`);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform === 'win32') {
+      // POSIX mode bits are not meaningful on Windows; verify path objects exist.
+      expect(statSync(dir).isDirectory()).toBe(true);
+      expect(statSync(file).isFile()).toBe(true);
+    } else {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
     expect(readdirSync(dir).filter((name) => name.includes('.tmp-'))).toHaveLength(0);
     const moved = spool.transition(entry.batchId, 'generating');
     expect(moved.ok).toBe(true);
@@ -854,6 +860,7 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     const home = tempHome();
     const spool = new ExtractionSpool({ home, now: () => NOW });
     const batchId = `b_${'f'.repeat(40)}`;
+    const originalChmodFile = spool.chmodFile.bind(spool);
     spool.chmodFile = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
     const write = spool.writeEntry(baseEntry({ batchId, state: 'buffered' }));
     expect(write.ok).toBe(false);
@@ -874,7 +881,7 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     });
     expect(existsSync(file)).toBe(true);
     expect(spool.getDeadLetterAudit()).toHaveLength(0);
-    spool.chmodFile = (target, mode) => chmodSync(target, mode);
+    spool.chmodFile = originalChmodFile;
     const reconciled = spool.reconcileCommitUnknown(batchId);
     expect(reconciled).toMatchObject({ ok: true, resolution: 'file_readback', state: 'buffered' });
     expect(spool.transition(batchId, 'dead_letter').ok).toBe(true);
@@ -904,6 +911,46 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     expect(spool2.reconcileCommitUnknown(ackId)).toMatchObject({ ok: true, state: 'host_terminal' });
     expect(spool2.transition(ackId, 'ack').ok).toBe(true);
     expect(existsSync(ackFile)).toBe(false);
+  });
+
+  it('win32 platform skips directory fsync explicitly while writes succeed and fault injection still works', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW, platform: 'win32' });
+    expect(spool.durability).toMatchObject({
+      degraded: false,
+      commitUnknown: false,
+      directorySyncSupported: false,
+      directorySyncUnsupported: true,
+      directorySyncMode: 'unsupported_win32',
+      directorySyncSkipped: 0,
+    });
+    const batchId = `b_${'e'.repeat(40)}`;
+    const entry = baseEntry({ batchId, state: 'buffered', chunks: [{ sourceChunkId: 'c_1', text: 'win' }] });
+    const write = spool.writeEntry(entry);
+    expect(write.ok).toBe(true);
+    expect(spool.getEntry(batchId)).toMatchObject({ batchId, state: 'buffered' });
+    expect(spool.durability.degraded).toBe(false);
+    expect(spool.durability.errors).toBe(0);
+    expect(spool.durability.directorySyncSupported).toBe(false);
+    expect(spool.durability.directorySyncUnsupported).toBe(true);
+    expect(spool.durability.directorySyncMode).toBe('unsupported_win32');
+    expect(spool.durability.directorySyncSkipped).toBeGreaterThanOrEqual(1);
+    // Directory fsync unsupported is explicit, not a degraded I/O failure.
+    expect(existsSync(join(home, 'opencode-plugin-spool', `${batchId}.json`))).toBe(true);
+
+    // Replacing fsyncDir with a real I/O failure still yields commit_unknown
+    // (the win32 skip must not neutralize fault-injection regressions).
+    const originalFsync = spool.fsyncDir.bind(spool);
+    spool.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
+    const failing = spool.writeEntry({ ...entry, updatedAt: NOW + 1 });
+    expect(failing.ok).toBe(false);
+    expect(failing.reason).toBe('commit_unknown');
+    expect(failing.commitUnknown).toBe(true);
+    expect(failing.durabilityDegraded).toBe(true);
+    expect(spool.durability.degraded).toBe(true);
+    expect(spool.durability.commitUnknown).toBe(true);
+    spool.fsyncDir = originalFsync;
+    expect(spool.reconcileCommitUnknown(batchId)).toMatchObject({ ok: true, state: 'buffered' });
   });
 
   it('reports durability degradation explicitly on fsync/unlink failure', () => {

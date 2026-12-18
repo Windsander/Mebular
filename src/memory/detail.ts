@@ -471,6 +471,79 @@ export function detailListView(
   return { ...view, text: null, truncated: false };
 }
 
+/** Remove a deleted record's references from DetailRecord provenance spans/evidenceRefs. */
+export function removeRecordRefsFromDetailProvenance(
+  provenance: unknown,
+  recordId: string,
+): Record<string, unknown> {
+  const source = provenance && typeof provenance === 'object' && !Array.isArray(provenance)
+    ? provenance as Record<string, unknown>
+    : {};
+  const filterRefs = (value: unknown): unknown => {
+    if (!Array.isArray(value)) return value;
+    return value.filter((entry) => !(entry && typeof entry === 'object' && !Array.isArray(entry)
+      && (entry as { recordId?: unknown }).recordId === recordId));
+  };
+  const out: Record<string, unknown> = { ...source };
+  if (Array.isArray(source.spans)) out.spans = filterRefs(source.spans);
+  if (Array.isArray(source.evidenceRefs)) out.evidenceRefs = filterRefs(source.evidenceRefs);
+  return out;
+}
+
+/** Remove recordId from content.recordIds / metadata.internalObject.recordIds / B1 provenance refs. */
+export function removeRecordRefsFromDetailMetadata(
+  content: Record<string, unknown>,
+  metadata: Record<string, unknown>,
+  recordId: string,
+): { content: Record<string, unknown>; metadata: Record<string, unknown> } {
+  const recordIds = Array.isArray(content.recordIds)
+    ? content.recordIds.filter((id) => id !== recordId) : content.recordIds;
+  const internalObject = metadata.internalObject && typeof metadata.internalObject === 'object' && !Array.isArray(metadata.internalObject)
+    ? metadata.internalObject as Record<string, unknown>
+    : metadata.internalObject;
+  const nextInternal = internalObject && typeof internalObject === 'object'
+    ? {
+      ...(internalObject as Record<string, unknown>),
+      ...(Array.isArray((internalObject as Record<string, unknown>).recordIds)
+        ? { recordIds: ((internalObject as Record<string, unknown>).recordIds as unknown[]).filter((id) => id !== recordId) }
+        : {}),
+    }
+    : internalObject;
+  return {
+    content: { ...content, ...(Array.isArray(content.recordIds) ? { recordIds } : {}) },
+    metadata: {
+      ...metadata,
+      ...(internalObject !== undefined ? { internalObject: nextInternal } : {}),
+      ...(metadata.provenance !== undefined
+        ? { provenance: removeRecordRefsFromDetailProvenance(metadata.provenance, recordId) }
+        : {}),
+    },
+  };
+}
+
+/** Pure consumer-side slice/hash recomputation check for a B1 detail span. */
+export function verifyDetailSpanSlice(
+  text: string,
+  span: {
+    spanStart: number;
+    spanEnd: number;
+    quoteLength: number;
+    quoteHash: string;
+    normalizationVersion?: string;
+    unicodeVersion?: string;
+  },
+): boolean {
+  if (span.normalizationVersion !== 'nfkc-utf16-v1') return false;
+  if (span.unicodeVersion !== '15.1.0') return false;
+  if (!Number.isSafeInteger(span.spanStart) || !Number.isSafeInteger(span.spanEnd)) return false;
+  if (!Number.isSafeInteger(span.quoteLength) || span.quoteLength <= 0) return false;
+  if (span.spanStart < 0 || span.spanEnd > text.length || span.spanEnd - span.spanStart !== span.quoteLength) return false;
+  if (!/^[0-9a-f]{64}$/u.test(span.quoteHash ?? '')) return false;
+  const slice = text.slice(span.spanStart, span.spanEnd);
+  if (slice.length !== span.quoteLength) return false;
+  return createHash('sha256').update(slice, 'utf8').digest('hex') === span.quoteHash;
+}
+
 export function detailMatchesFilters(node: Node, options: DetailListOptions, now = Date.now()): boolean {
   if (!isDetailNode(node)) return false;
   if (!options.includeDeleted && node.deletedAt) return false;

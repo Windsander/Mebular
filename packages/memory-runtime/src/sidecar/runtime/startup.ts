@@ -12,6 +12,7 @@ import { EngineInstaller, InferenceService, LlamaCppInferenceEngine } from '../i
 import { LifecycleGate } from '../lifecycle-gate.js';
 import { SidecarLocalLayer, type SidecarLocalLayerOptions } from '../local-layer.js';
 import { SidecarServer, type SidecarStatusCapability, type SidecarStatusSnapshot } from '../server.js';
+import { readProvenanceAttestationSecretFile, resolveProvenanceAttestationSecretPath } from '../provenance-attestation.js';
 import { SettlementRuntime } from '../settlement.js';
 import { ensureHostToken, readCapabilityToken, refreshCapabilityToken, removeHostTokenIfMatches } from '../token.js';
 import { ADMISSION_BLOCK_ERROR_CODES, type CapabilityProbe, isAdmissionBlockErrorCode, mergeIdentity, probeCapability, refreshCapability as refreshCapabilityProbe } from './capability-probe.js';
@@ -130,6 +131,17 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
   let capabilityIdentity: CapabilityIdentity | null = null;
   let capabilityDetailQuota: CapabilityProbe['detailQuota'] = null;
   let warnings: string[] = [];
+  let effectiveDependencies = options.dependencies;
+  let provenanceSecretUnavailable = false;
+  if (effectiveDependencies?.b1ReleaseGate === true) {
+    const secretCheck = await readProvenanceAttestationSecretFile(
+      resolveProvenanceAttestationSecretPath(paths.dataDir),
+    );
+    if (!secretCheck.ok) {
+      effectiveDependencies = { ...effectiveDependencies, b1ReleaseGate: false };
+      provenanceSecretUnavailable = true;
+    }
+  }
   // 正常启动与 recovery/resume 统一：staged ready→activate→commit 前保持 mcp+dormant。
   let lifecycleMode: SidecarMode = 'mcp';
   let recoveryBlockedStartup = local.recoveryBlocked;
@@ -194,6 +206,8 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       client = new CapabilityClient({
         baseUrl,
         token: tokenRecord.token,
+        dataDir: paths.dataDir,
+        ...(effectiveDependencies ? { dependencies: effectiveDependencies } : {}),
         readToken: async () => {
           const refreshed = await refreshCapabilityToken({
             dataDir: paths.dataDir,
@@ -335,6 +349,10 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       ? envAdminToken
       : undefined;
 
+  if (provenanceSecretUnavailable && !warnings.includes('provenance_attestation_secret_unavailable')) {
+    warnings.push('provenance_attestation_secret_unavailable');
+  }
+
   let settlement: SettlementRuntime;
   let activeReplay: Promise<unknown> | null = null;
   try {
@@ -351,6 +369,7 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       diagnostics,
       autoStartReplayer: false,
       ...(options.restartReason ? { restartReason: options.restartReason } : {}),
+      ...(effectiveDependencies ? { dependencies: effectiveDependencies } : {}),
       now,
     });
     prefetchInvalidator.current = () => settlement.recall.invalidateInterventionPrefetch();

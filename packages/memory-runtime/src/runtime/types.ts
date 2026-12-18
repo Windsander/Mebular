@@ -145,6 +145,13 @@ export interface RawChunk {
   contentHash: string; // sha256 hex；去重键
   redaction: { applied: boolean; rules: string[] };
   expiresAt: number; // staging TTL（默认 now + detail.stagingHours）
+  /** B1 stable source chunk id (present only on B1 paths / hidden gate). */
+  sourceChunkId?: string;
+  /** Host-supplied chunk timestamp validity; missing/future falls back to receivedAt. */
+  atValid?: boolean;
+  /** Prompt-visible prefix length / truncation marker for B1 evidence range checks. */
+  transcriptVisibleChars?: number;
+  transcriptTruncated?: boolean;
 }
 
 /** 新代码应使用这个名字；RawChunk 是 0.3 旧类型的兼容别名。 */

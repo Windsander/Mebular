@@ -33,6 +33,10 @@ import {
   type SidecarPolicy,
 } from './domains.js';
 import { SidecarSettlementError } from './errors.js';
+import { resolveB1RuntimeContext, type B1RuntimeContext } from './b1-release-gate.js';
+import { verifyQuoteSpan } from './normalization.js';
+import { computeB1EffectiveTrustScore, computeLegacyTrustScore } from './trust-score.js';
+import { validateEvidenceMetaShape, type B1EvidenceMeta } from './evidence.js';
 import type { LifecycleGate } from './lifecycle-gate.js';
 import type { SidecarLocalLayer } from './local-layer.js';
 import type { SidecarInferenceProvider } from './inference-provider.js';
@@ -210,6 +214,14 @@ export interface ProvenanceRef {
   rawChunkIds?: string[];
   confirmation?: string | null;
   at?: number;
+  evidenceVersion?: number;
+  evidenceStatus?: string;
+  trustScore?: string;
+  trustPolicyVersion?: string;
+  effectiveTrustScore?: string;
+  extraction?: Record<string, unknown>;
+  provenanceOrigin?: string;
+  evidence?: unknown[];
 }
 
 export interface FragmentEntity {
@@ -559,6 +571,18 @@ export interface RecallServiceOptions {
    * 不改变 ingest/checkpoint/self/extraction 的既有队列。
    */
   plannerQueue?: InterventionPlannerQueue;
+  /** Hidden code-level test/embedding dependencies (never config/env/UI). */
+  dependencies?: {
+    b1ReleaseGate?: boolean;
+    releaseGate?: boolean;
+    runtimeUnicodeSupported?: boolean;
+    runtimeUnicodeVersion?: string;
+    [key: string]: unknown;
+  };
+  /** Hidden code-level aliases for test/embedding injection only. */
+  b1ReleaseGate?: boolean;
+  runtimeUnicodeSupported?: boolean;
+  runtimeUnicodeVersion?: string;
   now?: () => number;
 }
 
@@ -1176,6 +1200,45 @@ function mapDetailError(error: unknown): { code: string; warning: string } {
   return { code: 'unavailable', warning: 'capability_unavailable' };
 }
 
+function isB1ProvenanceRecord(record: Record<string, unknown>): boolean {
+  const raw = isObject(record.provenance) ? record.provenance : {};
+  return raw.trustPolicyVersion === 'b1-trust-v1'
+    || typeof raw.trustScore === 'string'
+    || Array.isArray(raw.evidence);
+}
+
+function conflictUnresolvedOf(record: Record<string, unknown>): boolean {
+  if (record.conflictUnresolved === true) return true;
+  if (record.conflictUnverified === true) return true;
+  if (record.conflict === true) return true;
+  const conflict = isObject(record.conflict) ? record.conflict : null;
+  if (conflict) {
+    const state = asString(conflict.state);
+    if (state === 'unresolved' || state === 'conflict' || state === 'unknown') return true;
+    if (conflict.unresolved === true) return true;
+  }
+  const state = asString(record.conflictState);
+  return state === 'unresolved' || state === 'conflict';
+}
+
+function normalizeContentHash(value: unknown): string | null {
+  const text = typeof value === 'string' ? value : null;
+  if (!text) return null;
+  return text.startsWith('sha256:') ? text.slice('sha256:'.length) : text;
+}
+
+function recordBaseScoreForB1(record: Record<string, unknown>, kind: string): number {
+  const raw = isObject(record.provenance) ? record.provenance : {};
+  const stored = typeof raw.trustScore === 'string' ? Number(raw.trustScore) : NaN;
+  if (Number.isFinite(stored)) return stored;
+  const legacy = computeLegacyTrustScore({
+    kind,
+    confirmation: typeof raw.confirmation === 'string' ? raw.confirmation : null,
+    legacy: record.legacy === true,
+  });
+  return Number(legacy);
+}
+
 function confidenceOf(record: Record<string, unknown>, kind: string, stale: boolean): number {
   const content = contentOf(record);
   const explained = asNumber(content.confidence);
@@ -1662,6 +1725,7 @@ export class RecallService {
 
   private readonly effectiveInterventionOverride?: EffectiveInterventionResolution;
   private readonly diagnosticShadowOverride?: boolean;
+  private readonly b1Context: B1RuntimeContext;
 
   /** diagnosticShadow 允许内部 canary 在进程内切换；配置变化对预取缓存立即可见。 */
   private get diagnosticShadow(): boolean {
@@ -1742,6 +1806,14 @@ export class RecallService {
     this.getPolicy = options.getPolicy;
     this.effectiveInterventionOverride = options.effectiveIntervention;
     this.diagnosticShadowOverride = options.diagnosticShadow;
+    this.b1Context = resolveB1RuntimeContext({
+      dependencies: {
+        ...(options.dependencies ?? {}),
+        ...(typeof options.b1ReleaseGate === 'boolean' ? { b1ReleaseGate: options.b1ReleaseGate } : {}),
+        ...(typeof options.runtimeUnicodeSupported === 'boolean' ? { runtimeUnicodeSupported: options.runtimeUnicodeSupported } : {}),
+        ...(typeof options.runtimeUnicodeVersion === 'string' ? { runtimeUnicodeVersion: options.runtimeUnicodeVersion } : {}),
+      },
+    });
     this.now = options.now ?? Date.now;
     this.plannerQueue = options.plannerQueue ?? new InterventionPlannerQueue({
       now: this.now,
@@ -2362,6 +2434,8 @@ export class RecallService {
     if (detailIds.length === 0) {
       const availability = asStringArray(expansion.availability, 8);
       const reason = availability[0] ?? 'pending_sync';
+      const warning = reason === 'evidence_invalid' || reason === 'evidence_unavailable'
+        ? reason : `detail_${reason}`;
       return {
         status: 200,
         data: {
@@ -2369,9 +2443,9 @@ export class RecallService {
           fragmentId,
           detail: null,
           degraded: true,
-          warnings: [`detail_${reason}`],
+          warnings: [warning],
         },
-        warnings: [`detail_${reason}`],
+        warnings: [warning],
         degraded: true,
       };
     }
@@ -3936,6 +4010,223 @@ export class RecallService {
     return result;
   }
 
+  private async projectB1Record(
+    record: Record<string, unknown>,
+    domain: string,
+    cue: Cue,
+    stale: boolean,
+    kind: string,
+    warnings: string[],
+  ): Promise<{
+    evidenceStatus: string;
+    effectiveTrustScore: string;
+    evidenceInvalid: boolean;
+    evidenceUnavailable: boolean;
+    detailIds: string[];
+    conflictUnresolved: boolean;
+  }> {
+    const rawProvenance = isObject(record.provenance) ? record.provenance : {};
+    const storedStatus = typeof rawProvenance.evidenceStatus === 'string'
+      ? rawProvenance.evidenceStatus : 'legacy_unverified';
+    const staticScore = recordBaseScoreForB1(record, kind);
+    const conflictUnresolved = conflictUnresolvedOf(record);
+    const effectiveFor = (status: string): string => computeB1EffectiveTrustScore(staticScore, {
+      conflictUnresolvedNow: conflictUnresolved,
+      staleNow: stale,
+      projectedEvidenceStatus: status,
+      detailUnavailable: status === 'evidence_unavailable',
+    });
+    const evidenceRaw = Array.isArray(rawProvenance.evidence) ? rawProvenance.evidence : [];
+    if (evidenceRaw.length === 0) {
+      const status = storedStatus;
+      const effective = effectiveFor(status === 'evidence_invalid' || status === 'evidence_unavailable' ? status : '');
+      if (status === 'evidence_invalid') pushWarning(warnings, 'evidence_invalid');
+      if (status === 'evidence_unavailable') pushWarning(warnings, 'evidence_unavailable');
+      return {
+        evidenceStatus: status,
+        effectiveTrustScore: effective,
+        evidenceInvalid: status === 'evidence_invalid',
+        evidenceUnavailable: status === 'evidence_unavailable',
+        detailIds: [],
+        conflictUnresolved,
+      };
+    }
+    if (!this.client) {
+      const effective = effectiveFor('evidence_unavailable');
+      pushWarning(warnings, 'evidence_unavailable');
+      return {
+        evidenceStatus: 'evidence_unavailable',
+        effectiveTrustScore: effective,
+        evidenceInvalid: false,
+        evidenceUnavailable: true,
+        detailIds: [],
+        conflictUnresolved,
+      };
+    }
+    const actor = { type: 'agent' as const, agentId: cue.agentId };
+    let details: Record<string, unknown>[] = [];
+    let listUnavailable = false;
+    try {
+      const refThread = isObject(evidenceRaw[0]) && isObject(evidenceRaw[0].detailRef)
+        ? asString(evidenceRaw[0].detailRef.threadId) : null;
+      const response = await this.client.detailList({
+        actor,
+        domains: [domain],
+        ...(refThread ? { threadId: refThread } : {}),
+        detailKinds: [...RUNTIME_DETAIL_KINDS],
+        limit: 50,
+        includeText: false,
+      });
+      const data = response.data as unknown as Record<string, unknown>;
+      details = Array.isArray(data?.details)
+        ? data.details.filter((entry): entry is Record<string, unknown> => isObject(entry))
+        : [];
+    } catch {
+      listUnavailable = true;
+    }
+    let anyInvalid = false;
+    let anyUnavailable = listUnavailable || details.length === 0;
+    let summaryOnly = false;
+    const detailIds: string[] = [];
+    const fetchedTexts = new Map<string, { text: string; provenance: Record<string, unknown> } | null>();
+    for (const rawEntry of evidenceRaw) {
+      if (!validateEvidenceMetaShape(rawEntry)) {
+        anyInvalid = true;
+        continue;
+      }
+      const evidence = rawEntry as B1EvidenceMeta;
+      if (evidence.quoteKind === 'summary' || evidence.verification === 'summary_only') {
+        summaryOnly = true;
+        continue;
+      }
+      const ref = evidence.detailRef;
+      const matches = details.filter((entry) => {
+        const entryProvenance = isObject(entry.provenance) ? entry.provenance : {};
+        const entryDomain = asString(entry.domain);
+        const entryDetailKind = asString(entry.detailKind);
+        const entryThreadId = asString(entry.threadId) ?? asString(entryProvenance.threadId);
+        const entryMessageId = asString(entry.messageId) ?? asString(entryProvenance.messageId);
+        const entryRole = asString(entry.role) ?? asString(entryProvenance.role);
+        const entryChunkIndex = typeof entry.chunkIndex === 'number'
+          ? entry.chunkIndex
+          : (typeof entryProvenance.chunkIndex === 'number' ? entryProvenance.chunkIndex : 0);
+        const entryContentHash = normalizeContentHash(entry.contentHash)
+          ?? normalizeContentHash(entryProvenance.contentHash);
+        const entrySourceChunkId = asString(entryProvenance.sourceChunkId);
+        const entryRecordIds = Array.isArray(entry.recordIds)
+          ? entry.recordIds.filter((id): id is string => typeof id === 'string') : [];
+        return entryRecordIds.includes(String(record.id))
+          && (ref.detailDomain === null || entryDomain === ref.detailDomain)
+          && entryDetailKind === ref.detailKind
+          && entryThreadId === ref.threadId
+          && entryChunkIndex === ref.chunkIndex
+          && entryContentHash === ref.contentHash
+          && entryMessageId === ref.messageId
+          && entryRole === ref.role
+          && (entrySourceChunkId === null || entrySourceChunkId === ref.sourceChunkId);
+      });
+      if (matches.length === 0) {
+        if (details.length > 0) anyInvalid = true;
+        else anyUnavailable = true;
+        continue;
+      }
+      if (matches.length > 1) {
+        anyInvalid = true;
+        continue;
+      }
+      const detailId = asString(matches[0]!.id);
+      if (!detailId) {
+        anyInvalid = true;
+        continue;
+      }
+      if (!fetchedTexts.has(detailId)) {
+        try {
+          const response = await this.client.detailGet({
+            actor,
+            id: detailId,
+            includeText: true,
+            maxBytes: 64 * 1024,
+            threadId: ref.threadId,
+          });
+          const detail = isObject(response.data) && isObject(response.data.detail)
+            ? response.data.detail as Record<string, unknown>
+            : null;
+          if (!detail || typeof detail.text !== 'string' || detail.text.length === 0 || detail.truncated === true) {
+            fetchedTexts.set(detailId, null);
+          } else {
+            fetchedTexts.set(detailId, {
+              text: detail.text,
+              provenance: isObject(detail.provenance) ? detail.provenance : {},
+            });
+          }
+        } catch {
+          fetchedTexts.set(detailId, null);
+        }
+      }
+      const fetched = fetchedTexts.get(detailId);
+      if (!fetched) {
+        anyUnavailable = true;
+        continue;
+      }
+      const detailProvenance = fetched.provenance;
+      if (detailProvenance.evidenceVersion !== 1
+        || detailProvenance.normalizationVersion !== 'nfkc-utf16-v1'
+        || detailProvenance.unicodeVersion !== '15.1.0'
+        || detailProvenance.sourceChunkId !== evidence.sourceChunkId) {
+        anyInvalid = true;
+        continue;
+      }
+      const spans = Array.isArray(detailProvenance.spans) ? detailProvenance.spans : [];
+      const matchingSpan = spans.some((span) => {
+        if (!isObject(span)) return false;
+        return span.recordId === String(record.id)
+          && span.sourceChunkId === evidence.sourceChunkId
+          && span.messageId === evidence.messageId
+          && span.role === evidence.role
+          && span.spanStart === evidence.spanStart
+          && span.spanEnd === evidence.spanEnd
+          && span.quoteLength === evidence.quoteLength
+          && span.quoteHash === evidence.quoteHash
+          && span.normalizationVersion === 'nfkc-utf16-v1'
+          && span.unicodeVersion === '15.1.0';
+      });
+      if (!matchingSpan) {
+        anyInvalid = true;
+        continue;
+      }
+      if (!evidence.quoteHash || !verifyQuoteSpan(fetched.text, {
+        ...evidence,
+        quoteHash: evidence.quoteHash,
+      })) {
+        anyInvalid = true;
+        continue;
+      }
+      if (!detailIds.includes(detailId)) detailIds.push(detailId);
+    }
+    let projectedStatus = storedStatus;
+    if (anyInvalid) projectedStatus = 'evidence_invalid';
+    else if (anyUnavailable) projectedStatus = 'evidence_unavailable';
+    else if (summaryOnly && evidenceRaw.every((entry) => isObject(entry) && entry.quoteKind === 'summary')) {
+      projectedStatus = 'summary_only';
+    }
+    if (projectedStatus === 'evidence_invalid') pushWarning(warnings, 'evidence_invalid');
+    if (projectedStatus === 'evidence_unavailable') pushWarning(warnings, 'evidence_unavailable');
+    if (projectedStatus === 'partial') pushWarning(warnings, 'evidence_partial');
+    const effective = effectiveFor(
+      projectedStatus === 'evidence_invalid' || projectedStatus === 'evidence_unavailable'
+        ? projectedStatus : '',
+    );
+    return {
+      evidenceStatus: projectedStatus,
+      effectiveTrustScore: effective,
+      evidenceInvalid: projectedStatus === 'evidence_invalid',
+      evidenceUnavailable: projectedStatus === 'evidence_unavailable',
+      detailIds: projectedStatus === 'evidence_invalid' || projectedStatus === 'evidence_unavailable'
+        ? [] : detailIds,
+      conflictUnresolved,
+    };
+  }
+
   private async buildCandidates(
     rawRecords: RawCandidate[],
     cue: Cue,
@@ -3975,13 +4266,39 @@ export class RecallService {
       const provenance = provenanceOf(record);
       const owner = ownerOf(record);
       const fragmentTime = timeOf(record);
-      const confidence = confidenceOf(record, kind, stale);
+      const b1Record = isB1ProvenanceRecord(record);
+      let confidence: number;
+      let detailIds: string[];
+      let b1Projection: Awaited<ReturnType<RecallService['projectB1Record']>> | null = null;
+      if (b1Record) {
+        b1Projection = await this.projectB1Record(record, domain, cue, stale, kind, warnings);
+        confidence = Math.min(0.99, Math.max(0.05, Number(b1Projection.effectiveTrustScore)));
+        if (!Number.isFinite(confidence)) confidence = 0.5;
+        const rawProv = isObject(record.provenance) ? record.provenance : {};
+        provenance.evidenceStatus = b1Projection.evidenceStatus;
+        provenance.effectiveTrustScore = b1Projection.effectiveTrustScore;
+        if (typeof rawProv.trustScore === 'string') provenance.trustScore = rawProv.trustScore;
+        if (rawProv.trustPolicyVersion === 'b1-trust-v1') provenance.trustPolicyVersion = rawProv.trustPolicyVersion;
+        if (typeof rawProv.evidenceVersion === 'number') provenance.evidenceVersion = rawProv.evidenceVersion;
+        if (Array.isArray(rawProv.evidence)) provenance.evidence = rawProv.evidence;
+        if (isObject(rawProv.extraction)) provenance.extraction = rawProv.extraction;
+        if (typeof rawProv.provenanceOrigin === 'string') provenance.provenanceOrigin = rawProv.provenanceOrigin;
+        detailIds = b1Projection.detailIds;
+      } else {
+        confidence = confidenceOf(record, kind, stale);
+        detailIds = await this.resolveDetailIds(record, domain, provenance, cue);
+      }
       const sourceIds = kind === 'compact'
         ? dedupe([String(record.id), ...asStringArray(contentOf(record).sourceIds, 12)])
         : [String(record.id)];
-      const detailIds = await this.resolveDetailIds(record, domain, provenance, cue);
-      const hasDetails = record.detailAvailable !== false && detailIds.length > 0;
-      const availability = detailAvailabilityOf(record, detailIds);
+      const hasDetails = b1Projection
+        ? !b1Projection.evidenceInvalid && !b1Projection.evidenceUnavailable && detailIds.length > 0
+        : record.detailAvailable !== false && detailIds.length > 0;
+      const availability = b1Projection
+        ? (b1Projection.evidenceInvalid || b1Projection.evidenceUnavailable
+          ? [b1Projection.evidenceStatus]
+          : detailAvailabilityOf(record, detailIds))
+        : detailAvailabilityOf(record, detailIds);
 
       const fragment: MemoryFragment = {
         schema: 1,
@@ -3997,7 +4314,9 @@ export class RecallService {
         provenance,
         confidence,
         salience: salienceOf(kind),
-        hasDetail: record.detailAvailable !== false || hasDetails,
+        hasDetail: b1Projection
+          ? hasDetails
+          : (record.detailAvailable !== false || hasDetails),
         detailKinds: detailKindsOf(record, kind, hasDetails),
         detailAvailability: dedupe(availability),
         detailAvailable: hasDetails,

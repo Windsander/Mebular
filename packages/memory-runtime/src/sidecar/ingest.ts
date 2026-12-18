@@ -16,6 +16,30 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+  buildB1EvidenceChunks,
+  evaluateB1NormalizedCandidate,
+  extractionMetaForRequest,
+  heuristicEvidenceForCandidate,
+  prepareModelCandidateForB1,
+  sortAndTrimDetailItems,
+} from './b1-ingest.js';
+import {
+  B1_MAX_CANDIDATES_PER_BATCH,
+  type B1EvidenceChunk,
+  type B1EvidenceMeta,
+} from './evidence.js';
+import {
+  B1_NORMALIZATION_UNICODE_VERSION,
+  B1_NORMALIZATION_VERSION,
+} from './normalization.js';
+import { resolveB1RuntimeContext, type B1RuntimeContext } from './b1-release-gate.js';
+import { isB1ModelExtractor } from './role-policy.js';
+import {
+  buildDetailAttestationBody,
+  buildWriteAttestationBody,
+} from './provenance-attestation.js';
+import type { B1CandidateExtractionMeta } from './candidates.js';
+import {
   CapabilityClient,
   CapabilityClientError,
   type CapabilityDetailRecord,
@@ -229,6 +253,18 @@ export interface IngestServiceOptions {
   policy?: SidecarPolicy | null;
   inference?: SidecarInferenceProvider | null;
   lifecycle?: LifecycleGate | null;
+  /** Hidden code-level test/embedding dependencies (never config/env/UI). */
+  dependencies?: {
+    b1ReleaseGate?: boolean;
+    releaseGate?: boolean;
+    runtimeUnicodeSupported?: boolean;
+    runtimeUnicodeVersion?: string;
+    [key: string]: unknown;
+  };
+  /** Hidden code-level aliases for test/embedding injection only. */
+  b1ReleaseGate?: boolean;
+  runtimeUnicodeSupported?: boolean;
+  runtimeUnicodeVersion?: string;
   now?: () => number;
   idempotencyTtlMs?: number;
   extractionTtlMs?: number;
@@ -260,6 +296,7 @@ interface StoredExtraction {
   messageIds: string[];
   /** 属于该 extraction 的 outbox 依赖；用于双向重放与终态收口。 */
   outboxIds?: string[];
+  extractionMeta?: B1CandidateExtractionMeta;
 }
 
 interface IdempotencyEntry {
@@ -316,6 +353,7 @@ interface DetailSettlementOutcome {
 interface CandidateEvidence {
   stagingChunkIds: string[];
   messageIds: string[];
+  b1Evidence?: B1EvidenceMeta[];
 }
 
 interface CandidateContext {
@@ -330,6 +368,9 @@ interface CandidateContext {
   model: string | null;
   source: 'runtime' | 'host';
   evidenceByClientItemId?: Map<string, CandidateEvidence>;
+  b1?: B1RuntimeContext;
+  b1Extraction?: B1CandidateExtractionMeta;
+  receivedAt?: number;
 }
 
 interface FactIdentity {
@@ -421,6 +462,21 @@ function minimizeValue(value: unknown, key?: string): unknown {
     if (entryValue !== undefined) out[entryKey] = minimizeValue(entryValue, entryKey);
   }
   return out;
+}
+
+/** Idempotency body hash explicitly excludes `at` fields (never part of identity). */
+function bodyHashInputOf(input: Record<string, unknown>): Record<string, unknown> {
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map((entry) => strip(entry));
+    if (!isObject(value)) return value;
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === 'at') continue;
+      out[key] = strip(entry);
+    }
+    return out;
+  };
+  return strip(input) as Record<string, unknown>;
 }
 
 function safeRedactionRules(value: unknown): string[] {
@@ -739,6 +795,7 @@ export class IngestService {
   private readonly models: SidecarInferenceProvider | null;
   private readonly lifecycle: LifecycleGate | null;
   private policy: SidecarPolicy | null;
+  private readonly b1Dependencies: IngestServiceOptions['dependencies'] | null;
   private readonly now: () => number;
   private readonly idempotencyTtlMs: number;
   private readonly extractionTtlMs: number;
@@ -764,6 +821,13 @@ export class IngestService {
     this.lifecycle = options.lifecycle ?? null;
     this.identity = options.identity;
     this.policy = options.policy ?? null;
+    this.b1Dependencies = {
+      ...(options.dependencies ?? {}),
+      ...(typeof options.b1ReleaseGate === 'boolean' ? { b1ReleaseGate: options.b1ReleaseGate } : {}),
+      ...(typeof options.runtimeUnicodeSupported === 'boolean' ? { runtimeUnicodeSupported: options.runtimeUnicodeSupported } : {}),
+      ...(typeof options.runtimeUnicodeVersion === 'string' ? { runtimeUnicodeVersion: options.runtimeUnicodeVersion } : {}),
+    };
+    if (Object.keys(this.b1Dependencies).length === 0) this.b1Dependencies = null;
     this.now = options.now ?? Date.now;
     this.idempotencyTtlMs = options.idempotencyTtlMs ?? IDEMPOTENCY_TTL_MS;
     this.extractionTtlMs = options.extractionTtlMs ?? EXTRACTION_TTL_MS;
@@ -897,6 +961,215 @@ export class IngestService {
   }
 
   // ------------------------------------------------------------------
+  // B1 internal pipeline helpers
+  // ------------------------------------------------------------------
+
+  private b1Context(): B1RuntimeContext {
+    return resolveB1RuntimeContext({ dependencies: this.b1Dependencies });
+  }
+
+  private b1ChunksOf(
+    chunks: RawChunk[],
+    agentId: string,
+    threadId: string,
+  ): { chunks: B1EvidenceChunk[]; ambiguous: boolean } {
+    return buildB1EvidenceChunks(chunks.map((chunk) => ({
+      ...(chunk.sourceChunkId !== undefined ? { sourceChunkId: chunk.sourceChunkId } : {}),
+      ...(chunk.messageId !== undefined ? { messageId: chunk.messageId } : {}),
+      role: chunk.role,
+      chunkIndex: chunk.chunkIndex ?? 0,
+      contentHash: chunk.contentHash,
+      text: chunk.text,
+      at: chunk.at,
+      ...(chunk.atValid !== undefined ? { atValid: chunk.atValid } : {}),
+      ...(chunk.transcriptVisibleChars !== undefined ? { transcriptVisibleChars: chunk.transcriptVisibleChars } : {}),
+      ...(chunk.transcriptTruncated !== undefined ? { transcriptTruncated: chunk.transcriptTruncated } : {}),
+      ...(chunk.detailKind !== undefined ? { detailKind: chunk.detailKind } : {}),
+    })), { agentId, threadId });
+  }
+
+  private b1EvidenceCandidate(
+    routed: RoutedCandidate,
+    chunks: RawChunk[],
+    b1Chunks: B1EvidenceChunk[],
+  ): CandidateEvidence {
+    const sourceIds = new Set((routed.b1?.evidence ?? []).map((entry) => entry.sourceChunkId));
+    const stagingChunkIds: string[] = [];
+    for (let index = 0; index < b1Chunks.length; index += 1) {
+      if (sourceIds.has(b1Chunks[index]!.sourceChunkId) && chunks[index]) stagingChunkIds.push(chunks[index]!.id);
+    }
+    const messageIds = [...new Set((routed.b1?.evidence ?? []).map((entry) => entry.messageId))];
+    return {
+      stagingChunkIds,
+      messageIds,
+      b1Evidence: routed.b1?.evidence ?? [],
+    };
+  }
+
+  private evaluateB1CandidateBatch(input: {
+    rawCandidates: unknown[];
+    chunks: RawChunk[];
+    b1Chunks: B1EvidenceChunk[];
+    agentId: string;
+    threadId: string;
+    receivedAt: number;
+    runtimeUnicodeSupported: boolean;
+    modelExtractor: 'host' | 'local' | 'api' | null;
+    extractorName: string;
+    extraction: B1CandidateExtractionMeta;
+  }): {
+    routed: RoutedCandidate[];
+    evidenceByClientItemId: Map<string, CandidateEvidence>;
+    warnings: string[];
+    allRejected: boolean;
+  } {
+    const routed: RoutedCandidate[] = [];
+    const evidenceByClientItemId = new Map<string, CandidateEvidence>();
+    const warnings: string[] = [];
+    if (!Array.isArray(input.rawCandidates)) return { routed, evidenceByClientItemId, warnings, allRejected: false };
+    if (input.rawCandidates.length > B1_MAX_CANDIDATES_PER_BATCH) {
+      throw new SidecarSettlementError('validation_failed', `每批最多 ${B1_MAX_CANDIDATES_PER_BATCH} 条候选`, {
+        status: 422,
+        details: { field: 'candidates', maxCandidates: B1_MAX_CANDIDATES_PER_BATCH },
+      });
+    }
+    const seenKeys = new Set<string>();
+    let rejected = 0;
+    for (let index = 0; index < input.rawCandidates.length; index += 1) {
+      const raw = input.rawCandidates[index];
+      const prepared = input.modelExtractor
+        ? prepareModelCandidateForB1(raw, input.modelExtractor)
+        : {
+          sanitized: isObject(raw) ? { ...raw } : {},
+          rawEvidence: isObject(raw) ? raw.evidence : undefined,
+          warnings: [] as string[],
+        };
+      appendWarnings(warnings, prepared.warnings);
+      let normalized;
+      try {
+        normalized = normalizeCandidate(
+          prepared.sanitized,
+          input.modelExtractor ? { extractor: input.modelExtractor } : undefined,
+        );
+      } catch (error) {
+        rejected += 1;
+        const message = error instanceof SidecarSettlementError ? error.message : '候选非法';
+        appendWarnings(warnings, [`invalid_candidate:${index}:${message}`]);
+        continue;
+      }
+      const key = [
+        normalized.kind,
+        canonicalJson(normalized.content),
+      ].join('\u0000');
+      if (seenKeys.has(key)) {
+        appendWarnings(warnings, [`duplicate_candidate:${index}`]);
+        continue;
+      }
+      seenKeys.add(key);
+      const result = evaluateB1NormalizedCandidate({
+        kind: normalized.kind,
+        content: normalized.content,
+        rawEvidence: prepared.rawEvidence,
+        chunks: input.b1Chunks,
+        agentId: input.agentId,
+        threadId: input.threadId,
+        extractor: input.extractorName,
+        modelExtractor: input.modelExtractor,
+        receivedAt: input.receivedAt,
+        runtimeUnicodeSupported: input.runtimeUnicodeSupported,
+        extraction: {
+          ...input.extraction,
+          extractor: input.extractorName,
+        },
+      });
+      appendWarnings(warnings, result.warnings);
+      if (!result.ok) {
+        rejected += 1;
+        appendWarnings(warnings, [result.reason]);
+        continue;
+      }
+      const candidate = result.routed;
+      appendWarnings(warnings, candidate.warnings);
+      routed.push(candidate);
+      evidenceByClientItemId.set(
+        clientItemIdFor(candidate, input.agentId),
+        this.b1EvidenceCandidate(candidate, input.chunks, input.b1Chunks),
+      );
+    }
+    return {
+      routed,
+      evidenceByClientItemId,
+      warnings,
+      allRejected: input.rawCandidates.length > 0 && routed.length === 0 && rejected > 0,
+    };
+  }
+
+  private evaluateB1HeuristicBatch(input: {
+    chunks: RawChunk[];
+    b1Chunks: B1EvidenceChunk[];
+    agentId: string;
+    threadId: string;
+    receivedAt: number;
+    runtimeUnicodeSupported: boolean;
+    extraction: B1CandidateExtractionMeta;
+  }): {
+    routed: RoutedCandidate[];
+    evidenceByClientItemId: Map<string, CandidateEvidence>;
+    warnings: string[];
+  } {
+    const routed: RoutedCandidate[] = [];
+    const evidenceByClientItemId = new Map<string, CandidateEvidence>();
+    const warnings: string[] = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < input.chunks.length; index += 1) {
+      const chunk = input.chunks[index]!;
+      const b1Chunk = input.b1Chunks[index];
+      if (!b1Chunk) continue;
+      const heuristic = heuristicCandidates([{
+        role: chunk.role,
+        text: chunk.text,
+        at: chunk.at,
+        threadId: input.threadId,
+      }]);
+      for (const candidate of heuristic.candidates) {
+        const rawEvidence = heuristicEvidenceForCandidate(candidate.kind, candidate.content, b1Chunk);
+        const result = evaluateB1NormalizedCandidate({
+          kind: candidate.kind as 'fact' | 'preference' | 'episode',
+          content: candidate.content,
+          rawEvidence,
+          chunks: input.b1Chunks,
+          agentId: input.agentId,
+          threadId: input.threadId,
+          extractor: 'heuristic',
+          modelExtractor: null,
+          receivedAt: input.receivedAt,
+          runtimeUnicodeSupported: input.runtimeUnicodeSupported,
+          extraction: { ...input.extraction, extractor: 'heuristic' },
+        });
+        if (!result.ok) {
+          appendWarnings(warnings, [result.reason]);
+          continue;
+        }
+        const key = [
+          result.routed.kind,
+          result.routed.domain,
+          canonicalJson(result.routed.content),
+        ].join('\u0000');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        appendWarnings(warnings, result.warnings);
+        routed.push(result.routed);
+        evidenceByClientItemId.set(clientItemIdFor(result.routed, input.agentId), {
+          stagingChunkIds: [chunk.id],
+          messageIds: chunk.messageId ? [chunk.messageId] : [],
+          b1Evidence: result.routed.b1?.evidence ?? [],
+        });
+      }
+    }
+    return { routed, evidenceByClientItemId, warnings };
+  }
+
+  // ------------------------------------------------------------------
   // ingest
   // ------------------------------------------------------------------
 
@@ -914,7 +1187,7 @@ export class IngestService {
   ): Promise<IngestHttpResult> {
     const input = normalizeIngestRequest(requireObject(request, 'ingest 请求'));
     const idempotencyKey = this.idempotencyKeyOf(options.idempotencyKey, input.requestId);
-    const bodyHash = sha256Hex(canonicalJson(input));
+    const bodyHash = sha256Hex(canonicalJson(bodyHashInputOf(input)));
     const idempotencyCacheKey = idempotencyKey ? this.idempotencyCacheKey(idempotencyKey) : null;
 
     if (idempotencyCacheKey) {
@@ -947,34 +1220,73 @@ export class IngestService {
       appendWarnings(warnings, ['legacy_capture_ignored']);
     }
 
-    const chunks = this.buildChunks(input.chunks, { agentId });
+    const receivedAt = this.now();
+    const b1 = this.b1Context();
+    const b1GateOn = b1.releaseGate === true;
+    const chunks = this.buildChunks(input.chunks, { agentId, b1: b1GateOn });
     const threadId = explicitThreadId ?? this.deriveThreadId(agentId, chunks);
+    const b1ChunkInfo = b1GateOn && chunks.length > 0
+      ? this.b1ChunksOf(chunks, agentId, threadId)
+      : null;
+    const b1ChunkList: B1EvidenceChunk[] = b1ChunkInfo?.chunks ?? [];
 
-    const rawCandidates = minimizeValue(input.candidates);
-    const explicitEvidence = this.explicitEvidence(rawCandidates, chunks);
-    const candidateCheck = validateCandidates(rawCandidates);
-    warnings.push(...candidateCheck.warnings);
-    if (Array.isArray(rawCandidates) && rawCandidates.length > 0 && candidateCheck.candidates.length === 0) {
-      throw new SidecarSettlementError('validation_failed', '候选记录全部非法', {
-        status: 422,
-        details: { warnings: [...warnings] },
-      });
+    let routedHost: RoutedCandidate[] = [];
+    let explicitEvidence = new Map<string, CandidateEvidence>();
+    let b1HostEvidence = new Map<string, CandidateEvidence>();
+    const hostCandidatesProvided = Array.isArray(input.candidates) && input.candidates.length > 0;
+    if (b1GateOn) {
+      const rawCandidates = minimizeValue(input.candidates);
+      if (Array.isArray(rawCandidates) && rawCandidates.length > 0) {
+        const hostModelExtractor: 'host' | 'local' | 'api' | null = isB1ModelExtractor(extractor)
+          ? extractor
+          : (extractor === 'auto' ? 'host' : null);
+        const hostExtraction = extractionMetaForRequest(input, {
+          extractor: hostModelExtractor ?? extractor,
+          degraded: false,
+          fallbackReason: null,
+        });
+        const evaluated = this.evaluateB1CandidateBatch({
+          rawCandidates,
+          chunks,
+          b1Chunks: b1ChunkList,
+          agentId,
+          threadId,
+          receivedAt,
+          runtimeUnicodeSupported: b1.runtimeUnicodeSupported,
+          modelExtractor: hostModelExtractor,
+          extractorName: hostModelExtractor ?? extractor,
+          extraction: hostExtraction,
+        });
+        appendWarnings(warnings, evaluated.warnings);
+        routedHost = evaluated.routed;
+        b1HostEvidence = evaluated.evidenceByClientItemId;
+      }
+    } else {
+      const rawCandidates = minimizeValue(input.candidates);
+      explicitEvidence = this.explicitEvidence(rawCandidates, chunks);
+      const candidateCheck = validateCandidates(rawCandidates);
+      warnings.push(...candidateCheck.warnings);
+      if (Array.isArray(rawCandidates) && rawCandidates.length > 0 && candidateCheck.candidates.length === 0) {
+        throw new SidecarSettlementError('validation_failed', '候选记录全部非法', {
+          status: 422,
+          details: { warnings: [...warnings] },
+        });
+      }
+      routedHost = candidateCheck.candidates.map((candidate) => routeCandidate(candidate, {
+        agentId,
+        threadId: explicitThreadId,
+        requestDomain,
+        policy: this.policy,
+      }));
+      for (const candidate of routedHost) warnings.push(...candidate.warnings);
     }
-
-    const routedHost = candidateCheck.candidates.map((candidate) => routeCandidate(candidate, {
-      agentId,
-      threadId: explicitThreadId,
-      requestDomain,
-      policy: this.policy,
-    }));
-    for (const candidate of routedHost) warnings.push(...candidate.warnings);
 
     this.ingested += 1;
     const extractionId = `ext_${randomUUID().replace(/-/g, '')}`;
 
     // 宿主明确要求 host 抽取但没有候选（或配置来源就是 host）：
     // 不偷偷换模型，返回 pending。
-    const hostPending = routedHost.length === 0 && (
+    const hostPending = !hostCandidatesProvided && routedHost.length === 0 && (
       extractor === 'host'
       || (extractor === 'auto' && this.config.model.source === 'host')
     );
@@ -1001,6 +1313,9 @@ export class IngestService {
         ...(requestDomain ? { domain: requestDomain } : {}),
         stagingChunkIds,
         messageIds: this.messageIdsOf(chunks),
+        ...(b1GateOn ? { extractionMeta: extractionMetaForRequest(input, {
+          extractor: 'host', degraded: false, fallbackReason: null,
+        }) } : {}),
       });
       const data: IngestResult = {
         accepted: { chunks: chunks.length, records: 0 },
@@ -1030,15 +1345,18 @@ export class IngestService {
     await this.assertStagingComplete(chunks, stagingChunkIds, false);
 
     let routed: RoutedCandidate[] = routedHost;
-    let evidenceByClientItemId = this.evidenceForRouted(
-      routedHost,
-      chunks,
-      explicitEvidence,
-      agentId,
-    );
+    let evidenceByClientItemId = b1GateOn
+      ? b1HostEvidence
+      : this.evidenceForRouted(
+        routedHost,
+        chunks,
+        explicitEvidence,
+        agentId,
+      );
     let resolvedExtractor: IngestExtractorKind = 'host';
     let model: string | null = routedHost.length > 0 ? 'host-provided' : null;
     let degraded = false;
+    let fallbackReason: string | null = null;
     let modelSucceeded = false;
 
     if (routedHost.length > 0) {
@@ -1113,6 +1431,35 @@ export class IngestService {
         }
 
         if (outcome.ok) {
+          if (b1GateOn) {
+            const modelCandidates = minimizeValue(outcome.candidates);
+            const modelExtraction = extractionMetaForRequest(input, {
+              extractor: selection.source,
+              degraded: outcome.degraded,
+              fallbackReason: null,
+            });
+            const evaluated = this.evaluateB1CandidateBatch({
+              rawCandidates: Array.isArray(modelCandidates) ? modelCandidates : [],
+              chunks,
+              b1Chunks: b1ChunkList,
+              agentId,
+              threadId,
+              receivedAt,
+              runtimeUnicodeSupported: b1.runtimeUnicodeSupported,
+              modelExtractor: selection.source,
+              extractorName: selection.source,
+              extraction: modelExtraction,
+            });
+            appendWarnings(warnings, evaluated.warnings);
+            routed = evaluated.routed;
+            evidenceByClientItemId = evaluated.evidenceByClientItemId;
+            resolvedExtractor = selection.source;
+            model = outcome.model ?? null;
+            degraded = outcome.degraded;
+            modelSucceeded = true;
+            if (routed.length === 0) appendWarnings(warnings, ['no_extractable_memory']);
+            this.models?.clearFailure(selection.source);
+          } else {
           const modelCandidates = minimizeValue(outcome.candidates);
           const modelEvidence = this.explicitEvidence(modelCandidates, chunks);
           const checked = validateCandidates(modelCandidates);
@@ -1121,6 +1468,7 @@ export class IngestService {
             // 模型输出不可信：全部非法时回退 heuristic，绝不把原始形状写图。
             appendWarnings(warnings, ['model_invalid_candidates', 'model_unavailable']);
             degraded = true;
+            fallbackReason = 'model_invalid_candidates';
             this.models?.noteFailure(selection.source, 'model_invalid_candidates', [
               'model_invalid_candidates',
               'model_unavailable',
@@ -1141,8 +1489,10 @@ export class IngestService {
             if (routed.length === 0) appendWarnings(warnings, ['no_extractable_memory']);
             this.models?.clearFailure(selection.source);
           }
+          }
         } else {
           degraded = true;
+          fallbackReason = outcome.reason ?? 'model_unavailable';
           appendWarnings(warnings, outcome.warnings);
           if (outcome.reason) appendWarnings(warnings, [outcome.reason]);
           this.models?.noteFailure(
@@ -1155,6 +1505,25 @@ export class IngestService {
     }
 
     if (!modelSucceeded && routed.length === 0) {
+      if (b1GateOn) {
+        const heuristicExtraction = extractionMetaForRequest(input, {
+          extractor: 'heuristic',
+          degraded: degraded || fallbackReason !== null,
+          fallbackReason,
+        });
+        const evaluated = this.evaluateB1HeuristicBatch({
+          chunks,
+          b1Chunks: b1ChunkList,
+          agentId,
+          threadId,
+          receivedAt,
+          runtimeUnicodeSupported: b1.runtimeUnicodeSupported,
+          extraction: heuristicExtraction,
+        });
+        appendWarnings(warnings, evaluated.warnings);
+        routed = evaluated.routed;
+        evidenceByClientItemId = evaluated.evidenceByClientItemId;
+      } else {
       const heuristicInputs: CandidateInput[] = [];
       const heuristicEvidence = new Map<string, CandidateEvidence>();
       const heuristicKeys = new Set<string>();
@@ -1195,10 +1564,26 @@ export class IngestService {
         policy: this.policy,
       }));
       evidenceByClientItemId = this.evidenceForRouted(routed, chunks, heuristicEvidence, agentId);
+      }
       if (routed.length === 0) appendWarnings(warnings, ['no_extractable_memory']);
       for (const candidate of routed) appendWarnings(warnings, candidate.warnings);
       resolvedExtractor = 'heuristic';
       model = null;
+    }
+    if (b1GateOn) {
+      const finalExtraction = extractionMetaForRequest(input, {
+        extractor: resolvedExtractor,
+        degraded: degraded || fallbackReason !== null,
+        fallbackReason,
+      });
+      for (const candidate of routed) {
+        if (candidate.b1) {
+          candidate.b1 = {
+            ...candidate.b1,
+            extraction: { ...finalExtraction, extractor: resolvedExtractor },
+          };
+        }
+      }
     }
 
     const context: CandidateContext = {
@@ -1212,6 +1597,11 @@ export class IngestService {
       model,
       source: resolvedExtractor === 'host' ? 'host' : 'runtime',
       evidenceByClientItemId,
+      ...(b1GateOn ? { b1, b1Extraction: extractionMetaForRequest(input, {
+        extractor: resolvedExtractor,
+        degraded: degraded || fallbackReason !== null,
+        fallbackReason,
+      }), receivedAt } : {}),
     };
 
     const outcome = await this.settle(routed, context);
@@ -1339,34 +1729,63 @@ export class IngestService {
         };
       }
       const safeCandidates = minimizeValue(candidates);
-      const explicitEvidence = this.explicitEvidence(safeCandidates, staged);
-      const checked = validateCandidates(safeCandidates);
-      if (checked.candidates.length === 0) {
-        throw new SidecarSettlementError('validation_failed', '候选记录全部非法', {
-          status: 422,
-          details: { warnings: checked.warnings },
-        });
-      }
-      const warnings = [...checked.warnings];
-      const routed = checked.candidates.map((candidate) => routeCandidate(candidate, {
-        agentId: extraction.agentId,
-        threadId: extraction.threadId ?? null,
-        requestDomain: extraction.domain ?? null,
-        policy: this.policy,
-      }));
-      for (const candidate of routed) warnings.push(...candidate.warnings);
-      this.models?.noteHostCandidates();
-      const evidenceByClientItemId = this.evidenceForRouted(
-        routed,
-        staged,
-        explicitEvidence,
-        extraction.agentId,
+      const b1 = this.b1Context();
+      const b1GateOn = b1.releaseGate === true;
+      const extractionThreadId = extraction.threadId ?? this.deriveThreadId(extraction.agentId, staged);
+      const b1ChunkInfo = b1GateOn ? this.b1ChunksOf(staged, extraction.agentId, extractionThreadId) : null;
+      const warnings: string[] = [];
+      let routed: RoutedCandidate[];
+      let evidenceByClientItemId: Map<string, CandidateEvidence>;
+      const extractionMeta = extractionMetaForRequest(
+        isObject(extraction.extractionMeta) ? extraction.extractionMeta as Record<string, unknown> : {},
+        { extractor: 'host', degraded: extraction.degraded, fallbackReason: null },
       );
+      if (b1GateOn) {
+        const evaluated = this.evaluateB1CandidateBatch({
+          rawCandidates: Array.isArray(safeCandidates) ? safeCandidates : [],
+          chunks: staged,
+          b1Chunks: b1ChunkInfo?.chunks ?? [],
+          agentId: extraction.agentId,
+          threadId: extractionThreadId,
+          receivedAt: extraction.createdAt,
+          runtimeUnicodeSupported: b1.runtimeUnicodeSupported,
+          modelExtractor: 'host',
+          extractorName: 'host',
+          extraction: { ...extractionMeta, extractor: 'host' },
+        });
+        appendWarnings(warnings, evaluated.warnings);
+        routed = evaluated.routed;
+        evidenceByClientItemId = evaluated.evidenceByClientItemId;
+      } else {
+        const explicitEvidence = this.explicitEvidence(safeCandidates, staged);
+        const checked = validateCandidates(safeCandidates);
+        if (checked.candidates.length === 0) {
+          throw new SidecarSettlementError('validation_failed', '候选记录全部非法', {
+            status: 422,
+            details: { warnings: checked.warnings },
+          });
+        }
+        warnings.push(...checked.warnings);
+        routed = checked.candidates.map((candidate) => routeCandidate(candidate, {
+          agentId: extraction.agentId,
+          threadId: extraction.threadId ?? null,
+          requestDomain: extraction.domain ?? null,
+          policy: this.policy,
+        }));
+        for (const candidate of routed) warnings.push(...candidate.warnings);
+        evidenceByClientItemId = this.evidenceForRouted(
+          routed,
+          staged,
+          explicitEvidence,
+          extraction.agentId,
+        );
+      }
+      this.models?.noteHostCandidates();
 
-      const outcome = await this.settle(routed, {
+      const baseContext: CandidateContext = {
         agentId: extraction.agentId,
         ...(extraction.agentName ? { agentName: extraction.agentName } : {}),
-        threadId: extraction.threadId ?? null,
+        threadId: b1GateOn ? extractionThreadId : extraction.threadId ?? null,
         messageIds: extraction.messageIds,
         stagingChunkIds: extraction.stagingChunkIds,
         extractionId: extraction.id,
@@ -1374,24 +1793,16 @@ export class IngestService {
         model: 'host-provided',
         source: 'host',
         evidenceByClientItemId,
-      });
+        ...(b1GateOn ? { b1, b1Extraction: { ...extractionMeta, extractor: 'host' }, receivedAt: extraction.createdAt } : {}),
+      };
+      const outcome = await this.settle(routed, baseContext);
       warnings.push(...outcome.warnings);
 
       const detailOutcome = await this.settleDetails({
         chunks: staged,
         records: outcome.records,
-        threadId: extraction.threadId ?? this.deriveThreadId(extraction.agentId, staged),
-        context: {
-          agentId: extraction.agentId,
-          ...(extraction.agentName ? { agentName: extraction.agentName } : {}),
-          threadId: extraction.threadId ?? null,
-          messageIds: extraction.messageIds,
-          stagingChunkIds: extraction.stagingChunkIds,
-          extractor: 'host',
-          model: 'host-provided',
-          source: 'host',
-          evidenceByClientItemId,
-        },
+        threadId: b1GateOn ? extractionThreadId : extraction.threadId ?? this.deriveThreadId(extraction.agentId, staged),
+        context: baseContext,
         warnings,
         extractionIds: [extraction.id],
       });
@@ -2016,7 +2427,7 @@ export class IngestService {
     return result;
   }
 
-  private buildChunks(raw: unknown, context: { agentId: string }): RawChunk[] {
+  private buildChunks(raw: unknown, context: { agentId: string; b1?: boolean }): RawChunk[] {
     if (raw === undefined || raw === null) return [];
     if (!Array.isArray(raw)) invalid('chunks 必须是数组', { field: 'chunks' });
     if (raw.length > MAX_INGEST_CHUNKS) {
@@ -2067,7 +2478,18 @@ export class IngestService {
         });
       }
       const mime = enumValue(input.mime, MIMES, `chunks[${index}].mime`, 'text/plain');
-      const at = optionalPositiveNumber(input.at, `chunks[${index}].at`) ?? this.now();
+      const hostAt = context.b1 === true
+        ? (typeof input.at === 'number' && Number.isFinite(input.at) && input.at > 0 ? input.at : undefined)
+        : optionalPositiveNumber(input.at, `chunks[${index}].at`);
+      const at = hostAt ?? this.now();
+      const atValid = typeof hostAt === 'number' && Number.isFinite(hostAt) && hostAt > 0;
+      const visibleChars = input.transcriptVisibleChars === undefined
+        ? undefined
+        : optionalNonNegativeInt(input.transcriptVisibleChars, `chunks[${index}].transcriptVisibleChars`);
+      const transcriptTruncated = input.transcriptTruncated === undefined
+        ? undefined
+        : optionalBoolean(input.transcriptTruncated, `chunks[${index}].transcriptTruncated`);
+      const wireSourceChunkId = typeof input.sourceChunkId === 'string' ? input.sourceChunkId : undefined;
       // 调用方 hash 仍校验其输入文本；之后只保留/发送脱敏文本及其新 hash。
       this.contentHashOf(input.contentHash, sha256Hex(originalText), index);
       const redacted = redactText(originalText);
@@ -2117,6 +2539,10 @@ export class IngestService {
         contentHash,
         redaction,
         expiresAt,
+        ...(wireSourceChunkId !== undefined ? { sourceChunkId: wireSourceChunkId } : {}),
+        atValid,
+        ...(visibleChars !== undefined ? { transcriptVisibleChars: visibleChars } : {}),
+        ...(transcriptTruncated !== undefined ? { transcriptTruncated } : {}),
       });
     }
     return chunks;
@@ -2719,8 +3145,15 @@ export class IngestService {
         warnings: [], queuedRequestIds: [], failures: [],
       };
     }
-    const byDomain = new Map<string, Map<string, { chunk: RawChunk; recordIds: string[] }>>();
+    interface DomainChunkEntry {
+      chunk: RawChunk;
+      recordIds: string[];
+      spans: Array<Record<string, unknown>>;
+      evidenceRefs: Array<Record<string, unknown>>;
+    }
+    const byDomain = new Map<string, Map<string, DomainChunkEntry>>();
     let unresolved = false;
+    const b1Enabled = context.b1?.releaseGate === true;
     for (const record of linked) {
       const domain = record.domain || context.agentId;
       const evidence = record.clientItemId
@@ -2735,15 +3168,54 @@ export class IngestService {
       const chunkIds = new Set(fallback?.stagingChunkIds ?? []);
       const messageIds = new Set(fallback?.messageIds ?? []);
       const supporting = chunks.filter((chunk) => chunkIds.has(chunk.id)
-        || (chunk.messageId !== undefined && messageIds.has(chunk.messageId)));
+        || (chunk.messageId !== undefined && messageIds.has(chunk.messageId))
+        || (b1Enabled && (fallback?.b1Evidence ?? []).some((entry) => entry.sourceChunkId === chunk.sourceChunkId)));
       if (supporting.length === 0) {
         unresolved = true;
         continue;
       }
-      const domainChunks = byDomain.get(domain) ?? new Map<string, { chunk: RawChunk; recordIds: string[] }>();
+      const domainChunks = byDomain.get(domain) ?? new Map<string, DomainChunkEntry>();
       for (const chunk of supporting) {
-        const entry = domainChunks.get(chunk.id) ?? { chunk, recordIds: [] };
+        const entry = domainChunks.get(chunk.id) ?? {
+          chunk,
+          recordIds: [],
+          spans: [],
+          evidenceRefs: [],
+        };
         if (!entry.recordIds.includes(record.id)) entry.recordIds.push(record.id);
+        if (b1Enabled && chunk.sourceChunkId) {
+          const matching = (fallback?.b1Evidence ?? []).filter((value) => value.sourceChunkId === chunk.sourceChunkId);
+          for (const evidenceMeta of matching) {
+            if (evidenceMeta.quoteKind === 'quote' && evidenceMeta.verification === 'verified') {
+              const span = {
+                recordId: record.id,
+                sourceChunkId: evidenceMeta.sourceChunkId,
+                messageId: evidenceMeta.messageId,
+                role: evidenceMeta.role,
+                spanStart: evidenceMeta.spanStart,
+                spanEnd: evidenceMeta.spanEnd,
+                quoteLength: evidenceMeta.quoteLength,
+                quoteHash: evidenceMeta.quoteHash,
+                normalizationVersion: evidenceMeta.normalizationVersion,
+                unicodeVersion: evidenceMeta.unicodeVersion,
+              };
+              if (!entry.spans.some((existing) => canonicalJson(existing) === canonicalJson(span))) {
+                entry.spans.push(span);
+              }
+              const ref = {
+                recordId: record.id,
+                sourceChunkId: evidenceMeta.sourceChunkId,
+                messageId: evidenceMeta.messageId,
+                role: evidenceMeta.role,
+                quoteHash: evidenceMeta.quoteHash,
+                quoteLength: evidenceMeta.quoteLength,
+              };
+              if (!entry.evidenceRefs.some((existing) => canonicalJson(existing) === canonicalJson(ref))) {
+                entry.evidenceRefs.push(ref);
+              }
+            }
+          }
+        }
         domainChunks.set(chunk.id, entry);
       }
       byDomain.set(domain, domainChunks);
@@ -2754,7 +3226,7 @@ export class IngestService {
     const detailChunkIds = new Map<string, string>();
     let oversized = 0;
     for (const [domain, domainChunks] of byDomain) {
-      for (const { chunk, recordIds } of domainChunks.values()) {
+      for (const { chunk, recordIds, spans, evidenceRefs } of domainChunks.values()) {
         if (recordIds.length > MAX_DETAIL_RECORD_IDS) {
           // core/capability 的上限是 200；超限必须显式失败，不能静默截断关联。
           oversized += 1;
@@ -2773,6 +3245,12 @@ export class IngestService {
           : this.now() + DETAIL_RETENTION_DAYS[retentionClass] * DAY_MS;
         const clientItemId = detailClientItemId(domain, chunk);
         detailChunkIds.set(clientItemId, chunk.id);
+        const b1Detail = b1Enabled && chunk.sourceChunkId
+          && (chunk.role === 'user' || chunk.role === 'assistant');
+        const trimmedSpans = sortAndTrimDetailItems(spans);
+        const trimmedRefs = sortAndTrimDetailItems(evidenceRefs);
+        if (trimmedSpans.truncated || trimmedRefs.truncated) appendWarnings(warnings, ['evidence_truncated']);
+        const firstSpan = trimmedSpans.items[0] as Record<string, unknown> | undefined;
         items.push({
           clientItemId,
           domain,
@@ -2800,8 +3278,19 @@ export class IngestService {
             confirmation: domain === 'user' ? 'explicit' : 'none',
             ...(this.identity.hostId ? { hostId: this.identity.hostId } : {}),
             ...(this.identity.userId ? { userId: this.identity.userId } : {}),
-          },
-        });
+            ...(b1Detail ? {
+              evidenceVersion: 1,
+              sourceChunkId: chunk.sourceChunkId,
+              messageId: chunk.messageId ?? '',
+              role: chunk.role,
+              quoteHash: typeof firstSpan?.quoteHash === 'string' ? firstSpan.quoteHash : null,
+              normalizationVersion: B1_NORMALIZATION_VERSION,
+              unicodeVersion: B1_NORMALIZATION_UNICODE_VERSION,
+              spans: trimmedSpans.items,
+              evidenceRefs: trimmedRefs.items,
+            } : {}),
+          } as Record<string, unknown>,
+        } as CapabilityDetailWriteItem);
       }
     }
 
@@ -2838,8 +3327,9 @@ export class IngestService {
       try {
         this.lifecycle?.assertAccepting('ingest.detail.request');
         await touchLease?.();
+        const detailBody = detailRequestBody(requestId, actor, batch);
         const response = await this.client.detailWrite(
-          { requestId, actor, items: batch },
+          detailBody,
           { idempotencyKey: requestId },
         );
         this.assertLifecycleAfterSuccess('ingest.detail.write');
@@ -2853,6 +3343,10 @@ export class IngestService {
         // 兼容旧 capability 的结构化 warning；新版以 data.evicted 穿过精简 client。
         const capabilityWarnings = response.warnings as unknown as unknown[];
         for (const warning of capabilityWarnings) {
+          if (typeof warning === 'string') {
+            appendWarnings(outcome.warnings, [warning]);
+            continue;
+          }
           if (!isObject(warning) || warning.code !== 'detail_quota_evicted' || !Array.isArray(warning.ids)) continue;
           for (const id of warning.ids) {
             if (typeof id === 'string') evictedIds.add(id);
@@ -3006,7 +3500,7 @@ export class IngestService {
     extractionIds: readonly string[] = [],
   ): Promise<void> {
     this.lifecycle?.assertAccepting('ingest.detail.outbox');
-    const body = { requestId, actor, op: 'write', items };
+    const body = detailRequestBody(requestId, actor, items);
     const id = `ob_${sha256Hex(`${requestId}\u0000detail`).slice(0, 40)}`;
     const detailDeadlines = items
       .map((item) => item.expiresAt)
@@ -3074,10 +3568,12 @@ export class IngestService {
       },
     }));
     const warnings: string[] = [];
-    const supersedes = await this.resolveSupersedes(candidates, context, warnings);
-    for (const [index, ids] of supersedes) {
-      const item = items[index];
-      if (item && ids.length > 0) item.supersedes = ids;
+    if (!context.b1?.releaseGate) {
+      const supersedes = await this.resolveSupersedes(candidates, context, warnings);
+      for (const [index, ids] of supersedes) {
+        const item = items[index];
+        if (item && ids.length > 0) item.supersedes = ids;
+      }
     }
     const actor = {
       type: 'agent' as const,
@@ -3085,6 +3581,7 @@ export class IngestService {
       ...(context.agentName ? { displayName: context.agentName } : {}),
     };
     const requestId = this.writeRequestId(context.agentId, items);
+    const requestBody = this.writeRequestBody(requestId, actor, items, context);
 
     if (!this.client) {
       await this.enqueueWriteSafe(requestId, actor, items, context);
@@ -3104,11 +3601,14 @@ export class IngestService {
     try {
       this.lifecycle?.assertAccepting('ingest.write.request');
       const response = await this.client.write<Record<string, unknown>>(
-        { requestId, actor, items },
+        requestBody,
         { idempotencyKey: requestId },
       );
       this.assertLifecycleAfterSuccess('ingest.write');
       data = isObject(response.data) ? response.data : {};
+      for (const warning of response.warnings) {
+        if (typeof warning === 'string') appendWarnings(warnings, [warning]);
+      }
     } catch (error) {
       if (this.lifecycle && !this.lifecycle.acceptsWork()) {
         throw new SidecarSettlementError(
@@ -3226,6 +3726,21 @@ export class IngestService {
     return `req_${hash}`;
   }
 
+  private writeRequestBody(
+    requestId: string,
+    actor: Record<string, unknown>,
+    items: CapabilityWriteItem[],
+    context: CandidateContext,
+  ): Record<string, unknown> {
+    if (!context.b1?.releaseGate) return { requestId, actor, items };
+    return buildWriteAttestationBody({
+      requestId,
+      actor: actor as { type: string; agentId?: string; displayName?: string },
+      items: items as unknown as Array<Record<string, unknown>>,
+      batchId: context.b1Extraction?.batchId ?? null,
+    });
+  }
+
   private detailRequestId(items: CapabilityDetailWriteItem[]): string {
     const hash = sha256Hex(canonicalJson(items)).slice(0, 40);
     return `req_det_${hash}`;
@@ -3245,12 +3760,13 @@ export class IngestService {
         messageIds: [...value.messageIds],
       }]))
       : undefined;
+    const body = this.writeRequestBody(requestId, actor, items, context);
     await this.local.outbox.enqueue({
       id,
       requestId,
       endpoint: '/write',
       method: 'POST',
-      body: { requestId, actor, items },
+      body,
       createdAt: this.now(),
       meta: {
         kind: 'record',
@@ -3258,7 +3774,7 @@ export class IngestService {
         ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
         ...(evidence ? { evidence } : {}),
         ...(context.threadId ? { domain: context.threadId } : {}),
-        ...(capabilityScopeFor(this.client, 'write', requestId, { requestId, actor, items }) ?? {}),
+        ...(capabilityScopeFor(this.client, 'write', requestId, body) ?? {}),
       },
     });
   }
@@ -3383,6 +3899,7 @@ export class IngestService {
     outboxIds?: readonly string[];
     detailFailures?: ReadonlyArray<{ code: string; retryable: boolean }>;
     permanentFailures?: readonly PermanentFailure[];
+    extractionMeta?: B1CandidateExtractionMeta;
   }): Promise<StoredExtraction> {
     // drain 后晚到的 ingest/finalize 流程不得再写 extraction cache。
     this.lifecycle?.assertAccepting('ingest.extraction.save');
@@ -3415,6 +3932,7 @@ export class IngestService {
       ...(input.outboxIds && input.outboxIds.length > 0
         ? { outboxIds: [...new Set(input.outboxIds)] }
         : {}),
+      ...(input.extractionMeta ? { extractionMeta: input.extractionMeta } : {}),
     };
     await this.local.cache.set(this.extractionCacheKey(extraction.id), extraction, {
       ttlMs: this.extractionTtlMs,
@@ -3513,6 +4031,20 @@ function mergeCommittedSources(
 
 function nowPlusHours(now: number, hours: number): number {
   return now + Math.max(0, hours) * HOUR_MS;
+}
+
+function detailRequestBody(
+  requestId: string,
+  actor: Record<string, unknown>,
+  items: CapabilityDetailWriteItem[],
+): Record<string, unknown> {
+  const hasB1 = items.some((item) => isObject(item.provenance) && item.provenance.evidenceVersion === 1);
+  if (!hasB1) return { requestId, actor, op: 'write', items };
+  return buildDetailAttestationBody({
+    requestId,
+    actor: actor as { type: string; agentId?: string; displayName?: string },
+    items: items as unknown as Array<Record<string, unknown>>,
+  });
 }
 
 function detailClientItemId(domain: string, chunk: RawChunk): string {

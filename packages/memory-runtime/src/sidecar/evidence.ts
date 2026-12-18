@@ -1,0 +1,560 @@
+// B1 evidence authority: stable sourceChunkId, metadata validation, strict
+// `nfkc-utf16-v1` + independent `unicodeVersion: 15.1.0` quote spans, prompt
+// visibility, limits and object/value substring checks.
+//
+// Pure module: no @mebular/core import; never stores quote plaintext into
+// record provenance.
+
+import { createHash } from 'node:crypto';
+import {
+  B1_NORMALIZATION_UNICODE_VERSION,
+  B1_NORMALIZATION_VERSION,
+  computeQuoteSpan,
+  normalizeB1,
+  normalizeB1RuntimeSupported,
+  sha256HexUtf8,
+  verifyQuoteSpan,
+} from './normalization.js';
+
+export const B1_EVIDENCE_VERSION = 1 as const;
+export const B1_MAX_EVIDENCE_PER_CANDIDATE = 4 as const;
+export const B1_MAX_QUOTE_CODE_POINTS = 512 as const;
+export const B1_MAX_QUOTE_UTF8_BYTES = 2048 as const;
+export const B1_MAX_EVIDENCE_JSON_BYTES = 4096 as const;
+export const B1_MAX_CANDIDATES_PER_BATCH = 20 as const;
+export const B1_OPEN_VALID_TO = 9_999_999_999_999 as const;
+export const B1_SOURCE_CHUNK_ID_RE = /^c_[0-9a-f]{40}$/u;
+export const B1_SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
+export const B1_ROLES = Object.freeze(['user', 'assistant', 'tool', 'system'] as const);
+export const B1_EVIDENCE_QUOTE_KINDS = Object.freeze(['quote', 'summary'] as const);
+
+export type B1EvidenceRole = 'user' | 'assistant' | 'tool' | 'system';
+export type B1QuoteKind = 'quote' | 'summary';
+
+export interface B1SourceChunkInput {
+  agentId: string;
+  threadId: string;
+  messageId: string;
+  role: string;
+  chunkIndex: number;
+  contentHash: string;
+}
+
+/** `sourceChunkId = "c_" + sha256(agentId\0threadId\0messageId\0role\0chunkIndex\0contentHash).slice(0,40)`. */
+export function computeB1SourceChunkId(input: B1SourceChunkInput): string {
+  const material = [
+    String(input.agentId ?? ''),
+    String(input.threadId ?? ''),
+    String(input.messageId ?? ''),
+    String(input.role ?? ''),
+    String(input.chunkIndex ?? 0),
+    String(input.contentHash ?? ''),
+  ].join('\u0000');
+  return `c_${sha256HexUtf8(material).slice(0, 40)}`;
+}
+
+/** Content hash used by sourceChunkId / detail/evidence metadata (raw sha256 hex). */
+export function b1ContentHashHex(text: string): string {
+  return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
+}
+
+export interface B1EvidenceRef {
+  sourceChunkId: string;
+  messageId: string;
+  role: B1EvidenceRole;
+  quote: string;
+  quoteKind: B1QuoteKind;
+  /** Ignored model-provided fields (stripped before validation). */
+  [key: string]: unknown;
+}
+
+export interface B1DetailRef {
+  detailDomain: string;
+  detailKind: string;
+  threadId: string;
+  chunkIndex: number;
+  contentHash: string;
+  sourceChunkId: string;
+  messageId: string;
+  role: B1EvidenceRole;
+}
+
+export interface B1EvidenceMeta {
+  sourceChunkId: string;
+  messageId: string;
+  role: B1EvidenceRole;
+  at: number;
+  chunkIndex: number;
+  contentHash: string;
+  quoteHash: string | null;
+  spanStart: number;
+  spanEnd: number;
+  quoteLength: number;
+  normalizationVersion: typeof B1_NORMALIZATION_VERSION;
+  unicodeVersion: typeof B1_NORMALIZATION_UNICODE_VERSION;
+  detailRef: B1DetailRef;
+  verification: 'verified' | 'summary_only' | 'unverified';
+  quoteKind: B1QuoteKind;
+}
+
+export interface B1EvidenceChunk {
+  id?: string;
+  sourceChunkId: string;
+  messageId: string;
+  role: B1EvidenceRole;
+  chunkIndex: number;
+  contentHash: string;
+  text: string;
+  at?: number;
+  atValid?: boolean;
+  transcriptVisibleChars?: number;
+  transcriptTruncated?: boolean;
+  detailKind?: string;
+  threadId: string;
+  agentId: string;
+}
+
+export type B1EvidenceResolveReason =
+  | 'evidence_missing'
+  | 'evidence_chunk_ambiguous'
+  | 'evidence_quote_ambiguous'
+  | 'evidence_quote_mismatch'
+  | 'evidence_value_mismatch'
+  | 'evidence_not_in_prompt_visible_range'
+  | 'evidence_quote_too_large'
+  | 'evidence_payload_too_large'
+  | 'evidence_too_many'
+  | 'evidence_metadata_invalid'
+  | 'evidence_quote_kind_invalid'
+  | 'evidence_role_not_allowed'
+  | 'evidence_unicode_unsupported'
+  | 'skill_requires_user_directive'
+  | 'pasted_external_content_untrusted';
+
+export interface B1ResolvedEvidence {
+  meta: B1EvidenceMeta;
+  chunk: B1EvidenceChunk;
+  quote: string;
+  atValid: boolean;
+  quotedRole: B1EvidenceRole;
+  verification: 'verified' | 'summary_only';
+  quoteKind: B1QuoteKind;
+}
+
+export type B1EvidenceResolution =
+  | { ok: true; evidence: B1ResolvedEvidence[] }
+  | { ok: false; reason: B1EvidenceResolveReason; evidenceIndex?: number };
+
+export interface B1EvidenceResolveOptions {
+  agentId: string;
+  threadId: string;
+  detailDomain: string;
+  runtimeUnicodeSupported?: boolean;
+  requireEvidence?: boolean;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function unicodeSupported(override: boolean | undefined): boolean {
+  return override === undefined ? normalizeB1RuntimeSupported() : override === true;
+}
+
+function roleOf(value: unknown): B1EvidenceRole | null {
+  return typeof value === 'string' && (B1_ROLES as readonly string[]).includes(value)
+    ? value as B1EvidenceRole
+    : null;
+}
+
+/** Validate chunk metadata and enforce stable sourceChunkId / ambiguity rules. */
+export function validateB1ChunkForEvidence(
+  chunk: Partial<B1EvidenceChunk> & { text: string },
+  context: { agentId: string; threadId: string },
+): { ok: true; chunk: B1EvidenceChunk } | { ok: false; reason: B1EvidenceResolveReason } {
+  const role = roleOf(chunk.role);
+  if (!role) return { ok: false, reason: 'evidence_metadata_invalid' };
+  const messageId = chunk.messageId;
+  if (typeof messageId !== 'string' || messageId.length === 0) {
+    return { ok: false, reason: 'evidence_chunk_ambiguous' };
+  }
+  const chunkIndex = typeof chunk.chunkIndex === 'number' && Number.isInteger(chunk.chunkIndex) && chunk.chunkIndex >= 0
+    ? chunk.chunkIndex
+    : 0;
+  const contentHash = typeof chunk.contentHash === 'string' && B1_SHA256_HEX_RE.test(chunk.contentHash)
+    ? chunk.contentHash
+    : b1ContentHashHex(chunk.text);
+  const actualHash = b1ContentHashHex(chunk.text);
+  if (contentHash !== actualHash) return { ok: false, reason: 'evidence_metadata_invalid' };
+  if (typeof chunk.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(chunk.sourceChunkId)) {
+    return { ok: false, reason: 'evidence_chunk_ambiguous' };
+  }
+  const expected = computeB1SourceChunkId({
+    agentId: context.agentId,
+    threadId: context.threadId,
+    messageId,
+    role,
+    chunkIndex,
+    contentHash,
+  });
+  if (chunk.sourceChunkId !== expected) return { ok: false, reason: 'evidence_chunk_ambiguous' };
+  const visible = typeof chunk.transcriptVisibleChars === 'number'
+    && Number.isFinite(chunk.transcriptVisibleChars) && chunk.transcriptVisibleChars >= 0
+    ? Math.min(Math.floor(chunk.transcriptVisibleChars), chunk.text.length)
+    : chunk.text.length;
+  return {
+    ok: true,
+    chunk: {
+      ...(typeof chunk.id === 'string' ? { id: chunk.id } : {}),
+      sourceChunkId: chunk.sourceChunkId,
+      messageId,
+      role,
+      chunkIndex,
+      contentHash,
+      text: chunk.text,
+      ...(typeof chunk.at === 'number' && Number.isFinite(chunk.at) ? { at: chunk.at } : {}),
+      ...(typeof chunk.atValid === 'boolean' ? { atValid: chunk.atValid } : {}),
+      transcriptVisibleChars: visible,
+      transcriptTruncated: chunk.transcriptTruncated === true,
+      ...(typeof chunk.detailKind === 'string' ? { detailKind: chunk.detailKind } : {}),
+      threadId: context.threadId,
+      agentId: context.agentId,
+    },
+  };
+}
+
+/** Build and validate the batch B1 chunk index; duplicate/ambiguous ids fail closed. */
+export function buildB1ChunkIndex(
+  chunks: ReadonlyArray<Partial<B1EvidenceChunk> & { text: string }>,
+  context: { agentId: string; threadId: string },
+): { ok: true; chunks: Map<string, B1EvidenceChunk>; chunkList: B1EvidenceChunk[] }
+  | { ok: false; reason: B1EvidenceResolveReason } {
+  const map = new Map<string, B1EvidenceChunk>();
+  const list: B1EvidenceChunk[] = [];
+  for (const raw of chunks) {
+    const validated = validateB1ChunkForEvidence(raw, context);
+    if (!validated.ok) return validated;
+    if (map.has(validated.chunk.sourceChunkId)) {
+      return { ok: false, reason: 'evidence_chunk_ambiguous' };
+    }
+    map.set(validated.chunk.sourceChunkId, validated.chunk);
+    list.push(validated.chunk);
+  }
+  return { ok: true, chunks: map, chunkList: list };
+}
+
+/** Detect old messageId-only references that are ambiguous across multi-part chunks. */
+export function isMessageIdAmbiguous(
+  messageId: unknown,
+  role: unknown,
+  chunks: readonly B1EvidenceChunk[],
+): boolean {
+  if (typeof messageId !== 'string' || messageId.length === 0) return false;
+  const matches = chunks.filter((chunk) => chunk.messageId === messageId
+    && (role === undefined || role === null || chunk.role === role));
+  return matches.length !== 1;
+}
+
+export function quoteLimitsOk(quote: string): boolean {
+  if (typeof quote !== 'string' || quote.length === 0) return false;
+  const codePoints = Array.from(quote).length;
+  if (codePoints > B1_MAX_QUOTE_CODE_POINTS) return false;
+  return Buffer.byteLength(quote, 'utf8') <= B1_MAX_QUOTE_UTF8_BYTES;
+}
+
+function codePointCount(value: string): number {
+  return Array.from(value).length;
+}
+
+/** Strip untrusted model-supplied evidence fields (never trust offsets/role/at/hash). */
+export function sanitizeB1EvidenceInput(raw: unknown): {
+  evidence: Array<Record<string, unknown>>;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  if (!Array.isArray(raw)) return { evidence: [], warnings };
+  const evidence: Array<Record<string, unknown>> = [];
+  for (const entry of raw) {
+    if (!isObject(entry)) {
+      evidence.push({});
+      continue;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const key of ['sourceChunkId', 'messageId', 'quote', 'quoteKind']) {
+      if (entry[key] !== undefined) clean[key] = entry[key];
+    }
+    for (const ignored of ['spanStart', 'spanEnd', 'quoteHash', 'offset', 'at', 'role', 'verification', 'detailRef', 'contentHash', 'chunkIndex', 'sourceId']) {
+      if (entry[ignored] !== undefined) warnings.push('untrusted_evidence_field_ignored');
+    }
+    if (entry.quoteKind === undefined) clean.quoteKind = 'quote';
+    evidence.push(clean);
+  }
+  return { evidence, warnings: [...new Set(warnings)] };
+}
+
+function hasPastedExternalContent(text: string): boolean {
+  if (/```|~~~/.test(text)) return true;
+  if (/(^|\n)\s*>\s?/u.test(text)) return true;
+  if (/(^|\n)\s*[-*]\s+`?https?:\/\//iu.test(text)) return true;
+  if (/https?:\/\/\S{8,}/u.test(text) && !/^(?:请|记住|以后|默认|I\s+|always)/iu.test(text.trim())) return true;
+  if (/\b(?:tool output|tool_output|他说|她说|网页说|工具输出显示|以下引用|according to the webpage)\b/iu.test(text)) return true;
+  if (/^\s*[{[]/.test(text)) return true;
+  return false;
+}
+
+function isUserDirective(quote: string): boolean {
+  const trimmed = quote.trim();
+  if (!trimmed) return false;
+  if (hasPastedExternalContent(trimmed)) return false;
+  // Conservative first-person/direct imperative markers only.
+  return /^(?:请|记住|以后|今后|之后|默认|你?要|必须|always|please|remember|from now on|use\s+|prefer\s+|always use\b|I want you to\b)/iu.test(trimmed)
+    || /(?:请记住|帮我记住|以后请|下次请|默认使用|always use|remember to\b|from now on)/iu.test(trimmed);
+}
+
+function visibleLimit(chunk: B1EvidenceChunk): number {
+  if (typeof chunk.transcriptVisibleChars === 'number' && Number.isFinite(chunk.transcriptVisibleChars)) {
+    return Math.min(Math.max(0, Math.floor(chunk.transcriptVisibleChars)), chunk.text.length);
+  }
+  return chunk.transcriptTruncated === true ? 0 : chunk.text.length;
+}
+
+/**
+ * Resolve candidate evidence against verified chunks. Strictly derives span/hash/
+ * normalization versions server-side; model offsets/hashes/roles are ignored.
+ */
+export function resolveCandidateEvidence(
+  rawEvidence: unknown,
+  chunks: readonly B1EvidenceChunk[],
+  options: B1EvidenceResolveOptions,
+): B1EvidenceResolution {
+  if (!unicodeSupported(options.runtimeUnicodeSupported)) {
+    return { ok: false, reason: 'evidence_unicode_unsupported' };
+  }
+  const rawList = Array.isArray(rawEvidence) ? rawEvidence : [];
+  const requireEvidence = options.requireEvidence !== false;
+  if (rawList.length === 0) {
+    return requireEvidence ? { ok: false, reason: 'evidence_missing' } : { ok: true, evidence: [] };
+  }
+  if (rawList.length > B1_MAX_EVIDENCE_PER_CANDIDATE) {
+    return { ok: false, reason: 'evidence_too_many' };
+  }
+  if (Buffer.byteLength(JSON.stringify(rawEvidence), 'utf8') > B1_MAX_EVIDENCE_JSON_BYTES) {
+    return { ok: false, reason: 'evidence_payload_too_large' };
+  }
+  const bySource = new Map<string, B1EvidenceChunk>();
+  for (const chunk of chunks) bySource.set(chunk.sourceChunkId, chunk);
+  const resolved: B1ResolvedEvidence[] = [];
+  for (let index = 0; index < rawList.length; index += 1) {
+    const raw = rawList[index];
+    if (!isObject(raw)) return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
+    const sourceChunkId = raw.sourceChunkId;
+    if (typeof sourceChunkId !== 'string' || sourceChunkId.length === 0) {
+      // Old messageId-only reference: ambiguous when the message has multiple parts.
+      if (isMessageIdAmbiguous(raw.messageId, roleOf(raw.role), chunks)) {
+        return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
+      }
+      return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
+    }
+    if (!B1_SOURCE_CHUNK_ID_RE.test(sourceChunkId)) {
+      return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
+    }
+    const chunk = bySource.get(sourceChunkId);
+    if (!chunk) {
+      // Old messageId-only may be ambiguous even if source id unknown.
+      if (isMessageIdAmbiguous(raw.messageId, roleOf(raw.role), chunks)) {
+        return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
+      }
+      return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
+    }
+    const messageId = raw.messageId;
+    if (messageId !== undefined && messageId !== null) {
+      if (typeof messageId !== 'string' || messageId !== chunk.messageId) {
+        return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
+      }
+    }
+    // Model-supplied role is ignored; if wire role is present it must match chunk.
+    if (raw.role !== undefined && raw.role !== null) {
+      if (typeof raw.role !== 'string' || raw.role !== chunk.role) {
+        return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
+      }
+    }
+    const quote = raw.quote;
+    if (typeof quote !== 'string' || quote.length === 0) {
+      return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
+    }
+    if (!quoteLimitsOk(quote)) {
+      return { ok: false, reason: 'evidence_quote_too_large', evidenceIndex: index };
+    }
+    const quoteKind = raw.quoteKind === undefined || raw.quoteKind === null ? 'quote' : raw.quoteKind;
+    if (quoteKind !== 'quote' && quoteKind !== 'summary') {
+      return { ok: false, reason: 'evidence_quote_kind_invalid', evidenceIndex: index };
+    }
+    const quoteText = String(quote);
+    const detailRef: B1DetailRef = {
+      detailDomain: options.detailDomain,
+      detailKind: chunk.detailKind ?? (chunk.role === 'tool' ? 'tool_output' : 'raw_chunk'),
+      threadId: options.threadId,
+      chunkIndex: chunk.chunkIndex,
+      contentHash: chunk.contentHash,
+      sourceChunkId: chunk.sourceChunkId,
+      messageId: chunk.messageId,
+      role: chunk.role,
+    };
+    const atValid = chunk.atValid !== false
+      && typeof chunk.at === 'number'
+      && Number.isFinite(chunk.at)
+      && chunk.at > 0;
+    const base = {
+      sourceChunkId: chunk.sourceChunkId,
+      messageId: chunk.messageId,
+      role: chunk.role,
+      at: atValid ? chunk.at! : 0,
+      chunkIndex: chunk.chunkIndex,
+      contentHash: chunk.contentHash,
+      detailRef,
+    };
+    if (quoteKind === 'summary') {
+      resolved.push({
+        meta: {
+          ...base,
+          quoteHash: null,
+          spanStart: 0,
+          spanEnd: 0,
+          quoteLength: 0,
+          normalizationVersion: B1_NORMALIZATION_VERSION,
+          unicodeVersion: B1_NORMALIZATION_UNICODE_VERSION,
+          verification: 'summary_only',
+          quoteKind: 'summary',
+        },
+        chunk,
+        quote: quoteText,
+        atValid,
+        quotedRole: chunk.role,
+        verification: 'summary_only',
+        quoteKind: 'summary',
+      });
+      continue;
+    }
+    const span = computeQuoteSpan(chunk.text, quoteText);
+    if (!span.ok) {
+      if (span.reason === 'quote_ambiguous') {
+        return { ok: false, reason: 'evidence_quote_ambiguous', evidenceIndex: index };
+      }
+      if (span.reason === 'quote_empty') {
+        return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
+      }
+      return { ok: false, reason: 'evidence_quote_mismatch', evidenceIndex: index };
+    }
+    const promptVisible = visibleLimit(chunk);
+    if (span.spanEnd > promptVisible || (chunk.transcriptTruncated === true && chunk.transcriptVisibleChars === undefined)) {
+      return { ok: false, reason: 'evidence_not_in_prompt_visible_range', evidenceIndex: index };
+    }
+    // Strict re-verification with both fixed version fields.
+    if (!verifyQuoteSpan(chunk.text, span)) {
+      return { ok: false, reason: 'evidence_quote_mismatch', evidenceIndex: index };
+    }
+    const slice = chunk.text.slice(span.spanStart, span.spanEnd);
+    if (slice.length !== span.quoteLength
+      || sha256HexUtf8(slice) !== span.quoteHash) {
+      return { ok: false, reason: 'evidence_quote_mismatch', evidenceIndex: index };
+    }
+    resolved.push({
+      meta: {
+        ...base,
+        quoteHash: span.quoteHash,
+        spanStart: span.spanStart,
+        spanEnd: span.spanEnd,
+        quoteLength: span.quoteLength,
+        normalizationVersion: B1_NORMALIZATION_VERSION,
+        unicodeVersion: B1_NORMALIZATION_UNICODE_VERSION,
+        verification: 'verified',
+        quoteKind: 'quote',
+      },
+      chunk,
+      quote: quoteText,
+      atValid,
+      quotedRole: chunk.role,
+      verification: 'verified',
+      quoteKind: 'quote',
+    });
+  }
+  return { ok: true, evidence: resolved };
+}
+
+/** Ensure candidate semantic object/value is a normalized substring of the verified quote. */
+export function candidateValueMatchesQuote(
+  kind: string,
+  content: Record<string, unknown>,
+  quote: string,
+): boolean {
+  const value = kind === 'fact' ? content.object : kind === 'preference' ? content.value : null;
+  if (typeof value !== 'string' || value.length === 0) return false;
+  const normalizedValue = normalizeB1(value);
+  if (normalizedValue.length === 0) return false;
+  return normalizeB1(quote).includes(normalizedValue);
+}
+
+export function validateSkillEvidence(
+  evidence: readonly B1ResolvedEvidence[],
+): { ok: true } | { ok: false; reason: B1EvidenceResolveReason } {
+  const hasPasted = evidence.some((entry) => hasPastedExternalContent(entry.quote)
+    || hasPastedExternalContent(entry.chunk.text));
+  if (hasPasted) return { ok: false, reason: 'pasted_external_content_untrusted' };
+  const directives = evidence.filter((entry) => entry.quotedRole === 'user'
+    && entry.verification === 'verified'
+    && isUserDirective(entry.quote));
+  if (directives.length === 0) {
+    return { ok: false, reason: 'skill_requires_user_directive' };
+  }
+  return { ok: true };
+}
+
+export function isUserDirectiveQuote(quote: string): boolean {
+  return isUserDirective(quote);
+}
+
+export function ensureEvidenceMetaNoQuote(meta: Record<string, unknown>): boolean {
+  const forbidden = ['quote', 'text', 'content', 'rawText', 'snippet', 'body'];
+  for (const key of forbidden) {
+    if (Object.prototype.hasOwnProperty.call(meta, key)) return false;
+  }
+  return true;
+}
+
+export function validateEvidenceMetaShape(value: unknown): value is B1EvidenceMeta {
+  if (!isObject(value)) return false;
+  if (!ensureEvidenceMetaNoQuote(value)) return false;
+  if (typeof value.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(value.sourceChunkId)) return false;
+  if (typeof value.messageId !== 'string' || value.messageId.length === 0) return false;
+  if (!roleOf(value.role)) return false;
+  if (!Number.isSafeInteger(value.chunkIndex) || (value.chunkIndex as number) < 0) return false;
+  if (typeof value.contentHash !== 'string' || !B1_SHA256_HEX_RE.test(value.contentHash)) return false;
+  if (value.normalizationVersion !== B1_NORMALIZATION_VERSION) return false;
+  if (value.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) return false;
+  if (value.quoteKind !== 'quote' && value.quoteKind !== 'summary') return false;
+  if (value.verification !== 'verified' && value.verification !== 'summary_only' && value.verification !== 'unverified') return false;
+  if (!isObject(value.detailRef)) return false;
+  if (!Number.isSafeInteger(value.spanStart) || !Number.isSafeInteger(value.spanEnd) || !Number.isSafeInteger(value.quoteLength)) return false;
+  if ((value.spanStart as number) < 0 || (value.quoteLength as number) < 0) return false;
+  if ((value.spanEnd as number) < (value.spanStart as number)) return false;
+  if ((value.spanEnd as number) - (value.spanStart as number) !== (value.quoteLength as number)) return false;
+  if (value.quoteKind === 'quote' && value.verification === 'verified') {
+    if ((value.quoteLength as number) <= 0) return false;
+    if (typeof value.quoteHash !== 'string' || !B1_SHA256_HEX_RE.test(value.quoteHash)) return false;
+  } else if (value.quoteHash !== null && typeof value.quoteHash !== 'string') {
+    return false;
+  }
+  if (value.at !== null && (!Number.isFinite(value.at) || (value.at as number) <= 0)) return false;
+  return true;
+}
+
+export function evidenceBlockBytes(evidence: readonly unknown[]): number {
+  return Buffer.byteLength(JSON.stringify(evidence), 'utf8');
+}
+
+export function quoteSpanCodes(quote: string): { codePoints: number; utf8Bytes: number } {
+  return {
+    codePoints: codePointCount(quote),
+    utf8Bytes: Buffer.byteLength(quote, 'utf8'),
+  };
+}

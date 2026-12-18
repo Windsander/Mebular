@@ -63,6 +63,14 @@ export interface StartSidecarOptions {
   startedAt?: number;
   /** 诊断用启动原因；不包含路径/凭据。 */
   restartReason?: string;
+  /** Hidden code-level test/embedding dependencies (never config/env/UI). */
+  dependencies?: {
+    b1ReleaseGate?: boolean;
+    releaseGate?: boolean;
+    runtimeUnicodeSupported?: boolean;
+    runtimeUnicodeVersion?: string;
+    [key: string]: unknown;
+  };
   /** 测试注入：discovery publish/touch 落盘前后故障点。 */
   discoveryFault?: (
     phase:

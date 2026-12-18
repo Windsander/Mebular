@@ -52,6 +52,7 @@ import {
   isDetailRetentionClass,
   isDetailRole,
   normalizeRedaction,
+  removeRecordRefsFromDetailMetadata,
   resolveDetailExpiresAt,
   type DetailDeleteOptions,
   type DetailDeleteReason,
@@ -2601,7 +2602,21 @@ export class MemoryService {
               break;
             }
           }
-          if (hasLiveOther) continue;
+          if (hasLiveOther) {
+            const currentDetail = (await batch.getNode(detail.id)) ?? detail;
+            const removedIds = refs.filter((id) => newlyDeletedSet.has(id));
+            if (removedIds.length > 0) {
+              let nextContent = isRecord(currentDetail.content) ? currentDetail.content : {};
+              let nextMetadata = isRecord(currentDetail.metadata) ? currentDetail.metadata : {};
+              for (const removedId of removedIds) {
+                const updated = removeRecordRefsFromDetailMetadata(nextContent, nextMetadata, removedId);
+                nextContent = updated.content;
+                nextMetadata = updated.metadata;
+              }
+              await batch.updateNode(detail.id, { content: nextContent, metadata: nextMetadata });
+            }
+            continue;
+          }
           const currentDetail = (await batch.getNode(detail.id)) ?? detail;
           const metadata = {
             ...(isRecord(currentDetail.metadata) ? currentDetail.metadata : {}),
@@ -2785,11 +2800,26 @@ export class MemoryService {
       if (existing) {
         const existingRecordIds = detailRecordIds(existing);
         const missingRecordIds = plan.recordIds.filter((id) => !existingRecordIds.includes(id));
-        if (missingRecordIds.length > 0) {
+        const existingMeta = isRecord(existing.metadata) ? existing.metadata : {};
+        const existingProvenance = isRecord(existingMeta.provenance) ? existingMeta.provenance : {};
+        const b1Existing = existingProvenance.evidenceVersion === 1
+          || Array.isArray(existingProvenance.spans)
+          || Array.isArray(existingProvenance.evidenceRefs);
+        const currentContent = detailContent(existing);
+        const legacyFieldChanged = b1Existing && (
+          currentContent.text !== plan.text
+          || (currentContent.role ?? null) !== (plan.content.role ?? null)
+          || (currentContent.messageId ?? null) !== (plan.content.messageId ?? null)
+          || (currentContent.chunkIndex ?? 0) !== (plan.content.chunkIndex ?? 0)
+          || (currentContent.turn ?? null) !== (plan.content.turn ?? null)
+          || currentContent.retentionClass !== plan.content.retentionClass
+          || JSON.stringify(existingRecordIds) !== JSON.stringify(plan.recordIds)
+        );
+        if (missingRecordIds.length > 0 || legacyFieldChanged) {
           const existingId = existing.id;
-          // 同一证据后续支撑新记录：只扩充同域反向关联，保留原 expiresAt/正文，
-          // 不重写 MemoryRecord，也不创建第二个内容相同的 Detail。
-          const recordIds = [...existingRecordIds, ...missingRecordIds];
+          const recordIds = b1Existing
+            ? [...new Set(plan.recordIds)]
+            : [...existingRecordIds, ...missingRecordIds];
           if (recordIds.length > MAX_DETAIL_RECORD_IDS) {
             // 单条详情超限不能拖垮整批：按 item 返回永久失败，其他成功项仍逐项披露。
             failed += 1;
@@ -2809,17 +2839,31 @@ export class MemoryService {
             continue;
           }
           const current = (await batch.getNode(existing.id)) ?? existing;
+          const currentMeta = isRecord(current.metadata) ? current.metadata : {};
+          const currentInternal = detailInternalObject(current);
+          const nextContent = legacyFieldChanged
+            ? { ...detailContent(current), ...plan.content, recordIds }
+            : { ...detailContent(current), recordIds };
+          // Legacy old-client update must NOT rewrite B1 authority provenance
+          // (spans/evidenceRefs/sourceChunkId/quoteHash/versions remain original).
+          const preservedProvenance = b1Existing
+            ? (isRecord(currentMeta.provenance) ? currentMeta.provenance : existingProvenance)
+            : undefined;
           const updated = await batch.updateNode(existing.id, {
-            content: {
-              ...detailContent(current),
-              recordIds,
-            },
+            content: nextContent,
             metadata: {
-              ...(isRecord(current.metadata) ? current.metadata : {}),
+              ...currentMeta,
               internalObject: {
-                ...detailInternalObject(current),
+                ...currentInternal,
                 recordIds,
+                ...(legacyFieldChanged ? {
+                  contentHash: plan.contentHash,
+                  ...(plan.domain !== undefined ? { detailKind: plan.detailKind } : {}),
+                  ...(plan.threadId !== null ? { threadId: plan.threadId } : {}),
+                  expiresAt: plan.expiresAt,
+                } : {}),
               },
+              ...(preservedProvenance ? { provenance: preservedProvenance } : {}),
             },
           });
           if (!updated) {
@@ -2834,6 +2878,10 @@ export class MemoryService {
           if (liveIndex >= 0) live[liveIndex] = updated;
           for (const [alias, node] of dedupe) {
             if (node.id === existingId) dedupe.set(alias, updated);
+          }
+          if (legacyFieldChanged) {
+            dedupe.set(contentKey, updated);
+            if (clientKey !== null) dedupe.set(clientKey, updated);
           }
         }
         duplicates += 1;
@@ -4471,7 +4519,21 @@ export class MemoryService {
           break;
         }
       }
-      if (hasLiveOther) continue;
+      if (hasLiveOther) {
+        const removedIds = refs.filter((id) => deletedIds.has(id));
+        if (removedIds.length > 0) {
+          const currentDetail = (await batch.getNode(detail.id)) ?? detail;
+          let nextContent = isRecord(currentDetail.content) ? currentDetail.content : {};
+          let nextMetadata = isRecord(currentDetail.metadata) ? currentDetail.metadata : {};
+          for (const removedId of removedIds) {
+            const updated = removeRecordRefsFromDetailMetadata(nextContent, nextMetadata, removedId);
+            nextContent = updated.content;
+            nextMetadata = updated.metadata;
+          }
+          await batch.updateNode(detail.id, { content: nextContent, metadata: nextMetadata });
+        }
+        continue;
+      }
       if (await this.tombstoneDetailInBatch(batch, detail, 'record_deleted')) {
         detailsDeleted.push(detail.id);
       }

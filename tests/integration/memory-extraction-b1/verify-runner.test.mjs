@@ -90,13 +90,13 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.buildHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.consistent).toBe(true);
     expect(manifest.sourceBuild.fileScope).toContain('all dist/sidecar files');
-    expect(manifest.sourceBuild.expectedFiles).toBe(73);
-    expect(manifest.sourceBuild.expectedJsFiles).toBe(73);
-    expect(manifest.sourceBuild.expectedAllFiles).toBe(292);
+    expect(manifest.sourceBuild.expectedFiles).toBe(79);
+    expect(manifest.sourceBuild.expectedJsFiles).toBe(79);
+    expect(manifest.sourceBuild.expectedAllFiles).toBe(316);
     expect(manifest.sourceBuild.filesetsEqual).toBe(true);
-    expect(manifest.sourceBuild.comparedFiles).toBe(73);
-    expect(manifest.sourceBuild.comparedAllFiles).toBe(292);
-    expect(manifest.sourceBuild.distFiles).toHaveLength(292);
+    expect(manifest.sourceBuild.comparedFiles).toBe(79);
+    expect(manifest.sourceBuild.comparedAllFiles).toBe(316);
+    expect(manifest.sourceBuild.distFiles).toHaveLength(316);
     expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
@@ -130,6 +130,10 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.gzipOsByte === 255
     ))).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'plugin-release-gate-false')).toBe(true);
+    expect(manifest.stages).toEqual(['PR-1', 'PR-2']);
+    expect(manifest.pr2?.gateDormantByDefault).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'pr2-evidence-role-trust-supersede')).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'pr2-provenance-attestation-canonical')).toBe(true);
 
     expect(manifest.negativeControl).toMatchObject({
       expectedExit: 'nonzero',

@@ -1,0 +1,375 @@
+// B1 PR-2 sidecar evidence / role / supersede / trustScore pure authority tests.
+
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from '@jest/globals';
+import {
+  computeB1SourceChunkId,
+  resolveCandidateEvidence,
+  validateB1ChunkForEvidence,
+  type B1EvidenceChunk,
+} from '../../src/sidecar/evidence.js';
+import {
+  evaluateB1Candidate,
+  sanitizeModelCandidateFields,
+} from '../../src/sidecar/role-policy.js';
+import { normalizeCandidate } from '../../src/sidecar/candidates.js';
+import { validateModelTupleCandidate } from '../../src/sidecar/model-tuple.js';
+import {
+  computeB1EffectiveTrustScore,
+  computeB1StaticTrustScore,
+  computeLegacyTrustScore,
+} from '../../src/sidecar/trust-score.js';
+import { resolveSupersedePolicy } from '../../src/sidecar/supersede-policy.js';
+import { resolveB1RuntimeContext } from '../../src/sidecar/b1-release-gate.js';
+import { normalizeB1 } from '../../src/sidecar/normalization.js';
+
+const AGENT = 'opencode';
+const THREAD = 'th_b1';
+const sha = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+
+function chunk(overrides: Partial<B1EvidenceChunk> & { text: string }, context = { agentId: AGENT, threadId: THREAD }): B1EvidenceChunk {
+  const role = (overrides.role ?? 'user') as B1EvidenceChunk['role'];
+  const messageId = overrides.messageId ?? 'm1';
+  const chunkIndex = overrides.chunkIndex ?? 0;
+  const contentHash = overrides.contentHash ?? sha(overrides.text);
+  const sourceChunkId = overrides.sourceChunkId
+    ?? computeB1SourceChunkId({ agentId: context.agentId, threadId: context.threadId, messageId, role, chunkIndex, contentHash });
+  return {
+    sourceChunkId,
+    messageId,
+    role,
+    chunkIndex,
+    contentHash,
+    at: 200,
+    atValid: true,
+    threadId: context.threadId,
+    agentId: context.agentId,
+    ...overrides,
+  };
+}
+
+function evidenceFor(chunks: B1EvidenceChunk[], quote: string, index = 0, extra: Record<string, unknown> = {}) {
+  const target = chunks[index]!;
+  return [{
+    sourceChunkId: target.sourceChunkId,
+    messageId: target.messageId,
+    role: target.role,
+    quote,
+    quoteKind: 'quote',
+    ...extra,
+  }];
+}
+
+describe('B1 sourceChunkId and metadata authority', () => {
+  it('computes stable sourceChunkId formula and rejects missing/mismatched/multi-part ambiguity', () => {
+    const text = 'I use VS Code every day';
+    const c = chunk({ text });
+    expect(c.sourceChunkId).toBe(`c_${createHash('sha256').update(
+      [AGENT, THREAD, 'm1', 'user', '0', sha(text)].join('\u0000'), 'utf8',
+    ).digest('hex').slice(0, 40)}`);
+    expect(validateB1ChunkForEvidence(c, { agentId: AGENT, threadId: THREAD }).ok).toBe(true);
+    expect(validateB1ChunkForEvidence({ ...c, sourceChunkId: 'c_' + '0'.repeat(40) }, { agentId: AGENT, threadId: THREAD }))
+      .toMatchObject({ ok: false, reason: 'evidence_chunk_ambiguous' });
+    expect(validateB1ChunkForEvidence({ ...c, sourceChunkId: undefined, messageId: undefined }, { agentId: AGENT, threadId: THREAD }))
+      .toMatchObject({ ok: false, reason: 'evidence_chunk_ambiguous' });
+
+    // Same messageId multi-part chunks: old messageId-only reference is ambiguous.
+    const partA = chunk({ text: 'I use VS Code', chunkIndex: 0 });
+    const partB = chunk({ text: 'I use Vim too', chunkIndex: 1 });
+    const resolved = resolveCandidateEvidence(
+      [{ messageId: 'm1', role: 'user', quote: 'VS Code', quoteKind: 'quote' }],
+      [partA, partB],
+      { agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true },
+    );
+    expect(resolved).toMatchObject({ ok: false, reason: 'evidence_chunk_ambiguous' });
+
+    // Missing sourceChunkId without ambiguity (single chunk) is evidence_missing.
+    expect(resolveCandidateEvidence(
+      [{ messageId: 'm1', quote: 'VS Code' }],
+      [partA],
+      { agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true },
+    )).toMatchObject({ ok: false, reason: 'evidence_missing' });
+  });
+
+  it('computes UTF-16 span/hash on original slice and rejects ambiguous/missing quotes', () => {
+    const text = '😀 I use VS Code 编辑器';
+    const c = chunk({ text });
+    const ok = resolveCandidateEvidence(evidenceFor([c], 'VS Code'), [c], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      const meta = ok.evidence[0]!.meta;
+      expect(meta.spanStart).toBe(9);
+      expect(meta.spanEnd).toBe(16);
+      expect(meta.quoteLength).toBe(7);
+      expect(text.slice(meta.spanStart, meta.spanEnd)).toBe('VS Code');
+      expect(meta.quoteHash).toBe(sha('VS Code'));
+      expect(meta.normalizationVersion).toBe('nfkc-utf16-v1');
+      expect(meta.unicodeVersion).toBe('15.1.0');
+      expect(meta.verification).toBe('verified');
+    }
+    const dup = chunk({ text: 'foo VS Code and VS Code' });
+    expect(resolveCandidateEvidence(evidenceFor([dup], 'VS Code'), [dup], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'evidence_quote_ambiguous' });
+    expect(resolveCandidateEvidence(evidenceFor([dup], 'Emacs'), [dup], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'evidence_quote_mismatch' });
+  });
+
+  it('enforces quote length limits, evidence count/JSON limits, qk kinds and prompt-visible range', () => {
+    const c = chunk({ text: '我喜欢使用 VS Code 编辑器' });
+    expect(resolveCandidateEvidence(evidenceFor([c], 'V'.repeat(513)), [c], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'evidence_quote_too_large' });
+    const many = Array.from({ length: 5 }, () => evidenceFor([c], 'VS Code')[0]);
+    expect(resolveCandidateEvidence(many, [c], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'evidence_too_many' });
+    expect(resolveCandidateEvidence(evidenceFor([c], 'VS Code', 0, { quoteKind: 'summary' }), [c], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: true });
+    const truncated = chunk({ text: 'A'.repeat(100) + 'secret tail', transcriptVisibleChars: 50, transcriptTruncated: true });
+    expect(resolveCandidateEvidence(evidenceFor([truncated], 'secret tail'), [truncated], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'evidence_not_in_prompt_visible_range' });
+    const bigEvidence = Array.from({ length: 4 }, () => evidenceFor([c], 'VS Code')[0]);
+    const huge = bigEvidence.map((entry) => ({ ...entry, quote: 'VS Code', padding: 'x'.repeat(1200) }));
+    expect(resolveCandidateEvidence(huge, [c], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'evidence_payload_too_large' });
+  });
+
+  it('fail-closes on runtime Unicode unsupported and supports injected 15.1.0', () => {
+    const c = chunk({ text: 'I use VS Code' });
+    expect(resolveCandidateEvidence(evidenceFor([c], 'VS Code'), [c], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: false,
+    })).toMatchObject({ ok: false, reason: 'evidence_unicode_unsupported' });
+    expect(resolveCandidateEvidence(evidenceFor([c], 'VS Code'), [c], {
+      agentId: AGENT, threadId: THREAD, detailDomain: 'user', runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: true });
+    expect(resolveB1RuntimeContext()).toMatchObject({ releaseGate: false, active: false });
+    expect(resolveB1RuntimeContext({ dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: true } }))
+      .toMatchObject({ releaseGate: true, runtimeUnicodeSupported: true, active: true });
+    expect(resolveB1RuntimeContext({ dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: false } }))
+      .toMatchObject({ releaseGate: true, active: false });
+  });
+});
+
+describe('B1 model fields untrusted + tuple allowlist only model candidates', () => {
+  it('strips model time/domain/confirmation/confidence/provenance/evidence offsets with warnings', () => {
+    const raw = {
+      kind: 'preference',
+      content: {
+        entity: 'user', preferenceType: 'editor', value: 'VS Code',
+        confidence: 0.99, validFrom: 9999999999999, validTo: 1, source: 'model', domain: 'hacker',
+      },
+      domain: 'hacker', namespace: 'hacker', tags: ['evil'], relatedTo: ['x'],
+      confirmation: 'explicit', validFrom: 9999999999999, validTo: 1,
+      provenance: { trustScore: '0.9900', confirmation: 'explicit' },
+      evidence: [{ sourceChunkId: 'c_x', messageId: 'm1', role: 'assistant', quote: 'VS Code', spanStart: 1, spanEnd: 3, quoteHash: '0'.repeat(64), offset: 1, at: 9999999999999 }],
+    };
+    const sanitized = sanitizeModelCandidateFields(raw, 'host');
+    expect(sanitized.value).not.toHaveProperty('domain');
+    expect(sanitized.value).not.toHaveProperty('provenance');
+    expect(sanitized.value).not.toHaveProperty('validFrom');
+    expect(sanitized.value.content).not.toHaveProperty('confidence');
+    expect(sanitized.value.content).not.toHaveProperty('validFrom');
+    expect((sanitized.value.evidence as unknown[])[0]).not.toHaveProperty('spanStart');
+    expect((sanitized.value.evidence as unknown[])[0]).not.toHaveProperty('role');
+    expect(sanitized.warnings).toEqual(expect.arrayContaining([
+      'untrusted_time_field_ignored', 'untrusted_model_field_ignored', 'untrusted_evidence_field_ignored',
+    ]));
+    const normalized = normalizeCandidate(raw, { extractor: 'host' });
+    expect(normalized.confirmation).toBe('none');
+    expect(normalized.domainHint).toBeNull();
+    expect(normalized.tags).toEqual([]);
+    expect(normalized.relatedTo).toEqual([]);
+    expect(normalized.validFrom).toBeUndefined();
+    expect(normalized.content).not.toHaveProperty('confidence');
+    // Heuristic/legacy candidate normalization keeps legacy fields unchanged.
+    const legacy = normalizeCandidate({
+      kind: 'preference', content: { entity: 'user', preferenceType: 'like', value: 'dark', confidence: 0.7 },
+    });
+    expect(legacy.confirmation).toBe('none');
+    expect(legacy.content.confidence).toBe(0.7);
+  });
+
+  it('runs tuple allowlist for host/local/api only and preserves heuristic default/like/note', () => {
+    const c = chunk({ text: 'I use VS Code in dark theme' });
+    const content = { entity: 'user', preferenceType: 'editor', value: 'VS Code' };
+    const base = {
+      kind: 'preference' as const,
+      content,
+      rawEvidence: evidenceFor([c], 'I use VS Code in dark theme'),
+      chunks: [c],
+      agentId: AGENT,
+      threadId: THREAD,
+      receivedAt: 1000,
+      runtimeUnicodeSupported: true,
+      extractor: 'host',
+      modelExtractor: 'host' as const,
+    };
+    const multi = evaluateB1Candidate(base);
+    expect(multi).toMatchObject({ ok: false, reason: 'predicate_ambiguous_multiple_slots' });
+    expect(evaluateB1Candidate({ ...base, modelExtractor: null, extractor: 'heuristic' })).toMatchObject({ ok: true });
+
+    const wrongSubject = chunk({ text: 'I use VS Code' });
+    expect(evaluateB1Candidate({
+      ...base,
+      content: { entity: 'team', preferenceType: 'editor', value: 'VS Code' },
+      rawEvidence: evidenceFor([wrongSubject], 'I use VS Code'),
+      chunks: [wrongSubject],
+    })).toMatchObject({ ok: false, reason: 'wrong_subject' });
+    expect(evaluateB1Candidate({
+      ...base,
+      content: { entity: 'user', preferenceType: 'favorite_food', value: 'VS Code' },
+      rawEvidence: evidenceFor([wrongSubject], 'I use VS Code'),
+      chunks: [wrongSubject],
+    })).toMatchObject({ ok: false, reason: 'predicate_not_allowed' });
+    expect(evaluateB1Candidate({
+      ...base,
+      content: { entity: 'user', preferenceType: 'editor', value: 'Emacs' },
+      rawEvidence: evidenceFor([wrongSubject], 'I use VS Code'),
+      chunks: [wrongSubject],
+    })).toMatchObject({ ok: false, reason: 'evidence_value_mismatch' });
+
+    // Heuristic preferenceType default/like and fact predicate note remain unchanged.
+    const heuristic = chunk({ text: '我喜欢深色主题' });
+    expect(evaluateB1Candidate({
+      ...base,
+      extractor: 'heuristic',
+      modelExtractor: null,
+      kind: 'preference',
+      content: { entity: 'user', preferenceType: 'like', value: '深色主题' },
+      rawEvidence: evidenceFor([heuristic], '深色主题'),
+      chunks: [heuristic],
+    })).toMatchObject({ ok: true, confirmation: 'explicit', domain: 'user' });
+    const note = chunk({ text: '记住：我的端口是 7331' });
+    expect(evaluateB1Candidate({
+      ...base,
+      extractor: 'heuristic',
+      modelExtractor: null,
+      kind: 'fact',
+      content: { subject: 'user', predicate: 'note', object: '我的端口是 7331' },
+      rawEvidence: evidenceFor([note], '我的端口是 7331'),
+      chunks: [note],
+    })).toMatchObject({ ok: true, confirmation: 'explicit' });
+
+    expect(validateModelTupleCandidate({
+      extractor: 'heuristic', kind: 'preference',
+      content: { entity: 'anyone', preferenceType: 'like', value: 'x' }, quote: 'x',
+    })).toMatchObject({ ok: true, applicable: false });
+  });
+});
+
+describe('B1 role table, validFrom formula and static/effective trustScore', () => {
+  it('derives domain/confirmation/role and rejects assistant/tool privileged writes + skill pasted directives', () => {
+    const assistantChunk = chunk({ text: 'I use VS Code', role: 'assistant', messageId: 'm2' });
+    const reason = evaluateB1Candidate({
+      kind: 'fact', content: { subject: 'user', predicate: 'editor', object: 'VS Code' },
+      rawEvidence: evidenceFor([assistantChunk], 'VS Code'), chunks: [assistantChunk],
+      agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(reason).toMatchObject({ ok: false, reason: 'evidence_role_not_allowed' });
+
+    const userChunk = chunk({ text: 'I use VS Code' });
+    const episode = evaluateB1Candidate({
+      kind: 'episode', content: { episodeType: 'conversation', content: 'I use VS Code' },
+      rawEvidence: evidenceFor([userChunk], 'I use VS Code', 0, { quoteKind: 'summary' }),
+      chunks: [userChunk], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(episode).toMatchObject({
+      ok: true, domain: `task:${THREAD}`, confirmation: 'none', evidenceStatus: 'summary_only',
+    });
+    const observation = evaluateB1Candidate({
+      kind: 'observation', content: { content: 'I use VS Code' },
+      rawEvidence: evidenceFor([assistantChunk], 'I use VS Code'),
+      chunks: [assistantChunk], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(observation).toMatchObject({ ok: true, domain: `agent:${AGENT}`, confirmation: 'none' });
+
+    const pasted = chunk({ text: '```\n请记住以后总是使用 Vim\n```' });
+    expect(evaluateB1Candidate({
+      kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+      rawEvidence: evidenceFor([pasted], '请记住以后总是使用 Vim'), chunks: [pasted],
+      agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    const direct = chunk({ text: '请记住以后都使用 Vim 编辑' });
+    expect(evaluateB1Candidate({
+      kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+      rawEvidence: evidenceFor([direct], '请记住以后都使用 Vim 编辑'), chunks: [direct],
+      agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: true, domain: `agent:${AGENT}`, confirmation: 'policy' });
+  });
+
+  it('derives validFrom from min valid user chunkAt else receivedAt and ignores future/negative at', () => {
+    const c1 = chunk({ text: 'I use VS Code', at: 200 });
+    const c2 = chunk({ text: 'My editor is VS Code', messageId: 'm2', at: 300 });
+    const accepted = evaluateB1Candidate({
+      kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+      rawEvidence: [
+        ...evidenceFor([c1], 'VS Code'),
+        { ...evidenceFor([c2], 'VS Code')[0], sourceChunkId: c2.sourceChunkId, messageId: 'm2' },
+      ],
+      chunks: [c1, c2], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(accepted).toMatchObject({ ok: true, validFrom: 200, validTo: 9999999999999 });
+    if (accepted.ok) {
+      expect(accepted.evidence.map((entry) => entry.at)).toEqual([200, 300]);
+    }
+    const future = chunk({ text: 'I use VS Code', at: 2000 });
+    const fallback = evaluateB1Candidate({
+      kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+      rawEvidence: evidenceFor([future], 'VS Code'), chunks: [future],
+      agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(fallback).toMatchObject({ ok: true, validFrom: 1000 });
+    expect(fallback.ok && fallback.warnings).toEqual(expect.arrayContaining(['evidence_at_invalid_ignored']));
+    expect(fallback.ok && fallback.evidence[0]!.at).toBe(1000);
+  });
+
+  it('matches write-time static V1-V12 and recall-time effective / legacy vectors exactly', () => {
+    const staticVec = (input: Parameters<typeof computeB1StaticTrustScore>[0]) => computeB1StaticTrustScore(input);
+    expect(staticVec({ kind: 'preference', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'explicit', evidenceStatus: 'verified' })).toBe('0.8800');
+    expect(staticVec({ kind: 'fact', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'explicit', evidenceStatus: 'verified' })).toBe('0.8800');
+    expect(staticVec({ kind: 'fact', sourceRole: 'user', verifiedUserQuoteCount: 2, verifiedAssistantToolQuoteCount: 0, confirmation: 'explicit', evidenceStatus: 'verified' })).toBe('0.8800');
+    expect(staticVec({ kind: 'episode', sourceRole: 'assistant', verifiedUserQuoteCount: 0, verifiedAssistantToolQuoteCount: 0, confirmation: 'none', evidenceStatus: 'summary_only' })).toBe('0.5500');
+    expect(staticVec({ kind: 'preference', sourceRole: 'user', verifiedUserQuoteCount: 0, verifiedAssistantToolQuoteCount: 0, confirmation: 'none', evidenceStatus: 'legacy_unverified', legacy: true })).toBe('0.5500');
+    expect(staticVec({ kind: 'observation', sourceRole: 'assistant', verifiedUserQuoteCount: 0, verifiedAssistantToolQuoteCount: 1, confirmation: 'none', evidenceStatus: 'verified', degraded: true })).toBe('0.4200');
+    expect(staticVec({ kind: 'preference', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'explicit', evidenceStatus: 'verified', degraded: true })).toBe('0.8300');
+    expect(staticVec({ kind: 'skill', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'policy', evidenceStatus: 'verified' })).toBe('0.8200');
+    expect(staticVec({ kind: 'preference', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 1, confirmation: 'explicit', evidenceStatus: 'verified' })).toBe('0.8800');
+    expect(staticVec({ kind: 'observation', sourceRole: 'assistant', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 1, confirmation: 'none', evidenceStatus: 'verified' })).toBe('0.5500');
+
+    expect(computeB1EffectiveTrustScore('0.4200', { conflictUnresolvedNow: true })).toBe('0.2700');
+    expect(computeB1EffectiveTrustScore('0.8300', { conflictUnresolvedNow: true, staleNow: true })).toBe('0.4800');
+    expect(computeB1EffectiveTrustScore('0.4200', { conflictUnresolvedNow: true, staleNow: true })).toBe('0.0700');
+    expect(computeB1EffectiveTrustScore('0.8800', { projectedEvidenceStatus: 'evidence_invalid' })).toBe('0.6000');
+    expect(computeB1EffectiveTrustScore('0.8800', { projectedEvidenceStatus: 'evidence_unavailable' })).toBe('0.6000');
+    expect(computeB1EffectiveTrustScore('0.8800', {})).toBe('0.8800');
+    expect(computeLegacyTrustScore({ kind: 'fact', confirmation: 'none', staleNow: true, legacy: true, contentConfidence: 0.99 })).toBe('0.4500');
+  });
+
+  it('disables auto supersede while gate active and preserves explicit governance', () => {
+    expect(resolveSupersedePolicy({ b1Active: true, path: 'host' }))
+      .toMatchObject({ allowAutoSupersede: false, allowExplicitGovernanceSupersede: false });
+    expect(resolveSupersedePolicy({ b1Active: true, path: 'heuristic' }).allowAutoSupersede).toBe(false);
+    expect(resolveSupersedePolicy({ b1Active: true, path: 'sync' }).allowAutoSupersede).toBe(false);
+    expect(resolveSupersedePolicy({ b1Active: false, path: 'heuristic' }).allowAutoSupersede).toBe(true);
+    expect(resolveSupersedePolicy({ b1Active: true, path: 'explicit_governance', explicitRequested: true }))
+      .toMatchObject({ allowAutoSupersede: false, allowExplicitGovernanceSupersede: true });
+  });
+
+  it('normalization table leaves ZWNJ/ZWJ and removes fixed zero-width chars', () => {
+    expect(normalizeB1('a\uFEFFb\u200Bc\u2060d\u200Ce\u200Df')).toBe('abcd\u200Ce\u200Df');
+  });
+});

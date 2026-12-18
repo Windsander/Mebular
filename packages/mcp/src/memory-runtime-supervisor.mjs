@@ -126,6 +126,7 @@ export function resolveMemoryRuntimePaths({ home, env = process.env } = {}) {
     lockPath: join(dataDir, MEMORY_RUNTIME_START_LOCK_FILE),
     hostTokenPath: join(dataDir, MEMORY_RUNTIME_TOKEN_FILE),
     capabilityTokenPath: join(dataDir, MEMORY_RUNTIME_CAPABILITY_TOKEN_FILE),
+    provenanceAttestationSecretPath: join(dataDir, 'provenance-attestation-secret'),
   };
 }
 

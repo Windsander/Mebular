@@ -1096,6 +1096,7 @@ export async function startHttpServer({
   // capability 不是公共 MCP 工具；29 工具面不变。
   const memoryCapability = createMemoryCapabilityHandler({
     home,
+    dataDir: resolveMemoryRuntimePaths({ home, env: process.env }).dataDir,
     getConfig: () => config,
     getService: () => service,
     getApp: () => app,

@@ -12,6 +12,17 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeCapabilityBaseUrl } from './config.js';
+import { readCapabilityToken } from './token.js';
+import {
+  PROVENANCE_ATTESTATION_HEADER,
+  PROVENANCE_ATTESTATION_KEY_SLOT_CURRENT,
+  PROVENANCE_INTERNAL_HEADER,
+  PROVENANCE_INTERNAL_HEADER_VALUE,
+  createAttestationNonce,
+  readProvenanceAttestationSecretFile,
+  resolveProvenanceAttestationSecretPath,
+  signProvenanceAttestation,
+} from './provenance-attestation.js';
 
 export const CAPABILITY_API_PREFIX = '/internal/memory/v1';
 export const CAPABILITY_CLIENT_VERSION = 1;
@@ -182,6 +193,13 @@ export interface CapabilityClientOptions {
   onCapabilityRevoked?: (error: CapabilityClientError) => void;
   /** 生命周期门闩：draining/dormant 时拒绝新的写请求，并观察晚到的成功。 */
   lifecycle?: CapabilityLifecycleHooks;
+  /** Hidden test/embedding dependency injection (never config/env/UI). */
+  dependencies?: { b1ReleaseGate?: boolean; releaseGate?: boolean; runtimeUnicodeSupported?: boolean; runtimeUnicodeVersion?: string };
+  b1ReleaseGate?: boolean;
+  enableProvenanceAttestation?: boolean;
+  dataDir?: string;
+  attestationSecretPath?: string;
+  provenanceAttestationSecretPath?: string;
 }
 
 export interface CapabilityLifecycleHooks {
@@ -262,6 +280,10 @@ export class CapabilityClient {
   private readonly readToken?: () => string | null | Promise<string | null>;
   private readonly onCapabilityRevoked?: (error: CapabilityClientError) => void;
   private readonly lifecycle?: CapabilityLifecycleHooks;
+  private readonly attestationEnabled: boolean;
+  private readonly attestationSecretPath: string | null;
+  private attestationSecret: Buffer | null = null;
+  private readonly now: () => number;
   private token: string | null;
 
   constructor(options: CapabilityClientOptions) {
@@ -273,7 +295,15 @@ export class CapabilityClient {
       });
     }
     this.token = typeof options.token === 'string' && options.token.length > 0 ? options.token : null;
-    this.readToken = options.readToken;
+    const tokenDataDir = typeof options.dataDir === 'string' && options.dataDir.length > 0
+      ? options.dataDir : null;
+    this.readToken = options.readToken
+      ?? (tokenDataDir
+        ? async () => {
+          const record = await readCapabilityToken({ dataDir: tokenDataDir, env: {}, now: this.now() });
+          return record && !record.expired ? record.token : null;
+        }
+        : undefined);
     this.onCapabilityRevoked = options.onCapabilityRevoked;
     this.lifecycle = options.lifecycle;
     this.timeoutMs = Number.isFinite(options.timeoutMs) && (options.timeoutMs ?? 0) > 0
@@ -287,6 +317,39 @@ export class CapabilityClient {
       : 100;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.sleep = options.sleep ?? defaultSleep;
+    this.now = options.now ?? Date.now;
+    const gate = typeof options.dependencies?.b1ReleaseGate === 'boolean'
+      ? options.dependencies.b1ReleaseGate
+      : typeof options.dependencies?.releaseGate === 'boolean'
+        ? options.dependencies.releaseGate
+        : options.b1ReleaseGate === true;
+    const explicitPath = options.attestationSecretPath ?? options.provenanceAttestationSecretPath ?? null;
+    this.attestationEnabled = options.enableProvenanceAttestation === true || gate === true || explicitPath !== null;
+    this.attestationSecretPath = explicitPath
+      ?? (options.dataDir ? resolveProvenanceAttestationSecretPath(options.dataDir) : null);
+  }
+
+  private async loadAttestationSecret(refresh = false): Promise<Buffer | null> {
+    if (!this.attestationEnabled || !this.attestationSecretPath) return null;
+    if (this.attestationSecret && !refresh) return this.attestationSecret;
+    const read = await readProvenanceAttestationSecretFile(this.attestationSecretPath);
+    if (!read.ok) {
+      this.attestationSecret = null;
+      throw new CapabilityClientError('provenance_attestation_unavailable', 'provenance attestation secret 不可用', {
+        status: 0,
+        retryable: false,
+        details: { reason: read.reason },
+      });
+    }
+    this.attestationSecret = read.secret;
+    return read.secret;
+  }
+
+  private attestationRouteOf(path: string, body: unknown): '/write' | '/detail' | null {
+    if (!this.attestationEnabled) return null;
+    if (path === '/write') return '/write';
+    if (path === '/detail' && isObject(body) && body.op === 'write') return '/detail';
+    return null;
   }
 
   /** 更新内存中的 token（由调用方在轮换后主动同步）。 */
@@ -437,6 +500,40 @@ export class CapabilityClient {
           throw new CapabilityClientError('invalid_request', '请求体不可序列化');
         }
       }
+      const attestedRoute = this.attestationRouteOf(path, options.body);
+      if (attestedRoute && bodyText !== undefined && isObject(options.body)) {
+        const bodyActor = isObject(options.body.actor) ? options.body.actor : null;
+        const actorType = typeof bodyActor?.type === 'string' ? bodyActor.type : '';
+        const serverDerivedActor = actorType === 'agent' && typeof bodyActor?.agentId === 'string'
+          ? `agent:${bodyActor.agentId}`
+          : actorType === 'user' ? 'user' : actorType === 'system' ? 'system' : '';
+        const requestIdValue = options.idempotencyKey
+          ?? (typeof options.body.requestId === 'string' ? options.body.requestId : null);
+        if (serverDerivedActor && requestIdValue) {
+          const secret = await this.loadAttestationSecret();
+          if (!secret) {
+            throw new CapabilityClientError('provenance_attestation_unavailable', 'provenance attestation secret 不可用', {
+              status: 0,
+              retryable: false,
+            });
+          }
+          const signed = signProvenanceAttestation({
+            secret,
+            keySlot: PROVENANCE_ATTESTATION_KEY_SLOT_CURRENT,
+            timestamp: this.now(),
+            nonce: createAttestationNonce(),
+            route: attestedRoute,
+            serverDerivedActor,
+            requestId: requestIdValue,
+            idempotencyKeyHeader: requestIdValue,
+            batchId: typeof options.body.batchId === 'string' ? options.body.batchId : null,
+            rawBody: bodyText,
+            payload: options.body,
+          });
+          headers[PROVENANCE_INTERNAL_HEADER] = PROVENANCE_INTERNAL_HEADER_VALUE;
+          headers[PROVENANCE_ATTESTATION_HEADER] = signed.header;
+        }
+      }
 
       let decoded: DecodedResponse;
       try {
@@ -457,11 +554,13 @@ export class CapabilityClient {
         throw clientError;
       }
 
-      // 401：按契约重读一次 token，再重试一次；仍失败进入 degraded（调用方决定）。
-      if (decoded.status === 401 && this.readToken && !tokenRefreshed) {
+      // 401：按契约重读一次 token + attestation secret，用新鲜 timestamp/nonce
+      // 重签同 Idempotency-Key/body 重试一次；仍失败进入 degraded。
+      if (decoded.status === 401 && !tokenRefreshed && (this.readToken || attestedRoute !== null)) {
         tokenRefreshed = true;
         try {
-          await this.currentToken({ refresh: true });
+          if (this.readToken) await this.currentToken({ refresh: true });
+          if (attestedRoute !== null) await this.loadAttestationSecret(true);
           continue;
         } catch {
           throw new CapabilityClientError('capability_token_invalid', 'capability token 已失效', {

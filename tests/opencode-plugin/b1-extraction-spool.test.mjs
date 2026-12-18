@@ -915,7 +915,17 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
 
   it('win32 platform skips directory fsync explicitly while writes succeed and fault injection still works', () => {
     const home = tempHome();
-    const spool = new ExtractionSpool({ home, now: () => NOW, platform: 'win32' });
+    let directoryFsCalls = 0;
+    const spool = new ExtractionSpool({
+      home,
+      now: () => NOW,
+      platform: 'win32',
+      directoryFs: {
+        open: () => { directoryFsCalls += 1; return 77; },
+        fsync: () => { directoryFsCalls += 1; },
+        close: () => { directoryFsCalls += 1; },
+      },
+    });
     expect(spool.durability).toMatchObject({
       degraded: false,
       commitUnknown: false,
@@ -935,6 +945,7 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     expect(spool.durability.directorySyncUnsupported).toBe(true);
     expect(spool.durability.directorySyncMode).toBe('unsupported_win32');
     expect(spool.durability.directorySyncSkipped).toBeGreaterThanOrEqual(1);
+    expect(directoryFsCalls).toBe(0);
     // Directory fsync unsupported is explicit, not a degraded I/O failure.
     expect(existsSync(join(home, 'opencode-plugin-spool', `${batchId}.json`))).toBe(true);
 
@@ -951,6 +962,86 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     expect(spool.durability.commitUnknown).toBe(true);
     spool.fsyncDir = originalFsync;
     expect(spool.reconcileCommitUnknown(batchId)).toMatchObject({ ok: true, state: 'buffered' });
+  });
+
+  it('POSIX directory open/fsync/close errno errors are fail-closed commit_unknown, never unsupported', () => {
+    const codes = ['EPERM', 'EACCES', 'EINVAL', 'EBADF', 'EIO', 'ENOSPC'];
+    const phases = ['open', 'fsync', 'close'];
+    for (let caseIndex = 0; caseIndex < codes.length * phases.length; caseIndex += 1) {
+      const code = codes[caseIndex % codes.length];
+      const phase = phases[Math.floor(caseIndex / codes.length)];
+      const home = tempHome();
+      let opened = 0;
+      let closed = 0;
+      const failure = () => Object.assign(new Error(code), { code });
+      const spool = new ExtractionSpool({
+        home,
+        now: () => NOW,
+        platform: 'darwin',
+        directoryFs: {
+          open: () => {
+            opened += 1;
+            if (phase === 'open') throw failure();
+            return 101;
+          },
+          fsync: () => {
+            if (phase === 'fsync') throw failure();
+          },
+          close: () => {
+            closed += 1;
+            if (phase === 'close') throw failure();
+          },
+        },
+      });
+      const batchId = `b_${(caseIndex + 1).toString(16).padStart(40, '0')}`;
+      const write = spool.writeEntry(baseEntry({
+        batchId,
+        state: 'buffered',
+        chunks: [{ sourceChunkId: 'c_secret', text: 'secret-path-content' }],
+      }));
+      expect({ code, phase, ok: write.ok }).toEqual({ code, phase, ok: false });
+      expect(write.reason).toBe('commit_unknown');
+      expect(write.commitUnknown).toBe(true);
+      expect(write.durable).toBe(false);
+      expect(write.durabilityDegraded).toBe(true);
+      expect(write.writeErrorCode).toBe(code);
+      expect(spool.durability.degraded).toBe(true);
+      expect(spool.durability.errors).toBeGreaterThanOrEqual(1);
+      expect(spool.durability.lastErrorCode).toBe(code);
+      expect(spool.durability.commitUnknown).toBe(true);
+      expect(spool.durability.directorySyncSupported).toBe(true);
+      expect(spool.durability.directorySyncUnsupported).toBe(false);
+      expect(spool.durability.directorySyncMode).toBe('fsync_dir');
+      expect(spool.durability.directorySyncSkipped).toBe(0);
+      expect(spool.commitUnknownFiles.size).toBe(1);
+      // Durability metadata is sanitized (stable errno code only, no path/content).
+      const durabilityText = JSON.stringify(spool.durability);
+      expect(durabilityText).not.toContain(home);
+      expect(durabilityText).not.toContain('secret-path-content');
+      expect(durabilityText).not.toContain('c_secret');
+      expect(opened).toBe(1);
+      expect(closed).toBe(phase === 'open' ? 0 : 1);
+      const file = join(home, 'opencode-plugin-spool', `${batchId}.json`);
+      expect(existsSync(file)).toBe(true);
+      expect(JSON.parse(readFileSync(file, 'utf8')).state).toBe('buffered');
+      const blocked = spool.transition(batchId, 'dead_letter');
+      expect(blocked).toMatchObject({
+        ok: false,
+        reason: 'commit_unknown_reconcile_required',
+        commitUnknown: true,
+      });
+      expect(existsSync(file)).toBe(true);
+      expect(spool.getDeadLetterAudit()).toHaveLength(0);
+      expect(spool.reconcileCommitUnknown(batchId)).toMatchObject({
+        ok: true,
+        commitResolved: true,
+        resolution: 'file_readback',
+        state: 'buffered',
+      });
+      expect(spool.commitUnknownFiles.size).toBe(0);
+      expect(spool.durability.commitUnknown).toBe(false);
+      expect(spool.durability.degraded).toBe(true);
+    }
   });
 
   it('reports durability degradation explicitly on fsync/unlink failure', () => {

@@ -802,9 +802,20 @@ export class ExtractionSpool {
     this.dir = options.dir ?? join(options.home, B1_SPOOL_DIR_NAME);
     this.now = typeof options.now === 'function' ? options.now : Date.now;
     this.auditFile = join(this.dir, '_dead-letter-audit.json');
-    this.platform = typeof options.platform === 'string' && options.platform.length > 0
-      ? options.platform
-      : process.platform;
+    this.platformExplicit = typeof options.platform === 'string' && options.platform.length > 0;
+    this.platform = this.platformExplicit ? options.platform : process.platform;
+    const directoryFs = asObject(options.directoryFs) ? options.directoryFs : {};
+    this.directoryFs = {
+      open: typeof directoryFs.open === 'function'
+        ? directoryFs.open
+        : () => openSync(this.dir, 'r'),
+      fsync: typeof directoryFs.fsync === 'function'
+        ? directoryFs.fsync
+        : (fd) => fsyncSync(fd),
+      close: typeof directoryFs.close === 'function'
+        ? directoryFs.close
+        : (fd) => closeSync(fd),
+    };
     const directorySyncUnsupported = this.platform === 'win32';
     this.durability = {
       degraded: false,
@@ -850,40 +861,40 @@ export class ExtractionSpool {
 
   fsyncDir() {
     // Windows does not support fsync on directory handles (libuv fsync of a
-    // directory fd returns EPERM). Skip explicitly and expose the platform
-    // durability limitation instead of crashing or pretending it succeeded.
-    if (this.platform === 'win32' || process.platform === 'win32') {
+    // directory fd returns EPERM). Skip ONLY the explicit win32 platform path
+    // and expose the platform durability limitation instead of crashing or
+    // pretending it succeeded.
+    const effectivePlatform = this.platformExplicit
+      ? this.platform
+      : (this.platform === 'win32' ? 'win32' : process.platform);
+    if (effectivePlatform === 'win32') {
       this.durability.directorySyncSupported = false;
       this.durability.directorySyncUnsupported = true;
       this.durability.directorySyncMode = 'unsupported_win32';
       this.durability.directorySyncSkipped += 1;
       return;
     }
+    // POSIX: never classify errno as "unsupported" without a proven FS
+    // capability; any directory open/fsync/close error is fail-closed.
     let fd = null;
+    let primaryError = null;
     try {
-      fd = openSync(this.dir, 'r');
-      fsyncSync(fd);
+      fd = this.directoryFs.open();
+      this.directoryFs.fsync(fd);
     } catch (error) {
-      // Only the directory open/fsync path may classify platform/filesystem
-      // unsupported errors; real I/O errors (EIO/EACCES etc.) remain failures.
-      const code = typeof error?.code === 'string' ? error.code : '';
-      if (code === 'EPERM' || code === 'EISDIR' || code === 'ENOTSUP' || code === 'EINVAL') {
-        this.durability.directorySyncSupported = false;
-        this.durability.directorySyncUnsupported = true;
-        this.durability.directorySyncMode = 'unsupported_dir_fsync';
-        this.durability.directorySyncSkipped += 1;
-        return;
-      }
-      this.recordDurabilityFailure(error);
-      throw error;
+      primaryError = error;
     } finally {
       if (fd !== null) {
         try {
-          closeSync(fd);
-        } catch (error) {
-          this.recordDurabilityFailure(error);
+          this.directoryFs.close(fd);
+        } catch (closeError) {
+          if (primaryError === null) primaryError = closeError;
         }
       }
+    }
+    if (primaryError !== null) {
+      this.recordDurabilityFailure(primaryError);
+      throw primaryError;
     }
   }
 

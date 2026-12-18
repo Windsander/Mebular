@@ -34,12 +34,34 @@ import {
   openCapabilityBarrier,
   withBarrierFence,
 } from './reconcile-barrier.mjs';
-import { validateFactConflictIpcPayload } from './fact-runtime.mjs';
+import {
+  validateFactConflictIpcPayload,
+  validateRelationEvidenceIpcPayload,
+  validateConflictScanIpcPayload,
+} from './fact-runtime.mjs';
+import {
+  validatePlannerGatePayload,
+  validatePlannerPlanPayload,
+  RECONCILE_DEFAULT_TIMEOUT_MS,
+  RECONCILE_DEFAULT_MAX_INPUT_SIDES,
+  RECONCILE_TIMEOUT_MIN_MS,
+  RECONCILE_TIMEOUT_MAX_MS,
+  RECONCILE_MAX_INPUT_SIDES,
+} from './reconcile-planner.mjs';
 
 const WORKER_ENTRY_REL = 'packages/mcp/src/reconcile-worker.mjs';
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function supervisorSnapshotSafe(supervisor) {
+  if (!supervisor || typeof supervisor !== 'object') return null;
+  try {
+    if (typeof supervisor.snapshot === 'function') return supervisor.snapshot();
+    if (supervisor.statusState && typeof supervisor.statusState === 'object') return supervisor.statusState;
+  } catch { /* ignore */ }
+  return null;
 }
 
 class SupervisorError extends Error {
@@ -58,6 +80,7 @@ export class ReconcileSupervisor {
     this.getApp = options.getApp ?? (() => null);
     this.capability = options.capability ?? null;
     this.sidecarSupervisor = options.sidecarSupervisor ?? null;
+    this.getConfig = options.getConfig ?? (() => null);
     this.now = options.now ?? (() => Date.now());
     this.env = options.env ?? process.env;
     this.workerEntryPath = options.workerEntryPath
@@ -91,6 +114,17 @@ export class ReconcileSupervisor {
     this.lastTickError = null;
     this.lastTickResult = null;
     this.lastWorkerStderr = '';
+    this.stuckPollMs = Math.max(100, Number(options.stuckPollMs) || 500);
+    this.stuckPollTimer = null;
+    this.stuckPollInFlight = false;
+    this.stuckPollController = null;
+    this.stuckRestartInProgress = false;
+    this.stuckRestartAttempts = 0;
+    this.stuckRestartCooldownUntil = 0;
+    this.stuckRestartLastWarning = null;
+    this.stuckRestartLastResult = null;
+    this.RECONCILE_STUCK_GATE_WAIT_MS = options.stuckGateWaitMs ?? 5000;
+    this.RECONCILE_STUCK_RESTART_WAIT_MS = options.stuckRestartWaitMs ?? 2000;
   }
 
   #setError(error) {
@@ -114,6 +148,13 @@ export class ReconcileSupervisor {
       lastTickResult: this.lastTickResult,
       lastWorkerStderr: this.lastWorkerStderr.slice(-1000),
       lock: lock ? { ownerToken: lock.ownerToken, epoch: lock.epoch, leaseUntil: lock.leaseUntil } : null,
+      stuckRestart: {
+        inProgress: this.stuckRestartInProgress,
+        attempts: this.stuckRestartAttempts,
+        cooldownUntil: this.stuckRestartCooldownUntil,
+        lastWarning: this.stuckRestartLastWarning,
+        lastResult: this.stuckRestartLastResult,
+      },
     };
   }
 
@@ -146,6 +187,257 @@ export class ReconcileSupervisor {
       }
     }
     return barrier;
+  }
+
+  /** Read-only barrier probe for planner endpoints: no autoRecover/ensureBarrier/write. */
+  async #assertPlannerBarrierReadOnly() {
+    let barrier = null;
+    if (this.capability && typeof this.capability.barrier === 'function') {
+      barrier = this.capability.barrier();
+    }
+    if (!barrier) barrier = this.barrierFallback;
+    if (!barrier) return;
+    if (barrier.state === 'recovery_pending') {
+      throw new SupervisorError('planner_paused', 'barrier recovery_pending; planner read-only rejected', true);
+    }
+    if (typeof barrier.isHealthy === 'function' && !barrier.isHealthy()) {
+      throw new SupervisorError('barrier_corrupt', 'barrier 损坏; planner read-only rejected', false);
+    }
+  }
+
+  #plannerRuntimeConfig() {
+    let raw = null;
+    try {
+      const cfg = typeof this.getConfig === 'function' ? this.getConfig() : null;
+      raw = cfg && typeof cfg === 'object' ? (cfg.memoryRuntime ?? null) : null;
+    } catch {
+      raw = null;
+    }
+    const enabled = raw?.enabled === true;
+    const rp = raw && typeof raw.reconcilePlanner === 'object' && raw.reconcilePlanner
+      ? raw.reconcilePlanner : {};
+    const timeoutRaw = rp.timeoutMs;
+    const timeoutMs = Number.isInteger(timeoutRaw)
+      && timeoutRaw >= RECONCILE_TIMEOUT_MIN_MS && timeoutRaw <= RECONCILE_TIMEOUT_MAX_MS
+      ? timeoutRaw : RECONCILE_DEFAULT_TIMEOUT_MS;
+    const maxRaw = rp.maxInputSides;
+    const maxInputSides = Number.isInteger(maxRaw)
+      && maxRaw >= 2 && maxRaw <= RECONCILE_MAX_INPUT_SIDES
+      ? maxRaw : RECONCILE_DEFAULT_MAX_INPUT_SIDES;
+    const warnings = [];
+    if (rp.enabled !== undefined || rp.mode !== undefined) warnings.push('reconcile_planner_gate_ignored');
+    if (timeoutMs > 750) warnings.push('reconcile_planner_timeout_above_tick_cap');
+    return { enabled, timeoutMs, maxInputSides, warnings };
+  }
+
+  async #plannerGateReadOnly(payload) {
+    const config = this.#plannerRuntimeConfig();
+    const base = {
+      v: 1,
+      degraded: false,
+      reason: null,
+      configFingerprint: null,
+      timeoutMs: config.timeoutMs,
+      maxInputSides: config.maxInputSides,
+    };
+    if (config.enabled !== true) {
+      return {
+        ...base,
+        gate: 'off',
+        source: 'none',
+        sourcePresent: false,
+        ...(config.warnings.length > 0 ? { warnings: config.warnings } : {}),
+      };
+    }
+    const supervisor = this.sidecarSupervisor;
+    if (!supervisor || typeof supervisor.getReconcilePlannerMeta !== 'function') {
+      return {
+        ...base,
+        gate: 'off',
+        source: 'none',
+        sourcePresent: false,
+        degraded: true,
+        reason: 'sidecar_unavailable',
+      };
+    }
+    const now = this.now();
+    const remaining = Math.max(1, Math.min(
+      150,
+      payload.deadlineAt - now,
+      payload.timeoutMs > 0 ? payload.timeoutMs : 150,
+    ));
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      try { controller.abort('deadline'); } catch { /* ignore */ }
+    }, remaining);
+    timer.unref?.();
+    try {
+      const result = await supervisor.getReconcilePlannerMeta({
+        timeoutMs: remaining,
+        signal: controller.signal,
+      });
+      if (!result || result.ok !== true || !result.meta
+        || !['off', 'heuristic', 'model'].includes(result.meta.gate)
+        || typeof result.meta.source !== 'string'
+        || typeof result.meta.sourcePresent !== 'boolean'
+        || (result.meta.configFingerprint !== null
+          && (typeof result.meta.configFingerprint !== 'string'
+            || !/^[0-9a-f]{64}$/.test(result.meta.configFingerprint)))) {
+        return {
+          ...base,
+          gate: 'off',
+          source: 'none',
+          sourcePresent: false,
+          degraded: true,
+          reason: 'sidecar_unavailable',
+        };
+      }
+      const meta = result.meta;
+      return {
+        ...base,
+        gate: meta.gate,
+        source: meta.source,
+        sourcePresent: meta.sourcePresent === true,
+        configFingerprint: meta.configFingerprint ?? null,
+        ...(config.warnings.length > 0 ? { warnings: config.warnings } : {}),
+      };
+    } catch {
+      return {
+        ...base,
+        gate: 'off',
+        source: 'none',
+        sourcePresent: false,
+        degraded: true,
+        reason: 'sidecar_unavailable',
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #plannerPlanReadOnly(payload) {
+    const config = this.#plannerRuntimeConfig();
+    if (config.enabled !== true) {
+      throw new SupervisorError('planner_gate_changed', 'memoryRuntime disabled', false);
+    }
+    if (payload.input?.sides?.length > config.maxInputSides) {
+      throw new SupervisorError('planner_input_invalid', 'input sides exceed maxInputSides', false);
+    }
+    await this.#assertPlannerBarrierReadOnly();
+    const supervisor = this.sidecarSupervisor;
+    if (!supervisor || typeof supervisor.requestReconcilePlan !== 'function') {
+      throw new SupervisorError('planner_sidecar_unavailable', 'sidecar broker unavailable', true);
+    }
+    const now = this.now();
+    const timeoutMs = Math.max(1, Math.min(payload.timeoutMs, payload.deadlineAt - now));
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      try { controller.abort('deadline'); } catch { /* ignore */ }
+    }, Math.max(1, payload.deadlineAt - now));
+    timer.unref?.();
+    try {
+      const result = await supervisor.requestReconcilePlan({
+        body: {
+          v: 1,
+          requestId: payload.requestId,
+          deadlineAt: payload.deadlineAt,
+          timeoutMs,
+          expectedGateFingerprint: payload.expectedGateFingerprint,
+          input: payload.input,
+        },
+        deadlineAt: payload.deadlineAt,
+        timeoutMs,
+        signal: controller.signal,
+      });
+      if (!result || result.ok !== true) {
+        const code = typeof result?.code === 'string' ? result.code : 'planner_sidecar_unavailable';
+        const error = new SupervisorError(code, 'planner plan failed', result?.retryable === true);
+        if (typeof result?.sourceClass === 'string' && ['local', 'api', 'host'].includes(result.sourceClass)) {
+          error.sourceClass = result.sourceClass;
+        }
+        throw error;
+      }
+      const data = result.data ?? result;
+      if (!data || typeof data !== 'object' || !data.plan || typeof data.plan !== 'object') {
+        throw new SupervisorError('planner_invalid_output', 'planner response schema invalid', false);
+      }
+      return {
+        plan: data.plan,
+        meta: data.meta && typeof data.meta === 'object'
+          ? {
+              sourceClass: data.meta.sourceClass === 'api' ? 'api' : 'local',
+              latencyMs: typeof data.meta.latencyMs === 'number' && Number.isFinite(data.meta.latencyMs)
+                ? Math.max(0, data.meta.latencyMs) : 0,
+            }
+          : { sourceClass: 'local', latencyMs: 0 },
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #maintenanceLockOwnership(payload) {
+    await this.#withVerifiedWorkerFence(payload);
+    await this.#assertPlannerBarrierReadOnly();
+    if (payload.v !== 1 || !Array.isArray(payload.paths) || payload.paths.length > 8) {
+      throw new SupervisorError('validation_error', 'lockOwnership payload 非法', false);
+    }
+    for (const key of Object.keys(payload)) {
+      if (!['v', 'requestId', 'paths', 'ownerToken', 'epoch', 'workerSession', 'workerPid',
+        'workerStartTime', 'workerTokenHash', 'fence'].includes(key)) {
+        throw new SupervisorError('validation_error', `lockOwnership 未知字段 ${key}`, false);
+      }
+    }
+    const canonicalBytes = Buffer.byteLength(canonicalJson(payload), 'utf8');
+    if (canonicalBytes > 512) throw new SupervisorError('validation_error', 'lockOwnership payload 超过 512B', false);
+    const { join, resolve } = await import('node:path');
+    const { processStartTimeOf } = await import('./reconcile-safe-lock.mjs');
+    const allowed = new Set([
+      resolve(join(this.home, 'runtime', 'runtime-start.lock')),
+      resolve(join(this.dataDir, 'daemon.lock')),
+      resolve(join(this.home, 'lock')),
+    ]);
+    const selfPids = new Set([process.pid]);
+    try {
+      const snap = supervisorSnapshotSafe(this.sidecarSupervisor);
+      if (snap && Number.isInteger(snap.pid)) selfPids.add(snap.pid);
+    } catch { /* ignore */ }
+    const ownedByParent = [];
+    for (const rawPath of payload.paths) {
+      let owned = false;
+      if (typeof rawPath === 'string' && rawPath.length > 0 && rawPath.length <= 256
+        && !rawPath.includes('\0') && !rawPath.split(/[\\/]/).includes('..')) {
+        const normalized = resolve(rawPath);
+        if (allowed.has(normalized)) {
+          const record = await readJsonSafe(normalized, null);
+          if (record && typeof record === 'object' && Number.isInteger(record.pid) && record.pid > 0
+            && selfPids.has(record.pid)) {
+            let live = false;
+            try {
+              process.kill(record.pid, 0);
+              live = true;
+            } catch (error) {
+              live = error?.code === 'EPERM';
+            }
+            if (live) {
+              const actual = processStartTimeOf(record.pid);
+              const recordedStart = typeof record.processStartTime === 'number'
+                && Number.isFinite(record.processStartTime)
+                ? record.processStartTime
+                : (typeof record.startedAt === 'string' && Number.isFinite(Date.parse(record.startedAt))
+                  ? Date.parse(record.startedAt) : null);
+              if (recordedStart !== null
+                && typeof actual === 'number' && Number.isFinite(actual)
+                && Math.abs(actual - recordedStart) <= 5000) {
+                owned = true;
+              }
+            }
+          }
+        }
+      }
+      ownedByParent.push(owned);
+    }
+    return { v: 1, ownedByParent };
   }
 
   async #reclaimOrphanBeforeFork() {
@@ -203,6 +495,7 @@ export class ReconcileSupervisor {
       await this.#cleanupAllRebuildScans();
       this.#spawnWorker();
       this.#startWatchdog();
+      this.#startStuckWatch();
       return this.snapshot();
     })().catch((error) => {
       this.#setError(error);
@@ -485,7 +778,9 @@ export class ReconcileSupervisor {
     } catch (error) {
       const code = typeof error?.code === 'string' ? error.code : 'supervisor_error';
       const retryable = error?.retryable === true;
-      response = { ok: false, error: { code, retryable } };
+      const sourceClass = typeof error?.sourceClass === 'string' && ['local', 'api', 'host'].includes(error.sourceClass)
+        ? error.sourceClass : null;
+      response = { ok: false, error: { code, retryable, ...(sourceClass ? { sourceClass } : {}) } };
     }
     try {
       if (!child.connected) return;
@@ -1154,6 +1449,79 @@ export class ReconcileSupervisor {
           payload, currentTokenId, tokenRecord,
         });
       }
+      case 'barrier.probe': {
+        await this.#withVerifiedWorkerFence(payload);
+        await this.#assertPlannerBarrierReadOnly();
+        return { healthy: true };
+      }
+      case 'planner.gate': {
+        await this.#withVerifiedWorkerFence(payload);
+        let validated;
+        try {
+          validated = validatePlannerGatePayload(payload, { now: () => this.now() });
+        } catch (error) {
+          throw new SupervisorError('validation_error', error?.message ?? 'planner.gate payload 非法', false);
+        }
+        await this.#assertPlannerBarrierReadOnly();
+        return this.#plannerGateReadOnly(validated);
+      }
+      case 'planner.plan': {
+        await this.#withVerifiedWorkerFence(payload);
+        let validated;
+        try {
+          const cfg = this.#plannerRuntimeConfig();
+          validated = validatePlannerPlanPayload(payload, {
+            now: () => this.now(),
+            maxInputSides: cfg.maxInputSides,
+          });
+        } catch (error) {
+          throw new SupervisorError(
+            error?.message?.includes('input') ? 'planner_input_invalid' : 'validation_error',
+            error?.message ?? 'planner.plan payload 非法',
+            false,
+          );
+        }
+        return this.#plannerPlanReadOnly(validated);
+      }
+      case 'capability.relationEvidence': {
+        await this.#withVerifiedWorkerFence(payload);
+        await this.#assertPlannerBarrierReadOnly();
+        let validated;
+        try {
+          validated = validateRelationEvidenceIpcPayload(payload, { now: () => this.now() });
+        } catch (error) {
+          throw new SupervisorError('validation_error', error?.message ?? 'relationEvidence payload 非法', false);
+        }
+        const runtime = this.capability?.factRuntime;
+        if (!runtime || typeof runtime.relationEvidence !== 'function') {
+          return {
+            v: 1, available: false, stale: false, reason: 'authority_unavailable',
+            ...(validated.legacyEvidenceUpgrade ? { legacyEvidenceUpgradeApplied: false } : {}),
+          };
+        }
+        return await runtime.relationEvidence(validated);
+      }
+      case 'capability.conflictScan': {
+        await this.#withVerifiedWorkerFence(payload);
+        await this.#assertPlannerBarrierReadOnly();
+        let validated;
+        try {
+          validated = validateConflictScanIpcPayload(payload, { now: () => this.now() });
+        } catch (error) {
+          throw new SupervisorError('validation_error', error?.message ?? 'conflictScan payload 非法', false);
+        }
+        const runtime = this.capability?.factRuntime;
+        if (!runtime || typeof runtime.conflictScan !== 'function') {
+          return {
+            v: 1, available: false, stale: false, reason: 'authority_unavailable', stream: validated.stream,
+            items: [], nextAfter: null, hasMore: false, streamDone: false, warningCodes: [],
+          };
+        }
+        return await runtime.conflictScan(validated);
+      }
+      case 'maintenance.lockOwnership': {
+        return this.#maintenanceLockOwnership(payload);
+      }
       case 'capability.factConflicts': {
         await this.#withVerifiedWorkerFence(payload);
         let validated;
@@ -1751,6 +2119,256 @@ export class ReconcileSupervisor {
     return false;
   }
 
+  #startStuckWatch() {
+    if (this.stuckPollTimer) return;
+    if (!this.sidecarSupervisor || typeof this.sidecarSupervisor.readReconcilePlannerStuck !== 'function') return;
+    const poll = async () => {
+      if (this.disposed || this.stuckPollInFlight) return;
+      this.stuckPollInFlight = true;
+      const controller = new AbortController();
+      this.stuckPollController = controller;
+      const timer = setTimeout(() => {
+        try { controller.abort('poll_timeout'); } catch { /* ignore */ }
+      }, 500);
+      timer.unref?.();
+      try {
+        const result = await this.sidecarSupervisor.readReconcilePlannerStuck({
+          timeoutMs: 500,
+          signal: controller.signal,
+        });
+        if (result?.available === true && result?.confirmed === true) {
+          if (!this.stuckRestartInProgress) void this.#handleStuckRestart();
+        }
+      } catch { /* status read errors are tolerated */ } finally {
+        clearTimeout(timer);
+        if (this.stuckPollController === controller) this.stuckPollController = null;
+        this.stuckPollInFlight = false;
+      }
+    };
+    this.stuckPollTimer = setInterval(() => { void poll(); }, this.stuckPollMs);
+    this.stuckPollTimer.unref?.();
+  }
+
+  #isManagedSidecarInstance() {
+    const supervisor = this.sidecarSupervisor;
+    if (!supervisor) return false;
+    try {
+      const snap = typeof supervisor.snapshot === 'function' ? supervisor.snapshot() : null;
+      if (typeof supervisor.isManagedInstance === 'function') {
+        if (supervisor.isManagedInstance() === true) return true;
+      }
+      if (snap && typeof snap === 'object') {
+        return snap.managed === true && snap.attached === false
+          && snap.manualStart !== true && snap.detached !== true;
+      }
+    } catch { /* ignore */ }
+    return false;
+  }
+
+  async #captureManagedEngineInfo() {
+    const supervisor = this.sidecarSupervisor;
+    let packId = null;
+    let enginePid = null;
+    let engineStartedAt = null;
+    try {
+      const snap = typeof supervisor.snapshot === 'function' ? supervisor.snapshot() : null;
+      if (snap && typeof snap === 'object') {
+        packId = typeof snap.activePackId === 'string' ? snap.activePackId
+          : (typeof snap.inference?.active?.packId === 'string' ? snap.inference.active.packId : null);
+        const pid = snap.enginePid ?? snap.inference?.active?.engine?.pid ?? snap.inference?.engine?.pid;
+        if (Number.isInteger(pid)) enginePid = pid;
+        const started = snap.engineProcessStartTime
+          ?? snap.inference?.active?.engine?.processStartTime
+          ?? snap.inference?.engine?.processStartTime;
+        if (typeof started === 'number') engineStartedAt = started;
+      }
+    } catch { /* ignore */ }
+    if ((!packId || !enginePid) && typeof supervisor.inferenceStatus === 'function') {
+      try {
+        const inf = await supervisor.inferenceStatus();
+        const data = inf?.data ?? inf;
+        if (!packId && typeof data?.active?.packId === 'string') packId = data.active.packId;
+        const pid = data?.active?.engine?.pid ?? data?.engine?.pid;
+        if (!enginePid && Number.isInteger(pid)) enginePid = pid;
+        const started = data?.active?.engine?.processStartTime
+          ?? data?.engine?.processStartTime;
+        if (engineStartedAt === null && typeof started === 'number') engineStartedAt = started;
+      } catch { /* ignore */ }
+    }
+    // Always capture the OS process start identity at capture time (never health-ready time);
+    // falls back to ps lstart when view lacks processStartTime.
+    if (Number.isInteger(enginePid) && enginePid > 0) {
+      let actual = null;
+      try {
+        const mod = await import('./reconcile-safe-lock.mjs');
+        if (typeof mod.processStartTimeOf === 'function') actual = mod.processStartTimeOf(enginePid);
+      } catch { actual = null; }
+      if (typeof actual === 'number' && Number.isFinite(actual)) engineStartedAt = actual;
+      else if (typeof engineStartedAt !== 'number' || !Number.isFinite(engineStartedAt)) engineStartedAt = null;
+    }
+    return { packId, enginePid, engineStartedAt };
+  }
+
+  #stuckStartSucceeded(result) {
+    if (!result || typeof result !== 'object') return false;
+    if (result.error) return false;
+    const stateOk = result.state === 'ready'
+      || (result.state === 'degraded' && result.available === true)
+      || (result.running === true && result.state === undefined);
+    if (!stateOk) return false;
+    if (Object.prototype.hasOwnProperty.call(result, 'managed')
+      && !(result.managed === true && result.attached !== true)) return false;
+    return true;
+  }
+
+  async #handleStuckRestart() {
+    if (this.disposed || this.stuckRestartInProgress) return;
+    const supervisor = this.sidecarSupervisor;
+    if (!supervisor) return;
+    if (this.now() < this.stuckRestartCooldownUntil) return;
+    if (!this.#isManagedSidecarInstance()) {
+      this.stuckRestartLastResult = { status: 'external_not_managed' };
+      return;
+    }
+    const stillStuckConfirmed = async () => {
+      try {
+        if (typeof supervisor.readReconcilePlannerStuck !== 'function') return true;
+        const latest = await supervisor.readReconcilePlannerStuck({
+          timeoutMs: 500, signal: AbortSignal.timeout(500),
+        });
+        if (latest?.available === true && latest?.confirmed === false) return false;
+        return true;
+      } catch { return true; }
+    };
+    // Re-check before stopping: provider may have settled since the watcher poll.
+    if (!(await stillStuckConfirmed())) {
+      this.stuckRestartLastResult = { status: 'stuck_cleared' };
+      return;
+    }
+    this.stuckRestartInProgress = true;
+    this.stuckRestartAttempts += 1;
+    this.stuckRestartLastWarning = null;
+    try {
+      if (typeof supervisor.setAutoRestartSuspended === 'function') {
+        supervisor.setAutoRestartSuspended(true);
+      }
+      if (!(await stillStuckConfirmed())) {
+        this.stuckRestartLastResult = { status: 'stuck_cleared' };
+        return;
+      }
+      const { packId, enginePid, engineStartedAt } = await this.#captureManagedEngineInfo();
+      if (packId && typeof supervisor.stopEngineWithTimeout === 'function') {
+        try {
+          await supervisor.stopEngineWithTimeout(packId, {
+            timeoutMs: 1500,
+            signal: AbortSignal.timeout(1500),
+          });
+        } catch { /* continue to sidecar stop */ }
+      }
+      if (!(await stillStuckConfirmed())) {
+        this.stuckRestartLastResult = { status: 'stuck_cleared' };
+        return;
+      }
+      let stopResult = null;
+      let stopError = null;
+      try {
+        if (typeof supervisor.stopManagedSidecarWithEngineCleanup === 'function') {
+          stopResult = await supervisor.stopManagedSidecarWithEngineCleanup({
+            stopTimeoutMs: 5000,
+            enginePid,
+            engineStartedAt,
+          });
+        } else if (typeof supervisor.stop === 'function') {
+          stopResult = await supervisor.stop({ includeAttached: false, timeoutMs: 5000 });
+        }
+      } catch (error) {
+        stopError = error?.code ?? 'stop_failed';
+      }
+      const stopCode = stopError ?? (stopResult?.error?.code ?? null);
+      const stopState = stopResult?.state;
+      if (stopCode || (stopState !== 'stopped' && stopState !== undefined)) {
+        this.stuckRestartLastWarning = 'reconcile_stuck_restart_failed';
+        this.stuckRestartLastResult = {
+          status: 'stop_failed',
+          code: stopCode ?? stopState ?? 'stop_incomplete',
+          attempts: this.stuckRestartAttempts,
+        };
+        this.stuckRestartCooldownUntil = this.now() + 30_000;
+        return;
+      }
+      // Wait for maintenance gate/LCK-3 release before any start (never start while worker holds LCK-3).
+      const gateDeadline = this.now() + this.RECONCILE_STUCK_GATE_WAIT_MS;
+      let gateOpen = false;
+      for (;;) {
+        let canStart = false;
+        try {
+          canStart = typeof this.canAutoStartSidecar === 'function'
+            ? await this.canAutoStartSidecar() === true
+            : true;
+        } catch {
+          canStart = false;
+        }
+        if (canStart) { gateOpen = true; break; }
+        if (this.disposed) break;
+        if (this.now() >= gateDeadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (!gateOpen) {
+        this.stuckRestartLastWarning = 'planner_stuck_gate_wait';
+        this.stuckRestartLastResult = { status: 'gate_wait_timeout', attempts: this.stuckRestartAttempts };
+        this.stuckRestartCooldownUntil = this.now() + 30_000;
+        return;
+      }
+      let started = false;
+      let lastStartCode = null;
+      const retries = [0, 250, 500, 1000];
+      for (let attempt = 0; attempt < retries.length; attempt += 1) {
+        if (retries[attempt] > 0) {
+          await new Promise((resolve) => setTimeout(resolve, retries[attempt]));
+        }
+        if (this.disposed) break;
+        try {
+          const startedNow = typeof this.canAutoStartSidecar === 'function'
+            ? await this.canAutoStartSidecar() === true
+            : true;
+          if (!startedNow) {
+            if (lastStartCode === null) lastStartCode = 'gate_closed';
+            continue;
+          }
+          const startResult = await supervisor.start();
+          if (this.#stuckStartSucceeded(startResult)) {
+            started = true;
+            lastStartCode = null;
+            break;
+          }
+          lastStartCode = startResult?.error?.code
+            ?? (typeof startResult?.state === 'string' ? startResult.state : 'start_failed');
+        } catch (error) {
+          lastStartCode = error?.code ?? 'start_failed';
+        }
+      }
+      if (started) {
+        this.stuckRestartLastResult = { status: 'restarted' };
+        this.stuckRestartLastWarning = null;
+        this.stuckRestartCooldownUntil = 0;
+        this.stuckRestartAttempts = 0;
+      } else {
+        this.stuckRestartLastWarning = 'reconcile_stuck_restart_failed';
+        this.stuckRestartLastResult = {
+          status: 'start_failed',
+          code: lastStartCode ?? 'start_failed',
+          attempts: this.stuckRestartAttempts,
+        };
+        this.stuckRestartCooldownUntil = this.now() + 30_000;
+      }
+    } finally {
+      if (typeof supervisor.setAutoRestartSuspended === 'function') {
+        supervisor.setAutoRestartSuspended(false);
+      }
+      this.stuckRestartInProgress = false;
+    }
+  }
+
   async dispose() {
     this.disposed = true;
     this.stopping = true;
@@ -1764,6 +2382,14 @@ export class ReconcileSupervisor {
     if (this.watchdogTimer) {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;
+    }
+    if (this.stuckPollTimer) {
+      clearInterval(this.stuckPollTimer);
+      this.stuckPollTimer = null;
+    }
+    if (this.stuckPollController) {
+      try { this.stuckPollController.abort('dispose'); } catch { /* ignore */ }
+      this.stuckPollController = null;
     }
     const workerExited = await this.#killChild();
     this.disposeWorkerExited = workerExited === true;

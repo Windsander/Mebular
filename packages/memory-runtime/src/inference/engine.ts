@@ -12,6 +12,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import type { EngineState, EngineStatus } from './types.js';
 
 export interface ChildProcessLike {
@@ -202,6 +203,7 @@ export class LlamaServerEngine {
   private port: number | undefined;
   private token: string | undefined;
   private startedAt: number | undefined;
+  private processStartTime: number | undefined;
   private lastHealthAt: number | undefined;
   private lastUsedAt: number | undefined;
   private health: 'unknown' | 'ok' | 'unhealthy' = 'unknown';
@@ -260,10 +262,18 @@ export class LlamaServerEngine {
       ...(this.options.modelPath ? { modelPath: this.options.modelPath } : {}),
       ...(this.options.modelId ? { modelId: this.options.modelId } : {}),
       ...(this.startedAt !== undefined ? { startedAt: this.startedAt } : {}),
+      ...(this.processStartTime !== undefined ? { processStartTime: this.processStartTime } : {}),
       ...(this.lastHealthAt !== undefined ? { lastHealthAt: this.lastHealthAt } : {}),
       ...(this.lastUsedAt !== undefined ? { lastUsedAt: this.lastUsedAt } : {}),
       ...(this.lastError ? { lastError: { ...this.lastError } } : {}),
     };
+  }
+
+  /** Strictly read-only peek at an already-running engine; never starts/restarts/touches. */
+  peekRunningConnection(): EngineConnection | null {
+    if (this.state !== 'running' || !this.child || this.child.exitCode !== null
+      || !this.token || this.port === undefined) return null;
+    return this.connection();
   }
 
   /** 获取/启动引擎；调用方应把返回的 apiKey 只用于本机请求。 */
@@ -393,6 +403,16 @@ export class LlamaServerEngine {
     }
 
     this.child = child;
+    try {
+      const pid = child.pid;
+      if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && process.platform !== 'win32') {
+        const out = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+          encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: 1000,
+        }).trim();
+        const parsed = Date.parse(out);
+        this.processStartTime = Number.isFinite(parsed) ? parsed : undefined;
+      }
+    } catch { this.processStartTime = undefined; }
     this.health = 'unknown';
     child.once('exit', (code, signal) => {
       this.handleChildExit(child, code, signal);
@@ -623,6 +643,7 @@ export class LlamaServerEngine {
     this.token = undefined;
     this.port = undefined;
     this.startedAt = undefined;
+    this.processStartTime = undefined;
   }
 
   /** 熔断后由管理员显式重置；不会自动重启模型。 */

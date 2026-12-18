@@ -36,6 +36,7 @@ import {
   MEMORY_RUNTIME_MODEL_SOURCES,
   normalizeMemoryRuntimeModelSource,
   readMemoryRuntimeModelSource,
+  readReconcilePlannerConfig,
 } from './memory-runtime-config.mjs';
 import { resolveMemoryRuntimeEffectiveMode } from './memory-runtime-effective.mjs';
 import { APP_VERSION } from './version.mjs';
@@ -136,9 +137,15 @@ function validateConfigPatch(patch) {
   const entries = [];
   for (const [path, raw] of flattenPatch(patch)) {
     const entry = CONFIG_SCHEMA_BY_PATH.get(path);
+    if (path === 'memoryRuntime.reconcilePlanner.enabled' || path === 'memoryRuntime.reconcilePlanner.mode') {
+      errors.push(`reconcile_planner_gate_ignored: 不允许写入 ${path}（planner gate 仅由 memoryRuntime.enabled + model.source 推导）`);
+      continue;
+    }
     if (!entry || !isWritable(path)) {
       const rejection = writeRejection(path);
-      if (rejection === 'status-only') {
+      if (path.startsWith('memoryRuntime.reconcilePlanner.')) {
+        errors.push(`unknown_config_path: ${path}`);
+      } else if (rejection === 'status-only') {
         errors.push(`「${entry?.ui?.label ?? path}」为只读项（值由运行时 / 自动推导，如 relay 池、自动同步）：不能通过控制台修改；如需变更请手工编辑 config.json`);
       } else {
         errors.push(`不允许修改 ${path}（设备身份 / 存储 / 加密等请手工编辑 config.json）`);
@@ -493,7 +500,13 @@ export function pidAlive(pid) {
 export async function acquireLock(home, storagePath) {
   const path = join(home, 'lock');
   await mkdir(dirname(path), { recursive: true });
-  const payload = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), storagePath });
+  const processStartTime = Math.floor(Date.now() - process.uptime() * 1000);
+  const payload = JSON.stringify({
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    storagePath,
+    processStartTime,
+  });
   const write = () => writeFile(path, payload, 'utf-8');
   const release = async () => { await unlink(path).catch(() => undefined); };
 
@@ -981,6 +994,7 @@ export async function startHttpServer({
   let app = initialApp;
   let service = initialService;
   let config = initialConfig ?? {};
+  const plannerConfigWarnings = (cfg) => readReconcilePlannerConfig(cfg ?? {}).warnings;
   let runtime = initialRuntime;
   // CR-002：守护内串行化能力卡签名/写入，避免同版本并发请求产生重复节点。
   let cardWriteQueue = Promise.resolve();
@@ -1141,6 +1155,7 @@ export async function startHttpServer({
           dataDir,
           env: process.env,
           getApp: () => app,
+          getConfig: () => config,
           capability: memoryCapability,
           sidecarSupervisor: memoryRuntimeSupervisor,
         });
@@ -2136,6 +2151,8 @@ export async function startHttpServer({
           capabilityError: detail?.error ?? null,
           model: detail?.model ?? null,
           intervention,
+          warnings: [...new Set([...(Array.isArray(status.warnings) ? status.warnings : []),
+            ...plannerConfigWarnings(config)])],
         });
       }
       if (path === '/admin/api/memory-runtime/model-source') {
@@ -2207,6 +2224,11 @@ export async function startHttpServer({
         return sendJson(res, 503, { ok: false, error: 'CLOUD_REGISTRY_LOCKED', message: error.message });
       }
       throw error;
+    }
+    if (path === '/admin/api/overview' || path === '/admin/api/config') {
+      const existingWarnings = Array.isArray(payload?.warnings) ? payload.warnings : [];
+      const warnings = [...new Set([...existingWarnings, ...plannerConfigWarnings(config)])];
+      if (warnings.length > 0) payload.warnings = warnings;
     }
     if (path === '/admin/api/overview') {
       payload.features = { writes: Boolean(writesEnabled) };
@@ -4146,13 +4168,41 @@ export async function startHttpServer({
 
       // memoryRuntime.enabled 是热开关：同步内存配置，立即生成/撤销 capability token，
       // 并启动/停止 sidecar（sidecar 失败不影响配置写入与 MCP 本身）。
-      if (changedPaths.some((changed) => changed === 'memoryRuntime' || changed.startsWith('memoryRuntime.'))) {
+      const memoryRuntimeChanged = changedPaths.some((changed) => (
+        changed === 'memoryRuntime' || changed.startsWith('memoryRuntime.')
+      ));
+      const lifecycleChanged = changedPaths.some((changed) => (
+        changed === 'memoryRuntime' || changed === 'memoryRuntime.enabled'
+        || changed === 'memoryRuntime.command' || changed === 'memoryRuntime.startTimeoutMs'
+      ));
+      if (memoryRuntimeChanged) {
+        if (merged?.memoryRuntime === undefined) {
+          const next = { ...(config ?? {}) };
+          delete next.memoryRuntime;
+          config = next;
+        } else {
+          config = { ...(config ?? {}), memoryRuntime: merged.memoryRuntime };
+        }
+      }
+      const configWarnings = [];
+      if (changedPaths.includes('memoryRuntime.reconcilePlanner.timeoutMs')
+        && Number.isInteger(merged?.memoryRuntime?.reconcilePlanner?.timeoutMs)
+        && merged.memoryRuntime.reconcilePlanner.timeoutMs > 750) {
+        configWarnings.push('reconcile_planner_timeout_above_tick_cap');
+      }
+      const legacyPlannerWarnings = plannerConfigWarnings(merged)
+        .filter((warning) => warning !== 'reconcile_planner_timeout_above_tick_cap');
+      for (const warning of legacyPlannerWarnings) {
+        if (!configWarnings.includes(warning)) configWarnings.push(warning);
+      }
+      if (configWarnings.length > 0) base.warnings = configWarnings;
+      if (lifecycleChanged) {
         if (lifecycleClosing) {
           if (!await rollbackIfUnchanged()) {
             return sendJson(res, 409, {
               ok: false,
               error: 'config_conflict',
-              message: '配置在关闭回滚前已被修改，未覆盖并发写入',
+              message: '配置在关闭前已被修改，未覆盖并发写入',
             });
           }
           return sendJson(res, 409, {
@@ -4160,13 +4210,6 @@ export async function startHttpServer({
             error: 'closing',
             message: 'MCP 正在关闭：配置已回滚',
           });
-        }
-        if (merged?.memoryRuntime === undefined) {
-          const next = { ...(config ?? {}) };
-          delete next.memoryRuntime;
-          config = next;
-        } else {
-          config = { ...(config ?? {}), memoryRuntime: merged.memoryRuntime };
         }
         const targetEnabled = isMemoryRuntimeEnabled(config);
         const commandChanged = changedPaths.some((changed) => changed === 'memoryRuntime.command'

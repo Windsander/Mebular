@@ -902,7 +902,7 @@ export class IngestService {
 
   async ingest(
     request: unknown,
-    options: { idempotencyKey?: string | null } = {},
+    options: { idempotencyKey?: string | null; signal?: AbortSignal; deadlineAt?: number } = {},
   ): Promise<IngestHttpResult> {
     this.lifecycle?.assertAccepting('ingest');
     return this.chain(() => this.ingestLocked(request, options));
@@ -910,7 +910,7 @@ export class IngestService {
 
   private async ingestLocked(
     request: unknown,
-    options: { idempotencyKey?: string | null },
+    options: { idempotencyKey?: string | null; signal?: AbortSignal; deadlineAt?: number },
   ): Promise<IngestHttpResult> {
     const input = normalizeIngestRequest(requireObject(request, 'ingest 请求'));
     const idempotencyKey = this.idempotencyKeyOf(options.idempotencyKey, input.requestId);
@@ -1053,19 +1053,43 @@ export class IngestService {
         let outcome: InferenceExtractionResult;
         try {
           outcome = this.models
-            ? await this.models.extractCandidates({
-              source: selection.source,
-              chunks: chunks.map((chunk) => ({
-                text: chunk.text,
-                ...(chunk.role ? { role: chunk.role } : {}),
-                ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
-                ...(typeof chunk.at === 'number' ? { at: chunk.at } : {}),
-              })),
-              domain: requestDomain ?? agentDomain(agentId),
-              agentId,
-              ...(explicitThreadId ? { threadId: explicitThreadId } : {}),
-              allowRemote,
-            })
+            ? await (() => {
+              const controller = new AbortController();
+              const budgetMs = Math.max(1, Math.min(
+                this.config.limits.maxContextTokens > 0 ? 30_000 : 30_000,
+                options.deadlineAt !== undefined
+                  ? Math.max(1, options.deadlineAt - this.now())
+                  : 30_000,
+              ));
+              const deadlineAt = options.deadlineAt ?? this.now() + budgetMs;
+              const timer = setTimeout(() => controller.abort('model_timeout'), budgetMs);
+              timer.unref?.();
+              const onParentAbort = () => controller.abort('cancelled');
+              if (options.signal?.aborted) onParentAbort();
+              else options.signal?.addEventListener('abort', onParentAbort, { once: true });
+              return this.models!.extractCandidates({
+                source: selection.source,
+                chunks: chunks.map((chunk) => ({
+                  text: chunk.text,
+                  ...(chunk.role ? { role: chunk.role } : {}),
+                  ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
+                  ...(typeof chunk.at === 'number' ? { at: chunk.at } : {}),
+                })),
+                domain: requestDomain ?? agentDomain(agentId),
+                agentId,
+                ...(explicitThreadId ? { threadId: explicitThreadId } : {}),
+                allowRemote,
+              }, {
+                kind: 'extraction',
+                priority: 'normal',
+                deadlineAt,
+                timeoutMs: budgetMs,
+                signal: controller.signal,
+              }).finally(() => {
+                clearTimeout(timer);
+                options.signal?.removeEventListener('abort', onParentAbort);
+              });
+            })()
             : {
               ok: false,
               candidates: [],

@@ -12,3 +12,4 @@
 export * from './runtime/local-store.js';
 export * from './runtime/types.js';
 export * from './inference/index.js';
+export * from './planner/index.js';

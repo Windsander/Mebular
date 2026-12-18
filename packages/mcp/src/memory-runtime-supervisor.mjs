@@ -587,6 +587,11 @@ function proxyErrorMessage(body, fallback) {
  *
  * 仅管理当前 `<home>` 的 sidecar；不启动 MCP daemon、不读写图、不 import sidecar 业务。
  */
+import {
+  getReconcilePlannerMeta as brokerGetMeta,
+  requestReconcilePlan as brokerRequestPlan,
+} from './reconcile-planner-broker.mjs';
+
 export class MemoryRuntimeSupervisor {
   constructor({
     home,
@@ -612,6 +617,7 @@ export class MemoryRuntimeSupervisor {
     restartOnFailure = true,
     maintenanceGate = null,
     maintenanceGateRetryMs = 250,
+    startTimeOf = null,
   } = {}) {
     this.home = resolveMemoryRuntimeHome({ home, env });
     this.env = env ?? process.env;
@@ -640,6 +646,8 @@ export class MemoryRuntimeSupervisor {
     this.restartOnFailure = restartOnFailure;
     this.maintenanceGate = typeof maintenanceGate === 'function' ? maintenanceGate : null;
     this.maintenanceGateRetryMs = Math.max(10, Number(maintenanceGateRetryMs) || 250);
+    // Optional process start-time probe injection (tests/Windows fake identity); production uses OS probe.
+    this.startTimeOf = typeof startTimeOf === 'function' ? startTimeOf : null;
 
     this.child = null;
     this.childToken = null;
@@ -661,6 +669,8 @@ export class MemoryRuntimeSupervisor {
     this.disposed = false;
     this.readySeen = false;
     this.manualStart = false;
+    this.suspendedAutoRestart = false;
+    this.stuckRestartState = null;
     this.commandSource = null;
     this.installed = null;
     this.lockView = null;
@@ -686,7 +696,146 @@ export class MemoryRuntimeSupervisor {
   }
 
   snapshot() {
-    return JSON.parse(JSON.stringify(this.statusState));
+    const snap = JSON.parse(JSON.stringify(this.statusState));
+    return {
+      ...snap,
+      manualStart: this.manualStart === true,
+      detached: this.manualStart === true || snap.detached === true,
+    };
+  }
+
+  /** Managed predicate frozen by r12/r14: managed===true && attached===false && manualStart!==true && detached!==true. */
+  isManagedInstance(status = null) {
+    const st = status && typeof status === 'object' ? status : this.snapshot();
+    return st.managed === true && st.attached === false
+      && st.manualStart !== true && st.detached !== true
+      && this.manualStart !== true;
+  }
+
+  /** Public bounded broker: sidecar GET /planner/reconcile/meta (opaque fingerprint). */
+  async getReconcilePlannerMeta({ timeoutMs = 150, signal } = {}) {
+    return brokerGetMeta({
+      callHostApi: (pathname, options) => this.#proxyHostApi(pathname, options),
+      timeoutMs,
+      ...(signal ? { signal } : {}),
+      now: () => this.now(),
+    });
+  }
+
+  /** Public bounded broker: sidecar POST /planner/reconcile. */
+  async requestReconcilePlan({ body, deadlineAt, timeoutMs = 5000, signal } = {}) {
+    return brokerRequestPlan({
+      callHostApi: (pathname, options) => this.#proxyHostApi(pathname, options),
+      body,
+      deadlineAt,
+      timeoutMs,
+      ...(signal ? { signal } : {}),
+      now: () => this.now(),
+    });
+  }
+
+  /** Read-only /status stuck probe (<=500ms; degraded flag never hides valid stuck field). */
+  async readReconcilePlannerStuck({ timeoutMs = 500, signal } = {}) {
+    const remaining = Math.max(1, Math.min(500, Number.isFinite(timeoutMs) ? timeoutMs : 500));
+    let result;
+    let timeoutHandle = null;
+    let abortListener = null;
+    try {
+      const boundedFetch = this.#proxyHostApi('status', {
+        method: 'GET',
+        timeoutMs: remaining,
+        maxResponseBytes: 65536,
+        ...(signal ? { signal } : {}),
+      });
+      const deadline = new Promise((resolve) => {
+        timeoutHandle = setTimeout(() => resolve(null), remaining);
+        timeoutHandle.unref?.();
+        if (signal) {
+          abortListener = () => resolve(null);
+          if (signal.aborted) resolve(null);
+          else signal.addEventListener('abort', abortListener, { once: true });
+        }
+      });
+      result = await Promise.race([boundedFetch, deadline]);
+    } catch {
+      return { available: false, confirmed: false };
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (signal && abortListener) {
+        try { signal.removeEventListener('abort', abortListener); } catch { /* ignore */ }
+      }
+    }
+    if (!result || result.available !== true || result.ok !== true || result.tooLarge === true) {
+      return { available: false, confirmed: false };
+    }
+    const body = result.body;
+    if (!isObject(body) || body.ok !== true || !isObject(body.data)) {
+      return { available: false, confirmed: false };
+    }
+    const reconcile = body.data?.policy?.planner?.reconcile;
+    if (!isObject(reconcile) || typeof reconcile.stuck !== 'boolean') {
+      return { available: false, confirmed: false };
+    }
+    return { available: true, confirmed: reconcile.stuck === true };
+  }
+
+  async stopEngineWithTimeout(packId, { timeoutMs = 1500, signal } = {}) {
+    return this.request(`models/${encodeURIComponent(String(packId ?? ''))}/stop`, {
+      method: 'POST',
+      timeoutMs: Math.max(1, Math.min(1500, Number.isFinite(timeoutMs) ? timeoutMs : 1500)),
+      ...(signal ? { signal } : {}),
+    });
+  }
+
+  /** Stop with mandatory cleanup of a previously verified engine pid (no orphan llama-server). */
+  async stopManagedSidecarWithEngineCleanup({ stopTimeoutMs = 5000, enginePid = null, engineStartedAt = null } = {}) {
+    let stopResult = null;
+    try {
+      stopResult = await this.stop({ includeAttached: false, timeoutMs: stopTimeoutMs });
+    } catch (error) {
+      stopResult = { error };
+    }
+    if (Number.isInteger(enginePid) && enginePid > 0) {
+      let verified = typeof engineStartedAt === 'number' && Number.isFinite(engineStartedAt);
+      if (verified && !pidAlive(enginePid)) verified = false;
+      // Reliable process start identity (captured at spawn/capture time) guards PID reuse.
+      // Platform note: on Windows the default OS probe currently returns null (no ps lstart);
+      // in that case cleanup fails closed (no blind kill) and the sidecar stop path still owns
+      // graceful shutdown; a Windows-specific start identity is required to force-kill orphans.
+      if (verified) {
+        try {
+          let probe = this.startTimeOf;
+          if (!probe) {
+            const mod = await import('./reconcile-safe-lock.mjs').catch(() => null);
+            probe = mod && typeof mod.processStartTimeOf === 'function' ? mod.processStartTimeOf : null;
+          }
+          if (probe) {
+            const actual = probe(enginePid);
+            if (typeof actual !== 'number' || !Number.isFinite(actual)
+              || Math.abs(actual - engineStartedAt) > 5000) {
+              verified = false;
+            }
+          } else {
+            verified = false;
+          }
+        } catch { verified = false; }
+      }
+      // Short grace for graceful exit propagation before unconditional cleanup.
+      if (verified && pidAlive(enginePid)) {
+        for (let i = 0; i < 20 && pidAlive(enginePid); i += 1) await sleep(25);
+      }
+      if (verified && pidAlive(enginePid)) {
+        await this.#stopPid(enginePid, 1000).catch(() => false);
+      }
+    }
+    return stopResult;
+  }
+
+  setAutoRestartSuspended(suspended) {
+    this.suspendedAutoRestart = suspended === true;
+    if (this.suspendedAutoRestart) {
+      this.#clearRestartTimer();
+    }
   }
 
   /** 显式 sidecar 运行态 contract：供 reconcile maintenance 在 stop 前判定是否需要恢复启动。 */
@@ -1266,7 +1415,7 @@ export class MemoryRuntimeSupervisor {
    *   { ok, status, enabled, available, disabled, state, data, warnings, degraded, error }
    * 轻量模式 → memory_runtime_disabled；未就绪 → memory_runtime_unavailable。
    */
-  async request(path, { method = 'GET', body = null, timeoutMs = 5000 } = {}) {
+  async request(path, { method = 'GET', body = null, timeoutMs = 5000, signal } = {}) {
     const relative = typeof path === 'string' ? path.replace(/^\/+/, '') : '';
     if (relative.length === 0 || relative.includes('..') || relative.includes('\\')) {
       return {
@@ -1286,6 +1435,7 @@ export class MemoryRuntimeSupervisor {
       method: String(method).toUpperCase(),
       body,
       timeoutMs,
+      ...(signal ? { signal } : {}),
     });
     if (!result.available) {
       const disabled = result.disabled === true;
@@ -1816,6 +1966,8 @@ export class MemoryRuntimeSupervisor {
     body = null,
     timeoutMs = 2500,
     admin = false,
+    signal,
+    maxResponseBytes = null,
   } = {}) {
     await this.status().catch(() => undefined);
     if (!this.isEnabled()) {
@@ -1870,6 +2022,11 @@ export class MemoryRuntimeSupervisor {
     const execute = async (instance, token) => {
       attemptedSecrets.add(token);
       const controller = new AbortController();
+      const onExternalAbort = () => {
+        try { controller.abort(); } catch { /* ignore */ }
+      };
+      if (signal?.aborted) onExternalAbort();
+      else signal?.addEventListener('abort', onExternalAbort, { once: true });
       const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
       timer.unref?.();
       try {
@@ -1891,7 +2048,19 @@ export class MemoryRuntimeSupervisor {
           init.body = JSON.stringify(body);
         }
         const response = await this.fetchImpl(url.toString(), init);
+        const contentLengthHeader = response?.headers?.get?.('content-length');
+        const declaredLength = contentLengthHeader !== null && contentLengthHeader !== undefined
+          && /^\d+$/.test(String(contentLengthHeader).trim())
+          ? Number(contentLengthHeader) : null;
+        if (typeof maxResponseBytes === 'number' && declaredLength !== null
+          && declaredLength > maxResponseBytes) {
+          return { response, text: '', parsed: null, tooLarge: true };
+        }
         const text = await response.text().catch(() => '');
+        if (typeof maxResponseBytes === 'number'
+          && Buffer.byteLength(text, 'utf8') > maxResponseBytes) {
+          return { response, text: '', parsed: null, tooLarge: true };
+        }
         let parsed = null;
         try {
           parsed = text.length > 0 ? JSON.parse(text) : null;
@@ -1903,6 +2072,9 @@ export class MemoryRuntimeSupervisor {
         return { transportError: error };
       } finally {
         clearTimeout(timer);
+        if (signal) {
+          try { signal.removeEventListener('abort', onExternalAbort); } catch { /* ignore */ }
+        }
       }
     };
 
@@ -1940,6 +2112,19 @@ export class MemoryRuntimeSupervisor {
           error?.name === 'AbortError' ? 'sidecar_timeout' : 'sidecar_unreachable',
           error?.name === 'AbortError' ? 'sidecar 请求超时' : '无法连接 Memory Runtime sidecar',
         ),
+      };
+    }
+    if (attempt.tooLarge === true) {
+      return {
+        enabled: true,
+        available: true,
+        disabled: false,
+        state: this.statusState.state,
+        statusCode: attempt.response.status,
+        ok: false,
+        tooLarge: true,
+        body: null,
+        error: { code: 'planner_response_too_large', retryable: false },
       };
     }
     const secrets = [...attemptedSecrets, this.childToken];
@@ -2131,6 +2316,7 @@ export class MemoryRuntimeSupervisor {
   }
 
   #scheduleRestart() {
+    if (this.suspendedAutoRestart) return;
     this.#clearRestartTimer();
     if (this.disposed || this.stopping || this.manualStart) return;
     if (!this.restartOnFailure || this.maxRestartsInWindow <= 0) return;

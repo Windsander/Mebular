@@ -15,10 +15,37 @@ import {
   sha256Hex,
   writeJsonDurable,
 } from './reconcile-safe-lock.mjs';
-import { ReconcileJobStore } from './reconcile-jobs.mjs';
 import { streamRepairScan, validateReintentTerminalSummary } from './reconcile-proof-protocol.mjs';
 import { readMaintenanceLock } from './reconcile-maintenance.mjs';
-import { processFactConflictJob, scanFactConflictsForTick } from './fact-reconcile-job.mjs';
+import { scanFactConflictsForTick } from './fact-reconcile-job.mjs';
+import { ReconcileJobStore } from './reconcile-jobs.mjs';
+import {
+  MemoryReconcilePlanner,
+  createReconcilePlannerQueue,
+  RECONCILE_DEFAULT_TIMEOUT_MS,
+  RECONCILE_DEFAULT_MAX_INPUT_SIDES,
+  RECONCILE_TICK_PLANNER_CAP_MS,
+  RECONCILE_TICK_WORK_BUDGET_MS,
+  RECONCILE_TICK_PLANNER_RESERVE_MS,
+  RECONCILE_PHASE_S_BUDGET_MS,
+} from './reconcile-planner.mjs';
+import {
+  processFactConflictJobAttempt,
+  attemptKeyHashFor,
+  expectedResolverDecisionHash,
+  FACT_TERMINAL_PROVENANCE,
+} from './reconcile-fact-attempt.mjs';
+import { runFactConflictScanPhase } from './reconcile-fact-phase-s.mjs';
+import {
+  loadPhaseQState,
+  savePhaseQState,
+  loadPhaseSScanCursor,
+  savePhaseSScanCursor,
+  loadCleanupCursor,
+  saveCleanupCursor,
+} from './reconcile-c23-state.mjs';
+import { classifyQuiescePage, QUIESCE_WINDOW_LEGACY, QUIESCE_CLASSIFIER_PAGE_SIZE } from './reconcile-quiesce-classifier.mjs';
+import { runQuiesceJob } from './reconcile-quiesce-runner.mjs';
 
 let outboxModulesPromise = null;
 
@@ -89,7 +116,265 @@ export class ReconcileCoordinator {
     this.log = options.log ?? (() => undefined);
     this.factConflictScanCursor = null;
     this.factConflictScanCursorLoaded = false;
+    this.requestSidecarStop = typeof options.requestSidecarStop === 'function'
+      ? options.requestSidecarStop : null;
+    this.requestSidecarStart = typeof options.requestSidecarStart === 'function'
+      ? options.requestSidecarStart : null;
+    this.getPlannerGateSnapshot = typeof options.getPlannerGateSnapshot === 'function'
+      ? options.getPlannerGateSnapshot : null;
+    this.plannerQueue = options.plannerQueue ?? createReconcilePlannerQueue({ now: this.now });
+    this.plannerCallContext = null;
+    this.planner = new MemoryReconcilePlanner({
+      now: this.now,
+      queue: this.plannerQueue,
+      invokePlan: async (request, ctx) => this.#invokePlannerPlan(request, ctx),
+    });
+    this.lastWarnings = [];
+    this.quiesceRotationFault = options.quiesceRotationFault ?? null;
+    this.quiesceDataDirReaderLocks = options.quiesceDataDirReaderLocks ?? [];
+    this.tickSidecarStopped = false;
   }
+
+  #gateAvailable(snapshot) {
+    if (!snapshot || snapshot.degraded === true) return false;
+    if (snapshot.gate === 'heuristic') return true;
+    return snapshot.gate === 'model'
+      && typeof snapshot.configFingerprint === 'string'
+      && /^[0-9a-f]{64}$/.test(snapshot.configFingerprint);
+  }
+
+  #plannerPolicyCandidate(job, now) {
+    if (!job || job.kind !== 'fact_conflict') return false;
+    if (typeof job.evidenceHash !== 'string' || !/^[0-9a-f]{64}$/.test(job.evidenceHash)) return false;
+    if (!['pending', 'blocked'].includes(job.status)) {
+      if (!(job.status === 'leased' && !this.jobStore?.leaseLive(job, now))) return false;
+    }
+    if ((job.notBefore ?? 0) > now || (typeof job.expiresAt === 'number' && job.expiresAt <= now)) return false;
+    const options = job.options ?? {};
+    if (options.quiesceWindow === QUIESCE_WINDOW_LEGACY) return false;
+    if (options.plannerPolicyVersion === 1) {
+      return options.allowPlanner === true;
+    }
+    if (options.plannerPolicyVersion === undefined || options.plannerPolicyVersion === null
+      || !(Number(options.plannerPolicyVersion) >= 1)) {
+      return true; // legacy C2.2 policy (including old allowPlanner:false) eligible for Phase J upgrade
+    }
+    return false;
+  }
+
+  #isAuthorityOrQuiesceJob(job) {
+    if (!job) return true;
+    if (job.options?.quiesceWindow === QUIESCE_WINDOW_LEGACY) return true;
+    const authorityKinds = new Set(['idempotency_unknown', 'replay_unavailable', 'ambiguous',
+      'generation_exhausted', 'legacy_outbox']);
+    return authorityKinds.has(job.kind);
+  }
+
+
+
+  async #invokePlannerPlan(request) {
+    const context = this.plannerCallContext;
+    if (!context?.job || !context?.session) {
+      return { ok: false, code: 'provider_unavailable', retryable: false };
+    }
+    const { job, session } = context;
+    const payload = {
+      v: 1,
+      requestId: `planner_${this.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`.slice(0, 64),
+      jobIdHash: sha256Hex(job.jobId),
+      attemptKeyHash: request.attemptKeyHash,
+      expectedGateFingerprint: request.expectedGateFingerprint,
+      timeoutMs: Math.max(1, Math.min(2000, Math.floor(request.timeoutMs))),
+      deadlineAt: request.deadlineAt,
+      input: request.input,
+      ownerToken: session.ownerToken,
+      epoch: session.epoch,
+      workerSession: session.sessionId,
+      workerPid: session.pid,
+      workerStartTime: session.processStartTime,
+      workerTokenHash: session.workerTokenHash,
+      fence: { ownerToken: session.ownerToken, epoch: session.epoch },
+    };
+    try {
+      const response = await this.ipc.request('planner.plan', payload);
+      if (!response?.ok) {
+        const rawCode = response?.error?.code ?? 'provider_unavailable';
+        return {
+          ok: false,
+          code: rawCode,
+          retryable: response?.error?.retryable === true,
+          ...(typeof response?.error?.sourceClass === 'string'
+            && ['local', 'api', 'host'].includes(response.error.sourceClass)
+            ? { sourceClass: response.error.sourceClass } : {}),
+        };
+      }
+      return { ok: true, ...(response.result ?? {}) };
+    } catch (error) {
+      return {
+        ok: false,
+        code: typeof error?.code === 'string' ? error.code : 'provider_unavailable',
+        retryable: error?.retryable === true,
+      };
+    }
+  }
+
+  async #fetchPlannerGate(session, now, tickStart, tickPlannerDeadlineAt, tickWorkDeadlineAt, configSnapshot) {
+    if (this.getPlannerGateSnapshot) {
+      try {
+        const injected = await this.getPlannerGateSnapshot({
+          session, now, tickStart, tickPlannerDeadlineAt, tickWorkDeadlineAt,
+        });
+        if (injected && typeof injected === 'object') return injected;
+      } catch { /* fallthrough */ }
+    }
+    const deadlineAt = Math.min(
+      now + 200,
+      tickPlannerDeadlineAt,
+      tickWorkDeadlineAt,
+    );
+    const timeoutMs = Math.max(1, Math.min(200, deadlineAt - now));
+    const requestId = `gate_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`.slice(0, 64);
+    const payload = {
+      v: 1,
+      requestId,
+      deadlineAt,
+      tickStartAt: tickStart,
+      remainingTickBudgetMs: Math.max(0, tickWorkDeadlineAt - now),
+      timeoutMs,
+      ownerToken: session.ownerToken,
+      epoch: session.epoch,
+      workerSession: session.sessionId,
+      workerPid: session.pid,
+      workerStartTime: session.processStartTime,
+      workerTokenHash: session.workerTokenHash,
+      fence: { ownerToken: session.ownerToken, epoch: session.epoch },
+    };
+    try {
+      const response = await this.ipc.request('planner.gate', payload);
+      if (!response?.ok) {
+        return {
+          v: 1, gate: 'off', source: 'none', sourcePresent: false,
+          degraded: true, reason: 'sidecar_unavailable', configFingerprint: null,
+          timeoutMs: configSnapshot.timeoutMs,
+          maxInputSides: configSnapshot.maxInputSides,
+        };
+      }
+      const snapshot = response.result;
+      if (!snapshot || typeof snapshot !== 'object') return null;
+      return {
+        ...snapshot,
+        timeoutMs: Number.isInteger(snapshot.timeoutMs) ? snapshot.timeoutMs : configSnapshot.timeoutMs,
+        maxInputSides: Number.isInteger(snapshot.maxInputSides) ? snapshot.maxInputSides : configSnapshot.maxInputSides,
+      };
+    } catch {
+      return {
+        v: 1, gate: 'off', source: 'none', sourcePresent: false,
+        degraded: true, reason: 'sidecar_unavailable', configFingerprint: null,
+        timeoutMs: configSnapshot.timeoutMs,
+        maxInputSides: configSnapshot.maxInputSides,
+      };
+    }
+  }
+
+  async #phaseQState(now) {
+    const markerPath = join(this.dataDir, 'outbox', 'reconcile', 'terminal-archive-full.json');
+    const markerPresent = (await readJsonSafe(markerPath, null)) !== null;
+    let terminalIntents = 0;
+    const intentDir = join(this.dataDir, 'outbox', 'reintent');
+    for (const entry of await readdir(intentDir, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+      const intent = await readJsonSafe(join(intentDir, entry.name), null);
+      if (intent && intent.status === 'conflict_terminal') terminalIntents += 1;
+    }
+    let capacityFull = markerPresent;
+    try {
+      const modules = await loadOutboxModules();
+      const host = modules.workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+      capacityFull = await modules.reintent.isTerminalArchiveFull(host);
+    } catch {
+      capacityFull = markerPresent;
+    }
+    const state = await loadPhaseQState(this.dataDir);
+    const trigger = terminalIntents > 0 || markerPresent || capacityFull;
+    const archiveBackpressure = capacityFull || markerPresent;
+    return {
+      terminalIntents, markerPresent, capacityFull, trigger, archiveBackpressure,
+      state, now,
+    };
+  }
+
+  async #retryTerminalArchivesWithCleanup(session, { now, markerPresent, capacityFull }) {
+    const beforeState = await this.#phaseQState(now);
+    const beforeIntents = beforeState.terminalIntents;
+    let archived = 0;
+    let retryError = null;
+    try {
+      const retry = await this.retryTerminalArchives(session);
+      archived = retry?.archived ?? 0;
+      if (retry?.error) retryError = retry.error;
+    } catch (error) {
+      retryError = error?.code ?? 'terminal_archive_retry_failed';
+    }
+    const modules = await loadOutboxModules();
+    const { workerHost, reintent } = modules;
+    const host = workerHost.createOutboxWorkerHost({ dataDir: this.dataDir, now: this.now });
+    const fence = this.#fenceFor(session);
+    const needCleanup = markerPresent || capacityFull || await this.#terminalArchiveFull();
+    if (needCleanup) {
+      const owner = `terminal_cleanup_${session.ownerToken}_${randomBytes(4).toString('hex')}`;
+      try {
+        await workerHost.withOutboxMutationLock(host, owner, now, async () => {
+          await fence.assert();
+          await reintent.cleanupTerminalArchive(host, now, { now, fence });
+        });
+      } catch (error) {
+        if (error?.code === 'terminal_archive_cleanup_blocked') { /* best-effort cleanup */ }
+      }
+    }
+    const afterState = await this.#phaseQState(this.now());
+    const markerCleared = markerPresent && !afterState.markerPresent;
+    const capacityFreed = capacityFull && !afterState.capacityFull;
+    const progress = archived > 0 || markerCleared || capacityFreed
+      || afterState.terminalIntents < beforeIntents;
+    return {
+      archived,
+      full: afterState.archiveBackpressure,
+      markerPresentAfter: afterState.markerPresent,
+      capacityFullAfter: afterState.capacityFull,
+      terminalIntentsAfter: afterState.terminalIntents,
+      progress,
+      ...(retryError ? { error: retryError } : {}),
+    };
+  }
+
+  async #runCleanupPaged(now, deadlineAt) {
+    const cursor = await loadCleanupCursor(this.dataDir);
+    const store = await this.ensureJobStore();
+    if (now > deadlineAt) return { removed: 0, deferred: true };
+    try {
+      const result = await store.cleanupPaged({
+        now,
+        deadlineAt,
+        maxEntriesPerDirPage: 100,
+        cursor: { dir: cursor.dir, afterEntry: cursor.afterEntry },
+      });
+      const next = result?.nextCursor ?? { v: 1, dir: 'done', afterEntry: null };
+      await saveCleanupCursor(this.dataDir, {
+        v: 1, dir: next.dir, afterEntry: next.afterEntry ?? null, updatedAt: now,
+      }).catch(() => undefined);
+      return {
+        removed: result?.removed ?? 0,
+        ...(result?.completed === false ? { deferred: true } : {}),
+        ...(Array.isArray(result?.warnings) && result.warnings.length > 0
+          ? { warnings: result.warnings, invalid: result.warnings.length }
+          : {}),
+      };
+    } catch {
+      return { removed: 0, error: 'cleanup_failed' };
+    }
+  }
+
+
 
   #factConflictScanCursorPath() {
     if (typeof this.dataDir !== 'string' || this.dataDir.length === 0) return null;
@@ -879,18 +1164,167 @@ export class ReconcileCoordinator {
     return null;
   }
 
-  async processJob(job, session, lease, leaseGuard = null) {
+  async #processQuiesceJobAttempt(job, session, lease, leaseGuard = null) {
+    const store = await this.ensureJobStore();
+    const fence = this.#fenceFor(session);
+    const leaseLost = () => leaseGuard?.isLeaseLost?.() === true;
+    const reschedule = async (code, { retryable = true, extraDelayMs = 0, notBefore } = {}) => {
+      if (leaseLost()) return { status: 'skipped', jobId: job.jobId, reason: 'stale_generation' };
+      const at = this.now();
+      if (retryable && typeof job.maxAttempts === 'number' && (job.attempts ?? 0) >= job.maxAttempts) {
+        try {
+          await store.finishJob({
+            jobId: job.jobId,
+            ownerToken: session.ownerToken,
+            fencingToken: lease.fencingToken,
+            status: 'conflict_terminal',
+            outcome: 'conflict_terminal',
+            conflictTerminal: true,
+            result: { outcome: 'conflict_terminal', reason: code },
+            now: at,
+          });
+        } catch (error) {
+          if (error?.code === 'stale_generation') return { status: 'skipped', jobId: job.jobId, reason: 'stale_generation' };
+          throw error;
+        }
+        return { status: 'conflict_terminal', jobId: job.jobId, code };
+      }
+      const backoff = Math.min(300_000, 2000 * (2 ** Math.max(0, (job.attempts ?? 1) - 1)));
+      const target = typeof notBefore === 'number' ? notBefore : at + backoff + extraDelayMs;
+      try {
+        await store.rescheduleJob({
+          jobId: job.jobId,
+          ownerToken: session.ownerToken,
+          fencingToken: lease.fencingToken,
+          code,
+          retryable,
+          notBefore: target,
+          now: at,
+        });
+      } catch (error) {
+        if (error?.code === 'stale_generation') return { status: 'skipped', jobId: job.jobId, reason: 'stale_generation' };
+        throw error;
+      }
+      return { status: 'retry', jobId: job.jobId, code, notBefore: target };
+    };
+    try {
+      await fence.assert();
+    } catch (error) {
+      return { status: 'skipped', jobId: job.jobId, reason: error?.code ?? 'maintenance_fence_failed' };
+    }
+    if (typeof this.requestSidecarStop !== 'function') {
+      return reschedule('sidecar_stop_failed');
+    }
+    try {
+      await this.requestSidecarStop({ session, timeoutMs: 5000 });
+    } catch (error) {
+      this.tickSidecarStopped = true;
+      return reschedule('sidecar_stop_failed', { extraDelayMs: 3000 });
+    }
+    this.tickSidecarStopped = true;
+    const at = this.now();
+    let outcome;
+    try {
+      const result = await runQuiesceJob({
+        dataDir: this.dataDir,
+        home: this.home,
+        job,
+        session,
+        callIpc: (method, payload) => this.#ipcOrThrow(method, payload),
+        now: this.now,
+        ...(typeof this.quiesceRotationFault === 'function' ? { rotationFault: this.quiesceRotationFault } : {}),
+        ...(Array.isArray(this.quiesceDataDirReaderLocks) ? { dataDirReaderLocks: this.quiesceDataDirReaderLocks } : {}),
+        fenceAssert: async () => { await fence.assert(); },
+      });
+      outcome = result;
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : 'rotation_failed';
+      return reschedule(code, {
+        notBefore: Math.max(at + 2000, typeof error?.leaseUntil === 'number' ? error.leaseUntil : 0),
+      });
+    }
+    if (outcome.status === 'done') {
+      try {
+        await fence.assert();
+      } catch (error) {
+        return { status: 'skipped', jobId: job.jobId, reason: error?.code ?? 'maintenance_fence_failed' };
+      }
+      await store.finishJob({
+        jobId: job.jobId,
+        ownerToken: session.ownerToken,
+        fencingToken: lease.fencingToken,
+        status: 'done',
+        outcome: 'completed',
+        result: {
+          outcome: 'rotation_recovered',
+          lineageRootId: outcome.lineageRootId,
+          parentId: outcome.parentId,
+          childId: outcome.childId,
+          requestId: outcome.requestId,
+          generation: outcome.generation,
+        },
+        now: this.now(),
+      });
+      return { status: 'done', jobId: job.jobId, outcome: 'rotation_recovered' };
+    }
+    if (outcome.status === 'terminal') {
+      await fence.assert().catch(() => undefined);
+      await store.finishJob({
+        jobId: job.jobId,
+        ownerToken: session.ownerToken,
+        fencingToken: lease.fencingToken,
+        status: 'conflict_terminal',
+        outcome: 'conflict_terminal',
+        conflictTerminal: true,
+        result: { outcome: 'conflict_terminal', reason: outcome.code },
+        now: this.now(),
+      });
+      return { status: 'conflict_terminal', jobId: job.jobId, code: outcome.code };
+    }
+    const leaseUntil = typeof outcome.leaseUntil === 'number' ? outcome.leaseUntil : 0;
+    return reschedule(outcome.code ?? 'rotation_retry', {
+      notBefore: Math.max(this.now() + 2000, leaseUntil),
+    });
+  }
+
+  async processJob(job, session, lease, leaseGuard = null, attemptContext = null) {
     if (job.kind === 'fact_conflict') {
       const store = await this.ensureJobStore();
-      return processFactConflictJob({
-        job,
-        store,
-        session,
-        lease,
-        callIpc: (method, payload) => this.#ipcOrThrow(method, payload),
-        fenceAssert: () => this.#fenceFor(session).assert(),
-        now: this.now,
-      });
+      const context = attemptContext ?? {};
+      this.plannerCallContext = { job, session };
+      try {
+        return await processFactConflictJobAttempt({
+          job,
+          store,
+          session,
+          lease,
+          callIpc: (method, payload) => this.#ipcOrThrow(method, payload),
+          fenceAssert: async () => {
+            if (leaseGuard?.isLeaseLost?.()) {
+              const error = new Error('job_lease_lost');
+              error.code = 'stale_generation';
+              error.retryable = true;
+              throw error;
+            }
+            await this.#fenceFor(session).assert();
+          },
+          now: this.now,
+          gateSnapshot: context.gateSnapshot ?? null,
+          gateAvailable: context.gateAvailable === true,
+          postLeaseBudgetOk: context.postLeaseBudgetOk !== false,
+          reservedPlannerDeadlineAt: context.reservedPlannerDeadlineAt ?? null,
+          planner: this.planner,
+          maxInputSides: Number.isInteger(context.maxInputSides)
+            ? context.maxInputSides : RECONCILE_DEFAULT_MAX_INPUT_SIDES,
+          plannerSelected: context.plannerSelected === true,
+          signal: context.signal,
+        });
+      } finally {
+        this.plannerCallContext = null;
+      }
+    }
+    if (job.kind === 'legacy_outbox' && job.options?.quiesceWindow === QUIESCE_WINDOW_LEGACY) {
+      return this.#processQuiesceJobAttempt(job, session, lease, leaseGuard);
     }
     const store = await this.ensureJobStore();
     const now = this.now();
@@ -926,6 +1360,13 @@ export class ReconcileCoordinator {
     };
     await fence.assert();
     const found = await this.findJobItem(job);
+    if (found && job.kind === 'legacy_outbox' && job.options?.quiesceWindow !== QUIESCE_WINDOW_LEGACY
+      && found.item.rotationIntent && found.item.rotationIntent.accepted === true) {
+      const error = Object.assign(new Error('quiesce_option_required'), {
+        code: 'quiesce_option_required', retryable: true,
+      });
+      throw error;
+    }
     if (!found) {
       // P1-6：item 消失后先查 durable settle audit / terminal summary，幂等释放 barrier 并收口 job，
       // 不能直接 cancel 把 active barrier 永久遗留。
@@ -2239,7 +2680,7 @@ export class ReconcileCoordinator {
     return { archived, full };
   }
 
-  async runJobWithRetry(job, session) {
+  async runJobWithRetry(job, session, attemptContext = null) {
     const store = await this.ensureJobStore();
     const now = this.now();
     const leaseResult = await store.leaseJob({
@@ -2268,24 +2709,122 @@ export class ReconcileCoordinator {
     ))));
     leaseHeartbeat.unref?.();
     try {
-      const result = await this.processJob(leasedJob, session, lease, { isLeaseLost: () => leaseLost });
+      const result = await this.processJob(
+        leasedJob,
+        session,
+        lease,
+        { isLeaseLost: () => leaseLost },
+        attemptContext,
+      );
       return result;
     } catch (error) {
       const code = errorCode(error);
       const retryable = error.retryable === true || errorRetryable(error);
       if (leasedJob.kind === 'fact_conflict') {
-        if (code === 'stale_generation' || leaseLost) return { status: 'skipped', code };
+        if (code === 'stale_generation' || leaseLost || code === 'maintenance_fence_failed'
+          || code === 'maintenance_fence_required' || code === 'ipc_unauthorized'
+          || code === 'worker_fence_failed') {
+          return { status: 'skipped', code };
+        }
+        if (code === 'barrier_corrupt' || code === 'planner_paused') {
+          try {
+            await store.rescheduleJob({
+              jobId: leasedJob.jobId,
+              ownerToken: session.ownerToken,
+              fencingToken: lease.fencingToken,
+              code,
+              retryable: true,
+              notBefore: now + Math.min(300_000, 2000 * (2 ** Math.max(0, leasedJob.attempts - 1))),
+              barrierRepairRequired: true,
+              now,
+            });
+            return { status: 'retry', code, barrierRepairRequired: true };
+          } catch {
+            return { status: 'skipped', code };
+          }
+        }
+        const nonRetryableCode = ['evidence_hash_missing', 'conflict_evidence_corrupt',
+          'unsupported_version', 'legacy_conflict_identity_invalid'].includes(code);
+        const attemptsExhausted = leasedJob.attempts >= leasedJob.maxAttempts
+          || (typeof leasedJob.expiresAt === 'number' && leasedJob.expiresAt <= now);
+        if (retryable && !nonRetryableCode && !attemptsExhausted && error?.terminal !== true) {
+          try {
+            await store.rescheduleJob({
+              jobId: leasedJob.jobId,
+              ownerToken: session.ownerToken,
+              fencingToken: lease.fencingToken,
+              code,
+              retryable: true,
+              notBefore: now + Math.min(300_000, 2000 * (2 ** Math.max(0, leasedJob.attempts - 1))),
+              plannerAuditFailed: true,
+              now,
+            });
+            return { status: 'retry', code };
+          } catch {
+            return { status: 'skipped', code };
+          }
+        }
+        // Terminal catch split: no legacy marker/outbox/intent writes for fact_conflict.
+        // Only private provenance attached by this attempt's finishJob failure path is trusted,
+        // with exact jobId/evidenceHash/conflictId/attempts/attemptKeyHash match; public optional
+        // error fields (factAppliedMarkerState/factJobId) are never sufficient.
+        const provenance = error?.[FACT_TERMINAL_PROVENANCE];
+        const expectedAttemptKey = attemptKeyHashFor(leasedJob);
+        const expectedProvenanceAction = provenance?.markerState === 'terminal'
+          ? 'mark_conflict_terminal'
+          : (provenance?.markerState === 'pending' ? 'mark_conflict_pending' : null);
+        const expectedProvenanceDecision = expectedProvenanceAction === null ? null
+          : expectedResolverDecisionHash({
+            action: expectedProvenanceAction,
+            markerState: provenance.markerState,
+            conflictId: leasedJob.conflictId ?? null,
+            version: 1,
+          }, leasedJob, leasedJob.evidenceHash);
+        const provenanceValid = Boolean(provenance && typeof provenance === 'object'
+          && provenance.jobId === leasedJob.jobId
+          && provenance.evidenceHash === (leasedJob.evidenceHash ?? null)
+          && provenance.conflictId === (leasedJob.conflictId ?? null)
+          && provenance.attempts === leasedJob.attempts
+          && provenance.attemptKeyHash === expectedAttemptKey
+          && (provenance.markerState === 'terminal' || provenance.markerState === 'pending')
+          && typeof provenance.decisionHash === 'string'
+          && /^[0-9a-f]{64}$/.test(provenance.decisionHash)
+          && typeof expectedProvenanceDecision === 'string'
+          && provenance.decisionHash === expectedProvenanceDecision);
+        let markerState = provenanceValid ? provenance.markerState : 'none';
         try {
-          await store.rescheduleJob({
+          if (markerState === 'terminal') {
+            await store.finishJob({
+              jobId: leasedJob.jobId,
+              ownerToken: session.ownerToken,
+              fencingToken: lease.fencingToken,
+              status: 'conflict_terminal',
+              outcome: 'conflict_terminal',
+              conflictTerminal: true,
+              result: { outcome: 'conflict_terminal', outboxId: null, reason: code },
+              reopenCondition: leasedJob.reopenCondition ?? 'evidence_changed',
+              plannerAuditFailed: true,
+              now,
+            });
+            return { status: 'conflict_terminal', code };
+          }
+          await store.finishJob({
             jobId: leasedJob.jobId,
             ownerToken: session.ownerToken,
             fencingToken: lease.fencingToken,
-            code,
-            retryable,
-            notBefore: now + Math.min(300_000, 2000 * (2 ** Math.max(0, leasedJob.attempts - 1))),
+            status: 'cancelled',
+            outcome: 'cancelled',
+            result: {
+              outcome: 'cancelled',
+              reason: markerState === 'pending' ? 'pending_marker_reconcile_required' : 'job_terminal_error',
+              code,
+              currentEvidenceHash: leasedJob.evidenceHash ?? null,
+            },
+            reopenCondition: null,
+            plannerAuditFailed: true,
             now,
           });
-          return { status: 'retry', code };
+          return { status: 'cancelled', code };
         } catch {
           return { status: 'skipped', code };
         }
@@ -2728,63 +3267,391 @@ export class ReconcileCoordinator {
     }
   }
 
+  async #scanAmbiguousOutboxPhase({ store, now, deadlineAt, allowNewJobs, cursor }) {
+    const order = ['active', 'dead'];
+    const outboxRoot = join(this.dataDir, 'outbox');
+    const dirFor = (dir) => (dir === 'dead' ? join(outboxRoot, 'dead') : outboxRoot);
+    let startIndex = 0;
+    let afterEntry = null;
+    if (cursor && ['active', 'dead'].includes(cursor.dir)) {
+      startIndex = order.indexOf(cursor.dir);
+      afterEntry = typeof cursor.afterEntry === 'string' ? cursor.afterEntry : null;
+    }
+    let created = 0;
+    for (let idx = startIndex; idx < order.length; idx += 1) {
+      const dirName = order[idx];
+      const dir = dirFor(dirName);
+      const entries = (await readdir(dir, { withFileTypes: true }).catch(() => []))
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.json') && !entry.name.startsWith('.'))
+        .map((entry) => entry.name)
+        .sort();
+      for (const name of entries) {
+        if (afterEntry !== null && name <= afterEntry) continue;
+        if (now() > deadlineAt) {
+          return { created, paused: true, cursor: { dir: dirName, afterEntry } };
+        }
+        const item = await readJsonSafe(join(dir, name), null);
+        if (!item || item.version !== 1 || typeof item.id !== 'string') {
+          afterEntry = name;
+          continue;
+        }
+        if (item.meta?.lineageNormalizationError) { afterEntry = name; continue; }
+        if (dirName === 'dead' && item.error === 'reconcile_conflict_ambiguous') { afterEntry = name; continue; }
+        const ambiguous = item.ambiguousUnresolved?.possibleCommit === true
+          || item.lastFailure?.possibleCommit === true;
+        const held = item.reconcileHold?.version === 1;
+        let intentBound = item.reintentIntent?.version === 1 || item.reintentPrepared !== undefined;
+        let reintentTerminalCompleted = false;
+        if (intentBound) {
+          const markerKey = typeof item.reintentIntent?.reintentKey === 'string'
+            ? item.reintentIntent.reintentKey
+            : (typeof item.reintentPrepared?.reintentKey === 'string' ? item.reintentPrepared.reintentKey : null);
+          if (markerKey) {
+            const done = await readJsonSafe(join(outboxRoot, 'reconcile', 'done', `reintent-${markerKey}.json`), null);
+            if (done && (done.outcome === 'completed' || done.outcome === 'authority_committed')) {
+              intentBound = false;
+              reintentTerminalCompleted = true;
+            }
+          }
+        }
+        const retryableDead = dirName === 'dead' && typeof item.error === 'string'
+          && ['generation_exhausted', 'rebuild_generation_exhausted', 'replay_unavailable',
+            'state_unknown', 'idempotency_unknown'].includes(item.error);
+        const needsJob = !reintentTerminalCompleted && (ambiguous || held || intentBound || retryableDead);
+        if (!needsJob) { afterEntry = name; continue; }
+        if (allowNewJobs !== true) {
+          return { created, paused: true, backpressure: true, cursor: { dir: dirName, afterEntry } };
+        }
+        const scopeHash = typeof item.meta?.capabilityScope?.scopeHash === 'string'
+          ? item.meta.capabilityScope.scopeHash : null;
+        const jobKind = ambiguous ? 'ambiguous'
+          : retryableDead
+            ? (item.error === 'generation_exhausted' || item.error === 'rebuild_generation_exhausted'
+              ? 'generation_exhausted'
+              : item.error === 'replay_unavailable' ? 'replay_unavailable' : 'idempotency_unknown')
+            : 'idempotency_unknown';
+        const evidenceHash = sha256Hex(canonicalJson({
+          v: 1,
+          kind: jobKind === 'ambiguous' ? 'ambiguous' : (intentBound ? 'intent_bound' : jobKind),
+          scopeHash,
+          itemId: item.id,
+          lineageRootId: item.lineageRootId ?? item.id,
+          reintentKey: item.reintentIntent?.reintentKey ?? null,
+        }));
+        try {
+          await store.createOrGetJob({
+            kind: jobKind,
+            scopeHash,
+            lineageRootId: item.lineageRootId ?? item.id,
+            evidenceHash,
+          });
+          created += 1;
+        } catch (error) {
+          if (error?.code === 'reconcile_jobs_full') {
+            return { created, paused: true, full: true, cursor: { dir: dirName, afterEntry } };
+          }
+          throw error;
+        }
+        afterEntry = name;
+      }
+      afterEntry = null;
+    }
+    return { created, paused: false, cursor: null };
+  }
+
   async runTick(session, options = {}) {
     const store = await this.ensureJobStore();
-    const now = this.now();
+    const tickStart = this.now();
     const reconcilePhase = options.reconcile !== false;
-    const cleanup = await store.cleanup(now);
-    const jobCleanup = {
-      removed: cleanup?.removed ?? 0,
-      ...(Array.isArray(cleanup?.warnings) && cleanup.warnings.length > 0
-        ? { warnings: cleanup.warnings, invalid: cleanup.warnings.length }
-        : {}),
-    };
+    const legacyNoStop = typeof this.requestSidecarStop !== 'function';
+    const tickPlannerDeadlineAt = tickStart + RECONCILE_TICK_PLANNER_CAP_MS;
+    const tickWorkDeadlineAt = tickStart + RECONCILE_TICK_WORK_BUDGET_MS;
+    const tickErrors = [];
+    const warnings = [];
     let processed = [];
     let scannedJobs = 0;
     let terminalArchiveRetry = null;
     let factConflicts = null;
-    const tickErrors = [];
-    try {
-      factConflicts = await this.scanFactConflicts(session, store);
-      if (factConflicts?.error) {
-        tickErrors.push({ area: 'fact_conflict_scan', code: factConflicts.error });
-      }
-    } catch (error) {
-      tickErrors.push({ area: 'fact_conflict_scan', code: errorCode(error) });
-    }
-    if (!reconcilePhase) {
-      processed = await this.runFactConflictJobs(session, store, now);
-    }
+    let phaseQOutcome = null;
+    let archiveBackpressure = false;
+    let jobCleanup = null;
+    let phaseSOutbox = null;
+    let phaseSClassifier = null;
+    this.tickSidecarStopped = false;
+
+    // Phase Q (terminal archive retry + capacity-full cleanup/backoff/backpressure).
     if (reconcilePhase) {
-      try {
-        terminalArchiveRetry = await this.retryTerminalArchives(session);
-      } catch (error) {
-        const code = error?.code ?? 'terminal_archive_retry_failed';
-        terminalArchiveRetry = { archived: 0, full: false, error: code };
-        tickErrors.push({ area: 'terminal_archive_retry', code });
+      let phaseQ = await this.#phaseQState(tickStart);
+      archiveBackpressure = phaseQ.archiveBackpressure;
+      phaseQOutcome = {
+        trigger: phaseQ.trigger,
+        markerPresent: phaseQ.markerPresent,
+        capacityFull: phaseQ.capacityFull,
+        archiveBackpressure: phaseQ.archiveBackpressure,
+      };
+      let skipAfterPhaseQ = false;
+      if (phaseQ.trigger) {
+        if (!legacyNoStop && tickStart < phaseQ.state.nextAttemptAt) {
+          warnings.push('terminal_archive_full_backoff');
+          phaseQOutcome.backoff = true;
+        } else if (!legacyNoStop) {
+          let stopOk = true;
+          try {
+            await this.requestSidecarStop({ session, timeoutMs: 5000 });
+          } catch {
+            stopOk = false;
+            tickErrors.push({ area: 'sidecar_stop', code: 'sidecar_stop_failed' });
+          }
+          if (!stopOk) {
+            const at = this.now();
+            await savePhaseQState(this.dataDir, {
+              nextAttemptAt: at + 5000,
+              noProgressCount: (phaseQ.state.noProgressCount ?? 0) + 1,
+              lastAttemptAt: at,
+              lastOutcome: 'stop_failed',
+              updatedAt: at,
+            }).catch(() => undefined);
+            terminalArchiveRetry = { archived: 0, full: phaseQ.archiveBackpressure, error: 'sidecar_stop_failed' };
+            skipAfterPhaseQ = true;
+          } else {
+            this.tickSidecarStopped = true;
+            const result = await this.#retryTerminalArchivesWithCleanup(session, {
+              now: this.now(),
+              markerPresent: phaseQ.markerPresent,
+              capacityFull: phaseQ.capacityFull,
+            });
+            terminalArchiveRetry = {
+              archived: result.archived,
+              full: result.full,
+              ...(result.progress ? { progress: true } : {}),
+            };
+            if (result.error) tickErrors.push({ area: 'terminal_archive_retry', code: result.error });
+            const after = await this.#phaseQState(this.now());
+            const at = this.now();
+            if (after.trigger && !result.progress) {
+              const count = (phaseQ.state.noProgressCount ?? 0) + 1;
+              const delays = [30_000, 120_000, 600_000, 1_800_000, 3_600_000];
+              const delay = delays[Math.min(delays.length - 1, count - 1)];
+              await savePhaseQState(this.dataDir, {
+                nextAttemptAt: at + delay,
+                noProgressCount: count,
+                lastAttemptAt: at,
+                lastOutcome: 'still_full',
+                updatedAt: at,
+              }).catch(() => undefined);
+              warnings.push('terminal_archive_cleanup_blocked_capacity_full');
+              tickErrors.push({ area: 'terminal_archive', code: 'terminal_archive_full' });
+            } else if (after.trigger) {
+              await savePhaseQState(this.dataDir, {
+                nextAttemptAt: at,
+                noProgressCount: 0,
+                lastAttemptAt: at,
+                lastOutcome: result.archived > 0 ? 'archived' : 'cleaned',
+                updatedAt: at,
+              }).catch(() => undefined);
+            } else {
+              await savePhaseQState(this.dataDir, {
+                nextAttemptAt: 0,
+                noProgressCount: 0,
+                lastAttemptAt: at,
+                lastOutcome: result.archived > 0 ? 'archived' : 'cleaned',
+                updatedAt: at,
+              }).catch(() => undefined);
+            }
+            archiveBackpressure = after.archiveBackpressure;
+            phaseQOutcome.archiveBackpressureAfter = archiveBackpressure;
+            skipAfterPhaseQ = true;
+          }
+        } else {
+          // Legacy direct runTick (no sidecar stop callback): preserve C2.1 test surface,
+          // execute retryTerminalArchives + in-place cleanup directly.
+          try {
+            terminalArchiveRetry = await this.retryTerminalArchives(session);
+          } catch (error) {
+            const code = error?.code ?? 'terminal_archive_retry_failed';
+            terminalArchiveRetry = { archived: 0, full: false, error: code };
+            tickErrors.push({ area: 'terminal_archive_retry', code });
+          }
+          phaseQ = await this.#phaseQState(this.now());
+          archiveBackpressure = phaseQ.archiveBackpressure;
+          phaseQOutcome.archiveBackpressureAfter = archiveBackpressure;
+        }
+      } else if (legacyNoStop) {
+        // Compatibility with direct runTick tests that inject retryTerminalArchives errors
+        // even on an otherwise empty tick.
+        try {
+          terminalArchiveRetry = await this.retryTerminalArchives(session);
+        } catch (error) {
+          const code = error?.code ?? 'terminal_archive_retry_failed';
+          terminalArchiveRetry = { archived: 0, full: false, error: code };
+          tickErrors.push({ area: 'terminal_archive_retry', code });
+        }
       }
-      const archiveFull = await this.#terminalArchiveFull();
-      await this.scanAmbiguousOutbox({ allowNewJobs: !archiveFull });
-      const jobs = await store.listJobs();
-      scannedJobs = jobs.length;
-      const runnable = jobs.filter((job) => (
-        (job.status === 'pending' || job.status === 'blocked' || job.status === 'leased')
-        && (job.notBefore ?? 0) <= now
-        && job.expiresAt > now
-      )).slice(0, this.maxJobsPerTick);
-      for (const job of runnable) {
-        // 重新读取，避免中间状态变化。
-        const fresh = await store.readJob(job.jobId);
-        if (!fresh) continue;
-        if (fresh.status === 'leased' && store.leaseLive(fresh, now)) continue;
-        const result = await this.runJobWithRetry(fresh, session);
-        processed.push({ jobId: job.jobId, ...result });
+
+      if (!skipAfterPhaseQ) {
+        // Phase S: conflictScan dual streams + incremental ambiguous/classifier (250ms budget).
+        const phaseSDeadlineAt = tickStart + RECONCILE_PHASE_S_BUDGET_MS;
+        try {
+          factConflicts = await runFactConflictScanPhase({
+            store,
+            dataDir: this.dataDir,
+            session,
+            callIpc: (method, payload) => this.#ipcOrThrow(method, payload),
+            now: this.now,
+            deadlineAt: phaseSDeadlineAt,
+            archiveBackpressure,
+          });
+          if (factConflicts.error) tickErrors.push({ area: 'fact_conflict_scan', code: factConflicts.error });
+          if (Array.isArray(factConflicts.warnings)) warnings.push(...factConflicts.warnings);
+        } catch (error) {
+          tickErrors.push({ area: 'fact_conflict_scan', code: errorCode(error) });
+        }
+        try {
+          const phaseSCursor = await loadPhaseSScanCursor(this.dataDir);
+          phaseSOutbox = await this.#scanAmbiguousOutboxPhase({
+            store,
+            now: this.now,
+            deadlineAt: phaseSDeadlineAt,
+            allowNewJobs: archiveBackpressure !== true,
+            cursor: phaseSCursor.outbox,
+          });
+          phaseSCursor.outbox = phaseSOutbox.cursor;
+          phaseSCursor.updatedAt = this.now();
+          await savePhaseSScanCursor(this.dataDir, phaseSCursor).catch(() => undefined);
+          const classifierCursorState = await loadPhaseSScanCursor(this.dataDir);
+          phaseSClassifier = await classifyQuiescePage({
+            dataDir: this.dataDir,
+            store,
+            cursor: classifierCursorState.classifier,
+            pageSize: QUIESCE_CLASSIFIER_PAGE_SIZE,
+            now: this.now,
+            deadlineAt: phaseSDeadlineAt,
+            allowNewJobs: archiveBackpressure !== true,
+          });
+          if (Array.isArray(phaseSClassifier.warnings)) warnings.push(...phaseSClassifier.warnings);
+          const nextCursor = await loadPhaseSScanCursor(this.dataDir);
+          nextCursor.classifier = phaseSClassifier.cursor;
+          nextCursor.updatedAt = this.now();
+          await savePhaseSScanCursor(this.dataDir, nextCursor).catch(() => undefined);
+        } catch (error) {
+          tickErrors.push({ area: 'phase_s_scan', code: errorCode(error) });
+        }
+
+        // Phase G: lazy gate snapshot only when a plannerCandidate exists.
+        let gateSnapshot = null;
+        let gateAvailable = false;
+        const jobsAfterScan = await store.listJobs();
+        const hasCandidate = jobsAfterScan.some((job) => (
+          this.#plannerPolicyCandidate(job, this.now())
+          && (job.status === 'pending' || job.status === 'blocked'
+            || (job.status === 'leased' && !store.leaseLive(job, this.now())))
+        ));
+        if (hasCandidate || typeof this.getPlannerGateSnapshot === 'function') {
+          const gateNow = this.now();
+          gateSnapshot = await this.#fetchPlannerGate(
+            session,
+            gateNow,
+            tickStart,
+            tickPlannerDeadlineAt,
+            tickWorkDeadlineAt,
+            { timeoutMs: RECONCILE_DEFAULT_TIMEOUT_MS, maxInputSides: RECONCILE_DEFAULT_MAX_INPUT_SIDES },
+          );
+          gateAvailable = this.#gateAvailable(gateSnapshot);
+        }
+
+        // Phase J: quiesce-priority, <=1 planner per tick, max 4 jobs total, single lease/attempt.
+        const runnable = jobsAfterScan.filter((job) => (
+          (job.status === 'pending' || job.status === 'blocked' || job.status === 'leased')
+          && (job.notBefore ?? 0) <= this.now()
+          && job.expiresAt > this.now()
+        ));
+        scannedJobs = jobsAfterScan.length;
+        const quiesceJobs = runnable.filter((job) => (
+          job.kind === 'legacy_outbox' && job.options?.quiesceWindow === QUIESCE_WINDOW_LEGACY
+        )).sort((a, b) => (a.createdAt - b.createdAt) || a.jobId.localeCompare(b.jobId));
+        let selectedJobs = [];
+        if (quiesceJobs.length > 0) {
+          selectedJobs = [quiesceJobs[0]];
+        } else {
+          selectedJobs = [...runnable].sort((a, b) => (
+            ((a.planner?.at ?? 0) - (b.planner?.at ?? 0))
+            || ((a.createdAt ?? 0) - (b.createdAt ?? 0))
+            || a.jobId.localeCompare(b.jobId)
+          ));
+        }
+        let plannerQuotaUsed = false;
+        let processedCount = 0;
+        for (const job of selectedJobs) {
+          if (processedCount >= this.maxJobsPerTick) break;
+          if (this.tickSidecarStopped) break;
+          if (this.now() >= tickWorkDeadlineAt - 200) break;
+          const fresh = await store.readJob(job.jobId);
+          if (!fresh) continue;
+          if (fresh.status === 'leased' && store.leaseLive(fresh, this.now())) continue;
+          if ((fresh.notBefore ?? 0) > this.now() || fresh.expiresAt <= this.now()) continue;
+          let attemptContext = null;
+          if (fresh.kind === 'fact_conflict') {
+            const prospective = this.#plannerPolicyCandidate(fresh, this.now()) && gateAvailable;
+            if (prospective) {
+              if (plannerQuotaUsed) continue; // defer without lease/attempts/write
+              plannerQuotaUsed = true;
+              const reservationAt = this.now();
+              const configuredTimeout = Number.isInteger(gateSnapshot?.timeoutMs)
+                ? gateSnapshot.timeoutMs : RECONCILE_DEFAULT_TIMEOUT_MS;
+              const reservedPlannerDeadlineAt = Math.min(
+                reservationAt + configuredTimeout,
+                tickPlannerDeadlineAt,
+                tickWorkDeadlineAt - 200,
+              );
+              const reservedBudget = reservedPlannerDeadlineAt - reservationAt;
+              if (reservedBudget < RECONCILE_TICK_PLANNER_RESERVE_MS) continue; // defer next tick
+              attemptContext = {
+                gateSnapshot,
+                gateAvailable: true,
+                postLeaseBudgetOk: true,
+                reservedPlannerDeadlineAt,
+                plannerSelected: true,
+                maxInputSides: Number.isInteger(gateSnapshot?.maxInputSides)
+                  ? gateSnapshot.maxInputSides : RECONCILE_DEFAULT_MAX_INPUT_SIDES,
+              };
+            } else {
+              attemptContext = {
+                gateSnapshot,
+                gateAvailable,
+                postLeaseBudgetOk: true,
+                reservedPlannerDeadlineAt: null,
+                plannerSelected: false,
+                maxInputSides: Number.isInteger(gateSnapshot?.maxInputSides)
+                  ? gateSnapshot.maxInputSides : RECONCILE_DEFAULT_MAX_INPUT_SIDES,
+              };
+            }
+          }
+          const isQuiesceJob = fresh.kind === 'legacy_outbox'
+            && fresh.options?.quiesceWindow === QUIESCE_WINDOW_LEGACY;
+          const result = await this.runJobWithRetry(fresh, session, attemptContext);
+          processed.push({ jobId: job.jobId, ...result });
+          processedCount += 1;
+          if (isQuiesceJob) break;
+        }
+        // Phase B post-J paged cleanup (30d fact_conflict terminal retention handled by store).
+        try {
+          jobCleanup = await this.#runCleanupPaged(this.now(), tickWorkDeadlineAt - 50);
+        } catch {
+          jobCleanup = { removed: 0, error: 'cleanup_failed' };
+        }
       }
+    } else {
+      // Non-reconcile tick (repair-only compatibility): proof maintenance only.
+      jobCleanup = await store.cleanup(this.now()).then((cleanup) => ({
+        removed: cleanup?.removed ?? 0,
+        ...(Array.isArray(cleanup?.warnings) && cleanup.warnings.length > 0
+          ? { warnings: cleanup.warnings, invalid: cleanup.warnings.length } : {}),
+      })).catch(() => ({ removed: 0 }));
     }
+
+    // Proof maintenance runs on every tick (including Phase R/Q-only ticks).
     const proofMaintenance = {};
     const maintenanceErrors = [];
-    // P1(C6)：先 fold/drain spill 再 cleanup/compaction，避免 spill 满时 cleanup/compaction 内 reconcile 先抛出
-    // history_overflow 导致永远到不了 fold。每阶段独立收口，fold 失败不阻断后续清理，反之亦然。
     const foldBase = {
       v: 1,
       workerPid: session.pid,
@@ -2828,6 +3695,7 @@ export class ReconcileCoordinator {
     if (maintenanceErrors.length > 0) {
       proofMaintenance.error = maintenanceErrors[0]?.code ?? 'proof_maintenance_failed';
     }
+    this.lastWarnings = warnings;
     return {
       processed,
       scannedJobs,
@@ -2835,9 +3703,16 @@ export class ReconcileCoordinator {
       jobCleanup,
       ...(factConflicts ? { factConflicts } : {}),
       ...(terminalArchiveRetry ? { terminalArchiveRetry } : {}),
+      ...(phaseQOutcome ? { phaseQ: phaseQOutcome } : {}),
+      ...(phaseSOutbox ? { phaseSOutbox } : {}),
+      ...(phaseSClassifier ? { phaseSClassifier: phaseSClassifier.scanned !== undefined
+        ? { scanned: phaseSClassifier.scanned, created: phaseSClassifier.created,
+          upgraded: phaseSClassifier.upgraded, paused: phaseSClassifier.paused } : null } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
       ...(tickErrors.length > 0 ? { tickErrors } : {}),
     };
   }
+
 }
 
 export async function createReconcileCoordinator(options) {

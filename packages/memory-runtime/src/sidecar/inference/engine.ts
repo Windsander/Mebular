@@ -6,6 +6,7 @@
 // - 未来 Ollama/MLX/OpenAI-compatible 只需实现新的 adapter，不按模型拆服务。
 
 import { LlamaServerEngine, type EngineConnection, type LlamaServerEngineOptions } from '../../inference/engine.js';
+import { safeLockProcessStartTimeOf } from '../safe-lock.js';
 import type { EngineStatus } from '../../inference/types.js';
 import type { InferenceEngineFacade, InferenceEngineConnection } from '../inference-provider.js';
 import { InferenceError, type InferenceEngineView } from './types.js';
@@ -37,6 +38,8 @@ export interface EngineAcquireRequest {
 export interface InferenceProcess {
   acquire(): Promise<EngineConnection>;
   getStatus(): EngineStatus;
+  /** Read-only connection to an already-running process; must never start/restart it. */
+  peekRunningConnection?(): EngineConnection | null;
   stop?(): Promise<void>;
   resetCircuit?(): void;
 }
@@ -95,6 +98,7 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
   private readonly binaryPathProvider: (() => string | null) | null;
   private readonly requireBinaryPath: boolean;
   private current: { request: InferenceProcessStartRequest; engine: InferenceProcess | null } | null = null;
+  private engineProcessStartTime: number | undefined;
   private starting: Promise<void> | null = null;
 
   constructor(options: InferenceEngineOptions = {}) {
@@ -170,6 +174,8 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
     const sanitizedError = status.lastError
       ? { code: status.lastError.code, message: engineErrorMessage(status.lastError.code) }
       : null;
+    const engineProcessStartTime = status.processStartTime
+      ?? (this.current?.engine ? this.engineProcessStartTime : undefined);
     return {
       state: status.state,
       health: status.health,
@@ -177,6 +183,7 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
       modelId: status.modelId ?? request?.modelId ?? null,
       ...(status.pid !== undefined ? { pid: status.pid } : {}),
       ...(status.startedAt !== undefined ? { startedAt: status.startedAt } : {}),
+      ...(engineProcessStartTime !== undefined ? { processStartTime: engineProcessStartTime } : {}),
       crashCount: status.crashCount,
       restartCount: status.restartCount,
       lastError: sanitizedError,
@@ -189,6 +196,22 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
 
   resetCircuit(): void {
     this.current?.engine?.resetCircuit?.();
+  }
+
+  /** Read-only connection to the already-running local engine; never starts/replaces it. */
+  async getRunningConnection(): Promise<InferenceEngineConnection | null> {
+    try {
+      if (this.getStatus().state !== 'running') return null;
+      const engine = this.current?.engine;
+      if (!engine) return null;
+      if (typeof engine.peekRunningConnection !== 'function') return null;
+      const connection = engine.peekRunningConnection();
+      // Re-check running after peek; if state changed, fail closed without starting.
+      if (!connection || this.getStatus().state !== 'running') return null;
+      return connection;
+    } catch {
+      return null;
+    }
   }
 
   async stop(): Promise<void> {
@@ -217,6 +240,7 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
       acquire: (request) => this.acquire(request ?? {}),
       getStatus: () => ({ state: this.getStatus().state }),
       resetCircuit: () => this.resetCircuit(),
+      getRunningConnection: () => this.getRunningConnection(),
       // 不暴露 stop：service 是引擎生命周期的唯一 owner。
     };
   }
@@ -274,6 +298,12 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
     if (this.current) this.current.engine = engine;
     try {
       await engine.acquire();
+      // Record real OS process start time of the spawned engine (not health-ready time).
+      const pid = engine.getStatus().pid;
+      const actualStart = typeof pid === 'number' && Number.isInteger(pid) ? safeLockProcessStartTimeOf(pid) : null;
+      if (this.current && this.current.engine === engine && actualStart !== null) {
+        this.engineProcessStartTime = actualStart;
+      }
     } catch (error) {
       if (this.current) this.current.engine = null;
       await engine.stop?.().catch(() => undefined);

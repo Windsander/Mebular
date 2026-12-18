@@ -224,6 +224,23 @@ async function runTickOnce() {
       workerTokenHash: session.workerTokenHash,
       fence: { ownerToken: session.ownerToken, epoch: session.epoch },
     };
+    let barrierRepairError = null;
+    const restoreIfNeeded = (result) => {
+      if (result?.wasRunning === true || result?.restorePending === true) {
+        sidecarRestoreNeeded = true;
+        sidecarRestoreFencePayload = fencePayload;
+      }
+    };
+    const stopSidecarForMaintenance = async (stopTimeoutMs = 5000) => {
+      const stopResp = await request('sidecar.stop', { ...fencePayload, timeoutMs: stopTimeoutMs });
+      if (!stopResp?.ok) {
+        throw Object.assign(new Error(stopResp?.error?.code ?? 'sidecar_stop_failed'), {
+          code: stopResp?.error?.code ?? 'sidecar_stop_failed',
+        });
+      }
+      restoreIfNeeded(stopResp.result);
+      return stopResp.result;
+    };
     const coordinator = new ReconcileCoordinator({
       dataDir,
       home,
@@ -234,55 +251,73 @@ async function runTickOnce() {
       } },
       proofKey,
       repairPageSize,
+      requestSidecarStop: async ({ timeoutMs } = {}) => stopSidecarForMaintenance(timeoutMs ?? 5000),
     });
-    // 仅当确实存在 outbox/reconcile 工作（或需要 barrier 修复）时才停止 sidecar；
-    // 空 tick 只运行 proof 维护，避免每 30s 打断宿主 sidecar 请求。
-    let needsQuiesce = repairBarrierRequested;
-    if (!needsQuiesce) {
+    let result;
+    // Unified entry barrier probe: corrupt/recovery_pending must latch Phase R-only before
+    // any Phase Q/S/G/J or write path (fail-closed until a repair succeeds).
+    if (!repairBarrierRequested) {
       try {
-        needsQuiesce = await coordinator.hasPendingReconcileWork() === true;
-      } catch {
-        needsQuiesce = true; // fail-closed：预检失败时仍按维护停 sidecar
-      }
-    }
-    if (needsQuiesce) {
-      try {
-        const stopResp = await request('sidecar.stop', { ...fencePayload, timeoutMs: 5000 });
-        if (!stopResp?.ok) {
-          throw Object.assign(new Error(stopResp?.error?.code ?? 'sidecar_stop_failed'), { code: 'sidecar_stop_failed' });
+        const probe = await request('barrier.probe', fencePayload);
+        if (!probe?.ok) {
+          const probeCode = probe?.error?.code;
+          if (probeCode === 'barrier_corrupt' || probeCode === 'planner_paused') {
+            repairBarrierRequested = true;
+          } else {
+            throw Object.assign(new Error(probeCode ?? 'barrier_probe_failed'), {
+              code: probeCode ?? 'barrier_probe_failed',
+              retryable: probe?.error?.retryable === true,
+            });
+          }
         }
-        sidecarRestoreNeeded = stopResp.result?.wasRunning === true
-          || stopResp.result?.restorePending === true;
-        sidecarRestoreFencePayload = fencePayload;
       } catch (error) {
-        await session.fence('sidecar_stop_failed').catch(() => undefined);
-        send({ type: 'tick.error', error: { code: error?.code ?? 'sidecar_stop_failed' } });
-        return;
+        if (error?.code === 'barrier_corrupt' || error?.code === 'planner_paused') {
+          repairBarrierRequested = true;
+        } else {
+          throw error;
+        }
       }
     }
-    let barrierRepairError = null;
     if (repairBarrierRequested) {
-      // P2：先消费请求标记；repair 失败不得卡住下一 tick 的 runTick fold/drain maintenance。
-      repairBarrierRequested = false;
+      // Phase R-only: stop sidecar -> repair barrier -> skip Phase Q/S/G/J -> restore.
+      // Latch stays true until repair actually succeeds (independent of retry timer).
       try {
+        await stopSidecarForMaintenance(5000);
         const repaired = await coordinator.repairBarrierOnce(session);
+        repairBarrierRequested = false;
         if (repairRetryTimer) {
           clearTimeout(repairRetryTimer);
           repairRetryTimer = null;
         }
         send({ type: 'barrier.repaired', result: repaired });
+        result = { processed: [], scannedJobs: 0, proofMaintenance: {}, phaseR: { repaired: true } };
       } catch (error) {
+        repairBarrierRequested = true;
         barrierRepairError = {
           code: error?.code ?? 'barrier_repair_failed',
           retryable: error?.retryable === true,
         };
         send({ type: 'tick.error', error: barrierRepairError });
         send({ type: 'barrier.repaired', result: { repaired: false, error: barrierRepairError } });
-        if (barrierRepairError.retryable) scheduleRepairRetry();
+        scheduleRepairRetry();
+        result = { processed: [], scannedJobs: 0, proofMaintenance: {}, phaseR: { repaired: false, error: barrierRepairError } };
+        result.barrierRepairError = barrierRepairError;
+      }
+    } else {
+      // No global hasPendingReconcileWork stop: only Phase Q / quiesce-required jobs stop sidecar
+      // via coordinator's bounded requestSidecarStop callback; empty/normal ticks leave sidecar running.
+      result = await coordinator.runTick(session, { reconcile: true });
+      if (barrierRepairError) result.barrierRepairError = barrierRepairError;
+      const barrierHint = Array.isArray(result?.processed) && result.processed.some((entry) => (
+        entry?.barrierRepairRequired === true
+        || entry?.code === 'barrier_corrupt'
+        || entry?.code === 'planner_paused'
+      ));
+      if (barrierHint) {
+        repairBarrierRequested = true;
+        tickPending = true;
       }
     }
-    const result = await coordinator.runTick(session, { reconcile: needsQuiesce });
-    if (barrierRepairError) result.barrierRepairError = barrierRepairError;
     send({ type: 'tick.result', result });
   } catch (error) {
     send({ type: 'tick.error', error: { code: error?.code ?? 'tick_error' } });

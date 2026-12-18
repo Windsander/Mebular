@@ -21,6 +21,37 @@ export const MEMORY_RUNTIME_MODEL_SOURCES = Object.freeze([
 ]);
 
 export const DEFAULT_MEMORY_RUNTIME_MODEL_SOURCE = 'heuristic';
+export const RECONCILE_PLANNER_DEFAULT_TIMEOUT_MS = 750;
+export const RECONCILE_PLANNER_MIN_TIMEOUT_MS = 50;
+export const RECONCILE_PLANNER_MAX_TIMEOUT_MS = 2000;
+export const RECONCILE_PLANNER_TICK_CAP_MS = 750;
+export const RECONCILE_PLANNER_DEFAULT_MAX_INPUT_SIDES = 16;
+export const RECONCILE_PLANNER_MIN_INPUT_SIDES = 2;
+export const RECONCILE_PLANNER_MAX_INPUT_SIDES = 16;
+
+/**
+ * Read/validate memoryRuntime.reconcilePlanner internal config (no independent gate).
+ * Unknown/legacy enabled/mode are ignored with stable warning; disk values are normalized
+ * only for runtime safety, never silently clamped on write (write path validates strictly).
+ */
+export function readReconcilePlannerConfig(config, { warnings = [] } = {}) {
+  const rp = isObject(config?.memoryRuntime?.reconcilePlanner) ? config.memoryRuntime.reconcilePlanner : {};
+  if (rp.enabled !== undefined || rp.mode !== undefined) warnings.push('reconcile_planner_gate_ignored');
+  const timeoutRaw = rp.timeoutMs;
+  const timeoutMs = Number.isInteger(timeoutRaw)
+    && timeoutRaw >= RECONCILE_PLANNER_MIN_TIMEOUT_MS
+    && timeoutRaw <= RECONCILE_PLANNER_MAX_TIMEOUT_MS
+    ? timeoutRaw : RECONCILE_PLANNER_DEFAULT_TIMEOUT_MS;
+  if (timeoutMs > RECONCILE_PLANNER_TICK_CAP_MS) {
+    warnings.push('reconcile_planner_timeout_above_tick_cap');
+  }
+  const maxRaw = rp.maxInputSides;
+  const maxInputSides = Number.isInteger(maxRaw)
+    && maxRaw >= RECONCILE_PLANNER_MIN_INPUT_SIDES
+    && maxRaw <= RECONCILE_PLANNER_MAX_INPUT_SIDES
+    ? maxRaw : RECONCILE_PLANNER_DEFAULT_MAX_INPUT_SIDES;
+  return { timeoutMs, maxInputSides, warnings: [...new Set(warnings)] };
+}
 
 export class MemoryRuntimeConfigError extends Error {
   constructor(code, message) {

@@ -1,0 +1,839 @@
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from '@jest/globals';
+import {
+  B1_SPOOL_CANDIDATES_AREA_MAX_BYTES,
+  B1_SPOOL_CANDIDATES_COMPRESSED_MAX_BYTES,
+  B1_SPOOL_CANDIDATES_UNCOMPRESSED_MAX_BYTES,
+  B1_SPOOL_DATA_MAX_BYTES,
+  B1_SPOOL_DATA_MAX_ENTRIES,
+  B1_SPOOL_ENTRY_MAX_BYTES,
+  B1_SPOOL_FALLBACK_OMISSION_REASONS,
+  B1_SPOOL_METADATA_ENTRY_MAX_BYTES,
+  B1_SPOOL_METADATA_RESERVE_BYTES,
+  B1_SPOOL_METADATA_RESERVE_ENTRIES,
+  B1_SPOOL_STATES,
+  B1_SPOOL_TRANSITIONS,
+  B1_SPOOL_TTL_MS,
+  ExtractionSpool,
+  applyCapabilityLoss,
+  applySpoolTransition,
+  canTransitionSpoolState,
+  canonicalJsonStrict,
+  computeBatchIdentity,
+  createFallbackMetadataInput,
+  decodeBase64Strict,
+  decodeCandidatesFromEntry,
+  encodeCandidates,
+  gzipDeterministic,
+  normalizeSpoolState,
+  prepareBatchChunks,
+  resumeFromAwaiting,
+} from '../../packages/opencode-plugin/extraction-spool.js';
+import {
+  hostExtractionErrorToInvalid,
+  parseHostExtractionOutput,
+} from '../../packages/opencode-plugin/host-extract-parser.js';
+
+const tempDirs = [];
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // ignore
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function tempHome() {
+  const dir = mkdtempSync(join(tmpdir(), 'mebular-b1-spool-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function sha256(value) {
+  return createHash('sha256').update(Buffer.isBuffer(value) ? value : Buffer.from(String(value), 'utf8')).digest('hex');
+}
+
+const NOW = 1_700_000_000_000;
+
+function baseEntry(overrides = {}) {
+  const batchId = overrides.batchId ?? `b_${'1'.repeat(40)}`;
+  return {
+    schema: 1,
+    batchId,
+    requestIdH: `opc_${'a'.repeat(64)}_h`,
+    requestIdFb: `opc_${'a'.repeat(64)}_fb`,
+    sessionKey: 'ses_test',
+    agentId: 'opencode',
+    threadId: 'ses_test',
+    promptVersion: 'b1-prompt-v1',
+    schemaVersion: 'b1',
+    inputPolicyVersion: 'b1-input-v1',
+    redactionPolicyVersion: 'b1-rules-1',
+    createdAt: NOW,
+    expiresAt: NOW + B1_SPOOL_TTL_MS,
+    cycleStartedAt: NOW,
+    cycleDeadlineAt: NOW + 35_000,
+    cycleAttempts: 0,
+    totalCycles: 0,
+    state: 'buffered',
+    attempts: 0,
+    nextAttemptAt: null,
+    fallbackReason: null,
+    chunks: [],
+    candidatesEncoding: null,
+    candidatesJson: null,
+    candidatesBase64: null,
+    candidatesHash: null,
+    decision: null,
+    ...overrides,
+  };
+}
+
+describe('spool 19-state schema and transitions', () => {
+  it('has exactly the authoritative 19 states and transition table', () => {
+    expect(B1_SPOOL_STATES).toEqual([
+      'buffered', 'generating', 'generated', 'candidates_stored', 'ingesting_host',
+      'sent', 'unknown', 'queued', 'host_terminal', 'ingesting_fallback',
+      'prewrite_rejected', 'terminal_failed', 'reconcile_wait', 'pending_extraction',
+      'awaiting_b1_sidecar', 'fallback_metadata', 'retry_wait', 'ack', 'dead_letter',
+    ]);
+    expect(B1_SPOOL_STATES).toHaveLength(19);
+    expect(Object.keys(B1_SPOOL_TRANSITIONS).sort()).toEqual([...B1_SPOOL_STATES].sort());
+    expect(B1_SPOOL_TRANSITIONS.ack).toEqual([]);
+    expect(B1_SPOOL_TRANSITIONS.dead_letter).toEqual([]);
+    expect(B1_SPOOL_FALLBACK_OMISSION_REASONS).toEqual(['chunks_oversize', 'capacity', 'entry_oversize']);
+    expect(B1_SPOOL_TRANSITIONS.fallback_metadata).toEqual(expect.arrayContaining([
+      'reconcile_wait', 'ingesting_fallback', 'ack', 'dead_letter', 'awaiting_b1_sidecar',
+    ]));
+    expect(normalizeSpoolState('deferred')).toBe('retry_wait');
+    expect(normalizeSpoolState('host_ingesting')).toBe('ingesting_host');
+    expect(normalizeSpoolState('fallback_ingesting')).toBe('ingesting_fallback');
+    expect(normalizeSpoolState('failed_permanent')).toBe('terminal_failed');
+    expect(normalizeSpoolState('not_a_state')).toBeNull();
+    expect(canTransitionSpoolState('buffered', 'generating')).toBe(true);
+    expect(canTransitionSpoolState('buffered', 'ingesting_host')).toBe(false);
+    expect(canTransitionSpoolState('host_terminal', 'ack')).toBe(true);
+    expect(canTransitionSpoolState('ack', 'buffered')).toBe(false);
+    expect(applySpoolTransition({ schema: 1, state: 'buffered' }, 'ack').ok).toBe(false);
+    expect(applySpoolTransition({ schema: 1, state: 'buffered' }, 'generating').ok).toBe(true);
+    expect(applySpoolTransition({ schema: 1, state: 'buffered' }, 'host_terminal').ok).toBe(false);
+  });
+
+  it('maps all pre-send states to awaiting on capability loss and refuses post-send states', () => {
+    const preSend = [
+      baseEntry({ state: 'buffered', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
+      baseEntry({ state: 'generating', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
+      baseEntry({ state: 'generated', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
+      baseEntry({
+        state: 'candidates_stored',
+        candidatesEncoding: 'json',
+        candidatesJson: '[]',
+        candidatesBase64: null,
+        candidatesHash: sha256('[]'),
+      }),
+      baseEntry({ state: 'prewrite_rejected', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
+      baseEntry({ state: 'retry_wait', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
+      baseEntry({ ...createFallbackMetadataInput({
+        batchId: `b_${'2'.repeat(40)}`,
+        requestIdH: 'opc_x_h',
+        requestIdFb: 'opc_x_fb',
+        omissionReason: 'chunks_oversize',
+        now: NOW,
+      }), fallbackReason: 'chunks_oversize' }),
+      baseEntry({ state: 'ingesting_fallback', fbSent: false }),
+      baseEntry({ state: 'reconcile_wait', hostSent: false, chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
+    ];
+    for (const entry of preSend) {
+      const result = applyCapabilityLoss(entry, { now: NOW + 100, hasBuffer: true });
+      expect(result.ok).toBe(true);
+      expect(result.to).toBe('awaiting_b1_sidecar');
+      expect(result.entry.batchId).toBe(entry.batchId);
+      expect(result.entry.requestIdH).toBe(entry.requestIdH);
+      expect(result.entry.requestIdFb).toBe(entry.requestIdFb);
+      expect(result.entry.createdAt).toBe(entry.createdAt);
+      expect(result.entry.expiresAt).toBe(entry.expiresAt);
+      expect(result.entry.cycleStartedAt).toBe(entry.cycleStartedAt);
+      expect(result.entry.cycleDeadlineAt).toBe(entry.cycleDeadlineAt);
+      expect(typeof result.entry.awaitingSince).toBe('number');
+      if (entry.state === 'generating') {
+        expect(result.logicalCancel).toBe(true);
+        expect(result.lateGuard).toBe(true);
+        expect(result.entry.logicalCancelRequested).toBe(true);
+        expect(result.entry.lateGuardRequired).toBe(true);
+      }
+      if (entry.candidatesEncoding) {
+        expect(result.entry.candidatesEncoding).toBe(entry.candidatesEncoding);
+        expect(result.entry.candidatesJson).toBe(entry.candidatesJson);
+        expect(result.entry.candidatesHash).toBe(entry.candidatesHash);
+      }
+    }
+    // fallback_metadata without retained buffer is not allowed to await.
+    const noBuffer = applyCapabilityLoss(baseEntry({
+      ...createFallbackMetadataInput({
+        batchId: `b_${'3'.repeat(40)}`,
+        requestIdH: 'opc_y_h',
+        requestIdFb: 'opc_y_fb',
+        omissionReason: 'capacity',
+        now: NOW,
+      }),
+      fallbackReason: 'capacity',
+    }), { now: NOW, hasBuffer: false });
+    expect(noBuffer.ok).toBe(false);
+    expect(noBuffer.reason).toBe('fallback_buffer_not_retained');
+
+    // Sent/timeout/unknown _fb never returns to awaiting.
+    for (const entry of [
+      baseEntry({ state: 'ingesting_fallback', fbSent: true }),
+      baseEntry({ state: 'ingesting_fallback', fbTimedOut: true }),
+      baseEntry({ state: 'ingesting_fallback', fbUnknown: true }),
+      baseEntry({ state: 'reconcile_wait', sent: true }),
+      baseEntry({ state: 'ingesting_host', sentAt: NOW }),
+      baseEntry({ state: 'sent' }),
+      baseEntry({ state: 'unknown' }),
+      baseEntry({ state: 'queued' }),
+      baseEntry({ state: 'host_terminal' }),
+      baseEntry({ state: 'terminal_failed' }),
+      baseEntry({ state: 'pending_extraction' }),
+    ]) {
+      const result = applyCapabilityLoss(entry, { now: NOW + 1, hasBuffer: true });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toMatch(/post_send|fallback_already|not_pre_send|capability_loss/);
+    }
+  });
+
+  it('resumes awaiting batches from persistent payload without resetting clocks', () => {
+    const awaitingCandidate = {
+      ...baseEntry({
+        state: 'awaiting_b1_sidecar',
+        awaitingSince: NOW + 5,
+        candidatesEncoding: 'json',
+        candidatesJson: '[]',
+        candidatesBase64: null,
+        candidatesHash: sha256('[]'),
+      }),
+    };
+    const resumedCandidate = resumeFromAwaiting(awaitingCandidate, { now: NOW + 1000 });
+    expect(resumedCandidate.ok).toBe(true);
+    expect(resumedCandidate.entry.state).toBe('candidates_stored');
+    expect(resumedCandidate.entry.createdAt).toBe(awaitingCandidate.createdAt);
+    expect(resumedCandidate.entry.cycleStartedAt).toBe(awaitingCandidate.cycleStartedAt);
+    expect(resumedCandidate.entry.candidatesHash).toBe(awaitingCandidate.candidatesHash);
+
+    const awaitingChunks = baseEntry({
+      state: 'awaiting_b1_sidecar',
+      awaitingSince: NOW + 5,
+      chunks: [{ sourceChunkId: 'c_1', text: 'x' }],
+    });
+    expect(resumeFromAwaiting(awaitingChunks, { now: NOW + 1000 }).entry.state).toBe('buffered');
+    expect(resumeFromAwaiting({ ...awaitingChunks, deferred: true }, { now: NOW + 1000 }).entry.state).toBe('retry_wait');
+    expect(resumeFromAwaiting(baseEntry({ state: 'awaiting_b1_sidecar' }), { now: NOW }).ok).toBe(false);
+  });
+
+  it('capability flapping cycles preserve clocks/TTL/batchId/candidates and late-guard flag', () => {
+    let entry = baseEntry({
+      state: 'candidates_stored',
+      candidatesEncoding: 'json',
+      candidatesJson: '[]',
+      candidatesBase64: null,
+      candidatesHash: sha256('[]'),
+    });
+    const original = {
+      batchId: entry.batchId,
+      requestIdH: entry.requestIdH,
+      requestIdFb: entry.requestIdFb,
+      createdAt: entry.createdAt,
+      expiresAt: entry.expiresAt,
+      cycleStartedAt: entry.cycleStartedAt,
+      cycleDeadlineAt: entry.cycleDeadlineAt,
+      candidatesJson: entry.candidatesJson,
+      candidatesHash: entry.candidatesHash,
+    };
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      const lost = applyCapabilityLoss(entry, { now: NOW + 1000 + cycle, hasBuffer: true });
+      expect(lost.ok).toBe(true);
+      expect(lost.entry.state).toBe('awaiting_b1_sidecar');
+      expect(lost.entry.awaitingSince).toBe(NOW + 1000);
+      const resumed = resumeFromAwaiting(lost.entry, { now: NOW + 2000 + cycle, target: 'candidates_stored' });
+      expect(resumed.ok).toBe(true);
+      entry = resumed.entry;
+      expect(entry.candidatesJson).toBe(original.candidatesJson);
+      expect(entry.candidatesHash).toBe(original.candidatesHash);
+    }
+    for (const key of ['batchId', 'requestIdH', 'requestIdFb', 'createdAt', 'expiresAt', 'cycleStartedAt', 'cycleDeadlineAt']) {
+      expect(entry[key]).toBe(original[key]);
+    }
+  });
+});
+
+describe('crash-safe spool storage, metadata reserve and dead-letter audit', () => {
+  it('writes 0700 dir / 0600 files atomically, transitions and acks by unlink', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const entry = baseEntry({ chunks: [{ sourceChunkId: 'c_1', text: 'hello' }] });
+    const written = spool.writeEntry(entry);
+    expect(written.ok).toBe(true);
+    const dir = join(home, 'opencode-plugin-spool');
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    const file = join(dir, `${entry.batchId}.json`);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir).filter((name) => name.includes('.tmp-'))).toHaveLength(0);
+    const moved = spool.transition(entry.batchId, 'generating');
+    expect(moved.ok).toBe(true);
+    expect(spool.getEntry(entry.batchId).state).toBe('generating');
+    const terminal = baseEntry({ batchId: `b_${'2'.repeat(40)}`, state: 'host_terminal' });
+    expect(spool.writeEntry(terminal).ok).toBe(true);
+    const acked = spool.transition(terminal.batchId, 'ack');
+    expect(acked.ok).toBe(true);
+    expect(spool.getEntry(terminal.batchId)).toBeNull();
+    expect(spool.stats.spoolAcked).toBe(1);
+  });
+
+  it('enforces normal data quota (2MiB-16KiB/252), metadata reserve (16KiB/4), total 2MiB/256', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    // Each normal entry with one ~190KiB chunk fits the 192KiB chunks cap.
+    const bigText = 'a'.repeat(190 * 1024);
+    let writtenNormal = 0;
+    for (let index = 0; index < 20; index += 1) {
+      const entry = baseEntry({
+        batchId: `b_${index.toString(16).padStart(40, '0')}`,
+        chunks: [{ sourceChunkId: `c_${index}`, messageId: 'u1', role: 'user', chunkIndex: 0, contentHash: sha256(bigText), text: bigText }],
+      });
+      const result = spool.writeEntry(entry);
+      if (!result.ok) {
+        expect(result.reason).toBe('capacity');
+        expect(result.omissionReason).toBe('capacity');
+        expect(result.fallbackMetadataNeeded).toBe(true);
+        break;
+      }
+      writtenNormal += 1;
+    }
+    expect(writtenNormal).toBeGreaterThanOrEqual(10);
+    expect(writtenNormal).toBeLessThanOrEqual(B1_SPOOL_DATA_MAX_ENTRIES);
+    let dataBytes = 0;
+    for (const entry of spool.listEntries()) dataBytes += Buffer.byteLength(JSON.stringify(entry), 'utf8');
+    expect(dataBytes).toBeLessThanOrEqual(B1_SPOOL_DATA_MAX_BYTES);
+    expect(dataBytes + 190 * 1024).toBeGreaterThan(B1_SPOOL_DATA_MAX_BYTES);
+
+    // Metadata-only fallback entries live in the reserve while data quota is full.
+    for (let index = 0; index < B1_SPOOL_METADATA_RESERVE_ENTRIES; index += 1) {
+      const metadata = createFallbackMetadataInput({
+        batchId: `b_f${index.toString(16).padStart(39, '0')}`,
+        requestIdH: `opc_meta_h_${index}`,
+        requestIdFb: `opc_meta_fb_${index}`,
+        omissionReason: 'capacity',
+        now: NOW + index,
+      });
+      const result = spool.writeFallbackMetadata(metadata);
+      expect(result.ok).toBe(true);
+      expect(result.entryBytes).toBeLessThanOrEqual(B1_SPOOL_METADATA_ENTRY_MAX_BYTES);
+    }
+    // 5th metadata entry -> reserve full dead-letter (no entry written, telemetry/audit recorded).
+    const fifth = createFallbackMetadataInput({
+      batchId: `b_${'f'.repeat(40)}`,
+      requestIdH: 'opc_meta_h_5',
+      requestIdFb: 'opc_meta_fb_5',
+      omissionReason: 'chunks_oversize',
+      now: NOW + 100,
+    });
+    const fifthResult = spool.writeFallbackMetadata(fifth);
+    expect(fifthResult.ok).toBe(false);
+    expect(fifthResult.deadLettered).toBe(true);
+    expect(fifthResult.telemetry).toBe('spool_metadata_reserve_full');
+    expect(spool.stats.spoolMetadataReserveFull).toBe(1);
+    expect(spool.stats.spoolDeadLetter).toBe(1);
+    expect(spool.getEntry(fifth.batchId)).toBeNull();
+    const snapshot = spool.snapshot();
+    expect(snapshot.entries).toBeLessThanOrEqual(256);
+    expect(snapshot.totalBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(snapshot.metadataEntries).toBe(4);
+    expect(snapshot.metadataBytes).toBeLessThanOrEqual(B1_SPOOL_METADATA_RESERVE_BYTES);
+    const audit = spool.getDeadLetterAudit();
+    expect(audit.at(-1)).toMatchObject({
+      batchId: fifth.batchId,
+      reason: 'metadata_reserve_full',
+      state: 'fallback_metadata',
+    });
+    // metadata reserve rejects entries containing chunks/candidates.
+    const invalidMetadata = spool.writeFallbackMetadata({
+      ...createFallbackMetadataInput({
+        batchId: `b_${'e'.repeat(40)}`, requestIdH: 'h', requestIdFb: 'fb', now: NOW,
+      }),
+      chunks: [{ text: 'not allowed' }],
+    });
+    expect(invalidMetadata.ok).toBe(false);
+    expect(invalidMetadata.reason).toBe('metadata_contains_chunks');
+  });
+
+  it('dead-letter audit is bounded and contains no chunks/quote/secret content', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW + 5000 });
+    const secretText = 'super-secret-raw-content-123';
+    const entry = baseEntry({
+      batchId: `b_${'9'.repeat(40)}`,
+      chunks: [{ sourceChunkId: 'c_1', role: 'user', messageId: 'u1', chunkIndex: 0, contentHash: sha256(secretText), text: secretText }],
+    });
+    spool.writeEntry(entry);
+    const dead = spool.deadLetterEntry(spool.getEntry(entry.batchId), { now: NOW + 5000, reason: 'expired' });
+    expect(dead.deadLettered).toBe(true);
+    expect(spool.stats.spoolExpired).toBe(1);
+    expect(spool.getEntry(entry.batchId)).toBeNull();
+    const auditText = readFileSync(join(home, 'opencode-plugin-spool', '_dead-letter-audit.json'), 'utf8');
+    expect(auditText).not.toContain(secretText);
+    expect(auditText).not.toContain('text');
+    expect(auditText.length).toBeLessThanOrEqual(8 * 1024 + 64);
+  });
+
+  it('recovers crash points: corrupt/schema/state quarantine, aliases, temp cleanup, generating pre-send, TTL/cycles', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const dir = join(home, 'opencode-plugin-spool');
+    spool.ensureDir();
+    // Stale temp file.
+    writeFileSync(join(dir, '.stale.json.tmp-dead'), '{}');
+    // Corrupt JSON.
+    writeFileSync(join(dir, `b_${'a'.repeat(40)}.json`), '{bad json');
+    // Unknown schema.
+    writeFileSync(join(dir, `b_${'b'.repeat(40)}.json`), JSON.stringify(baseEntry({ batchId: `b_${'b'.repeat(40)}`, schema: 2 })));
+    // Unknown state.
+    writeFileSync(join(dir, `b_${'c'.repeat(40)}.json`), JSON.stringify(baseEntry({ batchId: `b_${'c'.repeat(40)}`, state: 'weird_state' })));
+    // Deferred alias.
+    const deferredEntry = baseEntry({ batchId: `b_${'d'.repeat(40)}`, state: 'deferred', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    writeFileSync(join(dir, `${deferredEntry.batchId}.json`), JSON.stringify(deferredEntry));
+    // Old entry missing schema but known fields -> migrate.
+    const oldEntry = baseEntry({ batchId: `b_${'e'.repeat(40)}`, chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    delete oldEntry.schema;
+    writeFileSync(join(dir, `${oldEntry.batchId}.json`), JSON.stringify(oldEntry));
+    // Generating crash -> retry_wait, no replay/send.
+    const generatingEntry = baseEntry({ batchId: `b_${'f'.repeat(40)}`, state: 'generating', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    writeFileSync(join(dir, `${generatingEntry.batchId}.json`), JSON.stringify(generatingEntry));
+    // Expired entry -> dead_letter.
+    const expiredEntry = baseEntry({ batchId: `b_${'1'.repeat(40)}`, createdAt: NOW - B1_SPOOL_TTL_MS - 10, expiresAt: NOW - 10 });
+    writeFileSync(join(dir, `${expiredEntry.batchId}.json`), JSON.stringify(expiredEntry));
+    // Cycle exhausted metadata.
+    const cycleEntry = createFallbackMetadataInput({
+      batchId: `b_${'2'.repeat(40)}`, requestIdH: 'h', requestIdFb: 'fb', omissionReason: 'capacity', now: NOW,
+      cycleAttempts: 4, totalCycles: 4,
+    });
+    writeFileSync(join(dir, `${cycleEntry.batchId}.json`), JSON.stringify(cycleEntry));
+
+    const summary = spool.recover({ now: NOW + 100 });
+    expect(summary.quarantined).toBeGreaterThanOrEqual(1);
+    expect(summary.deadLettered).toBeGreaterThanOrEqual(5);
+    expect(spool.getEntry(deferredEntry.batchId).state).toBe('retry_wait');
+    expect(spool.getEntry(oldEntry.batchId).schema).toBe(1);
+    expect(spool.getEntry(generatingEntry.batchId).state).toBe('retry_wait');
+    expect(spool.getEntry(expiredEntry.batchId)).toBeNull();
+    expect(spool.getEntry(cycleEntry.batchId)).toBeNull();
+    expect(readdirSync(dir).filter((name) => name.includes('.tmp-'))).toHaveLength(0);
+    const reasons = spool.getDeadLetterAudit().map((item) => item.reason);
+    expect(reasons).toEqual(expect.arrayContaining([
+      'corrupt_json', 'unknown_schema', 'unknown_state', 'expired', 'cycle_exhausted',
+    ]));
+  });
+});
+
+describe('PR-1 fallback_metadata/_fb fail-closed recovery boundary', () => {
+  it('retains fallback_metadata unknown within TTL (no ack/retry/send/dead-letter), dead-letters only past TTL', () => {
+    const home = tempHome();
+    let clock = NOW;
+    const spool = new ExtractionSpool({ home, now: () => clock });
+    const metadata = createFallbackMetadataInput({
+      batchId: `b_${'3'.repeat(40)}`,
+      requestIdH: 'opc_h',
+      requestIdFb: 'opc_fb',
+      omissionReason: 'chunks_oversize',
+      now: NOW,
+    });
+    expect(spool.writeFallbackMetadata(metadata).ok).toBe(true);
+    const dir = join(home, 'opencode-plugin-spool');
+    const file = join(dir, `${metadata.batchId}.json`);
+    const before = readFileSync(file, 'utf8');
+    const summary = spool.recover({ now: NOW + 5000 });
+    expect(summary.failClosedUnknown).toBe(1);
+    expect(summary.actions).toContainEqual({
+      batchId: metadata.batchId,
+      state: 'fallback_metadata',
+      action: 'retain_unknown_fail_closed',
+      reason: 'pr1_no_wal_fail_closed',
+    });
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(summary.acked).toBe(0);
+    expect(summary.deadLettered).toBe(0);
+    // No audit entry for retained unknown.
+    expect(spool.getDeadLetterAudit()).toHaveLength(0);
+
+    // Past TTL: ordinary dead-letter audit cleanup, still no send/retry.
+    const expiredSummary = spool.recover({ now: NOW + B1_SPOOL_TTL_MS + 1 });
+    expect(expiredSummary.expired).toBe(1);
+    expect(expiredSummary.deadLettered).toBe(1);
+    expect(spool.getEntry(metadata.batchId)).toBeNull();
+    expect(spool.getDeadLetterAudit().at(-1)).toMatchObject({
+      batchId: metadata.batchId,
+      reason: 'expired',
+    });
+  });
+
+  it('retains _fb ingesting_fallback/unknown fail-closed unknown within TTL/cycle, dead-letters on boundary', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const dir = join(home, 'opencode-plugin-spool');
+    spool.ensureDir();
+    const fbEntry = baseEntry({
+      batchId: `b_${'4'.repeat(40)}`,
+      state: 'ingesting_fallback',
+      fbSent: true,
+      chunks: [{ sourceChunkId: 'c_1', text: 'x' }],
+    });
+    const unknownEntry = baseEntry({
+      batchId: `b_${'5'.repeat(40)}`,
+      state: 'unknown',
+      chunks: [{ sourceChunkId: 'c_1', text: 'x' }],
+    });
+    writeFileSync(join(dir, `${fbEntry.batchId}.json`), JSON.stringify(fbEntry));
+    writeFileSync(join(dir, `${unknownEntry.batchId}.json`), JSON.stringify(unknownEntry));
+    const summary = spool.recover({ now: NOW + 1000 });
+    expect(summary.failClosedUnknown).toBe(2);
+    expect(spool.getEntry(fbEntry.batchId).state).toBe('ingesting_fallback');
+    expect(spool.getEntry(unknownEntry.batchId).state).toBe('unknown');
+    expect(spool.getDeadLetterAudit()).toHaveLength(0);
+    // Sent _fb does not move to awaiting.
+    const sentFb = applyCapabilityLoss(fbEntry, { now: NOW + 1000 });
+    expect(sentFb.ok).toBe(false);
+
+    // Cycle boundary dead-letters with audit.
+    const overCycle = baseEntry({
+      batchId: `b_${'6'.repeat(40)}`,
+      state: 'ingesting_fallback',
+      cycleAttempts: 4,
+      chunks: [{ sourceChunkId: 'c_1', text: 'x' }],
+    });
+    writeFileSync(join(dir, `${overCycle.batchId}.json`), JSON.stringify(overCycle));
+    const second = spool.recover({ now: NOW + 1000 });
+    expect(second.deadLettered).toBe(1);
+    expect(spool.getEntry(overCycle.batchId)).toBeNull();
+    expect(spool.getDeadLetterAudit().at(-1).reason).toBe('cycle_exhausted');
+  });
+
+  it('migrates missing metadata clocks at recovery and dead-letters when already expired', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const dir = join(home, 'opencode-plugin-spool');
+    spool.ensureDir();
+    const old = {
+      schema: 1,
+      batchId: `b_${'7'.repeat(40)}`,
+      requestIdH: 'opc_old_h',
+      requestIdFb: 'opc_old_fb',
+      state: 'fallback_metadata',
+      omissionReason: 'capacity',
+      attempts: 0,
+      createdAt: NOW,
+      expiresAt: NOW + B1_SPOOL_TTL_MS,
+      fallbackReason: 'capacity',
+    };
+    writeFileSync(join(dir, `${old.batchId}.json`), JSON.stringify(old));
+    const summary = spool.recover({ now: NOW + 1000 });
+    expect(summary.migrated).toBeGreaterThanOrEqual(1);
+    expect(summary.failClosedUnknown).toBe(1);
+    const migrated = spool.getEntry(old.batchId);
+    expect(migrated.cycleStartedAt).toBe(NOW + 1000);
+    expect(migrated.cycleDeadlineAt).toBe(Math.min(old.expiresAt, NOW + 1000 + 35_000));
+    expect(migrated.cycleAttempts).toBe(0);
+    expect(migrated.totalCycles).toBe(0);
+
+    const expiredOld = { ...old, batchId: `b_${'8'.repeat(40)}`, expiresAt: NOW + 500 };
+    writeFileSync(join(dir, `${expiredOld.batchId}.json`), JSON.stringify(expiredOld));
+    const second = spool.recover({ now: NOW + 1000 });
+    expect(second.deadLettered).toBeGreaterThanOrEqual(1);
+    expect(spool.getEntry(expiredOld.batchId)).toBeNull();
+  });
+});
+
+describe('candidates codec and caps', () => {
+  it('stores small candidates as canonical candidatesJson with hash and round-trip', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const entry = baseEntry({ state: 'generated', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    expect(spool.writeEntry(entry).ok).toBe(true);
+    const candidates = [{ kind: 'fact', data: { object: 'VS Code', subject: 'user', predicate: 'editor' } }];
+    const stored = spool.storeCandidates(entry, candidates);
+    expect(stored.ok).toBe(true);
+    expect(stored.encoding).toBe('json');
+    const persisted = spool.getEntry(entry.batchId);
+    expect(persisted.state).toBe('candidates_stored');
+    expect(persisted.candidatesEncoding).toBe('json');
+    expect(typeof persisted.candidatesJson).toBe('string');
+    expect(persisted.candidatesBase64).toBeNull();
+    expect(persisted.candidatesHash).toBe(sha256(persisted.candidatesJson));
+    expect(canonicalJsonStrict(JSON.parse(persisted.candidatesJson))).toBe(persisted.candidatesJson);
+    const decoded = decodeCandidatesFromEntry(persisted);
+    expect(decoded.ok).toBe(true);
+    expect(decoded.candidates).toEqual(candidates);
+    expect(decoded.areaBytes).toBe(Buffer.byteLength(JSON.stringify(persisted.candidatesJson), 'utf8'));
+    expect(decoded.entryBytes).toBeLessThanOrEqual(B1_SPOOL_ENTRY_MAX_BYTES);
+  });
+
+  it('uses gzip+base64-v1 fixed parameters when JSON escapes exceed 128KiB or raw >128KiB', () => {
+    const escaped = [{ kind: 'fact', data: { q: '"'.repeat(40_000) } }];
+    const canonicalRaw = canonicalJsonStrict(escaped);
+    expect(Buffer.byteLength(canonicalRaw, 'utf8')).toBeLessThanOrEqual(128 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(canonicalRaw), 'utf8')).toBeGreaterThan(B1_SPOOL_CANDIDATES_AREA_MAX_BYTES);
+    const encoded = encodeCandidates(escaped);
+    expect(encoded.ok).toBe(true);
+    expect(encoded.encoding).toBe('gzip+base64-v1');
+    expect(encoded.candidatesJson).toBeNull();
+    expect(encoded.areaBytes).toBeLessThanOrEqual(B1_SPOOL_CANDIDATES_AREA_MAX_BYTES);
+    const compressed = decodeBase64Strict(encoded.candidatesBase64);
+    expect(compressed).not.toBeNull();
+    expect(encoded.candidatesBase64).toMatch(/^[A-Za-z0-9+/]+={0,2}$/u);
+    // RFC1952 header: magic, CM deflate, FLG=0, MTIME=0, XFL=0, OS=0.
+    expect([...compressed.subarray(0, 10)]).toEqual([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x00]);
+    expect(gzipDeterministic(Buffer.from(canonicalRaw, 'utf8')).equals(compressed)).toBe(true);
+    const entry = {
+      ...baseEntry({ state: 'candidates_stored' }),
+      candidatesEncoding: encoded.encoding,
+      candidatesJson: null,
+      candidatesBase64: encoded.candidatesBase64,
+      candidatesHash: encoded.candidatesHash,
+    };
+    const decoded = decodeCandidatesFromEntry(entry);
+    expect(decoded.ok).toBe(true);
+    expect(decoded.encoding).toBe('gzip+base64-v1');
+    expect(decoded.candidates).toEqual(escaped);
+  });
+
+  it('accepts exactly 512KiB canonical raw and rejects 512KiB+1 before any storage/send', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const probe = canonicalJsonStrict([{ kind: 'fact', data: { q: '' } }]);
+    const fixed = Buffer.byteLength(probe, 'utf8');
+    const fillExactly = 512 * 1024 - fixed;
+    const exact = [{ kind: 'fact', data: { q: 'a'.repeat(fillExactly) } }];
+    const canonicalExact = canonicalJsonStrict(exact);
+    expect(Buffer.byteLength(canonicalExact, 'utf8')).toBe(B1_SPOOL_CANDIDATES_UNCOMPRESSED_MAX_BYTES);
+    const encodedExact = encodeCandidates(exact);
+    expect(encodedExact.ok).toBe(true);
+    expect(encodedExact.encoding).toBe('gzip+base64-v1');
+    expect(encodedExact.rawBytes).toBe(512 * 1024);
+    const entry = baseEntry({ state: 'generated', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    expect(spool.writeEntry(entry).ok).toBe(true);
+    const stored = spool.storeCandidates(entry, exact);
+    expect(stored.ok).toBe(true);
+    const decoded = decodeCandidatesFromEntry(spool.getEntry(entry.batchId));
+    expect(decoded.ok).toBe(true);
+    expect(decoded.rawBytes).toBe(512 * 1024);
+
+    const plusOne = [{ kind: 'fact', data: { q: 'a'.repeat(fillExactly + 1) } }];
+    expect(Buffer.byteLength(canonicalJsonStrict(plusOne), 'utf8')).toBe(512 * 1024 + 1);
+    const rejected = encodeCandidates(plusOne);
+    expect(rejected.ok).toBe(false);
+    expect(rejected.reason).toBe('candidates_uncompressed_oversize');
+    expect(rejected.fallbackHeuristic).toBe(true);
+    expect(rejected.metric).toBe('spool_candidates_uncompressed_oversize_fallback_heuristic');
+    // Highly compressible oversize is still rejected (no high-compression bypass).
+    const highlyCompressible = [{ kind: 'fact', data: { q: 'a'.repeat(600_000) } }];
+    expect(encodeCandidates(highlyCompressible).ok).toBe(false);
+    const entry2 = baseEntry({ batchId: `b_${'0'.repeat(40)}`, state: 'generated', chunks: [{ sourceChunkId: 'c_2', text: 'y' }] });
+    expect(spool.writeEntry(entry2).ok).toBe(true);
+    const fallback = spool.storeCandidates(entry2, highlyCompressible);
+    expect(fallback).toMatchObject({
+      ok: false,
+      fallbackHeuristic: true,
+      sameBatchId: entry2.batchId,
+      sameRequestIdFb: entry2.requestIdFb,
+    });
+    expect(spool.stats.spoolCandidatesOversizeFallbackHeuristic).toBeGreaterThanOrEqual(1);
+    // Entry remains untouched (no candidates stored, no send).
+    expect(spool.getEntry(entry2.batchId).state).toBe('generated');
+    expect(spool.getEntry(entry2.batchId).candidatesJson).toBeNull();
+  });
+
+  it('rejects tampered JSON/gzip/hash/round-trip, decompression bombs and entry oversize', () => {
+    const candidates = [{ kind: 'fact', data: { q: 'hello' } }];
+    const encoded = encodeCandidates(candidates);
+    const base = {
+      ...baseEntry({ state: 'candidates_stored' }),
+      candidatesEncoding: encoded.encoding,
+      candidatesJson: encoded.candidatesJson,
+      candidatesBase64: encoded.candidatesBase64,
+      candidatesHash: encoded.candidatesHash,
+    };
+    expect(decodeCandidatesFromEntry(base).ok).toBe(true);
+    // Hash mismatch.
+    expect(decodeCandidatesFromEntry({ ...base, candidatesHash: '0'.repeat(64) }).ok).toBe(false);
+    // Non-canonical JSON with matching hash -> round-trip failure.
+    const nonCanonical = '{"kind":"fact","data":{"q":"hello"}}';
+    expect(decodeCandidatesFromEntry({
+      ...base,
+      candidatesJson: nonCanonical,
+      candidatesHash: sha256(nonCanonical),
+    })).toMatchObject({ ok: false, reason: 'candidates_roundtrip_invalid' });
+    // Missing candidatesJson in json encoding (old/broken entry).
+    expect(decodeCandidatesFromEntry({ ...base, candidatesJson: null })).toMatchObject({ ok: false, reason: 'candidates_json_invalid' });
+    // Gzip branch tampering.
+    const big = [{ kind: 'fact', data: { q: 'x'.repeat(140_000) } }];
+    const gz = encodeCandidates(big);
+    expect(gz.encoding).toBe('gzip+base64-v1');
+    const gzEntry = {
+      ...baseEntry({ state: 'candidates_stored' }),
+      candidatesEncoding: gz.encoding,
+      candidatesJson: null,
+      candidatesBase64: gz.candidatesBase64,
+      candidatesHash: gz.candidatesHash,
+    };
+    expect(decodeCandidatesFromEntry(gzEntry).ok).toBe(true);
+    expect(decodeCandidatesFromEntry({ ...gzEntry, candidatesHash: '1'.repeat(64) }).ok).toBe(false);
+    expect(decodeCandidatesFromEntry({ ...gzEntry, candidatesBase64: `${gz.candidatesBase64.slice(0, -1)}!` }).ok).toBe(false);
+    // Non-schema:1 and unknown state are not decodable.
+    expect(decodeCandidatesFromEntry({ ...base, schema: 2 })).toMatchObject({ ok: false, reason: 'invalid_schema' });
+    // Decompression output cap (512KiB+1).
+    const bombJson = Buffer.concat([
+      Buffer.from('[{"kind":"fact","data":{"q":"'),
+      Buffer.alloc(512 * 1024, 0x61),
+      Buffer.from('"}}]'),
+    ]);
+    expect(bombJson.length).toBeGreaterThan(512 * 1024);
+    const bombGzip = gzipDeterministic(bombJson);
+    expect(bombGzip.length).toBeLessThan(B1_SPOOL_CANDIDATES_COMPRESSED_MAX_BYTES);
+    const bombB64 = bombGzip.toString('base64');
+    const bombEntry = {
+      ...baseEntry({ state: 'candidates_stored' }),
+      candidatesEncoding: 'gzip+base64-v1',
+      candidatesJson: null,
+      candidatesBase64: bombB64,
+      candidatesHash: sha256(bombJson),
+    };
+    const bombResult = decodeCandidatesFromEntry(bombEntry);
+    expect(bombResult.ok).toBe(false);
+    // Entry JSON >384KiB.
+    expect(decodeCandidatesFromEntry({ ...base, extraPadding: 'p'.repeat(390 * 1024) })).toMatchObject({ ok: false, reason: 'entry_oversize' });
+    // Candidates area serialized >128KiB.
+    const hugeArea = decodeCandidatesFromEntry({
+      ...base,
+      candidatesJson: `"${'"'.repeat(130 * 1024)}"`,
+      candidatesHash: '0'.repeat(64),
+    });
+    expect(hugeArea.ok).toBe(false);
+    expect([B1_SPOOL_CANDIDATES_AREA_MAX_BYTES, B1_SPOOL_CANDIDATES_UNCOMPRESSED_MAX_BYTES]).toEqual([128 * 1024, 512 * 1024]);
+  });
+});
+
+describe('batch chunk selection/identity and parser split', () => {
+  it('selects user+assistant only, newest N, trims oldest chunks to 192KiB and keeps trimmed fingerprints', () => {
+    const chunks = [];
+    for (let index = 0; index < 16; index += 1) {
+      chunks.push({
+        messageId: `m${index}`,
+        role: index === 5 ? 'tool' : index % 2 === 0 ? 'user' : 'assistant',
+        text: `message ${index}`,
+        at: 1000 + index,
+      });
+    }
+    const selected = prepareBatchChunks({ agentId: 'agent', threadId: 'thread', chunks, maxCaptureMessages: 12 });
+    expect(selected.ok).toBe(true);
+    expect(selected.chunks).toHaveLength(12);
+    expect(selected.chunks.some((chunk) => chunk.role === 'tool')).toBe(false);
+    expect(selected.chunks.map((chunk) => chunk.messageId)).toEqual([
+      'm3', 'm4', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12', 'm13', 'm14', 'm15',
+    ]);
+    expect(selected.chunks[0].messageId).toBe('m3');
+    expect(selected.chunks.at(-1).messageId).toBe('m15');
+    // Stable sourceChunkId formula.
+    const first = selected.chunks[0];
+    const expected = `c_${sha256(`agent\u0000thread\u0000m3\u0000assistant\u00000\u0000${sha256(first.text)}`).slice(0, 40)}`;
+    expect(first.sourceChunkId).toBe(expected);
+    expect(first.contentHash).toBe(sha256(first.text));
+
+    // Trim oldest until serialized chunks <= 192KiB.
+    const bigChunks = [];
+    for (let index = 0; index < 5; index += 1) {
+      bigChunks.push({
+        messageId: `b${index}`,
+        role: 'user',
+        text: String.fromCharCode(97 + index).repeat(100 * 1024),
+        at: 1000 + index,
+      });
+    }
+    const trimmed = prepareBatchChunks({ agentId: 'agent', threadId: 'thread', chunks: bigChunks });
+    expect(trimmed.ok).toBe(true);
+    expect(trimmed.chunksTrimmedToCap).toBe(true);
+    expect(trimmed.trimmedChunks.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(JSON.stringify(trimmed.chunks), 'utf8')).toBeLessThanOrEqual(192 * 1024);
+    expect(trimmed.metric).toBe('batch_chunks_trimmed_to_cap');
+
+    // Single oversized chunk -> chunks_oversize fallback metadata signal.
+    const oversized = prepareBatchChunks({
+      agentId: 'agent',
+      threadId: 'thread',
+      chunks: [{ messageId: 'u1', role: 'user', text: 'z'.repeat(200 * 1024), at: 1 }],
+    });
+    expect(oversized.ok).toBe(false);
+    expect(oversized.omissionReason).toBe('chunks_oversize');
+    expect(B1_SPOOL_DATA_MAX_ENTRIES).toBe(252);
+  });
+
+  it('computes batchKey without extractor/mode/at but with contract host_b1', () => {
+    const chunks = prepareBatchChunks({
+      agentId: 'agent',
+      threadId: 'thread',
+      chunks: [
+        { messageId: 'u1', role: 'user', text: 'I prefer VS Code', at: 100 },
+        { messageId: 'a1', role: 'assistant', text: 'Noted', at: 200 },
+      ],
+    }).chunks;
+    const a = computeBatchIdentity({ agentId: 'agent', threadId: 'thread', chunks });
+    const b = computeBatchIdentity({
+      agentId: 'agent',
+      threadId: 'thread',
+      chunks: chunks.map((chunk) => ({ ...chunk, at: 999999 })),
+    });
+    expect(a.batchKey).toBe(b.batchKey);
+    expect(a.batchId).toBe(b.batchId);
+    expect(a.requestIdH).toBe(`opc_${a.batchKey}_h`);
+    expect(a.requestIdFb).toBe(`opc_${a.batchKey}_fb`);
+    expect(a.requestIdH).not.toBe(a.requestIdFb);
+    expect(a.batchId).toBe(`b_${a.batchKey.slice(0, 40)}`);
+    const changedChunks = prepareBatchChunks({
+      agentId: 'agent',
+      threadId: 'thread',
+      chunks: [
+        { messageId: 'u1', role: 'user', text: 'I prefer VS Code!', at: 100 },
+        { messageId: 'a1', role: 'assistant', text: 'Noted', at: 200 },
+      ],
+    }).chunks;
+    const c = computeBatchIdentity({ agentId: 'agent', threadId: 'thread', chunks: changedChunks });
+    expect(c.batchId).not.toBe(a.batchId);
+  });
+
+  it('splits empty_valid vs invalid output classes', () => {
+    expect(parseHostExtractionOutput('[]')).toEqual({ kind: 'empty_valid', candidates: [] });
+    expect(parseHostExtractionOutput('{"candidates":[]}')).toEqual({ kind: 'empty_valid', candidates: [] });
+    expect(parseHostExtractionOutput('```json\n[]\n```')).toEqual({ kind: 'empty_valid', candidates: [] });
+    expect(parseHostExtractionOutput('')).toMatchObject({ kind: 'invalid', reason: 'empty_output' });
+    expect(parseHostExtractionOutput('   ')).toMatchObject({ kind: 'invalid', reason: 'empty_output' });
+    expect(parseHostExtractionOutput('not json')).toMatchObject({ kind: 'invalid', reason: 'invalid_json' });
+    expect(parseHostExtractionOutput('{"foo":1}')).toMatchObject({ kind: 'invalid', reason: 'invalid_schema' });
+    expect(parseHostExtractionOutput('[{"kind":"nope","data":{}}]')).toMatchObject({ kind: 'invalid', reason: 'all_candidates_invalid' });
+    const valid = parseHostExtractionOutput('[{"kind":"preference","data":{"entity":"user","preferenceType":"editor","value":"VS Code"}}]');
+    expect(valid.kind).toBe('candidates_valid');
+    expect(valid.candidates).toHaveLength(1);
+    expect(hostExtractionErrorToInvalid({ code: 'timeout' })).toEqual({ kind: 'invalid', reason: 'timeout' });
+    expect(hostExtractionErrorToInvalid(new Error('x'))).toEqual({ kind: 'invalid', reason: 'generate_error' });
+  });
+});

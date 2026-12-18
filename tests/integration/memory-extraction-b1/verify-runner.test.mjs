@@ -1,0 +1,165 @@
+// Trusted PR-1 verify runner + development-manifest evidence tests.
+
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..', '..', '..');
+const RUNNER = join(ROOT, 'scripts', 'release', 'verify-memory-extraction-b1.mjs');
+const FIXTURE_DIR = join(ROOT, 'tests', 'fixtures', 'memory-extraction-b1');
+const tempDirs = [];
+
+function tempDir(prefix = 'mebular-b1-verify-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function sha256File(path) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function runRunner(args) {
+  return spawnSync(process.execPath, [RUNNER, ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 90_000,
+  });
+}
+
+beforeAll(() => {
+  const distRequired = [
+    join(ROOT, 'packages', 'memory-runtime', 'dist', 'sidecar', 'redaction.js'),
+    join(ROOT, 'packages', 'memory-runtime', 'dist', 'sidecar', 'server.js'),
+  ];
+  if (!distRequired.every((file) => existsSync(file))) {
+    const tsc = spawnSync(
+      process.execPath,
+      [join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'packages/memory-runtime/tsconfig.json'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 90_000 },
+    );
+    if (tsc.status !== 0) throw new Error(`sidecar build failed: ${tsc.stderr}`);
+  }
+}, 120_000);
+
+afterAll(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop(), { recursive: true, force: true });
+});
+
+describe('PR-1 verify runner and development-manifest', () => {
+  it('exits 0, runs the negative control and binds contract/fixtures/build/script/git/Node evidence', () => {
+    const out = tempDir();
+    const manifestPath = join(out, 'development-manifest.json');
+    const result = runRunner(['--manifest', manifestPath]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('verified: manifest=');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    expect(manifest.schema).toBe(1);
+    expect(manifest.kind).toBe('memory-extraction-b1-development-manifest');
+    expect(manifest.stage).toBe('PR-1');
+    expect(manifest.exitCode).toBe(0);
+    expect(manifest.designContract.sha256).toBe('5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53');
+    expect(manifest.commit).toMatch(/^[0-9a-f]{40}$/u);
+    expect(typeof manifest.branch).toBe('string');
+    expect(manifest.branch.length).toBeGreaterThan(0);
+    expect(typeof manifest.dirty).toBe('boolean');
+    expect(manifest.dirtySourceHash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(manifest.node.version).toBe(process.version);
+    expect(Array.isArray(manifest.commands)).toBe(true);
+    expect(manifest.commands[0].exitCode).toBe(0);
+    expect(manifest.buildHash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(manifest.sourceBuild.consistent).toBe(true);
+    expect(manifest.sourceBuild.comparedFiles).toBeGreaterThan(0);
+    expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
+    expect(manifest.script.sha256).toBe(sha256File(RUNNER));
+
+    expect(manifest.fixtures).toHaveLength(4);
+    const fixtureMap = Object.fromEntries(manifest.fixtures.map((fixture) => [fixture.name, fixture]));
+    expect(fixtureMap['b1-r12-redaction-b1-rules-1.json'].sha256).toBe('fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c');
+    expect(fixtureMap['b1-r10-tuple-allowlist-v1.json'].sha256).toBe('38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e');
+    expect(fixtureMap['b1-r10-normalization-vectors.json'].sha256).toBe('dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae');
+    expect(fixtureMap['b1-r10-hmac-canonical-vectors.json'].sha256).toBe('0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9');
+    expect(manifest.fixtures.every((fixture) => fixture.matched === true)).toBe(true);
+    expect(manifest.fixtures.some((fixture) => /redaction.*r(?:8|9|10|11)/u.test(fixture.name))).toBe(false);
+
+    expect(manifest.checks.some((check) => check.name === 'redaction-r12-fixture' && check.vectors === 112)).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'plugin-and-sidecar' || check.name === 'redaction-r12-fixture')).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'tuple-allowlist-fixture')).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'normalization-fixture')).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'hmac-canonical-fixture')).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'sidecar-version-no-b1-contract')).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'plugin-release-gate-false')).toBe(true);
+
+    expect(manifest.negativeControl).toMatchObject({
+      expectedExit: 'nonzero',
+      passed: true,
+    });
+    expect(manifest.negativeControl.actualExit).not.toBe(0);
+    expect(manifest.gate).toEqual({
+      B1_CAPABILITY_RELEASE_GATE: false,
+      sidecarDeclaresB1Contract: false,
+      extractionSafeCompatDeclared: false,
+    });
+    expect(manifest.releaseBindings.requiredFor).toBe('PR-4/release-manifest');
+    expect(manifest.releaseBindings.realModelEval).toBe('not-required-in-PR-1');
+
+    // Privacy: manifest must not embed local absolute paths or old fixture names.
+    const text = readFileSync(manifestPath, 'utf8');
+    expect(text).not.toContain(['', 'Users', ''].join('/'));
+    expect(text).not.toContain(['', 'private', 'var', 'folders', ''].join('/'));
+    expect(text).not.toMatch(/b1-r(?:8|9|10|11)-redaction/u);
+    expect(text).not.toContain(tmpdir());
+  });
+
+  it('exits nonzero when a fixture byte is tampered (no soft assertion pass)', () => {
+    const dir = tempDir();
+    for (const name of readdirSync(FIXTURE_DIR)) {
+      copyFileSync(join(FIXTURE_DIR, name), join(dir, name));
+    }
+    const redactionPath = join(dir, 'b1-r12-redaction-b1-rules-1.json');
+    const tampered = readFileSync(redactionPath, 'utf8').replace('value123', 'value124');
+    writeFileSync(redactionPath, tampered);
+    const manifestPath = join(dir, 'manifest.json');
+    const result = runRunner(['--fixtures-dir', dir, '--manifest', manifestPath]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('fixture sha256 mismatch');
+    expect(existsSync(manifestPath)).toBe(false);
+  });
+
+  it('exits nonzero when the current-source dist is stale/mismatched', () => {
+    const dir = tempDir();
+    const distDir = join(dir, 'dist');
+    cpSync(join(ROOT, 'packages', 'memory-runtime', 'dist'), distDir, { recursive: true });
+    writeFileSync(join(distDir, 'sidecar', 'redaction.js'), '// stale dist\n');
+    const manifestPath = join(dir, 'manifest.json');
+    const result = runRunner(['--dist-dir', distDir, '--manifest', manifestPath]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('repo sidecar dist matches current source');
+    expect(existsSync(manifestPath)).toBe(false);
+  });
+
+  it('verifies --contract file sha when supplied and fails on wrong bytes', () => {
+    const dir = tempDir();
+    const wrongContract = join(dir, 'wrong-contract.md');
+    writeFileSync(wrongContract, 'not the r12 contract\n');
+    const result = runRunner(['--contract', wrongContract]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('r12 design contract sha256 mismatch');
+  });
+});

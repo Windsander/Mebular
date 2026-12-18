@@ -318,6 +318,46 @@ describe('B1 PR-2 review fixes: recall Unicode gate, frozen legacy confidence, d
     expect(res.data.warnings).not.toContain('evidence_unavailable');
   });
 
+  it('keeps legacy content.confidence/confirmation semantics when gate=false and uses frozen mapping when gate=true', async () => {
+    const makeLegacy = (id: string, confirmation: string) => ({
+      id, type: 'fact', kind: 'preference', domain: 'user', namespace: 'user',
+      ownerType: 'user', ownerId: 'user',
+      content: { entity: 'user', preferenceType: 'editor', value: `legacy-${id}`, confidence: 0.99 },
+      text: `legacy ${id}`,
+      tags: ['preference'],
+      provenance: { source: 'runtime', writerType: 'agent', writerId: 'opencode', confirmation },
+      validFrom: NOW - 1000, validTo: null, createdAt: NOW, updatedAt: NOW,
+      detailAvailable: false, legacy: false, score: 0.9, why: 'keyword',
+    }) as FakeMemoryRecord;
+    const gateOff = await setup(
+      [makeLegacy('01GATEOFFCONF', 'none'), makeLegacy('01GATEOFFEXP', 'explicit')],
+      [],
+      { b1ReleaseGate: false, runtimeUnicodeSupported: true },
+    );
+    const off = await gateOff.service.handleRecall({
+      agentId: 'opencode', threadId: 'th_b1', query: 'legacy 01GATEOFF',
+      domains: ['user'], limit: 10,
+    });
+    const offBySource = new Map<string, any>();
+    for (const frag of off.data.fragments) for (const id of frag.sourceIds) offBySource.set(id, frag);
+    expect(offBySource.get('01GATEOFFCONF')?.confidence).toBeCloseTo(0.99, 4);
+    expect(offBySource.get('01GATEOFFEXP')?.confidence).toBeCloseTo(0.99, 4);
+
+    const gateOn = await setup(
+      [makeLegacy('01GATEONCONF', 'none'), makeLegacy('01GATEONEXP', 'explicit')],
+      [],
+      { b1ReleaseGate: true, runtimeUnicodeSupported: true },
+    );
+    const on = await gateOn.service.handleRecall({
+      agentId: 'opencode', threadId: 'th_b1', query: 'legacy 01GATEON',
+      domains: ['user'], limit: 10,
+    });
+    const onBySource = new Map<string, any>();
+    for (const frag of on.data.fragments) for (const id of frag.sourceIds) onBySource.set(id, frag);
+    expect(onBySource.get('01GATEONCONF')?.confidence).toBeCloseTo(0.85, 4);
+    expect(onBySource.get('01GATEONEXP')?.confidence).toBeCloseTo(0.88, 4);
+  });
+
   it('ignores content.confidence for legacy recall and applies frozen legacy + stale + conflict dynamics', async () => {
     const mk = (id: string, withConfidence: boolean) => {
       const b = b1Record(id, `legacy-${id}`);

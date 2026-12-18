@@ -5123,7 +5123,7 @@ export function createMemoryCapabilityHandler({
               throw validationError(index, `patch.metadata.${key}`, 'metadata 含受保护字段', { field: key });
             }
           }
-          metadata = { ...(isObject(node.metadata) ? node.metadata : {}), ...jsonClone(patch.metadata) };
+          metadata = jsonClone(patch.metadata);
         }
         // validFrom 仍不可变；validTo 仅允许受控缩短/结束 fact 的有效窗口（修正/替代路径）。
         if (patch.validFrom !== undefined && patch.validFrom !== node.validFrom) {
@@ -5195,7 +5195,6 @@ export function createMemoryCapabilityHandler({
             ownerId: owner.ownerId,
           } : null;
           const metadata = {
-            ...(plan.node.metadata ?? {}),
             ...(plan.metadata ?? {}),
             ...(plan.contentHash !== undefined ? { contentHash: plan.contentHash } : {}),
             updatedBy: { actorType: actor.type, actorId: plan.actorId, at: now() },

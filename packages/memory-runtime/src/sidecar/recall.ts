@@ -1246,11 +1246,38 @@ function confidenceOf(
   record: Record<string, unknown>,
   kind: string,
   stale: boolean,
+  b1GateActive: boolean,
   conflictUnresolved = conflictUnresolvedOf(record),
 ): number {
-  // r12 §7.1: new recall never reads content.confidence (untrusted model
-  // self-score). Legacy records use the frozen mapping; explicit floor applies
-  // only to trusted legacy provenance confirmation, never to stripped imports.
+  if (!b1GateActive) {
+    // gate=false preserves pre-B1 legacy recall semantics (legacy acceptance
+    // tests and existing clients rely on content.confidence ordering).
+    const content = contentOf(record);
+    const explained = asNumber(content.confidence);
+    const base = explained !== null
+      ? clamp(explained, 0.05, 0.99)
+      : kind === 'preference'
+        ? 0.85
+        : kind === 'skill'
+          ? 0.8
+          : kind === 'episode'
+            ? 0.72
+            : kind === 'entity'
+              ? 0.65
+              : kind === 'observation'
+                ? 0.45
+                : kind === 'compact'
+                  ? 0.6
+                  : 0.7;
+    const rawProv = isObject(record.provenance) ? record.provenance : {};
+    const confirmation = asString(rawProv.confirmation);
+    const adjusted = confirmation === 'explicit' ? Math.max(base, 0.88) : base;
+    return clamp(adjusted - (stale ? 0.2 : 0) - (record.legacy === true ? 0.05 : 0), 0.05, 0.99);
+  }
+  // r12 §7.1: under the B1 gate, recall never reads content.confidence
+  // (untrusted model self-score). Legacy records use the frozen mapping;
+  // explicit floor applies only to trusted legacy provenance confirmation,
+  // never to stripped imports.
   const rawProvenance = isObject(record.provenance) ? record.provenance : {};
   const confirmation = asString(rawProvenance.confirmation);
   const frozen = Number(computeLegacyTrustScore({
@@ -4371,7 +4398,7 @@ export class RecallService {
         if (isObject(rawProv.extraction)) provenance.extraction = rawProv.extraction;
         detailIds = [];
       } else {
-        confidence = confidenceOf(record, kind, stale);
+        confidence = confidenceOf(record, kind, stale, b1GateActive);
         detailIds = await this.resolveDetailIds(record, domain, provenance, cue);
       }
       const sourceIds = kind === 'compact'

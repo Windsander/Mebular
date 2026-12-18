@@ -669,6 +669,37 @@ interface DetailWritePlan {
   clientItemId?: string;
 }
 
+function buildUpdateMetadata(
+  existing: Node,
+  inputMetadata: Record<string, unknown> | undefined,
+  contentChanged: boolean,
+): Record<string, unknown> | undefined {
+  const existingMetadata = isRecord(existing.metadata) ? existing.metadata : {};
+  let metadata: Record<string, unknown> | undefined;
+  if (inputMetadata !== undefined) {
+    const incoming: Record<string, unknown> = { ...inputMetadata };
+    delete incoming[MEMORY_ENVELOPE_METADATA_KEY];
+    delete incoming[PROVENANCE_AUTHORITY_METADATA_KEY];
+    delete incoming.provenanceAuthority;
+    if (incoming.provenance !== undefined) {
+      incoming.provenance = sanitizeUntrustedProvenance(incoming.provenance).provenance;
+    }
+    metadata = { ...existingMetadata, ...incoming };
+    if (inputMetadata.provenance !== undefined) delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+  }
+  if (contentChanged) {
+    // Content mutation without fresh B1 attestation invalidates the
+    // server-owned authority marker and B1 privileged provenance.
+    metadata = { ...(metadata ?? existingMetadata) };
+    delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+    delete metadata.provenanceAuthority;
+    if (metadata.provenance !== undefined) {
+      metadata.provenance = sanitizeUntrustedProvenance(metadata.provenance).provenance;
+    }
+  }
+  return metadata;
+}
+
 export class MemoryService {
   private readonly mebular: Mebular;
   private readonly memory: MemoryStore;
@@ -3635,18 +3666,9 @@ export class MemoryService {
               const providedContentHash = typeof input.metadata?.contentHash === 'string'
                 ? input.metadata.contentHash
                 : undefined;
-              let metadata: Record<string, unknown> | undefined;
-              if (input.metadata !== undefined) {
-                const incomingMetadata: Record<string, unknown> = { ...input.metadata };
-                delete incomingMetadata[MEMORY_ENVELOPE_METADATA_KEY];
-                delete incomingMetadata[PROVENANCE_AUTHORITY_METADATA_KEY];
-                delete incomingMetadata.provenanceAuthority;
-                if (incomingMetadata.provenance !== undefined) {
-                  incomingMetadata.provenance = sanitizeUntrustedProvenance(incomingMetadata.provenance).provenance;
-                }
-                metadata = { ...(existing.metadata ?? {}), ...incomingMetadata };
-                if (input.metadata.provenance !== undefined) delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
-              }
+              const contentChanged = input.content !== undefined
+                && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
+              let metadata = buildUpdateMetadata(existing, input.metadata, contentChanged);
               if (input.content !== undefined && providedContentHash === undefined) {
                 const contentHash = contentHashForUpdatedNode(existing, input.content);
                 if (contentHash !== undefined) {
@@ -3821,18 +3843,9 @@ export class MemoryService {
         const providedContentHash = typeof input.metadata?.contentHash === 'string'
           ? input.metadata.contentHash
           : undefined;
-        let metadata: Record<string, unknown> | undefined;
-        if (input.metadata !== undefined) {
-          const incomingMetadata: Record<string, unknown> = { ...input.metadata };
-          delete incomingMetadata[MEMORY_ENVELOPE_METADATA_KEY];
-          delete incomingMetadata[PROVENANCE_AUTHORITY_METADATA_KEY];
-          delete incomingMetadata.provenanceAuthority;
-          if (incomingMetadata.provenance !== undefined) {
-            incomingMetadata.provenance = sanitizeUntrustedProvenance(incomingMetadata.provenance).provenance;
-          }
-          metadata = { ...(existing.metadata ?? {}), ...incomingMetadata };
-          if (input.metadata.provenance !== undefined) delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
-        }
+        const contentChanged = input.content !== undefined
+          && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
+        let metadata = buildUpdateMetadata(existing, input.metadata, contentChanged);
         if (input.content !== undefined && providedContentHash === undefined) {
           // capability/直接 core 更新 content 时若没显式带 contentHash，必须重算并合并，
           // 否则旧 hash 会留在已改内容节点上，后续同内容写入会错误 NOOP 到它。

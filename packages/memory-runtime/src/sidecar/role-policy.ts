@@ -321,8 +321,8 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
   if (!resolved.ok) {
     return { ok: false, reason: resolved.reason, warnings: [resolved.reason] };
   }
-  const evidence = resolved.evidence;
-  const counts = verificationCounts(evidence);
+  let evidence = resolved.evidence;
+  let counts = verificationCounts(evidence);
   if (input.legacyUnverified === true && isPrivilegedKind) {
     return { ok: false, reason: 'legacy_privileged_write_forbidden', warnings: ['legacy_privileged_write_forbidden'] };
   }
@@ -335,25 +335,32 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
     if (evidence.some((entry) => entry.quotedRole === 'tool' || entry.quotedRole === 'system')) {
       return { ok: false, reason: 'evidence_role_not_allowed', warnings: ['evidence_role_not_allowed'] };
     }
-    const verifiedUserEvidence = evidence.filter((entry) => entry.quotedRole === 'user'
-      && entry.verification === 'verified');
-    // pasted/quoted/third-party narration can never become explicit user
-    // fact/preference, even when the chunk role is user and value is a substring.
-    const directUserEvidence = verifiedUserEvidence.filter((entry) => isDirectUserStatementContext(
+    const userEvidence = evidence.filter((entry) => entry.quotedRole === 'user');
+    const isDirect = (entry: (typeof evidence)[number]): boolean => isDirectUserStatementContext(
       resolveQuoteContext({
         quote: entry.quote,
         quoteKind: entry.quoteKind,
         chunk: entry.chunk,
         meta: entry.meta,
       }),
-    ));
-    if (directUserEvidence.length === 0) {
+    );
+    // Conservative: any pasted/quoted/third-party user evidence in a privileged
+    // candidate rejects the whole candidate (order-independent), preventing an
+    // external secondary quote from contributing tuple/counts/trust/storage.
+    if (userEvidence.some((entry) => !isDirect(entry))) {
       return { ok: false, reason: 'pasted_external_content_untrusted', warnings: ['pasted_external_content_untrusted'] };
     }
-    const valueMatch = directUserEvidence.some((entry) => candidateValueMatchesQuote(input.kind, input.content, entry.quote));
-    if (!valueMatch) {
+    const verifiedUserEvidence = userEvidence.filter((entry) => entry.verification === 'verified');
+    // Supporting set = direct user evidence whose quote matches the candidate
+    // value. Tuple validation, verified counts/trust and stored evidence all
+    // share exactly this set.
+    const supportingUserEvidence = verifiedUserEvidence.filter((entry) =>
+      candidateValueMatchesQuote(input.kind, input.content, entry.quote));
+    if (supportingUserEvidence.length === 0) {
       return { ok: false, reason: 'evidence_value_mismatch', warnings: ['evidence_value_mismatch'] };
     }
+    evidence = supportingUserEvidence;
+    counts = verificationCounts(evidence);
   }
   if (evidence.some((entry) => entry.quotedRole === 'tool' || entry.quotedRole === 'system')) {
     return { ok: false, reason: 'evidence_role_not_allowed', warnings: ['evidence_role_not_allowed'] };
@@ -366,29 +373,18 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
   }
   // Model tuple allowlist applies ONLY to model candidates fact/preference.
   if (input.modelExtractor && isPrivilegedKind) {
-    // Check every verified user quote (a later evidence entry may satisfy
-    // object/value + slot even if the first does not).
-    const userQuotes = evidence
-      .filter((entry) => entry.quotedRole === 'user' && entry.verification === 'verified')
-      .map((entry) => entry.quote);
-    const quoteCandidates = userQuotes.length > 0 ? userQuotes : [evidence[0]?.quote ?? ''];
-    let firstFailure: { reason: string; applicable: boolean } | null = null;
-    let passed = false;
-    for (const quoteCandidate of quoteCandidates) {
+    // Validate every supporting (direct + value-matching) user quote; any
+    // multi-slot/ambiguous/non-matching quote rejects the candidate.
+    for (const entry of evidence) {
       const tuple = validateModelTupleCandidate({
         extractor: input.modelExtractor,
         kind: input.kind,
         content: input.content,
-        quote: quoteCandidate,
+        quote: entry.quote,
       });
-      if (!tuple.applicable || tuple.ok) {
-        passed = true;
-        break;
+      if (tuple.applicable && !tuple.ok) {
+        return { ok: false, reason: tuple.reason, warnings: [tuple.reason] };
       }
-      if (!firstFailure) firstFailure = tuple;
-    }
-    if (!passed && firstFailure) {
-      return { ok: false, reason: firstFailure.reason, warnings: [firstFailure.reason] };
     }
   }
   const domain = provisionalDomain;

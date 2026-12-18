@@ -291,12 +291,19 @@ export function sanitizeB1EvidenceInput(raw: unknown): {
   return { evidence, warnings: [...new Set(warnings)] };
 }
 
-const B1_THIRD_PARTY_EN_RE = /\b(?:he|she|they|someone|somebody|another\s+person|a\s+friend|my\s+(?:friend|colleague|boss|coworker|teammate|wife|husband|partner|mom|dad)|the\s+user|webpage|web\s*page|website|web\s*site|the\s+website|the\s+docs?|documentation|article|the\s+article|post|email|message|tool|tool\s*output|tool_output|command\s*output|assistant|the\s+model|the\s+bot|system)\s+(?:said|says|wrote|writes|told|tells|mentioned|mentions|claimed|claims|stated|states|showed|shows|reported|reports|suggested|suggests|recommended|recommends|output|outputs|thinks|thought)\b/iu;
+const B1_THIRD_PARTY_EN_RE = /\b(?:webpage|web\s*page|website|web\s*site|the\s+website|the\s+docs?|documentation|article|the\s+article|post|email|message|tool|tool\s*output|tool_output|command\s*output|assistant|the\s+model|the\s+bot|system)\s+(?:said|says|wrote|writes|told|tells|mentioned|mentions|claimed|claims|stated|states|showed|shows|reported|reports|suggested|suggests|recommended|recommends|output|outputs|thinks|thought)\b/iu;
+// Arbitrary named/personal subject reported speech (John said I..., My mother
+// said I..., 张三说我喜欢...) without requiring quotation marks. The English
+// form requires the report to introduce a first-person/user clause, a quote,
+// or an imperative so incidental trailing speech ("... and he said hello")
+// does not misclassify a direct first-person statement.
+const B1_REPORTED_SPEECH_EN_RE = /(?:^|[^A-Za-z])(?:[A-Za-z][A-Za-z'’.-]*\s+){1,5}(?:said|says|told|tells|wrote|writes|mentioned|mentions|claimed|claims|stated|states|reported|reports|suggested|suggests|recommended|recommends|explained|explains)(?=\s*[,:\s]*["“'‘「『]|\s*[,:\s]*(?:I|I'm|I've|I'd|me|my|we|our|the\s+user)\b|\s*[,:\s]*(?:please|remember|always|from\s+now\s+on|use|prefer|don't|do\s+not)\b)/iu;
+const B1_REPORTED_SPEECH_ZH_RE = /(?:^|[\s，,。；;：:！？!?（(])[^\s，,。；;：:！？!?（(]{1,16}(?:(?<![小传听据假按再])说(?!来|明|法|话|服|起|到)|表示|提到|认为|建议|写道|写着|指出|告诉我|跟我说|声称|宣称|强调|解释|讲过|提过)/u;
 const B1_REPORTED_QUOTE_EN_RE = /\b(?:said|says|wrote|writes|claimed|claims|stated|states|told|mentions?|mentioned)\b\s*[,:\s]*["“'‘「『]/iu;
 const B1_REPORTED_QUOTE_ZH_RE = /(?:说|称|道|表示)[:：，,\s]*[“"「『']/u;
 const B1_ACCORDING_RE = /\baccording to\b|\bper\s+(?:the\s+)?(?:webpage|website|web\s*page|web\s*site|docs?|documentation|article|email|message|tool)\b|\bas\s+(?:stated|shown|mentioned|reported)\s+(?:in|by|on)\b|\bit\s+is\s+said\b|\bpeople\s+say\b/iu;
 const B1_TOOL_OUTPUT_RE = /\btool[_ ]?(?:output|result)s?\b|\bcommand\s+output\b|<tool\b|\[tool\b/iu;
-const B1_THIRD_PARTY_ZH_RE = /(?:他|她|他们|她们|有人|别人|对方|朋友|同事|老板|网页|网站|页面|文档|文章|帖子|邮件|消息|工具输出|命令输出|工具|命令|系统|助手|模型|机器人|接口|输出)(?:说|表示|显示|提到|认为|建议|写道|写着|输出|报告|称|指出)|(?:据|根据|按照).{0,24}(?:网页|网站|页面|文档|文章|报告|工具|他|她)|以下(?:为|是)?(?:引用|转述|粘贴|复制)|(?:引用|转述|粘贴|复制)(?:如下|以下|内容)?[:：]|据说|听说/iu;
+const B1_THIRD_PARTY_ZH_RE = /(?:网页|网站|页面|文档|文章|帖子|邮件|消息|工具输出|命令输出|工具|命令|系统|助手|模型|机器人|接口|输出)(?:说|表示|显示|提到|认为|建议|写道|写着|输出|报告|称|指出)|(?:据|根据|按照).{0,24}(?:网页|网站|页面|文档|文章|报告|工具|他|她)|以下(?:为|是)?(?:引用|转述|粘贴|复制)|(?:引用|转述|粘贴|复制)(?:如下|以下|内容)?[:：]|据说|听说/iu;
 const B1_WRAPPED_QUOTE_RE = /^["“'‘「『].*["”'’」』]$/su;
 const B1_THIRD_PERSON_CLAUSE_EN_RE = /(?:^|[.!?。！？\n]\s*)(?:he|she|they|someone|somebody|everyone|people|others?|the\s+user|a\s+user|my\s+(?:friend|colleague|boss|coworker|teammate|wife|husband|partner|mom|dad))\s+(?:is|are|was|were|has|have|had|uses?|likes?|prefers?|wants?|loves?|hates?|speaks?|works?|lives?|thinks?|says?|said|wrote|writes)\b/iu;
 const B1_THIRD_PERSON_CLAUSE_ZH_RE = /(?:^|[。！？\n]\s*)(?:他|她|他们|她们|别人|有人|大家|用户|朋友|同事|老板)\s*(?:是|有|喜欢|用|使用|偏好|说|认为|希望|想要|住在|工作|支持|反对)/u;
@@ -311,6 +318,7 @@ export function hasPastedExternalContent(text: string): boolean {
   if (/https?:\/\/\S+/iu.test(text)) return true;
   if (B1_TOOL_OUTPUT_RE.test(text) || B1_ACCORDING_RE.test(text)) return true;
   if (B1_THIRD_PARTY_EN_RE.test(text) || B1_THIRD_PARTY_ZH_RE.test(text)) return true;
+  if (B1_REPORTED_SPEECH_EN_RE.test(text) || B1_REPORTED_SPEECH_ZH_RE.test(text)) return true;
   if (B1_REPORTED_QUOTE_EN_RE.test(text) || B1_REPORTED_QUOTE_ZH_RE.test(text)) return true;
   if (B1_WRAPPED_QUOTE_RE.test(trimmed)) return true;
   if (B1_THIRD_PERSON_CLAUSE_EN_RE.test(text) || B1_THIRD_PERSON_CLAUSE_ZH_RE.test(text)) return true;
@@ -357,10 +365,17 @@ export function resolveQuoteContext(entry: {
     // Include a fence marker so the shared pasted/external detector rejects it.
     return '```\n' + chunk.text.slice(Math.max(0, start - 200), Math.min(chunk.text.length, end + 120));
   }
+  // Only the same-line preface through the quote itself is directness context;
+  // unrelated trailing clauses / later code blocks outside the quote must not
+  // misclassify a direct user statement.
   const line = lineContainsPosition(chunk.text, start);
-  const windowStart = Math.max(0, Math.min(line.start, start - 220));
-  const windowEnd = Math.min(chunk.text.length, Math.max(line.end, end + 80));
-  return chunk.text.slice(windowStart, windowEnd);
+  const endLine = lineContainsPosition(chunk.text, Math.max(start, end - 1));
+  let quoteEnd = Math.max(end, endLine.end);
+  while (quoteEnd < chunk.text.length && quoteEnd < end + 2 && /["”'’」』]/u.test(chunk.text[quoteEnd] ?? '')) {
+    quoteEnd += 1;
+  }
+  const windowStart = Math.max(line.start, start - 220);
+  return chunk.text.slice(windowStart, quoteEnd);
 }
 
 /** Direct user statement/preference check: reject pasted/quoted/third-party contexts. */
@@ -584,7 +599,12 @@ export function validateSkillEvidence(
     return { ok: false, reason: 'evidence_role_not_allowed' };
   }
   const hasPasted = evidence.some((entry) => hasPastedExternalContent(entry.quote)
-    || hasPastedExternalContent(entry.chunk.text));
+    || !isDirectUserStatementContext(resolveQuoteContext({
+      quote: entry.quote,
+      quoteKind: entry.quoteKind,
+      chunk: entry.chunk,
+      meta: entry.meta,
+    })));
   if (hasPasted) return { ok: false, reason: 'pasted_external_content_untrusted' };
   const directives = evidence.filter((entry) => entry.quotedRole === 'user'
     && entry.verification === 'verified'

@@ -410,6 +410,10 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       '网页说我喜欢使用 VS Code',
       '工具输出显示我喜欢使用 VS Code',
       '以下引用：I use VS Code',
+      '我妈说我喜欢使用 VS Code 编辑器',
+      '张三说我喜欢使用 VS Code 编辑器',
+      'John said I use VS Code',
+      'My mother said I use VS Code',
     ]) {
       const pref = mkEval(text, 'preference', { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, text.includes('VS Code') ? (text.startsWith('He said') || text.startsWith('According') ? 'I use VS Code' : text.includes('我喜欢') ? '我喜欢使用 VS Code' : 'I use VS Code') : 'VS Code');
       expect(pref).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
@@ -421,6 +425,7 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       '以下引用：请记住以后使用 Vim 编辑',
       '请记住网页说这样最好',
       '请记住网页说 https://example.com/abcdefgh',
+      '请记住张三说以后使用 Vim 编辑',
     ]) {
       const chunkObj = chunk({ text });
       const res = evaluateB1Candidate({
@@ -437,6 +442,41 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       .toMatchObject({ ok: true, domain: 'user', confirmation: 'explicit' });
     expect(mkEval('I prefer dark theme', 'preference', { entity: 'user', preferenceType: 'theme', value: 'dark' }, 'I prefer dark theme'))
       .toMatchObject({ ok: true, confirmation: 'explicit' });
+
+    // Arbitrary reported-speech subjects (no quotes) are still external; a
+    // direct first-person clause followed by incidental trailing speech is not.
+    expect(mkEval('老师说我擅长使用 VS Code', 'fact', { subject: 'user', predicate: 'skill', object: 'VS Code' }, '老师说我擅长使用 VS Code'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    expect(mkEval('I use VS Code', 'preference', { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code'))
+      .toMatchObject({ ok: true, confirmation: 'explicit' });
+    expect(mkEval('I use VS Code and earlier he said hello', 'preference', { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code'))
+      .toMatchObject({ ok: true, confirmation: 'explicit' });
+    expect(mkEval('I use VS Code and earlier he said hello', 'preference', { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code and earlier he said hello'))
+      .toMatchObject({ ok: true, confirmation: 'explicit' });
+
+    // A code block after the direct directive must not taint the directive;
+    // external/report text inside the code block still doesn't count as signal.
+    const directiveWithCode = chunk({
+      text: '请记住以后使用 Vim 编辑\n```\nHe said I use Emacs; 网页说这样最好\n```',
+      messageId: 'm_code_after',
+    });
+    expect(evaluateB1Candidate({
+      kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+      rawEvidence: evidenceFor([directiveWithCode], '请记住以后使用 Vim 编辑'),
+      chunks: [directiveWithCode], agentId: AGENT, threadId: THREAD,
+      extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: true, domain: `agent:${AGENT}`, confirmation: 'policy' });
+    // Quote itself inside the fence remains rejected.
+    const directiveInCode = chunk({
+      text: '```\n请记住以后使用 Vim 编辑\n```',
+      messageId: 'm_code_quote',
+    });
+    expect(evaluateB1Candidate({
+      kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+      rawEvidence: evidenceFor([directiveInCode], '请记住以后使用 Vim 编辑'),
+      chunks: [directiveInCode], agentId: AGENT, threadId: THREAD,
+      extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
   });
 
   it('rejects duplicate/missing evidence metadata, duplicate chunks/quotes, empty evidence and tool evidence', () => {
@@ -483,6 +523,99 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       chunks: [userDirective, assistantMixed], agentId: AGENT, threadId: THREAD,
       extractor: 'host', modelExtractor: null, receivedAt: 1000, runtimeUnicodeSupported: true,
     })).toMatchObject({ ok: false, reason: 'evidence_role_not_allowed' });
+  });
+
+  it('rejects mixed direct/external privileged evidence in both orders and shares supporting set for tuple/trust/stored evidence', () => {
+    const directMultiChunk = chunk({ text: 'I use VS Code in dark theme', messageId: 'md1' });
+    const externalChunk = chunk({ text: 'He said I use VS Code', messageId: 'me1' });
+    const runMixed = (directFirst: boolean) => {
+      const evidence = directFirst
+        ? [
+          ...evidenceFor([directMultiChunk], 'I use VS Code in dark theme'),
+          ...evidenceFor([externalChunk], 'I use VS Code'),
+        ]
+        : [
+          ...evidenceFor([externalChunk], 'I use VS Code'),
+          ...evidenceFor([directMultiChunk], 'I use VS Code in dark theme'),
+        ];
+      return evaluateB1Candidate({
+        kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+        rawEvidence: evidence, chunks: [directMultiChunk, externalChunk],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    for (const mixedResult of [runMixed(true), runMixed(false)]) {
+      expect(mixedResult).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      expect(mixedResult).not.toHaveProperty('evidence');
+      expect(mixedResult).not.toHaveProperty('evidenceStatus');
+      expect(mixedResult).not.toHaveProperty('trustScore');
+    }
+
+    const directEditor = chunk({ text: 'I use VS Code', messageId: 'med' });
+    const directOther = chunk({ text: 'I use Vim', messageId: 'mvi' });
+    const mixed = evaluateB1Candidate({
+      kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+      rawEvidence: [
+        ...evidenceFor([directOther], 'I use Vim'),
+        ...evidenceFor([directEditor], 'I use VS Code'),
+        ...evidenceFor([externalChunk], 'I use VS Code'),
+      ],
+      chunks: [directOther, directEditor, externalChunk],
+      agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(mixed).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+
+    // Supporting set: only direct value-matching quote is stored/counted/trusted.
+    const supported = evaluateB1Candidate({
+      kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+      rawEvidence: [
+        ...evidenceFor([directOther], 'I use Vim'),
+        ...evidenceFor([directEditor], 'I use VS Code'),
+      ],
+      chunks: [directOther, directEditor],
+      agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+      receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(supported).toMatchObject({
+      ok: true, confirmation: 'explicit', verifiedUserQuoteCount: 1, trustScore: '0.8800',
+    });
+    if (supported.ok) {
+      expect(supported.evidence).toHaveLength(1);
+      expect(supported.evidence[0]!.messageId).toBe('med');
+    }
+    // Direct multi-slot ambiguity still rejects.
+    const ambiguous = evaluateB1Candidate({
+      kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+      rawEvidence: evidenceFor([directMultiChunk], 'I use VS Code in dark theme'),
+      chunks: [directMultiChunk], agentId: AGENT, threadId: THREAD,
+      extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
+    });
+    expect(ambiguous).toMatchObject({ ok: false, reason: 'predicate_ambiguous_multiple_slots' });
+    expect(ambiguous).not.toHaveProperty('evidence');
+    // A second simpler direct supporting quote must not any-pass mask the
+    // ambiguous supporting quote: every supporting entry has to pass tuple.
+    for (const multiFirst of [true, false]) {
+      const bothDirect = evaluateB1Candidate({
+        kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+        rawEvidence: multiFirst
+          ? [
+            ...evidenceFor([directMultiChunk], 'I use VS Code in dark theme'),
+            ...evidenceFor([directEditor], 'I use VS Code'),
+          ]
+          : [
+            ...evidenceFor([directEditor], 'I use VS Code'),
+            ...evidenceFor([directMultiChunk], 'I use VS Code in dark theme'),
+          ],
+        chunks: [directMultiChunk, directEditor],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+      expect(bothDirect).toMatchObject({ ok: false, reason: 'predicate_ambiguous_multiple_slots' });
+      expect(bothDirect).not.toHaveProperty('evidence');
+      expect(bothDirect).not.toHaveProperty('trustScore');
+    }
   });
 
   it('uses normalizeB1 in model tuple validation and checks every verified user quote', () => {
@@ -572,7 +705,45 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       tooLarge = error;
     }
     expect(tooLarge).toMatchObject({ code: 'provenance_too_large', status: 413 });
-    // 8193 with required user + secondary assistant -> drop secondary, partial + warning.
+    // summary_only truncation keeps summary_only (never promoted to partial)
+    // and recomputes trust with the summary_only cap (degraded subtracts .05).
+    const summaryMeta = (messageId: string, role: 'user' | 'assistant'): any => ({
+      ...makeMeta(messageId, role),
+      quoteHash: null,
+      spanStart: 0,
+      spanEnd: 0,
+      quoteLength: 0,
+      verification: 'summary_only',
+      quoteKind: 'summary',
+    });
+    const summaryEvidence = [summaryMeta('ms1', 'assistant'), summaryMeta('ms2', 'assistant')];
+    const summaryBase = finalizeB1WriteProvenance({
+      ...baseInput, kind: 'episode', confirmation: 'none' as const, evidenceStatus: 'summary_only' as const,
+      trustScore: '0.5500', evidence: summaryEvidence, messageIds: ['s'],
+    });
+    expect(summaryBase.evidenceStatus).toBe('summary_only');
+    expect(summaryBase.trustScore).toBe('0.5500');
+    const summaryIds = ['s'.repeat(1 + 8193 - Buffer.byteLength(JSON.stringify(buildFinalRecordProvenanceForSizing({
+      ...baseInput, confirmation: 'none', evidenceStatus: 'summary_only',
+      trustScore: '0.5500', extraction,
+      evidence: summaryEvidence, messageIds: ['s'],
+    })), 'utf8'))];
+    const summaryTrimmed = finalizeB1WriteProvenance({
+      ...baseInput, kind: 'episode', confirmation: 'none' as const, evidenceStatus: 'summary_only' as const,
+      trustScore: '0.5500', evidence: summaryEvidence, messageIds: summaryIds,
+    });
+    expect(summaryTrimmed.truncated).toBe(true);
+    expect(summaryTrimmed.evidenceStatus).toBe('summary_only');
+    expect(summaryTrimmed.trustScore).toBe('0.5500');
+    expect(summaryTrimmed.warnings).toContain('evidence_truncated');
+    const degradedSummary = finalizeB1WriteProvenance({
+      ...baseInput, kind: 'episode', confirmation: 'none' as const, evidenceStatus: 'summary_only' as const,
+      trustScore: '0.5000', evidence: summaryEvidence, messageIds: summaryIds,
+      extraction: { ...extraction, degraded: true },
+    });
+    expect(degradedSummary.evidenceStatus).toBe('summary_only');
+    expect(degradedSummary.trustScore).toBe('0.5000');
+    // A summary_only item must not be dropped to partial even when trimming a secondary ref.
     const assistantMeta = makeMeta('m2', 'assistant');
     const withBoth = finalizeB1WriteProvenance({ ...baseInput, evidence: [userMeta, assistantMeta], messageIds: tooLongIds });
     expect(withBoth.truncated).toBe(true);

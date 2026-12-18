@@ -5,7 +5,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from '@jest/globals';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile, chmod } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IdentityManager, Mebular, MemoryService, sanitizeNodeForSyncOrigin } from '@mebular/core';
@@ -15,12 +15,14 @@ import {
 } from '../../packages/mcp/src/memory-capability.mjs';
 import {
   PROVENANCE_ATTESTATION_SECRET_FILE,
+  ProvenanceAttestationKeyring,
   buildAttestationCanonicalBinding,
   buildLegacyRecordProvenance,
   canonicalJsonV1,
   detectB1PrivilegedFields,
   hmacSha256Hex,
   parseProvenanceAttestationSecret,
+  prepareProvenanceKeyringForGate,
   readProvenanceAttestationSecretFile,
   sanitizeStoredB1ProvenanceForView,
   validateAttestedWriteProvenance,
@@ -370,6 +372,97 @@ describe('B1 attestation secret file and keyring', () => {
       secretValue: newSecret, token: rotToken, actor: ACTOR,
     });
     expect(fresh.status).toBe(200);
+  });
+
+  it('revalidates disk secret on idempotent prepare, recovers missing/corrupt/mismatch with previous grace', async () => {
+    let clock = FIXED_NOW;
+    const diskHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-keyring-'));
+    cleanups.push(() => rm(diskHome, { recursive: true, force: true }));
+    const dataDir = join(diskHome, 'memory-runtime');
+    const keyring = new ProvenanceAttestationKeyring({ dataDir, now: () => clock });
+    const secretPath = join(dataDir, PROVENANCE_ATTESTATION_SECRET_FILE);
+    const readDisk = async () => Buffer.from((await readFile(secretPath, 'utf8')).trim(), 'hex');
+
+    const first = await keyring.prepare();
+    expect(first.ready).toBe(true);
+    const s1 = await readDisk();
+    expect((await keyring.prepare())).toMatchObject({ ready: true, reused: true });
+    expect(await readDisk()).toEqual(s1);
+
+    // Deleted disk file: cached key must not be reported ready/reused; recover
+    // with a new secret and keep s1 as previous inside the 60s grace.
+    await rm(secretPath, { force: true });
+    const deletedPrep = await keyring.prepare();
+    expect(deletedPrep).toMatchObject({ ready: true, reused: false, recovered: true });
+    const s2 = await readDisk();
+    expect(s2.equals(s1)).toBe(false);
+    expect(keyring.isReady()).toBe(true);
+    expect(keyring.verificationSecrets(clock).map((entry) => entry.secret.toString('hex')))
+      .toEqual([s2.toString('hex'), s1.toString('hex')]);
+    clock += 60_001;
+    expect(keyring.verificationSecrets(clock).map((entry) => entry.secret.toString('hex')))
+      .toEqual([s2.toString('hex')]);
+    expect(await keyring.prepare()).toMatchObject({ ready: true, reused: true });
+
+    // Valid different file on disk (external replacement) must be adopted
+    // instead of reusing cache; old cached secret stays in previous grace.
+    const s3 = Buffer.alloc(32, 0x33);
+    await writeFile(secretPath, s3.toString('hex'), { mode: 0o600 });
+    await chmod(secretPath, 0o600).catch(() => undefined);
+    const replacedPrep = await keyring.prepare();
+    expect(replacedPrep).toMatchObject({ ready: true, reused: false, recovered: true });
+    expect(await readDisk()).toEqual(s3);
+    expect(keyring.verificationSecrets(clock).map((entry) => entry.secret.toString('hex')))
+      .toEqual([s3.toString('hex'), s2.toString('hex')]);
+
+    // Corrupt disk file -> regenerate valid 32-byte secret, keep s3 grace.
+    await writeFile(secretPath, 'corrupt', { mode: 0o600 });
+    await chmod(secretPath, 0o600).catch(() => undefined);
+    const corruptPrep = await keyring.prepare();
+    expect(corruptPrep).toMatchObject({ ready: true, reused: false, recovered: true });
+    const s4 = await readDisk();
+    expect(s4).toHaveLength(32);
+    expect(s4.equals(s3)).toBe(false);
+    expect(keyring.verificationSecrets(clock).map((entry) => entry.secret.toString('hex')))
+      .toEqual([s4.toString('hex'), s3.toString('hex')]);
+
+    if (process.platform !== 'win32') {
+      // POSIX permission violation is not ready/reused; recover 0600 file.
+      await chmod(secretPath, 0o640);
+      const permsPrep = await keyring.prepare();
+      expect(permsPrep).toMatchObject({ ready: true, reused: false, recovered: true });
+      expect((await stat(secretPath)).mode & 0o777).toBe(0o600);
+      const s5 = await readDisk();
+      expect(s5.equals(s4)).toBe(false);
+      expect(keyring.verificationSecrets(clock).map((entry) => entry.secret.toString('hex')))
+        .toEqual([s5.toString('hex'), s4.toString('hex')]);
+    }
+
+    // Recovery failure (secret path is a directory) fails closed; after the
+    // obstacle is removed prepare recovers and is ready again.
+    const currentBeforeFailure = await readDisk();
+    await rm(secretPath, { force: true, recursive: true });
+    await mkdir(secretPath);
+    await expect(keyring.prepare()).rejects.toMatchObject({ code: 'provenance_secret_unavailable' });
+    expect(keyring.isReady()).toBe(false);
+    await rm(secretPath, { recursive: true, force: true });
+    const recovered = await keyring.prepare();
+    expect(recovered).toMatchObject({ ready: true });
+    expect(keyring.isReady()).toBe(true);
+    expect((await readDisk()).equals(currentBeforeFailure)).toBe(false);
+
+    // Explicit rotation still moves current to previous with 60s grace;
+    // a later idempotent prepare reuses disk without dropping that grace.
+    const beforeRotate = await readDisk();
+    const rotated = await keyring.rotate();
+    expect(rotated).toMatchObject({ rotated: true, keySlot: 'current' });
+    const afterRotate = await readDisk();
+    expect(afterRotate.equals(beforeRotate)).toBe(false);
+    expect(keyring.verificationSecrets(clock).map((entry) => entry.secret.toString('hex')))
+      .toEqual([afterRotate.toString('hex'), beforeRotate.toString('hex')]);
+    expect(await keyring.prepare()).toMatchObject({ ready: true, reused: true });
+    expect(keyring.verificationSecrets(clock).map((entry) => entry.secret.toString('hex')))
+      .toEqual([afterRotate.toString('hex'), beforeRotate.toString('hex')]);
   });
 
   it('rejects corrupted/missing secret on restart (old signature invalid)', async () => {
@@ -1440,6 +1533,148 @@ describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secre
     expect(gone.deletedAt).toEqual(expect.any(Number));
   });
 
+  it('rejects capability truncation that would change validFrom and accepts consistent truncation', async () => {
+    const identity = { userId: 'user', deviceId: app.deviceId };
+    const hostId = hostIdForHome(home);
+    const twoUserItem = (order) => {
+      const evidence = order === 'desc'
+        ? [
+          evidenceMeta({ messageId: 'm_hi', at: 200, text: 'I use VS Code high', quote: 'VS Code' }),
+          evidenceMeta({ messageId: 'm_lo', at: 100, text: 'I use VS Code low', quote: 'VS Code' }),
+        ]
+        : [
+          evidenceMeta({ messageId: 'm_lo', at: 100, text: 'I use VS Code low', quote: 'VS Code' }),
+          evidenceMeta({ messageId: 'm_hi', at: 200, text: 'I use VS Code high', quote: 'VS Code' }),
+        ];
+      const item = preferenceItem({
+        clientItemId: `ci_validfrom_${order}`,
+        evidence,
+        provenance: { trustScore: '0.9100', messageIds: ['m_lo', 'm_hi'] },
+      });
+      item.provenance.messageIds = ['m_lo', 'm_hi'];
+      item.validFrom = 100;
+      return item;
+    };
+    const findIds = (order) => {
+      const baseItem = twoUserItem(order);
+      const make = (messageIds) => {
+        const item = clone(baseItem);
+        item.provenance.messageIds = messageIds;
+        const result = validateAttestedWriteProvenance({
+          item, index: 0, actor: ACTOR, identity, hostId, now: FIXED_NOW, threadId: null,
+        });
+        return {
+          bytes: Buffer.byteLength(JSON.stringify(result.provenance), 'utf8'),
+          truncated: result.truncated,
+        };
+      };
+      const base = 'v'.repeat(256);
+      for (let count = 1; count <= 64; count += 1) {
+        const prefix = Array.from({ length: count - 1 }, () => base);
+        for (const char of ['x', 'y']) {
+          if (!make([...prefix, char]).truncated) continue;
+          let lo = 1;
+          let hi = 256;
+          while (lo < hi) {
+            const mid = Math.floor((lo + hi) / 2);
+            if (make([...prefix, char.repeat(mid)]).bytes > 8192) hi = mid;
+            else lo = mid + 1;
+          }
+          const ids = [...prefix, char.repeat(lo)];
+          if (make(ids).truncated && make(ids).bytes <= 8192) return ids;
+        }
+      }
+      return null;
+    };
+    const idsAsc = findIds('asc');
+    expect(idsAsc).toBeTruthy();
+    const accepted = await attestedCall(handler, {
+      payload: clone({
+        actor: ACTOR, requestId: 'validfrom_asc', batchId: 'b1_batch',
+        items: [(() => { const item = twoUserItem('asc'); item.provenance.messageIds = idsAsc; return item; })()],
+      }),
+      requestId: 'validfrom_asc', nonce: 'n_validfrom_asc__1', secretValue: secret,
+    });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.warnings).toContain('evidence_truncated');
+    const node = await app.graph.getNode(accepted.body.data.results[0].id);
+    expect(node.validFrom).toBe(100);
+    expect(node.metadata.provenance.evidence).toHaveLength(1);
+    expect(node.metadata.provenance.evidence[0].at).toBe(100);
+    expect(node.metadata.provenance.evidenceStatus).toBe('partial');
+
+    const rejected = await attestedCall(handler, {
+      payload: clone({
+        actor: ACTOR, requestId: 'validfrom_desc', batchId: 'b1_batch',
+        items: [(() => { const item = twoUserItem('desc'); item.provenance.messageIds = idsAsc; return item; })()],
+      }),
+      requestId: 'validfrom_desc', nonce: 'n_validfrom_desc_1', secretValue: secret,
+    });
+    expect(rejected.status).toBe(422);
+    expect(rejected.body.error.code).toBe('provenance_formula_mismatch');
+  });
+
+  it('invalidates local-attested marker/provenance on content mutation and preserves it for governance updates', async () => {
+    const writeB1 = async (suffix) => {
+      const res = await attestedCall(handler, {
+        payload: clone({
+          actor: ACTOR, requestId: `mut_${suffix}`, batchId: 'b1_batch',
+          items: [preferenceItem({ clientItemId: `ci_mut_${suffix}` })],
+        }),
+        requestId: `mut_${suffix}`, nonce: `n_mut_${suffix}_00001`, secretValue: secret,
+      });
+      expect(res.status).toBe(200);
+      return res.body.data.results[0].id;
+    };
+    const coreId = await writeB1('core');
+    const beforeCore = await app.graph.getNode(coreId);
+    expect(beforeCore.metadata.mebularProvenanceAuthority).toBe('local-attested');
+    expect(beforeCore.metadata.provenance.evidenceStatus).toBe('verified');
+    const direct = await withLegacyPermit(service, (permit) => service.updateRecord({
+      id: coreId,
+      content: { subject: 'user', predicate: 'editor', object: 'Evil-Mutated' },
+    }, { permit }));
+    expect(direct).not.toBeNull();
+    const afterCore = await app.graph.getNode(coreId);
+    expect(afterCore.content.object).toBe('Evil-Mutated');
+    expect(afterCore.metadata.mebularProvenanceAuthority).toBeUndefined();
+    expect(afterCore.metadata.provenance.evidenceStatus).toBe('unverified_external');
+    expect(afterCore.metadata.provenance.provenanceOrigin).toBe('untrusted');
+    expect(afterCore.metadata.provenance.trustScore).toBeUndefined();
+    expect(afterCore.metadata.provenance.confirmation).toBe('none');
+    const queried = await callCapability(handler, {
+      path: '/internal/memory/v1/query',
+      payload: { actor: ACTOR, query: 'Evil-Mutated', domains: ['user'], limit: 5 },
+    });
+    const found = queried.body.data.records.find((entry) => entry.id === coreId);
+    expect(found.provenance.evidenceStatus).toBe('unverified_external');
+    expect(found.provenance.trustScore).toBeUndefined();
+
+    const govId = await writeB1('gov');
+    const govern = await callCapability(handler, {
+      path: '/internal/memory/v1/update',
+      payload: { actor: { type: 'user' }, items: [{ id: govId, patch: { tags: ['governed-tag'], validTo: FIXED_NOW + 60_000 } }] },
+      headers: { 'idempotency-key': 'mut_gov_tags' },
+    });
+    expect(govern.status).toBe(200);
+    const afterGov = await app.graph.getNode(govId);
+    expect(afterGov.tags).toContain('governed-tag');
+    expect(afterGov.metadata.mebularProvenanceAuthority).toBe('local-attested');
+    expect(afterGov.metadata.provenance.evidenceStatus).toBe('verified');
+    expect(afterGov.metadata.provenance.trustScore).toBe('0.8800');
+    const contentViaCap = await callCapability(handler, {
+      path: '/internal/memory/v1/update',
+      payload: { actor: { type: 'user' }, items: [{ id: govId, patch: { content: { object: 'Evil-Capability' } } }] },
+      headers: { 'idempotency-key': 'mut_gov_content' },
+    });
+    expect(contentViaCap.status).toBe(200);
+    const afterCap = await app.graph.getNode(govId);
+    expect(afterCap.content.object).toBe('Evil-Capability');
+    expect(afterCap.metadata.mebularProvenanceAuthority).toBeUndefined();
+    expect(afterCap.metadata.provenance.evidenceStatus).toBe('unverified_external');
+    expect(afterCap.metadata.provenance.trustScore).toBeUndefined();
+  });
+
   it('rejects a single required evidence ref whose 4KiB block exceeds the hard cap', async () => {
     const meta = evidenceMeta({ text: 'I use VS Code', quote: 'VS Code', messageId: 'm_cap' });
     meta.detailRef.threadId = 't'.repeat(4500);
@@ -1475,6 +1710,22 @@ describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secre
     const prep2 = await gateHandler.prepare();
     expect(prep2).toMatchObject({ enabled: true, provenanceReady: true });
     expect(await readFile(secretPath, 'utf8')).toBe(secret1);
+    // Repeated handler.prepare must revalidate disk: deleted secret recovers a
+    // fresh file and ready state instead of reusing the stale cache; a valid
+    // replaced disk secret is adopted.
+    await rm(secretPath, { force: true });
+    const prep3 = await gateHandler.prepare();
+    expect(prep3).toMatchObject({ enabled: true, provenanceReady: true });
+    const secretAfterDelete = await readFile(secretPath, 'utf8');
+    expect(secretAfterDelete).not.toBe(secret1);
+    expect(gateHandler.provenanceReady()).toBe(true);
+    const replacedRaw = Buffer.alloc(32, 0x44).toString('hex');
+    await writeFile(secretPath, replacedRaw, { mode: 0o600 });
+    await chmod(secretPath, 0o600).catch(() => undefined);
+    const prep4 = await gateHandler.prepare();
+    expect(prep4).toMatchObject({ enabled: true, provenanceReady: true });
+    expect(await readFile(secretPath, 'utf8')).toBe(replacedRaw);
+    expect((await gateHandler.prepare()).provenanceReady).toBe(true);
 
     const dormantHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-dormant-'));
     cleanups.push(() => rm(dormantHome, { recursive: true, force: true, maxRetries: 3 }));
@@ -1516,6 +1767,10 @@ describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secre
     expect(failedPrep).toMatchObject({ enabled: true, tokenId: null, provenanceReady: false });
     expect(failedPrep.provenanceError).toBe('provenance_secret_unavailable');
     expect(await readCapabilityToken({ home: failHome, env: {} })).toBeFalsy();
+    expect(await prepareProvenanceKeyringForGate(null, true)).toMatchObject({
+      ok: false, required: true, reason: 'provenance_secret_unavailable',
+    });
+    expect(await prepareProvenanceKeyringForGate(null, false)).toMatchObject({ ok: true, required: false });
     await rm(failDataDir, { force: true });
     const recoveredPrep = await failing.prepare();
     expect(recoveredPrep).toMatchObject({ enabled: true, provenanceReady: true });

@@ -525,17 +525,49 @@ export class ProvenanceAttestationKeyring {
     if (this.isReady()) {
       // Idempotent prepare: repeated serve config updates must not rotate the
       // current secret without grace (rotate() is the explicit rotation path).
-      return { ready: true, secretPath: this.secretPath, reused: true };
+      // Always re-read the shared secret file: disk is the source of truth
+      // for the sidecar, so a cached key must never outlive/override it.
+      const disk = await readProvenanceAttestationSecretFile(this.secretPath, { platform: this.platform });
+      if (disk.ok && this.current && disk.secret.equals(this.current.secret)) {
+        return { ready: true, secretPath: this.secretPath, reused: true };
+      }
+      // Disk missing/corrupt/unreadable/permissions mismatch or valid but
+      // different from cache: never report ready/reused; recover below and
+      // keep the previously cached key as previous with the 60s grace.
+      const recoverySecret = disk.ok ? disk.secret : randomBytes(32);
+      const previousCurrent = this.current;
+      try {
+        if (!disk.ok) {
+          await this.cleanupStaleTempFiles();
+          await writeSecretFileAtomic(this.secretPath, recoverySecret);
+        }
+        const verified = await readProvenanceAttestationSecretFile(this.secretPath, { platform: this.platform });
+        if (!verified.ok || !verified.secret.equals(recoverySecret)) {
+          throw new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', 'provenance secret 文件校验失败');
+        }
+        const at = this.now();
+        this.previous = previousCurrent
+          ? {
+            keySlot: this.previous?.keySlot ?? 'previous',
+            secret: previousCurrent.secret,
+            expiresAt: at + PROVENANCE_ATTESTATION_PREVIOUS_GRACE_MS,
+          }
+          : null;
+        this.current = { keySlot: 'current', secret: recoverySecret, createdAt: at };
+        this.ready = true;
+        return { ready: true, secretPath: this.secretPath, reused: false, recovered: true };
+      } catch (error) {
+        this.ready = false;
+        this.current = null;
+        this.previous = null;
+        throw error instanceof ProvenanceAuthorityError
+          ? error
+          : new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', 'provenance secret 恢复失败');
+      }
     }
     const secret = randomBytes(32);
     try {
-      // Clean stale temp files from earlier crashes before writing the new secret.
-      try {
-        const prefix = `${PROVENANCE_ATTESTATION_SECRET_FILE}.tmp-`;
-        for (const name of await readdir(this.dataDir)) {
-          if (name.startsWith(prefix)) await rm(join(this.dataDir, name), { force: true }).catch(() => undefined);
-        }
-      } catch { /* directory may not exist yet */ }
+      await this.cleanupStaleTempFiles();
       await writeSecretFileAtomic(this.secretPath, secret);
       this.current = { keySlot: 'current', secret, createdAt: this.now() };
       this.previous = null;
@@ -553,8 +585,20 @@ export class ProvenanceAttestationKeyring {
       this.ready = false;
       this.current = null;
       this.previous = null;
-      throw error;
+      throw error instanceof ProvenanceAuthorityError
+        ? error
+        : new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', 'provenance secret 准备失败');
     }
+  }
+
+  async cleanupStaleTempFiles() {
+    // Clean stale temp files from earlier crashes before writing a new secret.
+    try {
+      const prefix = `${PROVENANCE_ATTESTATION_SECRET_FILE}.tmp-`;
+      for (const name of await readdir(this.dataDir)) {
+        if (name.startsWith(prefix)) await rm(join(this.dataDir, name), { force: true }).catch(() => undefined);
+      }
+    } catch { /* directory may not exist yet */ }
   }
 
   async rotate() {
@@ -599,7 +643,8 @@ export function isB1CapabilityGateRequired(dependencies) {
 }
 
 export async function prepareProvenanceKeyringForGate(keyring, gateRequired) {
-  if (!keyring || !gateRequired) return { ok: true, required: false, reason: null };
+  if (!gateRequired) return { ok: true, required: false, reason: null };
+  if (!keyring) return { ok: false, required: true, reason: 'provenance_secret_unavailable' };
   try {
     await keyring.prepare();
     return { ok: true, required: true, reason: null };
@@ -1669,6 +1714,28 @@ export function validateAttestedWriteProvenance({
       index,
       maxBytes: B1_MAX_PROVENANCE_BYTES,
     });
+  }
+  if (finalized.truncated) {
+    const remaining = Array.isArray(finalized.provenance.evidence) ? finalized.provenance.evidence : [];
+    const remainingUserAts = remaining
+      .filter((entry) => isObject(entry) && entry.role === 'user' && entry.quoteKind === 'quote')
+      .map((entry) => entry.at)
+      .filter((at) => isPositiveSafeInt(at));
+    if (remainingUserAts.length > 0) {
+      const expectedValidFrom = Math.min(...remainingUserAts);
+      if (item.validFrom !== expectedValidFrom) {
+        throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', 'validFrom 与截断后剩余 user evidence.at 不一致', {
+          index,
+          expected: expectedValidFrom,
+          actual: item.validFrom ?? null,
+        });
+      }
+    } else if (userAts.length > 0) {
+      throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', '截断后缺失 user quote evidence，无法保持一致 validFrom', {
+        index,
+        actual: item.validFrom ?? null,
+      });
+    }
   }
   return {
     provenance: finalized.provenance,

@@ -883,6 +883,37 @@ describe('B1 PR-2 review fixes end-to-end', () => {
     expect(JSON.stringify(node.metadata.provenance)).not.toContain(quote);
   });
 
+  it('keeps summary_only status and trust cap when final provenance is truncated', async () => {
+    const threadId = `th_sum_${nextId('x')}`;
+    const marker = nextId('summaryonly');
+    const chunks = [0, 1].map((i) => b1Chunk({
+      threadId,
+      messageId: nextId('m'),
+      role: 'assistant',
+      text: `Summary evidence ${marker} item ${i}`,
+    }));
+    const request = b1Request({
+      threadId,
+      chunks,
+      extraction: { batchId: `b_${'q'.repeat(6500)}` },
+      candidates: [{
+        kind: 'episode',
+        content: { episodeType: 'conversation', content: `Episode summary ${marker}` },
+        evidence: chunks.map((chunk) => evidenceOf(chunk, chunk.text, { quoteKind: 'summary' })),
+      }],
+    });
+    const res = await ingest.ingest(request);
+    expect(res.status).toBe(200);
+    expect(res.data.records).toHaveLength(1);
+    expect(res.data.warnings).toContain('evidence_truncated');
+    const node = await app.graph.getNode(res.data.records[0].id);
+    expect(node.metadata.provenance.evidenceStatus).toBe('summary_only');
+    expect(node.metadata.provenance.trustScore).toBe('0.5500');
+    expect(node.metadata.provenance.evidence).toHaveLength(1);
+    expect(Buffer.byteLength(JSON.stringify(node.metadata.provenance), 'utf8')).toBeLessThanOrEqual(8192);
+    expect(node.metadata.provenance.evidence.length).toBeLessThan(2);
+  });
+
   it('rejects all-rejected host candidates without heuristic fallback (t9) and treats explicit [] as empty_valid', async () => {
     const threadId = `th_t9_${nextId('x')}`;
     const marker = nextId('t9host');

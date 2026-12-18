@@ -540,7 +540,9 @@ export function finalizeB1WriteProvenance(input: B1WriteFinalizeInput): B1WriteF
     if (dropIndex < 0) break;
     evidence.splice(dropIndex, 1);
     truncated = true;
-    if (originalStatus !== 'partial' && originalStatus !== 'legacy_unverified') {
+    // Only a fully verified item degrades to partial; summary_only keeps its
+    // cap and legacy_unverified stays legacy (matches capability finalize).
+    if (originalStatus === 'verified') {
       evidenceStatus = 'partial';
     }
     recomputeDerived();

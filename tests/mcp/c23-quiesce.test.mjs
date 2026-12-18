@@ -90,9 +90,32 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     expect(Date.now() - started).toBeLessThan(500);
     expect(timedOut).toEqual(expect.arrayContaining(candidates));
     let chunkCalls = 0;
+    const toWindowsPath = (path) => path.replace(/\//g, '\\');
+    const toMixedPath = (path) => {
+      const posix = path.replace(/\\/g, '/');
+      const index = posix.lastIndexOf('/');
+      return `${posix.slice(0, index).replace(/\//g, '\\')}/${posix.slice(index + 1)}`;
+    };
     const oldReaderLock = join(dataDir, 'old-reader-1.lock');
     const maintenanceLock = join(dataDir, 'reconcile', 'maintenance.lock');
-    const windowsMaintenanceLock = 'C:\\mebular\\memory-runtime\\reconcile\\maintenance.lock';
+    const startLock = join(dataDir, 'start.lock');
+    const exactHiddenLocks = [
+      maintenanceLock, toWindowsPath(maintenanceLock), toMixedPath(maintenanceLock),
+      startLock, toWindowsPath(startLock), toMixedPath(startLock),
+    ];
+    const retainedReaderLocks = [
+      oldReaderLock,
+      join(dataDir, 'reconcile', 'other.lock'),
+      join(dataDir, 'reconcile', 'maintenance.lock.backup'),
+      join(dataDir, 'reconcile', 'maintenance.lock', 'child.lock'),
+      join(dataDir, 'not-reconcile', 'maintenance.lock'),
+      join(dataDir, 'restart.lock'),
+      join(dataDir, 'runtime-start.lock'),
+      join(dataDir, 'nested', 'start.lock'),
+    ];
+    const retainedReaderLockVariants = [...new Set(retainedReaderLocks.flatMap(
+      (path) => [path, toWindowsPath(path), toMixedPath(path)],
+    ))];
     const filtered = await resolveQuiesceHostLockPaths({
       home, dataDir, session,
       callIpc: async (_method, payload) => {
@@ -104,21 +127,17 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
         };
       },
       dataDirReaderLocks: [
-        oldReaderLock,
-        join(dataDir, 'start.lock'),
-        maintenanceLock,
-        windowsMaintenanceLock,
+        ...exactHiddenLocks,
+        ...retainedReaderLockVariants,
       ],
     });
     expect(filtered).toContain(candidates[1]);
     expect(filtered).not.toContain(candidates[0]);
     expect(filtered).not.toContain(candidates[2]);
     expect(chunkCalls).toBeGreaterThanOrEqual(1);
+    for (const path of exactHiddenLocks) expect(filtered).not.toContain(path);
+    for (const path of retainedReaderLockVariants) expect(filtered).toContain(path);
     expect(filtered).toContain(oldReaderLock);
-    expect(filtered.some((path) => path.endsWith('start.lock') && !path.endsWith(candidates[0]))).toBe(false);
-    expect(filtered).not.toContain(maintenanceLock);
-    expect(filtered).not.toContain(windowsMaintenanceLock);
-    expect(filtered.some((path) => path.replace(/\\/g, '/').includes('reconcile/maintenance.lock'))).toBe(false);
     const ipcFailure = await resolveQuiesceHostLockPaths({
       home, dataDir, session,
       callIpc: async () => { throw new Error('ipc down'); },

@@ -1,7 +1,7 @@
 // C2.3 quiesce runner: external-controller rotation recovery for legacy_outbox quiesce jobs
 // (options.quiesceWindow === 'c1_rotation_legacy'). Reuses memory-runtime outbox helpers.
 
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { canonicalJson, readJsonSafe } from './reconcile-safe-lock.mjs';
 import { isAcceptedRotationIntent } from './reconcile-quiesce-classifier.mjs';
@@ -104,12 +104,15 @@ export async function resolveQuiesceHostLockPaths({
     }
   }
   const retainedParent = candidates.filter((_, index) => owned[index] !== true);
+  const hiddenReaderLocks = new Set([
+    resolve(dataDir, 'reconcile', 'maintenance.lock'),
+    resolve(dataDir, 'start.lock'),
+  ]);
   const readerLocks = Array.isArray(dataDirReaderLocks)
     ? dataDirReaderLocks.filter((path) => {
       if (typeof path !== 'string' || path.length === 0) return false;
-      const normalized = path.replace(/\\/g, '/');
-      return !normalized.endsWith('start.lock')
-        && !normalized.includes('reconcile/maintenance.lock');
+      const normalized = resolve(path.replace(/\\/g, '/'));
+      return !hiddenReaderLocks.has(normalized);
     })
     : [];
   return [...new Set([...retainedParent, ...readerLocks])];

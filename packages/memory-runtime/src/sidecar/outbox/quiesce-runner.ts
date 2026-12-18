@@ -3,6 +3,7 @@
 // completeRotation -> read-only verify. Does not open storage/L2/FactIndex.
 
 import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { readJsonFile } from '../atomic-json.js';
 import { isOutboxItem } from './codec.js';
 import { type OutboxHost } from './host.js';
@@ -70,6 +71,41 @@ function verifyReplacedAndChild(host: OutboxHost, parent: OutboxItem, child: Out
   void inRoot;
 }
 
+async function verifyCompletedPair(
+  host: OutboxHost,
+  replaced: OutboxItem,
+  childId: string,
+  lineageRootId: string,
+  inRoot: boolean,
+): Promise<{ parent: OutboxItem; child: OutboxItem; inRoot: boolean }> {
+  const finalParent = await readJsonFile<OutboxItem>(host.replacedPathFor(replaced.id));
+  if (!isOutboxItem(finalParent) || finalParent.state !== 'replaced'
+    || finalParent.replacedBy !== childId || finalParent.rotationIntent) {
+    throw new QuiesceRunnerError('rotation_verify_failed', 'parent replaced pair verify 失败', { retryable: true });
+  }
+  const finalChild = await readJsonFile<OutboxItem>(host.pathFor(childId))
+    ?? await readJsonFile<OutboxItem>(host.deadPathFor(childId));
+  if (!isOutboxItem(finalChild) || finalChild.id !== childId
+    || finalChild.parentId !== finalParent.id
+    || (finalChild.lineageRootId ?? finalChild.id) !== (finalParent.lineageRootId ?? finalParent.id)
+    || finalChild.generation !== (finalParent.generation ?? 0) + 1) {
+    throw new QuiesceRunnerError('rotation_verify_failed', 'child pair verify 失败', { retryable: true });
+  }
+  // Completed pair recovered after intent clear: remove leftover arm (if any), then verify single leaf.
+  await rm(host.rotationArmPath(), { force: true }).catch(() => undefined);
+  const liveItems = await host.readItems();
+  const lineageLive = liveItems.filter((item) => (
+    (item.lineageRootId ?? item.id) === lineageRootId
+    && isExecutableOutboxState(item.state)
+    && item.id !== finalParent.id
+  ));
+  const executable = lineageLive.filter((item) => item.id === finalChild.id);
+  if (lineageLive.length > 1 || (executable.length === 0 && isExecutableOutboxState(finalChild.state))) {
+    throw new QuiesceRunnerError('rotation_verify_failed', 'lineage 非单 executable leaf', { retryable: true });
+  }
+  return { parent: finalParent, child: finalChild, inRoot };
+}
+
 export async function runQuiesceRotation(
   host: OutboxHost,
   input: {
@@ -101,6 +137,25 @@ export async function runQuiesceRotation(
     ?? (isOutboxItem(activeParent)
       ? (activeParent.lineageRootId ?? activeParent.id)
       : parentId);
+  // Crash after completeRotation cleared rotationIntent: verify existing pair, clear arm, done.
+  const preReplaced = await readJsonFile<OutboxItem>(host.replacedPathFor(parentId));
+  if (isOutboxItem(preReplaced) && preReplaced.state === 'replaced'
+    && typeof preReplaced.replacedBy === 'string' && preReplaced.replacedBy.length > 0
+    && !preReplaced.rotationIntent) {
+    const completedChildId = preReplaced.replacedBy;
+    const mutationOwner = `quiesce_${process.pid}_${Math.random().toString(16).slice(2)}`;
+    if (input.fenceAssert) await input.fenceAssert();
+    await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now());
+    try {
+      if (input.fenceAssert) await input.fenceAssert();
+      const verified = await host.withLineageLock(lineageRootId, mutationOwner, now(), async () => (
+        verifyCompletedPair(host, preReplaced, completedChildId, lineageRootId, false)
+      ));
+      return { ...verified, arm: null, lineageRootId, recovered: true };
+    } finally {
+      await host.releaseRotationLock(host.rotationLockPath(), mutationOwner).catch(() => undefined);
+    }
+  }
   let armed;
   try {
     armed = await quiesceReadersAndArmRotation(host, {
@@ -138,14 +193,9 @@ export async function runQuiesceRotation(
           parent = replaced;
           inRoot = false;
         } else if (isOutboxItem(replaced) && replaced.replacedBy) {
-          // Might already be completed at replaced stage.
-          const child = await readJsonFile<OutboxItem>(host.pathFor(replaced.replacedBy))
-            ?? await readJsonFile<OutboxItem>(host.deadPathFor(replaced.replacedBy));
-          if (isOutboxItem(child)) {
-            return { parent: replaced, child, inRoot: false, alreadyCompleted: true };
-          }
-          parent = replaced;
-          inRoot = false;
+          // Already completed at replaced stage (intent cleared): verify pair, clear arm, done.
+          const verified = await verifyCompletedPair(host, replaced, replaced.replacedBy, lineageRootId, false);
+          return { ...verified, alreadyCompleted: true };
         }
       }
       if (!parent) {

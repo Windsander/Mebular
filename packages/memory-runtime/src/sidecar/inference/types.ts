@@ -92,6 +92,7 @@ export interface InferenceEngineView {
   modelId: string | null;
   pid?: number;
   startedAt?: number;
+  processStartTime?: number;
   crashCount: number;
   restartCount: number;
   /** 只给稳定 code 与脱敏短句。 */
@@ -297,7 +298,7 @@ export interface InferenceApi {
     deadlineAt: number; timeoutMs: number; signal?: AbortSignal; expectedGateFingerprint: string;
   }): Promise<
     | { ok: true; plan: { version: 1; relation: string; confidence: string; rationaleCode: string }; meta: { sourceClass: 'local' | 'api'; latencyMs: number } }
-    | { ok: false; code: string; retryable: boolean }
+    | { ok: false; code: string; retryable: boolean; sourceClass?: 'local' | 'api' }
   >;
   getReconcilePlannerStatus?(): {
     gate: 'off' | 'heuristic' | 'model'; source: string; sourcePresent: boolean;

@@ -580,7 +580,13 @@ export async function tryAcquireRuntimeStartLock({
   }
   await mkdir(root, { recursive: true });
   const path = runtimeStartLockPath(root);
-  const payload = JSON.stringify({ pid: process.pid, home: resolve(home), startedAt });
+  const processStartTime = Math.floor(Date.now() - process.uptime() * 1000);
+  const payload = JSON.stringify({
+    pid: process.pid,
+    home: resolve(home),
+    startedAt,
+    processStartTime,
+  });
   const acquire = () => writeFile(path, payload, { mode: 0o600, flag: 'wx' });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {

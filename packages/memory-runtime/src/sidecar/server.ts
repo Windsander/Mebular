@@ -718,6 +718,8 @@ export class SidecarServer {
     admission: { plannerProviderStuck?: boolean } & Record<string, unknown>;
     stuck: boolean;
     degraded: boolean;
+    restartAttempts: number;
+    restartInProgress: boolean;
     plannerCircuit: unknown;
   } | null {
     const inference = this.inference;
@@ -732,6 +734,8 @@ export class SidecarServer {
         admission: status.admission as { plannerProviderStuck?: boolean } & Record<string, unknown>,
         stuck,
         degraded: stuck,
+        restartAttempts: 0,
+        restartInProgress: false,
         plannerCircuit: status.plannerCircuit,
       };
     } catch {
@@ -1168,13 +1172,19 @@ export class SidecarServer {
     status: number,
     code: string,
     retryable = false,
+    sourceClass: string | null = null,
   ): void {
     if (res.writableEnded || res.destroyed) return;
     const body = {
       ok: false,
       requestId,
       apiVersion: this.apiVersion,
-      error: { code, retryable },
+      error: {
+        code,
+        retryable,
+        ...(typeof sourceClass === 'string' && ['local', 'api', 'host'].includes(sourceClass)
+          ? { sourceClass } : {}),
+      },
       data: null,
       warnings: [],
       degraded: true,
@@ -1520,7 +1530,8 @@ export class SidecarServer {
                 : code === 'cancelled' || code === 'planner_gate_changed'
                   ? 409
                   : 409;
-          this.sendPlannerError(res, requestId, status, code, result.retryable === true);
+          this.sendPlannerError(res, requestId, status, code, result.retryable === true,
+            typeof result.sourceClass === 'string' ? result.sourceClass : null);
           return;
         }
         const envelope = this.envelope(requestId, {

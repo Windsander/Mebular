@@ -61,7 +61,10 @@ function mapTransportResult(result, { maxResponseBytes }) {
     }
     const code = typeof rawCode === 'string' && ERROR_CODES.has(rawCode) ? rawCode : 'planner_sidecar_unavailable';
     const retryable = isObject(envelope.error) ? envelope.error.retryable === true : false;
-    return errorResult(code, retryable);
+    const sourceClass = isObject(envelope.error)
+      && ['local', 'api', 'host'].includes(envelope.error.sourceClass)
+      ? envelope.error.sourceClass : null;
+    return { ok: false, code, retryable, ...(sourceClass ? { sourceClass } : {}) };
   }
   const envelope = result.body;
   if (!isObject(envelope) || envelope.ok !== true || envelope.apiVersion !== 1

@@ -77,9 +77,9 @@ describe('C2.3 supervisor managed predicate + helpers', () => {
   });
 });
 
-function makeFakeSidecar({ managed = true, onStart = null } = {}) {
+function makeFakeSidecar({ managed = true, onStart = null, onStopEngine = null, stopResult = { state: 'stopped' }, startResult = { running: true }, initialConfirmed = true } = {}) {
   const calls = [];
-  let confirmed = true;
+  let confirmed = initialConfirmed;
   return {
     calls,
     setConfirmed(value) { confirmed = value; },
@@ -100,17 +100,18 @@ function makeFakeSidecar({ managed = true, onStart = null } = {}) {
     },
     stopEngineWithTimeout: async (packId, options) => {
       calls.push({ type: 'stopEngine', packId, timeoutMs: options?.timeoutMs, signal: Boolean(options?.signal) });
+      if (onStopEngine) onStopEngine({ setConfirmed(v) { confirmed = v; } });
     },
     stopManagedSidecarWithEngineCleanup: async ({ stopTimeoutMs, enginePid, engineStartedAt }) => {
       calls.push({ type: 'stopSidecar', stopTimeoutMs, enginePid, engineStartedAt });
-      return { state: 'stopped' };
+      return stopResult;
     },
     canAutoStartSidecar: async () => true,
     start: async () => {
       calls.push({ type: 'start' });
       confirmed = false;
       if (onStart) onStart();
-      return { running: true };
+      return startResult;
     },
     stop: async () => ({ state: 'stopped' }),
     isRunning: () => false,
@@ -157,6 +158,65 @@ describe('C2.3 reconcile supervisor stuck watcher', () => {
     expect(sequence.find((c) => c.type === 'suspend')).toMatchObject({ suspended: true });
     expect(sequence.filter((c) => c.type === 'suspend').at(-1)).toMatchObject({ suspended: false });
   }, 25000);
+
+  it('provider settles during stopEngine -> cancels stopSidecar/start (stuck_cleared)', async () => {
+    const { home, dataDir } = await tempDirs();
+    const sidecar = makeFakeSidecar({ managed: true, onStopEngine: (ctrl) => ctrl.setConfirmed(false) });
+    const supervisor = new ReconcileSupervisor({
+      home, dataDir, getApp: () => null, capability: null, sidecarSupervisor: sidecar,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      tickIntervalMs: 60_000, heartbeatTimeoutMs: 5000, stuckPollMs: 100, stuckGateWaitMs: 1000,
+      env: { ...process.env, MEBULAR_RECONCILE_TICK_MS: '60000', MEBULAR_RECONCILE_HEARTBEAT_MS: '120' },
+    });
+    cleanups.push(() => supervisor.dispose());
+    await supervisor.start();
+    await waitFor(() => supervisor.snapshot().stuckRestart.lastResult?.status === 'stuck_cleared', 8000);
+    expect(sidecar.calls.some((c) => c.type === 'stopEngine')).toBe(true);
+    expect(sidecar.calls.some((c) => c.type === 'stopSidecar')).toBe(false);
+    expect(sidecar.calls.some((c) => c.type === 'start')).toBe(false);
+    expect(supervisor.snapshot().stuckRestart).toMatchObject({ inProgress: false, attempts: 1, lastWarning: null, lastResult: { status: 'stuck_cleared' } });
+    expect(sidecar.calls.filter((c) => c.type === 'suspend').at(-1)).toMatchObject({ suspended: false });
+  }, 20000);
+
+  it('stop_incomplete and start failed never report restarted; warning/attempts/cooldown recorded', async () => {
+    for (const mode of ['stop_failed', 'start_failed']) {
+      const { home, dataDir } = await tempDirs();
+      const sidecar = makeFakeSidecar({
+        managed: true,
+        stopResult: mode === 'stop_failed' ? { state: 'degraded', error: { code: 'stop_incomplete' } } : { state: 'stopped' },
+        startResult: mode === 'start_failed' ? { state: 'failed', error: { code: 'sidecar_start_failed' } } : { running: true },
+        initialConfirmed: mode !== 'start_failed',
+      });
+      const supervisor = new ReconcileSupervisor({
+        home, dataDir, getApp: () => null, capability: null, sidecarSupervisor: sidecar,
+        getConfig: () => ({ memoryRuntime: { enabled: true } }),
+        tickIntervalMs: 60_000, heartbeatTimeoutMs: 5000, stuckPollMs: 100, stuckGateWaitMs: 3000,
+        env: { ...process.env, MEBULAR_RECONCILE_TICK_MS: '60000', MEBULAR_RECONCILE_HEARTBEAT_MS: '120' },
+      });
+      cleanups.push(() => supervisor.dispose());
+      await supervisor.start();
+      if (mode === 'start_failed') {
+        await waitFor(async () => await supervisor.canAutoStartSidecar(), 5000);
+        sidecar.setConfirmed(true);
+      }
+      await waitFor(() => {
+        const r = supervisor.snapshot().stuckRestart;
+        return r.lastWarning === 'reconcile_stuck_restart_failed' && r.lastResult?.status !== 'restarted';
+      }, 10000);
+      const snap = supervisor.snapshot().stuckRestart;
+      expect(snap.lastWarning).toBe('reconcile_stuck_restart_failed');
+      expect(snap.attempts).toBeGreaterThanOrEqual(1);
+      expect(snap.cooldownUntil).toBeGreaterThan(Date.now());
+      if (mode === 'stop_failed') {
+        expect(snap.lastResult).toMatchObject({ status: 'stop_failed', code: 'stop_incomplete' });
+        expect(sidecar.calls.some((c) => c.type === 'start')).toBe(false);
+      } else {
+        expect(snap.lastResult).toMatchObject({ status: 'start_failed', code: 'sidecar_start_failed' });
+        expect(sidecar.calls.filter((c) => c.type === 'start').length).toBeGreaterThanOrEqual(1);
+        expect(sidecar.calls.filter((c) => c.type === 'start').length).toBeLessThanOrEqual(4);
+      }
+    }
+  }, 30000);
 
   it('non-managed (attached/manual/detached) never stops/restarts sidecar on stuck status', async () => {
     const { home, dataDir } = await tempDirs();

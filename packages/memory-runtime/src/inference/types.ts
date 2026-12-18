@@ -213,6 +213,7 @@ export interface EngineStatus {
   modelPath?: string;
   modelId?: string;
   startedAt?: number;
+  processStartTime?: number;
   lastHealthAt?: number;
   lastUsedAt?: number;
   crashCount: number;

@@ -6,7 +6,7 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReconcileJobStore, readConflictMarker } from '../../packages/mcp/src/reconcile-jobs.mjs';
-import { processFactConflictJobAttempt } from '../../packages/mcp/src/reconcile-fact-attempt.mjs';
+import { processFactConflictJobAttempt, expectedResolverDecisionHash } from '../../packages/mcp/src/reconcile-fact-attempt.mjs';
 import { buildFactConflictMarker, factConflictSideIdsHash } from '../../packages/mcp/src/fact-conflict-contract.mjs';
 import { factConflictIdFor, factConflictKeyHash } from '../../packages/mcp/src/fact-resolve.mjs';
 import {
@@ -74,8 +74,9 @@ async function setupAttempt({ sideIds = BASE_SIDES, now = 1_000_000 } = {}) {
     version: 1, action: 'mark_conflict_terminal', markerState: 'terminal',
     conflictId: cid, keyHash: KEY, sideIds: marker.sideIds, sideIdsHash: marker.sideIdsHash,
     sideCount: marker.sideCount, truncated: marker.truncated, cardinality: 'functional',
-    decisionHash: 'e'.repeat(64),
+    decisionHash: '',
   };
+  resolver.decisionHash = expectedResolverDecisionHash(resolver, created.job, HEX64);
   return { dir, store, cid, session, lease, resolver, now };
 }
 
@@ -209,8 +210,9 @@ describe('C2.3 Phase J fact_conflict attempt', () => {
         sideIdsHash: factConflictSideIdsHash([]),
         sideCount: 0,
         truncated: false,
-        decisionHash: 'a'.repeat(64),
+        decisionHash: '',
       };
+      clearResolver.decisionHash = expectedResolverDecisionHash(clearResolver, setup.lease.job, HEX64);
       const res = await processFactConflictJobAttempt({
         job: setup.lease.job, store: setup.store, session: setup.session, lease: setup.lease,
         callIpc: async (_method, payload) => {

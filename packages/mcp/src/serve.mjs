@@ -36,6 +36,7 @@ import {
   MEMORY_RUNTIME_MODEL_SOURCES,
   normalizeMemoryRuntimeModelSource,
   readMemoryRuntimeModelSource,
+  readReconcilePlannerConfig,
 } from './memory-runtime-config.mjs';
 import { resolveMemoryRuntimeEffectiveMode } from './memory-runtime-effective.mjs';
 import { APP_VERSION } from './version.mjs';
@@ -499,7 +500,13 @@ export function pidAlive(pid) {
 export async function acquireLock(home, storagePath) {
   const path = join(home, 'lock');
   await mkdir(dirname(path), { recursive: true });
-  const payload = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), storagePath });
+  const processStartTime = Math.floor(Date.now() - process.uptime() * 1000);
+  const payload = JSON.stringify({
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    storagePath,
+    processStartTime,
+  });
   const write = () => writeFile(path, payload, 'utf-8');
   const release = async () => { await unlink(path).catch(() => undefined); };
 
@@ -987,6 +994,7 @@ export async function startHttpServer({
   let app = initialApp;
   let service = initialService;
   let config = initialConfig ?? {};
+  const plannerConfigWarnings = (cfg) => readReconcilePlannerConfig(cfg ?? {}).warnings;
   let runtime = initialRuntime;
   // CR-002：守护内串行化能力卡签名/写入，避免同版本并发请求产生重复节点。
   let cardWriteQueue = Promise.resolve();
@@ -2143,6 +2151,8 @@ export async function startHttpServer({
           capabilityError: detail?.error ?? null,
           model: detail?.model ?? null,
           intervention,
+          warnings: [...new Set([...(Array.isArray(status.warnings) ? status.warnings : []),
+            ...plannerConfigWarnings(config)])],
         });
       }
       if (path === '/admin/api/memory-runtime/model-source') {
@@ -2214,6 +2224,11 @@ export async function startHttpServer({
         return sendJson(res, 503, { ok: false, error: 'CLOUD_REGISTRY_LOCKED', message: error.message });
       }
       throw error;
+    }
+    if (path === '/admin/api/overview' || path === '/admin/api/config') {
+      const existingWarnings = Array.isArray(payload?.warnings) ? payload.warnings : [];
+      const warnings = [...new Set([...existingWarnings, ...plannerConfigWarnings(config)])];
+      if (warnings.length > 0) payload.warnings = warnings;
     }
     if (path === '/admin/api/overview') {
       payload.features = { writes: Boolean(writesEnabled) };
@@ -4173,6 +4188,11 @@ export async function startHttpServer({
         && Number.isInteger(merged?.memoryRuntime?.reconcilePlanner?.timeoutMs)
         && merged.memoryRuntime.reconcilePlanner.timeoutMs > 750) {
         configWarnings.push('reconcile_planner_timeout_above_tick_cap');
+      }
+      const legacyPlannerWarnings = plannerConfigWarnings(merged)
+        .filter((warning) => warning !== 'reconcile_planner_timeout_above_tick_cap');
+      for (const warning of legacyPlannerWarnings) {
+        if (!configWarnings.includes(warning)) configWarnings.push(warning);
       }
       if (configWarnings.length > 0) base.warnings = configWarnings;
       if (lifecycleChanged) {

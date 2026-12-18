@@ -420,7 +420,7 @@ export class InferenceService implements InferenceApi {
     options: { deadlineAt: number; timeoutMs: number; signal?: AbortSignal; expectedGateFingerprint: string },
   ): Promise<
     | { ok: true; plan: { version: 1; relation: string; confidence: string; rationaleCode: string }; meta: { sourceClass: 'local' | 'api'; latencyMs: number } }
-    | { ok: false; code: string; retryable: boolean }
+    | { ok: false; code: string; retryable: boolean; sourceClass?: 'local' | 'api' }
   > {
     const meta = this.getReconcilePlannerMeta();
     if (meta.gate !== 'model' || meta.configFingerprint !== options.expectedGateFingerprint) {
@@ -455,7 +455,11 @@ export class InferenceService implements InferenceApi {
         return { ok: false, code: 'planner_gate_changed', retryable: false };
       }
       if (!result.ok) {
-        return { ok: false, code: result.code, retryable: result.retryable };
+        return {
+          ok: false, code: result.code, retryable: result.retryable,
+          ...(result.sourceClass === 'local' || result.sourceClass === 'api'
+            ? { sourceClass: result.sourceClass } : {}),
+        };
       }
       return {
         ok: true,

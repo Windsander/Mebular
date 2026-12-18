@@ -1114,6 +1114,34 @@ export class ReconcileJobStore {
             });
           }
         }
+        if (truncated) {
+          // Maximal-prefix check (r18): for truncated markers, if even a hypothetical next
+          // sorted ID of the shortest displayed ID's byte length would still fit both JSON
+          // and canonical <=1024B, this prefix is not the C2.2 maximum prefix -> reject zero write.
+          const minIdBytes = Math.min(...sideIds.map((id) => Buffer.byteLength(id, 'utf8')));
+          const syntheticId = 'A'.repeat(Math.max(1, minIdBytes));
+          const syntheticSideIds = [...sideIds, syntheticId].sort();
+          const nextTruncated = sideCount > syntheticSideIds.length;
+          const hypothetical = {
+            version: 1,
+            conflictId,
+            keyHash,
+            sideIds: syntheticSideIds,
+            state,
+            reason,
+            jobId,
+            createdAt,
+            updatedAt: at,
+            sideCount,
+            truncated: nextTruncated,
+            sideIdsHash: factConflictSideIdsHash(syntheticSideIds),
+          };
+          const hypJson = Buffer.byteLength(JSON.stringify(hypothetical), 'utf8');
+          const hypCanonical = Buffer.byteLength(canonicalJson(hypothetical), 'utf8');
+          if (hypJson <= FACT_CONFLICT_MARKER_MAX_BYTES && hypCanonical <= FACT_CONFLICT_MARKER_MAX_BYTES) {
+            throw Object.assign(new Error('resolver truncated prefix 非 C2.2 最大前缀'), { code: 'validation_error' });
+          }
+        }
         if (existing && existing.state === state
           && existing.conflictId === built.conflictId
           && existing.keyHash === built.keyHash

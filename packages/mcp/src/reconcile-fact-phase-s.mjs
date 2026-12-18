@@ -33,6 +33,35 @@ function streamKey(stream) {
   return stream === 'active' ? 'active' : 'resolved';
 }
 
+function legalDonePair(done) {
+  return (done.status === 'done' && done.outcome === 'completed')
+    || (done.status === 'conflict_terminal' && done.outcome === 'conflict_terminal')
+    || (done.status === 'cancelled' && done.outcome === 'cancelled');
+}
+
+function doneBindsTerminalMarker({ done, markerJobId, keyHash, conflictId, evidenceHash }) {
+  if (!done || typeof done !== 'object' || typeof markerJobId !== 'string') return false;
+  if (!/^rj_[0-9a-f]{32}$/.test(markerJobId)) return false;
+  if (done.version !== 1 || done.kind !== 'reconcile_job_done' || done.kindOfJob !== 'fact_conflict') return false;
+  if (!legalDonePair(done)) return false;
+  if (done.jobId !== markerJobId) return false;
+  if (typeof done.evidenceHash !== 'string' || done.evidenceHash !== evidenceHash) return false;
+  if (typeof done.dedupeKey !== 'string' || !HEX64.test(done.dedupeKey)) return false;
+  if (done.jobId !== jobIdOf(done.dedupeKey)) return false;
+  if (done.reopenCondition !== undefined && done.reopenCondition !== null
+    && done.reopenCondition !== 'evidence_changed') return false;
+  let recomputed;
+  try {
+    recomputed = jobDedupeKey({
+      v: 1, kind: 'fact_conflict', scopeHash: keyHash, lineageRootId: null,
+      conflictId, evidenceHash: done.evidenceHash,
+    });
+  } catch {
+    return false;
+  }
+  return recomputed === done.dedupeKey;
+}
+
 export async function runFactConflictScanPhase({
   store,
   dataDir,
@@ -182,14 +211,29 @@ export async function runFactConflictScanPhase({
           if (markerJobId) {
             const mJob = await store.readJob(markerJobId).catch(() => null);
             const mDone = await store.readDone(markerJobId).catch(() => null);
-            const jobMatches = mJob && mJob.kind === 'fact_conflict' && mJob.conflictId === conflictId
+            const jobMatches = Boolean(mJob && mJob.kind === 'fact_conflict' && mJob.conflictId === conflictId
               && mJob.scopeHash === keyHash && mJob.evidenceHash === evidenceHash
-              && (mJob.status === 'conflict_terminal' || mJob.status === 'done');
-            const doneMatches = mDone && mDone.kindOfJob === 'fact_conflict'
-              && mDone.status === 'conflict_terminal' && mDone.jobId === markerJobId
-              && mDone.evidenceHash === evidenceHash
-              && (mJob ? (mJob.scopeHash === keyHash && mJob.conflictId === conflictId) : false);
+              && mJob.jobId === markerJobId
+              && (mJob.status === 'conflict_terminal' || mJob.status === 'done'));
+            const doneMatches = !mJob && doneBindsTerminalMarker({
+              done: mDone,
+              markerJobId,
+              keyHash,
+              conflictId,
+              evidenceHash,
+            });
             terminalSatisfied = Boolean(jobMatches || doneMatches);
+          } else {
+            // marker.jobId=null: done-only self-consistent binding via canonical jobId derived
+            // from marker conflictId/keyHash/evidenceHash dedupeKey.
+            const markerNullDone = await store.readDone(canonicalJobId).catch(() => null);
+            terminalSatisfied = doneBindsTerminalMarker({
+              done: markerNullDone,
+              markerJobId: canonicalJobId,
+              keyHash,
+              conflictId,
+              evidenceHash,
+            });
           }
         }
       }
@@ -252,6 +296,15 @@ export async function runFactConflictScanPhase({
         if (migrated?.cancelled?.length) summary.cancelled += migrated.cancelled.length;
         if (migrated?.reused) summary.reused = (summary.reused ?? 0) + 1;
         else if (migrated?.job) summary.created += 1;
+        if (migrated?.deferred === true) {
+          // Live lease / ambiguous migration defer: keep the item cursor unadvanced and
+          // stop this page here so next tick retries the same item (never skip/deferred-loss).
+          processedAll = false;
+          summary.skipReason = 'item_deferred';
+          summary.deferred = (summary.deferred ?? 0) + 1;
+          await persist();
+          break;
+        }
       } catch (error) {
         const code = typeof error?.code === 'string' ? error.code : 'phase_s_failed';
         if (code === 'reconcile_jobs_full') {

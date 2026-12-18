@@ -351,7 +351,11 @@ export class ReconcileSupervisor {
       });
       if (!result || result.ok !== true) {
         const code = typeof result?.code === 'string' ? result.code : 'planner_sidecar_unavailable';
-        throw new SupervisorError(code, 'planner plan failed', result?.retryable === true);
+        const error = new SupervisorError(code, 'planner plan failed', result?.retryable === true);
+        if (typeof result?.sourceClass === 'string' && ['local', 'api', 'host'].includes(result.sourceClass)) {
+          error.sourceClass = result.sourceClass;
+        }
+        throw error;
       }
       const data = result.data ?? result;
       if (!data || typeof data !== 'object' || !data.plan || typeof data.plan !== 'object') {
@@ -407,7 +411,6 @@ export class ReconcileSupervisor {
         if (allowed.has(normalized)) {
           const record = await readJsonSafe(normalized, null);
           if (record && typeof record === 'object' && Number.isInteger(record.pid) && record.pid > 0
-            && typeof record.processStartTime === 'number' && Number.isFinite(record.processStartTime)
             && selfPids.has(record.pid)) {
             let live = false;
             try {
@@ -418,8 +421,14 @@ export class ReconcileSupervisor {
             }
             if (live) {
               const actual = processStartTimeOf(record.pid);
-              if ((actual === null || actual === undefined
-                || Math.abs(actual - record.processStartTime) <= 5000)) {
+              const recordedStart = typeof record.processStartTime === 'number'
+                && Number.isFinite(record.processStartTime)
+                ? record.processStartTime
+                : (typeof record.startedAt === 'string' && Number.isFinite(Date.parse(record.startedAt))
+                  ? Date.parse(record.startedAt) : null);
+              if (recordedStart !== null
+                && (actual === null || actual === undefined
+                  || Math.abs(actual - recordedStart) <= 5000)) {
                 owned = true;
               }
             }
@@ -769,7 +778,9 @@ export class ReconcileSupervisor {
     } catch (error) {
       const code = typeof error?.code === 'string' ? error.code : 'supervisor_error';
       const retryable = error?.retryable === true;
-      response = { ok: false, error: { code, retryable } };
+      const sourceClass = typeof error?.sourceClass === 'string' && ['local', 'api', 'host'].includes(error.sourceClass)
+        ? error.sourceClass : null;
+      response = { ok: false, error: { code, retryable, ...(sourceClass ? { sourceClass } : {}) } };
     }
     try {
       if (!child.connected) return;
@@ -1438,6 +1449,11 @@ export class ReconcileSupervisor {
           payload, currentTokenId, tokenRecord,
         });
       }
+      case 'barrier.probe': {
+        await this.#withVerifiedWorkerFence(payload);
+        await this.#assertPlannerBarrierReadOnly();
+        return { healthy: true };
+      }
       case 'planner.gate': {
         await this.#withVerifiedWorkerFence(payload);
         let validated;
@@ -1446,6 +1462,7 @@ export class ReconcileSupervisor {
         } catch (error) {
           throw new SupervisorError('validation_error', error?.message ?? 'planner.gate payload 非法', false);
         }
+        await this.#assertPlannerBarrierReadOnly();
         return this.#plannerGateReadOnly(validated);
       }
       case 'planner.plan': {
@@ -2160,7 +2177,11 @@ export class ReconcileSupervisor {
           : (typeof snap.inference?.active?.packId === 'string' ? snap.inference.active.packId : null);
         const pid = snap.enginePid ?? snap.inference?.active?.engine?.pid ?? snap.inference?.engine?.pid;
         if (Number.isInteger(pid)) enginePid = pid;
-        const started = snap.engineStartedAt ?? snap.inference?.active?.engine?.startedAt
+        const started = snap.engineProcessStartTime
+          ?? snap.inference?.active?.engine?.processStartTime
+          ?? snap.inference?.engine?.processStartTime
+          ?? snap.engineStartedAt
+          ?? snap.inference?.active?.engine?.startedAt
           ?? snap.inference?.engine?.startedAt;
         if (typeof started === 'number') engineStartedAt = started;
       }
@@ -2172,11 +2193,41 @@ export class ReconcileSupervisor {
         if (!packId && typeof data?.active?.packId === 'string') packId = data.active.packId;
         const pid = data?.active?.engine?.pid ?? data?.engine?.pid;
         if (!enginePid && Number.isInteger(pid)) enginePid = pid;
-        const started = data?.active?.engine?.startedAt ?? data?.engine?.startedAt;
+        const started = data?.active?.engine?.processStartTime
+          ?? data?.engine?.processStartTime
+          ?? data?.active?.engine?.startedAt
+          ?? data?.engine?.startedAt;
         if (engineStartedAt === null && typeof started === 'number') engineStartedAt = started;
       } catch { /* ignore */ }
     }
+    // Always capture the OS process start identity at capture time (never health-ready time);
+    // falls back to ps lstart when view lacks processStartTime.
+    if (Number.isInteger(enginePid) && enginePid > 0) {
+      let actual = null;
+      try {
+        const mod = await import('./reconcile-safe-lock.mjs');
+        if (typeof mod.processStartTimeOf === 'function') actual = mod.processStartTimeOf(enginePid);
+      } catch { actual = null; }
+      if (typeof actual === 'number' && Number.isFinite(actual)) engineStartedAt = actual;
+      else if (typeof engineStartedAt === 'number' && Number.isFinite(engineStartedAt)) {
+        // Legacy health-ready timestamp: convert only if ps is unavailable; keep as fallback.
+      } else {
+        engineStartedAt = null;
+      }
+    }
     return { packId, enginePid, engineStartedAt };
+  }
+
+  #stuckStartSucceeded(result) {
+    if (!result || typeof result !== 'object') return false;
+    if (result.error) return false;
+    const stateOk = result.state === 'ready'
+      || (result.state === 'degraded' && result.available === true)
+      || (result.running === true && result.state === undefined);
+    if (!stateOk) return false;
+    if (Object.prototype.hasOwnProperty.call(result, 'managed')
+      && !(result.managed === true && result.attached !== true)) return false;
+    return true;
   }
 
   async #handleStuckRestart() {
@@ -2188,12 +2239,31 @@ export class ReconcileSupervisor {
       this.stuckRestartLastResult = { status: 'external_not_managed' };
       return;
     }
+    const stillStuckConfirmed = async () => {
+      try {
+        if (typeof supervisor.readReconcilePlannerStuck !== 'function') return true;
+        const latest = await supervisor.readReconcilePlannerStuck({
+          timeoutMs: 500, signal: AbortSignal.timeout(500),
+        });
+        if (latest?.available === true && latest?.confirmed === false) return false;
+        return true;
+      } catch { return true; }
+    };
+    // Re-check before stopping: provider may have settled since the watcher poll.
+    if (!(await stillStuckConfirmed())) {
+      this.stuckRestartLastResult = { status: 'stuck_cleared' };
+      return;
+    }
     this.stuckRestartInProgress = true;
     this.stuckRestartAttempts += 1;
     this.stuckRestartLastWarning = null;
     try {
       if (typeof supervisor.setAutoRestartSuspended === 'function') {
         supervisor.setAutoRestartSuspended(true);
+      }
+      if (!(await stillStuckConfirmed())) {
+        this.stuckRestartLastResult = { status: 'stuck_cleared' };
+        return;
       }
       const { packId, enginePid, engineStartedAt } = await this.#captureManagedEngineInfo();
       if (packId && typeof supervisor.stopEngineWithTimeout === 'function') {
@@ -2204,18 +2274,36 @@ export class ReconcileSupervisor {
           });
         } catch { /* continue to sidecar stop */ }
       }
+      if (!(await stillStuckConfirmed())) {
+        this.stuckRestartLastResult = { status: 'stuck_cleared' };
+        return;
+      }
+      let stopResult = null;
+      let stopError = null;
       try {
         if (typeof supervisor.stopManagedSidecarWithEngineCleanup === 'function') {
-          await supervisor.stopManagedSidecarWithEngineCleanup({
+          stopResult = await supervisor.stopManagedSidecarWithEngineCleanup({
             stopTimeoutMs: 5000,
             enginePid,
             engineStartedAt,
           });
         } else if (typeof supervisor.stop === 'function') {
-          await supervisor.stop({ includeAttached: false, timeoutMs: 5000 });
+          stopResult = await supervisor.stop({ includeAttached: false, timeoutMs: 5000 });
         }
-      } catch {
-        // stop failure is recorded but we still wait for LCK-3 gate before deciding to start
+      } catch (error) {
+        stopError = error?.code ?? 'stop_failed';
+      }
+      const stopCode = stopError ?? (stopResult?.error?.code ?? null);
+      const stopState = stopResult?.state;
+      if (stopCode || (stopState !== 'stopped' && stopState !== undefined)) {
+        this.stuckRestartLastWarning = 'reconcile_stuck_restart_failed';
+        this.stuckRestartLastResult = {
+          status: 'stop_failed',
+          code: stopCode ?? stopState ?? 'stop_incomplete',
+          attempts: this.stuckRestartAttempts,
+        };
+        this.stuckRestartCooldownUntil = this.now() + 30_000;
+        return;
       }
       // Wait for maintenance gate/LCK-3 release before any start (never start while worker holds LCK-3).
       const gateDeadline = this.now() + this.RECONCILE_STUCK_GATE_WAIT_MS;
@@ -2236,11 +2324,12 @@ export class ReconcileSupervisor {
       }
       if (!gateOpen) {
         this.stuckRestartLastWarning = 'planner_stuck_gate_wait';
-        this.stuckRestartLastResult = { status: 'gate_wait_timeout' };
+        this.stuckRestartLastResult = { status: 'gate_wait_timeout', attempts: this.stuckRestartAttempts };
         this.stuckRestartCooldownUntil = this.now() + 30_000;
         return;
       }
       let started = false;
+      let lastStartCode = null;
       const retries = [0, 250, 500, 1000];
       for (let attempt = 0; attempt < retries.length; attempt += 1) {
         if (retries[attempt] > 0) {
@@ -2251,12 +2340,20 @@ export class ReconcileSupervisor {
           const startedNow = typeof this.canAutoStartSidecar === 'function'
             ? await this.canAutoStartSidecar() === true
             : true;
-          if (!startedNow) continue;
-          await supervisor.start();
-          started = true;
-          break;
-        } catch {
-          started = false;
+          if (!startedNow) {
+            if (lastStartCode === null) lastStartCode = 'gate_closed';
+            continue;
+          }
+          const startResult = await supervisor.start();
+          if (this.#stuckStartSucceeded(startResult)) {
+            started = true;
+            lastStartCode = null;
+            break;
+          }
+          lastStartCode = startResult?.error?.code
+            ?? (typeof startResult?.state === 'string' ? startResult.state : 'start_failed');
+        } catch (error) {
+          lastStartCode = error?.code ?? 'start_failed';
         }
       }
       if (started) {
@@ -2266,7 +2363,11 @@ export class ReconcileSupervisor {
         this.stuckRestartAttempts = 0;
       } else {
         this.stuckRestartLastWarning = 'reconcile_stuck_restart_failed';
-        this.stuckRestartLastResult = { status: 'start_failed' };
+        this.stuckRestartLastResult = {
+          status: 'start_failed',
+          code: lastStartCode ?? 'start_failed',
+          attempts: this.stuckRestartAttempts,
+        };
         this.stuckRestartCooldownUntil = this.now() + 30_000;
       }
     } finally {

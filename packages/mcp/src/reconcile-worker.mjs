@@ -254,12 +254,37 @@ async function runTickOnce() {
       requestSidecarStop: async ({ timeoutMs } = {}) => stopSidecarForMaintenance(timeoutMs ?? 5000),
     });
     let result;
+    // Unified entry barrier probe: corrupt/recovery_pending must latch Phase R-only before
+    // any Phase Q/S/G/J or write path (fail-closed until a repair succeeds).
+    if (!repairBarrierRequested) {
+      try {
+        const probe = await request('barrier.probe', fencePayload);
+        if (!probe?.ok) {
+          const probeCode = probe?.error?.code;
+          if (probeCode === 'barrier_corrupt' || probeCode === 'planner_paused') {
+            repairBarrierRequested = true;
+          } else {
+            throw Object.assign(new Error(probeCode ?? 'barrier_probe_failed'), {
+              code: probeCode ?? 'barrier_probe_failed',
+              retryable: probe?.error?.retryable === true,
+            });
+          }
+        }
+      } catch (error) {
+        if (error?.code === 'barrier_corrupt' || error?.code === 'planner_paused') {
+          repairBarrierRequested = true;
+        } else {
+          throw error;
+        }
+      }
+    }
     if (repairBarrierRequested) {
       // Phase R-only: stop sidecar -> repair barrier -> skip Phase Q/S/G/J -> restore.
-      repairBarrierRequested = false;
+      // Latch stays true until repair actually succeeds (independent of retry timer).
       try {
         await stopSidecarForMaintenance(5000);
         const repaired = await coordinator.repairBarrierOnce(session);
+        repairBarrierRequested = false;
         if (repairRetryTimer) {
           clearTimeout(repairRetryTimer);
           repairRetryTimer = null;
@@ -267,6 +292,7 @@ async function runTickOnce() {
         send({ type: 'barrier.repaired', result: repaired });
         result = { processed: [], scannedJobs: 0, proofMaintenance: {}, phaseR: { repaired: true } };
       } catch (error) {
+        repairBarrierRequested = true;
         barrierRepairError = {
           code: error?.code ?? 'barrier_repair_failed',
           retryable: error?.retryable === true,

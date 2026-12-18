@@ -152,6 +152,31 @@ describe('C2.3 sidecar planner routes', () => {
     expect((await gateChanged.json()).error.code).toBe('planner_gate_changed');
     const getPlan = await fetch(`${server.url}/planner/reconcile`, { headers: { authorization: 'Bearer host-token' } });
     expect(getPlan.status).toBe(405);
+    // Host-token required for POST plan; no other planner/reconcile/outbox/admin routes are exposed.
+    const noAuthPlan = await fetch(`${server.url}/planner/reconcile`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(noAuthPlan.status).toBe(401);
+    for (const path of [
+      'planner/reconcile/other',
+      'planner/reconcile/meta/extra',
+      'planner/reconcile/mutation',
+      'outbox',
+      'reconcile',
+      'reintent',
+      'retire',
+      'facts/resolve',
+      'admin/api/overview',
+      'mutation/planner',
+    ]) {
+      const response = await fetch(`${server.url}/${path}`, {
+        headers: { authorization: 'Bearer host-token' },
+      });
+      expect(response.status).toBe(404);
+      expect((await response.json()).error.code).toBe('not_found');
+    }
   });
 
   it('POST timeout returns promptly planner_timeout while provider promise remains pending (slot not released early)', async () => {

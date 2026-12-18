@@ -62,6 +62,7 @@ export function resolverShapeValid(resolver, { allowEmptySides = false } = {}) {
   if (resolver.version !== 1) return false;
   if (!FALLBACK_ACTIONS.has(resolver.action)) return false;
   if (!['pending', 'terminal', 'none'].includes(resolver.markerState)) return false;
+  if (!['functional', 'multi', 'unknown'].includes(resolver.cardinality)) return false;
   if (resolver.action === 'mark_conflict_pending' && resolver.markerState !== 'pending') return false;
   if (resolver.action === 'mark_conflict_terminal' && resolver.markerState !== 'terminal') return false;
   if ((resolver.action === 'clear_conflict_marker' || resolver.action === 'no_op')
@@ -94,6 +95,43 @@ export function resolverShapeValid(resolver, { allowEmptySides = false } = {}) {
     if (resolver.sideIdsHash !== factConflictSideIdsHash([])) return false;
   }
   return true;
+}
+
+export function resolverBoundToJob(resolver, job) {
+  if (!isObject(resolver) || !isObject(job)) return false;
+  if (typeof job.scopeHash !== 'string' || !HEX64.test(job.scopeHash)) return false;
+  if (resolver.keyHash !== job.scopeHash) return false;
+  if (resolver.action === 'mark_conflict_pending' || resolver.action === 'mark_conflict_terminal') {
+    return typeof job.conflictId === 'string' && resolver.conflictId === job.conflictId;
+  }
+  if (resolver.action === 'clear_conflict_marker') {
+    if (typeof job.conflictId === 'string' && resolver.conflictId !== job.conflictId) return false;
+    return true;
+  }
+  if (resolver.action === 'no_op') return true;
+  return false;
+}
+
+export function expectedResolverDecisionHash(resolver, job, evidenceHash = job?.evidenceHash) {
+  if (!isObject(resolver) || !isObject(job)) return null;
+  if (typeof job.scopeHash !== 'string' || typeof job.evidenceHash !== 'string') return null;
+  return sha256Hex(`mebular-reconcile-decision-v1\n${canonicalJson({
+    v: 1,
+    jobId: job.jobId,
+    kind: 'fact_conflict',
+    scopeHash: job.scopeHash,
+    lineageRootId: job.lineageRootId ?? null,
+    evidenceHash,
+    action: resolver.action,
+    markerState: resolver.markerState,
+    conflictId: resolver.conflictId ?? null,
+    resolverVersion: 1,
+  })}`);
+}
+
+function resolverDecisionValid(resolver, job, evidenceHash) {
+  const expected = expectedResolverDecisionHash(resolver, job, evidenceHash);
+  return typeof expected === 'string' && resolver.decisionHash === expected;
 }
 
 function resolverRelationClass(resolver) {
@@ -179,6 +217,10 @@ export async function processFactConflictJobAttempt({
   const reschedule = async (code, { notBefore, retryable = true } = {}) => {
     if (!(await fenceOk())) return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
     if (!(await freshLeaseValid())) return { status: 'skipped', jobId: current.jobId, reason: 'stale_generation' };
+    if (retryable && typeof current.maxAttempts === 'number'
+      && current.attempts >= current.maxAttempts) {
+      return finishNonRetryable(code);
+    }
     const at = now();
     try {
       await store.rescheduleJob({
@@ -261,12 +303,9 @@ export async function processFactConflictJobAttempt({
   };
   const finishNonRetryable = async (code) => {
     if (!(await fenceOk())) return { status: 'skipped', jobId: current.jobId, reason: 'maintenance_fence_failed' };
-    let existingMarker = null;
-    if (typeof current.conflictId === 'string') {
-      try { existingMarker = await store.readConflict(current.conflictId); } catch { existingMarker = null; }
-    }
-    if (existingMarker && existingMarker.state === 'conflict_terminal') {
-      appliedMarkerState = 'terminal';
+    // Terminal sink only trusts marker state actually applied by THIS attempt's fresh resolver
+    // (never arbitrary pre-existing terminal markers, other jobs, or conflict_resolved markers).
+    if (appliedMarkerState === 'terminal') {
       return finishJob({
         status: 'conflict_terminal',
         outcome: 'conflict_terminal',
@@ -276,7 +315,32 @@ export async function processFactConflictJobAttempt({
         plannerAudit: await terminalPlannerAuditIfPending('failed'),
       });
     }
-    return cancelZeroMarker(code, { currentEvidenceHash: current.evidenceHash ?? null });
+    if (appliedMarkerState === 'pending') {
+      return finishJob({
+        status: 'cancelled',
+        outcome: 'cancelled',
+        result: {
+          outcome: 'cancelled',
+          reason: 'pending_marker_reconcile_required',
+          code,
+          currentEvidenceHash: current.evidenceHash ?? null,
+        },
+        reopenCondition: null,
+        plannerAudit: await terminalPlannerAuditIfPending('failed'),
+      });
+    }
+    return finishJob({
+      status: 'cancelled',
+      outcome: 'cancelled',
+      result: {
+        outcome: 'cancelled',
+        reason: 'job_terminal_error',
+        code,
+        currentEvidenceHash: current.evidenceHash ?? null,
+      },
+      reopenCondition: null,
+      plannerAudit: await terminalPlannerAuditIfPending('failed'),
+    });
   };
   const terminalPlannerAuditIfPending = async (forcedReason = null) => {
     if (!attempt.plannerInProgress && !attempt.plannerOutcome) return undefined;
@@ -473,7 +537,10 @@ export async function processFactConflictJobAttempt({
   if (!isObject(decideResp)) {
     return reschedule('fact_inspect_invalid', { notBefore: now() + backoffMsFor(current.attempts) });
   }
-  if (decideResp.stale === true && decideResp.reason === 'evidence_changed') {
+  if (decideResp.stale === true) {
+    if (decideResp.reason !== 'evidence_changed') {
+      return finishNonRetryable('conflict_evidence_corrupt');
+    }
     return cancelZeroMarker('evidence_changed', {
       currentEvidenceHash: decideResp.currentEvidenceHash ?? null,
     });
@@ -496,7 +563,9 @@ export async function processFactConflictJobAttempt({
     || !HEX64.test(decideResp.snapshotToken.digest)) {
     return finishNonRetryable('conflict_evidence_corrupt');
   }
-  if (!resolverShapeValid(decideResp.resolver)) {
+  if (!resolverShapeValid(decideResp.resolver)
+    || !resolverBoundToJob(decideResp.resolver, current)
+    || !resolverDecisionValid(decideResp.resolver, current, decideResp.evidenceHash)) {
     return finishNonRetryable('conflict_evidence_corrupt');
   }
   attempt.resolve = decideResp;
@@ -589,28 +658,48 @@ export async function processFactConflictJobAttempt({
         }
       }
       if (auditWritten) {
-        try {
-          const outcome = await planner.plan(attempt.canonicalInput, {
-            deadlineAt: reservedPlannerDeadlineAt,
-            enqueuedAt: dispatchNow,
-            attemptKeyHash,
-            gateSnapshot,
-            ...(signal ? { signal } : {}),
-          });
-          attempt.plannerOutcome = outcome;
-          attempt.plannerTerminalAt = now();
-        } catch (error) {
+        const auditNow = now();
+        const remainingAfterAudit = typeof reservedPlannerDeadlineAt === 'number'
+          ? reservedPlannerDeadlineAt - auditNow : 0;
+        if (remainingAfterAudit < 50 || signal?.aborted === true) {
           attempt.plannerOutcome = {
             status: 'fallback',
             gate: gateSnapshot.gate,
-            reason: 'failed',
-            source: gateSnapshot.gate === 'heuristic' ? 'heuristic' : 'none',
+            reason: remainingAfterAudit < 50 ? 'deadline' : 'cancelled',
+            source: gateSnapshot.gate === 'heuristic'
+              ? 'heuristic'
+              : (['local', 'api', 'host'].includes(gateSnapshot.source) ? gateSnapshot.source : 'none'),
             calls: 1,
             queueWaitMs: 0,
-            latencyMs: Math.max(0, now() - dispatchNow),
+            latencyMs: Math.max(0, auditNow - dispatchNow),
           };
-          attempt.plannerTerminalAt = now();
-          void error;
+          attempt.plannerTerminalAt = auditNow;
+        } else {
+          try {
+            const outcome = await planner.plan(attempt.canonicalInput, {
+              deadlineAt: reservedPlannerDeadlineAt,
+              enqueuedAt: dispatchNow,
+              attemptKeyHash,
+              gateSnapshot,
+              ...(signal ? { signal } : {}),
+            });
+            attempt.plannerOutcome = outcome;
+            attempt.plannerTerminalAt = now();
+          } catch (error) {
+            attempt.plannerOutcome = {
+              status: 'fallback',
+              gate: gateSnapshot.gate,
+              reason: 'failed',
+              source: gateSnapshot.gate === 'heuristic'
+                ? 'heuristic'
+                : (['local', 'api', 'host'].includes(gateSnapshot.source) ? gateSnapshot.source : 'none'),
+              calls: 1,
+              queueWaitMs: 0,
+              latencyMs: Math.max(0, now() - dispatchNow),
+            };
+            attempt.plannerTerminalAt = now();
+            void error;
+          }
         }
       }
     }
@@ -647,7 +736,10 @@ export async function processFactConflictJobAttempt({
   if (!isObject(fresh)) {
     return reschedule('fact_recheck_invalid', { notBefore: now() + backoffMsFor(current.attempts) });
   }
-  if (fresh.stale === true && fresh.reason === 'evidence_changed') {
+  if (fresh.stale === true) {
+    if (fresh.reason !== 'evidence_changed') {
+      return finishNonRetryable('conflict_evidence_corrupt');
+    }
     return cancelZeroMarker('evidence_changed', {
       currentEvidenceHash: fresh.currentEvidenceHash ?? null,
     });
@@ -664,8 +756,11 @@ export async function processFactConflictJobAttempt({
   }
   if (typeof fresh.evidenceHash !== 'string' || fresh.evidenceHash !== current.evidenceHash
     || !isObject(fresh.resolver) || !resolverShapeValid(fresh.resolver)
+    || !resolverBoundToJob(fresh.resolver, current)
+    || !resolverDecisionValid(fresh.resolver, current, fresh.evidenceHash)
     || !isObject(fresh.snapshotToken)
-    || !Number.isInteger(fresh.snapshotToken.epoch)) {
+    || !Number.isInteger(fresh.snapshotToken.epoch)
+    || typeof fresh.snapshotToken.digest !== 'string' || !HEX64.test(fresh.snapshotToken.digest)) {
     return finishNonRetryable('conflict_evidence_corrupt');
   }
   if (fresh.snapshotToken.epoch < attempt.snapshotEpoch) {

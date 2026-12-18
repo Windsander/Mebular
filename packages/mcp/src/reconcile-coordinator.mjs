@@ -18,7 +18,7 @@ import {
 import { streamRepairScan, validateReintentTerminalSummary } from './reconcile-proof-protocol.mjs';
 import { readMaintenanceLock } from './reconcile-maintenance.mjs';
 import { scanFactConflictsForTick } from './fact-reconcile-job.mjs';
-import { ReconcileJobStore, readConflictMarker } from './reconcile-jobs.mjs';
+import { ReconcileJobStore } from './reconcile-jobs.mjs';
 import {
   MemoryReconcilePlanner,
   createReconcilePlannerQueue,
@@ -198,6 +198,9 @@ export class ReconcileCoordinator {
           ok: false,
           code: rawCode,
           retryable: response?.error?.retryable === true,
+          ...(typeof response?.error?.sourceClass === 'string'
+            && ['local', 'api', 'host'].includes(response.error.sourceClass)
+            ? { sourceClass: response.error.sourceClass } : {}),
         };
       }
       return { ok: true, ...(response.result ?? {}) };
@@ -1163,6 +1166,24 @@ export class ReconcileCoordinator {
     const reschedule = async (code, { retryable = true, extraDelayMs = 0, notBefore } = {}) => {
       if (leaseLost()) return { status: 'skipped', jobId: job.jobId, reason: 'stale_generation' };
       const at = this.now();
+      if (retryable && typeof job.maxAttempts === 'number' && (job.attempts ?? 0) >= job.maxAttempts) {
+        try {
+          await store.finishJob({
+            jobId: job.jobId,
+            ownerToken: session.ownerToken,
+            fencingToken: lease.fencingToken,
+            status: 'conflict_terminal',
+            outcome: 'conflict_terminal',
+            conflictTerminal: true,
+            result: { outcome: 'conflict_terminal', reason: code },
+            now: at,
+          });
+        } catch (error) {
+          if (error?.code === 'stale_generation') return { status: 'skipped', jobId: job.jobId, reason: 'stale_generation' };
+          throw error;
+        }
+        return { status: 'conflict_terminal', jobId: job.jobId, code };
+      }
       const backoff = Math.min(300_000, 2000 * (2 ** Math.max(0, (job.attempts ?? 1) - 1)));
       const target = typeof notBefore === 'number' ? notBefore : at + backoff + extraDelayMs;
       try {
@@ -2739,12 +2760,11 @@ export class ReconcileCoordinator {
           }
         }
         // Terminal catch split: no legacy marker/outbox/intent writes for fact_conflict.
+        // Never trust a pre-existing marker: only marker state applied by this attempt
+        // (factAppliedMarkerState attached by finishJob failure path with same jobId) counts.
         let markerState = error?.factAppliedMarkerState ?? 'none';
-        if (markerState === 'none' && typeof leasedJob.conflictId === 'string') {
-          const marker = await readConflictMarker(this.dataDir, leasedJob.conflictId).catch(() => null);
-          if (marker && marker.state === 'conflict_terminal') markerState = 'terminal';
-          else if (marker && marker.state === 'reconcile_pending') markerState = 'pending';
-        }
+        if (error?.factJobId && error.factJobId !== leasedJob.jobId) markerState = 'none';
+        if (markerState !== 'terminal' && markerState !== 'pending') markerState = 'none';
         try {
           if (markerState === 'terminal') {
             await store.finishJob({

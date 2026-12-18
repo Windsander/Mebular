@@ -130,9 +130,11 @@ export function validatePlannerGatePayload(payload, { now = () => Date.now() } =
       throw error(`${field} 非法`);
     }
   }
-  if (!(payload.deadlineAt > now())) throw error('deadlineAt 必须在未来');
-  if (payload.deadlineAt > now() + 1000) throw error('deadlineAt 超过 1000ms');
-  if (payload.timeoutMs < 1 || payload.timeoutMs > 1000) throw error('timeoutMs 非法');
+  const nowMs = now();
+  if (!(payload.deadlineAt > nowMs)) throw error('deadlineAt 必须在未来');
+  if (payload.deadlineAt > nowMs + 200) throw error('deadlineAt 超过 200ms 上限');
+  if (payload.timeoutMs < 1 || payload.timeoutMs > 200
+    || payload.timeoutMs > payload.deadlineAt - nowMs) throw error('timeoutMs 非法/超过 deadline 上限');
   if (typeof payload.ownerToken !== 'string' || payload.ownerToken.length < 1
     || payload.ownerToken.length > 128) throw error('ownerToken 非法');
   if (!Number.isInteger(payload.epoch) || payload.epoch < 0 || payload.epoch > 0xffffffff) throw error('epoch 非法');
@@ -149,6 +151,9 @@ export function validatePlannerGatePayload(payload, { now = () => Date.now() } =
     throw error('workerTokenHash 非法');
   }
   if (!payload.fence || typeof payload.fence !== 'object' || Array.isArray(payload.fence)) throw error('fence 非法');
+  for (const key of Object.keys(payload.fence)) {
+    if (key !== 'ownerToken' && key !== 'epoch') throw error(`fence 含未知字段 ${key}`);
+  }
   if (payload.fence.ownerToken !== payload.ownerToken || payload.fence.epoch !== payload.epoch) {
     throw error('fence 必须与 ownerToken/epoch 一致');
   }

@@ -51,6 +51,11 @@ const FORBIDDEN_DIAGNOSTIC_EXPORTS = [
 ];
 // C2.2 唯一允许的 read-only facts 内部路由；不得扩展为 mutation 路由。
 const READ_ONLY_FACTS_ROUTES = new Set(['facts/resolve']);
+// C2.3 仅允许这两个内部 host-token 路由（GET meta 只读 / POST plan 仅 advisory），不得扩展其它 reconcile 路由。
+const INTERNAL_PLANNER_ROUTES = new Map([
+  ['planner/reconcile/meta', { method: 'GET', maxResponseBytes: 1024 }],
+  ['planner/reconcile', { method: 'POST', maxRequestBytes: 12288, maxResponseBytes: 4096 }],
+]);
 
 describe('Cleanup MR outbox 公开表面审计', () => {
   it('mebular.mjs memory-runtime actions/usage/doctor 仅保留只读/进程控制命令，无 outbox 入口或操作提示', async () => {
@@ -157,17 +162,48 @@ describe('Cleanup MR outbox 公开表面审计', () => {
     }
   });
 
-  it('server.ts 与 memory-capability routes 无 outbox/reconcile/reintent/facts mutation 路由（仅允许只读 facts/resolve）', async () => {
+  it('server.ts 与 memory-capability routes 无 outbox/reconcile/reintent/facts mutation 路由（仅精确允许内部 planner meta/plan 与只读 facts/resolve）', async () => {
     const serverSource = await readFile(SIDECAR_SERVER, 'utf-8');
     const sidecarRoutes = [
       ...[...serverSource.matchAll(/relative === '([^']+)'/g)].map((match) => match[1]),
       ...[...serverSource.matchAll(/relative\.startsWith\('([^']+)'\)/g)].map((match) => match[1]),
     ];
     expect(sidecarRoutes.length).toBeGreaterThan(0);
+    const uniqueRoutes = [...new Set(sidecarRoutes)];
+    const plannerOrReconcileRoutes = uniqueRoutes
+      .filter((route) => /planner|reconcile/i.test(route))
+      .sort();
+    expect(plannerOrReconcileRoutes).toEqual([...INTERNAL_PLANNER_ROUTES.keys()].sort());
     for (const route of sidecarRoutes) {
-      expect(route).not.toMatch(/outbox|reconcile|reintent|retire|facts|mutation/i);
+      if (INTERNAL_PLANNER_ROUTES.has(route)) continue;
+      expect(route).not.toMatch(/outbox|reconcile|reintent|retire|facts|mutation|planner/i);
+      expect(route).not.toMatch(/^admin(?:\/|$)|^\/admin/i);
     }
-    expect(serverSource).not.toMatch(/(?:pathname|route|relative)\s*===\s*['"`]\/(?:outbox|reconcile|reintent|retire)/);
+    expect(serverSource).not.toMatch(/(?:pathname|route|relative)\s*===\s*['"`]\/(?:outbox|reconcile|reintent|retire|admin)/);
+    // 两个内部 planner 路由必须在 host-token authorize 之后，且方法/大小上限/角色精确受控。
+    const authIndex = serverSource.indexOf('const authorization = this.authorize(req);');
+    expect(authIndex).toBeGreaterThan(0);
+    const metaIndex = serverSource.indexOf("if (relative === 'planner/reconcile/meta')");
+    const planIndex = serverSource.indexOf("if (relative === 'planner/reconcile')");
+    expect(metaIndex).toBeGreaterThan(authIndex);
+    expect(planIndex).toBeGreaterThan(metaIndex);
+    const metaBlock = serverSource.slice(metaIndex, planIndex);
+    expect(metaBlock).toContain('if (!isGet)');
+    expect(metaBlock).toContain("'method_not_allowed'");
+    expect(metaBlock).toContain('getReconcilePlannerMeta');
+    expect(metaBlock).toContain('> 1024');
+    expect(metaBlock).toContain("'planner_response_too_large'");
+    expect(metaBlock).not.toMatch(/writeFile|appendFile|withWriteLock|handle(?:Write|Update|Retire|Delete|Archive|InternalObject|Sync)|\.graph\./);
+    const nextAfterPlan = serverSource.indexOf("if (relative === 'inference')", planIndex);
+    const planBlock = serverSource.slice(planIndex, nextAfterPlan > planIndex ? nextAfterPlan : planIndex + 6000);
+    expect(planBlock).toContain('if (!isPost)');
+    expect(planBlock).toContain("'method_not_allowed'");
+    expect(planBlock).toContain('readJsonBody(req, 12288)');
+    expect(planBlock).toContain('planReconcile');
+    expect(planBlock).toContain('> 4096');
+    expect(planBlock).toContain("'planner_input_invalid'");
+    expect(planBlock).toContain("'planner_response_too_large'");
+    expect(planBlock).not.toMatch(/writeFile|appendFile|withWriteLock|handle(?:Write|Update|Retire|Delete|Archive|InternalObject|Sync)|\.graph\./);
 
     const capabilitySource = await readFile(CAPABILITY, 'utf-8');
     const writeEndpointsMatch = /const WRITE_ENDPOINTS = new Set\(\[([^\]]+)\]\)/.exec(capabilitySource);

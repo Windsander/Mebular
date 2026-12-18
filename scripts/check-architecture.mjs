@@ -170,6 +170,9 @@ async function checkSidecar(errors) {
 const LEGACY_RUNTIME_PATH = '/runtime/v1';
 
 const CAPABILITY_FILE = join(ROOT, 'packages', 'mcp', 'src', 'memory-capability.mjs');
+const SIDECAR_SERVER_FILE = join(SIDECAR_SRC, 'server.ts');
+// C2.3 仅允许这两个内部 host-token planner 路由（GET meta 只读 / POST plan advisory）；禁止扩展其它 reconcile/outbox/admin 路由。
+const SIDECAR_INTERNAL_PLANNER_ROUTES = new Set(['planner/reconcile/meta', 'planner/reconcile']);
 
 /**
  * W10d 守卫：普通 MemoryRecord 的 capability 路径只能委托 MemoryService。
@@ -241,6 +244,62 @@ async function checkCapabilityRouteSurface(errors) {
     if (/withIdempotency|withWriteLock|handle(?:Write|Update|Retire|Delete|Archive|InternalObject|Sync)|\.graph\.(?:create|update|delete)|writeFile|appendFile/.test(block)) {
       errors.push('memory-capability.mjs /facts/resolve handler 必须严格只读（禁止写锁/幂等 receipt/图写/文件写）');
     }
+  }
+}
+
+/**
+ * C2.3 sidecar 路由表面守卫：仅精确允许两个内部 host-token planner 路由
+ * (GET planner/reconcile/meta 只读 + POST planner/reconcile advisory)；
+ * 继续禁止 outbox/reconcile/reintent/retire/facts/mutation 与 admin 外部路由。
+ */
+async function checkSidecarRouteSurface(errors) {
+  const text = await readFile(SIDECAR_SERVER_FILE, 'utf-8');
+  const routes = [
+    ...[...text.matchAll(/relative === '([^']+)'/g)].map((match) => match[1]),
+    ...[...text.matchAll(/relative\.startsWith\('([^']+)'\)/g)].map((match) => match[1]),
+  ];
+  if (routes.length === 0) {
+    errors.push('packages/memory-runtime/src/sidecar/server.ts 未解析到任何相对路由');
+    return;
+  }
+  const plannerRoutes = [...new Set(routes.filter((route) => /planner|reconcile/i.test(route)))].sort();
+  const expected = [...SIDECAR_INTERNAL_PLANNER_ROUTES].sort();
+  if (JSON.stringify(plannerRoutes) !== JSON.stringify(expected)) {
+    errors.push(`sidecar server.ts 仅允许内部 planner 路由 ${expected.join(',')}；实际 ${plannerRoutes.join(',') || 'none'}`);
+  }
+  for (const route of routes) {
+    if (SIDECAR_INTERNAL_PLANNER_ROUTES.has(route)) continue;
+    if (/outbox|reconcile|reintent|retire|facts|mutation|planner/i.test(route)) {
+      errors.push(`sidecar server.ts 不得新增 outbox/reconcile/reintent/retire/facts/mutation/planner 路由：${route}`);
+    }
+    if (/^admin(?:\/|$)|^\/admin/i.test(route)) {
+      errors.push(`sidecar server.ts 不得暴露 admin 外部路由：${route}`);
+    }
+  }
+  if (/(?:pathname|route|relative)\s*===\s*['"`]\/(?:outbox|reconcile|reintent|retire|admin)/.test(text)) {
+    errors.push('sidecar server.ts 不得匹配外部 /outbox /reconcile /reintent /retire /admin 路由');
+  }
+  const authIndex = text.indexOf('const authorization = this.authorize(req);');
+  const metaIndex = text.indexOf("if (relative === 'planner/reconcile/meta')");
+  const planIndex = text.indexOf("if (relative === 'planner/reconcile')");
+  if (authIndex < 0 || metaIndex <= authIndex || planIndex <= metaIndex) {
+    errors.push('sidecar planner 内部路由必须位于 host-token authorize 之后且顺序为 meta -> plan');
+    return;
+  }
+  const metaBlock = text.slice(metaIndex, planIndex);
+  const nextAfterPlan = text.indexOf("if (relative === 'inference')", planIndex);
+  const planBlock = text.slice(planIndex, nextAfterPlan > planIndex ? nextAfterPlan : planIndex + 6000);
+  const writePattern = /writeFile|appendFile|withWriteLock|handle(?:Write|Update|Retire|Delete|Archive|InternalObject|Sync)|\.graph\./;
+  if (!metaBlock.includes('if (!isGet)') || !metaBlock.includes("'method_not_allowed'")
+    || !metaBlock.includes('getReconcilePlannerMeta') || !metaBlock.includes('> 1024')
+    || !metaBlock.includes("'planner_response_too_large'") || writePattern.test(metaBlock)) {
+    errors.push('sidecar planner/reconcile/meta 必须是 host-token GET 只读、<=1024B、无写副作用');
+  }
+  if (!planBlock.includes('if (!isPost)') || !planBlock.includes("'method_not_allowed'")
+    || !planBlock.includes('readJsonBody(req, 12288)') || !planBlock.includes('planReconcile')
+    || !planBlock.includes('> 4096') || !planBlock.includes("'planner_input_invalid'")
+    || !planBlock.includes("'planner_response_too_large'") || writePattern.test(planBlock)) {
+    errors.push('sidecar planner/reconcile 必须是 host-token POST advisory、body<=12288B、envelope<=4096B、无写副作用');
   }
 }
 
@@ -677,6 +736,7 @@ export async function checkArchitecture() {
   await checkSidecar(errors);
   await checkMemoryCapabilityWritePath(errors);
   await checkCapabilityRouteSurface(errors);
+  await checkSidecarRouteSurface(errors);
   await checkTaskSurface(errors);
   await checkAdminMemoryReadPath(errors);
   await checkLegacyRuntimePath(errors);

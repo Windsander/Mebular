@@ -44,39 +44,63 @@ export async function resolveQuiesceHostLockPaths({
   requestId = `quiesce_${process.pid}`,
 }) {
   const candidates = quiesceParentLockCandidates({ home, dataDir });
-  let owned = candidates.map(() => false);
+  const owned = candidates.map(() => false);
   if (typeof callIpc === 'function') {
-    try {
-      let timer = null;
-      let response = null;
+    const safeRequestId = typeof requestId === 'string' && requestId.length <= 64
+      ? requestId : `quiesce_${process.pid}`;
+    const buildPayload = (paths) => ({
+      v: 1,
+      requestId: safeRequestId,
+      paths,
+      ownerToken: session.ownerToken,
+      epoch: session.epoch,
+      workerSession: session.sessionId,
+      workerPid: session.pid,
+      workerStartTime: session.processStartTime,
+      workerTokenHash: session.workerTokenHash,
+      fence: { ownerToken: session.ownerToken, epoch: session.epoch },
+    });
+    const deadline = Date.now() + 100;
+    let cursor = 0;
+    while (cursor < candidates.length) {
+      // Keep the frozen ≤512B request contract: greedily batch paths that fit, falling
+      // back to one path at a time; an individually oversized path stays a conservative blocker.
+      let end = cursor + 1;
+      while (end < candidates.length
+        && Buffer.byteLength(canonicalJson(buildPayload(candidates.slice(cursor, end + 1))), 'utf8') <= 512) {
+        end += 1;
+      }
+      if (Buffer.byteLength(canonicalJson(buildPayload(candidates.slice(cursor, end))), 'utf8') > 512) {
+        cursor += 1;
+        continue;
+      }
+      const paths = candidates.slice(cursor, end);
+      cursor = end;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
       try {
-        const callPromise = Promise.resolve().then(() => callIpc('maintenance.lockOwnership', {
-          v: 1,
-          requestId: typeof requestId === 'string' && requestId.length <= 64
-            ? requestId : `quiesce_${process.pid}`,
-          paths: candidates,
-          ownerToken: session.ownerToken,
-          epoch: session.epoch,
-          workerSession: session.sessionId,
-          workerPid: session.pid,
-          workerStartTime: session.processStartTime,
-          workerTokenHash: session.workerTokenHash,
-          fence: { ownerToken: session.ownerToken, epoch: session.epoch },
-        }));
-        const timeout = new Promise((resolve) => {
-          timer = setTimeout(() => resolve(null), 100);
-          timer.unref?.();
-        });
-        response = await Promise.race([callPromise, timeout]);
-      } finally {
-        if (timer) clearTimeout(timer);
+        let timer = null;
+        let response = null;
+        try {
+          const callPromise = Promise.resolve().then(() => callIpc('maintenance.lockOwnership', buildPayload(paths)));
+          const timeout = new Promise((resolve) => {
+            timer = setTimeout(() => resolve(null), remaining);
+            timer.unref?.();
+          });
+          response = await Promise.race([callPromise, timeout]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+        if (response && response.v === 1 && Array.isArray(response.ownedByParent)
+          && response.ownedByParent.length === paths.length) {
+          for (let index = 0; index < paths.length; index += 1) {
+            const candidateIndex = cursor - paths.length + index;
+            owned[candidateIndex] = response.ownedByParent[index] === true;
+          }
+        }
+      } catch {
+        // IPC failure: retain this chunk's paths as blockers (owned stays false)
       }
-      if (response && response.v === 1 && Array.isArray(response.ownedByParent)
-        && response.ownedByParent.length === candidates.length) {
-        owned = response.ownedByParent.map((value) => value === true);
-      }
-    } catch {
-      owned = candidates.map(() => false);
     }
   }
   const retainedParent = candidates.filter((_, index) => owned[index] !== true);
@@ -95,12 +119,27 @@ export async function findQuiesceParentForLineage({ dataDir, lineageRootId }) {
       if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
       const item = await readJsonSafe(join(dir, entry.name), null);
       if (!item || item.version !== 1) continue;
-      if (typeof item.lineageRootId === 'string' && item.lineageRootId !== lineageRootId
-        && typeof item.id !== 'string') continue;
-      if (!isAcceptedRotationIntent(item.rotationIntent)) continue;
-      const root = item.lineageRootId ?? item.rotationIntent.lineageRootId ?? item.id;
-      if (root === lineageRootId) {
-        return { item, area: dir === outboxRoot ? 'active' : 'replaced' };
+      if (isAcceptedRotationIntent(item.rotationIntent)) {
+        const root = item.lineageRootId ?? item.rotationIntent.lineageRootId ?? item.id;
+        if (typeof item.lineageRootId === 'string' && item.lineageRootId !== lineageRootId
+          && typeof item.id !== 'string') continue;
+        if (root === lineageRootId) {
+          return { item, area: dir === outboxRoot ? 'active' : 'replaced' };
+        }
+        continue;
+      }
+      // Crash recovery after completeRotation cleared rotationIntent: replaced parent +
+      // active/dead child already form the completed pair; verify/idempotent finish later.
+      if (dir !== outboxRoot && item.state === 'replaced' && typeof item.replacedBy === 'string'
+        && item.replacedBy.length > 0 && /^[A-Za-z0-9._:-]{1,128}$/.test(item.replacedBy)
+        && (item.lineageRootId ?? item.id) === lineageRootId) {
+        const child = await readJsonSafe(join(outboxRoot, `${item.replacedBy}.json`), null)
+          ?? await readJsonSafe(join(outboxRoot, 'dead', `${item.replacedBy}.json`), null);
+        if (child && child.version === 1 && child.id === item.replacedBy
+          && child.parentId === item.id
+          && (child.lineageRootId ?? child.id) === (item.lineageRootId ?? item.id)) {
+          return { item, area: 'replaced', completedPair: true };
+        }
       }
     }
   }

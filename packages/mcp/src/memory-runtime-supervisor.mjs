@@ -793,10 +793,10 @@ export class MemoryRuntimeSupervisor {
       stopResult = { error };
     }
     if (Number.isInteger(enginePid) && enginePid > 0) {
-      let verified = true;
-      if (!pidAlive(enginePid)) verified = false;
-      // Ownership/start-time guard against PID reuse when we captured engine startedAt.
-      if (verified && typeof engineStartedAt === 'number' && Number.isFinite(engineStartedAt)) {
+      let verified = typeof engineStartedAt === 'number' && Number.isFinite(engineStartedAt);
+      if (verified && !pidAlive(enginePid)) verified = false;
+      // Reliable process start identity (captured at spawn/capture time) guards PID reuse.
+      if (verified) {
         try {
           const mod = await import('./reconcile-safe-lock.mjs').catch(() => null);
           if (mod && typeof mod.processStartTimeOf === 'function') {
@@ -805,7 +805,7 @@ export class MemoryRuntimeSupervisor {
               verified = false;
             }
           }
-        } catch { /* identity read unavailable: keep verified from managed capture */ }
+        } catch { /* identity read unavailable: keep verified from explicit identity */ }
       }
       // Short grace for graceful exit propagation before unconditional cleanup.
       if (verified && pidAlive(enginePid)) {

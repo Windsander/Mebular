@@ -2,6 +2,11 @@
 
 import { describe, it, expect, afterEach } from '@jest/globals';
 import { mkdtemp, rm, mkdir, writeFile, readFile, stat } from 'node:fs/promises';
+import { acquireLock } from '../../packages/mcp/src/serve.mjs';
+import { tryAcquireRuntimeStartLock } from '../../packages/mcp/src/runtime-supervisor.mjs';
+import { ReconcileSupervisor } from '../../packages/mcp/src/reconcile-supervisor.mjs';
+import { readMaintenanceLock } from '../../packages/mcp/src/reconcile-maintenance.mjs';
+import { processStartTimeOf } from '../../packages/mcp/src/reconcile-safe-lock.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runQuiesceJob, resolveQuiesceHostLockPaths, quiesceParentLockCandidates } from '../../packages/mcp/src/reconcile-quiesce-runner.mjs';
@@ -18,6 +23,23 @@ async function tempDir(prefix = 'c23-quiesce-') {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   return dir;
+}
+
+async function tempDirs() {
+  const home = await mkdtemp(join(tmpdir(), 'c23-quiesce-real-'));
+  const dataDir = join(home, 'memory-runtime');
+  cleanups.push(() => rm(home, { recursive: true, force: true }));
+  return { home, dataDir };
+}
+
+async function waitFor(predicate, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await predicate();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error('waitFor timeout');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
 }
 
 const session = {
@@ -67,9 +89,17 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     });
     expect(Date.now() - started).toBeLessThan(500);
     expect(timedOut).toEqual(expect.arrayContaining(candidates));
+    let chunkCalls = 0;
     const filtered = await resolveQuiesceHostLockPaths({
       home, dataDir, session,
-      callIpc: async () => ({ v: 1, ownedByParent: [true, false, true] }),
+      callIpc: async (_method, payload) => {
+        chunkCalls += 1;
+        expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeLessThanOrEqual(512);
+        return {
+          v: 1,
+          ownedByParent: payload.paths.map((path) => path === candidates[0] || path === candidates[2]),
+        };
+      },
       dataDirReaderLocks: [
         join(dataDir, 'old-reader-1.lock'),
         join(dataDir, 'start.lock'),
@@ -79,6 +109,7 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     expect(filtered).toContain(candidates[1]);
     expect(filtered).not.toContain(candidates[0]);
     expect(filtered).not.toContain(candidates[2]);
+    expect(chunkCalls).toBeGreaterThanOrEqual(1);
     expect(filtered).toContain(join(dataDir, 'old-reader-1.lock'));
     expect(filtered.some((path) => path.endsWith('start.lock') && !path.endsWith(candidates[0]))).toBe(false);
     expect(filtered.some((path) => path.includes('reconcile/maintenance.lock'))).toBe(false);
@@ -103,7 +134,8 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
       session,
       callIpc: async (method, payload) => {
         expect(method).toBe('maintenance.lockOwnership');
-        expect(payload.paths).toEqual(quiesceParentLockCandidates({ home, dataDir }));
+        expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeLessThanOrEqual(512);
+        expect(payload.paths.every((path) => quiesceParentLockCandidates({ home, dataDir }).includes(path))).toBe(true);
         lockOwnershipCalls += 1;
         return { v: 1, ownedByParent: payload.paths.map(() => false) };
       },
@@ -111,7 +143,7 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
       pollIntervalMs: 20,
       rotationFault: (phase) => { phases.push(phase); },
     });
-    expect(lockOwnershipCalls).toBe(1);
+    expect(lockOwnershipCalls).toBeGreaterThanOrEqual(1);
     expect(outcome).toMatchObject({
       status: 'done',
       lineageRootId: 'ob_parent',
@@ -133,6 +165,107 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
       lineageRootId: 'ob_parent', state: 'active',
     });
     await expect(stat(join(outboxRoot, 'ob_parent.json'))).rejects.toThrow();
+  }, 15000);
+
+  it('long temp-home chunked lockOwnership keeps each payload <=512B and excludes all owned parent locks', async () => {
+    const base = await tempDir();
+    const home = join(base, 'very-long-home-' + 'x'.repeat(70));
+    const dataDir = join(home, 'memory-runtime');
+    const candidates = quiesceParentLockCandidates({ home, dataDir });
+    const calls = [];
+    const result = await resolveQuiesceHostLockPaths({
+      home, dataDir, session,
+      callIpc: async (_method, payload) => {
+        calls.push(payload);
+        expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeLessThanOrEqual(512);
+        return { v: 1, ownedByParent: payload.paths.map(() => true) };
+      },
+    });
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    const sent = calls.flatMap((payload) => payload.paths).sort();
+    expect(sent).toEqual([...candidates].sort());
+    expect(result).toEqual([]);
+  });
+
+  it('real daemon/runtime-start/daemon locks owned=true via fenced lockOwnership; mismatched/dead/unknown false', async () => {
+    const { home, dataDir } = await tempDirs();
+    const supervisor = new ReconcileSupervisor({
+      home, dataDir, getApp: () => null, capability: null, sidecarSupervisor: null,
+      tickIntervalMs: 60_000, heartbeatTimeoutMs: 5000,
+      env: { ...process.env, MEBULAR_RECONCILE_TICK_MS: '60000', MEBULAR_RECONCILE_HEARTBEAT_MS: '120' },
+    });
+    cleanups.push(() => supervisor.dispose());
+    await supervisor.start();
+    const lock = await waitFor(async () => {
+      const cur = await readMaintenanceLock(dataDir);
+      return cur && cur.pid === supervisor.childPid ? cur : null;
+    }, 10000);
+    const serveLock = await acquireLock(home, join(home, 'store.jsonl'));
+    cleanups.push(() => serveLock.release());
+    const runtimeStart = await tryAcquireRuntimeStartLock({ root: join(home, 'runtime'), home });
+    expect(runtimeStart.acquired).toBe(true);
+    cleanups.push(() => runtimeStart.release());
+    // daemon.lock may be legacy {pid, startedAt} without processStartTime: parser falls back to startedAt.
+    const daemonLockPath = join(dataDir, 'daemon.lock');
+    await writeFile(daemonLockPath, JSON.stringify({
+      pid: process.pid, startedAt: new Date(processStartTimeOf(process.pid)).toISOString(),
+      storagePath: join(home, 'store.jsonl'),
+    }), { mode: 0o600 });
+    const lockSession = {
+      ownerToken: lock.ownerToken, epoch: lock.epoch, sessionId: lock.sessionId,
+      pid: lock.pid, processStartTime: lock.processStartTime,
+      workerTokenHash: lock.workerTokenHash,
+    };
+    const callIpc = (method, payload) => supervisor.handleRequest(
+      method, payload, supervisor.child, supervisor.workerToken,
+    );
+    const retained = await resolveQuiesceHostLockPaths({ home, dataDir, session: lockSession, callIpc });
+    expect(retained).toEqual([]);
+    // Mismatched start time / unknown path remain false (retained blockers).
+    await writeFile(daemonLockPath, JSON.stringify({
+      pid: process.pid, startedAt: new Date(Date.now() - 3600_000).toISOString(),
+    }), { mode: 0o600 });
+    const mismatch = await resolveQuiesceHostLockPaths({ home, dataDir, session: lockSession, callIpc });
+    expect(mismatch).toContain(daemonLockPath);
+    expect(mismatch).not.toContain(join(home, 'lock'));
+    const unknownPayload = {
+      v: 1, requestId: 'lock_test_unknown', paths: [join(home, 'unknown.lock')],
+      ownerToken: lock.ownerToken, epoch: lock.epoch,
+      workerSession: lock.sessionId, workerPid: lock.pid,
+      workerStartTime: lock.processStartTime, workerTokenHash: lock.workerTokenHash,
+      fence: { ownerToken: lock.ownerToken, epoch: lock.epoch },
+    };
+    const unknown = await callIpc('maintenance.lockOwnership', unknownPayload);
+    expect(unknown).toEqual({ v: 1, ownedByParent: [false] });
+  }, 25000);
+
+  it('intent-cleared crash (arm residual, parent replacedBy no intent) recovers: verify pair, remove arm, done', async () => {
+    const dir = await tempDir();
+    const home = join(dir, 'home');
+    const dataDir = join(home, 'memory-runtime');
+    const now = Date.now();
+    const { outboxRoot } = await writeAcceptedParent(dataDir, { now });
+    await expect(runQuiesceJob({
+      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      callIpc: async (_method, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
+      timeoutMs: 2000, pollIntervalMs: 20,
+      rotationFault: (phase) => { if (phase === 'intent-cleared') throw new Error('SIGKILL:intent-cleared'); },
+    })).rejects.toThrow('SIGKILL:intent-cleared');
+    const replaced = JSON.parse(await readFile(join(outboxRoot, 'replaced', 'ob_parent.json'), 'utf8'));
+    expect(replaced.rotationIntent).toBeUndefined();
+    expect(replaced.replacedBy).toBe('ob_child');
+    const armPath = join(outboxRoot, 'rotation.armed');
+    await expect(stat(armPath)).resolves.toBeTruthy();
+    const recovered = await runQuiesceJob({
+      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      callIpc: async (_method, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
+      timeoutMs: 2000, pollIntervalMs: 20,
+    });
+    expect(recovered).toMatchObject({ status: 'done', parentId: 'ob_parent', childId: 'ob_child' });
+    await expect(stat(armPath)).rejects.toThrow();
+    expect(JSON.parse(await readFile(join(outboxRoot, 'ob_child.json'), 'utf8'))).toMatchObject({
+      id: 'ob_child', parentId: 'ob_parent', state: 'active',
+    });
   }, 15000);
 
   it('classifier existing old legacy job with live lease defers without advancing cursor; no new job/upgrade', async () => {

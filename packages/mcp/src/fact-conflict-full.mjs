@@ -9,6 +9,7 @@
 import { domainOfNamespace, isLegacyFreeformNoteNode } from '@mebular/core';
 import { canonicalJson, sha256Hex } from './reconcile-safe-lock.mjs';
 import { factConflictIdFor, factConflictKeyHash, conflictFactTriple } from './fact-resolve.mjs';
+import { factIndexObjectHash } from './fact-index.mjs';
 import { isFactConflictMarkerShape } from './fact-conflict-shape.mjs';
 import { FACT_CONFLICT_HEX64_RE } from './fact-conflict-contract.mjs';
 import { jobDedupeKey, jobIdOf } from './reconcile-jobs.mjs';
@@ -249,6 +250,39 @@ function jobMatchesMarker(job, marker, requireExactJobId) {
   return true;
 }
 
+async function readableHistoricalEvidenceHash(marker, readContext) {
+  if (marker.truncated === true || marker.sideCount !== marker.sideIds.length
+    || marker.sideIds.length < 2) return null;
+  const objectHashes = [];
+  for (const sideId of marker.sideIds) {
+    const node = await readNodeFor(marker, readContext, sideId);
+    if (!node || (node.type !== 'fact' && node.type !== 'preference')) return null;
+    if (typeof node.deletedAt === 'number' || node.deleted === true
+      || node.type === 'tombstone' || node.metadata?.tombstone === true) return null;
+    if (isInternalNode(node)) return null;
+    const triple = conflictFactTriple(node.content);
+    if (!triple || typeof triple.object !== 'string') return null;
+    objectHashes.push(factIndexObjectHash(triple.object));
+  }
+  const sortedObjects = [...new Set(objectHashes)].sort();
+  if (factConflictIdFor(marker.keyHash, marker.sideIds) !== marker.conflictId) return null;
+  return factConflictEvidenceHash({
+    keyHash: marker.keyHash,
+    conflictId: marker.conflictId,
+    sideIds: [...marker.sideIds].sort(),
+    objectHashes: sortedObjects,
+  });
+}
+
+async function sameCompleteEvidence(marker, readContext, group) {
+  if (!group) return false;
+  if (group.conflictId !== marker.conflictId) return false;
+  if (group.sideCount !== marker.sideCount || group.sideIds.length !== marker.sideIds.length) return false;
+  if (!marker.sideIds.every((id, index) => group.sideIds[index] === id)) return false;
+  const computed = await readableHistoricalEvidenceHash(marker, readContext);
+  return computed !== null && computed === group.evidenceHash;
+}
+
 /**
  * Resolve a valid job/done domain binding.
  * done summaries must link through done.jobId to a retained job with same binding.
@@ -326,12 +360,13 @@ async function resolveBinding(marker, readContext, group) {
   if (inconsistent) return null;
   if (candidates.length === 0) return null;
 
-  // Same conflictId + same evidence check (old C_old/H_old → new C_new/H_new is allowed).
-  const sameEvidence = Boolean(group)
-    && group.conflictId === marker.conflictId
-    && group.sideCount === marker.sideCount
-    && marker.sideIds.every((id, index) => group.sideIds[index] === id);
+  // Normal untruncated readable full sides: recompute historical canonical H and require
+  // job/done H match (forged H fail-closed). If sides not fully readable, keep historical
+  // binding H unrefuted. Same conflictId+complete evidence also compares current group H.
+  const historicalH = await readableHistoricalEvidenceHash(marker, readContext);
+  const sameEvidence = await sameCompleteEvidence(marker, readContext, group);
   for (const candidate of candidates) {
+    if (historicalH !== null && candidate.evidenceHash !== historicalH) continue;
     if (sameEvidence && candidate.evidenceHash !== group.evidenceHash) continue;
     return candidate;
   }
@@ -364,17 +399,10 @@ export async function isFactConflictMarkerFull(marker, readContext = {}) {
   const zeroSide = marker.sideIds.length === 0;
 
   // Zero-side C2.2 terminal marker always requires non-null jobId + binding (③).
+  // Zero-side marker carries no side/object evidence identity, so a current group with the
+  // same conflictId cannot prove same complete evidence; never refute historical H by new H.
   if (zeroSide) {
     if (typeof marker.jobId !== 'string' || marker.jobId.length === 0) return false;
-    if (group && group.conflictId === marker.conflictId) {
-      const binding = await resolveBinding(marker, context, group);
-      if (!binding) return false;
-      if (group.conflictId === marker.conflictId) {
-        // Same current conflictId: historical H must match current canonical H.
-        if (binding.evidenceHash !== group.evidenceHash) return false;
-      }
-      return true;
-    }
     const binding = await resolveBinding(marker, context, group);
     return binding !== null;
   }
@@ -383,11 +411,11 @@ export async function isFactConflictMarkerFull(marker, readContext = {}) {
   if (sameGroupAsMarker(group, marker)) {
     if (typeof marker.jobId === 'string') {
       const binding = await resolveBinding(marker, context, group);
-      if (binding) {
+      if (!binding) return false;
+      if (await sameCompleteEvidence(marker, context, group)) {
         return binding.evidenceHash === group.evidenceHash;
       }
-      // binding missing for non-null jobId → fail-closed false
-      return false;
+      return true;
     }
     // Normal untruncated/truncated marker matching active canonical group; jobId null allowed here.
     return true;
@@ -401,6 +429,12 @@ export async function isFactConflictMarkerFull(marker, readContext = {}) {
   for (const sideId of marker.sideIds) {
     const node = await readNodeFor(marker, context, sideId);
     if (!node) {
+      missing = true;
+      continue;
+    }
+    if (typeof node.deletedAt === 'number' || node.deleted === true
+      || node.type === 'tombstone' || node.metadata?.tombstone === true) {
+      // Deleted/tombstone sides cannot prove marker full; force branch ③ job/done binding.
       missing = true;
       continue;
     }
@@ -438,7 +472,7 @@ export async function isFactConflictMarkerFull(marker, readContext = {}) {
       if (typeof marker.jobId === 'string') {
         const binding = await resolveBinding(marker, context, group);
         if (!binding) return false;
-        if (group && group.conflictId === marker.conflictId) {
+        if (await sameCompleteEvidence(marker, context, group)) {
           if (binding.evidenceHash !== group.evidenceHash) return false;
         }
         return true;

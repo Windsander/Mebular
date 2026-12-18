@@ -1056,6 +1056,11 @@ export function createFactRuntime(options = {}) {
         }
         const keyHash = summary.keyHash;
         const conflictId = factConflictIdFor(keyHash, sideIds);
+        if (summary.entries.some((entry) => typeof entry.objectHash !== 'string'
+          || !/^[0-9a-f]{64}$/.test(entry.objectHash))) {
+          await view.end().catch(() => undefined);
+          return fail('evidence_hash_missing');
+        }
         const objectHashes = [...new Set(summary.entries.map((entry) => entry.objectHash))].sort();
         const evidenceHash = conflictEvidenceHash({
           keyHash, conflictId, sideIds, objectHashes,
@@ -1239,7 +1244,7 @@ export function createFactRuntime(options = {}) {
       computeError = true;
     }
     const endOk = await finishFreshFactView(opened);
-    if (computeError) return fail('authority_unavailable');
+    if (computeError) return fail(legacy ? 'evidence_hash_missing' : 'authority_unavailable');
     if (!endOk) return fail('index_stale');
     if (response && Buffer.byteLength(canonicalJson(response), 'utf8') > RELATION_EVIDENCE_MAX_RESPONSE_BYTES) {
       return fail('unsupported_version');

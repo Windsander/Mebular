@@ -41,6 +41,7 @@ import type {
 } from './ingest.js';
 import type { SidecarObjectsApi } from './internal-objects.js';
 import { SidecarSettlementError } from './errors.js';
+import { sidecarB1VersionCapabilities } from './b1-release-gate.js';
 import type { NamespacesView } from './settlement.js';
 import {
   InferenceError,
@@ -1294,6 +1295,7 @@ export class SidecarServer {
           startedAt: this.startedAt,
           model,
           capabilities: {
+            ...sidecarB1VersionCapabilities(),
             ingest: this.mode === 'immersive' && Boolean(this.ingest),
             recall: this.mode === 'immersive' && Boolean(this.recall),
             context: this.mode === 'immersive' && Boolean(this.recall),

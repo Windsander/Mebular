@@ -24,6 +24,13 @@ const ALLOWED_FILES = new Set([
   'package/package.json',
   'package/index.js',
   'package/fleet-runner.js',
+  'package/redaction.js',
+  'package/extraction-mode.js',
+  'package/host-extract-parser.js',
+  'package/generation-isolation.js',
+  'package/internal-generation-coordinator.js',
+  'package/session-extraction-scheduler.js',
+  'package/extraction-spool.js',
   'package/README.md',
   'package/LICENSE',
 ]);
@@ -116,7 +123,7 @@ try {
   const files = listTarball(tarball);
   const unexpected = files.filter((file) => !ALLOWED_FILES.has(file));
   const missing = [...ALLOWED_FILES].filter((file) => !files.includes(file));
-  check('tarball 只含发布文件（package.json/index.js/fleet-runner.js/README/LICENSE）', unexpected.length === 0 && missing.length === 0, [
+  check('tarball 只含发布文件（package.json/index.js/fleet-runner.js/新 B1 模块/README/LICENSE）', unexpected.length === 0 && missing.length === 0, [
     unexpected.length > 0 ? `多余 ${unexpected.join(', ')}` : '',
     missing.length > 0 ? `缺少 ${missing.join(', ')}` : '',
   ].filter(Boolean).join('；'));

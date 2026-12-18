@@ -18,6 +18,13 @@
   "files": [
     "index.js",
     "fleet-runner.js",
+    "redaction.js",
+    "extraction-mode.js",
+    "host-extract-parser.js",
+    "generation-isolation.js",
+    "internal-generation-coordinator.js",
+    "session-extraction-scheduler.js",
+    "extraction-spool.js",
     "README.md",
     "LICENSE"
   ],

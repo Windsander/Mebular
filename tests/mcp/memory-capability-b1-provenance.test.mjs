@@ -1781,8 +1781,13 @@ describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secre
     const modePath = join(modeDir, PROVENANCE_ATTESTATION_SECRET_FILE);
     await writeFile(modePath, Buffer.alloc(32, 7).toString('hex'), { mode: 0o640 });
     await chmod(modePath, 0o640);
-    expect((await readProvenanceAttestationSecretFile(modePath, { platform: 'linux' })).ok).toBe(false);
-    expect(await readProvenanceAttestationSecretFile(modePath, { platform: 'linux' })).toMatchObject({ reason: 'permissions' });
+    if (process.platform !== 'win32') {
+      expect((await readProvenanceAttestationSecretFile(modePath, { platform: 'linux' })).ok).toBe(false);
+      expect(await readProvenanceAttestationSecretFile(modePath, { platform: 'linux' })).toMatchObject({ reason: 'permissions' });
+    } else {
+      // Windows chmod does not express POSIX group/other bits; native guard accepts.
+      expect((await readProvenanceAttestationSecretFile(modePath)).ok).toBe(true);
+    }
     expect((await readProvenanceAttestationSecretFile(modePath, { platform: 'win32' })).ok).toBe(true);
     expect(parseProvenanceAttestationSecret('A'.repeat(40) + 'AAB=')).toBeNull();
     expect(parseProvenanceAttestationSecret(Buffer.alloc(32, 0).toString('base64'))).toHaveLength(32);

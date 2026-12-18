@@ -116,12 +116,21 @@ describe('B1 sidecar attestation canonical and secret file', () => {
       expect(good.ok).toBe(true);
       if (good.ok) expect(good.secret.equals(Buffer.from(hex, 'hex'))).toBe(true);
 
-      await chmod(path, 0o644);
-      expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false, reason: 'permissions' });
-      // Windows: POSIX group/other bits are not applicable; POSIX remains strict.
-      await chmod(path, 0o640);
-      expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false, reason: 'permissions' });
-      expect(await readProvenanceAttestationSecretFile(path, { platform: 'linux' })).toMatchObject({ ok: false, reason: 'permissions' });
+      if (process.platform !== 'win32') {
+        await chmod(path, 0o644);
+        expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false, reason: 'permissions' });
+        // POSIX group/other bits remain strict; Windows skips POSIX mode bits.
+        await chmod(path, 0o640);
+        expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false, reason: 'permissions' });
+        expect(await readProvenanceAttestationSecretFile(path, { platform: 'linux' })).toMatchObject({ ok: false, reason: 'permissions' });
+      } else {
+        // Real Windows chmod cannot clear POSIX group/other bits; native reader
+        // must accept the valid 32-byte secret via the win32 guard.
+        await chmod(path, 0o644);
+        expect((await readProvenanceAttestationSecretFile(path)).ok).toBe(true);
+        await chmod(path, 0o640);
+        expect((await readProvenanceAttestationSecretFile(path)).ok).toBe(true);
+      }
       expect((await readProvenanceAttestationSecretFile(path, { platform: 'win32' })).ok).toBe(true);
       await chmod(path, 0o600);
       await writeFile(path, 'short', { mode: 0o600 });

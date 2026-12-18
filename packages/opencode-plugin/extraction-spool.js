@@ -27,7 +27,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { constants as zlibConstants, deflateRawSync, gunzipSync } from 'node:zlib';
 import { B1_REDACTION_POLICY_VERSION } from './redaction.js';
@@ -795,6 +795,16 @@ function validateEntryCommon(entry) {
   return { ok: true, state };
 }
 
+export function spoolTemporaryFilePath(dir, targetFile, options = {}) {
+  const pathApi = asObject(options.path) ? options.path : {};
+  const basenameFn = typeof pathApi.basename === 'function' ? pathApi.basename : basename;
+  const joinFn = typeof pathApi.join === 'function' ? pathApi.join : join;
+  const nonce = typeof options.nonce === 'string' && options.nonce.length > 0
+    ? options.nonce
+    : `${process.pid}-${Math.random().toString(16).slice(2)}`;
+  return joinFn(dir, `.${basenameFn(String(targetFile))}.tmp-${nonce}`);
+}
+
 export class ExtractionSpool {
   constructor(options = {}) {
     if (!options.dir && !options.home) throw new TypeError('ExtractionSpool requires home or dir');
@@ -904,7 +914,7 @@ export class ExtractionSpool {
 
   atomicWrite(file, content) {
     this.ensureDir();
-    const tmp = join(this.dir, `.${file.split('/').pop()}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`);
+    const tmp = spoolTemporaryFilePath(this.dir, file);
     let fd = null;
     let renamed = false;
     try {

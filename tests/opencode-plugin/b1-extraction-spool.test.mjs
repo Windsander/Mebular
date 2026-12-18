@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix as pathPosix, win32 as pathWin32 } from 'node:path';
 import { afterEach, describe, expect, it } from '@jest/globals';
 import {
   B1_SPOOL_CANDIDATES_AREA_MAX_BYTES,
@@ -40,6 +40,7 @@ import {
   normalizeSpoolState,
   prepareBatchChunks,
   resumeFromAwaiting,
+  spoolTemporaryFilePath,
 } from '../../packages/opencode-plugin/extraction-spool.js';
 import {
   hostExtractionErrorToInvalid,
@@ -956,12 +957,63 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     const failing = spool.writeEntry({ ...entry, updatedAt: NOW + 1 });
     expect(failing.ok).toBe(false);
     expect(failing.reason).toBe('commit_unknown');
+    expect(failing.reason).not.toBe('write_failed');
     expect(failing.commitUnknown).toBe(true);
+    expect(failing.durable).toBe(false);
     expect(failing.durabilityDegraded).toBe(true);
+    expect(failing.fileMayContainNewState).toBe(true);
     expect(spool.durability.degraded).toBe(true);
     expect(spool.durability.commitUnknown).toBe(true);
+    const file = join(home, 'opencode-plugin-spool', `${batchId}.json`);
+    expect(existsSync(file)).toBe(true);
+    expect(JSON.parse(readFileSync(file, 'utf8')).updatedAt).toBe(NOW + 1);
+    expect(spool.commitUnknownFiles.has(file)).toBe(true);
+    expect(spool.transition(batchId, 'dead_letter')).toMatchObject({
+      ok: false,
+      reason: 'commit_unknown_reconcile_required',
+      commitUnknown: true,
+    });
     spool.fsyncDir = originalFsync;
     expect(spool.reconcileCommitUnknown(batchId)).toMatchObject({ ok: true, state: 'buffered' });
+    expect(spool.commitUnknownFiles.size).toBe(0);
+  });
+
+  it('builds atomicWrite temp paths with basename on both POSIX and Windows separators', () => {
+    const batchId = `b_${'f'.repeat(40)}`;
+    const targetName = `${batchId}.json`;
+    const posixDir = '/tmp/mebular-home/opencode-plugin-spool';
+    const posixTarget = pathPosix.join(posixDir, targetName);
+    const posixTmp = spoolTemporaryFilePath(posixDir, posixTarget, {
+      path: pathPosix,
+      nonce: '1234-abcd',
+    });
+    expect(pathPosix.dirname(posixTmp)).toBe(posixDir);
+    expect(pathPosix.basename(posixTmp)).toBe(`.${targetName}.tmp-1234-abcd`);
+    expect(pathPosix.relative(posixDir, posixTmp)).toBe(`.${targetName}.tmp-1234-abcd`);
+
+    const winDir = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\mebular-home\\opencode-plugin-spool';
+    const winTarget = pathWin32.join(winDir, targetName);
+    const winTmp = spoolTemporaryFilePath(winDir, winTarget, {
+      path: pathWin32,
+      nonce: '1234-abcd',
+    });
+    expect(pathWin32.dirname(winTmp)).toBe(winDir);
+    expect(pathWin32.basename(winTmp)).toBe(`.${targetName}.tmp-1234-abcd`);
+    const relative = pathWin32.relative(winDir, winTmp);
+    expect(relative).toBe(`.${targetName}.tmp-1234-abcd`);
+    expect(relative).not.toContain(':');
+    expect(relative).not.toContain('\\');
+    expect(relative).not.toContain('/');
+    expect(pathWin32.isAbsolute(relative)).toBe(false);
+
+    // Also accept forward-slash Windows target paths without leaking directories.
+    const mixedTarget = `C:/Users/RUNNER~1/AppData/Local/Temp/mebular-home/opencode-plugin-spool/${targetName}`;
+    const mixedTmp = spoolTemporaryFilePath(winDir, mixedTarget, {
+      path: pathWin32,
+      nonce: '1234-abcd',
+    });
+    expect(pathWin32.dirname(mixedTmp)).toBe(winDir);
+    expect(pathWin32.basename(mixedTmp)).toBe(`.${targetName}.tmp-1234-abcd`);
   });
 
   it('POSIX directory open/fsync/close errno errors are fail-closed commit_unknown, never unsupported', () => {

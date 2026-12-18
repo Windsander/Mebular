@@ -29,11 +29,13 @@ import {
 import { redactB1 } from './redaction.js';
 import { InternalGenerationCoordinator } from './internal-generation-coordinator.js';
 import { probeGenerateAbortSupport } from './generation-isolation.js';
-import { HostExtractionScheduler } from './session-extraction-scheduler.js';
 import {
+  B1_SPOOL_LIMITS,
   ExtractionSpool,
   prepareBatchChunks,
   computeBatchIdentity,
+  createFallbackMetadataInput,
+  enrichChunksWithSourceIds,
 } from './extraction-spool.js';
 
 export { B1_CAPABILITY_RELEASE_GATE, EXTRACTION_MODE, selectExtractionSource } from './extraction-mode.js';
@@ -1767,6 +1769,7 @@ export function createController(dependencies = {}) {
       contextReads: 0,
       contextFailures: 0,
       skipped: 0,
+      batchChunksTrimmedToCap: 0,
     },
     checkpoints: {
       attempts: 0,
@@ -1847,12 +1850,19 @@ export function createController(dependencies = {}) {
     ? dependencies.b1ReleaseGate
     : B1_CAPABILITY_RELEASE_GATE;
   const generationAbortSupported = probeGenerateAbortSupport(ctx, dependencies.generateAbortProbe);
+  const runtimeUnicodeVersion = typeof dependencies.runtimeUnicodeVersion === 'string'
+    ? dependencies.runtimeUnicodeVersion
+    : process.versions.unicode;
   let extractionSelection = selectExtractionSource({
     releaseGate: internalReleaseGate,
     hostGenerate: capabilities.generate,
     hostGenerateSupportsAbort: generationAbortSupported,
     sidecarVersion: null,
     emergencyBrake: dependencies.emergencyBrake === true,
+    runtimeUnicodeVersion,
+    runtimeUnicodeSupported: typeof dependencies.runtimeUnicodeSupported === 'boolean'
+      ? dependencies.runtimeUnicodeSupported
+      : undefined,
   });
   const extractionAwaiting = {
     awaitingEnqueued: 0,
@@ -1882,12 +1892,7 @@ export function createController(dependencies = {}) {
     generateTimeoutMs: config.hostExtractTimeoutMs,
   });
   const extractionSpool = new ExtractionSpool({ home: config.home, now });
-  const extractionScheduler = new HostExtractionScheduler({
-    spool: extractionSpool,
-    now,
-    setTimeoutFn,
-    clearTimeoutFn,
-  });
+  const b1PendingChunks = new Map();
 
   function refreshExtractionSelection() {
     const sidecarVersion = runtimeState.versionData
@@ -1898,6 +1903,10 @@ export function createController(dependencies = {}) {
       hostGenerateSupportsAbort: generationAbortSupported,
       sidecarVersion,
       emergencyBrake: dependencies.emergencyBrake === true,
+      runtimeUnicodeVersion,
+      runtimeUnicodeSupported: typeof dependencies.runtimeUnicodeSupported === 'boolean'
+        ? dependencies.runtimeUnicodeSupported
+        : undefined,
     });
     return extractionSelection;
   }
@@ -3218,8 +3227,15 @@ export function createController(dependencies = {}) {
       try {
         const result = await waitForLifecycle(ctx.session.context({ sessionID: session }));
         if (closed || !enabled || !ingestAllowed) return;
-        const messages = asArray(result);
-        const recent = messages.slice(-config.maxCaptureMessages);
+        const allMessages = asArray(result);
+        const recent = releaseGateEnabled()
+          ? allMessages
+            .filter((message) => {
+              const role = (asText(message?.role) || asText(message?.type)).toLowerCase();
+              return role === 'user' || role === 'synthetic' || role === 'assistant';
+            })
+            .slice(-B1_SPOOL_LIMITS.maxCaptureMessages)
+          : allMessages.slice(-config.maxCaptureMessages);
         const plannerRecord = plannerRecordFor(session);
         stats.ingest.contextReads += 1;
         for (const message of recent) {
@@ -3823,21 +3839,50 @@ export function createController(dependencies = {}) {
     return plan;
   }
 
-  function buildB1Entry(session, chunks, state, nowMs) {
-    const prepared = prepareBatchChunks({
+  function b1RetainDeferredChunks(session, deferredChunks) {
+    if (!Array.isArray(deferredChunks) || deferredChunks.length === 0) return;
+    const existing = b1PendingChunks.get(session) ?? [];
+    const byKey = new Map();
+    for (const chunk of [...existing, ...deferredChunks]) {
+      if (!isObject(chunk)) continue;
+      const key = chunk.key
+        ?? `${chunk.sourceChunkId ?? ''}:${chunk.messageId ?? ''}:${chunk.role ?? ''}:${chunk.chunkIndex ?? 0}:${chunk.contentHash ?? ''}`;
+      if (!byKey.has(key)) byKey.set(key, chunk);
+    }
+    const merged = [...byKey.values()].sort((left, right) => (
+      (Number.isFinite(left.at) ? left.at : 0) - (Number.isFinite(right.at) ? right.at : 0)
+    ));
+    b1PendingChunks.set(session, merged.slice(-config.maxQueue));
+  }
+
+  function b1RawEligibleChunks(chunks) {
+    return (Array.isArray(chunks) ? chunks : [])
+      .filter((chunk) => chunk && (chunk.role === 'user' || chunk.role === 'assistant'))
+      .map((chunk, index) => ({
+        ...chunk,
+        messageId: asText(chunk.messageId) || `m_${hashText(`${chunk.role}:${chunk.text}`).slice(0, 16)}`,
+        role: chunk.role,
+        text: String(chunk.text ?? ''),
+        at: Number.isFinite(chunk.at) ? chunk.at : index,
+      }));
+  }
+
+  function b1FallbackIdentity(session, chunks) {
+    const enriched = enrichChunksWithSourceIds({
       agentId: config.agentId,
       threadId: session,
-      chunks,
-      maxCaptureMessages: config.maxCaptureMessages,
+      chunks: b1RawEligibleChunks(chunks),
     });
-    if (!prepared.ok) return { ok: false, reason: prepared.reason, omittedReason: prepared.omissionReason };
-    const identity = computeBatchIdentity({
+    return computeBatchIdentity({
       agentId: config.agentId,
       threadId: session,
-      chunks: prepared.chunks,
+      chunks: enriched,
     });
+  }
+
+  function makeB1SpoolEntry({ session, identity, chunks, state, nowMs }) {
     const expiresAt = nowMs + 24 * 60 * 60 * 1000;
-    const entry = {
+    return {
       schema: 1,
       batchId: identity.batchId,
       requestIdH: identity.requestIdH,
@@ -3860,90 +3905,169 @@ export function createController(dependencies = {}) {
       attempts: 0,
       nextAttemptAt: null,
       fallbackReason: null,
-      chunks: prepared.chunks,
+      chunks,
       candidatesEncoding: null,
       candidatesJson: null,
       candidatesBase64: null,
       candidatesHash: null,
       decision: null,
     };
-    return { ok: true, entry, prepared, identity };
   }
 
-  async function finalizeB1Session(session, chunks, options = {}) {
-    refreshExtractionSelection();
-    const selectedSource = extractionSelection.selectedSource;
-    if (!extractionSelection.canSendExtractingIngest && selectedSource !== 'host_b1') {
-      // awaiting_b1_sidecar: persist chunks only; NEVER send extracting ingest
-      // to an old/incompatible sidecar without explicit safe-compat promise.
-      const nowMs = now();
-      const built = buildB1Entry(session, chunks, 'awaiting_b1_sidecar', nowMs);
-      if (!built.ok) {
-        const dead = extractionSpool.deadLetterEntry(
-          { batchId: `b_${hashText(`${session}:${nowMs}:${built.reason}`).slice(0, 40)}`, state: 'fallback_metadata' },
-          { now: nowMs, reason: built.reason, state: 'buffered' },
-        );
-        return { ok: false, code: 'awaiting_b1_spool_failed', reason: built.reason, deadLetter: dead.audit };
-      }
-      const write = extractionSpool.writeEntry(built.entry, { now: nowMs });
-      if (!write.ok) {
-        extractionSpool.deadLetterEntry(built.entry, {
-          now: nowMs,
-          reason: write.reason === 'capacity' ? 'capacity' : 'awaiting_spool_failed',
-          state: 'awaiting_b1_sidecar',
-        });
-        return { ok: false, code: 'awaiting_b1_spool_failed', reason: write.reason, batchId: built.entry.batchId };
-      }
-      recordAwaitingBatch(built.entry.batchId, nowMs);
-      return {
-        ok: true,
-        spooled: true,
-        awaiting: true,
-        state: 'awaiting_b1_sidecar',
-        batchId: built.entry.batchId,
-        requestIdH: built.entry.requestIdH,
-        requestIdFb: built.entry.requestIdFb,
-        selectedSource,
-      };
-    }
-    if (selectedSource === 'host_b1') {
-      // PR-1 implements selection/state/spool only; host `/ingest` send chain
-      // is deliberately dormant (PR-3). Persist buffered entry, never send.
-      const nowMs = now();
-      const built = buildB1Entry(session, chunks, 'buffered', nowMs);
-      if (!built.ok) return { ok: false, code: 'spool_prepare_failed', reason: built.reason };
-      const write = extractionSpool.writeEntry(built.entry, { now: nowMs });
-      if (!write.ok) {
-        extractionSpool.deadLetterEntry(built.entry, { now: nowMs, reason: write.reason, state: 'buffered' });
-        return { ok: false, code: 'spool_write_failed', reason: write.reason, batchId: built.entry.batchId };
-      }
-      return {
-        ok: true,
-        spooled: true,
-        state: 'buffered',
-        batchId: built.entry.batchId,
-        requestIdH: built.entry.requestIdH,
-        requestIdFb: built.entry.requestIdFb,
-        selectedSource,
-        pr1NoHostSend: true,
-      };
-    }
-    // heuristic_safe_compat (explicit extractionSafeCompat promise only):
-    // heuristic extracting ingest is allowed.
+  function buildB1Entry(session, chunks, state, nowMs) {
     const prepared = prepareBatchChunks({
       agentId: config.agentId,
       threadId: session,
-      chunks,
-      maxCaptureMessages: config.maxCaptureMessages,
+      chunks: b1RawEligibleChunks(chunks),
     });
-    const wireChunks = prepared.ok
-      ? prepared.chunks.map((chunk) => ({
-        role: chunk.role,
-        text: chunk.text,
-        ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
-        contentHash: chunk.contentHash,
-      }))
-      : chunks;
+    const deferredChunks = prepared.deferredChunks ?? [];
+    if (prepared.chunksTrimmedToCap) {
+      stats.ingest.batchChunksTrimmedToCap += 1;
+    }
+    if (!prepared.ok) {
+      return {
+        ok: false,
+        reason: prepared.reason,
+        omissionReason: prepared.omissionReason,
+        identity: b1FallbackIdentity(session, chunks),
+        deferredChunks,
+        oversizeChunks: prepared.oversizeChunks ?? [],
+      };
+    }
+    const identity = computeBatchIdentity({
+      agentId: config.agentId,
+      threadId: session,
+      chunks: prepared.chunks,
+    });
+    const entry = makeB1SpoolEntry({
+      session,
+      identity,
+      chunks: prepared.chunks,
+      state,
+      nowMs,
+    });
+    return { ok: true, entry, prepared, identity, deferredChunks };
+  }
+
+  function writeB1FallbackMetadata(session, identity, omissionReason, nowMs, fallbackReason) {
+    const normalizedOmission = omissionReason === 'chunks_oversize' || omissionReason === 'entry_oversize'
+      ? omissionReason
+      : 'capacity';
+    const metadata = createFallbackMetadataInput({
+      batchId: identity.batchId,
+      requestIdH: identity.requestIdH,
+      requestIdFb: identity.requestIdFb,
+      omissionReason: normalizedOmission,
+      fallbackReason: fallbackReason ?? normalizedOmission,
+      now: nowMs,
+    });
+    const write = extractionSpool.writeFallbackMetadata(metadata, { now: nowMs });
+    if (write.ok) {
+      return {
+        ok: true,
+        spooled: true,
+        state: 'fallback_metadata',
+        fallbackMetadata: true,
+        batchId: metadata.batchId,
+        requestIdH: metadata.requestIdH,
+        requestIdFb: metadata.requestIdFb,
+        entry: write.entry,
+      };
+    }
+    return {
+      ok: false,
+      code: 'spool_fallback_metadata_failed',
+      reason: write.reason,
+      deadLettered: write.deadLettered === true,
+      telemetry: write.telemetry ?? null,
+      batchId: metadata.batchId,
+      durabilityDegraded: extractionSpool.durability.degraded === true,
+    };
+  }
+
+  async function finalizeB1Session(session, chunks) {
+    refreshExtractionSelection();
+    const selectedSource = extractionSelection.selectedSource;
+    const nowMs = now();
+    const pendingChunks = b1PendingChunks.get(session) ?? [];
+    b1PendingChunks.delete(session);
+    const allChunks = pendingChunks.length > 0 ? [...pendingChunks, ...chunks] : chunks;
+    const awaiting = !extractionSelection.canSendExtractingIngest && selectedSource !== 'host_b1';
+    if (awaiting || selectedSource === 'host_b1') {
+      const targetState = awaiting ? 'awaiting_b1_sidecar' : 'buffered';
+      const built = buildB1Entry(session, allChunks, targetState, nowMs);
+      if (!built.ok) {
+        b1RetainDeferredChunks(session, built.deferredChunks);
+        const fallback = writeB1FallbackMetadata(
+          session,
+          built.identity,
+          built.omissionReason ?? 'chunks_oversize',
+          nowMs,
+          built.reason,
+        );
+        return { ...fallback, selectedSource };
+      }
+      const write = extractionSpool.writeEntry(built.entry, { now: nowMs });
+      if (write.ok) {
+        b1RetainDeferredChunks(session, built.deferredChunks);
+        if (awaiting) recordAwaitingBatch(built.entry.batchId, nowMs);
+        return {
+          ok: true,
+          spooled: true,
+          awaiting,
+          state: targetState,
+          batchId: built.entry.batchId,
+          requestIdH: built.entry.requestIdH,
+          requestIdFb: built.entry.requestIdFb,
+          selectedSource,
+          ...(awaiting ? {} : { pr1NoHostSend: true }),
+        };
+      }
+      b1RetainDeferredChunks(session, built.deferredChunks);
+      if (write.fallbackMetadataNeeded
+        || write.reason === 'capacity'
+        || write.reason === 'entry_oversize'
+        || write.reason === 'chunks_oversize') {
+        const omission = write.omissionReason
+          ?? (write.reason === 'entry_oversize' ? 'entry_oversize' : 'capacity');
+        const fallback = writeB1FallbackMetadata(session, built.identity, omission, nowMs, write.reason);
+        return { ...fallback, selectedSource };
+      }
+      // Non-capacity FS/durability failure: keep chunks pending for next turn
+      // and report failure explicitly (no silent dead-letter).
+      b1RetainDeferredChunks(session, [...built.entry.chunks, ...built.deferredChunks]);
+      return {
+        ok: false,
+        code: awaiting ? 'awaiting_b1_spool_failed' : 'spool_write_failed',
+        reason: write.reason,
+        selectedSource,
+        batchId: built.entry.batchId,
+        durabilityDegraded: extractionSpool.durability.degraded === true,
+      };
+    }
+    // heuristic / heuristic_safe_compat (explicit safe-compat promise, or
+    // runtime-Unicode fallback to heuristic on a proven-safe sidecar):
+    // heuristic extracting ingest is allowed. Chunks oversize is explicit
+    // metadata-reserve fallback; never silently dropped.
+    const built = buildB1Entry(session, allChunks, 'buffered', nowMs);
+    if (!built.ok) {
+      b1RetainDeferredChunks(session, built.deferredChunks);
+      const fallback = writeB1FallbackMetadata(
+        session,
+        built.identity,
+        built.omissionReason ?? 'chunks_oversize',
+        nowMs,
+        built.reason,
+      );
+      return { ...fallback, selectedSource };
+    }
+    b1RetainDeferredChunks(session, built.deferredChunks);
+    const wireChunks = built.prepared.chunks.map((chunk) => ({
+      role: chunk.role,
+      text: chunk.text,
+      ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
+      contentHash: chunk.contentHash,
+    }));
     return sendIngest(wireChunks, { sessionID: session, extractor: 'heuristic' });
   }
 
@@ -3964,7 +4088,7 @@ export function createController(dependencies = {}) {
     // also prevents transient `session.generate` text from re-entering ingest.
     if (!chunks.some((chunk) => chunk.role === 'user')) return false;
     if (releaseGateEnabled()) {
-      return finalizeB1Session(session, chunks, options);
+      return finalizeB1Session(session, chunks);
     }
     const result = config.modelSource === 'host' && hostAvailable && options.forceHeuristic !== true
       ? await hostExtract(session, chunks)
@@ -4717,10 +4841,61 @@ export function createController(dependencies = {}) {
       ...data,
       ...(eventAt !== null ? { at: eventAt } : {}),
     }, sessionID);
+    if (releaseGateEnabled()) {
+      refreshExtractionSelection();
+      const selectedSource = extractionSelection.selectedSource;
+      if (selectedSource === 'awaiting_b1_sidecar' || selectedSource === 'host_b1') {
+        // Same selection gate as finalizeSession: awaiting/old sidecars and
+        // PR-1 host_b1 never send extracting ingest (nor any network here).
+        if (ingestAllowed && summary.length > 0) {
+          const redacted = redactB1(summary, {
+            injectedLiterals: tokenState.value.length >= 8 ? [tokenState.value] : [],
+          });
+          const chunkText = truncateBytes(
+            `[compaction ${asText(data.reason) || 'auto'}] ${redacted.text}`,
+            config.maxChunkBytes,
+          );
+          const nowMs = now();
+          const messageId = eventID || `m_${hashText(chunkText).slice(0, 16)}`;
+          const enrichedChunks = enrichChunksWithSourceIds({
+            agentId: config.agentId,
+            threadId: sessionID,
+            chunks: [{
+              messageId,
+              role: 'system',
+              chunkIndex: 0,
+              text: chunkText,
+              at: nowMs,
+            }],
+          });
+          const identity = computeBatchIdentity({
+            agentId: config.agentId,
+            threadId: sessionID,
+            chunks: enrichedChunks,
+          });
+          const state = selectedSource === 'awaiting_b1_sidecar' ? 'awaiting_b1_sidecar' : 'buffered';
+          const entry = makeB1SpoolEntry({ session: sessionID, identity, chunks: enrichedChunks, state, nowMs });
+          const write = extractionSpool.writeEntry(entry, { now: nowMs });
+          if (write.ok) {
+            if (state === 'awaiting_b1_sidecar') recordAwaitingBatch(entry.batchId, nowMs);
+          } else if (write.fallbackMetadataNeeded
+            || write.reason === 'capacity'
+            || write.reason === 'entry_oversize'
+            || write.reason === 'chunks_oversize') {
+            const omission = write.omissionReason
+              ?? (write.reason === 'entry_oversize' ? 'entry_oversize' : 'capacity');
+            writeB1FallbackMetadata(sessionID, identity, omission, nowMs, write.reason);
+          }
+        }
+        return;
+      }
+    }
     let recordIds = [];
     let detailIds = [];
     if (ingestAllowed && summary.length > 0) {
-      const redacted = redactText(summary, { token: tokenState.value, home: config.home });
+      const redacted = releaseGateEnabled()
+        ? redactB1(summary, { injectedLiterals: tokenState.value.length >= 8 ? [tokenState.value] : [] })
+        : redactText(summary, { token: tokenState.value, home: config.home });
       const chunkText = truncateBytes(
         `[compaction ${asText(data.reason) || 'auto'}] ${redacted.text}`,
         config.maxChunkBytes,
@@ -5010,14 +5185,6 @@ export function createController(dependencies = {}) {
     abortLifecycleRequests({ restart: false });
     failAllPendingCheckpoints('checkpoint_shutdown');
     clearBuffers();
-    try {
-      await Promise.race([
-        extractionScheduler.dispose(),
-        delay(config.disposeWaitMs, setTimeoutFn),
-      ]);
-    } catch {
-      // Best effort.
-    }
     await generationCoordinator.dispose().catch(() => undefined);
     if (eventTasks.size > 0) {
       await Promise.race([
@@ -5076,6 +5243,7 @@ export function createController(dependencies = {}) {
       selectedSource: extractionSelection.selectedSource,
       extractionReason: extractionSelection.reason,
       releaseGate: internalReleaseGate,
+      runtimeUnicodeSupported: extractionSelection.runtimeUnicodeSupported,
       awaitingB1SidecarBatches: extractionAwaiting.awaitingB1SidecarBatches,
       awaitingSince: extractionAwaiting.awaitingSince,
       awaitingEnqueued: extractionAwaiting.awaitingEnqueued,
@@ -5093,6 +5261,23 @@ export function createController(dependencies = {}) {
         sidecarB1Contract: extractionSelection.sidecarB1Contract,
         sidecarSafeCompat: extractionSelection.sidecarSafeCompat,
         canSendExtractingIngest: extractionSelection.canSendExtractingIngest,
+        runtimeUnicodeVersion: extractionSelection.runtimeUnicodeVersion,
+        runtimeUnicodeSupported: extractionSelection.runtimeUnicodeSupported,
+        runtimeReady: extractionSelection.runtimeReady,
+        runtimeUnicodeRequired: '15.1.0',
+        legacyModelSourceCompat: {
+          warning: 'legacy_model_source_ignored',
+          present: config.legacyModelSourcePresent === true,
+          autoSelectionIgnored: true,
+          gateFalseLegacyHostPreserved: config.legacyModelSourcePresent === true
+            && !releaseGateEnabled()
+            && config.modelSource === 'host'
+            && capabilities.generate,
+        },
+        pendingChunks: [...b1PendingChunks.values()].reduce((sum, chunks) => sum + chunks.length, 0),
+        metrics: {
+          batch_chunks_trimmed_to_cap: stats.ingest.batchChunksTrimmedToCap,
+        },
         awaiting: {
           batches: extractionAwaiting.awaitingB1SidecarBatches,
           since: extractionAwaiting.awaitingSince,
@@ -5235,7 +5420,6 @@ export function createController(dependencies = {}) {
     capabilities,
     coordinator: generationCoordinator,
     spool: extractionSpool,
-    scheduler: extractionScheduler,
     getExtractionSelection: () => refreshExtractionSelection(),
     start,
     handleContext,

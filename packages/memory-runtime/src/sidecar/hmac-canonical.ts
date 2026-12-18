@@ -48,10 +48,15 @@ export function canonicalJsonV1(value: unknown): string {
     return String(number);
   }
   if (Array.isArray(value)) {
-    const items = value.map((entry) => {
+    const items: string[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        throw new TypeError('canonical:v1 rejects sparse arrays');
+      }
+      const entry = value[index];
       if (entry === undefined) throw new TypeError('canonical:v1 rejects undefined');
-      return canonicalJsonV1(entry);
-    });
+      items.push(canonicalJsonV1(entry));
+    }
     return `[${items.join(',')}]`;
   }
   if (isPlainObject(value)) {

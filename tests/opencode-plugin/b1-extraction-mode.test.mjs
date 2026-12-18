@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   B1_CAPABILITY_RELEASE_GATE,
   EXTRACTION_MODE,
+  b1RuntimeUnicodeSupported,
   legacyModelSourcePresence,
+  normalizeUnicodeVersionString,
   selectExtractionSource,
   sidecarDeclaresB1Contract,
   sidecarDeclaresExtractionSafeCompat,
@@ -255,6 +257,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
       releaseGate: true,
       hostGenerate: true,
       sidecarVersion: b1Version(),
+      runtimeUnicodeVersion: '15.1.0',
     });
     expect(host.selectedSource).toBe('host_b1');
     expect(host.canSendExtractingIngest).toBe(true);
@@ -270,6 +273,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
           provenanceAuthorityVersion: 1,
         },
       },
+      runtimeUnicodeVersion: '15.1.0',
     });
     expect(fourFieldsOnly.selectedSource).toBe('host_b1');
 
@@ -277,6 +281,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
       releaseGate: true,
       hostGenerate: false,
       sidecarVersion: safeCompatVersion(),
+      runtimeUnicodeVersion: '15.1.0',
     });
     expect(safe.selectedSource).toBe('heuristic_safe_compat');
     expect(safe.canSendExtractingIngest).toBe(true);
@@ -285,6 +290,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
       releaseGate: true,
       hostGenerate: true,
       sidecarVersion: oldSidecarVersion(),
+      runtimeUnicodeVersion: '15.1.0',
     });
     expect(awaitingOld.selectedSource).toBe('awaiting_b1_sidecar');
     expect(awaitingOld.awaiting).toBe(true);
@@ -294,6 +300,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
       releaseGate: true,
       hostGenerate: false,
       sidecarVersion: b1Version(),
+      runtimeUnicodeVersion: '15.1.0',
     });
     expect(awaitingNoHostNoSafe.selectedSource).toBe('awaiting_b1_sidecar');
     expect(awaitingNoHostNoSafe.canSendExtractingIngest).toBe(false);
@@ -301,6 +308,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
     const hostMissingDownstream = selectExtractionSource({
       releaseGate: true,
       hostGenerate: true,
+      runtimeUnicodeVersion: '15.1.0',
       sidecarVersion: {
         capabilities: {
           ...B1_VERSION_CAPABILITIES,
@@ -309,6 +317,72 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
       },
     });
     expect(hostMissingDownstream.selectedSource).toBe('awaiting_b1_sidecar');
+  });
+
+  it('gates B1 host on runtime Unicode 15.1.0 canonicalization and never reports ready when mismatched', () => {
+    expect(normalizeUnicodeVersionString('15.1')).toBe('15.1.0');
+    expect(normalizeUnicodeVersionString('15.1.0')).toBe('15.1.0');
+    expect(normalizeUnicodeVersionString('17')).toBeNull();
+    expect(normalizeUnicodeVersionString('unknown')).toBeNull();
+    expect(b1RuntimeUnicodeSupported('15.1')).toBe(true);
+    expect(b1RuntimeUnicodeSupported('15.1.0')).toBe(true);
+    expect(b1RuntimeUnicodeSupported('17')).toBe(false);
+    expect(b1RuntimeUnicodeSupported('17.0.0')).toBe(false);
+    expect(b1RuntimeUnicodeSupported('unknown')).toBe(false);
+    expect(b1RuntimeUnicodeSupported('')).toBe(false);
+    expect(b1RuntimeUnicodeSupported()).toBe(normalizeUnicodeVersionString(process.versions.unicode) === '15.1.0');
+    expect(b1RuntimeUnicodeSupported()).toBe(false);
+
+    const mismatched = selectExtractionSource({
+      releaseGate: true,
+      hostGenerate: true,
+      sidecarVersion: b1Version(),
+      runtimeUnicodeVersion: '17.0.0',
+    });
+    expect(mismatched.selectedSource).toBe('heuristic');
+    expect(mismatched.reason).toBe('runtime_unicode_unsupported');
+    expect(mismatched.runtimeUnicodeSupported).toBe(false);
+    expect(mismatched.runtimeReady).toBe(false);
+    expect(mismatched.canSendExtractingIngest).toBe(true);
+
+    const unknownRuntime = selectExtractionSource({
+      releaseGate: true,
+      hostGenerate: true,
+      sidecarVersion: b1Version(),
+      runtimeUnicodeVersion: 'unknown',
+    });
+    expect(unknownRuntime.selectedSource).toBe('heuristic');
+    expect(unknownRuntime.reason).toBe('runtime_unicode_unsupported');
+    expect(unknownRuntime.runtimeReady).toBe(false);
+
+    const runtime15 = selectExtractionSource({
+      releaseGate: true,
+      hostGenerate: true,
+      sidecarVersion: b1Version(),
+      runtimeUnicodeVersion: '15.1',
+    });
+    expect(runtime15.selectedSource).toBe('host_b1');
+    expect(runtime15.runtimeUnicodeSupported).toBe(true);
+    expect(runtime15.runtimeReady).toBe(true);
+
+    const mismatchOld = selectExtractionSource({
+      releaseGate: true,
+      hostGenerate: true,
+      sidecarVersion: oldSidecarVersion(),
+      runtimeUnicodeVersion: '17',
+    });
+    expect(mismatchOld.selectedSource).toBe('awaiting_b1_sidecar');
+    expect(mismatchOld.reason).toBe('runtime_unicode_unsupported_sidecar_unsafe');
+    expect(mismatchOld.canSendExtractingIngest).toBe(false);
+
+    const safeRuntimeMismatch = selectExtractionSource({
+      releaseGate: true,
+      hostGenerate: true,
+      sidecarVersion: safeCompatVersion(),
+      runtimeUnicodeVersion: '17',
+    });
+    expect(safeRuntimeMismatch.selectedSource).toBe('heuristic');
+    expect(safeRuntimeMismatch.reason).toBe('runtime_unicode_unsupported');
   });
 
   it('safe compat requires the explicit fixed field shape {noAutoSupersede:true,version:1}', () => {
@@ -322,7 +396,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
       { capabilities: { extractionSafeCompat: { noAutoSupersede: 'true', version: 1 } } },
     ]) {
       expect(sidecarDeclaresExtractionSafeCompat(bad)).toBe(false);
-      const selection = selectExtractionSource({ releaseGate: true, hostGenerate: true, sidecarVersion: bad });
+      const selection = selectExtractionSource({ releaseGate: true, hostGenerate: true, sidecarVersion: bad, runtimeUnicodeVersion: '15.1.0' });
       expect(selection.selectedSource).toBe('awaiting_b1_sidecar');
       expect(selection.canSendExtractingIngest).toBe(false);
     }
@@ -339,6 +413,7 @@ describe('automatic extraction selection (no user switch, gate=false)', () => {
       hostGenerate: true,
       sidecarVersion: b1Version(),
       emergencyBrake: true,
+      runtimeUnicodeVersion: '15.1.0',
     });
     expect(disabled.selectedSource).toBe('heuristic_safe_compat');
     expect(disabled.reason).toBe('emergency_brake');
@@ -365,7 +440,7 @@ describe('controller extraction selection wiring (isolated temp home)', () => {
       ctxOptions: {
         contextMessages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'remember I prefer dark theme' }] }],
       },
-      overrides: { b1ReleaseGate: true },
+      overrides: { b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' },
     });
     await controller.start();
     expect(controller.getStatus().selectedSource).toBe('awaiting_b1_sidecar');
@@ -394,7 +469,7 @@ describe('controller extraction selection wiring (isolated temp home)', () => {
       ctxOptions: {
         contextMessages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'remember I prefer dark theme' }] }],
       },
-      overrides: { b1ReleaseGate: true },
+      overrides: { b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' },
     });
     await controller.start();
     expect(controller.getStatus().selectedSource).toBe('heuristic_safe_compat');
@@ -411,7 +486,7 @@ describe('controller extraction selection wiring (isolated temp home)', () => {
       ctxOptions: {
         contextMessages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'remember I prefer dark theme' }] }],
       },
-      overrides: { b1ReleaseGate: true },
+      overrides: { b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' },
     });
     await controller.start();
     expect(controller.getStatus().selectedSource).toBe('host_b1');
@@ -452,7 +527,7 @@ describe('controller hidden gate=true positive provenance capture', () => {
           { id: 'internal-assistant', role: 'assistant', internal: true, content: [{ type: 'text', text: 'internal assistant output' }] },
         ],
       },
-      overrides: { b1ReleaseGate: true },
+      overrides: { b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' },
     });
     await controller.start();
     await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_paste' } });
@@ -467,6 +542,247 @@ describe('controller hidden gate=true positive provenance capture', () => {
   });
 });
 
+
+describe('controller PR-1 safety gates: compaction, runtime mismatch, chunk retention, metadata fallback', () => {
+  it('compaction under awaiting_b1_sidecar writes safe spool and sends zero network', async () => {
+    const { controller, fetchImpl } = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      overrides: { b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' },
+    });
+    await controller.start();
+    expect(controller.getStatus().selectedSource).toBe('awaiting_b1_sidecar');
+    const callsBefore = fetchImpl.calls.length;
+    await controller.handleEvent({
+      type: 'session.compaction.ended',
+      data: { sessionID: 'ses_compact', text: 'compaction summary must not be ingested to old sidecar', reason: 'auto' },
+    });
+    expect(fetchImpl.calls.length).toBe(callsBefore);
+    expect(fetchImpl.callsFor('/ingest')).toHaveLength(0);
+    expect(fetchImpl.calls.filter((call) => call.path.startsWith('/checkpoints/'))).toHaveLength(0);
+    const entries = controller.spool.listEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].state).toBe('awaiting_b1_sidecar');
+    expect(entries[0].chunks).toHaveLength(1);
+    expect(entries[0].chunks[0].role).toBe('system');
+    expect(entries[0].chunks[0].text).toContain('compaction summary');
+    expect(controller.getStatus().awaitingB1SidecarBatches).toBe(1);
+    await controller.dispose();
+  });
+
+  it('runtime Unicode mismatch disables host_b1 on Node26 and reports non-ready heuristic', async () => {
+    const { controller, fetchImpl, calls } = await makeController({
+      routes: { 'GET /version': b1Version() },
+      ctxOptions: {
+        contextMessages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'remember dark theme' }] }],
+      },
+      overrides: { b1ReleaseGate: true },
+    });
+    await controller.start();
+    const status = controller.getStatus();
+    expect(status.selectedSource).toBe('heuristic');
+    expect(status.extractionReason).toBe('runtime_unicode_unsupported');
+    expect(status.runtimeUnicodeSupported).toBe(false);
+    expect(status.extraction.runtimeReady).toBe(false);
+    expect(status.extraction.runtimeUnicodeVersion).toBe(process.versions.unicode);
+    await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_runtime' } });
+    expect(calls.generate).toHaveLength(0);
+    expect(fetchImpl.callsFor('/ingest')).toHaveLength(1);
+    expect(fetchImpl.callsFor('/ingest')[0].body.extractor).toBe('heuristic');
+    await controller.dispose();
+  });
+
+  it('config/options/env cannot inject b1ReleaseGate; only code-level test dependency works', async () => {
+    const { controller } = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      ctxOptions: { options: { runtimeUrl: BASE, b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' } },
+      overrides: {
+        config: { runtimeUrl: BASE, b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' },
+        env: { B1_CAPABILITY_RELEASE_GATE: 'true', MEBULAR_B1_RELEASE_GATE: 'true' },
+      },
+    });
+    await controller.start();
+    expect(controller.getStatus().releaseGate).toBe(false);
+    expect(controller.getStatus().selectedSource).toBe('heuristic');
+    expect(controller.getStatus().extractionReason).toBe('release_gate_disabled');
+    await controller.dispose();
+  });
+
+  it('discloses gate=false legacy modelSource host compatibility consistently and uses coordinator', async () => {
+    const { controller, fetchImpl, calls } = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      ctxOptions: {
+        contextMessages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'I prefer dark theme' }] }],
+        generateImpl: async () => ({
+          text: JSON.stringify([{ kind: 'preference', data: { entity: 'user', preferenceType: 'theme', value: 'dark' } }]),
+          id: 'ea_legacy',
+        }),
+      },
+      overrides: { config: { runtimeUrl: BASE, modelSource: 'host' } },
+    });
+    await controller.start();
+    const status = controller.getStatus();
+    expect(status.warnings.filter((warning) => warning === 'legacy_model_source_ignored')).toHaveLength(1);
+    expect(status.selectedSource).toBe('heuristic');
+    expect(status.extraction.legacyModelSourceCompat).toMatchObject({
+      warning: 'legacy_model_source_ignored',
+      present: true,
+      autoSelectionIgnored: true,
+      gateFalseLegacyHostPreserved: true,
+    });
+    expect(status.model.effective).toBe('host');
+    await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_legacy' } });
+    expect(calls.generate).toHaveLength(1);
+    const ingest = fetchImpl.callsFor('/ingest');
+    expect(ingest).toHaveLength(1);
+    expect(ingest[0].body.extractor).toBe('host');
+    expect(controller.coordinator.snapshot().stats.byKind.host_extract).toBeGreaterThanOrEqual(1);
+    await controller.dispose();
+  });
+
+  it('retains trimmed/over-window chunks as pending next batch with fixed internal 12 and metric', async () => {
+    const bigText = (index) => `${String.fromCharCode(65 + index)} `.repeat(9000);
+    const contextMessages = Array.from({ length: 12 }, (_, index) => ({
+      id: `m${index}`,
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content: [{ type: 'text', text: bigText(index) }],
+    }));
+    const { controller, fetchImpl } = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      ctxOptions: { contextMessages },
+      overrides: {
+        config: { runtimeUrl: BASE, maxChunkBytes: 20 * 1024 },
+        b1ReleaseGate: true,
+        runtimeUnicodeVersion: '15.1.0',
+      },
+    });
+    await controller.start();
+    await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_trim' } });
+    expect(fetchImpl.callsFor('/ingest')).toHaveLength(0);
+    let entries = controller.spool.listEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].state).toBe('awaiting_b1_sidecar');
+    expect(entries[0].chunks.length).toBeLessThan(12);
+    expect(entries[0].chunks.length).toBeGreaterThan(0);
+    const firstBatchId = entries[0].batchId;
+    const status = controller.getStatus();
+    expect(status.extraction.pendingChunks).toBeGreaterThan(0);
+    expect(status.extraction.metrics.batch_chunks_trimmed_to_cap).toBeGreaterThanOrEqual(1);
+    expect(status.counts.ingest.batchChunksTrimmedToCap).toBeGreaterThanOrEqual(1);
+    const firstMessageIds = new Set(entries[0].chunks.map((chunk) => chunk.messageId));
+    const initialMessageIds = Array.from({ length: 12 }, (_, index) => `m${index}`);
+    const deferredMessageIds = initialMessageIds.filter((id) => !firstMessageIds.has(id));
+    expect(deferredMessageIds.length).toBeGreaterThan(0);
+
+    // Next turn: deferred pending chunks are merged back into the next batch.
+    contextMessages.push({
+      id: 'm12',
+      role: 'user',
+      content: [{ type: 'text', text: 'remember new light theme preference' }],
+    });
+    await controller.handleEvent({ type: 'session.idle', data: { sessionID: 'ses_trim' } });
+    entries = controller.spool.listEntries();
+    expect(entries).toHaveLength(2);
+    const second = entries.find((entry) => entry.batchId !== firstBatchId);
+    expect(second).toBeDefined();
+    const secondMessageIds = new Set(second.chunks.map((chunk) => chunk.messageId));
+    for (const messageId of deferredMessageIds) {
+      expect(secondMessageIds.has(messageId)).toBe(true);
+    }
+    expect(secondMessageIds.has('m12')).toBe(true);
+    expect(second.chunks).toHaveLength(deferredMessageIds.length + 1);
+    await controller.dispose();
+  });
+
+  it('hidden gate=true awaiting + normal quota capacity failure writes metadata reserve fallback, no dead-letter', async () => {
+    const homeDir = await tempDir();
+    const spoolDir = join(homeDir, 'opencode-plugin-spool');
+    await mkdir(spoolDir, { recursive: true, mode: 0o700 });
+    const nowMs = Date.now();
+    for (let index = 0; index < 252; index += 1) {
+      const batchId = `b_${index.toString(16).padStart(40, '0')}`;
+      const entry = {
+        schema: 1,
+        batchId,
+        requestIdH: `opc_fill_${index}_h`,
+        requestIdFb: `opc_fill_${index}_fb`,
+        sessionKey: 'ses_fill',
+        agentId: 'opencode',
+        threadId: 'ses_fill',
+        promptVersion: 'b1-prompt-v1',
+        schemaVersion: 'b1',
+        inputPolicyVersion: 'b1-input-v1',
+        redactionPolicyVersion: 'b1-rules-1',
+        createdAt: nowMs,
+        expiresAt: nowMs + 24 * 60 * 60 * 1000,
+        cycleStartedAt: nowMs,
+        cycleDeadlineAt: nowMs + 35_000,
+        cycleAttempts: 0,
+        totalCycles: 0,
+        state: 'buffered',
+        attempts: 0,
+        nextAttemptAt: null,
+        fallbackReason: null,
+        chunks: [{ sourceChunkId: `c_${index}`, messageId: `u${index}`, role: 'user', chunkIndex: 0, contentHash: '0'.repeat(64), text: 'x' }],
+        candidatesEncoding: null,
+        candidatesJson: null,
+        candidatesBase64: null,
+        candidatesHash: null,
+        decision: null,
+      };
+      await writeFile(join(spoolDir, `${batchId}.json`), JSON.stringify(entry));
+    }
+    const { controller, fetchImpl } = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      ctxOptions: {
+        contextMessages: [{ id: 'u_cap', role: 'user', content: [{ type: 'text', text: 'small message should fallback to metadata reserve' }] }],
+      },
+      overrides: {
+        homeDir,
+        b1ReleaseGate: true,
+        runtimeUnicodeVersion: '15.1.0',
+      },
+    });
+    await controller.start();
+    await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_cap' } });
+    expect(fetchImpl.callsFor('/ingest')).toHaveLength(0);
+    const fallbackEntries = controller.spool.listEntries().filter((entry) => entry.state === 'fallback_metadata');
+    expect(fallbackEntries).toHaveLength(1);
+    expect(fallbackEntries[0].omissionReason).toBe('capacity');
+    expect(controller.spool.getDeadLetterAudit()).toHaveLength(0);
+    expect(controller.getStatus().spool.metadataEntries).toBe(1);
+    await controller.dispose();
+  });
+
+  it('hidden gate=true awaiting + oversized chunk writes metadata-only fallback, no dead-letter/no network', async () => {
+    const { controller, fetchImpl } = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      ctxOptions: {
+        contextMessages: [{
+          id: 'big',
+          role: 'user',
+          content: [{ type: 'text', text: '汉'.repeat(70000) }],
+        }],
+      },
+      overrides: {
+        config: { runtimeUrl: BASE, maxChunkBytes: 225 * 1024 },
+        b1ReleaseGate: true,
+        runtimeUnicodeVersion: '15.1.0',
+      },
+    });
+    await controller.start();
+    await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_big' } });
+    expect(fetchImpl.callsFor('/ingest')).toHaveLength(0);
+    const entries = controller.spool.listEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].state).toBe('fallback_metadata');
+    expect(entries[0].omissionReason).toBe('chunks_oversize');
+    expect(typeof entries[0].cycleStartedAt).toBe('number');
+    expect(typeof entries[0].cycleDeadlineAt).toBe('number');
+    expect(controller.spool.getDeadLetterAudit()).toHaveLength(0);
+    expect(controller.getStatus().spool.metadataEntries).toBe(1);
+    await controller.dispose();
+  });
+});
 describe('controller serializes hostPlan + hostExtract through InternalGenerationCoordinator', () => {
   it('keeps same-session double-kind generate serial (overlap 0), isolated hashes, no duplicate capture', async () => {
     let active = 0;

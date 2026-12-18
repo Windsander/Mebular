@@ -14,12 +14,29 @@ export const EXTRACTION_MODE = 'auto';
 export const B1_EXTRACTION_CONTRACT_VERSION = 'b1';
 export const B1_PROVENANCE_AUTHORITY_VERSION = 1;
 export const B1_EVIDENCE_SCHEMA_VERSION = 1;
+export const B1_REQUIRED_UNICODE_VERSION = '15.1.0';
 export const B1_CAPABILITY_SOURCES = Object.freeze([
   'host_b1',
   'heuristic_safe_compat',
   'awaiting_b1_sidecar',
   'heuristic',
 ]);
+
+export function normalizeUnicodeVersionString(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?$/u.exec(trimmed);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = match[3] === undefined ? 0 : Number(match[3]);
+  if (![major, minor, patch].every((part) => Number.isSafeInteger(part))) return null;
+  return `${major}.${minor}.${patch}`;
+}
+
+export function b1RuntimeUnicodeSupported(unicodeVersion = process.versions.unicode) {
+  return normalizeUnicodeVersionString(unicodeVersion) === B1_REQUIRED_UNICODE_VERSION;
+}
 
 function asObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
@@ -129,8 +146,13 @@ export function selectExtractionSource(input = {}) {
   const abortSupported = input.hostGenerateSupportsAbort === true;
   const emergencyBrake = input.emergencyBrake === true;
   const sidecarVersion = input.sidecarVersion ?? null;
+  const runtimeUnicodeVersion = input.runtimeUnicodeVersion ?? process.versions.unicode;
+  const runtimeUnicodeSupported = typeof input.runtimeUnicodeSupported === 'boolean'
+    ? input.runtimeUnicodeSupported
+    : b1RuntimeUnicodeSupported(runtimeUnicodeVersion);
   const b1Contract = sidecarDeclaresB1Contract(sidecarVersion);
   const safeCompat = sidecarDeclaresExtractionSafeCompat(sidecarVersion);
+  const b1Ready = releaseGate && runtimeUnicodeSupported && !emergencyBrake && b1Contract;
   const base = {
     extractionMode: EXTRACTION_MODE,
     releaseGate,
@@ -139,6 +161,11 @@ export function selectExtractionSource(input = {}) {
     sidecarB1Contract: b1Contract,
     sidecarSafeCompat: safeCompat,
     emergencyBrake,
+    runtimeUnicodeVersion: String(runtimeUnicodeVersion ?? ''),
+    runtimeUnicodeSupported,
+    runtimeReady: runtimeUnicodeSupported,
+    b1Ready,
+    hostB1Eligible: b1Ready && hostGenerate,
   };
   if (!releaseGate) {
     return {
@@ -148,6 +175,30 @@ export function selectExtractionSource(input = {}) {
       awaiting: false,
       canSendExtractingIngest: true,
       legacyDefaultHeuristic: true,
+    };
+  }
+  if (!runtimeUnicodeSupported) {
+    // Runtime Unicode/NFKC tables do not match the frozen 15.1.0 contract:
+    // never enable B1 host; fall back to heuristic only when the sidecar is
+    // proven safe (B1 contract or explicit safe-compat); old sidecars still
+    // must not receive extracting ingest.
+    if (b1Contract || safeCompat) {
+      return {
+        ...base,
+        selectedSource: 'heuristic',
+        reason: 'runtime_unicode_unsupported',
+        awaiting: false,
+        canSendExtractingIngest: true,
+        legacyDefaultHeuristic: false,
+      };
+    }
+    return {
+      ...base,
+      selectedSource: 'awaiting_b1_sidecar',
+      reason: 'runtime_unicode_unsupported_sidecar_unsafe',
+      awaiting: true,
+      canSendExtractingIngest: false,
+      legacyDefaultHeuristic: false,
     };
   }
   if (emergencyBrake) {

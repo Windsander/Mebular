@@ -76,7 +76,7 @@
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:coverage": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch",
-    "lint": "eslint src tests tests-semantic scripts packages apps/desktop --ext .ts,.mjs",
+    "lint": "eslint src tests tests-semantic scripts packages apps/desktop --ext .ts,.mjs && eslint packages/opencode-plugin/index.js packages/opencode-plugin/redaction.js packages/opencode-plugin/extraction-mode.js packages/opencode-plugin/host-extract-parser.js packages/opencode-plugin/generation-isolation.js packages/opencode-plugin/internal-generation-coordinator.js packages/opencode-plugin/session-extraction-scheduler.js packages/opencode-plugin/extraction-spool.js",
     "check:architecture": "node scripts/check-architecture.mjs",
     "check:cleanliness": "node scripts/check-cleanliness.mjs",
     "check:surface-parity": "node scripts/check-surface-parity.mjs",

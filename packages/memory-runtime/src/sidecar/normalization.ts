@@ -32,6 +32,18 @@ function isCombiningMark(char: string): boolean {
   return /\p{M}/u.test(char);
 }
 
+function isHangulL(code: number): boolean {
+  return (code >= 0x1100 && code <= 0x115f) || (code >= 0xa960 && code <= 0xa97c);
+}
+
+function isHangulV(code: number): boolean {
+  return (code >= 0x1160 && code <= 0x11a7) || (code >= 0xd7b0 && code <= 0xd7c6);
+}
+
+function isHangulT(code: number): boolean {
+  return (code >= 0x11a8 && code <= 0x11ff) || (code >= 0xd7cb && code <= 0xd7fb);
+}
+
 interface MappedUnit {
   ch: string;
   start: number;
@@ -49,6 +61,9 @@ export interface B1NormalizedText {
   mapping: B1NormalizedMappingUnit[];
   normalizationVersion: typeof B1_NORMALIZATION_VERSION;
   unicodeVersion: typeof B1_NORMALIZATION_UNICODE_VERSION;
+  /** Actual runtime Unicode version (may differ from the required 15.1.0). */
+  runtimeUnicodeVersion: string;
+  runtimeSupported: boolean;
 }
 
 function nfkcWithMapping(input: string): MappedUnit[] {
@@ -59,13 +74,30 @@ function nfkcWithMapping(input: string): MappedUnit[] {
     if (cp === undefined) break;
     let group = String.fromCodePoint(cp);
     let cursor = index + group.length;
-    while (cursor < input.length) {
-      const nextCp = input.codePointAt(cursor);
-      if (nextCp === undefined) break;
-      const next = String.fromCodePoint(nextCp);
-      if (!isCombiningMark(next)) break;
-      group += next;
-      cursor += next.length;
+    if (cp !== undefined && isHangulL(cp)) {
+      // Hangul Jamo L+V(+T) composes into a syllable under NFKC.
+      while (cursor < input.length) {
+        const nextCp = input.codePointAt(cursor);
+        if (nextCp === undefined) break;
+        const next = String.fromCodePoint(nextCp);
+        if (isHangulV(nextCp) || isHangulT(nextCp)) {
+          group += next;
+          cursor += next.length;
+          continue;
+        }
+        if (!isCombiningMark(next)) break;
+        group += next;
+        cursor += next.length;
+      }
+    } else {
+      while (cursor < input.length) {
+        const nextCp = input.codePointAt(cursor);
+        if (nextCp === undefined) break;
+        const next = String.fromCodePoint(nextCp);
+        if (!isCombiningMark(next)) break;
+        group += next;
+        cursor += next.length;
+      }
     }
     const normalizedGroup = group.normalize('NFKC');
     for (let unitIndex = 0; unitIndex < normalizedGroup.length; unitIndex += 1) {
@@ -155,6 +187,8 @@ export function normalizeB1WithMapping(input: string): B1NormalizedText {
     mapping,
     normalizationVersion: B1_NORMALIZATION_VERSION,
     unicodeVersion: B1_NORMALIZATION_UNICODE_VERSION,
+    runtimeUnicodeVersion: String(process.versions.unicode ?? ''),
+    runtimeSupported: normalizeB1RuntimeSupported(),
   };
 }
 
@@ -221,7 +255,11 @@ export function computeQuoteSpan(input: string, quote: string): B1QuoteSpanResul
   };
 }
 
-/** Recompute a stored span and verify slice length/hash/version. */
+/**
+ * Recompute a stored span and verify slice length/hash/version.
+ * Fail-closed: BOTH fixed version fields must be present and exact; empty
+ * spans (spanStart === spanEnd / quoteLength 0) are always rejected.
+ */
 export function verifyQuoteSpan(input: string, span: {
   spanStart: number;
   spanEnd: number;
@@ -231,16 +269,32 @@ export function verifyQuoteSpan(input: string, span: {
   unicodeVersion?: string;
 }): boolean {
   const source = String(input ?? '');
-  if (span.normalizationVersion !== undefined && span.normalizationVersion !== B1_NORMALIZATION_VERSION) return false;
-  if (span.unicodeVersion !== undefined && span.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) return false;
-  if (!Number.isInteger(span.spanStart) || !Number.isInteger(span.spanEnd)) return false;
-  if (span.spanStart < 0 || span.spanEnd < span.spanStart || span.spanEnd > source.length) return false;
+  if (span.normalizationVersion !== B1_NORMALIZATION_VERSION) return false;
+  if (span.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) return false;
+  if (typeof span.quoteHash !== 'string' || !/^[0-9a-f]{64}$/u.test(span.quoteHash)) return false;
+  if (!Number.isSafeInteger(span.spanStart) || !Number.isSafeInteger(span.spanEnd)) return false;
+  if (!Number.isSafeInteger(span.quoteLength) || span.quoteLength <= 0) return false;
+  if (span.spanStart < 0 || span.spanEnd <= span.spanStart || span.spanEnd > source.length) return false;
+  if (span.spanEnd - span.spanStart !== span.quoteLength) return false;
   const slice = source.slice(span.spanStart, span.spanEnd);
   if (slice.length !== span.quoteLength) return false;
   return sha256HexUtf8(slice) === span.quoteHash;
 }
 
+/** Canonicalize a Unicode version string; '15.1' normalizes to '15.1.0'. */
+export function normalizeUnicodeVersionString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?$/u.exec(trimmed);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = match[3] === undefined ? 0 : Number(match[3]);
+  if (![major, minor, patch].every((part) => Number.isSafeInteger(part))) return null;
+  return `${major}.${minor}.${patch}`;
+}
+
 /** Runtime Unicode table check: mismatch/unverifiable must not enable B1 host. */
-export function normalizeB1RuntimeSupported(): boolean {
-  return process.versions.unicode === B1_NORMALIZATION_UNICODE_VERSION;
+export function normalizeB1RuntimeSupported(unicodeVersion: unknown = process.versions.unicode): boolean {
+  return normalizeUnicodeVersionString(unicodeVersion) === B1_NORMALIZATION_UNICODE_VERSION;
 }

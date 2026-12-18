@@ -27,7 +27,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { constants as zlibConstants, deflateRawSync, gunzipSync } from 'node:zlib';
 import { B1_REDACTION_POLICY_VERSION } from './redaction.js';
@@ -220,7 +220,7 @@ function crc32(buffer) {
 
 /**
  * Deterministic gzip: level=9, strategy=default, windowBits=15, memLevel=8,
- * MTIME=0, XFL=0, OS=0, no filename/comment/extra header.
+ * MTIME=0, XFL=0, OS=255, no filename/comment/extra header.
  */
 export function gzipDeterministic(input) {
   const buffer = Buffer.isBuffer(input) ? input : Buffer.from(String(input ?? ''), 'utf8');
@@ -230,7 +230,7 @@ export function gzipDeterministic(input) {
     memLevel: 8,
     strategy: zlibConstants.Z_DEFAULT_STRATEGY,
   });
-  const header = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  const header = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
   const trailer = Buffer.alloc(8);
   trailer.writeUInt32LE(crc32(buffer), 0);
   trailer.writeUInt32LE(buffer.length >>> 0, 4);
@@ -469,24 +469,45 @@ export function applyCapabilityLoss(entry, options = {}) {
   if (!state) return { ok: false, reason: 'unknown_state' };
   const now = Number.isFinite(options.now) ? options.now : Date.now();
   const hasBuffer = options.hasBuffer !== false;
-  const hostSent = entry.sent === true || entry.hostSent === true || entry.sentAt !== undefined;
-  const fbSent = entry.fbSent === true || entry.fallbackSent === true || entry.fbSentAt !== undefined;
+  const hostSent = entry.sent === true || entry.hostSent === true || entry.sentAt !== undefined && entry.sentAt !== null;
+  const fbSent = entry.fbSent === true || entry.fallbackSent === true || entry.fbSentAt !== undefined && entry.fbSentAt !== null;
   const fbTimedOut = entry.fbTimedOut === true;
   const fbUnknown = entry.fbUnknown === true || entry.fallbackUnknown === true;
   const hostUnknown = entry.unknown === true || entry.hostUnknown === true;
+  const hostTimedOut = entry.hostTimedOut === true || entry.hostTimeout === true;
+  const hostPostSend = hostSent || hostUnknown || hostTimedOut;
+  const fbPostSend = fbSent || fbTimedOut || fbUnknown;
 
-  if (['ingesting_host', 'sent', 'unknown', 'queued', 'host_terminal', 'terminal_failed', 'pending_extraction', 'reconcile_wait'].includes(state)) {
-    if (state === 'reconcile_wait' && !hostSent && !hostUnknown) {
-      // pre-send reconcile_wait is allowed below
-    } else {
-      return { ok: false, reason: 'post_send_capability_loss_forbidden', state };
-    }
+  if (['ingesting_host', 'sent', 'unknown', 'queued', 'host_terminal', 'terminal_failed', 'pending_extraction'].includes(state)) {
+    return { ok: false, reason: 'post_send_capability_loss_forbidden', state };
   }
-  if (state === 'ingesting_fallback' && (fbSent || fbTimedOut || fbUnknown || hostSent || hostUnknown)) {
+  if (state === 'reconcile_wait' && (hostPostSend || fbPostSend)) {
+    return {
+      ok: false,
+      reason: hostPostSend ? 'post_send_capability_loss_forbidden' : 'fallback_already_sent_or_unknown',
+      state,
+    };
+  }
+  if (state === 'ingesting_fallback' && (fbPostSend || hostPostSend)) {
     return { ok: false, reason: 'fallback_already_sent_or_unknown', state };
   }
   if (state === 'fallback_metadata' && !hasBuffer) {
     return { ok: false, reason: 'fallback_buffer_not_retained', state };
+  }
+  if (state === 'fallback_metadata' && (hostPostSend || fbPostSend)) {
+    return {
+      ok: false,
+      reason: hostPostSend ? 'post_send_capability_loss_forbidden' : 'fallback_already_sent_or_unknown',
+      state,
+    };
+  }
+  if (['buffered', 'generating', 'generated', 'candidates_stored', 'prewrite_rejected', 'retry_wait'].includes(state)
+    && (hostPostSend || fbPostSend)) {
+    return {
+      ok: false,
+      reason: hostPostSend ? 'post_send_capability_loss_forbidden' : 'fallback_already_sent_or_unknown',
+      state,
+    };
   }
   if (state === 'generating') {
     const next = {
@@ -508,9 +529,6 @@ export function applyCapabilityLoss(entry, options = {}) {
       lateGuard: true,
       metric: 'awaitingB1Sidecar',
     };
-  }
-  if (state === 'ingesting_fallback' && (entry.fbSent === true || entry.fbTimedOut === true || entry.fbUnknown === true)) {
-    return { ok: false, reason: 'fallback_already_sent_or_unknown', state };
   }
   if (state === 'prewrite_rejected' || state === 'retry_wait' || state === 'buffered'
     || state === 'generated' || state === 'candidates_stored' || state === 'fallback_metadata'
@@ -640,10 +658,7 @@ export function enrichChunksWithSourceIds(input = {}) {
  * chronological order, trim oldest chunks until serialized JSON UTF-8 <=192KiB.
  */
 export function prepareBatchChunks(input = {}) {
-  const maxMessages = Math.min(
-    Number.isInteger(input.maxCaptureMessages) ? input.maxCaptureMessages : B1_SPOOL_LIMITS.maxCaptureMessages,
-    B1_SPOOL_LIMITS.maxCaptureMessages,
-  );
+  const maxMessages = B1_SPOOL_LIMITS.maxCaptureMessages;
   const all = Array.isArray(input.chunks) ? input.chunks : [];
   const eligible = all
     .map((chunk, index) => ({ chunk, index }))
@@ -654,23 +669,31 @@ export function prepareBatchChunks(input = {}) {
       _sortIndex: index,
     }))
     .sort((left, right) => (left.at - right.at) || (left._sortIndex - right._sortIndex));
-  const selected = eligible.slice(-maxMessages);
-  const enriched = enrichChunksWithSourceIds({
+  const rawEligible = eligible.map(({ _sortIndex, ...chunk }) => chunk);
+  const enrichedEligible = enrichChunksWithSourceIds({
     agentId: input.agentId,
     threadId: input.threadId,
-    chunks: selected,
+    chunks: rawEligible,
   });
-  const trimmedChunks = [];
-  let chunks = enriched.slice();
+  const splitIndex = Math.max(0, enrichedEligible.length - maxMessages);
+  const droppedByWindow = enrichedEligible.slice(0, splitIndex);
+  const selected = enrichedEligible.slice(splitIndex);
+  const fingerprintOf = (chunk) => ({
+    sourceChunkId: chunk.sourceChunkId,
+    messageId: chunk.messageId,
+    role: chunk.role,
+    chunkIndex: chunk.chunkIndex,
+    contentHash: chunk.contentHash,
+  });
+  const trimmedChunks = droppedByWindow.map(fingerprintOf);
+  const deferredChunks = droppedByWindow.slice();
+  let chunks = selected.slice();
   while (chunks.length > 0 && spoolByteLength(chunks) > B1_SPOOL_CHUNKS_MAX_BYTES) {
     const oldest = chunks.shift();
-    if (oldest) trimmedChunks.push({
-      sourceChunkId: oldest.sourceChunkId,
-      messageId: oldest.messageId,
-      role: oldest.role,
-      chunkIndex: oldest.chunkIndex,
-      contentHash: oldest.contentHash,
-    });
+    if (oldest) {
+      trimmedChunks.push(fingerprintOf(oldest));
+      deferredChunks.push(oldest);
+    }
   }
   if (chunks.length === 0) {
     return {
@@ -679,6 +702,8 @@ export function prepareBatchChunks(input = {}) {
       omissionReason: 'chunks_oversize',
       chunks: [],
       trimmedChunks,
+      deferredChunks: droppedByWindow.slice(),
+      oversizeChunks: selected.slice(),
       metric: 'batch_chunks_trimmed_to_cap',
     };
   }
@@ -686,6 +711,7 @@ export function prepareBatchChunks(input = {}) {
     ok: true,
     chunks,
     trimmedChunks,
+    deferredChunks,
     chunksTrimmedToCap: trimmedChunks.length > 0,
     metric: trimmedChunks.length > 0 ? 'batch_chunks_trimmed_to_cap' : null,
   };
@@ -719,6 +745,12 @@ export function createFallbackMetadataInput(input = {}) {
   };
 }
 
+const B1_FALLBACK_METADATA_FIELDS = new Set([
+  'schema', 'batchId', 'requestIdH', 'requestIdFb', 'state', 'omissionReason',
+  'attempts', 'createdAt', 'expiresAt', 'cycleStartedAt', 'cycleDeadlineAt',
+  'cycleAttempts', 'totalCycles', 'fallbackReason',
+]);
+
 function validateFallbackMetadataEntry(entry, { requireClocks = true } = {}) {
   if (!asObject(entry)) return { ok: false, reason: 'entry_invalid' };
   if (entry.state !== 'fallback_metadata') return { ok: false, reason: 'not_fallback_metadata' };
@@ -729,6 +761,11 @@ function validateFallbackMetadataEntry(entry, { requireClocks = true } = {}) {
   if (entry.candidatesJson !== null && entry.candidatesJson !== undefined) return { ok: false, reason: 'metadata_contains_candidates' };
   if (entry.candidatesBase64 !== null && entry.candidatesBase64 !== undefined) return { ok: false, reason: 'metadata_contains_candidates' };
   if (entry.candidates !== undefined && entry.candidates !== null) return { ok: false, reason: 'metadata_contains_candidates' };
+  for (const key of Object.keys(entry)) {
+    if (!B1_FALLBACK_METADATA_FIELDS.has(key)) {
+      return { ok: false, reason: 'metadata_extra_fields', field: key };
+    }
+  }
   if (!Number.isFinite(entry.createdAt) || !Number.isFinite(entry.expiresAt)) {
     return { ok: false, reason: 'metadata_times_invalid' };
   }
@@ -765,6 +802,11 @@ export class ExtractionSpool {
     this.dir = options.dir ?? join(options.home, B1_SPOOL_DIR_NAME);
     this.now = typeof options.now === 'function' ? options.now : Date.now;
     this.auditFile = join(this.dir, '_dead-letter-audit.json');
+    this.durability = {
+      degraded: false,
+      errors: 0,
+      lastErrorCode: null,
+    };
     this.stats = {
       spoolWritten: 0,
       spoolAcked: 0,
@@ -788,19 +830,26 @@ export class ExtractionSpool {
     }
   }
 
+  recordDurabilityFailure(error) {
+    this.durability.degraded = true;
+    this.durability.errors += 1;
+    this.durability.lastErrorCode = typeof error?.code === 'string' ? error.code : 'durability_error';
+  }
+
   fsyncDir() {
     let fd = null;
     try {
       fd = openSync(this.dir, 'r');
       fsyncSync(fd);
-    } catch {
-      // Directory fsync unsupported on some platforms.
+    } catch (error) {
+      this.recordDurabilityFailure(error);
+      throw error;
     } finally {
       if (fd !== null) {
         try {
           closeSync(fd);
-        } catch {
-          // Best effort.
+        } catch (error) {
+          this.recordDurabilityFailure(error);
         }
       }
     }
@@ -833,24 +882,24 @@ export class ExtractionSpool {
       }
       try {
         if (existsSync(tmp)) unlinkSync(tmp);
-      } catch {
-        // ignore
+      } catch (cleanupError) {
+        this.recordDurabilityFailure(cleanupError);
       }
+      this.recordDurabilityFailure(error);
       throw error;
     }
   }
 
   unlinkEntryFile(file) {
+    if (!existsSync(file)) return false;
     try {
-      if (existsSync(file)) {
-        unlinkSync(file);
-        this.fsyncDir();
-        return true;
-      }
-    } catch {
-      // Best effort.
+      unlinkSync(file);
+      this.fsyncDir();
+      return true;
+    } catch (error) {
+      this.recordDurabilityFailure(error);
+      throw error;
     }
-    return false;
   }
 
   entryFile(batchId) {
@@ -863,18 +912,19 @@ export class ExtractionSpool {
   cleanTemporaryFiles() {
     if (!existsSync(this.dir)) return 0;
     let removed = 0;
-    for (const name of readdirSync(this.dir)) {
-      if (!name.includes('.tmp-')) continue;
-      try {
+    try {
+      for (const name of readdirSync(this.dir)) {
+        if (!name.includes('.tmp-')) continue;
         unlinkSync(join(this.dir, name));
         removed += 1;
-      } catch {
-        // ignore
       }
-    }
-    if (removed > 0) {
-      this.fsyncDir();
-      this.stats.spoolTemporaryCleaned += removed;
+      if (removed > 0) {
+        this.fsyncDir();
+        this.stats.spoolTemporaryCleaned += removed;
+      }
+    } catch (error) {
+      this.recordDurabilityFailure(error);
+      throw error;
     }
     return removed;
   }
@@ -966,18 +1016,12 @@ export class ExtractionSpool {
     return { entries, corrupt };
   }
 
-  deadLetterEntry(entryOrBatchId, options = {}) {
+  auditDeadLetterEntry(entryOrBatchId, options = {}) {
     const now = Number.isFinite(options.now) ? options.now : this.now();
     const entry = asObject(entryOrBatchId) ? entryOrBatchId : null;
     const batchId = entry?.batchId ?? String(entryOrBatchId ?? '');
     const state = options.state ?? entry?.state ?? '';
     const reason = options.reason ?? 'dead_letter';
-    if (typeof options.file === 'string' && options.file.length > 0 && existsSync(options.file)) {
-      this.unlinkEntryFile(options.file);
-    } else if (typeof batchId === 'string' && SAFE_BATCH_ID_RE.test(batchId)) {
-      const file = this.entryFile(batchId);
-      if (existsSync(file)) this.unlinkEntryFile(file);
-    }
     const audit = this.recordDeadLetterAudit({
       at: now,
       batchId,
@@ -992,6 +1036,20 @@ export class ExtractionSpool {
     if (reason === 'metadata_reserve_full') this.stats.spoolMetadataReserveFull += 1;
     if (reason === 'metadata_write_failed') this.stats.spoolMetadataWriteFailed += 1;
     return { ok: true, deadLettered: true, audit };
+  }
+
+  deadLetterEntry(entryOrBatchId, options = {}) {
+    const entry = asObject(entryOrBatchId) ? entryOrBatchId : null;
+    const batchId = entry?.batchId ?? String(entryOrBatchId ?? '');
+    if (options.deleteFile !== false) {
+      if (typeof options.file === 'string' && options.file.length > 0 && existsSync(options.file)) {
+        this.unlinkEntryFile(options.file);
+      } else if (typeof batchId === 'string' && SAFE_BATCH_ID_RE.test(batchId)) {
+        const file = this.entryFile(batchId);
+        if (existsSync(file)) this.unlinkEntryFile(file);
+      }
+    }
+    return this.auditDeadLetterEntry(entryOrBatchId, options);
   }
 
   getEntry(batchId) {
@@ -1035,7 +1093,7 @@ export class ExtractionSpool {
         continue;
       }
       if (expiresAt !== null && now >= expiresAt) {
-        this.deadLetterEntry(entry, { now, reason: 'expired', state: state ?? entry.state });
+        this.deadLetterEntry(entry, { now, file: item.file, reason: 'expired', state: state ?? entry.state });
       }
     }
   }
@@ -1046,6 +1104,9 @@ export class ExtractionSpool {
     const common = validateEntryCommon(entry);
     if (!common.ok) return { ok: false, reason: common.reason };
     if (common.state !== entry.state) return { ok: false, reason: 'state_alias_not_allowed_on_write' };
+    if (common.state === 'ack' || common.state === 'dead_letter') {
+      return { ok: false, reason: 'terminal_state_not_writable' };
+    }
     if (common.state === 'fallback_metadata') {
       return this.writeFallbackMetadata(entry, { now, ...options });
     }
@@ -1098,8 +1159,6 @@ export class ExtractionSpool {
     const { entries } = this.scanEntries();
     let dataEntries = 0;
     let dataBytes = 0;
-    let metadataEntries = 0;
-    let metadataBytes = 0;
     let totalEntries = 0;
     let totalBytes = 0;
     for (const item of entries) {
@@ -1107,10 +1166,7 @@ export class ExtractionSpool {
       const state = normalizeSpoolState(item.entry.state);
       totalEntries += 1;
       totalBytes += item.bytes;
-      if (state === 'fallback_metadata') {
-        metadataEntries += 1;
-        metadataBytes += item.bytes;
-      } else {
+      if (state !== 'fallback_metadata') {
         dataEntries += 1;
         dataBytes += item.bytes;
       }
@@ -1174,6 +1230,18 @@ export class ExtractionSpool {
       return { ok: false, reason: 'spool_dir_unavailable' };
     }
     this.cleanupEligibleForCapacity(now);
+    const targetFile = this.entryFile(entry.batchId);
+    const targetExists = existsSync(targetFile);
+    let existingTarget = null;
+    if (targetExists) {
+      try {
+        existingTarget = JSON.parse(readFileSync(targetFile, 'utf8'));
+      } catch {
+        existingTarget = null;
+      }
+    }
+    const existingIsMetadata = asObject(existingTarget)
+      && normalizeSpoolState(existingTarget.state) === 'fallback_metadata';
     const { entries } = this.scanEntries();
     let metadataCount = 0;
     let metadataBytes = 0;
@@ -1197,27 +1265,37 @@ export class ExtractionSpool {
       return {
         ok: false,
         deadLettered: true,
+        existingPreserved: true,
         reason: 'metadata_reserve_full',
         omissionReason: 'metadata_reserve_full',
         telemetry: 'spool_metadata_reserve_full',
-        deadLetter: this.deadLetterEntry(entry, {
+        deadLetter: this.auditDeadLetterEntry(entry, {
           now,
           reason: 'metadata_reserve_full',
           state: 'fallback_metadata',
         }),
       };
     }
-    const file = this.entryFile(entry.batchId);
+    if (targetExists && !existingIsMetadata) {
+      return {
+        ok: false,
+        deadLettered: false,
+        reason: 'existing_entry_conflict',
+        existingPreserved: true,
+      };
+    }
+    const file = targetFile;
     try {
       this.atomicWrite(file, JSON.stringify(entry));
     } catch (error) {
       return {
         ok: false,
         deadLettered: true,
+        existingPreserved: true,
         reason: 'metadata_write_failed',
         omissionReason: 'metadata_write_failed',
         telemetry: 'spool_metadata_write_failed',
-        deadLetter: this.deadLetterEntry(entry, {
+        deadLetter: this.auditDeadLetterEntry(entry, {
           now,
           reason: 'metadata_write_failed',
           state: 'fallback_metadata',
@@ -1259,33 +1337,61 @@ export class ExtractionSpool {
 
   storeCandidates(entry, candidates, options = {}) {
     const now = Number.isFinite(options.now) ? options.now : this.now();
+    if (!asObject(entry) || typeof entry.batchId !== 'string' || !SAFE_BATCH_ID_RE.test(entry.batchId)) {
+      return { ok: false, reason: 'entry_invalid' };
+    }
+    // Authoritative persisted state wins; never let an in-memory stale object
+    // bypass transitions or rewrite a post-send entry.
+    const persisted = this.getEntry(entry.batchId);
+    const current = persisted ?? entry;
+    const currentState = normalizeSpoolState(current.state);
+    const postSendStates = new Set([
+      'ingesting_host', 'sent', 'unknown', 'queued', 'host_terminal',
+      'terminal_failed', 'reconcile_wait', 'pending_extraction',
+      'ingesting_fallback', 'prewrite_rejected', 'fallback_metadata', 'dead_letter', 'ack',
+    ]);
+    if (!currentState || postSendStates.has(currentState)
+      || current.sent === true || current.hostSent === true
+      || (current.sentAt !== undefined && current.sentAt !== null)
+      || current.unknown === true || current.hostUnknown === true
+      || current.fbSent === true || current.fbTimedOut === true || current.fbUnknown === true
+      || current.fallbackSent === true || current.fallbackUnknown === true) {
+      return {
+        ok: false,
+        reason: `post_send_or_invalid_transition:${current.state}->candidates_stored`,
+        currentState: current.state ?? null,
+        persisted: persisted !== null,
+      };
+    }
+    if (currentState !== 'generated' || !canTransitionSpoolState(currentState, 'candidates_stored')) {
+      return {
+        ok: false,
+        reason: `transition_not_allowed:${currentState}->candidates_stored`,
+        currentState,
+        persisted: persisted !== null,
+      };
+    }
     const encoded = encodeCandidates(candidates);
     if (!encoded.ok) {
-      if (encoded.metric === 'spool_candidates_uncompressed_oversize_fallback_heuristic') {
-        this.stats.spoolCandidatesOversizeFallbackHeuristic += 1;
-      } else {
-        this.stats.spoolCandidatesOversizeFallbackHeuristic += 1;
-      }
+      this.stats.spoolCandidatesOversizeFallbackHeuristic += 1;
       return {
         ...encoded,
         fallbackHeuristic: true,
         spoolState: 'fallback_metadata',
-        sameBatchId: entry?.batchId ?? null,
-        sameRequestIdFb: entry?.requestIdFb ?? null,
+        sameBatchId: current.batchId,
+        sameRequestIdFb: current.requestIdFb ?? null,
       };
     }
     let chosen = encoded;
-    let next = {
-      ...entry,
-      schema: B1_SPOOL_SCHEMA,
-      state: 'candidates_stored',
-      candidatesEncoding: chosen.encoding,
-      candidatesJson: chosen.candidatesJson,
-      candidatesBase64: chosen.candidatesBase64,
-      candidatesHash: chosen.candidatesHash,
-      updatedAt: now,
-    };
-    if (chosen.encoding === 'json' && spoolByteLength(next) > B1_SPOOL_ENTRY_MAX_BYTES) {
+    const buildTransition = (candidateEncoding) => applySpoolTransition(current, 'candidates_stored', {
+      candidatesEncoding: candidateEncoding.encoding,
+      candidatesJson: candidateEncoding.candidatesJson,
+      candidatesBase64: candidateEncoding.candidatesBase64,
+      candidatesHash: candidateEncoding.candidatesHash,
+    }, { now });
+    let transitioned = buildTransition(chosen);
+    if (!transitioned.ok) return transitioned;
+    if (chosen.encoding === 'json' && spoolByteLength(transitioned.entry) > B1_SPOOL_ENTRY_MAX_BYTES) {
       // JSON branch does not fit the 384KiB final-entry cap: try gzip branch.
       const gzipEncoded = encodeCandidates(candidates, { forceGzip: true });
       if (!gzipEncoded.ok) {
@@ -1294,22 +1400,14 @@ export class ExtractionSpool {
           ...gzipEncoded,
           fallbackHeuristic: true,
           spoolState: 'fallback_metadata',
-          sameBatchId: entry?.batchId ?? null,
-          sameRequestIdFb: entry?.requestIdFb ?? null,
+          sameBatchId: current.batchId,
+          sameRequestIdFb: current.requestIdFb ?? null,
         };
       }
       chosen = gzipEncoded;
-      next = {
-        ...entry,
-        schema: B1_SPOOL_SCHEMA,
-        state: 'candidates_stored',
-        candidatesEncoding: chosen.encoding,
-        candidatesJson: chosen.candidatesJson,
-        candidatesBase64: chosen.candidatesBase64,
-        candidatesHash: chosen.candidatesHash,
-        updatedAt: now,
-      };
-      if (spoolByteLength(next) > B1_SPOOL_ENTRY_MAX_BYTES) {
+      transitioned = buildTransition(chosen);
+      if (!transitioned.ok) return transitioned;
+      if (spoolByteLength(transitioned.entry) > B1_SPOOL_ENTRY_MAX_BYTES) {
         this.stats.spoolCandidatesOversizeFallbackHeuristic += 1;
         return {
           ok: false,
@@ -1318,11 +1416,12 @@ export class ExtractionSpool {
           fallbackHeuristic: true,
           fallbackMetadataNeeded: true,
           omissionReason: 'entry_oversize',
-          sameBatchId: entry?.batchId ?? null,
-          sameRequestIdFb: entry?.requestIdFb ?? null,
+          sameBatchId: current.batchId,
+          sameRequestIdFb: current.requestIdFb ?? null,
         };
       }
     }
+    const next = transitioned.entry;
     const write = this.writeEntry(next, { now });
     if (!write.ok) {
       return {
@@ -1331,8 +1430,8 @@ export class ExtractionSpool {
         fallbackHeuristic: write.fallbackMetadataNeeded === true,
         fallbackMetadataNeeded: write.fallbackMetadataNeeded === true,
         omissionReason: write.omissionReason,
-        sameBatchId: entry?.batchId ?? null,
-        sameRequestIdFb: entry?.requestIdFb ?? null,
+        sameBatchId: current.batchId,
+        sameRequestIdFb: current.requestIdFb ?? null,
       };
     }
     return {
@@ -1428,7 +1527,7 @@ export class ExtractionSpool {
         changed = true;
       }
       if (!Number.isFinite(entry.createdAt)) {
-        this.deadLetterEntry(entry, { now, reason: 'entry_times_invalid', state: entry.state });
+        this.deadLetterEntry(entry, { now, file: item.file, reason: 'entry_times_invalid', state: entry.state });
         summary.deadLettered += 1;
         summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: 'entry_times_invalid' });
         continue;
@@ -1447,7 +1546,7 @@ export class ExtractionSpool {
         changed = true;
         summary.migrated += 1;
         if (now >= entry.expiresAt) {
-          this.deadLetterEntry(entry, { now, reason: 'expired', state: entry.state });
+          this.deadLetterEntry(entry, { now, file: item.file, reason: 'expired', state: entry.state });
           summary.deadLettered += 1;
           summary.expired += 1;
           summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: 'expired' });
@@ -1455,7 +1554,7 @@ export class ExtractionSpool {
         }
       }
       if (now >= entry.expiresAt) {
-        this.deadLetterEntry(entry, { now, reason: 'expired', state: entry.state });
+        this.deadLetterEntry(entry, { now, file: item.file, reason: 'expired', state: entry.state });
         summary.deadLettered += 1;
         summary.expired += 1;
         summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: 'expired' });
@@ -1463,13 +1562,13 @@ export class ExtractionSpool {
       }
       if ((Number.isFinite(entry.totalCycles) && entry.totalCycles > B1_SPOOL_MAX_CYCLES)
         || (Number.isFinite(entry.cycleAttempts) && entry.cycleAttempts > B1_SPOOL_MAX_CYCLE_ATTEMPTS)) {
-        this.deadLetterEntry(entry, { now, reason: 'cycle_exhausted', state: entry.state });
+        this.deadLetterEntry(entry, { now, file: item.file, reason: 'cycle_exhausted', state: entry.state });
         summary.deadLettered += 1;
         summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: 'cycle_exhausted' });
         continue;
       }
       if (spoolByteLength(entry) > B1_SPOOL_ENTRY_MAX_BYTES) {
-        this.deadLetterEntry(entry, { now, reason: 'entry_oversize', state: entry.state });
+        this.deadLetterEntry(entry, { now, file: item.file, reason: 'entry_oversize', state: entry.state });
         summary.deadLettered += 1;
         summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: 'entry_oversize' });
         continue;
@@ -1477,7 +1576,7 @@ export class ExtractionSpool {
       if (entry.state === 'fallback_metadata') {
         const validation = validateFallbackMetadataEntry(entry, { requireClocks: true });
         if (!validation.ok) {
-          this.deadLetterEntry(entry, { now, reason: 'metadata_invalid', state: entry.state });
+          this.deadLetterEntry(entry, { now, file: item.file, reason: 'metadata_invalid', state: entry.state });
           summary.deadLettered += 1;
           summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: 'metadata_invalid' });
           continue;
@@ -1499,11 +1598,23 @@ export class ExtractionSpool {
         });
         continue;
       }
+      if ((entry.candidatesEncoding !== undefined && entry.candidatesEncoding !== null)
+        || entry.state === 'candidates_stored'
+        || (entry.state === 'awaiting_b1_sidecar' && entry.candidatesHash && entry.candidatesEncoding)) {
+        const decoded = decodeCandidatesFromEntry(entry);
+        if (!decoded.ok) {
+          this.deadLetterEntry(entry, { now, file: item.file, reason: `candidates_invalid:${decoded.reason}`, state: entry.state });
+          summary.deadLettered += 1;
+          summary.quarantined += 1;
+          summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: decoded.reason });
+          continue;
+        }
+      }
       if (entry.state === 'awaiting_b1_sidecar') {
         const hasChunks = Array.isArray(entry.chunks) && entry.chunks.length > 0;
         const hasCandidates = typeof entry.candidatesEncoding === 'string' && entry.candidatesEncoding.length > 0 && entry.candidatesHash;
         if (!hasChunks && !hasCandidates) {
-          this.deadLetterEntry(entry, { now, reason: 'awaiting_missing_payload', state: entry.state });
+          this.deadLetterEntry(entry, { now, file: item.file, reason: 'awaiting_missing_payload', state: entry.state });
           summary.deadLettered += 1;
           summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: 'awaiting_missing_payload' });
           continue;
@@ -1528,21 +1639,10 @@ export class ExtractionSpool {
         continue;
       }
       if (entry.state === 'dead_letter' || entry.state === 'terminal_failed') {
-        this.deadLetterEntry(entry, { now, reason: entry.state === 'terminal_failed' ? 'terminal_failed' : 'dead_letter', state: entry.state });
+        this.deadLetterEntry(entry, { now, file: item.file, reason: entry.state === 'terminal_failed' ? 'terminal_failed' : 'dead_letter', state: entry.state });
         summary.deadLettered += 1;
         summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: entry.state });
         continue;
-      }
-      if ((entry.candidatesEncoding !== undefined && entry.candidatesEncoding !== null)
-        || entry.state === 'candidates_stored') {
-        const decoded = decodeCandidatesFromEntry(entry);
-        if (!decoded.ok) {
-          this.deadLetterEntry(entry, { now, reason: `candidates_invalid:${decoded.reason}`, state: entry.state });
-          summary.deadLettered += 1;
-          summary.quarantined += 1;
-          summary.actions.push({ batchId: entry.batchId, state: entry.state, action: 'dead_letter', reason: decoded.reason });
-          continue;
-        }
       }
       if (entry.state === 'generating') {
         // Crash in generating is pre-send: never replay partial output or send.
@@ -1592,6 +1692,8 @@ export class ExtractionSpool {
     }));
     let data = items.filter((entry) => entry.state !== 'fallback_metadata');
     let metadata = items.filter((entry) => entry.state === 'fallback_metadata');
+    const waitingStates = new Set(['awaiting_b1_sidecar']);
+    const unknownStates = new Set(['fallback_metadata', 'sent', 'unknown', 'ingesting_host', 'reconcile_wait', 'pending_extraction', 'ingesting_fallback', 'prewrite_rejected']);
     const deadLetterIfOver = (list, maxCount, maxBytes, reason) => {
       let count = list.length;
       let bytes = list.reduce((sum, entry) => sum + entry.item.bytes, 0);
@@ -1601,11 +1703,13 @@ export class ExtractionSpool {
         const victim = sorted.shift();
         bytes -= victim.item.bytes;
         count -= 1;
-        this.deadLetterEntry(victim.item.entry, { now, reason, state: victim.state });
+        this.deadLetterEntry(victim.item.entry, { now, file: victim.item.file, reason, state: victim.state });
         if (summary) {
           summary.deadLettered += 1;
           summary.actions.push({ batchId: victim.item.batchId, state: victim.state, action: 'dead_letter', reason });
           summary.retained = summary.retained.filter((entry) => entry.batchId !== victim.item.batchId);
+          if (waitingStates.has(victim.state)) summary.awaiting = Math.max(0, summary.awaiting - 1);
+          if (unknownStates.has(victim.state)) summary.failClosedUnknown = Math.max(0, summary.failClosedUnknown - 1);
         }
       }
     };
@@ -1621,12 +1725,15 @@ export class ExtractionSpool {
     let totalCount = remaining.length;
     for (const entry of remaining) {
       if (totalCount <= B1_SPOOL_MAX_ENTRIES && totalBytes <= B1_SPOOL_MAX_BYTES) break;
-      this.deadLetterEntry(entry.item.entry, { now, reason: 'capacity', state: entry.state });
+      this.deadLetterEntry(entry.item.entry, { now, file: entry.item.file, reason: 'capacity', state: entry.state });
       totalBytes -= entry.item.bytes;
       totalCount -= 1;
       if (summary) {
         summary.deadLettered += 1;
         summary.actions.push({ batchId: entry.item.batchId, state: entry.state, action: 'dead_letter', reason: 'capacity' });
+        summary.retained = summary.retained.filter((retained) => retained.batchId !== entry.item.batchId);
+        if (waitingStates.has(entry.state)) summary.awaiting = Math.max(0, summary.awaiting - 1);
+        if (unknownStates.has(entry.state)) summary.failClosedUnknown = Math.max(0, summary.failClosedUnknown - 1);
       }
     }
   }
@@ -1658,6 +1765,7 @@ export class ExtractionSpool {
       metadataEntries,
       metadataBytes,
       corrupt: corrupt.length,
+      durability: { ...this.durability },
       stats: { ...this.stats },
       deadLetterCount: this.getDeadLetterAudit().length,
     };

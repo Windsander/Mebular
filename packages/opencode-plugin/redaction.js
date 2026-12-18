@@ -38,7 +38,7 @@ const R11_ID_RE = /(?<![0-9A-Za-z])\d{17}[0-9Xx](?![0-9A-Za-z])/g;
 const R11_CARD_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
 const R12_ADDRESS_RE = /(?:[\u4e00-\u9fa5]{2,}(?:省|市|区|县)){1,3}[\u4e00-\u9fa5A-Za-z0-9]{1,20}(?:路|街|大道|巷)[\u4e00-\u9fa5A-Za-z0-9]{0,20}(?:号|弄)/g;
 
-function countMatches(value, pattern) {
+function countWeakSeparators(value) {
   let count = 0;
   for (let index = 0; index < value.length; index += 1) {
     if (value[index] === '.' || value[index] === '-') count += 1;
@@ -55,7 +55,7 @@ function validBearerToken(token) {
   const lower = (core.match(/[a-z]/gu) ?? []).length;
   if (upper >= 2 && lower >= 1) return true;
   if (/[_~+/=]/u.test(core)) return true;
-  return countMatches(core, /[.-]/u) >= 2;
+  return countWeakSeparators(core) >= 2;
 }
 
 function validBasicPadded(token) {

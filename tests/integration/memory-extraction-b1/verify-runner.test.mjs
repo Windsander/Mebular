@@ -80,10 +80,23 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.dirtySourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.node.version).toBe(process.version);
     expect(Array.isArray(manifest.commands)).toBe(true);
-    expect(manifest.commands[0].exitCode).toBe(0);
+    expect(manifest.commands.some((entry) => entry.name === 'sidecar-current-source-compile' && entry.exitCode === 0)).toBe(true);
+    expect(manifest.commands.some((entry) => (
+      entry.name === 'negative-control-assertion-failure'
+      && entry.exitCode !== 0
+      && entry.expectedFailure === true
+    ))).toBe(true);
+    expect(manifest.commands.every((entry) => !String(entry.command).includes(tmpdir()))).toBe(true);
     expect(manifest.buildHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.consistent).toBe(true);
-    expect(manifest.sourceBuild.comparedFiles).toBeGreaterThan(0);
+    expect(manifest.sourceBuild.fileScope).toContain('all dist/sidecar files');
+    expect(manifest.sourceBuild.expectedFiles).toBe(73);
+    expect(manifest.sourceBuild.expectedJsFiles).toBe(73);
+    expect(manifest.sourceBuild.expectedAllFiles).toBe(292);
+    expect(manifest.sourceBuild.filesetsEqual).toBe(true);
+    expect(manifest.sourceBuild.comparedFiles).toBe(73);
+    expect(manifest.sourceBuild.comparedAllFiles).toBe(292);
+    expect(manifest.sourceBuild.distFiles).toHaveLength(292);
     expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
@@ -104,6 +117,18 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.checks.some((check) => check.name === 'normalization-fixture')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'hmac-canonical-fixture')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'sidecar-version-no-b1-contract')).toBe(true);
+    expect(manifest.checks.some((check) => (
+      check.name === 'normalization-runtime-support'
+      && check.runtimeUnicode === process.versions.unicode
+      && check.requiredUnicodeVersion === '15.1.0'
+      && check.canonicalizationChecks === true
+      && check.hangulComposition === true
+    ))).toBe(true);
+    expect(manifest.checks.some((check) => (
+      check.name === 'plugin-parser-and-spool-codec'
+      && check.gzipFixedVectorMatch === true
+      && check.gzipOsByte === 255
+    ))).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'plugin-release-gate-false')).toBe(true);
 
     expect(manifest.negativeControl).toMatchObject({
@@ -152,6 +177,28 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('repo sidecar dist matches current source');
     expect(existsSync(manifestPath)).toBe(false);
+  });
+
+  it('exits nonzero when repo dist contains extra stale/later-PR JS files', () => {
+    const dir = tempDir();
+    const distDir = join(dir, 'dist');
+    cpSync(join(ROOT, 'packages', 'memory-runtime', 'dist'), distDir, { recursive: true });
+    writeFileSync(join(distDir, 'sidecar', 'stale-pr4-receipt.js'), '// stale extra file\n');
+    const manifestPath = join(dir, 'manifest.json');
+    const result = runRunner(['--dist-dir', distDir, '--manifest', manifestPath]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('unexpected extra file');
+    expect(result.stderr).toContain('stale-pr4-receipt.js');
+    expect(existsSync(manifestPath)).toBe(false);
+
+    const distDir2 = join(dir, 'dist2');
+    cpSync(join(ROOT, 'packages', 'memory-runtime', 'dist'), distDir2, { recursive: true });
+    writeFileSync(join(distDir2, 'sidecar', 'stale-pr4-receipt.d.ts'), 'export {};\n');
+    const result2 = runRunner(['--dist-dir', distDir2, '--manifest', join(dir, 'manifest2.json')]);
+    expect(result2.status).not.toBe(0);
+    expect(result2.stderr).toContain('unexpected extra file');
+    expect(result2.stderr).toContain('stale-pr4-receipt.d.ts');
+    expect(existsSync(join(dir, 'manifest2.json'))).toBe(false);
   });
 
   it('verifies --contract file sha when supplied and fails on wrong bytes', () => {

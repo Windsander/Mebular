@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -69,6 +70,14 @@ function sha256(value) {
 }
 
 const NOW = 1_700_000_000_000;
+
+function safeEntryExists(spool, batchId) {
+  try {
+    return spool.getEntry(batchId) !== null;
+  } catch {
+    return false;
+  }
+}
 
 function baseEntry(overrides = {}) {
   const batchId = overrides.batchId ?? `b_${'1'.repeat(40)}`;
@@ -156,7 +165,7 @@ describe('spool 19-state schema and transitions', () => {
         now: NOW,
       }), fallbackReason: 'chunks_oversize' }),
       baseEntry({ state: 'ingesting_fallback', fbSent: false }),
-      baseEntry({ state: 'reconcile_wait', hostSent: false, chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
+      baseEntry({ state: 'reconcile_wait', hostSent: false, sentAt: null, fbSent: false, chunks: [{ sourceChunkId: 'c_1', text: 'x' }] }),
     ];
     for (const entry of preSend) {
       const result = applyCapabilityLoss(entry, { now: NOW + 100, hasBuffer: true });
@@ -202,6 +211,9 @@ describe('spool 19-state schema and transitions', () => {
       baseEntry({ state: 'ingesting_fallback', fbTimedOut: true }),
       baseEntry({ state: 'ingesting_fallback', fbUnknown: true }),
       baseEntry({ state: 'reconcile_wait', sent: true }),
+      baseEntry({ state: 'reconcile_wait', fbSent: true }),
+      baseEntry({ state: 'reconcile_wait', fbTimedOut: true }),
+      baseEntry({ state: 'reconcile_wait', fbUnknown: true }),
       baseEntry({ state: 'ingesting_host', sentAt: NOW }),
       baseEntry({ state: 'sent' }),
       baseEntry({ state: 'unknown' }),
@@ -565,7 +577,200 @@ describe('PR-1 fallback_metadata/_fb fail-closed recovery boundary', () => {
   });
 });
 
+describe('storeCandidates state machine, post-send FS and metadata preservation', () => {
+  it('only allows generated->candidates_stored and rejects post-send FS rewrites', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const gen = baseEntry({ batchId: `b_${'0'.repeat(40)}`, state: 'generated', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    expect(spool.writeEntry(gen).ok).toBe(true);
+    const ok = spool.storeCandidates(spool.getEntry(gen.batchId), [{ kind: 'fact', data: { object: 'x' } }]);
+    expect(ok.ok).toBe(true);
+    expect(spool.getEntry(gen.batchId).state).toBe('candidates_stored');
+
+    const postStates = ['ingesting_host', 'sent', 'unknown', 'queued', 'host_terminal', 'terminal_failed', 'pendprewrite_rejected', 'reconcile_wait', 'pending_extraction', 'ingesting_fallback'];
+    const states = ['ingesting_host', 'sent', 'unknown', 'queued', 'host_terminal', 'terminal_failed', 'prewrite_rejected', 'reconcile_wait', 'pending_extraction', 'ingesting_fallback'];
+    for (let index = 0; index < states.length; index += 1) {
+      const state = states[index];
+      const batchId = `b_${(index + 16).toString(16).padStart(40, '0')}`;
+      const entry = baseEntry({
+        batchId,
+        state,
+        sent: state === 'sent',
+        fbSent: state === 'ingesting_fallback',
+        chunks: [{ sourceChunkId: 'c_1', text: 'keep me' }],
+        ...(state === 'pending_extraction' ? { pendingExtractionId: 'ex_1' } : {}),
+      });
+      const written = spool.writeEntry(entry);
+      expect({ state, ok: written.ok }).toEqual({ state, ok: true });
+      const before = readFileSync(join(home, 'opencode-plugin-spool', `${batchId}.json`), 'utf8');
+      const rejected = spool.storeCandidates(spool.getEntry(batchId), [{ kind: 'fact', data: { object: 'x' } }]);
+      expect({ state, ok: rejected.ok }).toEqual({ state, ok: false });
+      expect(rejected.reason).toMatch(/post_send_or_invalid_transition/);
+      expect(spool.getEntry(batchId).state).toBe(state);
+      const after = readFileSync(join(home, 'opencode-plugin-spool', `${batchId}.json`), 'utf8');
+      expect(after).toBe(before);
+      // Stale in-memory object claiming generated cannot bypass persisted state.
+      const stale = spool.storeCandidates({ ...entry, state: 'generated' }, [{ kind: 'fact', data: { object: 'x' } }]);
+      expect(stale.ok).toBe(false);
+      expect(spool.getEntry(batchId).state).toBe(state);
+    }
+    expect(postStates.length).toBeGreaterThan(0);
+  });
+
+  it('metadata reserve/write failure is audit-only and preserves pre-existing live entries', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const dir = join(home, 'opencode-plugin-spool');
+    const liveStates = ['unknown', 'sent', 'awaiting_b1_sidecar'];
+    const liveEntries = liveStates.map((state, index) => baseEntry({
+      batchId: `b_${(100 + index).toString(16).padStart(40, '0')}`,
+      state,
+      ...(state === 'awaiting_b1_sidecar' ? { awaitingSince: NOW } : {}),
+      chunks: [{ sourceChunkId: `c_${index}`, text: `live-${state}` }],
+    }));
+    for (const entry of liveEntries) {
+      expect(spool.writeEntry(entry).ok).toBe(true);
+    }
+    const beforeBytes = new Map(liveEntries.map((entry) => [
+      entry.batchId,
+      readFileSync(join(dir, `${entry.batchId}.json`), 'utf8'),
+    ]));
+    for (let index = 0; index < B1_SPOOL_METADATA_RESERVE_ENTRIES; index += 1) {
+      const metadata = createFallbackMetadataInput({
+        batchId: `b_m${index.toString(16).padStart(39, '0')}`,
+        requestIdH: `opc_m_h_${index}`,
+        requestIdFb: `opc_m_fb_${index}`,
+        omissionReason: 'capacity',
+        now: NOW + index,
+      });
+      expect(spool.writeFallbackMetadata(metadata).ok).toBe(true);
+    }
+    // Reserve full: targeting an existing live batch must fail audit-only and preserve old file.
+    for (const live of liveEntries) {
+      const before = beforeBytes.get(live.batchId);
+      const attempt = spool.writeFallbackMetadata(createFallbackMetadataInput({
+        batchId: live.batchId,
+        requestIdH: live.requestIdH,
+        requestIdFb: live.requestIdFb,
+        omissionReason: 'chunks_oversize',
+        now: NOW + 50,
+      }));
+      expect(attempt.ok).toBe(false);
+      expect(attempt.reason).toBe('metadata_reserve_full');
+      expect(attempt.deadLettered).toBe(true);
+      expect(spool.getEntry(live.batchId)).toEqual(live);
+      expect(readFileSync(join(dir, `${live.batchId}.json`), 'utf8')).toBe(before);
+    }
+    // Non-full conflict: old live entry preserved, no dead-letter deletion.
+    const home2 = tempHome();
+    const spool2 = new ExtractionSpool({ home: home2, now: () => NOW });
+    const live = baseEntry({ batchId: `b_${'7'.repeat(40)}`, state: 'unknown', chunks: [{ sourceChunkId: 'c_1', text: 'keep' }] });
+    expect(spool2.writeEntry(live).ok).toBe(true);
+    const liveBefore = readFileSync(join(home2, 'opencode-plugin-spool', `${live.batchId}.json`), 'utf8');
+    const conflict = spool2.writeFallbackMetadata(createFallbackMetadataInput({
+      batchId: live.batchId, requestIdH: live.requestIdH, requestIdFb: live.requestIdFb, omissionReason: 'capacity', now: NOW,
+    }));
+    expect(conflict.ok).toBe(false);
+    expect(conflict.reason).toBe('existing_entry_conflict');
+    expect(spool2.getEntry(live.batchId)).toEqual(live);
+    expect(readFileSync(join(home2, 'opencode-plugin-spool', `${live.batchId}.json`), 'utf8')).toBe(liveBefore);
+
+    // Fault injection: atomicWrite failure on replacing metadata preserves old bytes.
+    const home3 = tempHome();
+    const spool3 = new ExtractionSpool({ home: home3, now: () => NOW });
+    const m = createFallbackMetadataInput({
+      batchId: `b_${'8'.repeat(40)}`, requestIdH: 'h', requestIdFb: 'fb', omissionReason: 'capacity', now: NOW,
+    });
+    expect(spool3.writeFallbackMetadata(m).ok).toBe(true);
+    const mFile = join(home3, 'opencode-plugin-spool', `${m.batchId}.json`);
+    const mBefore = readFileSync(mFile, 'utf8');
+    spool3.atomicWrite = () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); };
+    const failed = spool3.writeFallbackMetadata({ ...m, omissionReason: 'entry_oversize' });
+    expect(failed).toMatchObject({ ok: false, reason: 'metadata_write_failed', deadLettered: true });
+    expect(readFileSync(mFile, 'utf8')).toBe(mBefore);
+    expect(spool3.stats.spoolMetadataWriteFailed).toBeGreaterThanOrEqual(1);
+  });
+
+  it('rejects direct writes of terminal ack/dead_letter and metadata extra fields', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    expect(spool.writeEntry(baseEntry({ state: 'ack' }))).toMatchObject({ ok: false, reason: 'terminal_state_not_writable' });
+    expect(spool.writeEntry(baseEntry({ state: 'dead_letter' }))).toMatchObject({ ok: false, reason: 'terminal_state_not_writable' });
+    const metadata = createFallbackMetadataInput({
+      batchId: `b_${'9'.repeat(40)}`, requestIdH: 'h', requestIdFb: 'fb', omissionReason: 'capacity', now: NOW,
+    });
+    expect(spool.writeFallbackMetadata({ ...metadata, unexpectedField: true })).toMatchObject({ ok: false, reason: 'metadata_extra_fields' });
+    expect(spool.getEntry(metadata.batchId)).toBeNull();
+  });
+
+  it('recover validates awaiting candidates round-trip and unlinks files even on batch/path mismatch', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const dir = join(home, 'opencode-plugin-spool');
+    spool.ensureDir();
+    const awaitingBad = {
+      ...baseEntry({ batchId: `b_${'a'.repeat(40)}`, state: 'awaiting_b1_sidecar', awaitingSince: NOW }),
+      candidatesEncoding: 'json',
+      candidatesJson: '{"kind":"fact"}',
+      candidatesBase64: null,
+      candidatesHash: '0'.repeat(64),
+    };
+    writeFileSync(join(dir, `${awaitingBad.batchId}.json`), JSON.stringify(awaitingBad));
+    const mismatch = baseEntry({ batchId: `b_${'b'.repeat(40)}`, state: 'terminal_failed', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    writeFileSync(join(dir, `b_${'c'.repeat(40)}.json`), JSON.stringify(mismatch));
+    const summary = spool.recover({ now: NOW + 1 });
+    expect(summary.deadLettered).toBeGreaterThanOrEqual(2);
+    expect(spool.getEntry(awaitingBad.batchId)).toBeNull();
+    expect(existsSync(join(dir, `b_${'c'.repeat(40)}.json`))).toBe(false);
+    expect(summary.actions.some((action) => action.reason && action.reason.includes('candidates_'))).toBe(true);
+  });
+
+  it('enforceCapacity during recover filters summary.retained and counts for total/data quota dead-letters', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const dir = join(home, 'opencode-plugin-spool');
+    spool.ensureDir();
+    for (let index = 0; index < 260; index += 1) {
+      const batchId = `b_${index.toString(16).padStart(40, '0')}`;
+      const entry = baseEntry({ batchId, state: 'buffered', createdAt: NOW - 1000 + index, expiresAt: NOW - 1000 + index + B1_SPOOL_TTL_MS });
+      writeFileSync(join(dir, `${batchId}.json`), JSON.stringify(entry));
+    }
+    const summary = spool.recover({ now: NOW });
+    expect(summary.retained.length).toBeLessThanOrEqual(B1_SPOOL_DATA_MAX_ENTRIES);
+    expect(summary.retained).toHaveLength(B1_SPOOL_DATA_MAX_ENTRIES);
+    expect(summary.deadLettered).toBe(260 - B1_SPOOL_DATA_MAX_ENTRIES);
+    expect(spool.listEntries()).toHaveLength(B1_SPOOL_DATA_MAX_ENTRIES);
+    expect(summary.retained.every((item) => safeEntryExists(spool, item.batchId))).toBe(true);
+  });
+
+  it('reports durability degradation explicitly on fsync/unlink failure', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const entry = baseEntry({ batchId: `b_${'d'.repeat(40)}`, state: 'buffered' });
+    spool.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
+    const written = spool.writeEntry(entry);
+    expect(written.ok).toBe(false);
+    expect(written.reason).toBe('write_failed');
+    expect(spool.durability.degraded).toBe(true);
+    expect(spool.durability.errors).toBeGreaterThanOrEqual(1);
+    expect(spool.durability.lastErrorCode).toBe('EIO');
+    const file = join(home, 'opencode-plugin-spool', `${entry.batchId}.json`);
+    expect(() => spool.unlinkEntryFile(file)).toThrow();
+  });
+});
+
 describe('candidates codec and caps', () => {
+  it('matches independent fixed gzip bytes vector with OS=255 and zero mtime/XFL', () => {
+    const input = '[{"data":{"object":"VS Code"},"kind":"fact"}]';
+    const expected = Buffer.from(
+      'H4sIAAAAAAAA/4uuVkpJLElUsqpWyk/KSk0uUbJSCgtWcM5PSVWq1VHKzsxLUbJSSktMLlGqjQUAyBdUhi0AAAA=',
+      'base64',
+    );
+    const actual = gzipDeterministic(input);
+    expect(actual.equals(expected)).toBe(true);
+    expect([...actual.subarray(0, 10)]).toEqual([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff]);
+  });
+
   it('stores small candidates as canonical candidatesJson with hash and round-trip', () => {
     const home = tempHome();
     const spool = new ExtractionSpool({ home, now: () => NOW });
@@ -602,8 +807,8 @@ describe('candidates codec and caps', () => {
     const compressed = decodeBase64Strict(encoded.candidatesBase64);
     expect(compressed).not.toBeNull();
     expect(encoded.candidatesBase64).toMatch(/^[A-Za-z0-9+/]+={0,2}$/u);
-    // RFC1952 header: magic, CM deflate, FLG=0, MTIME=0, XFL=0, OS=0.
-    expect([...compressed.subarray(0, 10)]).toEqual([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x00]);
+    // RFC1952 header: magic, CM deflate, FLG=0, MTIME=0, XFL=0, OS=255.
+    expect([...compressed.subarray(0, 10)]).toEqual([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff]);
     expect(gzipDeterministic(Buffer.from(canonicalRaw, 'utf8')).equals(compressed)).toBe(true);
     const entry = {
       ...baseEntry({ state: 'candidates_stored' }),
@@ -745,9 +950,13 @@ describe('batch chunk selection/identity and parser split', () => {
         at: 1000 + index,
       });
     }
-    const selected = prepareBatchChunks({ agentId: 'agent', threadId: 'thread', chunks, maxCaptureMessages: 12 });
+    const selected = prepareBatchChunks({ agentId: 'agent', threadId: 'thread', chunks, maxCaptureMessages: 3 });
     expect(selected.ok).toBe(true);
+    // Fixed internal 12 window: user-configurable maxCaptureMessages is ignored.
     expect(selected.chunks).toHaveLength(12);
+    expect(selected.deferredChunks).toHaveLength(3);
+    expect(selected.trimmedChunks).toHaveLength(3);
+    expect(selected.metric).toBe('batch_chunks_trimmed_to_cap');
     expect(selected.chunks.some((chunk) => chunk.role === 'tool')).toBe(false);
     expect(selected.chunks.map((chunk) => chunk.messageId)).toEqual([
       'm3', 'm4', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12', 'm13', 'm14', 'm15',
@@ -776,6 +985,9 @@ describe('batch chunk selection/identity and parser split', () => {
     expect(trimmed.trimmedChunks.length).toBeGreaterThan(0);
     expect(Buffer.byteLength(JSON.stringify(trimmed.chunks), 'utf8')).toBeLessThanOrEqual(192 * 1024);
     expect(trimmed.metric).toBe('batch_chunks_trimmed_to_cap');
+    expect(trimmed.deferredChunks.length).toBe(trimmed.trimmedChunks.length);
+    expect(trimmed.deferredChunks.length).toBeGreaterThan(0);
+    expect(trimmed.deferredChunks[0].text.length).toBeGreaterThan(0);
 
     // Single oversized chunk -> chunks_oversize fallback metadata signal.
     const oversized = prepareBatchChunks({

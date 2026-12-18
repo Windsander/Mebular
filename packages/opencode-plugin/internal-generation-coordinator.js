@@ -174,6 +174,7 @@ export class InternalGenerationCoordinator {
       succeeded: 0,
       failed: 0,
       timeouts: 0,
+      queueTimeouts: 0,
       cancelled: 0,
       lateSuppressed: 0,
       queueOverflow: 0,
@@ -323,6 +324,8 @@ export class InternalGenerationCoordinator {
         externalAbortListener: null,
         startedAt: null,
       };
+      job.timer = this.setTimeoutFn(() => this.handleTimeout(job), Math.max(1, job.timeoutMs));
+      job.timer?.unref?.();
       this.jobs.push(job);
       this.pump();
     });
@@ -405,9 +408,6 @@ export class InternalGenerationCoordinator {
       job.externalSignal.addEventListener('abort', job.externalAbortListener, { once: true });
     }
 
-    job.timer = this.setTimeoutFn(() => this.handleTimeout(job), Math.max(1, job.timeoutMs));
-    job.timer?.unref?.();
-
     const request = {
       sessionID: job.sessionKey,
       sessionKey: job.sessionKey,
@@ -452,11 +452,34 @@ export class InternalGenerationCoordinator {
   }
 
   handleTimeout(job) {
-    if (job.underlyingSettled) return;
+    if (job.underlyingSettled || job.callerSettled) return;
     job.timer = null;
     const now = this.now();
     const record = job.record;
-    if (!record) return;
+    if (!record) {
+      // Bounded queue wait: a queued job must not wait forever behind a
+      // non-abortable active call that never settles.
+      const index = this.jobs.indexOf(job);
+      if (index >= 0) this.jobs.splice(index, 1);
+      this.stats.timeouts += 1;
+      this.stats.queueTimeouts += 1;
+      this.consecutiveFailures += 1;
+      if (this.consecutiveFailures >= this.circuitThreshold) {
+        this.circuitUntil = now + this.circuitCooldownMs;
+        this.consecutiveFailures = 0;
+        this.stats.circuitOpened += 1;
+      }
+      this.settleCaller(job, {
+        ok: false,
+        code: 'timeout',
+        timeout: true,
+        queued: true,
+        fallback: true,
+        preSend: true,
+        fallbackReason: 'queue_wait_timeout',
+      });
+      return;
+    }
     record.state = 'timed_out';
     record.timedOutAt = now;
     record.orphan = true;
@@ -793,6 +816,7 @@ export class InternalGenerationCoordinator {
     if (records.some((record) => !record.settled)) {
       const expired = this.quarantine.expireUnresolved(now, sessionKey);
       if (expired.length > 0) this.stats.deadLetteredEvents += expired.length;
+      this.stats.quarantined = this.quarantine.items.length;
       return { deferred: true, suppressed: 0, replayed: 0, held: 0, deadLettered: expired.length };
     }
     let suppressed = 0;
@@ -806,7 +830,6 @@ export class InternalGenerationCoordinator {
       if (matched) {
         this.quarantine.remove(item);
         this.quarantine.stats.suppressed += 1;
-        this.stats.quarantined = Math.max(0, this.stats.quarantined - 1);
         if (item.kind === 'event') this.stats.suppressedEvents += 1;
         else this.stats.suppressedCapture += 1;
         suppressed += 1;
@@ -824,7 +847,6 @@ export class InternalGenerationCoordinator {
           items: 1,
         });
         this.stats.deadLetteredEvents += 1;
-        this.stats.quarantined = Math.max(0, this.stats.quarantined - 1);
         held += 0;
         continue;
       }
@@ -840,14 +862,13 @@ export class InternalGenerationCoordinator {
       this.quarantine.remove(item);
       this.quarantine.stats.replayed += 1;
       this.stats.replayed += 1;
-      this.stats.quarantined = Math.max(0, this.stats.quarantined - 1);
       replayed += 1;
     }
     // Expire unresolved quarantine items per TTL as bounded dead-letter.
     const expired = this.quarantine.expireUnresolved(now, sessionKey);
     const deadLettered = expired.length;
     this.stats.deadLetteredEvents += deadLettered;
-    this.stats.quarantined = Math.max(0, this.stats.quarantined - (suppressed + replayed));
+    this.stats.quarantined = this.quarantine.items.length;
     return { deferred: false, suppressed, replayed, held, deadLettered };
   }
 

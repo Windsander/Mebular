@@ -285,6 +285,84 @@ describe('InternalGenerationCoordinator serialization and budget', () => {
   });
 });
 
+describe('bounded queue waits and quarantine metrics', () => {
+  it('times out queued jobs behind a non-abortable active call instead of waiting forever', async () => {
+    const clock = createClock();
+    const gates = [];
+    let calls = 0;
+    const coordinator = new InternalGenerationCoordinator({
+      now: clock.now,
+      setTimeoutFn: clock.setTimeoutFn,
+      clearTimeoutFn: clock.clearTimeoutFn,
+      circuitThreshold: 1000,
+      generate: () => {
+        calls += 1;
+        const gate = deferred();
+        gates.push(gate);
+        return gate.promise;
+      },
+    });
+    const active = coordinator.run({ sessionKey: 'ses_a', kind: 'host_extract', prompt: 'a', timeoutMs: 100 });
+    const queued = coordinator.run({ sessionKey: 'ses_b', kind: 'host_extract', prompt: 'b', timeoutMs: 50 });
+    expect(calls).toBe(1);
+    clock.advance(60);
+    const queuedResult = await queued;
+    expect(queuedResult).toMatchObject({
+      ok: false,
+      code: 'timeout',
+      timeout: true,
+      queued: true,
+      fallback: true,
+      preSend: true,
+      fallbackReason: 'queue_wait_timeout',
+    });
+    expect(calls).toBe(1);
+    clock.advance(50);
+    const activeResult = await active;
+    expect(activeResult).toMatchObject({ ok: false, code: 'timeout', timeout: true, preSend: true });
+    expect(coordinator.snapshot().stats.queueTimeouts).toBe(1);
+    expect(coordinator.snapshot().queue).toBe(0);
+    gates[0].resolve({ text: 'late' });
+    await flushMicrotasks();
+    await coordinator.dispose();
+  });
+
+  it('drainQuarantine recomputes remaining count without double subtraction', async () => {
+    const clock = createClock();
+    const gate = deferred();
+    const coordinator = new InternalGenerationCoordinator({
+      now: clock.now,
+      setTimeoutFn: clock.setTimeoutFn,
+      clearTimeoutFn: clock.clearTimeoutFn,
+      generate: () => gate.promise,
+    });
+    const run = coordinator.run({ sessionKey: 'ses_q1', kind: 'host_extract', prompt: 'prompt-unique', timeoutMs: 100_000 });
+    coordinator.quarantineEvent('ses_q1', { type: 'session.text.ended', data: { sessionID: 'ses_q1', text: 'real assistant ambiguity' } });
+    coordinator.quarantineEvent('ses_q1', { type: 'session.text.ended', data: { sessionID: 'ses_q1', text: 'second ambiguity' } });
+    // Simulate another session's items still waiting in the shared quarantine.
+    for (let index = 0; index < 2; index += 1) {
+      const added = coordinator.quarantine.add({
+        ownerKey: 'session:ses_q2',
+        sessionKey: 'ses_q2',
+        kind: 'event',
+        text: `other ${index}`,
+        payload: { kind: 'event' },
+      });
+      expect(added.ok).toBe(true);
+    }
+    coordinator.stats.quarantined += 2;
+    expect(coordinator.stats.quarantined).toBe(4);
+    gate.resolve({ text: 'ok output' });
+    await run;
+    const replayed = [];
+    const drained = coordinator.drainQuarantine('ses_q1', (item) => replayed.push(item));
+    expect(drained.replayed).toBe(2);
+    expect(coordinator.quarantine.items.length).toBe(2);
+    expect(coordinator.stats.quarantined).toBe(2);
+    expect(coordinator.stats.quarantined).toBe(coordinator.quarantine.items.length);
+  });
+});
+
 describe('timeout/AbortSignal honest modes, late guard and orphan limits', () => {
   it('non-abortable: no signal passed, orphan holds semaphore and blocks session host generate until settle', async () => {
     const clock = createClock();
@@ -781,5 +859,124 @@ describe('HostExtractionScheduler', () => {
     const mergedResults = await Promise.all([mergeActive, mergedA, mergedB]);
     expect(mergedResults.every((result) => result.ok === true)).toBe(true);
     await mergeScheduler.dispose();
+  });
+});
+
+describe('HostExtractionScheduler concurrency, fingerprint dedup and dispose timers', () => {
+  it('holds global semaphore until a cancelled non-abortable run actually settles', async () => {
+    const scheduler = new HostExtractionScheduler({ now: () => 1000, disposeWaitMs: 20 });
+    let active = 0;
+    let maxActive = 0;
+    const order = [];
+    let resolveA;
+    const gateA = new Promise((resolve) => { resolveA = resolve; });
+    const promiseA = scheduler.enqueue({
+      sessionKey: 'sess_A',
+      run: async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        order.push('A:start');
+        await gateA;
+        order.push('A:end');
+        active -= 1;
+        return { ok: true, tag: 'A' };
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(['A:start']);
+    const cancelledCount = scheduler.cancelSession('sess_A');
+    expect(cancelledCount).toBeGreaterThanOrEqual(1);
+    expect((await promiseA).code).toBe('cancelled');
+    expect(scheduler.snapshot().active).toBe(true);
+    expect(scheduler.snapshot().semaphoreActive).toBe(1);
+    const promiseB = scheduler.enqueue({
+      sessionKey: 'sess_B',
+      run: async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        order.push('B:start');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        order.push('B:end');
+        active -= 1;
+        return { ok: true, tag: 'B' };
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(order).toEqual(['A:start']);
+    resolveA();
+    await promiseB;
+    expect(maxActive).toBe(1);
+    expect(order).toEqual(['A:start', 'A:end', 'B:start', 'B:end']);
+    await scheduler.dispose();
+  });
+
+  it('keeps active slot on dispose until run settles and clears dispose timeout handle', async () => {
+    const cleared = [];
+    const handle = { id: 'dispose-timer' };
+    const scheduler = new HostExtractionScheduler({
+      now: () => 1000,
+      disposeWaitMs: 10,
+      setTimeoutFn: (fn) => {
+        fn();
+        return handle;
+      },
+      clearTimeoutFn: (timer) => cleared.push(timer),
+    });
+    let resolveRun;
+    const runGate = new Promise((resolve) => { resolveRun = resolve; });
+    const activePromise = scheduler.enqueue({
+      sessionKey: 'sess_dispose',
+      run: async () => {
+        await runGate;
+        return { ok: true };
+      },
+    });
+    const disposed = scheduler.dispose();
+    expect((await activePromise).code).toBe('disposed');
+    await disposed;
+    expect(cleared).toContain(handle);
+    expect(cleared).not.toContain(null);
+    // Timeout elapsed but real run still pending: slot/semaphore stay held.
+    expect(scheduler.snapshot().active).toBe(true);
+    expect(scheduler.snapshot().semaphoreActive).toBe(1);
+    resolveRun();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scheduler.snapshot().active).toBe(false);
+    expect(scheduler.snapshot().semaphoreActive).toBe(0);
+  });
+
+  it('deduplicates same-session pending fingerprints and limits runs', async () => {
+    const scheduler = new HostExtractionScheduler({ now: () => 1000, disposeWaitMs: 20 });
+    let resolveBlocker;
+    const blockerGate = new Promise((resolve) => { resolveBlocker = resolve; });
+    const blocker = scheduler.enqueue({
+      sessionKey: 'blocker',
+      run: async () => {
+        await blockerGate;
+        return { ok: true };
+      },
+    });
+    let runs = 0;
+    const run = async () => {
+      runs += 1;
+      return { ok: true, runs };
+    };
+    const p1 = scheduler.enqueue({ sessionKey: 'merge', sourceChunkIds: ['c1'], run });
+    const p2 = scheduler.enqueue({ sessionKey: 'merge', sourceChunkIds: ['c1'], run });
+    expect(scheduler.snapshot().stats.merged).toBe(1);
+    expect(scheduler.snapshot().stats.deduplicated).toBe(1);
+    resolveBlocker();
+    await blocker;
+    const results = await Promise.all([p1, p2]);
+    expect(results.every((result) => result.ok === true)).toBe(true);
+    expect(runs).toBe(1);
+    // A new fingerprint still runs as an additional item.
+    const p3 = scheduler.enqueue({ sessionKey: 'merge', sourceChunkIds: ['c1', 'c2'], run });
+    const p4 = scheduler.enqueue({ sessionKey: 'merge', sourceChunkIds: ['c2'], run });
+    // Both enqueued while pending (p3 created job, p4 duplicates c2 only if c2 already in set).
+    const out = await Promise.all([p3, p4]);
+    expect(out.every((result) => result.ok === true)).toBe(true);
+    expect(scheduler.snapshot().stats.deduplicated).toBeGreaterThanOrEqual(1);
+    await scheduler.dispose();
   });
 });

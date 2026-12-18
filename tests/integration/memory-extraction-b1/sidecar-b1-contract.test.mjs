@@ -18,7 +18,9 @@ import {
   B1_NORMALIZATION_VERSION,
   computeQuoteSpan,
   normalizeB1,
+  normalizeB1RuntimeSupported,
   normalizeB1WithMapping,
+  normalizeUnicodeVersionString,
   verifyQuoteSpan,
 } from '../../../packages/memory-runtime/src/sidecar/normalization.ts';
 import {
@@ -130,6 +132,8 @@ describe('sidecar normalization nfkc-utf16-v1 fixture', () => {
       expect(mapped.mapping).toHaveLength(mapped.normalized.length);
       expect(mapped.normalizationVersion).toBe('nfkc-utf16-v1');
       expect(mapped.unicodeVersion).toBe('15.1.0');
+      expect(mapped.runtimeUnicodeVersion).toBe(process.versions.unicode);
+      expect(mapped.runtimeSupported).toBe(normalizeB1RuntimeSupported());
       if (vector.quote) {
         const span = computeQuoteSpan(vector.input, vector.quote);
         expect(span.ok).toBe(true);
@@ -165,6 +169,66 @@ describe('sidecar normalization nfkc-utf16-v1 fixture', () => {
     const emojiSpan = computeQuoteSpan(emoji, 'VS Code');
     expect(emojiSpan).toMatchObject({ ok: true, spanStart: 9, spanEnd: 16, quoteLength: 7 });
     expect(emoji.slice(emojiSpan.spanStart, emojiSpan.spanEnd)).toBe('VS Code');
+    // Full NFKC composition: Hangul Jamo L+V composes into a syllable.
+    expect(normalizeB1('\u1100\u1161')).toBe('\uAC00');
+    expect(normalizeB1('\u1100\u1161\u11A8')).toBe('\uAC01');
+    expect(normalizeB1('ＡＢＣ１２３ ﬁ ﬃ')).toBe('ABC123 fi ffi');
+    const hangulSpan = computeQuoteSpan('prefix \u1100\u1161 suffix', '\uAC00');
+    expect(hangulSpan.ok).toBe(true);
+    expect(hangulSpan.quoteLength).toBe(2);
+    expect('prefix \u1100\u1161 suffix'.slice(hangulSpan.spanStart, hangulSpan.spanEnd)).toBe('\u1100\u1161');
+  });
+
+  it('fails closed on missing version fields, empty spans and wrong versions', () => {
+    const input = 'hello VS Code world';
+    const span = computeQuoteSpan(input, 'VS Code');
+    expect(span.ok).toBe(true);
+    expect(verifyQuoteSpan(input, span)).toBe(true);
+    const emptyHash = sha256(Buffer.from('', 'utf8'));
+    expect(verifyQuoteSpan(input, {
+      spanStart: 0, spanEnd: 0, quoteLength: 0, quoteHash: emptyHash,
+      normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0',
+    })).toBe(false);
+    expect(verifyQuoteSpan(input, {
+      spanStart: 5, spanEnd: 5, quoteLength: 0, quoteHash: emptyHash,
+      normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0',
+    })).toBe(false);
+    expect(verifyQuoteSpan(input, {
+      spanStart: 6, spanEnd: 6, quoteLength: 0, quoteHash: emptyHash,
+      normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0',
+    })).toBe(false);
+    const { normalizationVersion: _n, ...withoutNorm } = span;
+    const { unicodeVersion: _u, ...withoutUnicode } = span;
+    expect(verifyQuoteSpan(input, withoutNorm)).toBe(false);
+    expect(verifyQuoteSpan(input, withoutUnicode)).toBe(false);
+    expect(verifyQuoteSpan(input, { ...span, normalizationVersion: undefined })).toBe(false);
+    expect(verifyQuoteSpan(input, { ...span, unicodeVersion: undefined })).toBe(false);
+    expect(verifyQuoteSpan(input, { ...span, normalizationVersion: 'other' })).toBe(false);
+    expect(verifyQuoteSpan(input, { ...span, unicodeVersion: '17.0.0' })).toBe(false);
+    expect(verifyQuoteSpan(input, { ...span, quoteLength: 0 })).toBe(false);
+    expect(verifyQuoteSpan(input, { ...span, spanStart: 10, spanEnd: 6, quoteLength: 0 })).toBe(false);
+    expect(verifyQuoteSpan(input, { ...span, quoteHash: 'not-a-hash' })).toBe(false);
+  });
+
+  it('canonicalizes runtime Unicode versions and detects mismatch (15.1 supported, 17/unknown rejected)', () => {
+    expect(normalizeUnicodeVersionString('15.1')).toBe('15.1.0');
+    expect(normalizeUnicodeVersionString('15.1.0')).toBe('15.1.0');
+    expect(normalizeUnicodeVersionString('17')).toBeNull();
+    expect(normalizeUnicodeVersionString('unknown')).toBeNull();
+    expect(normalizeUnicodeVersionString('')).toBeNull();
+    expect(normalizeUnicodeVersionString(null)).toBeNull();
+    expect(normalizeB1RuntimeSupported('15.1')).toBe(true);
+    expect(normalizeB1RuntimeSupported('15.1.0')).toBe(true);
+    expect(normalizeB1RuntimeSupported('17')).toBe(false);
+    expect(normalizeB1RuntimeSupported('17.0.0')).toBe(false);
+    expect(normalizeB1RuntimeSupported('15.1.1')).toBe(false);
+    expect(normalizeB1RuntimeSupported('unknown')).toBe(false);
+    expect(normalizeB1RuntimeSupported()).toBe(normalizeUnicodeVersionString(process.versions.unicode) === '15.1.0');
+    // This environment runs Node26/Unicode17.0: mismatch must be reported false.
+    expect(normalizeB1RuntimeSupported()).toBe(false);
+    const mapped = normalizeB1WithMapping('abc');
+    expect(mapped.runtimeSupported).toBe(false);
+    expect(mapped.runtimeUnicodeVersion).toBe(process.versions.unicode);
   });
 });
 
@@ -365,6 +429,17 @@ describe('sidecar HMAC canonical:v1 fixture', () => {
     for (const bad of [1.5, NaN, Infinity, -Infinity, 2 ** 53, undefined, () => {}, Symbol('x'), 1n, { a: undefined }, '\uD800']) {
       expect(() => canonicalJsonV1(bad)).toThrow();
     }
+    // Sparse arrays must not collapse to [] / [,] and collide with dense arrays.
+    const hole1 = new Array(1);
+    const hole2 = new Array(2);
+    const sparse = [];
+    sparse[0] = 1;
+    sparse[2] = 3;
+    expect(canonicalJsonV1([])).toBe('[]');
+    expect(() => canonicalJsonV1(hole1)).toThrow(/sparse/u);
+    expect(() => canonicalJsonV1(hole2)).toThrow(/sparse/u);
+    expect(() => canonicalJsonV1(sparse)).toThrow(/sparse/u);
+    expect(() => canonicalJsonV1(Array.from({ length: 1 }, () => undefined))).toThrow(/undefined/u);
   });
 });
 

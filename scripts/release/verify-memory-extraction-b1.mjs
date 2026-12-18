@@ -26,6 +26,9 @@ const ROOT = resolve(dirname(__filename), '..', '..');
 const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
+const EXPECTED_SIDECAR_JS_FILES = 73;
+const EXPECTED_SIDECAR_ALL_FILES = 292;
+const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },
   { name: 'b1-r10-tuple-allowlist-v1.json', sha256: '38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e' },
@@ -114,8 +117,10 @@ function runCommand(name, command, args, options = {}) {
     exitCode: exit,
   };
   if (exit !== 0) {
+    COMMAND_LOG.push(record);
     throw new Error(`command failed (${name}, exit ${exit}): ${String(result.stderr ?? '').slice(0, 2000)}`);
   }
+  COMMAND_LOG.push(record);
   return { ...record, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -132,31 +137,51 @@ function compileSidecarToTemp() {
   assert(existsSync(tscBin), 'typescript compiler present at node_modules/typescript/bin/tsc');
   const tempDir = mkdtempSync(join(tmpdir(), 'mebular-b1-pr1-tsc-'));
   const outDir = join(tempDir, 'dist');
-  const command = runCommand(
-    'sidecar-current-source-compile',
-    process.execPath,
-    [
-      tscBin,
-      '-p',
-      'packages/memory-runtime/tsconfig.json',
-      '--outDir',
-      outDir,
-    ],
-    { displayCommand: 'node node_modules/typescript/bin/tsc -p packages/memory-runtime/tsconfig.json --outDir <tmp>' },
-  );
-  return { tempDir, outDir, command };
+  try {
+    const command = runCommand(
+      'sidecar-current-source-compile',
+      process.execPath,
+      [
+        tscBin,
+        '-p',
+        'packages/memory-runtime/tsconfig.json',
+        '--outDir',
+        outDir,
+      ],
+      { displayCommand: 'node node_modules/typescript/bin/tsc -p packages/memory-runtime/tsconfig.json --outDir <tmp>' },
+    );
+    return { tempDir, outDir, command };
+  } catch (error) {
+    rmSync(tempDir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
-function listJsFilesRecursive(dir, prefix = '') {
+function normalizedSourceMapJson(path) {
+  const parsed = JSON.parse(readFileSync(path, 'utf8'));
+  if (Array.isArray(parsed.sources)) {
+    parsed.sources = parsed.sources.map((source) => {
+      const match = /(?:^|.*[\\/])src[\\/](.*)$/u.exec(String(source));
+      return match ? `src/${match[1].split(sep).join('/')}` : String(source);
+    });
+  }
+  return canonicalJsonStrict(parsed);
+}
+
+function listFilesRecursive(dir, prefix = '', filter = null) {
   const out = [];
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listJsFilesRecursive(full, rel));
-    else if (entry.isFile() && entry.name.endsWith('.js')) out.push(rel);
+    if (entry.isDirectory()) out.push(...listFilesRecursive(full, rel, filter));
+    else if (entry.isFile() && (!filter || filter(entry.name))) out.push(rel);
   }
   return out.sort();
+}
+
+function listJsFilesRecursive(dir) {
+  return listFilesRecursive(dir, '', (name) => name.endsWith('.js'));
 }
 
 async function verifyConformance(fixturesDir, tempOutDir) {
@@ -271,6 +296,26 @@ async function verifyConformance(fixturesDir, tempOutDir) {
       assert(sidecarNormalization.verifyQuoteSpan(vector.input, span), `verifyQuoteSpan ${vector.name}`);
     }
   }
+  const normalizedRuntimeVersion = sidecarNormalization.normalizeUnicodeVersionString('15.1');
+  assert(normalizedRuntimeVersion === '15.1.0', 'runtime unicode version string 15.1 canonicalizes to 15.1.0');
+  assert(sidecarNormalization.normalizeB1RuntimeSupported('15.1') === true, 'runtime unicode 15.1 is supported');
+  assert(sidecarNormalization.normalizeB1RuntimeSupported('15.1.0') === true, 'runtime unicode 15.1.0 is supported');
+  assert(sidecarNormalization.normalizeB1RuntimeSupported('17') === false, 'runtime unicode 17 is rejected');
+  assert(sidecarNormalization.normalizeB1RuntimeSupported('unknown') === false, 'unknown runtime unicode is rejected');
+  const runtimeUnicodeSupported = sidecarNormalization.normalizeB1RuntimeSupported();
+  assert(
+    runtimeUnicodeSupported === (sidecarNormalization.normalizeUnicodeVersionString(process.versions.unicode) === '15.1.0'),
+    'runtime unicode support report matches current runtime',
+  );
+  assert(sidecarNormalization.normalizeB1('\u1100\u1161') === '가', 'Hangul Jamo composes under NFKC');
+  checks.push({
+    name: 'normalization-runtime-support',
+    runtimeUnicode: process.versions.unicode,
+    requiredUnicodeVersion: '15.1.0',
+    supported: runtimeUnicodeSupported,
+    canonicalizationChecks: true,
+    hangulComposition: true,
+  });
   checks.push({ name: 'normalization-fixture', vectors: normalizationFixture.vectors.length });
 
   const hmacFixture = JSON.parse(fixtureBytes.get('b1-r10-hmac-canonical-vectors.json').toString('utf8'));
@@ -323,31 +368,74 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   const decodedBig = pluginSpool.decodeCandidatesFromEntry(bigEntry);
   assert(decodedBig.ok && decodedBig.encoding === 'gzip+base64-v1', 'candidates gzip round-trip');
   assert(pluginSpool.B1_SPOOL_STATES.length === 19, 'spool has 19 states');
-  checks.push({ name: 'plugin-parser-and-spool-codec', parserEmptyValid: true, spoolStates: 19, candidatesCodec: true });
+  // Independent fixed gzip/base64-v1 byte vector (literal expected bytes, not
+  // derived from the implementation under test); header OS byte must be 0xff.
+  const gzipVectorInput = '[{"data":{"object":"VS Code"},"kind":"fact"}]';
+  const gzipVectorBase64 = 'H4sIAAAAAAAA/4uuVkpJLElUsqpWyk/KSk0uUbJSCgtWcM5PSVWq1VHKzsxLUbJSSktMLlGqjQUAyBdUhi0AAAA=';
+  const gzipVectorExpected = Buffer.from(gzipVectorBase64, 'base64');
+  const gzipVectorActual = pluginSpool.gzipDeterministic(gzipVectorInput);
+  assert(Buffer.compare(gzipVectorActual, gzipVectorExpected) === 0, 'gzip fixed byte vector matches literal reference');
+  assert(gzipVectorActual[9] === 0xff, 'gzip header OS byte is 255');
+  assert(gzipVectorActual[4] === 0 && gzipVectorActual[5] === 0 && gzipVectorActual[6] === 0 && gzipVectorActual[7] === 0, 'gzip mtime is 0');
+  checks.push({ name: 'plugin-parser-and-spool-codec', parserEmptyValid: true, spoolStates: 19, candidatesCodec: true, gzipFixedVectorMatch: true, gzipOsByte: gzipVectorActual[9] });
 
-  return { checks, fixtures: [...FIXTURES].map((fixture) => {
-    const bytes = fixtureBytes.get(fixture.name);
-    return { name: fixture.name, sha256: sha256Buffer(bytes), bytes: bytes.length, expectedSha256: fixture.sha256, matched: true };
-  }) };
+  return {
+    checks,
+    runtimeSupport: {
+      runtimeUnicodeVersion: process.versions.unicode,
+      requiredUnicodeVersion: '15.1.0',
+      supported: runtimeUnicodeSupported,
+      hostActivationBlockedWhenUnsupported: true,
+    },
+    fixtures: [...FIXTURES].map((fixture) => {
+      const bytes = fixtureBytes.get(fixture.name);
+      return { name: fixture.name, sha256: sha256Buffer(bytes), bytes: bytes.length, expectedSha256: fixture.sha256, matched: true };
+    }),
+  };
 }
 
 function verifyBuildDist(tempOutDir, distDir) {
   const tempSidecarDir = join(tempOutDir, 'sidecar');
   const repoDistDir = join(distDir, 'sidecar');
-  const files = listJsFilesRecursive(tempSidecarDir);
-  assert(files.length > 0, 'current-source compile emitted sidecar JS');
+  const jsFiles = listJsFilesRecursive(tempSidecarDir);
+  const repoJsFiles = listJsFilesRecursive(repoDistDir);
+  // Exact file-set equality across ALL emitted sidecar files (js + d.ts + maps):
+  // any extra stale/later-PR artifact (any extension) fails verification.
+  const allFiles = listFilesRecursive(tempSidecarDir);
+  const repoAllFiles = listFilesRecursive(repoDistDir);
+  const tempSet = new Set(allFiles);
+  const repoSet = new Set(repoAllFiles);
+  for (const rel of repoAllFiles) {
+    assert(tempSet.has(rel), `repo sidecar dist has unexpected extra file: dist/sidecar/${rel}`);
+  }
+  for (const rel of allFiles) {
+    assert(repoSet.has(rel), `repo sidecar dist missing file: dist/sidecar/${rel}`);
+  }
+  assert(jsFiles.length === EXPECTED_SIDECAR_JS_FILES && repoJsFiles.length === EXPECTED_SIDECAR_JS_FILES,
+    `sidecar JS count is ${EXPECTED_SIDECAR_JS_FILES} (temp ${jsFiles.length}, repo ${repoJsFiles.length})`);
+  assert(allFiles.length === EXPECTED_SIDECAR_ALL_FILES && repoAllFiles.length === EXPECTED_SIDECAR_ALL_FILES,
+    `sidecar all-file count is ${EXPECTED_SIDECAR_ALL_FILES} (temp ${allFiles.length}, repo ${repoAllFiles.length})`);
   const compared = [];
-  for (const rel of files) {
+  for (const rel of allFiles) {
+    const tempFile = join(tempSidecarDir, rel);
     const repoFile = join(repoDistDir, rel);
     assert(existsSync(repoFile), `repo sidecar dist exists: dist/sidecar/${rel}`);
-    const tempSha = sha256File(join(tempSidecarDir, rel));
+    const tempSha = sha256File(tempFile);
     const repoSha = sha256File(repoFile);
-    assert(tempSha === repoSha, `repo sidecar dist matches current source: dist/sidecar/${rel}`);
+    if (rel.endsWith('.map')) {
+      assert(
+        normalizedSourceMapJson(tempFile) === normalizedSourceMapJson(repoFile),
+        `repo sidecar dist matches current source (normalized map): dist/sidecar/${rel}`,
+      );
+    } else {
+      assert(tempSha === repoSha, `repo sidecar dist matches current source: dist/sidecar/${rel}`);
+    }
     compared.push({ file: `sidecar/${rel}`, sha256: repoSha });
   }
-  const distSidecarFiles = existsSync(repoDistDir)
-    ? listJsFilesRecursive(repoDistDir).map((rel) => ({ file: `sidecar/${rel}`, sha256: sha256File(join(repoDistDir, rel)) }))
-    : [];
+  const distSidecarFiles = repoAllFiles.map((rel) => ({
+    file: `sidecar/${rel}`,
+    sha256: sha256File(join(repoDistDir, rel)),
+  }));
   const sourceTree = buildSourceTreeHash([...PLUGIN_SOURCE_FILES, ...SIDECAR_SOURCE_FILES]);
   const distTree = {
     hash: sha256Buffer(Buffer.from(canonicalJsonStrict(distSidecarFiles), 'utf8')),
@@ -363,8 +451,14 @@ function verifyBuildDist(tempOutDir, distDir) {
     distHash: distTree.hash,
     buildHash,
     consistent: true,
-    comparedFiles: compared.length,
-    method: 'tsc-temp-compile-vs-repo-dist-byte-compare',
+    fileScope: 'all dist/sidecar files (js + d.ts + d.ts.map + js.map; map sources normalized to src/ paths)',
+    expectedFiles: EXPECTED_SIDECAR_JS_FILES,
+    expectedJsFiles: EXPECTED_SIDECAR_JS_FILES,
+    expectedAllFiles: EXPECTED_SIDECAR_ALL_FILES,
+    filesetsEqual: true,
+    comparedFiles: jsFiles.length,
+    comparedAllFiles: compared.length,
+    method: 'tsc-temp-compile-vs-repo-dist-byte-compare-exact-set',
     sourceFiles: sourceTree.entries,
     distFiles: distTree.entries,
   };
@@ -413,14 +507,21 @@ function verifyContractFile(contractPath) {
 function runNegativeControl(args) {
   const child = spawnSync(
     process.execPath,
-    [__filename, '--assert-negative-control', '--fixtures-dir', args.fixturesDir, '--manifest', join(tmpdir(), `mebular-b1-negative-${process.pid}.json`)],
+    [__filename, '--assert-negative-control', '--fixtures-dir', args.fixturesDir],
     { cwd: ROOT, encoding: 'utf8' },
   );
   const exit = Number.isInteger(child.status) ? child.status : 1;
+  const command = 'node scripts/release/verify-memory-extraction-b1.mjs --assert-negative-control';
+  COMMAND_LOG.push({
+    name: 'negative-control-assertion-failure',
+    command,
+    exitCode: exit,
+    expectedFailure: true,
+  });
   assert(exit !== 0, `negative control must exit nonzero (got ${exit})`);
   assert(String(child.stderr ?? '').includes('negative control'), 'negative control failure reason');
   return {
-    command: 'node scripts/release/verify-memory-extraction-b1.mjs --assert-negative-control',
+    command,
     expectedExit: 'nonzero',
     actualExit: exit,
     passed: true,
@@ -430,7 +531,7 @@ function runNegativeControl(args) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.assertNegativeControl) {
-    throw new Error('negative control: intentional assertion failure');
+    assert(false, 'negative control: intentional assertion failure');
   }
   const contract = {
     sha256: DESIGN_CONTRACT_SHA256,
@@ -465,9 +566,8 @@ async function main() {
         unicode: process.versions.unicode,
         icu: process.versions.icu,
       },
-      commands: [
-        compile.command,
-      ],
+      commands: COMMAND_LOG.map((entry) => ({ ...entry })),
+      compileCommand: compile.command,
       exitCode: 0,
       buildHash: sourceBuild.buildHash,
       sourceBuild,
@@ -475,6 +575,7 @@ async function main() {
         path: SCRIPT_PATH,
         sha256: scriptSha,
       },
+      runtimeUnicode: conformance.runtimeSupport,
       fixtures: conformance.fixtures,
       checks: conformance.checks,
       negativeControl,

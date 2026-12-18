@@ -41,6 +41,7 @@ export class HostExtractionScheduler {
     this.stats = {
       enqueued: 0,
       merged: 0,
+      deduplicated: 0,
       started: 0,
       completed: 0,
       failed: 0,
@@ -63,9 +64,23 @@ export class HostExtractionScheduler {
     const fingerprints = fingerprintsOf(input);
     const existing = this.jobs.find((job) => job.sessionKey === sessionKey);
     if (existing) {
-      // Same-session pending merge by sourceChunkId/message fingerprint.
-      for (const fp of fingerprints) existing.fingerprints.add(fp);
-      const item = this.makeItem(input, sessionKey, fingerprints);
+      // Same-session pending merge by sourceChunkId/message fingerprint:
+      // fingerprints already covered by the pending job are deduplicated.
+      const newFingerprints = [...fingerprints].filter((fp) => !existing.fingerprints.has(fp));
+      if (fingerprints.size > 0 && newFingerprints.length === 0) {
+        this.stats.merged += 1;
+        this.stats.deduplicated += 1;
+        this.stats.enqueued += 1;
+        const base = existing.items[0]?.promise
+          ?? Promise.resolve({ ok: true, spooled: Boolean(input.batchId) });
+        return base.then((result) => (
+          result && typeof result === 'object'
+            ? { ...result, merged: true, deduplicated: true }
+            : { ok: true, result, merged: true, deduplicated: true }
+        ));
+      }
+      for (const fp of newFingerprints) existing.fingerprints.add(fp);
+      const item = this.makeItem(input, sessionKey, new Set(newFingerprints));
       existing.items.push(item);
       this.stats.merged += 1;
       this.stats.enqueued += 1;
@@ -251,14 +266,8 @@ export class HostExtractionScheduler {
           cancelled += 1;
         }
       }
-      // Allow dispose/bounded semantics: release the in-memory execution slot
-      // while the run promise (if it ignores abort) remains catch-attached.
-      this.sessionRunning.delete(job.sessionKey);
-      if (this.activeJob === job) this.activeJob = null;
-      const releaseOnce = job.release;
-      job.release = null;
-      if (releaseOnce) releaseOnce();
-      this.pump();
+      // Callers settle immediately (cancelled), but activeJob/session lane and
+      // global semaphore MUST stay held until the real run promise settles.
     }
     return cancelled;
   }
@@ -284,23 +293,24 @@ export class HostExtractionScheduler {
       for (const item of job.items) {
         this.settleItem(item, { ok: false, code: 'disposed', spooled: Boolean(item.batchId) });
       }
-      this.sessionRunning.delete(job.sessionKey);
-      if (this.activeJob === job) this.activeJob = null;
-      const releaseOnce = job.release;
-      job.release = null;
-      if (releaseOnce) releaseOnce();
+      // The active slot/semaphore remain held until the real run settles.
+    }
+    if (this.activeRunPromises.size > 0) {
+      let disposeTimer = null;
+      const timeout = new Promise((resolve) => {
+        disposeTimer = this.setTimeoutFn(() => resolve(null), Math.max(1, this.disposeWaitMs));
+        disposeTimer?.unref?.();
+      });
+      try {
+        await Promise.race([
+          Promise.allSettled([...this.activeRunPromises]),
+          timeout,
+        ]);
+      } finally {
+        if (disposeTimer !== null) this.clearTimeoutFn(disposeTimer);
+      }
     }
     this.semaphore.dispose();
-    if (this.activeRunPromises.size > 0) {
-      const settled = await Promise.race([
-        Promise.allSettled([...this.activeRunPromises]),
-        new Promise((resolve) => {
-          const timer = this.setTimeoutFn(() => resolve(null), Math.max(1, this.disposeWaitMs));
-          timer?.unref?.();
-        }),
-      ]);
-      if (settled === null) this.clearTimeoutFn?.(null);
-    }
   }
 
   snapshot() {

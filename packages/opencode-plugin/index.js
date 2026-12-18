@@ -1770,6 +1770,8 @@ export function createController(dependencies = {}) {
       contextFailures: 0,
       skipped: 0,
       batchChunksTrimmedToCap: 0,
+      fallbackChunksNotRetained: 0,
+      commitUnknown: 0,
     },
     checkpoints: {
       attempts: 0,
@@ -3949,7 +3951,20 @@ export function createController(dependencies = {}) {
     return { ok: true, entry, prepared, identity, deferredChunks };
   }
 
-  function writeB1FallbackMetadata(session, identity, omissionReason, nowMs, fallbackReason) {
+  function b1ChunkKey(chunk) {
+    return chunk.key
+      ?? `${chunk.sourceChunkId ?? ''}:${chunk.messageId ?? ''}:${chunk.role ?? ''}:${chunk.chunkIndex ?? 0}:${chunk.contentHash ?? ''}`;
+  }
+
+  function b1RetainChunksChecked(session, chunks) {
+    if (!Array.isArray(chunks) || chunks.length === 0) return true;
+    b1RetainDeferredChunks(session, chunks);
+    const pending = b1PendingChunks.get(session) ?? [];
+    const pendingKeys = new Set(pending.map(b1ChunkKey));
+    return chunks.every((chunk) => isObject(chunk) && pendingKeys.has(b1ChunkKey(chunk)));
+  }
+
+  function writeB1FallbackMetadata(session, identity, omissionReason, nowMs, fallbackReason, chunksToRetain = []) {
     const normalizedOmission = omissionReason === 'chunks_oversize' || omissionReason === 'entry_oversize'
       ? omissionReason
       : 'capacity';
@@ -3961,6 +3976,44 @@ export function createController(dependencies = {}) {
       fallbackReason: fallbackReason ?? normalizedOmission,
       now: nowMs,
     });
+    // Prior to any _fb terminal ack the selected/oversize + deferred chunks
+    // must survive in pending (or be explicitly dead-lettered). Never return a
+    // seemingly successful fallback whose source chunks were already lost.
+    const retained = b1RetainChunksChecked(session, chunksToRetain);
+    if (!retained) {
+      const write = extractionSpool.writeFallbackMetadata(metadata, { now: nowMs });
+      if (write.commitUnknown || write.reason === 'commit_unknown' || write.reason === 'commit_unknown_reconcile_required') {
+        stats.ingest.commitUnknown += 1;
+        return {
+          ok: false,
+          code: 'commit_unknown',
+          reason: 'commit_unknown',
+          commitUnknown: true,
+          durable: false,
+          durabilityDegraded: true,
+          fileMayContainNewState: true,
+          batchId: metadata.batchId,
+        };
+      }
+      let audit = null;
+      if (write.ok) {
+        const dead = extractionSpool.deadLetterEntry(write.entry, {
+          now: nowMs,
+          reason: 'fallback_chunks_not_retained',
+          state: 'fallback_metadata',
+        });
+        audit = dead.audit;
+      }
+      stats.ingest.fallbackChunksNotRetained += 1;
+      return {
+        ok: false,
+        code: 'fallback_chunks_not_retained',
+        reason: 'fallback_chunks_not_retained',
+        deadLettered: write.ok === true,
+        audit,
+        batchId: metadata.batchId,
+      };
+    }
     const write = extractionSpool.writeFallbackMetadata(metadata, { now: nowMs });
     if (write.ok) {
       return {
@@ -3971,6 +4024,20 @@ export function createController(dependencies = {}) {
         batchId: metadata.batchId,
         requestIdH: metadata.requestIdH,
         requestIdFb: metadata.requestIdFb,
+        entry: write.entry,
+      };
+    }
+    if (write.commitUnknown || write.reason === 'commit_unknown' || write.reason === 'commit_unknown_reconcile_required') {
+      stats.ingest.commitUnknown += 1;
+      return {
+        ok: false,
+        code: 'commit_unknown',
+        reason: 'commit_unknown',
+        commitUnknown: true,
+        durable: false,
+        durabilityDegraded: true,
+        fileMayContainNewState: true,
+        batchId: metadata.batchId,
         entry: write.entry,
       };
     }
@@ -3997,13 +4064,14 @@ export function createController(dependencies = {}) {
       const targetState = awaiting ? 'awaiting_b1_sidecar' : 'buffered';
       const built = buildB1Entry(session, allChunks, targetState, nowMs);
       if (!built.ok) {
-        b1RetainDeferredChunks(session, built.deferredChunks);
+        const chunksToRetain = [...(built.oversizeChunks ?? []), ...(built.deferredChunks ?? [])];
         const fallback = writeB1FallbackMetadata(
           session,
           built.identity,
           built.omissionReason ?? 'chunks_oversize',
           nowMs,
           built.reason,
+          chunksToRetain,
         );
         return { ...fallback, selectedSource };
       }
@@ -4023,19 +4091,62 @@ export function createController(dependencies = {}) {
           ...(awaiting ? {} : { pr1NoHostSend: true }),
         };
       }
-      b1RetainDeferredChunks(session, built.deferredChunks);
+      if (write.commitUnknown
+        || write.reason === 'commit_unknown'
+        || write.reason === 'commit_unknown_reconcile_required') {
+        // The rename may already have persisted the new entry; do not retry
+        // or switch to fallback until the actual file is read back/reconciled.
+        stats.ingest.commitUnknown += 1;
+        return {
+          ok: false,
+          code: 'commit_unknown',
+          reason: 'commit_unknown',
+          commitUnknown: true,
+          noRetry: true,
+          noFallback: true,
+          durable: false,
+          durabilityDegraded: true,
+          fileMayContainNewState: true,
+          selectedSource,
+          batchId: built.entry.batchId,
+        };
+      }
       if (write.fallbackMetadataNeeded
         || write.reason === 'capacity'
         || write.reason === 'entry_oversize'
         || write.reason === 'chunks_oversize') {
         const omission = write.omissionReason
           ?? (write.reason === 'entry_oversize' ? 'entry_oversize' : 'capacity');
-        const fallback = writeB1FallbackMetadata(session, built.identity, omission, nowMs, write.reason);
+        const chunksToRetain = [...built.entry.chunks, ...(built.deferredChunks ?? [])];
+        const fallback = writeB1FallbackMetadata(
+          session,
+          built.identity,
+          omission,
+          nowMs,
+          write.reason,
+          chunksToRetain,
+        );
         return { ...fallback, selectedSource };
       }
-      // Non-capacity FS/durability failure: keep chunks pending for next turn
-      // and report failure explicitly (no silent dead-letter).
-      b1RetainDeferredChunks(session, [...built.entry.chunks, ...built.deferredChunks]);
+      // Non-capacity FS/durability failure: keep selected + deferred chunks
+      // pending for next turn (or explicitly dead-letter if retention fails).
+      const chunksToRetain = [...built.entry.chunks, ...(built.deferredChunks ?? [])];
+      if (!b1RetainChunksChecked(session, chunksToRetain)) {
+        stats.ingest.fallbackChunksNotRetained += 1;
+        extractionSpool.deadLetterEntry(built.entry, {
+          now: nowMs,
+          reason: 'fallback_chunks_not_retained',
+          state: targetState,
+        });
+        return {
+          ok: false,
+          code: 'fallback_chunks_not_retained',
+          reason: 'fallback_chunks_not_retained',
+          deadLettered: true,
+          selectedSource,
+          batchId: built.entry.batchId,
+        };
+      }
       return {
         ok: false,
         code: awaiting ? 'awaiting_b1_spool_failed' : 'spool_write_failed',
@@ -4051,13 +4162,14 @@ export function createController(dependencies = {}) {
     // metadata-reserve fallback; never silently dropped.
     const built = buildB1Entry(session, allChunks, 'buffered', nowMs);
     if (!built.ok) {
-      b1RetainDeferredChunks(session, built.deferredChunks);
+      const chunksToRetain = [...(built.oversizeChunks ?? []), ...(built.deferredChunks ?? [])];
       const fallback = writeB1FallbackMetadata(
         session,
         built.identity,
         built.omissionReason ?? 'chunks_oversize',
         nowMs,
         built.reason,
+        chunksToRetain,
       );
       return { ...fallback, selectedSource };
     }
@@ -5149,6 +5261,20 @@ export function createController(dependencies = {}) {
         extractionAwaiting.awaitingB1SidecarBatches = 0;
         extractionAwaiting.awaitingSince = null;
         for (const retained of summary.retained) {
+          if (retained.state === 'fallback_metadata') {
+            // In-memory pending chunks do not survive restart/crash: the
+            // metadata-only fallback has no retained source chunks anymore.
+            const entry = extractionSpool.getEntry(retained.batchId);
+            if (entry) {
+              extractionSpool.deadLetterEntry(entry, {
+                now: summary.recoveredAt,
+                reason: 'fallback_chunks_not_retained',
+                state: 'fallback_metadata',
+              });
+              stats.ingest.fallbackChunksNotRetained += 1;
+            }
+            continue;
+          }
           if (retained.state !== 'awaiting_b1_sidecar') continue;
           extractionAwaiting.awaitingB1SidecarBatches += 1;
           if (!Number.isFinite(extractionAwaiting.awaitingSince)) {
@@ -5277,6 +5403,8 @@ export function createController(dependencies = {}) {
         pendingChunks: [...b1PendingChunks.values()].reduce((sum, chunks) => sum + chunks.length, 0),
         metrics: {
           batch_chunks_trimmed_to_cap: stats.ingest.batchChunksTrimmedToCap,
+          fallback_chunks_not_retained: stats.ingest.fallbackChunksNotRetained,
+          commit_unknown: stats.ingest.commitUnknown,
         },
         awaiting: {
           batches: extractionAwaiting.awaitingB1SidecarBatches,

@@ -5,7 +5,7 @@
 //   metadata reserve, cycle clocks, crash-safe atomic writes (temp 0600 +
 //   fsync + rename + parent-dir fsync), dead-letter audit, recovery/cleanup.
 // - Candidates codec: canonical JSON `candidatesJson` or deterministic
-//   `gzip+base64-v1` (level 9, mtime 0, XFL 0, OS 0, RFC1952, RFC4648 padded),
+//   `gzip+base64-v1` (level 9, mtime 0, XFL 0, OS 255, RFC1952, RFC4648 padded),
 //   final-entry JSON serialized byte caps, canonical round-trip/hash validation.
 // - NO host `/ingest` send chain, NO pre-send persistence trigger, NO
 //   crash-after-send retry, NO `_fb` send/recovery transitions, NO WAL /
@@ -806,7 +806,9 @@ export class ExtractionSpool {
       degraded: false,
       errors: 0,
       lastErrorCode: null,
+      commitUnknown: false,
     };
+    this.commitUnknownFiles = new Map();
     this.stats = {
       spoolWritten: 0,
       spoolAcked: 0,
@@ -818,6 +820,8 @@ export class ExtractionSpool {
       spoolCandidatesOversizeFallbackHeuristic: 0,
       spoolTemporaryCleaned: 0,
       spoolReadErrors: 0,
+      spoolCommitUnknown: 0,
+      fallbackChunksNotRetained: 0,
     };
   }
 
@@ -859,6 +863,7 @@ export class ExtractionSpool {
     this.ensureDir();
     const tmp = join(this.dir, `.${file.split('/').pop()}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`);
     let fd = null;
+    let renamed = false;
     try {
       fd = openSync(tmp, 'wx', 0o600);
       writeFileSync(fd, content, 'utf8');
@@ -866,6 +871,7 @@ export class ExtractionSpool {
       closeSync(fd);
       fd = null;
       renameSync(tmp, file);
+      renamed = true;
       try {
         chmodSync(file, 0o600);
       } catch {
@@ -886,8 +892,65 @@ export class ExtractionSpool {
         this.recordDurabilityFailure(cleanupError);
       }
       this.recordDurabilityFailure(error);
+      if (renamed) {
+        const commitError = error instanceof Error ? error : new Error(String(error));
+        commitError.commitUnknown = true;
+        commitError.atomicWritePhase = 'after_rename';
+        commitError.causeCode = typeof error?.code === 'string' ? error.code : 'fsync_after_rename';
+        this.commitUnknownFiles.set(file, {
+          at: this.now(),
+          causeCode: commitError.causeCode,
+        });
+        this.durability.commitUnknown = true;
+        throw commitError;
+      }
       throw error;
     }
+  }
+
+  commitUnknownErrorFor(file) {
+    if (!this.commitUnknownFiles.has(file)) return null;
+    return {
+      ok: false,
+      reason: 'commit_unknown_reconcile_required',
+      commitUnknown: true,
+      durable: false,
+      durabilityDegraded: true,
+      fileMayContainNewState: true,
+    };
+  }
+
+  reconcileCommitUnknown(batchId) {
+    const file = this.entryFile(batchId);
+    if (!existsSync(file)) {
+      this.commitUnknownFiles.delete(file);
+      if (this.commitUnknownFiles.size === 0) this.durability.commitUnknown = false;
+      return { ok: true, commitResolved: true, resolution: 'file_absent', entry: null };
+    }
+    let entry = null;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      if (asObject(parsed) && parsed.batchId === batchId) entry = parsed;
+    } catch {
+      entry = null;
+    }
+    if (!entry) {
+      return {
+        ok: false,
+        reason: 'commit_unknown_corrupt',
+        commitUnknown: true,
+        entry: null,
+      };
+    }
+    this.commitUnknownFiles.delete(file);
+    if (this.commitUnknownFiles.size === 0) this.durability.commitUnknown = false;
+    return {
+      ok: true,
+      commitResolved: true,
+      resolution: 'file_readback',
+      entry,
+      state: entry.state,
+    };
   }
 
   unlinkEntryFile(file) {
@@ -1035,6 +1098,7 @@ export class ExtractionSpool {
     if (reason === 'expired') this.stats.spoolExpired += 1;
     if (reason === 'metadata_reserve_full') this.stats.spoolMetadataReserveFull += 1;
     if (reason === 'metadata_write_failed') this.stats.spoolMetadataWriteFailed += 1;
+    if (reason === 'fallback_chunks_not_retained') this.stats.fallbackChunksNotRetained += 1;
     return { ok: true, deadLettered: true, audit };
   }
 
@@ -1082,6 +1146,7 @@ export class ExtractionSpool {
       });
     }
     for (const item of entries) {
+      if (this.commitUnknownFiles.has(item.file)) continue;
       const entry = item.entry;
       const state = normalizeSpoolState(entry.state);
       const expiresAt = Number.isFinite(entry.expiresAt)
@@ -1107,6 +1172,8 @@ export class ExtractionSpool {
     if (common.state === 'ack' || common.state === 'dead_letter') {
       return { ok: false, reason: 'terminal_state_not_writable' };
     }
+    const commitBlocked = this.commitUnknownErrorFor(this.entryFile(entry.batchId));
+    if (commitBlocked) return commitBlocked;
     if (common.state === 'fallback_metadata') {
       return this.writeFallbackMetadata(entry, { now, ...options });
     }
@@ -1186,6 +1253,19 @@ export class ExtractionSpool {
     try {
       this.atomicWrite(file, JSON.stringify(entry));
     } catch (error) {
+      if (error?.commitUnknown) {
+        this.stats.spoolCommitUnknown += 1;
+        return {
+          ok: false,
+          reason: 'commit_unknown',
+          commitUnknown: true,
+          durable: false,
+          durabilityDegraded: true,
+          writeErrorCode: error.causeCode ?? 'fsync_after_rename',
+          fileMayContainNewState: true,
+          entry,
+        };
+      }
       return { ok: false, reason: error?.code === 'ENOSPC' ? 'enospc' : 'write_failed' };
     }
     this.stats.spoolWritten += 1;
@@ -1229,6 +1309,8 @@ export class ExtractionSpool {
     } catch {
       return { ok: false, reason: 'spool_dir_unavailable' };
     }
+    const commitBlocked = this.commitUnknownErrorFor(this.entryFile(entry.batchId));
+    if (commitBlocked) return commitBlocked;
     this.cleanupEligibleForCapacity(now);
     const targetFile = this.entryFile(entry.batchId);
     const targetExists = existsSync(targetFile);
@@ -1288,6 +1370,21 @@ export class ExtractionSpool {
     try {
       this.atomicWrite(file, JSON.stringify(entry));
     } catch (error) {
+      if (error?.commitUnknown) {
+        this.stats.spoolCommitUnknown += 1;
+        return {
+          ok: false,
+          deadLettered: false,
+          existingPreserved: false,
+          reason: 'commit_unknown',
+          commitUnknown: true,
+          durable: false,
+          durabilityDegraded: true,
+          writeErrorCode: error.causeCode ?? 'fsync_after_rename',
+          fileMayContainNewState: true,
+          entry,
+        };
+      }
       return {
         ok: false,
         deadLettered: true,
@@ -1340,10 +1437,21 @@ export class ExtractionSpool {
     if (!asObject(entry) || typeof entry.batchId !== 'string' || !SAFE_BATCH_ID_RE.test(entry.batchId)) {
       return { ok: false, reason: 'entry_invalid' };
     }
-    // Authoritative persisted state wins; never let an in-memory stale object
-    // bypass transitions or rewrite a post-send entry.
+    // Authoritative persisted state is required; an in-memory stale object
+    // must never create/resurrect an entry that is absent after ack/dead-letter.
+    const persistedFile = this.entryFile(entry.batchId);
+    const commitBlocked = this.commitUnknownErrorFor(persistedFile);
+    if (commitBlocked) return commitBlocked;
     const persisted = this.getEntry(entry.batchId);
-    const current = persisted ?? entry;
+    if (persisted === null) {
+      return {
+        ok: false,
+        reason: 'persisted_entry_missing',
+        persisted: false,
+        currentState: entry.state ?? null,
+      };
+    }
+    const current = persisted;
     const currentState = normalizeSpoolState(current.state);
     const postSendStates = new Set([
       'ingesting_host', 'sent', 'unknown', 'queued', 'host_terminal',
@@ -1424,6 +1532,19 @@ export class ExtractionSpool {
     const next = transitioned.entry;
     const write = this.writeEntry(next, { now });
     if (!write.ok) {
+      if (write.commitUnknown || write.reason === 'commit_unknown') {
+        return {
+          ok: false,
+          reason: 'commit_unknown',
+          commitUnknown: true,
+          durable: false,
+          durabilityDegraded: true,
+          fileMayContainNewState: true,
+          entry: next,
+          sameBatchId: current.batchId,
+          sameRequestIdFb: current.requestIdFb ?? null,
+        };
+      }
       return {
         ok: false,
         reason: write.reason,
@@ -1765,7 +1886,7 @@ export class ExtractionSpool {
       metadataEntries,
       metadataBytes,
       corrupt: corrupt.length,
-      durability: { ...this.durability },
+      durability: { ...this.durability, pendingCommitUnknownFiles: this.commitUnknownFiles.size },
       stats: { ...this.stats },
       deadLetterCount: this.getDeadLetterAudit().length,
     };

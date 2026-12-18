@@ -749,12 +749,36 @@ describe('controller PR-1 safety gates: compaction, runtime mismatch, chunk rete
     expect(fallbackEntries).toHaveLength(1);
     expect(fallbackEntries[0].omissionReason).toBe('capacity');
     expect(controller.spool.getDeadLetterAudit()).toHaveLength(0);
-    expect(controller.getStatus().spool.metadataEntries).toBe(1);
+    const statusAfterFallback = controller.getStatus();
+    expect(statusAfterFallback.spool.metadataEntries).toBe(1);
+    expect(statusAfterFallback.extraction.pendingChunks).toBeGreaterThan(0);
+    expect(statusAfterFallback.extraction.metrics.fallback_chunks_not_retained).toBe(0);
+    const fallbackBatchId = fallbackEntries[0].batchId;
     await controller.dispose();
+
+    // Restart/crash on the same temp-home: in-memory pending is gone, so the
+    // metadata-only fallback must be explicitly dead-lettered (no silent no-source fallback).
+    const restarted = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      overrides: {
+        homeDir,
+        b1ReleaseGate: true,
+        runtimeUnicodeVersion: '15.1.0',
+      },
+    });
+    await restarted.controller.start();
+    expect(restarted.fetchImpl.callsFor('/ingest')).toHaveLength(0);
+    expect(restarted.controller.spool.getEntry(fallbackBatchId)).toBeNull();
+    const audit = restarted.controller.spool.getDeadLetterAudit();
+    expect(audit.some((item) => item.batchId === fallbackBatchId && item.reason === 'fallback_chunks_not_retained')).toBe(true);
+    expect(restarted.controller.getStatus().extraction.pendingChunks).toBe(0);
+    expect(restarted.controller.getStatus().extraction.metrics.fallback_chunks_not_retained).toBeGreaterThanOrEqual(1);
+    expect(restarted.controller.spool.stats.fallbackChunksNotRetained).toBeGreaterThanOrEqual(1);
+    await restarted.controller.dispose();
   });
 
   it('hidden gate=true awaiting + oversized chunk writes metadata-only fallback, no dead-letter/no network', async () => {
-    const { controller, fetchImpl } = await makeController({
+    const { controller, fetchImpl, homeDir } = await makeController({
       routes: { 'GET /version': oldSidecarVersion() },
       ctxOptions: {
         contextMessages: [{
@@ -780,6 +804,49 @@ describe('controller PR-1 safety gates: compaction, runtime mismatch, chunk rete
     expect(typeof entries[0].cycleDeadlineAt).toBe('number');
     expect(controller.spool.getDeadLetterAudit()).toHaveLength(0);
     expect(controller.getStatus().spool.metadataEntries).toBe(1);
+    expect(controller.getStatus().extraction.pendingChunks).toBeGreaterThan(0);
+    const oversizedBatchId = entries[0].batchId;
+    await controller.dispose();
+
+    const restarted = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      overrides: {
+        homeDir,
+        b1ReleaseGate: true,
+        runtimeUnicodeVersion: '15.1.0',
+      },
+    });
+    await restarted.controller.start();
+    expect(restarted.fetchImpl.callsFor('/ingest')).toHaveLength(0);
+    expect(restarted.controller.spool.getEntry(oversizedBatchId)).toBeNull();
+    expect(restarted.controller.spool.getDeadLetterAudit().some((item) => (
+      item.batchId === oversizedBatchId && item.reason === 'fallback_chunks_not_retained'
+    ))).toBe(true);
+    expect(restarted.controller.getStatus().extraction.metrics.fallback_chunks_not_retained).toBeGreaterThanOrEqual(1);
+    await restarted.controller.dispose();
+  });
+
+  it('controller does not fallback/retry on after-rename commit_unknown', async () => {
+    const { controller, fetchImpl } = await makeController({
+      routes: { 'GET /version': oldSidecarVersion() },
+      ctxOptions: {
+        contextMessages: [{ id: 'u_cu', role: 'user', content: [{ type: 'text', text: 'remember commit unknown handling' }] }],
+      },
+      overrides: { b1ReleaseGate: true, runtimeUnicodeVersion: '15.1.0' },
+    });
+    await controller.start();
+    controller.spool.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
+    await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_cu' } });
+    expect(fetchImpl.callsFor('/ingest')).toHaveLength(0);
+    const status = controller.getStatus();
+    expect(status.extraction.metrics.commit_unknown).toBeGreaterThanOrEqual(1);
+    expect(status.spool.metadataEntries).toBe(0);
+    expect(status.spool.deadLetterCount).toBe(0);
+    expect(status.spool.durability.degraded).toBe(true);
+    expect(status.spool.durability.commitUnknown).toBe(true);
+    const entries = controller.spool.listEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].state).toBe('awaiting_b1_sidecar');
     await controller.dispose();
   });
 });

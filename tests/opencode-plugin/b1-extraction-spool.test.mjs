@@ -617,6 +617,113 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     expect(postStates.length).toBeGreaterThan(0);
   });
 
+  it('requires a persisted generated entry and never resurrects missing/acked/dead-letter stale objects', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const batchId = `b_${'a'.repeat(40)}`;
+    const stale = baseEntry({ batchId, state: 'generated', chunks: [{ sourceChunkId: 'c_1', text: 'x' }] });
+    const missing = spool.storeCandidates(stale, [{ kind: 'fact', data: { object: 'x' } }]);
+    expect(missing).toMatchObject({ ok: false, reason: 'persisted_entry_missing', persisted: false });
+    expect(spool.getEntry(batchId)).toBeNull();
+    expect(existsSync(join(home, 'opencode-plugin-spool', `${batchId}.json`))).toBe(false);
+
+    // Initial creation persists generated first, then transition succeeds.
+    expect(spool.writeEntry(stale).ok).toBe(true);
+    expect(spool.storeCandidates(stale, [{ kind: 'fact', data: { object: 'x' } }]).ok).toBe(true);
+    // Simulate dead_letter removal; reusing the same stale generated object must not recreate.
+    const current = spool.getEntry(batchId);
+    spool.deadLetterEntry(current, { now: NOW + 10, reason: 'dead_letter', state: current.state });
+    expect(spool.getEntry(batchId)).toBeNull();
+    const resurrect = spool.storeCandidates(stale, [{ kind: 'fact', data: { object: 'x' } }]);
+    expect(resurrect).toMatchObject({ ok: false, reason: 'persisted_entry_missing', persisted: false });
+    expect(spool.getEntry(batchId)).toBeNull();
+    expect(existsSync(join(home, 'opencode-plugin-spool', `${batchId}.json`))).toBe(false);
+
+    // Ack path: terminal entry ack unlinks; stale generated object cannot resurrect.
+    const ackId = `b_${'b'.repeat(40)}`;
+    expect(spool.writeEntry(baseEntry({ batchId: ackId, state: 'host_terminal' })).ok).toBe(true);
+    expect(spool.transition(ackId, 'ack').ok).toBe(true);
+    expect(spool.getEntry(ackId)).toBeNull();
+    const staleAck = baseEntry({ batchId: ackId, state: 'generated' });
+    expect(spool.storeCandidates(staleAck, [{ kind: 'fact', data: { object: 'x' } }])).toMatchObject({
+      ok: false,
+      reason: 'persisted_entry_missing',
+    });
+    expect(spool.getEntry(ackId)).toBeNull();
+  });
+
+  it('returns explicit commit_unknown after rename when parent fsync fails and blocks retry/fallback until reconcile', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const batchId = `b_${'c'.repeat(40)}`;
+    const entry = baseEntry({
+      batchId,
+      state: 'generated',
+      chunks: [{ sourceChunkId: 'c_1', text: 'old' }],
+    });
+    expect(spool.writeEntry(entry).ok).toBe(true);
+    const file = join(home, 'opencode-plugin-spool', `${batchId}.json`);
+    const oldBytes = readFileSync(file, 'utf8');
+    const originalFsync = spool.fsyncDir.bind(spool);
+    spool.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
+    const result = spool.storeCandidates(entry, [{ kind: 'fact', data: { object: 'new' } }]);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('commit_unknown');
+    expect(result.commitUnknown).toBe(true);
+    expect(result.durable).toBe(false);
+    expect(result.fileMayContainNewState).toBe(true);
+    expect(spool.durability.degraded).toBe(true);
+    expect(spool.durability.commitUnknown).toBe(true);
+    expect(spool.commitUnknownFiles.size).toBe(1);
+    expect(spool.stats.spoolCommitUnknown).toBeGreaterThanOrEqual(1);
+    const changedBytes = readFileSync(file, 'utf8');
+    expect(changedBytes).not.toBe(oldBytes);
+    expect(JSON.parse(changedBytes).state).toBe('candidates_stored');
+    // Retry/write/fallback-blocked until actual file readback reconciliation.
+    const retry = spool.writeEntry({ ...JSON.parse(changedBytes), candidatesEncoding: null });
+    expect(retry).toMatchObject({ ok: false, reason: 'commit_unknown_reconcile_required', commitUnknown: true });
+    const metadataRetry = spool.writeFallbackMetadata(createFallbackMetadataInput({
+      batchId, requestIdH: entry.requestIdH, requestIdFb: entry.requestIdFb, omissionReason: 'capacity', now: NOW + 1,
+    }));
+    expect(metadataRetry).toMatchObject({ ok: false, reason: 'commit_unknown_reconcile_required', commitUnknown: true });
+    spool.fsyncDir = originalFsync;
+    const reconciled = spool.reconcileCommitUnknown(batchId);
+    expect(reconciled).toMatchObject({ ok: true, commitResolved: true, resolution: 'file_readback', state: 'candidates_stored' });
+    expect(spool.commitUnknownFiles.size).toBe(0);
+    expect(spool.durability.commitUnknown).toBe(false);
+    expect(spool.transition(batchId, 'ingesting_host').ok).toBe(true);
+  });
+
+  it('writeEntry/writeFallbackMetadata new-file after-rename fsync failure is commit_unknown, not ordinary write failure', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const batchId = `b_${'d'.repeat(40)}`;
+    spool.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
+    const write = spool.writeEntry(baseEntry({ batchId, state: 'buffered' }));
+    expect(write.ok).toBe(false);
+    expect(write.reason).toBe('commit_unknown');
+    expect(write.commitUnknown).toBe(true);
+    expect(write.durabilityDegraded).toBe(true);
+    expect(existsSync(join(home, 'opencode-plugin-spool', `${batchId}.json`))).toBe(true);
+
+    const home2 = tempHome();
+    const spool2 = new ExtractionSpool({ home: home2, now: () => NOW });
+    spool2.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
+    const metadata = createFallbackMetadataInput({
+      batchId: `b_${'e'.repeat(40)}`, requestIdH: 'h', requestIdFb: 'fb', omissionReason: 'capacity', now: NOW,
+    });
+    const mw = spool2.writeFallbackMetadata(metadata);
+    expect(mw.ok).toBe(false);
+    expect(mw.reason).toBe('commit_unknown');
+    expect(mw.commitUnknown).toBe(true);
+    expect(mw.deadLettered).toBe(false);
+    expect(spool2.stats.spoolDeadLetter).toBe(0);
+    expect(existsSync(join(home2, 'opencode-plugin-spool', `${metadata.batchId}.json`))).toBe(true);
+    expect(spool2.reconcileCommitUnknown(metadata.batchId)).toMatchObject({
+      ok: true, resolution: 'file_readback', state: 'fallback_metadata',
+    });
+  });
+
   it('metadata reserve/write failure is audit-only and preserves pre-existing live entries', () => {
     const home = tempHome();
     const spool = new ExtractionSpool({ home, now: () => NOW });
@@ -750,7 +857,8 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     spool.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
     const written = spool.writeEntry(entry);
     expect(written.ok).toBe(false);
-    expect(written.reason).toBe('write_failed');
+    expect(written.reason).toBe('commit_unknown');
+    expect(written.commitUnknown).toBe(true);
     expect(spool.durability.degraded).toBe(true);
     expect(spool.durability.errors).toBeGreaterThanOrEqual(1);
     expect(spool.durability.lastErrorCode).toBe('EIO');

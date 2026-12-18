@@ -1,5 +1,5 @@
 # Mebular Wiki 维护说明
-<!-- wiki-meta {"id":"MAINTENANCE","audience":["maintainer","agent"],"status":"maintainer","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["docs/architecture/ARCHITECT.md","CONTRIBUTING.md","src/storage/StorageAdapter.ts","packages/mcp/src/memory-capability.mjs"],"related":["Maintenance-Guide","Status-and-Roadmap","Diagrams"]} -->
+<!-- wiki-meta {"id":"MAINTENANCE","audience":["maintainer","agent"],"status":"maintainer","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["docs/architecture/ARCHITECT.md","CONTRIBUTING.md","src/storage/StorageAdapter.ts","packages/mcp/src/memory-capability.mjs","src/sync/syncmgr/SyncManager.ts","packages/memory-runtime/src/sidecar/outbox/reintent.ts","packages/mcp/src/fact-resolve.mjs","src/memory/MemoryStore.ts"],"related":["Maintenance-Guide","Status-and-Roadmap","Diagrams"]} -->
 > 状态：维护文档 · 内容基线：`origin/main@adf0bddd` · 核验：2026-12-18
 
 本文件是 Wiki 分支的维护源文档，与[维护指南](Maintenance-Guide)配套。它记录页面归属、基线、源码覆盖矩阵、已知文档差异和官方同步流程，不修改 main 的 `docs/`。
@@ -71,7 +71,7 @@ flowchart LR
 | `packages/mcp/src/memory-capability.mjs` | Capability、Memory、Outbox、Status、Limitations | 实际 dispatcher、L1/L2/barrier、权限、maintenance 私有通道 |
 | `packages/mcp/src/fact-*.mjs`、`predicate-cardinality.mjs`、`conflict-projection.mjs` | Capability、Memory、Glossary、Status | FactIndex frozen/end；resolve zero-write；后台 job/marker 是独立写路径；plannerCalls=0 |
 | `packages/mcp/src/reconcile-*.mjs` | Outbox、Capability、Architecture、Status | worker 无 storage 直连；IPC、lease/fence、barrier/proof、终态非冲突已解 |
-| `packages/memory-runtime/src/sidecar/outbox/**` | Outbox、Storage、Glossary | definition fence、lineage、reader、reintent 新 root、raw intent 可含请求体；旧 key 已 committed → authority_committed 与 S3 新 root → completed 是两条不同终态 |
+| `packages/memory-runtime/src/sidecar/outbox/**` | Outbox、Storage、Glossary | definition fence、lineage、reader、reintent 新 root、raw intent 可含请求体；旧 key 已 committed → authority_committed 与 S3 新 root → completed 是两条不同终态；old-retired/ab-committed 可恢复，禁止画成 rolled_back/conflict_terminal |
 | sidecar `server/config/discovery/runtime/**` | Capability、Outbox、Architecture、Limitations | enabled 默认、token、15s/30s、recoveryBlocked、managed/attached/manual |
 | `packages/mcp/bin/mebular.mjs`、summary/diagnostics | Capability、Outbox、Status | 仅六个公开 action；只读摘要不是公共 mutation 面 |
 | `packages/fleet/**`、Console/Desktop/宿主适配器 | Architecture、Sync、Glossary、Status | 任务 DAG、TaskPlanner 非 C2.3、桌面存在不等于 D 专项完成 |
@@ -94,18 +94,22 @@ flowchart LR
 
 | 项目 | 基线发现 | 当前处理 / 后续触发 |
 |---|---|---|
-| capability 文件头路由注释 | 顶部注释未完整列出 `retire`、`facts/resolve`，且保留“不新增事件类型”的旧措辞；dispatcher 与 `internal_object_op` 已前进 | 以实际 dispatcher、`src/types/event.ts`、`src/sync/apply.ts` 为准；代码注释更新后继续复核 |
+| capability 文件头与幂等顺序注释 | 顶部注释未完整列出 `retire`、`facts/resolve`，保留“不新增事件类型”的旧措辞；“固定顺序”注释还把 graph marker/opRecord 一概放在 L2 后，未覆盖非 delete opIndex 前置分支 | 以实际 dispatcher、`withIdempotency`、`src/types/event.ts`、`src/sync/apply.ts` 为准；delete 单记 inner scope，代码注释更新后继续复核 |
 | `/version` 广告 | `features.readEndpoints` 未单列已接线的 `/facts/resolve` | Wiki 以 dispatcher 证明路由，同时披露广告数组未列出；若 API 广告变更，更新 Capability |
 | SyncManager 注释与有效 scope | 文件头仍可见旧 append/apply 描述；实现已直接 `applyRemoteEvent` 且重复事件也做 projection/index repair。`eventScopeNamespaces` 覆盖主要发送/水位路径，但 `hasPendingForPeer` 等仍看原始 namespace | 以方法实现为准；不得宣称 push 触发链全部统一，文件头修正后继续复核 |
+| SEALING 移出语义与重复分支 | `SEALING.md` 写被移出作者“不入库/不 ack”；`applyOffer` 对未持有新事件执行该隔离，但已持有重复事件会跳过验签/移出复查，可 ACK 并做 projection repair | Sync/Graph/Limitations 已明确两条路径；作为上游实现/规范差异待决策，不把绝对保证写成当前实现事实 |
+| re-intent 文件头与 raw body | `outbox/reintent.ts` 文件头称“不保存正文副本”，但 raw intent 的 `old.oldSnapshot.body` 与 `new.body` 可含重放请求体 | Wiki 仅将终态摘要描述为 sanitized；raw intent 保留正文的理由与副本边界需在上游注释中澄清 |
 | 快照与水位原子性 | 快照构造用 consistent read，物化分批有 durable progress；sync-state 水位另存旁路文件，progress watermark 当前为 null | 不写成物化与水位同一原子批；实现变化时同步 Sync/Storage |
 | `docs/guides/MEMORY_RUNTIME_CN.md` 等历史 ledger 描述 | 旧 JSON/“最小响应字段”表述不能覆盖当前 L1+SQLite L2、graph marker/opRecord、replay_meta 与 barrier | 以 `memory-capability.mjs`、`IdempotencyL2.ts` 为准；公开规范更新前保留本登记 |
 | `docs/limitations/LIMITATIONS_CN.md` 的旧 v0.3.9 段 | “跨进程/多写者原子性延后”不能描述 AB 后的全部存储能力；同文档的订阅、根密钥、greenfield 等边界仍有效 | 只按当前源码修正写面，不抛弃整份限制文档；规范按版本重新整理后复核 |
+| validTo 源码注释与实现 | `MemoryService.updateRecord/updateRecords`、`MemoryStore.updateFactValidity` 注释称“只能缩短”，实际只禁止重新打开已结束事实，未结束 finite validTo 可延长 | Memory 页按实现描述；注释修正前保留本差异，不把“只能缩短”当无条件规则 |
 | W0/历史质量报告 | 基线早于 AB/C2，部分缺口已修复，部分 lifecycle 边界仍存在 | 只作历史交叉证据；当前结论必须重查 main，不把报告测试写成执行者实测 |
 | import 与长任务 | `applySnapshot` 有分页 durable progress；`MemoryService.import` 仍逐项写，没有通用 import progress | Memory/Storage 明确区分；import 实现变化时更新 |
 | 启动恢复 | 有两阶段恢复，但不是普通 MemoryRecord/任意边的通用事件重放修复 | 不泛化恢复承诺；`scanStartupRepairPlan` 扩展时更新 |
 | C2.3 名称 | `scripts/check-architecture.mjs` 可有预留 guard；实际实现未接入，fact job 为 `allowPlanner:false`，resolver 为 `plannerCalls=0` | 继续标计划；不得与 InterventionPlannerQueue/TaskPlanner 混同 |
 | D 专项 | 通用 L1-only 和桌面 core-load/package smoke 存在；专用 native SQLite ABI/AB+D gate 未检出 | 只将专项列计划，不否定桌面或通用降级；Electron 兼容性需独立证据 |
 | 设计追加材料 | AB/C2 已有代码，旧设计中的独立 gate、`reconcile.enabled` 等不能覆盖 main | 只引用元信息/摘要；当前以 `memoryRuntime.enabled` 和内部 idempotency mode 的实际接线为准 |
+| predicate unknown warning | `predicate-cardinality.mjs` 文件头可理解为 unknown 一律“按 multi + warning”；resolver 主要在 multiple/相关冲突分支添加 `cardinality_unknown`，resolved/missing/exact-object 不统一添加 | Capability 改为按分支披露；若产品契约要求全路径 warning，需上游另行对齐 |
 
 ## 6. 未核验项与剩余风险
 
@@ -113,6 +117,7 @@ flowchart LR
 - C2.3/D 的“未检出”仅限登记路径、符号与基线；Electron 运行时对静态 `node:sqlite` barrier import 的兼容性仍需专项验证。
 - 内容页 Mermaid 已完成本地 SVG 渲染（导航页 `_Sidebar`/`_Footer` 已精简为无图导航/脚注）；导出图片的视觉读取在当前环境不可用。官方 Wiki 发布后已检查 18 个内容页及旧 slug stub 全部返回 `200`，Home/Sidebar/Footer 与 Mermaid 标记渲染正常；移动端逐屏视觉未人工复核，后续改版继续检查。
 - `/version` 广告与 capability 文件头注释属于上游源码内部不一致；Wiki 已披露，不能用文档修改代替上游修正。
+- `SEALING.md` 的绝对移出语义与 `applyOffer` 已持有重复事件分支存在实现/规范差异；Wiki 只记录当前行为，需上游决定后续对齐方式。
 - 跨多次 durable commit、跨 outbox/barrier/主库没有单一全局原子事务；维护状态机依赖可恢复步骤，不应被图示误读为跨库事务。
 
 ## 7. 同步 `Mebular.wiki.git`（仅授权维护者）

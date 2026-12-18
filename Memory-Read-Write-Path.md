@@ -54,7 +54,7 @@ stateDiagram-v2
 | delete | `deletedAt + validTo + node_deleted`；没有存活引用的关联 detail 可同批级联墓碑 | 默认排除，墓碑随同步传播，不是物理擦除 |
 | detail | 受类型、保留期、配额、证据关联与域权限约束，经同一图/事件体系 | detail 与 record 分开授权/读取，缓存不是权威 |
 
-`writeDetails` 的成功图变更会合入一个 mutation batch；响应中的 `partial` 可表示部分 item 在校验/配额阶段失败，不代表成功项之间是独立的非事务写入。
+`writeDetails` 先对全部 item 做形状、域、引用、保留期等初始校验，失败会 fail-fast、整请求失败。通过初始校验后，特定逐项配额失败或 duplicate 补齐 `recordIds` 超限等才可形成 `partial`；成功图变更仍合并到一个 mutation batch，不表示成功项之间是独立的非事务写入。
 
 当前源码仍保留三项容易误判的生命周期边界：
 

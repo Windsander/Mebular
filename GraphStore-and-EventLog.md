@@ -36,7 +36,7 @@ flowchart TB
 - 节点/边本身不逐条签名，真实性由事件签名和内容寻址承载。
 - `EventLog.restore` 合并 durable author clock 与全部既有事件的向量时钟；重启后作者计数不能回退。
 - `appendRemote` 保存远端 exact event、按 ID 去重并合并时钟，不重签或改写远端内容。
-- `verifyEvent` 同时核对内容 ID 与 Ed25519 签名；同步层还要验证设备信任与移出状态，不能只验数学签名。
+- `verifyEvent` 同时核对内容 ID 与 Ed25519 签名；同步层对**新到且尚未持有**的事件还要验证设备信任与当前移出状态，不能只验数学签名。已持有重复事件按内容寻址去重，当前实现跳过这两项复查。
 
 ### 事件类型
 
@@ -54,11 +54,11 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  Event["远端事件"] --> Trust{"同步层验签与信任通过？"}
-  Trust -->|否| Reject["拒绝 / 隔离，不 ACK"]
-  Trust -->|是| Known{"同事件 ID 已存在？"}
-  Known -->|是| Duplicate["免重复验签；仍走 duplicate / projection repair"]
-  Known -->|否| Type{"事件类型"}
+  Event["远端事件"] --> Known{"同事件 ID 已存在？"}
+  Known -->|是| Duplicate["免验签/移出复查；duplicate + projection repair，可 ACK"]
+  Known -->|否| Trust{"新 ID：验签与当前移出检查通过？"}
+  Trust -->|否| Reject["新事件拒绝 / 隔离，不 ACK"]
+  Trust -->|是| Type{"事件类型"}
   Type -->|internal_object_op| Op["校验并保存 exact event"]
   Type -->|未知| Unknown["保存日志，不物化，stale/诊断"]
   Type -->|图事件| Clock{"与本地向量时钟比较"}
@@ -66,7 +66,8 @@ flowchart TB
   Clock -->|less / equal| Stale["stale / duplicate，不覆盖内容"]
   Clock -->|concurrent| Resolve["删除优先 → 较晚 validFrom → updatedAt / createdBy tie-break"]
   Resolve --> Apply
-  Op --> Batch["恰好一个 durable batch"]
+  Duplicate --> Batch["恰好一个 durable batch"]
+  Op --> Batch
   Unknown --> Batch
   Apply --> Batch
   Stale --> Batch
@@ -78,6 +79,7 @@ flowchart TB
 - 带有效性时间的版本先比较较晚 `validFrom`；其余按 `updatedAt`，平局按实体 `createdBy` 字典序做确定性 tie-break。
 - 标签按 OR-set 风格处理，并发 add/remove 时增优先；实体时钟始终合并推进。
 - 每次 `applyRemoteEvent` 将 exact event、最终投影（或空投影）和存储元数据放入一个 durable batch。
+- 当前 `applyOffer` 对未持有新事件执行移出隔离；已持有重复事件可 ACK 并做 projection repair，即使作者后来被移出。这与 `SEALING.md` 的绝对“不 ack”表述存在实现/规范差异，详见 [MAINTENANCE](MAINTENANCE)。
 
 > 这套规则解决的是**传输/物化收敛**。C2.2 ConflictProjection 处理的是同一域内 functional fact 的语义多值冲突；LWW 已选出物化版本并不授权读取层隐藏其他冲突 sides。
 

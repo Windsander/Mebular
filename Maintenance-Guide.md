@@ -90,7 +90,7 @@ flowchart LR
 ### 隐私与差异
 
 - [ ] 无本机绝对路径、用户名、真实凭据、个人环境日志或非公开 URL；逻辑路径统一用 `<home>`、`<dataDir>`、`<storagePath>`。
-- [ ] 未公开设计材料只引用元信息与摘要，不复制全文。
+- [ ] 设计材料只引用元信息与摘要，不复制全文。
 - [ ] `git diff --check` 通过；`git status` 只显示预期 Wiki Markdown；没有 CI/hooks/依赖或产品代码变化。
 - [ ] 产品测试与官方 GitHub Wiki 渲染未执行时，报告明确列为待办，不声称完成。
 

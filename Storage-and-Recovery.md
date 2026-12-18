@@ -1,5 +1,5 @@
 # 存储与恢复
-<!-- wiki-meta {"id":"Storage-and-Recovery","audience":["human","agent"],"status":"main","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["src/storage/StorageAdapter.ts","src/storage/JsonFileStorage.ts","src/storage/SqliteStorage.ts","src/storage/jsonl-format.ts","src/storage/startupRecovery.ts","src/mebular.ts"],"related":["Architecture-Overview","GraphStore-and-EventLog","Outbox-and-Recovery"]} -->
+<!-- wiki-meta {"id":"Storage-and-Recovery","audience":["human","agent"],"status":"main","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["src/storage/StorageAdapter.ts","src/storage/JsonFileStorage.ts","src/storage/SqliteStorage.ts","src/storage/jsonl-format.ts","src/storage/startupRecovery.ts","src/mebular.ts","packages/mcp/src/memory-capability.mjs"],"related":["Architecture-Overview","GraphStore-and-EventLog","Outbox-and-Recovery"]} -->
 > 状态：main 现状 · 内容基线：`origin/main@adf0bddd` · 核验：2026-12-18
 
 AB 已合入 main：存储接口包含显式写授权、JSONL v2、durable batch、SQLite boot、一致读和两阶段启动恢复。本页只描述这些当前实现，不再把它们标为分支或计划能力。
@@ -53,7 +53,7 @@ sequenceDiagram
 
 - **阶段1零写**：检查 meta schema、作者计数、向量时钟、`storageWriteEpoch`、op purge filter、progress/request 形状；在单一 frozen view 中扫描并复核结束 epoch。错误时不得推进 epoch。
 - **阶段2幂等 apply**：在写锁下应用 repair plan，可重入。
-- 修复目标包括代码明确识别的内部对象投影差异、内部对象删除墓碑和 `internal_object_op delete` 目标，同时重建 op/marker/supersession 索引所需视图。
+- 修复目标包括代码明确识别的内部对象投影差异、内部对象删除墓碑和 `internal_object_op delete` 目标。scan 会校验 op record/marker/supersession 并生成 repair plan 与统计；它不会安装或重建 capability 持有的 `OpIndex`、`IdempotencyMarkerIndex`、`SupersessionIndex`，实际派生索引由 capability 后续按 epoch 重建或增量维护。
 - 这不是“对所有普通节点的任意历史事件—投影差异做全量通用修复”的承诺。判断某个恢复场景是否覆盖，必须对照 `scanStartupRepairPlan` 的具体分支。
 
 ## 4. 一致读与派生索引
@@ -86,3 +86,4 @@ sequenceDiagram
 - `src/storage/SqliteStorage.ts`、`src/storage/sqlite-boot-helper.mjs`
 - `src/storage/startupRecovery.ts`、`src/storage/IdempotencyIndex.ts`
 - `src/mebular.ts`、`src/crypto/StorageCipher.ts`
+- `packages/mcp/src/memory-capability.mjs`（`ensureIndexesCurrent`、`maintainIndexesAfterCommit`）

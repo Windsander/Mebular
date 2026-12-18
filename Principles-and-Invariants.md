@@ -36,7 +36,7 @@ flowchart TB
 
 - 事件使用规范化内容寻址和 Ed25519 签名；节点本身不逐条签名，真实性由事件承载。
 - 普通记忆删除写入墓碑并参与同步；它**不是**历史事件、离线对端、outbox 或宿主副本的物理擦除。显式 namespace handoff/purge 是另一类本机维护操作，不与普通删除混用。
-- 远端事件先经信任验证，再按向量时钟和确定性冲突规则应用。传输层的 LWW/删除优先与 C2.2 的语义事实冲突投影是两层问题，不得混为一谈。
+- 新到且尚未持有的远端事件先经信任验证与移出检查，再按向量时钟和确定性冲突规则应用；已持有重复事件按当前实现的 duplicate/repair 分支单独判断。传输层的 LWW/删除优先与 C2.2 的语义事实冲突投影是两层问题，不得混为一谈。
 - 自动 reconcile/re-intent 只处理 outbox、op record 与本地维护元数据；它不会自动退休、替代或删除记忆事实。语义冲突保留可见 sides/provenance/warnings，不能静默任选一个 winner。
 - `/facts/resolve`、FactIndex 和 ConflictProjection 的读取契约是只读；不能为了“修复”读取结果而写图、事件、outbox、L2 或 conflict marker。
 

@@ -31,21 +31,27 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-  Peer["认证对端"] --> Blocked{"作者/对端已移出？"}
-  Blocked -->|是| PolicyOnly["仅策略引导信息；用户数据隔离"]
+  Peer["认证对端"] --> Blocked{"对端已移出？"}
+  Blocked -->|是| PolicyOnly["仅策略引导信息；不供用户数据"]
   Blocked -->|否| Local["本机订阅"]
   Local --> Remote["对端订阅"]
   Remote --> Candidates["候选 namespace 事件"]
-  Candidates --> Verify["逐事件验签 + 证书链"]
-  Verify --> Apply["applyRemoteEvent：exact event + 投影同批"]
-  Apply --> Ack["只 ACK 已接受事件"]
+  Candidates --> Held{"事件 ID 已持有？"}
+  Held -->|是| Duplicate["duplicate / projection repair（可 ACK）"]
+  Held -->|否| Trust["verifyEventTrust 验签"]
+  Trust --> Revoked{"作者当前已移出？"}
+  Revoked -->|是| Reject["新事件拒绝入库 / 不 ACK"]
+  Revoked -->|否| Apply["applyRemoteEvent：exact event + 投影同批"]
+  Trust -->|验签失败| Reject
+  Apply --> Ack["ACK 已接受事件"]
+  Duplicate --> Ack
 ```
 
 供给是**信任边界 ∩ 本机订阅 ∩ 对端订阅**：
 
 - 被移出对端不获得用户数据；`__policy__` 仍可放行以引导授权视图，但写入/生效只认可信签发者。
 - 策略记录与 hello 声明冲突时以策略记录为准，不能用 hello 自称重新订阅来绕过已声明退订。
-- 入站先验证事件签名与设备信任，再隔离被移出作者的事件：不应用、不入库、不 ACK。
+- 对**未持有**的入站新事件，先验证签名与设备信任，再检查当前移出集合；被移出作者的新事件不应用、不入库、不 ACK。当前实现对已持有重复事件走另一分支：跳过重新验签和移出检查，仍可能 ACK 并做 duplicate/projection repair。该重复分支与 `SEALING.md` 的绝对“不 ack”表述存在差异，已登记 [MAINTENANCE](MAINTENANCE)，不能省略。
 - `device_revoke` 是作者级否定，不连坐后代。订阅自主不提供域级 ACL；`peerWhitelist` 只是本地连接/自动拨号准入过滤，不是域授权。详见[限制与安全](Limitations-and-Security)。
 
 ### 内部操作事件的有效 scope
@@ -64,14 +70,14 @@ ACK 推进、本机水位、候选域、供给过滤、缺失计算和快照时�
 
 ## 4. 应用与初始快照
 
-新事件的典型应用顺序为：
+`applyOffer` 的典型应用顺序为：
 
-1. 同 ID 已存在：因内容寻址可免重复验签，但当前实现仍执行 projection/index repair，再按重复处理；不是只调用 `appendRemote` 合并时钟。
-2. 新 ID：验证签名与作者信任，检查移出集合。
+1. 同 ID 已存在：因内容寻址可免重复验签，但仍执行 projection/index repair；不是只调用 `appendRemote` 合并时钟。**此分支当前不会重新检查移出集合，并可能 ACK 已持有事件。**
+2. 新 ID：先验证签名与作者信任，再检查移出集合；被移出作者的新事件直接跳过，不入库、不 ACK。
 3. 在写锁内调用 `applyRemoteEvent`，按向量时钟、删除优先、有效时间和 LWW/tie-break 规则计算投影；exact event、投影和 meta 在同一个 durable batch 提交，不再分成独立 append/apply 两次持久化。
-4. 只 ACK 实际接受的事件；被隔离或验签失败的事件不能 ACK。
+4. 新事件只 ACK 实际接受的项目；被隔离或验签失败的新事件不能 ACK。已持有重复事件的 ACK/repair 语义按第 1 项单独理解。
 
-初始快照是 fast-start 路径：发起方在非 pull、对端所报相关分区水位为空且缺失规模达到阈值时，可发送物化 nodes/edges 与允许的 namespace clocks；策略事件仍用于授权视图引导。构造端使用 `beginConsistentRead` 并复核结束 epoch，避免拼接新旧状态。
+初始快照是 fast-start 路径：发起方在非 pull、`hello.namespaceClocks` 中**所有分区都没有作者计数**（空对象也算空）且裁剪后缺失规模达到阈值时，可发送物化 nodes/edges 与允许的 namespace clocks；任一已报非空分区都会阻止快照，即使它不在当前 allowlist。策略事件仍用于授权视图引导。构造端使用 `beginConsistentRead` 并复核结束 epoch，避免拼接新旧状态。
 
 - 响应方回供路径只发事件，不发快照。
 - 接收方对已认证对端的快照做保守 upsert，并先应用策略与移出过滤；它不逐事件重放完整历史，也不是完整冲突合并。当前实现使用确定性 snapshot operationId、分页 durable batch 和 progress/final marker 支持恢复。

@@ -10,14 +10,14 @@
 flowchart TB
   Device["设备证书链"] --> Handshake["认证握手"]
   Handshake --> Revoked{"已被移出？"}
-  Revoked -->|是| Isolate["不供用户数据 / 不入库 / 不 ACK"]
+  Revoked -->|是| Isolate["不供用户数据；新事件隔离"]
   Revoked -->|否| Supply["信任 ∩ 本机订阅 ∩ 对端订阅"]
   Supply --> Sync["同步记忆事件"]
   Agent["agentId / actor.type"] -.逻辑断言，非认证.-> Capability["Capability 域与权限检查"]
 ```
 
 - **没有域级 ACL**：信任边界内、未被移出的设备可自行订阅任意记忆域。订阅不是“A 能读 X、B 不能读 X”的授权系统。
-- **移出不连坐**：`device_revoke` 只否定指定设备作者，不自动使其邀请的后代失效。被移出设备仍可能完成握手，但用户数据不供给，其署名事件不入库、不 ACK。
+- **移出不连坐**：`device_revoke` 只否定指定设备作者，不自动使其邀请的后代失效。被移出设备仍可能完成握手，但不获得用户数据供给；其**未持有的新事件**会被隔离，不入库、不 ACK。当前 `applyOffer` 对已持有重复事件跳过移出复查，仍可能 ACK 并做 projection repair；这与 `SEALING.md` 的绝对“不 ack”表述存在实现/规范差异，已登记 [MAINTENANCE](MAINTENANCE)。
 - **恢复是信任重置**：`device_restore` 后，恢复点之前的订阅、移出、档位、批准等策略记录不复活；设备需要重新订阅。
 - **安全档不是域保密机制**：high 档会签只覆盖设备首次加入；之后的订阅仍自主。动态码是本地人到场门槛，不是第二密码学因子。
 - **逻辑 Agent 身份不是认证**：`agentId`、`actor.type` 和任务参与关系用于分区/过滤，不构成多用户账号或密码学隔离。

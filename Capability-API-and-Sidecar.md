@@ -46,14 +46,15 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-  Req["同 route + token + key"] --> Sup["SupersessionIndex 检查"]
+  Req["同 route + token + key"] --> Sup["SupersessionIndex + 非 delete opIndex"]
+  Sup -->|匹配 opRecord| Replay0["直接重放；异体则 409"]
   Sup --> Hash{"请求 canonical hash 相同？"}
   Hash -->|否| Conflict["409 idempotency_conflict"]
   Hash -->|是| L1["L1 内存命中？"]
   L1 -->|是| Replay1["返回重放结果"]
   L1 -->|否| L2["L2 receipt 命中？"]
-  L2 -->|是| Evidence["用 marker / opRecord / replay_meta 补齐证据"]
-  L2 -->|否| Graph["查询 graph marker / opRecord"]
+  L2 -->|是| Evidence["加载 marker / opRecord / replay_meta 证据"]
+  L2 -->|否| Graph["查询 graph marker"]
   Evidence --> Execute{"证据足够？"}
   Graph --> Execute
   Execute -->|否，结果未知| Authority["权威回读或同键重试，勿换新 key"]
@@ -61,7 +62,7 @@ flowchart TB
   Commit --> Receipt["成功后才写 L1 / L2 receipt"]
 ```
 
-当前固定判定顺序是 SupersessionIndex → L1 → L2 → graph marker/opRecord → 必要时执行；成功提交后才写 receipt。图提交失败不能先写“成功”缓存。
+普通 keyed 路径按 **SupersessionIndex + 非 delete 的 opIndex 前置判定 → L1 → L2（必要时加载 marker/op 证据）→ graph marker → execute** 工作；成功提交后才写 receipt。delete 使用 namespace/keyHash 派生的 inner scope，并由 `handleDelete` / `commitInternalObject(opRecord)` 权威去重，不走图中的 outer opIndex 命中分支。图提交失败不能先写“成功”缓存。
 
 | 层 | 当前形态 | 保留与边界 |
 |---|---|---|
@@ -72,14 +73,14 @@ flowchart TB
 
 L2 非权威、可丢、不同步，不保存记忆正文、object/state/summary/detail 或完整请求体；`replay_meta` 只保留 allowlist 的状态、ID、计数、布尔值和 hash 等最小重放字段。旧 JSON 账本可经受控迁移进入 L2，之后不再以旧 JSON 作为双写权威。
 
-默认模式尝试打开 L2；不可用时会降级 L1-only 并披露 warning。`graph-only` 和显式 L1-only 不创建/打开 L2，也不读写旧 JSON；非内部对象的跨重启零新写保证会相应减弱，不能把降级静默隐藏。
+默认模式尝试打开 L2；不可用时会降级 L1-only 并披露 warning。`graph-only` 和显式 L1-only 不创建/打开 L2，也不读写旧 JSON。它们主要减少**持久 receipt 与完整响应重放**能力；graph marker/opRecord 完整的 route 仍可跨重启零新写或对账，证据缺失或不完整时才需权威回读或受控执行。不能把所有非内部对象一概判为失去零新写保证，也不能把降级静默隐藏。
 
 普通 AB-on 写路径还要求独立 capability barrier 健康，包括不带幂等 key 的写。发现同 scope active hold 时返回 `409 idempotency_reconcile_in_progress`；barrier 不可用时失败关闭。显式 graph-only/L1-only 是不同降级路径，不能据此宣称默认写面绕过了 barrier。
 
 ## 4. C2.2 FactIndex 与只读冲突面
 
 - `FactIndex` 是 capability 进程内的 fact/preference 派生索引，最多 250k entries；从 `beginConsistentRead` 分页构建，只有 `end()` 证明一致且 epoch 未变才安装。它非权威、不落盘、不写 L2。
-- `PredicateCardinalityRegistry` 区分 functional/multi/unknown；未登记谓词保守按 multi 并给出 warning，配置冲突失败关闭。
+- `PredicateCardinalityRegistry` 区分 functional/multi/unknown；未登记谓词按 multi/保守冲突语义处理，配置冲突失败关闭。`cardinality_unknown` 在相应多值/冲突读取分支披露，并不是每次 resolved、missing 或 exact-object 调用都必然出现。
 - `/facts/resolve` 有 keys、字段、records、bytes 和 deadline 预算，结果按确定性顺序返回；`conflict` 不选 winner，`deferred` 不伪装成 missing，`forbidden` 不泄露域外候选。其 zero-write 限定为 resolver/FactRuntime 的数据面；HTTP 共有的 enabled、loopback、Host/Origin 与 token 鉴权前置仍存在。
 - `ConflictProjection` 将 per-domain 冲突组接入 core/capability 读面与 sidecar recall，保留 sides/provenance/warnings；缺侧或索引未核验时整组保守处理。
 - fact conflict job/marker 由受监督维护路径处理；`/facts/resolve` 自身只报告本地已有 marker 状态，不创建它们。

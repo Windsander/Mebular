@@ -1,5 +1,5 @@
 # Outbox 与恢复
-<!-- wiki-meta {"id":"Outbox-and-Recovery","audience":["human","agent"],"status":"main","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["packages/memory-runtime/src/sidecar/outbox/types.ts","packages/memory-runtime/src/sidecar/outbox/reintent.ts","packages/memory-runtime/src/sidecar/outbox/reconcile-hold.ts","packages/memory-runtime/src/sidecar/outbox-replayer.ts","packages/mcp/src/reconcile-coordinator.mjs","packages/mcp/src/reconcile-barrier.mjs"],"related":["Capability-API-and-Sidecar","Storage-and-Recovery","Status-and-Roadmap"]} -->
+<!-- wiki-meta {"id":"Outbox-and-Recovery","audience":["human","agent"],"status":"main","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["packages/memory-runtime/src/sidecar/outbox/types.ts","packages/memory-runtime/src/sidecar/outbox/reintent.ts","packages/memory-runtime/src/sidecar/outbox/reconcile-hold.ts","packages/memory-runtime/src/sidecar/outbox/readers.ts","packages/memory-runtime/src/sidecar/outbox-replayer.ts","packages/mcp/src/reconcile-coordinator.mjs","packages/mcp/src/reconcile-barrier.mjs"],"related":["Capability-API-and-Sidecar","Storage-and-Recovery","Status-and-Roadmap"]} -->
 > 状态：main 现状 · 内容基线：`origin/main@adf0bddd` · 核验：2026-12-18
 
 outbox 是 sidecar 本机持久化的 capability 写请求协议。它权威描述“本机还要重试什么”，不是第二记忆库，也不参与 P2P 同步。C1/C1.1 与 C2.1 均已合入 main，因此本页同时覆盖 lineage/reader 恢复和自动 reconcile/re-intent。
@@ -26,13 +26,18 @@ HTTP 202 只表示 pending/queued；HTTP 200 只表示传输成功。结果未�
 - 只有缺省/`active` 状态可执行；`replaced`、`dead`、`pending` 以及带执行 fence 的项不能被普通 reader 重放。
 - `parentId`、`replacedBy`、`lineageRootId` 和 generation 形成亲属闭包；恢复要归一化 lineage 并保证单一可执行 leaf。
 - C1 rotation 的 generation 上限为 5；C2.1 re-intent 是另一语义，创建 `generation:0` 的新 root，而不是 generation 6。
-- reader 心跳默认每 15 秒更新、lease 为 60 秒；rotation/quiesce 需要 reader 停止和 maintenance/mutation 互斥证据。
+- reader 心跳默认每 15 秒更新、lease 为 60 秒；rotation/quiesce 需要可执行/非只读 reader 停止或失去资格，并取得 maintenance/mutation 互斥证据；绑定当前有效 arm 的只读 C1 external reader 及其对应锁可放行。
 - mutation、lineage、reclaim 和 reader registry 各有协调作用；liveness 依据 PID + processStartTime，存活持有者不能仅因 lease 到期被抢占。
 
 ## 3. C2.1 re-intent 状态机
 
 ```mermaid
 stateDiagram-v2
+  state "old-retired" as old_retired
+  state "ab-committed" as ab_committed
+  state "new-active" as new_active
+  state "authority_committed（done/summary）" as authority_committed
+  state "completed（done/summary）" as completed
   [*] --> prepared: 证据允许派生新操作
   prepared --> authority_committed: 旧 key 已 committed（不发布新 root）
   prepared --> old_retired: 旧 key 未 committed，退休旧 lineage
@@ -40,20 +45,19 @@ stateDiagram-v2
   old_retired --> ab_committed: internal_object_op reintent 提交
   ab_committed --> new_active: S3 发布新 root generation 0
   new_active --> completed: S4 写 completed done 并清理
-  prepared --> rolled_back: 安全回滚
-  old_retired --> rolled_back: 安全回滚
-  prepared --> conflict_terminal: 证据冲突或无法安全推进
-  old_retired --> conflict_terminal: 证据冲突或无法安全推进
-  ab_committed --> conflict_terminal: 保留脱敏终态摘要
+  prepared --> rolled_back: 仅 ordinary initial / 无最终 hold 的启动回滚
+  prepared --> conflict_terminal: 非可恢复证据的终态冲突
   authority_committed --> [*]
   completed --> [*]
   rolled_back --> [*]
   conflict_terminal --> [*]
 ```
 
-`authority_committed` 是发现**旧 key 已 committed** 时的替代终态：done/summary 的 `outcome` 与 `status` 均为 `authority_committed`，不发布新的 active root；它可从 `prepared` 或 `old_retired` 进入。`new_active` 是 S3 新 root 发布成功后的状态，随后 S4 写出 `outcome/status = completed` 的 done、执行 protected/raw 清理并结束，**不会再转为 `authority_committed`**。两条路径的 job 都可最终记为 `outcome: completed`，但 done/summary 的语义不同。
+`authority_committed` 是发现**旧 key 已 committed** 时的替代终态：done/summary 的 `outcome` 与 `status` 均为 `authority_committed`，不发布新的 active root；它可从 `prepared` 或 `old-retired` 进入。`new-active` 是 S3 新 root 发布成功后的状态，随后 S4 写出 `outcome/status = completed` 的 done、执行 protected/raw 清理并结束，**不会再转为 `authority_committed`**。两条路径的 job 都可最终记为 `outcome: completed`，但 done/summary 的语义不同。
 
-图中的 `ab_committed` 指 `internal_object_op(reintent)` 的 durable 提交，不是自动修改记忆事实。新操作通过 `supersedes` 指向旧 lineage；旧项被 fence/退休，新项成为独立 root。原始 intent 可能携带重放所需请求体；终态摘要则只保留脱敏 IDs、hashes、enums 和时间等，摘要/审计持久化后按实现删除 raw intent。
+图中 `old-retired`、`ab-committed`、`new-active` 使用 raw intent 的源码状态字面值；`completed` 是 S4 done outcome，`authority_committed` 是旧 key 已提交时的替代 done/终态语义。`old-retired` 和 `ab-committed` 属于可恢复证据，不能被画成 `rolled_back` 或 `conflict_terminal`；启动回滚只处理 `prepared`、无 `settlementHold` 且处于 initial S0 的 ordinary intent。
+
+图中的 `ab-committed` 指 `internal_object_op(reintent)` 的 durable 提交，不是自动修改记忆事实。新操作通过 `supersedes` 指向旧 lineage；旧项被 fence/退休，新项成为独立 root。原始 intent 可能携带重放所需请求体；终态摘要则只保留脱敏 IDs、hashes、enums 和时间等，摘要/审计持久化后按实现删除 raw intent。
 
 ## 4. 自动维护与恢复时序
 

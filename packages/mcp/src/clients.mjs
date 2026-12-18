@@ -276,11 +276,35 @@ export function snippetFor(format, options = {}) {
 // A-18：探针/验证输出卫生（只打印键名/变量名，绝不回显凭据值）
 // ---------------------------------------------------------------------------
 
-/** 抹掉形如 `token=…` / `api_key: …` / `Authorization: Bearer …` 的值。 */
+/**
+ * 抹掉常见凭据：PEM 私钥块、Bearer/Basic 认证、带引号（可含空格）或裸值的
+ * token/secret/password/api_key/access_token/refresh_token/private_key 赋值，
+ * 以及 sk-/ghp_/xox-/AKIA/AIza 等常见 token 形状与 URL userinfo。
+ * 输出保持键名/分隔符，值统一替换为 `<redacted>`。
+ */
 export function redactSecrets(text) {
   return String(text ?? '')
-    .replace(/(\bBearer\s+)[A-Za-z0-9\-._~+/=]+/gi, '$1<redacted>')
-    .replace(/((?:\b|["'])(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization|credential|private[_-]?key)(?:\b|["'])\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1<redacted>');
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[^-]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[^-]*-----|$)/gi,
+      '<redacted>',
+    )
+    .replace(
+      /(?<![A-Za-z0-9])(authorization)(?![A-Za-z0-9])(["']?\s*[:=]\s*)((?:bearer|basic)\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+      (_match, key, sep, scheme) => `${key}${sep}${scheme ? `${scheme.trim()} ` : ''}<redacted>`,
+    )
+    .replace(
+      /(?<![A-Za-z0-9])((?:access[ _-]?token|refresh[ _-]?token|id[ _-]?token|auth[ _-]?token|api[ _-]?key|access[ _-]?key|private[ _-]?key|secret[ _-]?key|client[ _-]?secret|credentials?|password|passwd|passphrase|token|secret|cookie)(?![A-Za-z0-9])["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+      '$1<redacted>',
+    )
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer <redacted>')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '<redacted>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, '<redacted>')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '<redacted>')
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '<redacted>')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '<redacted>')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '<redacted>')
+    .replace(/\bmeb_[A-Za-z0-9]{16,}\b/g, '<redacted>')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1<redacted>@');
 }
 
 // ---------------------------------------------------------------------------

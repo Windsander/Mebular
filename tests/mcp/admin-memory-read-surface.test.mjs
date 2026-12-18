@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Mebular, MemoryService } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
+import { TOOL_SPECS } from '../../packages/mcp/src/tools.mjs';
 import {
   FleetChatter,
   LocalQuota,
@@ -33,6 +34,7 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
   let deletedFact;
   let detailId;
   let checkpoint;
+  let rawPolicyFact;
   let chatterId;
   let chatter;
   let fleetSnapshot;
@@ -83,6 +85,11 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
       namespace: 'default',
       metadata: { internal: true, internalObject: { schema: 1, kind: 'context_checkpoint' } },
     });
+    rawPolicyFact = await app.graph.createNode('fact', {
+      subject: 'policy',
+      predicate: 'probe',
+      object: 'legacy raw policy fact',
+    }, undefined, { namespace: '__policy__' });
 
     chatter = new FleetChatter({
       device: 'device-A',
@@ -136,7 +143,7 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
   afterEach(async () => {
     await server?.close().catch(() => undefined);
     await app?.shutdown().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   async function getJson(path) {
@@ -178,6 +185,7 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
     expect(ids).not.toContain(deletedFact.id);
     expect(ids).not.toContain(detailId);
     expect(ids).not.toContain(checkpoint.id);
+    expect(ids).not.toContain(rawPolicyFact.id);
     expect(ids).not.toContain(chatterId);
 
     const factRow = body.memories.find((row) => row.id === activeFact.id);
@@ -232,7 +240,93 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
     expect(defaultRow.memoryRecords).toBe(memories.body.total);
     const tasksRow = namespaces.body.find((row) => row.namespace === 'tasks');
     expect(tasksRow.memoryRecords).toBe(0);
+    const policyRow = namespaces.body.find((row) => row.namespace === '__policy__');
+    expect(policyRow).toMatchObject({ count: 0, memoryRecords: 0, internalObjects: 1 });
 
     await expectFleetPreserved();
+  });
+
+  it('真实 tool 级：memory_status/query/search 隐藏 __policy__ legacy；memory_write 拒绝 reserved', async () => {
+    const tool = (name) => TOOL_SPECS.find((spec) => spec.name === name);
+    const statusResult = await tool('memory_status').handler(service, {});
+    expect(statusResult.isError).toBeUndefined();
+    expect(statusResult.structuredContent.counts.memoryRecords).toBe(4);
+    expect(statusResult.structuredContent.nodeCount).toBeGreaterThan(4);
+
+    const queryResult = await tool('memory_query').handler(service, {
+      query: 'legacy raw policy fact',
+      limit: 50,
+    });
+    expect(queryResult.isError).toBeUndefined();
+    expect(queryResult.structuredContent.totalMatches).toBe(0);
+    expect(queryResult.structuredContent.memories).toEqual([]);
+
+    const searchResult = await tool('memory_search').handler(service, {
+      query: 'legacy raw policy fact',
+      limit: 50,
+    });
+    expect(searchResult.isError).toBeUndefined();
+    expect(searchResult.structuredContent.memories).toEqual([]);
+
+    const denied = await tool('memory_write').handler(service, {
+      items: [{ type: 'fact', content: 'policy via tool', metadata: { namespace: '__policy__' } }],
+    });
+    expect(denied.isError).toBe(true);
+    expect(denied.structuredContent.error.message).toMatch(/保留域|__policy__/);
+    const policyNodes = await app.graph.listNodes({ namespace: '__policy__' });
+    expect(policyNodes.map((node) => node.id)).toEqual([rawPolicyFact.id]);
+  });
+
+  it('预览脱敏覆盖复合 token / PEM 私钥块 / 带空格引号值，且在脱敏后截断 160', async () => {
+    const secretText = [
+      'access_token=ACCESS_SENTINEL_111',
+      'refresh_token=REFRESH_SENTINEL_222',
+      'private_key=PRIVATE_KEY_SENTINEL_333',
+      'password="correct horse battery"',
+      'Bearer BEARER_SENTINEL_444',
+      'sk-SK_SENTINEL_555555555555',
+      '-----BEGIN PRIVATE KEY-----\nPEM_SENTINEL_666\n-----END PRIVATE KEY-----',
+    ].join(' ');
+    const secretFact = await app.graph.createNode('fact', { text: secretText }, undefined, {
+      namespace: 'default',
+    });
+    const contentFieldFact = await app.graph.createNode('episode', {
+      episodeType: 'conversation',
+      content: 'content access_token=CONTENT_SENTINEL_777 password="correct horse battery"',
+    }, undefined, { namespace: 'default' });
+    const titleFact = await app.graph.createNode('episode', {
+      episodeType: 'conversation',
+      title: 'title refresh_token=TITLE_SENTINEL_888 private_key=************************',
+    }, undefined, { namespace: 'default' });
+    const summaryFact = await app.graph.createNode('fact', {
+      summary: 'summary\n-----BEGIN PRIVATE KEY-----\nSUMMARY_PEM_SENTINEL_000\nSUMMARY_PEM_SENTINEL_001\n-----END PRIVATE KEY-----',
+    }, undefined, { namespace: 'default' });
+    const longSecretFact = await app.graph.createNode('fact', {
+      text: `${'a'.repeat(150)} password="correct horse battery"`,
+    }, undefined, { namespace: 'default' });
+
+    const { status, body } = await getJson('/admin/api/memories?limit=200');
+    expect(status).toBe(200);
+    const rows = new Map(body.memories.map((entry) => [entry.id, entry]));
+    const row = rows.get(secretFact.id);
+    expect(row).toBeTruthy();
+    expect(row.preview.length).toBeLessThanOrEqual(160);
+    expect(row.preview).toContain('access_token=<redacted>');
+    expect(row.preview).toContain('refresh_token=<redacted>');
+    expect(row.preview).toContain('private_key=<redacted>');
+    expect(row.preview).toContain('password=<redacted>');
+    expect(row.preview).toContain('Bearer <redacted>');
+
+    const allPreviews = [...rows.values()].map((entry) => entry.preview).join('\n');
+    expect(allPreviews).not.toMatch(/ACCESS_SENTINEL|REFRESH_SENTINEL|PRIVATE_KEY_SENTINEL|correct|horse|battery|BEARER_SENTINEL|SK_SENTINEL|PEM_SENTINEL|CONTENT_SENTINEL|TITLE_SENTINEL|SUMMARY_PEM_SENTINEL/);
+    expect(rows.get(contentFieldFact.id).preview).toContain('<redacted>');
+    expect(rows.get(titleFact.id).preview).toContain('<redacted>');
+    expect(rows.get(summaryFact.id).preview).toContain('<redacted>');
+    expect(rows.get(summaryFact.id).preview.length).toBeLessThanOrEqual(160);
+
+    const longRow = rows.get(longSecretFact.id);
+    expect(longRow).toBeTruthy();
+    expect(longRow.preview.length).toBe(160);
+    expect(longRow.preview).not.toMatch(/correct|horse|battery|password="corr/);
   });
 });

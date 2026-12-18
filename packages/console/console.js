@@ -8147,12 +8147,22 @@ async function mockData() {
   const memories = MOCK_MEMORIES
     .filter((m) => (f.archived || !m.archived) && (f.deleted || !m.deleted) && (!f.namespace || m.namespace === f.namespace))
     .map((m) => ({ ...m, createdAt: now - 240_000, ...(m.archived ? { archivedAt: now - 120_000 } : {}) }));
+  const mockMemoryRecords = MOCK_MEMORIES.filter((m) => !m.archived && !m.deleted).length;
   return {
     overview: {
       device: { deviceId: 'device-A', name: 'device-A', peerId: 'peer-a', multiaddrs: ['/ip4/127.0.0.1/tcp/4001/p2p/peer-a'], relays: [] },
       status: {
         deviceId: 'device-A', peerId: 'peer-a', running: true, listenAddrs: ['/ip4/127.0.0.1/tcp/4001/p2p/peer-a'],
         relays: [], nodeCount: 128, edgeCount: 64, stateHash: 'demo', stateHashByNamespace: { notes: 'h1', work: 'h2', default: 'h3' },
+        counts: {
+          nodes: 128,
+          memoryRecords: mockMemoryRecords,
+          compacts: 0,
+          checkpoints: 0,
+          selfRecords: 0,
+          details: 0,
+          detailBytes: 0,
+        },
         atRest: false, semantic: false, pendingEventCount: 3,
       },
       onlinePeers: [{ peerId: 'peer-b', deviceId: 'device-B', remoteAddress: '/ip4/127.0.0.1/tcp/4011', state: 'connected', authenticated: true }],

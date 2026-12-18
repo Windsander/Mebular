@@ -19,6 +19,7 @@ import { POLICY_NAMESPACE, normalizeNamespace } from '@mebular/core';
 import { configPath } from './config.mjs';
 import { cloudError, displayPath, readRegistry, resolveCloudRoot } from './profiles.mjs';
 import { TOOL_NAMES } from './tools.mjs';
+import { redactSecrets } from './clients.mjs';
 import { hotPaths, readApplyPending, readApplyResult } from './config-apply.mjs';
 import {
   CONFIG_SCHEMA_BY_PATH,
@@ -1210,13 +1211,10 @@ export async function buildMemories({ service, url }) {
   } catch {
     records = { total: 0, nodes: [] };
   }
-  const redactPreview = (value) => String(value)
-    .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 <redacted>')
-    .replace(/\b(token|secret|password|passwd|api[-_]?key|authorization)\b\s*[:=]\s*[^\s,;]+/gi, '$1=<redacted>')
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-<redacted>');
+  // 先统一脱敏再截断：避免引号内空格/私钥块/复合 token 键被截断后泄漏剩余明文。
   const previewOf = (node) => {
     const content = node?.content ?? {};
-    if (typeof content === 'string') return redactPreview(content).slice(0, 160);
+    if (typeof content === 'string') return redactSecrets(content).slice(0, 160);
     if (!content || typeof content !== 'object') return '';
     const firstText = (keys) => {
       for (const key of keys) {
@@ -1231,12 +1229,12 @@ export async function buildMemories({ service, url }) {
         .join(' ')
         .trim();
       const text = typeof content.object === 'string' && content.object.length > 0 ? content.object : triple;
-      return redactPreview(text
+      return redactSecrets(text
         || firstText(['content', 'text', 'title', 'name', 'description', 'summary', 'value'])).slice(0, 160);
     }
     // 只读取展示字段（正文/标题/回退），不输出 metadata 或任意 JSON，保持 160 字符预览上限。
     const text = firstText(['content', 'text', 'title', 'name', 'description', 'summary', 'value']);
-    return redactPreview(text).slice(0, 160);
+    return redactSecrets(text).slice(0, 160);
   };
   const memories = records.nodes.map((node) => ({
     id: node.id,

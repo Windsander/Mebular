@@ -29,7 +29,7 @@ describe('MemoryService', () => {
   });
 
   afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   async function makeService(deviceId = 'device-A'): Promise<{ app: Mebular; service: MemoryService }> {
@@ -316,6 +316,54 @@ describe('MemoryService', () => {
     });
     expect(storedChatter?.deletedAt).toBeUndefined();
     expect(storedChatter?.metadata?.internal).not.toBe(true);
+
+    await app.shutdown();
+  });
+
+  it('保留域 __policy__：普通写拒绝；既有 raw 节点在 list/count/namespaceStats 口径一致', async () => {
+    const { app, service } = await makeService();
+    await expect(withLegacyPermit(service, (permit) => service.write([{
+      type: 'fact',
+      content: 'policy probe',
+      metadata: { namespace: '__policy__' },
+    }], { permit }))).rejects.toThrow(/保留域|__policy__/);
+    await expect(withLegacyPermit(service, (permit) => service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'user', predicate: 'note', object: 'policy probe 2' },
+      namespace: '__policy__',
+    }], { permit }))).rejects.toThrow(/保留域|__policy__/);
+    expect((await app.graph.listNodes({ namespace: '__policy__' })).length).toBe(0);
+
+    const [valid] = await withLegacyPermit(service, (permit) => service.write([
+      { type: 'fact', content: '有效记忆' },
+    ], { permit }));
+    // 历史 raw 节点（绕过普通写路径）也不得进入默认记忆列表/有效计数。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
+    const rawPolicy = await app.graph.createNode('fact', {
+      subject: 'policy', predicate: 'probe', object: 'legacy raw policy',
+    }, undefined, { namespace: '__policy__' });
+
+    const plain = await service.listRecords();
+    expect(plain.total).toBe(1);
+    expect(plain.nodes.map((node) => node.id)).toEqual([valid!.id]);
+    expect((await service.query({})).totalMatches).toBe(1);
+    expect((await service.query({ query: 'legacy raw policy' })).totalMatches).toBe(0);
+    expect((await service.query({ filters: { namespace: '__policy__' } })).totalMatches).toBe(0);
+    expect((await service.search({ query: 'legacy raw policy' })).memories).toHaveLength(0);
+    const stats = await service.stats();
+    const status = await service.status();
+    expect(stats.counts.memoryRecords).toBe(plain.total);
+    expect(status.counts.memoryRecords).toBe(plain.total);
+
+    const namespaces = await service.namespaceStats({ includeReserved: true });
+    expect(namespaces.find((entry) => entry.domain === '__policy__')).toMatchObject({
+      count: 0,
+      memoryRecords: 0,
+      internalObjects: 1,
+      internalKinds: { fact: 1 },
+    });
+    expect((await service.listRecords({ includeInternal: true })).nodes.map((node) => node.id))
+      .toContain(rawPolicy.id);
 
     await app.shutdown();
   });

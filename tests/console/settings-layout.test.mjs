@@ -57,6 +57,11 @@ describe('顶栏/状态总览 · 记忆数口径', () => {
     expect(consoleSource).not.toMatch(/topbar\.memory\.count[^\n]*status\.nodeCount/);
     expect(consoleSource).not.toMatch(/memoryCount:\s*state\.overview\?\.status\?\.nodeCount/);
   });
+
+  it('?mock=1 的 overview.status 带 counts.memoryRecords（与有效演示记忆一致）', () => {
+    expect(consoleSource).toMatch(/nodeCount: 128[\s\S]{0,240}counts:\s*\{[\s\S]{0,200}memoryRecords:\s*mockMemoryRecords/);
+    expect(consoleSource).toMatch(/const mockMemoryRecords = MOCK_MEMORIES\.filter\(\(m\) => !m\.archived && !m\.deleted\)\.length/);
+  });
 });
 
 describe('设置 · 本机运行行', () => {

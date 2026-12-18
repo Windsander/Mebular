@@ -173,6 +173,23 @@ describe('UX-2 助手注册表 / 写入器 / 验证器', () => {
     expect(masked).toMatch(/apiKey: <redacted>/);
   });
 
+  it('A-18b：脱敏覆盖复合 token 键 / PEM 私钥块 / 含空格引号值', () => {
+    const masked = redactSecrets([
+      'access_token=ACCESS_SENTINEL',
+      'refresh_token=REFRESH_SENTINEL',
+      'private_key=PRIVATE_KEY_SENTINEL',
+      'password="correct horse battery"',
+      "secret='quoted spaced value'",
+      '-----BEGIN PRIVATE KEY-----\nPEM_SENTINEL\n-----END PRIVATE KEY-----',
+    ].join(' '));
+    expect(masked).not.toMatch(/ACCESS_SENTINEL|REFRESH_SENTINEL|PRIVATE_KEY_SENTINEL|correct|horse|battery|quoted|spaced|PEM_SENTINEL/);
+    expect(masked).toContain('access_token=<redacted>');
+    expect(masked).toContain('refresh_token=<redacted>');
+    expect(masked).toContain('private_key=<redacted>');
+    expect(masked).toContain('password=<redacted>');
+    expect(masked).toContain('secret=<redacted>');
+  });
+
   // ---------- 写入器：merge-key（沙箱 fixture） ----------
 
   it('写入器 merge-key：备份 → 原子写 → 幂等 → 其他键无损 → 回滚', async () => {

@@ -62,7 +62,7 @@ describe('Console 管理读面统一走 MemoryService', () => {
 
   afterEach(async () => {
     await app.shutdown().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it('buildMemories 的 total/rows 与 listRecords 一致（各 include* 与 namespace/limit）', async () => {

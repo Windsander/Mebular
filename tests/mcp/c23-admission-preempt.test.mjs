@@ -5,6 +5,7 @@
 // - P2-1 model fallback source follows gateSnapshot/source (api/host), not hardcoded local.
 
 import { describe, it, expect } from '@jest/globals';
+import { tmpdir } from 'node:os';
 import { createSidecarInferenceProvider } from '../../packages/memory-runtime/src/sidecar/inference-provider.ts';
 import { ModelCallAdmission } from '../../packages/memory-runtime/src/planner/model-call-admission.ts';
 import { MemoryReconcilePlanner } from '../../packages/mcp/src/reconcile-planner.mjs';
@@ -46,7 +47,7 @@ function makeDeferredProvider() {
   let gatewaySignal = null;
   let completeCalls = 0;
   const provider = createSidecarInferenceProvider(apiSettings(), {
-    homeDir: '/tmp',
+    homeDir: tmpdir(),
     env: process.env,
     createGateway: () => ({
       isCircuitOpen: () => false,
@@ -176,7 +177,7 @@ describe('C2.3 review P1-2 deadline/external abort stuck detection without waite
     let resolveGateway = null;
     let gatewaySignal = null;
     const provider = createSidecarInferenceProvider(apiSettings(), {
-      homeDir: '/tmp',
+      homeDir: tmpdir(),
       env: process.env,
       createGateway: () => ({
         isCircuitOpen: () => false,

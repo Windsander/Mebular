@@ -566,7 +566,7 @@ describe('C2.3 relationEvidence + conflictScan additive read-only endpoints', ()
     ];
     const config = { memoryRuntime: { reconcilePlanner: { maxInputSides: 16 }, factCardinality: { note: 'functional' } } };
     const runtime = createFactRuntime({
-      home: '/tmp', env: {}, getConfig: () => config,
+      home: tmpdir(), env: {}, getConfig: () => config,
       getApp: () => ({ storage: makeStorage(nodes) }),
       getService: () => ({}), getIdentity: () => ({ userId: 'user' }), now: () => 50_000,
     });
@@ -644,7 +644,7 @@ describe('C2.3 relationEvidence + conflictScan additive read-only endpoints', ()
     const emptyNoteCid = factConflictIdFor(keyNote, []);
     const emptyNoteH = factConflictEvidenceHash({ keyHash: keyNote, conflictId: emptyNoteCid, sideIds: [], objectHashes: [] });
     const legacyRuntime = createFactRuntime({
-      home: '/tmp', env: {}, getConfig: () => config,
+      home: tmpdir(), env: {}, getConfig: () => config,
       getApp: () => ({ storage: makeStorage(legacyNodes) }),
       getService: () => ({}), getIdentity: () => ({ userId: 'user' }), now: () => 50_000,
     });
@@ -671,7 +671,7 @@ describe('C2.3 relationEvidence + conflictScan additive read-only endpoints', ()
       objectHashes: [...new Set(structuredNodes.map((n) => factIndexObjectHash(n.content.object)))].sort(),
     });
     const structRuntime = createFactRuntime({
-      home: '/tmp', env: {}, getConfig: () => config,
+      home: tmpdir(), env: {}, getConfig: () => config,
       getApp: () => ({ storage: makeStorage(structuredNodes) }),
       getService: () => ({}), getIdentity: () => ({ userId: 'user' }), now: () => 50_000,
     });
@@ -693,7 +693,7 @@ describe('C2.3 relationEvidence + conflictScan additive read-only endpoints', ()
     }));
     const config = { memoryRuntime: { reconcilePlanner: { maxInputSides: 16 } } };
     const runtime = createFactRuntime({
-      home: '/tmp', env: {}, getConfig: () => config,
+      home: tmpdir(), env: {}, getConfig: () => config,
       getApp: () => ({ storage: makeStorage(nodes) }),
       getService: () => ({}), getIdentity: () => ({ userId: 'user' }), now: () => 50_000,
     });
@@ -724,7 +724,7 @@ describe('C2.3 relationEvidence + conflictScan additive read-only endpoints', ()
       objectHashes: [...new Set(nodes9.map((n) => factIndexObjectHash(n.content.object)))].sort(),
     });
     const runtime9 = createFactRuntime({
-      home: '/tmp', env: {}, getConfig: () => config,
+      home: tmpdir(), env: {}, getConfig: () => config,
       getApp: () => ({ storage: makeStorage(nodes9) }),
       getService: () => ({}), getIdentity: () => ({ userId: 'user' }), now: () => 50_000,
     });

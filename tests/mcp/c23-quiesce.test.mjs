@@ -90,6 +90,9 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     expect(Date.now() - started).toBeLessThan(500);
     expect(timedOut).toEqual(expect.arrayContaining(candidates));
     let chunkCalls = 0;
+    const oldReaderLock = join(dataDir, 'old-reader-1.lock');
+    const maintenanceLock = join(dataDir, 'reconcile', 'maintenance.lock');
+    const windowsMaintenanceLock = 'C:\\mebular\\memory-runtime\\reconcile\\maintenance.lock';
     const filtered = await resolveQuiesceHostLockPaths({
       home, dataDir, session,
       callIpc: async (_method, payload) => {
@@ -101,18 +104,21 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
         };
       },
       dataDirReaderLocks: [
-        join(dataDir, 'old-reader-1.lock'),
+        oldReaderLock,
         join(dataDir, 'start.lock'),
-        join(dataDir, 'reconcile', 'maintenance.lock'),
+        maintenanceLock,
+        windowsMaintenanceLock,
       ],
     });
     expect(filtered).toContain(candidates[1]);
     expect(filtered).not.toContain(candidates[0]);
     expect(filtered).not.toContain(candidates[2]);
     expect(chunkCalls).toBeGreaterThanOrEqual(1);
-    expect(filtered).toContain(join(dataDir, 'old-reader-1.lock'));
+    expect(filtered).toContain(oldReaderLock);
     expect(filtered.some((path) => path.endsWith('start.lock') && !path.endsWith(candidates[0]))).toBe(false);
-    expect(filtered.some((path) => path.includes('reconcile/maintenance.lock'))).toBe(false);
+    expect(filtered).not.toContain(maintenanceLock);
+    expect(filtered).not.toContain(windowsMaintenanceLock);
+    expect(filtered.some((path) => path.replace(/\\/g, '/').includes('reconcile/maintenance.lock'))).toBe(false);
     const ipcFailure = await resolveQuiesceHostLockPaths({
       home, dataDir, session,
       callIpc: async () => { throw new Error('ipc down'); },

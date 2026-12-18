@@ -105,8 +105,12 @@ export async function resolveQuiesceHostLockPaths({
   }
   const retainedParent = candidates.filter((_, index) => owned[index] !== true);
   const readerLocks = Array.isArray(dataDirReaderLocks)
-    ? dataDirReaderLocks.filter((path) => typeof path === 'string' && path.length > 0
-      && !path.endsWith('start.lock') && !path.includes('reconcile/maintenance.lock'))
+    ? dataDirReaderLocks.filter((path) => {
+      if (typeof path !== 'string' || path.length === 0) return false;
+      const normalized = path.replace(/\\/g, '/');
+      return !normalized.endsWith('start.lock')
+        && !normalized.includes('reconcile/maintenance.lock');
+    })
     : [];
   return [...new Set([...retainedParent, ...readerLocks])];
 }

@@ -3,7 +3,7 @@
 
 import { describe, it, expect, afterEach } from '@jest/globals';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validatePlannerGatePayload, MemoryReconcilePlanner } from '../../packages/mcp/src/reconcile-planner.mjs';
@@ -103,7 +103,8 @@ describe('C2.3 review runtime P2', () => {
   it('LlamaCpp getRunningConnection is strictly read-only (never calls acquire/start)', async () => {
     let acquireCalls = 0;
     let running = true;
-    const connection = { baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'local', modelPath: '/tmp/m.gguf', port: 1234 };
+    const modelPath = join(tmpdir(), 'm.gguf');
+    const connection = { baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'local', modelPath, port: 1234 };
     const fakeProcess = {
       acquire: async () => { acquireCalls += 1; return connection; },
       getStatus: () => ({ state: running ? 'running' : 'stopped', crashCount: 0, restartCount: 0, health: 'ok', pid: 12345 }),
@@ -111,10 +112,10 @@ describe('C2.3 review runtime P2', () => {
     };
     const adapter = new LlamaCppInferenceEngine({
       engineFactory: () => fakeProcess,
-      binaryPathProvider: () => '/tmp/fake-llama',
+      binaryPathProvider: () => join(tmpdir(), 'fake-llama'),
     });
-    await adapter.prepare({ packId: 'p', modelPath: '/tmp/m.gguf', modelId: 'm' });
-    await adapter.start({ packId: 'p', modelPath: '/tmp/m.gguf', modelId: 'm' });
+    await adapter.prepare({ packId: 'p', modelPath, modelId: 'm' });
+    await adapter.start({ packId: 'p', modelPath, modelId: 'm' });
     expect(acquireCalls).toBe(1);
     const got = await adapter.getRunningConnection();
     expect(got).toMatchObject({ port: 1234 });
@@ -124,44 +125,94 @@ describe('C2.3 review runtime P2', () => {
     expect(await adapter.getRunningConnection()).toBeNull();
     expect(acquireCalls).toBe(before);
     // Underlying LlamaServerEngine peek never touches/starts while stopped.
-    const engine = new LlamaServerEngine({ modelPath: '/tmp/m.gguf', binaryPath: '/bin/false' });
+    const engine = new LlamaServerEngine({ modelPath, binaryPath: 'llama-server' });
     expect(engine.peekRunningConnection()).toBeNull();
   });
 
-  it('engine cleanup verifies PID start identity: mismatch/missing does not kill; correct identity kills child', async () => {
+  it('engine cleanup verifies PID start identity cross-platform: unreadable/mismatch/missing never kill; readable match kills', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'c23-engine-pid-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    cleanups.push(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } });
-    await sleep(150);
-    const pid = child.pid;
-    const actual = processStartTimeOf(pid);
-    expect(typeof actual).toBe('number');
-    const supervisor = new MemoryRuntimeSupervisor({
-      home: dir, config: () => ({ memoryRuntime: { enabled: true } }), env: {},
-    });
-    // stop() returns stopped without touching unrelated discovery; call cleanup helper directly.
-    const waitAlive = async () => {
-      for (let i = 0; i < 20; i += 1) {
-        try { process.kill(pid, 0); await sleep(25); } catch { return false; }
-      }
-      return true;
+    const emptyBin = join(dir, 'empty-bin');
+    await mkdir(emptyBin, { recursive: true });
+    const spawnChild = async () => {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      cleanups.push(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } });
+      expect(Number.isInteger(child.pid)).toBe(true);
+      await sleep(150);
+      return child;
     };
-    await supervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: actual + 6000 });
-    expect(await waitAlive()).toBe(true);
-    await supervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: null });
-    expect(await waitAlive()).toBe(true);
-    const savedPath = process.env.PATH;
-    process.env.PATH = '';
-    try {
-      await supervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: actual });
-      expect(await waitAlive()).toBe(true);
-    } finally {
-      process.env.PATH = savedPath;
-    }
-    await supervisor.stopManagedSidecarWithEngineCleanup({
-      enginePid: pid, engineStartedAt: actual, stopTimeoutMs: 50,
+    const waitAlive = async (child) => {
+      for (let i = 0; i < 20; i += 1) {
+        if (child.exitCode !== null || child.signalCode !== null) return false;
+        try { process.kill(child.pid, 0); } catch { return false; }
+        await sleep(25);
+      }
+      return child.exitCode === null && child.signalCode === null;
+    };
+    const supervisorFor = (options = {}) => new MemoryRuntimeSupervisor({
+      home: dir, config: () => ({ memoryRuntime: { enabled: true } }), env: {}, ...options,
     });
-    expect(await waitAlive()).toBe(false);
-  }, 15000);
+
+    const child = await spawnChild();
+    const pid = child.pid;
+    const rawActual = processStartTimeOf(pid);
+    // Windows processStartTimeOf(non-self) returns null by platform design; POSIX ps lstart is numeric.
+    if (process.platform === 'win32') expect(rawActual).toBeNull();
+    else expect(typeof rawActual).toBe('number');
+    const identity = typeof rawActual === 'number' ? rawActual : 424242;
+
+    const defaultSupervisor = supervisorFor();
+    // Mismatch (raw actual on POSIX; null on Windows -> fail-closed) and missing identity.
+    await defaultSupervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: identity + 6000 });
+    expect(await waitAlive(child)).toBe(true);
+    await defaultSupervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: null });
+    expect(await waitAlive(child)).toBe(true);
+    // Unreadable OS probe (PATH without ps): POSIX exec failure/null and Windows null both fail closed.
+    const savedPath = process.env.PATH;
+    process.env.PATH = emptyBin;
+    try {
+      await defaultSupervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: identity });
+      expect(await waitAlive(child)).toBe(true);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+    }
+    if (process.platform === 'win32') {
+      // Explicitly verify Windows default probe returns null and never blind-kills.
+      await defaultSupervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: Date.now() });
+      expect(await waitAlive(child)).toBe(true);
+    }
+    // Simulated Windows/null probe and readable mismatch fail closed on every platform.
+    const nullProbeSupervisor = supervisorFor({ startTimeOf: () => null });
+    await nullProbeSupervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: identity });
+    expect(await waitAlive(child)).toBe(true);
+    const mismatchProbeSupervisor = supervisorFor({ startTimeOf: () => identity + 6000 });
+    await mismatchProbeSupervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: identity });
+    expect(await waitAlive(child)).toBe(true);
+
+    // Readable matching start identity kills: real OS probe on POSIX, injected identity on Windows/null probe.
+    if (typeof rawActual === 'number') {
+      await defaultSupervisor.stopManagedSidecarWithEngineCleanup({
+        enginePid: pid, engineStartedAt: rawActual, stopTimeoutMs: 100,
+      });
+      expect(await waitAlive(child)).toBe(false);
+      // Injected readable identity also proves the cleanup kill branch on POSIX.
+      const secondChild = await spawnChild();
+      const injectedSupervisor = supervisorFor({
+        startTimeOf: (targetPid) => (targetPid === secondChild.pid ? identity : null),
+      });
+      await injectedSupervisor.stopManagedSidecarWithEngineCleanup({
+        enginePid: secondChild.pid, engineStartedAt: identity, stopTimeoutMs: 100,
+      });
+      expect(await waitAlive(secondChild)).toBe(false);
+    } else {
+      const injectedSupervisor = supervisorFor({
+        startTimeOf: (targetPid) => (targetPid === pid ? identity : null),
+      });
+      await injectedSupervisor.stopManagedSidecarWithEngineCleanup({
+        enginePid: pid, engineStartedAt: identity, stopTimeoutMs: 100,
+      });
+      expect(await waitAlive(child)).toBe(false);
+    }
+  }, 20000);
 });

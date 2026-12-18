@@ -246,7 +246,7 @@ describe('C2.3 isolated gateway + provider/local engine', () => {
     };
     process.env.C23_TEST_KEY = 'secret';
     const provider = createSidecarInferenceProvider(settings, {
-      homeDir: '/tmp', env: process.env,
+      homeDir: tmpdir(), env: process.env,
       createGateway: (opts) => {
         gwOptions.push(opts);
         return {

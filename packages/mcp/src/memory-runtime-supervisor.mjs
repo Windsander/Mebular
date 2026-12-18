@@ -617,6 +617,7 @@ export class MemoryRuntimeSupervisor {
     restartOnFailure = true,
     maintenanceGate = null,
     maintenanceGateRetryMs = 250,
+    startTimeOf = null,
   } = {}) {
     this.home = resolveMemoryRuntimeHome({ home, env });
     this.env = env ?? process.env;
@@ -645,6 +646,8 @@ export class MemoryRuntimeSupervisor {
     this.restartOnFailure = restartOnFailure;
     this.maintenanceGate = typeof maintenanceGate === 'function' ? maintenanceGate : null;
     this.maintenanceGateRetryMs = Math.max(10, Number(maintenanceGateRetryMs) || 250);
+    // Optional process start-time probe injection (tests/Windows fake identity); production uses OS probe.
+    this.startTimeOf = typeof startTimeOf === 'function' ? startTimeOf : null;
 
     this.child = null;
     this.childToken = null;
@@ -796,11 +799,18 @@ export class MemoryRuntimeSupervisor {
       let verified = typeof engineStartedAt === 'number' && Number.isFinite(engineStartedAt);
       if (verified && !pidAlive(enginePid)) verified = false;
       // Reliable process start identity (captured at spawn/capture time) guards PID reuse.
+      // Platform note: on Windows the default OS probe currently returns null (no ps lstart);
+      // in that case cleanup fails closed (no blind kill) and the sidecar stop path still owns
+      // graceful shutdown; a Windows-specific start identity is required to force-kill orphans.
       if (verified) {
         try {
-          const mod = await import('./reconcile-safe-lock.mjs').catch(() => null);
-          if (mod && typeof mod.processStartTimeOf === 'function') {
-            const actual = mod.processStartTimeOf(enginePid);
+          let probe = this.startTimeOf;
+          if (!probe) {
+            const mod = await import('./reconcile-safe-lock.mjs').catch(() => null);
+            probe = mod && typeof mod.processStartTimeOf === 'function' ? mod.processStartTimeOf : null;
+          }
+          if (probe) {
+            const actual = probe(enginePid);
             if (typeof actual !== 'number' || !Number.isFinite(actual)
               || Math.abs(actual - engineStartedAt) > 5000) {
               verified = false;

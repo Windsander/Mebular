@@ -1,12 +1,20 @@
 // 设置 · 常用最终行结构：重启与向导都有独立入口，更多只承担取消常驻。
 
 import { describe, expect, it } from '@jest/globals';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   restartRowHtml,
   serviceRowHtml,
   statusPillHtml,
   wizardRowHtml,
 } from '../../packages/console/assistants.js';
+
+const consoleSource = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'packages', 'console', 'console.js'),
+  'utf-8',
+);
 
 describe('首屏 · 守护状态条（daemon 与常驻 service 分开）', () => {
   const base = { devices: [], memoryCount: 3 };
@@ -38,6 +46,16 @@ describe('首屏 · 守护状态条（daemon 与常驻 service 分开）', () =>
       .toContain('运行中 · 临时 / 常驻服务未安装');
     expect(statusPillHtml({ ...base, service: { registered: false, running: false } }))
       .toContain('<b>未运行</b>');
+  });
+});
+
+describe('顶栏/状态总览 · 记忆数口径', () => {
+  it('读取 overview.status.counts.memoryRecords（与 stats/listRecords 同源），不使用图节点总数 nodeCount', () => {
+    expect(consoleSource).toMatch(/function memoryRecordCountOf\(status\) \{[\s\S]*?status\?\.counts\?\.memoryRecords/);
+    expect(consoleSource).toMatch(/memoryRecordCountOf\(status\) \?\? '—'/);
+    expect(consoleSource).toMatch(/memoryCount: memoryRecordCountOf\(state\.overview\?\.status\)/);
+    expect(consoleSource).not.toMatch(/topbar\.memory\.count[^\n]*status\.nodeCount/);
+    expect(consoleSource).not.toMatch(/memoryCount:\s*state\.overview\?\.status\?\.nodeCount/);
   });
 });
 

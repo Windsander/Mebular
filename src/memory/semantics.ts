@@ -12,6 +12,22 @@ import type { Node } from '../types/index.js';
 /** 公共 `memory_query` 在未指定 types 时的节点类型集合（保持 0.2 行为）。 */
 export const DEFAULT_MEMORY_NODE_TYPES: readonly string[] = ['entity', 'fact', 'episode', 'skill', 'meta'];
 
+/**
+ * 用户记忆记录节点类型白名单（MemoryNode / MemoryRecord 的图内形状）。
+ * `preference` / `observation` 是 fact/episode 的语义 kind，不单独列出；
+ * Fleet 消息（chatter_message / negotiation_message / task_event）与 Runtime 内部对象
+ * （detail_record / context_checkpoint / compact / self_record 等）不在白名单内，
+ * 只能经各自 Fleet/诊断读面读取。
+ */
+export const USER_MEMORY_RECORD_NODE_TYPES: readonly string[] = DEFAULT_MEMORY_NODE_TYPES;
+
+const USER_MEMORY_RECORD_NODE_TYPE_SET = new Set(USER_MEMORY_RECORD_NODE_TYPES);
+
+/** 节点类型是否属于用户记忆记录白名单（不判断可见性/生命周期）。 */
+export function isUserMemoryRecordNodeType(type: unknown): type is string {
+  return typeof type === 'string' && USER_MEMORY_RECORD_NODE_TYPE_SET.has(type);
+}
+
 const KNOWN_SEMANTIC_TYPES = new Set([
   'fact',
   'preference',

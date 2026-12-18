@@ -414,6 +414,16 @@ export function collectOnlinePeers(app) {
 /** GET /admin/api/overview */
 export async function buildOverview({ app, service, cloud, runtime }) {
   const status = await service.status();
+  // 旧适配器/测试桩可能只返回 status；补齐 stats.counts（memoryRecords = 有效记忆记录数）。
+  let statusView = status;
+  if (status && typeof status === 'object' && !status.counts && typeof service.stats === 'function') {
+    try {
+      const stats = await service.stats();
+      if (stats?.counts) statusView = { ...status, counts: stats.counts };
+    } catch {
+      statusView = status;
+    }
+  }
   const { peers } = collectOnlinePeers(app);
   let blockedCount = 0;
   try {
@@ -476,7 +486,7 @@ export async function buildOverview({ app, service, cloud, runtime }) {
       multiaddrs: status.listenAddrs,
       relays: status.relays,
     },
-    status,
+    status: statusView,
     onlinePeers: peers.filter((p) => p.authenticated),
     blockedCount,
     ...(convergence ? { convergence } : {}),
@@ -1200,17 +1210,33 @@ export async function buildMemories({ service, url }) {
   } catch {
     records = { total: 0, nodes: [] };
   }
+  const redactPreview = (value) => String(value)
+    .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 <redacted>')
+    .replace(/\b(token|secret|password|passwd|api[-_]?key|authorization)\b\s*[:=]\s*[^\s,;]+/gi, '$1=<redacted>')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-<redacted>');
   const previewOf = (node) => {
     const content = node?.content ?? {};
-    if (typeof content === 'string') return content.slice(0, 160);
+    if (typeof content === 'string') return redactPreview(content).slice(0, 160);
+    if (!content || typeof content !== 'object') return '';
+    const firstText = (keys) => {
+      for (const key of keys) {
+        const value = content[key];
+        if (typeof value === 'string' && value.trim().length > 0) return value;
+      }
+      return '';
+    };
     if (node?.type === 'fact') {
-      const f = content;
-      const triple = `${f.subject ?? ''} ${f.predicate ?? ''} ${f.object ?? ''}`.trim();
-      const text = typeof f.object === 'string' && f.object.length > 0 ? f.object : triple;
-      return text.slice(0, 160);
+      const triple = [content.subject, content.predicate, content.object]
+        .filter((part) => typeof part === 'string' && part.length > 0)
+        .join(' ')
+        .trim();
+      const text = typeof content.object === 'string' && content.object.length > 0 ? content.object : triple;
+      return redactPreview(text
+        || firstText(['content', 'text', 'title', 'name', 'description', 'summary', 'value'])).slice(0, 160);
     }
-    const text = content.content ?? content.name ?? content.description ?? content.value ?? '';
-    return String(text).slice(0, 160);
+    // 只读取展示字段（正文/标题/回退），不输出 metadata 或任意 JSON，保持 160 字符预览上限。
+    const text = firstText(['content', 'text', 'title', 'name', 'description', 'summary', 'value']);
+    return redactPreview(text).slice(0, 160);
   };
   const memories = records.nodes.map((node) => ({
     id: node.id,

@@ -551,6 +551,12 @@ function topbarSecurityLevel(level) {
   return label === key ? (SECURITY_LEVEL_LABEL[level] ?? level) : label;
 }
 
+/** 有效用户记忆记录数：唯一来源 overview.status.counts.memoryRecords（与 stats/listRecords 同口径）。 */
+function memoryRecordCountOf(status) {
+  const count = status?.counts?.memoryRecords;
+  return typeof count === 'number' && Number.isFinite(count) ? count : null;
+}
+
 function renderTopbar() {
   const status = state.overview?.status;
   const selfEl = $('#self-badge');
@@ -608,7 +614,9 @@ function renderTopbar() {
   const online = Boolean(status?.running);
   onlineEl.textContent = online ? t('topbar.online.enabled') : t('topbar.online.disabled');
   onlineEl.className = `badge ${online ? 'badge-ok' : 'badge-muted'}`;
-  memEl.textContent = status ? t('topbar.memory.count', { count: status.nodeCount ?? '—' }) : t('topbar.memory.placeholder');
+  memEl.textContent = status
+    ? t('topbar.memory.count', { count: memoryRecordCountOf(status) ?? '—' })
+    : t('topbar.memory.placeholder');
   memEl.className = 'badge badge-muted';
   // S3：只读安全徽章（点击 = 打开安全卡；不做写操作）
   const secEl = $('#security-badge');
@@ -5174,7 +5182,7 @@ function renderOverlays() {
       service: state.service,
       daemonRunning: state.overview?.status?.running === true,
       devices: state.devices,
-      memoryCount: state.overview?.status?.nodeCount ?? null,
+      memoryCount: memoryRecordCountOf(state.overview?.status),
       selfId,
     });
   }

@@ -19,6 +19,10 @@ import { pathToFileURL } from 'node:url';
 import { BoundedOutbox } from '../../src/sidecar/local-layer.js';
 import { createDurableJsonWriter } from '../../src/sidecar/outbox/durable-write.js';
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch } from '../../src/sidecar/outbox/locks.js';
+import {
+  NormalizeMaterializePool,
+  writeNormalizedFilesNoFsync,
+} from '../../src/sidecar/outbox/normalize-journal.js';
 
 const homes: string[] = [];
 const children: ChildProcess[] = [];
@@ -26,6 +30,9 @@ const ROOT = resolve(process.cwd());
 const ENTRY = join(ROOT, 'packages', 'memory-runtime', 'tests', 'sidecar', 'fixtures', 'outbox-internal-entry.mjs');
 const DIST_LOCAL_LAYER_URL = pathToFileURL(
   resolve(ROOT, 'packages/memory-runtime/dist/sidecar/local-layer.js'),
+).href;
+const DIST_NORMALIZE_JOURNAL_URL = pathToFileURL(
+  resolve(ROOT, 'packages/memory-runtime/dist/sidecar/outbox/normalize-journal.js'),
 ).href;
 
 afterEach(async () => {
@@ -182,6 +189,43 @@ function runNodeScript(scriptBody: string): Promise<string> {
 
 function runOutboxChild(scriptBody: string): Promise<string> {
   return runNodeScript(scriptBody);
+}
+
+function runNodeScriptDetailed(
+  scriptBody: string,
+  timeoutMs: number,
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', scriptBody], {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`child timed out after ${timeoutMs}ms (code=${code} signal=${signal}): ${stderr.slice(-1000)}`));
+      } else if (code === 0) {
+        resolvePromise({ stdout: stdout.trim(), stderr });
+      } else {
+        reject(new Error(`child exited code=${code} signal=${signal}: ${stderr.slice(-1000)}`));
+      }
+    });
+  });
 }
 
 async function writeJsonInChild(path: string, value: unknown): Promise<void> {
@@ -1911,6 +1955,207 @@ describe('P1 outbox performance and behavior parity regressions（real FS）', (
     }
     expect(await readdir(join(root, 'locks', 'lineage'))).toEqual([]);
   }, 120_000);
+
+  it('P1-1 normalize wave journal 按编码字节预切分：128×300KB 合法 payload 成功且多 record ≤32MiB', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-journal-presplit-');
+    const now = 2_150_000;
+    const size = 128;
+    const payload = 'p'.repeat(300 * 1024);
+    const batch: Array<Promise<void>> = [];
+    for (let index = 0; index < size; index += 1) {
+      const id = `ob_presplit_${index}`;
+      const item = activeItem(id, now - 600_000 + index, {
+        lineageRootId: id,
+        parentId: null,
+        body: { kind: 'context_checkpoint', expectedRevision: 1, payload },
+      });
+      delete item.splitDepth;
+      batch.push(writeFile(join(root, `${id}.json`), JSON.stringify(item), { mode: 0o600 }));
+      if (batch.length >= 16) await Promise.all(batch.splice(0));
+    }
+    if (batch.length > 0) await Promise.all(batch);
+    const outbox = new BoundedOutbox({
+      root,
+      deadRoot,
+      maxItems: size + 64,
+      maxBytes: 512 * 1024 * 1024,
+      now: () => now,
+    });
+    const report = await outbox.normalizeLineages({ now: now + 1000 });
+    expect(report).toEqual({ normalized: size, blocked: 0, errors: [] });
+    const journalPath = join(root, 'locks', '.normalize-journal.json');
+    const journalText = await readFile(journalPath, 'utf-8');
+    const lines = journalText.trim().split('\n');
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    let totalEntries = 0;
+    const allRecordLocks = new Set<string>();
+    for (const line of lines) {
+      expect(line.startsWith('NORM1 ')).toBe(true);
+      const firstSpace = line.indexOf(' ');
+      const secondSpace = line.indexOf(' ', firstSpace + 1);
+      const thirdSpace = line.indexOf(' ', secondSpace + 1);
+      const length = Number(line.slice(firstSpace + 1, secondSpace));
+      const hash = line.slice(secondSpace + 1, thirdSpace);
+      const payloadText = line.slice(thirdSpace + 1);
+      expect(length).toBeLessThanOrEqual(32 * 1024 * 1024);
+      expect(Buffer.byteLength(payloadText, 'utf8')).toBe(length);
+      expect(createHash('sha256').update(Buffer.from(payloadText, 'utf8')).digest('hex')).toBe(hash);
+      const record = JSON.parse(payloadText) as {
+        locks: string[];
+        entries: Array<{ t: string; h: string; c: string }>;
+      };
+      expect(record.locks.length).toBeGreaterThan(0);
+      expect(record.locks).toEqual([...new Set(record.locks)].sort());
+      for (const root of record.locks) allRecordLocks.add(root);
+      expect(record.entries.length).toBeGreaterThan(0);
+      totalEntries += record.entries.length;
+      for (const entry of record.entries) {
+        expect(entry.t.endsWith('.json')).toBe(true);
+        expect(entry.h).toHaveLength(32);
+      }
+    }
+    expect(totalEntries).toBe(size);
+    expect([...allRecordLocks].sort())
+      .toEqual(Array.from({ length: size }, (_, index) => `ob_presplit_${index}`).sort());
+    for (const index of [0, size - 1]) {
+      const item = await readJson(join(root, `ob_presplit_${index}.json`));
+      expect(item).toMatchObject({ splitDepth: 0, lineageRootId: `ob_presplit_${index}` });
+      expect(item.body.payload.length).toBe(payload.length);
+    }
+    expect((await readdir(root)).filter((name) => name.endsWith('.json'))).toHaveLength(size);
+    await expectNoTempResidue(root);
+    expect(await outbox.normalizeLineages({ now: now + 2000 }))
+      .toEqual({ normalized: 0, blocked: 0, errors: [] });
+    await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 180_000);
+
+  it('P1-2 Node 大 item 启动回归：4096 items 含 12MiB payload 归一化成功、无 fatal/wedge、进程自然退出', async () => {
+    const { root, deadRoot } = await makeHome('mebular-p1-norm-bigitem-');
+    const now = 2_160_000;
+    const size = 4096;
+    const bigIndex = 2048;
+    const bigPayload = 'z'.repeat(12 * 1024 * 1024);
+    const batch: Array<Promise<void>> = [];
+    for (let index = 0; index < size; index += 1) {
+      const id = `ob_bigitem_${index}`;
+      const item = activeItem(id, now - 600_000 + index, {
+        lineageRootId: id,
+        parentId: null,
+        body: index === bigIndex
+          ? { kind: 'context_checkpoint', expectedRevision: 1, payload: bigPayload }
+          : { kind: 'context_checkpoint', expectedRevision: 1, seed: index },
+      });
+      delete item.splitDepth;
+      batch.push(writeFile(join(root, `${id}.json`), JSON.stringify(item), { mode: 0o600 }));
+      if (batch.length >= 128) await Promise.all(batch.splice(0));
+    }
+    if (batch.length > 0) await Promise.all(batch);
+    const childScript = `
+      const { BoundedOutbox } = await import(${JSON.stringify(DIST_LOCAL_LAYER_URL)});
+      const outbox = new BoundedOutbox({
+        root: ${JSON.stringify(root)},
+        deadRoot: ${JSON.stringify(deadRoot)},
+        maxItems: ${size + 64},
+        maxBytes: ${512 * 1024 * 1024},
+        now: () => ${now},
+      });
+      const started = Date.now();
+      try {
+        const report = await outbox.normalizeLineages({ now: ${now + 1000} });
+        console.log(JSON.stringify({ ok: true, report, elapsedMs: Date.now() - started }));
+      } catch (error) {
+        console.log(JSON.stringify({
+          ok: false,
+          message: error && error.message ? String(error.message) : String(error),
+          code: error && error.code ? String(error.code) : null,
+        }));
+      }
+    `;
+    const { stdout, stderr } = await runNodeScriptDetailed(childScript, 90_000);
+    expect(stderr).not.toMatch(/out of memory|fatal error|gc during deserialization/i);
+    const parsed = JSON.parse(stdout) as {
+      ok: boolean;
+      report?: unknown;
+      elapsedMs?: number;
+      message?: string;
+      code?: string | null;
+    };
+    expect(parsed).toMatchObject({
+      ok: true,
+      report: { normalized: size, blocked: 0, errors: [] },
+    });
+    const big = await readJson(join(root, `ob_bigitem_${bigIndex}.json`));
+    expect(big.splitDepth).toBe(0);
+    expect(big.body.payload.length).toBe(bigPayload.length);
+    expect((await readdir(root)).filter((name) => name.endsWith('.json'))).toHaveLength(size);
+    await expectNoTempResidue(root);
+  }, 180_000);
+
+  it('P1-2 worker 池不可用时回退主线程 callback writer：完整落盘且无临时残留', async () => {
+    const { home } = await makeHome('mebular-p1-norm-fallback-');
+    const files = Array.from({ length: 24 }, (_, index) => ({
+      path: join(home, `ob_fallback_${index}.json`),
+      text: JSON.stringify({ id: `ob_fallback_${index}`, pad: 'f'.repeat(512) }),
+    }));
+    const original = NormalizeMaterializePool.prototype.writeBatch;
+    (NormalizeMaterializePool.prototype as unknown as {
+      writeBatch: typeof NormalizeMaterializePool.prototype.writeBatch;
+    }).writeBatch = () => Promise.reject(Object.assign(
+      new Error('injected worker pool unavailable'),
+      { workerPoolUnavailable: true },
+    ));
+    try {
+      await writeNormalizedFilesNoFsync(files, false);
+    } finally {
+      NormalizeMaterializePool.prototype.writeBatch = original;
+    }
+    for (const file of files) {
+      expect(await readJson(file.path)).toMatchObject({ pad: 'f'.repeat(512) });
+    }
+    expect((await readdir(home)).filter((name) => name.includes('.tmp-'))).toEqual([]);
+  });
+
+  it('P2 worker 失败后幸存 idle worker 及时释放：清理临时文件且子进程自然退出', async () => {
+    const childScript = `
+      import { mkdtemp, readdir, rm } from 'node:fs/promises';
+      import { tmpdir } from 'node:os';
+      import { join } from 'node:path';
+      const { NormalizeMaterializePool } = await import(${JSON.stringify(DIST_NORMALIZE_JOURNAL_URL)});
+      const dir = await mkdtemp(join(tmpdir(), 'mebular-p2-pool-'));
+      const pool = new NormalizeMaterializePool(2);
+      const slowFiles = Array.from({ length: 3000 }, (_, index) => ({
+        path: join(dir, 'slow_' + index + '.json'),
+        text: JSON.stringify({ index }),
+      }));
+      const fastFile = { path: join(dir, 'fast.json'), text: JSON.stringify({ fast: true }) };
+      const slowPromise = pool.writeBatch(slowFiles, false).then(
+        () => ({ ok: true }),
+        (error) => ({ ok: false, code: error && error.code ? String(error.code) : null }),
+      );
+      const fastPromise = pool.writeBatch([fastFile], false).then(
+        () => ({ ok: true }),
+        (error) => ({ ok: false, code: error && error.code ? String(error.code) : null }),
+      );
+      const fastResult = await fastPromise;
+      const assigned = [...pool.currentTask.keys()][0];
+      if (!assigned) throw new Error('slow task was not assigned to a worker');
+      const terminating = assigned.terminate();
+      const slowResult = await slowPromise;
+      await terminating.catch(() => undefined);
+      const leftovers = (await readdir(dir)).filter((name) => name.includes('.tmp-'));
+      console.log(JSON.stringify({ fastResult, slowResult, leftovers }));
+      await rm(dir, { recursive: true, force: true });
+    `;
+    const { stdout } = await runNodeScriptDetailed(childScript, 30_000);
+    const parsed = JSON.parse(stdout) as {
+      fastResult: { ok: boolean; code?: string | null };
+      slowResult: { ok: boolean; code?: string | null };
+      leftovers: string[];
+    };
+    expect(parsed.fastResult.ok).toBe(true);
+    expect(parsed.slowResult).toMatchObject({ ok: false, code: 'normalize_worker_unavailable' });
+    expect(parsed.leftovers).toEqual([]);
+  }, 45_000);
 
   it('normalize journal 兼容旧 SHA-256 前像指纹：匹配恢复目标、不匹配的有效目标保留', async () => {
     const { root, deadRoot } = await makeHome('mebular-p1-norm-legacy-hash-');

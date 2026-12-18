@@ -36,21 +36,154 @@ const R9_EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const R10_PHONE_RE = /(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)|(?<![0-9A-Za-z])\+\d{1,3}[- ]?\d{6,12}(?![0-9A-Za-z])/g;
 const R11_ID_RE = /(?<![0-9A-Za-z])\d{17}[0-9Xx](?![0-9A-Za-z])/g;
 const R11_CARD_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
-const R12_ADDRESS_RE = /(?:[\u4e00-\u9fa5]{2,}(?:省|市|区|县)){1,3}[\u4e00-\u9fa5A-Za-z0-9]{1,20}(?:路|街|大道|巷)[\u4e00-\u9fa5A-Za-z0-9]{0,20}(?:号|弄)/g;
-// Linear-time required-marker prechecks: R12 cannot match without an admin
-// marker + road marker + suffix marker in bounded proximity. This prevents
-// catastrophic backtracking of the full R12 expression on long CJK text.
 const R12_ADMIN_RE = /[省市区县]/u;
 const R12_ROAD_RE = /(?:路|街|大道|巷)/u;
 const R12_SUFFIX_RE = /[号弄]/u;
-const R12_NEAR_RE = /[省市区县][\u4e00-\u9fa5A-Za-z0-9]{1,20}(?:路|街|大道|巷)[\u4e00-\u9fa5A-Za-z0-9]{0,20}[号弄]/u;
 
-function redactR12Text(text) {
-  if (!R12_ADMIN_RE.test(text) || !R12_ROAD_RE.test(text) || !R12_SUFFIX_RE.test(text)) return text;
-  if (!R12_NEAR_RE.test(text)) return text;
-  return text.replace(R12_ADDRESS_RE, '[redacted:address]');
+function r12IsCjk(char) {
+  const code = char.charCodeAt(0);
+  return code >= 0x4e00 && code <= 0x9fa5;
 }
 
+function r12IsD(char) {
+  const code = char.charCodeAt(0);
+  if (code >= 0x4e00 && code <= 0x9fa5) return true;
+  if (code >= 48 && code <= 57) return true;
+  if (code >= 65 && code <= 90) return true;
+  if (code >= 97 && code <= 122) return true;
+  return false;
+}
+
+function r12IsAdmin(char) {
+  return char === '省' || char === '市' || char === '区' || char === '县';
+}
+
+function r12IsSuffix(char) {
+  return char === '号' || char === '弄';
+}
+
+function r12RoadLength(text, index) {
+  const char = text.charAt(index);
+  if (char === '路' || char === '街' || char === '巷') return 1;
+  if (char === '大' && text.charAt(index + 1) === '道') return 2;
+  return 0;
+}
+
+/**
+ * Linear-time R12 address redaction. Replicates the frozen regex semantics
+ * (leftmost + greedy P{1,3}/D{1,20}/D{0,20}, global resume) without running a
+ * backtracking regex over unbounded text:
+ * - precompute D-run ends, admin positions and deterministic completion(q) for
+ *   M/R/T/S in bounded O(1) windows (max 20+2+20+1 chars);
+ * - DP over at most 3 admin groups per C-run (suffix-best index arrays),
+ *   O(admin positions) per run and O(n) overall;
+ * - scan runs left-to-right, replacing exact greedy spans.
+ */
+function redactR12Text(text) {
+  const n = text.length;
+  if (n === 0) return text;
+  if (!R12_ADMIN_RE.test(text) || !R12_ROAD_RE.test(text) || !R12_SUFFIX_RE.test(text)) return text;
+  const dRunEnd = new Int32Array(n + 1);
+  dRunEnd[n] = n;
+  for (let index = n - 1; index >= 0; index -= 1) {
+    dRunEnd[index] = r12IsD(text.charAt(index)) ? (dRunEnd[index + 1] ?? n) : index;
+  }
+  const completionCache = new Int32Array(n + 1).fill(-1);
+  const completion = (q) => {
+    if (q >= n) return null;
+    const cached = completionCache[q] ?? -1;
+    if (cached !== -1) return cached === 0 ? null : cached;
+    const maxM = Math.min(20, (dRunEnd[q] ?? q) - q);
+    let result = 0;
+    for (let m = maxM; m >= 1 && result === 0; m -= 1) {
+      const p = q + m;
+      const roadLength = r12RoadLength(text, p);
+      if (roadLength === 0) continue;
+      const after = p + roadLength;
+      const maxT = Math.min(20, (dRunEnd[after] ?? after) - after);
+      for (let t = maxT; t >= 0; t -= 1) {
+        if (r12IsSuffix(text.charAt(after + t))) {
+          result = after + t + 1;
+          break;
+        }
+      }
+    }
+    completionCache[q] = result;
+    return result === 0 ? null : result;
+  };
+  const runs = [];
+  let index = 0;
+  while (index < n) {
+    if (!r12IsCjk(text.charAt(index))) {
+      index += 1;
+      continue;
+    }
+    const L = index;
+    while (index < n && r12IsCjk(text.charAt(index))) index += 1;
+    const R = index;
+    const adminPositions = [];
+    for (let cursor = L; cursor < R; cursor += 1) {
+      if (r12IsAdmin(text.charAt(cursor))) adminPositions.push(cursor);
+    }
+    const m = adminPositions.length;
+    if (m === 0) {
+      runs.push({ L, R, adminPositions, s1: null, maxI: -1 });
+      continue;
+    }
+    const comp = new Array(m);
+    for (let i = 0; i < m; i += 1) comp[i] = completion((adminPositions[i] ?? 0) + 1);
+    const computeSuccess = (prev) => {
+      const suffixBest = new Array(m);
+      let best = -1;
+      for (let i = m - 1; i >= 0; i -= 1) {
+        if (prev[i] !== null) best = i;
+        suffixBest[i] = best;
+      }
+      const out = new Array(m);
+      let lb = 0;
+      for (let i = 0; i < m; i += 1) {
+        const minPosition = (adminPositions[i] ?? 0) + 3;
+        while (lb < m && (adminPositions[lb] ?? 0) < minPosition) lb += 1;
+        const nextIndex = lb < m ? (suffixBest[lb] ?? -1) : -1;
+        out[i] = nextIndex !== -1 ? prev[nextIndex] : comp[i];
+      }
+      return out;
+    };
+    const s2 = computeSuccess(comp);
+    const s1 = computeSuccess(s2);
+    let maxI = -1;
+    for (let i = m - 1; i >= 0; i -= 1) {
+      if (s1[i] !== null) {
+        maxI = i;
+        break;
+      }
+    }
+    runs.push({ L, R, adminPositions, s1, maxI });
+  }
+  let output = '';
+  let last = 0;
+  let cursor = 0;
+  for (const run of runs) {
+    if (run.R <= cursor) continue;
+    if (run.maxI !== -1 && run.s1 !== null) {
+      while (run.maxI !== -1 && run.s1 !== null) {
+        const start = Math.max(cursor, run.L);
+        if (start >= run.R) break;
+        const maxI = run.maxI;
+        const finalAdmin = run.adminPositions[maxI] ?? -1;
+        if (finalAdmin < start + 2) break;
+        const matchEnd = run.s1[maxI] ?? null;
+        if (matchEnd === null) break;
+        output += `${text.slice(last, start)}[redacted:address]`;
+        last = matchEnd;
+        cursor = matchEnd;
+      }
+    }
+    if (cursor < run.R) cursor = run.R;
+  }
+  output += text.slice(last);
+  return output;
+}
 function countWeakSeparators(value) {
   let count = 0;
   for (let index = 0; index < value.length; index += 1) {

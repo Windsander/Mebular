@@ -121,6 +121,59 @@ describe('sidecar canonical redaction parity and byte-level fixed point', () => 
     );
   });
 
+  it('keeps adversarial R12 counterexamples linear and byte-identical across plugin/sidecar', async () => {
+    const plugin = await import('../../../packages/opencode-plugin/redaction.js');
+    for (const length of [16000, 70000, 230400]) {
+      const counterexample = `${'汉'.repeat(length)}省${'x'.repeat(25)}市x路1号`;
+      const started = performance.now();
+      const sidecarResult = sidecarRedactB1(counterexample);
+      const elapsed = performance.now() - started;
+      expect(sidecarResult.text).toBe(counterexample);
+      expect(sidecarResult.rules).toEqual([]);
+      expect(elapsed).toBeLessThan(length >= 200000 ? 4000 : 1500);
+      const pluginResult = plugin.redactB1(counterexample);
+      expect(pluginResult.text).toBe(counterexample);
+      expect(Buffer.compare(
+        Buffer.from(sidecarResult.text, 'utf8'),
+        Buffer.from(pluginResult.text, 'utf8'),
+      )).toBe(0);
+
+      for (const tail of [
+        `省${'x'.repeat(25)}市x路1号`,
+        `省${'x'.repeat(25)}市x街1弄`,
+        `省${'x'.repeat(25)}市x大道1号`,
+        `省市区县${'x'.repeat(25)}路1号`,
+      ]) {
+        const multiMarkers = `${'汉'.repeat(length)}${tail}`;
+        const multiStarted = performance.now();
+        const sidecarMulti = sidecarRedactB1(multiMarkers);
+        expect(sidecarMulti.text).toBe(multiMarkers);
+        expect(performance.now() - multiStarted).toBeLessThan(length >= 200000 ? 4000 : 1500);
+        expect(plugin.redactB1(multiMarkers).text).toBe(multiMarkers);
+      }
+    }
+    // 3000 deterministic random short strings: plugin JS and sidecar TS agree byte-for-byte
+    // and match the frozen R12 oracle semantics.
+    const oraclePattern = /(?:[\u4e00-\u9fa5]{2,}(?:省|市|区|县)){1,3}[\u4e00-\u9fa5A-Za-z0-9]{1,20}(?:路|街|大道|巷)[\u4e00-\u9fa5A-Za-z0-9]{0,20}(?:号|弄)/g;
+    let seed = 0x87654321;
+    const random = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const alphabet = ['省', '市', '区', '县', '路', '街', '大', '道', '巷', '号', '弄', '汉', '京', '朝', '阳', 'a', 'Z', '1', ' ', '😀'];
+    for (let index = 0; index < 3000; index += 1) {
+      const length = Math.floor(random() * 16);
+      let input = '';
+      for (let pos = 0; pos < length; pos += 1) input += alphabet[Math.floor(random() * alphabet.length)];
+      const expected = input.replace(oraclePattern, '[redacted:address]');
+      const sidecarOut = sidecarRedactB1(input).text;
+      const pluginOut = plugin.redactB1(input).text;
+      expect(sidecarOut).toBe(expected);
+      expect(pluginOut).toBe(expected);
+      expect(Buffer.compare(Buffer.from(sidecarOut, 'utf8'), Buffer.from(pluginOut, 'utf8'))).toBe(0);
+    }
+  });
+
   it('keeps PR-1 redaction helpers deterministic without touching old r8-r11 fixtures', () => {
     expect(sidecarRedactB1('Bearer abc123.').text).toBe('[redacted:bearer].');
     expect(sidecarRedactB1('Basic dXNlcjpwYXNzMQ=').text).toBe('Basic dXNlcjpwYXNzMQ=');

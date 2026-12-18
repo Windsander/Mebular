@@ -159,4 +159,90 @@ describe('canonical redaction b1-rules-1 (PR-1)', () => {
     expect(redactB1(farApart).text).toBe(farApart);
     expect(performance.now() - started).toBeLessThan(1000);
   });
+
+  it('R12 linear implementation matches old regex oracle on structured and 3000 random strings', () => {
+    const oraclePattern = /(?:[\u4e00-\u9fa5]{2,}(?:省|市|区|县)){1,3}[\u4e00-\u9fa5A-Za-z0-9]{1,20}(?:路|街|大道|巷)[\u4e00-\u9fa5A-Za-z0-9]{0,20}(?:号|弄)/g;
+    const oracle = (value) => value.replace(oraclePattern, '[redacted:address]');
+    const admins = ['省', '市', '区', '县'];
+    const roads = ['路', '街', '大道', '巷'];
+    const suffixes = ['号', '弄'];
+    const prefixes = ['', '汉汉', '汉汉汉', 'a汉汉', '汉a汉汉'];
+    const mids = ['', 'x', 'x'.repeat(20), 'x'.repeat(21), 'a'.repeat(20), 'a'.repeat(21), '1'];
+    const tails = ['', '1', 'a'.repeat(20), 'a'.repeat(21), '1'.repeat(20)];
+    for (const admin of admins) {
+      for (const road of roads) {
+        for (const suffix of suffixes) {
+          for (const prefix of prefixes) {
+            for (const mid of mids) {
+              for (const tail of tails) {
+                const input = `${prefix}${admin}${mid}${road}${tail}${suffix}`;
+                expect({ input, out: redactB1(input).text }).toEqual({ input, out: oracle(input) });
+              }
+            }
+          }
+        }
+      }
+    }
+    for (const multi of [
+      '北京市朝阳区建国路88号',
+      '广东省深圳市南山区科技园大道100弄',
+      '汉汉省汉市汉区汉县x路1号',
+      '汉汉省市市市x路1号',
+      '汉汉省汉市x巷2弄',
+      '汉汉省市路号',
+    ]) {
+      expect(redactB1(multi).text).toBe(oracle(multi));
+    }
+    let seed = 0x12345678;
+    const random = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const alphabet = ['省', '市', '区', '县', '路', '街', '大', '道', '巷', '号', '弄', '汉', '京', '朝', '阳', 'a', 'Z', '1', ' ', '😀'];
+    for (let index = 0; index < 3000; index += 1) {
+      const length = Math.floor(random() * 16);
+      let input = '';
+      for (let pos = 0; pos < length; pos += 1) {
+        input += alphabet[Math.floor(random() * alphabet.length)];
+      }
+      const expected = oracle(input);
+      const actual = redactB1(input).text;
+      expect({ input, out: actual }).toEqual({ input, out: expected });
+      expect(redactB1(actual).text).toBe(actual);
+    }
+    // Placeholder/idempotent secondary input and emoji/ASCII boundaries.
+    expect(redactB1('[redacted:address] 北京市朝阳区建国路88号 😀').text)
+      .toBe('[redacted:address] [redacted:address] 😀');
+  });
+
+  it('R12 adversarial long-CJK counterexamples are linear and unchanged', () => {
+    for (const length of [16000, 70000, 230400]) {
+      const counterexample = `${'汉'.repeat(length)}省${'x'.repeat(25)}市x路1号`;
+      const started = performance.now();
+      const result = redactB1(counterexample);
+      const elapsed = performance.now() - started;
+      expect(result.text).toBe(counterexample);
+      expect(result.rules).toEqual([]);
+      expect(elapsed).toBeLessThan(length >= 200000 ? 4000 : 1500);
+
+      // Multiple admin/road/suffix markers present but rejected by bounded
+      // middle/prefix constraints (must stay fast and unchanged).
+      for (const tail of [
+        `省${'x'.repeat(25)}市x路1号`,
+        `省${'x'.repeat(25)}市x街1弄`,
+        `省${'x'.repeat(25)}市x大道1号`,
+        `省市区县${'x'.repeat(25)}路1号`,
+      ]) {
+        const multiMarkers = `${'汉'.repeat(length)}${tail}`;
+        const started2 = performance.now();
+        const result2 = redactB1(multiMarkers);
+        const elapsed2 = performance.now() - started2;
+        expect(result2.text).toBe(multiMarkers);
+        expect(result2.rules).toEqual([]);
+        expect(elapsed2).toBeLessThan(length >= 200000 ? 4000 : 1500);
+      }
+    }
+    const positive = '地址：北京市朝阳区建国路88号';
+    expect(redactB1(positive).text).toBe('地址：[redacted:address]');
+  });
 });

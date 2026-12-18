@@ -1099,6 +1099,27 @@ export function createFactRuntime(options = {}) {
           await view.end().catch(() => undefined);
           return fail('conflict_evidence_corrupt');
         }
+        let totalEvidenceProof = {};
+        if (markerPrefix.truncated) {
+          const nextSideId = sideIds[markerPrefix.sideIds.length];
+          const fullSideIdsHash = sha256Text(canonicalJson(sideIds));
+          if (Buffer.byteLength(JSON.stringify(sideIds), 'utf8') <= 5500) {
+            totalEvidenceProof = { nextSideId, fullSideIds: [...sideIds] };
+          } else {
+            const proofPayload = {
+              v: 1,
+              keyHash,
+              conflictId,
+              sideCount: sideIds.length,
+              prefixSideIdsHash: markerPrefix.sideIdsHash,
+              nextSideId,
+              fullSideIdsHash,
+            };
+            const mac = createHmac('sha256', String(payload.workerTokenHash ?? ''))
+              .update(canonicalJson(proofPayload), 'utf8').digest('hex');
+            totalEvidenceProof = { sideProof: { ...proofPayload, mac } };
+          }
+        }
         const resolver = {
           ...resolverOf({
             action: 'mark_conflict_terminal',
@@ -1116,12 +1137,7 @@ export function createFactRuntime(options = {}) {
             evidenceHash,
           }),
           // Local-only strict-writer maximal-prefix proof (never persisted/in planner/model).
-          ...(markerPrefix.truncated
-            ? {
-                nextSideId: sideIds[markerPrefix.sideIds.length],
-                fullSideIds: [...sideIds],
-              }
-            : {}),
+          ...totalEvidenceProof,
         };
         let plannerInput = null;
         let inputDigest = null;

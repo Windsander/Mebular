@@ -495,6 +495,50 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
     })).toBe(true);
   });
 
+  it('compact sideProof MAC path accepts 64x128B maximal prefix without full list and rejects forged proof', async () => {
+    const dataDir = await tempDir();
+    const now = 720_000;
+    const store = new ReconcileJobStore({ dataDir, now: () => now });
+    await store.init();
+    const sideIds = Array.from({ length: 64 }, (_, i) => `A${String(i).padStart(2, '0')}_${'z'.repeat(124)}`).sort();
+    expect(sideIds[0].length).toBe(128);
+    const keyHash = factConflictKeyHash('default', 'team', 'compact64');
+    const cid = factConflictIdFor(keyHash, sideIds);
+    const created = await store.createOrGetJob({ kind: 'fact_conflict', scopeHash: keyHash, conflictId: cid, evidenceHash: H });
+    const lease = await store.leaseJob({ jobId: created.job.jobId, owner: 'c', ownerToken: 'o', pid: process.pid, processStartTime: Math.floor(Date.now() - process.uptime() * 1000), now });
+    const marker = buildFactConflictMarker({ conflictId: cid, keyHash, jobId: created.job.jobId, sideIds, createdAt: now, updatedAt: now });
+    expect(marker.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(sideIds), 'utf8')).toBeGreaterThan(8192);
+    const nextSideId = sideIds[marker.sideIds.length];
+    const { createHmac } = await import('node:crypto');
+    const proofKey = 'e'.repeat(64);
+    const canonicalJsonLocal = (await import('../../packages/mcp/src/reconcile-safe-lock.mjs')).canonicalJson;
+    const sha256Local = (await import('../../packages/mcp/src/reconcile-safe-lock.mjs')).sha256Hex;
+    const proofPayload = {
+      v: 1, keyHash, conflictId: cid, sideCount: 64, prefixSideIdsHash: marker.sideIdsHash,
+      nextSideId, fullSideIdsHash: sha256Local(canonicalJsonLocal(sideIds)),
+    };
+    const mac = createHmac('sha256', proofKey).update(canonicalJsonLocal(proofPayload), 'utf8').digest('hex');
+    const resolver = {
+      version: 1, action: 'mark_conflict_terminal', markerState: 'terminal', conflictId: cid, keyHash,
+      sideIds: marker.sideIds, sideIdsHash: marker.sideIdsHash, sideCount: marker.sideCount,
+      truncated: true, cardinality: 'functional', decisionHash: 'e'.repeat(64),
+      sideProof: { ...proofPayload, mac },
+    };
+    const leaseRef = { jobId: created.job.jobId, ownerToken: 'o', fencingToken: lease.fencingToken };
+    await expect(store.writeConflictResolverMarker({
+      resolver: { ...resolver, sideProof: { ...resolver.sideProof, mac: '0'.repeat(64) } },
+      jobId: created.job.jobId, lease: leaseRef, sideProofKey: proofKey,
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    })).rejects.toMatchObject({ code: 'validation_error' });
+    const ok = await store.writeConflictResolverMarker({
+      resolver, jobId: created.job.jobId, lease: leaseRef, sideProofKey: proofKey,
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    });
+    expect(ok.changed).toBe(true);
+    expect(await readConflictMarker(dataDir, cid)).toMatchObject({ conflictId: cid, sideCount: 64, truncated: true });
+  });
+
   it('strict resolver writer rejects short truncated prefixes for 17/33/64 long IDs and accepts real builder max prefix', async () => {
     for (const total of [17, 33, 64]) {
       const dataDir = await tempDir();
@@ -619,6 +663,21 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
     // Forged non-successor proof: declare 128B last ID as next while fullSideIds says actual short CAAAA.
     await expect(bstore.writeConflictResolverMarker({
       resolver: { ...bshort, nextSideId: badSides[19], fullSideIds: badSides }, jobId: bcreated.job.jobId,
+      lease: { jobId: bcreated.job.jobId, ownerToken: 'o', fencingToken: blelease.fencingToken },
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    })).rejects.toMatchObject({ code: 'validation_error' });
+    // Forged fullSideIds: prefix matches builder max but tail changes canonical conflictId.
+    const forgedTail = `E${'q'.repeat(127)}`;
+    const forgedFull = [...bmarker.sideIds, forgedTail].sort();
+    const forgedResolver = {
+      ...bshort,
+      sideIds: bmarker.sideIds,
+      sideIdsHash: bmarker.sideIdsHash,
+      fullSideIds: forgedFull,
+      nextSideId: forgedTail,
+    };
+    await expect(bstore.writeConflictResolverMarker({
+      resolver: forgedResolver, jobId: bcreated.job.jobId,
       lease: { jobId: bcreated.job.jobId, ownerToken: 'o', fencingToken: blelease.fencingToken },
       action: 'mark_conflict_terminal', markerState: 'terminal', now,
     })).rejects.toMatchObject({ code: 'validation_error' });

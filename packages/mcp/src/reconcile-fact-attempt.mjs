@@ -822,6 +822,7 @@ export async function processFactConflictJobAttempt({
         lease: { jobId: current.jobId, ownerToken, fencingToken },
         action,
         markerState: resolver.markerState,
+        sideProofKey: session.workerTokenHash,
         now: now(),
       });
     } catch (error) {

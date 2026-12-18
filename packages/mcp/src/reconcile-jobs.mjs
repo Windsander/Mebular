@@ -16,6 +16,7 @@ import {
   readJsonSafe,
   sha256Hex,
 } from './reconcile-safe-lock.mjs';
+import { factConflictIdFor } from './fact-resolve.mjs';
 import {
   RECONCILE_CONFIDENCES,
   RECONCILE_FALLBACK_REASONS,
@@ -1132,34 +1133,85 @@ export class ReconcileJobStore {
           }
         }
         if (truncated) {
-          // Exact maximal-prefix proof: strict writer requires the full sorted sideIds set
-          // (local-only from relationEvidence; or input.fullSideIds), validates length/sort/
-          // prefix and rebuilds the whole marker with C2.2 buildFactConflictMarker identically.
+          // Exact maximal-prefix proof: either full sorted sideIds (validated against canonical
+          // conflictId + C2.2 builder exact rebuild) or compact daemon-HMAC sideProof attesting
+          // the actual immediate successor + full-set hash/conflictId (used when full list would
+          // exceed the 8192B response cap). No heuristics / no bare nextSideId.
           const fullSideIds = resolver.fullSideIds ?? input.fullSideIds ?? null;
-          if (!Array.isArray(fullSideIds) || fullSideIds.length !== sideCount
-            || fullSideIds.some((id) => typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id) || id.startsWith('ob_'))
-            || new Set(fullSideIds).size !== fullSideIds.length
-            || fullSideIds.some((id, index) => index > 0 && !(fullSideIds[index - 1] < id))
-            || fullSideIds.length !== sideCount
-            || sideIds.length >= fullSideIds.length
-            || sideIds.some((id, index) => fullSideIds[index] !== id)) {
-            throw Object.assign(new Error('resolver truncated 缺少/非法 fullSideIds 证明'), { code: 'validation_error' });
+          const sideProof = resolver.sideProof ?? input.sideProof ?? null;
+          let omittedNextSideId = null;
+          if (Array.isArray(fullSideIds)) {
+            if (fullSideIds.length !== sideCount
+              || fullSideIds.some((id) => typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id) || id.startsWith('ob_'))
+              || new Set(fullSideIds).size !== fullSideIds.length
+              || fullSideIds.some((id, index) => index > 0 && !(fullSideIds[index - 1] < id))
+              || sideIds.length >= fullSideIds.length
+              || sideIds.some((id, index) => fullSideIds[index] !== id)
+              || factConflictIdFor(keyHash, fullSideIds) !== conflictId) {
+              throw Object.assign(new Error('resolver truncated 缺少/非法 fullSideIds/conflictId 绑定'), { code: 'validation_error' });
+            }
+            const declaredNext = resolver.nextSideId ?? input.nextSideId ?? null;
+            if (declaredNext !== null && declaredNext !== fullSideIds[sideIds.length]) {
+              throw Object.assign(new Error('resolver nextSideId 与 fullSideIds 实际后继不一致'), { code: 'validation_error' });
+            }
+            let exact;
+            try {
+              exact = buildFactConflictMarker({
+                conflictId, keyHash, jobId, reason, state, sideIds: fullSideIds, createdAt, updatedAt: at,
+              });
+            } catch {
+              throw Object.assign(new Error('resolver fullSideIds builder 重建失败'), { code: 'validation_error' });
+            }
+            if (exact.truncated !== truncated || exact.sideCount !== sideCount
+              || exact.sideIdsHash !== sideIdsHash || exact.sideIds.length !== sideIds.length
+              || exact.sideIds.some((id, index) => id !== sideIds[index])) {
+              throw Object.assign(new Error('resolver truncated prefix 非 C2.2 最大前缀'), { code: 'validation_error' });
+            }
+            omittedNextSideId = fullSideIds[sideIds.length];
+          } else if (sideProof && typeof sideProof === 'object' && !Array.isArray(sideProof)) {
+            const proofKeys = Object.keys(sideProof).sort().join(',');
+            if (proofKeys !== 'conflictId,fullSideIdsHash,keyHash,mac,nextSideId,prefixSideIdsHash,sideCount,v'
+              || sideProof.v !== 1 || sideProof.keyHash !== keyHash
+              || sideProof.conflictId !== conflictId || sideProof.sideCount !== sideCount
+              || sideProof.prefixSideIdsHash !== sideIdsHash
+              || typeof sideProof.fullSideIdsHash !== 'string' || !HEX64.test(sideProof.fullSideIdsHash)
+              || typeof sideProof.mac !== 'string' || !HEX64.test(sideProof.mac)
+              || typeof sideProof.nextSideId !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(sideProof.nextSideId)
+              || sideProof.nextSideId.startsWith('ob_') || !(sideIds[sideIds.length - 1] < sideProof.nextSideId)) {
+              throw Object.assign(new Error('resolver sideProof 非法'), { code: 'validation_error' });
+            }
+            const proofKey = input.sideProofKey ?? resolver.sideProofKey ?? null;
+            if (typeof proofKey !== 'string' || proofKey.length < 16) {
+              throw Object.assign(new Error('resolver sideProof 缺少验证 key'), { code: 'validation_error' });
+            }
+            const proofPayload = {
+              v: 1, keyHash: sideProof.keyHash, conflictId: sideProof.conflictId,
+              sideCount: sideProof.sideCount, prefixSideIdsHash: sideProof.prefixSideIdsHash,
+              nextSideId: sideProof.nextSideId, fullSideIdsHash: sideProof.fullSideIdsHash,
+            };
+            const expectedMac = (await import('node:crypto')).createHmac('sha256', proofKey)
+              .update(canonicalJson(proofPayload), 'utf8').digest('hex');
+            if (expectedMac !== sideProof.mac) {
+              throw Object.assign(new Error('resolver sideProof MAC 不匹配'), { code: 'validation_error' });
+            }
+            const declaredNext = resolver.nextSideId ?? input.nextSideId ?? null;
+            if (declaredNext !== null && declaredNext !== sideProof.nextSideId) {
+              throw Object.assign(new Error('resolver nextSideId 与 sideProof 不一致'), { code: 'validation_error' });
+            }
+            omittedNextSideId = sideProof.nextSideId;
+          } else {
+            throw Object.assign(new Error('resolver truncated 缺少 fullSideIds/sideProof 证明'), { code: 'validation_error' });
           }
-          const declaredNext = resolver.nextSideId ?? input.nextSideId ?? null;
-          if (declaredNext !== null && declaredNext !== fullSideIds[sideIds.length]) {
-            throw Object.assign(new Error('resolver nextSideId 与 fullSideIds 实际后继不一致'), { code: 'validation_error' });
-          }
-          let exact;
-          try {
-            exact = buildFactConflictMarker({
-              conflictId, keyHash, jobId, reason, state, sideIds: fullSideIds, createdAt, updatedAt: at,
-            });
-          } catch {
-            throw Object.assign(new Error('resolver fullSideIds builder 重建失败'), { code: 'validation_error' });
-          }
-          if (exact.truncated !== truncated || exact.sideCount !== sideCount
-            || exact.sideIdsHash !== sideIdsHash || exact.sideIds.length !== sideIds.length
-            || exact.sideIds.some((id, index) => id !== sideIds[index])) {
+          const nextSideIds = [...sideIds, omittedNextSideId];
+          const nextTruncated = sideCount > nextSideIds.length;
+          const hypothetical = {
+            version: 1, conflictId, keyHash, sideIds: nextSideIds, state, reason, jobId,
+            createdAt, updatedAt: at, sideCount, truncated: nextTruncated,
+            sideIdsHash: factConflictSideIdsHash(nextSideIds),
+          };
+          const hypJson = Buffer.byteLength(JSON.stringify(hypothetical), 'utf8');
+          const hypCanonical = Buffer.byteLength(canonicalJson(hypothetical), 'utf8');
+          if (hypJson <= FACT_CONFLICT_MARKER_MAX_BYTES && hypCanonical <= FACT_CONFLICT_MARKER_MAX_BYTES) {
             throw Object.assign(new Error('resolver truncated prefix 非 C2.2 最大前缀'), { code: 'validation_error' });
           }
         }

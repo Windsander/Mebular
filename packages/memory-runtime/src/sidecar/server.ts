@@ -734,8 +734,9 @@ export class SidecarServer {
         admission: status.admission as { plannerProviderStuck?: boolean } & Record<string, unknown>,
         stuck,
         degraded: stuck,
-        restartAttempts: 0,
-        restartInProgress: false,
+        restartAttempts: typeof (status as unknown as { restartAttempts?: unknown }).restartAttempts === 'number'
+          ? Math.max(0, (status as unknown as { restartAttempts: number }).restartAttempts) : 0,
+        restartInProgress: (status as unknown as { restartInProgress?: unknown }).restartInProgress === true,
         plannerCircuit: status.plannerCircuit,
       };
     } catch {

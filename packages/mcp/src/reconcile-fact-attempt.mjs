@@ -23,6 +23,7 @@ import {
 import { isFactConflictMarkerShape } from './fact-conflict-shape.mjs';
 
 const HEX64 = /^[0-9a-f]{64}$/;
+export const FACT_TERMINAL_PROVENANCE = Symbol('mebular.factTerminalProvenance');
 const JOB_ID_RE = /^rj_[0-9a-f]{32}$/;
 const FALLBACK_ACTIONS = new Set([
   'mark_conflict_pending', 'mark_conflict_terminal', 'clear_conflict_marker', 'no_op',
@@ -287,6 +288,15 @@ export async function processFactConflictJobAttempt({
         factAppliedMarkerState: appliedMarkerState,
         factJobId: current.jobId,
         factEvidenceHash: current.evidenceHash,
+      });
+      wrapped[FACT_TERMINAL_PROVENANCE] = Object.freeze({
+        jobId: current.jobId,
+        evidenceHash: current.evidenceHash ?? null,
+        conflictId: current.conflictId ?? null,
+        attempts: current.attempts,
+        attemptKeyHash,
+        markerState: appliedMarkerState,
+        decisionHash: attempt.freshDecisionHash ?? null,
       });
       throw wrapped;
     }
@@ -789,6 +799,7 @@ export async function processFactConflictJobAttempt({
   }
   // Fresh resolver is the sole marker authority.
   const resolver = fresh.resolver;
+  attempt.freshDecisionHash = resolver.decisionHash ?? null;
   const action = resolver.action;
   const finalAudit = (attempt.plannerInProgress || attempt.calls > 0)
     ? await terminalPlannerAuditIfPending(attempt.plannerGateChanged || forcedGateChanged ? 'gate_changed' : null)

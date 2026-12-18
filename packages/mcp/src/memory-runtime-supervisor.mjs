@@ -808,7 +808,7 @@ export class MemoryRuntimeSupervisor {
           } else {
             verified = false;
           }
-        } catch { /* identity read unavailable: keep verified from explicit identity */ }
+        } catch { verified = false; }
       }
       // Short grace for graceful exit propagation before unconditional cleanup.
       if (verified && pidAlive(enginePid)) {

@@ -450,6 +450,24 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       activeGroupFor: async () => group, historicalEvidenceHash: oldH,
       jobs: [{ ...forgedOldJob, evidenceHash: 'f'.repeat(64) }],
     })).toBe(false);
+    const groupOld = {
+      keyHash: KEY, conflictId: CID, sideIds: SIDES, sideCount: 2, cardinality: 'functional',
+      objectHashes: oldObjects, evidenceHash: oldH,
+    };
+    const oldNodes = {
+      [SIDES[0]]: { id: SIDES[0], type: 'fact', namespace: 'default', content: { subject: 'team', predicate: 'timezone', object: 'UTC' }, metadata: {} },
+      [SIDES[1]]: { id: SIDES[1], type: 'fact', namespace: 'default', content: { subject: 'team', predicate: 'timezone', object: 'CET' }, metadata: {} },
+    };
+    for (const g of [groupOld, group]) {
+      expect(await isFactConflictMarkerFull(markerOld, {
+        actualUserId: 'user', readNode: async (id) => evolvedNodes[id],
+        activeGroupFor: async () => g, jobs: [{ ...forgedOldJob, evidenceHash: 'f'.repeat(64) }],
+      })).toBe(false);
+    }
+    expect(await isFactConflictMarkerFull(markerOld, {
+      actualUserId: 'user', readNode: async (id) => oldNodes[id],
+      activeGroupFor: async () => groupOld, jobs: [forgedOldJob],
+    })).toBe(true);
 
     // Normal untruncated readable full sides: recomputed historical H must match job/done H.
     const readable = (id, object) => ({

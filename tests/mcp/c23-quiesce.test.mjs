@@ -244,9 +244,10 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     const home = join(dir, 'home');
     const dataDir = join(home, 'memory-runtime');
     const now = Date.now();
-    const { outboxRoot } = await writeAcceptedParent(dataDir, { now });
+    const { outboxRoot, intent } = await writeAcceptedParent(dataDir, { now });
+    const evidenceHash = rotationRecoveryEvidenceHash(intent, 'ob_parent', 'ob_parent');
     await expect(runQuiesceJob({
-      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      dataDir, home, job: { lineageRootId: 'ob_parent', evidenceHash }, session,
       callIpc: async (_method, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
       timeoutMs: 2000, pollIntervalMs: 20,
       rotationFault: (phase) => { if (phase === 'intent-cleared') throw new Error('SIGKILL:intent-cleared'); },
@@ -257,7 +258,7 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     const armPath = join(outboxRoot, 'rotation.armed');
     await expect(stat(armPath)).resolves.toBeTruthy();
     const recovered = await runQuiesceJob({
-      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      dataDir, home, job: { lineageRootId: 'ob_parent', evidenceHash }, session,
       callIpc: async (_method, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
       timeoutMs: 2000, pollIntervalMs: 20,
     });
@@ -273,9 +274,10 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     const home = join(dir, 'home');
     const dataDir = join(home, 'memory-runtime');
     const now = Date.now();
-    const { outboxRoot } = await writeAcceptedParent(dataDir, { now });
+    const { outboxRoot, intent } = await writeAcceptedParent(dataDir, { now });
+    const evidenceHash = rotationRecoveryEvidenceHash(intent, 'ob_parent', 'ob_parent');
     await expect(runQuiesceJob({
-      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      dataDir, home, job: { lineageRootId: 'ob_parent', evidenceHash }, session,
       callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
       timeoutMs: 2000, pollIntervalMs: 20,
       rotationFault: (phase) => { if (phase === 'intent-cleared') throw new Error('SIGKILL:intent-cleared'); },
@@ -285,7 +287,7 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     await mkdir(join(armPath, 'residual'), { recursive: true });
     await writeFile(join(armPath, 'residual', 'xjunk'), '{corrupt-arm', { mode: 0o600 });
     const blocked = await runQuiesceJob({
-      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      dataDir, home, job: { lineageRootId: 'ob_parent', evidenceHash }, session,
       callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
       timeoutMs: 2000, pollIntervalMs: 20,
     });
@@ -293,12 +295,38 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     await expect(stat(armPath)).resolves.toBeTruthy();
     await rm(armPath, { recursive: true, force: true });
     const cleared = await runQuiesceJob({
-      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      dataDir, home, job: { lineageRootId: 'ob_parent', evidenceHash }, session,
       callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
       timeoutMs: 2000, pollIntervalMs: 20,
     });
     expect(cleared).toMatchObject({ status: 'done', parentId: 'ob_parent', childId: 'ob_child' });
     await expect(stat(armPath)).rejects.toThrow();
+  }, 15000);
+
+  it('completed-pair recovery rejects tampered child requestId/body against job evidenceHash', async () => {
+    const dir = await tempDir();
+    const home = join(dir, 'home');
+    const dataDir = join(home, 'memory-runtime');
+    const now = Date.now();
+    const { outboxRoot, intent } = await writeAcceptedParent(dataDir, { now });
+    const evidenceHash = rotationRecoveryEvidenceHash(intent, 'ob_parent', 'ob_parent');
+    await expect(runQuiesceJob({
+      dataDir, home, job: { lineageRootId: 'ob_parent', evidenceHash }, session,
+      callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
+      timeoutMs: 2000, pollIntervalMs: 20,
+      rotationFault: (phase) => { if (phase === 'intent-cleared') throw new Error('SIGKILL:intent-cleared'); },
+    })).rejects.toThrow('SIGKILL:intent-cleared');
+    const childPath = join(outboxRoot, 'ob_child.json');
+    const child = JSON.parse(await readFile(childPath, 'utf8'));
+    child.requestId = 'req_tampered';
+    child.body = { items: [{ tampered: true }] };
+    await writeFile(childPath, JSON.stringify(child), { mode: 0o600 });
+    const tampered = await runQuiesceJob({
+      dataDir, home, job: { lineageRootId: 'ob_parent', evidenceHash }, session,
+      callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
+      timeoutMs: 2000, pollIntervalMs: 20,
+    });
+    expect(tampered).toMatchObject({ status: 'retry', code: 'rotation_verify_failed', retryable: true });
   }, 15000);
 
   it('classifier existing old legacy job with live lease defers without advancing cursor; no new job/upgrade', async () => {

@@ -151,6 +151,14 @@ describe('C2.3 review runtime P2', () => {
     expect(await waitAlive()).toBe(true);
     await supervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: null });
     expect(await waitAlive()).toBe(true);
+    const savedPath = process.env.PATH;
+    process.env.PATH = '';
+    try {
+      await supervisor.stopManagedSidecarWithEngineCleanup({ enginePid: pid, engineStartedAt: actual });
+      expect(await waitAlive()).toBe(true);
+    } finally {
+      process.env.PATH = savedPath;
+    }
     await supervisor.stopManagedSidecarWithEngineCleanup({
       enginePid: pid, engineStartedAt: actual, stopTimeoutMs: 50,
     });

@@ -4,8 +4,9 @@
 
 import { join } from 'node:path';
 import { lstat, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { readJsonFile } from '../atomic-json.js';
-import { isOutboxItem } from './codec.js';
+import { isOutboxItem, stableJson } from './codec.js';
 import { type OutboxHost } from './host.js';
 import { LocalLayerError, type OutboxItem, type OutboxRotationResult } from './types.js';
 import { quiesceReadersAndArmRotation, checkRotationBarrier } from './readers.js';
@@ -100,12 +101,30 @@ async function ensureRotationArmAbsent(host: OutboxHost): Promise<void> {
   throw new QuiesceRunnerError('rotation_verify_failed', 'rotation arm 删除后仍存在/残留', { retryable: true });
 }
 
+function rotationRecoveryEvidenceHash(
+  lineageRootId: string,
+  parentId: string,
+  child: OutboxItem,
+): string {
+  return createHash('sha256').update(stableJson({
+    v: 1,
+    kind: 'rotation_recovery',
+    lineageRootId,
+    parentId,
+    intentChildId: child.id ?? null,
+    intentChildRequestId: child.requestId,
+    intentChildBodyHash: outboxBodyHash(child.body),
+    intentGeneration: child.generation,
+  }), 'utf8').digest('hex');
+}
+
 async function verifyCompletedPair(
   host: OutboxHost,
   replaced: OutboxItem,
   childId: string,
   lineageRootId: string,
   inRoot: boolean,
+  expectedEvidenceHash: string | null | undefined,
 ): Promise<{ parent: OutboxItem; child: OutboxItem; inRoot: boolean }> {
   const finalParent = await readJsonFile<OutboxItem>(host.replacedPathFor(replaced.id));
   if (!isOutboxItem(finalParent) || finalParent.state !== 'replaced'
@@ -119,6 +138,12 @@ async function verifyCompletedPair(
     || (finalChild.lineageRootId ?? finalChild.id) !== (finalParent.lineageRootId ?? finalParent.id)
     || finalChild.generation !== (finalParent.generation ?? 0) + 1) {
     throw new QuiesceRunnerError('rotation_verify_failed', 'child pair verify 失败', { retryable: true });
+  }
+  // Bind completed pair to job's persisted rotation_recovery evidence (requestId/bodyHash/generation).
+  const recomputedEvidence = rotationRecoveryEvidenceHash(lineageRootId, finalParent.id, finalChild);
+  if (typeof expectedEvidenceHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedEvidenceHash)
+    || recomputedEvidence !== expectedEvidenceHash) {
+    throw new QuiesceRunnerError('rotation_verify_failed', 'completed pair evidence 与 job 原 evidenceHash 不符', { retryable: true });
   }
   // Completed pair recovered after intent clear: remove leftover arm and verify absent before done.
   await ensureRotationArmAbsent(host);
@@ -145,6 +170,7 @@ export async function runQuiesceRotation(
     hostLockPaths?: string[];
     now?: number;
     fenceAssert?: () => void | Promise<void>;
+    evidenceHash?: string;
   },
 ): Promise<{
   parent: OutboxItem;
@@ -178,7 +204,7 @@ export async function runQuiesceRotation(
     try {
       if (input.fenceAssert) await input.fenceAssert();
       const verified = await host.withLineageLock(lineageRootId, mutationOwner, now(), async () => (
-        verifyCompletedPair(host, preReplaced, completedChildId, lineageRootId, false)
+        verifyCompletedPair(host, preReplaced, completedChildId, lineageRootId, false, input.evidenceHash)
       ));
       return { ...verified, arm: null, lineageRootId, recovered: true };
     } finally {
@@ -223,7 +249,7 @@ export async function runQuiesceRotation(
           inRoot = false;
         } else if (isOutboxItem(replaced) && replaced.replacedBy) {
           // Already completed at replaced stage (intent cleared): verify pair, clear arm, done.
-          const verified = await verifyCompletedPair(host, replaced, replaced.replacedBy, lineageRootId, false);
+          const verified = await verifyCompletedPair(host, replaced, replaced.replacedBy, lineageRootId, false, input.evidenceHash);
           return { ...verified, alreadyCompleted: true };
         }
       }

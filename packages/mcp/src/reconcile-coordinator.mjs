@@ -29,7 +29,11 @@ import {
   RECONCILE_TICK_PLANNER_RESERVE_MS,
   RECONCILE_PHASE_S_BUDGET_MS,
 } from './reconcile-planner.mjs';
-import { processFactConflictJobAttempt } from './reconcile-fact-attempt.mjs';
+import {
+  processFactConflictJobAttempt,
+  attemptKeyHashFor,
+  FACT_TERMINAL_PROVENANCE,
+} from './reconcile-fact-attempt.mjs';
 import { runFactConflictScanPhase } from './reconcile-fact-phase-s.mjs';
 import {
   loadPhaseQState,
@@ -2760,11 +2764,19 @@ export class ReconcileCoordinator {
           }
         }
         // Terminal catch split: no legacy marker/outbox/intent writes for fact_conflict.
-        // Never trust a pre-existing marker: only marker state applied by this attempt
-        // (factAppliedMarkerState attached by finishJob failure path with same jobId) counts.
-        let markerState = error?.factAppliedMarkerState ?? 'none';
-        if (error?.factJobId && error.factJobId !== leasedJob.jobId) markerState = 'none';
-        if (markerState !== 'terminal' && markerState !== 'pending') markerState = 'none';
+        // Only private provenance attached by this attempt's finishJob failure path is trusted,
+        // with exact jobId/evidenceHash/conflictId/attempts/attemptKeyHash match; public optional
+        // error fields (factAppliedMarkerState/factJobId) are never sufficient.
+        const provenance = error?.[FACT_TERMINAL_PROVENANCE];
+        const expectedAttemptKey = attemptKeyHashFor(leasedJob);
+        const provenanceValid = Boolean(provenance && typeof provenance === 'object'
+          && provenance.jobId === leasedJob.jobId
+          && provenance.evidenceHash === (leasedJob.evidenceHash ?? null)
+          && provenance.conflictId === (leasedJob.conflictId ?? null)
+          && provenance.attempts === leasedJob.attempts
+          && provenance.attemptKeyHash === expectedAttemptKey
+          && (provenance.markerState === 'terminal' || provenance.markerState === 'pending'));
+        let markerState = provenanceValid ? provenance.markerState : 'none';
         try {
           if (markerState === 'terminal') {
             await store.finishJob({

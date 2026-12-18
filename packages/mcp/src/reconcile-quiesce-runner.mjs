@@ -193,6 +193,7 @@ export async function runQuiesceJob({
       hostLockPaths: effectiveHostLockPaths,
       now: now(),
       ...(typeof fenceAssert === 'function' ? { fenceAssert } : {}),
+      ...(typeof job?.evidenceHash === 'string' ? { evidenceHash: job.evidenceHash } : {}),
     });
     return {
       status: 'done',

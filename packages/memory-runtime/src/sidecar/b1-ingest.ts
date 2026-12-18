@@ -2,12 +2,20 @@
 // heuristic deterministic evidence, and role/evidence evaluation wrappers.
 
 import {
+  B1_MAX_EVIDENCE_JSON_BYTES,
+  B1_OPEN_VALID_TO,
   B1_SOURCE_CHUNK_ID_RE,
   computeB1SourceChunkId,
   sanitizeB1EvidenceInput,
   type B1EvidenceChunk,
   type B1EvidenceMeta,
 } from './evidence.js';
+import { SidecarSettlementError } from './errors.js';
+import {
+  B1_TRUST_POLICY_VERSION,
+  computeB1StaticTrustScore,
+  type B1EvidenceStatus,
+} from './trust-score.js';
 import {
   evaluateB1Candidate,
   isB1ModelExtractor,
@@ -17,7 +25,6 @@ import {
   type B1Confirmation,
 } from './role-policy.js';
 import type { B1CandidateExtractionMeta, RoutedCandidate } from './candidates.js';
-import type { B1EvidenceStatus } from './trust-score.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -298,3 +305,389 @@ export function sortAndTrimDetailItems<T extends Record<string, unknown>>(
 }
 
 export type { B1EvidenceStatus };
+
+// ---------- final complete provenance sizing/truncation (8KiB / 4KiB) ----------
+
+export const B1_MAX_PROVENANCE_BYTES = 8192;
+export const B1_MAX_EVIDENCE_PER_CANDIDATE = 4;
+export const B1_MAX_SPANS = 32;
+export const B1_MAX_EVIDENCE_REFS = 32;
+
+export interface B1WriteIdentity {
+  hostId: string | null;
+  userId?: string | null;
+  deviceId: string | null;
+  /** Capability APP_VERSION for exact writer-field byte sizing. */
+  version?: string;
+}
+
+export interface B1WriteFinalizeInput {
+  kind: string;
+  confirmation: 'explicit' | 'policy' | 'none';
+  evidence: B1EvidenceMeta[];
+  evidenceStatus: B1EvidenceStatus;
+  trustScore: string;
+  extraction: B1CandidateExtractionMeta;
+  source: string;
+  extractor: string;
+  model: string | null;
+  agentId: string;
+  agentName?: string | null;
+  threadId?: string | null;
+  messageIds?: string[];
+  rawChunkIds?: string[];
+  at: number;
+  identity: B1WriteIdentity;
+  /** Optional original validFrom (kept unless truncated user ats change). */
+  validFrom?: number;
+}
+
+export interface B1WriteFinalizeResult {
+  evidence: B1EvidenceMeta[];
+  evidenceStatus: B1EvidenceStatus;
+  trustScore: string;
+  trustPolicyVersion: typeof B1_TRUST_POLICY_VERSION;
+  validFrom: number | undefined;
+  warnings: string[];
+  truncated: boolean;
+}
+
+function byteSize(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+function isRequiredUserEvidence(entry: B1EvidenceMeta): boolean {
+  return entry.role === 'user' && entry.verification === 'verified' && entry.quoteKind === 'quote';
+}
+
+function normalizedExtraction(extraction: B1CandidateExtractionMeta): Record<string, unknown> {
+  return {
+    batchId: extraction.batchId ?? null,
+    promptVersion: extraction.promptVersion ?? null,
+    schemaVersion: extraction.schemaVersion ?? null,
+    extractor: extraction.extractor ?? null,
+    degraded: extraction.degraded === true,
+    fallbackReason: extraction.fallbackReason ?? null,
+  };
+}
+
+/** Exact final /write provenance shape produced by capability buildWriteProvenance + B1 merge. */
+export function buildFinalRecordProvenanceForSizing(input: {
+  source: string;
+  extractor: string;
+  model: string | null;
+  agentId: string;
+  agentName?: string | null;
+  threadId?: string | null;
+  messageIds?: string[];
+  rawChunkIds?: string[];
+  confirmation: string;
+  at: number;
+  identity: B1WriteIdentity;
+  evidence: B1EvidenceMeta[];
+  evidenceStatus: string;
+  trustScore: string;
+  extraction: B1CandidateExtractionMeta;
+}): Record<string, unknown> {
+  return {
+    source: input.source,
+    writerType: 'agent',
+    writerId: input.agentId,
+    extractor: input.extractor,
+    model: input.model ?? null,
+    version: input.identity.version ?? '0.3.9',
+    deviceId: input.identity.deviceId ?? null,
+    hostId: input.identity.hostId ?? null,
+    threadId: input.threadId ?? null,
+    agentId: input.agentId,
+    agentName: input.agentName ?? null,
+    messageIds: [...(input.messageIds ?? [])],
+    rawChunkIds: [...(input.rawChunkIds ?? [])],
+    confirmation: input.confirmation,
+    at: input.at,
+    evidenceVersion: 1,
+    evidence: input.evidence,
+    evidenceStatus: input.evidenceStatus,
+    trustScore: input.trustScore,
+    trustPolicyVersion: B1_TRUST_POLICY_VERSION,
+    extraction: normalizedExtraction(input.extraction),
+  };
+}
+
+function countsOf(evidence: readonly B1EvidenceMeta[]): {
+  verifiedUserQuoteCount: number;
+  verifiedAssistantToolQuoteCount: number;
+} {
+  let verifiedUserQuoteCount = 0;
+  let verifiedAssistantToolQuoteCount = 0;
+  for (const entry of evidence) {
+    if (entry.verification !== 'verified') continue;
+    if (entry.role === 'user') verifiedUserQuoteCount += 1;
+    else if (entry.role === 'assistant' || entry.role === 'tool') verifiedAssistantToolQuoteCount += 1;
+  }
+  return { verifiedUserQuoteCount, verifiedAssistantToolQuoteCount };
+}
+
+function derivedSourceRole(kind: string, evidence: readonly B1EvidenceMeta[]): string {
+  if (kind === 'observation') {
+    if (evidence.some((entry) => entry.role === 'assistant' || entry.role === 'tool')) return 'assistant';
+    return evidence.some((entry) => entry.role === 'user') ? 'user' : 'assistant';
+  }
+  return evidence.some((entry) => entry.role === 'user') ? 'user' : 'assistant';
+}
+
+function dropIndexFor(evidence: readonly B1EvidenceMeta[]): number {
+  const hasRequiredUser = evidence.some(isRequiredUserEvidence);
+  const isProtected = (entry: B1EvidenceMeta, index: number): boolean => {
+    if (hasRequiredUser) return isRequiredUserEvidence(entry);
+    return index === 0;
+  };
+  // Drop secondary refs from the tail (latest original index first).
+  for (let index = evidence.length - 1; index >= 0; index -= 1) {
+    if (!isProtected(evidence[index]!, index)) return index;
+  }
+  // All remaining are protected: drop a non-earliest user required ref (max
+  // at, then tail) so validFrom stays min and the single required ref remains.
+  const protectedIndices: number[] = [];
+  for (let index = 0; index < evidence.length; index += 1) {
+    if (isProtected(evidence[index]!, index)) protectedIndices.push(index);
+  }
+  if (protectedIndices.length <= 1) return -1;
+  if (hasRequiredUser) {
+    let drop = protectedIndices[protectedIndices.length - 1]!;
+    let maxAt = -Infinity;
+    for (const index of protectedIndices) {
+      const at = typeof evidence[index]!.at === 'number' ? evidence[index]!.at! : 0;
+      if (at >= maxAt) {
+        maxAt = at;
+        drop = index;
+      }
+    }
+    return drop;
+  }
+  return -1;
+}
+
+function computeFinalValidFrom(evidence: readonly B1EvidenceMeta[], original: number | undefined): number | undefined {
+  const userAts = evidence
+    .filter((entry) => entry.role === 'user' && entry.quoteKind === 'quote')
+    .map((entry) => entry.at)
+    .filter((at) => typeof at === 'number' && Number.isFinite(at) && at > 0);
+  if (userAts.length > 0) return Math.min(...userAts);
+  return original;
+}
+
+/**
+ * Finalize a B1 /write item's provenance against the exact final complete
+ * object (including all capability writer fields). Returns recomputed
+ * evidenceStatus/trustScore (formula matches capability b1-trust-v1) and
+ * warnings; throws 413 provenance_too_large if one required ref never fits.
+ */
+export function finalizeB1WriteProvenance(input: B1WriteFinalizeInput): B1WriteFinalizeResult {
+  const evidence = input.evidence.map((entry) => ({ ...entry, detailRef: { ...entry.detailRef } }));
+  let evidenceStatus = input.evidenceStatus;
+  let trustScore = input.trustScore;
+  let validFrom = input.validFrom;
+  const originalStatus = evidenceStatus;
+  let truncated = false;
+  const warnings: string[] = [];
+
+  const finalSize = (list: readonly B1EvidenceMeta[], status: string, trust: string): number => byteSize(
+    buildFinalRecordProvenanceForSizing({
+      source: input.source,
+      extractor: input.extractor,
+      model: input.model,
+      agentId: input.agentId,
+      agentName: input.agentName ?? null,
+      threadId: input.threadId ?? null,
+      messageIds: input.messageIds ?? [],
+      rawChunkIds: input.rawChunkIds ?? [],
+      confirmation: input.confirmation,
+      at: input.at,
+      identity: input.identity,
+      evidence: list as unknown as B1EvidenceMeta[],
+      evidenceStatus: status,
+      trustScore: trust,
+      extraction: input.extraction,
+    }),
+  );
+
+  const recomputeDerived = (): void => {
+    const counts = countsOf(evidence);
+    const sourceRole = derivedSourceRole(input.kind, evidence);
+    trustScore = computeB1StaticTrustScore({
+      kind: input.kind,
+      sourceRole,
+      verifiedUserQuoteCount: counts.verifiedUserQuoteCount,
+      verifiedAssistantToolQuoteCount: counts.verifiedAssistantToolQuoteCount,
+      confirmation: input.confirmation,
+      evidenceStatus,
+      degraded: input.extraction.degraded === true || Boolean(input.extraction.fallbackReason),
+      fallbackReason: input.extraction.fallbackReason,
+      legacy: evidenceStatus === 'legacy_unverified',
+    });
+    validFrom = computeFinalValidFrom(evidence, validFrom);
+  };
+
+  const overLimits = (): boolean => (
+    evidence.length > B1_MAX_EVIDENCE_PER_CANDIDATE
+    || byteSize(evidence) > B1_MAX_EVIDENCE_JSON_BYTES
+    || finalSize(evidence, evidenceStatus, trustScore) > B1_MAX_PROVENANCE_BYTES
+  );
+
+  while (overLimits()) {
+    const dropIndex = dropIndexFor(evidence);
+    if (dropIndex < 0) break;
+    evidence.splice(dropIndex, 1);
+    truncated = true;
+    if (originalStatus !== 'partial' && originalStatus !== 'legacy_unverified') {
+      evidenceStatus = 'partial';
+    }
+    recomputeDerived();
+  }
+  // Ensure status/trust reflect any prior derived state even if no trimming occurred.
+  if (!truncated) recomputeDerived();
+
+  if (byteSize(evidence) > B1_MAX_EVIDENCE_JSON_BYTES || evidence.length > B1_MAX_EVIDENCE_PER_CANDIDATE) {
+    throw new SidecarSettlementError('provenance_too_large', '最终 provenance 超过 8192 字节', {
+      status: 413,
+      details: { maxBytes: B1_MAX_PROVENANCE_BYTES, evidenceBytes: byteSize(evidence) },
+    });
+  }
+  const finalBytes = finalSize(evidence, evidenceStatus, trustScore);
+  if (finalBytes > B1_MAX_PROVENANCE_BYTES) {
+    throw new SidecarSettlementError('provenance_too_large', '最终 provenance 超过 8192 字节', {
+      status: 413,
+      details: { maxBytes: B1_MAX_PROVENANCE_BYTES, bytes: finalBytes },
+    });
+  }
+  if (truncated && !warnings.includes('evidence_truncated')) warnings.push('evidence_truncated');
+  return {
+    evidence,
+    evidenceStatus,
+    trustScore,
+    trustPolicyVersion: B1_TRUST_POLICY_VERSION,
+    validFrom,
+    warnings,
+    truncated,
+  };
+}
+
+/** Exact final /detail provenance shape produced by capability buildWriteProvenance + B1 merge. */
+export function buildFinalDetailProvenanceForSizing(input: {
+  source: string;
+  extractor: string;
+  model: string | null;
+  agentId: string;
+  agentName?: string | null;
+  threadId?: string | null;
+  messageIds?: string[];
+  rawChunkIds?: string[];
+  confirmation: string;
+  at: number;
+  identity: B1WriteIdentity;
+  evidenceVersion: number;
+  sourceChunkId: unknown;
+  messageId: unknown;
+  role: unknown;
+  quoteHash: unknown;
+  normalizationVersion: unknown;
+  unicodeVersion: unknown;
+  spans: Array<Record<string, unknown>>;
+  evidenceRefs: Array<Record<string, unknown>>;
+}): Record<string, unknown> {
+  return {
+    source: input.source,
+    writerType: 'agent',
+    writerId: input.agentId,
+    extractor: input.extractor,
+    model: input.model ?? null,
+    version: input.identity.version ?? '0.3.9',
+    deviceId: input.identity.deviceId ?? null,
+    hostId: input.identity.hostId ?? null,
+    threadId: input.threadId ?? null,
+    agentId: input.agentId,
+    agentName: input.agentName ?? null,
+    messageIds: [...(input.messageIds ?? [])],
+    rawChunkIds: [...(input.rawChunkIds ?? [])],
+    confirmation: input.confirmation,
+    at: input.at,
+    evidenceVersion: 1,
+    sourceChunkId: input.sourceChunkId,
+    messageId: input.messageId,
+    role: input.role,
+    quoteHash: input.quoteHash ?? null,
+    normalizationVersion: input.normalizationVersion,
+    unicodeVersion: input.unicodeVersion,
+    spans: input.spans,
+    evidenceRefs: input.evidenceRefs,
+  };
+}
+
+export function finalizeB1DetailProvenance(input: {
+  provenance: Record<string, unknown>;
+  agentId: string;
+  agentName?: string | null;
+  threadId?: string | null;
+  source: string;
+  extractor: string;
+  model: string | null;
+  confirmation: string;
+  spans: Array<Record<string, unknown>>;
+  evidenceRefs: Array<Record<string, unknown>>;
+  at: number;
+  identity: B1WriteIdentity;
+}): { spans: Array<Record<string, unknown>>; evidenceRefs: Array<Record<string, unknown>>; warnings: string[] } {
+  let spans = input.spans.map((entry) => ({ ...entry }));
+  let evidenceRefs = input.evidenceRefs.map((entry) => ({ ...entry }));
+  const warnings: string[] = [];
+  const provenance = input.provenance;
+  const messageIds = Array.isArray(provenance.messageIds)
+    ? provenance.messageIds.filter((id): id is string => typeof id === 'string') : [];
+  const rawChunkIds = Array.isArray(provenance.rawChunkIds)
+    ? provenance.rawChunkIds.filter((id): id is string => typeof id === 'string') : [];
+  const size = (): number => byteSize(buildFinalDetailProvenanceForSizing({
+    source: input.source,
+    extractor: input.extractor,
+    model: input.model,
+    agentId: input.agentId,
+    agentName: input.agentName ?? null,
+    threadId: input.threadId ?? null,
+    messageIds,
+    rawChunkIds,
+    confirmation: input.confirmation,
+    at: input.at,
+    identity: input.identity,
+    evidenceVersion: 1,
+    sourceChunkId: provenance.sourceChunkId,
+    messageId: provenance.messageId,
+    role: provenance.role,
+    quoteHash: provenance.quoteHash ?? null,
+    normalizationVersion: provenance.normalizationVersion,
+    unicodeVersion: provenance.unicodeVersion,
+    spans,
+    evidenceRefs,
+  }));
+  let truncated = spans.length > B1_MAX_SPANS || evidenceRefs.length > B1_MAX_EVIDENCE_REFS;
+  if (spans.length > B1_MAX_SPANS) spans = spans.slice(0, B1_MAX_SPANS);
+  if (evidenceRefs.length > B1_MAX_EVIDENCE_REFS) evidenceRefs = evidenceRefs.slice(0, B1_MAX_EVIDENCE_REFS);
+  while ((byteSize(spans) > B1_MAX_EVIDENCE_JSON_BYTES || byteSize(evidenceRefs) > B1_MAX_EVIDENCE_JSON_BYTES
+    || size() > B1_MAX_PROVENANCE_BYTES)
+    && (spans.length > 0 || evidenceRefs.length > 0)) {
+    if (evidenceRefs.length >= spans.length && evidenceRefs.length > 0) evidenceRefs = evidenceRefs.slice(0, -1);
+    else if (spans.length > 0) spans = spans.slice(0, -1);
+    else break;
+    truncated = true;
+  }
+  if (byteSize(spans) > B1_MAX_EVIDENCE_JSON_BYTES || byteSize(evidenceRefs) > B1_MAX_EVIDENCE_JSON_BYTES
+    || size() > B1_MAX_PROVENANCE_BYTES) {
+    throw new SidecarSettlementError('provenance_too_large', 'detail 最终 provenance 超过 8192 字节', {
+      status: 413,
+      details: { maxBytes: B1_MAX_PROVENANCE_BYTES, bytes: size() },
+    });
+  }
+  if (truncated) warnings.push('evidence_truncated');
+  return { spans, evidenceRefs, warnings };
+}
+
+void B1_OPEN_VALID_TO;

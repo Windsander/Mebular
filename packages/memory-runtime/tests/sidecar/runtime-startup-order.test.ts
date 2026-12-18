@@ -708,4 +708,46 @@ describe('runtime startup order（R-B 行为不变 + readiness gate）', () => {
     },
     25_000,
   );
+
+  it.each(['b1ReleaseGate', 'releaseGate'] as const)(
+    'missing provenance secret (%s gate alias) warns and keeps B1 fail-closed instead of legacy fallback',
+    async (alias) => {
+      const token = `startup-b1-secret-${alias}`;
+      const { home, dataDir } = await prepareHome(token);
+      const state: CapabilityState = { mode: 'ready', events: [], writeRequests: 0 };
+      const capabilityUrl = await startCapability(token, state);
+      const handle = await startSidecar({
+        home,
+        port: 0,
+        heartbeatMs: 5_000,
+        hostToken: 'host-token',
+        dependencies: { [alias]: true, runtimeUnicodeSupported: true },
+        env: {
+          MEBULAR_HOME: home,
+          MEBULAR_CAPABILITY_URL: capabilityUrl,
+          MEBULAR_CAPABILITY_TOKEN: token,
+        },
+      });
+      handles.push(handle);
+      await expect(stat(join(dataDir, 'provenance-attestation-secret'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await waitFor(async () => {
+        const response = await fetch(`${handle.url}/status`, {
+          headers: { authorization: 'Bearer host-token' },
+        }).catch(() => null);
+        if (!response?.ok) return false;
+        const body = await response.json() as any;
+        return Array.isArray(body.data?.warnings)
+          && body.data.warnings.includes('provenance_attestation_secret_unavailable');
+      }, 5000);
+      await expect(handle.settlement.ingest.ingest({
+        requestId: `req_missing_secret_${alias}`,
+        agentId: 'opencode',
+        threadId: `th_missing_${alias}`,
+        extractor: 'host',
+        chunks: [{ role: 'user', text: 'I use VS Code', messageId: 'm1' }],
+        candidates: [],
+      })).rejects.toMatchObject({ code: 'provenance_attestation_unavailable', status: 503 });
+      expect(state.writeRequests).toBe(0);
+    },
+  );
 });

@@ -40,12 +40,16 @@ import {
 } from './provenance-attestation.js';
 import type { B1CandidateExtractionMeta } from './candidates.js';
 import {
+  finalizeB1DetailProvenance,
+  type B1WriteIdentity,
+} from './b1-ingest.js';
+import {
   CapabilityClient,
   CapabilityClientError,
   type CapabilityDetailRecord,
   type CapabilityDetailWriteItem,
 } from './capability-client.js';
-import type { SidecarConfig } from './config.js';
+import { SIDECAR_RUNTIME_VERSION, type SidecarConfig } from './config.js';
 import {
   agentDomain,
   isValidAgentId,
@@ -796,6 +800,7 @@ export class IngestService {
   private readonly lifecycle: LifecycleGate | null;
   private policy: SidecarPolicy | null;
   private readonly b1Dependencies: IngestServiceOptions['dependencies'] | null;
+  private b1WriteIdentityPromise: Promise<B1WriteIdentity> | null = null;
   private readonly now: () => number;
   private readonly idempotencyTtlMs: number;
   private readonly extractionTtlMs: number;
@@ -1222,6 +1227,12 @@ export class IngestService {
 
     const receivedAt = this.now();
     const b1 = this.b1Context();
+    if (b1.releaseGate && !b1.provenanceAvailable) {
+      throw new SidecarSettlementError('provenance_attestation_unavailable', 'provenance attestation secret 不可用，B1 ingest fail-closed', {
+        status: 503,
+        retryable: true,
+      });
+    }
     const b1GateOn = b1.releaseGate === true;
     const chunks = this.buildChunks(input.chunks, { agentId, b1: b1GateOn });
     const threadId = explicitThreadId ?? this.deriveThreadId(agentId, chunks);
@@ -1233,7 +1244,11 @@ export class IngestService {
     let routedHost: RoutedCandidate[] = [];
     let explicitEvidence = new Map<string, CandidateEvidence>();
     let b1HostEvidence = new Map<string, CandidateEvidence>();
-    const hostCandidatesProvided = Array.isArray(input.candidates) && input.candidates.length > 0;
+    const inputCandidates = input.candidates;
+    const candidatesFieldProvided = Array.isArray(inputCandidates);
+    const hostCandidatesProvided = candidatesFieldProvided && inputCandidates.length > 0;
+    let b1HostAllRejected = false;
+    let b1HostEmptyValid = false;
     if (b1GateOn) {
       const rawCandidates = minimizeValue(input.candidates);
       if (Array.isArray(rawCandidates) && rawCandidates.length > 0) {
@@ -1260,6 +1275,12 @@ export class IngestService {
         appendWarnings(warnings, evaluated.warnings);
         routedHost = evaluated.routed;
         b1HostEvidence = evaluated.evidenceByClientItemId;
+        b1HostAllRejected = evaluated.allRejected;
+      } else if (candidatesFieldProvided && inputCandidates.length === 0 && extractor !== 'heuristic') {
+        // Explicit empty host/model candidates: legal empty_valid terminal
+        // (no pending, no heuristic overwrite).
+        b1HostEmptyValid = true;
+        appendWarnings(warnings, ['empty_valid']);
       }
     } else {
       const rawCandidates = minimizeValue(input.candidates);
@@ -1286,7 +1307,7 @@ export class IngestService {
 
     // 宿主明确要求 host 抽取但没有候选（或配置来源就是 host）：
     // 不偷偷换模型，返回 pending。
-    const hostPending = !hostCandidatesProvided && routedHost.length === 0 && (
+    const hostPending = !hostCandidatesProvided && !b1HostEmptyValid && routedHost.length === 0 && (
       extractor === 'host'
       || (extractor === 'auto' && this.config.model.source === 'host')
     );
@@ -1359,9 +1380,19 @@ export class IngestService {
     let fallbackReason: string | null = null;
     let modelSucceeded = false;
 
-    if (routedHost.length > 0) {
+    const skipExtractionFallback = b1GateOn && (b1HostAllRejected || b1HostEmptyValid);
+    if (b1HostAllRejected) {
+      // Host/model candidates were supplied and every one was rejected: keep
+      // t9 strict (no same-request heuristic fallback / new user fact), differ
+      // from legal empty_valid and from a real heuristic-only request.
+      resolvedExtractor = isB1ModelExtractor(extractor) ? extractor : 'host';
+      appendWarnings(warnings, ['no_extractable_memory']);
+    } else if (b1HostEmptyValid) {
+      resolvedExtractor = isB1ModelExtractor(extractor) ? extractor : 'host';
+      model = 'host-provided';
+    } else if (routedHost.length > 0) {
       this.models?.noteHostCandidates();
-    } else if (extractor !== 'heuristic') {
+    } else if (extractor !== 'heuristic' && !skipExtractionFallback) {
       this.lifecycle?.assertAccepting('ingest.model');
       const selection = await this.selectExtractionSource(extractor, allowRemote);
       appendWarnings(warnings, selection.warnings);
@@ -1455,10 +1486,28 @@ export class IngestService {
             evidenceByClientItemId = evaluated.evidenceByClientItemId;
             resolvedExtractor = selection.source;
             model = outcome.model ?? null;
-            degraded = outcome.degraded;
-            modelSucceeded = true;
-            if (routed.length === 0) appendWarnings(warnings, ['no_extractable_memory']);
-            this.models?.clearFailure(selection.source);
+            const modelCandidateCount = Array.isArray(modelCandidates) ? modelCandidates.length : 0;
+            if (modelCandidateCount > 0 && evaluated.allRejected) {
+              // Model returned candidates but B1 rejected every one: degraded
+              // invalid output; no heuristic fallback (t9: no new user fact).
+              degraded = true;
+              fallbackReason = 'model_invalid_candidates';
+              modelSucceeded = true;
+              appendWarnings(warnings, ['model_invalid_candidates', 'model_unavailable', 'no_extractable_memory']);
+              this.models?.noteFailure(selection.source, 'model_invalid_candidates', [
+                'model_invalid_candidates',
+                'model_unavailable',
+              ]);
+            } else {
+              degraded = outcome.degraded;
+              modelSucceeded = true;
+              if (routed.length === 0) {
+                appendWarnings(warnings, modelCandidateCount === 0
+                  ? ['empty_valid', 'no_extractable_memory']
+                  : ['no_extractable_memory']);
+              }
+              this.models?.clearFailure(selection.source);
+            }
           } else {
           const modelCandidates = minimizeValue(outcome.candidates);
           const modelEvidence = this.explicitEvidence(modelCandidates, chunks);
@@ -1504,7 +1553,7 @@ export class IngestService {
       }
     }
 
-    if (!modelSucceeded && routed.length === 0) {
+    if (!modelSucceeded && routed.length === 0 && !skipExtractionFallback) {
       if (b1GateOn) {
         const heuristicExtraction = extractionMetaForRequest(input, {
           extractor: 'heuristic',
@@ -1730,6 +1779,12 @@ export class IngestService {
       }
       const safeCandidates = minimizeValue(candidates);
       const b1 = this.b1Context();
+      if (b1.releaseGate && !b1.provenanceAvailable) {
+        throw new SidecarSettlementError('provenance_attestation_unavailable', 'provenance attestation secret 不可用，B1 extraction fail-closed', {
+          status: 503,
+          retryable: true,
+        });
+      }
       const b1GateOn = b1.releaseGate === true;
       const extractionThreadId = extraction.threadId ?? this.deriveThreadId(extraction.agentId, staged);
       const b1ChunkInfo = b1GateOn ? this.b1ChunksOf(staged, extraction.agentId, extractionThreadId) : null;
@@ -2024,8 +2079,31 @@ export class IngestService {
         Object.entries(item.meta?.evidence ?? {}).map(([key, value]) => [key, {
           stagingChunkIds: [...value.stagingChunkIds],
           messageIds: [...value.messageIds],
+          ...(Array.isArray(value.b1Evidence)
+            ? { b1Evidence: value.b1Evidence as B1EvidenceMeta[] } : {}),
         }]),
       );
+      const storedB1 = isObject(item.meta?.b1)
+        ? {
+          releaseGate: item.meta.b1.releaseGate === true,
+          runtimeUnicodeSupported: item.meta.b1.runtimeUnicodeSupported === true,
+          runtimeUnicodeVersion: typeof item.meta.b1.runtimeUnicodeVersion === 'string'
+            ? item.meta.b1.runtimeUnicodeVersion : '',
+          provenanceAvailable: item.meta.b1.provenanceAvailable !== false,
+          active: item.meta.b1.active === true,
+        } satisfies B1RuntimeContext
+        : null;
+      const storedExtraction = isObject(item.meta?.b1Extraction)
+        ? {
+          batchId: typeof item.meta.b1Extraction.batchId === 'string' ? item.meta.b1Extraction.batchId : null,
+          promptVersion: typeof item.meta.b1Extraction.promptVersion === 'string' ? item.meta.b1Extraction.promptVersion : null,
+          schemaVersion: typeof item.meta.b1Extraction.schemaVersion === 'string' ? item.meta.b1Extraction.schemaVersion : 'b1',
+          extractor: typeof item.meta.b1Extraction.extractor === 'string' ? item.meta.b1Extraction.extractor : 'host',
+          degraded: item.meta.b1Extraction.degraded === true,
+          fallbackReason: typeof item.meta.b1Extraction.fallbackReason === 'string'
+            ? item.meta.b1Extraction.fallbackReason : null,
+        } satisfies B1CandidateExtractionMeta
+        : null;
       detailOutcome = await this.settleDetails({
         chunks,
         records,
@@ -2041,6 +2119,8 @@ export class IngestService {
           model: typeof provenance.model === 'string' ? provenance.model : null,
           source: provenance.source === 'host' ? 'host' : 'runtime',
           evidenceByClientItemId,
+          ...(storedB1 ? { b1: storedB1 } : {}),
+          ...(storedExtraction ? { b1Extraction: storedExtraction } : {}),
         },
         warnings,
         extractionIds: item.meta?.extractionIds ?? [],
@@ -2101,6 +2181,8 @@ export class IngestService {
             stagingChunkIds: [...stagingChunkIds],
             ...(item.meta?.extractionIds ? { extractionIds: [...item.meta.extractionIds] } : {}),
             ...(item.meta?.evidence ? { evidence: item.meta.evidence } : {}),
+            ...(item.meta?.b1 ? { b1: item.meta.b1 } : {}),
+            ...(item.meta?.b1Extraction ? { b1Extraction: item.meta.b1Extraction } : {}),
             ...(capabilityScopeFor(this.client, 'write', retryRequestId, retryBody) ?? {}),
           },
         }, {
@@ -3222,6 +3304,7 @@ export class IngestService {
     }
     if (unresolved) appendWarnings(warnings, ['detail_evidence_unresolved']);
 
+    const b1DetailIdentity = b1Enabled ? await this.resolveB1WriteIdentity() : null;
     const items: CapabilityDetailWriteItem[] = [];
     const detailChunkIds = new Map<string, string>();
     let oversized = 0;
@@ -3250,7 +3333,50 @@ export class IngestService {
         const trimmedSpans = sortAndTrimDetailItems(spans);
         const trimmedRefs = sortAndTrimDetailItems(evidenceRefs);
         if (trimmedSpans.truncated || trimmedRefs.truncated) appendWarnings(warnings, ['evidence_truncated']);
-        const firstSpan = trimmedSpans.items[0] as Record<string, unknown> | undefined;
+        let finalSpans = trimmedSpans.items;
+        let finalRefs = trimmedRefs.items;
+        const provenanceBase: Record<string, unknown> = {
+          source: context.source,
+          extractor: context.extractor,
+          ...(context.model ? { model: context.model } : {}),
+          agentId: context.agentId,
+          ...(context.agentName ? { agentName: context.agentName } : {}),
+          ...(threadId ? { threadId } : {}),
+          messageIds: chunk.messageId ? [chunk.messageId] : [],
+          confirmation: domain === 'user' ? 'explicit' : 'none',
+          ...(this.identity.hostId ? { hostId: this.identity.hostId } : {}),
+          ...(this.identity.userId ? { userId: this.identity.userId } : {}),
+        };
+        if (b1Detail && b1DetailIdentity) {
+          const finalDetail = finalizeB1DetailProvenance({
+            provenance: {
+              ...provenanceBase,
+              evidenceVersion: 1,
+              sourceChunkId: chunk.sourceChunkId,
+              messageId: chunk.messageId ?? '',
+              role: chunk.role,
+              normalizationVersion: B1_NORMALIZATION_VERSION,
+              unicodeVersion: B1_NORMALIZATION_UNICODE_VERSION,
+              spans: finalSpans,
+              evidenceRefs: finalRefs,
+            },
+            agentId: context.agentId,
+            agentName: context.agentName ?? null,
+            threadId: threadId ?? null,
+            source: context.source,
+            extractor: context.extractor,
+            model: context.model ?? null,
+            confirmation: domain === 'user' ? 'explicit' : 'none',
+            spans: finalSpans,
+            evidenceRefs: finalRefs,
+            at: this.now(),
+            identity: b1DetailIdentity,
+          });
+          finalSpans = finalDetail.spans;
+          finalRefs = finalDetail.evidenceRefs;
+          appendWarnings(warnings, finalDetail.warnings);
+        }
+        const firstSpan = finalSpans[0] as Record<string, unknown> | undefined;
         items.push({
           clientItemId,
           domain,
@@ -3268,16 +3394,7 @@ export class IngestService {
           retentionClass,
           expiresAt,
           provenance: {
-            source: context.source,
-            extractor: context.extractor,
-            ...(context.model ? { model: context.model } : {}),
-            agentId: context.agentId,
-            ...(context.agentName ? { agentName: context.agentName } : {}),
-            ...(threadId ? { threadId } : {}),
-            messageIds: chunk.messageId ? [chunk.messageId] : [],
-            confirmation: domain === 'user' ? 'explicit' : 'none',
-            ...(this.identity.hostId ? { hostId: this.identity.hostId } : {}),
-            ...(this.identity.userId ? { userId: this.identity.userId } : {}),
+            ...provenanceBase,
             ...(b1Detail ? {
               evidenceVersion: 1,
               sourceChunkId: chunk.sourceChunkId,
@@ -3286,8 +3403,8 @@ export class IngestService {
               quoteHash: typeof firstSpan?.quoteHash === 'string' ? firstSpan.quoteHash : null,
               normalizationVersion: B1_NORMALIZATION_VERSION,
               unicodeVersion: B1_NORMALIZATION_UNICODE_VERSION,
-              spans: trimmedSpans.items,
-              evidenceRefs: trimmedRefs.items,
+              spans: finalSpans,
+              evidenceRefs: finalRefs,
             } : {}),
           } as Record<string, unknown>,
         } as CapabilityDetailWriteItem);
@@ -3547,6 +3664,38 @@ export class IngestService {
     }
   }
 
+  private async resolveB1WriteIdentity(): Promise<B1WriteIdentity> {
+    if (!this.b1WriteIdentityPromise) {
+      this.b1WriteIdentityPromise = (async () => {
+        const fallbackDevice = (this.identity as { deviceId?: string | null }).deviceId ?? null;
+        const fallback: B1WriteIdentity = {
+          hostId: this.identity.hostId ?? null,
+          userId: this.identity.userId ?? null,
+          deviceId: fallbackDevice,
+          version: SIDECAR_RUNTIME_VERSION,
+        };
+        if (!this.client) return fallback;
+        try {
+          const response = await this.client.getStatus({
+            actor: JSON.stringify({ type: 'user' }),
+            includeCounts: 'false',
+          });
+          const data = isObject(response.data) ? response.data : {};
+          const identity = isObject(data.identity) ? data.identity : {};
+          return {
+            hostId: typeof identity.hostId === 'string' ? identity.hostId : fallback.hostId,
+            userId: typeof identity.userId === 'string' ? identity.userId : fallback.userId,
+            deviceId: typeof identity.deviceId === 'string' ? identity.deviceId : fallback.deviceId,
+            version: SIDECAR_RUNTIME_VERSION,
+          };
+        } catch {
+          return fallback;
+        }
+      })();
+    }
+    return this.b1WriteIdentityPromise;
+  }
+
   private async settle(candidates: RoutedCandidate[], context: CandidateContext): Promise<SettlementOutcome> {
     if (candidates.length === 0) {
       return {
@@ -3555,6 +3704,8 @@ export class IngestService {
       };
     }
     this.lifecycle?.assertAccepting('ingest.write');
+    const b1FinalizeWarnings: string[] = [];
+    const b1Identity = context.b1?.releaseGate ? await this.resolveB1WriteIdentity() : null;
     const items = candidates.map((candidate) => toWriteItem(candidate, {
       agentId: context.agentId,
       threadId: context.threadId,
@@ -3566,8 +3717,15 @@ export class IngestService {
         ...(context.agentName ? { agentName: context.agentName } : {}),
         messageIds: [],
       },
+      ...(b1Identity ? {
+        b1Finalize: {
+          identity: b1Identity,
+          at: this.now(),
+          warnings: b1FinalizeWarnings,
+        },
+      } : {}),
     }));
-    const warnings: string[] = [];
+    const warnings: string[] = [...b1FinalizeWarnings];
     if (!context.b1?.releaseGate) {
       const supersedes = await this.resolveSupersedes(candidates, context, warnings);
       for (const [index, ids] of supersedes) {
@@ -3758,6 +3916,7 @@ export class IngestService {
       ? Object.fromEntries([...context.evidenceByClientItemId.entries()].map(([key, value]) => [key, {
         stagingChunkIds: [...value.stagingChunkIds],
         messageIds: [...value.messageIds],
+        ...(value.b1Evidence ? { b1Evidence: [...value.b1Evidence] } : {}),
       }]))
       : undefined;
     const body = this.writeRequestBody(requestId, actor, items, context);
@@ -3773,6 +3932,25 @@ export class IngestService {
         stagingChunkIds: [...context.stagingChunkIds],
         ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
         ...(evidence ? { evidence } : {}),
+        ...(context.b1 ? {
+          b1: {
+            releaseGate: context.b1.releaseGate === true,
+            runtimeUnicodeSupported: context.b1.runtimeUnicodeSupported === true,
+            runtimeUnicodeVersion: context.b1.runtimeUnicodeVersion,
+            provenanceAvailable: context.b1.provenanceAvailable !== false,
+            active: context.b1.active === true,
+          },
+        } : {}),
+        ...(context.b1Extraction ? {
+          b1Extraction: {
+            batchId: context.b1Extraction.batchId ?? null,
+            promptVersion: context.b1Extraction.promptVersion ?? null,
+            schemaVersion: context.b1Extraction.schemaVersion,
+            extractor: context.b1Extraction.extractor,
+            degraded: context.b1Extraction.degraded === true,
+            fallbackReason: context.b1Extraction.fallbackReason ?? null,
+          },
+        } : {}),
         ...(context.threadId ? { domain: context.threadId } : {}),
         ...(capabilityScopeFor(this.client, 'write', requestId, body) ?? {}),
       },

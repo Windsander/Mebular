@@ -28,13 +28,18 @@ export interface B1HiddenDependencies {
   runtimeUnicodeSupported?: boolean;
   runtimeUnicodeVersion?: string;
   b1RuntimeUnicodeSupported?: boolean;
+  /** Startup preflight: gate requested but attestation secret unavailable -> fail closed, never legacy. */
+  b1ProvenanceSecretUnavailable?: boolean;
+  provenanceSecretUnavailable?: boolean;
 }
 
 export interface B1RuntimeContext {
   releaseGate: boolean;
   runtimeUnicodeSupported: boolean;
   runtimeUnicodeVersion: string;
-  /** True only when gate=true and the pinned Unicode 15.1.0 runtime gate passes. */
+  /** False when hidden gate requests B1 but verified attestation secret is unavailable. */
+  provenanceAvailable: boolean;
+  /** True only when gate=true, Unicode gate passes and provenance secret is available. */
   active: boolean;
 }
 
@@ -88,11 +93,14 @@ export function resolveB1RuntimeContext(input: {
   const runtimeUnicodeSupported = injectedSupported === null
     ? normalizeUnicodeVersion(rawVersion) === B1_REQUIRED_UNICODE_VERSION
     : injectedSupported;
+  const provenanceAvailable = dependencies.b1ProvenanceSecretUnavailable !== true
+    && dependencies.provenanceSecretUnavailable !== true;
   return {
     releaseGate,
     runtimeUnicodeSupported,
     runtimeUnicodeVersion: rawVersion,
-    active: releaseGate && runtimeUnicodeSupported,
+    provenanceAvailable,
+    active: releaseGate && runtimeUnicodeSupported && provenanceAvailable,
   };
 }
 

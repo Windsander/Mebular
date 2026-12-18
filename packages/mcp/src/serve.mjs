@@ -989,6 +989,8 @@ export async function startHttpServer({
   // Memory Runtime sidecar 生命周期：只在 MCP daemon（HTTP 模式）启用。
   // 测试可直接关掉；生产入口 server.mjs 显式传 true。
   manageMemoryRuntime = true,
+  // Hidden code-level test/embedding dependencies (never config/env/UI).
+  dependencies = null,
 }) {
   // P1：生命周期状态。所有路由共用**可变**上下文；create/join 成功后就地切换，不重启进程 / 端口。
   let app = initialApp;
@@ -1097,6 +1099,7 @@ export async function startHttpServer({
   const memoryCapability = createMemoryCapabilityHandler({
     home,
     dataDir: resolveMemoryRuntimePaths({ home, env: process.env }).dataDir,
+    ...(dependencies ? { dependencies } : {}),
     getConfig: () => config,
     getService: () => service,
     getApp: () => app,

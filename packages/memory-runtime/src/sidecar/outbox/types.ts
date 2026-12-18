@@ -170,8 +170,28 @@ export interface OutboxItem {
     /** dead/expiry 收口失败时持久化，供重启或后台有界重试。 */
     needsFinalize?: boolean;
     finalizeOutcome?: OutboxReplayCompletion;
-    /** record clientItemId → 实际支撑它的 staging/message 证据。 */
-    evidence?: Record<string, { stagingChunkIds: string[]; messageIds: string[] }>;
+    /** record clientItemId → 实际支撑它的 staging/message 证据（B1 含完整 evidence meta）。 */
+    evidence?: Record<string, {
+      stagingChunkIds: string[];
+      messageIds: string[];
+      b1Evidence?: unknown[];
+    }>;
+    /** B1 replay context: preserve gate/unicode + extraction across outbox replay. */
+    b1?: {
+      releaseGate?: boolean;
+      runtimeUnicodeSupported?: boolean;
+      runtimeUnicodeVersion?: string;
+      provenanceAvailable?: boolean;
+      active?: boolean;
+    };
+    b1Extraction?: {
+      batchId?: string | null;
+      promptVersion?: string | null;
+      schemaVersion?: string;
+      extractor?: string;
+      degraded?: boolean;
+      fallbackReason?: string | null;
+    };
     /** permanent-mixed retry child 的直接父项；防止同 hash 的无关项被误复用。 */
     replacementOf?: string;
     /** C1：人工/C2 清除 possibleCommit 的时间与来源（只审计，不进入 wire）。 */

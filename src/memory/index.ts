@@ -25,6 +25,14 @@ export {
 } from './envelope.js';
 export { normalizeEntityKey } from './entityKey.js';
 export {
+  PROVENANCE_AUTHORITY_METADATA_KEY,
+  hasB1PrivilegedProvenance,
+  sanitizeUntrustedProvenance,
+  mergeDetailProvenance,
+  sanitizeNodeForSyncOrigin,
+} from './provenance.js';
+
+export {
   buildConflictUnits,
   conflictFactTriple,
   conflictIdFor,

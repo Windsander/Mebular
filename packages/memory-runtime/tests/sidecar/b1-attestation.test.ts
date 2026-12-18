@@ -118,13 +118,20 @@ describe('B1 sidecar attestation canonical and secret file', () => {
 
       await chmod(path, 0o644);
       expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false, reason: 'permissions' });
+      // Windows: POSIX group/other bits are not applicable; POSIX remains strict.
+      await chmod(path, 0o640);
+      expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false, reason: 'permissions' });
+      expect(await readProvenanceAttestationSecretFile(path, { platform: 'linux' })).toMatchObject({ ok: false, reason: 'permissions' });
+      expect((await readProvenanceAttestationSecretFile(path, { platform: 'win32' })).ok).toBe(true);
       await chmod(path, 0o600);
       await writeFile(path, 'short', { mode: 0o600 });
       expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false });
       await writeFile(path, 'zz'.repeat(32), { mode: 0o600 });
       expect(await readProvenanceAttestationSecretFile(path)).toMatchObject({ ok: false, reason: 'corrupt' });
       expect(parseProvenanceAttestationSecret(Buffer.alloc(32, 5).toString('base64'))).toHaveLength(32);
+      expect(parseProvenanceAttestationSecret('A'.repeat(40) + 'AAB=')).toBeNull();
       expect(parseProvenanceAttestationSecret('not-a-secret')).toBeNull();
+      expect(() => canonicalJsonV1({ d: new Date() })).toThrow();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

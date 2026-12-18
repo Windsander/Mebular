@@ -118,6 +118,10 @@ export function normalizeCanonicalItem(input: unknown): CanonicalItemV1 {
     const value = input[key];
     return (value === undefined ? fallback : value) as T;
   };
+  const rawProvenance = isPlainObject(input.provenance) ? input.provenance : null;
+  const confirmation = rawProvenance && rawProvenance.confirmation !== undefined
+    ? rawProvenance.confirmation as string
+    : pick('confirmation', B1_CANONICAL_ITEM_DEFAULTS.confirmation);
   return {
     clientItemId,
     domain: pick('domain', B1_CANONICAL_ITEM_DEFAULTS.domain),
@@ -125,7 +129,7 @@ export function normalizeCanonicalItem(input: unknown): CanonicalItemV1 {
     content: pick('content', {} as Record<string, unknown>),
     validFrom: pick('validFrom', null),
     validTo: pick('validTo', null),
-    confirmation: pick('confirmation', B1_CANONICAL_ITEM_DEFAULTS.confirmation),
+    confirmation,
     tags: pick('tags', [] as string[]),
     relatedTo: pick('relatedTo', [] as string[]),
     provenanceDigest: pick('provenanceDigest', null),

@@ -17,6 +17,7 @@ import { defaultSidecarPolicy } from '../../../packages/memory-runtime/src/sidec
 import { SidecarLocalLayer } from '../../../packages/memory-runtime/src/sidecar/local-layer.ts';
 import { IngestService } from '../../../packages/memory-runtime/src/sidecar/ingest.ts';
 import { RecallService } from '../../../packages/memory-runtime/src/sidecar/recall.ts';
+import { OutboxReplayer } from '../../../packages/memory-runtime/src/sidecar/outbox-replayer.ts';
 import { computeB1SourceChunkId } from '../../../packages/memory-runtime/src/sidecar/evidence.ts';
 import {
   computeB1EffectiveTrustScore,
@@ -166,6 +167,7 @@ beforeAll(async () => {
     port: 0,
     auth: 'none',
     manageMemoryRuntime: false,
+    dependencies: { b1ReleaseGate: true },
   });
   base = `http://127.0.0.1:${server.port}`;
   token = (await readCapabilityToken({ home, env: {} }))?.token;
@@ -787,4 +789,230 @@ describe('B1 PR-2 end-to-end integration', () => {
     expect(computeB1EffectiveTrustScore('0.8800', { projectedEvidenceStatus: 'evidence_invalid' })).toBe('0.6000');
     expect(computeB1EffectiveTrustScore('0.8800', {})).toBe('0.8800');
   });
+});
+
+
+describe('B1 PR-2 review fixes end-to-end', () => {
+  it('merges shared detail recordIds/spans/evidenceRefs for sequential B1 records and both recall verified', async () => {
+    const threadId = `th_shared_${nextId('x')}`;
+    const marker = nextId('shared');
+    const text = `I use VS Code ${marker}`;
+    const quote = `VS Code ${marker}`;
+    const msg = nextId('m');
+    const chunk = b1Chunk({ threadId, messageId: msg, text });
+    const firstReq = b1Request({
+      threadId,
+      chunks: [chunk],
+      candidates: [{
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'editor', value: quote },
+        evidence: [evidenceOf(chunk, quote)],
+      }],
+    });
+    const first = await ingest.ingest(firstReq);
+    expect(first.status).toBe(200);
+    expect(first.data.records).toHaveLength(1);
+    const recA = first.data.records[0].id;
+
+    const secondReq = b1Request({
+      threadId,
+      chunks: [chunk],
+      candidates: [{
+        kind: 'fact',
+        content: { subject: 'user', predicate: 'editor', object: quote },
+        evidence: [evidenceOf(chunk, quote)],
+      }],
+    });
+    const second = await ingest.ingest(secondReq);
+    expect(second.status).toBe(200);
+    expect(second.data.records).toHaveLength(1);
+    const recB = second.data.records[0].id;
+    expect(recB).not.toBe(recA);
+
+    const listed = await postCapability('/detail', {
+      actor: { type: 'agent', agentId: 'opencode' }, op: 'list', domains: ['user'], recordIds: [recB],
+    });
+    expect(listed.status).toBe(200);
+    const detailSummary = listed.body.data.details[0];
+    expect(detailSummary).toBeTruthy();
+    expect(detailSummary.recordIds).toEqual(expect.arrayContaining([recA, recB]));
+    expect(detailSummary.provenance.spans.map((s) => s.recordId)).toEqual(expect.arrayContaining([recA, recB]));
+    expect(detailSummary.provenance.evidenceRefs.map((r) => r.recordId)).toEqual(expect.arrayContaining([recA, recB]));
+    const detailId = detailSummary.id;
+
+    const recalled = await recall.handleRecall({ agentId: 'opencode', threadId, query: marker, domains: ['user'], limit: 10 });
+    expect(recalled.status).toBe(200);
+    for (const recordId of [recA, recB]) {
+      const frag = recalled.data.fragments.find((entry) => entry.sourceIds.includes(recordId));
+      expect(frag).toBeTruthy();
+      expect(frag.provenance.evidenceStatus).toBe('verified');
+      expect(frag.confidence).toBeCloseTo(0.88, 4);
+      expect(frag.detailIds).toContain(detailId);
+    }
+    expect(recalled.data.warnings).not.toContain('evidence_invalid');
+  });
+
+  it('truncates sidecar final 8KiB provenance deterministically to partial with warning and record has no quote', async () => {
+    const threadId = `th_big_${nextId('x')}`;
+    const marker = nextId('big');
+    const quote = `VS Code ${marker}`;
+    const longMsgBase = 'm'.repeat(185);
+    const chunks = Array.from({ length: 4 }, (_, i) => b1Chunk({
+      threadId,
+      messageId: `${longMsgBase}${String(i).padStart(5, '0')}`,
+      text: `I use VS Code ${marker} ref ${i}`,
+    }));
+    const request = b1Request({
+      threadId,
+      chunks,
+      extraction: { batchId: `b_${'x'.repeat(5000)}` },
+      candidates: [{
+        kind: 'fact',
+        content: { subject: 'user', predicate: 'editor', object: quote },
+        evidence: chunks.map((chunk) => evidenceOf(chunk, quote)),
+      }],
+    });
+    const res = await ingest.ingest(request);
+    expect(res.status).toBe(200);
+    expect(res.data.records).toHaveLength(1);
+    expect(res.data.warnings).toContain('evidence_truncated');
+    const node = await app.graph.getNode(res.data.records[0].id);
+    expect(node.metadata.provenance.evidenceStatus).toBe('partial');
+    expect(node.metadata.provenance.evidence.length).toBeLessThan(4);
+    expect(Buffer.byteLength(JSON.stringify(node.metadata.provenance), 'utf8')).toBeLessThanOrEqual(8192);
+    expect(JSON.stringify(node.metadata.provenance)).not.toContain(quote);
+  });
+
+  it('rejects all-rejected host candidates without heuristic fallback (t9) and treats explicit [] as empty_valid', async () => {
+    const threadId = `th_t9_${nextId('x')}`;
+    const marker = nextId('t9host');
+    const text = `我的部署区域是 ap-southeast-1 ${marker}`;
+    const chunk = b1Chunk({ threadId, messageId: nextId('m'), text });
+    const rejected = await ingest.ingest(b1Request({
+      threadId,
+      extractor: 'host',
+      chunks: [chunk],
+      candidates: [{
+        kind: 'fact',
+        content: { subject: 'user', predicate: 'deploy_region', object: '东南亚区域' },
+        evidence: [evidenceOf(chunk, text)],
+      }],
+    }));
+    expect(rejected.data.records).toEqual([]);
+    expect(rejected.data.warnings).toEqual(expect.arrayContaining(['evidence_value_mismatch']));
+    expect((await queryRecords(marker)).length).toBe(0);
+
+    const emptyMarker = nextId('emptyhost');
+    const emptyText = `我的部署区域是 ap-southeast-1 ${emptyMarker}`;
+    const emptyChunk = b1Chunk({ threadId: `th_empty_${nextId('x')}`, messageId: nextId('m'), text: emptyText });
+    const empty = await ingest.ingest(b1Request({
+      threadId: emptyChunk.threadId,
+      extractor: 'host',
+      chunks: [emptyChunk],
+      candidates: [],
+    }));
+    expect(empty.data.records).toEqual([]);
+    expect(empty.data.warnings).toContain('empty_valid');
+    expect((await queryRecords(emptyMarker)).length).toBe(0);
+  });
+
+  it('preserves B1 evidence/detail provenance across write 503 outbox replay and recall recomputes verified', async () => {
+    const threadId = `th_replay_${nextId('x')}`;
+    const marker = nextId('outbox');
+    const text = `I use VS Code ${marker}`;
+    const quote = `VS Code ${marker}`;
+    const msg = nextId('m');
+    const chunk = b1Chunk({ threadId, messageId: msg, text });
+    const replayRoot = join(home, `replay-sidecar-${marker}`);
+    const replayLocal = new SidecarLocalLayer({ root: replayRoot });
+    await replayLocal.init();
+    let failWrites = 1;
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const failingFetch = async (url, init) => {
+      if (failWrites > 0 && String(url).endsWith('/write')) {
+        failWrites -= 1;
+        return new Response(JSON.stringify({
+          ok: false,
+          error: { code: 'capability_unavailable', message: 'temporary write outage', retryable: true },
+        }), { status: 503, headers: { 'content-type': 'application/json' } });
+      }
+      return realFetch(url, init);
+    };
+    const failingClient = new CapabilityClient({
+      baseUrl: `${base}/internal/memory/v1`,
+      token,
+      dataDir: join(home, 'memory-runtime'),
+      dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: true, runtimeUnicodeVersion: '15.1.0' },
+      retries: 0,
+      retryDelayMs: 0,
+      fetchImpl: failingFetch,
+    });
+    const replayIngest = new IngestService({
+      config: defaultSidecarConfig(),
+      local: replayLocal,
+      client: failingClient,
+      identity: { cloudId: 'cl_test', profileId: 'default', hostId: 'h_test' },
+      dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: true, runtimeUnicodeVersion: '15.1.0' },
+    });
+    await replayIngest.init();
+    const request = b1Request({
+      threadId,
+      chunks: [chunk],
+      candidates: [{
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'editor', value: quote },
+        evidence: [evidenceOf(chunk, quote)],
+      }],
+    });
+    const queued = await replayIngest.ingest(request);
+    expect(queued.data.records).toHaveLength(0);
+    expect(await replayLocal.outbox.stats()).toMatchObject({ items: 1 });
+    const outboxItem = (await replayLocal.outbox.list())[0];
+    expect(outboxItem.meta?.b1?.releaseGate).toBe(true);
+    expect(outboxItem.meta?.b1Extraction?.extractor).toBe('host');
+    const outboxEvidence = Object.values(outboxItem.meta?.evidence ?? {});
+    expect(outboxEvidence.length).toBe(1);
+    expect(outboxEvidence[0].b1Evidence?.length).toBe(1);
+
+    const healthyClient = new CapabilityClient({
+      baseUrl: `${base}/internal/memory/v1`,
+      token,
+      dataDir: join(home, 'memory-runtime'),
+      dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: true, runtimeUnicodeVersion: '15.1.0' },
+      retries: 0,
+      retryDelayMs: 0,
+    });
+    const replayer = new OutboxReplayer({
+      outbox: replayLocal.outbox,
+      client: healthyClient,
+      onSettled: (item, data) => replayIngest.applyReplayedOutbox(item, data),
+    });
+    const replaySummary = await replayer.replayOnce();
+    expect(replaySummary).toMatchObject({ settled: 1, dead: 0, remaining: 0 });
+
+    const queryRes = await postCapability('/query', {
+      actor: { type: 'agent', agentId: 'opencode' }, query: marker, domains: ['user'], limit: 10,
+    });
+    const record = queryRes.body.data.records.find((entry) => entry.content?.object === quote || entry.content?.value === quote);
+    expect(record).toBeTruthy();
+    expect(record.provenance.evidenceStatus).toBe('verified');
+    const detailList = await postCapability('/detail', {
+      actor: { type: 'agent', agentId: 'opencode' }, op: 'list', domains: ['user'], recordIds: [record.id],
+    });
+    const detail = detailList.body.data.details[0];
+    expect(detail).toBeTruthy();
+    expect(detail.provenance).toMatchObject({
+      evidenceVersion: 1,
+      normalizationVersion: 'nfkc-utf16-v1',
+      unicodeVersion: '15.1.0',
+    });
+    expect(detail.provenance.spans?.length).toBeGreaterThan(0);
+    expect(detail.provenance.evidenceRefs?.length).toBeGreaterThan(0);
+    expect(typeof detail.provenance.quoteHash).toBe('string');
+    const recalled = await recall.handleRecall({ agentId: 'opencode', threadId, query: marker, domains: ['user'], limit: 5 });
+    const frag = recalled.data.fragments.find((entry) => entry.sourceIds.includes(record.id));
+    expect(frag).toBeTruthy();
+    expect(frag.provenance.evidenceStatus).toBe('verified');
+    expect(frag.detailIds).toContain(detail.id);
+  }, 90000);
 });

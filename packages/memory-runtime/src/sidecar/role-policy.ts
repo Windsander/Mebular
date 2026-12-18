@@ -13,8 +13,10 @@ import {
   B1_SOURCE_CHUNK_ID_RE,
   candidateValueMatchesQuote,
   evidenceBlockBytes,
+  isDirectUserStatementContext,
   quoteLimitsOk,
   resolveCandidateEvidence,
+  resolveQuoteContext,
   sanitizeB1EvidenceInput,
   validateSkillEvidence,
   type B1EvidenceChunk,
@@ -200,15 +202,17 @@ export function deriveB1ValidFrom(
   const userAts: number[] = [];
   const outAt: number[] = [];
   for (const entry of evidence) {
-    const valid = entry.role === 'user'
-      && entry.quoteKind === 'quote'
-      && typeof entry.at === 'number'
+    const hasValidAt = typeof entry.at === 'number'
       && Number.isFinite(entry.at)
       && entry.at > 0
       && entry.at <= receivedAt;
-    if (valid) {
-      userAts.push(entry.at);
+    if (hasValidAt) {
+      // Evidence.at always keeps the chunk's valid host time (any verified
+      // role); validFrom below is derived only from user verified quotes.
       outAt.push(entry.at);
+      if (entry.role === 'user' && entry.quoteKind === 'quote' && entry.verification === 'verified') {
+        userAts.push(entry.at);
+      }
     } else {
       if (typeof entry.at === 'number' && entry.at > receivedAt) {
         warnings.push('evidence_at_invalid_ignored');
@@ -297,8 +301,9 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
   }
   const isPrivilegedKind = input.kind === 'fact' || input.kind === 'preference';
   const isSkill = input.kind === 'skill';
-  const requireEvidence = isPrivilegedKind || isSkill;
-  // For privileged kinds, no evidence at all is `evidence_missing`.
+  const requireEvidence = true;
+  // All B1 kinds require evidence; only privileged legacy_unverified keeps its
+  // dedicated tightening error (never writes user explicit).
   if (requireEvidence && (!Array.isArray(evidenceInput) || evidenceInput.length === 0)) {
     if (!isPrivilegedKind || input.legacyUnverified !== true) {
       return { ok: false, reason: 'evidence_missing', warnings: ['evidence_missing'] };
@@ -330,20 +335,28 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
     if (evidence.some((entry) => entry.quotedRole === 'tool' || entry.quotedRole === 'system')) {
       return { ok: false, reason: 'evidence_role_not_allowed', warnings: ['evidence_role_not_allowed'] };
     }
-    if (!candidateValueMatchesQuote(input.kind, input.content, evidence.find((e) => e.quotedRole === 'user' && e.verification === 'verified')!.quote)) {
-      // Try all verified user quotes before rejecting.
-      const anyMatch = evidence.some((entry) => entry.quotedRole === 'user'
-        && entry.verification === 'verified'
-        && candidateValueMatchesQuote(input.kind, input.content, entry.quote));
-      if (!anyMatch) {
-        return { ok: false, reason: 'evidence_value_mismatch', warnings: ['evidence_value_mismatch'] };
-      }
+    const verifiedUserEvidence = evidence.filter((entry) => entry.quotedRole === 'user'
+      && entry.verification === 'verified');
+    // pasted/quoted/third-party narration can never become explicit user
+    // fact/preference, even when the chunk role is user and value is a substring.
+    const directUserEvidence = verifiedUserEvidence.filter((entry) => isDirectUserStatementContext(
+      resolveQuoteContext({
+        quote: entry.quote,
+        quoteKind: entry.quoteKind,
+        chunk: entry.chunk,
+        meta: entry.meta,
+      }),
+    ));
+    if (directUserEvidence.length === 0) {
+      return { ok: false, reason: 'pasted_external_content_untrusted', warnings: ['pasted_external_content_untrusted'] };
+    }
+    const valueMatch = directUserEvidence.some((entry) => candidateValueMatchesQuote(input.kind, input.content, entry.quote));
+    if (!valueMatch) {
+      return { ok: false, reason: 'evidence_value_mismatch', warnings: ['evidence_value_mismatch'] };
     }
   }
-  if (input.kind === 'episode' || input.kind === 'observation') {
-    if (evidence.some((entry) => entry.quotedRole === 'tool' || entry.quotedRole === 'system')) {
-      return { ok: false, reason: 'evidence_role_not_allowed', warnings: ['evidence_role_not_allowed'] };
-    }
+  if (evidence.some((entry) => entry.quotedRole === 'tool' || entry.quotedRole === 'system')) {
+    return { ok: false, reason: 'evidence_role_not_allowed', warnings: ['evidence_role_not_allowed'] };
   }
   if (isSkill) {
     const skillCheck = validateSkillEvidence(evidence);
@@ -353,18 +366,29 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
   }
   // Model tuple allowlist applies ONLY to model candidates fact/preference.
   if (input.modelExtractor && isPrivilegedKind) {
-    // Prefer verified user quote; use raw quote from resolved evidence.
-    const userQuote = evidence.find((entry) => entry.quotedRole === 'user' && entry.verification === 'verified')?.quote
-      ?? evidence[0]?.quote
-      ?? '';
-    const tuple = validateModelTupleCandidate({
-      extractor: input.modelExtractor,
-      kind: input.kind,
-      content: input.content,
-      quote: userQuote,
-    });
-    if (tuple.applicable && !tuple.ok) {
-      return { ok: false, reason: tuple.reason, warnings: [tuple.reason] };
+    // Check every verified user quote (a later evidence entry may satisfy
+    // object/value + slot even if the first does not).
+    const userQuotes = evidence
+      .filter((entry) => entry.quotedRole === 'user' && entry.verification === 'verified')
+      .map((entry) => entry.quote);
+    const quoteCandidates = userQuotes.length > 0 ? userQuotes : [evidence[0]?.quote ?? ''];
+    let firstFailure: { reason: string; applicable: boolean } | null = null;
+    let passed = false;
+    for (const quoteCandidate of quoteCandidates) {
+      const tuple = validateModelTupleCandidate({
+        extractor: input.modelExtractor,
+        kind: input.kind,
+        content: input.content,
+        quote: quoteCandidate,
+      });
+      if (!tuple.applicable || tuple.ok) {
+        passed = true;
+        break;
+      }
+      if (!firstFailure) firstFailure = tuple;
+    }
+    if (!passed && firstFailure) {
+      return { ok: false, reason: firstFailure.reason, warnings: [firstFailure.reason] };
     }
   }
   const domain = provisionalDomain;
@@ -382,7 +406,9 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
       ? 'assistant'
       : (evidence.some((entry) => entry.quotedRole === 'user') ? 'user' : 'assistant');
   } else if (input.kind === 'episode') {
-    sourceRole = 'assistant';
+    sourceRole = evidence.some((entry) => entry.quotedRole === 'assistant') ? 'assistant' : 'user';
+  } else if (input.kind === 'entity') {
+    sourceRole = evidence.some((entry) => entry.quotedRole === 'user') ? 'user' : 'assistant';
   }
   const evidenceStatus = deriveEvidenceStatus(
     input.kind,

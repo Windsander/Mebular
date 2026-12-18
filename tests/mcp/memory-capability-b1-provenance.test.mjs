@@ -5,10 +5,10 @@
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from '@jest/globals';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
+import { IdentityManager, Mebular, MemoryService, sanitizeNodeForSyncOrigin } from '@mebular/core';
 import {
   createMemoryCapabilityHandler,
   hostIdForHome,
@@ -16,8 +16,13 @@ import {
 import {
   PROVENANCE_ATTESTATION_SECRET_FILE,
   buildAttestationCanonicalBinding,
+  buildLegacyRecordProvenance,
   canonicalJsonV1,
+  detectB1PrivilegedFields,
   hmacSha256Hex,
+  parseProvenanceAttestationSecret,
+  readProvenanceAttestationSecretFile,
+  sanitizeStoredB1ProvenanceForView,
   validateAttestedWriteProvenance,
 } from '../../packages/mcp/src/provenance-authority.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
@@ -271,6 +276,7 @@ beforeAll(async () => {
   handler = createMemoryCapabilityHandler({
     home,
     dataDir: join(home, 'memory-runtime'),
+    dependencies: { b1ReleaseGate: true },
     getConfig: () => ({ memoryRuntime: { enabled: true } }),
     getApp: () => app,
     getService: () => service,
@@ -324,6 +330,7 @@ describe('B1 attestation secret file and keyring', () => {
     const rotHandler = createMemoryCapabilityHandler({
       home: rotHome,
       dataDir: join(rotHome, 'memory-runtime'),
+      dependencies: { b1ReleaseGate: true },
       getConfig: () => ({ memoryRuntime: { enabled: true } }),
       getApp: () => app,
       getService: () => service,
@@ -375,6 +382,7 @@ describe('B1 attestation secret file and keyring', () => {
     const second = createMemoryCapabilityHandler({
       home: secondHome,
       dataDir: join(secondHome, 'memory-runtime'),
+      dependencies: { b1ReleaseGate: true },
       getConfig: () => ({ memoryRuntime: { enabled: true } }),
       getApp: () => app,
       getService: () => service,
@@ -858,9 +866,10 @@ describe('B1 attested idempotency scope across token rotation', () => {
 });
 
 describe('B1 sync/import remote provenance stripping', () => {
-  it('strips untrusted B1 fields from synced/imported records and preserves trusted remote marker without elevating', async () => {
+  it('strips untrusted/forged B1 fields and forged local/remote markers without trusting stored self-claims', async () => {
     const markerUntrusted = `sync_untrusted_${Date.now()}`;
     const markerRemote = `sync_remote_${Date.now()}`;
+    const markerLocal = `sync_local_${Date.now()}`;
     const evidence = evidenceMeta();
     const writeSynced = async (object, provenance) => {
       const [stored] = await withLegacyPermit(service, (permit) => service.writeRecords([{
@@ -871,34 +880,65 @@ describe('B1 sync/import remote provenance stripping', () => {
       }], { permit }));
       return stored.node.id;
     };
-    const untrustedId = await writeSynced(markerUntrusted, {
+    const baseProvenance = {
       source: 'import', writerType: 'agent', writerId: 'remote-agent', extractor: 'host',
       confirmation: 'explicit', evidenceVersion: 1, evidence: [evidence],
       evidenceStatus: 'verified', trustScore: '0.8800', trustPolicyVersion: 'b1-trust-v1',
-    });
-    const remoteId = await writeSynced(markerRemote, {
-      source: 'host', writerType: 'agent', writerId: 'remote-agent', extractor: 'host',
-      confirmation: 'explicit', evidenceVersion: 1, evidence: [evidence],
-      evidenceStatus: 'verified', trustScore: '0.8800', trustPolicyVersion: 'b1-trust-v1',
-      provenanceOrigin: 'remote',
-    });
-    const untrustedQuery = await callCapability(handler, {
-      path: '/internal/memory/v1/query',
-      payload: { actor: ACTOR, query: markerUntrusted, domains: ['user'] },
-    });
-    expect(untrustedQuery.status).toBe(200);
-    const untrustedRecord = untrustedQuery.body.data.records.find((record) => record.id === untrustedId);
-    expect(untrustedRecord.provenance.evidenceStatus).toBe('unverified_external');
-    expect(untrustedRecord.provenance.trustScore).toBeUndefined();
-    expect(untrustedRecord.provenance.evidence).toBeUndefined();
-    expect(untrustedRecord.provenance.trustPolicyVersion).toBeUndefined();
-    const remoteQuery = await callCapability(handler, {
-      path: '/internal/memory/v1/query',
-      payload: { actor: ACTOR, query: markerRemote, domains: ['user'] },
-    });
-    const remoteRecord = remoteQuery.body.data.records.find((record) => record.id === remoteId);
-    expect(remoteRecord.provenance.provenanceOrigin).toBe('remote');
-    expect(remoteRecord.provenance.evidenceStatus).toBe('verified');
+    };
+    const untrustedId = await writeSynced(markerUntrusted, baseProvenance);
+    const remoteId = await writeSynced(markerRemote, { ...baseProvenance, provenanceOrigin: 'remote' });
+    const localId = await writeSynced(markerLocal, { ...baseProvenance, provenanceAuthority: 'b1-attested-local' });
+    for (const [marker, id] of [[markerUntrusted, untrustedId], [markerRemote, remoteId], [markerLocal, localId]]) {
+      const query = await callCapability(handler, {
+        path: '/internal/memory/v1/query',
+        payload: { actor: ACTOR, query: marker, domains: ['user'] },
+      });
+      expect(query.status).toBe(200);
+      const record = query.body.data.records.find((entry) => entry.id === id);
+      expect(record.provenance.evidenceStatus).toBe('unverified_external');
+      expect(record.provenance.provenanceOrigin).toBe('untrusted');
+      expect(record.provenance.confirmation).toBe('none');
+      expect(record.provenance.trustScore).toBeUndefined();
+      expect(record.provenance.evidence).toBeUndefined();
+      expect(record.provenance.trustPolicyVersion).toBeUndefined();
+    }
+    const stored = await app.graph.getNode(untrustedId);
+    expect(stored.metadata.provenance.evidenceStatus).toBe('unverified_external');
+    expect(stored.metadata.provenance.confirmation).toBe('none');
+    // Server-owned local marker preserves local attested provenance; forged self markers do not.
+    const localNode = {
+      id: 'local-ok', type: 'fact', metadata: {
+        mebularProvenanceAuthority: 'local-attested',
+        provenance: { ...baseProvenance, trustScore: '0.8800' },
+      },
+    };
+    const owner = { ownerType: 'user', ownerId: 'user' };
+    const view = buildLegacyRecordProvenance(localNode.metadata, 'user', owner, localNode);
+    expect(view.evidenceStatus).toBe('verified');
+    expect(view.trustScore).toBe('0.8800');
+    const forgedLocal = buildLegacyRecordProvenance({
+      provenanceAuthority: 'b1-attested-local',
+      provenance: { ...baseProvenance, trustScore: '0.9900', provenanceAuthority: 'b1-attested-local' },
+    }, 'user', owner, localNode);
+    expect(forgedLocal.evidenceStatus).toBe('unverified_external');
+    expect(forgedLocal.confirmation).toBe('none');
+    expect(forgedLocal.provenanceOrigin).toBe('untrusted');
+    const remoteView = sanitizeStoredB1ProvenanceForView({ ...baseProvenance, provenanceOrigin: 'remote' }, {
+      authorityMarker: 'remote-verified',
+    }).provenance;
+    expect(remoteView.provenanceOrigin).toBe('remote');
+    expect(remoteView.evidenceStatus).toBe('verified');
+    const forgedNode = {
+      id: 'n_sync', type: 'fact', namespace: 'user',
+      metadata: { provenance: { ...baseProvenance, provenanceOrigin: 'remote' } },
+    };
+    const untrustedNode = sanitizeNodeForSyncOrigin(forgedNode, { trustedPeerDeviceId: null });
+    expect(untrustedNode.metadata.provenance.evidenceStatus).toBe('unverified_external');
+    expect(untrustedNode.metadata.provenance.confirmation).toBe('none');
+    const trustedNode = sanitizeNodeForSyncOrigin(forgedNode, { trustedPeerDeviceId: 'device-peer' });
+    expect(trustedNode.metadata.mebularProvenanceAuthority).toBe('remote-verified');
+    expect(trustedNode.metadata.provenance.provenanceOrigin).toBe('remote');
+    expect(trustedNode.metadata.provenance.evidenceStatus).toBe('verified');
   });
 });
 
@@ -1115,5 +1155,382 @@ describe('B1 attested /detail provenance, legacy compatibility and limits', () =
       requestId: 'detail_bad_span', nonce: 'n_detail_bad_01', secretValue: secret,
     });
     expect(bad.status).toBe(422);
+  });
+});
+
+
+describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secret and replay', () => {
+  it('derives canonical confirmation from nested provenance.confirmation and rejects forged top-level mismatch', async () => {
+    const body = clone({
+      actor: ACTOR, requestId: 'conf_nested_1', batchId: 'b1_batch',
+      items: [preferenceItem({ clientItemId: 'ci_conf_nested_1' })],
+    });
+    expect(body.items[0].confirmation).toBeUndefined();
+    expect(body.items[0].provenance.confirmation).toBe('explicit');
+    const binding = buildAttestationCanonicalBinding({
+      keySlot: 'current', timestamp: FIXED_NOW, nonce: 'n_conf_nested_0001', route: '/write',
+      serverDerivedActor: 'agent:opencode', requestId: 'conf_nested_1', idempotencyKeyHeader: 'conf_nested_1',
+      batchId: 'b1_batch', rawBody: JSON.stringify(body), payload: body,
+    });
+    expect(binding.canonicalItems[0].confirmation).toBe('explicit');
+    const first = await attestedCall(handler, {
+      payload: clone(body), requestId: 'conf_nested_1', nonce: 'n_conf_nested_0001', secretValue: secret,
+    });
+    expect(first.status).toBe(200);
+    const node = await app.graph.getNode(first.body.data.results[0].id);
+    expect(node.metadata.provenance.confirmation).toBe('explicit');
+    expect(node.metadata.provenance.trustScore).toBe('0.8800');
+
+    const forged = clone({
+      actor: ACTOR, requestId: 'conf_forged_top_1', batchId: 'b1_batch',
+      items: [preferenceItem({ clientItemId: 'ci_conf_forged_1' })],
+    });
+    forged.items[0].confirmation = 'policy';
+    const rejected = await attestedCall(handler, {
+      payload: forged, requestId: 'conf_forged_top_1', nonce: 'n_conf_forged_0001', secretValue: secret,
+    });
+    expect(rejected.status).toBe(422);
+    expect(rejected.body.error.code).toBe('provenance_formula_mismatch');
+  });
+
+  it('enforces role table confirmation/domain rules for episode, observation and skill', async () => {
+    const episodeEvidence = evidenceMeta({ text: 'I use VS Code', quote: 'I use VS Code', messageId: 'm_ep', domain: 'default' });
+    const episode = clone({
+      actor: ACTOR, requestId: 'role_ep_1', batchId: 'b1_batch',
+      items: [{
+        clientItemId: 'ci_role_ep_1', domain: 'default', kind: 'episode',
+        content: { episodeType: 'conversation', content: 'conversation summary' },
+        validFrom: FIXED_NOW - 1000, validTo: 9999999999999,
+        provenance: preferenceItem({ clientItemId: 'ci_role_ep_1', evidence: [episodeEvidence], provenance: {
+          confirmation: 'explicit', trustScore: '0.7200', evidenceStatus: 'verified', threadId: null,
+        } }).provenance,
+      }],
+    });
+    episode.items[0].provenance.evidence[0].detailRef.detailDomain = 'default';
+    const ep = await attestedCall(handler, { payload: episode, requestId: 'role_ep_1', nonce: 'n_role_ep_00001', secretValue: secret });
+    expect(ep.status).toBe(422);
+
+    const observationEvidence = evidenceMeta({ text: 'I use VS Code', quote: 'I use VS Code', messageId: 'm_obs', domain: 'agent:opencode' });
+    const observation = clone({
+      actor: ACTOR, requestId: 'role_obs_1', batchId: 'b1_batch',
+      items: [{
+        clientItemId: 'ci_role_obs_1', domain: 'agent:opencode', kind: 'observation',
+        content: { content: 'I use VS Code' },
+        validFrom: FIXED_NOW - 1000, validTo: 9999999999999,
+        provenance: preferenceItem({ clientItemId: 'ci_role_obs_1', evidence: [observationEvidence], provenance: {
+          confirmation: 'explicit', trustScore: '0.6000', evidenceStatus: 'verified',
+        } }).provenance,
+      }],
+    });
+    observation.items[0].provenance.evidence[0].detailRef.detailDomain = 'agent:opencode';
+    const obs = await attestedCall(handler, { payload: observation, requestId: 'role_obs_1', nonce: 'n_role_obs_0001', secretValue: secret });
+    expect(obs.status).toBe(422);
+
+    const skillEvidence = evidenceMeta({ text: '请记住以后使用 Vim 编辑', quote: '请记住以后使用 Vim 编辑', messageId: 'm_skill', domain: 'default' });
+    const skill = clone({
+      actor: { type: 'user' }, requestId: 'role_skill_1', batchId: 'b1_batch',
+      items: [{
+        clientItemId: 'ci_role_skill_1', domain: 'default', kind: 'skill',
+        content: { name: 'vim', description: 'use vim', category: 'editor' },
+        validFrom: FIXED_NOW - 1000, validTo: 9999999999999,
+        provenance: preferenceItem({ clientItemId: 'ci_role_skill_1', evidence: [skillEvidence], provenance: {
+          confirmation: 'policy', trustScore: '0.8200', evidenceStatus: 'verified', threadId: null,
+        } }).provenance,
+      }],
+    });
+    skill.items[0].provenance.evidence[0].detailRef.detailDomain = 'default';
+    const sk = await attestedCall(handler, {
+      payload: skill, requestId: 'role_skill_1', nonce: 'n_role_skill_001', secretValue: secret,
+      actor: { type: 'user' },
+    });
+    expect(sk.status).toBe(422);
+  });
+
+  it('detects item-level provenanceDigest/evidenceDigest and rejects unsupported attestation routes', async () => {
+    expect(detectB1PrivilegedFields('/write', { items: [{ provenanceDigest: 'a'.repeat(64), evidenceDigest: 'b'.repeat(64) }] }))
+      .toMatchObject({ found: true });
+    const direct = await callCapability(handler, {
+      path: '/internal/memory/v1/write',
+      payload: {
+        actor: ACTOR,
+        items: [{
+          clientItemId: 'ci_digest_direct', domain: 'user', kind: 'preference',
+          content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+          provenance: { source: 'runtime', extractor: 'heuristic', confirmation: 'explicit' },
+          provenanceDigest: 'a'.repeat(64), evidenceDigest: 'b'.repeat(64),
+        }],
+      },
+      headers: { 'idempotency-key': 'direct_digest_1' },
+    });
+    expect(direct.status).toBe(422);
+    expect(direct.body.error.code).toBe('provenance_authority_required');
+    const attHeader = `v2.current.${FIXED_NOW}.n_unsupported_0001.${'a'.repeat(64)}`;
+    for (const [method, path, payload] of [
+      ['GET', '/internal/memory/v1/version', undefined],
+      ['POST', '/internal/memory/v1/query', { actor: ACTOR, query: 'x', domains: ['user'] }],
+    ]) {
+      const res = await callCapability(handler, {
+        method, path, payload,
+        headers: {
+          'x-mebular-internal-provenance': 'b1',
+          'x-mebular-provenance-attestation': attHeader,
+          ...(payload ? { 'idempotency-key': 'unsupported_route_1' } : {}),
+        },
+      });
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('provenance_authority_required');
+    }
+  });
+
+  it('preserves requestWarnings on idempotent replay and rejects non-array detail spans', async () => {
+    const body = clone({
+      actor: ACTOR, requestId: 'warn_replay_1', batchId: 'b1_batch',
+      items: [{ ...preferenceItem({ clientItemId: 'ci_warn_replay_1' }), supersedes: ['old-id'] }],
+    });
+    const first = await attestedCall(handler, {
+      payload: clone(body), requestId: 'warn_replay_1', nonce: 'n_warn_replay_001', secretValue: secret,
+    });
+    expect(first.status).toBe(200);
+    expect(first.body.warnings).toContain('auto_supersede_disabled');
+    const replay = await attestedCall(handler, {
+      payload: clone(body), requestId: 'warn_replay_1', nonce: 'n_warn_replay_002', secretValue: secret,
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.body.warnings).toContain('auto_supersede_disabled');
+
+    const { item } = (() => {
+      const recBody = clone({
+        actor: ACTOR, requestId: 'nonarray_rec_1', batchId: 'b1_batch',
+        items: [preferenceItem({ clientItemId: 'ci_nonarray_rec_1' })],
+      });
+      return { item: recBody };
+    })();
+    const recordResult = await attestedCall(handler, {
+      payload: item, requestId: 'nonarray_rec_1', nonce: 'n_nonarray_rec_001', secretValue: secret,
+    });
+    expect(recordResult.status).toBe(200);
+    const recordId = recordResult.body.data.results[0].id;
+    const text = 'I use VS Code daily';
+    const cid = sourceChunkId('opencode', 'th_b1', 'm1', 'user', 0, sha(text));
+    const detail = {
+      requestId: 'nonarray_detail_1', actor: ACTOR, op: 'write',
+      items: [{
+        clientItemId: 'det_nonarray_1', domain: 'user', detailKind: 'raw_chunk', threadId: 'th_b1',
+        recordIds: [recordId], role: 'user', messageId: 'm1', chunkIndex: 0, text,
+        contentHash: `sha256:${sha(text)}`, retentionClass: 'conversation',
+        provenance: {
+          source: 'host', extractor: 'host', threadId: 'th_b1', confirmation: 'explicit', messageIds: ['m1'],
+          evidenceVersion: 1, sourceChunkId: cid, messageId: 'm1', role: 'user', quoteHash: sha('VS Code'),
+          normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0', spans: { bad: true }, evidenceRefs: [],
+        },
+      }],
+    };
+    const badDetail = await attestedCall(handler, {
+      path: '/internal/memory/v1/detail', route: '/detail', payload: detail,
+      requestId: 'nonarray_detail_1', nonce: 'n_nonarray_det_01', secretValue: secret,
+    });
+    expect(badDetail.status).toBe(422);
+  });
+
+  it('strips forged B1 detail provenance on direct untrusted write/read', async () => {
+    const record = await attestedCall(handler, {
+      payload: clone({ actor: ACTOR, requestId: 'forged_detail_rec_1', batchId: 'b1_batch', items: [preferenceItem({ clientItemId: 'ci_forged_detail_rec_1' })] }),
+      requestId: 'forged_detail_rec_1', nonce: 'n_forged_det_rec1', secretValue: secret,
+    });
+    expect(record.status).toBe(200);
+    const recordId = record.body.data.results[0].id;
+    const text = `I use VS Code daily forged-${Date.now()}-${Math.random()}`;
+    const cid = sourceChunkId('opencode', 'th_b1', 'm1', 'user', 0, sha(text));
+    const forgedDetailInput = {
+      clientItemId: 'det_forged_direct_1', domain: 'user', detailKind: 'raw_chunk', threadId: 'th_b1',
+      recordIds: [recordId], role: 'user', messageId: 'm1', chunkIndex: 0, text,
+      contentHash: `sha256:${sha(text)}`, retentionClass: 'conversation',
+      provenance: {
+        source: 'runtime', extractor: 'host', threadId: 'th_b1', confirmation: 'explicit', messageIds: ['m1'],
+        evidenceVersion: 1, sourceChunkId: cid, messageId: 'm1', role: 'user', quoteHash: sha('VS Code'),
+        normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0',
+        spans: [{ recordId, sourceChunkId: cid, messageId: 'm1', role: 'user', spanStart: 6, spanEnd: 13, quoteLength: 7, quoteHash: sha('VS Code'), normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0' }],
+        evidenceRefs: [{ recordId, sourceChunkId: cid, messageId: 'm1', role: 'user', quoteHash: sha('VS Code'), quoteLength: 7 }],
+        provenanceOrigin: 'remote', provenanceAuthority: 'b1-attested-local',
+      },
+    };
+    const written = await withLegacyPermit(service, (permit) => service.writeDetails([forgedDetailInput], { permit, userId: 'user' }));
+    const storedId = written.results[0]?.id;
+    expect(storedId).toBeTruthy();
+    const fetched = await callCapability(handler, {
+      path: '/internal/memory/v1/detail',
+      payload: { actor: ACTOR, op: 'get', id: storedId, includeText: true },
+      headers: { 'idempotency-key': 'forged_detail_get_1' },
+    });
+    expect(fetched.status).toBe(200);
+    const prov = fetched.body.data.detail.provenance;
+    expect(prov.spans).toBeUndefined();
+    expect(prov.evidenceRefs).toBeUndefined();
+    expect(prov.provenanceOrigin).toBe('untrusted');
+    const directWrite = await callCapability(handler, {
+      path: '/internal/memory/v1/detail',
+      payload: {
+        actor: ACTOR, requestId: 'forged_detail_direct_2', op: 'write',
+        items: [{ ...forgedDetailInput, clientItemId: 'det_forged_direct_2' }],
+      },
+      headers: { 'idempotency-key': 'forged_detail_direct_2' },
+    });
+    expect(directWrite.status).toBe(422);
+    expect(directWrite.body.error.code).toBe('provenance_authority_required');
+  });
+
+  it('updates shared-detail survivor node atomically across all four reference fields on capability delete', async () => {
+    const r1 = await attestedCall(handler, {
+      payload: clone({ actor: ACTOR, requestId: 'surv_r1', batchId: 'b1_batch', items: [preferenceItem({ clientItemId: 'ci_surv_r1' })] }),
+      requestId: 'surv_r1', nonce: 'n_surv_r1_000001', secretValue: secret,
+    });
+    const r2 = await attestedCall(handler, {
+      payload: clone({ actor: ACTOR, requestId: 'surv_r2', batchId: 'b1_batch', items: [preferenceItem({ clientItemId: 'ci_surv_r2' })] }),
+      requestId: 'surv_r2', nonce: 'n_surv_r2_000001', secretValue: secret,
+    });
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    const id1 = r1.body.data.results[0].id;
+    const id2 = r2.body.data.results[0].id;
+    const text = 'I use VS Code shared survivor';
+    const cid = sourceChunkId('opencode', 'th_b1', 'm_shared', 'user', 0, sha(text));
+    const spanBase = { sourceChunkId: cid, messageId: 'm_shared', role: 'user', spanStart: 6, spanEnd: 13, quoteLength: 7, quoteHash: sha('VS Code'), normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0' };
+    const refBase = { sourceChunkId: cid, messageId: 'm_shared', role: 'user', quoteHash: sha('VS Code'), quoteLength: 7 };
+    const detailBody = {
+      requestId: 'surv_detail_1', actor: ACTOR, op: 'write',
+      items: [{
+        clientItemId: 'det_surv_shared_1', domain: 'user', detailKind: 'raw_chunk', threadId: 'th_b1',
+        recordIds: [id1, id2], role: 'user', messageId: 'm_shared', chunkIndex: 0, text,
+        contentHash: `sha256:${sha(text)}`, retentionClass: 'conversation',
+        provenance: {
+          source: 'host', extractor: 'host', threadId: 'th_b1', confirmation: 'explicit', messageIds: ['m_shared'],
+          evidenceVersion: 1, sourceChunkId: cid, messageId: 'm_shared', role: 'user', quoteHash: sha('VS Code'),
+          normalizationVersion: 'nfkc-utf16-v1', unicodeVersion: '15.1.0',
+          spans: [{ recordId: id1, ...spanBase }, { recordId: id2, ...spanBase }],
+          evidenceRefs: [{ recordId: id1, ...refBase }, { recordId: id2, ...refBase }],
+        },
+      }],
+    };
+    const detailWritten = await attestedCall(handler, {
+      path: '/internal/memory/v1/detail', route: '/detail', payload: detailBody,
+      requestId: 'surv_detail_1', nonce: 'n_surv_detail_01', secretValue: secret,
+    });
+    expect(detailWritten.status).toBe(200);
+    const detailId = detailWritten.body.data.results[0].id;
+    const del1 = await callCapability(handler, {
+      path: '/internal/memory/v1/delete',
+      payload: { actor: { type: 'user' }, ids: [id1] },
+      headers: { 'idempotency-key': 'surv_del_1' },
+    });
+    expect(del1.status).toBe(200);
+    const survivor = await app.graph.getNode(detailId);
+    expect(survivor).toBeTruthy();
+    expect(survivor.deletedAt).toBeUndefined();
+    expect(survivor.content.recordIds).toEqual([id2]);
+    expect(survivor.metadata.internalObject.recordIds).toEqual([id2]);
+    expect(survivor.metadata.provenance.spans.map((s) => s.recordId)).toEqual([id2]);
+    expect(survivor.metadata.provenance.evidenceRefs.map((r) => r.recordId)).toEqual([id2]);
+    const del2 = await callCapability(handler, {
+      path: '/internal/memory/v1/delete',
+      payload: { actor: { type: 'user' }, ids: [id2] },
+      headers: { 'idempotency-key': 'surv_del_2' },
+    });
+    expect(del2.status).toBe(200);
+    const gone = await app.graph.getNode(detailId);
+    expect(gone.deletedAt).toEqual(expect.any(Number));
+  });
+
+  it('rejects a single required evidence ref whose 4KiB block exceeds the hard cap', async () => {
+    const meta = evidenceMeta({ text: 'I use VS Code', quote: 'VS Code', messageId: 'm_cap' });
+    meta.detailRef.threadId = 't'.repeat(4500);
+    const item = preferenceItem({ clientItemId: 'ci_evidence_block_4k', evidence: [meta] });
+    expect(Buffer.byteLength(JSON.stringify(item.provenance.evidence), 'utf8')).toBeGreaterThan(4096);
+    const res = await attestedCall(handler, {
+      payload: clone({ actor: ACTOR, requestId: 'evidence_block_4k_1', batchId: 'b1_batch', items: [item] }),
+      requestId: 'evidence_block_4k_1', nonce: 'n_ev_block_4k_001', secretValue: secret,
+    });
+    expect(res.status).toBe(413);
+    expect(res.body.error.code).toBe('provenance_too_large');
+  });
+
+  it('keeps prepare idempotent and enforces gate semantics for token/secret creation and Windows secret mode', async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-gate-'));
+    cleanups.push(() => rm(tempHome, { recursive: true, force: true, maxRetries: 3 }));
+    const gateHandler = createMemoryCapabilityHandler({
+      home: tempHome,
+      dataDir: join(tempHome, 'memory-runtime'),
+      dependencies: { b1ReleaseGate: true },
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: {},
+      now: () => FIXED_NOW,
+    });
+    cleanups.push(() => gateHandler.dispose().catch(() => undefined));
+    const prep1 = await gateHandler.prepare();
+    expect(prep1).toMatchObject({ enabled: true, provenanceReady: true });
+    const secretPath = join(tempHome, 'memory-runtime', PROVENANCE_ATTESTATION_SECRET_FILE);
+    const secret1 = await readFile(secretPath, 'utf8');
+    const prep2 = await gateHandler.prepare();
+    expect(prep2).toMatchObject({ enabled: true, provenanceReady: true });
+    expect(await readFile(secretPath, 'utf8')).toBe(secret1);
+
+    const dormantHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-dormant-'));
+    cleanups.push(() => rm(dormantHome, { recursive: true, force: true, maxRetries: 3 }));
+    const blockedDataDir = join(dormantHome, 'blocked-datadir');
+    await writeFile(blockedDataDir, 'not a directory');
+    const dormant = createMemoryCapabilityHandler({
+      home: dormantHome,
+      dataDir: blockedDataDir,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: {},
+      now: () => FIXED_NOW,
+    });
+    cleanups.push(() => dormant.dispose().catch(() => undefined));
+    const dormantPrep = await dormant.prepare();
+    expect(dormantPrep).toMatchObject({ enabled: true, provenanceReady: false });
+    expect(await readCapabilityToken({ home: dormantHome, env: {} })).toBeTruthy();
+    await expect(stat(join(dormantHome, 'memory-runtime', PROVENANCE_ATTESTATION_SECRET_FILE))).rejects.toBeTruthy();
+
+    const failHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-gatefail-'));
+    cleanups.push(() => rm(failHome, { recursive: true, force: true, maxRetries: 3 }));
+    const failDataDir = join(failHome, 'memory-runtime');
+    await writeFile(failDataDir, 'not a directory');
+    const failing = createMemoryCapabilityHandler({
+      home: failHome,
+      dataDir: failDataDir,
+      dependencies: { releaseGate: true },
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: {},
+      now: () => FIXED_NOW,
+    });
+    cleanups.push(() => failing.dispose().catch(() => undefined));
+    const failedPrep = await failing.prepare();
+    expect(failedPrep).toMatchObject({ enabled: true, tokenId: null, provenanceReady: false });
+    expect(failedPrep.provenanceError).toBe('provenance_secret_unavailable');
+    expect(await readCapabilityToken({ home: failHome, env: {} })).toBeFalsy();
+    await rm(failDataDir, { force: true });
+    const recoveredPrep = await failing.prepare();
+    expect(recoveredPrep).toMatchObject({ enabled: true, provenanceReady: true });
+    expect(await readCapabilityToken({ home: failHome, env: {} })).toBeTruthy();
+
+    const modeDir = await mkdtemp(join(tmpdir(), 'memory-capability-secret-mode-'));
+    cleanups.push(() => rm(modeDir, { recursive: true, force: true }));
+    const modePath = join(modeDir, PROVENANCE_ATTESTATION_SECRET_FILE);
+    await writeFile(modePath, Buffer.alloc(32, 7).toString('hex'), { mode: 0o640 });
+    await chmod(modePath, 0o640);
+    expect((await readProvenanceAttestationSecretFile(modePath, { platform: 'linux' })).ok).toBe(false);
+    expect(await readProvenanceAttestationSecretFile(modePath, { platform: 'linux' })).toMatchObject({ reason: 'permissions' });
+    expect((await readProvenanceAttestationSecretFile(modePath, { platform: 'win32' })).ok).toBe(true);
+    expect(parseProvenanceAttestationSecret('A'.repeat(40) + 'AAB=')).toBeNull();
+    expect(parseProvenanceAttestationSecret(Buffer.alloc(32, 0).toString('base64'))).toHaveLength(32);
+    expect(() => canonicalJsonV1({ d: new Date() })).toThrow();
   });
 });

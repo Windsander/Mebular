@@ -286,20 +286,86 @@ export function sanitizeB1EvidenceInput(raw: unknown): {
     for (const ignored of ['spanStart', 'spanEnd', 'quoteHash', 'offset', 'at', 'role', 'verification', 'detailRef', 'contentHash', 'chunkIndex', 'sourceId']) {
       if (entry[ignored] !== undefined) warnings.push('untrusted_evidence_field_ignored');
     }
-    if (entry.quoteKind === undefined) clean.quoteKind = 'quote';
     evidence.push(clean);
   }
   return { evidence, warnings: [...new Set(warnings)] };
 }
 
-function hasPastedExternalContent(text: string): boolean {
-  if (/```|~~~/.test(text)) return true;
+const B1_THIRD_PARTY_EN_RE = /\b(?:he|she|they|someone|somebody|another\s+person|a\s+friend|my\s+(?:friend|colleague|boss|coworker|teammate|wife|husband|partner|mom|dad)|the\s+user|webpage|web\s*page|website|web\s*site|the\s+website|the\s+docs?|documentation|article|the\s+article|post|email|message|tool|tool\s*output|tool_output|command\s*output|assistant|the\s+model|the\s+bot|system)\s+(?:said|says|wrote|writes|told|tells|mentioned|mentions|claimed|claims|stated|states|showed|shows|reported|reports|suggested|suggests|recommended|recommends|output|outputs|thinks|thought)\b/iu;
+const B1_REPORTED_QUOTE_EN_RE = /\b(?:said|says|wrote|writes|claimed|claims|stated|states|told|mentions?|mentioned)\b\s*[,:\s]*["“'‘「『]/iu;
+const B1_REPORTED_QUOTE_ZH_RE = /(?:说|称|道|表示)[:：，,\s]*[“"「『']/u;
+const B1_ACCORDING_RE = /\baccording to\b|\bper\s+(?:the\s+)?(?:webpage|website|web\s*page|web\s*site|docs?|documentation|article|email|message|tool)\b|\bas\s+(?:stated|shown|mentioned|reported)\s+(?:in|by|on)\b|\bit\s+is\s+said\b|\bpeople\s+say\b/iu;
+const B1_TOOL_OUTPUT_RE = /\btool[_ ]?(?:output|result)s?\b|\bcommand\s+output\b|<tool\b|\[tool\b/iu;
+const B1_THIRD_PARTY_ZH_RE = /(?:他|她|他们|她们|有人|别人|对方|朋友|同事|老板|网页|网站|页面|文档|文章|帖子|邮件|消息|工具输出|命令输出|工具|命令|系统|助手|模型|机器人|接口|输出)(?:说|表示|显示|提到|认为|建议|写道|写着|输出|报告|称|指出)|(?:据|根据|按照).{0,24}(?:网页|网站|页面|文档|文章|报告|工具|他|她)|以下(?:为|是)?(?:引用|转述|粘贴|复制)|(?:引用|转述|粘贴|复制)(?:如下|以下|内容)?[:：]|据说|听说/iu;
+const B1_WRAPPED_QUOTE_RE = /^["“'‘「『].*["”'’」』]$/su;
+const B1_THIRD_PERSON_CLAUSE_EN_RE = /(?:^|[.!?。！？\n]\s*)(?:he|she|they|someone|somebody|everyone|people|others?|the\s+user|a\s+user|my\s+(?:friend|colleague|boss|coworker|teammate|wife|husband|partner|mom|dad))\s+(?:is|are|was|were|has|have|had|uses?|likes?|prefers?|wants?|loves?|hates?|speaks?|works?|lives?|thinks?|says?|said|wrote|writes)\b/iu;
+const B1_THIRD_PERSON_CLAUSE_ZH_RE = /(?:^|[。！？\n]\s*)(?:他|她|他们|她们|别人|有人|大家|用户|朋友|同事|老板)\s*(?:是|有|喜欢|用|使用|偏好|说|认为|希望|想要|住在|工作|支持|反对)/u;
+
+/** True for pasted/quoted/third-party/tool/webpage text that is not the user's own direct statement. */
+export function hasPastedExternalContent(text: string): boolean {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/```|~~~/u.test(text)) return true;
   if (/(^|\n)\s*>\s?/u.test(text)) return true;
-  if (/(^|\n)\s*[-*]\s+`?https?:\/\//iu.test(text)) return true;
-  if (/https?:\/\/\S{8,}/u.test(text) && !/^(?:请|记住|以后|默认|I\s+|always)/iu.test(text.trim())) return true;
-  if (/\b(?:tool output|tool_output|他说|她说|网页说|工具输出显示|以下引用|according to the webpage)\b/iu.test(text)) return true;
-  if (/^\s*[{[]/.test(text)) return true;
+  if (/https?:\/\/\S+/iu.test(text)) return true;
+  if (B1_TOOL_OUTPUT_RE.test(text) || B1_ACCORDING_RE.test(text)) return true;
+  if (B1_THIRD_PARTY_EN_RE.test(text) || B1_THIRD_PARTY_ZH_RE.test(text)) return true;
+  if (B1_REPORTED_QUOTE_EN_RE.test(text) || B1_REPORTED_QUOTE_ZH_RE.test(text)) return true;
+  if (B1_WRAPPED_QUOTE_RE.test(trimmed)) return true;
+  if (B1_THIRD_PERSON_CLAUSE_EN_RE.test(text) || B1_THIRD_PERSON_CLAUSE_ZH_RE.test(text)) return true;
+  if (/^\s*[{[]/u.test(trimmed)) return true;
   return false;
+}
+
+function lineContainsPosition(text: string, pos: number): { start: number; end: number } {
+  const clamped = Math.max(0, Math.min(text.length, pos));
+  const start = text.lastIndexOf('\n', Math.max(0, clamped - 1)) + 1;
+  let end = text.indexOf('\n', clamped);
+  if (end < 0) end = text.length;
+  return { start, end };
+}
+
+function isInsideFencedCode(text: string, pos: number): boolean {
+  let offset = 0;
+  let open = false;
+  for (const line of text.split('\n')) {
+    const lineEnd = offset + line.length;
+    if (/^\s*(?:```|~~~)/u.test(line)) open = !open;
+    if (pos >= offset && pos <= lineEnd && open) return true;
+    offset = lineEnd + 1;
+  }
+  return false;
+}
+
+/** Context around the verified quote for directness checks (bounded window, fence aware). */
+export function resolveQuoteContext(entry: {
+  quote: string;
+  quoteKind?: string;
+  chunk?: { text: string };
+  meta?: { spanStart?: number; spanEnd?: number };
+}): string {
+  const chunk = entry.chunk;
+  const quote = typeof entry.quote === 'string' ? entry.quote : '';
+  if (!chunk || typeof chunk.text !== 'string' || entry.quoteKind === 'summary') return quote;
+  const start = entry.meta?.spanStart;
+  const end = entry.meta?.spanEnd;
+  if (typeof start !== 'number' || typeof end !== 'number' || start < 0 || end > chunk.text.length) {
+    return quote;
+  }
+  if (isInsideFencedCode(chunk.text, start)) {
+    // Include a fence marker so the shared pasted/external detector rejects it.
+    return '```\n' + chunk.text.slice(Math.max(0, start - 200), Math.min(chunk.text.length, end + 120));
+  }
+  const line = lineContainsPosition(chunk.text, start);
+  const windowStart = Math.max(0, Math.min(line.start, start - 220));
+  const windowEnd = Math.min(chunk.text.length, Math.max(line.end, end + 80));
+  return chunk.text.slice(windowStart, windowEnd);
+}
+
+/** Direct user statement/preference check: reject pasted/quoted/third-party contexts. */
+export function isDirectUserStatementContext(context: string): boolean {
+  return !hasPastedExternalContent(context);
 }
 
 function isUserDirective(quote: string): boolean {
@@ -342,8 +408,14 @@ export function resolveCandidateEvidence(
     return { ok: false, reason: 'evidence_payload_too_large' };
   }
   const bySource = new Map<string, B1EvidenceChunk>();
-  for (const chunk of chunks) bySource.set(chunk.sourceChunkId, chunk);
+  for (const chunk of chunks) {
+    if (bySource.has(chunk.sourceChunkId)) {
+      return { ok: false, reason: 'evidence_chunk_ambiguous' };
+    }
+    bySource.set(chunk.sourceChunkId, chunk);
+  }
   const resolved: B1ResolvedEvidence[] = [];
+  const seenEvidenceKeys = new Set<string>();
   for (let index = 0; index < rawList.length; index += 1) {
     const raw = rawList[index];
     if (!isObject(raw)) return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
@@ -378,6 +450,9 @@ export function resolveCandidateEvidence(
         return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
       }
     }
+    if (typeof raw.messageId !== 'string' || raw.messageId.length === 0) {
+      return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
+    }
     const quote = raw.quote;
     if (typeof quote !== 'string' || quote.length === 0) {
       return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
@@ -385,11 +460,19 @@ export function resolveCandidateEvidence(
     if (!quoteLimitsOk(quote)) {
       return { ok: false, reason: 'evidence_quote_too_large', evidenceIndex: index };
     }
-    const quoteKind = raw.quoteKind === undefined || raw.quoteKind === null ? 'quote' : raw.quoteKind;
+    if (raw.quoteKind === undefined || raw.quoteKind === null) {
+      return { ok: false, reason: 'evidence_quote_kind_invalid', evidenceIndex: index };
+    }
+    const quoteKind = raw.quoteKind;
     if (quoteKind !== 'quote' && quoteKind !== 'summary') {
       return { ok: false, reason: 'evidence_quote_kind_invalid', evidenceIndex: index };
     }
     const quoteText = String(quote);
+    const duplicateKey = `${sourceChunkId}\u0000${quoteText}\u0000${quoteKind}`;
+    if (seenEvidenceKeys.has(duplicateKey)) {
+      return { ok: false, reason: 'evidence_quote_ambiguous', evidenceIndex: index };
+    }
+    seenEvidenceKeys.add(duplicateKey);
     const detailRef: B1DetailRef = {
       detailDomain: options.detailDomain,
       detailKind: chunk.detailKind ?? (chunk.role === 'tool' ? 'tool_output' : 'raw_chunk'),
@@ -497,6 +580,9 @@ export function candidateValueMatchesQuote(
 export function validateSkillEvidence(
   evidence: readonly B1ResolvedEvidence[],
 ): { ok: true } | { ok: false; reason: B1EvidenceResolveReason } {
+  if (evidence.some((entry) => entry.quotedRole !== 'user')) {
+    return { ok: false, reason: 'evidence_role_not_allowed' };
+  }
   const hasPasted = evidence.some((entry) => hasPastedExternalContent(entry.quote)
     || hasPastedExternalContent(entry.chunk.text));
   if (hasPasted) return { ok: false, reason: 'pasted_external_content_untrusted' };

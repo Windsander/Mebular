@@ -1233,33 +1233,34 @@ function recordBaseScoreForB1(record: Record<string, unknown>, kind: string): nu
   if (Number.isFinite(stored)) return stored;
   const legacy = computeLegacyTrustScore({
     kind,
-    confirmation: typeof raw.confirmation === 'string' ? raw.confirmation : null,
+    // Remote metadata never grants a local explicit floor.
+    confirmation: raw.provenanceOrigin === 'remote'
+      ? null
+      : (typeof raw.confirmation === 'string' ? raw.confirmation : null),
     legacy: record.legacy === true,
   });
   return Number(legacy);
 }
 
-function confidenceOf(record: Record<string, unknown>, kind: string, stale: boolean): number {
-  const content = contentOf(record);
-  const explained = asNumber(content.confidence);
-  const base = explained !== null
-    ? clamp(explained, 0.05, 0.99)
-    : kind === 'preference'
-      ? 0.85
-      : kind === 'skill'
-        ? 0.8
-        : kind === 'episode'
-          ? 0.72
-          : kind === 'entity'
-            ? 0.65
-            : kind === 'observation'
-              ? 0.45
-              : kind === 'compact'
-                ? 0.6
-                : 0.7;
-  const confirmation = isObject(record.provenance) ? asString(record.provenance.confirmation) : null;
-  const adjusted = confirmation === 'explicit' ? Math.max(base, 0.88) : base;
-  return clamp(adjusted - (stale ? 0.2 : 0) - (record.legacy === true ? 0.05 : 0), 0.05, 0.99);
+function confidenceOf(
+  record: Record<string, unknown>,
+  kind: string,
+  stale: boolean,
+  conflictUnresolved = conflictUnresolvedOf(record),
+): number {
+  // r12 §7.1: new recall never reads content.confidence (untrusted model
+  // self-score). Legacy records use the frozen mapping; explicit floor applies
+  // only to trusted legacy provenance confirmation, never to stripped imports.
+  const rawProvenance = isObject(record.provenance) ? record.provenance : {};
+  const confirmation = asString(rawProvenance.confirmation);
+  const frozen = Number(computeLegacyTrustScore({
+    kind,
+    confirmation,
+    staleNow: stale,
+    legacy: record.legacy === true,
+  }));
+  const adjusted = frozen - (conflictUnresolved ? 0.15 : 0);
+  return clamp(adjusted, 0.05, 0.99);
 }
 
 function salienceOf(kind: string): number {
@@ -4066,29 +4067,57 @@ export class RecallService {
     const actor = { type: 'agent' as const, agentId: cue.agentId };
     let details: Record<string, unknown>[] = [];
     let listUnavailable = false;
+    let paginationIncomplete = false;
+    const recordId = String(record.id);
+    const refThread = isObject(evidenceRaw[0]) && isObject(evidenceRaw[0].detailRef)
+      ? asString(evidenceRaw[0].detailRef.threadId) : null;
     try {
-      const refThread = isObject(evidenceRaw[0]) && isObject(evidenceRaw[0].detailRef)
-        ? asString(evidenceRaw[0].detailRef.threadId) : null;
-      const response = await this.client.detailList({
-        actor,
-        domains: [domain],
-        ...(refThread ? { threadId: refThread } : {}),
-        detailKinds: [...RUNTIME_DETAIL_KINDS],
-        limit: 50,
-        includeText: false,
-      });
-      const data = response.data as unknown as Record<string, unknown>;
-      details = Array.isArray(data?.details)
-        ? data.details.filter((entry): entry is Record<string, unknown> => isObject(entry))
-        : [];
+      // Query by the unique record association (recordIds) and paginate; never
+      // infer missing/ambiguous from an unrelated first-50 domain listing.
+      const MAX_DETAIL_PROJECTION_PAGES = 4;
+      const PAGE_LIMIT = 50;
+      let offset = 0;
+      for (let page = 0; page < MAX_DETAIL_PROJECTION_PAGES; page += 1) {
+        const response = await this.client.detailList({
+          actor,
+          domains: [domain],
+          ...(refThread ? { threadId: refThread } : {}),
+          recordIds: [recordId],
+          detailKinds: [...RUNTIME_DETAIL_KINDS],
+          limit: PAGE_LIMIT,
+          offset,
+          includeText: false,
+        });
+        const data = response.data as unknown as Record<string, unknown>;
+        const pageEntries = Array.isArray(data?.details)
+          ? data.details.filter((entry): entry is Record<string, unknown> => isObject(entry))
+          : [];
+        details.push(...pageEntries);
+        const total = typeof data?.total === 'number' && Number.isFinite(data.total) ? data.total : null;
+        const explicitHasMore = data?.hasMore === true;
+        const inferredHasMore = pageEntries.length > 0 && (
+          (typeof data?.hasMore === 'boolean' ? data.hasMore : false)
+          || (total !== null && offset + pageEntries.length < total)
+        );
+        const hasMore = explicitHasMore || inferredHasMore;
+        if (!hasMore || pageEntries.length === 0) break;
+        offset += pageEntries.length;
+        if (page === MAX_DETAIL_PROJECTION_PAGES - 1) {
+          paginationIncomplete = true;
+          break;
+        }
+      }
     } catch {
       listUnavailable = true;
+      details = [];
     }
+    if (paginationIncomplete) pushWarning(warnings, 'evidence_pagination_incomplete');
+    if (listUnavailable) pushWarning(warnings, 'evidence_listing_unavailable');
     let anyInvalid = false;
-    let anyUnavailable = listUnavailable || details.length === 0;
+    let anyUnavailable = listUnavailable || paginationIncomplete || details.length === 0;
     let summaryOnly = false;
     const detailIds: string[] = [];
-    const fetchedTexts = new Map<string, { text: string; provenance: Record<string, unknown> } | null>();
+    const fetchedTexts = new Map<string, { text: string; provenance: Record<string, unknown>; truncated: boolean } | null>();
     for (const rawEntry of evidenceRaw) {
       if (!validateEvidenceMetaShape(rawEntry)) {
         anyInvalid = true;
@@ -4115,7 +4144,7 @@ export class RecallService {
         const entrySourceChunkId = asString(entryProvenance.sourceChunkId);
         const entryRecordIds = Array.isArray(entry.recordIds)
           ? entry.recordIds.filter((id): id is string => typeof id === 'string') : [];
-        return entryRecordIds.includes(String(record.id))
+        return entryRecordIds.includes(recordId)
           && (ref.detailDomain === null || entryDomain === ref.detailDomain)
           && entryDetailKind === ref.detailKind
           && entryThreadId === ref.threadId
@@ -4126,8 +4155,23 @@ export class RecallService {
           && (entrySourceChunkId === null || entrySourceChunkId === ref.sourceChunkId);
       });
       if (matches.length === 0) {
-        if (details.length > 0) anyInvalid = true;
-        else anyUnavailable = true;
+        if (details.length > 0) {
+          // With record-scoped listing, an existing record-linked detail that
+          // shares identity fields indicates a tampered/ref-mismatched entry
+          // (invalid); an absent target (expired/deleted/not synced) is unavailable.
+          const nearMatch = details.some((entry) => {
+            const entryProvenance = isObject(entry.provenance) ? entry.provenance : {};
+            const entrySource = asString(entryProvenance.sourceChunkId);
+            const entryHash = normalizeContentHash(entry.contentHash)
+              ?? normalizeContentHash(entryProvenance.contentHash);
+            return (entrySource !== null && entrySource === ref.sourceChunkId)
+              || (entryHash !== null && entryHash === ref.contentHash);
+          });
+          if (nearMatch) anyInvalid = true;
+          else anyUnavailable = true;
+        } else {
+          anyUnavailable = true;
+        }
         continue;
       }
       if (matches.length > 1) {
@@ -4151,12 +4195,13 @@ export class RecallService {
           const detail = isObject(response.data) && isObject(response.data.detail)
             ? response.data.detail as Record<string, unknown>
             : null;
-          if (!detail || typeof detail.text !== 'string' || detail.text.length === 0 || detail.truncated === true) {
+          if (!detail || typeof detail.text !== 'string' || detail.text.length === 0) {
             fetchedTexts.set(detailId, null);
           } else {
             fetchedTexts.set(detailId, {
               text: detail.text,
               provenance: isObject(detail.provenance) ? detail.provenance : {},
+              truncated: detail.truncated === true,
             });
           }
         } catch {
@@ -4192,6 +4237,12 @@ export class RecallService {
       });
       if (!matchingSpan) {
         anyInvalid = true;
+        continue;
+      }
+      if (fetched.truncated && evidence.spanEnd > fetched.text.length) {
+        // Detail get is capped at 64KiB; a long chunk whose quote lies beyond
+        // the returned prefix cannot be verified yet — unavailable, not invalid.
+        anyUnavailable = true;
         continue;
       }
       if (!evidence.quoteHash || !verifyQuoteSpan(fetched.text, {
@@ -4266,7 +4317,11 @@ export class RecallService {
       const provenance = provenanceOf(record);
       const owner = ownerOf(record);
       const fragmentTime = timeOf(record);
-      const b1Record = isB1ProvenanceRecord(record);
+      const b1LikeRecord = isB1ProvenanceRecord(record);
+      const b1GateActive = this.b1Context.releaseGate === true;
+      const b1Record = this.b1Context.active && b1LikeRecord;
+      const b1UnicodeBlocked = b1GateActive && b1LikeRecord
+        && (!this.b1Context.runtimeUnicodeSupported || !this.b1Context.provenanceAvailable);
       let confidence: number;
       let detailIds: string[];
       let b1Projection: Awaited<ReturnType<RecallService['projectB1Record']>> | null = null;
@@ -4284,6 +4339,37 @@ export class RecallService {
         if (isObject(rawProv.extraction)) provenance.extraction = rawProv.extraction;
         if (typeof rawProv.provenanceOrigin === 'string') provenance.provenanceOrigin = rawProv.provenanceOrigin;
         detailIds = b1Projection.detailIds;
+      } else if (b1UnicodeBlocked) {
+        // Runtime Unicode gate mismatch/unverifiable: fail closed, never mark verified.
+        const staticScore = recordBaseScoreForB1(record, kind);
+        const effective = computeB1EffectiveTrustScore(staticScore, {
+          conflictUnresolvedNow: conflictUnresolvedOf(record),
+          staleNow: stale,
+          projectedEvidenceStatus: 'evidence_unavailable',
+          detailUnavailable: true,
+        });
+        pushWarning(warnings, 'evidence_unavailable');
+        if (!this.b1Context.runtimeUnicodeSupported) pushWarning(warnings, 'evidence_unicode_unsupported');
+        if (!this.b1Context.provenanceAvailable) pushWarning(warnings, 'provenance_attestation_unavailable');
+        b1Projection = {
+          evidenceStatus: 'evidence_unavailable',
+          effectiveTrustScore: effective,
+          evidenceInvalid: false,
+          evidenceUnavailable: true,
+          detailIds: [],
+          conflictUnresolved: conflictUnresolvedOf(record),
+        };
+        confidence = Math.min(0.99, Math.max(0.05, Number(effective)));
+        if (!Number.isFinite(confidence)) confidence = 0.5;
+        provenance.evidenceStatus = 'evidence_unavailable';
+        provenance.effectiveTrustScore = effective;
+        const rawProv = isObject(record.provenance) ? record.provenance : {};
+        if (typeof rawProv.trustScore === 'string') provenance.trustScore = rawProv.trustScore;
+        if (rawProv.trustPolicyVersion === 'b1-trust-v1') provenance.trustPolicyVersion = rawProv.trustPolicyVersion;
+        if (typeof rawProv.evidenceVersion === 'number') provenance.evidenceVersion = rawProv.evidenceVersion;
+        if (Array.isArray(rawProv.evidence)) provenance.evidence = rawProv.evidence;
+        if (isObject(rawProv.extraction)) provenance.extraction = rawProv.extraction;
+        detailIds = [];
       } else {
         confidence = confidenceOf(record, kind, stale);
         detailIds = await this.resolveDetailIds(record, domain, provenance, cue);

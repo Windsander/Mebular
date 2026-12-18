@@ -1186,15 +1186,23 @@ export async function startFakeCapability(options: FakeCapabilityOptions = {}): 
           const domains = Array.isArray(body?.domains) ? body.domains : null;
           const recordIds = Array.isArray(body?.recordIds) ? new Set(body.recordIds) : null;
           const detailKinds = Array.isArray(body?.detailKinds) ? new Set(body.detailKinds) : null;
-          const listed = details
+          const filtered = details
             .filter((detail) => !domains || domains.includes(detail.domain))
             .filter((detail) => !body?.threadId || detail.provenance?.threadId === body.threadId)
             .filter((detail) => !recordIds || detail.recordIds.some((id) => recordIds.has(id)))
             .filter((detail) => !detailKinds || detailKinds.has(detail.detailKind))
-            .filter((detail) => !detail.deletedAt)
-            .slice(0, typeof body?.limit === 'number' ? body.limit : 20)
-            .map((detail) => detailView(detail, body?.includeText === true));
-          send(200, envelope({ details: listed, total: listed.length, offset: 0, limit: listed.length, hasMore: false }));
+            .filter((detail) => !detail.deletedAt);
+          const offset = Number.isInteger(body?.offset) && body.offset >= 0 ? body.offset : 0;
+          const limit = typeof body?.limit === 'number' && body.limit > 0 ? body.limit : 20;
+          const page = filtered.slice(offset, offset + limit);
+          const listed = page.map((detail) => detailView(detail, body?.includeText === true));
+          send(200, envelope({
+            details: listed,
+            total: filtered.length,
+            offset,
+            limit,
+            hasMore: offset + page.length < filtered.length,
+          }));
           return;
         }
 

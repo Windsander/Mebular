@@ -35,6 +35,7 @@ import { ErrorCodes, StorageError, SyncError } from '../../errors.js';
 import type { Event } from '../../types/event.js';
 import type { Node, Edge } from '../../types/index.js';
 import { applyRemoteEvent, isApplyableEventType, type SyncConflict } from '../apply.js';
+import { sanitizeNodeForSyncOrigin } from '../../memory/provenance.js';
 import { eventScopeNamespaces } from '../../storage/IdempotencyIndex.js';
 import {
   EmptySubscriptionPolicy,
@@ -1724,7 +1725,12 @@ export class SyncManager extends EventEmitter {
       // 每次远端事件应用恰好一个 durable batch（exactEvents + projections/index repair）
       const outcome = await this.coordinator.withWriteLock(async (session) => {
         const existed = Boolean(await this.storage.getEvent(event.id));
-        const applied = await applyRemoteEvent(this.storage, event, session.permit);
+        const applied = await applyRemoteEvent(this.storage, event, session.permit, {
+          // Only events whose signature/trust was verified for this authenticated
+          // peer can carry trusted remote provenance; unverified/legacy direct
+          // application stays untrusted and stripped.
+          trustedPeerDeviceId: alreadyHeld ? null : peer.deviceId,
+        });
         return { existed, applied };
       }, { mode: 'default' });
 
@@ -1870,7 +1876,11 @@ export class SyncManager extends EventEmitter {
     let applied = 0;
     const peerId = peerDeviceId ?? 'unknown';
     const { canonicalJson, sha256Hex } = await import('../../storage/canonical.js');
-    const sortedNodes = [...snapshot.nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const trustedPeer = peerId !== 'unknown' ? peerId : null;
+    const trustedNodes = snapshot.nodes.map((node) => sanitizeNodeForSyncOrigin(node, {
+      trustedPeerDeviceId: trustedPeer,
+    }));
+    const sortedNodes = [...trustedNodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const sortedEdges = [...snapshot.edges].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const snapshotDigest = sha256Hex(canonicalJson({
       v: 1,

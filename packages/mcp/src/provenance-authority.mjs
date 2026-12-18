@@ -51,6 +51,12 @@ function isObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isPlainObject(value) {
+  if (!isObject(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function sha256Hex(data) {
   return createHash('sha256').update(data).digest('hex');
 }
@@ -86,7 +92,7 @@ export function canonicalJsonV1(value) {
     }
     return `[${items.join(',')}]`;
   }
-  if (isObject(value)) {
+  if (isPlainObject(value)) {
     const keys = Object.keys(value).sort(compareUtf8Keys);
     const parts = [];
     for (const key of keys) {
@@ -128,6 +134,10 @@ export function normalizeCanonicalItem(input) {
     throw new TypeError('canonical item clientItemId is required');
   }
   const pick = (key, fallback) => (input[key] === undefined ? fallback : input[key]);
+  const provenance = isObject(input.provenance) ? input.provenance : null;
+  const confirmation = provenance && provenance.confirmation !== undefined
+    ? provenance.confirmation
+    : pick('confirmation', 'none');
   return {
     clientItemId,
     domain: pick('domain', ''),
@@ -135,7 +145,7 @@ export function normalizeCanonicalItem(input) {
     content: pick('content', {}),
     validFrom: pick('validFrom', null),
     validTo: pick('validTo', null),
-    confirmation: pick('confirmation', 'none'),
+    confirmation,
     tags: pick('tags', []),
     relatedTo: pick('relatedTo', []),
     provenanceDigest: pick('provenanceDigest', null),
@@ -320,6 +330,13 @@ export function computeDetailItemDigests(item) {
   };
 }
 
+export function deriveWriteItemConfirmation(item) {
+  if (isObject(item?.provenance) && item.provenance.confirmation !== undefined) {
+    return item.provenance.confirmation;
+  }
+  return item?.confirmation === undefined ? 'none' : item.confirmation;
+}
+
 export function buildWriteCanonicalItems(items) {
   return items.map((raw) => {
     const item = isObject(raw) ? raw : {};
@@ -331,7 +348,7 @@ export function buildWriteCanonicalItems(items) {
       content: item.content,
       validFrom: item.validFrom,
       validTo: item.validTo,
-      confirmation: item.confirmation,
+      confirmation: deriveWriteItemConfirmation(item),
       tags: item.tags,
       relatedTo: item.relatedTo,
       provenanceDigest: digests.provenanceDigest,
@@ -420,7 +437,12 @@ export function parseProvenanceAttestationSecret(raw) {
       const normalized = text.replace(/-/g, '+').replace(/_/g, '/');
       const padded = normalized.length % 4 === 0 ? normalized : normalized.padEnd(normalized.length + (4 - normalized.length % 4), '=');
       const secret = Buffer.from(padded, 'base64');
-      if (secret.length === 32) return secret;
+      if (secret.length === 32) {
+        // Strict re-encode check: reject non-canonical padding bits (same as sidecar).
+        const canonical = secret.toString('base64').replace(/=+$/u, '');
+        if (canonical !== normalized.replace(/=+$/u, '')) return null;
+        return secret;
+      }
     } catch {
       return null;
     }
@@ -460,11 +482,17 @@ async function writeSecretFileAtomic(path, secret, dirMode = 0o700, fileMode = 0
   }
 }
 
-export async function readProvenanceAttestationSecretFile(secretPath) {
+export async function readProvenanceAttestationSecretFile(secretPath, options = {}) {
+  const platform = options.platform ?? process.platform;
   try {
     const info = await stat(secretPath);
     if (!info.isFile()) return { ok: false, reason: 'missing' };
-    if ((info.mode & 0o077) !== 0) return { ok: false, reason: 'permissions' };
+    // POSIX requires strict 0600 (no group/other bits). Windows does not
+    // implement POSIX mode bits (chmod can only toggle read-only), so reject
+    // only on POSIX; all other checks remain identical.
+    if (platform !== 'win32' && (info.mode & 0o077) !== 0) {
+      return { ok: false, reason: 'permissions' };
+    }
     if (info.size <= 0 || info.size > 256) return { ok: false, reason: 'invalid_length' };
   } catch (error) {
     return { ok: false, reason: error?.code === 'ENOENT' ? 'missing' : 'unreadable' };
@@ -481,10 +509,11 @@ export async function readProvenanceAttestationSecretFile(secretPath) {
 }
 
 export class ProvenanceAttestationKeyring {
-  constructor({ dataDir, now = () => Date.now(), rotateIntervalMs = 0 } = {}) {
+  constructor({ dataDir, now = () => Date.now(), rotateIntervalMs = 0, platform = process.platform } = {}) {
     this.dataDir = dataDir;
     this.now = now;
     this.rotateIntervalMs = rotateIntervalMs;
+    this.platform = platform;
     this.secretPath = join(dataDir, PROVENANCE_ATTESTATION_SECRET_FILE);
     this.current = null;
     this.previous = null;
@@ -493,26 +522,39 @@ export class ProvenanceAttestationKeyring {
 
   async prepare() {
     if (!this.dataDir) throw new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', '缺少 dataDir，无法准备 provenance secret');
+    if (this.isReady()) {
+      // Idempotent prepare: repeated serve config updates must not rotate the
+      // current secret without grace (rotate() is the explicit rotation path).
+      return { ready: true, secretPath: this.secretPath, reused: true };
+    }
     const secret = randomBytes(32);
-    // Clean stale temp files from earlier crashes before writing the new secret.
     try {
-      const prefix = `${PROVENANCE_ATTESTATION_SECRET_FILE}.tmp-`;
-      for (const name of await readdir(this.dataDir)) {
-        if (name.startsWith(prefix)) await rm(join(this.dataDir, name), { force: true }).catch(() => undefined);
+      // Clean stale temp files from earlier crashes before writing the new secret.
+      try {
+        const prefix = `${PROVENANCE_ATTESTATION_SECRET_FILE}.tmp-`;
+        for (const name of await readdir(this.dataDir)) {
+          if (name.startsWith(prefix)) await rm(join(this.dataDir, name), { force: true }).catch(() => undefined);
+        }
+      } catch { /* directory may not exist yet */ }
+      await writeSecretFileAtomic(this.secretPath, secret);
+      this.current = { keySlot: 'current', secret, createdAt: this.now() };
+      this.previous = null;
+      this.ready = true;
+      // Verify readability after write; POSIX also verifies 0600, Windows
+      // intentionally skips POSIX mode bits (chmod is best effort there).
+      const check = await readProvenanceAttestationSecretFile(this.secretPath, { platform: this.platform });
+      if (!check.ok || !check.secret.equals(secret)) {
+        this.ready = false;
+        this.current = null;
+        throw new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', 'provenance secret 文件校验失败');
       }
-    } catch { /* directory may not exist yet */ }
-    await writeSecretFileAtomic(this.secretPath, secret);
-    this.current = { keySlot: 'current', secret, createdAt: this.now() };
-    this.previous = null;
-    this.ready = true;
-    // Verify readability/permissions after write; fail closed if not valid.
-    const check = await readProvenanceAttestationSecretFile(this.secretPath);
-    if (!check.ok || !check.secret.equals(secret)) {
+      return { ready: true, secretPath: this.secretPath };
+    } catch (error) {
       this.ready = false;
       this.current = null;
-      throw new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', 'provenance secret 文件校验失败');
+      this.previous = null;
+      throw error;
     }
-    return { ready: true, secretPath: this.secretPath };
   }
 
   async rotate() {
@@ -545,6 +587,47 @@ export class ProvenanceAttestationKeyring {
     }
     return out;
   }
+}
+
+// ---------- capability route helpers ----------
+
+export function isB1CapabilityGateRequired(dependencies) {
+  return dependencies?.b1ReleaseGate === true
+    || dependencies?.releaseGate === true
+    || dependencies?.B1_CAPABILITY_RELEASE_GATE === true
+    || dependencies?.b1Gate === true;
+}
+
+export async function prepareProvenanceKeyringForGate(keyring, gateRequired) {
+  if (!keyring || !gateRequired) return { ok: true, required: false, reason: null };
+  try {
+    await keyring.prepare();
+    return { ok: true, required: true, reason: null };
+  } catch (error) {
+    return {
+      ok: false,
+      required: true,
+      reason: error instanceof ProvenanceAuthorityError ? error.code : 'provenance_secret_unavailable',
+    };
+  }
+}
+
+export function appendRequestWarnings(result, warnings) {
+  if (!Array.isArray(warnings) || warnings.length === 0) return result;
+  if (!Array.isArray(result.warnings)) result.warnings = [];
+  for (const warning of warnings) {
+    if (!result.warnings.some((existing) =>
+      (typeof existing === 'string' ? existing : existing?.code) === warning)) {
+      result.warnings.push(warning);
+    }
+  }
+  return result;
+}
+
+export function replayReceiptWarnings(warnings) {
+  return (Array.isArray(warnings) ? warnings : [])
+    .map((code) => (code === 'evidence_truncated' || code === 'auto_supersede_disabled'
+      ? code : { code, message: code }));
 }
 
 // ---------- header parse + replay cache ----------
@@ -727,7 +810,7 @@ const B1_PROVENANCE_KEYS = new Set([
 const B1_ITEM_KEYS = new Set([
   'evidenceVersion', 'evidence', 'spans', 'evidenceRefs', 'quoteHash',
   'sourceChunkId', 'verification', 'detailRef', 'trustScore', 'evidenceStatus',
-  'trustPolicyVersion', 'extraction',
+  'trustPolicyVersion', 'extraction', 'provenanceDigest', 'evidenceDigest',
 ]);
 
 export function detectB1PrivilegedFields(route, payload) {
@@ -919,10 +1002,10 @@ export function stripAttestationTimeFieldsForIdempotency(value, route = '/write'
 
 export function buildLegacyRecordProvenance(metadata, domain, owner, node) {
   const rawStored = isObject(metadata?.provenance) ? metadata.provenance : {};
-  const markerStored = metadata?.provenanceAuthority === 'b1-attested-local'
-    ? { ...rawStored, provenanceAuthority: 'b1-attested-local' }
-    : rawStored;
-  const stored = sanitizeStoredB1ProvenanceForView(markerStored).provenance;
+  const authorityMarker = typeof metadata?.mebularProvenanceAuthority === 'string'
+    ? metadata.mebularProvenanceAuthority
+    : null;
+  const stored = sanitizeStoredB1ProvenanceForView(rawStored, { authorityMarker }).provenance;
   const agentIdFromDomain = domain.startsWith('agent:') ? domain.slice('agent:'.length) : null;
   const threadIdFromDomain = domain.startsWith('task:') ? domain.slice('task:'.length) : null;
   const writerType = typeof stored.writerType === 'string'
@@ -1240,28 +1323,58 @@ function countVerifiedEvidence(evidence) {
 function validateDerivedRoleRules({ kind, domain, confirmation, evidence, actor }) {
   const counts = countVerifiedEvidence(evidence);
   const hasUserVerified = evidence.some((entry) => entry.role === 'user' && entry.verification === 'verified' && entry.quoteKind === 'quote');
-  const hasAssistantOnly = !hasUserVerified && evidence.some((entry) => entry.role === 'assistant' || entry.role === 'tool');
+  const hasToolOrSystem = evidence.some((entry) => entry.role === 'tool' || entry.role === 'system');
+  const hasNonUser = evidence.some((entry) => entry.role !== 'user');
+  if (evidence.length === 0) throw formulaError('B1 候选必须包含 evidence');
   if (kind === 'fact' || kind === 'preference') {
     if (domain !== 'user') throw authorityRequired('fact/preference 只能由 user verified quote 派生 user 域');
     if (confirmation !== 'explicit') throw formulaError('fact/preference confirmation 必须为 explicit');
+    if (hasToolOrSystem) throw authorityRequired('fact/preference 不允许 tool/system 证据');
     if (!hasUserVerified || counts.verifiedUserQuoteCount < 1) {
       throw authorityRequired('fact/preference 需要 verified user quote');
     }
   }
+  if (kind === 'episode') {
+    if (domain !== 'default' && !domain.startsWith('task:')) {
+      throw authorityRequired('episode 只能写入 default 或 task 域');
+    }
+    if (confirmation !== 'none') throw formulaError('episode confirmation 必须为 none');
+    if (hasToolOrSystem) throw authorityRequired('episode 不允许 tool/system 证据');
+  }
+  if (kind === 'observation') {
+    if (!domain.startsWith('agent:')) throw authorityRequired('observation 只能写入 agent 域');
+    if (actor?.type === 'agent' && domain !== `agent:${actor.agentId}`) {
+      throw authorityRequired('observation 只能写入自身 agent 域');
+    }
+    if (confirmation !== 'none') throw formulaError('observation confirmation 必须为 none');
+    if (hasToolOrSystem) throw authorityRequired('observation 不允许 tool/system 证据');
+  }
   if (kind === 'skill') {
-    if (hasAssistantOnly) throw authorityRequired('assistant/tool 不能写 skill');
+    if (hasNonUser) throw authorityRequired('skill 仅允许 user verified directive quote');
     if (!hasUserVerified || counts.verifiedUserQuoteCount < 1) {
       throw authorityRequired('skill 需要 user verified directive quote');
     }
+    if (!domain.startsWith('agent:')) throw authorityRequired('skill 只能写入 agent:<agentId> 域');
     if (actor?.type === 'agent' && domain !== `agent:${actor.agentId}`) {
       throw authorityRequired('skill 必须写入自身 agent 域');
+    }
+    if (actor?.type === 'user' || actor?.type === 'system') {
+      // user/system may not use default/user/system namespace for agent skills.
+      const target = domain.slice('agent:'.length);
+      if (target.length === 0 || target === 'user' || target === 'system') {
+        throw authorityRequired('skill 域必须为合法 agent:<agentId>');
+      }
     }
     if (confirmation !== 'policy' && confirmation !== 'none') {
       throw formulaError('skill confirmation 必须为 policy/none');
     }
   }
-  if (kind === 'observation' && actor?.type === 'agent' && domain !== `agent:${actor.agentId}`) {
-    throw authorityRequired('observation 只能写入自身 agent 域');
+  if (kind === 'entity') {
+    if (confirmation !== 'none') throw formulaError('entity confirmation 必须为 none');
+    if (hasToolOrSystem) throw authorityRequired('entity 不允许 tool/system 证据');
+    if (domain !== 'default' && !domain.startsWith('agent:')) {
+      throw authorityRequired('entity 只能写入 default 或 agent 域');
+    }
   }
 }
 
@@ -1272,6 +1385,9 @@ export function finalizeRecordProvenance(provenanceInput, {
   hostId,
   now,
   threadId,
+  kind = '',
+  confirmation = provenanceInput?.confirmation ?? 'none',
+  extraction = provenanceInput?.extraction ?? null,
 }) {
   let finalProvenance = { ...provenanceInput };
   const warnings = [];
@@ -1336,6 +1452,36 @@ export function finalizeRecordProvenance(provenanceInput, {
       if (!warnings.includes('evidence_truncated')) warnings.push('evidence_truncated');
     }
   }
+  if (truncated && kind) {
+    const remaining = Array.isArray(finalProvenance.evidence) ? finalProvenance.evidence : [];
+    const countsNow = countVerifiedEvidence(remaining);
+    const sourceRoleNow = kind === 'observation'
+      ? (remaining.some((entry) => entry.role === 'assistant' || entry.role === 'tool')
+        ? 'assistant' : (remaining.some((entry) => entry.role === 'user') ? 'user' : 'assistant'))
+      : (remaining.some((entry) => entry.role === 'user') ? 'user' : 'assistant');
+    finalProvenance = {
+      ...finalProvenance,
+      trustScore: computeB1StaticTrustScore({
+        kind,
+        sourceRole: sourceRoleNow,
+        verifiedUserQuoteCount: countsNow.verifiedUserQuoteCount,
+        verifiedAssistantToolQuoteCount: countsNow.verifiedAssistantToolQuoteCount,
+        confirmation,
+        evidenceStatus: finalProvenance.evidenceStatus,
+        degraded: extraction?.degraded === true || Boolean(extraction?.fallbackReason),
+        fallbackReason: extraction?.fallbackReason ?? null,
+        legacy: finalProvenance.evidenceStatus === 'legacy_unverified',
+      }),
+    };
+  }
+  if (byteSize(finalProvenance.evidence ?? []) > B1_MAX_EVIDENCE_BLOCK_BYTES) {
+    throw new ProvenanceAuthorityError(413, 'provenance_too_large', 'evidence 块超过 4096 字节', {
+      route,
+      maxBytes: B1_MAX_EVIDENCE_BLOCK_BYTES,
+      bytes: byteSize(finalProvenance.evidence ?? []),
+      field: 'evidence',
+    });
+  }
   // Explicitly remove quote/plaintext if somehow present before sizing; validation already rejected.
   if (byteSize(finalProvenance) > B1_MAX_PROVENANCE_BYTES) {
     throw new ProvenanceAuthorityError(413, 'provenance_too_large', '最终 provenance 超过 8192 字节', {
@@ -1374,7 +1520,13 @@ export function validateAttestedWriteProvenance({
   if (!Array.isArray(evidence)) throw formulaError('evidence 必须是数组', { index });
   if (evidence.length > B1_MAX_EVIDENCE_PER_CANDIDATE) throw formulaError('每候选最多 4 条 evidence', { index });
   evidence.forEach((entry, entryIndex) => validateEvidenceMetaStrict(entry, entryIndex));
+  const seenEvidence = new Set();
   for (const entry of evidence) {
+    const key = [entry.sourceChunkId, entry.messageId, entry.role, entry.quoteKind, entry.spanStart, entry.spanEnd, entry.quoteHash].join('\u0000');
+    if (seenEvidence.has(key)) {
+      throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', '存在重复 evidence 条目', { index });
+    }
+    seenEvidence.add(key);
     if (entry.detailRef.detailDomain !== item.domain) {
       throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', 'detailRef.detailDomain 与 item.domain 不一致', { index });
     }
@@ -1403,6 +1555,15 @@ export function validateAttestedWriteProvenance({
   const confirmation = provenanceRaw.confirmation;
   if (!['explicit', 'policy', 'none'].includes(confirmation)) {
     throw formulaError('provenance.confirmation 非法', { index });
+  }
+  if (Object.prototype.hasOwnProperty.call(item, 'confirmation')
+    && item.confirmation !== undefined
+    && item.confirmation !== confirmation) {
+    throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', 'top-level confirmation 与 provenance.confirmation 不一致', {
+      index,
+      topLevel: item.confirmation ?? null,
+      provenance: confirmation,
+    });
   }
   const counts = countVerifiedEvidence(evidence);
   const sourceRole = item.kind === 'observation'
@@ -1480,6 +1641,15 @@ export function validateAttestedWriteProvenance({
       fallbackReason: typeof extraction.fallbackReason === 'string' ? extraction.fallbackReason : null,
     },
   };
+  if (typeof item.provenanceDigest === 'string' || typeof item.evidenceDigest === 'string') {
+    const derived = computeWriteItemDigests(item);
+    if (typeof item.provenanceDigest === 'string' && item.provenanceDigest !== derived.provenanceDigest) {
+      throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', 'item.provenanceDigest 与派生不一致', { index });
+    }
+    if (typeof item.evidenceDigest === 'string' && item.evidenceDigest !== derived.evidenceDigest) {
+      throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', 'item.evidenceDigest 与派生不一致', { index });
+    }
+  }
   const finalized = finalizeRecordProvenance(merged, {
     route: '/write',
     actor,
@@ -1487,7 +1657,19 @@ export function validateAttestedWriteProvenance({
     hostId,
     now,
     threadId,
+    kind: item.kind,
+    confirmation,
+    extraction: merged.extraction,
   });
+  if (finalized.truncated && (typeof item.provenanceDigest === 'string' || typeof item.evidenceDigest === 'string')) {
+    // Sidecar must pre-truncate/recompute digests before signing; an attested
+    // item carrying digests that still needed capability truncation would make
+    // the stored provenance diverge from the signed item.
+    throw new ProvenanceAuthorityError(413, 'provenance_too_large', 'attested provenance 超过 8192 字节且未在 sidecar 完成截断', {
+      index,
+      maxBytes: B1_MAX_PROVENANCE_BYTES,
+    });
+  }
   return {
     provenance: finalized.provenance,
     confirmation,
@@ -1608,6 +1790,12 @@ export function validateAndFinalizeAttestedDetailProvenance({
   if (provenanceRaw.contentHash !== undefined && provenanceRaw.contentHash !== textContentHash) {
     throw new ProvenanceAuthorityError(422, 'provenance_formula_mismatch', 'detail textContentHash 不一致', { index });
   }
+  if (provenanceRaw.spans !== undefined && !Array.isArray(provenanceRaw.spans)) {
+    throw formulaError('detail spans 必须是数组', { index });
+  }
+  if (provenanceRaw.evidenceRefs !== undefined && !Array.isArray(provenanceRaw.evidenceRefs)) {
+    throw formulaError('detail evidenceRefs 必须是数组', { index });
+  }
   const spans = Array.isArray(provenanceRaw.spans) ? provenanceRaw.spans : [];
   const refs = Array.isArray(provenanceRaw.evidenceRefs) ? provenanceRaw.evidenceRefs : [];
   spans.forEach((span, spanIndex) => validateDetailSpan(span, spanIndex, recordIds));
@@ -1665,22 +1853,37 @@ export function validateAndFinalizeAttestedDetailProvenance({
 const LOCAL_ATTESTED_MARKER_SECRET = Symbol.for('mebular.provenanceAuthority.marker');
 void LOCAL_ATTESTED_MARKER_SECRET;
 
-export function sanitizeStoredB1ProvenanceForView(storedProvenance) {
+export function sanitizeStoredB1ProvenanceForView(storedProvenance, options = {}) {
   if (!isObject(storedProvenance)) return { provenance: storedProvenance, warnings: [] };
-  const hasB1 = storedProvenance.evidenceStatus === 'verified'
+  const hasB1 = storedProvenance.evidenceVersion !== undefined
+    || storedProvenance.evidenceStatus === 'verified'
     || storedProvenance.evidenceStatus === 'partial'
+    || storedProvenance.evidenceStatus === 'summary_only'
+    || storedProvenance.evidenceStatus === 'unverified_external'
     || storedProvenance.trustPolicyVersion === B1_TRUST_POLICY_VERSION
+    || typeof storedProvenance.trustScore === 'string'
     || Array.isArray(storedProvenance.evidence)
     || Array.isArray(storedProvenance.spans)
-    || Array.isArray(storedProvenance.evidenceRefs);
+    || Array.isArray(storedProvenance.evidenceRefs)
+    || storedProvenance.sourceChunkId !== undefined
+    || storedProvenance.quoteHash !== undefined
+    || storedProvenance.normalizationVersion !== undefined
+    || storedProvenance.unicodeVersion !== undefined
+    || storedProvenance.provenanceOrigin !== undefined
+    || storedProvenance.provenanceAuthority !== undefined;
   if (!hasB1) return { provenance: storedProvenance, warnings: [] };
-  if (storedProvenance.provenanceOrigin === 'remote') {
-    return { provenance: { ...storedProvenance, provenanceOrigin: 'remote' }, warnings: ['remote_provenance_not_locally_elevated'] };
+  const authorityMarker = options?.authorityMarker ?? null;
+  if (authorityMarker === 'local-attested') {
+    const { provenanceAuthority: _pa, ...rest } = storedProvenance;
+    return { provenance: rest, warnings: [] };
   }
-  if (storedProvenance.provenanceAuthority === 'b1-attested-local') {
-    return { provenance: storedProvenance, warnings: [] };
+  if (authorityMarker === 'remote-verified') {
+    const { provenanceAuthority: _pa, ...rest } = storedProvenance;
+    return { provenance: { ...rest, provenanceOrigin: 'remote' }, warnings: ['remote_provenance_not_locally_elevated'] };
   }
-  // Unknown/legacy sync/import payload with privileged B1 fields: strip untrusted fields.
+  // Unmarked/forged self-reported markers (provenanceOrigin='remote',
+  // provenanceAuthority='b1-attested-local', etc.) are never trusted:
+  // strip privileged B1 fields and confirmation so local/recall trust cannot rise.
   const {
     evidenceVersion: _ev,
     evidence: _evidence,
@@ -1694,11 +1897,20 @@ export function sanitizeStoredB1ProvenanceForView(storedProvenance) {
     quoteHash: _qh,
     normalizationVersion: _nv,
     unicodeVersion: _uv,
+    verification: _ver,
+    detailRef: _dr,
     provenanceAuthority: _pa,
+    provenanceOrigin: _po,
+    confirmation: _confirmation,
     ...rest
   } = storedProvenance;
   return {
-    provenance: { ...rest, evidenceStatus: 'unverified_external', provenanceOrigin: 'untrusted' },
+    provenance: {
+      ...rest,
+      confirmation: 'none',
+      evidenceStatus: 'unverified_external',
+      provenanceOrigin: 'untrusted',
+    },
     warnings: ['remote_provenance_untrusted_stripped'],
   };
 }

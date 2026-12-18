@@ -11,6 +11,7 @@ import type { Node, Edge } from '../types/index.js';
 import { VectorClock } from './vectorclock/index.js';
 import { normalizeNamespace } from '../core/namespace.js';
 import { validateInternalObjectOpData } from '../storage/internal-objects.js';
+import { sanitizeNodeForSyncOrigin } from '../memory/provenance.js';
 
 export interface SyncConflict {
   eventType: string;
@@ -91,16 +92,22 @@ async function commitRemote(
   }, permit);
 }
 
+export interface ApplyRemoteEventOptions {
+  /** Set only after SyncManager verified the event signature from an authenticated peer. */
+  trustedPeerDeviceId?: string | null;
+}
+
 export async function applyRemoteEvent(
   storage: StorageAdapter,
   event: Event,
   permit: WritePermit,
+  options: ApplyRemoteEventOptions = {},
 ): Promise<ApplyResult> {
   switch (event.type) {
     case 'node_created':
-      return applyNodeCreated(storage, event, permit);
+      return applyNodeCreated(storage, event, permit, options);
     case 'node_updated':
-      return applyNodeUpdated(storage, event, permit);
+      return applyNodeUpdated(storage, event, permit, options);
     case 'node_deleted':
       return applyNodeDeleted(storage, event, permit);
     case 'edge_created':
@@ -134,8 +141,13 @@ export async function applyRemoteEvent(
 
 // ---------- 节点 ----------
 
-async function applyNodeCreated(storage: StorageAdapter, event: Event, permit: WritePermit): Promise<ApplyResult> {
-  const node = event.data.node as Node;
+async function applyNodeCreated(
+  storage: StorageAdapter,
+  event: Event,
+  permit: WritePermit,
+  options: ApplyRemoteEventOptions = {},
+): Promise<ApplyResult> {
+  const node = sanitizeNodeForSyncOrigin(event.data.node as Node, options);
   const local = await storage.getNode(node.id);
   if (!local) {
     await commitRemote(storage, event, permit, { puts: [withEventClock(node, event)] });
@@ -163,9 +175,14 @@ async function applyNodeCreated(storage: StorageAdapter, event: Event, permit: W
   return { status: winner === 'remote' ? 'applied' : 'stale', conflict };
 }
 
-async function applyNodeUpdated(storage: StorageAdapter, event: Event, permit: WritePermit): Promise<ApplyResult> {
+async function applyNodeUpdated(
+  storage: StorageAdapter,
+  event: Event,
+  permit: WritePermit,
+  options: ApplyRemoteEventOptions = {},
+): Promise<ApplyResult> {
   const nodeId = event.data.nodeId as string;
-  const newVersion = event.data.newVersion as Node;
+  const newVersion = sanitizeNodeForSyncOrigin(event.data.newVersion as Node, options);
   const local = await storage.getNode(nodeId);
   if (!local) {
     await commitRemote(storage, event, permit, { puts: [withEventClock(newVersion, event)] });

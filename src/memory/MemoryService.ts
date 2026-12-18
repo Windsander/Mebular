@@ -98,6 +98,11 @@ import {
   STRUCTURED_RECORD_ENVELOPE,
 } from './envelope.js';
 import {
+  PROVENANCE_AUTHORITY_METADATA_KEY,
+  mergeDetailProvenance,
+  sanitizeUntrustedProvenance,
+} from './provenance.js';
+import {
   buildConflictUnits,
   type ConflictAccess,
   type ConflictAnnotatedNode,
@@ -209,6 +214,8 @@ export interface ExistingSupersedeRequest {
 export interface WriteRecordsOptions {
   /** AB：显式 WritePermit（capability/调用方外层 LCK-4 session 必传；无 permit fail-closed）。 */
   permit: WritePermit;
+  /** @internal capability attested write only: server-owned provenance authority marker. */
+  trustedProvenanceAuthority?: 'local-attested';
   /**
    * 向量索引刷新失败时不回滚图写入，仅在结果里标记 vectorIndexed=false。
    * 公共工具保持默认（失败即报错）；capability 用 true 保留 warning 语义。
@@ -512,6 +519,8 @@ export interface NamespaceStatsOptions {
 export interface DetailWriteOptions {
   permit: WritePermit;
   marker?: Record<string, unknown>;
+  /** @internal capability attested detail write only: server-owned authority marker. */
+  trustedProvenanceAuthority?: 'local-attested';
   /** 服务端身份（owner 推导；capability 传入）。 */
   userId?: string;
   /** 测试/维护可注入的时钟。 */
@@ -616,6 +625,7 @@ const MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE = 50_000;
 const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const DETAIL_PROTECTED_METADATA_KEYS = new Set([
   MEMORY_ENVELOPE_METADATA_KEY,
+  PROVENANCE_AUTHORITY_METADATA_KEY,
   'internal',
   'internalObject',
   'provenance',
@@ -655,6 +665,7 @@ interface DetailWritePlan {
   content: Record<string, unknown>;
   provenance: Record<string, unknown>;
   safeMetadata: Record<string, unknown>;
+  trustedAuthority?: 'local-attested';
   clientItemId?: string;
 }
 
@@ -971,6 +982,22 @@ export class MemoryService {
           // 保留 marker 不可由调用方 metadata 伪造：剥离输入中的 marker，仅内部 marker 生成。
           const metadata: Record<string, unknown> = { ...rawMetadata };
           delete metadata[MEMORY_ENVELOPE_METADATA_KEY];
+          delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+          delete metadata.provenanceAuthority;
+          const trustedLocal = options?.trustedProvenanceAuthority === 'local-attested';
+          const rawProvenance = isRecord(metadata.provenance) ? metadata.provenance : metadata.provenance;
+          if (trustedLocal) {
+            if (isRecord(rawProvenance)) {
+              const clean = { ...rawProvenance };
+              delete clean.provenanceAuthority;
+              delete clean.provenanceOrigin;
+              metadata.provenance = clean;
+            }
+            metadata[PROVENANCE_AUTHORITY_METADATA_KEY] = 'local-attested';
+          } else if (rawProvenance !== undefined) {
+            const sanitized = sanitizeUntrustedProvenance(rawProvenance);
+            if (sanitized.changed) metadata.provenance = sanitized.provenance;
+          }
           const isLegacyFreeformNote = record.kind === 'fact'
             && (record as unknown as Record<symbol, unknown>)[LEGACY_FREEFORM_NOTE_RECORD] === true;
           const envelope = isLegacyFreeformNote
@@ -2755,9 +2782,10 @@ export class MemoryService {
       ...(options.detailLimits ?? {}),
     };
 
+    const trustedDetailAuthority = options.trustedProvenanceAuthority === 'local-attested';
     const plans: DetailWritePlan[] = [];
     for (let index = 0; index < inputs.length; index += 1) {
-      plans.push(await this.validateDetailWrite(inputs[index]!, index, now, userId));
+      plans.push(await this.validateDetailWrite(inputs[index]!, index, now, userId, trustedDetailAuthority));
     }
 
     const live = (await this.detailNodes()).filter((node) => !node.deletedAt);
@@ -2805,21 +2833,29 @@ export class MemoryService {
         const b1Existing = existingProvenance.evidenceVersion === 1
           || Array.isArray(existingProvenance.spans)
           || Array.isArray(existingProvenance.evidenceRefs);
+        const planIsB1 = plan.trustedAuthority === 'local-attested' && (
+          plan.provenance.evidenceVersion === 1
+          || Array.isArray(plan.provenance.spans)
+          || Array.isArray(plan.provenance.evidenceRefs)
+        );
         const currentContent = detailContent(existing);
-        const legacyFieldChanged = b1Existing && (
+        const fieldChanged = (
           currentContent.text !== plan.text
           || (currentContent.role ?? null) !== (plan.content.role ?? null)
           || (currentContent.messageId ?? null) !== (plan.content.messageId ?? null)
           || (currentContent.chunkIndex ?? 0) !== (plan.content.chunkIndex ?? 0)
           || (currentContent.turn ?? null) !== (plan.content.turn ?? null)
           || currentContent.retentionClass !== plan.content.retentionClass
-          || JSON.stringify(existingRecordIds) !== JSON.stringify(plan.recordIds)
         );
-        if (missingRecordIds.length > 0 || legacyFieldChanged) {
+        const legacyFieldChanged = (b1Existing || planIsB1) && fieldChanged;
+        if (missingRecordIds.length > 0 || legacyFieldChanged || planIsB1) {
           const existingId = existing.id;
-          const recordIds = b1Existing
-            ? [...new Set(plan.recordIds)]
-            : [...existingRecordIds, ...missingRecordIds];
+          // Attested B1 inbound and legacy shared details union recordIds;
+          // an old-client update on an existing B1 detail keeps its old
+          // recordIds replacement behavior while preserving B1 provenance.
+          const recordIds = planIsB1 || !b1Existing
+            ? [...new Set([...existingRecordIds, ...missingRecordIds])]
+            : [...new Set(plan.recordIds)];
           if (recordIds.length > MAX_DETAIL_RECORD_IDS) {
             // 单条详情超限不能拖垮整批：按 item 返回永久失败，其他成功项仍逐项披露。
             failed += 1;
@@ -2844,11 +2880,19 @@ export class MemoryService {
           const nextContent = legacyFieldChanged
             ? { ...detailContent(current), ...plan.content, recordIds }
             : { ...detailContent(current), recordIds };
-          // Legacy old-client update must NOT rewrite B1 authority provenance
-          // (spans/evidenceRefs/sourceChunkId/quoteHash/versions remain original).
-          const preservedProvenance = b1Existing
-            ? (isRecord(currentMeta.provenance) ? currentMeta.provenance : existingProvenance)
-            : undefined;
+          let nextProvenance: Record<string, unknown> | undefined;
+          let nextMarker: unknown;
+          if (planIsB1) {
+            // Authenticated B1 shared-detail update: merge spans/evidenceRefs
+            // for all linked records and keep the union of recordIds.
+            nextProvenance = mergeDetailProvenance(currentMeta.provenance, plan.provenance);
+            nextMarker = 'local-attested';
+          } else if (b1Existing) {
+            // Legacy old-client update must NOT rewrite B1 authority provenance
+            // (spans/evidenceRefs/sourceChunkId/quoteHash/versions remain original).
+            nextProvenance = isRecord(currentMeta.provenance) ? currentMeta.provenance : existingProvenance;
+            nextMarker = currentMeta[PROVENANCE_AUTHORITY_METADATA_KEY];
+          }
           const updated = await batch.updateNode(existing.id, {
             content: nextContent,
             metadata: {
@@ -2863,7 +2907,8 @@ export class MemoryService {
                   expiresAt: plan.expiresAt,
                 } : {}),
               },
-              ...(preservedProvenance ? { provenance: preservedProvenance } : {}),
+              ...(nextProvenance ? { provenance: nextProvenance } : {}),
+              ...(nextMarker !== undefined ? { [PROVENANCE_AUTHORITY_METADATA_KEY]: nextMarker } : {}),
             },
           });
           if (!updated) {
@@ -3590,9 +3635,18 @@ export class MemoryService {
               const providedContentHash = typeof input.metadata?.contentHash === 'string'
                 ? input.metadata.contentHash
                 : undefined;
-              let metadata = input.metadata !== undefined
-                ? { ...(existing.metadata ?? {}), ...input.metadata }
-                : undefined;
+              let metadata: Record<string, unknown> | undefined;
+              if (input.metadata !== undefined) {
+                const incomingMetadata: Record<string, unknown> = { ...input.metadata };
+                delete incomingMetadata[MEMORY_ENVELOPE_METADATA_KEY];
+                delete incomingMetadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+                delete incomingMetadata.provenanceAuthority;
+                if (incomingMetadata.provenance !== undefined) {
+                  incomingMetadata.provenance = sanitizeUntrustedProvenance(incomingMetadata.provenance).provenance;
+                }
+                metadata = { ...(existing.metadata ?? {}), ...incomingMetadata };
+                if (input.metadata.provenance !== undefined) delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+              }
               if (input.content !== undefined && providedContentHash === undefined) {
                 const contentHash = contentHashForUpdatedNode(existing, input.content);
                 if (contentHash !== undefined) {
@@ -3767,9 +3821,18 @@ export class MemoryService {
         const providedContentHash = typeof input.metadata?.contentHash === 'string'
           ? input.metadata.contentHash
           : undefined;
-        let metadata = input.metadata !== undefined
-          ? { ...(existing.metadata ?? {}), ...input.metadata }
-          : undefined;
+        let metadata: Record<string, unknown> | undefined;
+        if (input.metadata !== undefined) {
+          const incomingMetadata: Record<string, unknown> = { ...input.metadata };
+          delete incomingMetadata[MEMORY_ENVELOPE_METADATA_KEY];
+          delete incomingMetadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+          delete incomingMetadata.provenanceAuthority;
+          if (incomingMetadata.provenance !== undefined) {
+            incomingMetadata.provenance = sanitizeUntrustedProvenance(incomingMetadata.provenance).provenance;
+          }
+          metadata = { ...(existing.metadata ?? {}), ...incomingMetadata };
+          if (input.metadata.provenance !== undefined) delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+        }
         if (input.content !== undefined && providedContentHash === undefined) {
           // capability/直接 core 更新 content 时若没显式带 contentHash，必须重算并合并，
           // 否则旧 hash 会留在已改内容节点上，后续同内容写入会错误 NOOP 到它。
@@ -4093,6 +4156,7 @@ export class MemoryService {
     index: number,
     now: number,
     userId: string,
+    trustedDetailAuthority = false,
   ): Promise<DetailWritePlan> {
     if (!isRecord(input)) throw detailValidationError(index, 'item', 'item 必须是对象');
     const raw = input as unknown as Record<string, unknown>;
@@ -4150,9 +4214,15 @@ export class MemoryService {
       throw detailValidationError(index, 'turn', 'turn 必须是非负整数');
     }
 
-    const provenanceInput = isRecord(raw.provenance) ? { ...raw.provenance } : {};
+    let provenanceInput = isRecord(raw.provenance) ? { ...raw.provenance } : {};
     if (raw.provenance !== undefined && raw.provenance !== null && !isRecord(raw.provenance)) {
       throw detailValidationError(index, 'provenance', 'provenance 必须是对象');
+    }
+    if (trustedDetailAuthority) {
+      delete provenanceInput.provenanceAuthority;
+      delete provenanceInput.provenanceOrigin;
+    } else {
+      provenanceInput = sanitizeUntrustedProvenance(provenanceInput, { detail: true }).provenance;
     }
     let threadId: string | undefined;
     if (raw.threadId !== undefined && raw.threadId !== null && typeof raw.threadId !== 'string') {
@@ -4309,6 +4379,9 @@ export class MemoryService {
       threadId: threadId ?? null,
     });
 
+    const isB1DetailProvenance = provenance.evidenceVersion === 1
+      || Array.isArray(provenance.spans)
+      || Array.isArray(provenance.evidenceRefs);
     return {
       index,
       domain,
@@ -4325,6 +4398,7 @@ export class MemoryService {
       content,
       provenance,
       safeMetadata,
+      ...(trustedDetailAuthority && isB1DetailProvenance ? { trustedAuthority: 'local-attested' as const } : {}),
       ...(clientItemId !== undefined ? { clientItemId } : {}),
     };
   }
@@ -4342,6 +4416,7 @@ export class MemoryService {
         expiresAt: plan.expiresAt,
       },
       provenance: plan.provenance,
+      ...(plan.trustedAuthority ? { [PROVENANCE_AUTHORITY_METADATA_KEY]: plan.trustedAuthority } : {}),
       ...(plan.clientItemId !== undefined ? { clientItemId: plan.clientItemId } : {}),
       ...plan.safeMetadata,
     };

@@ -133,12 +133,22 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
   let warnings: string[] = [];
   let effectiveDependencies = options.dependencies;
   let provenanceSecretUnavailable = false;
-  if (effectiveDependencies?.b1ReleaseGate === true) {
+  // Hidden gate aliases (b1ReleaseGate / releaseGate) must behave identically
+  // in capability-client, sidecar resolver and startup secret preflight.
+  const gateRequested = effectiveDependencies?.b1ReleaseGate === true
+    || effectiveDependencies?.releaseGate === true;
+  if (gateRequested) {
     const secretCheck = await readProvenanceAttestationSecretFile(
       resolveProvenanceAttestationSecretPath(paths.dataDir),
     );
     if (!secretCheck.ok) {
-      effectiveDependencies = { ...effectiveDependencies, b1ReleaseGate: false };
+      // Never downgrade to legacy gate=false (which would run legacy
+      // auto-supersede); keep B1 gate requested and mark provenance
+      // unavailable so ingest fails closed / waits.
+      effectiveDependencies = {
+        ...(effectiveDependencies ?? {}),
+        b1ProvenanceSecretUnavailable: true,
+      };
       provenanceSecretUnavailable = true;
     }
   }

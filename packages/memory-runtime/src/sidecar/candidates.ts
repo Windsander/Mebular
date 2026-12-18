@@ -30,6 +30,10 @@ import {
   provenanceDigest as b1ProvenanceDigest,
 } from './hmac-canonical.js';
 import { isB1ModelExtractor } from './role-policy.js';
+import {
+  finalizeB1WriteProvenance,
+  type B1WriteIdentity,
+} from './b1-ingest.js';
 
 export const MAX_CANDIDATES = 100;
 export const MAX_CONTENT_BYTES = 262_144;
@@ -694,18 +698,61 @@ export function toWriteItem(
     messageIds?: string[];
     rawChunkIds?: string[];
     provenance: Omit<WriteProvenance, 'confirmation'>;
+    b1Finalize?: {
+      identity: B1WriteIdentity;
+      at: number;
+      warnings?: string[];
+    };
   },
 ): CapabilityWriteItem {
-  const b1 = candidate.b1;
+  let b1 = candidate.b1;
+  const messageIds = [...(context.messageIds ?? [])].slice(0, 16);
+  const rawChunkIds = context.rawChunkIds && context.rawChunkIds.length > 0
+    ? [...context.rawChunkIds].slice(0, 32)
+    : [];
+  let validFrom = candidate.validFrom;
+  if (b1) {
+    const finalized = finalizeB1WriteProvenance({
+      kind: candidate.kind,
+      confirmation: candidate.finalConfirmation,
+      evidence: b1.evidence,
+      evidenceStatus: b1.evidenceStatus as never,
+      trustScore: b1.trustScore,
+      extraction: b1.extraction,
+      source: context.provenance.source,
+      extractor: context.provenance.extractor,
+      model: context.provenance.model,
+      agentId: context.agentId,
+      agentName: context.provenance.agentName ?? null,
+      threadId: context.threadId ?? context.provenance.threadId ?? null,
+      messageIds,
+      rawChunkIds,
+      at: context.b1Finalize?.at ?? Date.now(),
+      identity: context.b1Finalize?.identity ?? { hostId: null, deviceId: null },
+      validFrom,
+    });
+    b1 = {
+      ...b1,
+      evidence: finalized.evidence,
+      evidenceStatus: finalized.evidenceStatus,
+      trustScore: finalized.trustScore,
+      trustPolicyVersion: finalized.trustPolicyVersion,
+    };
+    validFrom = finalized.validFrom ?? validFrom;
+    if (context.b1Finalize?.warnings) {
+      for (const warning of finalized.warnings) {
+        if (!context.b1Finalize.warnings.includes(warning)) context.b1Finalize.warnings.push(warning);
+      }
+    }
+  }
   const provenance: WriteProvenance = {
     ...context.provenance,
     confirmation: candidate.finalConfirmation,
     ...(context.threadId ? { threadId: context.threadId } : {}),
-    // capability 的 provenance 上限 8 KiB；这里保守截断，避免 413。
-    messageIds: [...(context.messageIds ?? [])].slice(0, 16),
-    ...(context.rawChunkIds && context.rawChunkIds.length > 0
-      ? { rawChunkIds: [...context.rawChunkIds].slice(0, 32) }
-      : {}),
+    // Provenance is sized/truncated above against the full final object;
+    // messageIds remain bounded at 16 as before.
+    messageIds,
+    ...(rawChunkIds.length > 0 ? { rawChunkIds } : {}),
     ...(b1 ? {
       evidenceVersion: 1,
       evidence: b1.evidence,
@@ -729,7 +776,7 @@ export function toWriteItem(
   }
   if (candidate.tags.length > 0) item.tags = [...candidate.tags];
   if (candidate.relatedTo.length > 0) item.relatedTo = [...candidate.relatedTo];
-  if (candidate.validFrom !== undefined) item.validFrom = candidate.validFrom;
+  if (validFrom !== undefined) item.validFrom = validFrom;
   if (candidate.validTo !== undefined) item.validTo = candidate.validTo;
   return item;
 }

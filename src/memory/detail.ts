@@ -9,6 +9,10 @@ import { createHash } from 'node:crypto';
 import type { Node } from '../types/index.js';
 import { domainOfNamespace, matchesNamespace, type NamespaceFilter } from '../core/namespace.js';
 import { MebularError } from '../errors.js';
+import {
+  PROVENANCE_AUTHORITY_METADATA_KEY,
+  sanitizeUntrustedProvenance,
+} from './provenance.js';
 
 export const DETAIL_NODE_TYPE = 'detail_record';
 export const DETAIL_INTERNAL_KIND = 'detail_record';
@@ -430,6 +434,23 @@ export function detailView(
       ? content.redaction as DetailRedaction
       : undefined,
   );
+  const rawProvenance = node.metadata?.provenance && typeof node.metadata.provenance === 'object'
+    ? node.metadata.provenance as Record<string, unknown>
+    : {};
+  const metadataObject = node.metadata && typeof node.metadata === 'object' && !Array.isArray(node.metadata)
+    ? node.metadata as Record<string, unknown>
+    : null;
+  const authorityMarker = metadataObject
+    ? metadataObject[PROVENANCE_AUTHORITY_METADATA_KEY]
+    : undefined;
+  let viewProvenance: Record<string, unknown> = rawProvenance;
+  if (authorityMarker === 'local-attested') {
+    viewProvenance = rawProvenance;
+  } else if (authorityMarker === 'remote-verified') {
+    viewProvenance = { ...rawProvenance, provenanceOrigin: 'remote' };
+  } else {
+    viewProvenance = sanitizeUntrustedProvenance(rawProvenance, { detail: true }).provenance;
+  }
   return {
     id: node.id,
     type: DETAIL_NODE_TYPE,
@@ -444,9 +465,7 @@ export function detailView(
     expiresAt: detailExpiresAt(node),
     availability,
     recordIds: detailRecordIds(node),
-    provenance: node.metadata?.provenance && typeof node.metadata.provenance === 'object'
-      ? node.metadata.provenance as Record<string, unknown>
-      : {},
+    provenance: viewProvenance,
     mime: typeof content.mime === 'string' ? content.mime : 'text/plain',
     role: typeof content.role === 'string' ? content.role : null,
     messageId: typeof content.messageId === 'string' ? content.messageId : null,

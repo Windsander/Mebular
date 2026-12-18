@@ -70,11 +70,17 @@ export function parseProvenanceAttestationSecret(raw: string): Buffer | null {
 
 export async function readProvenanceAttestationSecretFile(
   secretPath: string,
+  options: { platform?: NodeJS.Platform } = {},
 ): Promise<ProvenanceSecretReadResult> {
+  const platform = options.platform ?? process.platform;
   try {
     const info = await stat(secretPath);
     if (!info.isFile()) return { ok: false, reason: 'missing' };
-    if ((info.mode & 0o077) !== 0) return { ok: false, reason: 'permissions' };
+    // POSIX requires strict 0600. Windows has no POSIX group/other mode bits
+    // (chmod is best-effort there), so only reject mode bits on POSIX.
+    if (platform !== 'win32' && (info.mode & 0o077) !== 0) {
+      return { ok: false, reason: 'permissions' };
+    }
     if (info.size <= 0 || info.size > 256) return { ok: false, reason: 'invalid_length' };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
@@ -126,6 +132,14 @@ export function computeWriteItemDigests(item: Record<string, unknown>): {
   };
 }
 
+export function deriveWriteItemConfirmation(item: Record<string, unknown>): unknown {
+  const provenance = item.provenance && typeof item.provenance === 'object' && !Array.isArray(item.provenance)
+    ? item.provenance as Record<string, unknown>
+    : null;
+  if (provenance && provenance.confirmation !== undefined) return provenance.confirmation;
+  return item.confirmation === undefined ? 'none' : item.confirmation;
+}
+
 export function buildWriteCanonicalItems(items: readonly unknown[]): Array<Record<string, unknown>> {
   return items.map((raw) => {
     const item = raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -139,7 +153,7 @@ export function buildWriteCanonicalItems(items: readonly unknown[]): Array<Recor
       content: item.content,
       validFrom: item.validFrom,
       validTo: item.validTo,
-      confirmation: item.confirmation,
+      confirmation: deriveWriteItemConfirmation(item),
       tags: item.tags,
       relatedTo: item.relatedTo,
       provenanceDigest: digests.provenanceDigest,

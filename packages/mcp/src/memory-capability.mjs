@@ -74,18 +74,12 @@ import {
   resolveIdempotencyL1OnlyReason,
 } from './idempotency-l1-reason.mjs';
 import {
-  B1_MAX_CANDIDATES_PER_BATCH,
-  ProvenanceAttestationKeyring,
-  ProvenanceAuthorityError,
-  ProvenanceReplayCache,
-  buildLegacyRecordProvenance,
-  buildWriteProvenance,
-  detectB1PrivilegedFields,
-  parseProvenanceInput as parseLegacyProvenanceInput,
-  prepareAttestedRouteRequest,
-  rejectUnsupportedAttestationHeaders,
-  stripAttestationTimeFieldsForIdempotency,
-  validateAndFinalizeAttestedDetailProvenance,
+  B1_MAX_CANDIDATES_PER_BATCH, ProvenanceAttestationKeyring, ProvenanceAuthorityError, ProvenanceReplayCache,
+  appendRequestWarnings, buildLegacyRecordProvenance as buildProvenance, buildWriteProvenance,
+  isB1CapabilityGateRequired, prepareProvenanceKeyringForGate, replayReceiptWarnings,
+  detectB1PrivilegedFields, parseProvenanceInput as parseLegacyProvenanceInput,
+  prepareAttestedRouteRequest, rejectUnsupportedAttestationHeaders,
+  stripAttestationTimeFieldsForIdempotency, validateAndFinalizeAttestedDetailProvenance,
   validateAttestedWriteProvenance,
 } from './provenance-authority.mjs';
 
@@ -148,7 +142,7 @@ const RECORD_NODE_TYPES = new Set(['fact', 'preference', 'episode', 'observation
 const EPISODE_KINDS = new Set(['conversation', 'task', 'decision', 'error', 'observation', 'other']);
 const ENTITY_KINDS = new Set(['user', 'project', 'tool', 'concept', 'organization', 'location', 'other']);
 const PROTECTED_METADATA_KEYS = new Set([
-  'mebularEnvelope',
+  'mebularEnvelope', 'mebularProvenanceAuthority',
   'internal',
   'internalObject',
   'provenance',
@@ -1350,10 +1344,6 @@ async function resolveDomains({
   return { domains: allowed, warnings, explicit };
 }
 
-function buildProvenance(metadata, domain, owner, node) {
-  return buildLegacyRecordProvenance(metadata, domain, owner, node);
-}
-
 function normalizeValidTo(value) {
   return typeof value === 'number' && value !== 9999999999999 ? value : null;
 }
@@ -1968,7 +1958,7 @@ export function createMemoryCapabilityHandler({
   clearIntervalFn = clearInterval,
   onReconcileSignal = null,
 } = {}) {
-  void dependencies;
+  const b1GateRequired = isB1CapabilityGateRequired(dependencies);
   const factRuntime = createFactRuntime({
     home, env, now: () => now(), getConfig: () => getConfig(), getApp: () => getApp?.() ?? null,
     getService: () => getService?.() ?? null, getIdentity: () => getIdentity?.() ?? {},
@@ -1990,6 +1980,7 @@ export function createMemoryCapabilityHandler({
   const provenanceKeyring = resolvedDataDir
     ? new ProvenanceAttestationKeyring({ dataDir: resolvedDataDir, now: () => now() })
     : null;
+  let provenanceGateBlocked = false, provenanceFailureReason = null;
   const provenanceReplayCache = new ProvenanceReplayCache({ now: () => now() });
   let idempotencyTimer = null;
   let idempotencyMaintenanceRun = null;
@@ -2083,6 +2074,7 @@ export function createMemoryCapabilityHandler({
     if (disposed) {
       throw new CapabilityError(503, 'capability_unavailable', '能力接口已关闭', undefined, true);
     }
+    if (provenanceGateBlocked) throw new CapabilityError(503, 'provenance_secret_unavailable', 'provenance secret 不可用', { reason: provenanceFailureReason ?? 'provenance_secret_unavailable' }, false);
     if (revoked) {
       throw new CapabilityError(401, 'capability_token_invalid', 'capability token 已撤销');
     }
@@ -2148,12 +2140,13 @@ export function createMemoryCapabilityHandler({
     if (disposed) return { enabled: false, tokenId: null };
     ensurePurgeListener();
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
-    if (provenanceKeyring) {
-      try {
-        await provenanceKeyring.prepare();
-      } catch {
-        return { enabled: true, tokenId: null, provenanceReady: false };
-      }
+    provenanceGateBlocked = false; provenanceFailureReason = null;
+    const provenancePrep = await prepareProvenanceKeyringForGate(provenanceKeyring, b1GateRequired);
+    if (!provenancePrep.ok) {
+      provenanceFailureReason = provenancePrep.reason; provenanceGateBlocked = true;
+      tokenRecord = null; tokenError = null; tokenGeneration += 1;
+      await removeCapabilityToken({ home }).catch(() => undefined);
+      return { enabled: true, tokenId: null, provenanceReady: false, provenanceError: provenancePrep.reason };
     }
     if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
       await ensureIdempotencyStore().catch(() => null);
@@ -3056,7 +3049,7 @@ export function createMemoryCapabilityHandler({
         && parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) {
         return {
           data: { ...jsonClone(parsedReplay.data), replayed: true },
-          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          warnings: replayReceiptWarnings(receipt?.warnings),
           degraded: false,
         };
       }
@@ -3074,7 +3067,7 @@ export function createMemoryCapabilityHandler({
         }
         return {
           data: { ...snapshot, replayed: true },
-          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          warnings: replayReceiptWarnings(receipt?.warnings),
           degraded: false,
         };
       }
@@ -3097,7 +3090,7 @@ export function createMemoryCapabilityHandler({
       }
       return {
         data: replay,
-        warnings: receipt.warnings.map((code) => ({ code, message: code })),
+        warnings: replayReceiptWarnings(receipt?.warnings),
         degraded: false,
       };
     }
@@ -4004,6 +3997,7 @@ export function createMemoryCapabilityHandler({
         }
         if (storage) await maintainIndexesAfterCommit(storage, baselineEpoch);
         const replayResult = jsonClone(result);
+        appendRequestWarnings(replayResult, requestWarnings);
         if (purgeReplayFallback) {
           if (!Array.isArray(replayResult.warnings)) replayResult.warnings = [];
           if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'namespace_purge_idempotency_lost')) {
@@ -4865,11 +4859,12 @@ export function createMemoryCapabilityHandler({
         try {
           assertRequestGeneration(generation, 'write.batch');
           const currentService = service();
+          const attestedWriteRequest = requestAttestation?.attested === true && requestAttestation.route === '/write';
           storedList = await currentService.writeRecords(records, {
             tolerateVectorIndexFailure: true,
             ...(ctx?.permit ? { permit: ctx.permit } : {}),
             ...(extraSupersedes.length > 0 ? { extraSupersedes } : {}),
-          });
+            ...(attestedWriteRequest ? { trustedProvenanceAuthority: 'local-attested' } : {}) });
         } catch (error) {
           if (isLifecycleError(error)) throw error;
           const mapped = mapStorageDomainError(error);
@@ -5422,6 +5417,7 @@ export function createMemoryCapabilityHandler({
         namespace: primaryNamespace,
       }];
       const tombstones = [];
+      const updatedPuts = [];
       const deletedBy = actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? 'user' : 'system';
       for (const id of newlyDeletedIds) {
         const node = classified.nodes.get(id);
@@ -5500,9 +5496,11 @@ export function createMemoryCapabilityHandler({
                   ...(Array.isArray(existingProvenance.evidenceRefs) ? { evidenceRefs: filterFor(existingProvenance.evidenceRefs) } : {}),
                 } } : {}),
               };
+              const updatedDetail = { ...detail, content: nextContent, metadata: nextMetadata, updatedAt: at };
+              updatedPuts.push(updatedDetail);
               eventSpecs.push({
                 type: 'node_updated',
-                data: { nodeId: detail.id, newVersion: { ...detail, content: nextContent, metadata: nextMetadata, updatedAt: at } },
+                data: { nodeId: detail.id, newVersion: updatedDetail },
                 namespace: normalizeNamespace(detail.namespace),
               });
             }
@@ -5541,7 +5539,7 @@ export function createMemoryCapabilityHandler({
       try {
         commitResult = await storage.commitInternalObject({
           eventSpecs,
-          puts: [],
+          puts: updatedPuts,
           tombstones,
           opRecord: { scopeHash, requestHash },
           expect: { marker: null },
@@ -6838,10 +6836,12 @@ export function createMemoryCapabilityHandler({
       assertRequestGeneration(generation, 'detail.write.commit');
       let result;
       try {
+        const attestedDetailRequest = requestAttestation?.attested === true && requestAttestation.route === '/detail';
         result = await currentService.writeDetails(validated, {
           userId: identitySnapshot().userId,
           detailLimits: detailLimitsForConfig(),
           ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(attestedDetailRequest ? { trustedProvenanceAuthority: 'local-attested' } : {}),
           ...(ctx?.idempotency ? { marker: {
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
             kind: 'detail', at: now(),
@@ -7214,6 +7214,7 @@ export function createMemoryCapabilityHandler({
       const route = relative === '/' ? '' : relative.replace(/^\/+/, '');
       const isGet = req?.method === 'GET' || req?.method === 'HEAD';
       const isPost = req?.method === 'POST';
+      if (route !== 'write' && route !== 'detail') rejectUnsupportedAttestationHeaders(req, url?.pathname ?? null);
 
       // 6) 写端点：/sync（GET/POST）与 write/update/delete/archive/internal-object。
       if (route === 'sync') {
@@ -7886,8 +7887,8 @@ export function createMemoryCapabilityHandler({
     isEnabled: () => isMemoryRuntimeEnabled(getConfig()),
     tokenId: () => tokenRecord?.tokenId ?? null,
     provenanceReady: () => provenanceKeyring?.isReady() === true,
-    rotateProvenanceSecret: () => provenanceKeyring?.rotate(),
-    rotateProvenanceAttestationSecret: () => provenanceKeyring?.rotate(),
+    provenanceError: () => provenanceFailureReason,
+    rotateProvenanceSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined), rotateProvenanceAttestationSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined),
     runIdempotencyMaintenance,
     idempotencyIdle: () => idempotencyMaintenanceRun ?? Promise.resolve(null),
     runCheckpointMaintenance,

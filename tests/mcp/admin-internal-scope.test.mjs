@@ -10,7 +10,9 @@ import { startHttpServer, hashToken } from '../../packages/mcp/src/serve.mjs';
 const dirs = [];
 
 afterEach(async () => {
-  while (dirs.length > 0) await rm(dirs.pop(), { recursive: true, force: true });
+  while (dirs.length > 0) {
+    await rm(dirs.pop(), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
 
 async function tempDir(prefix) {

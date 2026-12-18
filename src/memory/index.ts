@@ -127,6 +127,8 @@ export {
 } from './detail.js';
 export {
   DEFAULT_MEMORY_NODE_TYPES,
+  USER_MEMORY_RECORD_NODE_TYPES,
+  isUserMemoryRecordNodeType,
   expandMemoryTypes,
   matchesMemoryTypes,
   semanticKindOf,

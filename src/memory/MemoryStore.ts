@@ -338,8 +338,9 @@ export class MemoryStore {
       if (!filter.includeDeleted && node.deletedAt) {
         return false;
       }
-      // 内部对象默认不可见（metadata.internal + 保留域；core 不认识具体类型）
-      if (!filter.includeInternal && isInternalNode(node)) {
+      // 内部对象默认不可见（metadata.internal + 保留域，含 __policy__；core 不认识具体类型）
+      const reservedNamespace = typeof node.namespace === 'string' && node.namespace.startsWith('__');
+      if (!filter.includeInternal && (isInternalNode(node) || reservedNamespace)) {
         return false;
       }
       // G-ML-1：归档默认不参与召回（显式 includeArchived 才可见）；墓碑与归档相互独立
@@ -515,7 +516,9 @@ export class MemoryStore {
     let totalMatches = 0;
     for (const hit of allHits) {
       const node = await this.graph.getNode(hit.nodeId);
-      const internalHidden = node !== null && options.includeInternal !== true && isInternalNode(node);
+      const reservedNamespace = typeof node?.namespace === 'string' && node.namespace.startsWith('__');
+      const internalHidden = node !== null && options.includeInternal !== true
+        && (isInternalNode(node) || reservedNamespace);
       // G-ML-1：归档节点默认可留在索引里（可逆），但**默认不出现在召回结果**中
       if (node && !node.deletedAt && !internalHidden
         && (options.includeArchived === true || !isArchived(node))

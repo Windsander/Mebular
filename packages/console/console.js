@@ -551,6 +551,12 @@ function topbarSecurityLevel(level) {
   return label === key ? (SECURITY_LEVEL_LABEL[level] ?? level) : label;
 }
 
+/** 有效用户记忆记录数：唯一来源 overview.status.counts.memoryRecords（与 stats/listRecords 同口径）。 */
+function memoryRecordCountOf(status) {
+  const count = status?.counts?.memoryRecords;
+  return typeof count === 'number' && Number.isFinite(count) ? count : null;
+}
+
 function renderTopbar() {
   const status = state.overview?.status;
   const selfEl = $('#self-badge');
@@ -608,7 +614,9 @@ function renderTopbar() {
   const online = Boolean(status?.running);
   onlineEl.textContent = online ? t('topbar.online.enabled') : t('topbar.online.disabled');
   onlineEl.className = `badge ${online ? 'badge-ok' : 'badge-muted'}`;
-  memEl.textContent = status ? t('topbar.memory.count', { count: status.nodeCount ?? '—' }) : t('topbar.memory.placeholder');
+  memEl.textContent = status
+    ? t('topbar.memory.count', { count: memoryRecordCountOf(status) ?? '—' })
+    : t('topbar.memory.placeholder');
   memEl.className = 'badge badge-muted';
   // S3：只读安全徽章（点击 = 打开安全卡；不做写操作）
   const secEl = $('#security-badge');
@@ -5174,7 +5182,7 @@ function renderOverlays() {
       service: state.service,
       daemonRunning: state.overview?.status?.running === true,
       devices: state.devices,
-      memoryCount: state.overview?.status?.nodeCount ?? null,
+      memoryCount: memoryRecordCountOf(state.overview?.status),
       selfId,
     });
   }
@@ -8139,12 +8147,22 @@ async function mockData() {
   const memories = MOCK_MEMORIES
     .filter((m) => (f.archived || !m.archived) && (f.deleted || !m.deleted) && (!f.namespace || m.namespace === f.namespace))
     .map((m) => ({ ...m, createdAt: now - 240_000, ...(m.archived ? { archivedAt: now - 120_000 } : {}) }));
+  const mockMemoryRecords = MOCK_MEMORIES.filter((m) => !m.archived && !m.deleted).length;
   return {
     overview: {
       device: { deviceId: 'device-A', name: 'device-A', peerId: 'peer-a', multiaddrs: ['/ip4/127.0.0.1/tcp/4001/p2p/peer-a'], relays: [] },
       status: {
         deviceId: 'device-A', peerId: 'peer-a', running: true, listenAddrs: ['/ip4/127.0.0.1/tcp/4001/p2p/peer-a'],
         relays: [], nodeCount: 128, edgeCount: 64, stateHash: 'demo', stateHashByNamespace: { notes: 'h1', work: 'h2', default: 'h3' },
+        counts: {
+          nodes: 128,
+          memoryRecords: mockMemoryRecords,
+          compacts: 0,
+          checkpoints: 0,
+          selfRecords: 0,
+          details: 0,
+          detailBytes: 0,
+        },
         atRest: false, semantic: false, pendingEventCount: 3,
       },
       onlinePeers: [{ peerId: 'peer-b', deviceId: 'device-B', remoteAddress: '/ip4/127.0.0.1/tcp/4011', state: 'connected', authenticated: true }],

@@ -75,7 +75,12 @@ import { computeStateHash, computeStateHashByNamespace } from '../core/stateHash
 import { createBuiltinAdapterRegistry } from '../exchange/index.js';
 import type { AdapterImportReport, AdapterSource } from '../exchange/adapter.js';
 import type { SyncResult } from '../sync/syncmgr/SyncManager.js';
-import { expandMemoryTypes, matchesMemoryTypes, semanticKindOf } from './semantics.js';
+import {
+  expandMemoryTypes,
+  isUserMemoryRecordNodeType,
+  matchesMemoryTypes,
+  semanticKindOf,
+} from './semantics.js';
 import { rrfFuse } from './fusion.js';
 import { analyzeQuery } from './lexical.js';
 import type { LexicalHit } from './lexical.js';
@@ -323,7 +328,8 @@ class CanonicalEntityWriteIndexImpl implements CanonicalEntityWriteIndex {
 
   add(entity: Node): void {
     if (!entity || entity.type !== 'entity') return;
-    if (entity.deletedAt || isInternalNode(entity) || isArchived(entity) || isLifecycleInactive(entity)) return;
+    if (entity.deletedAt || isInternalNode(entity) || isReservedNamespaceNode(entity)
+      || isArchived(entity) || isLifecycleInactive(entity)) return;
     if (!this.entitiesByKey) {
       this.pending.push(entity);
       return;
@@ -573,8 +579,11 @@ export interface MemoryStatus {
   running: boolean;
   listenAddrs: string[];
   relays: string[];
+  /** 全图节点总数（诊断口径；不是用户记忆记录数）。 */
   nodeCount: number;
   edgeCount: number;
+  /** 与 stats().counts 同源的计数；memoryRecords = 有效用户记忆记录数（默认 listRecords 口径）。 */
+  counts: MemoryStats['counts'];
   /** 全局状态哈希（兼容保留）；不同授权域的两端天然不同，跨端自检请比 `stateHashByNamespace` 的共同域 */
   stateHash: string;
   /** 按分区的状态哈希（①）：跨端一致性自检只比共同授权域 */
@@ -603,7 +612,6 @@ const GRAPH_SEED_WINDOW = 200;
 /** contentHash 索引缓存上限：超过即淘汰最久未访问的 namespace / 单域条目。 */
 const MAX_CONTENT_HASH_CACHE_NAMESPACES = 64;
 const MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE = 50_000;
-const MEMORY_NODE_TYPES = new Set<Node['type']>(['entity', 'fact', 'episode', 'skill', 'meta']);
 const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const DETAIL_PROTECTED_METADATA_KEYS = new Set([
   MEMORY_ENVELOPE_METADATA_KEY,
@@ -778,6 +786,15 @@ export class MemoryService {
     const extraSupersedes = Array.isArray(options?.extraSupersedes) ? options.extraSupersedes : [];
     if ((!Array.isArray(records) || records.length === 0) && extraSupersedes.length === 0) return [];
     records = Array.isArray(records) ? records : [];
+    for (const record of records) {
+      const namespace = normalizeNamespace(record.namespace);
+      if (namespace.startsWith('__')) {
+        throw new ValidationError(`namespace 非法：不能使用保留域 ${namespace}`, {
+          field: 'namespace',
+          namespace,
+        });
+      }
+    }
     return this.withPermit(options?.permit, async (permit) => {
       const namespaceSet = new Set<string>(records.map((record) => normalizeNamespace(record.namespace)));
       // P2：extraSupersedes-only 路径也必须按 LCK-4 → namespace 锁顺序覆盖 replacement/target 所在 namespace。
@@ -1608,7 +1625,7 @@ export class MemoryService {
 
   /** contentHash 索引可复用判定（含 base 形状 lifecycle metadata 兼容）。 */
   private isActiveContentHashNode(node: Node | null | undefined, now: number): boolean {
-    if (!node || node.deletedAt || isInternalNode(node)) return false;
+    if (!node || node.deletedAt || isInternalNode(node) || isReservedNamespaceNode(node)) return false;
     const metadata = (node.metadata ?? {}) as Record<string, unknown>;
     const lifecycleState = metadata.lifecycleState;
     if (typeof lifecycleState === 'string' && lifecycleState !== 'active') return false;
@@ -1817,6 +1834,7 @@ export class MemoryService {
         && this.passFilters(node, query, entityFilterKeys)
         && !node.deletedAt
         && !isInternalNode(node)
+        && !isReservedNamespaceNode(node)
         && (includeArchived || !isArchived(node))
         // 修正/retire 后旧记录保留为历史证据，但默认不再作为“当前事实”召回；
         // fact/preference 的 asOf 只回卷 valid time，非 fact 不回卷 lifecycle。
@@ -2053,6 +2071,7 @@ export class MemoryService {
       !node.deletedAt
       && this.passFilters(node, query, entityFilterKeys)
       && !isInternalNode(node)
+      && !isReservedNamespaceNode(node)
       // 防御性收口：即使上游某个通道漏了 archived，最终 filtered 也不得放行。
       && (includeArchived || !isArchived(node))
       && matchesMemoryTypes(node, query.types)
@@ -2155,6 +2174,7 @@ export class MemoryService {
       && matchesQueryRecordFilters(node, query.filters, entityFilterKeys)
       && !node.deletedAt
       && !isInternalNode(node)
+      && !isReservedNamespaceNode(node)
       && (includeArchived || !isArchived(node))
       && isReadableAtRecall(node, includeHistory, asOf)
     );
@@ -2282,10 +2302,11 @@ export class MemoryService {
             this.mebular.graph.getNode(edge.source),
             this.mebular.graph.getNode(edge.target),
           ]);
-          // 防御性过滤：内部/归档对象不得经关系端点泄漏给普通 search。
+          // 防御性过滤：内部/保留域/归档对象不得经关系端点泄漏给普通 search。
           const visible = (node: Node | null): boolean =>
-            Boolean(node)
+            node !== null
             && !isInternalNode(node)
+            && !isReservedNamespaceNode(node)
             && (includeArchived || !isArchived(node))
             && isReadableAtRecall(node, includeHistory, asOf);
           if (!visible(sourceNode) || !visible(targetNode)) {
@@ -2330,9 +2351,13 @@ export class MemoryService {
   /**
    * 管理读面统一记录列表（Console /admin/api/memories 与管理排障共用）。
    *
-   * 过滤只使用 core 的生命周期/可见性规则：`deletedAt`、`isArchived`、`isInternalNode`；
-   * 不复制任何 Runtime 类型名或管理面自定义规则。默认与公共查询一致，
-   * 显式 `includeDeleted` / `includeArchived` / `includeInternal` 才放开对应集合。
+   * 默认只返回用户记忆记录白名单类型（fact/episode/skill/entity/meta；
+   * preference/observation 为 fact/episode 的语义 kind），并过滤 deletedAt、
+   * isArchived、isInternalNode、保留域（`__*`，含 `__policy__`）与 lifecycle inactive；
+   * Fleet 消息（chatter_message 等）和 Runtime 内部对象（detail_record/context_checkpoint 等）
+   * 不进入默认记忆列表。
+   * 显式 `includeDeleted` / `includeArchived` / `includeInternal` 才放开对应集合；
+   * `includeInternal` 是管理诊断面，可查看非白名单内部对象但仍不包含 Fleet 消息。
    * 排序与旧 Console 读面一致（createdAt 倒序），`limit` 在过滤/排序后截断。
    */
   async listRecords(options: MemoryRecordListOptions = {}): Promise<MemoryRecordList> {
@@ -2343,9 +2368,14 @@ export class MemoryService {
     const includeLifecycleHistory = options.includeHistory === true;
     const now = Date.now();
     const filtered = nodes.filter((node) => {
+      const reservedNamespace = isReservedNamespaceNode(node);
+      const internalLike = isInternalNode(node) || reservedNamespace;
+      const allowedType = isUserMemoryRecordNodeType(node.type)
+        || (options.includeInternal === true && internalLike);
+      if (!allowedType) return false;
       if (!options.includeDeleted && node.deletedAt) return false;
       if (!options.includeArchived && isArchived(node)) return false;
-      if (!options.includeInternal && isInternalNode(node)) return false;
+      if (!options.includeInternal && internalLike) return false;
       if (!includeLifecycleHistory && isLifecycleInactive(node)) return false;
       if (!includeHistory && !isCurrentlyValidFact(node, now)) return false;
       if (options.namespace !== undefined && !matchesNamespace(node.namespace, options.namespace)) {
@@ -3114,8 +3144,8 @@ export class MemoryService {
     const asOf = resolveAsOf(options?.asOf);
     const namespace = options?.namespace ?? options?.domains;
     const start = await this.mebular.graph.getNode(startId);
-    // 内部对象不是公共记忆图的一部分；从内部 id 起遍历直接拒绝（不返回部分图）。
-    if (start && isInternalNode(start)) {
+    // 内部对象/保留域不是公共记忆图的一部分；从内部 id 起遍历直接拒绝（不返回部分图）。
+    if (start && (isInternalNode(start) || isReservedNamespaceNode(start))) {
       throw new MebularError('内部对象不可通过记忆图访问', 'INTERNAL_OBJECT');
     }
     const result = await this.mebular.graph.traverse(startId, {
@@ -3128,6 +3158,7 @@ export class MemoryService {
     // 内部对象无论 includeArchived 与否都不可见。
     const keep = (node: Node): boolean =>
       !isInternalNode(node)
+      && !isReservedNamespaceNode(node)
       && (includeArchived || !isArchived(node))
       && isReadableAtRecall(node, includeHistory, asOf);
     const keptNodes = result.visitedNodes.filter(keep);
@@ -3245,24 +3276,7 @@ export class MemoryService {
   async stats(): Promise<MemoryStats> {
     const { nodes, edges } = await this.snapshot();
     const list = domainStatsFromNodes(nodes, { includeReserved: false });
-    const counts = {
-      nodes: 0,
-      memoryRecords: 0,
-      compacts: 0,
-      checkpoints: 0,
-      selfRecords: 0,
-      details: 0,
-      detailBytes: 0,
-    };
-    for (const entry of list) {
-      counts.nodes += entry.count;
-      counts.memoryRecords += entry.memoryRecords;
-      counts.compacts += entry.internalKinds.compact ?? 0;
-      counts.checkpoints += entry.internalKinds.context_checkpoint ?? 0;
-      counts.selfRecords += entry.internalKinds.self_record ?? 0;
-      counts.details += entry.internalKinds.detail_record ?? 0;
-      counts.detailBytes += entry.detailBytes;
-    }
+    const counts = countsFromDomainStats(list);
     return {
       nodeCount: nodes.length,
       edgeCount: edges.length,
@@ -3297,6 +3311,7 @@ export class MemoryService {
 
   async status(): Promise<MemoryStatus> {
     const { nodes, edges } = await this.snapshot();
+    const counts = countsFromDomainStats(domainStatsFromNodes(nodes, { includeReserved: false }));
     const node = this.mebular.node;
     const lanStatus = node?.getLanStatus?.();
     const syncStatus = await this.syncStatus();
@@ -3308,6 +3323,7 @@ export class MemoryService {
       relays: this.mebular.relayServers,
       nodeCount: nodes.length,
       edgeCount: edges.length,
+      counts,
       stateHash: computeStateHash(nodes, edges),
       stateHashByNamespace: computeStateHashByNamespace(nodes, edges),
       atRest: this.mebular.atRestEncryption,
@@ -4844,11 +4860,49 @@ function structuredContentHash(record: StructuredMemoryRecord): string {
 
 // ---------- 映射（与既有 provider 输出保持同形） ----------
 
+function countsFromDomainStats(list: MemoryDomainStats[]): MemoryStats['counts'] {
+  const counts = {
+    nodes: 0,
+    memoryRecords: 0,
+    compacts: 0,
+    checkpoints: 0,
+    selfRecords: 0,
+    details: 0,
+    detailBytes: 0,
+  };
+  for (const entry of list) {
+    counts.nodes += entry.count;
+    counts.memoryRecords += entry.memoryRecords;
+    counts.compacts += entry.internalKinds.compact ?? 0;
+    counts.checkpoints += entry.internalKinds.context_checkpoint ?? 0;
+    counts.selfRecords += entry.internalKinds.self_record ?? 0;
+    counts.details += entry.internalKinds.detail_record ?? 0;
+    counts.detailBytes += entry.detailBytes;
+  }
+  return counts;
+}
+
+/** 保留域（`__*`，含 `__policy__`）不是用户记忆域；普通记忆读写不得进入。 */
+function isReservedNamespaceNode(node: Pick<Node, 'namespace'>): boolean {
+  return domainOfNamespace(node.namespace).startsWith('__');
+}
+
+/** 有效用户记忆记录：白名单类型 + 默认 listRecords 可见性（非内部/保留域/归档/墓碑/lifecycle inactive）。 */
+function isEffectiveUserMemoryRecord(node: Node): boolean {
+  return isUserMemoryRecordNodeType(node.type)
+    && !node.deletedAt
+    && !isArchived(node)
+    && !isInternalNode(node)
+    && !isReservedNamespaceNode(node)
+    && !isLifecycleInactive(node);
+}
+
 /**
- * 统一域聚合：`stats()` 与管理面 `namespaceStats()` 共用，避免两套计数规则。
- * `count` = 非内部节点数（排除所有 `metadata.internal === true` / 保留 namespace 的内部对象；
- * 仍含归档/墓碑）；`memoryRecords` 只统计已知记忆节点类型；
- * `internalObjects`/`internalKinds` 单独观测内部对象，不进入普通域计数。
+ * 统一域聚合：`stats()`、`status()` 与管理面 `namespaceStats()` 共用，避免两套计数规则。
+ * `count` = 非内部节点数（排除所有 `metadata.internal === true` / 保留 namespace 节点；
+ * 仍含归档/墓碑）；`memoryRecords` 只统计有效用户记忆记录（类型白名单 + 默认 listRecords
+ * 可见性，排除归档/墓碑/lifecycle inactive/Fleet 消息、保留域与内部对象），与默认列表
+ * total 同口径；`internalObjects`/`internalKinds` 单独观测内部对象/保留域节点，不进入普通域计数。
  */
 function domainStatsFromNodes(nodes: Node[], options: { includeReserved: boolean }): MemoryDomainStats[] {
   const domains = new Map<string, MemoryDomainStats>();
@@ -4869,7 +4923,8 @@ function domainStatsFromNodes(nodes: Node[], options: { includeReserved: boolean
       };
       domains.set(domain, entry);
     }
-    const internal = isInternalNode(node);
+    const reserved = domain.startsWith('__');
+    const internal = isInternalNode(node) || reserved;
     if (!internal) entry.count += 1;
     if (isDetailNode(node) && !node.deletedAt) entry.detailBytes += detailBytes(node);
     if (internal) {
@@ -4878,7 +4933,7 @@ function domainStatsFromNodes(nodes: Node[], options: { includeReserved: boolean
       if (kind) {
         entry.internalKinds[kind] = (entry.internalKinds[kind] ?? 0) + 1;
       }
-    } else if (MEMORY_NODE_TYPES.has(node.type)) {
+    } else if (isEffectiveUserMemoryRecord(node)) {
       entry.memoryRecords += 1;
     }
     entry.lastUpdatedAt = Math.max(

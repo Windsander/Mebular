@@ -29,7 +29,7 @@ describe('MemoryService', () => {
   });
 
   afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   async function makeService(deviceId = 'device-A'): Promise<{ app: Mebular; service: MemoryService }> {
@@ -200,10 +200,11 @@ describe('MemoryService', () => {
     const notesStats = reservedStats.find((entry) => entry.domain === 'notes');
     expect(notesStats).toMatchObject({
       count: 3,
-      memoryRecords: 3,
+      memoryRecords: 1,
       internalObjects: 1,
       internalKinds: { compact: 1 },
     });
+    expect((await service.stats()).counts.memoryRecords).toBe(plain.total);
     expect(reservedStats.some((entry) => entry.domain === '__raw__')).toBe(true);
     expect((await service.namespaceStats()).some((entry) => entry.domain === '__raw__')).toBe(false);
     expect((await service.stats()).domains).toEqual(await service.namespaceStats());
@@ -242,6 +243,131 @@ describe('MemoryService', () => {
     await app.shutdown();
   });
 
+  it('listRecords / stats：用户记忆类型白名单、有效计数与 Fleet 数据保留', async () => {
+    const { app, service } = await makeService();
+    const [fact, episode, archived, deleted] = await withLegacyPermit(service, (permit) => service.write([
+      { type: 'fact', content: '有效事实' },
+      { type: 'episode', content: '有效会话', metadata: { episodeType: 'conversation' } },
+      { type: 'fact', content: '归档事实' },
+      { type: 'fact', content: '墓碑事实' },
+    ], { permit }));
+    await withLegacyPermit(service, (permit) => service.archive([archived!.id], true, { permit }));
+    await withLegacyPermit(service, (permit) => service.delete([deleted!.id], { permit }));
+
+    // legacy/外部形状：只有 content.text 的事实仍属用户记忆记录。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
+    const textFact = await app.graph.createNode('fact', { text: '仅 text 字段正文' }, undefined, {
+      namespace: 'default',
+    });
+    // Fleet chatter 走独立节点类型，不得进入默认记忆列表/有效计数，也不得被改标记。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
+    const chatter = await app.graph.createNode('chatter_message', {
+      v: 1,
+      messageId: 'm1@device-A',
+      from: { device: 'device-A', agent: 'board' },
+      topic: 'status',
+      text: 'fleet hello',
+    }, undefined, { namespace: 'tasks' });
+    // 内部 detail / checkpoint 默认同样不可见。
+    const detail = await withLegacyPermit(service, (permit) => service.writeDetails([{
+      domain: 'default',
+      detailKind: 'raw_chunk',
+      role: 'user',
+      text: 'detail evidence',
+      recordIds: [fact!.id],
+    }], { permit }));
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
+    const checkpoint = await app.graph.createNode('context_checkpoint', { summary: 'checkpoint' }, undefined, {
+      namespace: 'default',
+      metadata: { internal: true, internalObject: { schema: 1, kind: 'context_checkpoint' } },
+    });
+
+    const plain = await service.listRecords();
+    expect(plain.total).toBe(3);
+    expect(plain.nodes.map((node) => node.id).sort())
+      .toEqual([fact!.id, episode!.id, textFact.id].sort());
+
+    const stats = await service.stats();
+    expect(stats.counts.memoryRecords).toBe(plain.total);
+    const status = await service.status();
+    expect(status.counts.memoryRecords).toBe(plain.total);
+    expect(status.nodeCount).toBe((await app.graph.listNodes()).length);
+    expect(stats.counts.memoryRecords).toBe(status.counts.memoryRecords);
+
+    const withDeleted = await service.listRecords({ includeDeleted: true });
+    expect(withDeleted.nodes.map((node) => node.id)).toContain(deleted!.id);
+    expect(withDeleted.nodes.map((node) => node.id)).not.toContain(chatter.id);
+
+    const withInternal = await service.listRecords({ includeInternal: true });
+    expect(withInternal.nodes.map((node) => node.id))
+      .toEqual(expect.arrayContaining([detail.results[0]!.id, checkpoint.id]));
+    expect(withInternal.nodes.map((node) => node.id)).not.toContain(chatter.id);
+
+    // 只读接口不改 Fleet 节点：仍在图里、未删除、未设置内部标记。
+    const storedChatter = await app.graph.getNode(chatter.id);
+    expect(storedChatter).toMatchObject({
+      id: chatter.id,
+      type: 'chatter_message',
+      namespace: 'tasks',
+      content: {
+        messageId: 'm1@device-A',
+        text: 'fleet hello',
+      },
+    });
+    expect(storedChatter?.deletedAt).toBeUndefined();
+    expect(storedChatter?.metadata?.internal).not.toBe(true);
+
+    await app.shutdown();
+  });
+
+  it('保留域 __policy__：普通写拒绝；既有 raw 节点在 list/count/namespaceStats 口径一致', async () => {
+    const { app, service } = await makeService();
+    await expect(withLegacyPermit(service, (permit) => service.write([{
+      type: 'fact',
+      content: 'policy probe',
+      metadata: { namespace: '__policy__' },
+    }], { permit }))).rejects.toThrow(/保留域|__policy__/);
+    await expect(withLegacyPermit(service, (permit) => service.writeRecords([{
+      kind: 'fact',
+      content: { subject: 'user', predicate: 'note', object: 'policy probe 2' },
+      namespace: '__policy__',
+    }], { permit }))).rejects.toThrow(/保留域|__policy__/);
+    expect((await app.graph.listNodes({ namespace: '__policy__' })).length).toBe(0);
+
+    const [valid] = await withLegacyPermit(service, (permit) => service.write([
+      { type: 'fact', content: '有效记忆' },
+    ], { permit }));
+    // 历史 raw 节点（绕过普通写路径）也不得进入默认记忆列表/有效计数。
+// @ts-expect-error AB: GraphStore permit required (legacy test compat wrapper runtime provides permit)
+    const rawPolicy = await app.graph.createNode('fact', {
+      subject: 'policy', predicate: 'probe', object: 'legacy raw policy',
+    }, undefined, { namespace: '__policy__' });
+
+    const plain = await service.listRecords();
+    expect(plain.total).toBe(1);
+    expect(plain.nodes.map((node) => node.id)).toEqual([valid!.id]);
+    expect((await service.query({})).totalMatches).toBe(1);
+    expect((await service.query({ query: 'legacy raw policy' })).totalMatches).toBe(0);
+    expect((await service.query({ filters: { namespace: '__policy__' } })).totalMatches).toBe(0);
+    expect((await service.search({ query: 'legacy raw policy' })).memories).toHaveLength(0);
+    const stats = await service.stats();
+    const status = await service.status();
+    expect(stats.counts.memoryRecords).toBe(plain.total);
+    expect(status.counts.memoryRecords).toBe(plain.total);
+
+    const namespaces = await service.namespaceStats({ includeReserved: true });
+    expect(namespaces.find((entry) => entry.domain === '__policy__')).toMatchObject({
+      count: 0,
+      memoryRecords: 0,
+      internalObjects: 1,
+      internalKinds: { fact: 1 },
+    });
+    expect((await service.listRecords({ includeInternal: true })).nodes.map((node) => node.id))
+      .toContain(rawPolicy.id);
+
+    await app.shutdown();
+  });
+
   it('status：设备/计数/状态哈希/开关字段', async () => {
     const { app, service } = await makeService();
     await withLegacyPermit(service, (permit) => service.write([{ type: 'fact', content: 'x' }], { permit }));
@@ -249,6 +375,8 @@ describe('MemoryService', () => {
     expect(status.deviceId).toBe('device-A');
     expect(status.nodeCount).toBe(1);
     expect(status.edgeCount).toBe(0);
+    expect(status.counts.memoryRecords).toBe(1);
+    expect(status.counts.nodes).toBe(1);
     expect(status.stateHash).toMatch(/^[0-9a-f]{64}$/);
     expect(status.running).toBe(false);
     expect(status.atRest).toBe(false);

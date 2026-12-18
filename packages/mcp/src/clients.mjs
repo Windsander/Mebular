@@ -276,11 +276,81 @@ export function snippetFor(format, options = {}) {
 // A-18：探针/验证输出卫生（只打印键名/变量名，绝不回显凭据值）
 // ---------------------------------------------------------------------------
 
-/** 抹掉形如 `token=…` / `api_key: …` / `Authorization: Bearer …` 的值。 */
+/**
+ * standalone Bearer 的严格凭据形状：
+ * - 纯字母：排除全小写/全大写普通词以及首字母大写普通词（tokens / authentication / Token）；
+ *   保留真正 mixed-case 凭据（AbCdEf / BearerToken / JTLVZWtC）。
+ * - 含数字或符号的随机 token 继续按凭据处理。
+ */
+function isStandaloneBearerCredential(token) {
+  if (!/^[A-Za-z0-9._~+/=-]{6,}$/.test(token)) return false;
+  const hasLower = /[a-z]/.test(token);
+  const hasUpper = /[A-Z]/.test(token);
+  if (/^[A-Za-z]+$/.test(token)) {
+    if (!(hasLower && hasUpper)) return false;
+    if (/^[A-Z][a-z]+$/.test(token)) return false;
+    return true;
+  }
+  return /[0-9._~+/=-]/.test(token) || (hasLower && hasUpper);
+}
+
+/** standalone Basic 必须是 canonical 标准 base64 且解码后为可打印 user:pass（user 非空）。 */
+function isStandaloneBasicCredential(token) {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token)) return false;
+  if (token.length % 4 === 1) return false;
+  if (token.includes('=') && token.length % 4 !== 0) return false;
+  const padded = token + '='.repeat((4 - (token.length % 4)) % 4);
+  let bytes;
+  try {
+    bytes = Buffer.from(padded, 'base64');
+  } catch {
+    return false;
+  }
+  if (bytes.toString('base64') !== padded) return false;
+  const decoded = bytes.toString('utf8');
+  if (decoded.length === 0 || decoded.includes('\uFFFD')) return false;
+  if (!Buffer.from(decoded, 'utf8').equals(bytes)) return false;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(decoded)) return false;
+  return decoded.indexOf(':') > 0;
+}
+
+/**
+ * 抹掉常见凭据：PEM 私钥块、Authorization/Proxy-Authorization Bearer/Basic、
+ * 带引号（可含空格）或裸值的 token/secret/password/api_key/access_token/refresh_token/private_key 赋值，
+ * 以及严格形状的 standalone Bearer/Basic、sk-/ghp_/xox-/AKIA/AIza 等 token 形状与 URL userinfo。
+ * 输出保持键名/分隔符，值统一替换为 `<redacted>`。
+ */
 export function redactSecrets(text) {
   return String(text ?? '')
-    .replace(/(\bBearer\s+)[A-Za-z0-9\-._~+/=]+/gi, '$1<redacted>')
-    .replace(/((?:\b|["'])(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization|credential|private[_-]?key)(?:\b|["'])\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1<redacted>');
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[^-]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[^-]*-----|$)/gi,
+      '<redacted>',
+    )
+    .replace(
+      /(?<![A-Za-z0-9])(authorization)(?![A-Za-z0-9])(["']?\s*[:=]\s*)((?:bearer|basic)\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+      (_match, key, sep, scheme) => `${key}${sep}${scheme ? `${scheme.trim()} ` : ''}<redacted>`,
+    )
+    .replace(
+      /(?<![A-Za-z0-9])((?:access[ _-]?token|refresh[ _-]?token|id[ _-]?token|auth[ _-]?token|api[ _-]?key|access[ _-]?key|private[ _-]?key|secret[ _-]?key|client[ _-]?secret|credentials?|password|passwd|passphrase|token|secret|cookie)(?![A-Za-z0-9])["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+      '$1<redacted>',
+    )
+    .replace(/\b(Bearer)\s+([A-Za-z0-9._~+/=-]{2,})(?![A-Za-z0-9._~+/=-])/gi, (match, scheme, token) => {
+      const credential = token.replace(/\.+$/, '');
+      if (!isStandaloneBearerCredential(credential)) return match;
+      return `${scheme} <redacted>${token.slice(credential.length)}`;
+    })
+    .replace(/\b(Basic)\s+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])/gi, (match, scheme, token) => {
+      if (!isStandaloneBasicCredential(token)) return match;
+      return `${scheme} <redacted>`;
+    })
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '<redacted>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, '<redacted>')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '<redacted>')
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '<redacted>')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '<redacted>')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '<redacted>')
+    .replace(/\bmeb_[A-Za-z0-9]{16,}\b/g, '<redacted>')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1<redacted>@');
 }
 
 // ---------------------------------------------------------------------------

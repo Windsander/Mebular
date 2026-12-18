@@ -19,6 +19,7 @@ import { POLICY_NAMESPACE, normalizeNamespace } from '@mebular/core';
 import { configPath } from './config.mjs';
 import { cloudError, displayPath, readRegistry, resolveCloudRoot } from './profiles.mjs';
 import { TOOL_NAMES } from './tools.mjs';
+import { redactSecrets } from './clients.mjs';
 import { hotPaths, readApplyPending, readApplyResult } from './config-apply.mjs';
 import {
   CONFIG_SCHEMA_BY_PATH,
@@ -414,6 +415,16 @@ export function collectOnlinePeers(app) {
 /** GET /admin/api/overview */
 export async function buildOverview({ app, service, cloud, runtime }) {
   const status = await service.status();
+  // 旧适配器/测试桩可能只返回 status；补齐 stats.counts（memoryRecords = 有效记忆记录数）。
+  let statusView = status;
+  if (status && typeof status === 'object' && !status.counts && typeof service.stats === 'function') {
+    try {
+      const stats = await service.stats();
+      if (stats?.counts) statusView = { ...status, counts: stats.counts };
+    } catch {
+      statusView = status;
+    }
+  }
   const { peers } = collectOnlinePeers(app);
   let blockedCount = 0;
   try {
@@ -476,7 +487,7 @@ export async function buildOverview({ app, service, cloud, runtime }) {
       multiaddrs: status.listenAddrs,
       relays: status.relays,
     },
-    status,
+    status: statusView,
     onlinePeers: peers.filter((p) => p.authenticated),
     blockedCount,
     ...(convergence ? { convergence } : {}),
@@ -1200,17 +1211,30 @@ export async function buildMemories({ service, url }) {
   } catch {
     records = { total: 0, nodes: [] };
   }
+  // 先统一脱敏再截断：避免引号内空格/私钥块/复合 token 键被截断后泄漏剩余明文。
   const previewOf = (node) => {
     const content = node?.content ?? {};
-    if (typeof content === 'string') return content.slice(0, 160);
+    if (typeof content === 'string') return redactSecrets(content).slice(0, 160);
+    if (!content || typeof content !== 'object') return '';
+    const firstText = (keys) => {
+      for (const key of keys) {
+        const value = content[key];
+        if (typeof value === 'string' && value.trim().length > 0) return value;
+      }
+      return '';
+    };
     if (node?.type === 'fact') {
-      const f = content;
-      const triple = `${f.subject ?? ''} ${f.predicate ?? ''} ${f.object ?? ''}`.trim();
-      const text = typeof f.object === 'string' && f.object.length > 0 ? f.object : triple;
-      return text.slice(0, 160);
+      const triple = [content.subject, content.predicate, content.object]
+        .filter((part) => typeof part === 'string' && part.length > 0)
+        .join(' ')
+        .trim();
+      const text = typeof content.object === 'string' && content.object.length > 0 ? content.object : triple;
+      return redactSecrets(text
+        || firstText(['content', 'text', 'title', 'name', 'description', 'summary', 'value'])).slice(0, 160);
     }
-    const text = content.content ?? content.name ?? content.description ?? content.value ?? '';
-    return String(text).slice(0, 160);
+    // 只读取展示字段（正文/标题/回退），不输出 metadata 或任意 JSON，保持 160 字符预览上限。
+    const text = firstText(['content', 'text', 'title', 'name', 'description', 'summary', 'value']);
+    return redactSecrets(text).slice(0, 160);
   };
   const memories = records.nodes.map((node) => ({
     id: node.id,

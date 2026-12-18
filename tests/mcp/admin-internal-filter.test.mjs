@@ -62,7 +62,7 @@ describe('Console 管理读面统一走 MemoryService', () => {
 
   afterEach(async () => {
     await app.shutdown().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it('buildMemories 的 total/rows 与 listRecords 一致（各 include* 与 namespace/limit）', async () => {
@@ -165,7 +165,7 @@ describe('Console 管理读面统一走 MemoryService', () => {
     expect((await service.stats()).domains.map((entry) => entry.domain)).not.toContain('__raw__');
 
     const notes = rows.find((entry) => entry.namespace === 'notes');
-    expect(notes).toMatchObject({ count: 3, memoryRecords: 3, internalObjects: 1, declared: false });
+    expect(notes).toMatchObject({ count: 3, memoryRecords: 1, internalObjects: 1, declared: false });
 
     // 只有域公告、没有节点的域仍显示（count=0）。
     await app.declareNamespace({ namespace: 'ledger' });

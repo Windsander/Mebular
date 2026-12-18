@@ -276,10 +276,34 @@ export function snippetFor(format, options = {}) {
 // A-18：探针/验证输出卫生（只打印键名/变量名，绝不回显凭据值）
 // ---------------------------------------------------------------------------
 
+/** standalone Bearer 的严格凭据形状：拒绝普通英文单词/短语（如 "Bearer tokens"）。 */
+function isStandaloneBearerCredential(token) {
+  if (!/^[A-Za-z0-9._~+/=-]{6,}$/.test(token)) return false;
+  if (/^[A-Za-z]+$/.test(token)) return false;
+  return /[0-9._~+/=-]/.test(token) || (/[a-z]/.test(token) && /[A-Z]/.test(token));
+}
+
+/** standalone Basic 必须是合法 base64 且解码后为 user:pass（user 非空）。 */
+function isStandaloneBasicCredential(token) {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token)) return false;
+  if (token.length % 4 === 1) return false;
+  if (token.includes('=') && token.length % 4 !== 0) return false;
+  const padded = token + '='.repeat((4 - (token.length % 4)) % 4);
+  let decoded;
+  try {
+    decoded = Buffer.from(padded, 'base64').toString('utf8');
+  } catch {
+    return false;
+  }
+  if (decoded.length === 0 || decoded.includes('\uFFFD')) return false;
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) return false;
+  return decoded.indexOf(':') > 0;
+}
+
 /**
- * 抹掉常见凭据：PEM 私钥块、Bearer/Basic 认证、带引号（可含空格）或裸值的
- * token/secret/password/api_key/access_token/refresh_token/private_key 赋值，
- * 以及 sk-/ghp_/xox-/AKIA/AIza 等常见 token 形状与 URL userinfo。
+ * 抹掉常见凭据：PEM 私钥块、Authorization/Proxy-Authorization Bearer/Basic、
+ * 带引号（可含空格）或裸值的 token/secret/password/api_key/access_token/refresh_token/private_key 赋值，
+ * 以及严格形状的 standalone Bearer/Basic、sk-/ghp_/xox-/AKIA/AIza 等 token 形状与 URL userinfo。
  * 输出保持键名/分隔符，值统一替换为 `<redacted>`。
  */
 export function redactSecrets(text) {
@@ -296,7 +320,15 @@ export function redactSecrets(text) {
       /(?<![A-Za-z0-9])((?:access[ _-]?token|refresh[ _-]?token|id[ _-]?token|auth[ _-]?token|api[ _-]?key|access[ _-]?key|private[ _-]?key|secret[ _-]?key|client[ _-]?secret|credentials?|password|passwd|passphrase|token|secret|cookie)(?![A-Za-z0-9])["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
       '$1<redacted>',
     )
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer <redacted>')
+    .replace(/\b(Bearer)\s+([A-Za-z0-9._~+/=-]{2,})(?![A-Za-z0-9._~+/=-])/gi, (match, scheme, token) => {
+      const credential = token.replace(/\.+$/, '');
+      if (!isStandaloneBearerCredential(credential)) return match;
+      return `${scheme} <redacted>${token.slice(credential.length)}`;
+    })
+    .replace(/\b(Basic)\s+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])/gi, (match, scheme, token) => {
+      if (!isStandaloneBasicCredential(token)) return match;
+      return `${scheme} <redacted>`;
+    })
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '<redacted>')
     .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, '<redacted>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '<redacted>')

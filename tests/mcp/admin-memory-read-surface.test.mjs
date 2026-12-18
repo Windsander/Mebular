@@ -329,4 +329,45 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
     expect(longRow.preview.length).toBe(160);
     expect(longRow.preview).not.toMatch(/correct|horse|battery|password="corr/);
   });
+
+  it('预览脱敏：standalone/Authorization/Proxy-Authorization Basic 与 Bearer 严格形状，全字段覆盖', async () => {
+    const basic = 'dXNlcjpwYXNz';
+    const basicPadded = 'dXNlcjpwYXNzMQ==';
+    const credentialCases = [
+      { type: 'episode', content: { episodeType: 'conversation', content: `Basic ${basic}` }, expected: /^Basic <redacted>$/ },
+      { type: 'fact', content: { text: `basic ${basicPadded}` }, expected: /^basic <redacted>$/ },
+      { type: 'episode', content: { episodeType: 'conversation', title: `Authorization: Basic ${basic}` }, expected: /^Authorization: Basic <redacted>$/ },
+      { type: 'fact', content: { summary: `Proxy-Authorization: Basic ${basicPadded}` }, expected: /^Proxy-Authorization: Basic <redacted>$/ },
+      { type: 'fact', content: { text: 'Bearer BEARER_STANDALONE_999' }, expected: /^Bearer <redacted>$/ },
+      { type: 'episode', content: { episodeType: 'conversation', content: 'Proxy-Authorization: Bearer BEARER_PROXY_888' }, expected: /^Proxy-Authorization: Bearer <redacted>$/ },
+    ];
+    const ordinaryCases = [
+      { type: 'episode', content: { episodeType: 'conversation', content: 'Bearer tokens are supported by the parser.' }, expected: 'Bearer tokens are supported by the parser.' },
+      { type: 'fact', content: { text: 'Basic authentication is required.' }, expected: 'Basic authentication is required.' },
+      { type: 'episode', content: { episodeType: 'conversation', title: 'Basic authentication' }, expected: 'Basic authentication' },
+      { type: 'fact', content: { summary: 'Bearer tokens are supported by the parser.' }, expected: 'Bearer tokens are supported by the parser.' },
+    ];
+    const created = [];
+    for (const item of [...credentialCases, ...ordinaryCases]) {
+      const node = await app.graph.createNode(item.type, item.content, undefined, { namespace: 'default' });
+      created.push({ id: node.id, expected: item.expected });
+    }
+    const { status, body } = await getJson('/admin/api/memories?limit=200');
+    expect(status).toBe(200);
+    const rows = new Map(body.memories.map((entry) => [entry.id, entry]));
+    for (const [index, item] of created.entries()) {
+      const row = rows.get(item.id);
+      expect(row).toBeTruthy();
+      if (index < credentialCases.length) {
+        expect(row.preview).toMatch(item.expected);
+        expect(row.preview).not.toContain(basic);
+        expect(row.preview).not.toContain(basicPadded);
+        expect(row.preview).not.toContain('BEARER_STANDALONE_999');
+        expect(row.preview).not.toContain('BEARER_PROXY_888');
+      } else {
+        expect(row.preview).toBe(item.expected);
+        expect(row.preview).not.toContain('<redacted>');
+      }
+    }
+  });
 });

@@ -190,6 +190,30 @@ describe('UX-2 助手注册表 / 写入器 / 验证器', () => {
     expect(masked).toContain('secret=<redacted>');
   });
 
+  it('A-18c：standalone/Authorization/Proxy-Authorization Basic 与 Bearer 严格形状；普通文案不误伤', () => {
+    const basic = 'dXNlcjpwYXNz';
+    const basicPadded = 'dXNlcjpwYXNzMQ==';
+    const cases = [
+      [`Basic ${basic}`, /^Basic <redacted>$/, basic],
+      [`basic ${basic}`, /^basic <redacted>$/, basic],
+      [`Basic ${basicPadded}`, /^Basic <redacted>$/, basicPadded],
+      [`Authorization: Basic ${basic}`, /^Authorization: Basic <redacted>$/, basic],
+      [`Proxy-Authorization: Basic ${basicPadded}`, /^Proxy-Authorization: Basic <redacted>$/, basicPadded],
+      [`authorization: basic ${basic}`, /^authorization: basic <redacted>$/, basic],
+      ['Bearer BEARER_STANDALONE_999', /^Bearer <redacted>$/, 'BEARER_STANDALONE_999'],
+      ['Proxy-Authorization: Bearer BEARER_PROXY_888', /^Proxy-Authorization: Bearer <redacted>$/, 'BEARER_PROXY_888'],
+    ];
+    for (const [input, expected, secret] of cases) {
+      const masked = redactSecrets(input);
+      expect(masked).toMatch(expected);
+      expect(masked).not.toContain(secret);
+    }
+    const ordinary = 'Bearer tokens are supported by the parser. Basic authentication is required for this endpoint.';
+    expect(redactSecrets(ordinary)).toBe(ordinary);
+    expect(redactSecrets('Bearer authentication is required.')).toBe('Bearer authentication is required.');
+    expect(redactSecrets('Basic authentication')).toBe('Basic authentication');
+  });
+
   // ---------- 写入器：merge-key（沙箱 fixture） ----------
 
   it('写入器 merge-key：备份 → 原子写 → 幂等 → 其他键无损 → 回滚', async () => {

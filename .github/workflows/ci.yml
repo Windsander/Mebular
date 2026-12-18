@@ -310,6 +310,224 @@ jobs:
       - name: Packaged runtime smoke (linux-unpacked resources)
         run: node apps/desktop/scripts/smoke-runtime.mjs --runtime apps/desktop/dist/linux-unpacked/resources
 
+      # linux 产物只需 x64 slice；verify-ab-d-gate 即使不传 --expect-platforms 也会对目录内报告 fail-closed。
+      - name: Packaged AB+D gate probe report (Electron ABI 146 / boot helper / L1-only disclosure)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms linux
+
       - name: Desktop smoke (bounded, no GUI process left behind)
         working-directory: apps/desktop
         run: npm run smoke
+
+      - name: Upload AB+D gate report (Linux)
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ab-d-linux-report
+          path: apps/desktop/dist/ab-d-gate-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # 三平台 AB+D 组合平台门禁：Linux（上方 desktop job）+ macOS universal（arm64 宿主 + Rosetta x64）
+  # + Windows x64；summary job 合并三平台 gate 报告并 fail-closed 校验 darwin/win32/linux。
+  # 触发：CI 的 push(main/release)/pull_request/merge_group，或 workflow_dispatch 指定分支。
+  desktop-ab-d-darwin:
+    name: desktop AB+D gate (macOS universal arm64+x64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build (repo artifacts)
+        run: npm run build
+
+      - name: Install desktop dependencies
+        run: npm ci --prefix apps/desktop
+
+      - name: Pack release tarballs (prepare-runtime input)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf release-pack
+          mkdir -p release-pack
+          ROOT="$PWD"
+          npm pack --pack-destination "$ROOT/release-pack"
+          for p in packages/fleet packages/service packages/mcp packages/memory-runtime packages/skill; do
+            (cd "$p" && npm pack --pack-destination "$ROOT/release-pack")
+          done
+
+      - name: Desktop runtime from release tarballs
+        run: node apps/desktop/scripts/prepare-runtime.mjs --tarballs release-pack
+
+      - name: Runtime smoke (serve /healthz / embed headers)
+        run: npm --prefix apps/desktop run smoke:runtime
+
+      # macos-15 标准 runner 为 arm64；x64 slice 通过 Rosetta 真实执行（不伪造 arm64-only 报告）。
+      - name: Install Rosetta 2 (x64 slice execution on arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = "arm64" ]; then
+            if ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+              sudo softwareupdate --install-rosetta --agree-to-license
+            fi
+            /usr/bin/arch -x86_64 /usr/bin/true
+          fi
+
+      - name: Build macOS universal DMG (unsigned; dual-slice probe + DMG verify)
+        run: npm --prefix apps/desktop run dist:mac
+
+      - name: Packaged runtime smoke (Mebular.app resources)
+        shell: bash
+        run: |
+          set -euo pipefail
+          RES="$(find apps/desktop/dist -type d -path '*Mebular.app/Contents/Resources' -print -quit)"
+          if [ -z "$RES" ]; then
+            echo "::error::未找到 Mebular.app/Contents/Resources"
+            ls -la apps/desktop/dist
+            exit 1
+          fi
+          echo "resources: $RES"
+          node apps/desktop/scripts/smoke-runtime.mjs --runtime "$RES"
+
+      - name: Verify AB+D gate report (macOS dual-slice)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms darwin
+
+      - name: Upload AB+D gate report (darwin)
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ab-d-darwin-report
+          path: apps/desktop/dist/ab-d-gate-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload macOS universal DMG (gate evidence)
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ab-d-darwin-dmg
+          path: apps/desktop/dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  desktop-ab-d-win32:
+    name: desktop AB+D gate (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build (repo artifacts)
+        run: npm run build
+
+      - name: Install desktop dependencies
+        run: npm ci --prefix apps/desktop
+
+      - name: Pack release tarballs (prepare-runtime input)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path release-pack) { Remove-Item -Recurse -Force release-pack }
+          New-Item -ItemType Directory -Path release-pack | Out-Null
+          $root = (Get-Location).Path
+          npm pack --pack-destination "$root/release-pack"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($p in @('packages/fleet','packages/service','packages/mcp','packages/memory-runtime','packages/skill')) {
+            Push-Location $p
+            npm pack --pack-destination "$root/release-pack"
+            $code = $LASTEXITCODE
+            Pop-Location
+            if ($code -ne 0) { exit $code }
+          }
+
+      - name: Desktop runtime from release tarballs
+        run: node apps/desktop/scripts/prepare-runtime.mjs --tarballs release-pack
+
+      - name: Runtime smoke (serve /healthz / embed headers)
+        run: npm --prefix apps/desktop run smoke:runtime
+
+      - name: Build Windows NSIS x64 (unsigned; packaged ABI probe)
+        run: npm --prefix apps/desktop run dist:win
+
+      - name: Packaged runtime smoke (win-unpacked resources)
+        shell: pwsh
+        working-directory: apps/desktop
+        run: |
+          $resources = Join-Path $PWD 'dist/win-unpacked/resources'
+          if (-not (Test-Path $resources)) {
+            Write-Error "未找到 $resources"
+            Get-ChildItem dist -Directory | Select-Object FullName
+            exit 1
+          }
+          Write-Host "resources: $resources"
+          node scripts/smoke-runtime.mjs --runtime $resources
+
+      - name: Verify AB+D gate report (Windows)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms win32
+
+      - name: Upload AB+D gate report (win32)
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ab-d-win32-report
+          path: apps/desktop/dist/ab-d-gate-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  desktop-ab-d-summary:
+    name: desktop AB+D gate summary (darwin+win32+linux)
+    needs: [desktop, desktop-ab-d-darwin, desktop-ab-d-win32]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download AB+D gate reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-ab-d-*-report
+          path: reports
+          merge-multiple: true
+          if-no-files-found: error
+
+      - name: Verify combined three-platform AB+D gate (darwin x64+arm64 / win32 / linux)
+        run: node scripts/verify-ab-d-gate.mjs --dir reports --expect-platforms darwin,win32,linux

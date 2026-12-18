@@ -236,7 +236,9 @@ jobs:
   desktop-macos:
     name: desktop macOS universal DMG
     needs: verify
-    runs-on: macos-latest
+    # macos-15 标准 runner 为 arm64：arm64 slice 原生执行，x64 slice 通过 Rosetta 真实执行，
+    # 从而由一次 dist:mac 产出 x64+arm64 双 slice 合并 gate 报告（单 slice 仍 fail-closed）。
+    runs-on: macos-15
     timeout-minutes: 45
     permissions:
       contents: read
@@ -277,7 +279,18 @@ jobs:
       - name: Runtime smoke (tarball install)
         run: npm --prefix apps/desktop run smoke:runtime
 
-      - name: Build macOS universal DMG (unsigned)
+      - name: Install Rosetta 2 (x64 slice execution on arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = "arm64" ]; then
+            if ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+              sudo softwareupdate --install-rosetta --agree-to-license
+            fi
+            /usr/bin/arch -x86_64 /usr/bin/true
+          fi
+
+      - name: Build macOS universal DMG (unsigned; dual-slice probe + DMG verify)
         run: npm --prefix apps/desktop run dist:mac
 
       - name: Packaged runtime smoke (Mebular.app resources)
@@ -293,11 +306,20 @@ jobs:
           echo "resources: $RES"
           node apps/desktop/scripts/smoke-runtime.mjs --runtime "$RES"
 
+      # macOS 必须 x64+arm64 双 slice 真实通过（arm64 原生 + Rosetta x64）；单 slice 或缺任一 slice 即失败。
+      - name: Verify AB+D gate report (macOS dual-slice)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms darwin
+
       - name: Upload macOS installer
         uses: actions/upload-artifact@v4
         with:
           name: desktop-macos
-          path: apps/desktop/dist/*.dmg
+          # 上传全部 darwin gate 报告：combined（ab-d-gate-darwin.json）或分 slice 报告
+          # （ab-d-gate-darwin-x64.json / ab-d-gate-darwin-arm64.json）；release job 的
+          # verify-ab-d-gate 会合并校验 x64+arm64 双 slice 证据。
+          path: |
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/ab-d-gate-*.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -361,11 +383,16 @@ jobs:
           Write-Host "resources: $resources"
           node scripts/smoke-runtime.mjs --runtime $resources
 
+      - name: Verify AB+D gate report (Windows)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms win32
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
-          path: apps/desktop/dist/*.exe
+          path: |
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/ab-d-gate-*.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -427,6 +454,9 @@ jobs:
           fi
           node scripts/smoke-runtime.mjs --runtime "$RES"
 
+      - name: Verify AB+D gate report (Linux)
+        run: node scripts/verify-ab-d-gate.mjs --dir apps/desktop/dist --expect-platforms linux
+
       - name: Upload Linux installers
         uses: actions/upload-artifact@v4
         with:
@@ -434,6 +464,7 @@ jobs:
           path: |
             apps/desktop/dist/*.AppImage
             apps/desktop/dist/*.deb
+            apps/desktop/dist/ab-d-gate-*.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -613,6 +644,12 @@ jobs:
         with:
           name: hermes-plugins
           path: release-assets
+
+      - name: Verify AB+D shared release gate (all platforms probe passed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-ab-d-gate.mjs --dir release-assets --expect-platforms darwin,win32,linux
 
       - name: Verify asset set + generate SHA256SUMS.txt (installers + Hermes plugins)
         shell: bash

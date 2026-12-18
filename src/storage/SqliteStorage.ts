@@ -49,32 +49,14 @@ import {
   type SafeLockHandle,
 } from './safe-lock.js';
 
-interface SqliteStatementLike {
-  run(...params: unknown[]): unknown;
-  get(...params: unknown[]): unknown;
-  all(...params: unknown[]): unknown[];
-}
+import {
+  defaultSqliteModuleProvider as defaultModuleProvider,
+  type SqliteDatabaseLike,
+  type SqliteModuleLike,
+  type SqliteModuleProvider,
+} from './sqlite-provider.js';
 
-interface SqliteDatabaseLike {
-  exec(sql: string): void;
-  prepare(sql: string): SqliteStatementLike;
-  close(): void;
-}
-
-type SqliteModuleLike = {
-  DatabaseSync?: new (path: string, options?: { readOnly?: boolean }) => SqliteDatabaseLike;
-};
-export type SqliteModuleProvider = () => SqliteModuleLike | null;
-
-const defaultModuleProvider: SqliteModuleProvider = () => {
-  const getBuiltin = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
-  if (typeof getBuiltin !== 'function') return null;
-  try {
-    return (getBuiltin('node:sqlite') as SqliteModuleLike | undefined) ?? null;
-  } catch {
-    return null;
-  }
-};
+export type { SqliteModuleProvider } from './sqlite-provider.js';
 
 const SQLITE_UPSERT_NODE =
   'INSERT INTO nodes(id, payload, namespace) VALUES(?, ?, ?) ' +

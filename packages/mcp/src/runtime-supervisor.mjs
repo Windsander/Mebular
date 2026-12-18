@@ -502,7 +502,7 @@ export function createRuntimeServiceAdapter({
   };
   const source = resolveRuntimeServiceSource({ currentState, fallbackProvider: fallback });
   const descriptor = source.ok === true
-    ? runtimeServiceDescriptor({ root, home, source })
+    ? runtimeServiceDescriptor({ root, home, source, env })
     : null;
   return {
     descriptor,
@@ -512,6 +512,7 @@ export function createRuntimeServiceAdapter({
         root,
         home,
         serviceHome: resolvedServiceHome,
+        env,
         currentState,
         fallbackProvider: fallback,
       });
@@ -549,6 +550,7 @@ export function createRuntimeServiceAdapter({
         root,
         home,
         serviceHome: resolvedServiceHome,
+        env,
         currentState,
         fallbackProvider: fallback,
       });

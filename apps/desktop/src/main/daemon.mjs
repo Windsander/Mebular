@@ -11,6 +11,7 @@ import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pickRuntimeDisclosureEnv } from './runtime-disclosure.mjs';
 
 export const APP_VERSION = '0.3.9';
 export const SERVICE_KIND = 'mebular-serve';
@@ -223,7 +224,7 @@ export function serviceEnabledFor(service, home, serviceHome = homedir()) {
  * `ServiceOptions.home` 是「plist/manifest 落在哪个 OS 用户目录」，由调用方另传
  * （App 必须传 OS home，而不是忆云 home——否则单元会写进 profiles/<id> 内）。
  */
-export function serviceDescriptorFor({ home, cliBin, execPath, http, cloudRoot = null, runtime = null }) {
+export function serviceDescriptorFor({ home, cliBin, execPath, http, cloudRoot = null, runtime = null, env = process.env }) {
   const listenArgs = Number.isInteger(http?.port) && http.port > 0 ? ['--port', String(http.port)] : [];
   const runtimeInfo = runtime ?? {
     version: APP_VERSION,
@@ -252,6 +253,7 @@ export function serviceDescriptorFor({ home, cliBin, execPath, http, cloudRoot =
       ...(typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0 ? { MEBULAR_RESOURCES_PATH: process.resourcesPath } : {}),
       ...(runtimeInfo.version ? { MEBULAR_RUNTIME_VERSION: runtimeInfo.version } : {}),
       ...(runtimeInfo.cliPath ? { MEBULAR_RUNTIME_PATH: runtimeInfo.cliPath } : {}),
+      ...pickRuntimeDisclosureEnv(env),
     },
     runtime: runtimeInfo,
   };
@@ -446,6 +448,7 @@ export function createAppServiceAdapter({
   runtimeSource = null,
   current = null,
   currentUsable = false,
+  env = process.env,
 } = {}) {
   const effectiveRuntime = runtimeSource === null
     ? null
@@ -457,6 +460,7 @@ export function createAppServiceAdapter({
     http,
     cloudRoot,
     runtime: effectiveRuntime,
+    env,
   });
   return {
     descriptor,
@@ -657,6 +661,7 @@ export async function ensureDaemon({
     runtimeSource: appServiceRuntime.source,
     current: appServiceRuntime.current,
     currentUsable: appServiceRuntime.currentUsable,
+    env,
   });
   const runtimeEnv = root === null ? env : { ...env, MEBULAR_CLOUD_ROOT: root };
   const port = Number(http?.port);
@@ -758,7 +763,7 @@ async function legacyEnsureDaemon({
       message: `已有忆云守护在运行（pid ${active.pid}，home=${active.home ?? '未知'}）：请先停止它`,
     };
   }
-  const desc = serviceDescriptorFor({ home, cliBin, execPath, http, cloudRoot });
+  const desc = serviceDescriptorFor({ home, cliBin, execPath, http, cloudRoot, env });
   if (serviceEnabledFor(service, home, serviceHome)) {
     service.restartService(desc, { home: serviceHome });
     return { mode: 'service', home, child: null };

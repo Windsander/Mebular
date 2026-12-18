@@ -68,6 +68,11 @@ import {
 import { APP_VERSION } from './version.mjs';
 import { openCapabilityBarrier } from './reconcile-barrier.mjs';
 import { createFactRuntime } from './fact-runtime.mjs';
+import {
+  applyL1OnlyDisclosure as applyL1OnlyDisclosureWithMode,
+  idempotencyL2ErrorCodeOf,
+  resolveIdempotencyL1OnlyReason,
+} from './idempotency-l1-reason.mjs';
 
 export { domainOfNamespace };
 
@@ -2043,6 +2048,8 @@ function versionPayload() {
   };
 }
 
+export { idempotencyL2ErrorCodeOf, resolveIdempotencyL1OnlyReason } from './idempotency-l1-reason.mjs';
+
 /**
  * 创建 capability HTTP handler。
  *
@@ -2440,11 +2447,16 @@ export function createMemoryCapabilityHandler({
     async function ensureIdempotencyStore() {
       if (graphOnlyMode() || idempotencyInternalMode() === 'l1-only') {
         l1State.storeMode = currentStoreMode();
+        if (l1State.storeMode === 'l1-only') {
+          l1State.l2Error = l1State.l2Error ?? { code: 'native_module_unavailable', retryable: false };
+          l1State.warnings.add('idempotency_l1_only');
+        }
         return null;
       }
       if (l1State.l2) return l1State.l2;
       if (!home) {
         l1State.storeMode = 'l1-only';
+        l1State.l2Error = l1State.l2Error ?? { code: 'l1_only_no_home', retryable: false };
         return null;
       }
       if (l1State.l2Opening) return l1State.l2Opening;
@@ -2487,8 +2499,7 @@ export function createMemoryCapabilityHandler({
         } catch (error) {
           l1State.l2 = null;
           l1State.l2Error = {
-            code: typeof error?.code === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(error.code)
-              ? error.code : 'native_module_unavailable',
+            code: idempotencyL2ErrorCodeOf(error),
             retryable: false,
           };
           l1State.storeMode = 'l1-only';
@@ -3324,6 +3335,13 @@ export function createMemoryCapabilityHandler({
       const barrierStatus = barrierRuntime ? await barrierRuntime.status().catch(() => null) : null;
       const barrierReady = barrierRuntime ? barrierRuntime.isHealthy() : !capabilityBarrierError;
       const mode = currentStoreMode();
+      if (mode === 'l1-only') l1State.warnings.add('idempotency_l1_only');
+      // §2.7 L1-only reason 契约见 resolveIdempotencyL1OnlyReason 文档。
+      const l1OnlyReason = resolveIdempotencyL1OnlyReason({
+        l2ErrorCode: l1State.l2Error?.code ?? null,
+        internalMode: idempotencyInternalMode(),
+        storeMode: mode,
+      });
       let l2Stats = null;
       if (l1State.l2) {
         try {
@@ -3352,10 +3370,15 @@ export function createMemoryCapabilityHandler({
           mode,
           sqlite: {
             available: mode === 'sqlite',
-            ...(l1State.l2Error
-              ? { reason: l1State.l2Error.code }
-              : mode === 'l1-only' ? { reason: 'native_module_unavailable' } : {}),
-            ...(l2Stats ? { count: l2Stats.count, logicalBytes: l2Stats.logicalBytes, walBytes: l2Stats.walBytes } : {}),
+            ...(l1OnlyReason ? { reason: l1OnlyReason } : {}),
+            ...(l2Stats
+              ? {
+                provider: l2Stats.provider,
+                count: l2Stats.count,
+                logicalBytes: l2Stats.logicalBytes,
+                walBytes: l2Stats.walBytes,
+              }
+              : {}),
           },
           l1: { entries: l1Cache.size, bytes: l1State.bytes, maxEntries: L1_MAX_ENTRIES, maxBytes: L1_MAX_BYTES },
         },
@@ -3794,6 +3817,8 @@ export function createMemoryCapabilityHandler({
       return nodeGone(snapshot.snapshotNodeId);
     }
 
+    const applyL1OnlyDisclosure = (result, route) => applyL1OnlyDisclosureWithMode(result, route, { graphOnly: graphOnlyMode(), mode: currentStoreMode() });
+
     async function withIdempotency(route, payload, tokenId, execute) {
       ensurePurgeListener();
       const appValue = app();
@@ -4156,21 +4181,6 @@ export function createMemoryCapabilityHandler({
             }
           }
         }
-        if (graphOnlyMode() && route !== 'sync' && route !== 'internal-object') {
-          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) {
-            replayResult.warnings.push({
-              code: 'idempotency_l1_only',
-              message: 'graph-only 模式：非内部对象降级为仅内存 L1 幂等',
-            });
-          }
-        } else if (currentStoreMode() === 'l1-only') {
-          if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) {
-            replayResult.warnings.push({
-              code: 'idempotency_l1_only',
-              message: 'L2 不可用，仅使用进程内 L1 幂等缓存',
-            });
-          }
-        }
         if (!v2 && (route === 'write' || route === 'update' || route === 'delete'
           || route === 'archive' || route === 'retire' || route === 'internal-object' || route === 'detail:write')) {
           if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'legacy_at_least_once')) {
@@ -4183,7 +4193,8 @@ export function createMemoryCapabilityHandler({
         return replayResult;
       };
       if (coordinator && route !== 'sync') {
-        return coordinator.withWriteLock(run, { mode: 'default' });
+        const result = await coordinator.withWriteLock(run, { mode: 'default' });
+        return applyL1OnlyDisclosure(result, route);
       }
       if (route === 'sync' && key !== null) {
         const keyToken = tokenId ?? 'none';
@@ -4195,23 +4206,23 @@ export function createMemoryCapabilityHandler({
             throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key, route });
           }
           const result = await existing.promise;
-          return {
+          return applyL1OnlyDisclosure({
             data: { ...jsonClone(result.data ?? {}), replayed: true },
             warnings: jsonClone(result.warnings ?? []),
             degraded: result.degraded === true,
-          };
+          }, route);
         }
         const entry = { requestHash, promise: null };
         entry.promise = run(null);
         syncInFlight.set(scopeHash, entry);
         try {
-          return await entry.promise;
+          return applyL1OnlyDisclosure(await entry.promise, route);
         } finally {
           if (syncInFlight.get(scopeHash) === entry) syncInFlight.delete(scopeHash);
         }
       }
       // P1-1：sync POST 等网络不得持 LCK-4；SyncManager 内部事件/快照/旁路写各自短锁提交。
-      return run(null);
+      return applyL1OnlyDisclosure(await run(null), route);
     }
 
     function mapStorageDomainError(error) {
@@ -7301,6 +7312,10 @@ export function createMemoryCapabilityHandler({
         const syncStatus = await syncStatusFor(currentService);
         const identity = identitySnapshot();
         const factStatus = await factRuntime.status();
+        const idempotencyStatus = await idempotencyStatusData();
+        const statusStoreMode = idempotencyStatus.store?.mode ?? currentStoreMode();
+        if (statusStoreMode === 'graph-only') res.setHeader('x-mebular-idempotency', 'l1-only');
+        else if (statusStoreMode === 'l1-only') res.setHeader('x-mebular-idempotency', 'unavailable');
         const data = {
           initialized: Boolean(currentService)
             && (typeof app()?.isInitialized === 'function' ? app().isInitialized() : Boolean(app())),
@@ -7312,7 +7327,7 @@ export function createMemoryCapabilityHandler({
           counts: includeCounts ? stats.counts : null,
           detailQuota: detailLimitsForConfig(),
           detailRetentionDays: { ...DETAIL_RETENTION_DAYS, pinned: 0 },
-          idempotency: await idempotencyStatusData(),
+          idempotency: idempotencyStatus,
           factIndex: factStatus.factIndex,
           cardinality: factStatus.cardinality,
           domains: includeCounts

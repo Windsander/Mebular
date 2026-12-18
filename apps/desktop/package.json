@@ -21,13 +21,16 @@
     "start": "electron .",
     "smoke": "node scripts/smoke.mjs",
     "smoke:runtime": "node scripts/smoke-runtime.mjs",
-    "dist:dir": "node scripts/prepare-runtime.mjs && node scripts/prepare-build.mjs && electron-builder --config electron-builder.yml --dir --publish never",
-    "dist:mac": "node scripts/prepare-runtime.mjs && node scripts/prepare-build.mjs && electron-builder --config electron-builder.yml --mac --universal --publish never",
-    "dist:win": "node scripts/prepare-runtime.mjs && node scripts/prepare-build.mjs && electron-builder --config electron-builder.yml --win --x64 --publish never",
-    "dist:linux": "node scripts/prepare-runtime.mjs && node scripts/prepare-build.mjs && electron-builder --config electron-builder.yml --linux --x64 --publish never"
+    "dist:dir": "node scripts/package.mjs --target dir",
+    "dist:mac": "node scripts/package.mjs --target mac",
+    "dist:win": "node scripts/package.mjs --target win",
+    "dist:linux": "node scripts/package.mjs --target linux",
+    "verify:dmg": "node scripts/verify-macos-dmg.mjs",
+    "probe:packaged": "node scripts/probe-electron-package.mjs"
   },
   "devDependencies": {
     "electron": "42.11.18",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "@electron/rebuild": "4.2.1"
   }
 }

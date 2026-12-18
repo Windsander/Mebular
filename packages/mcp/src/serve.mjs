@@ -2834,6 +2834,7 @@ export async function startHttpServer({
         root: cloud.available ? cloud.root : null,
         home,
         serviceHome: resolveServiceHome(),
+        env: process.env,
         fallbackProvider: runtimeProviderFromEnv({ cliPath: process.argv[1] }),
       });
     } catch (error) {
@@ -4648,12 +4649,13 @@ export async function startHttpServer({
       try {
         const action = svcAction[1];
         const result = action === 'install'
-          ? await installRuntimeService({ root, home, serviceHome, http: { port }, fallbackProvider, ...(run ? { run } : {}) })
-          : await uninstallRuntimeService({ root, home, serviceHome, ...(run ? { run } : {}) });
+          ? await installRuntimeService({ root, home, serviceHome, http: { port }, env: process.env, fallbackProvider, ...(run ? { run } : {}) })
+          : await uninstallRuntimeService({ root, home, serviceHome, env: process.env, ...(run ? { run } : {}) });
         const status = await runtimeServiceStatus({
           root,
           home,
           serviceHome,
+          env: process.env,
           fallbackProvider,
           ...(run ? { run } : {}),
         });

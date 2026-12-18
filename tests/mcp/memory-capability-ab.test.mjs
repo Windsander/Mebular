@@ -161,6 +161,12 @@ describe('capability AB：v2 幂等/L2/graph marker', () => {
       await readFile(`${sqlitePath}-wal`).catch(() => Buffer.alloc(0)),
     ]).toString('utf8');
     expect(l2Bytes).not.toContain('v2-object');
+    // provider 显式暴露：better-sqlite3 可用用原生模块，否则回退 node:sqlite（仍为 SQLite 模式）
+    const status = await ctx.capability('/status?actor=user', {});
+    expect(status.status).toBe(200);
+    expect(status.body.data.idempotency.store.mode).toBe('sqlite');
+    expect(['better-sqlite3', 'node:sqlite']).toContain(status.body.data.idempotency.store.sqlite.provider);
+    expect(status.body.data.idempotency.store.sqlite.reason).toBeUndefined();
 
     // 停止 app/清理 L2，重启（新进程等价：L1 清空、L2 文件删除）后 graph marker 零写
     await ctx.server.close();
@@ -243,24 +249,58 @@ describe('capability AB：v2 幂等/L2/graph marker', () => {
     await off.app.shutdown();
     cleanups.pop();
 
-    // L1-only：强制强制模式不创建 L2；header unavailable + warning
+    // L1-only：强制模式不创建 L2、不读写旧 JSON；header/warning/status 显式披露
     const home3 = await mkdtemp(join(tmpdir(), 'capability-l1-only-'));
     cleanups.push(() => rm(home3, { recursive: true, force: true }));
+    await mkdir(join(home3, 'memory-runtime'), { recursive: true });
+    const l1LegacyLedger = join(home3, 'memory-runtime', 'capability-idempotency.json');
+    await writeFile(l1LegacyLedger, 'L1-ONLY-LEGACY-LEDGER-SENTINEL', { mode: 0o600 });
     process.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL = 'l1-only';
     delete process.env.MEBULAR_CAPABILITY_TOKEN;
     const l1 = await startCapability({ home: home3, deviceId: 'device-l1' });
-    const l1Write = await l1.post('/write', { actor: actorUser, items: [factItem('l1-object')] }, {
-      'idempotency-key': 'l1-key', 'x-mebular-idempotency-scope': '2',
-    });
+    const l1Headers = { 'idempotency-key': 'l1-key', 'x-mebular-idempotency-scope': '2' };
+    const l1Body = { actor: actorUser, items: [factItem('l1-object')] };
+    const l1Write = await l1.post('/write', l1Body, l1Headers);
     expect(l1Write.status).toBe(200);
     expect(l1Write.headers['x-mebular-idempotency']).toBe('unavailable');
     expect(l1Write.body.warnings).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: 'idempotency_l1_only' }),
     ]));
+    // L1-only 仍在同进程内提供 L1 去重，并持续披露 unavailable + warning
+    const l1Replay = await l1.post('/write', l1Body, l1Headers);
+    expect(l1Replay.status).toBe(200);
+    expect(l1Replay.body.data.replayed).toBe(true);
+    expect(l1Replay.headers['x-mebular-idempotency']).toBe('unavailable');
+    expect(l1Replay.body.warnings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'idempotency_l1_only' }),
+    ]));
     await expect(stat(join(home3, 'memory-runtime', 'capability-idempotency.sqlite'))).rejects.toThrow();
+    expect(await readFile(l1LegacyLedger, 'utf-8')).toBe('L1-ONLY-LEGACY-LEDGER-SENTINEL');
     const l1Status = await l1.capability('/status?actor=user', {});
+    expect(l1Status.status).toBe(200);
+    expect(l1Status.headers['x-mebular-idempotency']).toBe('unavailable');
     expect(l1Status.body.data.idempotency.store.mode).toBe('l1-only');
+    expect(l1Status.body.data.idempotency.store.sqlite.available).toBe(false);
     expect(l1Status.body.data.idempotency.store.sqlite.reason).toBe('native_module_unavailable');
+    expect(l1Status.body.data.idempotency.store.sqlite.provider).toBeUndefined();
+    expect(l1Status.body.data.idempotency.warnings).toEqual(expect.arrayContaining(['idempotency_l1_only']));
+    // 内部对象在 L1-only 下仍由 graph marker 提供零新重放（不受 L2 缺失影响）
+    const l1SelfBody = {
+      actor: actorAgent, kind: 'self_record', op: 'upsert', agentId: 'opencode',
+      expectedRevision: 0, record: { displayName: 'L1 Agent' },
+    };
+    const l1Self1 = await l1.post('/internal-object', l1SelfBody, {
+      'idempotency-key': 'l1-self', 'x-mebular-idempotency-scope': '2',
+    });
+    expect(l1Self1.status).toBe(200);
+    const l1Epoch = await l1.app.storage.getCommittedWriteEpoch();
+    const l1Events = (await l1.app.storage.listEvents()).length;
+    const l1Self2 = await l1.post('/internal-object', l1SelfBody, {
+      'idempotency-key': 'l1-self', 'x-mebular-idempotency-scope': '2',
+    });
+    expect(l1Self2.status).toBe(200);
+    expect(await l1.app.storage.getCommittedWriteEpoch()).toBe(l1Epoch);
+    expect((await l1.app.storage.listEvents()).length).toBe(l1Events);
   });
 
   it('v2 markerless old node 无 CAS → 409 idempotency_state_unknown 零写；带 CAS bootstrap 写 marker + warning', async () => {

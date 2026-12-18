@@ -20,6 +20,7 @@ import {
   resolveHttp,
   waitForDaemonDetail,
 } from './daemon.mjs';
+import { pickRuntimeDisclosureEnv } from './runtime-disclosure.mjs';
 
 export const CLOUD_ROOT_ENV = 'MEBULAR_CLOUD_ROOT';
 export const CLOUD_PREFS_FILE = 'clouds.desktop.json';
@@ -107,6 +108,7 @@ export function legacyServiceDescriptor({
   http = null,
   cliBin,
   execPath = process.execPath,
+  env = process.env,
 } = {}) {
   const port = Number(http?.port);
   const listenArgs = Number.isInteger(port) && port > 0 ? ['--port', String(port)] : [];
@@ -124,6 +126,7 @@ export function legacyServiceDescriptor({
       MEBULAR_RUNTIME_OWNER: 'app',
       MEBULAR_RUNTIME_VERSION: APP_VERSION,
       ...(cliBin ? { MEBULAR_RUNTIME_PATH: cliBin } : {}),
+      ...pickRuntimeDisclosureEnv(env),
     },
     runtime: {
       version: APP_VERSION,
@@ -151,6 +154,7 @@ export async function createCloudServiceOps({
   service = {},
   runtimeService = null,
   fallbackProvider = null,
+  env = process.env,
 } = {}) {
   let runtime = runtimeService;
   let runtimeError = null;
@@ -190,6 +194,7 @@ export async function createCloudServiceOps({
     http,
     cliBin,
     execPath: fallback?.execPath ?? process.execPath,
+    env,
   });
 
   return {
@@ -206,6 +211,7 @@ export async function createCloudServiceOps({
             root,
             home,
             serviceHome,
+            env,
             serviceLib: service,
             fallbackProvider: fallback,
           });
@@ -245,6 +251,7 @@ export async function createCloudServiceOps({
           home,
           serviceHome,
           http,
+          env,
           fallbackProvider: fallback,
           serviceLib: service,
           autostart,
@@ -261,6 +268,7 @@ export async function createCloudServiceOps({
           root,
           home,
           serviceHome,
+          env,
           serviceLib: service,
         });
       }
@@ -273,6 +281,7 @@ export async function createCloudServiceOps({
           root,
           home,
           serviceHome,
+          env,
           serviceLib: service,
           fallbackProvider: fallback,
         });
@@ -387,6 +396,7 @@ export async function migrateLegacyService({
   fetchImpl = fetch,
   pidAlive = defaultPidAlive,
   stopTimeoutMs = 10_000,
+  env = process.env,
 } = {}) {
   let ops = serviceOps;
   if (ops === null) {
@@ -396,6 +406,7 @@ export async function migrateLegacyService({
       service,
       runtimeService,
       fallbackProvider,
+      env,
     });
   }
   if (ops.mode === 'blocked') {
@@ -529,6 +540,7 @@ export async function stopCloudDaemon({
   looksLikeMebular = defaultLooksLikeMebularServe,
   stopTimeoutMs = 10_000,
   intervalMs = 200,
+  env = process.env,
 } = {}) {
   let childStopped = false;
   if (managedChild && typeof managedChild.kill === 'function') {
@@ -546,6 +558,7 @@ export async function stopCloudDaemon({
     service,
     runtimeService,
     fallbackProvider,
+    env,
   });
   if (ops.mode === 'blocked') throw ops.error;
 
@@ -669,6 +682,7 @@ export async function stopTargetLeftovers({
   fallbackProvider = null,
   serviceHome,
   targetHome,
+  env = process.env,
 }) {
   const ops = serviceOps ?? await createCloudServiceOps({
     root,
@@ -676,6 +690,7 @@ export async function stopTargetLeftovers({
     service,
     runtimeService,
     fallbackProvider,
+    env,
   });
   if (ops.mode === 'blocked') throw ops.error;
   for (const at of [serviceHome, targetHome]) {
@@ -915,6 +930,7 @@ export async function performCloudSwitch({
       killPid,
       looksLikeMebular,
       stopTimeoutMs,
+      env,
     });
   };
   const start = async ({ to, toHome, rollback = false }) => {

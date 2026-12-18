@@ -336,6 +336,8 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
       return { ok: false, reason: 'evidence_role_not_allowed', warnings: ['evidence_role_not_allowed'] };
     }
     const userEvidence = evidence.filter((entry) => entry.quotedRole === 'user');
+    const assertedValue = input.kind === 'fact' ? input.content.object : input.content.value;
+    const assertedValueText = typeof assertedValue === 'string' ? assertedValue : undefined;
     const isDirect = (entry: (typeof evidence)[number]): boolean => isDirectUserStatementContext(
       resolveQuoteContext({
         quote: entry.quote,
@@ -343,6 +345,7 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
         chunk: entry.chunk,
         meta: entry.meta,
       }),
+      assertedValueText,
     );
     // Conservative: any pasted/quoted/third-party user evidence in a privileged
     // candidate rejects the whole candidate (order-independent), preventing an

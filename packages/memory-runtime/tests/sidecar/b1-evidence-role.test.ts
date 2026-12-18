@@ -480,22 +480,22 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
   });
 
   it('rejects all reported-speech variants and keeps first-person opinion/directness positives', () => {
-    const evalPref = (text: string, quote: string) => {
+    const evalPref = (text: string, quote: string, value = 'VS Code') => {
       const c = chunk({ text, messageId: `m_${sha(text).slice(0, 8)}` });
       return evaluateB1Candidate({
         kind: 'preference',
-        content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+        content: { entity: 'user', preferenceType: 'editor', value },
         rawEvidence: evidenceFor([c], quote),
         chunks: [c],
         agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
         receivedAt: 1000, runtimeUnicodeSupported: true,
       });
     };
-    const evalSkill = (text: string) => {
+    const evalSkill = (text: string, quote = text) => {
       const c = chunk({ text, messageId: `ms_${sha(text).slice(0, 8)}` });
       return evaluateB1Candidate({
         kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
-        rawEvidence: evidenceFor([c], text),
+        rawEvidence: evidenceFor([c], quote),
         chunks: [c],
         agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
         receivedAt: 1000, runtimeUnicodeSupported: true,
@@ -519,6 +519,27 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       ['张三 说我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
       ['张三，说我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
       ['张三\n说我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['张三说：\n我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['张三说：\n我喜欢使用 VS Code 编辑器', '张三说：\n我喜欢使用 VS Code 编辑器'],
+      ['John said:\nI use VS Code', 'I use VS Code'],
+      ['John said:\nI use VS Code', 'John said:\nI use VS Code'],
+      ['My mother said that I use VS Code', 'I use VS Code'],
+      ['My mother said that I use VS Code', 'My mother said that I use VS Code'],
+      ['张三 said I use VS Code', 'I use VS Code'],
+      ['张三 said I use VS Code', '张三 said I use VS Code'],
+      ['张三：我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['张三：我喜欢使用 VS Code 编辑器', '张三：我喜欢使用 VS Code 编辑器'],
+      ['John said she uses VS Code', 'she uses VS Code'],
+      ['John said VS Code is good', 'VS Code'],
+      ['John said VS Code is good', 'John said VS Code is good'],
+      ['John claims VS Code is good', 'VS Code'],
+      ['John claims VS Code is good', 'John claims VS Code is good'],
+      ['John recommends VS Code', 'VS Code'],
+      ['John recommends VS Code', 'John recommends VS Code'],
+      ['My colleague recommends VS Code', 'VS Code'],
+      ['The docs say VS Code is good', 'VS Code'],
+      ['The docs say VS Code is good', 'The docs say VS Code is good'],
+      ['He said VS Code is good', 'VS Code'],
     ];
     for (const [text, quote] of negativePairs) {
       expect(evalPref(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
@@ -534,14 +555,43 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       '我强调一下我喜欢使用 VS Code',
       '我指出 VS Code 更好用',
       '我想说我喜欢使用 VS Code',
+      '我认为我喜欢使用 VS Code 编辑器',
+      '总的来说我喜欢使用 VS Code 编辑器',
+      '老实说我喜欢使用 VS Code 编辑器',
+      '简单来说我喜欢使用 VS Code 编辑器',
+      '我喜欢说唱并使用 VS Code',
+      '我喜欢演说并使用 VS Code',
+      '我喜欢 VS Code，然后张三说 hello',
     ]) {
       expect(evalPref(text, text)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    {
+      const c = chunk({ text: '我说中文', messageId: 'm_speak_zh' });
+      expect(evaluateB1Candidate({
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'language', value: '中文' },
+        rawEvidence: evidenceFor([c], '我说中文'),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      })).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
     }
     for (const text of [
       '请记住我建议以后使用 Vim 编辑',
       '请记住我认为 Vim 更好用',
+      '请记住：以后使用 Vim 编辑',
     ]) {
       expect(evalSkill(text)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+    }
+    for (const [text, quote] of [
+      ['John said:\nremember to use Vim', 'remember to use Vim'],
+      ['John said:\nremember to use Vim', 'John said:\nremember to use Vim'],
+      ['张三说：\n请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['张三说：\n请记住以后使用 Vim 编辑', '张三说：\n请记住以后使用 Vim 编辑'],
+      ['张三：请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['张三：请记住以后使用 Vim 编辑', '张三：请记住以后使用 Vim 编辑'],
+    ] as Array<[string, string]>) {
+      expect(evalSkill(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     }
     // Unrelated later sentences on the same line must not taint quote='VS Code'.
     for (const text of [
@@ -551,6 +601,16 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     ]) {
       expect(evalPref(text, 'VS Code')).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
     }
+    // Same-clause trailing external clause / code fence outside the quote is not signal.
+    expect(evalPref('I use VS Code, but my mother said I should try Vim', 'I use VS Code'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    expect(evalPref('I use VS Code ```json\n{"editor":"vim"}\n```', 'I use VS Code'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    // A trailing independent report that actually carries the candidate value is rejected.
+    expect(evalPref('I use VS Code and my mother recommends Vim', 'I use VS Code and my mother recommends Vim', 'Vim'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    expect(evalPref('我喜欢 VS Code，然后张三说 Vim 更好', '我喜欢 VS Code，然后张三说 Vim 更好', 'Vim'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     // Code fence before/after an outside direct directive is not signal.
     const skillWithCodeBefore = chunk({
       text: '```\nHe said I use Emacs\n```\n请记住以后使用 Vim 编辑',
@@ -635,6 +695,28 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       expect(mixedResult).not.toHaveProperty('evidence');
       expect(mixedResult).not.toHaveProperty('evidenceStatus');
       expect(mixedResult).not.toHaveProperty('trustScore');
+    }
+    // Cross-line attribution must not bypass the mixed direct/external rejection.
+    const directPlain = chunk({ text: 'I use VS Code', messageId: 'm_direct_plain' });
+    const externalCrossLine = chunk({ text: 'John said:\nI use VS Code', messageId: 'm_external_crossline' });
+    for (const externalFirst of [false, true]) {
+      const mixedCross = evaluateB1Candidate({
+        kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+        rawEvidence: externalFirst
+          ? [
+            ...evidenceFor([externalCrossLine], 'I use VS Code'),
+            ...evidenceFor([directPlain], 'I use VS Code'),
+          ]
+          : [
+            ...evidenceFor([directPlain], 'I use VS Code'),
+            ...evidenceFor([externalCrossLine], 'I use VS Code'),
+          ],
+        chunks: [directPlain, externalCrossLine],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+      expect(mixedCross).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      expect(mixedCross).not.toHaveProperty('evidence');
     }
 
     const directEditor = chunk({ text: 'I use VS Code', messageId: 'med' });

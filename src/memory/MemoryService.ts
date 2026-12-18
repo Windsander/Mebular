@@ -3669,16 +3669,16 @@ export class MemoryService {
               const contentChanged = input.content !== undefined
                 && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
               let metadata = buildUpdateMetadata(existing, input.metadata, contentChanged);
-              if (input.content !== undefined && providedContentHash === undefined) {
+              if (contentChanged && input.content !== undefined && providedContentHash === undefined) {
                 const contentHash = contentHashForUpdatedNode(existing, input.content);
                 if (contentHash !== undefined) {
                   metadata = { ...(metadata ?? existing.metadata ?? {}), contentHash };
                 }
               }
               let node = existing;
-              if (input.content !== undefined || metadata !== undefined) {
+              if (contentChanged || metadata !== undefined) {
                 const updated = await batch.updateNode(input.id, {
-                  ...(input.content !== undefined ? { content: input.content } : {}),
+                  ...(contentChanged ? { content: input.content } : {}),
                   ...(metadata !== undefined ? { metadata } : {}),
                 });
                 if (!updated) {
@@ -3758,6 +3758,10 @@ export class MemoryService {
           for (let index = 0; index < outcomes.length; index += 1) {
             const outcome = outcomes[index];
             if (!outcome || !outcome.ok) continue;
+            if (!stagedIds.includes(outcome.id)) {
+              outcomes[index] = { ...outcome, vectorIndexed: true };
+              continue;
+            }
             let vectorIndexed = true;
             try {
               vectorIndexed = await this.memory.indexNode(outcome.id, {
@@ -3846,7 +3850,7 @@ export class MemoryService {
         const contentChanged = input.content !== undefined
           && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
         let metadata = buildUpdateMetadata(existing, input.metadata, contentChanged);
-        if (input.content !== undefined && providedContentHash === undefined) {
+        if (contentChanged && input.content !== undefined && providedContentHash === undefined) {
           // capability/直接 core 更新 content 时若没显式带 contentHash，必须重算并合并，
           // 否则旧 hash 会留在已改内容节点上，后续同内容写入会错误 NOOP 到它。
           const contentHash = contentHashForUpdatedNode(existing, input.content);
@@ -3857,9 +3861,9 @@ export class MemoryService {
         // AB：单条记录更新的内容/metadata/tags/validTo 全部合入同一 commitDurableBatch。
         const batch = this.mebular.graph.createMutationBatch();
         let node = existing;
-        if (input.content !== undefined || metadata !== undefined) {
+        if (contentChanged || metadata !== undefined) {
           const updated = await batch.updateNode(input.id, {
-            ...(input.content !== undefined ? { content: input.content } : {}),
+            ...(contentChanged ? { content: input.content } : {}),
             ...(metadata !== undefined ? { metadata } : {}),
           });
           if (!updated) return null;
@@ -3897,10 +3901,12 @@ export class MemoryService {
           }
           node = updated;
         }
-        if (!batch.isEmpty) {
+        const mutated = !batch.isEmpty;
+        if (mutated) {
           const committed = await batch.commit(permit, 'memory_update_record');
           node = committed.nodes.find((entry) => entry.id === input.id) ?? node;
         }
+        if (!mutated) return { node, vectorIndexed: true };
         const vectorIndexed = await this.memory.indexNode(input.id, {
           tolerateFailure: options.tolerateVectorIndexFailure === true,
         });

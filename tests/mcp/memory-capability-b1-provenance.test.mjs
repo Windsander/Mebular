@@ -465,6 +465,76 @@ describe('B1 attestation secret file and keyring', () => {
       .toEqual([afterRotate.toString('hex'), beforeRotate.toString('hex')]);
   });
 
+  it('serializes concurrent initial/recovery/corrupt prepare with one disk/current state and grace', async () => {
+    for (let trial = 0; trial < 6; trial += 1) {
+      let clock = FIXED_NOW + trial * 1000;
+      const dir = await mkdtemp(join(tmpdir(), 'memory-capability-b1-keyring-conc-'));
+      cleanups.push(() => rm(dir, { recursive: true, force: true }));
+      const dataDir = join(dir, 'memory-runtime');
+      const keyring = new ProvenanceAttestationKeyring({ dataDir, now: () => clock });
+      const secretPath = join(dataDir, PROVENANCE_ATTESTATION_SECRET_FILE);
+      const readDisk = async () => Buffer.from((await readFile(secretPath, 'utf8')).trim(), 'hex');
+      const initial = await Promise.all([keyring.prepare(), keyring.prepare(), keyring.prepare()]);
+      expect(initial.every((entry) => entry.ready === true)).toBe(true);
+      const s1 = await readDisk();
+      expect(keyring.current.secret.equals(s1)).toBe(true);
+      expect(keyring.previous).toBeNull();
+
+      await rm(secretPath, { force: true });
+      const recovered = await Promise.all([keyring.prepare(), keyring.prepare(), keyring.prepare()]);
+      expect(recovered.every((entry) => entry.ready === true)).toBe(true);
+      expect(recovered.filter((entry) => entry.recovered === true)).toHaveLength(1);
+      const s2 = await readDisk();
+      expect(s2.equals(s1)).toBe(false);
+      expect(keyring.current.secret.equals(s2)).toBe(true);
+      expect(keyring.previous.secret.equals(s1)).toBe(true);
+      expect(keyring.previous.expiresAt).toBe(clock + 60_000);
+
+      await writeFile(secretPath, 'corrupt', { mode: 0o600 });
+      await chmod(secretPath, 0o600).catch(() => undefined);
+      const corrupt = await Promise.all([keyring.prepare(), keyring.prepare(), keyring.prepare()]);
+      expect(corrupt.every((entry) => entry.ready === true)).toBe(true);
+      expect(corrupt.filter((entry) => entry.recovered === true)).toHaveLength(1);
+      const s3 = await readDisk();
+      expect(s3.equals(s2)).toBe(false);
+      expect(keyring.current.secret.equals(s3)).toBe(true);
+      expect(keyring.previous.secret.equals(s2)).toBe(true);
+      expect(keyring.previous.expiresAt).toBe(clock + 60_000);
+
+      const rotated = await Promise.all([keyring.rotate(), keyring.prepare()]);
+      expect(rotated[0]).toMatchObject({ rotated: true, keySlot: 'current' });
+      expect(rotated[1].ready).toBe(true);
+      expect(keyring.current.secret.equals(await readDisk())).toBe(true);
+    }
+  });
+
+  it('serializes concurrent capability handler prepare recovery without token loss', async () => {
+    const concHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-handler-conc-'));
+    cleanups.push(() => rm(concHome, { recursive: true, force: true, maxRetries: 3 }));
+    const concHandler = createMemoryCapabilityHandler({
+      home: concHome,
+      dataDir: join(concHome, 'memory-runtime'),
+      dependencies: { b1ReleaseGate: true },
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: {},
+      now: () => FIXED_NOW,
+    });
+    cleanups.push(() => concHandler.dispose().catch(() => undefined));
+    const first = await Promise.all([concHandler.prepare(), concHandler.prepare(), concHandler.prepare()]);
+    expect(first.every((entry) => entry.provenanceReady === true)).toBe(true);
+    expect(await readCapabilityToken({ home: concHome, env: {} })).toBeTruthy();
+    const concSecretPath = join(concHome, 'memory-runtime', PROVENANCE_ATTESTATION_SECRET_FILE);
+    await rm(concSecretPath, { force: true });
+    const recovered = await Promise.all([concHandler.prepare(), concHandler.prepare(), concHandler.prepare()]);
+    expect(recovered.every((entry) => entry.provenanceReady === true)).toBe(true);
+    expect(concHandler.provenanceReady()).toBe(true);
+    expect((await readFile(concSecretPath, 'utf8')).trim().length).toBe(64);
+    expect(await readCapabilityToken({ home: concHome, env: {} })).toBeTruthy();
+  });
+
   it('rejects corrupted/missing secret on restart (old signature invalid)', async () => {
     const oldSigned = signPayload({
       secretValue: secret, requestId: 'restart_req_1', nonce: 'n_restart_0001',
@@ -1673,6 +1743,69 @@ describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secre
     expect(afterCap.metadata.mebularProvenanceAuthority).toBeUndefined();
     expect(afterCap.metadata.provenance.evidenceStatus).toBe('unverified_external');
     expect(afterCap.metadata.provenance.trustScore).toBeUndefined();
+  });
+
+  it('treats canonical-equivalent content updates as storage no-op and keeps B1 authority on governance', async () => {
+    const writeB1 = async (suffix) => {
+      const res = await attestedCall(handler, {
+        payload: clone({
+          actor: ACTOR, requestId: `equiv_${suffix}`, batchId: 'b1_batch',
+          items: [preferenceItem({ clientItemId: `ci_equiv_${suffix}` })],
+        }),
+        requestId: `equiv_${suffix}`, nonce: `n_equiv_${suffix}_0001`, secretValue: secret,
+      });
+      expect(res.status).toBe(200);
+      return res.body.data.results[0].id;
+    };
+    const id1 = await writeB1('one');
+    const id2 = await writeB1('two');
+    const before1 = await app.graph.getNode(id1);
+    const before2 = await app.graph.getNode(id2);
+    const keys1 = Object.keys(before1.content);
+    const keys2 = Object.keys(before2.content);
+    const reverseContent = (content) => Object.fromEntries(Object.entries(content).reverse());
+    const eventsBefore = (await app.eventLog.listEvents()).length;
+
+    // Singular canonical-equivalent content: no node write, no updatedAt/event/key-order change.
+    const single = await withLegacyPermit(service, (permit) => service.updateRecord({
+      id: id1,
+      content: reverseContent(before1.content),
+    }, { permit }));
+    expect(single).not.toBeNull();
+    const afterSingle = await app.graph.getNode(id1);
+    expect(afterSingle.updatedAt).toBe(before1.updatedAt);
+    expect(Object.keys(afterSingle.content)).toEqual(keys1);
+    expect((await app.eventLog.listEvents()).length).toBe(eventsBefore);
+    expect(afterSingle.metadata.mebularProvenanceAuthority).toBe('local-attested');
+    expect(afterSingle.metadata.provenance.evidenceStatus).toBe('verified');
+    expect(afterSingle.metadata.provenance.trustScore).toBe('0.8800');
+    expect(afterSingle.metadata.contentHash).toBe(before1.metadata.contentHash);
+
+    // Batch canonical-equivalent content: both items remain storage no-ops.
+    const batch = await withLegacyPermit(service, (permit) => service.updateRecords([
+      { id: id1, content: reverseContent(before1.content) },
+      { id: id2, content: reverseContent(before2.content) },
+    ], { permit }));
+    expect(batch.every((entry) => entry.ok)).toBe(true);
+    expect((await app.graph.getNode(id1)).updatedAt).toBe(before1.updatedAt);
+    expect((await app.graph.getNode(id2)).updatedAt).toBe(before2.updatedAt);
+    expect(Object.keys((await app.graph.getNode(id1)).content)).toEqual(keys1);
+    expect(Object.keys((await app.graph.getNode(id2)).content)).toEqual(keys2);
+    expect((await app.eventLog.listEvents()).length).toBe(eventsBefore);
+
+    // Governance change + equivalent content: only metadata/tags update, content is not rewritten.
+    const governed = await withLegacyPermit(service, (permit) => service.updateRecords([
+      { id: id2, content: reverseContent(before2.content), tags: ['governance-kept'], metadata: { note: 'kept' } },
+    ], { permit }));
+    expect(governed[0]?.ok).toBe(true);
+    const afterGovernance = await app.graph.getNode(id2);
+    expect(Object.keys(afterGovernance.content)).toEqual(keys2);
+    expect(afterGovernance.tags).toContain('governance-kept');
+    expect(afterGovernance.metadata.note).toBe('kept');
+    expect(afterGovernance.metadata.mebularProvenanceAuthority).toBe('local-attested');
+    expect(afterGovernance.metadata.provenance.evidenceStatus).toBe('verified');
+    expect(afterGovernance.metadata.provenance.trustScore).toBe('0.8800');
+    expect((await app.eventLog.listEvents()).length).toBeGreaterThan(eventsBefore);
   });
 
   it('rejects a single required evidence ref whose 4KiB block exceeds the hard cap', async () => {

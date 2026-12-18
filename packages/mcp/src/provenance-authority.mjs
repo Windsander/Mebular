@@ -518,9 +518,20 @@ export class ProvenanceAttestationKeyring {
     this.current = null;
     this.previous = null;
     this.ready = false;
+    this.opChain = Promise.resolve();
   }
 
-  async prepare() {
+  runSerialized(fn) {
+    const run = this.opChain.then(fn, fn);
+    this.opChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  prepare() {
+    return this.runSerialized(() => this.prepareSerialized());
+  }
+
+  async prepareSerialized() {
     if (!this.dataDir) throw new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', '缺少 dataDir，无法准备 provenance secret');
     if (this.isReady()) {
       // Idempotent prepare: repeated serve config updates must not rotate the
@@ -601,9 +612,13 @@ export class ProvenanceAttestationKeyring {
     } catch { /* directory may not exist yet */ }
   }
 
-  async rotate() {
+  rotate() {
+    return this.runSerialized(() => this.rotateSerialized());
+  }
+
+  async rotateSerialized() {
     if (!this.ready || !this.current) {
-      await this.prepare();
+      await this.prepareSerialized();
       return { rotated: false, keySlot: 'current' };
     }
     const next = randomBytes(32);

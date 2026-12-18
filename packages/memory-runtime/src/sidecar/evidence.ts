@@ -291,20 +291,14 @@ export function sanitizeB1EvidenceInput(raw: unknown): {
   return { evidence, warnings: [...new Set(warnings)] };
 }
 
-const B1_THIRD_PARTY_EN_RE = /\b(?:webpage|web\s*page|website|web\s*site|the\s+website|the\s+docs?|documentation|article|the\s+article|post|email|message|tool|tool\s*output|tool_output|command\s*output|assistant|the\s+model|the\s+bot|system)\s+(?:said|says|wrote|writes|told|tells|mentioned|mentions|claimed|claims|stated|states|showed|shows|reported|reports|suggested|suggests|recommended|recommends|output|outputs|thinks|thought)\b/iu;
-// Arbitrary named/personal subject reported speech (John said that I...,
-// My mother says that I..., 张三说我喜欢...) without requiring quotation
-// marks. The forward form accepts that/which clauses, quotes, first-person/
-// user clauses and imperatives; trailing attribution after ,/; is handled
-// separately. Incidental trailing speech ("... and earlier he said hello")
-// still does not misclassify a direct first-person statement.
-const B1_REPORTED_SPEECH_EN_RE = /(?:^|[^A-Za-z])(?:[A-Za-z][A-Za-z'’.-]*\s+){1,8}(?:said|says|say|told|tells|tell|wrote|writes|write|mentioned|mentions|mention|claimed|claims|claim|stated|states|state|reported|reports|report|suggested|suggests|suggest|recommended|recommends|recommend|explained|explains|explain|insisted|insists|insist|noted|notes|note|argued|argues|argue|announced|announces|announce|confirmed|confirms|confirm|warned|warns|warn|replied|replies|reply|added|adds|add|continued|continues|continue|remarked|remarks|commented|comments|admitted|admits|denied|denies|promised|promises|acknowledged|acknowledges)(?=\s*[,:\s]*(?:that|which)\b|\s*[,:\s]*["“'‘「『]|\s*[,:\s]*(?:I|I'm|I've|I'd|me|my|we|our|the\s+user)\b|\s*[,:\s]*(?:please|remember|always|from\s+now\s+on|use|prefer|don't|do\s+not)\b|\s*[,:\s]*so\b)/iu;
-const B1_TRAILING_REPORT_EN_RE = /[,;]\s*(?:he|she|they|we|[A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z][A-Za-z'’.-]*){0,3})\s+(?:said|says|mentioned|wrote|stated|claimed|replied|added|continued|explained|insisted)\b(?=\s*(?:[.!?]|$|\bso\b|\bthat\b|\bI\b))/iu;
-// Chinese reported speech: subject and verb may be separated by spaces,
-// punctuation or a newline (including 称/讲/道/说). First-person opinion
-// clauses (我认为/我建议/我想说/我的建议/请记住我建议...) are filtered out in
-// hasChineseReportedSpeech() so genuine direct user opinions stay accepted.
-const B1_REPORTED_SPEECH_ZH_RE = /(?:^|[\s，,。；;：:！？!?（(])([^\s，,。；;：:！？!?（(]{1,16}?)\s*[，,：:；;、]?\s*((?:(?<![小传听据假按再])说(?!来|明|法|话|服|起|到)|讲|称|声称|宣称|道|表示|提到|提过|认为|建议|写道|写着|指出|告诉我|跟我说|解释|强调|透露|回复|谈到|讲过|想说))/gu;
+const B1_THIRD_PARTY_EN_RE = /\b(?:webpage|web\s*page|website|web\s*site|the\s+website|the\s+docs?|documentation|article|the\s+article|post|email|message|tool|tool\s*output|tool_output|command\s*output|assistant|the\s+model|the\s+bot|system)\s+(?:said|says|say|wrote|writes|told|tells|mentioned|mentions|claimed|claims|stated|states|showed|shows|reported|reports|suggested|suggests|recommended|recommends|recommend|output|outputs|thinks|thought)\b/iu;
+const B1_EN_REPORT_VERB_RE = /\b(?:said|says|say|told|tells|tell|wrote|writes|write|mentioned|mentions|mention|claimed|claims|claim|stated|states|state|reported|reports|report|suggested|suggests|suggest|recommended|recommends|recommend|explained|explains|explain|insisted|insists|insist|thinks|thought|believes|believed|argued|argues|argue|announced|announces|announce|confirmed|confirms|confirm|warned|warns|warn|replied|replies|reply|noted|notes|note|remarked|remarks|commented|comments|admitted|admits|denied|denies|promised|promises|acknowledged|acknowledges)\b/giu;
+const B1_EN_DIRECT_USER_RE = /\b(?:I|i)\s+(?:use|prefer|like|love|want|need|always|usually|speak|write|work|live|have|am|'m|'ve)\b/u;
+const B1_ZH_DIRECT_USER_RE = /(?:我|我们)(?:喜欢|使用|用|偏好|擅长|希望|想要|认为|建议|表示|提到|解释|强调|指出|想|说中文|说英文)/u;
+// Chinese reporting verbs: subject and verb may be separated by spaces,
+// punctuation or a newline (including 称/讲/道/说). Lexical 说唱/演说/说明/etc
+// are excluded so direct phrases such as 我说中文/我喜欢说唱/演说 stay direct.
+const B1_REPORTED_SPEECH_ZH_RE = /(?:^|[\s，,。；;：:！？!?（(])([^\s，,。；;：:！？!?（(]{1,16}?)\s*[，,：:；;、]?\s*((?:(?<![小传听据假按再演])说(?!来|明|法|话|服|起|到|唱|谎)|讲|称|声称|宣称|道|表示|提到|提过|认为|建议|写道|写着|指出|告诉我|跟我说|解释|强调|透露|回复|谈到|讲过|想说))/gu;
 const B1_REPORTED_QUOTE_EN_RE = /\b(?:said|says|wrote|writes|claimed|claims|stated|states|told|mentions?|mentioned)\b\s*[,:\s]*["“'‘「『]/iu;
 const B1_REPORTED_QUOTE_ZH_RE = /(?:说|称|道|表示)[:：，,\s]*[“"「『']/u;
 const B1_ACCORDING_RE = /\baccording to\b|\bper\s+(?:the\s+)?(?:webpage|website|web\s*page|web\s*site|docs?|documentation|article|email|message|tool)\b|\bas\s+(?:stated|shown|mentioned|reported)\s+(?:in|by|on)\b|\bit\s+is\s+said\b|\bpeople\s+say\b/iu;
@@ -313,30 +307,126 @@ const B1_THIRD_PARTY_ZH_RE = /(?:网页|网站|页面|文档|文章|帖子|邮�
 const B1_WRAPPED_QUOTE_RE = /^["“'‘「『].*["”'’」』]$/su;
 const B1_THIRD_PERSON_CLAUSE_EN_RE = /(?:^|[.!?。！？\n]\s*)(?:he|she|they|someone|somebody|everyone|people|others?|the\s+user|a\s+user|my\s+(?:friend|colleague|boss|coworker|teammate|wife|husband|partner|mom|dad))\s+(?:is|are|was|were|has|have|had|uses?|likes?|prefers?|wants?|loves?|hates?|speaks?|works?|lives?|thinks?|says?|said|wrote|writes)\b/iu;
 const B1_THIRD_PERSON_CLAUSE_ZH_RE = /(?:^|[。！？\n]\s*)(?:他|她|他们|她们|别人|有人|大家|用户|朋友|同事|老板)\s*(?:是|有|喜欢|用|使用|偏好|说|认为|希望|想要|住在|工作|支持|反对)/u;
+const B1_WORD_TOKEN_RE = /[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’._-]*/gu;
 
-function isFirstPersonZhReportSubject(subject: string, verb: string): boolean {
+function isNonAttributionZhSubject(subject: string, verb: string): boolean {
   const s = subject.trim();
   if (!s) return false;
   if (s === '我' || s === '我们' || s === '咱们' || s === '本人') return true;
   if (s.endsWith('我') || s.endsWith('我们') || s.endsWith('本人')) return true;
   if (s === '我的' && /^(?:建议|意见|看法|观点|想法|理解|解释|强调|说明)/u.test(verb)) return true;
+  // Discourse hedges ("总的来说/老实说/简单来说") are first-person stance, not attribution.
+  if (verb.startsWith('说') && /^(?:总的来?|简单来?|相对来?|总体来?|大体来?|一般来?|客观来?|老实|坦白|准确|诚实|实话说?|换句话说?|换个角度)$/u.test(s)) {
+    return true;
+  }
   return false;
 }
 
-function hasChineseReportedSpeech(text: string): boolean {
-  const re = new RegExp(B1_REPORTED_SPEECH_ZH_RE.source, 'gu');
+function isAllowedZhColonSubject(subject: string): boolean {
+  const s = subject.trim();
+  if (!s) return false;
+  if (s === '我' || s === '我们' || s === '咱们' || s === '本人') return true;
+  if (s.endsWith('我') || s.endsWith('我们')) return true;
+  if (/^(?:请记住|记住|注意|提示|说明|备注|例如|比如|举例|总之|综上|总的来说|老实说|简单来说)/u.test(s)) return true;
+  if (/^我的(?:建议|意见|看法|观点|想法|理解|解释|计划|要求)$/u.test(s)) return true;
+  return false;
+}
+
+const B1_ZH_COLON_ATTRIBUTION_RE = /(?:^|[\s，,。；;！？!?\n])([^\s，,。；;：:！？!?（(]{1,16})\s*[:：]\s*(?=我(?:喜欢|使用|用|偏好|擅长|希望|想要|认为|建议|表示|提到|想)|请记住|以后|默认|记住|使用|用)/gu;
+
+function containsAssertedValue(text: string, assertedValue: string | undefined): boolean {
+  if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return false;
+  const normalizedText = normalizeB1(text).toLowerCase();
+  const normalizedValue = normalizeB1(assertedValue).toLowerCase();
+  return normalizedValue.length > 0 && normalizedText.includes(normalizedValue);
+}
+
+function hasEnglishReportedSpeech(text: string, assertedValue?: string): boolean {
+  const verbRe = new RegExp(B1_EN_REPORT_VERB_RE.source, 'giu');
+  let match: RegExpExecArray | null;
+  while ((match = verbRe.exec(text)) !== null) {
+    const before = text.slice(0, match.index);
+    const segmentStart = Math.max(
+      before.lastIndexOf('\n'),
+      before.lastIndexOf('.'),
+      before.lastIndexOf('!'),
+      before.lastIndexOf('?'),
+      before.lastIndexOf(';'),
+    ) + 1;
+    const segment = before.slice(segmentStart);
+    const tokens = (segment.match(B1_WORD_TOKEN_RE) ?? []).slice(-6);
+    if (tokens.length > 0) {
+      const first = tokens[0]!.toLowerCase();
+      if ((first === 'i' || first === 'we') && tokens.length <= 2) continue;
+    }
+    const after = text.slice(match.index + match[0].length).trimStart();
+    const trailingAttribution = after === '' || /^[.!?。！？,，;；]/u.test(after) || /^so\b/iu.test(after);
+    if (!trailingAttribution && B1_EN_DIRECT_USER_RE.test(before)
+      && !containsAssertedValue(text.slice(match.index), assertedValue)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasEnglishColonAttribution(text: string): boolean {
+  const colonRe = /[:：]/gu;
+  let match: RegExpExecArray | null;
+  while ((match = colonRe.exec(text)) !== null) {
+    const after = text.slice(match.index + 1, match.index + 32).trimStart();
+    if (!/^(?:I\b|I'm\b|I've\b|my\b|please\b|remember\b|use\b|prefer\b|请记住)/iu.test(after)) continue;
+    const before = text.slice(Math.max(0, match.index - 60), match.index);
+    const segmentStart = Math.max(
+      before.lastIndexOf('\n'),
+      before.lastIndexOf('.'),
+      before.lastIndexOf('!'),
+      before.lastIndexOf('?'),
+      before.lastIndexOf(';'),
+    ) + 1;
+    const tokens = (before.slice(segmentStart).match(B1_WORD_TOKEN_RE) ?? []).slice(-4);
+    if (tokens.length === 0) continue;
+    if (!/[A-Za-z]/u.test(tokens.join(' '))) continue;
+    const first = tokens[0]!.toLowerCase();
+    if (first === 'i' || first === 'we') continue;
+    if (/^(?:please|remember|note|warning)$/iu.test(tokens.join(' '))) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasChineseColonAttribution(text: string): boolean {
+  const re = new RegExp(B1_ZH_COLON_ATTRIBUTION_RE.source, 'gu');
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
-    const subject = match[1] ?? '';
-    const verb = match[2] ?? '';
-    if (!isFirstPersonZhReportSubject(subject, verb)) return true;
+    if (!isAllowedZhColonSubject(match[1] ?? '')) return true;
     if (re.lastIndex === match.index) re.lastIndex += 1;
   }
   return false;
 }
 
+function hasChineseReportedSpeech(text: string, assertedValue?: string): boolean {
+  const re = new RegExp(B1_REPORTED_SPEECH_ZH_RE.source, 'gu');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const subject = match[1] ?? '';
+    const verb = match[2] ?? '';
+    if (!isNonAttributionZhSubject(subject, verb)) {
+      const before = text.slice(0, match.index);
+      const after = text.slice(match.index + match[0].length).trimStart();
+      const trailingAttribution = after === '' || /^[.!?。！？,，;；]/u.test(after) || /^so\b/iu.test(after);
+      if (!trailingAttribution && B1_ZH_DIRECT_USER_RE.test(before)
+        && !containsAssertedValue(text.slice(match.index), assertedValue)) {
+        // direct user clause followed by an unrelated trailing report is allowed
+      } else {
+        return true;
+      }
+    }
+    if (re.lastIndex === match.index) re.lastIndex += 1;
+  }
+  return hasChineseColonAttribution(text);
+}
+
 /** True for pasted/quoted/third-party/tool/webpage text that is not the user's own direct statement. */
-export function hasPastedExternalContent(text: string): boolean {
+export function hasPastedExternalContent(text: string, assertedValue?: string): boolean {
   if (typeof text !== 'string' || text.length === 0) return false;
   const trimmed = text.trim();
   if (!trimmed) return false;
@@ -345,21 +435,13 @@ export function hasPastedExternalContent(text: string): boolean {
   if (/https?:\/\/\S+/iu.test(text)) return true;
   if (B1_TOOL_OUTPUT_RE.test(text) || B1_ACCORDING_RE.test(text)) return true;
   if (B1_THIRD_PARTY_EN_RE.test(text) || B1_THIRD_PARTY_ZH_RE.test(text)) return true;
-  if (B1_REPORTED_SPEECH_EN_RE.test(text) || B1_TRAILING_REPORT_EN_RE.test(text)
-    || hasChineseReportedSpeech(text)) return true;
+  if (hasEnglishReportedSpeech(text, assertedValue) || hasEnglishColonAttribution(text)
+    || hasChineseReportedSpeech(text, assertedValue)) return true;
   if (B1_REPORTED_QUOTE_EN_RE.test(text) || B1_REPORTED_QUOTE_ZH_RE.test(text)) return true;
   if (B1_WRAPPED_QUOTE_RE.test(trimmed)) return true;
   if (B1_THIRD_PERSON_CLAUSE_EN_RE.test(text) || B1_THIRD_PERSON_CLAUSE_ZH_RE.test(text)) return true;
   if (/^\s*[{[]/u.test(trimmed)) return true;
   return false;
-}
-
-function lineContainsPosition(text: string, pos: number): { start: number; end: number } {
-  const clamped = Math.max(0, Math.min(text.length, pos));
-  const start = text.lastIndexOf('\n', Math.max(0, clamped - 1)) + 1;
-  let end = text.indexOf('\n', clamped);
-  if (end < 0) end = text.length;
-  return { start, end };
 }
 
 function isInsideFencedCode(text: string, pos: number): boolean {
@@ -396,9 +478,7 @@ export function resolveQuoteContext(entry: {
   // Prefix: at most the previous line + current line, back to the last
   // sentence boundary (keeping reported speech across a newline like
   // 张三\n说...). Strip any earlier code-fence block outside the quote.
-  const line = lineContainsPosition(chunk.text, start);
-  const previousLineStart = line.start > 0 ? lineContainsPosition(chunk.text, line.start - 1).start : 0;
-  let prefixStart = Math.max(previousLineStart, start - 220);
+  let prefixStart = Math.max(0, start - 220);
   const before = chunk.text.slice(prefixStart, start);
   let lastSentenceBoundary = -1;
   for (const separator of ['.', '!', '?', '。', '！', '？']) {
@@ -413,36 +493,48 @@ export function resolveQuoteContext(entry: {
   }
   // Suffix: only the quote's own clause. Immediate trailing attribution
   // (", he said." / ", John said." / "; he said so") is included so it can be
-  // rejected, but a following independent sentence/clause on the same line
-  // (". My friend said ...", "; he said I use Vim.") is not.
+  // rejected, but a following independent clause/sentence on the same line
+  // (", but my mother said ...", ". My friend said ...", "; he said I use Vim.")
+  // and any trailing code fence outside the quote are not.
   const quoteText = chunk.text.slice(start, end);
   const after = chunk.text.slice(end, Math.min(chunk.text.length, end + 160));
-  let suffixEnd = end;
+  let suffix = '';
   if (!/[.!?。！？]$/u.test(quoteText) && after.length > 0) {
     const next = after[0]!;
     if (next === '\n' || next === '\r') {
-      suffixEnd = end;
+      suffix = '';
     } else if ('.!?。！？'.includes(next)) {
-      suffixEnd = end + 1;
-    } else if (next === ';') {
-      const anaphoricTail = /^;\s*(?:[A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z][A-Za-z'’.-]*){0,3})\s+(?:said|says|mentioned|wrote|stated|claimed|replied|added|continued|explained|insisted)\b(?=\s*(?:so\b|[.!?]|$))/iu.test(after);
-      if (anaphoricTail) {
-        const term = after.slice(1).search(/[.!?。！？\n\r]/u);
-        suffixEnd = term >= 0 ? end + 1 + term + (/[.!?。！？]/u.test(after[1 + term] ?? '') ? 1 : 0) : Math.min(chunk.text.length, end + 160);
+      suffix = next;
+    } else if (next === ',' || next === ';') {
+      const delim = next === ',' ? ',' : ';';
+      const subject = '(?!(?:and|but|so|because|although|though|while|when|if|then)\\b)(?:[A-Za-z\\u3400-\\u9fff][A-Za-z\'’.-\\u3400-\\u9fff]*(?:\\s+[A-Za-z\\u3400-\\u9fff][A-Za-z\'’.-\\u3400-\\u9fff]*){0,3}|he|she|they|we)';
+      const verb = '(?:said|says|mentioned|wrote|stated|claimed|replied|added|continued|explained|insisted)';
+      const tailLookahead = delim === ','
+        ? '(?=\\s*(?:[.!?]|$|\\bso\\b|\\bthat\\b|\\bI\\b))'
+        : '(?=\\s*(?:[.!?]|$|\\bso\\b))';
+      const attribution = new RegExp(`^${delim}\\s*${subject}\\s+${verb}\\b${tailLookahead}`, 'iu');
+      if (attribution.test(after)) suffix = `${delim} ${after.slice(1).trimStart().split(/\s+/u).slice(0, 4).join(' ')}`;
+      // Keep only the delimiter + attribution words up to the reporting verb.
+      if (suffix) {
+        const tail = after;
+        const verbMatch = /(?:said|says|mentioned|wrote|stated|claimed|replied|added|continued|explained|insisted)\b/iu.exec(tail);
+        if (verbMatch) suffix = tail.slice(0, verbMatch.index + verbMatch[0].length);
       }
     } else {
       const term = after.search(/[.!?。！？\n\r]/u);
-      suffixEnd = term >= 0
-        ? end + term + (/[.!?。！？]/u.test(after[term] ?? '') ? 1 : 0)
-        : Math.min(chunk.text.length, end + 160);
+      suffix = term >= 0
+        ? after.slice(0, term + (/[.!?。！？]/u.test(after[term] ?? '') ? 1 : 0))
+        : after;
     }
   }
-  return prefix + quoteText + chunk.text.slice(end, suffixEnd);
+  const fenceIdx = suffix.search(/```|~~~/u);
+  if (fenceIdx >= 0) suffix = suffix.slice(0, fenceIdx);
+  return prefix + quoteText + suffix;
 }
 
 /** Direct user statement/preference check: reject pasted/quoted/third-party contexts. */
-export function isDirectUserStatementContext(context: string): boolean {
-  return !hasPastedExternalContent(context);
+export function isDirectUserStatementContext(context: string, assertedValue?: string): boolean {
+  return !hasPastedExternalContent(context, assertedValue);
 }
 
 function isUserDirective(quote: string): boolean {

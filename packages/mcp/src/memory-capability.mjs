@@ -1980,7 +1980,7 @@ export function createMemoryCapabilityHandler({
   const provenanceKeyring = resolvedDataDir
     ? new ProvenanceAttestationKeyring({ dataDir: resolvedDataDir, now: () => now() })
     : null;
-  let provenanceGateBlocked = false, provenanceFailureReason = null;
+  let provenanceGateBlocked = b1GateRequired, provenanceFailureReason = null, prepareChain = Promise.resolve();
   const provenanceReplayCache = new ProvenanceReplayCache({ now: () => now() });
   let idempotencyTimer = null;
   let idempotencyMaintenanceRun = null;
@@ -2070,11 +2070,11 @@ export function createMemoryCapabilityHandler({
       && error.status === 409
       && error.code === 'mode_mismatch';
   }
-  async function ensureToken() {
+  async function ensureToken(options = {}) {
     if (disposed) {
       throw new CapabilityError(503, 'capability_unavailable', '能力接口已关闭', undefined, true);
     }
-    if (provenanceGateBlocked) throw new CapabilityError(503, 'provenance_secret_unavailable', 'provenance secret 不可用', { reason: provenanceFailureReason ?? 'provenance_secret_unavailable' }, false);
+    if (provenanceGateBlocked && options.allowBlocked !== true) throw new CapabilityError(503, 'provenance_secret_unavailable', 'provenance secret 不可用', { reason: provenanceFailureReason ?? 'provenance_secret_unavailable' }, false);
     if (revoked) {
       throw new CapabilityError(401, 'capability_token_invalid', 'capability token 已撤销');
     }
@@ -2136,11 +2136,15 @@ export function createMemoryCapabilityHandler({
     return capabilityBarrierOpening;
   }
   /** daemon 启动时/显式恢复时调用（仅 enabled）：准备 token 文件，sidecar 才能发现。 */
-  async function prepare() {
+  function prepare() {
+    const run = prepareChain.then(prepareSerialized, prepareSerialized);
+    prepareChain = run.then(() => undefined, () => undefined); return run;
+  }
+  async function prepareSerialized() {
     if (disposed) return { enabled: false, tokenId: null };
     ensurePurgeListener();
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
-    provenanceGateBlocked = false; provenanceFailureReason = null;
+    if (b1GateRequired) provenanceGateBlocked = true;
     const provenancePrep = await prepareProvenanceKeyringForGate(provenanceKeyring, b1GateRequired);
     if (!provenancePrep.ok) {
       provenanceFailureReason = provenancePrep.reason; provenanceGateBlocked = true;
@@ -2162,10 +2166,14 @@ export function createMemoryCapabilityHandler({
     tokenError = null;
     tokenGeneration += 1;
     try {
-      const record = await ensureToken();
+      const record = await ensureToken({ allowBlocked: true });
+      // 整个 preparation 成功后才解除 provenance blocked 并清旧错。
+      provenanceGateBlocked = false;
+      provenanceFailureReason = null;
       return { enabled: true, tokenId: record.tokenId, provenanceReady: provenanceKeyring?.isReady() === true };
     } catch {
-      return { enabled: true, tokenId: null, provenanceReady: provenanceKeyring?.isReady() === true };
+      provenanceGateBlocked = b1GateRequired;
+      return { enabled: true, tokenId: null, provenanceReady: !provenanceGateBlocked && provenanceKeyring?.isReady() === true };
     }
   }
   /** 停用/关闭：撤销进程内 token 并删除 token 文件（旧 sidecar 下一次请求 401）。 */
@@ -7885,7 +7893,7 @@ export function createMemoryCapabilityHandler({
     isDraining: () => draining,
     isEnabled: () => isMemoryRuntimeEnabled(getConfig()),
     tokenId: () => tokenRecord?.tokenId ?? null,
-    provenanceReady: () => provenanceKeyring?.isReady() === true,
+    provenanceReady: () => !provenanceGateBlocked && provenanceKeyring?.isReady() === true,
     provenanceError: () => provenanceFailureReason,
     rotateProvenanceSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined), rotateProvenanceAttestationSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined),
     runIdempotencyMaintenance,

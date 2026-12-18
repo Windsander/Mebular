@@ -16,6 +16,7 @@ import {
 import {
   PROVENANCE_ATTESTATION_SECRET_FILE,
   ProvenanceAttestationKeyring,
+  ProvenanceAuthorityError,
   buildAttestationCanonicalBinding,
   buildLegacyRecordProvenance,
   canonicalJsonV1,
@@ -533,6 +534,133 @@ describe('B1 attestation secret file and keyring', () => {
     expect(concHandler.provenanceReady()).toBe(true);
     expect((await readFile(concSecretPath, 'utf8')).trim().length).toBe(64);
     expect(await readCapabilityToken({ home: concHome, env: {} })).toBeTruthy();
+  });
+
+  it('holds handler prepare blocked until provenance recovery completes and serializes stale failures', async () => {
+    const originalPrepareSerialized = ProvenanceAttestationKeyring.prototype.prepareSerialized;
+    try {
+      // Held initial preparation: token-guarded routes stay 503 until secret is ready.
+      const holdHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-held-init-'));
+      cleanups.push(() => rm(holdHome, { recursive: true, force: true, maxRetries: 3 }));
+      const heldInitToken = 'review-held-initial-legacy-token';
+      const held = createMemoryCapabilityHandler({
+        home: holdHome,
+        dataDir: join(holdHome, 'memory-runtime'),
+        dependencies: { b1ReleaseGate: true },
+        getConfig: () => ({ memoryRuntime: { enabled: true } }),
+        getApp: () => app,
+        getService: () => service,
+        getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+        env: { MEBULAR_CAPABILITY_TOKEN: heldInitToken },
+        now: () => FIXED_NOW,
+      });
+      cleanups.push(() => held.dispose().catch(() => undefined));
+      let releaseInit;
+      let markInitStarted;
+      const initGate = new Promise((resolve) => { releaseInit = resolve; });
+      const initStarted = new Promise((resolve) => { markInitStarted = resolve; });
+      ProvenanceAttestationKeyring.prototype.prepareSerialized = async function patchedInit() {
+        markInitStarted();
+        await initGate;
+        return originalPrepareSerialized.call(this);
+      };
+      const heldPrep = held.prepare();
+      await initStarted;
+      expect(held.provenanceReady()).toBe(false);
+      const initHeldResp = await callCapability(held, { method: 'GET', path: '/internal/memory/v1/version', token: heldInitToken });
+      expect(initHeldResp.status).toBe(503);
+      expect(initHeldResp.body.error.code).toBe('provenance_secret_unavailable');
+      releaseInit();
+      const preparedInit = await heldPrep;
+      expect(preparedInit).toMatchObject({ provenanceReady: true });
+      expect(held.provenanceReady()).toBe(true);
+      expect((await callCapability(held, { method: 'GET', path: '/internal/memory/v1/version', token: heldInitToken })).status).toBe(200);
+      ProvenanceAttestationKeyring.prototype.prepareSerialized = originalPrepareSerialized;
+
+      // Initial failure + held recovery: routes remain 503 until recovery succeeds.
+      const recHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-held-rec-'));
+      cleanups.push(() => rm(recHome, { recursive: true, force: true, maxRetries: 3 }));
+      const failDataDir = join(recHome, 'memory-runtime');
+      await writeFile(failDataDir, 'not a directory');
+      const recLegacyToken = 'review-recovery-legacy-token';
+      const recHandler = createMemoryCapabilityHandler({
+        home: recHome,
+        dataDir: failDataDir,
+        dependencies: { releaseGate: true },
+        getConfig: () => ({ memoryRuntime: { enabled: true } }),
+        getApp: () => app,
+        getService: () => service,
+        getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+        env: { MEBULAR_CAPABILITY_TOKEN: recLegacyToken },
+        now: () => FIXED_NOW,
+      });
+      cleanups.push(() => recHandler.dispose().catch(() => undefined));
+      const failed = await recHandler.prepare();
+      expect(failed).toMatchObject({ provenanceReady: false, provenanceError: 'provenance_secret_unavailable' });
+      const failedResp = await callCapability(recHandler, { method: 'GET', path: '/internal/memory/v1/version', token: recLegacyToken });
+      expect(failedResp.status).toBe(503);
+      expect(failedResp.body.error.code).toBe('provenance_secret_unavailable');
+      await rm(failDataDir, { force: true });
+      let releaseRecovery;
+      let markRecStarted;
+      const recGate = new Promise((resolve) => { releaseRecovery = resolve; });
+      const recStarted = new Promise((resolve) => { markRecStarted = resolve; });
+      ProvenanceAttestationKeyring.prototype.prepareSerialized = async function patchedRec() {
+        markRecStarted();
+        await recGate;
+        return originalPrepareSerialized.call(this);
+      };
+      const recoveryPromise = recHandler.prepare();
+      await recStarted;
+      expect(recHandler.provenanceReady()).toBe(false);
+      const recHeldResp = await callCapability(recHandler, { method: 'GET', path: '/internal/memory/v1/version', token: recLegacyToken });
+      expect(recHeldResp.status).toBe(503);
+      expect(recHeldResp.body.error.code).toBe('provenance_secret_unavailable');
+      releaseRecovery();
+      const recovered = await recoveryPromise;
+      expect(recovered).toMatchObject({ provenanceReady: true });
+      expect(recHandler.provenanceError()).toBeNull();
+      expect((await callCapability(recHandler, { method: 'GET', path: '/internal/memory/v1/version', token: recLegacyToken })).status).toBe(200);
+      ProvenanceAttestationKeyring.prototype.prepareSerialized = originalPrepareSerialized;
+
+      // Older one-shot failure must not overwrite later concurrent successes or delete their token.
+      const raceHome = await mkdtemp(join(tmpdir(), 'memory-capability-b1-race-'));
+      cleanups.push(() => rm(raceHome, { recursive: true, force: true, maxRetries: 3 }));
+      const raceHandler = createMemoryCapabilityHandler({
+        home: raceHome,
+        dataDir: join(raceHome, 'memory-runtime'),
+        dependencies: { b1ReleaseGate: true },
+        getConfig: () => ({ memoryRuntime: { enabled: true } }),
+        getApp: () => app,
+        getService: () => service,
+        getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+        env: {},
+        now: () => FIXED_NOW,
+      });
+      cleanups.push(() => raceHandler.dispose().catch(() => undefined));
+      await raceHandler.prepare();
+      let first = true;
+      ProvenanceAttestationKeyring.prototype.prepareSerialized = async function patchedRace() {
+        if (first) {
+          first = false;
+          throw new ProvenanceAuthorityError(503, 'provenance_secret_unavailable', 'one-shot');
+        }
+        return originalPrepareSerialized.call(this);
+      };
+      const raceResults = await Promise.all([raceHandler.prepare(), raceHandler.prepare(), raceHandler.prepare()]);
+      expect(raceResults[0]).toMatchObject({ provenanceReady: false, provenanceError: 'provenance_secret_unavailable' });
+      expect(raceResults[1]).toMatchObject({ provenanceReady: true });
+      expect(raceResults[2]).toMatchObject({ provenanceReady: true });
+      expect(raceResults[1].tokenId).toBeTruthy();
+      expect(raceResults[2].tokenId).toBeTruthy();
+      expect(raceHandler.provenanceReady()).toBe(true);
+      expect(raceHandler.provenanceError()).toBeNull();
+      const raceToken = (await readCapabilityToken({ home: raceHome, env: {} }))?.token;
+      expect(raceToken).toBeTruthy();
+      expect((await callCapability(raceHandler, { method: 'GET', path: '/internal/memory/v1/version', token: raceToken })).status).toBe(200);
+    } finally {
+      ProvenanceAttestationKeyring.prototype.prepareSerialized = originalPrepareSerialized;
+    }
   });
 
   it('rejects corrupted/missing secret on restart (old signature invalid)', async () => {
@@ -1806,6 +1934,81 @@ describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secre
     expect(afterGovernance.metadata.provenance.evidenceStatus).toBe('verified');
     expect(afterGovernance.metadata.provenance.trustScore).toBe('0.8800');
     expect((await app.eventLog.listEvents()).length).toBeGreaterThan(eventsBefore);
+
+    // Canonical-equivalent content + bogus hash: ignore caller hash, no write/event.
+    const beforeZero = await app.graph.getNode(id1);
+    const zeroEvents = (await app.eventLog.listEvents()).length;
+    await withLegacyPermit(service, (permit) => service.updateRecord({
+      id: id1,
+      content: reverseContent(beforeZero.content),
+      metadata: { contentHash: '0'.repeat(64) },
+    }, { permit }));
+    const afterZero = await app.graph.getNode(id1);
+    expect(afterZero.updatedAt).toBe(beforeZero.updatedAt);
+    expect(afterZero.metadata.contentHash).toBe(beforeZero.metadata.contentHash);
+    expect(afterZero.metadata.provenance.evidenceStatus).toBe('verified');
+    expect((await app.eventLog.listEvents()).length).toBe(zeroEvents);
+    // Canonical-equivalent content + existing identical hash (singular and batch): no write/event.
+    const beforeZero2 = await app.graph.getNode(id2);
+    await withLegacyPermit(service, (permit) => service.updateRecord({
+      id: id1,
+      content: reverseContent(beforeZero.content),
+      metadata: { contentHash: beforeZero.metadata.contentHash },
+    }, { permit }));
+    await withLegacyPermit(service, (permit) => service.updateRecords([
+      { id: id1, content: reverseContent(beforeZero.content), metadata: { contentHash: '0'.repeat(64) } },
+      { id: id2, content: reverseContent(beforeZero2.content), metadata: { contentHash: beforeZero2.metadata.contentHash } },
+    ], { permit }));
+    expect((await app.graph.getNode(id1)).updatedAt).toBe(beforeZero.updatedAt);
+    expect((await app.graph.getNode(id1)).metadata.contentHash).toBe(beforeZero.metadata.contentHash);
+    expect((await app.graph.getNode(id2)).updatedAt).toBe(beforeZero2.updatedAt);
+    expect((await app.eventLog.listEvents()).length).toBe(zeroEvents);
+
+    // Actual content change always recomputes contentHash (caller old hash ignored).
+    const hashId = await writeB1('hash');
+    const beforeHash = await app.graph.getNode(hashId);
+    const oldHash = beforeHash.metadata.contentHash;
+    const hashEvents = (await app.eventLog.listEvents()).length;
+    await withLegacyPermit(service, (permit) => service.updateRecord({
+      id: hashId,
+      content: { subject: 'user', predicate: 'editor', object: 'Vim' },
+      metadata: { contentHash: oldHash },
+    }, { permit }));
+    const afterHash = await app.graph.getNode(hashId);
+    expect(afterHash.content.object).toBe('Vim');
+    expect(afterHash.metadata.contentHash).toBeDefined();
+    expect(afterHash.metadata.contentHash).not.toBe(oldHash);
+    expect(afterHash.metadata.mebularProvenanceAuthority).toBeUndefined();
+    expect(afterHash.metadata.provenance.evidenceStatus).toBe('unverified_external');
+    expect((await app.eventLog.listEvents()).length).toBe(hashEvents + 1);
+    // Batch direct-core actual content change also recomputes (old hash ignored).
+    const beforeBatchHash = await app.graph.getNode(hashId);
+    await withLegacyPermit(service, (permit) => service.updateRecords([
+      { id: hashId, content: { subject: 'user', predicate: 'editor', object: 'Emacs' }, metadata: { contentHash: beforeBatchHash.metadata.contentHash } },
+    ], { permit }));
+    const afterBatchHash = await app.graph.getNode(hashId);
+    expect(afterBatchHash.content.object).toBe('Emacs');
+    expect(afterBatchHash.metadata.contentHash).not.toBe(beforeBatchHash.metadata.contentHash);
+
+    // Effective metadata no-op: identical note/tags does not write/advance/event.
+    await withLegacyPermit(service, (permit) => service.updateRecord({
+      id: id1, metadata: { note: 'same-note' }, tags: ['preference'],
+    }, { permit }));
+    const beforeSameMeta = await app.graph.getNode(id1);
+    const sameMetaEvents = (await app.eventLog.listEvents()).length;
+    await withLegacyPermit(service, (permit) => service.updateRecord({
+      id: id1, metadata: { note: 'same-note' }, tags: ['preference'],
+    }, { permit }));
+    const afterSameMeta = await app.graph.getNode(id1);
+    expect(afterSameMeta.updatedAt).toBe(beforeSameMeta.updatedAt);
+    expect((await app.eventLog.listEvents()).length).toBe(sameMetaEvents);
+    // Batch effective metadata no-op too.
+    const batchNoop = await withLegacyPermit(service, (permit) => service.updateRecords([
+      { id: id1, metadata: { note: 'same-note' }, tags: ['preference'] },
+    ], { permit }));
+    expect(batchNoop[0]?.ok).toBe(true);
+    expect((await app.graph.getNode(id1)).updatedAt).toBe(beforeSameMeta.updatedAt);
+    expect((await app.eventLog.listEvents()).length).toBe(sameMetaEvents);
   });
 
   it('rejects a single required evidence ref whose 4KiB block exceeds the hard cap', async () => {

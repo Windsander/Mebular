@@ -700,6 +700,38 @@ function buildUpdateMetadata(
   return metadata;
 }
 
+function normalizeUpdateMetadataForWrite(
+  existing: Node,
+  input: UpdateMemoryRecordInput,
+  metadata: Record<string, unknown> | undefined,
+  contentChanged: boolean,
+): Record<string, unknown> | undefined {
+  const existingMetadata = isRecord(existing.metadata) ? existing.metadata : {};
+  let next = metadata;
+  if (contentChanged) {
+    const contentHash = contentHashForUpdatedNode(existing, input.content ?? {});
+    if (contentHash !== undefined) {
+      next = { ...(next ?? existingMetadata), contentHash };
+    } else if (next !== undefined) {
+      next = { ...next };
+      delete next.contentHash;
+    }
+  } else if (input.metadata !== undefined
+    && Object.prototype.hasOwnProperty.call(input.metadata, 'contentHash')
+    && next !== undefined) {
+    const keepHash = typeof existingMetadata.contentHash === 'string'
+      ? existingMetadata.contentHash
+      : contentHashForUpdatedNode(existing, isRecord(existing.content) ? existing.content : {});
+    if (keepHash !== undefined) next = { ...next, contentHash: keepHash };
+    else {
+      next = { ...next };
+      delete next.contentHash;
+    }
+  }
+  if (next === undefined) return undefined;
+  return canonicalJson(next) === canonicalJson(existingMetadata) ? undefined : next;
+}
+
 export class MemoryService {
   private readonly mebular: Mebular;
   private readonly memory: MemoryStore;
@@ -3663,18 +3695,14 @@ export class MemoryService {
                   field: MEMORY_ENVELOPE_METADATA_KEY,
                 });
               }
-              const providedContentHash = typeof input.metadata?.contentHash === 'string'
-                ? input.metadata.contentHash
-                : undefined;
               const contentChanged = input.content !== undefined
                 && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
-              let metadata = buildUpdateMetadata(existing, input.metadata, contentChanged);
-              if (contentChanged && input.content !== undefined && providedContentHash === undefined) {
-                const contentHash = contentHashForUpdatedNode(existing, input.content);
-                if (contentHash !== undefined) {
-                  metadata = { ...(metadata ?? existing.metadata ?? {}), contentHash };
-                }
-              }
+              const metadata = normalizeUpdateMetadataForWrite(
+                existing,
+                input,
+                buildUpdateMetadata(existing, input.metadata, contentChanged),
+                contentChanged,
+              );
               let node = existing;
               if (contentChanged || metadata !== undefined) {
                 const updated = await batch.updateNode(input.id, {
@@ -3705,7 +3733,7 @@ export class MemoryService {
                   }
                 }
               }
-              if (input.validTo !== undefined && input.validTo !== existing.validTo) {
+              if (input.validTo !== undefined && input.validTo !== (existing.validTo ?? OPEN_VALID_TO)) {
                 const current = (await batch.getNode(input.id)) ?? node;
                 const updated = await batch.updateNodeValidity(
                   input.id,
@@ -3844,20 +3872,14 @@ export class MemoryService {
             field: MEMORY_ENVELOPE_METADATA_KEY,
           });
         }
-        const providedContentHash = typeof input.metadata?.contentHash === 'string'
-          ? input.metadata.contentHash
-          : undefined;
         const contentChanged = input.content !== undefined
           && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
-        let metadata = buildUpdateMetadata(existing, input.metadata, contentChanged);
-        if (contentChanged && input.content !== undefined && providedContentHash === undefined) {
-          // capability/直接 core 更新 content 时若没显式带 contentHash，必须重算并合并，
-          // 否则旧 hash 会留在已改内容节点上，后续同内容写入会错误 NOOP 到它。
-          const contentHash = contentHashForUpdatedNode(existing, input.content);
-          if (contentHash !== undefined) {
-            metadata = { ...(metadata ?? existing.metadata ?? {}), contentHash };
-          }
-        }
+        const metadata = normalizeUpdateMetadataForWrite(
+          existing,
+          input,
+          buildUpdateMetadata(existing, input.metadata, contentChanged),
+          contentChanged,
+        );
         // AB：单条记录更新的内容/metadata/tags/validTo 全部合入同一 commitDurableBatch。
         const batch = this.mebular.graph.createMutationBatch();
         let node = existing;
@@ -3883,7 +3905,7 @@ export class MemoryService {
             }
           }
         }
-        if (input.validTo !== undefined && input.validTo !== existing.validTo) {
+        if (input.validTo !== undefined && input.validTo !== (existing.validTo ?? OPEN_VALID_TO)) {
           const current = await batch.getNode(input.id);
           const updated = await batch.updateNodeValidity(
             input.id,

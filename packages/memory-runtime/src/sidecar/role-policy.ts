@@ -346,6 +346,7 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
         meta: entry.meta,
       }),
       assertedValueText,
+      { requireDirectSupport: true },
     );
     // Conservative: any pasted/quoted/third-party user evidence in a privileged
     // candidate rejects the whole candidate (order-independent), preventing an

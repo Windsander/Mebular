@@ -480,14 +480,14 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
   });
 
   it('rejects all reported-speech variants and keeps first-person opinion/directness positives', () => {
-    const evalPref = (text: string, quote: string, value = 'VS Code') => {
+    const evalPref = (text: string, quote: string, value = 'VS Code', modelExtractor: 'host' | null = 'host') => {
       const c = chunk({ text, messageId: `m_${sha(text).slice(0, 8)}` });
       return evaluateB1Candidate({
         kind: 'preference',
         content: { entity: 'user', preferenceType: 'editor', value },
         rawEvidence: evidenceFor([c], quote),
         chunks: [c],
-        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor,
         receivedAt: 1000, runtimeUnicodeSupported: true,
       });
     };
@@ -540,9 +540,108 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       ['The docs say VS Code is good', 'VS Code'],
       ['The docs say VS Code is good', 'The docs say VS Code is good'],
       ['He said VS Code is good', 'VS Code'],
+      ['张三: I use VS Code', 'I use VS Code'],
+      ['张三: I use VS Code', 'VS Code'],
+      ['张三: I use VS Code', '张三: I use VS Code'],
+      ['张三：I use VS Code', 'I use VS Code'],
+      ['张三：I use VS Code', 'VS Code'],
+      ['张三：I use VS Code', '张三：I use VS Code'],
+      ['John: I use VS Code', 'I use VS Code'],
+      ['My mother: I use VS Code', 'I use VS Code'],
+      ['I was told VS Code is good', 'VS Code'],
+      ['I was told VS Code is good', 'I was told VS Code is good'],
+      ['I was told that I use VS Code', 'I use VS Code'],
+      ['I was told that I use VS Code', 'I was told that I use VS Code'],
+      ['I am told VS Code is good', 'VS Code'],
+      ['We were told VS Code is good', 'VS Code'],
+      ['I got told VS Code is good', 'VS Code'],
+      ['"I use VS Code," he said.', 'I use VS Code'],
+      ['"I use VS Code," he said.', '"I use VS Code," he said.'],
+      ['"I use VS Code." he said.', 'I use VS Code'],
+      ['"I use VS Code." he said.', '"I use VS Code." he said.'],
+      ['I use VS Code, John claims.', 'I use VS Code'],
+      ['I use VS Code, John claims.', 'I use VS Code, John claims.'],
+      ['I use VS Code, John thinks.', 'I use VS Code'],
+      ['I use VS Code, John believes.', 'I use VS Code'],
+      ['I use VS Code, John recommends.', 'I use VS Code'],
+      ['John prefers VS Code', 'VS Code'],
+      ['John prefers VS Code', 'John prefers VS Code'],
+      ['John likes VS Code', 'VS Code'],
+      ['John uses VS Code', 'VS Code'],
+      ["John's favorite editor is VS Code", 'VS Code'],
+      ["John's favorite editor is VS Code", "John's favorite editor is VS Code"],
+      ['张三喜欢使用 VS Code', 'VS Code'],
+      ['张三喜欢使用 VS Code', '张三喜欢使用 VS Code'],
+      ['张三偏好使用 VS Code', 'VS Code'],
+      ['我妈喜欢 VS Code', 'VS Code'],
+      ['我朋友喜欢 VS Code', 'VS Code'],
+      ['John: "I use VS Code"', 'I use VS Code'],
+      ['John: "I use VS Code"', 'VS Code'],
+      ['John: "I use VS Code"', 'John: "I use VS Code"'],
+      ['张三：“我喜欢使用 VS Code 编辑器”', '我喜欢使用 VS Code'],
+      ['张三：“我喜欢使用 VS Code 编辑器”', '张三：“我喜欢使用 VS Code 编辑器”'],
+      ['John: VS Code is good', 'VS Code'],
+      ['John: VS Code is good', 'John: VS Code is good'],
+      ['张三：VS Code 很好用', 'VS Code'],
+      ['张三：VS Code 很好用', '张三：VS Code 很好用'],
+      ['John is saying that I use VS Code', 'I use VS Code'],
+      ['John is saying that I use VS Code', 'John is saying that I use VS Code'],
+      ['John keeps recommending VS Code', 'VS Code'],
+      ['John keeps recommending VS Code', 'John keeps recommending VS Code'],
+      ['John was claiming that I use VS Code', 'I use VS Code'],
+      ['John is suggesting VS Code', 'VS Code'],
+      ['John was telling everyone I use VS Code', 'I use VS Code'],
+      ['John is writing that I use VS Code', 'I use VS Code'],
+      ['我们公司新来的资深前端开发工程师小张说我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['我们公司新来的资深前端开发工程师小张说我喜欢使用 VS Code 编辑器', '我们公司新来的资深前端开发工程师小张说我喜欢使用 VS Code 编辑器'],
+      ['我们公司新来的资深前端开发工程师小张：我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['我们公司新来的资深前端开发工程师小张：我喜欢使用 VS Code 编辑器', '我们公司新来的资深前端开发工程师小张：我喜欢使用 VS Code 编辑器'],
+      ["John's opinion is that I use VS Code", 'I use VS Code'],
+      ["John's opinion is that I use VS Code", "John's opinion is that I use VS Code"],
+      ["In John's view, I use VS Code", 'I use VS Code'],
+      ['Per John, I use VS Code', 'I use VS Code'],
+      ['Per John, I use VS Code', 'Per John, I use VS Code'],
+      ['John prefers VS Code', 'VS Code'],
+      ['John uses VS Code', 'VS Code'],
+      ['John favors VS Code', 'VS Code'],
+      ['John loves VS Code', 'VS Code'],
+      ['John endorses VS Code', 'VS Code'],
+      ['John is a fan of VS Code', 'VS Code'],
+      ['John is a fan of VS Code', 'John is a fan of VS Code'],
+      ['Alice uses VS Code', 'VS Code'],
+      ["John's recommendation is VS Code", 'VS Code'],
+      ["John's preferred editor is VS Code", 'VS Code'],
+      ['My colleague prefers VS Code', 'VS Code'],
+      ['张三觉得我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['张三觉得我偏爱使用 VS Code 编辑器', 'VS Code'],
+      ['李四认定我喜欢 VS Code', '我喜欢 VS Code'],
+      ['王五主张我喜欢 VS Code', '我喜欢 VS Code'],
+      ['根据张三，我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['John said ' + 'blah '.repeat(60) + 'I use VS Code', 'I use VS Code'],
+      ['张三说' + '啊'.repeat(230) + '我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['John advocates VS Code', 'VS Code'],
+      ["Bob's go-to editor is VS Code", 'VS Code'],
+      ['张三钟爱 VS Code', 'VS Code'],
+      ['我旁边的王五喜欢 VS Code', 'VS Code'],
+      ['我们组的李四喜欢使用 VS Code', 'VS Code'],
     ];
     for (const [text, quote] of negativePairs) {
       expect(evalPref(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+    for (const [text, quote] of [
+      ['我们公司新来的资深前端开发工程师小张说我擅长使用 VS Code', '我擅长使用 VS Code'],
+      ['我们公司新来的资深前端开发工程师小张说我擅长使用 VS Code', '我们公司新来的资深前端开发工程师小张说我擅长使用 VS Code'],
+      ['我们公司新来的资深前端开发工程师小张：我擅长使用 VS Code', '我擅长使用 VS Code'],
+    ] as Array<[string, string]>) {
+      const c = chunk({ text, messageId: `mf_${sha(text).slice(0, 8)}` });
+      expect(evaluateB1Candidate({
+        kind: 'fact',
+        content: { subject: 'user', predicate: 'skill', object: 'VS Code' },
+        rawEvidence: evidenceFor([c], quote),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: null,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      })).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     }
     // First-person opinions are direct user statements, not reported speech.
     for (const text of [
@@ -562,8 +661,75 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       '我喜欢说唱并使用 VS Code',
       '我喜欢演说并使用 VS Code',
       '我喜欢 VS Code，然后张三说 hello',
+      '我个人认为 VS Code 是最好的编辑器',
+      '我个人建议默认使用 VS Code',
+      '我个人的建议是使用 VS Code',
+      '我一直认为 VS Code 是最好的编辑器',
+      '我始终认为 VS Code 是最好的编辑器',
+      '我不认为 VS Code 是最好的编辑器',
+      '我强烈建议默认使用 VS Code',
+      '我必须强调我喜欢使用 VS Code',
+      '我知道 VS Code 很好用',
+      '我喜欢听演讲并使用 VS Code',
+      '我喜欢听讲座并使用 VS Code',
+      '我喜欢说笑并使用 VS Code',
+      '我喜欢对称图案并使用 VS Code',
+      '严格来说我喜欢使用 VS Code',
+      '客观地说我喜欢使用 VS Code',
+      '我喜欢 VS Code：使用起来很好',
+      '我的配置：使用 VS Code',
+      '默认：使用 VS Code',
+      'I have always believed VS Code is the best editor',
+      'I have always thought VS Code is the best editor',
+      'I have always recommended VS Code to friends',
+      'I have always said VS Code is great',
+      'I have to say I use VS Code',
+      "I'd recommend VS Code",
+      'I would highly recommend VS Code',
+      'I use VS Code, as I said.',
+      'My favorite editor is VS Code: I use it every day',
+      'This is my setup: I use VS Code',
+      'My setup: I use VS Code',
+      'My favorite editor is VS Code',
+      'Editor: I use VS Code',
+      'My preference: I use VS Code',
+      'Note: I use VS Code',
+      '我的偏好：我喜欢使用 VS Code 编辑器',
+      '编辑器：我喜欢使用 VS Code 编辑器',
+      '我一直认为我喜欢使用 VS Code 编辑器',
+      '我个人认为我喜欢使用 VS Code 编辑器',
+      '我强烈建议默认使用 VS Code',
+      '个人认为我喜欢使用 VS Code 编辑器',
+      '我喜欢说英语并使用 VS Code',
+      '我坦白说我喜欢使用 VS Code',
+      '我想说：我使用 VS Code',
+      '我说：我喜欢 VS Code',
+      '我曾说过我喜欢 VS Code',
+      'In my opinion: I use VS Code',
+      'My opinion: I use VS Code',
+      'Personally: I use VS Code',
+      '在我看来：我使用 VS Code',
+      '我的选择：我使用 VS Code',
+      'I think VS Code is the best editor',
+      'I recommend VS Code',
+      '我说我喜欢 VS Code',
+      'I prefer VS Code',
     ]) {
-      expect(evalPref(text, text)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evalPref(text, text, 'VS Code', null)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    for (const [text, quote] of [
+      ['我会说中文', '我会说中文'],
+      ['我喜欢说中文', '我喜欢说中文'],
+    ] as Array<[string, string]>) {
+      const c = chunk({ text, messageId: `m_lang_${sha(text).slice(0, 6)}` });
+      expect(evaluateB1Candidate({
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'language', value: '中文' },
+        rawEvidence: evidenceFor([c], quote),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      })).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
     }
     {
       const c = chunk({ text: '我说中文', messageId: 'm_speak_zh' });
@@ -580,6 +746,8 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       '请记住我建议以后使用 Vim 编辑',
       '请记住我认为 Vim 更好用',
       '请记住：以后使用 Vim 编辑',
+      '请记住我个人建议以后使用 Vim 编辑',
+      '请记住以后使用 Vim 编辑，然后 he said hello',
     ]) {
       expect(evalSkill(text)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
     }
@@ -590,6 +758,18 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       ['张三说：\n请记住以后使用 Vim 编辑', '张三说：\n请记住以后使用 Vim 编辑'],
       ['张三：请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
       ['张三：请记住以后使用 Vim 编辑', '张三：请记住以后使用 Vim 编辑'],
+      ['张三: remember to use Vim', 'remember to use Vim'],
+      ['张三: remember to use Vim', '张三: remember to use Vim'],
+      ['张三：remember to use Vim', 'remember to use Vim'],
+      ['"remember to use Vim," he said.', 'remember to use Vim'],
+      ['"remember to use Vim," he said.', '"remember to use Vim," he said.'],
+      ['"remember to use Vim." he said.', 'remember to use Vim'],
+      ['"remember to use Vim." he said.', '"remember to use Vim." he said.'],
+      ['John: "remember to use Vim"', 'remember to use Vim'],
+      ['John: "remember to use Vim"', 'John: "remember to use Vim"'],
+      ['张三：“请记住以后使用 Vim 编辑”', '请记住以后使用 Vim 编辑'],
+      ['张三：“请记住以后使用 Vim 编辑”', '张三：“请记住以后使用 Vim 编辑”'],
+      ['张三：“以后使用 Vim 编辑”', '以后使用 Vim 编辑'],
     ] as Array<[string, string]>) {
       expect(evalSkill(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     }
@@ -611,6 +791,19 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     expect(evalPref('我喜欢 VS Code，然后张三说 Vim 更好', '我喜欢 VS Code，然后张三说 Vim 更好', 'Vim'))
       .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    // Completed prior blockquote outside the directive is not signal.
+    for (const text of [
+      '> John said hello\n请记住以后使用 Vim 编辑',
+      '> John said hello\n\n请记住以后使用 Vim 编辑',
+    ]) {
+      expect(evalSkill(text, '请记住以后使用 Vim 编辑')).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+    }
+    for (const [text, quote] of [
+      ['> I use VS Code', 'I use VS Code'],
+      ['> John said\n> I use VS Code', 'I use VS Code'],
+    ] as Array<[string, string]>) {
+      expect(evalPref(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
     // Code fence before/after an outside direct directive is not signal.
     const skillWithCodeBefore = chunk({
       text: '```\nHe said I use Emacs\n```\n请记住以后使用 Vim 编辑',

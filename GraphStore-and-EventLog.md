@@ -1,160 +1,96 @@
 # GraphStore 与 EventLog
+<!-- wiki-meta {"id":"GraphStore-and-EventLog","audience":["human","agent"],"status":"main","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["src/eventlog/EventLog.ts","src/core/GraphStore.ts","src/types/event.ts","src/sync/apply.ts","src/storage/internal-objects.ts"],"related":["Memory-Read-Write-Path","Sync-and-P2P","Storage-and-Recovery"]} -->
+> 状态：main 现状 · 内容基线：`origin/main@adf0bddd` · 核验：2026-12-18
 
-> 状态基线：`origin/main@44ead0ae`。本页描述 **【main】已实现** 的事件/图模型；AB/设计新增的事件类型与
-> durable batch 语义在末尾单独标注。
+事件日志承载已提交历史，GraphStore 维护节点/边物化投影。AB 合入后，本地事件与投影在同一 durable batch 中提交；远端事件也与冲突结果、时钟和 epoch 同批提交。
 
-## 1. 关系总览
+## 1. 本地与远端物化
 
 ```mermaid
 flowchart TB
-  Op["GraphStore 写操作\ncreate/update/delete/edge/tag/validity"] -->|1 append（内容寻址 + 签名）| Ev["EventLog"]
-  Ev -->|putEvent| Store["StorageAdapter"]
-  Op -->|2 写物化状态| Graph["图投影（node / edge）"]
-  Graph -->|putNode / putEdge| Store
-  Store --> Mem["进程内索引（读路径）"]
-  Ev -.->|本地 append 发 event-appended| Sync["SyncManager push-on-write / 监控"]
-  Ev -->|appendRemote + applyRemoteEvent| Remote["远端事件应用到物化图"]
+  Local["MemoryService 写路径 / GraphMutationBatch"] --> Materialize["EventLog materialize"]
+  Materialize --> Event["内容寻址 + Ed25519 签名"]
+  Event --> Commit["commitDurableBatch"]
+  Commit --> Log["事件历史"]
+  Commit --> Graph["节点/边投影"]
+  Commit --> Meta["作者时钟 + epoch"]
+  Commit --> Emit["提交后 event-appended"]
+  Remote["已验信远端事件"] --> Apply["applyRemoteEvent 冲突规则"]
+  Apply --> Commit
+  Internal["internal_object_op"] --> Validate["校验 op data"]
+  Validate --> Exact["仅存 exact event，不物化普通节点"]
+  Exact --> Commit
 ```
 
-- **事件日志是单一事实源**：写入先成为内容寻址、签名的 Ed25519 事件；图节点/边是事件流在当前设备的物化投影。
-- **事件 ID 内容寻址**：`id = 'sha256:' + sha256(canonicalEventData(unsigned))`；同内容同 ID，重复接收/重放天然幂等。
-- **节点不逐条签名**：`Node.signature` 为空串，真实性由事件级签名 + 内容寻址 ID 承载。
-- **main 的写入次序是“先事件、后投影”**，两步不是同一存储事务（AB 的 durable batch 才把事件 + 投影 +
-  epoch/meta 放入同一原子提交，见 [AB / C2 状态边界](AB-C2-Status-and-L2-Boundary)）。
+- 本地事件由 adapter 在 durable batch 内分配作者计数和向量时钟，EventLog 的 materializer 计算内容 ID 与签名；GraphStore 用对应事件时钟生成投影。
+- `event-appended` 在本地提交成功后按事件逐个发出；远端 append/apply 不通过本地 push 通知造成回弹。
+- `internal_object_op` 已是 main 的可应用事件类型，支持 `delete | reintent` 数据形状与校验。远端应用只保存 exact event，不直接物化普通节点/边；派生索引和启动恢复负责解释它。
 
-来源：`src/eventlog/EventLog.ts`、`src/core/GraphStore.ts`、`src/sync/apply.ts`。
+## 2. EventLog 契约
 
-## 2. EventLog
+### 内容、签名与时钟
 
-### 2.1 事件结构
+事件的规范化签名/寻址字段为 `type`、`data`、`timestamp`、`vectorClock`、`author`，以及存在时的 `namespace`。ID 形如 `sha256:<canonical unsigned event hash>`；配置签名者时使用设备 Ed25519 私钥签名。
 
-```ts
-interface Event {
-  id: string;                 // 'sha256:' + 规范化内容哈希
-  type: EventType;            // node_created / node_updated / node_deleted / edge_* / tag_* / 策略事件 / ...
-  timestamp: number;
-  vectorClock: Record<string, number>;
-  data: Record<string, unknown>;
-  author: string;             // 设备 ID
-  signature: string;          // Ed25519，base64；无签名者时为空
-  namespace?: string;         // 记忆分区；参与新事件的规范化签名/寻址；缺失按 'default'
-  authorCertificate?: DeviceCertificate;       // 不参与 ID/签名
-  authorCertificateChain?: DeviceCertificate[]; // 不参与 ID/签名，用于中继/多跳信任链
-}
+- `authorCertificate` 与 `authorCertificateChain` 用于中继/多跳信任验证，不参与事件 ID 或签名内容。
+- 节点/边本身不逐条签名，真实性由事件签名和内容寻址承载。
+- `EventLog.restore` 合并 durable author clock 与全部既有事件的向量时钟；重启后作者计数不能回退。
+- `appendRemote` 保存远端 exact event、按 ID 去重并合并时钟，不重签或改写远端内容。
+- `verifyEvent` 同时核对内容 ID 与 Ed25519 签名；同步层还要验证设备信任与移出状态，不能只验数学签名。
+
+### 事件类型
+
+可物化白名单包括 `node_created`、`node_updated`、`node_deleted`、`edge_created`、`edge_updated`、`edge_deleted`、`tag_added`、`tag_removed` 和 `internal_object_op`。策略事件位于 `__policy__`，用于订阅、声明、移出、恢复等授权视图。未知类型可保存到日志并计入诊断，但不物化为图状态；这不构成混版兼容承诺。
+
+## 3. GraphStore 与删除
+
+- 常见记忆类型为 `entity`、`fact`、`episode`、`skill`、`meta`，另有 `detail_record`、Compact/SelfRecord/ContextCheckpoint 等内部对象与 `tombstone`。
+- `createNode/updateNode/updateNodeValidity/deleteNode/createEdge/.../addTag` 都要求 permit，并可被组合到一个 mutation batch。直接使用 GraphStore 不会自动获得 MemoryService 的域权限、生命周期或 contentHash 语义。
+- 普通节点/边删除写 `deletedAt`、`validTo`、`updatedAt` 和删除事件；目标缺失时，远端删除也可补墓碑以抵抗乱序复活。
+- `updateNodeValidity` 是受控有效期入口；普通 `updateNode` 不提供任意重写有效时间的捷径。
+- 图遍历是有界 BFS，支持深度、关系、方向、namespace 与是否含删除等过滤。
+
+## 4. 远端冲突决策
+
+```mermaid
+flowchart TB
+  Event["远端事件"] --> Trust{"同步层验签与信任通过？"}
+  Trust -->|否| Reject["拒绝 / 隔离，不 ACK"]
+  Trust -->|是| Known{"同事件 ID 已存在？"}
+  Known -->|是| Duplicate["免重复验签；仍走 duplicate / projection repair"]
+  Known -->|否| Type{"事件类型"}
+  Type -->|internal_object_op| Op["校验并保存 exact event"]
+  Type -->|未知| Unknown["保存日志，不物化，stale/诊断"]
+  Type -->|图事件| Clock{"与本地向量时钟比较"}
+  Clock -->|greater| Apply["应用远端投影"]
+  Clock -->|less / equal| Stale["stale / duplicate，不覆盖内容"]
+  Clock -->|concurrent| Resolve["删除优先 → 较晚 validFrom → updatedAt / createdBy tie-break"]
+  Resolve --> Apply
+  Op --> Batch["恰好一个 durable batch"]
+  Unknown --> Batch
+  Apply --> Batch
+  Stale --> Batch
 ```
 
-- **规范化**：`canonicalize` 递归按键名排序，保证同内容同字节序列。`canonicalEventData` 固定字段集
-  （`type`、`data`、`timestamp`、`vectorClock`、`author`，以及存在时的 `namespace`）；证书/链字段不参与
-  内容寻址与签名。
-- **签名与验签**：本地 `append` 在配置 `EventSigner` 时用设备 Ed25519 私钥对规范化数据签名；
-  `EventLog.verifyEvent(event, devicePublicKey)` 同时验证内容寻址 ID 与签名，任一不符返回 `false`。
-- **向量时钟**：`append` 自增本设备计数并写入 `vectorClock`；`EventLog.restore` 合并所有既有事件的时钟，
-  重启后计数不回退；`appendRemote` 合入远端时钟。
-- **本地 vs 远端追加**：
-  - `append(...)`：本地写入，写 storage 后 `emit('event-appended', fullEvent)`，是 push-on-write 的信号源；
-  - `appendRemote(event)`：同步应用路径，不签名、不改写内容；同 ID 去重并合并时钟，返回
-    `'applied' | 'duplicate'`，不触发 `event-appended`，避免远端事件回弹风暴。
-- **缺失集**：`missingEvents(remoteClock)` 按作者维度检查 `event.vectorClock[author] > remoteClock[author]`，
-  按作者计数、时间戳、ID 排序保证确定性因果序；`SyncManager` 实际发送采用更细的 per-(peer, namespace, author)
-  水位（见 [同步与去中心化网络](Sync-and-P2P)）。
+补充规则：
 
-### 2.2 事件类型
+- 并发删除优先于更新，防止更新复活墓碑。
+- 带有效性时间的版本先比较较晚 `validFrom`；其余按 `updatedAt`，平局按实体 `createdBy` 字典序做确定性 tie-break。
+- 标签按 OR-set 风格处理，并发 add/remove 时增优先；实体时钟始终合并推进。
+- 每次 `applyRemoteEvent` 将 exact event、最终投影（或空投影）和存储元数据放入一个 durable batch。
 
-- 图/记忆基础事件：`node_created`、`node_updated`、`node_deleted`、`edge_created`、`edge_updated`、`edge_deleted`、
-  `tag_added`、`tag_removed`（`isApplyableEventType` 对应可物化白名单）。
-- 策略事件：位于 `__policy__` 命名空间，例如 `namespace_subscription`、`namespace_declare`、`device_revoke`、
-  `device_restore`、`namespace_handoff`、`cloud_name`、`device_name`、`security_tier`、`security_approval`、
-  `security_recovery`（`src/sync/grantPolicy.ts`）。策略也是事件，可随同步引导授权视图；`__policy__` 事件
-  在供给裁剪中始终放行，但写入/生效只认签发者（设备证书链到用户主密钥）。
-- 其他内部/同步相关事件类型以 `src/types/event.ts` 的 `EventType`（含 `string`）与各模块为准；未知事件类型
-  **只入日志不物化**（前向兼容），并计入收敛诊断 `unknownEventTypes`。
-- **【AB】**分支新增 `internal_object_op` 事件（当前分支可见树包含 `op:'delete'` 与 `op:'reintent'` 两种数据形状/
-  校验/op record 与 `SupersessionIndex` 映射）+ 幂等 marker / opRecord；**不属于 main**；自动触发 re-intent 的
-  outbox/coordinator 流程仍属 **【计划】** C2.1。
-- **【设计·未实现】**Phase 0.5 将 `internal_object_op` 定为 `op:'delete' | 'reintent'` discriminated union 并补齐
-  自动触发/结算/屏障契约；`reintent` 无 targets、不受 128 限制，同 scope 同 hash 重试返回 duplicate 且零新
-  event/counter/投影/epoch；事件日志不物理删除 op record（37d retention 只针对内部投影/tombstone），namespace
-  purge 受 `opPurgeFilters` 保护。
+> 这套规则解决的是**传输/物化收敛**。C2.2 ConflictProjection 处理的是同一域内 functional fact 的语义多值冲突；LWW 已选出物化版本并不授权读取层隐藏其他冲突 sides。
 
-## 3. GraphStore 与图模型
+## 5. 快照与恢复的关系
 
-### 3.1 节点与边
+初始快照可转移物化 nodes/edges 和 namespace clocks，但不转移完整事件历史；接收方保守 upsert，发送方只在 `snapshotApplied` 后推进水位。它不是完整冲突合并，详见[同步与去中心化网络](Sync-and-P2P)。
 
-- **五类记忆节点**（CMF/规范中的已知类型）：`entity`、`fact`、`episode`、`skill`、`meta`；另有
-  `detail_record`、内部对象（Compact / SelfRecord / ContextCheckpoint 等，按 metadata/内部命名空间隐藏）
-  与 `tombstone`。
-- 节点字段（`src/types/node.ts`、`GraphStore.createNode`）：`id`（ULID）、`type`、`content`、`labels`、`tags`、
-  `createdBy`、`createdAt`、`updatedAt`、`validFrom`、`validTo`、`namespace`、`vectorClock`/`clocks`、
-  `deletedAt`、可选 `metadata`。
-- 边：`source`、`target`、`relation`、`labels`、`namespace`（缺省继承源节点分区）、`validFrom`/`validTo`、
-  `deletedAt` 等；图遍历 `GraphStore.traverse` 从起点 BFS，支持深度/边类型/方向/是否含删除/分区过滤与
-  visited 防环。
-- **删除是墓碑**：`deleteNode` / `deleteEdge` 写 `deletedAt`、`validTo`、`updatedAt` 并追加 `node_deleted` /
-  `edge_deleted` 事件；节点内容仍保留在物化节点与历史事件中，**不是物理擦除**。
-- **受控 validity 更新**：`GraphStore.updateNodeValidity` 是唯一允许修正 `validTo` 的入口，由 `MemoryService`
-  负责校验 record 类型、时间窗、权限与墓碑拒绝；普通 `updateNode` 保持 `validFrom/validTo` 不变。
+启动时的两阶段 scan/apply 会校验 storage meta、op record，并修复代码明确覆盖的内部对象投影/墓碑和 delete target；不能把它泛化为“任意历史图分歧都会自动修复”。详见[存储与恢复](Storage-and-Recovery)。
 
-### 3.2 事件写入与实体时钟
+## 关联页面与核验来源
 
-- 每个写方法（`createNode` / `updateNode` / `updateNodeValidity` / `deleteNode` / `createEdge` / `updateEdge` /
-  `deleteEdge` / `addTag` / `removeTag`）在配置 `eventLog` 时先 `eventLog.append(...)`，再用事件返回的
-  `vectorClock` 覆盖实体时钟后 `putNode` / `putEdge`。
-- 事件载荷是节点/边的快照拷贝，避免后续时钟覆盖突变已被内容寻址的事件内容。
-- `addTag`/`removeTag` 幂等（已存在/不存在返回现有节点，不写事件）。
-- **注意**：`GraphStore` 也保留基本操作；直接绕过 `MemoryService` 的图操作不会享受 `MemoryService` 的
-  namespace 写锁、lifecycle guard 或 contentHash 去重。
-
-### 3.3 远端事件应用与冲突规则（`src/sync/apply.ts`）
-
-`applyRemoteEvent(storage, event)` 是 `(本地状态, 事件)` 的纯规则函数，目标是“同一事件流、任意接收顺序，
-双端最终状态一致”：
-
-1. **向量时钟占优（greater）**：直接应用；落后/相同（less/equal）→ stale/duplicate（不改变内容，只按规则推进时钟）。
-2. **并发（concurrent）**：
-   - **删除优先于更新**：并发删除不会被更新复活；
-   - **带时间有效性的事实**：`validFrom` 较晚者胜（新事实作废旧事实）；
-   - **其余 LWW**：`updatedAt` 较新者胜；平局按作者 ID 字典序大者胜（确定性）。
-3. **墓碑补写**：目标缺失时删除事件也落墓碑（`type:'tombstone'`），防止乱序到达的创建事件复活数据。
-4. **标签 OR-set**：并发对同一标签的 add/remove 采用“增优先”，删除方重发即可生效；时钟始终合并推进不回退；
-   删除优先同样阻止给墓碑补标签。
-5. **未知事件类型**：`default` 分支返回 `stale`，不阻塞同步也不物化；`SyncManager` 统计 `unknownEventTypes`。
-
-同步应用管线（`SyncManager.applyOffer`）顺序：已存在同 ID → `appendRemote` 仅合时钟并确认（不重复验签）→
-不存在时先 `verifyEventTrust`（直连对端公钥或用户主密钥证书链）→ 被移出作者的事件隔离（不入库不 ack）→
-`appendRemote` 入日志 → `applyRemoteEvent` 物化。详见 [同步与去中心化网络](Sync-and-P2P)。
-
-### 3.4 快照与事件的差异
-
-`SyncManager.applySnapshot` 是快速启动路径：发起方在满足阈值与非 `pull` 条件、且对端自报分区水位为空时发送物化
-快照（nodes/edges + namespaceClocks；响应方回供不发快照）；接收方直接采纳物化实体（不逐事件验签），只做保守
-upsert（本地缺失或快照时钟严格更新才写），并由 `snapshotApplied` 确认后才推进水位；事件历史不随快照转移。
-这是 fast-start 的明确取舍，不是完整冲突合并。详见 [同步与去中心化网络](Sync-and-P2P)。
-
-## 4. 保留与压缩约束
-
-- `JsonFileStorage.compact()` 把当前节点/边/事件全量重写（原子 temp+rename），**不丢事件**。注释明确：
-  将来若引入自动事件裁剪，必须排除“尚未被所有已授权对端 ACK 的事件”（见 `SyncManager.getPendingEvents`
-  与保留约束测试），否则对端会永久缺失记忆。
-- 墓碑、历史节点版本与事件内容都保留；`docs/design/0.3.2-stability-contract_CN.md` 明确披露“图删除不是物理
-  内容擦除”，额外副本还包括对端快照、outbox/dead 正文、宿主副本与 capability 幂等账本。
-
-## 5. AB / 设计 / C2 边界
-
-- **【AB】**（`feat/0.4-ab-idempotency-core`，未合并）：`internal_object_op`（delete/reintent 数据形状、校验、op record、
-  `SupersessionIndex` 映射）、幂等 marker/opRecord 索引（`IdempotencyMarkerIndex`、`OpIndex`）、
-  `StorageAdapter.commitDurableBatch` 原子提交事件+投影+epoch/meta、`commitInternalObject` 条件提交、启动两阶段
-  恢复；`EventLog` 跨进程/交错写入需在 LCK-4 下从 durable meta 重算作者计数与 vector clock，避免重复 counter/
-  回退（见分支 `src/storage/startupRecovery.ts`、`IdempotencyIndex.ts`）。
-- **【设计·未实现】**Phase 0.5 定案：`internal_object_op` 的 `delete | reintent` 完整事务/自动触发契约；
-  reintent intent（含 barrier/proof/证据）、37d retention、remote `internal_object_op` apply / duplicate 索引修复
-  与 purge filter；GraphStore/MemoryService 单逻辑写在 ≤500 ops / ≤1MiB 的 durable batch 中原子提交，否则 413 零写；
-  `emitLocalsCommitted` 每本地事件恰好一次触发（失败/回滚/duplicate 不触发）。
-- **【计划】**C2.1 自动 reconcile/re-intent 只操作 outbox + op record，**不自动修改/退休/覆盖任何记忆事实**；
-  冲突保留双方 + 本地 conflict marker + `conflict_terminal`。
-
-## 6. 核验来源
-
-`src/eventlog/EventLog.ts`、`src/types/event.ts`、`src/core/GraphStore.ts`、`src/sync/apply.ts`、
-`src/sync/grantPolicy.ts`、`src/sync/syncmgr/SyncManager.ts`、`src/storage/JsonFileStorage.ts`、
-`packages/mcp/src/memory-capability.mjs`、`tests/sync/retention-constraint.test.ts`、
-`docs/quality/0.4.0-memory-baseline/invariants.md`、AB 分支可见树 `feat/0.4-ab-idempotency-core@5cf2f280`。
+- [记忆读写路径](Memory-Read-Write-Path) · [同步与去中心化网络](Sync-and-P2P) · [存储与恢复](Storage-and-Recovery)
+- `src/eventlog/EventLog.ts`、`src/types/event.ts`、`src/core/GraphStore.ts`
+- `src/sync/apply.ts`、`src/sync/grantPolicy.ts`、`src/sync/syncmgr/SyncManager.ts`
+- `src/storage/internal-objects.ts`、`src/storage/IdempotencyIndex.ts`、`src/storage/startupRecovery.ts`
+- `src/memory/conflict-projection.ts`

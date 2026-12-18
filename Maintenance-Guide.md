@@ -1,101 +1,105 @@
 # Wiki 维护指南
+<!-- wiki-meta {"id":"Maintenance-Guide","audience":["maintainer","agent","human"],"status":"guide","baseline":"adf0bddde99821da174fcfe700d09a53b429647c","verified":"2026-12-18","sources":["CONTRIBUTING.md","docs/architecture/ARCHITECT.md","SECURITY.md"],"related":["MAINTENANCE","Agent-Entry","Status-and-Roadmap","Diagrams"]} -->
+> 状态：指南 · 内容基线：`origin/main@adf0bddd` · 核验：2026-12-18
 
-本页面向后续接手“同步最新架构到 Wiki”的维护者。详细覆盖矩阵、核验命令与待核验项见
-[MAINTENANCE](MAINTENANCE)（`MAINTENANCE.md`）。
+本页说明如何维护架构 Wiki。完整页面清单、源码覆盖矩阵和已知文档差异见 [MAINTENANCE](MAINTENANCE)。
 
-## 1. 分支、交付与发布边界
+## 1. 内容与分支边界
 
-- Wiki 源内容位于仓库 **`wiki` orphan 分支**（类似 `site` / `bench`），只存放 Wiki 页面与维护资料；
-  **不合并到 main**，不新增/修改 main 的 `docs/`，不改运行时代码，不改 AB 或其他分支。
-- 更新只提交并 push 到 `origin wiki`；**不要 force push、不要开 PR 到 main**。
-- 官方 GitHub Wiki 站点由独立的 `Mebular.wiki.git` 仓库发布（默认分支 `master`）；`wiki` 分支是内容源。
-  更新官方站点前需由项目维护者确认发布范围，并完成事实核验与隐私预检；不要 force push 覆盖站点历史。
-- 完成后记录/汇报：基线 SHA、分支、commit、页面清单、核验来源、剩余风险/待核验项；遇到 blocked/超时/需决策
-  先记录并通知项目维护者，不静默结束。
+- Wiki 内容源位于仓库 `wiki` orphan 分支，只保存根目录 Wiki 页面与维护 Markdown；不合并到 main，不在 main 新增 `docs/`，不改运行时代码。
+- 执行者应从 `origin/wiki` 建独立工作分支；对 `origin/main` 只做 `git show`、`git grep`、`git ls-tree` 等只读核验。
+- 提交、集成和官方发布是三个独立步骤。只有获授权的维护者才能更新 `origin/wiki` 或同步 `Mebular.wiki.git`；执行者不得自行 force push、开 PR 到 main 或发布官方 Wiki。
+- Graphify 等额外图谱工具不属于当前流程；不要顺带安装依赖、修改 CI/hooks 或引入生成产物。
 
-## 2. 状态原则（全站强制）
+## 2. 更新顺序
 
-所有页面必须区分四类状态，禁止把未合并或计划中的能力写成已上线事实：
+```mermaid
+flowchart LR
+  Fetch["fetch 并记录 main SHA"] --> Audit["只读源码核验"]
+  Audit --> Matrix["按覆盖矩阵选页"]
+  Matrix --> Edit["编辑正文 / 图 / metadata"]
+  Edit --> Check["链接 / JSON / 围栏 / 隐私 / diff"]
+  Check --> Commit["提交独立 Wiki 分支"]
+  Commit --> Review["维护者复核"]
+  Review --> Publish["确认后同步官方 Wiki"]
+```
 
-| 标记 | 含义 | 写作要求 |
+1. **锁定基线**：`git fetch origin main wiki`，记录完整 `origin/main` 与 `origin/wiki` SHA。不要把旧本地产品分支当事实来源。
+2. **只读核验**：同时核对符号、路径和实际接线。提交标题、测试文件、预留摘要或设计名都不能单独证明现状。
+3. **影响分析**：按 [MAINTENANCE](MAINTENANCE) 的覆盖矩阵选择页面；状态变化先改 [Status-and-Roadmap](Status-and-Roadmap)，再改主题页。
+4. **编辑**：保留既有 slug；新增页面同步 Home、_Sidebar、Diagrams 和页面清单。每页只讲本主题，不复制全站状态表。
+5. **自检与提交**：完成本页清单，`git diff --check`，只 stage Wiki Markdown，在独立分支写清晰 commit。
+6. **复核与发布**：报告基线、commit、页面清单、逐页来源、冲突和未核验项；由维护者决定集成与官方发布。
+
+## 3. 每页统一规范
+
+H1 后立即放置一行隐藏注释，JSON 必须可解析：
+
+```text
+<!-- wiki-meta {"id":"Page-Slug","audience":["human","agent"],"status":"main","baseline":"<full-sha>","verified":"YYYY-MM-DD","sources":["repo/relative/path"],"related":["Related-Page"]} -->
+```
+
+随后写人类可见状态行：
+
+```text
+> 状态：main 现状 · 内容基线：origin/main@<short-sha> · 核验：YYYY-MM-DD
+```
+
+规则：
+
+- `status` 只使用 `main | mixed | design | planned | guide | maintainer`。
+- `baseline` 使用完整 main SHA；`verified` 是实际核验日期。
+- `sources` 使用仓库相对路径，不写本机路径、外部私有地址或无法核验的“当前分支”。
+- `related` 和正文 Wiki 链接使用不带 `.md` 的 slug。
+- 正文包含定位/边界、主题内容、至少一个 Mermaid 图、关联页面与核验来源。
+- main 用实线；设计/计划用虚线并显式标注，必要时独立泳道。节点约 15 个以内。
+- 旧 URL 用简短 landing stub 指向新页，不在 stub 复制正文或旧状态表。
+
+## 4. 状态与证据纪律
+
+| 状态 | 写作方式 | 禁止 |
 |---|---|---|
-| `【main】` | 已在 `origin/main` 实现 | 可描述为现状；需给源码/文档相对路径依据 |
-| `【AB】` | 仅在 `feat/0.4-ab-idempotency-core`（当前 HEAD `5cf2f280`，在审修复、未合并） | 必须写“AB 在审/待合并”，不能写“已实现”；合并后复核再升级为 main |
-| `【设计·未实现】` | 2026-12-15 锁定 Phase 0.5 设计追加稿（未随仓库分发） | 只记契约摘要/边界，不复制长稿；不写成本地路径；标注未实现 |
-| `【计划】` | C2.1 / C2.2 / C2.3 / D 等后续计划 | 明确“尚未实现”；设计路径/模块名不得写成现有代码事实 |
+| main | 写指定基线的源码行为，附路径/符号 | 用 release、分支名或测试存在替代源码证据 |
+| 设计 | 只写元信息与必要摘要，明确不是当前实现 | 复制全文、把设计路径写成已存在模块 |
+| 计划 | 写清范围和未核验边界 | 把局部未完成扩张成整个子系统不存在 |
+| 指南/维护 | 描述阅读、维护、发布流程 | 把流程步骤写成产品运行时能力 |
 
-事实优先级：**main 源码 + 最终锁定设计稿 > main 仓库文档 > 旧设计稿/历史报告**。
-文档与源码冲突时以源码为准，并在 [MAINTENANCE](MAINTENANCE) “待核验项”登记，不凭空二选一。
+事实优先级为：**当前 main 源码 → 当前公开规范文档 → 历史设计/报告**。发现冲突时按 main 修正 Wiki，并在 MAINTENANCE 登记；不能静默调和，也不能把 Wiki 编辑写成产品测试。
 
-## 3. 更新流程
+“未检出”必须带基线、路径和符号范围。例如 C2.3 的专项 planner 未检出，不代表 sidecar intervention planner 或 fleet TaskPlanner 不存在。
 
-1. **确认基线**：记录本次目标 `origin/main` SHA（当前 `44ead0ae`）、AB 分支 HEAD 与状态、设计稿版本/哈希；
-   更新 `Home.md`、`_Footer.md`、`_Sidebar.md` 的基线信息（如有变化）。
-2. **只读核验源码**：用 `git show <sha>:<path>` / `git grep <pattern> <sha> -- <path>` 核对符号、路径、路由、常量、
-   CLI actions、事件类型与默认值；不要把分支工作区/旧文档行号当 main 事实。
-3. **按矩阵改页面**：参考 [MAINTENANCE](MAINTENANCE) 覆盖矩阵；同步更新受影响页面的正文、状态标记、图与"核验来源"。
-   新增/删除能力时同时更新 [Home](Home) 索引与 [_Sidebar](_Sidebar)。
-4. **事实核验**：逐项勾选下方核验清单；任何未核实项写入待核验项，不猜测。
-5. **隐私预检**（必须）：扫描全部新增/修改文件，确认无本机绝对路径、用户名、凭据/密钥值、非公开 URL；
-   路径使用 `<home>` / `<dataDir>` / `<storagePath>` 占位；设计稿只引用标题/日期/哈希前缀，不粘贴本地路径。
-6. **提交**：在 `wiki` 分支提交清晰 commit message（例如 `docs(wiki): sync architecture baseline 44ead0ae` /
-   `docs(wiki): update C1/C1.1 outbox and sidecar boundaries`）；不 force、不改其他分支。
-7. **Push**：`git push origin wiki`；如需发布官方 Wiki，再按 [MAINTENANCE](MAINTENANCE) §8 将页面同步到
-   `Mebular.wiki.git`（普通 push，不 force）。
-8. **完成报告**：向项目维护者记录/汇报基线、分支/commit、页面清单、核验来源、剩余风险与待核验项。
+## 5. 自检清单
 
-## 4. 发布前隐私预检
+### 内容与来源
 
-- 扫描空工作区/分支内容中是否出现：操作系统用户主目录/系统临时目录的绝对路径、Windows 盘符绝对路径、
-  本机用户名、真实 token/密钥/密码值、非公开仓库或非公开服务 URL、内部临时文件路径。
-- 注意：架构文档中不可避免地会讨论“host token / capability token / 凭据文件”等**技术概念与文件名**，这是允许的；
-  禁止的是真实**值**、本机路径与可定位到个人的信息。
-- 未公开设计稿只在页内引用标题、日期、行数、sha256 前缀（或完整 hash）与契约摘要；不出现其本地路径，不整段复制。
-- 运行仓库隐私/边界测试时不得把环境输出、日志或诊断内容直接粘入页面。
+- [ ] 所有 main 事实已核对 `origin/main` 的符号、路径与组合根/调用路径。
+- [ ] AB、C2.1、C2.2 不再被描述为未合并或计划；C2.3/D 只保留准确、有限的计划边界。
+- [ ] `WritePermit`、durable batch、JSONL v2、SQLite boot、L2、barrier、FactIndex 与 `/facts/resolve` 的表述不与旧基线混合。
+- [ ] 普通删除 tombstone 与 namespace purge、本地 committed 与远端 ACK、L2 与图 SQLite/barrier 均区分清楚。
+- [ ] 没有“测试文件存在所以测试通过”或“源码合入等于已发布”的表述。
 
-## 5. 事实核验清单
+### 结构与渲染文本
 
-- [ ] 页面上的每个状态标记与实际分支状态一致（main / AB / 设计 / C2 计划）。
-- [ ] 所有源码引用为仓库相对路径 + 存在的符号/文件（对 `origin/main` 或明确标注的分支基线核验）。
-- [ ] `Mebular.initialize` 装配顺序、适配器默认值、事件日志/GraphStore 写入顺序与 main 一致。
-- [ ] `StorageAdapter` 当前 main 形态（JSONL 操作日志、SQLite 单连接写穿透、无跨实体事务）未被误写成 JSONL v2/durable batch。
-- [ ] 公共 MCP 工具数仍为 29（13 记忆 + 16 任务）；`mebular memory-runtime` actions 仍只含
-      `status|start|stop|restart|logs|doctor`，无公开 outbox 子命令。
-- [ ] Capability 账本（main JSON）与 AB L2（SQLite）/设计 L2+barrier 的描述分开；L2“不存正文、非权威、不同步、可丢”边界一致。
-- [ ] outbox C1/C1.1 常量/锁/恢复/reader barrier 与 sidecar `recoveryBlocked` 行为与 main 代码一致；未把 C2.1 自动 reconcile 写成现状。
-- [ ] 同步：帧序、订阅裁剪、水位/ACK、快照 fast-start 取舍、trust/revoke 语义与 `SyncManager`/`protocol` 一致。
-- [ ] 删除是墓碑、不是物理擦除；历史事件/额外本地副本披露与实际一致。
-- [ ] 文档与源码冲突已登记待核验项，没有隐藏或编造。
-- [ ] 隐私预检通过（无本机绝对路径/用户名/真实凭据/非公开 URL），且未触碰 main/AB/其他分支与运行时代码。
-- [ ] `Home.md`、`_Sidebar.md`、`_Footer.md` 的基线/链接在页面改名后同步更新。
+- [ ] 目标页面全部存在；旧 slug stub 可点击；Home/_Sidebar/_Footer 链接有效且不带 `.md`。
+- [ ] 每页恰好一个可解析 `wiki-meta`，字段合法、ID 与文件名一致、baseline 全站一致。
+- [ ] Mermaid/其他代码围栏成对；图类型为 flowchart、sequenceDiagram 或 stateDiagram-v2。
+- [ ] 计划节点用虚线并标注；sidecar/worker 没有直接连到权威 storage 的错误边。
+- [ ] Home 保持入口页而非另一份状态长表；Diagrams 索引覆盖新增/改名的图。
 
-## 6. 维护矩阵速览（完整表见 MAINTENANCE）
+### 隐私与差异
 
-| 源码/设计区域 | 主要受影响页面 |
-|---|---|
-| `src/storage/**`（StorageAdapter/JSONL/SQLite/WritePermit/L2/startupRecovery/safe-lock/开启恢复） | Storage-and-Recovery、Memory-Read-Write-Path、AB-C2-Status-and-L2-Boundary、Home |
-| `src/eventlog/EventLog.ts`、`src/core/GraphStore.ts`、`src/sync/apply.ts` | GraphStore-and-EventLog、Memory-Read-Write-Path、Storage-and-Recovery、Sync-and-P2P |
-| `src/memory/**`（MemoryService/MemoryStore/detail/检索） | Memory-Read-Write-Path、GraphStore-and-EventLog、Capability-Outbox-Sidecar |
-| `src/mebular.ts`（initialize/装配/策略/网络） | Architecture-Overview、Storage-and-Recovery、Sync-and-P2P |
-| `src/sync/**`、`src/p2p/**`、`src/exchange/**`、`src/crypto/**` | Sync-and-P2P、GraphStore-and-EventLog、Architecture-Overview |
-| `packages/mcp/**`（capability、serve、tools、CLI、summary/diagnostics） | Capability-Outbox-Sidecar、Memory-Read-Write-Path、AB-C2-Status-and-L2-Boundary、Home |
-| `packages/memory-runtime/src/sidecar/**`（local-layer/outbox-rotation/replayer/main/server/settlement/lifecycle-gate/start-lock/ingest/recall/internal-objects/config） | Capability-Outbox-Sidecar、Architecture-Overview、Memory-Read-Write-Path、Storage-and-Recovery |
-| 宿主/入口/交付面（`packages/console`、`apps/desktop`、`packages/dsh-plugin`、`packages/opencode-plugin`、`packages/skill`、`packages/fleet`、`packages/service`、Hermes 集成） | Architecture-Overview、Capability-Outbox-Sidecar（宿主边界）；交付层变化通常只改 Overview |
-| AB 分支 `feat/0.4-ab-idempotency-core` | AB-C2-Status-and-L2-Boundary、Storage-and-Recovery、Capability-Outbox-Sidecar、Memory-Read-Write-Path、Home（合并后升级状态） |
-| Phase 0.5 锁定设计追加稿（未随仓库分发） | AB-C2-Status-and-L2-Boundary、Capability-Outbox-Sidecar、Storage-and-Recovery、Memory-Read-Write-Path、Home |
-| `docs/architecture/*`、`docs/guides/MEMORY_RUNTIME_CN.md`、`docs/design/0.3.2-stability-contract_CN.md`、`docs/limitations/LIMITATIONS_CN.md`、`docs/quality/0.4.0-memory-baseline/*` | 对应主题页 + Home 核验来源（同时注意旧基线/措辞冲突） |
-| C2 实现落地（未来 `fact-index.mjs`、`predicate-cardinality.mjs`、reconcile worker 等） | AB-C2-Status-and-L2-Boundary、Capability-Outbox-Sidecar、Memory-Read-Write-Path、Home（把 `【计划】` 按实际状态更新） |
+- [ ] 无本机绝对路径、用户名、真实凭据、个人环境日志或非公开 URL；逻辑路径统一用 `<home>`、`<dataDir>`、`<storagePath>`。
+- [ ] 未公开设计材料只引用元信息与摘要，不复制全文。
+- [ ] `git diff --check` 通过；`git status` 只显示预期 Wiki Markdown；没有 CI/hooks/依赖或产品代码变化。
+- [ ] 产品测试与官方 GitHub Wiki 渲染未执行时，报告明确列为待办，不声称完成。
 
-## 7. 常见坑
+## 6. 官方 Wiki 发布门槛
 
-- **把 AB 当 main**：AB 分支包含 JSONL v2、WritePermit、L2 初版、`internal_object_op` 存储原语（delete/reintent
-  数据形状与校验），但未合并、仍在修复；main 只有旧 JSONL 操作日志 + JSON 幂等账本 + C1/C1.1 outbox 协议。
-  合并前任何 AB 细节都只是“在审”；自动触发 re-intent 仍属 C2.1 计划。
-- **把 Cleanup #400 的“删除 outbox CLI”当作“C2.1 自动维护已上线”**：#400 只删公开 CLI 子命令并保留只读摘要/内部
-  协议；自动 reconcile/re-intent 仍是 C2.1 计划。summary wrapper 的 reconcile 计数/未来式 warning 是预留读取。
-- **把 L2 与图存储 SQLite 混为一谈**：`SqliteStorage` 是权威图/事件适配器；L2 `capability-idempotency.sqlite` 是
-  本机幂等收据缓存，不存正文、不同步、不是权威；durable barrier 又是独立存储。
-- **把 `docs/guides` 的“最小字段”当账本事实**：main 代码缓存脱敏后的响应 `data`，稳定性契约明确可能保留完整
-  响应/对象视图；AB/设计 L2 才收紧为收据元数据。更新时要同步披露。
-- **复述设计稿全文或本地路径**：只写摘要、边界和影响；不粘贴长契约/本地路径/内部文件名。
-- **把测试存在当测试通过**：W0/分支测试只作源码存在性证据；本 Wiki 维护工作不声称运行过测试。
+只有维护者确认内容、基线和发布范围后才执行 [MAINTENANCE](MAINTENANCE) 的同步流程。发布前必须再次完成隐私预检和站内链接检查；发布后逐页检查 HTTP 可访问性、Mermaid、Home、Sidebar 与 Footer，并记录官方 Wiki commit。普通 push，不 force。
+
+## 关联页面与核验来源
+
+- [MAINTENANCE](MAINTENANCE) · [Agent 入口](Agent-Entry) · [状态与路线图](Status-and-Roadmap) · [Diagrams](Diagrams)
+- `CONTRIBUTING.md`
+- `docs/architecture/ARCHITECT.md`
+- `SECURITY.md`

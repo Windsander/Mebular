@@ -32,6 +32,7 @@ import {
 import {
   processFactConflictJobAttempt,
   attemptKeyHashFor,
+  expectedResolverDecisionHash,
   FACT_TERMINAL_PROVENANCE,
 } from './reconcile-fact-attempt.mjs';
 import { runFactConflictScanPhase } from './reconcile-fact-phase-s.mjs';
@@ -2769,13 +2770,27 @@ export class ReconcileCoordinator {
         // error fields (factAppliedMarkerState/factJobId) are never sufficient.
         const provenance = error?.[FACT_TERMINAL_PROVENANCE];
         const expectedAttemptKey = attemptKeyHashFor(leasedJob);
+        const expectedProvenanceAction = provenance?.markerState === 'terminal'
+          ? 'mark_conflict_terminal'
+          : (provenance?.markerState === 'pending' ? 'mark_conflict_pending' : null);
+        const expectedProvenanceDecision = expectedProvenanceAction === null ? null
+          : expectedResolverDecisionHash({
+            action: expectedProvenanceAction,
+            markerState: provenance.markerState,
+            conflictId: leasedJob.conflictId ?? null,
+            version: 1,
+          }, leasedJob, leasedJob.evidenceHash);
         const provenanceValid = Boolean(provenance && typeof provenance === 'object'
           && provenance.jobId === leasedJob.jobId
           && provenance.evidenceHash === (leasedJob.evidenceHash ?? null)
           && provenance.conflictId === (leasedJob.conflictId ?? null)
           && provenance.attempts === leasedJob.attempts
           && provenance.attemptKeyHash === expectedAttemptKey
-          && (provenance.markerState === 'terminal' || provenance.markerState === 'pending'));
+          && (provenance.markerState === 'terminal' || provenance.markerState === 'pending')
+          && typeof provenance.decisionHash === 'string'
+          && /^[0-9a-f]{64}$/.test(provenance.decisionHash)
+          && typeof expectedProvenanceDecision === 'string'
+          && provenance.decisionHash === expectedProvenanceDecision);
         let markerState = provenanceValid ? provenance.markerState : 'none';
         try {
           if (markerState === 'terminal') {

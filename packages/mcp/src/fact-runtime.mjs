@@ -1117,7 +1117,10 @@ export function createFactRuntime(options = {}) {
           }),
           // Local-only strict-writer maximal-prefix proof (never persisted/in planner/model).
           ...(markerPrefix.truncated
-            ? { nextSideId: sideIds[markerPrefix.sideIds.length] }
+            ? {
+                nextSideId: sideIds[markerPrefix.sideIds.length],
+                fullSideIds: [...sideIds],
+              }
             : {}),
         };
         let plannerInput = null;

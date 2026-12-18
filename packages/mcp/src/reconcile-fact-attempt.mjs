@@ -84,6 +84,10 @@ export function resolverShapeValid(resolver, { allowEmptySides = false } = {}) {
       if (prev !== null && !(prev < id)) return false;
       prev = id;
     }
+    if (resolver.truncated === true) {
+      if (typeof resolver.nextSideId !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(resolver.nextSideId)
+        || resolver.nextSideId.startsWith('ob_') || !(prev < resolver.nextSideId)) return false;
+    }
   } else {
     if (!allowEmptySides && resolver.action === 'clear_conflict_marker') {
       if (typeof resolver.conflictId !== 'string' || !FACT_CONFLICT_ID_RE.test(resolver.conflictId)) return false;

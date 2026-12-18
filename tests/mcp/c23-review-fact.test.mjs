@@ -87,7 +87,10 @@ function resolverFor(job, {
     version: 1, action, markerState, conflictId: cid, keyHash,
     sideIds: m.sideIds, sideIdsHash: m.sideIdsHash, sideCount: m.sideCount,
     truncated: m.truncated, cardinality, decisionHash: '',
-    ...(m.truncated ? { nextSideId: [...sideIds].sort()[m.sideIds.length] } : {}),
+    ...(m.truncated ? {
+      nextSideId: [...sideIds].sort()[m.sideIds.length],
+      fullSideIds: [...sideIds].sort(),
+    } : {}),
   };
   resolver.decisionHash = expectedResolverDecisionHash(resolver, job, H);
   return resolver;
@@ -521,6 +524,7 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
         sideCount: marker.sideCount, truncated: marker.truncated, cardinality: 'functional',
         decisionHash: 'e'.repeat(64),
         nextSideId: sortedSideIds[marker.sideIds.length],
+        fullSideIds: sortedSideIds,
       };
       const leaseRef = { jobId: created.job.jobId, ownerToken: 'o', fencingToken: lease.fencingToken };
       const good = await store.writeConflictResolverMarker({
@@ -530,7 +534,10 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       expect(good.changed).toBe(true);
       // Reset marker then try short prefix.
       await unlink(join(dataDir, 'reconcile', 'conflicts', `${cid}.json`)).catch(() => undefined);
-      const short = { ...resolver, sideIds: marker.sideIds.slice(0, 2), nextSideId: sortedSideIds[2] };
+      const short = {
+        ...resolver, sideIds: marker.sideIds.slice(0, 2), nextSideId: sortedSideIds[2],
+        fullSideIds: sortedSideIds,
+      };
       short.sideIdsHash = factConflictSideIdsHash(short.sideIds);
       await expect(store.writeConflictResolverMarker({
         resolver: short, jobId: created.job.jobId, lease: leaseRef,
@@ -568,6 +575,7 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       conflictId: mcid, keyHash: mk, sideIds: marker.sideIds, sideIdsHash: marker.sideIdsHash,
       sideCount: marker.sideCount, truncated: true, cardinality: 'functional',
       decisionHash: 'e'.repeat(64), nextSideId: mixed[marker.sideIds.length],
+      fullSideIds: mixed,
     };
     const written = await store.writeConflictResolverMarker({
       resolver, jobId: created.job.jobId,
@@ -595,7 +603,7 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       conflictId: bcid, keyHash: bkey, sideIds: bmarker.sideIds.slice(0, 18),
       sideIdsHash: factConflictSideIdsHash(bmarker.sideIds.slice(0, 18)),
       sideCount: 20, truncated: true, cardinality: 'functional', decisionHash: 'e'.repeat(64),
-      nextSideId: badSides[18],
+      nextSideId: badSides[18], fullSideIds: badSides,
     };
     await expect(bstore.writeConflictResolverMarker({
       resolver: bshort, jobId: bcreated.job.jobId,
@@ -604,7 +612,13 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
     })).rejects.toMatchObject({ code: 'validation_error' });
     expect(await readConflictMarker(badDir, bcid)).toBeNull();
     await expect(bstore.writeConflictResolverMarker({
-      resolver: { ...bshort, nextSideId: undefined }, jobId: bcreated.job.jobId,
+      resolver: { ...bshort, nextSideId: undefined, fullSideIds: undefined }, jobId: bcreated.job.jobId,
+      lease: { jobId: bcreated.job.jobId, ownerToken: 'o', fencingToken: blelease.fencingToken },
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    })).rejects.toMatchObject({ code: 'validation_error' });
+    // Forged non-successor proof: declare 128B last ID as next while fullSideIds says actual short CAAAA.
+    await expect(bstore.writeConflictResolverMarker({
+      resolver: { ...bshort, nextSideId: badSides[19], fullSideIds: badSides }, jobId: bcreated.job.jobId,
       lease: { jobId: bcreated.job.jobId, ownerToken: 'o', fencingToken: blelease.fencingToken },
       action: 'mark_conflict_terminal', markerState: 'terminal', now,
     })).rejects.toMatchObject({ code: 'validation_error' });

@@ -1176,6 +1176,14 @@ export class SidecarServer {
     sourceClass: string | null = null,
   ): void {
     if (res.writableEnded || res.destroyed) return;
+    let effectiveSource = typeof sourceClass === 'string' && ['local', 'api', 'host'].includes(sourceClass)
+      ? sourceClass : null;
+    if (effectiveSource === null) {
+      try {
+        const meta = this.inference?.getReconcilePlannerMeta?.();
+        if (meta && ['local', 'api', 'host'].includes(meta.source)) effectiveSource = meta.source;
+      } catch { /* ignore */ }
+    }
     const body = {
       ok: false,
       requestId,
@@ -1183,8 +1191,7 @@ export class SidecarServer {
       error: {
         code,
         retryable,
-        ...(typeof sourceClass === 'string' && ['local', 'api', 'host'].includes(sourceClass)
-          ? { sourceClass } : {}),
+        ...(effectiveSource ? { sourceClass: effectiveSource } : {}),
       },
       data: null,
       warnings: [],

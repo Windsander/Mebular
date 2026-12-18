@@ -163,7 +163,7 @@ function normalizeJobOptionsPatch(patch) {
   }
   const out = {};
   for (const key of Object.keys(patch)) {
-    if (!['pageSize', 'quiesceWindow', 'allowPlanner', 'plannerPolicyVersion'].includes(key)) {
+    if (!['pageSize', 'quiesceWindow', 'allowPlanner', 'plannerPolicyVersion', 'evidenceHash'].includes(key)) {
       throw Object.assign(new Error(`job options 未知字段 ${key}`), { code: 'validation_error' });
     }
   }
@@ -190,6 +190,12 @@ function normalizeJobOptionsPatch(patch) {
       throw Object.assign(new Error('plannerPolicyVersion 非法'), { code: 'validation_error' });
     }
     out.plannerPolicyVersion = PLANNER_POLICY_VERSION;
+  }
+  if (patch.evidenceHash !== undefined) {
+    if (typeof patch.evidenceHash !== 'string' || !HEX64.test(patch.evidenceHash)) {
+      throw Object.assign(new Error('evidenceHash 必须是 64hex'), { code: 'validation_error' });
+    }
+    out.evidenceHash = patch.evidenceHash;
   }
   return out;
 }
@@ -857,7 +863,17 @@ export class ReconcileJobStore {
       const current = job.options && typeof job.options === 'object' ? job.options : {};
       const nextOptions = { ...current };
       let warning = null;
+      let evidenceHashPatch;
       for (const [key, value] of Object.entries(patchOptions)) {
+        if (key === 'evidenceHash') {
+          if (job.kind !== 'legacy_outbox'
+            || (job.options?.quiesceWindow !== QUIESCE_WINDOW_LEGACY
+              && nextOptions.quiesceWindow !== QUIESCE_WINDOW_LEGACY)) {
+            throw Object.assign(new Error('evidenceHash 仅允许 legacy_outbox quiesce 绑定'), { code: 'validation_error' });
+          }
+          evidenceHashPatch = value;
+          continue;
+        }
         if (key === 'allowPlanner'
           && current.plannerPolicyVersion === PLANNER_POLICY_VERSION
           && current.allowPlanner !== value) {
@@ -878,6 +894,7 @@ export class ReconcileJobStore {
       }
       const next = {
         ...job,
+        ...(evidenceHashPatch !== undefined ? { evidenceHash: evidenceHashPatch } : {}),
         revision: (Number(job.revision) || 0) + 1,
         options: nextOptions,
         updatedAt: at,
@@ -1115,35 +1132,34 @@ export class ReconcileJobStore {
           }
         }
         if (truncated) {
-          // Exact maximal-prefix proof using the actual omitted next sorted ID (local-only
-          // nextSideId/fullSideIds from relationEvidence); no length heuristics.
+          // Exact maximal-prefix proof: strict writer requires the full sorted sideIds set
+          // (local-only from relationEvidence; or input.fullSideIds), validates length/sort/
+          // prefix and rebuilds the whole marker with C2.2 buildFactConflictMarker identically.
           const fullSideIds = resolver.fullSideIds ?? input.fullSideIds ?? null;
-          let omittedNextSideId = resolver.nextSideId ?? input.nextSideId ?? null;
-          if (Array.isArray(fullSideIds)) {
-            if (fullSideIds.length !== sideCount
-              || fullSideIds.some((id) => typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id) || id.startsWith('ob_'))
-              || new Set(fullSideIds).size !== fullSideIds.length
-              || fullSideIds.some((id, index) => index > 0 && !(fullSideIds[index - 1] < id))
-              || fullSideIds.length < sideIds.length
-              || sideIds.some((id, index) => fullSideIds[index] !== id)) {
-              throw Object.assign(new Error('resolver fullSideIds 非法/与 prefix 不一致'), { code: 'validation_error' });
-            }
-            omittedNextSideId = fullSideIds[sideIds.length] ?? omittedNextSideId;
+          if (!Array.isArray(fullSideIds) || fullSideIds.length !== sideCount
+            || fullSideIds.some((id) => typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id) || id.startsWith('ob_'))
+            || new Set(fullSideIds).size !== fullSideIds.length
+            || fullSideIds.some((id, index) => index > 0 && !(fullSideIds[index - 1] < id))
+            || fullSideIds.length !== sideCount
+            || sideIds.length >= fullSideIds.length
+            || sideIds.some((id, index) => fullSideIds[index] !== id)) {
+            throw Object.assign(new Error('resolver truncated 缺少/非法 fullSideIds 证明'), { code: 'validation_error' });
           }
-          if (typeof omittedNextSideId !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(omittedNextSideId)
-            || omittedNextSideId.startsWith('ob_') || !(sideIds[sideIds.length - 1] < omittedNextSideId)) {
-            throw Object.assign(new Error('resolver truncated 缺少/非法 omitted next sideId proof'), { code: 'validation_error' });
+          const declaredNext = resolver.nextSideId ?? input.nextSideId ?? null;
+          if (declaredNext !== null && declaredNext !== fullSideIds[sideIds.length]) {
+            throw Object.assign(new Error('resolver nextSideId 与 fullSideIds 实际后继不一致'), { code: 'validation_error' });
           }
-          const nextSideIds = [...sideIds, omittedNextSideId];
-          const nextTruncated = sideCount > nextSideIds.length;
-          const hypothetical = {
-            version: 1, conflictId, keyHash, sideIds: nextSideIds, state, reason, jobId,
-            createdAt, updatedAt: at, sideCount, truncated: nextTruncated,
-            sideIdsHash: factConflictSideIdsHash(nextSideIds),
-          };
-          const hypJson = Buffer.byteLength(JSON.stringify(hypothetical), 'utf8');
-          const hypCanonical = Buffer.byteLength(canonicalJson(hypothetical), 'utf8');
-          if (hypJson <= FACT_CONFLICT_MARKER_MAX_BYTES && hypCanonical <= FACT_CONFLICT_MARKER_MAX_BYTES) {
+          let exact;
+          try {
+            exact = buildFactConflictMarker({
+              conflictId, keyHash, jobId, reason, state, sideIds: fullSideIds, createdAt, updatedAt: at,
+            });
+          } catch {
+            throw Object.assign(new Error('resolver fullSideIds builder 重建失败'), { code: 'validation_error' });
+          }
+          if (exact.truncated !== truncated || exact.sideCount !== sideCount
+            || exact.sideIdsHash !== sideIdsHash || exact.sideIds.length !== sideIds.length
+            || exact.sideIds.some((id, index) => id !== sideIds[index])) {
             throw Object.assign(new Error('resolver truncated prefix 非 C2.2 最大前缀'), { code: 'validation_error' });
           }
         }

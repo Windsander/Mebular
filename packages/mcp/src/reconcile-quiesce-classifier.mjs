@@ -127,6 +127,7 @@ export async function classifyQuiescePage({
         : (typeof intent.lineageRootId === 'string' && intent.lineageRootId.length > 0
           ? intent.lineageRootId : item.id);
       const parentId = item.id;
+      const evidenceHash = rotationRecoveryEvidenceHash(intent, lineageRootId, parentId);
       const existing = (await openLegacyJobs()).filter((job) => (
         job.lineageRootId === lineageRootId
         && (job.conflictId === null || job.conflictId === undefined)
@@ -135,7 +136,9 @@ export async function classifyQuiescePage({
         let handled = false;
         let deferred = false;
         for (const job of existing) {
-          if (job.options?.quiesceWindow === QUIESCE_WINDOW_LEGACY) {
+          const alreadyWindow = job.options?.quiesceWindow === QUIESCE_WINDOW_LEGACY;
+          const evidenceBound = job.evidenceHash === evidenceHash;
+          if (alreadyWindow && evidenceBound) {
             handled = true;
             continue;
           }
@@ -147,7 +150,10 @@ export async function classifyQuiescePage({
             try {
               const result = await store.updateJobOptions({
                 jobId: job.jobId,
-                patch: { quiesceWindow: QUIESCE_WINDOW_LEGACY },
+                patch: {
+                  quiesceWindow: QUIESCE_WINDOW_LEGACY,
+                  ...(evidenceBound ? {} : { evidenceHash }),
+                },
                 now: now(),
               });
               if (result.ok) {
@@ -201,7 +207,6 @@ export async function classifyQuiescePage({
           cursor: { area, afterEntry },
         };
       }
-      const evidenceHash = rotationRecoveryEvidenceHash(intent, lineageRootId, parentId);
       try {
         const result = await store.createOrGetJob({
           kind: 'legacy_outbox',

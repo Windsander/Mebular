@@ -479,6 +479,91 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     })).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
   });
 
+  it('rejects all reported-speech variants and keeps first-person opinion/directness positives', () => {
+    const evalPref = (text: string, quote: string) => {
+      const c = chunk({ text, messageId: `m_${sha(text).slice(0, 8)}` });
+      return evaluateB1Candidate({
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+        rawEvidence: evidenceFor([c], quote),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const evalSkill = (text: string) => {
+      const c = chunk({ text, messageId: `ms_${sha(text).slice(0, 8)}` });
+      return evaluateB1Candidate({
+        kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+        rawEvidence: evidenceFor([c], text),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const negativePairs: Array<[string, string]> = [
+      ['John said that I use VS Code', 'I use VS Code'],
+      ['John said that I prefer VS Code', 'I prefer VS Code'],
+      ['John mentioned that I use VS Code', 'I use VS Code'],
+      ['Earlier he said that I use VS Code', 'I use VS Code'],
+      ['John says that I use VS Code', 'I use VS Code'],
+      ['I use VS Code, he said.', 'I use VS Code'],
+      ['I use VS Code, he said.', 'I use VS Code, he said.'],
+      ['I use VS Code, John said.', 'I use VS Code'],
+      ['I use VS Code, John said.', 'I use VS Code, John said.'],
+      ['I use VS Code; he said so', 'I use VS Code'],
+      ['I use VS Code; he said so', 'I use VS Code; he said so'],
+      ['张三称我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['张三称我喜欢使用 VS Code 编辑器', '张三称我喜欢使用 VS Code 编辑器'],
+      ['张三讲我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['张三 说我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['张三，说我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['张三\n说我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+    ];
+    for (const [text, quote] of negativePairs) {
+      expect(evalPref(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+    // First-person opinions are direct user statements, not reported speech.
+    for (const text of [
+      '我认为 VS Code 是最好的编辑器',
+      '我建议默认使用 VS Code',
+      '我的建议是使用 VS Code',
+      '我表示喜欢使用 VS Code',
+      '我提到过我喜欢使用 VS Code',
+      '我解释一下我喜欢使用 VS Code',
+      '我强调一下我喜欢使用 VS Code',
+      '我指出 VS Code 更好用',
+      '我想说我喜欢使用 VS Code',
+    ]) {
+      expect(evalPref(text, text)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    for (const text of [
+      '请记住我建议以后使用 Vim 编辑',
+      '请记住我认为 Vim 更好用',
+    ]) {
+      expect(evalSkill(text)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+    }
+    // Unrelated later sentences on the same line must not taint quote='VS Code'.
+    for (const text of [
+      'I use VS Code. My friend said I prefer Emacs.',
+      'I use VS Code. Earlier he said I use Vim.',
+      'I use VS Code; he said I use Vim.',
+    ]) {
+      expect(evalPref(text, 'VS Code')).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    // Code fence before/after an outside direct directive is not signal.
+    const skillWithCodeBefore = chunk({
+      text: '```\nHe said I use Emacs\n```\n请记住以后使用 Vim 编辑',
+      messageId: 'm_code_before',
+    });
+    expect(evaluateB1Candidate({
+      kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+      rawEvidence: evidenceFor([skillWithCodeBefore], '请记住以后使用 Vim 编辑'),
+      chunks: [skillWithCodeBefore], agentId: AGENT, threadId: THREAD,
+      extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
+    })).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+  });
+
   it('rejects duplicate/missing evidence metadata, duplicate chunks/quotes, empty evidence and tool evidence', () => {
     const c = chunk({ text: 'I use VS Code' });
     const ev = evidenceFor([c], 'VS Code');

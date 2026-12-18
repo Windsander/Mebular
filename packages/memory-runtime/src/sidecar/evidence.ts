@@ -292,13 +292,19 @@ export function sanitizeB1EvidenceInput(raw: unknown): {
 }
 
 const B1_THIRD_PARTY_EN_RE = /\b(?:webpage|web\s*page|website|web\s*site|the\s+website|the\s+docs?|documentation|article|the\s+article|post|email|message|tool|tool\s*output|tool_output|command\s*output|assistant|the\s+model|the\s+bot|system)\s+(?:said|says|wrote|writes|told|tells|mentioned|mentions|claimed|claims|stated|states|showed|shows|reported|reports|suggested|suggests|recommended|recommends|output|outputs|thinks|thought)\b/iu;
-// Arbitrary named/personal subject reported speech (John said I..., My mother
-// said I..., 张三说我喜欢...) without requiring quotation marks. The English
-// form requires the report to introduce a first-person/user clause, a quote,
-// or an imperative so incidental trailing speech ("... and he said hello")
-// does not misclassify a direct first-person statement.
-const B1_REPORTED_SPEECH_EN_RE = /(?:^|[^A-Za-z])(?:[A-Za-z][A-Za-z'’.-]*\s+){1,5}(?:said|says|told|tells|wrote|writes|mentioned|mentions|claimed|claims|stated|states|reported|reports|suggested|suggests|recommended|recommends|explained|explains)(?=\s*[,:\s]*["“'‘「『]|\s*[,:\s]*(?:I|I'm|I've|I'd|me|my|we|our|the\s+user)\b|\s*[,:\s]*(?:please|remember|always|from\s+now\s+on|use|prefer|don't|do\s+not)\b)/iu;
-const B1_REPORTED_SPEECH_ZH_RE = /(?:^|[\s，,。；;：:！？!?（(])[^\s，,。；;：:！？!?（(]{1,16}(?:(?<![小传听据假按再])说(?!来|明|法|话|服|起|到)|表示|提到|认为|建议|写道|写着|指出|告诉我|跟我说|声称|宣称|强调|解释|讲过|提过)/u;
+// Arbitrary named/personal subject reported speech (John said that I...,
+// My mother says that I..., 张三说我喜欢...) without requiring quotation
+// marks. The forward form accepts that/which clauses, quotes, first-person/
+// user clauses and imperatives; trailing attribution after ,/; is handled
+// separately. Incidental trailing speech ("... and earlier he said hello")
+// still does not misclassify a direct first-person statement.
+const B1_REPORTED_SPEECH_EN_RE = /(?:^|[^A-Za-z])(?:[A-Za-z][A-Za-z'’.-]*\s+){1,8}(?:said|says|say|told|tells|tell|wrote|writes|write|mentioned|mentions|mention|claimed|claims|claim|stated|states|state|reported|reports|report|suggested|suggests|suggest|recommended|recommends|recommend|explained|explains|explain|insisted|insists|insist|noted|notes|note|argued|argues|argue|announced|announces|announce|confirmed|confirms|confirm|warned|warns|warn|replied|replies|reply|added|adds|add|continued|continues|continue|remarked|remarks|commented|comments|admitted|admits|denied|denies|promised|promises|acknowledged|acknowledges)(?=\s*[,:\s]*(?:that|which)\b|\s*[,:\s]*["“'‘「『]|\s*[,:\s]*(?:I|I'm|I've|I'd|me|my|we|our|the\s+user)\b|\s*[,:\s]*(?:please|remember|always|from\s+now\s+on|use|prefer|don't|do\s+not)\b|\s*[,:\s]*so\b)/iu;
+const B1_TRAILING_REPORT_EN_RE = /[,;]\s*(?:he|she|they|we|[A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z][A-Za-z'’.-]*){0,3})\s+(?:said|says|mentioned|wrote|stated|claimed|replied|added|continued|explained|insisted)\b(?=\s*(?:[.!?]|$|\bso\b|\bthat\b|\bI\b))/iu;
+// Chinese reported speech: subject and verb may be separated by spaces,
+// punctuation or a newline (including 称/讲/道/说). First-person opinion
+// clauses (我认为/我建议/我想说/我的建议/请记住我建议...) are filtered out in
+// hasChineseReportedSpeech() so genuine direct user opinions stay accepted.
+const B1_REPORTED_SPEECH_ZH_RE = /(?:^|[\s，,。；;：:！？!?（(])([^\s，,。；;：:！？!?（(]{1,16}?)\s*[，,：:；;、]?\s*((?:(?<![小传听据假按再])说(?!来|明|法|话|服|起|到)|讲|称|声称|宣称|道|表示|提到|提过|认为|建议|写道|写着|指出|告诉我|跟我说|解释|强调|透露|回复|谈到|讲过|想说))/gu;
 const B1_REPORTED_QUOTE_EN_RE = /\b(?:said|says|wrote|writes|claimed|claims|stated|states|told|mentions?|mentioned)\b\s*[,:\s]*["“'‘「『]/iu;
 const B1_REPORTED_QUOTE_ZH_RE = /(?:说|称|道|表示)[:：，,\s]*[“"「『']/u;
 const B1_ACCORDING_RE = /\baccording to\b|\bper\s+(?:the\s+)?(?:webpage|website|web\s*page|web\s*site|docs?|documentation|article|email|message|tool)\b|\bas\s+(?:stated|shown|mentioned|reported)\s+(?:in|by|on)\b|\bit\s+is\s+said\b|\bpeople\s+say\b/iu;
@@ -307,6 +313,27 @@ const B1_THIRD_PARTY_ZH_RE = /(?:网页|网站|页面|文档|文章|帖子|邮�
 const B1_WRAPPED_QUOTE_RE = /^["“'‘「『].*["”'’」』]$/su;
 const B1_THIRD_PERSON_CLAUSE_EN_RE = /(?:^|[.!?。！？\n]\s*)(?:he|she|they|someone|somebody|everyone|people|others?|the\s+user|a\s+user|my\s+(?:friend|colleague|boss|coworker|teammate|wife|husband|partner|mom|dad))\s+(?:is|are|was|were|has|have|had|uses?|likes?|prefers?|wants?|loves?|hates?|speaks?|works?|lives?|thinks?|says?|said|wrote|writes)\b/iu;
 const B1_THIRD_PERSON_CLAUSE_ZH_RE = /(?:^|[。！？\n]\s*)(?:他|她|他们|她们|别人|有人|大家|用户|朋友|同事|老板)\s*(?:是|有|喜欢|用|使用|偏好|说|认为|希望|想要|住在|工作|支持|反对)/u;
+
+function isFirstPersonZhReportSubject(subject: string, verb: string): boolean {
+  const s = subject.trim();
+  if (!s) return false;
+  if (s === '我' || s === '我们' || s === '咱们' || s === '本人') return true;
+  if (s.endsWith('我') || s.endsWith('我们') || s.endsWith('本人')) return true;
+  if (s === '我的' && /^(?:建议|意见|看法|观点|想法|理解|解释|强调|说明)/u.test(verb)) return true;
+  return false;
+}
+
+function hasChineseReportedSpeech(text: string): boolean {
+  const re = new RegExp(B1_REPORTED_SPEECH_ZH_RE.source, 'gu');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const subject = match[1] ?? '';
+    const verb = match[2] ?? '';
+    if (!isFirstPersonZhReportSubject(subject, verb)) return true;
+    if (re.lastIndex === match.index) re.lastIndex += 1;
+  }
+  return false;
+}
 
 /** True for pasted/quoted/third-party/tool/webpage text that is not the user's own direct statement. */
 export function hasPastedExternalContent(text: string): boolean {
@@ -318,7 +345,8 @@ export function hasPastedExternalContent(text: string): boolean {
   if (/https?:\/\/\S+/iu.test(text)) return true;
   if (B1_TOOL_OUTPUT_RE.test(text) || B1_ACCORDING_RE.test(text)) return true;
   if (B1_THIRD_PARTY_EN_RE.test(text) || B1_THIRD_PARTY_ZH_RE.test(text)) return true;
-  if (B1_REPORTED_SPEECH_EN_RE.test(text) || B1_REPORTED_SPEECH_ZH_RE.test(text)) return true;
+  if (B1_REPORTED_SPEECH_EN_RE.test(text) || B1_TRAILING_REPORT_EN_RE.test(text)
+    || hasChineseReportedSpeech(text)) return true;
   if (B1_REPORTED_QUOTE_EN_RE.test(text) || B1_REPORTED_QUOTE_ZH_RE.test(text)) return true;
   if (B1_WRAPPED_QUOTE_RE.test(trimmed)) return true;
   if (B1_THIRD_PERSON_CLAUSE_EN_RE.test(text) || B1_THIRD_PERSON_CLAUSE_ZH_RE.test(text)) return true;
@@ -365,17 +393,51 @@ export function resolveQuoteContext(entry: {
     // Include a fence marker so the shared pasted/external detector rejects it.
     return '```\n' + chunk.text.slice(Math.max(0, start - 200), Math.min(chunk.text.length, end + 120));
   }
-  // Only the same-line preface through the quote itself is directness context;
-  // unrelated trailing clauses / later code blocks outside the quote must not
-  // misclassify a direct user statement.
+  // Prefix: at most the previous line + current line, back to the last
+  // sentence boundary (keeping reported speech across a newline like
+  // 张三\n说...). Strip any earlier code-fence block outside the quote.
   const line = lineContainsPosition(chunk.text, start);
-  const endLine = lineContainsPosition(chunk.text, Math.max(start, end - 1));
-  let quoteEnd = Math.max(end, endLine.end);
-  while (quoteEnd < chunk.text.length && quoteEnd < end + 2 && /["”'’」』]/u.test(chunk.text[quoteEnd] ?? '')) {
-    quoteEnd += 1;
+  const previousLineStart = line.start > 0 ? lineContainsPosition(chunk.text, line.start - 1).start : 0;
+  let prefixStart = Math.max(previousLineStart, start - 220);
+  const before = chunk.text.slice(prefixStart, start);
+  let lastSentenceBoundary = -1;
+  for (const separator of ['.', '!', '?', '。', '！', '？']) {
+    lastSentenceBoundary = Math.max(lastSentenceBoundary, before.lastIndexOf(separator));
   }
-  const windowStart = Math.max(line.start, start - 220);
-  return chunk.text.slice(windowStart, quoteEnd);
+  if (lastSentenceBoundary >= 0) prefixStart += lastSentenceBoundary + 1;
+  let prefix = chunk.text.slice(prefixStart, start);
+  const fenceLines = [...prefix.matchAll(/(?:^|\n)[^\n]*(?:```|~~~)[^\n]*(?:\n|$)/g)];
+  if (fenceLines.length > 0) {
+    const lastFence = fenceLines[fenceLines.length - 1]!;
+    prefix = prefix.slice((lastFence.index ?? 0) + lastFence[0].length);
+  }
+  // Suffix: only the quote's own clause. Immediate trailing attribution
+  // (", he said." / ", John said." / "; he said so") is included so it can be
+  // rejected, but a following independent sentence/clause on the same line
+  // (". My friend said ...", "; he said I use Vim.") is not.
+  const quoteText = chunk.text.slice(start, end);
+  const after = chunk.text.slice(end, Math.min(chunk.text.length, end + 160));
+  let suffixEnd = end;
+  if (!/[.!?。！？]$/u.test(quoteText) && after.length > 0) {
+    const next = after[0]!;
+    if (next === '\n' || next === '\r') {
+      suffixEnd = end;
+    } else if ('.!?。！？'.includes(next)) {
+      suffixEnd = end + 1;
+    } else if (next === ';') {
+      const anaphoricTail = /^;\s*(?:[A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z][A-Za-z'’.-]*){0,3})\s+(?:said|says|mentioned|wrote|stated|claimed|replied|added|continued|explained|insisted)\b(?=\s*(?:so\b|[.!?]|$))/iu.test(after);
+      if (anaphoricTail) {
+        const term = after.slice(1).search(/[.!?。！？\n\r]/u);
+        suffixEnd = term >= 0 ? end + 1 + term + (/[.!?。！？]/u.test(after[1 + term] ?? '') ? 1 : 0) : Math.min(chunk.text.length, end + 160);
+      }
+    } else {
+      const term = after.search(/[.!?。！？\n\r]/u);
+      suffixEnd = term >= 0
+        ? end + term + (/[.!?。！？]/u.test(after[term] ?? '') ? 1 : 0)
+        : Math.min(chunk.text.length, end + 160);
+    }
+  }
+  return prefix + quoteText + chunk.text.slice(end, suffixEnd);
 }
 
 /** Direct user statement/preference check: reject pasted/quoted/third-party contexts. */

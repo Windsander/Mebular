@@ -666,6 +666,7 @@ export async function upgradeRuntime(options = {}) {
         root,
         home,
         serviceHome,
+        env,
         userHome,
         platform,
       });
@@ -792,6 +793,7 @@ export async function upgradeRuntime(options = {}) {
       root,
       home,
       serviceHome,
+      env,
       currentState: afterState,
       fallbackProvider: serviceFallback,
       autostart: serviceBefore.autostart !== false,
@@ -822,6 +824,7 @@ export async function upgradeRuntime(options = {}) {
               root,
               home,
               serviceHome,
+              env,
               currentState: previousState,
               sourceOverride: previousSource,
               autostart: serviceBefore.autostart !== false,

@@ -18,6 +18,12 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  EXPECTED_ELECTRON_ABI,
+  EXPECTED_ELECTRON_VERSION,
+  prepareNativeSqlite,
+  writeRuntimeBuildInfo,
+} from './lib/native-sqlite.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = join(here, '..');
@@ -40,8 +46,11 @@ function fail(message) {
 function usage() {
   console.log(`用法：node apps/desktop/scripts/prepare-runtime.mjs [--tarballs <dir>] [--out <dir>]
 
-  --tarballs <dir>  发布 tarball 目录（默认：<repo>/release-pack）
-  --out <dir>       runtime 输出目录（默认：apps/desktop/runtime）
+  --tarballs <dir>   发布 tarball 目录（默认：<repo>/release-pack）
+  --out <dir>        runtime 输出目录（默认：apps/desktop/runtime）
+  --allow-l1-only    native SQLite（better-sqlite3 ABI 146）准备失败时允许产出 L1-only
+                    披露构建（默认失败阻断；build info 会记录 l1Only=true）
+  --arch <arch>      原生模块目标架构（默认当前架构；macOS universal 构建传 universal）
 `);
 }
 
@@ -50,7 +59,11 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const token = String(argv[i]);
     if (token === '--help' || token === '-h') return { help: true };
-    if (token === '--tarballs' || token === '--out') {
+    if (token === '--allow-l1-only') {
+      out.allowL1Only = true;
+      continue;
+    }
+    if (token === '--tarballs' || token === '--out' || token === '--arch') {
       const value = argv[i + 1];
       if (typeof value !== 'string' || value.length === 0 || value.startsWith('--')) {
         fail(`参数 ${token} 缺少目录值`);
@@ -59,7 +72,7 @@ function parseArgs(argv) {
       i += 1;
       continue;
     }
-    if (token.startsWith('--tarballs=') || token.startsWith('--out=')) {
+    if (token.startsWith('--tarballs=') || token.startsWith('--out=') || token.startsWith('--arch=')) {
       const [key, ...rest] = token.slice(2).split('=');
       const value = rest.join('=');
       if (value.length === 0) fail(`参数 --${key} 缺少目录值`);
@@ -97,6 +110,10 @@ const tarballDir = args.tarballs
   ? resolve(process.cwd(), args.tarballs)
   : join(repoRoot, 'release-pack');
 const outDir = args.out ? resolve(process.cwd(), args.out) : join(appDir, 'runtime');
+const targetArch = args.arch ?? process.arch;
+if (targetArch !== 'universal' && !/^[a-z0-9_]+$/i.test(targetArch)) {
+  fail(`非法 --arch：${String(targetArch)}`);
+}
 
 // 防手滑：runtime 必须是可清空的项目子目录，不能是仓库根 / 文件系统根。
 const parsedOut = resolve(outDir);
@@ -256,10 +273,51 @@ requireFile(
   join('@mebular', 'skill', 'SKILL.md'),
   'Skill 内容应随 @mebular/skill 发布。',
 );
+// AB → D：capability SQLite 持久存储的受监控 boot helper 必须随 core 发布且 0644
+// 可读（打包后位于 resources/node_modules/@mebular/core/dist/storage/，可在 Electron
+// 产物中直接 fork ping；electron-builder 同时配置 asarUnpack 兜底）。
+const bootHelper = requireFile(
+  join('@mebular', 'core', 'dist', 'storage', 'sqlite-boot-helper.mjs'),
+  'SQLite boot helper 应随 @mebular/core dist 发布（scripts/copy-sqlite-helper.mjs）。',
+);
+if (process.platform !== 'win32') {
+  const mode = statSync(bootHelper).mode & 0o777;
+  if (mode !== 0o644) {
+    fail(`SQLite boot helper 期望权限 0644，实际 ${mode.toString(8).padStart(4, '0')}（构建产物不应可执行/不可读）。`);
+  }
+}
+
+// D/Electron：Electron 版本/ABI 与 better-sqlite3 原生模块准备（prebuild → source rebuild）。
+const desktopManifest = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8'));
+if (desktopManifest.devDependencies?.electron !== EXPECTED_ELECTRON_VERSION) {
+  fail(`apps/desktop Electron 版本 ${String(desktopManifest.devDependencies?.electron)} 与 D gate 固定版本 ${EXPECTED_ELECTRON_VERSION} 不一致。`);
+}
+if (EXPECTED_ELECTRON_ABI !== '146') {
+  fail(`D gate ABI 常量异常：${EXPECTED_ELECTRON_ABI}`);
+}
+const nativeResult = prepareNativeSqlite({
+  runtimeDir: outDir,
+  appDir,
+  appVersion: repoVersion,
+  targetPlatform: process.platform,
+  targetArch,
+  allowL1Only: args.allowL1Only === true,
+  electronVersion: EXPECTED_ELECTRON_VERSION,
+  electronAbi: EXPECTED_ELECTRON_ABI,
+});
+if (!nativeResult.ok) {
+  fail(nativeResult.error ?? '原生 SQLite（better-sqlite3 ABI 146）准备失败；可显式 --allow-l1-only 降级为披露的 L1-only 构建。');
+}
+const buildInfoPath = writeRuntimeBuildInfo(outDir, nativeResult.buildInfo);
+console.log(`[desktop:runtime] D gate build info: ${relative(outDir, buildInfoPath)}（l1Only=${nativeResult.l1Only}）`);
+if (nativeResult.l1Only) {
+  console.log(`[desktop:runtime] ⚠ L1-only 构建披露：${String(nativeResult.l1OnlyReason)}（运行时 header/warning/status 将显式披露降级）`);
+}
 
 const topLevelCount = readdirSync(modulesDir).filter((name) => !name.startsWith('.')).length;
 const coreManifest = readInstalledManifest('core');
 console.log('[desktop:runtime] ✓ runtime 已准备');
 console.log(`  @mebular/core@${coreManifest.version}（fleet/service/mcp/memory-runtime/skill 同版本）`);
 console.log(`  CLI: ${relative(outDir, cliBin)}`);
+console.log(`  SQLite boot helper: ${relative(outDir, bootHelper)}（0644）`);
 console.log(`  node_modules 顶层条目: ${topLevelCount}`);

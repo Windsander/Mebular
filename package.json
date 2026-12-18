@@ -157,7 +157,8 @@
     "verify:console:ui": "node packages/console/scripts/verify-console-ui.mjs",
     "verify:console:subscription-ui": "node packages/console/scripts/verify-subscription-ui.mjs",
     "verify:invite": "node scripts/verify-invite.mjs",
-    "test:coverage:sidecar": "node scripts/test-sidecar-coverage.mjs"
+    "test:coverage:sidecar": "node scripts/test-sidecar-coverage.mjs",
+    "verify:ab-d-gate": "node scripts/verify-ab-d-gate.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.3.1",
@@ -177,7 +178,8 @@
     "@libp2p/peer-id": "^6.0.15",
     "@libp2p/tcp": "^11.0.32",
     "@multiformats/multiaddr": "^13.0.3",
-    "libp2p": "^3.5.1"
+    "libp2p": "^3.5.1",
+    "better-sqlite3": "12.11.1"
   },
   "peerDependencies": {
     "@huggingface/transformers": ">=3.0.0"

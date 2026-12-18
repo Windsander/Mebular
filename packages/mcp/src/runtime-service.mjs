@@ -153,6 +153,13 @@ export function resolveRuntimeServiceSource({
   };
 }
 
+function capabilityDisclosureEnv(env = process.env) {
+  const value = env?.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL;
+  return typeof value === 'string' && value.length > 0
+    ? { MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL: value }
+    : {};
+}
+
 /** 构造共享 service 描述符；runtime 元数据会随 manifest 落盘（不含秘密）。 */
 export function runtimeServiceDescriptor({
   root,
@@ -161,6 +168,7 @@ export function runtimeServiceDescriptor({
   http = null,
   extraArgs = [],
   providerEnv = {},
+  env = process.env,
 } = {}) {
   if (!source || source.ok === false || typeof source.cliPath !== 'string' || source.cliPath.length === 0) {
     throw cloudError('runtime_required', '缺少可用的 runtime 来源，无法构造 mebular-serve 描述符');
@@ -196,6 +204,7 @@ export function runtimeServiceDescriptor({
       ...(source.version ? { MEBULAR_RUNTIME_VERSION: source.version } : {}),
       ...(source.cliPath ? { MEBULAR_RUNTIME_PATH: source.cliPath } : {}),
       ...(source.runtimePath ? { MEBULAR_RUNTIME_ROOT: source.runtimePath } : {}),
+      ...capabilityDisclosureEnv(env),
       ...providerEnv,
     },
     runtime,
@@ -268,6 +277,7 @@ export async function installRuntimeService({
   serviceHome,
   http = null,
   userHome = homedir(),
+  env = process.env,
   currentState = null,
   fallbackProvider = null,
   sourceOverride = null,
@@ -306,7 +316,7 @@ export async function installRuntimeService({
     });
   }
 
-  const descriptor = runtimeServiceDescriptor({ root, home, source, http });
+  const descriptor = runtimeServiceDescriptor({ root, home, source, http, env });
   const options = serviceOptions({
     serviceHome,
     platform,
@@ -496,7 +506,7 @@ export async function installRuntimeService({
   };
 }
 
-function descriptorForExistingService({ root, home, manifest }) {
+function descriptorForExistingService({ root, home, manifest, env = process.env }) {
   const runtime = publicManifestRuntime(manifest);
   const cliPath = runtime?.cliPath ?? (Array.isArray(manifest?.args) ? manifest.args[0] : null) ?? '';
   return {
@@ -508,6 +518,7 @@ function descriptorForExistingService({ root, home, manifest }) {
     env: {
       MEBULAR_HOME: home,
       ...(typeof root === 'string' && root.length > 0 ? { MEBULAR_CLOUD_ROOT: root } : {}),
+      ...capabilityDisclosureEnv(env),
     },
     ...(runtime ? { runtime } : {}),
   };
@@ -519,6 +530,7 @@ export async function runtimeServiceStatus({
   home,
   serviceHome,
   userHome = homedir(),
+  env = process.env,
   currentState = null,
   fallbackProvider = null,
   serviceLib = null,
@@ -553,9 +565,9 @@ export async function runtimeServiceStatus({
   let descriptor;
   const source = resolveRuntimeServiceSource({ currentState: state, fallbackProvider });
   if (source.ok === true) {
-    descriptor = runtimeServiceDescriptor({ root, home, source });
+    descriptor = runtimeServiceDescriptor({ root, home, source, env });
   } else {
-    descriptor = descriptorForExistingService({ root, home, manifest });
+    descriptor = descriptorForExistingService({ root, home, manifest, env });
   }
 
   let status;
@@ -611,6 +623,7 @@ export async function restartRuntimeService({
   home,
   serviceHome,
   userHome = homedir(),
+  env = process.env,
   currentState = null,
   fallbackProvider = null,
   serviceLib = null,
@@ -624,6 +637,7 @@ export async function restartRuntimeService({
     home,
     serviceHome,
     userHome,
+    env,
     currentState,
     fallbackProvider,
     serviceLib,
@@ -648,7 +662,7 @@ export async function restartRuntimeService({
     return { ...status, ok: false, action, reason: 'service_unavailable', message: String(error?.message ?? error) };
   }
   const manifest = readManifestSync(status.manifestPath);
-  const descriptor = descriptorForExistingService({ root, home, manifest });
+  const descriptor = descriptorForExistingService({ root, home, manifest, env });
   let result;
   try {
     result = lib.restartService(descriptor, serviceOptions({ serviceHome, platform, run, now }));
@@ -672,6 +686,7 @@ export async function planRuntimeServiceRestart({
   home,
   serviceHome,
   userHome = homedir(),
+  env = process.env,
   currentState = null,
   fallbackProvider = null,
   serviceLib = null,
@@ -684,6 +699,7 @@ export async function planRuntimeServiceRestart({
     home,
     serviceHome,
     userHome,
+    env,
     currentState,
     fallbackProvider,
     serviceLib,
@@ -708,7 +724,7 @@ export async function planRuntimeServiceRestart({
     return { registered: false, manual: `服务管理不可用（${error?.message ?? error}）：请手动重启`, status };
   }
   const manifest = readManifestSync(status.manifestPath);
-  const descriptor = descriptorForExistingService({ root, home, manifest });
+  const descriptor = descriptorForExistingService({ root, home, manifest, env });
   try {
     const plan = lib.restartPlanFor(descriptor, serviceOptions({ serviceHome, platform, run, now }));
     return { ...plan, status };
@@ -729,6 +745,7 @@ export async function uninstallRuntimeService({
   platform = process.platform,
   run,
   now,
+  env = process.env,
 } = {}) {
   const action = 'uninstall';
   let lib;
@@ -788,6 +805,7 @@ export async function uninstallRuntimeService({
     env: {
       MEBULAR_HOME: home,
       ...(typeof root === 'string' && root.length > 0 ? { MEBULAR_CLOUD_ROOT: root } : {}),
+      ...capabilityDisclosureEnv(env),
     },
     ...(manifestRuntime ? { runtime: manifestRuntime } : {}),
   };

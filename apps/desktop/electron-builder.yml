@@ -36,9 +36,16 @@ extraResources:
   # 这里总是存在（至少 manifest/README）；缺失的 bundle 不会被伪造。
   - from: build/mobile
     to: mobile
+  # D/Electron：prepare-runtime 写入的 D gate 构建信息（Electron/ABI/native probe/l1Only）。
+  - from: runtime/build-info.json
+    to: runtime-build-info.json
 asar: true
 asarUnpack:
+  # AB SQLite boot helper：若进入 asar 也必须解包为真实文件，保证 packaged Electron
+  # 可读并可被 fork（当前 runtime 走 extraResources 已在 asar 外，这里是双保险）。
   - '**/dist/storage/sqlite-boot-helper.mjs'
+  # D native SQLite：若 native 模块进入 asar，同样必须解包（extraResources 下已在 asar 外）。
+  - '**/better-sqlite3/**'
 mac:
   target: [dmg]
   category: public.app-category.productivity

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import {
   installRuntimeService,
   restartRuntimeService,
+  runtimeServiceDescriptor,
   runtimeServiceStatus,
   uninstallRuntimeService,
   RUNTIME_SERVICE_KIND,
@@ -342,5 +343,53 @@ describe('共享 service：缺少 current / 冲突不覆盖', () => {
     expect(result).toMatchObject({ ok: false, reason: 'runtime_required' });
     const after = JSON.parse(await readFile(manifestPath(serviceHome), 'utf-8'));
     expect(after).toMatchObject({ runtime: { version: '0.1.1', cliPath: '/old/runtime/mebular.mjs' } });
+  });
+});
+
+describe('共享 service：L1-only 披露 env 显式传播', () => {
+  it('runtimeServiceDescriptor 从显式 env 取披露值，不读取 process.env', () => {
+    const source = {
+      ok: true,
+      cliPath: '/x/mebular.mjs',
+      version: '0.9.0',
+      provider: 'shared',
+      owner: 'shared',
+      warnings: [],
+    };
+    const previous = process.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL;
+    process.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL = 'l1-only';
+    try {
+      const isolated = runtimeServiceDescriptor({ root: '/root', home: '/home', source, env: {} });
+      expect(isolated.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL).toBeUndefined();
+      const explicit = runtimeServiceDescriptor({
+        root: '/root',
+        home: '/home',
+        source,
+        env: { MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL: 'l1-only' },
+      });
+      expect(explicit.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL).toBe('l1-only');
+    } finally {
+      if (previous === undefined) delete process.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL;
+      else process.env.MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL = previous;
+    }
+  });
+
+  it('installRuntimeService 把显式 env 写入安装描述符/manifest', async () => {
+    const root = await tempDir('runtime-service-env-root-');
+    const serviceHome = await tempDir('runtime-service-env-home-');
+    await writeCurrent(root);
+    const installed = await installRuntimeService({
+      root,
+      home: root,
+      serviceHome,
+      platform: 'linux',
+      run: fakeRun().run,
+      now: 1700000000000,
+      env: { MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL: 'l1-only' },
+    });
+    expect(installed.ok).toBe(true);
+    expect(installed.unitPath).toBeTruthy();
+    const unit = await readFile(installed.unitPath, 'utf-8');
+    expect(unit).toContain('MEBULAR_CAPABILITY_IDEMPOTENCY_INTERNAL=l1-only');
   });
 });

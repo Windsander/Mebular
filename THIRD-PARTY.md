@@ -30,6 +30,7 @@
 | `@libp2p/peer-id` | `^6.0.15`（legacy-range） | Apache-2.0 OR MIT | peerId 派生/解析 | 同上 |
 | `@libp2p/tcp` | `^11.0.32`（legacy-range） | Apache-2.0 OR MIT | TCP 传输 | 同上 |
 | `@multiformats/multiaddr` | `^13.0.3`（legacy-range） | Apache-2.0 OR MIT | multiaddr 解析 | 同上 |
+| `better-sqlite3` | `12.11.1`（**精确 pin**） | MIT | 原生 SQLite provider（Electron 42/ABI 146 D gate；AB SQLite 存储与 L2 幂等缓存优先加载，源码重建回退路径） | 缺失/ABI 不匹配/加载失败 → 回退 Node 内置 `node:sqlite`（仍为 SQLite 模式）；两者都不可用 → L1-only 显式披露（`idempotency_l1_only` + header `unavailable` + `store.sqlite.reason=native_module_unavailable`）；桌面打包默认失败，仅显式 `--allow-l1-only` 允许 L1-only 披露构建 |
 ### 可选运行时导入（**非** package.json 依赖）
 
 | 包 | 版本 | 许可 | 用途 | 降级行为 |

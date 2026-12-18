@@ -268,6 +268,39 @@ describe('C2.3 quiesce runner + lockOwnership', () => {
     });
   }, 15000);
 
+  it('completed-pair recovery arm deletion EACCES/residue returns retry verification, never done; clear then done', async () => {
+    const dir = await tempDir();
+    const home = join(dir, 'home');
+    const dataDir = join(home, 'memory-runtime');
+    const now = Date.now();
+    const { outboxRoot } = await writeAcceptedParent(dataDir, { now });
+    await expect(runQuiesceJob({
+      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
+      timeoutMs: 2000, pollIntervalMs: 20,
+      rotationFault: (phase) => { if (phase === 'intent-cleared') throw new Error('SIGKILL:intent-cleared'); },
+    })).rejects.toThrow('SIGKILL:intent-cleared');
+    const armPath = join(outboxRoot, 'rotation.armed');
+    await rm(armPath, { force: true });
+    await mkdir(join(armPath, 'residual'), { recursive: true });
+    await writeFile(join(armPath, 'residual', 'xjunk'), '{corrupt-arm', { mode: 0o600 });
+    const blocked = await runQuiesceJob({
+      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
+      timeoutMs: 2000, pollIntervalMs: 20,
+    });
+    expect(blocked).toMatchObject({ status: 'retry', code: 'rotation_verify_failed', retryable: true });
+    await expect(stat(armPath)).resolves.toBeTruthy();
+    await rm(armPath, { recursive: true, force: true });
+    const cleared = await runQuiesceJob({
+      dataDir, home, job: { lineageRootId: 'ob_parent' }, session,
+      callIpc: async (_m, payload) => ({ v: 1, ownedByParent: payload.paths.map(() => true) }),
+      timeoutMs: 2000, pollIntervalMs: 20,
+    });
+    expect(cleared).toMatchObject({ status: 'done', parentId: 'ob_parent', childId: 'ob_child' });
+    await expect(stat(armPath)).rejects.toThrow();
+  }, 15000);
+
   it('classifier existing old legacy job with live lease defers without advancing cursor; no new job/upgrade', async () => {
     const dir = await tempDir();
     const home = join(dir, 'home');

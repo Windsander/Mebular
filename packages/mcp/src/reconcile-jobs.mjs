@@ -1115,27 +1115,31 @@ export class ReconcileJobStore {
           }
         }
         if (truncated) {
-          // Maximal-prefix check (r18): for truncated markers, if even a hypothetical next
-          // sorted ID of the shortest displayed ID's byte length would still fit both JSON
-          // and canonical <=1024B, this prefix is not the C2.2 maximum prefix -> reject zero write.
-          // Any valid next side ID is at most 128 bytes; only reject when a maximum-size
-          // next ID would still fit (sound: never rejects a real C2.2 maximum prefix with longer omitted IDs).
-          const syntheticId = 'A'.repeat(128);
-          const syntheticSideIds = [...sideIds, syntheticId].sort();
-          const nextTruncated = sideCount > syntheticSideIds.length;
+          // Exact maximal-prefix proof using the actual omitted next sorted ID (local-only
+          // nextSideId/fullSideIds from relationEvidence); no length heuristics.
+          const fullSideIds = resolver.fullSideIds ?? input.fullSideIds ?? null;
+          let omittedNextSideId = resolver.nextSideId ?? input.nextSideId ?? null;
+          if (Array.isArray(fullSideIds)) {
+            if (fullSideIds.length !== sideCount
+              || fullSideIds.some((id) => typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id) || id.startsWith('ob_'))
+              || new Set(fullSideIds).size !== fullSideIds.length
+              || fullSideIds.some((id, index) => index > 0 && !(fullSideIds[index - 1] < id))
+              || fullSideIds.length < sideIds.length
+              || sideIds.some((id, index) => fullSideIds[index] !== id)) {
+              throw Object.assign(new Error('resolver fullSideIds 非法/与 prefix 不一致'), { code: 'validation_error' });
+            }
+            omittedNextSideId = fullSideIds[sideIds.length] ?? omittedNextSideId;
+          }
+          if (typeof omittedNextSideId !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(omittedNextSideId)
+            || omittedNextSideId.startsWith('ob_') || !(sideIds[sideIds.length - 1] < omittedNextSideId)) {
+            throw Object.assign(new Error('resolver truncated 缺少/非法 omitted next sideId proof'), { code: 'validation_error' });
+          }
+          const nextSideIds = [...sideIds, omittedNextSideId];
+          const nextTruncated = sideCount > nextSideIds.length;
           const hypothetical = {
-            version: 1,
-            conflictId,
-            keyHash,
-            sideIds: syntheticSideIds,
-            state,
-            reason,
-            jobId,
-            createdAt,
-            updatedAt: at,
-            sideCount,
-            truncated: nextTruncated,
-            sideIdsHash: factConflictSideIdsHash(syntheticSideIds),
+            version: 1, conflictId, keyHash, sideIds: nextSideIds, state, reason, jobId,
+            createdAt, updatedAt: at, sideCount, truncated: nextTruncated,
+            sideIdsHash: factConflictSideIdsHash(nextSideIds),
           };
           const hypJson = Buffer.byteLength(JSON.stringify(hypothetical), 'utf8');
           const hypCanonical = Buffer.byteLength(canonicalJson(hypothetical), 'utf8');

@@ -75,6 +75,7 @@ async function setupAttempt({ sideIds = BASE_SIDES, now = 1_000_000 } = {}) {
     conflictId: cid, keyHash: KEY, sideIds: marker.sideIds, sideIdsHash: marker.sideIdsHash,
     sideCount: marker.sideCount, truncated: marker.truncated, cardinality: 'functional',
     decisionHash: '',
+    ...(marker.truncated ? { nextSideId: [...sideIds].sort()[marker.sideIds.length] } : {}),
   };
   resolver.decisionHash = expectedResolverDecisionHash(resolver, created.job, HEX64);
   return { dir, store, cid, session, lease, resolver, now };

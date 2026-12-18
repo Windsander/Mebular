@@ -87,6 +87,7 @@ function resolverFor(job, {
     version: 1, action, markerState, conflictId: cid, keyHash,
     sideIds: m.sideIds, sideIdsHash: m.sideIdsHash, sideCount: m.sideCount,
     truncated: m.truncated, cardinality, decisionHash: '',
+    ...(m.truncated ? { nextSideId: [...sideIds].sort()[m.sideIds.length] } : {}),
   };
   resolver.decisionHash = expectedResolverDecisionHash(resolver, job, H);
   return resolver;
@@ -484,11 +485,13 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       });
       expect(marker.truncated).toBe(true);
       expect(marker.sideIds.length).toBeGreaterThan(2);
+      const sortedSideIds = [...sideIds].sort();
       const resolver = {
         version: 1, action: 'mark_conflict_terminal', markerState: 'terminal',
         conflictId: cid, keyHash, sideIds: marker.sideIds, sideIdsHash: marker.sideIdsHash,
         sideCount: marker.sideCount, truncated: marker.truncated, cardinality: 'functional',
         decisionHash: 'e'.repeat(64),
+        nextSideId: sortedSideIds[marker.sideIds.length],
       };
       const leaseRef = { jobId: created.job.jobId, ownerToken: 'o', fencingToken: lease.fencingToken };
       const good = await store.writeConflictResolverMarker({
@@ -498,7 +501,7 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       expect(good.changed).toBe(true);
       // Reset marker then try short prefix.
       await unlink(join(dataDir, 'reconcile', 'conflicts', `${cid}.json`)).catch(() => undefined);
-      const short = { ...resolver, sideIds: marker.sideIds.slice(0, 2) };
+      const short = { ...resolver, sideIds: marker.sideIds.slice(0, 2), nextSideId: sortedSideIds[2] };
       short.sideIdsHash = factConflictSideIdsHash(short.sideIds);
       await expect(store.writeConflictResolverMarker({
         resolver: short, jobId: created.job.jobId, lease: leaseRef,
@@ -535,7 +538,7 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       version: 1, action: 'mark_conflict_terminal', markerState: 'terminal',
       conflictId: mcid, keyHash: mk, sideIds: marker.sideIds, sideIdsHash: marker.sideIdsHash,
       sideCount: marker.sideCount, truncated: true, cardinality: 'functional',
-      decisionHash: 'e'.repeat(64),
+      decisionHash: 'e'.repeat(64), nextSideId: mixed[marker.sideIds.length],
     };
     const written = await store.writeConflictResolverMarker({
       resolver, jobId: created.job.jobId,
@@ -545,5 +548,36 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
     expect(written.changed).toBe(true);
     expect(await readConflictMarker(dataDir, mcid)).toMatchObject({ sideCount: 20, truncated: true });
     expect((await readConflictMarker(dataDir, mcid)).sideIds).toHaveLength(19);
+    const badDir = await tempDir();
+    const bstore = new ReconcileJobStore({ dataDir: badDir, now: () => now });
+    await bstore.init();
+    const badSides = [
+      ...Array.from({ length: 18 }, (_, i) => `B${String(i).padStart(23, '0')}`),
+      'CAAAA', `D${'z'.repeat(127)}`,
+    ].sort();
+    const bkey = factConflictKeyHash('default', 'team', 'mixedbad');
+    const bcid = factConflictIdFor(bkey, badSides);
+    const bcreated = await bstore.createOrGetJob({ kind: 'fact_conflict', scopeHash: bkey, conflictId: bcid, evidenceHash: H });
+    const blelease = await bstore.leaseJob({ jobId: bcreated.job.jobId, owner: 'c', ownerToken: 'o', pid: process.pid, processStartTime: Math.floor(Date.now() - process.uptime() * 1000), now });
+    const bmarker = buildFactConflictMarker({ conflictId: bcid, keyHash: bkey, jobId: bcreated.job.jobId, sideIds: badSides, createdAt: now, updatedAt: now });
+    expect(bmarker.sideIds).toHaveLength(19);
+    const bshort = {
+      version: 1, action: 'mark_conflict_terminal', markerState: 'terminal',
+      conflictId: bcid, keyHash: bkey, sideIds: bmarker.sideIds.slice(0, 18),
+      sideIdsHash: factConflictSideIdsHash(bmarker.sideIds.slice(0, 18)),
+      sideCount: 20, truncated: true, cardinality: 'functional', decisionHash: 'e'.repeat(64),
+      nextSideId: badSides[18],
+    };
+    await expect(bstore.writeConflictResolverMarker({
+      resolver: bshort, jobId: bcreated.job.jobId,
+      lease: { jobId: bcreated.job.jobId, ownerToken: 'o', fencingToken: blelease.fencingToken },
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    })).rejects.toMatchObject({ code: 'validation_error' });
+    expect(await readConflictMarker(badDir, bcid)).toBeNull();
+    await expect(bstore.writeConflictResolverMarker({
+      resolver: { ...bshort, nextSideId: undefined }, jobId: bcreated.job.jobId,
+      lease: { jobId: bcreated.job.jobId, ownerToken: 'o', fencingToken: blelease.fencingToken },
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    })).rejects.toMatchObject({ code: 'validation_error' });
   });
 });

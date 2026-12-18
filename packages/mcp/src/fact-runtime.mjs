@@ -1099,21 +1099,27 @@ export function createFactRuntime(options = {}) {
           await view.end().catch(() => undefined);
           return fail('conflict_evidence_corrupt');
         }
-        const resolver = resolverOf({
-          action: 'mark_conflict_terminal',
-          markerState: 'terminal',
-          conflictId,
-          keyHash,
-          sideIds: markerPrefix.sideIds,
-          sideIdsHash: markerPrefix.sideIdsHash,
-          sideCount: markerPrefix.sideCount,
-          truncated: markerPrefix.truncated,
-          cardinality: summary.cardinality ?? 'functional',
-          jobId: payload.jobId,
-          scopeHash: payload.scopeHash,
-          lineageRootId: payload.lineageRootId ?? null,
-          evidenceHash,
-        });
+        const resolver = {
+          ...resolverOf({
+            action: 'mark_conflict_terminal',
+            markerState: 'terminal',
+            conflictId,
+            keyHash,
+            sideIds: markerPrefix.sideIds,
+            sideIdsHash: markerPrefix.sideIdsHash,
+            sideCount: markerPrefix.sideCount,
+            truncated: markerPrefix.truncated,
+            cardinality: summary.cardinality ?? 'functional',
+            jobId: payload.jobId,
+            scopeHash: payload.scopeHash,
+            lineageRootId: payload.lineageRootId ?? null,
+            evidenceHash,
+          }),
+          // Local-only strict-writer maximal-prefix proof (never persisted/in planner/model).
+          ...(markerPrefix.truncated
+            ? { nextSideId: sideIds[markerPrefix.sideIds.length] }
+            : {}),
+        };
         let plannerInput = null;
         let inputDigest = null;
         let plannerInputSkipped = null;

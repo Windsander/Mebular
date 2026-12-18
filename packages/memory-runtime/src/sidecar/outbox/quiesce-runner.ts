@@ -3,7 +3,7 @@
 // completeRotation -> read-only verify. Does not open storage/L2/FactIndex.
 
 import { join } from 'node:path';
-import { rm } from 'node:fs/promises';
+import { lstat, rm } from 'node:fs/promises';
 import { readJsonFile } from '../atomic-json.js';
 import { isOutboxItem } from './codec.js';
 import { type OutboxHost } from './host.js';
@@ -71,6 +71,35 @@ function verifyReplacedAndChild(host: OutboxHost, parent: OutboxItem, child: Out
   void inRoot;
 }
 
+async function ensureRotationArmAbsent(host: OutboxHost): Promise<void> {
+  const armPath = host.rotationArmPath();
+  let present = false;
+  try {
+    await lstat(armPath);
+    present = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return;
+    throw new QuiesceRunnerError('rotation_verify_failed', `rotation arm 状态不可验证:${code ?? 'error'}`, { retryable: true });
+  }
+  if (present) {
+    try {
+      await rm(armPath, { force: true, recursive: false });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      throw new QuiesceRunnerError('rotation_verify_failed', `rotation arm 删除失败:${code ?? 'error'}`, { retryable: true });
+    }
+  }
+  try {
+    await lstat(armPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return;
+    throw new QuiesceRunnerError('rotation_verify_failed', `rotation arm 残留不可验证:${code ?? 'error'}`, { retryable: true });
+  }
+  throw new QuiesceRunnerError('rotation_verify_failed', 'rotation arm 删除后仍存在/残留', { retryable: true });
+}
+
 async function verifyCompletedPair(
   host: OutboxHost,
   replaced: OutboxItem,
@@ -91,8 +120,8 @@ async function verifyCompletedPair(
     || finalChild.generation !== (finalParent.generation ?? 0) + 1) {
     throw new QuiesceRunnerError('rotation_verify_failed', 'child pair verify 失败', { retryable: true });
   }
-  // Completed pair recovered after intent clear: remove leftover arm (if any), then verify single leaf.
-  await rm(host.rotationArmPath(), { force: true }).catch(() => undefined);
+  // Completed pair recovered after intent clear: remove leftover arm and verify absent before done.
+  await ensureRotationArmAbsent(host);
   const liveItems = await host.readItems();
   const lineageLive = liveItems.filter((item) => (
     (item.lineageRootId ?? item.id) === lineageRootId
@@ -250,7 +279,6 @@ export async function runQuiesceRotation(
         const finalParent = await readJsonFile<OutboxItem>(host.replacedPathFor(parentId));
         const finalChild = await readJsonFile<OutboxItem>(host.pathFor(rotationResult.child.id))
           ?? await readJsonFile<OutboxItem>(host.deadPathFor(rotationResult.child.id));
-        const armAfter = await host.readRotationArm(now());
         if (!isOutboxItem(finalParent) || finalParent.state !== 'replaced'
           || finalParent.replacedBy !== rotationResult.child.id
           || finalParent.rotationIntent) {
@@ -264,9 +292,8 @@ export async function runQuiesceRotation(
           || (finalChild.lineageRootId ?? finalChild.id) !== (child.lineageRootId ?? child.id)) {
           throw new QuiesceRunnerError('rotation_verify_failed', 'child verify 失败', { retryable: true });
         }
-        if (armAfter) {
-          throw new QuiesceRunnerError('rotation_verify_failed', 'arm 未删除', { retryable: true });
-        }
+        // Verify actual filesystem absence (not readRotationArm validity, which treats corrupt residue as null).
+        await ensureRotationArmAbsent(host);
         // Single executable leaf in lineage (read-only scan).
         const liveItems = await host.readItems();
         const lineageLive = liveItems.filter((item) => (

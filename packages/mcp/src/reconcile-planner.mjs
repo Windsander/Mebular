@@ -133,8 +133,11 @@ export function validatePlannerGatePayload(payload, { now = () => Date.now() } =
   const nowMs = now();
   if (!(payload.deadlineAt > nowMs)) throw error('deadlineAt 必须在未来');
   if (payload.deadlineAt > nowMs + 200) throw error('deadlineAt 超过 200ms 上限');
+  if (payload.tickStartAt > nowMs) throw error('tickStartAt 不得在未来');
   if (payload.timeoutMs < 1 || payload.timeoutMs > 200
-    || payload.timeoutMs > payload.deadlineAt - nowMs) throw error('timeoutMs 非法/超过 deadline 上限');
+    || payload.timeoutMs > Math.max(0, payload.deadlineAt - payload.tickStartAt)) {
+    throw error('timeoutMs 非法/超过 deadline 声明上限');
+  }
   if (typeof payload.ownerToken !== 'string' || payload.ownerToken.length < 1
     || payload.ownerToken.length > 128) throw error('ownerToken 非法');
   if (!Number.isInteger(payload.epoch) || payload.epoch < 0 || payload.epoch > 0xffffffff) throw error('epoch 非法');

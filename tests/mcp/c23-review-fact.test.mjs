@@ -531,6 +531,10 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       jobId: created.job.jobId, lease: leaseRef, sideProofKey: proofKey,
       action: 'mark_conflict_terminal', markerState: 'terminal', now,
     })).rejects.toMatchObject({ code: 'validation_error' });
+    await expect(store.writeConflictResolverMarker({
+      resolver: { ...resolver, sideProofKey: proofKey }, jobId: created.job.jobId, lease: leaseRef,
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    })).rejects.toMatchObject({ code: 'validation_error' });
     const ok = await store.writeConflictResolverMarker({
       resolver, jobId: created.job.jobId, lease: leaseRef, sideProofKey: proofKey,
       action: 'mark_conflict_terminal', markerState: 'terminal', now,

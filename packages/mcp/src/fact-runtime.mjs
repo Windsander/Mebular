@@ -1117,7 +1117,11 @@ export function createFactRuntime(options = {}) {
             };
             const mac = createHmac('sha256', String(payload.workerTokenHash ?? ''))
               .update(canonicalJson(proofPayload), 'utf8').digest('hex');
-            totalEvidenceProof = { sideProof: { ...proofPayload, mac } };
+            totalEvidenceProof = {
+              // Top-level nextSideId keeps worker resolverShapeValid consistent with compact proof.
+              nextSideId,
+              sideProof: { ...proofPayload, mac },
+            };
           }
         }
         const resolver = {

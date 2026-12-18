@@ -1180,7 +1180,7 @@ export class ReconcileJobStore {
               || sideProof.nextSideId.startsWith('ob_') || !(sideIds[sideIds.length - 1] < sideProof.nextSideId)) {
               throw Object.assign(new Error('resolver sideProof 非法'), { code: 'validation_error' });
             }
-            const proofKey = input.sideProofKey ?? resolver.sideProofKey ?? null;
+            const proofKey = input.sideProofKey ?? null;
             if (typeof proofKey !== 'string' || proofKey.length < 16) {
               throw Object.assign(new Error('resolver sideProof 缺少验证 key'), { code: 'validation_error' });
             }

@@ -23,6 +23,7 @@ import { isFactConflictMarkerFull, factConflictEvidenceHash } from '../../packag
 import { factConflictIdFor, factConflictKeyHash } from '../../packages/mcp/src/fact-resolve.mjs';
 import { factIndexObjectHash } from '../../packages/mcp/src/fact-index.mjs';
 import { createFactRuntime } from '../../packages/mcp/src/fact-runtime.mjs';
+import { processFactConflictJobAttempt } from '../../packages/mcp/src/reconcile-fact-attempt.mjs';
 import {
   canonicalJson,
   sha256Hex,
@@ -796,5 +797,65 @@ describe('C2.3 relationEvidence + conflictScan additive read-only endpoints', ()
     expect(resolvedScan.items[0]).toMatchObject({
       kind: 'resolved_marker', conflictId: cid, markerState: 'conflict_terminal',
     });
+  });
+});
+
+describe('C2.3 compact sideProof full chain (relationEvidence -> worker attempt -> writer)', () => {
+  it('64x128B legal conflict uses compact sideProof + top-level nextSideId and writes marker end-to-end', async () => {
+    const now = 50_000;
+    const sideIds = Array.from({ length: 64 }, (_, i) => `A${String(i).padStart(2, '0')}_${'z'.repeat(124)}`).sort();
+    expect(Buffer.byteLength(JSON.stringify(sideIds), 'utf8')).toBeGreaterThan(8192);
+    const nodes = sideIds.map((id, i) => makeNode({ id, subject: 'team', predicate: 'timezone', object: `O${i}` }));
+    const objectHashes = [...new Set(nodes.map((n) => factIndexObjectHash(n.content.object)))].sort();
+    const cid = factConflictIdFor(KEY, sideIds);
+    const H = factConflictEvidenceHash({ keyHash: KEY, conflictId: cid, sideIds, objectHashes });
+    const tempHome = await tempDir();
+    const dataDir = join(tempHome, 'memory-runtime');
+    const store = new ReconcileJobStore({ dataDir, now: () => now });
+    await store.init();
+    const created = await store.createOrGetJob({
+      kind: 'fact_conflict', scopeHash: KEY, lineageRootId: null,
+      conflictId: cid, evidenceHash: H, reopenCondition: 'evidence_changed',
+    });
+    const session = {
+      ownerToken: 'o', epoch: 1, sessionId: 'rws_compact', pid: process.pid,
+      processStartTime: Math.floor(Date.now() - process.uptime() * 1000),
+      workerTokenHash: 'a'.repeat(64),
+    };
+    const lease = await store.leaseJob({
+      jobId: created.job.jobId, owner: 'c', ownerToken: session.ownerToken,
+      pid: session.pid, processStartTime: session.processStartTime, now,
+    });
+    const runtime = createFactRuntime({
+      home: tempHome, env: {}, getConfig: () => ({ memoryRuntime: { reconcilePlanner: { maxInputSides: 16 } } }),
+      getApp: () => ({ storage: makeStorage(nodes) }),
+      getService: () => ({}), getIdentity: () => ({ userId: 'user' }), now: () => now,
+    });
+    const seen = [];
+    const res = await processFactConflictJobAttempt({
+      job: lease.job, store, session, lease,
+      callIpc: async (method, payload) => {
+        expect(method).toBe('capability.relationEvidence');
+        const response = await runtime.relationEvidence(payload);
+        seen.push(response);
+        return response;
+      },
+      fenceAssert: async () => undefined, now: () => now,
+      gateSnapshot: { gate: 'off', configFingerprint: null, timeoutMs: 750, maxInputSides: 16 },
+      gateAvailable: false, postLeaseBudgetOk: true, reservedPlannerDeadlineAt: null, planner: null,
+    });
+    expect(res.status).toBe('conflict_terminal');
+    expect(seen.length).toBeGreaterThanOrEqual(1);
+    expect(seen[0]).toMatchObject({ available: true, evidenceHash: H });
+    expect(seen[0].resolver).toMatchObject({ truncated: true, nextSideId: sideIds[seen[0].resolver.sideIds.length] });
+    expect(seen[0].resolver.fullSideIds).toBeUndefined();
+    expect(seen[0].resolver.sideProof).toBeTruthy();
+    expect(Buffer.byteLength(canonicalJson(seen[0]), 'utf8')).toBeLessThanOrEqual(8192);
+    const marker = await readConflictMarker(dataDir, cid);
+    expect(marker).toMatchObject({ conflictId: cid, sideCount: 64, truncated: true, reason: FACT_CONFLICT_MARKER_REASON });
+    expect(JSON.stringify(marker)).not.toContain('sideProof');
+    expect(JSON.stringify(marker)).not.toContain('nextSideId');
+    expect(JSON.stringify(marker)).not.toContain('fullSideIds');
+    expect((await store.readJob(created.job.jobId)).status).toBe('conflict_terminal');
   });
 });

@@ -203,6 +203,18 @@ function canonicalizeAttemptHash(attemptKeyHash) {
   return sha256Hex(canonicalLocal({ v: 1, attemptKeyHash: String(attemptKeyHash ?? '') }));
 }
 
+function resolvePlannerAuditSource(gate, gateSnapshot, responseSource = null) {
+  const allowed = ['none', 'heuristic', 'local', 'api', 'host'];
+  if (typeof responseSource === 'string' && allowed.includes(responseSource)) return responseSource;
+  if (gate === 'heuristic') return 'heuristic';
+  if (gate !== 'model') return 'none';
+  const snapSource = gateSnapshot?.source;
+  if (snapSource === 'api' || snapSource === 'host' || snapSource === 'local') return snapSource;
+  if (snapSource === 'heuristic') return 'heuristic';
+  if (snapSource === 'none') return 'none';
+  return 'local';
+}
+
 export class MemoryReconcilePlanner {
   constructor(options = {}) {
     this.now = options.now ?? Date.now;
@@ -241,6 +253,10 @@ export class MemoryReconcilePlanner {
         latencyMs: Math.max(0, this.now() - startedAt),
       };
     }
+    const effectiveBase = {
+      ...base,
+      source: resolvePlannerAuditSource(gate, gateSnapshot),
+    };
     const maxInputSides = Number.isInteger(gateSnapshot.maxInputSides)
       && gateSnapshot.maxInputSides >= RECONCILE_MIN_INPUT_SIDES
       && gateSnapshot.maxInputSides <= RECONCILE_MAX_INPUT_SIDES
@@ -250,7 +266,7 @@ export class MemoryReconcilePlanner {
     if (!validatedInput.ok) {
       this.queue.noteFallback();
       return {
-        ...base,
+        ...effectiveBase,
         status: 'fallback',
         reason: 'invalid_input',
         latencyMs: Math.max(0, this.now() - startedAt),
@@ -262,7 +278,7 @@ export class MemoryReconcilePlanner {
         || !/^[0-9a-f]{64}$/.test(gateSnapshot.configFingerprint))) {
       this.queue.noteFallback();
       return {
-        ...base,
+        ...effectiveBase,
         status: 'fallback',
         reason: 'gate_changed',
         latencyMs: Math.max(0, this.now() - startedAt),
@@ -295,7 +311,8 @@ export class MemoryReconcilePlanner {
         });
         if (!response || response.ok !== true) {
           const code = response && typeof response.code === 'string' ? response.code : 'provider_unavailable';
-          return { error: { code, retryable: response?.retryable === true } };
+          const responseSource = response?.sourceClass ?? response?.source ?? response?.meta?.sourceClass ?? null;
+          return { error: { code, retryable: response?.retryable === true, source: responseSource } };
         }
         const data = response.plan ? response : response.data;
         const rawOutput = data?.plan ?? data;
@@ -306,7 +323,8 @@ export class MemoryReconcilePlanner {
         return { output: checked.output, source };
       } catch (error) {
         const code = typeof error?.code === 'string' ? error.code : 'provider_unavailable';
-        return { error: { code, retryable: error?.retryable === true } };
+        const errorSource = error?.sourceClass ?? error?.source ?? null;
+        return { error: { code, retryable: error?.retryable === true, source: errorSource } };
       }
     }, {
       enqueuedAt,
@@ -317,19 +335,19 @@ export class MemoryReconcilePlanner {
     const latencyMs = Math.max(0, this.now() - startedAt);
     if (queueResult.status === 'overflow') {
       this.queue.noteFallback();
-      return { ...base, status: 'fallback', reason: 'queue_overflow', calls: 1, latencyMs };
+      return { ...effectiveBase, status: 'fallback', reason: 'queue_overflow', calls: 1, latencyMs };
     }
     if (queueResult.status === 'timeout') {
       this.queue.noteFallback();
-      return { ...base, status: 'fallback', reason: 'queue_timeout', calls: 1, latencyMs };
+      return { ...effectiveBase, status: 'fallback', reason: 'queue_timeout', calls: 1, latencyMs };
     }
     if (queueResult.status === 'cancelled') {
       this.queue.noteFallback();
-      return { ...base, status: 'fallback', reason: 'cancelled', calls: 1, latencyMs };
+      return { ...effectiveBase, status: 'fallback', reason: 'cancelled', calls: 1, latencyMs };
     }
     if (queueResult.status === 'failed') {
       this.queue.noteFallback();
-      return { ...base, status: 'fallback', reason: 'failed', calls: 1, latencyMs };
+      return { ...effectiveBase, status: 'fallback', reason: 'failed', calls: 1, latencyMs };
     }
     const value = queueResult.value;
     if (value?.error) {
@@ -337,21 +355,21 @@ export class MemoryReconcilePlanner {
       const reason = mapWireErrorToFallbackReason(value.error.code);
       if (reason === 'invalid_output' || reason === 'schema_mismatch') this.queue.noteInvalidOutput();
       return {
-        ...base,
+        ...effectiveBase,
         status: 'fallback',
         reason,
-        source: gate === 'model' ? 'local' : 'heuristic',
+        source: resolvePlannerAuditSource(gate, gateSnapshot, value.error.source),
         calls: 1,
         latencyMs,
       };
     }
     const output = value.output;
     return {
-      ...base,
+      ...effectiveBase,
       status: 'completed',
       gate,
       output,
-      source: value.source ?? (gate === 'model' ? 'local' : 'heuristic'),
+      source: value.source ?? resolvePlannerAuditSource(gate, gateSnapshot),
       calls: 1,
       queueWaitMs: Math.max(0, this.now() - enqueuedMonotonic),
       latencyMs,

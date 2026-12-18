@@ -235,8 +235,12 @@ export class ModelCallAdmission {
       onDeadline: () => {
         this.abortLease(lease, 'deadline');
       },
+      onAbort: () => {
+        if (this.reconcileLease === lease) this.armReconcileStuckTimer();
+      },
     });
     this.reconcileLease = lease;
+    if (lease.signal.aborted) this.armReconcileStuckTimer();
     const timer = setTimeout(() => {
       this.abortLease(lease, 'deadline');
     }, Math.max(0, input.deadlineAt - at));
@@ -343,10 +347,17 @@ export class ModelCallAdmission {
     deadlineAt: number;
     onRelease: () => void;
     onDeadline: () => void;
+    onAbort?: (reason: string) => void;
   }): InternalLease & { deadlineTimer?: ReturnType<typeof setTimeout> } {
     let released = false;
     let abortedReason: string | null = null;
+    let abortNotified = false;
     let externalListener: (() => void) | null = null;
+    const notifyAbort = (reason: string): void => {
+      if (abortNotified) return;
+      abortNotified = true;
+      try { args.onAbort?.(reason); } catch { /* ignore */ }
+    };
     const lease = {
       id: `mcl_${++leaseCounter}`,
       kind: args.kind,
@@ -367,6 +378,7 @@ export class ModelCallAdmission {
         if (!args.controller.signal.aborted) {
           try { args.controller.abort(reason); } catch { /* ignore */ }
         }
+        notifyAbort(reason);
       },
       cleanup(): void {
         if (lease.deadlineTimer) { clearTimeout(lease.deadlineTimer); lease.deadlineTimer = undefined; }
@@ -385,6 +397,7 @@ export class ModelCallAdmission {
         if (!args.controller.signal.aborted) {
           try { args.controller.abort('cancelled'); } catch { /* ignore */ }
         }
+        notifyAbort('cancelled');
       };
       if (args.externalSignal.aborted) externalListener();
       else args.externalSignal.addEventListener('abort', externalListener, { once: true });
@@ -401,18 +414,22 @@ export class ModelCallAdmission {
   private preemptReconcile(reason: string): void {
     if (!this.reconcileLease) return;
     this.abortLease(this.reconcileLease, reason);
-    if (!this.reconcileStuckTimer) {
-      this.reconcileStuckTimer = setTimeout(() => {
-        this.reconcileStuckTimer = null;
-        if (this.reconcileLease) {
-          this.setStuck(true);
-          const waiters = [...this.waiters];
-          this.waiters = [];
-          for (const waiter of waiters) this.failWaiter(waiter, 'unavailable');
-        }
-      }, this.abortSettleGraceMs);
-      (this.reconcileStuckTimer as unknown as { unref?: () => void }).unref?.();
-    }
+    this.armReconcileStuckTimer();
+  }
+
+  /** Any abort (preempt/deadline/external cancel) starts the same bounded settle-grace stuck check. */
+  private armReconcileStuckTimer(): void {
+    if (this.disposed || !this.reconcileLease || this.reconcileStuckTimer || this.plannerStuck) return;
+    this.reconcileStuckTimer = setTimeout(() => {
+      this.reconcileStuckTimer = null;
+      if (this.reconcileLease) {
+        this.setStuck(true);
+        const waiters = [...this.waiters];
+        this.waiters = [];
+        for (const waiter of waiters) this.failWaiter(waiter, 'unavailable');
+      }
+    }, this.abortSettleGraceMs);
+    (this.reconcileStuckTimer as unknown as { unref?: () => void }).unref?.();
   }
 
   private clearStuckTimer(): void {

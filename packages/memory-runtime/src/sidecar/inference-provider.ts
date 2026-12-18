@@ -1850,7 +1850,41 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
           : acquired.reason === 'deadline' ? 'deadline' : 'planner_unavailable';
       return { ok: false, code, retryable: acquired.reason === 'deadline', latencyMs: 0 };
     }
+    const lease = acquired.lease;
+    const callController = new AbortController();
+    const onLeaseAbort = () => {
+      if (!callController.signal.aborted) {
+        try { callController.abort(lease.signal.reason ?? 'cancelled'); } catch { /* ignore */ }
+      }
+    };
+    const onCallerAbort = () => {
+      if (!callController.signal.aborted) {
+        try { callController.abort(options.signal?.reason ?? 'cancelled'); } catch { /* ignore */ }
+      }
+    };
+    lease.signal.addEventListener('abort', onLeaseAbort, { once: true });
+    options.signal?.addEventListener('abort', onCallerAbort, { once: true });
+    if (lease.signal.aborted) onLeaseAbort();
+    else if (options.signal?.aborted) onCallerAbort();
+    const effectiveSignal = callController.signal;
+    const abortFailure = (sourceClass?: 'local' | 'api') => {
+      const reason = lease.abortedReason
+        ?? (typeof lease.signal.reason === 'string' ? lease.signal.reason : null)
+        ?? (typeof effectiveSignal.reason === 'string' ? effectiveSignal.reason : null)
+        ?? (typeof options.signal?.reason === 'string' ? options.signal.reason : null);
+      const code = reason === 'priority_preempt'
+        ? 'planner_busy_priority'
+        : (reason === 'deadline' || reason === 'timeout' ? 'deadline' : 'cancelled');
+      return {
+        ok: false as const,
+        code,
+        retryable: code === 'deadline',
+        latencyMs: Math.max(0, this.now() - startedAt),
+        ...(sourceClass ? { sourceClass } : {}),
+      };
+    };
     try {
+      if (effectiveSignal.aborted) return abortFailure();
       let baseUrl = '';
       let model = '';
       let apiKey: string | undefined;
@@ -1858,6 +1892,7 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
       if (chosen === 'local') {
         sourceClass = 'local';
         const local = await this.resolveLocalModel();
+        if (effectiveSignal.aborted) return abortFailure(sourceClass);
         if (!local.configured) {
           return { ok: false, code: 'model_unavailable', retryable: false, latencyMs: this.now() - startedAt, sourceClass };
         }
@@ -1889,6 +1924,7 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
         } catch {
           connection = null;
         }
+        if (effectiveSignal.aborted) return abortFailure(sourceClass);
         if (!connection) {
           return { ok: false, code: 'engine_unavailable', retryable: false, latencyMs: this.now() - startedAt, sourceClass };
         }
@@ -1905,6 +1941,7 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
           return { ok: false, code: 'remote_not_allowed', retryable: false, latencyMs: this.now() - startedAt, sourceClass };
         }
         const credential = await this.resolveCredential();
+        if (effectiveSignal.aborted) return abortFailure(sourceClass);
         if (!credential.key) {
           return { ok: false, code: 'credential_missing', retryable: false, latencyMs: this.now() - startedAt, sourceClass };
         }
@@ -1917,9 +1954,7 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
         apiKey = credential.key;
       }
 
-      if (options.signal.aborted) {
-        return { ok: false, code: 'cancelled', retryable: false, latencyMs: this.now() - startedAt, sourceClass };
-      }
+      if (effectiveSignal.aborted) return abortFailure(sourceClass);
       if (!(options.deadlineAt > this.now())) {
         return { ok: false, code: 'deadline', retryable: true, latencyMs: this.now() - startedAt, sourceClass };
       }
@@ -1945,15 +1980,16 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
       let outcome: GatewayOutcome<ReconcilePlanOutput>;
       try {
         outcome = await gateway.completeJson<ReconcilePlanOutput>(request, undefined, {
-          signal: options.signal,
+          signal: effectiveSignal,
           deadlineAt: options.deadlineAt,
           timeoutMs,
           maxRetries: 0,
         });
       } catch (error) {
+        if (effectiveSignal.aborted) return abortFailure(sourceClass);
         const failure = (error as { failure?: GatewayFailure } | null)?.failure;
-        const mapped = this.mapPlannerGatewayFailure(failure, options.signal);
-        if (mapped.real) this.plannerCircuit.recordFailure(mapped.code, this.now());
+        const mapped = this.mapPlannerGatewayFailure(failure, effectiveSignal);
+        if (mapped.real && !effectiveSignal.aborted) this.plannerCircuit.recordFailure(mapped.code, this.now());
         return {
           ok: false,
           code: mapped.code,
@@ -1962,9 +1998,11 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
           sourceClass,
         };
       }
+      // Late result after preempt/deadline/cancel is discarded with zero circuit/status effects.
+      if (effectiveSignal.aborted) return abortFailure(sourceClass);
       if (!outcome.ok) {
-        const mapped = this.mapPlannerGatewayFailure(outcome.error, options.signal);
-        if (mapped.real) this.plannerCircuit.recordFailure(mapped.code, this.now());
+        const mapped = this.mapPlannerGatewayFailure(outcome.error, effectiveSignal);
+        if (mapped.real && !effectiveSignal.aborted) this.plannerCircuit.recordFailure(mapped.code, this.now());
         return {
           ok: false,
           code: mapped.code,
@@ -1977,6 +2015,7 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
       try {
         output = normalizeReconcilePlanOutput(outcome.data);
       } catch {
+        if (effectiveSignal.aborted) return abortFailure(sourceClass);
         this.plannerCircuit.recordFailure('invalid_output', this.now());
         return {
           ok: false,
@@ -1986,6 +2025,7 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
           sourceClass,
         };
       }
+      if (effectiveSignal.aborted) return abortFailure(sourceClass);
       this.plannerCircuit.recordSuccess(this.now());
       return {
         ok: true,
@@ -1994,6 +2034,8 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
         latencyMs: Math.max(0, this.now() - startedAt),
       };
     } finally {
+      lease.signal.removeEventListener('abort', onLeaseAbort);
+      options.signal?.removeEventListener('abort', onCallerAbort);
       acquired.lease.release();
     }
   }

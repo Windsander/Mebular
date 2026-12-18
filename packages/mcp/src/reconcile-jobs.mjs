@@ -1118,8 +1118,9 @@ export class ReconcileJobStore {
           // Maximal-prefix check (r18): for truncated markers, if even a hypothetical next
           // sorted ID of the shortest displayed ID's byte length would still fit both JSON
           // and canonical <=1024B, this prefix is not the C2.2 maximum prefix -> reject zero write.
-          const minIdBytes = Math.min(...sideIds.map((id) => Buffer.byteLength(id, 'utf8')));
-          const syntheticId = 'A'.repeat(Math.max(1, minIdBytes));
+          // Any valid next side ID is at most 128 bytes; only reject when a maximum-size
+          // next ID would still fit (sound: never rejects a real C2.2 maximum prefix with longer omitted IDs).
+          const syntheticId = 'A'.repeat(128);
           const syntheticSideIds = [...sideIds, syntheticId].sort();
           const nextTruncated = sideCount > syntheticSideIds.length;
           const hypothetical = {

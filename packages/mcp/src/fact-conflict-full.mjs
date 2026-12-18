@@ -364,10 +364,23 @@ async function resolveBinding(marker, readContext, group) {
   // job/done H match (forged H fail-closed). If sides not fully readable, keep historical
   // binding H unrefuted. Same conflictId+complete evidence also compares current group H.
   const historicalH = await readableHistoricalEvidenceHash(marker, readContext);
-  const sameEvidence = await sameCompleteEvidence(marker, readContext, group);
+  const currentGroupMatchesSides = Boolean(group
+    && group.conflictId === marker.conflictId
+    && group.sideCount === marker.sideCount
+    && Array.isArray(group.sideIds) && group.sideIds.length === marker.sideIds.length
+    && marker.sideIds.every((id, index) => group.sideIds[index] === id));
+  const currentProjectionVerified = historicalH !== null && currentGroupMatchesSides
+    && historicalH === group.evidenceHash;
   for (const candidate of candidates) {
-    if (historicalH !== null && candidate.evidenceHash !== historicalH) continue;
-    if (sameEvidence && candidate.evidenceHash !== group.evidenceHash) continue;
+    if (historicalH !== null && candidate.evidenceHash !== historicalH) {
+      // readNode returns current nodes, not stored history: when current nodes match the
+      // active canonical group, a candidate old H may be legitimate historical evolution.
+      // Otherwise readable unchanged nodes prove the forged H mismatch -> fail closed.
+      if (!currentProjectionVerified) continue;
+      return candidate;
+    }
+    if (historicalH === null && await sameCompleteEvidence(marker, readContext, group)
+      && candidate.evidenceHash !== group.evidenceHash) continue;
     return candidate;
   }
   return null;
@@ -412,9 +425,6 @@ export async function isFactConflictMarkerFull(marker, readContext = {}) {
     if (typeof marker.jobId === 'string') {
       const binding = await resolveBinding(marker, context, group);
       if (!binding) return false;
-      if (await sameCompleteEvidence(marker, context, group)) {
-        return binding.evidenceHash === group.evidenceHash;
-      }
       return true;
     }
     // Normal untruncated/truncated marker matching active canonical group; jobId null allowed here.
@@ -472,9 +482,6 @@ export async function isFactConflictMarkerFull(marker, readContext = {}) {
       if (typeof marker.jobId === 'string') {
         const binding = await resolveBinding(marker, context, group);
         if (!binding) return false;
-        if (await sameCompleteEvidence(marker, context, group)) {
-          if (binding.evidenceHash !== group.evidenceHash) return false;
-        }
         return true;
       }
       return true;

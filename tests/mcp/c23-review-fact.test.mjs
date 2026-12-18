@@ -424,6 +424,21 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       jobs: [{ ...job, jobId: 'rj_' + 'b'.repeat(32), evidenceHash: H }],
     })).toBe(true);
 
+    // Production readNode returns CURRENT objects (UTC/PST) while job/marker carry historical
+    // oldH (UTC/CET); active group current H must not refute legitimate oldH.
+    const evolvedNodes = {
+      [SIDES[0]]: { id: SIDES[0], type: 'fact', namespace: 'default', content: { subject: 'team', predicate: 'timezone', object: 'UTC' }, metadata: {} },
+      [SIDES[1]]: { id: SIDES[1], type: 'fact', namespace: 'default', content: { subject: 'team', predicate: 'timezone', object: 'PST' }, metadata: {} },
+    };
+    const forgedOldJob = {
+      jobId: markerOld.jobId, kind: 'fact_conflict', conflictId: CID, scopeHash: KEY,
+      evidenceHash: oldH, status: 'conflict_terminal',
+    };
+    expect(await isFactConflictMarkerFull(markerOld, {
+      actualUserId: 'user', readNode: async (id) => evolvedNodes[id],
+      activeGroupFor: async () => group, jobs: [forgedOldJob],
+    })).toBe(true);
+
     // Normal untruncated readable full sides: recomputed historical H must match job/done H.
     const readable = (id, object) => ({
       id, type: 'fact', namespace: 'default',
@@ -491,5 +506,44 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       })).rejects.toMatchObject({ code: 'validation_error' });
       expect(await readConflictMarker(dataDir, cid)).toBeNull();
     }
+    // Mixed length: 1x5B + 18x24B prefix + 1x128B omitted -> C2.2 builder prefix 19 accepted.
+    const dataDir = await tempDir();
+    const now = 710_000;
+    const store = new ReconcileJobStore({ dataDir, now: () => now });
+    await store.init();
+    const mixed = [
+      'AAAAA',
+      ...Array.from({ length: 18 }, (_, i) => `B${String(i).padStart(23, '0')}`),
+      `C${'z'.repeat(127)}`,
+    ].sort();
+    const mk = factConflictKeyHash('default', 'team', 'mixed');
+    const mcid = factConflictIdFor(mk, mixed);
+    const created = await store.createOrGetJob({
+      kind: 'fact_conflict', scopeHash: mk, conflictId: mcid, evidenceHash: H,
+    });
+    const lease = await store.leaseJob({
+      jobId: created.job.jobId, owner: 'c', ownerToken: 'o', pid: process.pid,
+      processStartTime: Math.floor(Date.now() - process.uptime() * 1000), now,
+    });
+    const marker = buildFactConflictMarker({
+      conflictId: mcid, keyHash: mk, jobId: created.job.jobId, sideIds: mixed,
+      createdAt: now, updatedAt: now,
+    });
+    expect(marker).toMatchObject({ sideCount: 20, truncated: true });
+    expect(marker.sideIds).toHaveLength(19);
+    const resolver = {
+      version: 1, action: 'mark_conflict_terminal', markerState: 'terminal',
+      conflictId: mcid, keyHash: mk, sideIds: marker.sideIds, sideIdsHash: marker.sideIdsHash,
+      sideCount: marker.sideCount, truncated: true, cardinality: 'functional',
+      decisionHash: 'e'.repeat(64),
+    };
+    const written = await store.writeConflictResolverMarker({
+      resolver, jobId: created.job.jobId,
+      lease: { jobId: created.job.jobId, ownerToken: 'o', fencingToken: lease.fencingToken },
+      action: 'mark_conflict_terminal', markerState: 'terminal', now,
+    });
+    expect(written.changed).toBe(true);
+    expect(await readConflictMarker(dataDir, mcid)).toMatchObject({ sideCount: 20, truncated: true });
+    expect((await readConflictMarker(dataDir, mcid)).sideIds).toHaveLength(19);
   });
 });

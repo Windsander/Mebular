@@ -4,8 +4,17 @@
 import { ensurePrivateDir, readJsonFile } from '../atomic-json.js';
 import { join } from 'node:path';
 import { type SafeLockHandle } from '../safe-lock.js';
-import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } from '../outbox-rotation.js';
+import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent, type OutboxRotationIntent } from '../outbox-rotation.js';
 import { isReplacementIntent } from './codec.js';
+import { listReaders as listReadersHelper, registerReader as registerReaderHelper, heartbeatReader as heartbeatReaderHelper, unregisterReader as unregisterReaderHelper } from './readers.js';
+import { refreshRotationLock as refreshRotationLockHelper, readRotationArm as readRotationArmHelper, rotationArmActive as rotationArmActiveHelper, liveLockPid as liveLockPidHelper } from './locks.js';
+import {
+  buildRotationChild as buildRotationChildHelper,
+  clearRotationIntent as clearRotationIntentHelper,
+  finalizeRotationParent as finalizeRotationParentHelper,
+  completeRotation as completeRotationHelper,
+} from './intents-rotation.js';
+import type { OutboxRotationPhase, OutboxRotationResult } from './types.js';
 import {
   acquireReclaimGuard,
   acquireRotationLock,
@@ -30,6 +39,7 @@ export interface OutboxWorkerHostOptions {
   maxItems?: number;
   maxBytes?: number;
   hostLockPaths?: string[];
+  rotationFault?: (phase: OutboxRotationPhase) => void | Promise<void>;
 }
 
 export function createOutboxWorkerHost(options: OutboxWorkerHostOptions): OutboxHost {
@@ -63,12 +73,13 @@ export function createOutboxWorkerHost(options: OutboxWorkerHostOptions): Outbox
       timer.unref?.();
     }),
     hostLockPaths: options.hostLockPaths ?? [],
+    ...(options.rotationFault ? { rotationFault: options.rotationFault } : {}),
     reclaimGuardHandles,
     lineagesNormalized: false,
     recoveryBlockedFlag: false,
     tail,
-    get recoveryBlocked() { return this.recoveryBlockedFlag; },
-    setRecoveryBlocked(blocked: boolean) { this.recoveryBlockedFlag = blocked; },
+    get recoveryBlocked(): boolean { return this.recoveryBlockedFlag; },
+    setRecoveryBlocked(blocked: boolean): void { this.recoveryBlockedFlag = blocked; },
     lifecycleWorkOpen() { return true; },
     lifecycleAllows() { return true; },
     async init() {
@@ -152,8 +163,41 @@ export function createOutboxWorkerHost(options: OutboxWorkerHostOptions): Outbox
     async withLineageLocks<T>(roots: readonly string[], owner: string, at: number, operation: () => Promise<T>): Promise<T> {
       return withLineageLocks(self as unknown as OutboxHost, roots, owner, at, operation);
     },
-    async rotationArmActive(_at = now()) {
-      return false;
+    async rotationArmActive(at = now()) {
+      return rotationArmActiveHelper(self as unknown as OutboxHost, at);
+    },
+    async readRotationArm(at = now()) {
+      return readRotationArmHelper(self as unknown as OutboxHost, at);
+    },
+    async refreshRotationLock(path: string, owner: string, at: number) {
+      return refreshRotationLockHelper(self as unknown as OutboxHost, path, owner, at);
+    },
+    async liveLockPid(path: string) {
+      return liveLockPidHelper(self as unknown as OutboxHost, path);
+    },
+    async listReaders(at = now(), listOptions: { cleanup?: boolean } = {}) {
+      return listReadersHelper(self as unknown as OutboxHost, at, listOptions);
+    },
+    async registerReader(instanceId: string, readerOptions: { now?: number } = {}) {
+      return registerReaderHelper(self as unknown as OutboxHost, instanceId, readerOptions);
+    },
+    async heartbeatReader(instanceId: string, readerOptions: { now?: number } = {}) {
+      return heartbeatReaderHelper(self as unknown as OutboxHost, instanceId, readerOptions);
+    },
+    async unregisterReader(instanceId: string) {
+      return unregisterReaderHelper(self as unknown as OutboxHost, instanceId);
+    },
+    buildRotationChild(parent: OutboxItem, input: unknown, at: number) {
+      return buildRotationChildHelper(self as unknown as OutboxHost, parent, input as never, at);
+    },
+    async clearRotationIntent(path: string, item?: OutboxItem) {
+      return clearRotationIntentHelper(self as unknown as OutboxHost, path, item);
+    },
+    async finalizeRotationParent(parent: OutboxItem, childId: string) {
+      return finalizeRotationParentHelper(self as unknown as OutboxHost, parent, childId);
+    },
+    async completeRotation(parent: OutboxItem, intent: OutboxRotationIntent<OutboxItem>, opts: { now: number; inRoot: boolean }): Promise<OutboxRotationResult> {
+      return completeRotationHelper(self as unknown as OutboxHost, parent, intent, opts);
     },
     async mutationLockActive(at = now()) {
       const record = await readJsonFile<Record<string, unknown>>(self.rotationLockPath());

@@ -49,6 +49,7 @@ import {
 } from './inference/types.js';
 import type { InterventionPlannerTrace } from '../runtime/types.js';
 import type { InterventionPlannerQueueMetrics } from './intervention-queue.js';
+import { normalizeReconcilePlanInput, utf8ByteLength } from '../planner/reconcile-relation.js';
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -328,6 +329,19 @@ export interface SidecarStatusSnapshot {
       last: InterventionPlannerTrace | null;
       /** W5：独立 planner 队列只读指标。 */
       queue?: InterventionPlannerQueueMetrics;
+      /** C2.3 reconcile planner status (counts/enums only, no fingerprint/content). */
+      reconcile?: {
+        gate: 'off' | 'heuristic' | 'model';
+        source: string;
+        sourcePresent: boolean;
+        admission: unknown;
+        stuck: boolean;
+        restartAttempts?: number;
+        restartInProgress?: boolean;
+        degraded?: boolean;
+        plannerCircuit?: unknown;
+        fallback?: number;
+      };
     };
   };
   /** 模型安装/引擎/推荐状态；不包含 token/path。 */
@@ -343,7 +357,7 @@ export interface SidecarStatus extends SidecarStatusSnapshot {
 }
 
 export interface SidecarIngestApi {
-  handleIngest(request: unknown, options: { idempotencyKey?: string | null }): Promise<IngestHttpResult>;
+  handleIngest(request: unknown, options: { idempotencyKey?: string | null; signal?: AbortSignal; deadlineAt?: number }): Promise<IngestHttpResult>;
   getExtraction(id: string): Promise<IngestExtractionView | null>;
   completeExtraction(id: string, candidates: unknown): Promise<IngestExtractionResult>;
 }
@@ -363,14 +377,14 @@ export interface SidecarInterventionApi {
 
 /** 召回/上下文/trace 的 host API；由 RecallService 实现。 */
 export interface SidecarRecallApi {
-  handleRecall(request: unknown): Promise<{
+  handleRecall(request: unknown, options?: { signal?: AbortSignal; deadlineAt?: number }): Promise<{
     status: 200;
     data: unknown;
     warnings: string[];
     degraded: boolean;
   }>;
   /** `hostToken` 只用于签发 outcome binding；不进入响应正文。 */
-  handleContext(request: unknown, hostToken?: string): Promise<{
+  handleContext(request: unknown, hostToken?: string, options?: { signal?: AbortSignal; deadlineAt?: number }): Promise<{
     status: 200;
     data: unknown;
     warnings: string[];
@@ -650,6 +664,8 @@ export class SidecarServer {
   private closePromise: Promise<void> | null = null;
   private activeImmersiveRequests = 0;
   private readonly immersiveIdleWaiters = new Set<() => void>();
+  private readonly requestControllers = new Set<AbortController>();
+  private readonly pendingPlannerPromises = new Set<Promise<unknown>>();
 
   constructor(options: SidecarServerOptions) {
     this.config = options.config;
@@ -687,9 +703,40 @@ export class SidecarServer {
     this.maxMcpVersion = options.maxMcpVersion ?? SIDECAR_MAX_MCP_VERSION;
   }
 
-  /** 当前降级状态：显式标记、休眠或沉降/outbox 动态状态。 */
+  /** 当前降级状态：显式标记、休眠、沉降/outbox 或 stuck reconcile provider。 */
   currentDegraded(): boolean {
-    return this.mode !== 'immersive' || this.degraded || this.getDegraded?.() === true;
+    if (this.mode !== 'immersive' || this.degraded || this.getDegraded?.() === true) return true;
+    try {
+      return this.inference?.getReconcilePlannerStatus?.().admission?.plannerProviderStuck === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private plannerStatusView(): {
+    gate: 'off' | 'heuristic' | 'model'; source: string; sourcePresent: boolean;
+    admission: { plannerProviderStuck?: boolean } & Record<string, unknown>;
+    stuck: boolean;
+    degraded: boolean;
+    plannerCircuit: unknown;
+  } | null {
+    const inference = this.inference;
+    if (!inference || typeof inference.getReconcilePlannerStatus !== 'function') return null;
+    try {
+      const status = inference.getReconcilePlannerStatus();
+      const stuck = status.admission.plannerProviderStuck === true;
+      return {
+        gate: status.gate,
+        source: status.source,
+        sourcePresent: status.sourcePresent,
+        admission: status.admission as { plannerProviderStuck?: boolean } & Record<string, unknown>,
+        stuck,
+        degraded: stuck,
+        plannerCircuit: status.plannerCircuit,
+      };
+    } catch {
+      return null;
+    }
   }
 
   get isListening(): boolean {
@@ -831,9 +878,13 @@ export class SidecarServer {
    * 立即撤销沉浸式准入，并有界等待已接受请求退出。
    * false 表示仍有工作未静默完成；调用方必须报告 incomplete/degraded。
    */
+  private immersiveIdle(): boolean {
+    return this.activeImmersiveRequests === 0 && this.pendingPlannerPromises.size === 0;
+  }
+
   async setMode(mode: SidecarMode, { timeoutMs = 2000 }: { timeoutMs?: number } = {}): Promise<boolean> {
     this.mode = mode;
-    if (mode === 'immersive' || this.activeImmersiveRequests === 0) return true;
+    if (mode === 'immersive' || this.immersiveIdle()) return true;
     await new Promise<void>((resolve) => {
       let finished = false;
       const finish = () => {
@@ -843,12 +894,17 @@ export class SidecarServer {
         this.immersiveIdleWaiters.delete(finish);
         resolve();
       };
-      const timer = setTimeout(finish, Math.max(0, timeoutMs));
+      const timer = setTimeout(() => {
+        for (const controller of [...this.requestControllers]) {
+          try { controller.abort('server_stopping'); } catch { /* ignore */ }
+        }
+        finish();
+      }, Math.max(0, timeoutMs));
       timer.unref?.();
       this.immersiveIdleWaiters.add(finish);
-      if (this.activeImmersiveRequests === 0) finish();
+      if (this.immersiveIdle()) finish();
     });
-    return this.activeImmersiveRequests === 0;
+    return this.immersiveIdle();
   }
 
   private envelope(requestId: string, data: unknown, warnings: string[] = [], degraded = false) {
@@ -1023,6 +1079,25 @@ export class SidecarServer {
       const provided = await this.getStatus();
       if (isObject(provided)) snapshot = provided as SidecarStatusSnapshot;
     }
+    const plannerReconcile = this.plannerStatusView();
+    const warnings = [...new Set([
+      ...(snapshot.warnings ?? []),
+      ...this.effectiveIntervention.warnings,
+      ...(plannerReconcile?.stuck ? ['planner_provider_stuck'] : []),
+    ])];
+    const basePolicy = snapshot.policy && typeof snapshot.policy === 'object' ? snapshot.policy : undefined;
+    const policy = plannerReconcile
+      ? {
+          degraded: basePolicy?.degraded === true || plannerReconcile.degraded,
+          lastError: basePolicy?.lastError ?? null,
+          ...(basePolicy?.planner ? { planner: basePolicy.planner } : {}),
+          planner: {
+            last: basePolicy?.planner?.last ?? null,
+            ...(basePolicy?.planner?.queue ? { queue: basePolicy.planner.queue } : {}),
+            ...(plannerReconcile ? { reconcile: plannerReconcile } : {}),
+          },
+        }
+      : basePolicy;
     return {
       ...snapshot,
       mode: this.mode,
@@ -1033,10 +1108,8 @@ export class SidecarServer {
       },
       counts: { ...fallback.counts, ...(snapshot.counts ?? {}) },
       details: { ...fallback.details, ...(snapshot.details ?? {}) },
-      warnings: [...new Set([
-        ...(snapshot.warnings ?? []),
-        ...this.effectiveIntervention.warnings,
-      ])],
+      ...(policy ? { policy } : {}),
+      warnings,
       state: this.state,
       degraded: this.currentDegraded(),
       pid: process.pid,
@@ -1060,19 +1133,62 @@ export class SidecarServer {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const diagnostic = this.diagnosticRequest(req);
     if (!diagnostic) this.activeImmersiveRequests += 1;
+    const requestController = new AbortController();
+    this.requestControllers.add(requestController);
+    const onAborted = () => {
+      if (!res.writableEnded) {
+        try { requestController.abort('request_aborted'); } catch { /* ignore */ }
+      }
+    };
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        try { requestController.abort('request_aborted'); } catch { /* ignore */ }
+      }
+    };
+    req.on('aborted', onAborted);
+    res.on('close', onResClose);
     try {
-      await this.handleRequest(req, res);
+      await this.handleRequest(req, res, requestController.signal);
     } finally {
+      req.removeListener('aborted', onAborted);
+      res.removeListener('close', onResClose);
+      this.requestControllers.delete(requestController);
       if (!diagnostic) {
         this.activeImmersiveRequests = Math.max(0, this.activeImmersiveRequests - 1);
-        if (this.activeImmersiveRequests === 0) {
+        if (this.immersiveIdle()) {
           for (const resolve of [...this.immersiveIdleWaiters]) resolve();
         }
       }
     }
   }
 
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private sendPlannerError(
+    res: ServerResponse,
+    requestId: string,
+    status: number,
+    code: string,
+    retryable = false,
+  ): void {
+    if (res.writableEnded || res.destroyed) return;
+    const body = {
+      ok: false,
+      requestId,
+      apiVersion: this.apiVersion,
+      error: { code, retryable },
+      data: null,
+      warnings: [],
+      degraded: true,
+    };
+    res.statusCode = status;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(body));
+  }
+
+  private async handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    requestSignal?: AbortSignal,
+  ): Promise<void> {
     const requestId = requestIdOf(req);
     res.setHeader('x-request-id', requestId);
     try {
@@ -1231,6 +1347,191 @@ export class SidecarServer {
       if (this.mode !== 'immersive' && !this.diagnosticRequest(req)) {
         req.resume();
         this.sendError(res, 409, requestId, 'mode_mismatch', 'Memory Runtime 已休眠：沉浸式能力未启用', undefined, false);
+        return;
+      }
+
+      if (relative === 'planner/reconcile/meta') {
+        if (!isGet) {
+          req.resume();
+          this.sendPlannerError(res, requestId, 405, 'method_not_allowed', false);
+          return;
+        }
+        const inference = this.inference;
+        if (!inference || typeof inference.getReconcilePlannerMeta !== 'function') {
+          req.resume();
+          this.sendPlannerError(res, requestId, 409, 'planner_unavailable', true);
+          return;
+        }
+        let meta;
+        try {
+          meta = inference.getReconcilePlannerMeta();
+        } catch {
+          this.sendPlannerError(res, requestId, 409, 'planner_unavailable', true);
+          return;
+        }
+        if (!meta || typeof meta !== 'object') {
+          this.sendPlannerError(res, requestId, 409, 'planner_unavailable', true);
+          return;
+        }
+        const data = {
+          v: 1,
+          gate: meta.gate,
+          source: meta.source,
+          sourcePresent: meta.sourcePresent === true,
+          configFingerprint: meta.configFingerprint,
+        };
+        const envelope = this.envelope(requestId, data);
+        if (utf8ByteLength(JSON.stringify(envelope)) > 1024) {
+          this.sendPlannerError(res, requestId, 409, 'planner_response_too_large', false);
+          return;
+        }
+        this.send(res, 200, envelope);
+        return;
+      }
+
+      if (relative === 'planner/reconcile') {
+        if (!isPost) {
+          req.resume();
+          this.sendPlannerError(res, requestId, 405, 'method_not_allowed', false);
+          return;
+        }
+        const inference = this.inference;
+        if (!inference || typeof inference.planReconcile !== 'function') {
+          req.resume();
+          this.sendPlannerError(res, requestId, 409, 'planner_unavailable', true);
+          return;
+        }
+        if (this.state === 'stopping') {
+          req.resume();
+          this.sendPlannerError(res, requestId, 409, 'planner_unavailable', true);
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, 12288);
+        } catch (error) {
+          if (error instanceof SidecarSettlementError) {
+            const status = error.status === 413 ? 413 : 400;
+            const code = error.status === 413 ? 'payload_too_large' : 'planner_input_invalid';
+            this.sendPlannerError(res, requestId, status, code, false);
+            return;
+          }
+          throw error;
+        }
+        if (!isObject(body)) {
+          this.sendPlannerError(res, requestId, 400, 'planner_input_invalid', false);
+          return;
+        }
+        const allowed = new Set(['v', 'requestId', 'deadlineAt', 'timeoutMs', 'expectedGateFingerprint', 'input']);
+        for (const key of Object.keys(body)) {
+          if (!allowed.has(key)) {
+            this.sendPlannerError(res, requestId, 400, 'planner_input_invalid', false);
+            return;
+          }
+        }
+        const nowMs = this.now();
+        if (body.v !== 1
+          || typeof body.deadlineAt !== 'number' || !Number.isFinite(body.deadlineAt)
+          || body.deadlineAt <= nowMs || body.deadlineAt > nowMs + 2000
+          || typeof body.timeoutMs !== 'number' || !Number.isFinite(body.timeoutMs)
+          || body.timeoutMs < 1 || body.timeoutMs > 2000
+          || typeof body.expectedGateFingerprint !== 'string'
+          || !/^[0-9a-f]{64}$/.test(body.expectedGateFingerprint)) {
+          this.sendPlannerError(res, requestId, 400, 'validation_error', false);
+          return;
+        }
+        if (body.requestId !== undefined
+          && (typeof body.requestId !== 'string' || !REQUEST_ID_RE.test(body.requestId))) {
+          this.sendPlannerError(res, requestId, 400, 'validation_error', false);
+          return;
+        }
+        let input;
+        try {
+          input = normalizeReconcilePlanInput(body.input, { maxInputSides: 16 });
+        } catch {
+          this.sendPlannerError(res, requestId, 400, 'planner_input_invalid', false);
+          return;
+        }
+        const liveMeta = inference.getReconcilePlannerMeta?.();
+        if (!liveMeta || liveMeta.gate !== 'model'
+          || liveMeta.configFingerprint !== body.expectedGateFingerprint) {
+          this.sendPlannerError(res, requestId, 409, 'planner_gate_changed', false);
+          return;
+        }
+        const deadlineAt = body.deadlineAt;
+        const routeAbort = new AbortController();
+        const onOuterAbort = () => { try { routeAbort.abort('cancelled'); } catch { /* ignore */ } };
+        if (requestSignal?.aborted) onOuterAbort();
+        else requestSignal?.addEventListener('abort', onOuterAbort, { once: true });
+        let planPromise: Promise<Awaited<ReturnType<NonNullable<typeof inference.planReconcile>>>>;
+        try {
+          planPromise = Promise.resolve(inference.planReconcile(input, {
+            deadlineAt,
+            timeoutMs: Math.min(body.timeoutMs, Math.max(1, deadlineAt - nowMs)),
+            signal: routeAbort.signal,
+            expectedGateFingerprint: body.expectedGateFingerprint,
+          }));
+        } catch {
+          planPromise = Promise.resolve({ ok: false as const, code: 'planner_unavailable', retryable: true });
+        }
+        this.pendingPlannerPromises.add(planPromise);
+        const releasePlanner = () => {
+          if (this.pendingPlannerPromises.delete(planPromise) && this.immersiveIdle()) {
+            for (const resolve of [...this.immersiveIdleWaiters]) resolve();
+          }
+          if (requestSignal) {
+            try { requestSignal.removeEventListener('abort', onOuterAbort); } catch { /* ignore */ }
+          }
+        };
+        planPromise.then(releasePlanner, releasePlanner);
+        let waitTimer: ReturnType<typeof setTimeout> | null = null;
+        const timedOutResult = new Promise<{ __timeout: true }>((resolve) => {
+          waitTimer = setTimeout(() => resolve({ __timeout: true }), Math.max(1, deadlineAt - this.now()));
+          waitTimer.unref?.();
+        });
+        let result: Awaited<ReturnType<NonNullable<typeof inference.planReconcile>>> | { __timeout: true };
+        try {
+          result = await Promise.race([
+            planPromise.catch(() => ({ ok: false as const, code: 'planner_unavailable', retryable: true })),
+            timedOutResult,
+          ]);
+        } finally {
+          if (waitTimer) clearTimeout(waitTimer);
+        }
+        if (requestSignal?.aborted || res.writableEnded || res.destroyed) {
+          if (!res.writableEnded && !res.destroyed) {
+            this.sendPlannerError(res, requestId, 409, 'cancelled', false);
+          }
+          return;
+        }
+        if ('__timeout' in result) {
+          try { routeAbort.abort('deadline'); } catch { /* ignore */ }
+          this.sendPlannerError(res, requestId, 409, 'planner_timeout', true);
+          return;
+        }
+        if (!result.ok) {
+          const code = result.code;
+          const status = code === 'planner_input_invalid' || code === 'validation_error'
+            ? 400
+            : code === 'payload_too_large'
+              ? 413
+              : code === 'barrier_corrupt' || code === 'planner_paused'
+                ? 503
+                : code === 'cancelled' || code === 'planner_gate_changed'
+                  ? 409
+                  : 409;
+          this.sendPlannerError(res, requestId, status, code, result.retryable === true);
+          return;
+        }
+        const envelope = this.envelope(requestId, {
+          plan: result.plan,
+          meta: { sourceClass: result.meta.sourceClass, latencyMs: result.meta.latencyMs },
+        });
+        if (utf8ByteLength(JSON.stringify(envelope)) > 4096) {
+          this.sendPlannerError(res, requestId, 409, 'planner_response_too_large', false);
+          return;
+        }
+        this.send(res, 200, envelope);
         return;
       }
 
@@ -1486,7 +1787,10 @@ export class SidecarServer {
         const idempotencyKey = typeof header === 'string'
           ? header
           : Array.isArray(header) ? header[0] ?? null : null;
-        const result = await this.ingest.handleIngest(body, { idempotencyKey });
+        const result = await this.ingest.handleIngest(body, {
+          idempotencyKey,
+          ...(requestSignal ? { signal: requestSignal } : {}),
+        });
         this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
         return;
       }
@@ -1554,7 +1858,9 @@ export class SidecarServer {
           return;
         }
         const body = await readJsonBody(req);
-        const result = await this.objects.handleCompact(body);
+        const result = await this.objects.handleCompact(body, {
+          ...(requestSignal ? { signal: requestSignal } : {}),
+        });
         this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
         return;
       }
@@ -1703,7 +2009,9 @@ export class SidecarServer {
           return;
         }
         const body = await readJsonBody(req);
-        const result = await this.recall.handleRecall(body);
+        const result = await this.recall.handleRecall(body, {
+          ...(requestSignal ? { signal: requestSignal } : {}),
+        });
         this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
         return;
       }
@@ -1741,7 +2049,9 @@ export class SidecarServer {
           if (hostInstanceId.length > 0) contextBody.hostInstanceId = hostInstanceId;
         }
         // W4：host token 只作为 outcome binding 的 HMAC key；不进入响应正文。
-        const result = await this.recall.handleContext(contextBody, this.hostToken);
+        const result = await this.recall.handleContext(contextBody, this.hostToken, {
+          ...(requestSignal ? { signal: requestSignal } : {}),
+        });
         this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
         return;
       }

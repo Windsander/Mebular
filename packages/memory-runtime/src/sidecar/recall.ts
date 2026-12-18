@@ -714,6 +714,8 @@ interface RecallRun {
   deadlineStartedAt?: number;
   /** W5：慢阶段被 deadline 截断时置位，避免继续启动新调用。 */
   deadlineExceeded?: boolean;
+  /** C2.3 per-request abort signal (server lifecycle). */
+  requestSignal?: AbortSignal;
 }
 
 interface ModelPlanOutcome {
@@ -1741,7 +1743,11 @@ export class RecallService {
     this.effectiveInterventionOverride = options.effectiveIntervention;
     this.diagnosticShadowOverride = options.diagnosticShadow;
     this.now = options.now ?? Date.now;
-    this.plannerQueue = options.plannerQueue ?? new InterventionPlannerQueue({ now: this.now });
+    this.plannerQueue = options.plannerQueue ?? new InterventionPlannerQueue({
+      now: this.now,
+      admission: (this.models as unknown as { getAdmission?: () => import('../planner/model-call-admission.js').ModelCallAdmission } | null)
+        ?.getAdmission?.() ?? null,
+    });
     this.prefetchFingerprint = this.localPrefetchFingerprint();
   }
 
@@ -1843,11 +1849,14 @@ export class RecallService {
     this.degraded = true;
   }
 
-  async handleRecall(request: unknown): Promise<RecallHttpResult<RecallResponse>> {
+  async handleRecall(
+    request: unknown,
+    options: { signal?: AbortSignal; deadlineAt?: number } = {},
+  ): Promise<RecallHttpResult<RecallResponse>> {
     this.lifecycle?.assertAccepting('recall');
     const normalized = this.normalizeRequest(request, false);
     this.recalls += 1;
-    const response = await this.execute(normalized, 'recall');
+    const response = await this.execute(normalized, 'recall', undefined, options.signal);
     return { status: 200, data: response, warnings: response.warnings, degraded: response.degraded };
   }
 
@@ -1861,6 +1870,7 @@ export class RecallService {
   async handleContext(
     request: unknown,
     hostToken?: string,
+    options: { signal?: AbortSignal; deadlineAt?: number } = {},
   ): Promise<RecallHttpResult<ContextResponse>> {
     this.lifecycle?.assertAccepting('context');
     // W5：计时从入口开始，到响应可写为止；单次绝对 deadline，不随阶段串行延长。
@@ -1871,7 +1881,7 @@ export class RecallService {
       || this.config.context.deadlineMs !== deadlineMs;
     const normalized = this.normalizeRequest(request, true);
     this.contexts += 1;
-    const base = await this.execute(normalized, 'context', { startedAt, deadlineAt, deadlineClamped });
+    const base = await this.execute(normalized, 'context', { startedAt, deadlineAt, deadlineClamped }, options.signal);
     // W4 × W5：只有 trace 真正落盘才签发 binding token；
     // skip-on-deadline / trace off / 写入失败都会让 tracePersisted=false，
     // 此时 traceId（skip 为 null）与 bindingToken 都不能作为 outcome 凭据。
@@ -3015,6 +3025,7 @@ export class RecallService {
     request: NormalizedRequest,
     mode: 'recall' | 'context',
     deadline?: { startedAt: number; deadlineAt: number; deadlineClamped: boolean },
+    requestSignal?: AbortSignal,
   ): Promise<RecallResponse & { blocks?: ContextBlock[] }> {
     this.lifecycle?.assertAccepting('recall.execute');
     const recallId = shortId('rr');
@@ -3052,17 +3063,37 @@ export class RecallService {
       if (selection.source) {
         // W5：query plan 与 intervention 共享同一个绝对 deadline；
         // 超时只影响检索词，不阻塞后续 heuristic 介入或响应组装。
-        const planOutcome = queryPlanDeadline !== undefined && queryPlanDeadline <= this.now()
-          ? { ok: false as const, timedOut: true }
-          : await awaitWithinDeadline(
-            this.models.planQuery({
-              source: selection.source,
-              query: request.query,
-              allowRemote: request.allowRemote,
-            }),
-            queryPlanDeadline,
-            this.now,
-          );
+        const planDeadlineAt = queryPlanDeadline ?? this.now() + 30_000;
+        const planAbort = new AbortController();
+        const planBudgetMs = Math.max(1, planDeadlineAt - this.now());
+        const planTimer = setTimeout(() => planAbort.abort('model_timeout'), planBudgetMs);
+        planTimer.unref?.();
+        const onPlanParentAbort = () => planAbort.abort('cancelled');
+        if (requestSignal?.aborted) onPlanParentAbort();
+        else requestSignal?.addEventListener('abort', onPlanParentAbort, { once: true });
+        let planOutcome;
+        try {
+          planOutcome = queryPlanDeadline !== undefined && queryPlanDeadline <= this.now()
+            ? { ok: false as const, timedOut: true }
+            : await awaitWithinDeadline(
+              this.models.planQuery({
+                source: selection.source,
+                query: request.query,
+                allowRemote: request.allowRemote,
+              }, {
+                kind: 'queryPlan',
+                priority: 'normal',
+                deadlineAt: planDeadlineAt,
+                timeoutMs: planBudgetMs,
+                signal: planAbort.signal,
+              }),
+              queryPlanDeadline,
+              this.now,
+            );
+        } finally {
+          clearTimeout(planTimer);
+          requestSignal?.removeEventListener('abort', onPlanParentAbort);
+        }
         const plan = planOutcome.ok
           ? planOutcome.value
           : {
@@ -3137,6 +3168,7 @@ export class RecallService {
       prefetchSeed: null,
       interventionMeta: null,
       effective: null,
+      ...(requestSignal ? { requestSignal } : {}),
       ...(deadline
         ? {
           deadlineAt: deadline.deadlineAt,
@@ -4358,6 +4390,7 @@ export class RecallService {
       timeoutMs: this.config.intervention.modelTimeoutMs,
       // W5：绝对 deadline 优先级高于 modelTimeoutMs；API 单次、maxRetries=0。
       ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt } : {}),
+      ...(run.requestSignal ? { signal: run.requestSignal } : {}),
       localConfigured,
       apiConfigured,
       ...(prefetched.plan ? { prefetchedPlan: prefetched.plan } : {}),
@@ -4797,9 +4830,27 @@ export class RecallService {
         'local',
         false,
       );
-      const result = await this.models.planIntervention(request, {
-        timeoutMs: LOCAL_PREFETCH_TIMEOUT_MS,
-      });
+      const prefetchAbort = new AbortController();
+      const prefetchDeadlineAt = this.now() + LOCAL_PREFETCH_TIMEOUT_MS;
+      const prefetchTimer = setTimeout(() => prefetchAbort.abort('model_timeout'), LOCAL_PREFETCH_TIMEOUT_MS);
+      prefetchTimer.unref?.();
+      let result;
+      try {
+        result = await this.models.planIntervention(request, {
+          timeoutMs: LOCAL_PREFETCH_TIMEOUT_MS,
+          deadlineAt: prefetchDeadlineAt,
+          signal: prefetchAbort.signal,
+          call: {
+            kind: 'prefetch',
+            priority: 'background',
+            deadlineAt: prefetchDeadlineAt,
+            timeoutMs: LOCAL_PREFETCH_TIMEOUT_MS,
+            signal: prefetchAbort.signal,
+          },
+        });
+      } finally {
+        clearTimeout(prefetchTimer);
+      }
       if (!result.ok) return;
       // 预取过程中 reset / reconfigure / source/canary 变化：丢弃在途结果。
       this.syncPrefetchEpoch();

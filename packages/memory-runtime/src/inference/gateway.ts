@@ -67,9 +67,18 @@ export interface ChatGatewayOptions {
   circuitFailureThreshold?: number;
   circuitWindowMs?: number;
   circuitCooldownMs?: number;
+  /** C2.3: 'none' keeps isolated planner calls free of shared/accounting mutations. */
+  accounting?: 'shared' | 'none';
   fetch?: ChatFetch;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+}
+
+export interface GatewayCallOptions {
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
 }
 
 export type GatewayFailureCode =
@@ -342,6 +351,7 @@ export class ChatCompletionGateway {
   private readonly failureThreshold: number;
   private readonly windowMs: number;
   private readonly cooldownMs: number;
+  private readonly accounting: 'shared' | 'none';
   private readonly fetchImpl: ChatFetch;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -375,6 +385,7 @@ export class ChatCompletionGateway {
     this.failureThreshold = Math.max(1, options.circuitFailureThreshold ?? 5);
     this.windowMs = Math.max(1, options.circuitWindowMs ?? 60_000);
     this.cooldownMs = Math.max(1, options.circuitCooldownMs ?? 30_000);
+    this.accounting = options.accounting === 'none' ? 'none' : 'shared';
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.fetchImpl = options.fetch ?? ((url, init) => {
@@ -394,6 +405,21 @@ export class ChatCompletionGateway {
       this.failureTimes = [];
     }
     return false;
+  }
+
+  /** Pure read-only circuit observation: never prunes/resets/mutates any field. */
+  peekCircuitOpen(nowMs: number = this.now()): boolean {
+    return this.openUntil > nowMs;
+  }
+
+  /** Read-only snapshot (diagnostics/tests; no mutation). */
+  peekCircuitState(nowMs: number = this.now()): { open: boolean; failuresInWindow: number; openUntil: number } {
+    const cutoff = nowMs - this.windowMs;
+    return {
+      open: this.openUntil > nowMs,
+      failuresInWindow: this.failureTimes.filter((at) => at >= cutoff).length,
+      openUntil: this.openUntil,
+    };
   }
 
   resetCircuit(): void {
@@ -427,9 +453,13 @@ export class ChatCompletionGateway {
   async completeJson<T>(
     request: ChatJsonRequest,
     fallback?: GatewayFallback<T>,
+    callOptions: GatewayCallOptions = {},
   ): Promise<GatewayOutcome<T>> {
     const startedAt = this.now();
-    if (this.isCircuitOpen()) {
+    const circuitOpen = this.accounting === 'none'
+      ? this.peekCircuitOpen(startedAt)
+      : this.isCircuitOpen(startedAt);
+    if (circuitOpen) {
       const failure: GatewayFailure = {
         code: 'circuit_open',
         message: 'model gateway circuit is open',
@@ -452,12 +482,38 @@ export class ChatCompletionGateway {
 
     let attempts = 0;
     let lastError: RequestError | null = null;
-    const maxRetries = Math.max(0, Math.floor(request.maxRetries ?? this.maxRetries));
+    const maxRetries = Math.max(0, Math.floor(
+      callOptions.maxRetries ?? request.maxRetries ?? this.maxRetries,
+    ));
+    const effectiveTimeoutMs = (() => {
+      const candidates: number[] = [];
+      if (request.timeoutMs !== undefined) candidates.push(request.timeoutMs);
+      if (callOptions.timeoutMs !== undefined) candidates.push(callOptions.timeoutMs);
+      if (callOptions.deadlineAt !== undefined) {
+        candidates.push(Math.max(1, callOptions.deadlineAt - this.now()));
+      }
+      if (candidates.length === 0) return this.timeoutMs;
+      return Math.max(1, Math.min(...candidates));
+    })();
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      if (callOptions.signal?.aborted) {
+        const reason = callOptions.signal.reason;
+        lastError = reason === 'deadline' || reason === 'timeout'
+          ? new RequestError('timeout', 'model request deadline exceeded', false)
+          : new RequestError('aborted', 'model request aborted', false);
+        break;
+      }
+      if (callOptions.deadlineAt !== undefined && this.now() >= callOptions.deadlineAt) {
+        lastError = new RequestError('timeout', 'model request deadline exceeded', false);
+        break;
+      }
       attempts += 1;
       try {
-        const content = await this.requestOnce(request);
+        const content = await this.requestOnce(request, {
+          timeoutMs: effectiveTimeoutMs,
+          signal: callOptions.signal,
+        });
         const parsed = parseJsonContent(content);
         if (request.responseSchema) {
           const validation = validateJsonSchemaValue(parsed, request.responseSchema.schema);
@@ -469,7 +525,7 @@ export class ChatCompletionGateway {
             );
           }
         }
-        this.recordSuccess();
+        if (this.accounting !== 'none') this.recordSuccess();
         return {
           ok: true,
           data: parsed as T,
@@ -490,7 +546,7 @@ export class ChatCompletionGateway {
     }
 
     const failure = (lastError ?? new RequestError('network', 'model request failed', false)).toFailure();
-    this.recordFailure();
+    if (this.accounting !== 'none') this.recordFailure();
 
     if (fallback) {
       const data = await fallback(failure);
@@ -507,7 +563,10 @@ export class ChatCompletionGateway {
     throw new GatewayError(failure);
   }
 
-  private async requestOnce(request: ChatJsonRequest): Promise<string> {
+  private async requestOnce(
+    request: ChatJsonRequest,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<string> {
     const body: Record<string, unknown> = {
       ...(request.extraBody ?? {}),
       model: request.model ?? this.model,
@@ -536,9 +595,15 @@ export class ChatCompletionGateway {
     if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
 
     const controller = new AbortController();
-    const timeoutMs = Math.max(1, Math.floor(request.timeoutMs ?? this.timeoutMs));
+    const timeoutMs = Math.max(1, Math.floor(options.timeoutMs ?? request.timeoutMs ?? this.timeoutMs));
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const externalSignal = options.signal;
+    const onExternalAbort = () => {
+      try { controller.abort(); } catch { /* ignore */ }
+    };
+    if (externalSignal?.aborted) onExternalAbort();
+    else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
@@ -596,12 +661,25 @@ export class ChatCompletionGateway {
       return content;
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      if (timedOut || controller.signal.aborted) {
+      if (timedOut) {
+        throw new RequestError('timeout', `model request timed out after ${timeoutMs}ms`, true);
+      }
+      if (externalSignal?.aborted) {
+        const reason = externalSignal.reason;
+        if (reason === 'deadline' || reason === 'timeout') {
+          throw new RequestError('timeout', `model request timed out after ${timeoutMs}ms`, true);
+        }
+        throw new RequestError('aborted', 'model request aborted', false);
+      }
+      if (controller.signal.aborted) {
         throw new RequestError('timeout', `model request timed out after ${timeoutMs}ms`, true);
       }
       throw new RequestError('network', `model request failed: ${messageOf(error)}`, true);
     } finally {
       if (timer) clearTimeout(timer);
+      if (externalSignal) {
+        try { externalSignal.removeEventListener('abort', onExternalAbort); } catch { /* ignore */ }
+      }
     }
   }
 }

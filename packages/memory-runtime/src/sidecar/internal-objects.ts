@@ -147,7 +147,7 @@ export interface ObjectStatsSnapshot {
 }
 
 export interface SidecarObjectsApi {
-  handleCompact(request: unknown): Promise<ObjectHttpResult>;
+  handleCompact(request: unknown, options?: { signal?: AbortSignal; deadlineAt?: number }): Promise<ObjectHttpResult>;
   getCompact(id: string): Promise<ObjectHttpResult>;
   putCheckpoint(threadId: string, request: unknown): Promise<ObjectHttpResult>;
   getCheckpoint(threadId: string, options?: { agentId?: string | null; sync?: string | null; domain?: string | null }): Promise<ObjectHttpResult>;
@@ -1129,7 +1129,10 @@ export class MemoryObjectService implements SidecarObjectsApi {
     })).slice(0, 40)}`;
   }
 
-  async handleCompact(request: unknown): Promise<ObjectHttpResult> {
+  async handleCompact(
+    request: unknown,
+    options: { signal?: AbortSignal; deadlineAt?: number } = {},
+  ): Promise<ObjectHttpResult> {
     const body = requireObjectBody(request);
     rejectSyncFields(body);
     const parsedActor = this.parseActorAlias(body, null);
@@ -1243,11 +1246,26 @@ export class MemoryObjectService implements SidecarObjectsApi {
           modelDegraded = selection.degraded;
           if (selection.source) {
             let outcome;
+            const controller = new AbortController();
+            const summaryBudgetMs = 30_000;
+            const deadlineAt = options.deadlineAt ?? this.now() + summaryBudgetMs;
+            const budgetMs = Math.max(1, Math.min(summaryBudgetMs, deadlineAt - this.now()));
+            const summaryTimer = setTimeout(() => controller.abort('model_timeout'), budgetMs);
+            summaryTimer.unref?.();
+            const onParentAbort = () => controller.abort('cancelled');
+            if (options.signal?.aborted) onParentAbort();
+            else options.signal?.addEventListener('abort', onParentAbort, { once: true });
             try {
               outcome = await this.models.summarize({
                 source: selection.source,
                 text: built.summary,
                 allowRemote,
+              }, {
+                kind: 'summary',
+                priority: 'normal',
+                deadlineAt,
+                timeoutMs: budgetMs,
+                signal: controller.signal,
               });
             } catch {
               outcome = {
@@ -1258,6 +1276,8 @@ export class MemoryObjectService implements SidecarObjectsApi {
                 latencyMs: 0,
               };
             }
+            clearTimeout(summaryTimer);
+            options.signal?.removeEventListener('abort', onParentAbort);
             if (outcome.ok && outcome.summary) {
               summary = outcome.summary.slice(0, MAX_SUMMARY_CHARS);
               tokenCount = estimateTokens(summary);

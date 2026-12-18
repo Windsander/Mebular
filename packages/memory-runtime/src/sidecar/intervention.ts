@@ -514,7 +514,18 @@ const MODEL_GIST_MAX_CHARS = 240;
 export interface InterventionModelPlanner {
   planIntervention(
     request: InferenceInterventionRequest,
-    options?: { timeoutMs?: number },
+    options?: {
+      timeoutMs?: number;
+      deadlineAt?: number;
+      signal?: AbortSignal;
+      call?: {
+        kind: 'intervention' | 'prefetch' | 'extraction' | 'summary' | 'queryPlan' | 'legacy';
+        priority: 'high' | 'normal' | 'background';
+        deadlineAt: number;
+        timeoutMs?: number;
+        signal: AbortSignal;
+      };
+    },
   ): Promise<InferenceInterventionResult>;
 }
 
@@ -538,6 +549,8 @@ export interface InterventionModelContext {
   timeoutMs: number;
   /** W5 seam：绝对 deadline；提供后优先于 timeoutMs，并保留响应预留。 */
   deadlineAt?: number;
+  /** C2.3 caller request abort signal (linked to server per-request lifecycle). */
+  signal?: AbortSignal;
   /** 本地模型是否已配置（pack/path）；不在 `/context` 探测模型文件。 */
   localConfigured: boolean;
   /** API 是否已配置（baseUrl+model）；凭据在 provider 内校验。 */
@@ -1062,8 +1075,23 @@ export async function planInterventionAsync(
     'api',
     context.allowRemote,
   );
+  const effectiveDeadlineAt = context.deadlineAt !== undefined
+    ? Math.min(context.deadlineAt - INTERVENTION_RESPONSE_RESERVE_MS, now() + budget)
+    : now() + budget;
+  const effectiveSignal = context.signal ?? new AbortController().signal;
   const result = await withinDeadline(
-    context.planner.planIntervention(request, { timeoutMs: budget }),
+    context.planner.planIntervention(request, {
+      timeoutMs: budget,
+      deadlineAt: effectiveDeadlineAt,
+      signal: effectiveSignal,
+      call: {
+        kind: 'intervention',
+        priority: 'high',
+        deadlineAt: effectiveDeadlineAt,
+        timeoutMs: budget,
+        signal: effectiveSignal,
+      },
+    }),
     budget,
   );
   if (!result) {

@@ -191,6 +191,18 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
     this.current?.engine?.resetCircuit?.();
   }
 
+  /** Read-only connection to the already-running local engine; never starts/replaces it. */
+  async getRunningConnection(): Promise<InferenceEngineConnection | null> {
+    try {
+      if (this.getStatus().state !== 'running') return null;
+      const engine = this.current?.engine;
+      if (!engine) return null;
+      return await engine.acquire();
+    } catch {
+      return null;
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.starting) {
       await this.starting.catch(() => undefined);
@@ -217,6 +229,7 @@ export class LlamaCppInferenceEngine implements InferenceEngine {
       acquire: (request) => this.acquire(request ?? {}),
       getStatus: () => ({ state: this.getStatus().state }),
       resetCircuit: () => this.resetCircuit(),
+      getRunningConnection: () => this.getRunningConnection(),
       // 不暴露 stop：service 是引擎生命周期的唯一 owner。
     };
   }

@@ -14,7 +14,6 @@ import {
   jobIdOf,
   readConflictMarker,
 } from './reconcile-jobs.mjs';
-import { canonicalJson, sha256Hex } from './reconcile-safe-lock.mjs';
 
 export const FACT_CONFLICT_PAGE_BUDGET_MS = 200;
 export const FACT_CONFLICT_PAGE_SIZE = 100;
@@ -23,16 +22,31 @@ export const FACT_CONFLICT_MAX_SCAN_BYTES = 64 * 1024;
 export const FACT_CONFLICT_MAX_PAGES = 200;
 export const FACT_CONFLICT_REOPEN_LIMIT = 3;
 export const FACT_CONFLICT_MAX_JOBS_PER_KEY_24H = 1 + FACT_CONFLICT_REOPEN_LIMIT;
-export const FACT_CONFLICT_MARKER_REASON = 'functional_multiple_values';
-export const FACT_CONFLICT_MARKER_MAX_BYTES = 1024;
-export const FACT_CONFLICT_MAX_MARKER_SIDES = 64;
-export const FACT_CONFLICT_SIDE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-export const FACT_CONFLICT_ID_RE = /^cf_[0-9a-f]{32}$/;
-export const FACT_CONFLICT_STATES = Object.freeze(['reconcile_pending', 'conflict_terminal']);
+export {
+  FACT_CONFLICT_MARKER_REASON,
+  FACT_CONFLICT_MARKER_MAX_BYTES,
+  FACT_CONFLICT_MAX_MARKER_SIDES,
+  FACT_CONFLICT_SIDE_ID_RE,
+  FACT_CONFLICT_ID_RE,
+  FACT_CONFLICT_STATES,
+  FactConflictMarkerError,
+  factConflictSideIdsHash,
+  buildFactConflictMarker,
+} from './fact-conflict-contract.mjs';
+export { isFactConflictMarkerShape } from './fact-conflict-shape.mjs';
+export { isFactConflictMarkerFull } from './fact-conflict-full.mjs';
+
+import {
+  FACT_CONFLICT_MARKER_REASON,
+  FACT_CONFLICT_MAX_MARKER_SIDES,
+  FACT_CONFLICT_SIDE_ID_RE,
+  FACT_CONFLICT_ID_RE,
+  FactConflictMarkerError,
+  buildFactConflictMarker,
+} from './fact-conflict-contract.mjs';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEAP_JOB_ID = /^rj_[0-9a-f]{32}$/;
-const MARKER_PARAM_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -53,98 +67,6 @@ function workerScopeFields(session) {
 function backoffMsFor(attempts) {
   const n = Math.max(0, Number(attempts) || 0);
   return Math.min(300_000, 2000 * (2 ** n));
-}
-
-export class FactConflictMarkerError extends Error {
-  constructor(code, message) {
-    super(message ?? code);
-    this.name = 'FactConflictMarkerError';
-    this.code = code;
-  }
-}
-
-/** sideIdsHash = sha256(canonicalJson(实际写入 marker 的 sorted sideIds 前缀))。 */
-export function factConflictSideIdsHash(sideIds) {
-  return sha256Hex(canonicalJson(sideIds));
-}
-
-/**
- * 冻结 fact_conflict marker 契约（≤1024 canonical/JSON bytes）：
- * {version:1, conflictId:'cf_<32hex>', keyHash:'<64hex>', sideIds:[sorted prefix],
- *  state:'reconcile_pending'|'conflict_terminal', reason, jobId, createdAt, updatedAt,
- *  sideCount: 真实总 sides 数, truncated: boolean, sideIdsHash: sha256(canonicalJson(sideIds前缀))}
- * - sideIds 必须为合法 ID 字符串、无重复、≤64；>64 / 非法 ID fail-closed（抛错）；
- * - 先按字典序排序，再取满足 ≤1024B 的最大前缀；sideCount 永远保留真实总数；
- * - sideIdsHash 仅覆盖实际写入的截断前缀。
- */
-export function buildFactConflictMarker({
-  conflictId,
-  keyHash,
-  jobId = null,
-  reason = FACT_CONFLICT_MARKER_REASON,
-  state = 'conflict_terminal',
-  sideIds = [],
-  createdAt,
-  updatedAt,
-} = {}) {
-  if (typeof conflictId !== 'string' || !FACT_CONFLICT_ID_RE.test(conflictId)) {
-    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'conflictId 非法');
-  }
-  if (typeof keyHash !== 'string' || !HEX64.test(keyHash)) {
-    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'keyHash 非法');
-  }
-  if (!FACT_CONFLICT_STATES.includes(state)) {
-    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'marker state 非法');
-  }
-  if (typeof reason !== 'string' || !MARKER_PARAM_RE.test(reason)) {
-    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'reason 非法');
-  }
-  if (jobId !== null && (typeof jobId !== 'string' || !MARKER_PARAM_RE.test(jobId))) {
-    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'jobId 非法');
-  }
-  if (!Array.isArray(sideIds)) {
-    throw new FactConflictMarkerError('fact_conflict_marker_invalid', 'sideIds 必须是数组');
-  }
-  if (sideIds.length > FACT_CONFLICT_MAX_MARKER_SIDES) {
-    throw new FactConflictMarkerError('fact_conflict_side_limit_exceeded', 'sideIds 超过 64 fail-closed');
-  }
-  const unique = new Set();
-  for (const id of sideIds) {
-    if (typeof id !== 'string' || !FACT_CONFLICT_SIDE_ID_RE.test(id)) {
-      throw new FactConflictMarkerError('fact_conflict_side_id_invalid', 'sideId 非法 fail-closed');
-    }
-    if (unique.has(id)) {
-      throw new FactConflictMarkerError('fact_conflict_side_id_invalid', 'sideId 重复 fail-closed');
-    }
-    unique.add(id);
-  }
-  const at = typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now();
-  const created = typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : at;
-  const sorted = [...sideIds].sort();
-  const total = sorted.length;
-  for (let n = total; n >= 0; n -= 1) {
-    const prefix = sorted.slice(0, n);
-    const marker = {
-      version: 1,
-      conflictId,
-      keyHash,
-      sideIds: prefix,
-      state,
-      reason,
-      jobId,
-      createdAt: created,
-      updatedAt: at,
-      sideCount: total,
-      truncated: n < total,
-      sideIdsHash: factConflictSideIdsHash(prefix),
-    };
-    const jsonBytes = Buffer.byteLength(JSON.stringify(marker), 'utf8');
-    const canonicalBytes = Buffer.byteLength(canonicalJson(marker), 'utf8');
-    if (jsonBytes <= FACT_CONFLICT_MARKER_MAX_BYTES && canonicalBytes <= FACT_CONFLICT_MARKER_MAX_BYTES) {
-      return marker;
-    }
-  }
-  throw new FactConflictMarkerError('fact_conflict_marker_too_large', 'marker 超过 1024B fail-closed');
 }
 
 function validateInspectSides(rawSideIds, rawSideCount) {
@@ -723,6 +645,7 @@ export async function scanFactConflictsForTick({
           conflictId: conflict.conflictId,
           evidenceHash: conflict.evidenceHash,
           options: { allowPlanner: false, pageSize: FACT_CONFLICT_PAGE_SIZE },
+          legacyFactPolicy: true,
           reopenCondition: 'evidence_changed',
         });
         if (createdResult.reused) {

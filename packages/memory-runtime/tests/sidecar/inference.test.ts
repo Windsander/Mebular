@@ -21,7 +21,14 @@ import type {
   InferenceStatus,
   InferenceSummaryRequest,
   InferenceSummaryResult,
+  ReconcilePlannerProviderOptions,
+  ReconcilePlannerProviderResult,
 } from '../../src/sidecar/inference-provider.js';
+import {
+  ModelCallAdmission,
+  PlannerCircuit,
+  type ReconcilePlanInput,
+} from '../../src/planner/index.js';
 import { ModelStoreError, type DownloadModelOptions, type ModelDownloadStatus, type ModelInstallResult, type ModelVerifyResult } from '../../src/inference/store.js';
 import { findModelPack } from '../../src/inference/catalog.js';
 import { CURATED_MODEL_PACKS } from '../../src/inference/catalog.js';
@@ -180,6 +187,8 @@ class FakeInferenceProvider implements SidecarInferenceProvider {
   settings: InferenceSettings;
   readonly reconfigures: InferenceSettings[] = [];
   disposed = false;
+  private readonly admission = new ModelCallAdmission();
+  private readonly plannerCircuit = new PlannerCircuit();
 
   constructor(settings: InferenceSettings) {
     this.settings = { ...settings, local: { ...settings.local }, api: { ...settings.api } };
@@ -256,6 +265,21 @@ class FakeInferenceProvider implements SidecarInferenceProvider {
     _request: InferenceInterventionRequest,
   ): Promise<InferenceInterventionResult> {
     return { ok: false, degraded: true, reasonCode: 'model_unavailable', warnings: [], latencyMs: 0 };
+  }
+
+  async planReconcileRelation(
+    _input: ReconcilePlanInput,
+    _options: ReconcilePlannerProviderOptions,
+  ): Promise<ReconcilePlannerProviderResult> {
+    return { ok: false, code: 'planner_unavailable', retryable: true, latencyMs: 0 };
+  }
+
+  getAdmission(): ModelCallAdmission {
+    return this.admission;
+  }
+
+  getPlannerCircuit(): PlannerCircuit {
+    return this.plannerCircuit;
   }
 
   noteHostCandidates(): void {}

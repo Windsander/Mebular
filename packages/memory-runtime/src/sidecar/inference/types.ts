@@ -289,6 +289,26 @@ export interface InferenceApi {
   settings(): Promise<InferenceSettingsView>;
   /** 进程内切换非 local 来源；不重启 sidecar。 */
   updateSettings(input: UpdateInferenceSettingsInput): Promise<InferenceSettingsView>;
+  /** C2.3 internal reconcile planner live gate/fingerprint view (optional for fakes). */
+  getReconcilePlannerMeta?(): {
+    v: 1; gate: 'off' | 'heuristic' | 'model'; source: string; sourcePresent: boolean; configFingerprint: string;
+  };
+  planReconcile?(input: unknown, options: {
+    deadlineAt: number; timeoutMs: number; signal?: AbortSignal; expectedGateFingerprint: string;
+  }): Promise<
+    | { ok: true; plan: { version: 1; relation: string; confidence: string; rationaleCode: string }; meta: { sourceClass: 'local' | 'api'; latencyMs: number } }
+    | { ok: false; code: string; retryable: boolean }
+  >;
+  getReconcilePlannerStatus?(): {
+    gate: 'off' | 'heuristic' | 'model'; source: string; sourcePresent: boolean;
+    admission: {
+      existingActive: number; existingWaiting: number; backgroundActive: number;
+      interventionQueued: number; interventionRunning: number;
+      reconcileActive: boolean; reconcileProviderInFlight: boolean; plannerProviderStuck: boolean;
+      maxWaiters: number;
+    };
+    plannerCircuit: unknown;
+  };
   dispose(): Promise<void>;
 }
 

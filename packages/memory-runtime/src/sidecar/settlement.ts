@@ -677,8 +677,8 @@ export class SettlementRuntime {
     return this.ingest.stats();
   }
 
-  handleCompact(request: unknown) {
-    return this.objects.handleCompact(request);
+  handleCompact(request: unknown, options: { signal?: AbortSignal; deadlineAt?: number } = {}) {
+    return this.objects.handleCompact(request, options);
   }
 
   getCompact(id: string) {
@@ -707,7 +707,7 @@ export class SettlementRuntime {
 
   async handleIngest(
     request: unknown,
-    options: { idempotencyKey?: string | null } = {},
+    options: { idempotencyKey?: string | null; signal?: AbortSignal; deadlineAt?: number } = {},
   ): Promise<IngestHttpResult> {
     await this.reloadPolicy().catch(() => []);
     return this.ingest.ingest(request, options);
@@ -722,14 +722,21 @@ export class SettlementRuntime {
     return this.ingest.completeExtraction(id, candidates);
   }
 
-  async handleRecall(request: unknown): Promise<RecallHttpResult<RecallResponse>> {
+  async handleRecall(
+    request: unknown,
+    options: { signal?: AbortSignal; deadlineAt?: number } = {},
+  ): Promise<RecallHttpResult<RecallResponse>> {
     await this.reloadPolicy().catch(() => []);
-    return this.recall.handleRecall(request);
+    return this.recall.handleRecall(request, options);
   }
 
-  async handleContext(request: unknown, hostToken?: string): Promise<RecallHttpResult<ContextResponse>> {
+  async handleContext(
+    request: unknown,
+    hostToken?: string,
+    options: { signal?: AbortSignal; deadlineAt?: number } = {},
+  ): Promise<RecallHttpResult<ContextResponse>> {
     await this.reloadPolicy().catch(() => []);
-    return this.recall.handleContext(request, hostToken);
+    return this.recall.handleContext(request, hostToken, options);
   }
 
   expandRecall(recallId: string, request: unknown) {

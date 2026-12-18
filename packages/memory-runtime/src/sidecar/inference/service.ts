@@ -12,6 +12,9 @@ import { join } from 'node:path';
 import { CURATED_MODEL_PACKS, createModelCatalog, findModelPack } from '../../inference/catalog.js';
 import { detectHardware } from '../../inference/detect.js';
 import { ChatCompletionGateway, type ChatGatewayOptions } from '../../inference/gateway.js';
+import { createHmac, randomBytes } from 'node:crypto';
+import { resolveEffectiveIntervention } from '../effective.js';
+import { canonicalJson, normalizeReconcilePlanInput, type ReconcilePlanInput } from '../../planner/reconcile-relation.js';
 import { modelManifestTotalBytes, parseModelManifest, type ModelManifest, type ModelPack, type ModelStatus, type HardwareProfile, type ModelRecommendation } from '../../inference/types.js';
 import { writeJsonAtomic } from '../atomic-json.js';
 import type { SidecarConfig, InferenceSettings, SidecarPaths } from '../config.js';
@@ -324,6 +327,154 @@ export class InferenceService implements InferenceApi {
     return new ChatCompletionGateway(options);
   }
 
+  private readonly plannerFingerprintKey = randomBytes(32);
+  private configGeneration = 1;
+  private readonly plannerAbortControllers = new Set<AbortController>();
+
+  private bumpConfigGeneration(reason = 'config_changed'): void {
+    this.configGeneration += 1;
+    for (const controller of [...this.plannerAbortControllers]) {
+      try { controller.abort(reason); } catch { /* ignore */ }
+    }
+  }
+
+  private plannerFingerprintMaterial(): Record<string, unknown> {
+    const model = this.config.model;
+    const envEnginePath = typeof process.env.MEBULAR_LLAMA_SERVER === 'string'
+      && process.env.MEBULAR_LLAMA_SERVER.trim().length > 0
+      ? process.env.MEBULAR_LLAMA_SERVER.trim()
+      : null;
+    return {
+      v: 1,
+      domain: 'mebular-reconcile-planner-config-v1',
+      source: model.source,
+      sourcePresent: model.sourcePresent === true,
+      activePackId: this.activePackId,
+      local: {
+        pack: model.local.pack,
+        path: model.local.path,
+        threads: model.local.threads,
+        enginePath: model.local.enginePath ?? envEnginePath,
+      },
+      api: {
+        baseUrl: model.api.baseUrl,
+        model: model.api.model,
+        keyRef: model.api.keyRef,
+        allowRemote: model.api.allowRemote,
+        timeoutMs: model.api.timeoutMs,
+      },
+    };
+  }
+
+  private configFingerprint(): string {
+    return createHmac('sha256', this.plannerFingerprintKey)
+      .update(canonicalJson(this.plannerFingerprintMaterial()), 'utf8')
+      .digest('hex');
+  }
+
+  getReconcilePlannerMeta(): {
+    v: 1; gate: 'off' | 'heuristic' | 'model'; source: string; sourcePresent: boolean; configFingerprint: string;
+  } {
+    const resolution = resolveEffectiveIntervention({
+      source: this.config.model.source,
+      sourcePresent: this.config.model.sourcePresent,
+      legacyMode: this.config.intervention.mode,
+      legacyModePresent: this.config.intervention.legacyModePresent,
+    });
+    return {
+      v: 1,
+      gate: resolution.planner,
+      source: resolution.source,
+      sourcePresent: resolution.sourcePresent,
+      configFingerprint: this.configFingerprint(),
+    };
+  }
+
+  getReconcilePlannerStatus(): {
+    gate: 'off' | 'heuristic' | 'model';
+    source: string;
+    sourcePresent: boolean;
+    admission: ReturnType<InferenceService['getAdmissionSnapshot']>;
+    plannerCircuit: ReturnType<InferenceService['getPlannerCircuitSnapshot']>;
+  } {
+    const meta = this.getReconcilePlannerMeta();
+    return {
+      gate: meta.gate,
+      source: meta.source,
+      sourcePresent: meta.sourcePresent,
+      admission: this.getAdmissionSnapshot(),
+      plannerCircuit: this.getPlannerCircuitSnapshot(),
+    };
+  }
+
+  getAdmissionSnapshot() {
+    return this.inference.getAdmission().snapshot();
+  }
+
+  getPlannerCircuitSnapshot() {
+    return this.inference.getPlannerCircuit().snapshot();
+  }
+
+  async planReconcile(
+    rawInput: unknown,
+    options: { deadlineAt: number; timeoutMs: number; signal?: AbortSignal; expectedGateFingerprint: string },
+  ): Promise<
+    | { ok: true; plan: { version: 1; relation: string; confidence: string; rationaleCode: string }; meta: { sourceClass: 'local' | 'api'; latencyMs: number } }
+    | { ok: false; code: string; retryable: boolean }
+  > {
+    const meta = this.getReconcilePlannerMeta();
+    if (meta.gate !== 'model' || meta.configFingerprint !== options.expectedGateFingerprint) {
+      return { ok: false, code: 'planner_gate_changed', retryable: false };
+    }
+    let input: ReconcilePlanInput;
+    try {
+      input = normalizeReconcilePlanInput(rawInput, { maxInputSides: 16 });
+    } catch {
+      return { ok: false, code: 'planner_input_invalid', retryable: false };
+    }
+    const generationAtStart = this.configGeneration;
+    const fingerprintAtStart = meta.configFingerprint;
+    const controller = new AbortController();
+    this.plannerAbortControllers.add(controller);
+    const onAbort = () => { try { controller.abort('cancelled'); } catch { /* ignore */ } };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const result = await this.inference.planReconcileRelation(input, {
+        deadlineAt: options.deadlineAt,
+        timeoutMs: options.timeoutMs,
+        signal: controller.signal,
+        configFingerprint: fingerprintAtStart,
+        generation: generationAtStart,
+      });
+      if (controller.signal.aborted && !result.ok && result.code === 'cancelled') {
+        if (options.signal?.aborted) return { ok: false, code: 'cancelled', retryable: false };
+        return { ok: false, code: 'planner_gate_changed', retryable: false };
+      }
+      if (this.configGeneration !== generationAtStart || this.configFingerprint() !== fingerprintAtStart) {
+        return { ok: false, code: 'planner_gate_changed', retryable: false };
+      }
+      if (!result.ok) {
+        return { ok: false, code: result.code, retryable: result.retryable };
+      }
+      return {
+        ok: true,
+        plan: {
+          version: result.output.version,
+          relation: result.output.relation,
+          confidence: result.output.confidence,
+          rationaleCode: result.output.rationaleCode,
+        },
+        meta: { sourceClass: result.sourceClass, latencyMs: result.latencyMs },
+      };
+    } finally {
+      if (options.signal) {
+        try { options.signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+      }
+      this.plannerAbortControllers.delete(controller);
+    }
+  }
+
   async listModels(): Promise<ModelCatalogView> {
     const hardware = await this.ensureHardware().catch(() => null);
     const install = this.installManager.current();
@@ -561,6 +712,7 @@ export class InferenceService implements InferenceApi {
     if (!pack) {
       throw new InferenceError('unknown_pack', '未知模型包', { status: 404, details: { packId } });
     }
+    this.bumpConfigGeneration('engine_changed');
     return this.serialized(async () => {
       const status = await this.store.getModelStatus(pack.packId);
       if (status.state !== 'installed') {
@@ -615,6 +767,7 @@ export class InferenceService implements InferenceApi {
     if (!pack) {
       throw new InferenceError('unknown_pack', '未知模型包', { status: 404, details: { packId } });
     }
+    this.bumpConfigGeneration('engine_changed');
     return this.serialized(async () => {
       const view = this.engineAdapter.getView();
       if (view.packId && view.packId !== pack.packId) {
@@ -722,6 +875,7 @@ export class InferenceService implements InferenceApi {
         status: 400,
       });
     }
+    this.bumpConfigGeneration('settings_changed');
     return this.serialized(async () => {
       const engineRunning = this.engineAdapter.isRunning();
       if (source === 'heuristic' || this.activePackId !== null || engineRunning) {
@@ -992,6 +1146,7 @@ export class InferenceService implements InferenceApi {
   }
 
   private async reconfigure(): Promise<void> {
+    this.bumpConfigGeneration('config_changed');
     try {
       await this.inference.reconfigure(this.currentSettings());
     } catch {

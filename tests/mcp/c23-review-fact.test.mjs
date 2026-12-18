@@ -435,10 +435,21 @@ describe('C2.3 review full predicateobjectHashes/tombstone + writer maximal pref
       jobId: markerOld.jobId, kind: 'fact_conflict', conflictId: CID, scopeHash: KEY,
       evidenceHash: oldH, status: 'conflict_terminal',
     };
+    // Current readable objects prove a different H: arbitrary old H is rejected unless an
+    // explicit verifiable historical evidence proof is supplied.
     expect(await isFactConflictMarkerFull(markerOld, {
       actualUserId: 'user', readNode: async (id) => evolvedNodes[id],
       activeGroupFor: async () => group, jobs: [forgedOldJob],
+    })).toBe(false);
+    expect(await isFactConflictMarkerFull(markerOld, {
+      actualUserId: 'user', readNode: async (id) => evolvedNodes[id],
+      activeGroupFor: async () => group, historicalEvidenceHash: oldH, jobs: [forgedOldJob],
     })).toBe(true);
+    expect(await isFactConflictMarkerFull(markerOld, {
+      actualUserId: 'user', readNode: async (id) => evolvedNodes[id],
+      activeGroupFor: async () => group, historicalEvidenceHash: oldH,
+      jobs: [{ ...forgedOldJob, evidenceHash: 'f'.repeat(64) }],
+    })).toBe(false);
 
     // Normal untruncated readable full sides: recomputed historical H must match job/done H.
     const readable = (id, object) => ({

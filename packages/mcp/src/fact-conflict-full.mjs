@@ -364,20 +364,14 @@ async function resolveBinding(marker, readContext, group) {
   // job/done H match (forged H fail-closed). If sides not fully readable, keep historical
   // binding H unrefuted. Same conflictId+complete evidence also compares current group H.
   const historicalH = await readableHistoricalEvidenceHash(marker, readContext);
-  const currentGroupMatchesSides = Boolean(group
-    && group.conflictId === marker.conflictId
-    && group.sideCount === marker.sideCount
-    && Array.isArray(group.sideIds) && group.sideIds.length === marker.sideIds.length
-    && marker.sideIds.every((id, index) => group.sideIds[index] === id));
-  const currentProjectionVerified = historicalH !== null && currentGroupMatchesSides
-    && historicalH === group.evidenceHash;
+  const historicalProof = typeof readContext.historicalEvidenceHash === 'string'
+    && /^[0-9a-f]{64}$/.test(readContext.historicalEvidenceHash)
+    ? readContext.historicalEvidenceHash : null;
   for (const candidate of candidates) {
     if (historicalH !== null && candidate.evidenceHash !== historicalH) {
-      // readNode returns current nodes, not stored history: when current nodes match the
-      // active canonical group, a candidate old H may be legitimate historical evolution.
-      // Otherwise readable unchanged nodes prove the forged H mismatch -> fail closed.
-      if (!currentProjectionVerified) continue;
-      return candidate;
+      // Current readable objects prove a different canonical H; only an explicit verifiable
+      // historical evidence proof (or exact recomputed H) can accept a differing old H.
+      if (historicalProof === null || candidate.evidenceHash !== historicalProof) continue;
     }
     if (historicalH === null && await sameCompleteEvidence(marker, readContext, group)
       && candidate.evidenceHash !== group.evidenceHash) continue;

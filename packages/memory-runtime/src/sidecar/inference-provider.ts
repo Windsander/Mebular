@@ -236,7 +236,7 @@ export type ReconcilePlannerProviderResult =
     code: string;
     retryable: boolean;
     latencyMs: number;
-    sourceClass?: 'local' | 'api';
+    sourceClass?: 'local' | 'api' | 'host';
   };
 
 export interface SidecarOptionalModelSelection {
@@ -1816,15 +1816,6 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
     options: ReconcilePlannerProviderOptions,
   ): Promise<ReconcilePlannerProviderResult> {
     const startedAt = this.now();
-    if (options.signal.aborted) {
-      return { ok: false, code: 'cancelled', retryable: false, latencyMs: 0 };
-    }
-    if (this.plannerCircuit.isOpen(this.now())) {
-      return { ok: false, code: 'model_circuit_open', retryable: false, latencyMs: 0 };
-    }
-    if (!(options.deadlineAt > this.now())) {
-      return { ok: false, code: 'deadline', retryable: true, latencyMs: 0 };
-    }
     const sourceSetting = this.settings.source;
     let chosen: 'local' | 'api';
     if (sourceSetting === 'local') chosen = 'local';
@@ -1833,9 +1824,18 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
       const localConfigured = Boolean(this.settings.local.pack || this.settings.local.path);
       chosen = localConfigured ? 'local' : 'api';
     } else if (sourceSetting === 'host') {
-      return { ok: false, code: 'host_plan_missing', retryable: false, latencyMs: 0 };
+      return { ok: false, code: 'host_plan_missing', retryable: false, latencyMs: 0, sourceClass: 'host' };
     } else {
       return { ok: false, code: 'gate_changed', retryable: false, latencyMs: 0 };
+    }
+    if (options.signal.aborted) {
+      return { ok: false, code: 'cancelled', retryable: false, latencyMs: 0, sourceClass: chosen };
+    }
+    if (this.plannerCircuit.isOpen(this.now())) {
+      return { ok: false, code: 'model_circuit_open', retryable: false, latencyMs: 0, sourceClass: chosen };
+    }
+    if (!(options.deadlineAt > this.now())) {
+      return { ok: false, code: 'deadline', retryable: true, latencyMs: 0, sourceClass: chosen };
     }
 
     const acquired = this.admission.tryAcquireReconcile({
@@ -1848,7 +1848,7 @@ class ManagedInferenceProvider implements SidecarInferenceProvider {
       const code = acquired.reason === 'planner_busy' ? 'planner_busy'
         : acquired.reason === 'planner_busy_priority' ? 'planner_busy_priority'
           : acquired.reason === 'deadline' ? 'deadline' : 'planner_unavailable';
-      return { ok: false, code, retryable: acquired.reason === 'deadline', latencyMs: 0 };
+      return { ok: false, code, retryable: acquired.reason === 'deadline', latencyMs: 0, sourceClass: chosen };
     }
     const lease = acquired.lease;
     const callController = new AbortController();

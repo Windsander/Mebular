@@ -299,7 +299,7 @@ async function runTickOnce() {
         };
         send({ type: 'tick.error', error: barrierRepairError });
         send({ type: 'barrier.repaired', result: { repaired: false, error: barrierRepairError } });
-        if (barrierRepairError.retryable) scheduleRepairRetry();
+        scheduleRepairRetry();
         result = { processed: [], scannedJobs: 0, proofMaintenance: {}, phaseR: { repaired: false, error: barrierRepairError } };
         result.barrierRepairError = barrierRepairError;
       }

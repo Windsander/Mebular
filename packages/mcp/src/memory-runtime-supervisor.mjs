@@ -801,9 +801,12 @@ export class MemoryRuntimeSupervisor {
           const mod = await import('./reconcile-safe-lock.mjs').catch(() => null);
           if (mod && typeof mod.processStartTimeOf === 'function') {
             const actual = mod.processStartTimeOf(enginePid);
-            if (actual !== null && actual !== undefined && Math.abs(actual - engineStartedAt) > 5000) {
+            if (typeof actual !== 'number' || !Number.isFinite(actual)
+              || Math.abs(actual - engineStartedAt) > 5000) {
               verified = false;
             }
+          } else {
+            verified = false;
           }
         } catch { /* identity read unavailable: keep verified from explicit identity */ }
       }

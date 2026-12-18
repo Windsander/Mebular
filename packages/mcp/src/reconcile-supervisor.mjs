@@ -427,8 +427,8 @@ export class ReconcileSupervisor {
                 : (typeof record.startedAt === 'string' && Number.isFinite(Date.parse(record.startedAt))
                   ? Date.parse(record.startedAt) : null);
               if (recordedStart !== null
-                && (actual === null || actual === undefined
-                  || Math.abs(actual - recordedStart) <= 5000)) {
+                && typeof actual === 'number' && Number.isFinite(actual)
+                && Math.abs(actual - recordedStart) <= 5000) {
                 owned = true;
               }
             }
@@ -2179,10 +2179,7 @@ export class ReconcileSupervisor {
         if (Number.isInteger(pid)) enginePid = pid;
         const started = snap.engineProcessStartTime
           ?? snap.inference?.active?.engine?.processStartTime
-          ?? snap.inference?.engine?.processStartTime
-          ?? snap.engineStartedAt
-          ?? snap.inference?.active?.engine?.startedAt
-          ?? snap.inference?.engine?.startedAt;
+          ?? snap.inference?.engine?.processStartTime;
         if (typeof started === 'number') engineStartedAt = started;
       }
     } catch { /* ignore */ }
@@ -2194,9 +2191,7 @@ export class ReconcileSupervisor {
         const pid = data?.active?.engine?.pid ?? data?.engine?.pid;
         if (!enginePid && Number.isInteger(pid)) enginePid = pid;
         const started = data?.active?.engine?.processStartTime
-          ?? data?.engine?.processStartTime
-          ?? data?.active?.engine?.startedAt
-          ?? data?.engine?.startedAt;
+          ?? data?.engine?.processStartTime;
         if (engineStartedAt === null && typeof started === 'number') engineStartedAt = started;
       } catch { /* ignore */ }
     }
@@ -2209,11 +2204,7 @@ export class ReconcileSupervisor {
         if (typeof mod.processStartTimeOf === 'function') actual = mod.processStartTimeOf(enginePid);
       } catch { actual = null; }
       if (typeof actual === 'number' && Number.isFinite(actual)) engineStartedAt = actual;
-      else if (typeof engineStartedAt === 'number' && Number.isFinite(engineStartedAt)) {
-        // Legacy health-ready timestamp: convert only if ps is unavailable; keep as fallback.
-      } else {
-        engineStartedAt = null;
-      }
+      else if (typeof engineStartedAt !== 'number' || !Number.isFinite(engineStartedAt)) engineStartedAt = null;
     }
     return { packId, enginePid, engineStartedAt };
   }

@@ -89,7 +89,7 @@ function makeFakeSidecar({ managed = true, onStart = null, onStopEngine = null, 
       managedInstance: { pid: 999999 },
     }),
     inferenceStatus: async () => ({
-      data: { active: { packId: 'pack_1', engine: { pid: 999999, startedAt: 12345 } } },
+      data: { active: { packId: 'pack_1', engine: { pid: 999999, startedAt: 12345, processStartTime: 12345 } } },
     }),
     readReconcilePlannerStuck: async ({ timeoutMs, signal } = {}) => {
       calls.push({ type: 'read', timeoutMs, signal: Boolean(signal) });

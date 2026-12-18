@@ -420,11 +420,12 @@ export class InferenceService implements InferenceApi {
     options: { deadlineAt: number; timeoutMs: number; signal?: AbortSignal; expectedGateFingerprint: string },
   ): Promise<
     | { ok: true; plan: { version: 1; relation: string; confidence: string; rationaleCode: string }; meta: { sourceClass: 'local' | 'api'; latencyMs: number } }
-    | { ok: false; code: string; retryable: boolean; sourceClass?: 'local' | 'api' }
+    | { ok: false; code: string; retryable: boolean; sourceClass?: 'local' | 'api' | 'host' }
   > {
     const meta = this.getReconcilePlannerMeta();
     if (meta.gate !== 'model' || meta.configFingerprint !== options.expectedGateFingerprint) {
-      return { ok: false, code: 'planner_gate_changed', retryable: false };
+      const src = meta.source === 'api' || meta.source === 'host' || meta.source === 'local' ? meta.source : 'local';
+      return { ok: false, code: 'planner_gate_changed', retryable: false, sourceClass: src };
     }
     let input: ReconcilePlanInput;
     try {
@@ -448,16 +449,16 @@ export class InferenceService implements InferenceApi {
         generation: generationAtStart,
       });
       if (controller.signal.aborted && !result.ok && result.code === 'cancelled') {
-        if (options.signal?.aborted) return { ok: false, code: 'cancelled', retryable: false };
-        return { ok: false, code: 'planner_gate_changed', retryable: false };
+        if (options.signal?.aborted) return { ok: false, code: 'cancelled', retryable: false, ...(result.sourceClass ? { sourceClass: result.sourceClass } : {}) };
+        return { ok: false, code: 'planner_gate_changed', retryable: false, ...(result.sourceClass ? { sourceClass: result.sourceClass } : {}) };
       }
       if (this.configGeneration !== generationAtStart || this.configFingerprint() !== fingerprintAtStart) {
-        return { ok: false, code: 'planner_gate_changed', retryable: false };
+        return { ok: false, code: 'planner_gate_changed', retryable: false, ...(result.sourceClass ? { sourceClass: result.sourceClass } : {}) };
       }
       if (!result.ok) {
         return {
           ok: false, code: result.code, retryable: result.retryable,
-          ...(result.sourceClass === 'local' || result.sourceClass === 'api'
+          ...(typeof result.sourceClass === 'string' && ['local', 'api', 'host'].includes(result.sourceClass)
             ? { sourceClass: result.sourceClass } : {}),
         };
       }

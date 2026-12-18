@@ -298,7 +298,7 @@ export interface InferenceApi {
     deadlineAt: number; timeoutMs: number; signal?: AbortSignal; expectedGateFingerprint: string;
   }): Promise<
     | { ok: true; plan: { version: 1; relation: string; confidence: string; rationaleCode: string }; meta: { sourceClass: 'local' | 'api'; latencyMs: number } }
-    | { ok: false; code: string; retryable: boolean; sourceClass?: 'local' | 'api' }
+    | { ok: false; code: string; retryable: boolean; sourceClass?: 'local' | 'api' | 'host' }
   >;
   getReconcilePlannerStatus?(): {
     gate: 'off' | 'heuristic' | 'model'; source: string; sourcePresent: boolean;

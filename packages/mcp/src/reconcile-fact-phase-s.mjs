@@ -214,15 +214,20 @@ export async function runFactConflictScanPhase({
             const jobMatches = Boolean(mJob && mJob.kind === 'fact_conflict' && mJob.conflictId === conflictId
               && mJob.scopeHash === keyHash && mJob.evidenceHash === evidenceHash
               && mJob.jobId === markerJobId
-              && (mJob.status === 'conflict_terminal' || mJob.status === 'done'));
-            const doneMatches = !mJob && doneBindsTerminalMarker({
+              && ['conflict_terminal', 'done', 'cancelled'].includes(mJob.status));
+            const doneValid = doneBindsTerminalMarker({
               done: mDone,
               markerJobId,
               keyHash,
               conflictId,
               evidenceHash,
             });
-            terminalSatisfied = Boolean(jobMatches || doneMatches);
+            if (mJob) {
+              // Retained job + done both present must be consistent (matches full predicate fail-closed).
+              terminalSatisfied = Boolean(jobMatches && (mDone ? doneValid : true));
+            } else {
+              terminalSatisfied = doneValid;
+            }
           } else {
             // marker.jobId=null: done-only self-consistent binding via canonical jobId derived
             // from marker conflictId/keyHash/evidenceHash dedupeKey.

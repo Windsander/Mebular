@@ -26,3 +26,20 @@ export function resolveIdempotencyL1OnlyReason({
   if (storeMode === 'l1-only') return 'l1_only_configured';
   return null;
 }
+
+/** 为 keyed/非 keyed 结果附加 L1-only / graph-only 幂等披露 warning（保留原 result 引用与已有 warning 去重）。 */
+export function applyL1OnlyDisclosure(result, route, { graphOnly = false, mode = 'l1-only' } = {}) {
+  if (!result || typeof result !== 'object') return result;
+  const shouldWarn = (graphOnly && route !== 'sync' && route !== 'internal-object')
+    || mode === 'l1-only';
+  if (!shouldWarn) return result;
+  if (!Array.isArray(result.warnings)) result.warnings = [];
+  if (result.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) return result;
+  result.warnings.push({
+    code: 'idempotency_l1_only',
+    message: mode === 'l1-only'
+      ? 'L2 不可用，仅使用进程内 L1 幂等缓存'
+      : 'graph-only 模式：非内部对象降级为仅内存 L1 幂等',
+  });
+  return result;
+}

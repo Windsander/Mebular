@@ -69,6 +69,7 @@ import { APP_VERSION } from './version.mjs';
 import { openCapabilityBarrier } from './reconcile-barrier.mjs';
 import { createFactRuntime } from './fact-runtime.mjs';
 import {
+  applyL1OnlyDisclosure as applyL1OnlyDisclosureWithMode,
   idempotencyL2ErrorCodeOf,
   resolveIdempotencyL1OnlyReason,
 } from './idempotency-l1-reason.mjs';
@@ -3816,22 +3817,7 @@ export function createMemoryCapabilityHandler({
       return nodeGone(snapshot.snapshotNodeId);
     }
 
-    function applyL1OnlyDisclosure(result, route) {
-      if (!result || typeof result !== 'object') return result;
-      const mode = currentStoreMode();
-      const shouldWarn = (graphOnlyMode() && route !== 'sync' && route !== 'internal-object')
-        || mode === 'l1-only';
-      if (!shouldWarn) return result;
-      if (!Array.isArray(result.warnings)) result.warnings = [];
-      if (result.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'idempotency_l1_only')) return result;
-      result.warnings.push({
-        code: 'idempotency_l1_only',
-        message: mode === 'l1-only'
-          ? 'L2 不可用，仅使用进程内 L1 幂等缓存'
-          : 'graph-only 模式：非内部对象降级为仅内存 L1 幂等',
-      });
-      return result;
-    }
+    const applyL1OnlyDisclosure = (result, route) => applyL1OnlyDisclosureWithMode(result, route, { graphOnly: graphOnlyMode(), mode: currentStoreMode() });
 
     async function withIdempotency(route, payload, tokenId, execute) {
       ensurePurgeListener();

@@ -13,7 +13,7 @@ import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLin
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, openOutboxStateVersionReader, readOutboxStateVersionSync, rememberActiveItem } from './state-index.js';
 import { fsyncDirectoriesOnce } from './durable-write.js';
-import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, prewarmNormalizeMaterializePool, replayNormalizeJournal, writeNormalizedFileNoFsync, writeNormalizedFilesNoFsync } from './normalize-journal.js';
+import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializeRequiresChmod, replayNormalizeJournal, writeNormalizedFileNoFsync, writeNormalizedFilesNoFsync } from './normalize-journal.js';
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 import { maintenanceLeaseFreshForOutbox, recoverReintentsUnderMutationLock } from './reintent.js';
@@ -115,7 +115,6 @@ interface NormalizeJobOutcome {
 // against concurrent parsed/write/journal buffers for the 300MiB RSS budget.
 const NORMALIZE_JOB_CONCURRENCY = 128;
 const NORMALIZE_MATERIALIZE_POOL_MIN_ITEMS = 4_096;
-const NORMALIZE_MATERIALIZE_POOL_PREWARM_DIR_ITEMS = 1_024;
 const NORMALIZE_MATERIALIZE_CHUNKS = 12;
 const NORMALIZE_MATERIALIZE_CHUNK_CHARS = 256 * 1024;
 const NORMALIZE_GC_MIN_ITEMS = 16_384;
@@ -627,7 +626,6 @@ async function readNormalizeSnapshotItems(
     files.push(join(root, entry.name));
   }
   if (files.length === 0) return [];
-  if (files.length >= NORMALIZE_MATERIALIZE_POOL_PREWARM_DIR_ITEMS) prewarmNormalizeMaterializePool();
   const collectGarbage = files.length >= NORMALIZE_GC_MIN_ITEMS;
   if (collectGarbage) runNormalizeGarbageCollection(diagnostic);
   const items: OutboxItem[] = [];

@@ -276,27 +276,41 @@ export function snippetFor(format, options = {}) {
 // A-18：探针/验证输出卫生（只打印键名/变量名，绝不回显凭据值）
 // ---------------------------------------------------------------------------
 
-/** standalone Bearer 的严格凭据形状：拒绝普通英文单词/短语（如 "Bearer tokens"）。 */
+/**
+ * standalone Bearer 的严格凭据形状：
+ * - 纯字母：排除全小写/全大写普通词以及首字母大写普通词（tokens / authentication / Token）；
+ *   保留真正 mixed-case 凭据（AbCdEf / BearerToken / JTLVZWtC）。
+ * - 含数字或符号的随机 token 继续按凭据处理。
+ */
 function isStandaloneBearerCredential(token) {
   if (!/^[A-Za-z0-9._~+/=-]{6,}$/.test(token)) return false;
-  if (/^[A-Za-z]+$/.test(token)) return false;
-  return /[0-9._~+/=-]/.test(token) || (/[a-z]/.test(token) && /[A-Z]/.test(token));
+  const hasLower = /[a-z]/.test(token);
+  const hasUpper = /[A-Z]/.test(token);
+  if (/^[A-Za-z]+$/.test(token)) {
+    if (!(hasLower && hasUpper)) return false;
+    if (/^[A-Z][a-z]+$/.test(token)) return false;
+    return true;
+  }
+  return /[0-9._~+/=-]/.test(token) || (hasLower && hasUpper);
 }
 
-/** standalone Basic 必须是合法 base64 且解码后为 user:pass（user 非空）。 */
+/** standalone Basic 必须是 canonical 标准 base64 且解码后为可打印 user:pass（user 非空）。 */
 function isStandaloneBasicCredential(token) {
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token)) return false;
   if (token.length % 4 === 1) return false;
   if (token.includes('=') && token.length % 4 !== 0) return false;
   const padded = token + '='.repeat((4 - (token.length % 4)) % 4);
-  let decoded;
+  let bytes;
   try {
-    decoded = Buffer.from(padded, 'base64').toString('utf8');
+    bytes = Buffer.from(padded, 'base64');
   } catch {
     return false;
   }
+  if (bytes.toString('base64') !== padded) return false;
+  const decoded = bytes.toString('utf8');
   if (decoded.length === 0 || decoded.includes('\uFFFD')) return false;
-  if (/[\u0000-\u001f\u007f]/.test(decoded)) return false;
+  if (!Buffer.from(decoded, 'utf8').equals(bytes)) return false;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(decoded)) return false;
   return decoded.indexOf(':') > 0;
 }
 

@@ -201,6 +201,11 @@ describe('UX-2 助手注册表 / 写入器 / 验证器', () => {
       [`Proxy-Authorization: Basic ${basicPadded}`, /^Proxy-Authorization: Basic <redacted>$/, basicPadded],
       [`authorization: basic ${basic}`, /^authorization: basic <redacted>$/, basic],
       ['Bearer BEARER_STANDALONE_999', /^Bearer <redacted>$/, 'BEARER_STANDALONE_999'],
+      ['Bearer AbCdEf', /^Bearer <redacted>$/, 'AbCdEf'],
+      ['Bearer AbCdEfGhIj', /^Bearer <redacted>$/, 'AbCdEfGhIj'],
+      ['BEARER AbCdEfGhIj', /^BEARER <redacted>$/, 'AbCdEfGhIj'],
+      ['bEaReR BearerToken', /^bEaReR <redacted>$/, 'BearerToken'],
+      ['Bearer JTLVZWtC', /^Bearer <redacted>$/, 'JTLVZWtC'],
       ['Proxy-Authorization: Bearer BEARER_PROXY_888', /^Proxy-Authorization: Bearer <redacted>$/, 'BEARER_PROXY_888'],
     ];
     for (const [input, expected, secret] of cases) {
@@ -210,8 +215,52 @@ describe('UX-2 助手注册表 / 写入器 / 验证器', () => {
     }
     const ordinary = 'Bearer tokens are supported by the parser. Basic authentication is required for this endpoint.';
     expect(redactSecrets(ordinary)).toBe(ordinary);
-    expect(redactSecrets('Bearer authentication is required.')).toBe('Bearer authentication is required.');
-    expect(redactSecrets('Basic authentication')).toBe('Basic authentication');
+    for (const phrase of [
+      'Bearer tokens',
+      'Bearer authentication',
+      'Bearer authentication is required.',
+      'Bearer Token',
+      'Bearer Token is required.',
+      'Bearer Authentication',
+      'Basic authentication',
+      'Basic authentication is required.',
+    ]) {
+      expect(redactSecrets(phrase)).toBe(phrase);
+    }
+
+    // canonical base64 padding bits：non-canonical 不按 Basic 凭据处理；C1 控制字符不是 printable。
+    expect(redactSecrets('Basic dXNlcjpwYXNzMQ==')).toBe('Basic <redacted>');
+    expect(redactSecrets('Basic dXNlcjpwYXNzMR==')).toBe('Basic dXNlcjpwYXNzMR==');
+    expect(redactSecrets('Basic dXNlcjrCgHBhc3M=')).toBe('Basic dXNlcjrCgHBhc3M=');
+  });
+
+  it('A-18d：mixed-case Bearer / canonical Basic 确定性 fuzz', () => {
+    let seed = 0x12345678;
+    const next = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed;
+    };
+    const schemes = ['Bearer', 'BEARER', 'bearer', 'bEaReR'];
+    for (let index = 0; index < 200; index += 1) {
+      const length = 6 + (next() % 19);
+      const token = Array.from({ length }, (_, charIndex) => {
+        const code = 65 + (next() % 26);
+        return charIndex % 2 === 0
+          ? String.fromCharCode(code).toUpperCase()
+          : String.fromCharCode(code).toLowerCase();
+      }).join('');
+      const scheme = schemes[next() % schemes.length];
+      const out = redactSecrets(`${scheme} ${token}`);
+      expect(out).toContain('<redacted>');
+      expect(out).not.toContain(token);
+    }
+    for (let index = 0; index < 100; index += 1) {
+      const user = `user${index}`;
+      const pass = `p@ss-${next().toString(16)}`;
+      const encoded = Buffer.from(`${user}:${pass}`, 'utf8').toString('base64');
+      expect(redactSecrets(`Basic ${encoded}`)).toBe('Basic <redacted>');
+      expect(redactSecrets(`Proxy-Authorization: Basic ${encoded}`)).toBe('Proxy-Authorization: Basic <redacted>');
+    }
   });
 
   // ---------- 写入器：merge-key（沙箱 fixture） ----------

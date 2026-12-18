@@ -339,13 +339,23 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
       { type: 'episode', content: { episodeType: 'conversation', title: `Authorization: Basic ${basic}` }, expected: /^Authorization: Basic <redacted>$/ },
       { type: 'fact', content: { summary: `Proxy-Authorization: Basic ${basicPadded}` }, expected: /^Proxy-Authorization: Basic <redacted>$/ },
       { type: 'fact', content: { text: 'Bearer BEARER_STANDALONE_999' }, expected: /^Bearer <redacted>$/ },
+      { type: 'fact', content: { text: 'Bearer AbCdEf' }, expected: /^Bearer <redacted>$/ },
+      { type: 'episode', content: { episodeType: 'conversation', title: 'Bearer AbCdEfGhIj' }, expected: /^Bearer <redacted>$/ },
+      { type: 'fact', content: { summary: 'BEARER AbCdEfGhIj' }, expected: /^BEARER <redacted>$/ },
+      { type: 'episode', content: { episodeType: 'conversation', content: 'bEaReR BearerToken' }, expected: /^bEaReR <redacted>$/ },
+      { type: 'fact', content: { text: 'Bearer JTLVZWtC' }, expected: /^Bearer <redacted>$/ },
       { type: 'episode', content: { episodeType: 'conversation', content: 'Proxy-Authorization: Bearer BEARER_PROXY_888' }, expected: /^Proxy-Authorization: Bearer <redacted>$/ },
     ];
     const ordinaryCases = [
       { type: 'episode', content: { episodeType: 'conversation', content: 'Bearer tokens are supported by the parser.' }, expected: 'Bearer tokens are supported by the parser.' },
       { type: 'fact', content: { text: 'Basic authentication is required.' }, expected: 'Basic authentication is required.' },
       { type: 'episode', content: { episodeType: 'conversation', title: 'Basic authentication' }, expected: 'Basic authentication' },
-      { type: 'fact', content: { summary: 'Bearer tokens are supported by the parser.' }, expected: 'Bearer tokens are supported by the parser.' },
+      { type: 'fact', content: { summary: 'Bearer authentication is required.' }, expected: 'Bearer authentication is required.' },
+      { type: 'fact', content: { text: 'Bearer tokens' }, expected: 'Bearer tokens' },
+      { type: 'fact', content: { text: 'Bearer Token' }, expected: 'Bearer Token' },
+      { type: 'episode', content: { episodeType: 'conversation', title: 'Bearer Token is required.' }, expected: 'Bearer Token is required.' },
+      { type: 'fact', content: { text: 'Basic dXNlcjpwYXNzMR==' }, expected: 'Basic dXNlcjpwYXNzMR==' },
+      { type: 'fact', content: { text: 'Basic dXNlcjrCgHBhc3M=' }, expected: 'Basic dXNlcjrCgHBhc3M=' },
     ];
     const created = [];
     for (const item of [...credentialCases, ...ordinaryCases]) {
@@ -363,6 +373,7 @@ describe('Console 记忆读面：白名单 / 预览 / 有效计数 / Fleet 保�
         expect(row.preview).not.toContain(basic);
         expect(row.preview).not.toContain(basicPadded);
         expect(row.preview).not.toContain('BEARER_STANDALONE_999');
+        expect(row.preview).not.toContain('AbCdEf');
         expect(row.preview).not.toContain('BEARER_PROXY_888');
       } else {
         expect(row.preview).toBe(item.expected);

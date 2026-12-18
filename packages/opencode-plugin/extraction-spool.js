@@ -859,6 +859,10 @@ export class ExtractionSpool {
     }
   }
 
+  chmodFile(file, mode) {
+    chmodSync(file, mode);
+  }
+
   atomicWrite(file, content) {
     this.ensureDir();
     const tmp = join(this.dir, `.${file.split('/').pop()}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`);
@@ -872,11 +876,7 @@ export class ExtractionSpool {
       fd = null;
       renameSync(tmp, file);
       renamed = true;
-      try {
-        chmodSync(file, 0o600);
-      } catch {
-        // Best effort.
-      }
+      this.chmodFile(file, 0o600);
       this.fsyncDir();
     } catch (error) {
       if (fd !== null) {
@@ -1405,10 +1405,12 @@ export class ExtractionSpool {
   }
 
   transition(batchId, to, patch = {}, options = {}) {
-    const current = this.getEntry(batchId);
-    if (!current) return { ok: false, reason: 'not_found' };
     const target = normalizeSpoolState(to);
     if (!target) return { ok: false, reason: 'unknown_target_state' };
+    const commitBlocked = this.commitUnknownErrorFor(this.entryFile(batchId));
+    if (commitBlocked) return commitBlocked;
+    const current = this.getEntry(batchId);
+    if (!current) return { ok: false, reason: 'not_found' };
     const result = applySpoolTransition(current, target, patch, {
       now: options.now ?? this.now(),
       allowMigration: options.allowMigration,

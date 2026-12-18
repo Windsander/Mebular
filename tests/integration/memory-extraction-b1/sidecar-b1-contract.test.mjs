@@ -104,6 +104,23 @@ describe('sidecar canonical redaction parity and byte-level fixed point', () => 
     }
   });
 
+  it('keeps R12 linear on long CJK and byte-identical with plugin JS', async () => {
+    const plugin = await import('../../../packages/opencode-plugin/redaction.js');
+    for (const length of [16000, 70000, 230400]) {
+      const text = '汉'.repeat(length);
+      const started = performance.now();
+      const sidecarOut = sidecarRedactB1(text).text;
+      const elapsed = performance.now() - started;
+      expect(sidecarOut).toBe(text);
+      expect(plugin.redactB1(text).text).toBe(text);
+      expect(elapsed).toBeLessThan(length >= 200000 ? 4000 : 1500);
+    }
+    expect(sidecarRedactB1('地址：北京市朝阳区建国路88号').text).toBe('地址：[redacted:address]');
+    expect(sidecarRedactB1('地址：北京市朝阳区建国路88号').text).toBe(
+      plugin.redactB1('地址：北京市朝阳区建国路88号').text,
+    );
+  });
+
   it('keeps PR-1 redaction helpers deterministic without touching old r8-r11 fixtures', () => {
     expect(sidecarRedactB1('Bearer abc123.').text).toBe('[redacted:bearer].');
     expect(sidecarRedactB1('Basic dXNlcjpwYXNzMQ=').text).toBe('Basic dXNlcjpwYXNzMQ=');

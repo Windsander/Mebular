@@ -35,6 +35,19 @@ const R10_PHONE_RE = /(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)|(?<![0-9A-Za-z])\+
 const R11_ID_RE = /(?<![0-9A-Za-z])\d{17}[0-9Xx](?![0-9A-Za-z])/g;
 const R11_CARD_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
 const R12_ADDRESS_RE = /(?:[\u4e00-\u9fa5]{2,}(?:省|市|区|县)){1,3}[\u4e00-\u9fa5A-Za-z0-9]{1,20}(?:路|街|大道|巷)[\u4e00-\u9fa5A-Za-z0-9]{0,20}(?:号|弄)/g;
+// Linear-time required-marker prechecks: R12 cannot match without an admin
+// marker + road marker + suffix marker in bounded proximity. This prevents
+// catastrophic backtracking of the full R12 expression on long CJK text.
+const R12_ADMIN_RE = /[省市区县]/u;
+const R12_ROAD_RE = /(?:路|街|大道|巷)/u;
+const R12_SUFFIX_RE = /[号弄]/u;
+const R12_NEAR_RE = /[省市区县][\u4e00-\u9fa5A-Za-z0-9]{1,20}(?:路|街|大道|巷)[\u4e00-\u9fa5A-Za-z0-9]{0,20}[号弄]/u;
+
+function redactR12Text(text: string): string {
+  if (!R12_ADMIN_RE.test(text) || !R12_ROAD_RE.test(text) || !R12_SUFFIX_RE.test(text)) return text;
+  if (!R12_NEAR_RE.test(text)) return text;
+  return text.replace(R12_ADDRESS_RE, '[redacted:address]');
+}
 
 function countWeakSeparators(value: string): number {
   let count = 0;
@@ -160,6 +173,6 @@ export function redactB1(value: unknown, options: B1RedactionOptions = {}): B1Re
   apply('R11', text.replace(R11_CARD_RE, (match: string) => (
     luhnValid(match.replace(/[^0-9]/gu, '')) ? '[redacted:card]' : match
   )));
-  apply('R12', text.replace(R12_ADDRESS_RE, '[redacted:address]'));
+  apply('R12', redactR12Text(text));
   return { text, applied: rules.length > 0, rules };
 }

@@ -850,6 +850,62 @@ describe('storeCandidates state machine, post-send FS and metadata preservation'
     expect(summary.retained.every((item) => safeEntryExists(spool, item.batchId))).toBe(true);
   });
 
+  it('treats after-rename chmod failure as commit_unknown and blocks ack/dead_letter transitions until reconcile', () => {
+    const home = tempHome();
+    const spool = new ExtractionSpool({ home, now: () => NOW });
+    const batchId = `b_${'f'.repeat(40)}`;
+    spool.chmodFile = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+    const write = spool.writeEntry(baseEntry({ batchId, state: 'buffered' }));
+    expect(write.ok).toBe(false);
+    expect(write.reason).toBe('commit_unknown');
+    expect(write.commitUnknown).toBe(true);
+    expect(write.durabilityDegraded).toBe(true);
+    expect(write.writeErrorCode).toBe('EPERM');
+    expect(spool.durability.degraded).toBe(true);
+    expect(spool.durability.lastErrorCode).toBe('EPERM');
+    expect(spool.durability.commitUnknown).toBe(true);
+    const file = join(home, 'opencode-plugin-spool', `${batchId}.json`);
+    expect(existsSync(file)).toBe(true);
+    const blockedDead = spool.transition(batchId, 'dead_letter');
+    expect(blockedDead).toMatchObject({
+      ok: false,
+      reason: 'commit_unknown_reconcile_required',
+      commitUnknown: true,
+    });
+    expect(existsSync(file)).toBe(true);
+    expect(spool.getDeadLetterAudit()).toHaveLength(0);
+    spool.chmodFile = (target, mode) => chmodSync(target, mode);
+    const reconciled = spool.reconcileCommitUnknown(batchId);
+    expect(reconciled).toMatchObject({ ok: true, resolution: 'file_readback', state: 'buffered' });
+    expect(spool.transition(batchId, 'dead_letter').ok).toBe(true);
+    expect(existsSync(file)).toBe(false);
+
+    // ack transition is also blocked before unlink while commitUnknown marker exists.
+    const home2 = tempHome();
+    const spool2 = new ExtractionSpool({ home: home2, now: () => NOW });
+    const ackId = `b_${'9'.repeat(40)}`;
+    const terminal = baseEntry({ batchId: ackId, state: 'host_terminal' });
+    expect(spool2.writeEntry(terminal).ok).toBe(true);
+    const originalFsync = spool2.fsyncDir.bind(spool2);
+    spool2.fsyncDir = () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); };
+    const failedRewrite = spool2.writeEntry({ ...terminal, updatedAt: NOW + 1 });
+    expect(failedRewrite).toMatchObject({ ok: false, reason: 'commit_unknown', commitUnknown: true });
+    const ackFile = join(home2, 'opencode-plugin-spool', `${ackId}.json`);
+    expect(existsSync(ackFile)).toBe(true);
+    const blockedAck = spool2.transition(ackId, 'ack');
+    expect(blockedAck).toMatchObject({
+      ok: false,
+      reason: 'commit_unknown_reconcile_required',
+      commitUnknown: true,
+    });
+    expect(existsSync(ackFile)).toBe(true);
+    expect(spool2.stats.spoolAcked).toBe(0);
+    spool2.fsyncDir = originalFsync;
+    expect(spool2.reconcileCommitUnknown(ackId)).toMatchObject({ ok: true, state: 'host_terminal' });
+    expect(spool2.transition(ackId, 'ack').ok).toBe(true);
+    expect(existsSync(ackFile)).toBe(false);
+  });
+
   it('reports durability degradation explicitly on fsync/unlink failure', () => {
     const home = tempHome();
     const spool = new ExtractionSpool({ home, now: () => NOW });

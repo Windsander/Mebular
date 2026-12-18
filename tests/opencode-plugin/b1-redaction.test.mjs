@@ -142,4 +142,21 @@ describe('canonical redaction b1-rules-1 (PR-1)', () => {
     expect(redacted).toContain('[redacted:bearer]');
     expect(redactB1(redacted, { injectedLiterals: [secrets[0]] }).text).toBe(redacted);
   });
+
+  it('R12 fast-path prevents catastrophic backtracking on long CJK while preserving address semantics', () => {
+    for (const length of [16000, 70000, 230400]) {
+      const text = '汉'.repeat(length);
+      const started = performance.now();
+      const out = redactB1(text).text;
+      const elapsed = performance.now() - started;
+      expect(out).toBe(text);
+      expect(elapsed).toBeLessThan(length >= 200000 ? 4000 : 1500);
+    }
+    expect(redactB1('地址：北京市朝阳区建国路88号').text).toBe('地址：[redacted:address]');
+    // Markers present but not in a valid bounded address pattern remain unchanged.
+    const farApart = `${'汉'.repeat(500)}省${'汉'.repeat(500)}路${'汉'.repeat(500)}号`;
+    const started = performance.now();
+    expect(redactB1(farApart).text).toBe(farApart);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });

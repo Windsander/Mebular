@@ -151,7 +151,8 @@ export function windowsTaskXml(spec: UnitSpec): string {
     throw new Error('windowsTaskXml requires windowsUserId (current-user scoped LogonTrigger/Principal)');
   }
   const userXml = escapeXml(userId);
-  const args = [spec.execPath, ...spec.args].map((a) => (a === '' || /[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(' ');
+  const windowsArg = (value: string): string => (value === '' || /[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value);
+  const argumentsText = spec.args.map(windowsArg).join(' ');
   const lines: string[] = [];
   lines.push('<?xml version="1.0" encoding="UTF-16"?>');
   lines.push('<!-- ' + auditComment(spec) + ' -->');
@@ -188,7 +189,7 @@ export function windowsTaskXml(spec: UnitSpec): string {
   lines.push('  <Actions Context="Author">');
   lines.push('    <Exec>');
   lines.push(`      <Command>${escapeXml(spec.execPath)}</Command>`);
-  lines.push(`      <Arguments>${escapeXml(args.slice(spec.execPath.length + 1))}</Arguments>`);
+  lines.push(`      <Arguments>${escapeXml(argumentsText)}</Arguments>`);
   if (spec.workingDir !== undefined) lines.push(`      <WorkingDirectory>${escapeXml(spec.workingDir)}</WorkingDirectory>`);
   lines.push('    </Exec>');
   lines.push('  </Actions>');

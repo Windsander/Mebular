@@ -66,6 +66,16 @@ describe('Windows Task Scheduler XML（#416）', () => {
     expect(escaped).toContain('<UserId>DOMAIN\\a&amp;b&lt;c&gt;&quot;d</UserId>');
   });
 
+  it('execPath 含空格时 Arguments 仍正确（不残留引号）', () => {
+    const xml = windowsTaskXml({
+      ...spec,
+      execPath: 'C:\\Program Files\\Mebular\\node.exe',
+      args: ['C:\\test dir\\marker.mjs', 'serve'],
+    });
+    expect(xml).toContain('<Command>C:\\Program Files\\Mebular\\node.exe</Command>');
+    expect(xml).toContain('<Arguments>&quot;C:\\test dir\\marker.mjs&quot; serve</Arguments>');
+  });
+
   it('UTF-16LE BOM 编码：FF FE + 单个 BOM + UTF-16LE 内容', () => {
     const xml = windowsTaskXml(spec);
     const bytes = encodeWindowsTaskXml(xml);

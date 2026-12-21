@@ -885,22 +885,11 @@ function sentenceHasB1ThirdPartyPossessive(sentence: B1SentenceView): boolean {
 
 function b1DirectiveBareValueValid(slot: string): boolean {
   if (!slot || /\s/u.test(slot) || /[.!?。！？，,;；:：、]/u.test(slot)) return false;
-  const suffix = /-\d+$/u.exec(slot);
-  const base = suffix ? slot.slice(0, slot.length - suffix[0].length) : slot;
-  if (!base) return false;
-  const tokens = tokenizeB1Capped(base).tokens;
-  if (tokens.length === 0 || tokens.some((token) => token.kind === 'punct')) return false;
-  if (tokens.length === 1) return true;
-  if (tokens.every((token) => token.kind === 'cjk')) return true;
-  return tokens[0]!.kind === 'word' && tokens.slice(1).every((token) => token.kind === 'cjk');
-}
-
-function b1DirectiveSlotMatchesCandidate(slot: string, candidateValue: string | undefined): boolean {
-  if (typeof candidateValue === 'string') {
-    const normalizedCandidate = normalizeB1(candidateValue).toLowerCase();
-    return normalizedCandidate.length > 0 && normalizeB1(slot).toLowerCase() === normalizedCandidate;
-  }
-  return b1DirectiveBareValueValid(slot);
+  const tokens = tokenizeB1Capped(slot).tokens;
+  const plain = tokens.filter((token) => token.kind !== 'punct');
+  if (plain.length !== 1) return false;
+  const token = plain[0]!;
+  return token.kind === 'word' || token.kind === 'other-letter' || token.kind === 'symbol' || token.kind === 'cjk';
 }
 
 function b1ChineseDirectiveSlotFromText(rawText: string): string | null {
@@ -1420,8 +1409,8 @@ export function isDirectUserStatementContext(
   return !hasPastedExternalContent(context, assertedValue, options);
 }
 
-function isUserDirective(quote: string, candidateValue?: string): boolean {
-  return isB1DirectSkillContext(quote, candidateValue);
+function isUserDirective(quote: string): boolean {
+  return isB1DirectSkillContext(quote);
 }
 
 
@@ -1625,7 +1614,7 @@ export function candidateValueMatchesQuote(
   return normalizeB1(quote).includes(normalizedValue);
 }
 
-function isB1DirectSkillContext(context: string, candidateValue?: string): boolean {
+function isB1DirectSkillContext(context: string): boolean {
   const trimmed = context.trim();
   if (!trimmed) return false;
   const normalized = normalizeB1PossessiveSpacing(trimmed);
@@ -1635,16 +1624,12 @@ function isB1DirectSkillContext(context: string, candidateValue?: string): boole
     slot = b1DirectiveSlotText(sentence);
     if (slot) break;
   }
-  if (!slot || !b1DirectiveSlotMatchesCandidate(slot, candidateValue)) return false;
-  const anchored = typeof candidateValue === 'string' && candidateValue.trim().length > 0
-    ? candidateValue
-    : slot;
-  return decideB1Directness(normalized, anchored, { profile: 'skill' }).outcome === 'direct';
+  if (!slot || !b1DirectiveBareValueValid(slot)) return false;
+  return decideB1Directness(normalized, slot, { profile: 'skill' }).outcome === 'direct';
 }
 
 export function validateSkillEvidence(
   evidence: readonly B1ResolvedEvidence[],
-  candidateValue?: string,
 ): { ok: true } | { ok: false; reason: B1EvidenceResolveReason } {
   if (evidence.some((entry) => entry.quotedRole !== 'user')) {
     return { ok: false, reason: 'evidence_role_not_allowed' };
@@ -1654,19 +1639,19 @@ export function validateSkillEvidence(
     quoteKind: entry.quoteKind,
     chunk: entry.chunk,
     meta: entry.meta,
-  }), candidateValue));
+  })));
   if (hasPasted) return { ok: false, reason: 'pasted_external_content_untrusted' };
   const directives = evidence.filter((entry) => entry.quotedRole === 'user'
     && entry.verification === 'verified'
-    && isB1DirectSkillContext(entry.quote, candidateValue));
+    && isB1DirectSkillContext(entry.quote));
   if (directives.length === 0) {
     return { ok: false, reason: 'skill_requires_user_directive' };
   }
   return { ok: true };
 }
 
-export function isUserDirectiveQuote(quote: string, candidateValue?: string): boolean {
-  return isUserDirective(quote, candidateValue);
+export function isUserDirectiveQuote(quote: string): boolean {
+  return isUserDirective(quote);
 }
 
 export function ensureEvidenceMetaNoQuote(meta: Record<string, unknown>): boolean {

@@ -11,6 +11,7 @@ import {
   hasPastedExternalContent,
   isUserDirectiveQuote,
   resolveCandidateEvidence,
+  validateSkillEvidence,
   validateB1ChunkForEvidence,
   type B1EvidenceChunk,
 } from '../../src/sidecar/evidence.js';
@@ -3393,8 +3394,10 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     for (const seed of seeds) {
       const random = mulberry32(seed);
       const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+      const singleTokenSkillAtoms = new Set(['Café', 'Zara', 'li-wei', 'A\u030Angela', 'foo123', 'x'.repeat(180)]);
       for (let iteration = 0; iteration < 12; iteration += 1) {
-        const value = `${pick(valueAtoms)}-${Math.floor(random() * 10000)}`;
+        const atom = pick(valueAtoms);
+        const value = `${atom}-${Math.floor(random() * 10000)}`;
         for (const template of coreTemplates) {
           const text = template(value);
           for (const profile of ['preference', 'fact'] as const) {
@@ -3409,14 +3412,14 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
           for (const template of directiveTemplates) {
             const text = template(value);
             const result = pr2Evaluate(text, text, 'skill', value);
-            if (/\s/u.test(value)) {
-              // Pure-quote validateSkillEvidence has no candidate binding: multi-token
-              // slots fail closed to P2/ledger (candidate-bound API covers exact match).
-              expect({ seed, iteration, text, result })
-                .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
-            } else {
+            if (singleTokenSkillAtoms.has(atom)) {
               expect({ seed, iteration, text, result })
                 .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+            } else {
+              // Pure-quote validateSkillEvidence has no candidate binding: multi-token /
+              // multi-CJK / multiword slots fail closed to P2/ledger.
+              expect({ seed, iteration, text, result })
+                .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
             }
           }
         }
@@ -3466,7 +3469,12 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
           .toMatchObject({ mode: 'ok', full: true, short: true, factFull: true, factShort: true });
       }
       const skillText = `Please use ${value}`;
-      expect(pr2Evaluate(skillText, skillText, 'skill', value)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+      if (value === '東京') {
+        expect(pr2Evaluate(skillText, skillText, 'skill', value))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      } else {
+        expect(pr2Evaluate(skillText, skillText, 'skill', value)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+      }
       expect(pr2Evaluate(`${skillText}. My fiancé is a doctor.`, skillText, 'skill', value))
         .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
       const negative = `My editor is ${value}. John${Math.floor(random() * 1000)} recommended it.`;
@@ -4126,7 +4134,7 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     const random = mulberry32(0xd1ec7a);
     const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
     const markerPool = ['please', 'kindly', 'remember', 'always'];
-    const valuePool = ['Vim', 'VS Code', 'Café', '東京', '😀-9', '🧑‍💻-3', '→', '€', 'li-wei', '中文-42'];
+    const valuePool = ['Vim', 'Café-2037', '😀', '🧑‍💻', '→', '€', 'li-wei-42', 'Zara-9'];
     const caseify = (word: string): string => {
       const roll = random();
       if (roll < 0.25) return word.toUpperCase();
@@ -4300,18 +4308,31 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     }
   });
 
-  it('binds skill directive slots to candidate values and rejects extra-token or title-case slot shapes', () => {
+  it('restricts skill directive slots to strict single atoms and rejects extra-token or title-case slot shapes', () => {
     const fixedRejected = [
       '请记住以后使用妈妈爱Vim编辑',
       '请记住以后使用我朋友想要Vim编辑',
       '请记住以后使用妈妈爱😀Vim编辑',
+      '请记住以后使用Vim妈妈爱编辑',
+      '请记住以后使用Vim张三编辑',
+      '请记住以后使用Vim我朋友想要编辑',
+      '请记住以后使用妈妈爱编辑',
+      '请记住以后使用我朋友想要编辑',
+      '请记住以后使用张三编辑',
+      '请记住以后使用妈妈爱-42编辑',
       'Please use John Likes Vim',
       'Please use john likes Vim',
       'Please use John Loves Vim',
       'Please use John Wants Vim',
+      'Please use Vim妈妈爱',
+      'Please use Vim张三',
       '请记住以后使用妈妈爱 Vim 编辑',
       '请记住以后使用我朋友想要 Vim 编辑',
       '请记住以后使用 John Likes Vim 编辑',
+      '请记住以后使用 東京 编辑',
+      '请记住以后使用 Visual Studio Code 编辑',
+      'Please use 東京',
+      'Please use Visual Studio Code',
     ];
     for (const text of fixedRejected) {
       for (const suffix of ['', '.', '。']) {
@@ -4334,18 +4355,19 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
       expect({ text, result: pr2Evaluate(text, text, 'skill', 'Vim') })
         .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
     }
-    expect(isUserDirectiveQuote('Kindly remember to use Visual Studio Code')).toBe(false);
-    expect(isUserDirectiveQuote('Please use Visual Studio Code')).toBe(false);
-    expect(isUserDirectiveQuote('请记住以后使用 Visual Studio Code 编辑')).toBe(false);
-    expect(isUserDirectiveQuote('Kindly remember to use Visual Studio Code', 'Visual Studio Code')).toBe(true);
-    expect(isUserDirectiveQuote('Please use Visual Studio Code', 'visual studio code')).toBe(true);
-    expect(isUserDirectiveQuote('请记住以后使用 Visual Studio Code 编辑', 'Visual Studio Code')).toBe(true);
-    expect(isUserDirectiveQuote('Kindly remember to use Visual Studio Code', 'Vim')).toBe(false);
-    expect(isUserDirectiveQuote('Please use Vim', 'vim')).toBe(true);
-    expect(isUserDirectiveQuote('Please use Vim', 'Emacs')).toBe(false);
-    expect(isUserDirectiveQuote('请记住以后使用 Vim 编辑', 'vim')).toBe(true);
-    expect(isUserDirectiveQuote('请记住以后使用 Vim 编辑', 'Emacs')).toBe(false);
-    for (const text of ['Please use 😀', '请记住以后使用 😀 编辑']) {
+    expect(isUserDirectiveQuote.length).toBe(1);
+    expect(validateSkillEvidence.length).toBe(1);
+    for (const quote of [
+      'Kindly remember to use Visual Studio Code', 'Please use Visual Studio Code',
+      '请记住以后使用 Visual Studio Code 编辑', '请记住以后使用 東京 编辑',
+      '请记住以后使用妈妈爱Vim编辑', 'Please use John Likes Vim', 'Please use Vim妈妈爱',
+    ]) {
+      expect({ quote, result: isUserDirectiveQuote(quote) }).toMatchObject({ result: false });
+    }
+    for (const quote of ['Please use Vim', 'Kindly remember to use Vim', '请记住以后使用 Vim 编辑']) {
+      expect({ quote, result: isUserDirectiveQuote(quote) }).toMatchObject({ result: true });
+    }
+    for (const text of ['Please use 😀', '请记住以后使用 😀 编辑', '请记住以后使用 中 编辑']) {
       expect({ text, result: pr2Evaluate(text, text, 'skill', '😀') })
         .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
     }
@@ -4353,21 +4375,39 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
     const owners = ['妈妈', '爸爸', '老师', '朋友', '经理', '同事', '医生', '邻居', '张三', '李四', 'John', 'my friend', 'André', '😀'];
     const arbitraryVerbs = ['爱', '想要', '希望', '赞', '粉', 'likes', 'loves', 'wants', 'uses', 'prefers', 'supports', 'chooses'];
-    const values = ['Vim', 'VS Code', 'Café-2037', '東京-7', '😀-9', '🧑‍💻-3', 'li-wei-42', 'Visual Studio Code'];
+    const values = ['Vim', 'Café-2037', '東京-7', '😀-9', '🧑‍💻-3', 'li-wei-42', '中', 'Visual Studio Code'];
     for (let iteration = 0; iteration < 16; iteration += 1) {
       const owner = pick(owners);
       const verb = pick(arbitraryVerbs);
       const value = pick(values);
-      const slot = random() < 0.5 ? `${owner}${verb}${value}` : `${owner} ${verb} ${value}`;
+      const latinOwner = owner === 'John' || owner === 'my friend' || owner === 'André';
+      const slot = !latinOwner && random() < 0.5 ? `${owner}${verb}${value}` : `${owner} ${verb} ${value}`;
       const text = random() < 0.5 ? `请记住以后使用${slot}编辑` : `请记住以后都使用${slot}编辑`;
       for (const profile of ['skill', 'preference', 'fact'] as const) {
         expect({ iteration, text, profile, result: pr2Evaluate(text, text, profile, 'Vim') })
           .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
       }
-      const multiword = `${pick(['Visual', 'GitHub', 'Sublime', 'VS'])} ${pick(['Studio Code', 'Copilot', 'Text', 'Code'])}`;
-      expect(isUserDirectiveQuote(`Kindly remember to use ${multiword}`)).toBe(false);
-      expect(isUserDirectiveQuote(`Kindly remember to use ${multiword}`, multiword)).toBe(true);
-      expect(isUserDirectiveQuote(`Kindly remember to use ${multiword}`, 'Vim')).toBe(false);
+      const mixedSlot = pick([
+        `Vim${pick(['妈妈', '张三', '我朋友', '東京', '😀'])}${verb}`,
+        `${pick(['妈妈', '张三', '我朋友'])}${verb}Vim`,
+        `Vim${pick(['😀', '🧑‍💻'])}${pick(['Vim', '张三'])}`,
+        `${pick(['妈妈', '张三', '東京'])}${pick(['爱Vim', '想要Vim'])}`,
+        `${pick(['Visual Studio Code', '東京', '媽媽愛', 'John Likes Vim'])}`,
+      ]);
+      const mixedText = random() < 0.5 ? `请记住以后使用${mixedSlot}编辑` : `Please use ${mixedSlot}`;
+      expect({ iteration, mixedText, result: pr2Evaluate(mixedText, mixedText, 'skill', 'Vim') })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      expect({ iteration, mixedText, result: isUserDirectiveQuote(mixedText) }).toMatchObject({ result: false });
+      const singleAtomValue = pick(['Vim', 'Café-2037', '😀', '🧑‍💻', '→', '€', 'li-wei-42', 'Zara-9', '中']);
+      const singleText = pick([
+        `Please use ${singleAtomValue}`,
+        `Kindly remember to use ${singleAtomValue}`,
+        `From now on, always use ${singleAtomValue}`,
+        `请记住以后使用 ${singleAtomValue} 编辑`,
+        `请记住以后都使用 ${singleAtomValue} 编辑`,
+      ]);
+      expect({ iteration, singleText, result: pr2Evaluate(singleText, singleText, 'skill', singleAtomValue) })
+        .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
     }
   });
 
@@ -4699,7 +4739,7 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       ensureEvidenceMetaNoQuote: ['text', 'content', 'snippet', 'body'],
       hasB1NegationCue: ["n't"],
     };
-    const controlWords = new Set(['word', 'punct', 'cjk', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
+    const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
     const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;
     const tokenLiteralViolations: string[] = [];
     const decisionStart = lineOf(sf.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'pushB1BlockerHit')!);

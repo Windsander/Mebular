@@ -1018,6 +1018,43 @@ function b1SentenceHasFirstPersonMarker(sentence: B1SentenceView): boolean {
   return b1ListedPhrase(text, 'zhFirstPerson') !== null;
 }
 
+function b1TokenLooksLikeProperNoun(token: B1Token): boolean {
+  if (token.kind === 'word') return /^\p{Lu}/u.test(token.raw);
+  return true;
+}
+
+function b1ClauseHasFirstPersonUnrelatedLifeShape(clause: B1ClauseView): boolean {
+  const tokens = b1ClausePlainTokens(clause);
+  if (tokens.length === 0) return false;
+  const subjectHead = tokens[0]!;
+  if (subjectHead.kind !== 'word' || !b1TokenInCategory(subjectHead, 'enFirstPerson')) return false;
+  if (tokens.some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enCopula'))) {
+    return !tokens.some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enAttributionPreps'));
+  }
+  if (tokens.length < 5) return false;
+  const last = tokens[tokens.length - 1]!;
+  const beforeLast = tokens[tokens.length - 2]!;
+  if (!b1TokenLooksLikeProperNoun(last)) return false;
+  if (beforeLast.kind !== 'word') return false;
+  if (beforeLast.raw.length < 2 || beforeLast.raw.length > 3) return false;
+  if (!/^[a-z]+$/u.test(beforeLast.raw)) return false;
+  if (b1TokenInCategory(beforeLast, 'enDet') || b1TokenInCategory(beforeLast, 'enCopula')
+    || b1TokenInCategory(beforeLast, 'enFirstPerson') || b1TokenInCategory(beforeLast, 'enConj')
+    || b1TokenInCategory(beforeLast, 'enNeg') || b1TokenInCategory(beforeLast, 'enAttributionPreps')) return false;
+  return true;
+}
+
+function b1ClauseHasThirdPartyPredicateAttribution(clause: B1ClauseView): boolean {
+  const tokens = b1ClausePlainTokens(clause);
+  if (tokens.length < 3) return false;
+  if (!tokens.some((token) => token.kind === 'word')) return false;
+  return !b1ClauseHasFirstPersonUnrelatedLifeShape(clause);
+}
+
+function sentenceHasB1ThirdPartyPredicateAttribution(sentence: B1SentenceView): boolean {
+  return sentence.clauses.some((clause) => b1ClauseHasThirdPartyPredicateAttribution(clause));
+}
+
 function collectStructuralBlockerHits(text: string, assertedValue: string | undefined): B1BlockerHit[] {
   const hits: B1BlockerHit[] = [];
   const add = (condition: boolean, code: string, ruleId: B1DirectnessRuleId): void => pushB1BlockerHit(hits, condition, code, ruleId);
@@ -1046,6 +1083,7 @@ function collectStructuralBlockerHits(text: string, assertedValue: string | unde
       }
       add(b1SentenceHasAnaphor(sentence), 'ANAPHOR_ATTRIBUTION', 'third_party_attribution');
       add(!coreStructure && sentenceHasB1ReportVerb(sentence), 'REPORTED_SPEECH', 'reported_speech');
+      add(!coreStructure && sentenceHasB1ThirdPartyPredicateAttribution(sentence), 'THIRD_PARTY_PREDICATE_ATTRIBUTION', 'third_party_attribution');
       add(!coreStructure && sentenceHasB1PassiveByAttribution(sentence), 'PASSIVE_BY_ATTRIBUTION', 'third_party_attribution');
       add(!coreStructure && sentenceHasB1PrepositionalAttribution(sentence), 'PREPOSITIONAL_ATTRIBUTION', 'third_party_attribution');
     }

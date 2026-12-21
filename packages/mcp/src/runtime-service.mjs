@@ -416,8 +416,10 @@ export async function installRuntimeService({
       ok: true,
       action,
       already: true,
+      installed: statusBefore.installed === true,
       registered: true,
       running: true,
+      registration: statusBefore.registration ?? null,
       label: statusBefore.label ?? null,
       unitPath: statusBefore.unitPath ?? null,
       manifestPath,
@@ -431,8 +433,9 @@ export async function installRuntimeService({
     };
   }
 
+  // 保留原始字节（Windows XML 为 UTF-16LE BOM；按 UTF-8 读写会在回滚时损坏编码）。
   const previousUnit = typeof statusBefore?.unitPath === 'string' && existsSync(statusBefore.unitPath)
-    ? { path: statusBefore.unitPath, content: readFileSync(statusBefore.unitPath, 'utf-8') }
+    ? { path: statusBefore.unitPath, content: readFileSync(statusBefore.unitPath) }
     : null;
   const previousManifestRaw = previousManifest === null ? null : JSON.stringify(previousManifest, null, 2);
 
@@ -467,7 +470,22 @@ export async function installRuntimeService({
     });
   }
 
-  if (result?.ok !== true || result?.started !== true) {
+  // 注册成功但启动/心跳校验失败（Windows 显式 registered:true）：不能回滚删除已注册任务；
+  // 返回失败并保留可查询状态，供 Console/CLI 显示“已注册但未运行”并重试。
+  if (result?.ok === true && result?.registered === true && result?.started !== true) {
+    return conflictResult(action, `共享 service 已注册但未启动：${result?.startError ?? result?.error ?? 'unknown'}`, {
+      reason: 'service_start_failed',
+      registered: true,
+      installed: true,
+      started: false,
+      restored: false,
+      unitPath: result?.unitPath ?? null,
+      current: source.current,
+      runtime: descriptor.runtime,
+    });
+  }
+
+  if (result?.ok !== true || (result?.started !== true && result?.registered !== true)) {
     const restored = restorePrevious();
     let restarted = false;
     if (previousManifest !== null && typeof lib.restartService === 'function') {
@@ -595,8 +613,10 @@ export async function runtimeServiceStatus({
     label: status?.label ?? null,
     manifestLabel: manifest?.label ?? null,
     expectedLabel: expectedServiceLabel(lib, home),
+    installed: status?.installed === true,
     registered: status?.registered === true,
     running: status?.running === true,
+    registration: status?.registration ?? null,
     autostart: status?.autostart ?? null,
     foreign: status?.foreign === true,
     foreignOwner: status?.foreignOwner ?? null,

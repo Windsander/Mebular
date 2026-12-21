@@ -58,6 +58,7 @@ const spec: UnitSpec = {
   stderrLog: '/home/u/.mebular/services/logs/fleet-node.err.log',
   sha: 'abc1234',
   autostart: true,
+  windowsUserId: 'S-1-5-21-1234-5678-1001',
 };
 
 describe('单元生成（golden，纯函数）', () => {
@@ -137,14 +138,19 @@ WantedBy=default.target
     expect(systemdUnit({ ...spec, args: ['/a b/cli.js'] })).toContain('ExecStart=/usr/bin/node "/a b/cli.js"');
   });
 
-  it('windows task XML：onlogon（autostart）与无触发器（--no-autostart）', () => {
+  it('windows task XML：onlogon（autostart）与无触发器（--no-autostart）；PT1M + 当前用户作用域', () => {
     const auto = windowsTaskXml({ ...spec, env: undefined });
     expect(auto).toContain('<LogonTrigger>');
+    expect(auto).toContain('<UserId>S-1-5-21-1234-5678-1001</UserId>');
     expect(auto).toContain('<RestartOnFailure>');
+    expect(auto).toContain('<Interval>PT1M</Interval>');
+    expect(auto).not.toContain('PT10S');
     expect(auto).toContain('<Command>/usr/bin/node</Command>');
     expect(auto).toContain('<Arguments>/opt/mebular/fleet/cli.js node --dir /data/fleet</Arguments>');
     const noAuto = windowsTaskXml({ ...spec, env: undefined, autostart: false });
     expect(noAuto).not.toContain('<LogonTrigger>');
+    expect(noAuto).toContain('<UserId>S-1-5-21-1234-5678-1001</UserId>');
+    expect(() => windowsTaskXml({ ...spec, env: undefined, windowsUserId: undefined })).toThrow(/windowsUserId/);
   });
 
   it('unitFilePath：三平台落盘位置', () => {
@@ -240,6 +246,10 @@ describe('install/uninstall/status/logs（fake runner）', () => {
 }`;
   const fakeRun = (cmd: string, args: readonly string[]): RunResult => {
     calls.push([cmd, ...args]);
+    if (cmd === 'schtasks' && args[0] === '/Run') {
+      writeHeartbeat(home, { role: 'fleet-node', sha: 's', now: Date.now() + ++hbTick });
+      return { code: 0, stdout: '', stderr: '' };
+    }
     if (cmd !== 'launchctl') return { code: 0, stdout: 'active', stderr: '' };
     const labelOf = (value: string): string => value.split(/[\\/]/).pop() ?? '';
     if (args[0] === 'print') {
@@ -318,7 +328,10 @@ describe('install/uninstall/status/logs（fake runner）', () => {
   });
 
   it('win32：schtasks /Create + /Run；status/query；logs 读取尾巴', async () => {
-    installService(descriptor, { platform: 'win32', home, run: fakeRun, sha: 's' });
+    const installed = installService(descriptor, { platform: 'win32', home, run: fakeRun, sha: 's', windowsUserId: 'S-1-5-21-TEST' });
+    expect(installed.ok).toBe(true);
+    expect(installed.registered).toBe(true);
+    expect(installed.started).toBe(true);
     expect(calls.some((c) => c[0] === 'schtasks' && c.includes('/Create'))).toBe(true);
     expect(calls.some((c) => c[0] === 'schtasks' && c.includes('/Run'))).toBe(true);
     const { stdoutLog } = serviceLogPaths('fleet-node', home);
@@ -461,7 +474,7 @@ describe('一键重启（C：restart 计划/执行，命令可注入）', () => 
     const linux = restartPlanFor(descriptor, { platform: 'linux', home, run: fakeRun });
     expect(linux.commands[0]).toEqual(['systemctl', '--user', 'restart', systemdUnitFileName('mebular-serve')]);
 
-    installService(descriptor, { platform: 'win32', home, run: fakeRun, sha: 's' });
+    installService(descriptor, { platform: 'win32', home, run: fakeRun, sha: 's', windowsUserId: 'S-1-5-21-TEST' });
     const win = restartPlanFor(descriptor, { platform: 'win32', home, run: fakeRun });
     expect(win.commands).toEqual([['schtasks', '/End', '/TN', 'mebular-serve'], ['schtasks', '/Run', '/TN', 'mebular-serve']]);
     calls.length = 0;

@@ -119,7 +119,8 @@ export function runServiceCli(opts: ServiceCliOptions): number {
       ...(typeof flags.label === 'string' ? { label: flags.label } : {}),
       ...(trace !== undefined ? { trace } : {}),
     });
-    return emit(result);
+    const exitCode = result.ok && (result.autostart === false || result.started === true) ? 0 : 1;
+    return emit(result, exitCode);
   }
   if (sub === 'uninstall') {
     return emit(uninstallService(descriptor, base));

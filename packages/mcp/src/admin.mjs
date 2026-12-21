@@ -1348,14 +1348,29 @@ export async function buildServiceView({
     }
   }
 
+  const registered = typeof status?.registered === 'boolean' ? status.registered : registeredKinds.includes(SERVICE_KIND);
+  const installed = status?.installed === true;
+  const serviceState = status === null || status?.ok === false
+    ? null
+    : status?.running === true
+      ? 'running'
+      : registered
+        ? 'registered_not_running'
+        : installed
+          ? 'installed_not_registered'
+          : 'not_installed';
+
   return {
     platform,
     kind: RUNTIME_SERVICE_KIND ?? SERVICE_KIND,
     home: instanceHome,
     serviceHome,
     serviceManaged: Boolean(process.env.MEBULAR_SERVICE_KIND || process.env.MEBULAR_SERVICE_SHA),
-    registered: typeof status?.registered === 'boolean' ? status.registered : registeredKinds.includes(SERVICE_KIND),
+    installed,
+    registered,
     running: status?.running ?? false,
+    registration: status?.registration ?? null,
+    serviceState,
     autostart: status?.autostart ?? null,
     unitPath: status?.unitPath ?? null,
     version: status?.version ?? null,

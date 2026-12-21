@@ -269,7 +269,7 @@ export async function installProfileService({
   if (!result?.ok || result?.started !== true) {
     throw cloudError(
       'SERVICE_START_FAILED',
-      `服务安装失败或未启动：${result?.message ?? result?.note ?? '未知原因'}`,
+      `服务安装失败或未启动：${result?.startError ?? result?.error ?? result?.message ?? result?.note ?? '未知原因'}`,
       { result },
     );
   }

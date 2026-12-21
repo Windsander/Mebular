@@ -15,6 +15,7 @@ import {
   DEFAULT_LABEL_PREFIX,
   SERVICE_KINDS,
   defaultLabel,
+  encodeWindowsTaskXml,
   legacyLabel,
   systemdUnitFileName,
   unitText,
@@ -97,6 +98,8 @@ export interface ServiceOptions {
   trace?: (entry: RunTraceEntry) => void;
 }
 
+export type AutostartBackend = 'scheduled-task' | 'startup-shortcut' | 'hkcu-run';
+
 export interface ServiceManifest {
   kind: ServiceKind;
   label: string;
@@ -106,12 +109,52 @@ export interface ServiceManifest {
   execPath: string;
   unitPath: string;
   installedAt: string;
+  /** Windows 实际注册成功的自启机制（旧 manifest 缺省按 scheduled-task 兼容）。 */
+  registration?: { backend: AutostartBackend; verifiedAt: string };
   /** 共享 runtime 来源与 owner（不含秘密）。 */
   runtime?: ServiceRuntimeInfo;
 }
 
 const currentPlatform = (p?: ServicePlatform): ServicePlatform => p ?? (process.platform as ServicePlatform);
 const uid = (): string => String(process.getuid?.() ?? 0);
+
+function parseWhoamiSid(stdout: string): string | null {
+  const line = stdout.split(/\r?\n/).map((part) => part.trim()).find((part) => part.length > 0) ?? '';
+  if (line.length === 0) return null;
+  const quoted = [...line.matchAll(/"([^"]*)"/g)].map((match) => match[1] ?? '');
+  const candidate = ((quoted.length >= 2 ? quoted[1] : undefined) ?? line.split(',')[1] ?? '').trim();
+  return /^S-\d-\d+(?:-\d+)+$/.test(candidate) ? candidate : null;
+}
+
+/**
+ * 解析 Windows 当前用户身份（优先 SID），写入 LogonTrigger/Principal 的用户作用域。
+ * 禁止把 SID/账号写入 trace/日志：调用方使用原始 run（未包 trace），结果不返回身份文本。
+ */
+export function resolveWindowsUserId({
+  explicit,
+  env = process.env,
+  run = defaultRun,
+}: { explicit?: string; env?: NodeJS.ProcessEnv; run?: RunCommand } = {}): string | null {
+  if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim();
+  try {
+    const result = run('whoami', ['/user', '/fo', 'csv', '/nh']);
+    if (result.code === 0) {
+      const sid = parseWhoamiSid(result.stdout);
+      if (sid !== null) return sid;
+    }
+  } catch {
+    // fall through to environment fallback
+  }
+  let username = '';
+  try {
+    username = (env.USERNAME ?? env.USER ?? '').trim() || os.userInfo().username;
+  } catch {
+    username = (env.USERNAME ?? env.USER ?? '').trim();
+  }
+  const domain = (env.USERDOMAIN ?? '').trim();
+  if (username.length > 0) return domain.length > 0 ? `${domain}\\${username}` : username;
+  return null;
+}
 
 /**
  * 构建 SHA 兜底 helper：env → 显式 cwd 的 git HEAD → `unknown`。
@@ -154,7 +197,15 @@ function instanceHomeOf(descriptor: ServiceDescriptor, home: string): string {
   return home;
 }
 
-function buildSpec(descriptor: ServiceDescriptor, opts: Required<Pick<ServiceOptions, 'home' | 'platform'>> & { label?: string; autostart: boolean; sha: string }): UnitSpec {
+function buildSpec(
+  descriptor: ServiceDescriptor,
+  opts: Required<Pick<ServiceOptions, 'home' | 'platform'>> & {
+    label?: string;
+    autostart: boolean;
+    sha: string;
+    windowsUserId?: string;
+  },
+): UnitSpec {
   const { stdoutLog, stderrLog } = serviceLogPaths(descriptor.kind, opts.home);
   return {
     kind: descriptor.kind,
@@ -168,6 +219,7 @@ function buildSpec(descriptor: ServiceDescriptor, opts: Required<Pick<ServiceOpt
     stderrLog,
     sha: opts.sha,
     autostart: opts.autostart,
+    ...(opts.windowsUserId !== undefined ? { windowsUserId: opts.windowsUserId } : {}),
   };
 }
 
@@ -226,7 +278,9 @@ export interface InstallResult {
   manifestPath: string;
   autostart: boolean;
   started: boolean;
-  /** started=false 时的真实原因（bootstrap 重试耗尽 / 终态校验超时等）；绝不谎报。 */
+  /** Windows：OS 级注册是否成功（失败/未注册明确为 false；其他平台可缺省）。 */
+  registered?: boolean;
+  /** started=false 时的真实原因（bootstrap 重试耗尽 / 终态校验超时 / schtasks /Run 失败等）；绝不谎报。 */
   startError?: string;
   /** 迁移：本次安装顺带卸下的旧（无 home 维度）作业 label。 */
   migratedFrom?: string;
@@ -234,12 +288,16 @@ export interface InstallResult {
   foreign?: boolean;
   warning?: string;
   error?: string;
+  /** 失败时的可操作下一步（fallback/手动指引，不含秘密/个人路径）。 */
+  manual?: string;
 }
 
 /** install 专属选项：时序旋钮全部有界且可注入（测试用小值；CLI 用默认）。 */
 export interface InstallOptions extends ServiceOptions {
   autostart?: boolean;
   label?: string;
+  /** 测试/调用方可注入 Windows 当前用户 SID 或 DOMAIN\\\\User；缺省自动解析。 */
+  windowsUserId?: string;
   /** bootout 后等待「作业确实卸载」的预算（默认 3000ms；轮询 print 直至查无此作业）。 */
   unloadTimeoutMs?: number;
   /** bootstrap 失败（如 launchd 收尾竞态 error 5）时的尝试次数（默认 4，含首次）。 */
@@ -336,8 +394,38 @@ export function installService(
   const verifyTimeoutMs = options.verifyTimeoutMs ?? 8000;
   const verifyIntervalMs = options.verifyIntervalMs ?? 250;
   const instanceHome = instanceHomeOf(descriptor, home);
-  const spec = buildSpec(descriptor, { home, platform, autostart, sha, ...(options.label !== undefined ? { label: options.label } : {}) });
+  let windowsUserId: string | undefined;
+  if (platform === 'win32') {
+    const resolved = resolveWindowsUserId({ explicit: options.windowsUserId, env: process.env, run: rawRun });
+    if (resolved === null) {
+      const provisional = buildSpec(descriptor, { home, platform, autostart, sha, ...(options.label !== undefined ? { label: options.label } : {}) });
+      return {
+        ok: false,
+        action: 'install',
+        kind: provisional.kind,
+        label: provisional.label,
+        sha,
+        unitPath: unitFilePath(platform, provisional, home),
+        manifestPath: manifestPath(provisional.kind, home),
+        autostart,
+        started: false,
+        registered: false,
+        error: 'windows_user_unknown',
+        startError: '无法确定当前 Windows 用户，拒绝生成未限定用户的登录触发器',
+      };
+    }
+    windowsUserId = resolved;
+  }
+  const spec = buildSpec(descriptor, {
+    home,
+    platform,
+    autostart,
+    sha,
+    ...(options.label !== undefined ? { label: options.label } : {}),
+    ...(windowsUserId !== undefined ? { windowsUserId } : {}),
+  });
   const unitPath = unitFilePath(platform, spec, home);
+  const manifestFilePath = manifestPath(spec.kind, home);
 
   // F-SVC-1 护栏（darwin）：安装前先判「同 label 是否被**他人**作业占用」。
   //  - 本 home 新标签被他人占用 → 拒绝（绝不 bootout 他人）；
@@ -377,7 +465,13 @@ export function installService(
   }
 
   ensureDirs(platform, home);
-  fs.writeFileSync(unitPath, unitText(platform, spec), { mode: 0o644 });
+  const previousUnitBytes = platform === 'win32' && fs.existsSync(unitPath) ? fs.readFileSync(unitPath) : null;
+  const renderedUnit = unitText(platform, spec);
+  fs.writeFileSync(
+    unitPath,
+    platform === 'win32' ? encodeWindowsTaskXml(renderedUnit) : renderedUnit,
+    { mode: 0o644 },
+  );
 
   const manifest: ServiceManifest = {
     kind: spec.kind,
@@ -390,10 +484,12 @@ export function installService(
     installedAt: new Date(options.now ?? Date.now()).toISOString(),
     ...(descriptor.runtime !== undefined ? { runtime: descriptor.runtime } : {}),
   };
-  fs.writeFileSync(manifestPath(spec.kind, home), JSON.stringify(manifest, null, 2), { mode: 0o600 });
+  // Windows 仅在 /Create 成功后写 manifest：失败时不留“看似已注册”的残留（保留旧 manifest 原样）。
+  if (platform !== 'win32') fs.writeFileSync(manifestFilePath, JSON.stringify(manifest, null, 2), { mode: 0o600 });
 
   let started = false;
   let startError: string | undefined;
+  let registered: boolean | undefined;
   if (platform === 'darwin') {
     if (migratedFrom !== undefined) {
       // 仅当旧标签确属本 home 才卸载（上面已校验）；并清掉本 home 的旧 plist。
@@ -434,10 +530,50 @@ export function installService(
     run('systemctl', ['--user', 'daemon-reload']);
     started = run('systemctl', ['--user', autostart ? 'enable' : 'start', '--now', systemdUnitFileName(spec.kind)]).code === 0;
   } else {
-    const xml = unitFilePath(platform, spec, home);
-    const created = run('schtasks', ['/Create', '/TN', spec.kind, '/XML', xml, '/F']);
-    started = created.code === 0 && run('schtasks', ['/Run', '/TN', spec.kind]).code === 0;
-    if (!autostart) run('schtasks', ['/End', '/TN', spec.kind]); // 仅安装不自启：注册后停止
+    const created = run('schtasks', ['/Create', '/TN', spec.kind, '/XML', unitPath, '/F']);
+    if (created.code !== 0) {
+      // 注册失败：恢复旧 XML 或删除新 XML；不写新 manifest；显式报告真实 schtasks 错误。
+      try {
+        if (previousUnitBytes !== null) fs.writeFileSync(unitPath, previousUnitBytes, { mode: 0o644 });
+        else fs.rmSync(unitPath, { force: true });
+      } catch {
+        // 清理失败不遮蔽主错误；残留会由 status 的 installed=true/registered=false 暴露。
+      }
+      return {
+        ok: false,
+        action: 'install',
+        kind: spec.kind,
+        label: spec.label,
+        sha,
+        unitPath,
+        manifestPath: manifestFilePath,
+        autostart,
+        started: false,
+        registered: false,
+        error: 'task_register_failed',
+        startError: summarizeRun(created),
+        manual: 'Windows 未能注册登录任务：请确认当前账户可创建用户级计划任务，或在权限受限环境使用用户态启动方案；修正后重新执行 service install。',
+      };
+    }
+    manifest.registration = { backend: 'scheduled-task', verifiedAt: new Date(options.now ?? Date.now()).toISOString() };
+    fs.writeFileSync(manifestFilePath, JSON.stringify(manifest, null, 2), { mode: 0o600 });
+    registered = true;
+    if (autostart) {
+      const baselineHbTs = readHeartbeat(descriptor.heartbeatDir)?.ts ?? 0;
+      const runResult = run('schtasks', ['/Run', '/TN', spec.kind]);
+      if (runResult.code !== 0) {
+        startError = `/Run 失败：${summarizeRun(runResult)}`;
+      } else {
+        const verify = verifyStartedFresh(descriptor, baselineHbTs, verifyTimeoutMs, verifyIntervalMs);
+        started = verify.ok;
+        if (!verify.ok) startError = verify.reason;
+      }
+    } else {
+      const runResult = run('schtasks', ['/Run', '/TN', spec.kind]);
+      started = runResult.code === 0;
+      if (!started) startError = `/Run 失败：${summarizeRun(runResult)}`;
+      run('schtasks', ['/End', '/TN', spec.kind]); // 仅安装不自启：注册后停止
+    }
   }
 
   return {
@@ -447,9 +583,10 @@ export function installService(
     label: spec.label,
     sha,
     unitPath,
-    manifestPath: manifestPath(spec.kind, home),
+    manifestPath: manifestFilePath,
     autostart,
     started,
+    ...(registered !== undefined ? { registered } : {}),
     ...(startError !== undefined ? { startError } : {}),
     ...(migratedFrom !== undefined ? { migratedFrom } : {}),
     ...(foreignWarning !== undefined ? { warning: foreignWarning } : {}),
@@ -523,11 +660,23 @@ export function registeredServicesForDir(dir: string, options: { home?: string }
   return found;
 }
 
+export interface ServiceRegistrationInfo {
+  mechanism: AutostartBackend | 'launchd' | 'systemd' | null;
+  verified: boolean;
+  error?: string;
+}
+
 export interface ServiceStatusEntry {
   kind: ServiceKind;
   label: string;
+  /** 本地 service 产物（unit/manifest）存在；失败安装残留用于区分 installed-but-not-registered。 */
+  installed: boolean;
+  /** OS 级自启注册真实存在：darwin/linux 维持既有语义；win32 为 schtasks /Query 验证结果。 */
   registered: boolean;
+  /** Windows：进程存活以新鲜心跳为准；不再把 schtasks /Query 成功当作运行。 */
   running: boolean;
+  /** 注册机制与验证状态（含查询错误文本）。 */
+  registration: ServiceRegistrationInfo;
   /** F-SVC-1：存在同 label（或旧全局 label）的**他人**作业 → 跨 home 占用（running 必为 false）。 */
   foreign: boolean;
   /** 跨 home 占用者的 home/路径提示（无则 null）。 */
@@ -559,9 +708,38 @@ export function serviceStatus(descriptor: ServiceDescriptor, options: ServiceOpt
   const unitPath = unitFilePath(platform, spec, home);
   const hb = readHeartbeat(descriptor.heartbeatDir);
   const fresh = isHeartbeatFresh(descriptor.heartbeatDir, undefined, now);
+  const installed = fs.existsSync(unitPath) || manifest !== null;
 
   // F-SVC-1：running 必须校验**作业归属**；并额外揭露「旧全局 label 被他人占用」这一假阳性来源。
-  const state = runningState(platform, spec, run, instanceHome);
+  let state: RunningState;
+  let registered: boolean;
+  let registration: ServiceRegistrationInfo;
+  if (platform === 'win32') {
+    const backend = manifest?.registration?.backend ?? 'scheduled-task';
+    if (backend === 'scheduled-task') {
+      // 仅用于验证 OS 级注册是否存在；不再把它当作进程运行状态（running 看新鲜心跳）。
+      const query = run('schtasks', ['/Query', '/TN', spec.kind]);
+      const verified = query.code === 0;
+      registered = verified;
+      registration = {
+        mechanism: 'scheduled-task',
+        verified,
+        ...(verified ? {} : { error: summarizeRun(query) }),
+      };
+    } else {
+      // W3 fallback backend 尚未在该修复中实现注册探测：保守 fail-closed。
+      registered = false;
+      registration = { mechanism: backend, verified: false, error: `unsupported autostart backend: ${backend}` };
+    }
+    state = { running: fresh, foreign: false };
+  } else {
+    state = runningState(platform, spec, run, instanceHome);
+    registered = installed;
+    registration = {
+      mechanism: platform === 'darwin' ? 'launchd' : 'systemd',
+      verified: installed,
+    };
+  }
   let foreign = state.foreign;
   let foreignOwner: string | null = null;
   if (platform === 'darwin') {
@@ -579,8 +757,10 @@ export function serviceStatus(descriptor: ServiceDescriptor, options: ServiceOpt
   return {
     kind: descriptor.kind,
     label: spec.label,
-    registered: fs.existsSync(unitPath) || manifest !== null,
+    installed,
+    registered,
     running: state.running,
+    registration,
     foreign,
     foreignOwner,
     unitPath,

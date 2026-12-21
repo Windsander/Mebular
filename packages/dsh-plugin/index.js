@@ -2042,8 +2042,10 @@ export function readRegisteredRuntimeService({
       : true;
     if (!unitExists) return null;
     const runtime = isObject(manifest?.runtime) ? manifest.runtime : null;
+    const registration = isObject(manifest?.registration) ? manifest.registration : null;
     return {
       registered: true,
+      registration,
       manifestPath,
       label: typeof manifest?.label === 'string' ? manifest.label : null,
       unitPath: typeof manifest?.unitPath === 'string' ? manifest.unitPath : null,

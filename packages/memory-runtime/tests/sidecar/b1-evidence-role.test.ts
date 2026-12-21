@@ -3952,6 +3952,111 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     }
   });
 
+  it('fails closed on sentence/clause/token truncation and punctuation filler', () => {
+    const punctuationFillers = [
+      ' !'.repeat(70),
+      '。'.repeat(70),
+      '！'.repeat(70),
+      '？'.repeat(70),
+      ' 😀!'.repeat(70),
+      ' \u3000！'.repeat(70),
+    ];
+    for (const filler of punctuationFillers) {
+      const prefText = `My editor is VS Code.${filler} Priya approved the software.`;
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of ['My editor is VS Code', prefText]) {
+          expect({ filler, quote, profile, result: pr2Evaluate(prefText, quote, profile, 'VS Code') })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+      const skillText = `Please use Vim.${filler} Priya approved the software.`;
+      for (const quote of ['Please use Vim', skillText]) {
+        expect({ filler, quote, result: pr2Evaluate(skillText, quote, 'skill', 'Vim') })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+      const prefixText = `Priya approved the software.${filler} My editor is VS Code.`;
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of ['My editor is VS Code', prefixText]) {
+          expect({ filler, quote, profile, result: pr2Evaluate(prefixText, quote, profile, 'VS Code') })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+      const middleText = `${filler} My editor is VS Code.${filler} Priya approved the software.`;
+      expect(pr2Evaluate(middleText, 'My editor is VS Code', 'preference', 'VS Code'))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      expect(pr2Evaluate(middleText, middleText, 'fact', 'VS Code'))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      expect(classifyB1Directness(prefText, 'VS Code', { requireDirectSupport: true }))
+        .toMatchObject({ trusted: false, ruleId: 'scope_truncated' });
+    }
+    const longClauses = `My editor is VS Code${', ok'.repeat(25)}.`;
+    for (const profile of ['preference', 'fact'] as const) {
+      for (const quote of ['My editor is VS Code', longClauses]) {
+        expect({ profile, quote, result: pr2Evaluate(longClauses, quote, profile, 'VS Code') })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+    const longSkillClauses = `Please use Vim${', ok'.repeat(25)}.`;
+    for (const quote of ['Please use Vim', longSkillClauses]) {
+      expect({ quote, result: pr2Evaluate(longSkillClauses, quote, 'skill', 'Vim') })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+    const longZhClauses = `我的编辑器是 VS Code${'，好'.repeat(25)}。`;
+    for (const profile of ['preference', 'fact'] as const) {
+      for (const quote of ['VS Code', longZhClauses]) {
+        expect({ profile, quote, result: pr2Evaluate(longZhClauses, quote, profile, 'VS Code') })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+    const tokenCapped = `My editor is VS Code${' x'.repeat(300)}`;
+    for (const profile of ['preference', 'fact'] as const) {
+      expect(pr2Evaluate(tokenCapped, 'My editor is VS Code', profile, 'VS Code'))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+    expect(classifyB1Directness(tokenCapped, 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'scope_truncated' });
+    const random = mulberry32(0x7e4c0de);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const values = ['Café', '東京', '😀', '🧑‍💻', '€', 'Zara', 'li-wei'];
+    const targets = ['Priya approved the software.', 'My friend is using Emacs.', 'André recommended the software.'];
+    const puncts = ['!', '?', '。', '！', '？', '😀!', '😀。', '→!', '★?', '\u3000？'];
+    for (let iteration = 0; iteration < 12; iteration += 1) {
+      const value = `${pick(values)}-${Math.floor(random() * 1000)}`;
+      const filler = pick(puncts).repeat(60 + Math.floor(random() * 20));
+      const target = pick(targets);
+      const prefText = `My editor is ${value}.${filler} ${target}`;
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of [`My editor is ${value}`, prefText]) {
+          expect({ iteration, quote, profile, result: pr2Evaluate(prefText, quote, profile, value) })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+      const prefixText = `${target}${filler} My editor is ${value}.`;
+      expect(pr2Evaluate(prefixText, `My editor is ${value}`, 'preference', value))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      const directive = pick([`Please use ${value}`, `请记住以后使用 ${value} 编辑`]);
+      const skillText = `${directive}.${filler} ${target}`;
+      for (const quote of [directive, skillText]) {
+        expect({ iteration, directive, quote, result: pr2Evaluate(skillText, quote, 'skill', value) })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+    for (const [base, value, profile] of [
+      ['I use VS Code', 'VS Code', 'preference'],
+      ['My editor is VS Code', 'VS Code', 'fact'],
+      ['Please use Vim', 'Vim', 'skill'],
+    ] as Array<[string, string, 'preference' | 'fact' | 'skill']>) {
+      expect(pr2Evaluate(base, base, profile, value)).toMatchObject({ ok: true });
+      const mutated = profile === 'skill'
+        ? `${base}.${' !'.repeat(70)} Priya approved the software.`
+        : `${base}.${' !'.repeat(70)} Priya approved the software.`;
+      for (const quote of [base, mutated]) {
+        expect({ base, quote, profile, result: pr2Evaluate(mutated, quote, profile, value) })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+  });
+
   it('rejects passive participial/by-agent appositive and relative attribution over random filler', () => {
     const historicalAppositive = [
       'My editor is VS Code. Chosen by John, the team lead.',
@@ -4318,6 +4423,8 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(source).not.toContain('b1TokenLooksLikeProperNoun');
     expect(source).not.toContain('isB1InnocentPriorFinitePossessive');
     expect(source).not.toContain('buildB1AuthorizationScope');
+    expect(source).toContain("add(b1SentenceSpansExceedCap(text), 'SCOPE_TRUNCATED', 'scope_truncated')");
+    expect(source).toContain("add(sentence.capped, 'SCOPE_TRUNCATED', 'scope_truncated')");
     expect(source).not.toContain('makes it easy');
     expect(Object.values(frozenTemplateAllowlist).flat()).not.toEqual(expect.arrayContaining(['makes', 'easy', 'debugger']));
     expect(source).not.toMatch(/Priya|software|utility|endorsed|loved|chose|picked|voted/iu);

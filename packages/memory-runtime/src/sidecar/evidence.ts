@@ -676,16 +676,20 @@ function buildB1ClauseView(span: B1Span, assertedValue: string | undefined): B1C
 
 function buildB1SentenceView(sentence: B1Span, assertedValue: string | undefined): B1SentenceView {
   const clauseSpans = splitB1ClauseSpans(sentence);
-  let clauses = clauseSpans.map((clause) => buildB1ClauseView(clause, assertedValue));
-  if (clauses.length > B1_DIRECTNESS_LIMITS.maxClauses) {
-    clauses = clauses.slice(0, B1_DIRECTNESS_LIMITS.maxClauses);
-  }
+  const truncatedClauses = clauseSpans.length > B1_DIRECTNESS_LIMITS.maxClauses;
+  const clauses = clauseSpans
+    .slice(0, B1_DIRECTNESS_LIMITS.maxClauses)
+    .map((clause) => buildB1ClauseView(clause, assertedValue));
   return {
     ...sentence,
     clauses,
     valuePresent: clauses.some((clause) => clause.valuePresent),
-    capped: clauses.some((clause) => clause.capped),
+    capped: truncatedClauses || clauses.some((clause) => clause.capped),
   };
+}
+
+function b1SentenceSpansExceedCap(text: string): boolean {
+  return splitB1SentenceSpans(text).length > B1_DIRECTNESS_LIMITS.maxSentenceScan;
 }
 
 function parseB1Structure(text: string, assertedValue: string | undefined): B1SentenceView[] {
@@ -1006,11 +1010,13 @@ function sentenceHasB1ThirdPartyPredicateAttribution(sentence: B1SentenceView): 
 function collectStructuralBlockerHits(text: string, assertedValue: string | undefined): B1BlockerHit[] {
   const hits: B1BlockerHit[] = [];
   const add = (condition: boolean, code: string, ruleId: B1DirectnessRuleId): void => pushB1BlockerHit(hits, condition, code, ruleId);
+  add(b1SentenceSpansExceedCap(text), 'SCOPE_TRUNCATED', 'scope_truncated');
   const sentences = parseB1Structure(text, assertedValue);
   const hasAnchor = sentences.some((sentence) => sentence.valuePresent);
   const firstAnchor = sentences.findIndex((sentence) => sentence.valuePresent);
   for (let sentenceIndex = 0; sentenceIndex < sentences.length; sentenceIndex += 1) {
     const sentence = sentences[sentenceIndex]!;
+    add(sentence.capped, 'SCOPE_TRUNCATED', 'scope_truncated');
     add(sentenceHasB1UnsupportedContent(sentence), 'UNSUPPORTED_SUBJECT', 'third_party_attribution');
     add(sentenceHasB1ThirdPartyPossessive(sentence), 'THIRD_PARTY_POSSESSIVE', 'third_party_owner');
     add(sentenceHasB1PerceptionCue(sentence), 'PERCEIVED_OR_HEARSAY', 'hearsay');

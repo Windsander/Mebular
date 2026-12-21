@@ -2839,4 +2839,189 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
   });
 
+
+  it('blocks Unicode/possessive/passive/colon/relative/repeated-value attribution and preserves direct controls', () => {
+    const evalPref = (text: string, quote: string, value = 'VS Code') => {
+      const c = chunk({ text, messageId: `mp_${sha(text + quote + value).slice(0, 10)}` });
+      return evaluateB1Candidate({
+        kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value },
+        rawEvidence: [{ sourceChunkId: c.sourceChunkId, messageId: c.messageId, role: c.role, quote, quoteKind: 'quote' }],
+        chunks: [c], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: null,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const evalFact = (text: string, quote: string, value = 'VS Code') => {
+      const c = chunk({ text, messageId: `mf_${sha(text + quote + value).slice(0, 10)}` });
+      return evaluateB1Candidate({
+        kind: 'fact', content: { subject: 'user', predicate: 'skill', object: value },
+        rawEvidence: [{ sourceChunkId: c.sourceChunkId, messageId: c.messageId, role: c.role, quote, quoteKind: 'quote' }],
+        chunks: [c], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: null,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const evalSkill = (text: string, quote: string) => {
+      const c = chunk({ text, messageId: `ms_${sha(text + quote).slice(0, 10)}` });
+      return evaluateB1Candidate({
+        kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+        rawEvidence: [{ sourceChunkId: c.sourceChunkId, messageId: c.messageId, role: c.role, quote, quoteKind: 'quote' }],
+        chunks: [c], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const rejectFact = (text: string, quote: string, value = 'VS Code') => {
+      expect({ text, quote, fact: evalFact(text, quote, value) })
+        .toMatchObject({ fact: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    };
+    const rejectPref = (text: string, quote: string, value = 'VS Code') => {
+      expect({ text, quote, result: evalPref(text, quote, value) })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      rejectFact(text, quote, value);
+    };
+    const rejectSkill = (text: string, quote: string) => {
+      expect({ text, quote, result: evalSkill(text, quote) })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    };
+    const prefBoth = (trailing: string, quote = 'My editor is VS Code', value = 'VS Code') => {
+      const text = `${quote}. ${trailing}`;
+      rejectPref(text, quote, value);
+      rejectPref(text, text, value);
+    };
+    const skillBoth = (trailing: string, quote = 'Please remember to use Vim') => {
+      const text = `${quote}. ${trailing}`;
+      rejectSkill(text, quote);
+      rejectSkill(text, text);
+    };
+    // Unicode/emoji/whitespace possessive attribution (including reverse possessive predicate).
+    for (const trailing of [
+      'My fiancé’s choice.', 'My fiancé’s recommendation.', 'André’s recommendation.', 'Алексей’s recommendation.',
+      "André's choice.", "The recommendation is atticus's.", "The recommendation is e\u0301lodie's.",
+      "😀's choice.", "김민수's choice.", "The recommendation is 😀's.", "The recommendation is 김민수's.",
+      'André ’s choice.', 'John ’ s decision.', "John's decision.",
+    ]) prefBoth(trailing);
+    rejectSkill('Please remember to use Vim. My fiancé’s recommendation.', 'Please remember to use Vim');
+    rejectSkill('Please remember to use Vim. My fiancé’s recommendation.', 'Please remember to use Vim. My fiancé’s recommendation.');
+    rejectSkill('Please remember to use Vim. André ’s choice.', 'Please remember to use Vim');
+    rejectSkill('Please remember to use Vim. John ’ s decision.', 'Please remember to use Vim');
+    rejectPref('André ’s choice, my editor is VS Code', 'André ’s choice, my editor is VS Code');
+    rejectPref('John ’ s decision, my editor is VS Code', 'John ’ s decision, my editor is VS Code');
+    // Arbitrary object NP anaphors + causal/skill.
+    for (const trailing of [
+      'André recommended the software.', 'André recommended the tool.', 'My fiancé recommended the software.', 'John recommended the software.',
+    ]) prefBoth(trailing);
+    skillBoth('André recommended the software.');
+    rejectPref('I use VS Code because André recommended the software.', 'I use VS Code');
+    rejectPref('I use VS Code because André recommended the software.', 'I use VS Code because André recommended the software.');
+    // Foreign/non-English predicates + mixed-script / no-space concatenation.
+    for (const [trailing, value] of [
+      ['Алексей рекомендовал программное обеспечение.', 'VS Code'], ['محمد أوصى به.', 'VS Code'],
+      ['山田太郎が推薦しました。', 'VS Code'], ['김민수가 추천했습니다.', 'VS Code'],
+      ['Алексей рекомендует vscode.', 'VS Code'], ['Мария рекомендует его.', 'VS Code'],
+      ['Ελένη προτείνει vscode.', 'VS Code'], ['Νίκος προτείνει vscode.', 'VS Code'],
+      ['محمد يوصي VS Code.', 'VS Code'], ['فاطمة توصي به.', 'VS Code'],
+      ['山田太郎が推薦 VS Code.', 'VS Code'], ['김민수 recommends vscode.', 'VS Code'], ['André recommande vscode.', 'VS Code'],
+      ['John张三 grok it.', 'VS Code'], ['张三John grok it.', 'VS Code'], ['山田太郎おすすめ it.', 'VS Code'],
+      ['😀recommended it.', 'VS Code'], ['🤖recommended it.', 'VS Code'], ['张三recommended it.', 'VS Code'], ['Andrérecommended it.', 'VS Code'],
+    ] as Array<[string, string]>) prefBoth(trailing, 'My editor is VS Code', value);
+    skillBoth('山田太郎が推薦しました。');
+    skillBoth('John张三 grok it.');
+    skillBoth('山田太郎おすすめ it.');
+    skillBoth('😀recommended it.');
+    // Regional-indicator flags / symbols as subject atoms.
+    for (const trailing of ['🇫🇷 recommended it.', '🇩🇪 chose it.', '★ recommended it.']) prefBoth(trailing);
+    skillBoth('🇫🇷 recommended it.');
+    // Colon/semicolon labels and speaker clauses.
+    for (const trailing of [
+      'Note: John recommended it.', 'FYI: Sarah chose it.', 'Source: John recommended it.', 'Note: Алексей recommended it.',
+    ]) {
+      prefBoth(trailing);
+      skillBoth(trailing);
+    }
+    for (const text of ['I use VS Code because John: recommended it.', 'I use VS Code; John recommended it.']) {
+      rejectPref(text, 'I use VS Code');
+      rejectPref(text, text);
+    }
+    // Third-party matrix containing a subordinate I/we.
+    for (const trailing of [
+      'John told me I should use it.', 'Sarah thinks I should use it.', 'John says I use it.', 'John recommends I use it.',
+    ]) {
+      prefBoth(trailing);
+      skillBoth(trailing);
+    }
+    const causalTold = 'I use VS Code because John told me I should use it.';
+    rejectPref(causalTold, 'I use VS Code');
+    rejectPref(causalTold, causalTold);
+    // Comma + relative clause modifiers of third-party attribution.
+    for (const trailing of [
+      'It was chosen by John, who is the team lead.', 'Recommended by John, who leads the team.',
+      'Sarah selected it for me, who is the manager.', 'Chosen by John, who is an engineer.',
+    ]) prefBoth(trailing);
+    // Repeated value variants and value-first / pronoun-first.
+    for (const trailing of [
+      'John recommends vscode.', 'John recommended vscode.', 'John chose vscode.', 'John recommends vs code.',
+      'André recommends vscode.', 'My fiancé recommends vscode.', 'My dog recommends vscode.',
+      'VS Code is what my friend recommended.', 'VS Code is what my manager recommended.', 'VS Code is what john recommended.',
+      'This is what John recommended.', 'That is what my friend recommended.', 'It is what John recommended.',
+    ]) prefBoth(trailing);
+    skillBoth('John recommends vim.');
+    skillBoth('My fiancé recommends vim.');
+    rejectSkill('Vim is what my friend recommended.', 'Vim is what my friend recommended.');
+    for (const [text, quote] of [
+      ['My editor is vim. My fiancé recommends vim.', 'My editor is vim'],
+      ['My editor is vim. My fiancé recommends vim.', 'My editor is vim. My fiancé recommends vim.'],
+    ] as Array<[string, string]>) {
+      expect(evalPref(text, quote, 'vim')).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+    // Unicode passive/emphatic agents.
+    for (const trailing of [
+      'It was chosen by 😀.', 'It was chosen by 김민수.', 'It was 😀 who chose it.', 'It was 김민수 who chose it.',
+      'It was recommended by Ελένη.', 'It was recommended by Алексей.', 'It was recommended by محمد.',
+      'It was recommended by 김민수.', 'It was recommended by 🧑‍💻.',
+    ]) {
+      prefBoth(trailing);
+      skillBoth(trailing);
+    }
+    // Forward short-quote prefix: preceding attribution sentence in bounded window.
+    for (const prefix of [
+      'André endorsed it.', 'Renée recommended it.', '张三 flurped it.', 'My fiancé recommended it.',
+      'Алексей endorsed it.', 'Ελένη endorsed it.', 'محمد endorsed it.', '😀 endorsed it.', '🧑‍💻 endorsed it.',
+      'e\u0301lodie endorsed it.', 'John张三 endorsed it.',
+    ]) {
+      rejectPref(`${prefix} My editor is VS Code`, 'My editor is VS Code');
+    }
+    rejectFact('Renée recommended it. I am good at VS Code.', 'I am good at VS Code');
+    rejectSkill('Renée recommended it. Please use Vim.', 'Please use Vim');
+    // P2 controls: feature-effect clauses and unrelated life sentences remain accepted.
+    for (const [text, quote] of [
+      ['My editor is VS Code. The plugin lets me use VS Code.', 'My editor is VS Code'],
+      ['My editor is VS Code. The extension helps me use VS Code.', 'My editor is VS Code'],
+      ['My editor is VS Code. The update makes VS Code faster.', 'My editor is VS Code'],
+      ['My editor is VS Code. The update improves VS Code performance.', 'My editor is VS Code'],
+      ['My editor is VS Code. The plugin makes it easier.', 'My editor is VS Code'],
+      ['My editor is VS Code. The café module improves it.', 'My editor is VS Code'],
+      ['I use VS Code because the debugger handles it.', 'I use VS Code because the debugger handles it.'],
+      ['I use VS Code because the debugger handles that well.', 'I use VS Code because the debugger handles that well.'],
+      ['I use VS Code because the debugger is built into it.', 'I use VS Code because the debugger is built into it.'],
+      ['I use VS Code because the terminal is integrated into it.', 'I use VS Code because the terminal is integrated into it.'],
+      ['My editor is VS Code. My fiancé works at Google.', 'My editor is VS Code'],
+      ['My editor is VS Code. My friend works at Microsoft.', 'My editor is VS Code'],
+      ['My editor is VS Code. My nephew lives in London.', 'My editor is VS Code'],
+      ['My editor is VS Code. My sister works at Amazon.', 'My editor is VS Code'],
+      ['My editor is VS Code. My aunt lives in Paris.', 'My editor is VS Code'],
+    ] as Array<[string, string]>) {
+      expect(evalPref(text, quote)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    // P2 person-role feature control is rejected (role guard reachable before feature slot).
+    expect(evalPref('I use VS Code. The doctor helps it work', 'I use VS Code. The doctor helps it work'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    // Existing direct controls unchanged.
+    for (const [text, value] of [
+      ['I use VS Code', 'VS Code'], ['We use VS Code', 'VS Code'], ['My editor is VS Code', 'VS Code'],
+      ['我的编辑器是 VS Code', 'VS Code'], ['I prefer Café', 'Café'], ['My fiancé is a doctor.', 'VS Code'],
+    ] as Array<[string, string]>) {
+      expect(evalPref(text === 'My fiancé is a doctor.' ? `My editor is VS Code. ${text}` : text,
+        text === 'My fiancé is a doctor.' ? 'My editor is VS Code' : text, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+  });
+
 });

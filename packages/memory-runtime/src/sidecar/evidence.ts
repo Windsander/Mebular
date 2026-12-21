@@ -883,13 +883,24 @@ function sentenceHasB1ThirdPartyPossessive(sentence: B1SentenceView): boolean {
   return false;
 }
 
-function b1DirectiveSlotValueShapeValid(slot: string): boolean {
-  if (!slot || /[.!?。！？]/u.test(slot) || /[，,;；:：、]/u.test(slot)) return false;
-  const plain = tokenizeB1Capped(slot).tokens.filter((token) => token.kind !== 'punct');
-  if (plain.length === 0) return false;
-  if (!/\s/u.test(slot)) return true;
-  return plain.every((token) => token.kind === 'word'
-    && !(/^[a-z]/.test(token.raw) && !/^\d/.test(token.raw)));
+function b1DirectiveBareValueValid(slot: string): boolean {
+  if (!slot || /\s/u.test(slot) || /[.!?。！？，,;；:：、]/u.test(slot)) return false;
+  const suffix = /-\d+$/u.exec(slot);
+  const base = suffix ? slot.slice(0, slot.length - suffix[0].length) : slot;
+  if (!base) return false;
+  const tokens = tokenizeB1Capped(base).tokens;
+  if (tokens.length === 0 || tokens.some((token) => token.kind === 'punct')) return false;
+  if (tokens.length === 1) return true;
+  if (tokens.every((token) => token.kind === 'cjk')) return true;
+  return tokens[0]!.kind === 'word' && tokens.slice(1).every((token) => token.kind === 'cjk');
+}
+
+function b1DirectiveSlotMatchesCandidate(slot: string, candidateValue: string | undefined): boolean {
+  if (typeof candidateValue === 'string') {
+    const normalizedCandidate = normalizeB1(candidateValue).toLowerCase();
+    return normalizedCandidate.length > 0 && normalizeB1(slot).toLowerCase() === normalizedCandidate;
+  }
+  return b1DirectiveBareValueValid(slot);
 }
 
 function b1ChineseDirectiveSlotFromText(rawText: string): string | null {
@@ -903,7 +914,7 @@ function b1ChineseDirectiveSlotFromText(rawText: string): string | null {
   rest = rest.slice(2);
   if (!rest.endsWith('编辑')) return null;
   const slot = rest.slice(0, -2).trim();
-  if (!slot || !b1DirectiveSlotValueShapeValid(slot)) return null;
+  if (!slot || /[.!?。！？，,;；:：、]/u.test(slot)) return null;
   if (b1ContainsPhrase(slot, 'zhReason') || b1ContainsPhrase(slot, 'zhAssertVerbs')
     || b1ContainsPhrase(slot, 'zhAttributionMarkers') || b1ContainsPhrase(slot, 'zhQuestion')
     || b1ContainsPhrase(slot, 'zhConditional') || b1ContainsPhrase(slot, 'zhModal')
@@ -1263,7 +1274,6 @@ function matchB1S4English(sentence: B1SentenceView, assertedValue: string | unde
   const slot = trimB1EdgePunctuation(lastClause.text.slice(useToken.end));
   if (!slot || /[.!?。！？]/u.test(slot)) return false;
   if (b1ContainsPhrase(slot, 'enConj') || b1ContainsPhrase(slot, 'zhReason')) return false;
-  if (!b1DirectiveSlotValueShapeValid(slot)) return false;
   if (!b1SlotMatchesValue(slot, assertedValue, false)) return false;
   const beforeUse = lastTokens.slice(0, useLocalIndex);
   if (sentence.clauses.length === 1 && useLocalIndex === 4
@@ -1410,12 +1420,8 @@ export function isDirectUserStatementContext(
   return !hasPastedExternalContent(context, assertedValue, options);
 }
 
-function isUserDirective(quote: string): boolean {
-  const trimmed = quote.trim();
-  if (!trimmed) return false;
-  const normalized = normalizeB1PossessiveSpacing(trimmed);
-  const decision = decideB1Directness(normalized, undefined, { profile: 'skill' });
-  return decision.outcome === 'direct';
+function isUserDirective(quote: string, candidateValue?: string): boolean {
+  return isB1DirectSkillContext(quote, candidateValue);
 }
 
 
@@ -1619,7 +1625,7 @@ export function candidateValueMatchesQuote(
   return normalizeB1(quote).includes(normalizedValue);
 }
 
-function isB1DirectSkillContext(context: string): boolean {
+function isB1DirectSkillContext(context: string, candidateValue?: string): boolean {
   const trimmed = context.trim();
   if (!trimmed) return false;
   const normalized = normalizeB1PossessiveSpacing(trimmed);
@@ -1629,11 +1635,16 @@ function isB1DirectSkillContext(context: string): boolean {
     slot = b1DirectiveSlotText(sentence);
     if (slot) break;
   }
-  return decideB1Directness(normalized, slot ?? undefined, { profile: 'skill' }).outcome === 'direct';
+  if (!slot || !b1DirectiveSlotMatchesCandidate(slot, candidateValue)) return false;
+  const anchored = typeof candidateValue === 'string' && candidateValue.trim().length > 0
+    ? candidateValue
+    : slot;
+  return decideB1Directness(normalized, anchored, { profile: 'skill' }).outcome === 'direct';
 }
 
 export function validateSkillEvidence(
   evidence: readonly B1ResolvedEvidence[],
+  candidateValue?: string,
 ): { ok: true } | { ok: false; reason: B1EvidenceResolveReason } {
   if (evidence.some((entry) => entry.quotedRole !== 'user')) {
     return { ok: false, reason: 'evidence_role_not_allowed' };
@@ -1643,19 +1654,19 @@ export function validateSkillEvidence(
     quoteKind: entry.quoteKind,
     chunk: entry.chunk,
     meta: entry.meta,
-  })));
+  }), candidateValue));
   if (hasPasted) return { ok: false, reason: 'pasted_external_content_untrusted' };
   const directives = evidence.filter((entry) => entry.quotedRole === 'user'
     && entry.verification === 'verified'
-    && isB1DirectSkillContext(entry.quote));
+    && isB1DirectSkillContext(entry.quote, candidateValue));
   if (directives.length === 0) {
     return { ok: false, reason: 'skill_requires_user_directive' };
   }
   return { ok: true };
 }
 
-export function isUserDirectiveQuote(quote: string): boolean {
-  return isUserDirective(quote);
+export function isUserDirectiveQuote(quote: string, candidateValue?: string): boolean {
+  return isUserDirective(quote, candidateValue);
 }
 
 export function ensureEvidenceMetaNoQuote(meta: Record<string, unknown>): boolean {

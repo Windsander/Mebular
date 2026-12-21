@@ -9,6 +9,7 @@ import {
   classifyB1Directness,
   computeB1SourceChunkId,
   hasPastedExternalContent,
+  isUserDirectiveQuote,
   resolveCandidateEvidence,
   validateB1ChunkForEvidence,
   type B1EvidenceChunk,
@@ -3408,8 +3409,15 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
           for (const template of directiveTemplates) {
             const text = template(value);
             const result = pr2Evaluate(text, text, 'skill', value);
-            expect({ seed, iteration, text, result })
-              .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+            if (/\s/u.test(value)) {
+              // Pure-quote validateSkillEvidence has no candidate binding: multi-token
+              // slots fail closed to P2/ledger (candidate-bound API covers exact match).
+              expect({ seed, iteration, text, result })
+                .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+            } else {
+              expect({ seed, iteration, text, result })
+                .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+            }
           }
         }
         const name = pick(trafficNames);
@@ -4289,6 +4297,77 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
       const mutated = `${base}.${' '.repeat(2400)}Chosen by John`;
       expect(pr2Evaluate(mutated, base, profile, value))
         .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+  });
+
+  it('binds skill directive slots to candidate values and rejects extra-token or title-case slot shapes', () => {
+    const fixedRejected = [
+      '请记住以后使用妈妈爱Vim编辑',
+      '请记住以后使用我朋友想要Vim编辑',
+      '请记住以后使用妈妈爱😀Vim编辑',
+      'Please use John Likes Vim',
+      'Please use john likes Vim',
+      'Please use John Loves Vim',
+      'Please use John Wants Vim',
+      '请记住以后使用妈妈爱 Vim 编辑',
+      '请记住以后使用我朋友想要 Vim 编辑',
+      '请记住以后使用 John Likes Vim 编辑',
+    ];
+    for (const text of fixedRejected) {
+      for (const suffix of ['', '.', '。']) {
+        const fullText = `${text}${suffix}`;
+        for (const quote of [text, fullText]) {
+          for (const profile of ['skill', 'preference', 'fact'] as const) {
+            expect({ text, quote, profile, result: pr2Evaluate(fullText, quote, profile, 'Vim') })
+              .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+          }
+        }
+      }
+    }
+    for (const text of [
+      'Please use Vim', 'Please remember to use Vim', 'Remember to always use Vim', 'Kindly use Vim',
+      'From now on use Vim', 'Use Vim', 'I want you to use Vim', 'Please always use Vim',
+      'Kindly remember to use Vim', 'From now on, always use Vim', 'Kindly always use Vim',
+      'Please remember to always use Vim', 'From now on, please use Vim',
+      '请记住以后使用 Vim 编辑', '请记住以后都使用 Vim 编辑',
+    ]) {
+      expect({ text, result: pr2Evaluate(text, text, 'skill', 'Vim') })
+        .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+    }
+    expect(isUserDirectiveQuote('Kindly remember to use Visual Studio Code')).toBe(false);
+    expect(isUserDirectiveQuote('Please use Visual Studio Code')).toBe(false);
+    expect(isUserDirectiveQuote('请记住以后使用 Visual Studio Code 编辑')).toBe(false);
+    expect(isUserDirectiveQuote('Kindly remember to use Visual Studio Code', 'Visual Studio Code')).toBe(true);
+    expect(isUserDirectiveQuote('Please use Visual Studio Code', 'visual studio code')).toBe(true);
+    expect(isUserDirectiveQuote('请记住以后使用 Visual Studio Code 编辑', 'Visual Studio Code')).toBe(true);
+    expect(isUserDirectiveQuote('Kindly remember to use Visual Studio Code', 'Vim')).toBe(false);
+    expect(isUserDirectiveQuote('Please use Vim', 'vim')).toBe(true);
+    expect(isUserDirectiveQuote('Please use Vim', 'Emacs')).toBe(false);
+    expect(isUserDirectiveQuote('请记住以后使用 Vim 编辑', 'vim')).toBe(true);
+    expect(isUserDirectiveQuote('请记住以后使用 Vim 编辑', 'Emacs')).toBe(false);
+    for (const text of ['Please use 😀', '请记住以后使用 😀 编辑']) {
+      expect({ text, result: pr2Evaluate(text, text, 'skill', '😀') })
+        .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+    }
+    const random = mulberry32(0xb1ad5e7);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const owners = ['妈妈', '爸爸', '老师', '朋友', '经理', '同事', '医生', '邻居', '张三', '李四', 'John', 'my friend', 'André', '😀'];
+    const arbitraryVerbs = ['爱', '想要', '希望', '赞', '粉', 'likes', 'loves', 'wants', 'uses', 'prefers', 'supports', 'chooses'];
+    const values = ['Vim', 'VS Code', 'Café-2037', '東京-7', '😀-9', '🧑‍💻-3', 'li-wei-42', 'Visual Studio Code'];
+    for (let iteration = 0; iteration < 16; iteration += 1) {
+      const owner = pick(owners);
+      const verb = pick(arbitraryVerbs);
+      const value = pick(values);
+      const slot = random() < 0.5 ? `${owner}${verb}${value}` : `${owner} ${verb} ${value}`;
+      const text = random() < 0.5 ? `请记住以后使用${slot}编辑` : `请记住以后都使用${slot}编辑`;
+      for (const profile of ['skill', 'preference', 'fact'] as const) {
+        expect({ iteration, text, profile, result: pr2Evaluate(text, text, profile, 'Vim') })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+      const multiword = `${pick(['Visual', 'GitHub', 'Sublime', 'VS'])} ${pick(['Studio Code', 'Copilot', 'Text', 'Code'])}`;
+      expect(isUserDirectiveQuote(`Kindly remember to use ${multiword}`)).toBe(false);
+      expect(isUserDirectiveQuote(`Kindly remember to use ${multiword}`, multiword)).toBe(true);
+      expect(isUserDirectiveQuote(`Kindly remember to use ${multiword}`, 'Vim')).toBe(false);
     }
   });
 

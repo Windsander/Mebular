@@ -43,7 +43,9 @@ export interface RunResult {
 export type RunCommand = (cmd: string, args: readonly string[]) => RunResult;
 
 export const defaultRun: RunCommand = (cmd, args) => {
-  const res = spawnSync(cmd, [...args], { encoding: 'utf-8' });
+  // windowsHide: Windows 上 schtasks/systemctl 等控制台命令默认会新建可见 console；
+  // Console 轮询 /admin/api/service 会高频调用，缺此选项会导致终端窗口闪烁（#417）。
+  const res = spawnSync(cmd, [...args], { encoding: 'utf-8', windowsHide: true });
   return { code: res.status ?? 1, stdout: (res.stdout ?? '').trim(), stderr: (res.stderr ?? '').trim() };
 };
 
@@ -123,7 +125,7 @@ export function resolveBuildSha(env: NodeJS.ProcessEnv = process.env, cwd?: stri
   if (fromEnv) return fromEnv;
   if (cwd !== undefined) {
     try {
-      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).toString().trim();
     } catch {
       // 显式目录不在 git 仓库内 → unknown
     }

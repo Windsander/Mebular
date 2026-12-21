@@ -494,28 +494,38 @@ function writeDiscovery(port) {
 }
 
 const heartbeatMs = Math.max(10, Number(env.FAKE_SIDECAR_HEARTBEAT_MS ?? 50));
+function enterDormant() {
+  sidecarMode = 'mcp';
+  if (env.FAKE_SIDECAR_RECOVER_ON_CAPABILITY_FILE !== '1') return;
+  try {
+    const record = JSON.parse(readFileSync(join(dataDir, 'capability-token'), 'utf-8'));
+    if (record?.version === 1 && typeof record?.token === 'string' && record.token.length > 0) {
+      sidecarMode = 'immersive';
+      writeDiscovery(server.address().port);
+    }
+  } catch {
+    // capability 仍撤销：保持 dormant，不猜端口、不恢复准入。
+  }
+}
 const heartbeat = setInterval(() => {
   if (!server || exiting) return;
+  let current;
   try {
-    const current = JSON.parse(readFileSync(discoveryPath, 'utf-8'));
-    if (current?.pid !== process.pid || current?.startedAt !== startedAt) {
-      sidecarMode = 'mcp';
-      return;
-    }
+    current = JSON.parse(readFileSync(discoveryPath, 'utf-8'));
+  } catch (error) {
+    // 只有 discovery 真被删除（测试/stop 主动删除）才进入 dormant；
+    // Windows 上瞬时 EBUSY/EPERM/半写读取不能把自身永久打成 mcp。
+    if (error?.code === 'ENOENT') enterDormant();
+    return;
+  }
+  if (current?.pid !== process.pid || current?.startedAt !== startedAt) {
+    sidecarMode = 'mcp';
+    return;
+  }
+  try {
     writeDiscovery(server.address().port);
   } catch {
-    sidecarMode = 'mcp';
-    if (env.FAKE_SIDECAR_RECOVER_ON_CAPABILITY_FILE === '1') {
-      try {
-        const record = JSON.parse(readFileSync(join(dataDir, 'capability-token'), 'utf-8'));
-        if (record?.version === 1 && typeof record?.token === 'string' && record.token.length > 0) {
-          sidecarMode = 'immersive';
-          writeDiscovery(server.address().port);
-        }
-      } catch {
-        // capability 仍撤销：保持 dormant，不猜端口、不恢复准入。
-      }
-    }
+    // Windows 文件索引/杀软可能让 rename 短暂失败；下一 tick 重试，保持 immersive。
   }
 }, heartbeatMs);
 heartbeat.unref();

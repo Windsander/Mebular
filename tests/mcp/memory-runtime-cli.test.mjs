@@ -190,9 +190,18 @@ describe('mebular memory-runtime CLI', () => {
       attached: true,
     });
 
-    const status = runCli(env, 'status');
-    expect(status.status).toBe(0);
-    const statusJson = parse(status);
+    // Windows CI 上一次健康探测可能瞬时超时（degraded），但 sidecar 仍健康；与上面一致
+    // 轮询到稳定 ready 再断言 status 契约。
+    let status;
+    let statusJson;
+    const statusDeadline = Date.now() + 10_000;
+    for (;;) {
+      status = runCli(env, 'status');
+      expect(status.status).toBe(0);
+      statusJson = parse(status);
+      if (statusJson.state === 'ready' || Date.now() >= statusDeadline) break;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+    }
     expect(statusJson).toMatchObject({
       ok: true,
       action: 'status',

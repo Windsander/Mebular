@@ -5200,7 +5200,12 @@ function renderOverlays() {
 async function serviceAction(action) {
   const say = (message) => { state.serviceMsg = message; rerenderAssistants(); };
   try {
-    if (action === 'recheck') { await refresh(); say(t('settings.service.msg.refreshed')); return; }
+    if (action === 'recheck') {
+      // 显式刷新服务状态，绕过服务端短 TTL 缓存（#417）。
+      state.service = await api('/admin/api/service?refresh=1');
+      say(t('settings.service.msg.refreshed'));
+      return;
+    }
     if (action === 'restart') {
       await api('/admin/api/restart', { method: 'POST', body: {} });
       say(t('settings.service.msg.restartRequested'));

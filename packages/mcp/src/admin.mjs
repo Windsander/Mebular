@@ -20,6 +20,7 @@ import { configPath } from './config.mjs';
 import { cloudError, displayPath, readRegistry, resolveCloudRoot } from './profiles.mjs';
 import { TOOL_NAMES } from './tools.mjs';
 import { redactSecrets } from './clients.mjs';
+import { serviceStatusCache, invalidateServiceStatusCache } from './service-status-cache.mjs';
 import { hotPaths, readApplyPending, readApplyResult } from './config-apply.mjs';
 import {
   CONFIG_SCHEMA_BY_PATH,
@@ -32,6 +33,7 @@ import {
 } from './config-schema.mjs';
 
 export const POLICY_NS = POLICY_NAMESPACE;
+export { invalidateServiceStatusCache };
 
 // 记忆列表/域统计的过滤与聚合统一在 MemoryService.listRecords()/namespaceStats()；
 // 这里只做 Console 展示映射，不再识别内部类型或自行统计。
@@ -1282,48 +1284,77 @@ export async function buildNetStatusView({ app }) {
 }
 
 /** H-1 · GET /admin/api/service：常驻运行状态（registered/running/autostart/heartbeat）。 */
-export async function buildServiceView({ home: instanceHome }) {
+export async function buildServiceView({
+  home: instanceHome,
+  url,
+  cache = serviceStatusCache,
+  statusLoader,
+  registeredKindsLoader,
+  platform = process.platform,
+} = {}) {
   const { runtimeServiceStatus, runtimeProviderFromEnv, RUNTIME_SERVICE_KIND } = await import('./runtime-service.mjs');
   const { registeredForHome, resolveServiceHome, SERVICE_KIND } = await import('./service-control.mjs');
-  const platform = process.platform;
   // 两套 home：home 是实例身份（descriptor 的 MEBULAR_HOME/心跳），serviceHome 是 unit/manifest 落盘位置。
   // 旧实现把两者混用 → 控制台去实例 home 下找 unit，对 CLI 装在 OS home 的服务误报「未常驻」。
   const serviceHome = resolveServiceHome();
   const cloud = resolveCloudRoot({ home: instanceHome, env: process.env });
   const fallbackProvider = runtimeProviderFromEnv({ cliPath: process.argv[1] });
-  let status = null;
-  let error = null;
-  try {
-    if (cloud.available) {
-      status = await runtimeServiceStatus({
-        root: cloud.root,
-        home: instanceHome,
-        serviceHome,
-        env: process.env,
-        platform,
-        fallbackProvider,
-      });
-      if (status.ok !== true) error = status.message ?? status.reason ?? 'service_unknown';
-    } else {
-      const { serviceStatusForHome } = await import('./service-control.mjs');
-      status = serviceStatusForHome({ home: instanceHome, serviceHome, platform });
+  const refresh = typeof url?.searchParams?.get === 'function' && url.searchParams.get('refresh') === '1';
+  const cacheKey = JSON.stringify([platform, serviceHome, instanceHome, cloud.available ? cloud.root : null]);
+
+  const loadStatus = async () => {
+    let status = null;
+    let error = null;
+    try {
+      if (typeof statusLoader === 'function') {
+        status = await statusLoader({ home: instanceHome, serviceHome, platform, cloud, fallbackProvider });
+        if (status && status.ok === false) error = status.message ?? status.reason ?? 'service_unknown';
+      } else if (cloud.available) {
+        status = await runtimeServiceStatus({
+          root: cloud.root,
+          home: instanceHome,
+          serviceHome,
+          env: process.env,
+          platform,
+          fallbackProvider,
+        });
+        if (status.ok !== true) error = status.message ?? status.reason ?? 'service_unknown';
+      } else {
+        const { serviceStatusForHome } = await import('./service-control.mjs');
+        status = serviceStatusForHome({ home: instanceHome, serviceHome, platform });
+      }
+    } catch (cause) {
+      error = String(cause?.message ?? cause);
     }
-  } catch (cause) {
-    error = String(cause?.message ?? cause);
-  }
+    return { status, error };
+  };
+
+  // #417：同一实例的短 TTL 缓存 + 单飞；?refresh=1 绕过并刷新缓存。
+  const snapshot = cache && typeof cache.load === 'function'
+    ? await cache.load(cacheKey, loadStatus, { refresh })
+    : await loadStatus();
+  const status = snapshot?.status ?? null;
+  const error = snapshot?.error ?? null;
+
+  // 正常路径 status 已给出 boolean registered：不再重复走 registeredForHome（那会再 spawn 一次 schtasks）。
+  // 仅在 status 缺失/异常形状时保留既有 fallback 语义。
   let registeredKinds = [];
-  try {
-    registeredKinds = registeredForHome({ home: instanceHome, serviceHome, platform });
-  } catch {
-    registeredKinds = [];
+  if (typeof status?.registered !== 'boolean') {
+    try {
+      const loadRegisteredKinds = typeof registeredKindsLoader === 'function' ? registeredKindsLoader : registeredForHome;
+      registeredKinds = loadRegisteredKinds({ home: instanceHome, serviceHome, platform });
+    } catch {
+      registeredKinds = [];
+    }
   }
+
   return {
     platform,
     kind: RUNTIME_SERVICE_KIND ?? SERVICE_KIND,
     home: instanceHome,
     serviceHome,
     serviceManaged: Boolean(process.env.MEBULAR_SERVICE_KIND || process.env.MEBULAR_SERVICE_SHA),
-    registered: status?.registered ?? registeredKinds.includes(SERVICE_KIND),
+    registered: typeof status?.registered === 'boolean' ? status.registered : registeredKinds.includes(SERVICE_KIND),
     running: status?.running ?? false,
     autostart: status?.autostart ?? null,
     unitPath: status?.unitPath ?? null,
@@ -1336,7 +1367,6 @@ export async function buildServiceView({ home: instanceHome }) {
     ...(error ? { error } : {}),
     sha: status?.sha ?? null,
     heartbeat: status?.heartbeat ?? null,
-    ...(error ? { error } : {}),
   };
 }
 

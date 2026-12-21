@@ -514,7 +514,7 @@ const B1_THIRD_PARTY_ZH_RE = /(?:网页|网站|页面|文档|文章|帖子|邮�
 const B1_WRAPPED_QUOTE_RE = /^["“'‘「『].*["”'’」』]$/su;
 const B1_THIRD_PERSON_CLAUSE_EN_RE = /(?:^|[.!?。！？\n]\s*)(?:he|she|they|someone|somebody|everyone|people|others?|the\s+user|a\s+user|my\s+(?:friend|colleague|boss|coworker|teammate|wife|husband|partner|mom|dad))\s+(?:is|are|was|were|has|have|had|uses?|likes?|prefers?|wants?|loves?|hates?|speaks?|works?|lives?|thinks?|says?|said|wrote|writes)\b/iu;
 const B1_THIRD_PERSON_CLAUSE_ZH_RE = /(?:^|[。！？\n]\s*)(?:他|她|他们|她们|别人|有人|大家|用户|朋友|同事|老板)\s*(?:是|有|喜欢|用|使用|偏好|说|认为|希望|想要|住在|工作|支持|反对)/u;
-const B1_WORD_TOKEN_RE = /[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’._-]*/gu;
+const B1_WORD_TOKEN_RE = /[\p{L}\p{M}][\p{L}\p{M}\p{N}'’._-]*/gu;
 const B1_ZH_STATE_VERB_RE_SOURCE = String.raw`使用|喜欢|偏好|偏爱|常用|最爱|讨厌|想要|(?<![好实通作费耐适日管习应利使常备])用(?!来|处|途|法)`;
 
 function hasPriorDirectUserClause(text: string): boolean {
@@ -1982,10 +1982,26 @@ function clauseReferencesAssertedValue(clause: string, assertedValue?: string): 
   }
   if (/\b(?:it|them|this|that|the\s+editor|the\s+choice|the\s+preference|the\s+setup|the\s+config|the\s+selection|the\s+language|the\s+theme|the\s+timezone|the\s+region)\b/iu.test(normalizedClause)) return true;
   if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) {
-    const tokens = clause.match(/[A-Za-z][A-Za-z0-9+.#-]*/gu) ?? [];
-    return tokens.slice(1).some((token) => /^[A-Z]/u.test(token));
+    const tokens = clause.match(/[\p{L}\p{M}\p{N}\p{Extended_Pictographic}][\p{L}\p{M}\p{N}\p{Extended_Pictographic}+.#-]*/gu) ?? [];
+    if (tokens.length < 3) return false;
+    let predicateIndex = tokens.findIndex((token, index) => index >= 1 && isEnglishFinitePredicateWord(token.toLowerCase()));
+    if (predicateIndex < 0) {
+      predicateIndex = tokens.findIndex((token, index) => index >= 1
+        && /\p{Ll}/u.test(token)
+        && !/^(?:it|them|this|that)$/iu.test(token));
+    }
+    if (predicateIndex < 0) return false;
+    return tokens.slice(predicateIndex + 1).some((token) => /^\p{Lu}/u.test(token));
   }
   return false;
+}
+
+function isEnglishFeatureEffectClause(s: string): boolean {
+  const head = (/^(?:the|a|an)\s+([\p{L}\p{M}][\p{L}\p{M}\p{N}'’.-]*)/iu.exec(s)?.[1] ?? '').toLowerCase();
+  if (!head) return false;
+  if (B1_EN_THIRD_PARTY_POSSESSOR_RE.test(head)) return false;
+  if (B1_EN_COMMON_PERSON_NAME_RE.test(head)) return false;
+  return /\b(?:makes?|made|helps?|helped|allows?|allowed|enables?|enabled|lets?|provides?|provided|offers?|offered|gives?|gave|supports?|supported|works?|worked|runs?|ran|improves?|improved)\b[^.!?;]{0,40}\b(?:it|them|this|that)\b/iu.test(s);
 }
 
 function isEnglishThirdPartyAttributionClause(clause: string, assertedValue?: string): boolean {
@@ -1998,7 +2014,27 @@ function isEnglishThirdPartyAttributionClause(clause: string, assertedValue?: st
   if (/^(?:(?:the|a|an|my|our)\s+)?[a-z][a-z0-9'’-]*(?:\s+[a-z][a-z0-9'’-]*){0,3}\s+(?:makes?|helps?|allows?|enables?|lets?|provides?|offers?|gives?)\s+(?:it|them|this|that)\s+[a-z][a-z'’-]*\b/iu.test(s)) return false;
   if (hasEnglishIndependentClauseAfterAttributionComma(s)) return false;
   if (B1_EN_SELF_ATTRIBUTE_START_RE.test(s)) return false;
+  const contentTokens = s.match(/[\p{L}\p{M}\p{N}\p{Extended_Pictographic}][\p{L}\p{M}\p{N}\p{Extended_Pictographic}'’._-]*/gu) ?? [];
+  const firstContentToken = contentTokens[0] ?? '';
+  const firstContentLower = firstContentToken.toLowerCase();
+  const normalizedAsserted = typeof assertedValue === 'string' && assertedValue.trim().length > 0
+    ? normalizeB1(assertedValue).toLowerCase()
+    : '';
+  if (firstContentLower === 'my' || firstContentLower === 'our') {
+    // Self-attribute phrases already returned above; any other first-person
+    // possessive subject (including Unicode names like `my fiancé`) is an
+    // external owner when it references the candidate.
+    if (!firstContentToken) return false;
+    const firstPersonPossessive = /^(?:my|our)\s+([\p{L}][\p{L}\p{M}\p{N}'’._-]*)['’]s\s+/iu.exec(s);
+    if (firstPersonPossessive) {
+      const owner = (firstPersonPossessive[1] ?? '').toLowerCase();
+      if (B1_EN_TEMPORAL_POSSESSOR_RE.test(owner)) return false;
+    }
+    return clauseReferencesAssertedValue(s, assertedValue);
+  }
   if (hasEnglishThirdPartyPossessiveAttribution(s)) return true;
+  const possessiveSubject = /^([\p{L}][\p{L}\p{M}\p{N}'’._-]*)['’]s\s+/u.exec(s);
+  if (possessiveSubject && B1_EN_TEMPORAL_POSSESSOR_RE.test((possessiveSubject[1] ?? '').toLowerCase())) return false;
   if (hasEnglishExternalAttributionPhrase(s)) return true;
   const emphatic = /^it\s+(?:was|is)\s+(.+?)\s+(?:who|that)\b/iu.exec(s);
   if (emphatic) {
@@ -2006,58 +2042,54 @@ function isEnglishThirdPartyAttributionClause(clause: string, assertedValue?: st
     if (agent && isEnglishThirdPartyTargetPhrase(agent)) return true;
   }
   if (/^(?:it|this|that|there|here)\b/iu.test(s)) return false;
-  if (/^[A-Za-z][A-Za-z0-9'’.-]*['’]s\b/u.test(s)) return false;
-  const words = s.split(/\s+/u).filter(Boolean);
-  if (words.length < 2) return false;
-  const mySubject = /^(my|our)\s+([A-Za-z][A-Za-z0-9'’.-]*)(?:\s+(.*))?$/iu.exec(s);
-  if (mySubject) {
-    const noun = mySubject[2] ?? '';
-    if (/['’]s$/u.test(noun)) return false;
-    const subject = `${mySubject[1]} ${noun}`;
-    const rest = (mySubject[3] ?? '').trim();
-    if (!rest) return false;
-    if (B1_EN_SELF_ATTRIBUTE_START_RE.test(s)) return false;
-    return clauseReferencesAssertedValue(s, assertedValue) && isEnglishThirdPartyTargetPhrase(subject);
-  }
-  const articleSubject = /^(the|a|an)\s+([A-Za-z][A-Za-z0-9'’.-]*)(?:\s+(.*))?$/iu.exec(s);
+  const articleSubject = /^(the|a|an)\s+([\p{L}\p{M}][\p{L}\p{M}\p{N}'’.-]*)(?:\s+(.*))?$/iu.exec(s);
   if (articleSubject) {
     const noun = articleSubject[2] ?? '';
     const rest = (articleSubject[3] ?? '').trim();
     if (!rest) return false;
-    return clauseReferencesAssertedValue(s, assertedValue) && isEnglishThirdPartyArticleSubject(articleSubject[1] ?? '', noun);
+    if (/['’]s$/u.test(noun)) return false;
+    if (isEnglishFeatureEffectClause(s)) return false;
+    if (isEnglishThirdPartyArticleSubject(articleSubject[1] ?? '', noun)) {
+      return clauseReferencesAssertedValue(s, assertedValue);
+    }
+    // Fail closed for any other determiner+content subject referencing candidate.
+    return clauseReferencesAssertedValue(s, assertedValue);
   }
   if (/^(?:he|she|they)\b/iu.test(s)) return clauseReferencesAssertedValue(s, assertedValue);
-  const firstRawWord = words[0] ?? '';
-  const first = firstRawWord.replace(/[^A-Za-z'’.-]/gu, '').toLowerCase();
-  const firstIsFunctionWord = !first
-    || isB1GrammarToken('enPrep', first)
-    || isB1GrammarToken('enConj', first)
-    || isB1GrammarToken('enDet', first)
-    || isB1GrammarToken('enFirstPerson', first)
-    || isB1GrammarToken('enNeg', first)
-    || isB1GrammarToken('enPoliteness', first)
-    || isB1GrammarToken('enTime', first)
-    || B1_EN_DIRECT_PREFERENCE_VERB_RE.test(first)
-    || isEnglishFiniteIrregular(first);
-  if (firstIsFunctionWord) return false;
-  if (/^[A-Z][a-z]+ing\b/u.test(firstRawWord)) return false;
-  if (/^[A-Z]/u.test(firstRawWord)) {
-    let idx = 0;
-    while (idx < words.length && idx < 6 && /^[A-Z][A-Za-z'’.-]*$/u.test(words[idx] ?? '')) idx += 1;
-    if (idx > 0 && idx < words.length) {
-      const subject = words.slice(0, idx).join(' ');
-      if (clauseReferencesAssertedValue(s, assertedValue) && isEnglishThirdPartyTargetPhrase(subject)) return true;
-    }
-    return false;
+  if (!firstContentToken) return false;
+  if (normalizedAsserted && normalizeB1(s).toLowerCase().startsWith(normalizedAsserted)) return false;
+  if (isB1GrammarToken('enPrep', firstContentLower)
+    || isB1GrammarToken('enConj', firstContentLower)
+    || isB1GrammarToken('enDet', firstContentLower)
+    || isB1GrammarToken('enFirstPerson', firstContentLower)
+    || isB1GrammarToken('enNeg', firstContentLower)
+    || isB1GrammarToken('enPoliteness', firstContentLower)
+    || isB1GrammarToken('enTime', firstContentLower)
+    || B1_EN_DIRECT_PREFERENCE_VERB_RE.test(firstContentLower)
+    || isEnglishFiniteIrregular(firstContentLower)
+    || isB1GrammarToken('enAux', firstContentLower)) return false;
+  if (B1_EN_SUBJECTLESS_DIRECT_RE.test(s)) return false;
+  if (/^[A-Z][a-z]+ing\b/u.test(firstContentToken)) return false;
+  if (contentTokens.length < 3) return false;
+  if (!clauseReferencesAssertedValue(s, assertedValue)) return false;
+  const restTokens = contentTokens.slice(1);
+  const firstIsCjk = /\p{Script=Han}/u.test(firstContentToken);
+  const hasFiniteEnglishPredicate = restTokens.some((token) => isEnglishFinitePredicateWord(token.toLowerCase()));
+  if (firstIsCjk && !hasFiniteEnglishPredicate) return false;
+  if (!hasFiniteEnglishPredicate) {
+    // Non-Latin/Unicode predicate (e.g. Cyrillic/Greek) may sit between the
+    // third-party subject and the candidate value/anaphor; require a content
+    // token outside the asserted value span.
+    const normalized = normalizeB1(s).toLowerCase();
+    const normalizedValue = typeof assertedValue === 'string' && assertedValue.trim().length > 0
+      ? normalizeB1(assertedValue).toLowerCase()
+      : '';
+    const withoutValue = normalizedValue ? normalized.split(normalizedValue).join(' ') : normalized;
+    const leftover = withoutValue.match(/[\p{L}\p{M}][\p{L}\p{M}\p{N}'’._-]*/gu) ?? [];
+    if (leftover.length < 2) return false;
+    if (!leftover.slice(1).some((token) => token !== firstContentLower && /[\p{L}\p{M}]/u.test(token))) return false;
   }
-  if (!/^[a-z]/u.test(firstRawWord)) return false;
-  if (words.length < 3) return false;
-  if (clauseReferencesAssertedValue(s, assertedValue)
-    && /^[a-z][a-z'’-]*\s+(?:was|is)\s+(?:the\s+)?(?:one|person|guy|girl|man|woman|individual)\s+(?:who|that)\b/iu.test(s)) return true;
-  const secondLower = (words[1] ?? '').replace(/[^a-z'’-]/gu, '').toLowerCase();
-  if (isB1GrammarToken('enPrep', secondLower)) return false;
-  if (!isEnglishFinitePredicateWord(secondLower)) return false;
-  return clauseReferencesAssertedValue(s, assertedValue);
+  return true;
 }
 
 function looksLikeEnglishFullSentenceAttribution(segment: string, assertedValue?: string): boolean {

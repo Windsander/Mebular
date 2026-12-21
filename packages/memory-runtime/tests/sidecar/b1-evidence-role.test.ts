@@ -2782,4 +2782,61 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+
+  it('fails closed for Unicode/non-ASCII third-party subjects across preference and skill short/full quotes', () => {
+    const unicodeNames = [
+      'My fiancé', 'My fiancée', 'André', 'José', 'Müller', 'Renée', 'Zoë', 'Søren',
+      'Łukasz', 'Dvořák', 'François', 'Jürgen', 'İbrahim', 'Óscar', 'Nguyễn', 'Élodie', 'Mary-Jane',
+      'Алексей', 'Мария', 'Ελένη', 'Νίκος', 'محمد', 'فاطمة', '张三', '李四', '王五', '山田太郎', '김민수',
+      'e\u0301lodie', 'A\u030Angela', '😀', '🤖', '🧑‍💻', 'Ñoño', 'Çağla', 'Šimon', 'Žofia', 'Þór', 'Øyvind', 'Åsa', 'Đorđe',
+    ];
+    const predicates = ['recommended it', 'chose it', 'suggested it', 'approved it', 'endorsed it', 'cherished it', 'champions it'];
+    const evalPref = (text: string, quote: string, value = 'VS Code') => {
+      const c = chunk({ text, messageId: `mi_${sha(text + quote).slice(0, 10)}` });
+      return evaluateB1Candidate({
+        kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value },
+        rawEvidence: [{ sourceChunkId: c.sourceChunkId, messageId: c.messageId, role: c.role, quote, quoteKind: 'quote' }],
+        chunks: [c], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: null,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const evalSkill = (text: string, quote: string) => {
+      const c = chunk({ text, messageId: `ms_${sha(text + quote).slice(0, 10)}` });
+      return evaluateB1Candidate({
+        kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+        rawEvidence: [{ sourceChunkId: c.sourceChunkId, messageId: c.messageId, role: c.role, quote, quoteKind: 'quote' }],
+        chunks: [c], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    for (const name of unicodeNames) {
+      for (const predicate of predicates) {
+        const prefText = `My editor is VS Code. ${name} ${predicate}.`;
+        expect(evalPref(prefText, 'My editor is VS Code'))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        expect(evalPref(prefText, prefText))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        const skillText = `Please use Vim. ${name} ${predicate}.`;
+        expect(evalSkill(skillText, 'Please use Vim'))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        expect(evalSkill(skillText, skillText))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      }
+      for (const predicate of ['recommended VS Code', 'chose VS Code']) {
+        const repeated = `My editor is VS Code. ${name} ${predicate}.`;
+        expect(evalPref(repeated, 'My editor is VS Code'))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        expect(evalPref(repeated, repeated))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      }
+    }
+    // Direct Unicode value and unrelated independent sentences remain accepted.
+    expect(evalPref('I prefer Café', 'I prefer Café', 'Café'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    expect(evalPref('My editor is VS Code. My fiancé is a doctor.', 'My editor is VS Code'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    expect(evalPref('My editor is VS Code. My fiancé is a doctor.', 'My editor is VS Code. My fiancé is a doctor.'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+  });
+
 });

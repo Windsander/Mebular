@@ -2211,9 +2211,7 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       'My editor is VS Code. A plugin from Acme is great.',
       'My editor is VS Code. The tool from Linear works well.',
       'I use VS Code because the extensions make it great',
-      'I use VS Code because the terminal makes it easy',
       'I use VS Code because the UI makes it easy',
-      'I use VS Code because the plugin makes it easy',
       'I use VS Code because the integrated terminal makes it easy',
       'I use VS Code because the keyboard shortcuts make it fast',
       'My editor is VS Code because the debugger makes it easy',
@@ -3080,6 +3078,8 @@ describe('evidence/golden: frozen core template instances (no legacy allowlist)'
       ['我的偏好是 Xcode', 'Xcode'],
       ['我的偏好是 ap-southeast-1', 'ap-southeast-1'],
       ['我的偏好是 C++', 'C++'],
+      ['I use VS Code because the terminal makes it easy', 'VS Code'],
+      ['I use VS Code because the plugin makes it easy', 'VS Code'],
     ];
     for (const [text, value] of rows) {
       const result = pr2Evaluate(text, text, 'preference', value);
@@ -3511,10 +3511,65 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     }
   });
 
+  it('generalizes the closed because-reason template over random feature filler and rejects third-party/collective reasons', () => {
+    const random = mulberry32(0xc0ffee);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const featureWords = ['debugger', 'keyboard', 'plugin', 'terminal', 'compiler', 'module', 'editor', 'zqxj', 'feature-42'];
+    const blockedReasons = [
+      'John', 'my friend', 'the committee', 'the board', 'the team', 'the company', 'the government',
+      'the decision', 'the recommendation', 'the policy', 'the author', 'the manager', 'the cto', 'the user',
+    ];
+    for (let iteration = 0; iteration < 14; iteration += 1) {
+      const value = `${pick(valueAtoms)}-${Math.floor(random() * 1000)}`;
+      const feature = pick(featureWords);
+      for (const verb of ['use', 'recommend']) {
+        const positive = `I ${verb} ${value} because the ${feature} makes it easy`;
+        for (const profile of ['preference', 'fact'] as const) {
+          for (const quote of [positive, value]) {
+            expect({ iteration, positive, quote, profile, result: pr2Evaluate(positive, quote, profile, value) })
+              .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+          }
+        }
+        for (const subject of blockedReasons) {
+          const negative = `I ${verb} ${value} because ${subject} makes it easy`;
+          for (const profile of ['preference', 'fact'] as const) {
+            expect({ iteration, negative, profile, result: pr2Evaluate(negative, negative, profile, value) })
+              .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+          }
+        }
+        for (const badReason of [
+          `because the ${feature} handles it`,
+          `because the ${feature} is built into it`,
+          `because the ${feature} integrated into it`,
+        ]) {
+          const negative = `I ${verb} ${value} ${badReason}`;
+          expect({ negative, result: pr2Evaluate(negative, negative, 'preference', value) }).toMatchObject({ result: { ok: false } });
+        }
+      }
+      for (const standalone of [`The ${feature} makes it easy`, `The ${feature} makes ${value} easy`]) {
+        expect({ standalone, result: pr2Evaluate(standalone, standalone, 'preference', value) }).toMatchObject({ result: { ok: false } });
+      }
+    }
+    for (const feature of featureWords) {
+      expect(pr2Evaluate(`I use VS Code because the ${feature} makes it easy`, `I use VS Code because the ${feature} makes it easy`, 'preference', 'VS Code'))
+        .toMatchObject({ ok: true, confirmation: 'explicit' });
+    }
+  });
+
   it('rejects passive participial/by-agent appositive and relative attribution over random filler', () => {
     const historicalAppositive = [
       'My editor is VS Code. Chosen by John, the team lead.',
       'My editor is VS Code. Approved by John, the CTO.',
+      'My editor is VS Code. Chosen by John, the one chosen.',
+      'My editor is VS Code. Chosen by John, the one selected.',
+      'My editor is VS Code. Chosen by John, the one approved.',
+      'My editor is VS Code. Chosen by John, the one appointed.',
+      'My editor is VS Code. Chosen by John, the one appointed CTO.',
+      'My editor is VS Code. Chosen by John, the one chosen by John.',
+      'My editor is VS Code. Chosen by John, the one approved by the board.',
+      'My editor is VS Code. Chosen by John, who is the CTO.',
+      'My editor is VS Code. Chosen by John, appointed CTO.',
+      'My editor is VS Code. Chosen by John, the CTO.',
     ];
     for (const text of historicalAppositive) {
       for (const profile of ['preference', 'fact'] as const) {
@@ -3555,6 +3610,15 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
         `My editor is ${value}. Approved by ${name}, who leads the team.`,
         `My editor is ${value}. Recommended by ${name} for the team.`,
       ];
+      const pastParticiples = ['chosen', 'selected', 'approved', 'appointed'];
+      for (const participle of pastParticiples) {
+        variants.push(`My editor is ${value}. Chosen by ${name}, the one ${participle}.`);
+        variants.push(`My editor is ${value}. Chosen by ${name}, the one ${participle} by ${name}.`);
+        variants.push(`My editor is ${value}. ${participle} by ${name}, the one ${participle}.`);
+      }
+      variants.push(`My editor is ${value}. Chosen by ${name}, who is the ${role}.`);
+      variants.push(`My editor is ${value}. Chosen by ${name}, appointed ${role}.`);
+      variants.push(`My editor is ${value}. Chosen by ${name}, the ${role}.`);
       for (const text of variants) {
         const anchor = `My editor is ${value}`;
         const shortQuote = text.includes(anchor) ? anchor : value;
@@ -3783,10 +3847,77 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(source).toContain('bytes > 8 * 1024');
     expect(source).toContain('hash !== B1_EVIDENCE_GRAMMAR_HASH');
     expect(Object.keys(rawObj)).toEqual(expect.arrayContaining([
-      'enFirstPerson', 'enCopula', 'enAttributionPreps', 'enDirectiveLead', 'enReportVerbs',
-      'enExternalSources', 'enPerception', 'enExternalPhrases', 'enDirectivePhrases',
-      'schemaEn', 'schemaZh', 'enAssertVerbs', 'zhAssertVerbs', 'zhTemplateWords', 'enTemplateWords',
+      'enFirstPerson', 'enCopula', 'enAttributionPreps', 'enReportVerbs', 'enExternalSources',
+      'enPerception', 'enReasonBlockedSubjects', 'enExternalPhrases', 'enDirectivePhrases',
+      'schemaEn', 'schemaZh', 'enAssertVerbs', 'zhAssertVerbs',
     ]));
+
+    const frozenTemplateAllowlist: Record<string, readonly string[]> = {
+      b1ChineseDirectiveSlotText: ['请记住', '以后', '都', '使用', '编辑'],
+      matchB1S1EnglishClause: ['i', 'we'],
+      isB1EnglishReasonEffect: ['the', 'makes', 'it', 'easy'],
+      matchB1S2English: ['my', 'our', 'that', 'which'],
+      matchB1S2Chinese: ['我的', '是', '为'],
+      matchB1S3English: ['the', 'i', 'we'],
+      matchB1S3Chinese: ['是', '为', '我选的', '我的首选编辑器', '我的决定', '我的选择'],
+      matchB1S4English: ['i', 'want', 'you', 'to', 'use', 'please', 'always', 'remember', 'kindly', 'from', 'now', 'on'],
+      matchB1S5Beneficiary: ['is', 'the', 'best', 'editor', 'for', 'me', 'works', 'great'],
+      matchB1S6HedgeEnglish: ['i', 'think', 'we', 'using', 'is', 'good'],
+      matchB1S6HedgeChinese: ['我觉得'],
+    };
+    const structuralLiteralAllowlist: Record<string, readonly string[]> = {
+      b1ClauseHasAnaphor: ['it', 'them', 'this', 'that', 'these', 'those'],
+      clauseHasB1VendorOrigin: ['from', 'by'],
+      b1RightAfterCommaIsFiniteIndependentClause: ['the', 'a', 'an', 'ed', 'en'],
+      sentenceHasB1ThirdPartyPossessive: ['my', 'our', 'it', 'there', 'what'],
+      sentenceHasB1PrepositionalAttribution: ['by', 'from'],
+      b1SentenceHasFirstPersonMarker: ['i', 'we', 'me', 'us'],
+      ensureEvidenceMetaNoQuote: ['text', 'content', 'snippet', 'body'],
+      clauseHasB1HanThirdPartySubject: ['请记住'],
+      hasB1NegationCue: ["n't"],
+    };
+    const controlWords = new Set(['word', 'punct', 'cjk', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
+    const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;
+    const tokenLiteralViolations: string[] = [];
+    const decisionStart = lineOf(sf.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'pushB1BlockerHit')!);
+    for (const node of sf.statements) {
+      if (!ts.isFunctionDeclaration(node) || !node.name || lineOf(node) < decisionStart) continue;
+      const literals = new Set<string>();
+      const collect = (nodeInner: ts.Node): void => {
+        if (ts.isStringLiteral(nodeInner) && wordLiteralRe.test(nodeInner.text) && !controlWords.has(nodeInner.text)) literals.add(nodeInner.text);
+        ts.forEachChild(nodeInner, collect);
+      };
+      collect(node.body!);
+      if (literals.size >= 2) {
+        const allowed = frozenTemplateAllowlist[node.name.text] ?? structuralLiteralAllowlist[node.name.text];
+        if (!allowed) tokenLiteralViolations.push(`${node.name.text}:${[...literals].join(',')}`);
+        else {
+          for (const literal of literals) if (!allowed.includes(literal)) tokenLiteralViolations.push(`${node.name.text}:${literal}`);
+        }
+      } else if (literals.size === 1) {
+        const only = [...literals][0]!;
+        const allowed = frozenTemplateAllowlist[node.name.text] ?? structuralLiteralAllowlist[node.name.text];
+        if (allowed && !allowed.includes(only)) tokenLiteralViolations.push(`${node.name.text}:${only}`);
+        const grammarTokens = new Set(Object.values(rawObj).flat());
+        if (!allowed && !grammarTokens.has(only)) tokenLiteralViolations.push(`${node.name.text}:${only}`);
+      }
+    }
+    expect(tokenLiteralViolations).toEqual([]);
+    expect(Object.keys(frozenTemplateAllowlist)).toEqual(expect.arrayContaining(['matchB1S4English', 'matchB1S5Beneficiary']));
+    const reasonNode = sf.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'isB1EnglishReasonEffect');
+    const reasonLiterals = new Set<string>();
+    function collectReasonLiterals(nodeInner: ts.Node): void {
+      if (ts.isStringLiteral(nodeInner) && wordLiteralRe.test(nodeInner.text) && !controlWords.has(nodeInner.text)) reasonLiterals.add(nodeInner.text);
+      ts.forEachChild(nodeInner, collectReasonLiterals);
+    }
+    collectReasonLiterals(reasonNode!.body!);
+    expect([...reasonLiterals].sort()).toEqual(['easy', 'it', 'makes', 'the']);
+    expect(source).not.toContain('debugger');
+    expect(source).not.toContain('enTemplateWords');
+    expect((source.match(/enReasonBlockedSubjects/gu) ?? []).length).toBe(3);
+    // S4/S5 functions are explicitly registered; no unregistered multi-token sentence special cases.
+    expect(frozenTemplateAllowlist.matchB1S4English).toEqual(['i', 'want', 'you', 'to', 'use', 'please', 'always', 'remember', 'kindly', 'from', 'now', 'on']);
+    expect(frozenTemplateAllowlist.matchB1S5Beneficiary).toEqual(['is', 'the', 'best', 'editor', 'for', 'me', 'works', 'great']);
 
     // Legacy §4 is empty and no legacy function/const exists anywhere.
     expect(source).not.toMatch(/function legacy\w+\(/u);

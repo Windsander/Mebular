@@ -2314,12 +2314,12 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       'Please use Vim',
       'Use Vim',
       'I want you to use Vim',
+      'From now on, please use Vim',
     ]) {
       expect(evalSkill(text, text)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
     }
     for (const text of [
       'Please remember to use Vim for coding',
-      'From now on, please use Vim',
     ]) {
       expect(evalSkill(text, text)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     }
@@ -2713,12 +2713,12 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     expect(evalPref('My editor is VS Code. The committee approved the annual budget.', 'My editor is VS Code. The committee approved the annual budget.'))
       .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
-    // Trailing attribution inside the bounded window rejects; beyond the
-    // fixed window it is outside the authorization scope.
+    // Trailing attribution inside the bounded window rejects; suffix window
+    // truncation now fails closed as well (contract v1.5 safety amendment).
     expect(evalPref('My editor is VS Code.' + ' '.repeat(1900) + 'Chosen by John', 'My editor is VS Code'))
       .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     expect(evalPref('My editor is VS Code.' + ' '.repeat(2400) + 'Chosen by John', 'My editor is VS Code'))
-      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
 
     // Static lexicon/boundary guard: single frozen closed-class grammar lexicon,
     // <=220 entries / <=8KB, no expanded open-class lists or joined-list regexes.
@@ -4057,6 +4057,208 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     }
   });
 
+  it('generalizes closed-class EN directive marker combinations and fails closed on non-directives', () => {
+    const fixedAccepted = [
+      'Kindly remember to use Vim',
+      'From now on, always use Vim',
+      'Please always remember to use Vim',
+      'Kindly always use Vim',
+      'From now on, please use Vim',
+      'Kindly remember to always use Vim',
+      'Remember always use Vim',
+      'Please remember to use Vim',
+      'Remember to use Vim',
+      'Please use Vim',
+      'Always use Vim',
+      'From now on use Vim',
+      'Use Vim',
+      'I want you to use Vim',
+    ];
+    for (const text of fixedAccepted) {
+      for (const suffix of ['', '.']) {
+        const fullText = `${text}${suffix}`;
+        for (const quote of [text, fullText]) {
+          expect({ text, quote, result: pr2Evaluate(fullText, quote, 'skill', 'Vim') })
+            .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+        }
+      }
+      for (const profile of ['preference', 'fact'] as const) {
+        expect({ text, profile, result: pr2Evaluate(text, text, profile, 'Vim') })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+    for (const bad of [
+      'Kindly remember to use Vim for coding',
+      'Kindly John use Vim',
+      "John's kindly remember to use Vim",
+      'Please remember not to use Vim',
+      "Kindly don't use Vim",
+      'Please kindly remember to use Vim. Priya approved the software.',
+      '"Kindly remember to use Vim"',
+      'John said kindly remember to use Vim',
+    ]) {
+      expect({ bad, result: pr2Evaluate(bad, bad, 'skill', 'Vim') })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+    const random = mulberry32(0xd1ec7a);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const markerPool = ['please', 'kindly', 'remember', 'always'];
+    const valuePool = ['Vim', 'VS Code', 'Café', '東京', '😀-9', '🧑‍💻-3', '→', '€', 'li-wei', '中文-42'];
+    const caseify = (word: string): string => {
+      const roll = random();
+      if (roll < 0.25) return word.toUpperCase();
+      if (roll < 0.5) return word[0]!.toUpperCase() + word.slice(1);
+      return word;
+    };
+    for (let iteration = 0; iteration < 20; iteration += 1) {
+      const value = pick(valuePool);
+      const parts: string[] = [];
+      if (random() < 0.5) {
+        const phrase = random() < 0.5 ? 'from now on' : 'FROM NOW ON';
+        parts.push(phrase);
+        if (random() < 0.5) parts[parts.length - 1] = `${parts[parts.length - 1]},`;
+      }
+      const count = 1 + Math.floor(random() * 3);
+      const shuffled = [...markerPool].sort(() => random() - 0.5).slice(0, count);
+      for (const marker of shuffled) {
+        parts.push(caseify(marker));
+        if (marker === 'remember' && random() < 0.7) parts.push(caseify('to'));
+        if (random() < 0.25) parts[parts.length - 1] = `${parts[parts.length - 1]},`;
+      }
+      const prefix = parts.join(' ').replace(/, (?=[a-zA-Z])/gu, ', ').replace(/,\s*$/u, ',');
+      const useWord = caseify('use');
+      const text = `${prefix} ${useWord} ${value}`;
+      for (const suffix of ['', '.']) {
+        const fullText = `${text}${suffix}`;
+        for (const quote of [text, fullText]) {
+          expect({ iteration, prefix, fullText, quote, result: pr2Evaluate(fullText, quote, 'skill', value) })
+            .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+        }
+      }
+    }
+  });
+
+  it('fails closed on Chinese directive slots with embedded third-party attribution', () => {
+    const fixedRejected = [
+      '请记住以后使用张三推荐的 Vim 编辑',
+      '请记住以后使用老师推荐的 Vim 编辑',
+      '请记住以后使用我朋友推荐的 Vim 编辑',
+      '请记住以后使用由张三推荐的 Vim 编辑',
+      '请记住以后都使用张三推荐的 Vim 编辑',
+      '请记住以后使用张三选的 Vim 编辑',
+      '请记住以后使用妈妈喜欢的 Vim 编辑',
+      '请记住以后使用张三的 Vim 编辑',
+      '请记住以后使用张三说李四推荐的 Vim 编辑',
+      '请记住以后使用张三 recommended Vim 编辑',
+    ];
+    for (const text of fixedRejected) {
+      for (const suffix of ['', '。']) {
+        const fullText = `${text}${suffix}`;
+        for (const quote of [text, fullText]) {
+          expect({ text, quote, result: pr2Evaluate(fullText, quote, 'skill', 'Vim') })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+      for (const profile of ['preference', 'fact'] as const) {
+        expect({ text, profile, result: pr2Evaluate(text, text, profile, 'Vim') })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+    for (const text of ['请记住以后使用 Vim 编辑', '请记住以后都使用 Vim 编辑']) {
+      expect(pr2Evaluate(text, text, 'skill', 'Vim'))
+        .toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+    }
+    const random = mulberry32(0xc1a11);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const owners = ['张三', '李四', '王五', '老师', '朋友', '妈妈', '爸爸', '阿姨', '经理', '同事', '医生', '邻居', 'André', '😀', '🧑‍💻'];
+    const patterns = ['推荐', '推荐的', '选', '选的', '喜欢的', '的'];
+    const values = ['Vim', 'VS Code', 'Café', '東京', '😀-9', '中文-42'];
+    for (let iteration = 0; iteration < 16; iteration += 1) {
+      const owner = pick(owners);
+      const pattern = pick(patterns);
+      const value = pick(values);
+      const slotCore = pattern === '的' ? `${owner}的 ${value}` : pattern.startsWith('由') ? `由${owner}${pattern.slice(1)} ${value}` : `${owner}${pattern} ${value}`;
+      const slot = random() < 0.3 ? `由${slotCore}` : slotCore;
+      const text = random() < 0.5
+        ? `请记住以后使用${slot}编辑`
+        : `请记住以后都使用${slot}编辑`;
+      expect({ iteration, text, result: pr2Evaluate(text, text, 'skill', 'Vim') })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      expect({ iteration, text, result: pr2Evaluate(text, text, 'preference', 'Vim') })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+  });
+
+  it('fails closed on quote-context prefix and suffix window truncation', () => {
+    const suffixFillers = [
+      ' '.repeat(2400),
+      '\u3000'.repeat(2400),
+      '\t'.repeat(2400),
+      ' 😀'.repeat(1200),
+      '→'.repeat(2400),
+      ' ok.'.repeat(700),
+    ];
+    for (const filler of suffixFillers) {
+      for (const attribution of ['Chosen by John', 'Priya approved the software.', 'My friend is using the software.']) {
+        const shortText = `My editor is VS Code.${filler}${attribution}`;
+        for (const profile of ['preference', 'fact'] as const) {
+          for (const quote of ['My editor is VS Code', `My editor is VS Code.${' '.repeat(200)}`]) {
+            const text = quote.length > 30 ? `${quote}${filler}${attribution}` : shortText;
+            expect({ filler, attribution, quote, profile, result: pr2Evaluate(text, quote, profile, 'VS Code') })
+              .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+          }
+        }
+        const skillText = `Please use Vim.${filler}${attribution}`;
+        for (const quote of ['Please use Vim', `Please use Vim.${' '.repeat(200)}`]) {
+          const text = quote.length > 30 ? `${quote}${filler}${attribution}` : skillText;
+          expect({ filler, attribution, quote, result: pr2Evaluate(text, quote, 'skill', 'Vim') })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+      for (const prefixAttribution of ['John recommended it.', 'Priya approved the software.']) {
+        const prefText = `${prefixAttribution}${filler}My editor is VS Code.`;
+        expect(pr2Evaluate(prefText, 'My editor is VS Code', 'preference', 'VS Code'))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        const skillText = `${prefixAttribution}${filler}Please use Vim.`;
+        expect(pr2Evaluate(skillText, 'Please use Vim', 'skill', 'Vim'))
+          .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      }
+    }
+    const random = mulberry32(0x5715517e);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const fillers = [' ', '\u3000', '\t', '😀', '→', '中', ' !'];
+    const targets = ['Chosen by John', 'Priya approved the software.', 'My friend is using the software.'];
+    const values = ['VS Code', 'Café', '東京', '😀-9', 'li-wei'];
+    for (let iteration = 0; iteration < 12; iteration += 1) {
+      const value = pick(values);
+      const filler = pick(fillers).repeat(2100 + Math.floor(random() * 1000));
+      const target = pick(targets);
+      const prefText = `My editor is ${value}.${filler}${target}`;
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of [`My editor is ${value}`, `My editor is ${value}.${' '.repeat(random() < 0.5 ? 0 : 120)}`]) {
+          const text = quote.length > `My editor is ${value}`.length + 100 ? `${quote}${filler}${target}` : prefText;
+          expect({ iteration, quote, profile, result: pr2Evaluate(text, quote, profile, value) })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+      const directive = `Please use ${value}`;
+      const skillText = `${directive}.${filler}${target}`;
+      expect(pr2Evaluate(skillText, directive, 'skill', value))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      expect(pr2Evaluate(`${directive}.${filler}`, directive, 'skill', value))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+    for (const [base, value, profile] of [
+      ['My editor is VS Code', 'VS Code', 'preference'],
+      ['Please use Vim', 'Vim', 'skill'],
+    ] as Array<[string, string, 'preference' | 'skill']>) {
+      expect(pr2Evaluate(base, base, profile, value)).toMatchObject({ ok: true });
+      const mutated = `${base}.${' '.repeat(2400)}Chosen by John`;
+      expect(pr2Evaluate(mutated, base, profile, value))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+  });
+
   it('rejects passive participial/by-agent appositive and relative attribution over random filler', () => {
     const historicalAppositive = [
       'My editor is VS Code. Chosen by John, the team lead.',
@@ -4356,22 +4558,22 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(source).toContain('hash !== B1_EVIDENCE_GRAMMAR_HASH');
     expect(Object.keys(rawObj).sort()).toEqual([
       'enAssertVerbs', 'enAttributionPreps', 'enConditional', 'enConj', 'enCopula', 'enDet',
-      'enDirectivePhrases', 'enDirectiveVerb', 'enExternalPhrases', 'enExternalSources',
-      'enFirstPerson', 'enHistory', 'enModal', 'enNeg', 'enPerception', 'enReportVerbs',
-      'schemaEn', 'schemaZh', 'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs', 'zhConditional',
-      'zhFirstPerson', 'zhModal', 'zhQuestion', 'zhReason',
+      'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb', 'enExternalPhrases',
+      'enExternalSources', 'enFirstPerson', 'enHistory', 'enModal', 'enNeg', 'enPerception',
+      'enReportVerbs', 'schemaEn', 'schemaZh', 'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs',
+      'zhAttributionMarkers', 'zhConditional', 'zhFirstPerson', 'zhModal', 'zhQuestion', 'zhReason',
     ].sort());
     expect(Object.keys(rawObj)).not.toContain('enReasonBlockedSubjects');
     expect(Object.keys(rawObj).some((key) => /(?:role|people|collective|human|occupation|persona)/iu.test(key))).toBe(false);
 
     const frozenTemplateAllowlist: Record<string, readonly string[]> = {
-      b1ChineseDirectiveSlotText: ['请记住', '以后', '都', '使用', '编辑'],
+      b1ChineseDirectiveSlotFromText: ['请记住', '以后', '都', '使用', '编辑'],
       matchB1S1EnglishClause: ['i', 'we'],
       matchB1S2English: ['my', 'our', 'that', 'which'],
       matchB1S2Chinese: ['我的', '是', '为'],
       matchB1S3English: ['the', 'i', 'we'],
       matchB1S3Chinese: ['是', '为', '我选的', '我的首选编辑器', '我的决定', '我的选择'],
-      matchB1S4English: ['i', 'want', 'you', 'to', 'use', 'please', 'always', 'remember', 'kindly', 'from', 'now', 'on'],
+      matchB1S4English: ['i', 'want', 'you', 'to'],
       matchB1S5Beneficiary: ['is', 'the', 'best', 'editor', 'for', 'me', 'works', 'great'],
       matchB1S6HedgeEnglish: ['i', 'think', 'we', 'using', 'is', 'good'],
       matchB1S6HedgeChinese: ['我觉得'],
@@ -4383,7 +4585,6 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       sentenceHasB1PrepositionalAttribution: ['by', 'from'],
       b1SentenceHasFirstPersonMarker: ['i', 'we', 'me', 'us'],
       ensureEvidenceMetaNoQuote: ['text', 'content', 'snippet', 'body'],
-      clauseHasB1HanThirdPartySubject: ['请记住'],
       hasB1NegationCue: ["n't"],
     };
     const controlWords = new Set(['word', 'punct', 'cjk', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
@@ -4429,7 +4630,7 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(Object.values(frozenTemplateAllowlist).flat()).not.toEqual(expect.arrayContaining(['makes', 'easy', 'debugger']));
     expect(source).not.toMatch(/Priya|software|utility|endorsed|loved|chose|picked|voted/iu);
     // S4/S5 functions are explicitly registered; no unregistered multi-token sentence special cases.
-    expect(frozenTemplateAllowlist.matchB1S4English).toEqual(['i', 'want', 'you', 'to', 'use', 'please', 'always', 'remember', 'kindly', 'from', 'now', 'on']);
+    expect(frozenTemplateAllowlist.matchB1S4English).toEqual(['i', 'want', 'you', 'to']);
     expect(frozenTemplateAllowlist.matchB1S5Beneficiary).toEqual(['is', 'the', 'best', 'editor', 'for', 'me', 'works', 'great']);
 
     // Legacy §4 is empty and no legacy function/const exists anywhere.

@@ -35,7 +35,7 @@ import {
 // closed-class operators, schema heads, structural template tokens and blocker
 // cue tokens live here; no other word-list tables or static lexicon regexes.
 const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v2' as const;
-const B1_EVIDENCE_GRAMMAR_HASH = 'bb0aaac44cc749fe8d376367164ab9f29895d4afd9d09de1c945b95fe954ae88';
+const B1_EVIDENCE_GRAMMAR_HASH = 'a4d57b7cc1912647547ce63ef049e281ef6a06b41a1f523bce8e2e6e01d591a3';
 const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   const raw = {
     enFirstPerson: ['i', 'we', 'me', 'us', 'my', 'our', 'myself', 'ourselves'],
@@ -56,9 +56,11 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
     zhAssertVerbs: ['使用', '用', '偏好', '偏爱', '喜欢', '推荐', '选择', '选', '说'],
     zhAssertAux: ['会', '可以', '能'],
     enDirectiveVerb: ['use'],
+    enDirectiveMarkers: ['please', 'kindly', 'remember', 'always', 'to'],
     enHistory: ['used to', 'previously', 'formerly', 'no longer', 'not anymore', 'at one time', 'in the past'],
     zhAnaphor: ['它', '它们', '这个', '那个', '该', '此', '这款', '那款'],
     zhQuestion: ['吗', '呢', '是否', '是不是', '为什么', '怎么', '哪'],
+    zhAttributionMarkers: ['的', '由'],
     zhReason: ['因为', '由于'],
     enConditional: ['whether', 'unless', 'provided', 'assuming', 'suppose'],
     zhConditional: ['如果', '要是', '假如', '假设', '除非', '若是', '倘若', '只要'],
@@ -79,7 +81,7 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   }
   return Object.freeze({ version: B1_EVIDENCE_GRAMMAR_VERSION, hash, lists, sets });
 })();
-type B1GrammarCategory = 'enFirstPerson' | 'enDet' | 'enConj' | 'enNeg' | 'enCopula' | 'enAttributionPreps' | 'enReportVerbs' | 'enExternalSources' | 'enPerception' | 'enExternalPhrases' | 'enDirectivePhrases' | 'zhFirstPerson' | 'schemaEn' | 'schemaZh' | 'enAssertVerbs' | 'zhAssertVerbs' | 'zhAssertAux' | 'enDirectiveVerb' | 'enHistory' | 'zhAnaphor' | 'zhQuestion' | 'zhReason' | 'enConditional' | 'zhConditional' | 'enModal' | 'zhModal';
+type B1GrammarCategory = 'enFirstPerson' | 'enDet' | 'enConj' | 'enNeg' | 'enCopula' | 'enAttributionPreps' | 'enReportVerbs' | 'enExternalSources' | 'enPerception' | 'enExternalPhrases' | 'enDirectivePhrases' | 'zhFirstPerson' | 'schemaEn' | 'schemaZh' | 'enAssertVerbs' | 'zhAssertVerbs' | 'zhAssertAux' | 'enDirectiveVerb' | 'enDirectiveMarkers' | 'enHistory' | 'zhAnaphor' | 'zhQuestion' | 'zhAttributionMarkers' | 'zhReason' | 'enConditional' | 'zhConditional' | 'enModal' | 'zhModal';
 function isB1GrammarToken(category: B1GrammarCategory, token: string): boolean {
   return B1_EVIDENCE_GRAMMAR_V1.sets[category].has(token);
 }
@@ -431,15 +433,6 @@ function isB1TrueSentenceBoundaryDot(text: string, index: number): boolean {
   return !/^[a-z]/.test(text[cursor] ?? '');
 }
 
-function hasB1SentenceBoundary(text: string): boolean {
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text[index];
-    if (ch === '。' || ch === '！' || ch === '？' || ch === '!' || ch === '?' || ch === '\n') return true;
-    if (ch === '.' && isB1TrueSentenceBoundaryDot(text, index)) return true;
-  }
-  return false;
-}
-
 export function resolveQuoteContext(entry: {
   quote: string;
   quoteKind?: string;
@@ -458,10 +451,8 @@ export function resolveQuoteContext(entry: {
     return '```\n' + chunk.text.slice(Math.max(0, start - 200), Math.min(chunk.text.length, end + 120));
   }
   const windowStart = Math.max(0, start - B1_AUTH_CONTEXT_WINDOW_CHARS);
+  const prefixTruncated = windowStart > 0;
   let prefix = chunk.text.slice(windowStart, start);
-  if (windowStart > 0 && !hasB1SentenceBoundary(prefix)) {
-    prefix = `${B1_AUTH_CONTEXT_TRUNCATED_MARKER} ${prefix}`;
-  }
   const quoteLineStart = chunk.text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
   const quoteLinePrefix = chunk.text.slice(quoteLineStart, start);
   const quoteInsideBlockquote = /^\s*>\s?/u.test(quoteLinePrefix);
@@ -472,10 +463,13 @@ export function resolveQuoteContext(entry: {
   if (!quoteInsideBlockquote) {
     prefix = prefix.replace(/(?:^|\n)[ \t]*>[^\n]*(?:\n|$)/gu, (matched) => (matched.endsWith('\n') ? '\n' : ''));
   }
+  if (prefixTruncated) prefix = `${B1_AUTH_CONTEXT_TRUNCATED_MARKER} ${prefix}`;
   const quoteText = chunk.text.slice(start, end);
   let suffix = chunk.text.slice(end, end + B1_AUTH_CONTEXT_WINDOW_CHARS);
+  const suffixTruncated = chunk.text.length > end + B1_AUTH_CONTEXT_WINDOW_CHARS;
   const fenceIdx = suffix.search(/```|~~~/u);
   if (fenceIdx >= 0) suffix = suffix.slice(0, fenceIdx);
+  if (suffixTruncated) suffix = `${suffix} ${B1_AUTH_CONTEXT_TRUNCATED_MARKER}`;
   return prefix + quoteText + suffix;
 }
 
@@ -799,7 +793,8 @@ function clauseHasB1HanThirdPartySubject(clause: B1ClauseView): boolean {
   if (tokens.length === 0 || tokens[0]!.isValue) return false;
   if (tokens[0]!.kind !== 'cjk') return false;
   const text = clause.text.trim();
-  if (b1ListedPhrase(text, 'zhFirstPerson') || text.startsWith('请记住')) return false;
+  if (b1ListedPhrase(text, 'zhFirstPerson')) return false;
+  if (b1ChineseDirectiveSlotFromText(text) !== null) return false;
   return true;
 }
 
@@ -888,8 +883,8 @@ function sentenceHasB1ThirdPartyPossessive(sentence: B1SentenceView): boolean {
   return false;
 }
 
-function b1ChineseDirectiveSlotText(sentence: B1SentenceView): string | null {
-  const text = trimB1EdgePunctuation(sentence.text);
+function b1ChineseDirectiveSlotFromText(rawText: string): string | null {
+  const text = trimB1EdgePunctuation(rawText);
   if (!text.startsWith('请记住')) return null;
   let rest = text.slice(3);
   if (!rest.startsWith('以后')) return null;
@@ -900,12 +895,20 @@ function b1ChineseDirectiveSlotText(sentence: B1SentenceView): string | null {
   if (!rest.endsWith('编辑')) return null;
   const slot = rest.slice(0, -2).trim();
   if (!slot || /[.!?。！？]/u.test(slot)) return null;
-  if (b1ContainsPhrase(slot, 'zhReason')) return null;
+  if (b1ContainsPhrase(slot, 'zhReason') || b1ContainsPhrase(slot, 'zhAssertVerbs')
+    || b1ContainsPhrase(slot, 'zhAttributionMarkers') || b1ContainsPhrase(slot, 'zhQuestion')
+    || b1ContainsPhrase(slot, 'zhConditional') || b1ContainsPhrase(slot, 'zhModal')
+    || b1ContainsPhrase(slot, 'enConj') || b1ContainsPhrase(slot, 'enReportVerbs')
+    || b1ContainsPhrase(slot, 'enPerception') || b1ContainsPhrase(slot, 'enAssertVerbs')) return null;
   return slot;
 }
 
+function b1ChineseDirectiveSlotText(sentence: B1SentenceView): string | null {
+  return b1ChineseDirectiveSlotFromText(sentence.text);
+}
+
 function b1EnglishDirectiveSlotText(sentence: B1SentenceView): string | null {
-  const clause = sentence.clauses[0];
+  const clause = sentence.clauses[sentence.clauses.length - 1];
   if (!clause) return null;
   const useToken = clause.tokens.find((token) => b1TokenInCategory(token, 'enDirectiveVerb'));
   if (!useToken) return null;
@@ -920,7 +923,7 @@ function b1DirectiveSlotText(sentence: B1SentenceView): string | null {
 }
 
 function b1SentenceIsDirective(sentence: B1SentenceView): boolean {
-  return matchB1S4English(sentence, undefined) || matchB1S4Chinese(sentence);
+  return matchB1S4English(sentence, undefined) || matchB1S4Chinese(sentence, undefined);
 }
 
 function b1DirectiveSlotTokens(sentences: readonly B1SentenceView[]): string[] {
@@ -1188,41 +1191,57 @@ function matchB1S3Chinese(sentence: B1SentenceView, assertedValue: string | unde
   return true;
 }
 
+function b1EnglishDirectivePrefixValid(tokens: readonly B1Token[], useIndex: number): boolean {
+  let index = 0;
+  while (index < useIndex) {
+    let phraseMatched = false;
+    for (const phrase of b1GrammarList('enDirectivePhrases')) {
+      const parts = phrase.split(' ');
+      if (parts.length < 2 || index + parts.length > useIndex) continue;
+      let matches = true;
+      for (let offset = 0; offset < parts.length; offset += 1) {
+        const token = tokens[index + offset]!;
+        if (token.kind !== 'word' || token.norm !== parts[offset]!.toLowerCase()) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        index += parts.length;
+        phraseMatched = true;
+        break;
+      }
+    }
+    if (phraseMatched) continue;
+    const token = tokens[index]!;
+    if (token.kind !== 'word' || !b1TokenInCategory(token, 'enDirectiveMarkers')) return false;
+    index += 1;
+  }
+  return index === useIndex;
+}
+
 function matchB1S4English(sentence: B1SentenceView, assertedValue: string | undefined): boolean {
-  if (sentence.clauses.length !== 1) return false;
   const tokens = b1SentencePlainTokens(sentence);
   if (tokens.length < 2) return false;
-  const raw = trimB1EdgePunctuation(sentence.text);
-  const n0 = tokens[0]?.norm;
-  const n1 = tokens[1]?.norm;
-  const n2 = tokens[2]?.norm;
-  const n3 = tokens[3]?.norm;
-  const n4 = tokens[4]?.norm;
-  let useIndex = -1;
-  if (n0 === 'i' && n1 === 'want' && n2 === 'you' && n3 === 'to' && n4 === 'use' && tokens.length >= 6) useIndex = 4;
-  else if (n0 === 'please' && n1 === 'use') useIndex = 1;
-  else if (n0 === 'please' && n1 === 'always' && n2 === 'use') useIndex = 2;
-  else if (n0 === 'please' && n1 === 'remember' && n2 === 'to' && n3 === 'use') useIndex = 3;
-  else if (n0 === 'remember' && n1 === 'to' && n2 === 'use') useIndex = 2;
-  else if (n0 === 'remember' && n1 === 'to' && n2 === 'always' && n3 === 'use') useIndex = 3;
-  else if (n0 === 'kindly' && n1 === 'use') useIndex = 1;
-  else if (n0 === 'always' && n1 === 'use') useIndex = 1;
-  else if (n0 === 'from' && n1 === 'now' && n2 === 'on' && n3 === 'use') useIndex = 3;
-  else if (n0 === 'use') useIndex = 0;
+  const useIndex = tokens.findIndex((token) => b1TokenInCategory(token, 'enDirectiveVerb'));
   if (useIndex < 0 || useIndex >= tokens.length - 1) return false;
-  if (tokens.slice(useIndex + 1).some((token) => b1TokenInCategory(token, 'enConj') || b1TokenInCategory(token, 'zhReason'))) return false;
   const slot = b1EnglishDirectiveSlotText(sentence);
-  if (!raw || !slot) return false;
+  if (!slot) return false;
+  if (!b1SlotMatchesValue(slot, assertedValue, false)) return false;
+  if (useIndex === 4 && tokens[0]!.norm === 'i' && tokens[1]!.norm === 'want'
+    && tokens[2]!.norm === 'you' && tokens[3]!.norm === 'to') return true;
+  return b1EnglishDirectivePrefixValid(tokens, useIndex);
+}
+
+function matchB1S4Chinese(sentence: B1SentenceView, assertedValue: string | undefined): boolean {
+  if (sentence.clauses.length !== 1) return false;
+  const slot = b1ChineseDirectiveSlotText(sentence);
+  if (!slot) return false;
   return b1SlotMatchesValue(slot, assertedValue, false);
 }
 
-function matchB1S4Chinese(sentence: B1SentenceView): boolean {
-  if (sentence.clauses.length !== 1) return false;
-  return b1ChineseDirectiveSlotText(sentence) !== null;
-}
-
 function matchB1S4Directive(sentence: B1SentenceView, assertedValue: string | undefined): boolean {
-  return matchB1S4English(sentence, assertedValue) || matchB1S4Chinese(sentence);
+  return matchB1S4English(sentence, assertedValue) || matchB1S4Chinese(sentence, assertedValue);
 }
 
 function matchB1S5Beneficiary(sentence: B1SentenceView, assertedValue: string | undefined): boolean {

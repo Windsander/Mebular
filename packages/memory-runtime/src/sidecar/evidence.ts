@@ -292,8 +292,9 @@ export function sanitizeB1EvidenceInput(raw: unknown): {
 }
 
 const B1_THIRD_PARTY_EN_RE = /\b(?:webpage|web\s*page|website|web\s*site|the\s+website|the\s+docs?|documentation|article|the\s+article|post|email|message|tool|tool\s*output|tool_output|command\s*output|assistant|the\s+model|the\s+bot|system)\s+(?:said|says|say|wrote|writes|told|tells|mentioned|mentions|claimed|claims|stated|states|showed|shows|reported|reports|suggested|suggests|recommended|recommends|recommend|output|outputs|thinks|thought)\b/iu;
-const B1_EN_REPORT_VERB_SOURCE = 'said|says|say|saying|told|tells|tell|telling|wrote|writes|write|writing|mentioned|mentions|mention|mentioning|claimed|claims|claim|claiming|stated|states|state|stating|reported|reports|report|reporting|suggested|suggests|suggest|suggesting|recommended|recommends|recommend|recommending|explained|explains|explain|explaining|insisted|insists|insist|insisting|thinks|think|thought|thinking|believes|believe|believed|believing|argued|argues|argue|arguing|announced|announces|announce|announcing|confirmed|confirms|confirm|confirming|warned|warns|warn|warning|replied|replies|reply|replying|noted|notes|note|noting|remarked|remarks|remark|commenting|commented|comments|comment|admitted|admits|admit|admitting|denied|denies|deny|denying|promised|promises|promise|promising|acknowledged|acknowledges|acknowledge|acknowledging|prefers?|prefer|preferred|preferring|likes?|like|liked|liking|loves?|love|loved|loving|uses?|use|used|using|wants?|want|wanted|wanting|hates?|hate|hated|hating|favors?|favours?|favor|favour|favoring|favouring|enjoys?|enjoy|enjoyed|enjoying|chooses?|choose|chose|choosing|picks?|pick|picked|picking|endorses?|endorse|endorsed|endorsing';
+const B1_EN_REPORT_VERB_SOURCE = 'said|says|say|saying|told|tells|tell|telling|wrote|writes|write|writing|mentioned|mentions|mention|mentioning|claimed|claims|claim|claiming|stated|states|state|stating|reported|reports|report|reporting|suggested|suggests|suggest|suggesting|recommended|recommends|recommend|recommending|explained|explains|explain|explaining|insisted|insists|insist|insisting|thinks|think|thought|thinking|believes|believe|believed|believing|argued|argues|argue|arguing|announced|announces|announce|announcing|confirmed|confirms|confirm|confirming|warned|warns|warn|warning|replied|replies|reply|replying|noted|notes|note|noting|remarked|remarks|remark|commenting|commented|comments|comment|admitted|admits|admit|admitting|denied|denies|deny|denying|promised|promises|promise|promising|acknowledged|acknowledges|acknowledge|acknowledging|prefers?|prefer|preferred|preferring|likes?|like|liked|liking|loves?|love|loved|loving|uses?|use|used|using|wants?|want|wanted|wanting|hates?|hate|hated|hating|favors?|favours?|favor|favour|favoring|favouring|enjoys?|enjoy|enjoyed|enjoying|chooses?|choose|chose|choosing|picks?|pick|picked|picking|endorses?|endorse|endorsed|endorsing|asks?|asked|asking|wonders?|wondered|wondering|curious|unsure|uncertain|questions?|questioned|questioning|doubts?|doubted|doubting';
 const B1_EN_REPORT_VERB_SOURCE_BOUNDED = `\\b(?:${B1_EN_REPORT_VERB_SOURCE})\\b`;
+const B1_EN_DIRECT_PREFERENCE_VERB_RE = /^(?:uses?|use|used|using|prefers?|prefer|preferred|preferring|likes?|like|liked|liking|loves?|love|loved|loving|wants?|want|wanted|wanting|hates?|hate|hated|hating|favors?|favours?|favor|favour|favoring|favouring|enjoys?|enjoy|enjoyed|enjoying|chooses?|choose|chose|choosing|picks?|pick|picked|picking|endorses?|endorse|endorsed|endorsing|recommends?|recommend|recommended|recommending)$/iu;
 const B1_EN_SUBJECT_SOURCE = String.raw`(?!(?:and|but|so|or|because|although|though|while|when|if|then|as|for|yet|however)\b)(?:[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’._-]*(?:\s+[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’._-]*){0,3}|he|she|they|we)`;
 const B1_EN_FIRST_PERSON_TOKENS = new Set(['i', 'we', "i'd", "i'm", "i've", "i'll", "we'd", "we're", "we've", "we'll"]);
 const B1_EN_PASSIVE_TOKENS = new Set(['was', 'were', 'am', 'is', 'are', 'got', 'get', 'been', 'being', 'be', "i'm", "we're"]);
@@ -307,15 +308,32 @@ const B1_EN_FIRST_PERSON_FOLLOW_TOKENS = new Set([
   'simply', 'absolutely', 'totally', 'completely', 'strongly', 'wholeheartedly', 'quite', 'rather', 'pretty',
   'think', 'believe', 'hope', 'want', 'plan', 'wish', 'try', 'need', 'intend', 'expect', 'decide', 'choose',
   'prefer', 'like', 'love', 'hate', 'say', 'tell', 'know', 'feel', 'used',
+  'currently', 'mainly', 'now', 'started', 'start', 'decided', 'decide', 'chose', 'choose', 'chosen',
+  'keep', 'keeping', 'kept', 'began', 'begin', 'continue', 'continued', 'continuing', 'tend', 'tends', 'tried', 'trying',
+  'ended', 'up', 'switched',
 ]);
 const B1_EN_DIRECT_USER_RE = /\b(?:I|i)(?:'d|'m|'ve|'ll)?\s+(?:(?:have|has|had|would|will|can|could|should|always|usually|really|highly|to)\s+)*(?:use|prefer|like|love|want|need|speak|write|work|live|have|recommend|believe|think|say|know)\b/u;
 const B1_ZH_DIRECT_USER_RE = /(?:我(?:个人|一直|始终|不|强烈|必须|会|喜欢|使用|用|偏好|擅长|希望|想要|认为|建议|表示|提到|解释|强调|指出|想|说中文|说英文)|我们|请记住|帮我记住|记住以后|以后使用|默认使用)/u;
 const B1_ZH_RELATIVE_RE = /(?:妈|妈妈|母亲|父亲|爸|爸爸|朋友|同事|老师|老板|同学|家人|闺蜜|室友|哥哥|姐姐|弟弟|妹妹|老婆|老公|妻子|丈夫|女朋友|男朋友|孩子|医生|教授|邻居|阿姨|叔叔|舅舅|姑姑|爷爷|奶奶|外婆|外公|亲戚|熟人|别人|有人|对方|公司|团队|部门|单位|学校|班级|工程师|经理|主管|总监|旁边|身边|对面|隔壁|对象|爱人|男友|女友|猫|狗|宠物|客户|用户|路人|陌生人|博主|作者|网友|小组|我们组|我组|组的|组里|组内|项目组|群里|朋友圈)/u;
 const B1_EN_RELATIVE_RE = /\b(?:my|our)\s+(?:mother|mom|mum|father|dad|parents?|friends?|colleague|coworker|teammate|boss|manager|lead|cto|ceo|founder|wife|husband|partner|brother|sister|teacher|doctor|professor|child|kids?|son|daughter|family|uncle|aunt|cousin|neighbou?r|cat|dog|pet|client|customer|user|people|person|guy|girl|boy|man|woman|someone|somebody|everyone|team|company|org|organization|group|community|author|blogger|reviewer|expert|engineer|developer|designer|architect|director|admin|moderator)\b/iu;
-const B1_EN_DIRECT_CLAUSE_START_RE = /^(?:(?:and|but|so|or|also|then)\s+)?(?:i(?:'m|'ve|'d|'ll)?|we(?:'re|'ve|'d|'ll)?|my|our|please|remember|always|use|prefer|like|love|recommend|choose|pick|default|from now on|personally|honestly|frankly|to be honest|in my opinion)\b/iu;
+const B1_EN_SELF_ATTRIBUTE_NOUN_SOURCE = 'preference|preferences|setup|config|configuration|settings?|profile|opinion|view|choice|default|editor|favou?rite(?:\\s+editor)?|preferred(?:\\s+editor)?|go-to(?:\\s+editor)?|timezone|region|language|theme|package\\s+manager|budget|environment|workflow|system|machine|computer|laptop|phone|keyboard|terminal|shell|ide|browser|framework|database|os|operating\\s+system|goal|plan|project|routine|style|habits?';
+const B1_EN_SELF_ATTRIBUTE_START_RE = new RegExp(`^(?:my|our)\\s+(?:${B1_EN_SELF_ATTRIBUTE_NOUN_SOURCE})\\b`, 'iu');
+const B1_EN_SELF_ATTRIBUTE_CLAUSE_RE = new RegExp(`^(?:my|our)\\s+(?:${B1_EN_SELF_ATTRIBUTE_NOUN_SOURCE})(?:\\s+(?:is|are|was|were)(?:\\s+(?:using|to\\s+use|preferring|to\\s+prefer|liking|to\\s+like|loving|to\\s+love|choosing|to\\s+choose|picking|to\\s+pick|working\\s+with))?)?\\s*$`, 'iu');
+const B1_EN_SELF_ATTRIBUTE_PHRASE_RE = new RegExp(`\\b(?:my|our)\\s+(?:${B1_EN_SELF_ATTRIBUTE_NOUN_SOURCE})\\b`, 'iu');
+const B1_EN_LEADING_FRAME_RE = /^(?:(?:and|but|so|or|also|then|usually|typically|normally|generally|currently|mainly|mostly|now|always|often|sometimes|personally|honestly|frankly|to be honest|for me|in my opinion|in my view|in my experience|from my perspective|most of the time|on my side|every\s+day|everyday|daily|these\s+days|right\s+now|for\s+now|at\s+work|at\s+home|at\s+the\s+office|in\s+the\s+office|on\s+my\s+(?:laptop|computer|machine|phone|desktop|pc|workstation)|for\s+(?:coding|programming|work|development|writing|editing)|as\s+an?\s+[a-z][a-z-]*(?:\s+(?!i\b|we\b|my\b|our\b)[a-z][a-z-]*)?)\b[\s,]*)+/iu;
+const B1_EN_DIRECT_USER_START_RE = /^(?:i|we)(?:'m|'ve|'d|'ll)?(?:\s|$)/iu;
+const B1_EN_COGNITION_FRAME_RE = /^(?:i|we)(?:'m|'ve|'d|'ll)?\s+(?:(?:have|has|had|having|would|will|can|could|should|shall|may|might|must|always|usually|really|highly|never|often|sometimes|just|also|still|actually|genuinely|truly|personally|firmly|strongly|honestly|frankly|simply|absolutely|totally|completely|generally|typically|normally|currently|mainly|mostly|now)\s+)*(?:think|thinks|thought|thinking|believe|believes|believed|believing|know|knows|knew|known|heard|hear|hears|hearing|saw|see|sees|seeing|seen|feel|feels|felt|guess|guesses|guessed|suppose|supposes|supposed|imagine|imagines|imagined|notice|notices|noticed|realize|realizes|realized|remember|remembers|remembered|forget|forgot|understand|understands|understood|assume|assumes|assumed|expect|expects|expected|suspect|suspects|suspected|doubt|doubts|doubted|say|says|said|tell|tells|told|wonder|wonders|wondered|ask|asks|asked|read|reads|reading|learn|learns|learned|learnt)\b(?:\s+that)?\s*/iu;
+const B1_EN_HEARSAY_RE = /\b(?:i|we)(?:'m|'ve|'d|'ll)?\s+(?:(?:have|has|had|having|would|will|can|could|should|always|usually|really|never|often|sometimes|just|also|still|actually|recently|once|previously|somewhere)\s+)*(?:heard|hear|hears|hearing|read|reads|reading|learned|learns?|learning|learnt|saw|see|sees|seeing|seen|noticed?|noticing|found|find|finding|was\s+told|were\s+told|got\s+told|was\s+informed|were\s+informed)\b/iu;
+const B1_ALLOWED_LABEL_RE = /^(?:请记住|记住|注意|提示|说明|备注|例如|比如|举例|总之|综上|总的来说|老实说|简单来说|严格来说|客观地说|说实话|默认|偏好|我的偏好|配置|我的配置|设置|我的设置|个人偏好|个人配置|编辑?器|语言|主题|区域|地区|时区|editor|language|theme|region|timezone|note|warning|tip|default|preference|preferences|setup|config|configuration|profile|settings?|my preference|my preferences|my setup|my config|my configuration|my view|my opinion|my favorite|my favourite|favou?rite\s+editor|personally|in my opinion|in my view|from my perspective|在我看来|依我看)$/iu;
 const B1_EN_SUBJECTLESS_DIRECT_RE = /^(?:monthly\s+budget|budget|timezone|region|deploy\s+region|best\s+editor|preferred\s+editor|favou?rite\s+editor|editor|language|theme|package\s+manager|default|preference|setup|config|configuration|note)\b/iu;
-const B1_ZH_DIRECT_CLAUSE_START_RE = /^(?:(?:但|不过|其实|所以|而|并且|而且|另外|同时|总的来说|总之|老实说|坦白说|简单来说|严格来说|客观地说|说实话)[，,\s]*)*(?:我个人|我本人|我们|咱们|本人|个人|我个人的|我的|我|咱|请记住|帮我记住|记住|注意|以后|今后|之后|默认|请|要|必须|可以|应该|应当|最好|直接|务必|一定要|使用|用|偏好|喜欢|推荐|选择|选|采用|坚持|保持|部署到?|配置|设置|设为|放在|位于|住在|生活|工作|运行|安装|调成|改成|改为|开启|关闭)/u;
-const B1_CLAUSE_BOUNDARY_RE = /[.!?;:,\n\r。！？；，：]|\b(?:and|but|so|or|because|although|though|while|when|if|then|yet)\b|但是|不过|而且|并且|然后|所以|因为|同时|另外|(?<!不)但|(?<![没不])并/giu;
+const B1_ZH_SELF_ATTRIBUTE_NOUN_SOURCE = '偏好设置|偏好|配置|设置|选择|建议|意见|看法|观点|想法|理解|解释|强调|说明|计划|要求|需求|习惯|原则|风格|模式|环境|系统|设备|电脑|手机|键盘|输入法|字体|颜色|主题|语言|工具|编辑器|ide|框架|数据库|浏览器|操作系统|时区|地区|区域|部署区域|部署地区|部署环境|部署目标|部署平台|位置|地址|端口|名字|昵称|邮箱|手机号|预算|目标|角色|身份|职业|工作|项目|日常|规则|标准|方式|方法|流程|问题|答案|决定|结论|态度|立场|记录|经验|观察|了解';
+const B1_ZH_DIRECT_CONTINUATION_RE = new RegExp(`^(?:个人|自己|一直|始终|平时|通常|一般|日常|现在|目前|主要|也|都|不|没|没有|很|最|比较|非常|特别|真的|确实|其实|当然|还是|更|挺|蛮|超|十分|相当|总是|经常|常常|时常|向来|一向|从未|从来不|从不|偶尔|有时|有时候|每天|天天|已经|曾经|曾|早就|早已|刚|刚刚|才|又|还|再|只|仅仅|就|强烈|必须|务必|一定|会|可以|能|能够|愿意|希望|想要|想|认为|以为|觉得|发现|知道|明白|懂得|清楚|记得|忘记|相信|怀疑|担心|期待|打算|计划|准备|决定|选择|选|推荐|支持|喜欢|爱|讨厌|受不了|习惯|默认|常用|最爱|需要|要|使用|用|偏好|偏爱|擅长|表示|提到|提过|解释|强调|指出|说|讲|告诉|问|回答|建议|承认|宣布|声称|表明|说明|透露|回复|谈到|写过|写着|坦白|实话|老实|简单|客观|严格|确保|保证|承诺|要求|规定|提醒|补充|确认|试过|尝试|学|学习|从事|做|干|搞|写|读|中文|英文|英语|工作|生活|住|在|有|是|部署|的(?:${B1_ZH_SELF_ATTRIBUTE_NOUN_SOURCE}))`, 'u');
+const B1_ZH_LEADING_FRAME_RE = /^(?:(?:但|不过|其实|所以|而|并且|而且|另外|同时|总的来说|总之|老实说|坦白说|简单来说|严格来说|客观地说|说实话|一般情况(?:下)?|大多数时候|大多数时间|很多时候|多数时候|日常生活中|平时|一般|通常|日常|每天早上|每天晚上|每天|天天|在家|在家里|在公司|在办公室|在学校|在单位|工作中|工作上|生活上|写代码(?:时|的时候)?|电脑上|电脑里|机器上|系统里|手机上|请记住|帮我记住|记住|注意|以后|今后|之后|默认|请|必须|可以|应该|应当|最好|直接|务必|一定要)[，,\s]*)*/u;
+const B1_ZH_DIRECT_PREDICATE_START_RE = /^(?:使用|用|偏好|偏爱|喜欢|推荐|选择|选|采用|坚持|保持|部署到?|配置|设置|设为|放在|位于|住在|生活|工作|运行|安装|调成|改成|改为|开启|关闭|用的是|用着|选的是|设置为|默认使用|默认用)/u;
+const B1_ZH_TOPIC_CONFIG_START_RE = /^(?:编辑器|主题|语言|工具|配置|设置|默认|电脑|电脑上|工作上|工作里|写代码(?:时)?|日常|生活上|系统|环境|浏览器|数据库|框架|时区|地区|区域|端口|预算)(?:上|里|中|时|情况下)?\s*(?:(?:我|我们|咱们|本人|个人)(?:个人|自己)?\s*)?(?:用的是|用着|选的是|使用|用|选|选择|是|偏好|喜欢|推荐|设为|设置为|调成|改成|改为|放在|位于|住在|工作|生活|部署到?)/u;
+const B1_ZH_ADVERB_PREFIX_RE = /^(?:个人|自己|一直|始终|平时|通常|一般|日常|现在|目前|也|都|不|没|没有|很|最|比较|非常|特别|真的|确实|其实|当然|还是|更|挺|蛮|超|十分|相当|总是|经常|常常|时常|向来|一向|从未|从来不|从不|偶尔|有时|有时候|每天|天天|已经|曾经|曾|早就|早已|刚|刚刚|才|又|还|再|只|仅仅|就|强烈|必须|务必|一定|会|可以|能|能够|愿意|希望|想要|想|打算|计划|准备)(?:[\s，,]*)?/u;
+const B1_ZH_COMPLEMENT_FRAME_RE = /^(?:的(?:意思|看法|观点|意见|建议|想法)(?:(?:就)?是|为)?|(?:觉得|认为|知道|猜|相信|听说|感觉|发现|意识到|记得|忘记|忘了|以为|看(?:到)?(?!来)|表示|说(?:过|道)?|讲|建议|解释(?:一下|一遍|下)?|强调(?:一下|一遍|下)?|指出|提到(?:过|一下)?|坦白(?:说)?|老实(?:说)?|简单(?:来说|说)?|严格(?:来说|说)?|客观(?:地说|说)?|告诉(?:我)?|问|回答|承认|宣布|声称|表明|说明|透露|回复|谈到|写过|写着|确认|补充|提醒|保证|确保|承诺|要求|规定))/u;
+const B1_CLAUSE_BOUNDARY_RE = /[.!?;:,\n\r。！？；，：]|\b(?:and|but|so|or|because|although|though|while|when|then|yet)\b|但是|不过|而且|并且|然后|所以|因为|同时|另外|(?<!不)但|(?<![没不])并/giu;
 // Chinese reporting verbs: subject and verb may be separated by spaces,
 // punctuation or a newline (including 称/讲/道/说). Lexical words
 // 说唱/演说/说明/演讲/讲座/说笑/知道/对称 etc are excluded so direct phrases
@@ -357,42 +375,193 @@ function englishSubjectTokensBefore(text: string, index: number): string[] {
   return before.slice(last).match(B1_WORD_TOKEN_RE) ?? [];
 }
 
+function englishClauseSegmentBefore(text: string, index: number): string {
+  const before = text.slice(0, index);
+  const boundaryRe = /(?:[.!?;:\n,]|\b(?:and|but|so|because|although|though|while|when|if|then)\b)/giu;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = boundaryRe.exec(before)) !== null) {
+    last = match.index + match[0].length;
+    if (boundaryRe.lastIndex === match.index) boundaryRe.lastIndex += 1;
+  }
+  return before.slice(last);
+}
+
 function isEnglishFirstPersonActive(tokens: readonly string[], verb = ''): boolean {
   const normalized = tokens.map((token) => token.toLowerCase().replace(/’/gu, "'"));
-  if (!verb.endsWith('ing') && normalized.some((token) => B1_EN_PASSIVE_TOKENS.has(token))) return false;
   let lastFirstPerson = -1;
   for (let index = 0; index < normalized.length; index += 1) {
     if (B1_EN_FIRST_PERSON_TOKENS.has(normalized[index]!)) lastFirstPerson = index;
   }
   if (lastFirstPerson < 0) return false;
+  if (!verb.endsWith('ing') && normalized.slice(lastFirstPerson).some((token) => B1_EN_PASSIVE_TOKENS.has(token))) return false;
   for (let index = lastFirstPerson + 1; index < normalized.length; index += 1) {
     if (!B1_EN_FIRST_PERSON_FOLLOW_TOKENS.has(normalized[index]!)) return false;
   }
   return true;
 }
 
+function stripZhLeadingFrames(text: string): string {
+  const s = text.trimStart();
+  const re = new RegExp(B1_ZH_LEADING_FRAME_RE.source, 'u');
+  const match = re.exec(s);
+  if (!match || match[0].length === 0) return s;
+  return s.slice(match[0].length);
+}
+
+function stripZhLeadingAdverbs(text: string): string {
+  let rest = text;
+  while (rest.length > 0) {
+    const match = B1_ZH_ADVERB_PREFIX_RE.exec(rest);
+    if (!match || match[0].length === 0) break;
+    rest = rest.slice(match[0].length);
+  }
+  return rest.trimStart();
+}
+
+function isDirectZhClauseCore(text: string, depth = 0): boolean {
+  if (depth > 5) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const stripped = stripZhLeadingFrames(trimmed).trim();
+  if (!stripped) return true;
+  if (isDirectZhFirstPersonSubjectText(stripped, depth + 1)) return true;
+  if (B1_ZH_DIRECT_PREDICATE_START_RE.test(stripped)) return true;
+  if (B1_ZH_TOPIC_CONFIG_START_RE.test(stripped)) return true;
+  return false;
+}
+
+function isDirectZhClauseStart(text: string): boolean {
+  return isDirectZhClauseCore(text, 0);
+}
+
+function isDirectZhFirstPersonSubjectText(text: string, depth = 0): boolean {
+  if (depth > 5) return false;
+  const trimmedText = text.trim();
+  if (!trimmedText) return false;
+  const frameStripped = stripZhLeadingFrames(trimmedText).trim();
+  if (!frameStripped) return false;
+  const s = frameStripped;
+  const match = /^(?:我个人|我本人|我们|咱们|本人|个人|我|咱)/u.exec(s);
+  if (!match) return false;
+  const rest = s.slice(match[0].length);
+  if (rest.length === 0 || rest === '的') return true;
+  const compound = /^(?:和|跟|与|同)[^，,。；;：:！？!?\n]{1,24}?(?:都|也|一起|共同|一块儿?|同时|均)(.*)$/u.exec(rest);
+  if (compound) {
+    const tail = (compound[1] ?? '').trim();
+    if (!tail) return true;
+    return B1_ZH_DIRECT_CONTINUATION_RE.test(tail)
+      || isDirectZhFirstPersonSubjectText(tail, depth + 1)
+      || isDirectZhClauseCore(tail, depth + 1);
+  }
+  if (rest.startsWith('的')) {
+    const poss = B1_ZH_COMPLEMENT_FRAME_RE.exec(rest);
+    if (poss && poss[0].startsWith('的')) {
+      const after = rest.slice(poss[0].length).trim();
+      if (!after) return true;
+      return isDirectZhClauseCore(after, depth + 1);
+    }
+    return B1_ZH_DIRECT_CONTINUATION_RE.test(rest);
+  }
+  const afterAdverbs = stripZhLeadingAdverbs(rest);
+  if (!afterAdverbs) return true;
+  if (/^(?:我个人|我本人|我们|咱们|本人|个人|我|咱)/u.test(afterAdverbs)) {
+    return isDirectZhFirstPersonSubjectText(afterAdverbs, depth + 1);
+  }
+  const frame = B1_ZH_COMPLEMENT_FRAME_RE.exec(afterAdverbs);
+  if (frame && frame[0].length > 0) {
+    const after = afterAdverbs.slice(frame[0].length).trim();
+    if (!after) return true;
+    return isDirectZhClauseCore(after, depth + 1);
+  }
+  return B1_ZH_DIRECT_CONTINUATION_RE.test(afterAdverbs);
+}
+
+function stripEnglishLeadingFrames(text: string): { rest: string; hadFrame: boolean } {
+  const s = text.trimStart();
+  const match = B1_EN_LEADING_FRAME_RE.exec(s);
+  if (!match || match[0].length === 0) return { rest: s, hadFrame: false };
+  return { rest: s.slice(match[0].length).trimStart(), hadFrame: true };
+}
+
+function isPureEnglishFrame(text: string): boolean {
+  const s = text.trim();
+  if (!s) return false;
+  const match = B1_EN_LEADING_FRAME_RE.exec(s);
+  return Boolean(match && match[0].length > 0 && s.slice(match[0].length).trim().length === 0);
+}
+
+function isPureZhFrame(text: string): boolean {
+  const s = text.trim();
+  if (!s) return false;
+  const rest = stripZhLeadingFrames(s);
+  return rest.length === 0 || rest.trim().length === 0;
+}
+
+function isDirectEnglishClausePrefix(prefix: string, allowPureFrame: boolean): boolean {
+  const { rest, hadFrame } = stripEnglishLeadingFrames(prefix);
+  const candidate = rest.trim();
+  if (candidate.length === 0) return allowPureFrame && hadFrame;
+  if (B1_EN_HEARSAY_RE.test(candidate)) return false;
+  if (B1_EN_RELATIVE_RE.test(candidate)) return false;
+  if (B1_EN_SELF_ATTRIBUTE_CLAUSE_RE.test(candidate)) return true;
+  if (/^(?:my|our)\b/iu.test(candidate)) return false;
+  const cognition = B1_EN_COGNITION_FRAME_RE.exec(candidate);
+  if (cognition && cognition[0].length > 0) {
+    const after = candidate.slice(cognition[0].length).trim();
+    if (!after) return true;
+    return isDirectEnglishClausePrefix(after, false);
+  }
+  if (B1_EN_DIRECT_USER_START_RE.test(candidate)) return true;
+  if (/^the\s+[a-z][a-z0-9 _-]*\s+i\s+(?:use|prefer|like|love|want|need|choose|recommend)\b/iu.test(candidate)) return true;
+  if (B1_EN_SUBJECTLESS_DIRECT_RE.test(candidate)) return true;
+  if (/^(?:please|remember|always|use|prefer|like|love|recommend|choose|pick|default|from now on)\b/iu.test(candidate)) return true;
+  return false;
+}
+
+function isDirectEnglishColonSubject(subject: string): boolean {
+  const s = subject.trim();
+  if (!s) return false;
+  if (B1_EN_RELATIVE_RE.test(s)) return false;
+  if (/^(?:in\s+)?my\s+(?:opinion|view)$/iu.test(s)) return true;
+  if (/^from\s+my\s+perspective$/iu.test(s)) return true;
+  if (B1_EN_SELF_ATTRIBUTE_CLAUSE_RE.test(s)) return true;
+  if (B1_EN_DIRECT_USER_START_RE.test(s)) return true;
+  if (B1_EN_SELF_ATTRIBUTE_PHRASE_RE.test(s)) return true;
+  return false;
+}
+
 function isDirectUserClauseZh(clause: string, value: string, valueStart: number, trimmedClause: string): boolean {
   const trimmedPrefix = clause.slice(0, valueStart).trim();
-  if (B1_ZH_RELATIVE_RE.test(trimmedPrefix)) return false;
-  if (B1_ZH_DIRECT_CLAUSE_START_RE.test(trimmedPrefix)) return true;
-  if (trimmedPrefix.length === 0) {
-    if (B1_ZH_DIRECT_CLAUSE_START_RE.test(trimmedClause)) return true;
-    const rest = clause.slice(valueStart + value.length);
-    return /(?:我|我们|咱们|本人|个人)/u.test(rest) && !B1_ZH_RELATIVE_RE.test(rest);
-  }
-  return false;
+  if (trimmedPrefix.length > 0) return isDirectZhClauseStart(trimmedPrefix);
+  if (isDirectZhClauseStart(trimmedClause)) return true;
+  const rest = clause.slice(valueStart + value.length);
+  const trimmedRest = rest.trim();
+  if (!/(?:我|我们|咱们|本人|个人)/u.test(trimmedRest) || B1_ZH_RELATIVE_RE.test(trimmedRest)) return false;
+  return /^(?:是|为|就是|[:：])?\s*(?:我|我们|咱们|本人|个人)/u.test(trimmedRest);
 }
 
 function isDirectUserClauseEn(clause: string, value: string, valueStart: number, trimmedClause: string): boolean {
   const trimmedPrefix = clause.slice(0, valueStart).trim();
-  if (B1_EN_RELATIVE_RE.test(trimmedPrefix)) return false;
-  if (B1_EN_DIRECT_CLAUSE_START_RE.test(trimmedPrefix) || B1_EN_SUBJECTLESS_DIRECT_RE.test(trimmedPrefix)) return true;
+  const rest = clause.slice(valueStart + value.length);
+  if (trimmedPrefix.length > 0) {
+    if (isDirectEnglishClausePrefix(trimmedPrefix, true)) return true;
+  } else {
+    if (isDirectEnglishClausePrefix(trimmedClause, true)) return true;
+    if (B1_EN_SUBJECTLESS_DIRECT_RE.test(trimmedClause)) return true;
+  }
+  const normalizedRest = rest.trim();
   if (trimmedPrefix.length === 0) {
-    if (B1_EN_DIRECT_CLAUSE_START_RE.test(trimmedClause)
-      || B1_EN_SUBJECTLESS_DIRECT_RE.test(trimmedClause)) return true;
-    const rest = clause.slice(valueStart + value.length);
-    return /\b(?:i|i'm|i've|i'd|i'll|we|we're|we've|we'd|we'll|my|our)\b/iu.test(rest)
-      && !B1_EN_RELATIVE_RE.test(rest);
+    if (B1_EN_RELATIVE_RE.test(rest)) return false;
+    if (/\b(?:is|are|was|were)\s+(?:my|our)\s+(?:[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?)\b/iu.test(rest)) return true;
+    if (/\b(?:is|are)\s+(?:the\s+)?[a-z][a-z0-9 _-]*\s+(?:i|we)\s+(?:use|prefer|like|love|want|need|choose|recommend)\b/iu.test(rest)) return true;
+    if (/\b(?:for|to)\s+me\b/iu.test(rest)) return true;
+    if (/\b(?:suits?|fits?|helps?)\s+me\b/iu.test(rest)) return true;
+    if (/\b(?:which|that)\s+(?:i|we)\s+(?:use|prefer|like|love|want|need|choose|recommend)\b/iu.test(rest)) return true;
+  }
+  if (/^(?:using|preferring|liking|loving|choosing|picking|working\s+with)\b/iu.test(trimmedPrefix)
+    && /^(?:(?:is|are)\s+)?(?:my|our)\s+(?:preference|choice|default|favou?rite|style|setup|config|configuration|editor)\b/iu.test(normalizedRest)) {
+    return true;
   }
   return false;
 }
@@ -412,11 +581,12 @@ function isDirectUserClauseShape(clause: string): boolean {
   if (!trimmed) return false;
   const hasChinese = /[\u3400-\u9fff]/u.test(trimmed);
   const hasLatin = /[A-Za-z]/u.test(trimmed);
-  if (hasChinese && !B1_ZH_RELATIVE_RE.test(trimmed) && B1_ZH_DIRECT_CLAUSE_START_RE.test(trimmed)) return true;
-  if (hasLatin && !B1_EN_RELATIVE_RE.test(trimmed)
-    && (B1_EN_DIRECT_CLAUSE_START_RE.test(trimmed)
-      || B1_EN_SUBJECTLESS_DIRECT_RE.test(trimmed)
-      || /\b(?:my|our)\b/iu.test(trimmed))) return true;
+  if (hasChinese && isDirectZhClauseStart(trimmed)) return true;
+  if (hasLatin) {
+    if (B1_EN_RELATIVE_RE.test(trimmed)) return false;
+    if (isDirectEnglishClausePrefix(trimmed, true)) return true;
+    if (B1_EN_SELF_ATTRIBUTE_PHRASE_RE.test(trimmed)) return true;
+  }
   return false;
 }
 
@@ -430,6 +600,54 @@ function hasAnyDirectUserClause(normalizedText: string): boolean {
     if (boundaryRe.lastIndex === boundary.index) boundaryRe.lastIndex += 1;
   }
   return isDirectUserClauseShape(normalizedText.slice(clauseStart));
+}
+
+function isPrecededByDirectFrame(normalizedText: string, clauseStart: number): boolean {
+  const rawBefore = normalizedText.slice(0, clauseStart).trimEnd();
+  if (!/[,，]$/u.test(rawBefore)) return false;
+  const before = rawBefore.slice(0, -1);
+  const boundary = Math.max(
+    before.lastIndexOf('.'),
+    before.lastIndexOf('!'),
+    before.lastIndexOf('?'),
+    before.lastIndexOf(';'),
+    before.lastIndexOf('\n'),
+    before.lastIndexOf('。'),
+    before.lastIndexOf('！'),
+    before.lastIndexOf('？'),
+  );
+  const segment = before.slice(boundary + 1).trim();
+  if (!segment) return false;
+  return isPureEnglishFrame(segment) || isPureZhFrame(segment);
+}
+
+function isPrecededByDirectLabel(normalizedText: string, clauseStart: number): boolean {
+  const rawBefore = normalizedText.slice(0, clauseStart).trimEnd();
+  if (!/[:：]$/u.test(rawBefore)) return false;
+  const beforeColon = rawBefore.slice(0, -1);
+  const boundary = Math.max(
+    beforeColon.lastIndexOf('.'),
+    beforeColon.lastIndexOf('!'),
+    beforeColon.lastIndexOf('?'),
+    beforeColon.lastIndexOf(';'),
+    beforeColon.lastIndexOf('\n'),
+    beforeColon.lastIndexOf(','),
+    beforeColon.lastIndexOf('，'),
+    beforeColon.lastIndexOf('。'),
+    beforeColon.lastIndexOf('！'),
+    beforeColon.lastIndexOf('？'),
+  );
+  const label = beforeColon.slice(boundary + 1).trim();
+  if (!label) return false;
+  if (B1_ALLOWED_LABEL_RE.test(label)) return true;
+  if (isDirectEnglishColonSubject(label)) return true;
+  const zhLabel = label.replace(/[A-Za-z0-9\s._:/-]/gu, '');
+  return isDirectZhFirstPersonSubjectText(zhLabel);
+}
+
+function hasDirectTrailingRelativeSupport(normalizedText: string, valueEnd: number): boolean {
+  const after = normalizedText.slice(valueEnd);
+  return /^[\s,，]*[,，]\s*(?:which|that)\s+(?:i|we)\s+(?:use|prefer|like|love|want|need|choose|recommend|work\s+with|write\s+in|code\s+in|rely\s+on)\b/iu.test(after);
 }
 
 /**
@@ -467,6 +685,12 @@ function hasDirectUserAuthorization(text: string, assertedValue: string | undefi
     }
     const clause = normalizedText.slice(clauseStart, clauseEnd);
     if (isDirectUserClause(clause, normalizedValue, index - clauseStart)) return true;
+    const clausePrefix = clause.slice(0, index - clauseStart).trim();
+    if (clausePrefix.length === 0) {
+      if (hasDirectTrailingRelativeSupport(normalizedText, end)) return true;
+      if (isPrecededByDirectFrame(normalizedText, clauseStart)) return true;
+      if (isPrecededByDirectLabel(normalizedText, clauseStart)) return true;
+    }
     from = index + Math.max(1, normalizedValue.length);
   }
   return foundValue ? false : hasAnyDirectUserClause(normalizedText);
@@ -479,6 +703,12 @@ function hasEnglishReportedSpeech(text: string, assertedValue?: string): boolean
     const tokens = englishSubjectTokensBefore(text, match.index);
     const verb = match[0].toLowerCase();
     if (isEnglishFirstPersonActive(tokens, verb)) continue;
+    const directPreferenceVerb = B1_EN_DIRECT_PREFERENCE_VERB_RE.test(verb);
+    if (directPreferenceVerb) {
+      if (tokens.length === 0) continue;
+      const localSegment = englishClauseSegmentBefore(text, match.index).trim();
+      if (isDirectEnglishClausePrefix(localSegment, false)) continue;
+    }
     if (tokens.length === 0 && /^\s*[:：]/u.test(text.slice(match.index + match[0].length))) continue;
     const before = text.slice(0, match.index);
     const after = text.slice(match.index + match[0].length).trimStart();
@@ -512,20 +742,14 @@ function hasEnglishThirdPartyPossessive(text: string, assertedValue?: string): b
   while ((match = perRe.exec(text)) !== null) {
     const subject = (match[1] ?? '').trim();
     const first = subject.split(/\s+/u)[0]?.toLowerCase() ?? '';
-    if (first === 'my' || first === 'our' || first === 'i' || first === 'we') continue;
+    if (first === 'me') continue;
     return true;
   }
   return false;
 }
 
 function isFirstPersonZhSubjectText(subject: string): boolean {
-  const s = subject.trim();
-  if (!s) return false;
-  if (B1_ZH_RELATIVE_RE.test(s)) return false;
-  if (s.length > 16) return false;
-  if (s === '个人' || s === '个人的') return true;
-  if (s.includes('我') || s.includes('我们') || s.includes('咱们') || s.includes('本人')) return true;
-  return s.startsWith('咱');
+  return isDirectZhFirstPersonSubjectText(subject);
 }
 
 function isNonAttributionZhSubject(subject: string, verb: string): boolean {
@@ -578,6 +802,7 @@ function hasChineseThirdPartyState(text: string, assertedValue?: string): boolea
     const subject = chineseSubjectBefore(text, match.index);
     if (!subject || !/[\u3400-\u9fffA-Za-z]/u.test(subject)) continue;
     if (isFirstPersonZhSubjectText(subject)) continue;
+    if (isPureZhFrame(subject) || stripZhLeadingAdverbs(subject).trim().length === 0) continue;
     if (/^(?:请记住|记住|帮我记住|请|要|必须|可以|应该|最好|直接|默认|以后|今后|之后)/u.test(subject)
       || /(?:请记住|帮我记住|默认|以后|今后|之后)/u.test(subject)) continue;
     const before = text.slice(0, match.index);
@@ -607,13 +832,95 @@ function hasEnglishThirdPartyFan(text: string, assertedValue?: string): boolean 
   return false;
 }
 
+function hasEnglishHearsayAttribution(text: string): boolean {
+  return B1_EN_HEARSAY_RE.test(text);
+}
+
+function hasEnglishFirstPersonFrameThirdParty(text: string, assertedValue?: string): boolean {
+  const normalized = normalizeB1(text).toLowerCase();
+  const source = B1_EN_COGNITION_FRAME_RE.source.replace(/^\^/, '\\b');
+  const frameRe = new RegExp(source, 'giu');
+  const valueNorm = typeof assertedValue === 'string' ? normalizeB1(assertedValue).toLowerCase() : '';
+  let match: RegExpExecArray | null;
+  while ((match = frameRe.exec(normalized)) !== null) {
+    if (frameRe.lastIndex === match.index) frameRe.lastIndex += 1;
+    const rest = normalized.slice(match.index + match[0].length).trimStart();
+    if (!rest || /^[.!?,;:。！？；，：]/u.test(rest)) continue;
+    if (valueNorm && rest.startsWith(valueNorm)) continue;
+    if (B1_EN_SELF_ATTRIBUTE_PHRASE_RE.test(rest) && !B1_EN_RELATIVE_RE.test(rest)) continue;
+    if (isDirectEnglishClausePrefix(rest, true)) continue;
+    if (B1_EN_SELF_ATTRIBUTE_START_RE.test(rest) && !B1_EN_RELATIVE_RE.test(rest)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasEnglishThirdPartyOwnerOrTarget(text: string): boolean {
+  const lower = text.toLowerCase();
+  const myRe = /\b(?:my|our)\s+/gu;
+  let match: RegExpExecArray | null;
+  while ((match = myRe.exec(lower)) !== null) {
+    const tail = lower.slice(match.index);
+    if (B1_EN_SELF_ATTRIBUTE_START_RE.test(tail)) continue;
+    if (/^(?:my|our)\s+[a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2}\s+(?:preference|preferences|setup|config|configuration|settings?|profile|opinion|view|choice|default|editor|timezone|region|language|theme|style|workflow|environment|system|device|laptop|computer|account)\b/u.test(tail)) {
+      return true;
+    }
+  }
+  const targetRe = /\b(?:editor|theme|timezone|region|language|preference|preferences|setup|config|configuration|settings?|profile|default|choice|favou?rite|favourite|style|workflow|environment)\s+(?:preference\s+)?(?:for|of)\s+((?:my|our)\s+[a-z][a-z'.-]*|[a-z][a-z'.-]*)\s+(?:is|are|was|were)\b/giu;
+  while ((match = targetRe.exec(lower)) !== null) {
+    const target = (match[1] ?? '').trim();
+    if (/^(?:me|myself|us|ourselves)$/u.test(target)) continue;
+    const myAttr = /^(?:my|our)\s+.+$/u.exec(target);
+    if (myAttr && B1_EN_SELF_ATTRIBUTE_START_RE.test(myAttr[0])) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasZhFirstPersonFrameThirdParty(text: string, assertedValue?: string): boolean {
+  const normalized = normalizeB1(text);
+  const frameRe = /(?:我个人|我本人|我)(?:(?:个人|自己|一直|始终|平时|通常|一般|现在|目前|也|都|不|没|没有|很|最|比较|非常|特别|真的|确实|其实|当然|还是|更|挺|蛮|超|十分|相当|总是|经常|常常|时常|向来|一向|从未|从来不|从不|偶尔|有时|已经|曾经|曾|早就|早已|刚|刚刚|才|又|还|再|只|仅仅|就|强烈|必须|务必|一定|会|可以|能|能够|愿意|希望|想要|想|打算|计划|准备|并)[，,\s]*)*(?:的(?:意思|看法|观点|意见|建议|想法)(?:(?:就)?是|为)?|觉得|认为|知道|猜|相信|听说|感觉|发现|意识到|记得|忘记|忘了|以为|看(?:到)?(?!来)|表示|说(?!来|明|法|话|服|起|到|唱|谎|笑)(?:过|道)?|讲|建议|解释(?:一下|一遍|下)?|强调(?:一下|一遍|下)?|指出|提到(?:过|一下)?|坦白(?:说)?|老实(?:说)?|简单(?:来说|说)?|严格(?:来说|说)?|客观(?:地说|说)?|告诉(?:我)?|回答|承认|宣布|声称|表明|说明|透露|回复|谈到|写过|写着|确认|补充|提醒)/gu;
+  const valueNorm = typeof assertedValue === 'string' ? normalizeB1(assertedValue).toLowerCase() : '';
+  let match: RegExpExecArray | null;
+  while ((match = frameRe.exec(normalized)) !== null) {
+    if (frameRe.lastIndex === match.index) frameRe.lastIndex += 1;
+    const rest = normalized.slice(match.index + match[0].length).replace(/^[\s，,]+/u, '');
+    if (!rest || /^[.!?,;:。！？；，：]/u.test(rest)) continue;
+    if (valueNorm && rest.toLowerCase().startsWith(valueNorm)) continue;
+    if (isDirectZhClauseStart(rest) || isDirectZhFirstPersonSubjectText(rest)) continue;
+    if (/^[A-Za-z][A-Za-z0-9._-]*\b/u.test(rest)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasZhSubjectlessOwnershipAttribution(text: string, assertedValue?: string): boolean {
+  const valueNorm = typeof assertedValue === 'string' ? normalizeB1(assertedValue).toLowerCase() : '';
+  const ownerIsValue = (owner: string): boolean => {
+    const normalizedOwner = normalizeB1(owner).toLowerCase();
+    return valueNorm.length > 0 && normalizedOwner.startsWith(valueNorm);
+  };
+  const ownerOfRe = /(?:使用|用|选择|选|喜欢|偏好|偏爱|采用|坚持|保持|配置|设置)[^，,。；;：:！？!?\n]{0,40}?是\s*([^，,。；;：:！？!?\n]{1,24}?)的(?:主意|决定|想法|意思|建议|推荐|选择|偏好|观点|看法|要求|命令|安排|创意|点子|主张)/gu;
+  let match: RegExpExecArray | null;
+  while ((match = ownerOfRe.exec(text)) !== null) {
+    const owner = (match[1] ?? '').trim();
+    if (owner && !ownerIsValue(owner) && !isDirectZhFirstPersonSubjectText(owner)) return true;
+  }
+  const ownerByRe = /(?:使用|用|选择|选|喜欢|偏好|偏爱|采用|坚持|保持|配置|设置)[^，,。；;：:！？!?\n]{0,40}?的是\s*([^，,。；;：:！？!?\n]{1,24})/gu;
+  while ((match = ownerByRe.exec(text)) !== null) {
+    const owner = (match[1] ?? '').trim();
+    if (owner && !ownerIsValue(owner) && !isDirectZhFirstPersonSubjectText(owner)) return true;
+  }
+  return false;
+}
+
 function hasZhSourceAttribution(text: string): boolean {
-  const sourceRe = /(?:根据|按照|据)\s*([^，,。；;：:！？!?\n]{1,32})\s*[，,：:]/gu;
+  const sourceRe = /(?:根据|按照|依据|依照|基于|据)\s*([^，,。；;：:！？!?\n]{1,32})\s*[，,：:]/gu;
   let match: RegExpExecArray | null;
   while ((match = sourceRe.exec(text)) !== null) {
     const source = (match[1] ?? '').trim();
     if (!source) continue;
-    if (/^(?:我|我们|咱们|本人|我的|个人)/u.test(source)) continue;
+    if (isDirectZhFirstPersonSubjectText(source)) continue;
     return true;
   }
   return false;
@@ -621,7 +928,6 @@ function hasZhSourceAttribution(text: string): boolean {
 
 function hasColonAttribution(text: string, assertedValue?: string): boolean {
   const colonRe = /[:：]/gu;
-  const allowedLabelRe = /^(?:请记住|记住|注意|提示|说明|备注|例如|比如|举例|总之|综上|总的来说|老实说|简单来说|严格来说|客观地说|默认|偏好|我的偏好|配置|我的配置|设置|我的设置|个人偏好|个人配置|编辑?器|editor|note|warning|tip|default|setup|config|configuration|preferences?|profile|settings?|my preference|my setup|my config|personally)$/iu;
   let match: RegExpExecArray | null;
   while ((match = colonRe.exec(text)) !== null) {
     const afterRaw = text.slice(match.index + 1).trimStart();
@@ -644,8 +950,10 @@ function hasColonAttribution(text: string, assertedValue?: string): boolean {
     const lower = subject.toLowerCase();
     if (/\bmy\s+(?:mother|mom|mum|father|dad|parents?|friends?|colleague|boss|coworker|teammate|wife|husband|partner|brother|sister|teacher|doctor|professor|child|kids?|son|daughter|family|uncle|aunt|cousin|neighbou?r)\b/iu.test(lower)) return true;
     if (/(?:我妈|我的?妈|我母亲|我父亲|我爸|我朋友|我同事|我老师|我老板|我同学|我家人|我闺蜜|我室友|我哥哥|我姐姐|我弟弟|我妹妹|我老婆|我老公|我妻子|我丈夫|我女朋友|我男朋友|我孩子|我医生|我教授|我们公司|我公司|我的(?:妈|母亲|父亲|朋友|同事|老师|老板|同学|家人|闺蜜|室友|哥哥|姐姐|弟弟|妹妹|老婆|老公|妻子|丈夫|女朋友|男朋友|孩子|医生|教授|公司|团队|部门|单位))/u.test(subject)) return true;
-    const hasFirstPersonEn = /\b(?:i|i'm|i've|i'd|i'll|my|we|we're|we've|we'd|we'll|our|me)\b/iu.test(subject);
-    if (hasFirstPersonEn || isFirstPersonZhSubjectText(subject.replace(/[A-Za-z0-9\s._:/-]/gu, '')) || allowedLabelRe.test(subject)) continue;
+    const zhSubject = subject.replace(/[A-Za-z0-9\s._:/-]/gu, '');
+    if (isDirectEnglishColonSubject(subject)
+      || isDirectZhFirstPersonSubjectText(zhSubject)
+      || B1_ALLOWED_LABEL_RE.test(subject)) continue;
     if (/[A-Za-z\u3400-\u9fff]/.test(subject)) return true;
   }
   return false;
@@ -665,6 +973,11 @@ export function hasPastedExternalContent(
   if (/https?:\/\/\S+/iu.test(text)) return true;
   if (B1_TOOL_OUTPUT_RE.test(text) || B1_ACCORDING_RE.test(text)) return true;
   if (B1_THIRD_PARTY_EN_RE.test(text) || B1_THIRD_PARTY_ZH_RE.test(text)) return true;
+  if (hasEnglishHearsayAttribution(text)
+    || hasEnglishThirdPartyOwnerOrTarget(text)
+    || hasEnglishFirstPersonFrameThirdParty(text, assertedValue)
+    || hasZhFirstPersonFrameThirdParty(text, assertedValue)
+    || hasZhSubjectlessOwnershipAttribution(text, assertedValue)) return true;
   if (hasEnglishReportedSpeech(text, assertedValue)
     || hasEnglishThirdPartyPossessive(text, assertedValue)
     || hasEnglishThirdPartyFan(text, assertedValue)
@@ -693,6 +1006,47 @@ function isInsideFencedCode(text: string, pos: number): boolean {
   return false;
 }
 
+const B1_EN_SENTENCE_ABBREVIATIONS = new Set([
+  'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc', 'inc', 'ltd', 'co', 'corp',
+  'no', 'fig', 'approx', 'dept', 'est', 'gen', 'col', 'sgt', 'capt', 'lt', 'rev', 'hon', 'pres',
+  'gov', 'sen', 'rep', 'mt', 'ft', 'ave', 'blvd', 'rd', 'sq', 'min', 'max', 'al', 'ed', 'eds',
+  'vol', 'vols', 'pp', 'p', 'ch', 'sec', 'art', 'para', 'ref', 'eq', 'tel', 'ext',
+]);
+
+function isTrueSentenceBoundaryDot(text: string, index: number): boolean {
+  const prev = text[index - 1] ?? '';
+  const next = text[index + 1] ?? '';
+  if (/\d/.test(prev) && /\d/.test(next)) return false;
+  const windowText = text.slice(Math.max(0, index - 6), Math.min(text.length, index + 7));
+  if (/\.\s*\.\s*\./u.test(windowText)) return false;
+  const upto = text.slice(0, index + 1);
+  if (/(?:^|[^A-Za-z])(?:[A-Za-z]{1,3}\.){2,}$/u.test(upto)) return false;
+  const word = /([A-Za-z]+)$/u.exec(text.slice(0, index))?.[1]?.toLowerCase();
+  if (word && B1_EN_SENTENCE_ABBREVIATIONS.has(word)) return false;
+  const rest = text.slice(index + 1);
+  const match = /^([”"'’」』)\]]*)(\s*)(.*)$/su.exec(rest);
+  if (!match) return false;
+  const closing = match[1] ?? '';
+  const whitespace = match[2] ?? '';
+  const remainder = match[3] ?? '';
+  if (remainder.length === 0) return true;
+  if (closing.length === 0 && whitespace.length === 0) return false;
+  return /^[A-Z]/u.test(remainder);
+}
+
+function findLastTrueSentenceBoundary(text: string): number {
+  let last = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '!' || ch === '?') {
+      last = index;
+    } else if (ch === '.' && isTrueSentenceBoundaryDot(text, index)) {
+      last = index;
+    }
+  }
+  return last;
+}
+
 /** Context around the verified quote for directness checks (bounded window, fence aware). */
 export function resolveQuoteContext(entry: {
   quote: string;
@@ -719,10 +1073,7 @@ export function resolveQuoteContext(entry: {
   // completed prior blockquotes that do not contain the quote itself.
   let prefixStart = 0;
   const before = chunk.text.slice(0, start);
-  let lastSentenceBoundary = -1;
-  for (const separator of ['.', '!', '?', '。', '！', '？']) {
-    lastSentenceBoundary = Math.max(lastSentenceBoundary, before.lastIndexOf(separator));
-  }
+  const lastSentenceBoundary = findLastTrueSentenceBoundary(before);
   if (lastSentenceBoundary >= 0) prefixStart = lastSentenceBoundary + 1;
   let prefix = chunk.text.slice(prefixStart, start);
   const fenceLines = [...prefix.matchAll(/(?:^|\n)[^\n]*(?:```|~~~)[^\n]*(?:\n|$)/g)];

@@ -817,6 +817,253 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     })).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
   });
 
+  it('enforces owner/target, assertion-mode and clause-continuity direct-user semantics', () => {
+    const makeChunk = (text: string, messageId: string) => chunk({ text, messageId });
+    const evalPref = (text: string, quote: string, value = 'VS Code', preferenceType = 'editor', modelExtractor: 'host' | null = 'host') => {
+      const c = makeChunk(text, `mr_${sha(text).slice(0, 10)}`);
+      return evaluateB1Candidate({
+        kind: 'preference',
+        content: { entity: 'user', preferenceType, value },
+        rawEvidence: evidenceFor([c], quote),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const evalFact = (text: string, quote: string, value = 'VS Code') => {
+      const c = makeChunk(text, `mf_${sha(text).slice(0, 10)}`);
+      return evaluateB1Candidate({
+        kind: 'fact',
+        content: { subject: 'user', predicate: 'skill', object: value },
+        rawEvidence: evidenceFor([c], quote),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: null,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const evalSkill = (text: string, quote: string) => {
+      const c = makeChunk(text, `ms_${sha(text).slice(0, 10)}`);
+      return evaluateB1Candidate({
+        kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
+        rawEvidence: evidenceFor([c], quote),
+        chunks: [c],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    const expectRejected = (pairs: Array<[string, string, string?, string?]>) => {
+      for (const [text, quote, value, preferenceType] of pairs) {
+        expect({ text, quote, result: evalPref(text, quote, value ?? 'VS Code', preferenceType ?? 'editor', 'host') })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    };
+    const expectAccepted = (texts: string[], options: { modelExtractor?: 'host' | null; value?: string; preferenceType?: string } = {}) => {
+      for (const text of texts) {
+        expect({ text, result: evalPref(text, text, options.value ?? 'VS Code', options.preferenceType ?? 'editor', options.modelExtractor ?? null) })
+          .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+      }
+    };
+
+    const chineseOwnerNegatives: Array<[string, string]> = [
+      ['我导师说我喜欢使用 VS Code 编辑器', '我喜欢使用 VS Code'],
+      ['我导师说我喜欢使用 VS Code 编辑器', '我导师说我喜欢使用 VS Code 编辑器'],
+      ['我领导说我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['我儿子说我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['我导师建议使用 VS Code', 'VS Code'],
+      ['我导师推荐使用 VS Code', 'VS Code'],
+      ['我领导推荐 VS Code', 'VS Code'],
+      ['我兄弟喜欢 VS Code', 'VS Code'],
+      ['我姐妹喜欢使用 VS Code', 'VS Code'],
+      ['我女儿喜欢使用 VS Code', 'VS Code'],
+      ['我表哥喜欢 VS Code', 'VS Code'],
+      ['我队友喜欢使用 VS Code', 'VS Code'],
+      ['我同桌喜欢 VS Code', 'VS Code'],
+      ['我领导支持使用 VS Code', 'VS Code'],
+      ['我的导师喜欢 VS Code', 'VS Code'],
+      ['我的上级偏好 VS Code', 'VS Code'],
+      ['我的辅导员喜欢 VS Code', 'VS Code'],
+      ['我的学长偏好 VS Code', 'VS Code'],
+      ['我的供应商喜欢 VS Code', 'VS Code'],
+      ['我觉得张三喜欢使用 VS Code 编辑器', '我觉得张三喜欢使用 VS Code 编辑器'],
+      ['我觉得张三喜欢使用 VS Code 编辑器', '张三喜欢使用 VS Code 编辑器'],
+      ['我认为张三喜欢使用 VS Code 编辑器', '我认为张三喜欢使用 VS Code 编辑器'],
+      ['我知道张三喜欢使用 VS Code 编辑器', '我知道张三喜欢使用 VS Code 编辑器'],
+      ['我觉得张三使用 VS Code 编辑器', '我觉得张三使用 VS Code 编辑器'],
+      ['我的意思就是张三喜欢使用 VS Code 编辑器', '我的意思就是张三喜欢使用 VS Code 编辑器'],
+      ['我觉得张三说我喜欢使用 VS Code 编辑器', '我觉得张三说我喜欢使用 VS Code 编辑器'],
+      ['使用 VS Code 是张三的主意', '使用 VS Code 是张三的主意'],
+      ['用 VS Code 的是我的朋友', '用 VS Code 的是我的朋友'],
+      ['选择 VS Code 是团队的决定', '选择 VS Code 是团队的决定'],
+    ];
+    expectRejected(chineseOwnerNegatives);
+    expectRejected([
+      ['My mentor: I use VS Code', 'I use VS Code'],
+      ['My mentor: I use VS Code', 'VS Code'],
+      ['Per my mentor, I use VS Code', 'I use VS Code'],
+      ['Per my mentor, I use VS Code', 'VS Code'],
+      ['My mentor is into VS Code', 'VS Code'],
+      ['My mentor runs VS Code', 'VS Code'],
+      ['My mentor teaches VS Code', 'VS Code'],
+      ['My mentor swears by VS Code', 'VS Code'],
+      ['My grandma is into VS Code', 'VS Code'],
+      ['My advisor works with VS Code', 'VS Code'],
+      ['John asked if I use VS Code', 'I use VS Code'],
+      ['John asked if I use VS Code', 'VS Code'],
+      ['John is curious if I use VS Code', 'I use VS Code'],
+      ['My roommate setup is VS Code', 'VS Code'],
+      ['My roommate preference is VS Code', 'VS Code'],
+      ["My roommate's setup is VS Code", 'VS Code'],
+      ['My supervisor preference is VS Code', 'VS Code'],
+      ['My lecturer preference is VS Code', 'VS Code'],
+      ['My department preference is VS Code', 'VS Code'],
+      ['Editor for John is VS Code', 'VS Code'],
+      ['Editor of John is VS Code', 'VS Code'],
+      ['Editor preference of John is VS Code', 'VS Code'],
+      ['Theme for John is dark', 'dark', 'dark', 'theme'],
+      ['Timezone for John is UTC', 'UTC', 'UTC', 'timezone'],
+      ['Language of John is English', 'English', 'English', 'language'],
+      ['I think John is a VS Code fan', 'VS Code'],
+      ['I think John is a VS Code user', 'VS Code'],
+      ['I heard John is a VS Code fan', 'VS Code'],
+      ['I know John is a VS Code user', 'VS Code'],
+      ['I saw John bought VS Code', 'VS Code'],
+      ['I think the preference of John is VS Code', 'VS Code'],
+      ['I think John is into VS Code', 'VS Code'],
+      ['I heard VS Code is good', 'VS Code'],
+      ['I read VS Code is good', 'VS Code'],
+      ['I learned VS Code is good', 'VS Code'],
+      ['John said... I use VS Code', 'I use VS Code'],
+      ['John said... I use VS Code', 'VS Code'],
+      ['John said ... I use VS Code', 'I use VS Code'],
+      ['John said e.g. I use VS Code', 'I use VS Code'],
+      ['John said i.e. I use VS Code', 'I use VS Code'],
+      ['John said version 1.0: I use VS Code', 'I use VS Code'],
+      ['John said Dr. Smith I use VS Code', 'I use VS Code'],
+      ['张三说……我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['张三说...我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+      ['VS Code: my favorite editor', 'VS Code'],
+    ]);
+    for (const [text, quote] of [
+      ['我觉得张三擅长使用 VS Code', '我觉得张三擅长使用 VS Code'],
+      ['我认为张三擅长使用 VS Code', '我认为张三擅长使用 VS Code'],
+      ['I think John is good at VS Code', 'I think John is good at VS Code'],
+      ['I heard John is good at VS Code', 'I heard John is good at VS Code'],
+      ['I know John is good at VS Code', 'I know John is good at VS Code'],
+    ] as Array<[string, string]>) {
+      expect({ text, result: evalFact(text, quote) }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+    for (const [text, quote] of [
+      ['我导师：请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我领导说：请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我导师说请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我女儿：以后使用 Vim 编辑', '以后使用 Vim 编辑'],
+      ['我觉得张三说请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我觉得张三觉得请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+    ] as Array<[string, string]>) {
+      expect({ text, quote, result: evalSkill(text, quote) }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+
+    expectAccepted([
+      'For me, VS Code is the best editor',
+      'For me VS Code is the best editor',
+      'In my opinion, VS Code is the best editor',
+      'In my view, VS Code is the best editor',
+      'In my view I use VS Code',
+      'The editor I use is VS Code',
+      'Usually I use VS Code',
+      'Typically I use VS Code',
+      'Normally I use VS Code',
+      'Generally I use VS Code',
+      'As a developer I use VS Code',
+      'VS Code, which I use daily',
+      'At work I use VS Code',
+      'Every day I use VS Code',
+      'On my laptop I use VS Code',
+      'For coding I use VS Code',
+      'VS Code works great for me',
+      'VS Code is great for me',
+      'VS Code suits me well',
+      'I currently use VS Code',
+      'I mainly use VS Code',
+      'I now use VS Code',
+      'I started using VS Code',
+      'I have started using VS Code',
+      'I decided to use VS Code',
+      'I chose to use VS Code',
+      'I am now using VS Code',
+      'I always keep using VS Code',
+      'I use Vim and prefer VS Code',
+      'I use Vim but prefer VS Code',
+      'I like Vim and love VS Code',
+      'I use Vim, prefer VS Code',
+      'I prefer Vim but use VS Code',
+      'I use Vim and I prefer VS Code',
+      'Using VS Code is my preference',
+      'My preference is using VS Code',
+      'Preferring VS Code is my preference',
+      'The editor I prefer is VS Code',
+      'VS Code is the editor I prefer',
+      'I know VS Code is good',
+      'I think VS Code is good',
+      'I use VS Code',
+      'I prefer VS Code',
+      'My preference is VS Code',
+      'Editor: VS Code',
+      'My preference: VS Code',
+      'My favorite: VS Code',
+      'My view: VS Code is good',
+      'From my perspective, VS Code is good',
+      'In my opinion, VS Code is good',
+      'I have tried many editors over the years blah blah blah and I use VS Code',
+    ]);
+    expectAccepted(['Timezone: UTC', 'Timezone UTC'], { value: 'UTC', preferenceType: 'timezone' });
+    expectAccepted(['Theme: dark', 'Theme dark'], { value: 'dark', preferenceType: 'theme' });
+    expectAccepted(['Favorite editor: VS Code', 'My preference: VS Code', 'Editor=VS Code']);
+    expectAccepted(['Language: I use Chinese'], { value: 'Chinese', preferenceType: 'language' });
+    expectAccepted(['语言：我使用中文', '默认：中文', '默认中文'], { value: '中文', preferenceType: 'language' });
+    expectAccepted(['Theme: I prefer dark'], { value: 'dark', preferenceType: 'theme' });
+    expectAccepted(['主题：我偏好深色'], { value: '深色', preferenceType: 'theme' });
+    expectAccepted(['Region: I use us-east-1'], { value: 'us-east-1', preferenceType: 'region' });
+    expectAccepted(['My preference is VS Code', 'Editor: VS Code', 'My view: VS Code is good']);
+    expectAccepted([
+      '平时用 VS Code',
+      '一般用 VS Code',
+      '通常我使用 VS Code',
+      '平时我使用 VS Code',
+      '电脑上用的是 VS Code',
+      '编辑器是 VS Code',
+      '工作上用 VS Code',
+      '写代码用 VS Code',
+      '编辑器我选 VS Code',
+      '在家我使用 VS Code',
+      '我在公司使用 VS Code',
+      '我和朋友都喜欢使用 VS Code',
+      '我和同事一起用 VS Code',
+      '一般情况下我使用 VS Code',
+      '大多数时候我用 VS Code',
+      '我用 Vim 但偏好 VS Code',
+    ]);
+    for (const [text, quote] of [
+      ['John said hello. I use VS Code', 'I use VS Code'],
+      ['John said hello. I use VS Code', 'VS Code'],
+      ['张三说你好。我喜欢使用 VS Code', '我喜欢使用 VS Code'],
+    ] as Array<[string, string]>) {
+      expect(evalPref(text, quote)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    // Host tuple-compatible controls also pass directness + tuple.
+    for (const [text, value, preferenceType] of [
+      ['Editor: VS Code', 'VS Code', 'editor'],
+      ['Language: I use Chinese', 'Chinese', 'language'],
+      ['Theme: I prefer dark', 'dark', 'theme'],
+      ['Region: I use us-east-1', 'us-east-1', 'region'],
+      ['My preference is VS Code', 'VS Code', 'editor'],
+    ] as Array<[string, string, string]>) {
+      // Use quote=text so tuple slot keywords are present; Chinese value is covered separately with null extractor.
+      if (value === 'Chinese') continue;
+      expect(evalPref(text, text, value, preferenceType, 'host')).toMatchObject({ ok: true, confirmation: 'explicit' });
+    }
+  });
+
   it('rejects duplicate/missing evidence metadata, duplicate chunks/quotes, empty evidence and tool evidence', () => {
     const c = chunk({ text: 'I use VS Code' });
     const ev = evidenceFor([c], 'VS Code');

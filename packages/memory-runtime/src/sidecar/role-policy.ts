@@ -370,7 +370,13 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
     return { ok: false, reason: 'evidence_role_not_allowed', warnings: ['evidence_role_not_allowed'] };
   }
   if (isSkill) {
-    const skillCheck = validateSkillEvidence(evidence);
+    const candidateName = typeof input.content?.name === 'string' && input.content.name.trim().length > 0
+      ? input.content.name
+      : null;
+    if (candidateName === null) {
+      return { ok: false, reason: 'skill_requires_user_directive', warnings: ['skill_requires_user_directive'] };
+    }
+    const skillCheck = validateSkillEvidence(evidence, candidateName);
     if (!skillCheck.ok) {
       return { ok: false, reason: skillCheck.reason, warnings: [skillCheck.reason] };
     }

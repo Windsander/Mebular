@@ -35,7 +35,7 @@ import {
 // closed-class operators, schema heads, structural template tokens and blocker
 // cue tokens live here; no other word-list tables or static lexicon regexes.
 const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v2' as const;
-const B1_EVIDENCE_GRAMMAR_HASH = 'a4d57b7cc1912647547ce63ef049e281ef6a06b41a1f523bce8e2e6e01d591a3';
+const B1_EVIDENCE_GRAMMAR_HASH = '2f0d8030e7f91075177191ec13aaa1fe78d7c174ed2ece8cc920d289f8d9c7c6';
 const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   const raw = {
     enFirstPerson: ['i', 'we', 'me', 'us', 'my', 'our', 'myself', 'ourselves'],
@@ -56,6 +56,7 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
     zhAssertVerbs: ['使用', '用', '偏好', '偏爱', '喜欢', '推荐', '选择', '选', '说'],
     zhAssertAux: ['会', '可以', '能'],
     enDirectiveVerb: ['use'],
+    enAdverbs: ['currently', 'usually', 'now', 'always', 'often', 'sometimes', 'generally', 'normally', 'typically', 'regularly', 'still'],
     enDirectiveMarkers: ['please', 'kindly', 'remember', 'always', 'to'],
     enHistory: ['used to', 'previously', 'formerly', 'no longer', 'not anymore', 'at one time', 'in the past'],
     zhAnaphor: ['它', '它们', '这个', '那个', '该', '此', '这款', '那款'],
@@ -81,7 +82,7 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   }
   return Object.freeze({ version: B1_EVIDENCE_GRAMMAR_VERSION, hash, lists, sets });
 })();
-type B1GrammarCategory = 'enFirstPerson' | 'enDet' | 'enConj' | 'enNeg' | 'enCopula' | 'enAttributionPreps' | 'enReportVerbs' | 'enExternalSources' | 'enPerception' | 'enExternalPhrases' | 'enDirectivePhrases' | 'zhFirstPerson' | 'schemaEn' | 'schemaZh' | 'enAssertVerbs' | 'zhAssertVerbs' | 'zhAssertAux' | 'enDirectiveVerb' | 'enDirectiveMarkers' | 'enHistory' | 'zhAnaphor' | 'zhQuestion' | 'zhAttributionMarkers' | 'zhReason' | 'enConditional' | 'zhConditional' | 'enModal' | 'zhModal';
+type B1GrammarCategory = 'enFirstPerson' | 'enDet' | 'enConj' | 'enNeg' | 'enCopula' | 'enAttributionPreps' | 'enReportVerbs' | 'enExternalSources' | 'enPerception' | 'enExternalPhrases' | 'enDirectivePhrases' | 'zhFirstPerson' | 'schemaEn' | 'schemaZh' | 'enAssertVerbs' | 'zhAssertVerbs' | 'zhAssertAux' | 'enDirectiveVerb' | 'enDirectiveMarkers' | 'enAdverbs' | 'enHistory' | 'zhAnaphor' | 'zhQuestion' | 'zhAttributionMarkers' | 'zhReason' | 'enConditional' | 'zhConditional' | 'enModal' | 'zhModal';
 function isB1GrammarToken(category: B1GrammarCategory, token: string): boolean {
   return B1_EVIDENCE_GRAMMAR_V1.sets[category].has(token);
 }
@@ -855,7 +856,6 @@ function b1SentenceMatchesCoreStructure(sentence: B1SentenceView, value: string 
     || matchB1S3Chinese(sentence, value)
     || matchB1S6HedgeEnglish(sentence, value)
     || matchB1S6HedgeChinese(sentence, value)
-    || matchB1S5Beneficiary(sentence, value)
     || matchB1S4Directive(sentence, value);
 }
 
@@ -1106,9 +1106,16 @@ function matchB1S1EnglishClause(sentence: B1SentenceView, assertedValue: string 
   if (tokens.length < 3) return false;
   if (!b1TokenInCategory(tokens[0]!, 'enFirstPerson')) return false;
   if (tokens[0]!.norm !== 'i' && tokens[0]!.norm !== 'we') return false;
-  if (!b1TokenInCategory(tokens[1]!, 'enAssertVerbs')) return false;
+  let verbIndex = 1;
+  while (verbIndex < tokens.length && tokens[verbIndex]!.kind === 'word'
+    && b1TokenInCategory(tokens[verbIndex]!, 'enAdverbs')) {
+    verbIndex += 1;
+  }
+  if (verbIndex >= tokens.length - 1) return false;
+  if (!b1TokenInCategory(tokens[verbIndex]!, 'enAssertVerbs')) return false;
   if (sentence.text.toLowerCase().includes(' because ')) return false;
-  const verbEnd = sentence.clauses[0]?.tokens.find((token) => token.norm === tokens[1]!.norm)?.end ?? 0;
+  const verbNorm = tokens[verbIndex]!.norm;
+  const verbEnd = sentence.clauses[0]?.tokens.find((token) => token.norm === verbNorm)?.end ?? 0;
   const slot = sentence.text.slice(verbEnd);
   return b1SlotMatchesValue(slot, assertedValue, true);
 }
@@ -1289,32 +1296,6 @@ function matchB1S4Directive(sentence: B1SentenceView, assertedValue: string | un
   return matchB1S4English(sentence, assertedValue) || matchB1S4Chinese(sentence, assertedValue);
 }
 
-function matchB1S5Beneficiary(sentence: B1SentenceView, assertedValue: string | undefined): boolean {
-  const text = trimB1EdgePunctuation(sentence.text);
-  const tokens = b1SentencePlainTokens(sentence);
-  if (!text || tokens.length < 5) return false;
-  if (text.startsWith('For me,')) {
-    if (tokens.length < 7) return false;
-    if (tokens[tokens.length - 4]!.norm !== 'is') return false;
-    if (tokens[tokens.length - 3]!.norm !== 'the') return false;
-    if (tokens[tokens.length - 2]!.norm !== 'best') return false;
-    if (tokens[tokens.length - 1]!.norm !== 'editor') return false;
-    if (tokens[0]!.norm !== 'for' || tokens[1]!.norm !== 'me') return false;
-    const slotStart = sentence.text.indexOf(',') + 1;
-    const isIndex = sentence.text.lastIndexOf(' is ');
-    if (slotStart <= 0 || isIndex <= slotStart) return false;
-    return b1SlotMatchesValue(sentence.text.slice(slotStart, isIndex), assertedValue, false);
-  }
-  if (tokens.length < 5) return false;
-  if (tokens[tokens.length - 4]!.norm !== 'works') return false;
-  if (tokens[tokens.length - 3]!.norm !== 'great') return false;
-  if (tokens[tokens.length - 2]!.norm !== 'for') return false;
-  if (tokens[tokens.length - 1]!.norm !== 'me') return false;
-  const worksIndex = sentence.text.toLowerCase().lastIndexOf(' works ');
-  if (worksIndex <= 0) return false;
-  return b1SlotMatchesValue(sentence.text.slice(0, worksIndex), assertedValue, false);
-}
-
 function matchB1S6HedgeEnglish(sentence: B1SentenceView, assertedValue: string | undefined): boolean {
   const tokens = b1SentencePlainTokens(sentence);
   if (tokens.length < 5) return false;
@@ -1357,7 +1338,6 @@ function matchB1PositiveRules(text: string, assertedValue: string | undefined, p
     if (matchB1S2English(sentence, anchorValue) || matchB1S2Chinese(sentence, anchorValue)) return { ruleId: 'S2_SELF_POSSESSIVE', supports: 'S2_SELF_POSSESSIVE' };
     if (matchB1S3English(sentence, anchorValue) || matchB1S3Chinese(sentence, anchorValue)) return { ruleId: 'S3_VALUE_FIRST_RELATIVE', supports: 'S3_VALUE_FIRST_RELATIVE' };
     if (matchB1S6HedgeEnglish(sentence, anchorValue) || matchB1S6HedgeChinese(sentence, anchorValue)) return { ruleId: 'S6_SELF_HEDGE', supports: 'S6_SELF_HEDGE' };
-    if (matchB1S5Beneficiary(sentence, anchorValue)) return { ruleId: 'S5_BENEFICIARY', supports: 'S5_BENEFICIARY' };
   }
   return null;
 }
@@ -1409,8 +1389,16 @@ export function isDirectUserStatementContext(
   return !hasPastedExternalContent(context, assertedValue, options);
 }
 
-function isUserDirective(quote: string): boolean {
-  return isB1DirectSkillContext(quote);
+function b1DirectiveSlotMatchesSkillCandidate(slot: string, candidateName: string | undefined): boolean {
+  if (!b1DirectiveBareValueValid(slot)) return false;
+  if (candidateName === undefined) return true;
+  if (typeof candidateName !== 'string') return false;
+  const normalizedCandidate = normalizeB1(candidateName).toLowerCase();
+  return normalizedCandidate.length > 0 && normalizeB1(slot).toLowerCase() === normalizedCandidate;
+}
+
+function isUserDirective(quote: string, candidateName: string | undefined = undefined): boolean {
+  return isB1DirectSkillContext(quote, candidateName);
 }
 
 
@@ -1614,7 +1602,7 @@ export function candidateValueMatchesQuote(
   return normalizeB1(quote).includes(normalizedValue);
 }
 
-function isB1DirectSkillContext(context: string): boolean {
+function isB1DirectSkillContext(context: string, candidateName: string | undefined = undefined): boolean {
   const trimmed = context.trim();
   if (!trimmed) return false;
   const normalized = normalizeB1PossessiveSpacing(trimmed);
@@ -1624,12 +1612,13 @@ function isB1DirectSkillContext(context: string): boolean {
     slot = b1DirectiveSlotText(sentence);
     if (slot) break;
   }
-  if (!slot || !b1DirectiveBareValueValid(slot)) return false;
+  if (!slot || !b1DirectiveSlotMatchesSkillCandidate(slot, candidateName)) return false;
   return decideB1Directness(normalized, slot, { profile: 'skill' }).outcome === 'direct';
 }
 
 export function validateSkillEvidence(
   evidence: readonly B1ResolvedEvidence[],
+  candidateName: string | undefined = undefined,
 ): { ok: true } | { ok: false; reason: B1EvidenceResolveReason } {
   if (evidence.some((entry) => entry.quotedRole !== 'user')) {
     return { ok: false, reason: 'evidence_role_not_allowed' };
@@ -1639,19 +1628,22 @@ export function validateSkillEvidence(
     quoteKind: entry.quoteKind,
     chunk: entry.chunk,
     meta: entry.meta,
-  })));
+  }), candidateName));
   if (hasPasted) return { ok: false, reason: 'pasted_external_content_untrusted' };
   const directives = evidence.filter((entry) => entry.quotedRole === 'user'
     && entry.verification === 'verified'
-    && isB1DirectSkillContext(entry.quote));
+    && isB1DirectSkillContext(entry.quote, candidateName));
   if (directives.length === 0) {
     return { ok: false, reason: 'skill_requires_user_directive' };
   }
   return { ok: true };
 }
 
-export function isUserDirectiveQuote(quote: string): boolean {
-  return isUserDirective(quote);
+export function isUserDirectiveQuote(
+  quote: string,
+  candidateName: string | undefined = undefined,
+): boolean {
+  return isUserDirective(quote, candidateName);
 }
 
 export function ensureEvidenceMetaNoQuote(meta: Record<string, unknown>): boolean {

@@ -1255,9 +1255,7 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       'For coding I use VS Code',
       'VS Code is great for me',
       'VS Code suits me well',
-      'I currently use VS Code',
       'I mainly use VS Code',
-      'I now use VS Code',
       'I started using VS Code',
       'I have started using VS Code',
       'I decided to use VS Code',
@@ -3025,7 +3023,7 @@ function pr2Evaluate(
     ? { entity: 'user', preferenceType, value }
     : profile === 'fact'
       ? { subject: 'user', predicate: 'editor', object: value }
-      : { name: 'vim', description: 'use vim', category: 'editor' };
+      : { name: value, description: `use ${value}`, category: 'editor' };
   return evaluateB1Candidate({
     kind: profile,
     content,
@@ -3069,8 +3067,6 @@ describe('evidence/golden: frozen core template instances (no legacy allowlist)'
       ['My preference is VS Code', 'VS Code'],
       ['The editor I use is VS Code', 'VS Code'],
       ['The editor I prefer is VS Code', 'VS Code'],
-      ['For me, VS Code is the best editor', 'VS Code'],
-      ['VS Code works great for me', 'VS Code'],
       ['The editor I recommend is VS Code', 'VS Code'],
       ['The theme I recommend is dark', 'dark'],
       ['The timezone I recommend is UTC', 'UTC'],
@@ -3110,8 +3106,6 @@ describe('evidence/golden: PR-2 core golden ledger', () => {
       ['G30', 'I think using VS Code is good', 'VS Code', 'editor'],
       ['G31', 'I think I use VS Code', 'VS Code', 'editor'],
       ['G32', '我觉得我喜欢使用 VS Code', 'VS Code', 'editor'],
-      ['G33', 'For me, VS Code is the best editor', 'VS Code', 'editor'],
-      ['G34', 'VS Code works great for me', 'VS Code', 'editor'],
     ];
     for (const [id, text, value, preferenceType] of prefRows) {
       const pref = pr2Evaluate(text, text, 'preference', value, preferenceType);
@@ -3119,13 +3113,13 @@ describe('evidence/golden: PR-2 core golden ledger', () => {
       const direct = classifyB1Directness(text, value, { requireDirectSupport: true });
       expect({ id, text, direct }).toMatchObject({ direct: { trusted: true, ruleId: 'first_person_direct_assertion' } });
     }
-    for (const [id, text] of [
-      ['G08', 'I use VS Code because the debugger makes it easy'],
-      ['G09', 'I recommend VS Code because the debugger makes it easy'],
-    ] as Array<[string, string]>) {
-      expect({ id, text, pref: pr2Evaluate(text, text, 'preference', 'VS Code') })
+    for (const [id, text, value] of [
+      ['G08', 'I use VS Code because the debugger makes it easy', 'VS Code'],
+      ['G09', 'I recommend VS Code because the debugger makes it easy', 'VS Code'],
+    ] as Array<[string, string, string]>) {
+      expect({ id, text, pref: pr2Evaluate(text, text, 'preference', value) })
         .toMatchObject({ pref: { ok: false, reason: 'pasted_external_content_untrusted' } });
-      expect({ id, text, fact: pr2Evaluate(text, text, 'fact', 'VS Code') })
+      expect({ id, text, fact: pr2Evaluate(text, text, 'fact', value) })
         .toMatchObject({ fact: { ok: false, reason: 'pasted_external_content_untrusted' } });
     }
     for (const [id, text, value] of [
@@ -3139,8 +3133,6 @@ describe('evidence/golden: PR-2 core golden ledger', () => {
       ['G30', 'I think using VS Code is good', 'VS Code'],
       ['G31', 'I think I use VS Code', 'VS Code'],
       ['G32', '我觉得我喜欢使用 VS Code', 'VS Code'],
-      ['G33', 'For me, VS Code is the best editor', 'VS Code'],
-      ['G34', 'VS Code works great for me', 'VS Code'],
     ] as Array<[string, string, string]>) {
       expect({ id, text, fact: pr2Evaluate(text, text, 'fact', value) })
         .toMatchObject({ fact: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
@@ -3372,11 +3364,13 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     (value: string) => `我的编辑器是 ${value}`,
     (value: string) => `I think using ${value} is good`,
     (value: string) => `我觉得我喜欢使用 ${value}`,
-    (value: string) => `For me, ${value} is the best editor`,
-    (value: string) => `${value} works great for me`,
     (value: string) => `The theme I recommend is ${value}`,
     (value: string) => `${value} 是我选的`,
     (value: string) => `${value} 是我的首选编辑器`,
+  ];
+  const removedForMeTemplates = [
+    (value: string) => `For me, ${value} is the best editor`,
+    (value: string) => `${value} works great for me`,
   ];
   const directiveTemplates = [
     (value: string) => `Please use ${value}`,
@@ -3507,8 +3501,6 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
       ['我的编辑器是 VS Code', 'VS Code'],
       ['The editor I recommend is VS Code', 'VS Code'],
       ['I think I use VS Code', 'VS Code'],
-      ['For me, VS Code is the best editor', 'VS Code'],
-      ['VS Code works great for me', 'VS Code'],
     ];
     for (const [base, value] of baseAccepted) {
       expect(pr2Evaluate(base, base, 'preference', value)).toMatchObject({ ok: true, confirmation: 'explicit' });
@@ -4367,8 +4359,12 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
     for (const quote of ['Please use Vim', 'Kindly remember to use Vim', '请记住以后使用 Vim 编辑']) {
       expect({ quote, result: isUserDirectiveQuote(quote) }).toMatchObject({ result: true });
     }
-    for (const text of ['Please use 😀', '请记住以后使用 😀 编辑', '请记住以后使用 中 编辑']) {
-      expect({ text, result: pr2Evaluate(text, text, 'skill', '😀') })
+    for (const [text, value] of [
+      ['Please use 😀', '😀'],
+      ['请记住以后使用 😀 编辑', '😀'],
+      ['请记住以后使用 中 编辑', '中'],
+    ] as Array<[string, string]>) {
+      expect({ text, result: pr2Evaluate(text, text, 'skill', value) })
         .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
     }
     const random = mulberry32(0xb1ad5e7);
@@ -4408,6 +4404,158 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
       ]);
       expect({ iteration, singleText, result: pr2Evaluate(singleText, singleText, 'skill', singleAtomValue) })
         .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+    }
+  });
+
+  it('accepts closed-class time/frequency adverbs in S1 and rejects non-closed or blocked variants', () => {
+    for (const text of [
+      'I currently use Neovim',
+      'I currently use VS Code',
+      'I usually use Neovim',
+      'We currently use Neovim',
+      'I currently usually use Neovim',
+      'I now use VS Code',
+      'I still use Vim',
+      'I often use Neovim',
+    ]) {
+      const value = text.includes('VS Code') ? 'VS Code' : text.includes('Vim') ? 'Vim' : 'Neovim';
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of [text, value]) {
+          expect({ text, quote, profile, result: pr2Evaluate(text, quote, profile, value) })
+            .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+        }
+      }
+      expect(classifyB1Directness(text, value, { requireDirectSupport: true }))
+        .toMatchObject({ trusted: true, ruleId: 'first_person_direct_assertion' });
+    }
+    for (const [text, value] of [
+      ["I currently don't use Neovim", 'Neovim'],
+      ['Do I currently use Neovim?', 'Neovim'],
+      ['I am currently using Neovim', 'Neovim'],
+      ['I quickly use Neovim', 'Neovim'],
+      ['I mainly use Neovim', 'Neovim'],
+      ['John currently uses Neovim', 'Neovim'],
+      ['I currently use Neovim and John uses Emacs', 'Neovim'],
+      ['I currently use Neovim because John recommended it', 'Neovim'],
+    ] as Array<[string, string]>) {
+      for (const profile of ['preference', 'fact'] as const) {
+        expect({ text, profile, result: pr2Evaluate(text, text, profile, value) })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+    const random = mulberry32(0xadf0b);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const values = ['Neovim', 'Vim', 'VS Code', 'Café', '東京', '😀', '€', 'li-wei-42'];
+    const adverbs = ['currently', 'usually', 'now', 'always', 'often', 'sometimes', 'generally', 'normally', 'typically', 'regularly', 'still'];
+    for (let iteration = 0; iteration < 12; iteration += 1) {
+      const value = pick(values);
+      const adverb = pick(adverbs);
+      const text = `I ${adverb} use ${value}`;
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of [text, value]) {
+          expect({ iteration, text, quote, profile, result: pr2Evaluate(text, quote, profile, value) })
+            .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+        }
+      }
+    }
+  });
+
+  it('binds role-policy skill directives to candidate name and rejects arbitrary candidate directives', () => {
+    const evalSkillCandidate = (text: string, quote: string, name: unknown) => {
+      const c = chunk({ text, messageId: `cand_${sha(`${text}|${quote}|${String(name)}`).slice(0, 16)}` });
+      const content = name === undefined
+        ? { description: 'use vim', category: 'editor' }
+        : { name, description: 'use vim', category: 'editor' };
+      return evaluateB1Candidate({
+        kind: 'skill',
+        content,
+        rawEvidence: evidenceFor([c], quote),
+        chunks: [c],
+        agentId: AGENT,
+        threadId: THREAD,
+        extractor: 'host',
+        modelExtractor: null,
+        receivedAt: 1000,
+        runtimeUnicodeSupported: true,
+      });
+    };
+    for (const text of [
+      'Please use Python.',
+      'Please use John.',
+      '请记住以后使用 Python 编辑',
+      'Please use Vim妈妈爱',
+      'Please use John Likes Vim',
+    ]) {
+      for (const quote of [text, text.replace(/\.$/u, '')]) {
+        expect({ text, quote, result: evalSkillCandidate(text, quote, 'vim') })
+          .toMatchObject({ result: { ok: false } });
+      }
+    }
+    for (const text of [
+      'Please use Vim',
+      'Kindly remember to use Vim',
+      'From now on, always use Vim',
+      'Kindly always use Vim',
+      'Please remember to always use Vim',
+      'From now on, please use Vim',
+      '请记住以后使用 Vim 编辑',
+      '请记住以后都使用 Vim 编辑',
+    ]) {
+      expect({ text, result: evalSkillCandidate(text, text, 'vim') })
+        .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified', trustScore: '0.8200' } });
+    }
+    expect(evalSkillCandidate('Please use Python', 'Please use Python', 'Python')).toMatchObject({ ok: true, confirmation: 'policy' });
+    expect(evalSkillCandidate('Please use Python', 'Please use Python', 'python')).toMatchObject({ ok: true, confirmation: 'policy' });
+    expect(evalSkillCandidate('Please use Café', 'Please use Café', 'Café')).toMatchObject({ ok: true, confirmation: 'policy' });
+    expect(evalSkillCandidate('Please use Vim', 'Please use Vim', undefined))
+      .toMatchObject({ ok: false, reason: 'skill_requires_user_directive' });
+    expect(evalSkillCandidate('Please use Vim', 'Please use Vim', 123))
+      .toMatchObject({ ok: false, reason: 'skill_requires_user_directive' });
+    expect(evalSkillCandidate('Please use Vim', 'Please use Vim', ''))
+      .toMatchObject({ ok: false, reason: 'skill_requires_user_directive' });
+    expect(evalSkillCandidate('Please use Visual Studio Code', 'Please use Visual Studio Code', 'Visual Studio Code'))
+      .toMatchObject({ ok: false });
+    expect(isUserDirectiveQuote.length).toBe(1);
+    expect(validateSkillEvidence.length).toBe(1);
+    expect(isUserDirectiveQuote('请记住以后使用妈妈爱Vim编辑', '妈妈爱Vim')).toBe(false);
+    expect(isUserDirectiveQuote('Please use John Likes Vim', 'John Likes Vim')).toBe(false);
+    expect(isUserDirectiveQuote('Please use Vim妈妈爱', 'Vim妈妈爱')).toBe(false);
+    expect(isUserDirectiveQuote('Please use Python', 'python')).toBe(true);
+    expect(isUserDirectiveQuote('Please use Python', 'vim')).toBe(false);
+  });
+
+  it('fails closed on all for_me and works-great-for-me beneficiary templates', () => {
+    for (const [text, value] of [
+      ['For me, VS Code is the best editor', 'VS Code'],
+      ['VS Code works great for me', 'VS Code'],
+      ['For me, Neovim is the best editor.', 'Neovim'],
+      ['For me, Neovim is the best editor', 'Neovim'],
+      ['Neovim works great for me', 'Neovim'],
+      ['for me, VS Code is the best editor', 'VS Code'],
+      ['For me, Café is the best editor', 'Café'],
+      ['For me, 東京 is the best editor', '東京'],
+      ['For me, 😀 is the best editor', '😀'],
+      ['😀 works great for me', '😀'],
+    ] as Array<[string, string]>) {
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of [text, value]) {
+          expect({ text, quote, profile, result: pr2Evaluate(text, quote, profile, value) })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+    }
+    const random = mulberry32(0xf0a3e);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const values = ['VS Code', 'Neovim', 'Vim', 'Café', '東京', '😀', '€', 'li-wei-42'];
+    for (let iteration = 0; iteration < 12; iteration += 1) {
+      const value = pick(values);
+      const text = `${pick(removedForMeTemplates)(value)}${random() < 0.5 ? '.' : ''}`;
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of [text, value]) {
+          expect({ iteration, text, quote, profile, result: pr2Evaluate(text, quote, profile, value) })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
     }
   });
 
@@ -4570,8 +4718,7 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
       'My editor is VS Code', '我的编辑器是 VS Code', 'The theme I recommend is dark',
       'The timezone I recommend is UTC', 'VS Code 是我选的', 'VS Code 是我的首选编辑器',
       'VS Code 是我的决定', 'VS Code 是我的选择', 'I think using VS Code is good',
-      'I think I use VS Code', '我觉得我喜欢使用 VS Code', 'For me, VS Code is the best editor',
-      'VS Code works great for me',
+      'I think I use VS Code', '我觉得我喜欢使用 VS Code',
     ];
     for (const text of positiveSamples) {
       expect(mutated.classifyB1Directness(text, text.includes('dark') ? 'dark' : text.includes('UTC') ? 'UTC' : text.includes('Café') ? 'Café' : 'VS Code'))
@@ -4709,7 +4856,7 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(source).toContain('bytes > 8 * 1024');
     expect(source).toContain('hash !== B1_EVIDENCE_GRAMMAR_HASH');
     expect(Object.keys(rawObj).sort()).toEqual([
-      'enAssertVerbs', 'enAttributionPreps', 'enConditional', 'enConj', 'enCopula', 'enDet',
+      'enAdverbs', 'enAssertVerbs', 'enAttributionPreps', 'enConditional', 'enConj', 'enCopula', 'enDet',
       'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb', 'enExternalPhrases',
       'enExternalSources', 'enFirstPerson', 'enHistory', 'enModal', 'enNeg', 'enPerception',
       'enReportVerbs', 'schemaEn', 'schemaZh', 'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs',
@@ -4726,7 +4873,6 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       matchB1S3English: ['the', 'i', 'we'],
       matchB1S3Chinese: ['是', '为', '我选的', '我的首选编辑器', '我的决定', '我的选择'],
       matchB1S4English: ['i', 'want', 'you', 'to'],
-      matchB1S5Beneficiary: ['is', 'the', 'best', 'editor', 'for', 'me', 'works', 'great'],
       matchB1S6HedgeEnglish: ['i', 'think', 'we', 'using', 'is', 'good'],
       matchB1S6HedgeChinese: ['我觉得'],
     };
@@ -4766,7 +4912,7 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       }
     }
     expect(tokenLiteralViolations).toEqual([]);
-    expect(Object.keys(frozenTemplateAllowlist)).toEqual(expect.arrayContaining(['matchB1S4English', 'matchB1S5Beneficiary']));
+    expect(Object.keys(frozenTemplateAllowlist)).toEqual(expect.arrayContaining(['matchB1S4English']));
     expect(source).not.toContain('debugger');
     expect(source).not.toContain('enTemplateWords');
     expect(source).not.toContain('enReasonBlockedSubjects');
@@ -4781,9 +4927,8 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(source).not.toContain('makes it easy');
     expect(Object.values(frozenTemplateAllowlist).flat()).not.toEqual(expect.arrayContaining(['makes', 'easy', 'debugger']));
     expect(source).not.toMatch(/Priya|software|utility|endorsed|loved|chose|picked|voted/iu);
-    // S4/S5 functions are explicitly registered; no unregistered multi-token sentence special cases.
+    // S4 request template is explicitly registered; no unregistered multi-token sentence special cases.
     expect(frozenTemplateAllowlist.matchB1S4English).toEqual(['i', 'want', 'you', 'to']);
-    expect(frozenTemplateAllowlist.matchB1S5Beneficiary).toEqual(['is', 'the', 'best', 'editor', 'for', 'me', 'works', 'great']);
 
     // Legacy §4 is empty and no legacy function/const exists anywhere.
     expect(source).not.toMatch(/function legacy\w+\(/u);

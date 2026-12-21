@@ -4670,7 +4670,7 @@ export async function startHttpServer({
       const { resolveServiceHome } = await import('./service-control.mjs');
       const dryRun = process.env.MEBULAR_SERVICE_DRY_RUN === '1';
       const commands = [];
-      const run = dryRun ? (cmd, args) => { commands.push([cmd, ...(args ?? [])]); return { status: 0, stdout: '', stderr: '' }; } : undefined;
+      const run = dryRun ? (cmd, args) => { commands.push([cmd, ...(args ?? [])]); return { code: 0, status: 0, stdout: '', stderr: '' }; } : undefined;
       // 两套 home：home = 实例身份（descriptor），serviceHome = unit/manifest 落盘（用户 OS home）。
       const serviceHome = resolveServiceHome();
       const root = cloud.available ? cloud.root : null;
@@ -4681,7 +4681,7 @@ export async function startHttpServer({
         try {
           const action = svcAction[1];
           const result = action === 'install'
-            ? installServiceForHome({ home, serviceHome, ...(run ? { run } : {}) })
+            ? installServiceForHome({ home, serviceHome, ...(run ? { run } : {}), ...(dryRun ? { dryRun: true } : {}) })
             : uninstallServiceForHome({ home, serviceHome, ...(run ? { run } : {}) });
           invalidateServiceStatusCache();
           const status = serviceStatusForHome({ home, serviceHome, ...(run ? { run } : {}) });
@@ -4694,7 +4694,7 @@ export async function startHttpServer({
       try {
         const action = svcAction[1];
         const result = action === 'install'
-          ? await installRuntimeService({ root, home, serviceHome, http: { port }, env: process.env, fallbackProvider, ...(run ? { run } : {}) })
+          ? await installRuntimeService({ root, home, serviceHome, http: { port }, env: process.env, fallbackProvider, ...(run ? { run } : {}), ...(dryRun ? { dryRun: true } : {}) })
           : await uninstallRuntimeService({ root, home, serviceHome, env: process.env, ...(run ? { run } : {}) });
         invalidateServiceStatusCache();
         const status = await runtimeServiceStatus({

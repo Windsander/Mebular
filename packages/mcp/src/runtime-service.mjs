@@ -47,7 +47,7 @@ export function runtimeProviderFromEnv({ env = process.env, execPath = process.e
   };
 }
 
-function serviceOptions({ serviceHome, platform, run, now, autostart, label, sha } = {}) {
+function serviceOptions({ serviceHome, platform, run, now, autostart, label, sha, dryRun } = {}) {
   const home = serviceHome ?? process.env.MEBULAR_SERVICE_UNIT_HOME ?? homedir();
   return {
     home,
@@ -57,6 +57,7 @@ function serviceOptions({ serviceHome, platform, run, now, autostart, label, sha
     ...(autostart !== undefined ? { autostart } : {}),
     ...(label ? { label } : {}),
     ...(sha ? { sha } : {}),
+    ...(dryRun === true ? { dryRun: true } : {}),
   };
 }
 
@@ -288,6 +289,7 @@ export async function installRuntimeService({
   run,
   now,
   sha,
+  dryRun,
 } = {}) {
   const action = 'install';
   if (typeof root !== 'string' || root.length === 0) {
@@ -324,6 +326,7 @@ export async function installRuntimeService({
     now,
     autostart,
     sha,
+    dryRun,
   });
 
   let statusBefore = null;

@@ -308,6 +308,8 @@ export interface InstallOptions extends ServiceOptions {
   verifyTimeoutMs?: number;
   /** 校验轮询间隔（默认 250ms）。 */
   verifyIntervalMs?: number;
+  /** 试运行替身（MEBULAR_SERVICE_DRY_RUN=1）：命令不实际执行，不等待真实心跳。 */
+  dryRun?: boolean;
 }
 
 /** 同步睡眠（install 全程基于同步 RunCommand；Atomics.wait 不依赖事件循环）。 */
@@ -393,6 +395,7 @@ export function installService(
   const bootstrapBackoffMs = options.bootstrapBackoffMs ?? 750;
   const verifyTimeoutMs = options.verifyTimeoutMs ?? 8000;
   const verifyIntervalMs = options.verifyIntervalMs ?? 250;
+  const dryRun = options.dryRun === true;
   const instanceHome = instanceHomeOf(descriptor, home);
   let windowsUserId: string | undefined;
   if (platform === 'win32') {
@@ -433,7 +436,7 @@ export function installService(
   //  - 旧全局标签属于本 home → 记录待迁移（bootout 旧 + 装新，保留 KeepAlive/RunAtLoad）。
   let migratedFrom: string | undefined;
   let foreignWarning: string | undefined;
-  if (platform === 'darwin') {
+  if (platform === 'darwin' && !dryRun) {
     const own = readLoadedJob(spec.label, run);
     if (own.loaded && !jobBelongsToHome(own.job, instanceHome)) {
       return {
@@ -504,7 +507,7 @@ export function installService(
     }
     run('launchctl', ['bootout', `gui/${uid()}/${spec.label}`]); // 幂等：先卸本 home 自个儿的旧作业（忽略失败）
     // bootout 是异步生效的：不等待卸载完成就 bootstrap 会撞 `Bootstrap failed: 5`（收尾竞态）。
-    waitForUnloaded(spec.label, run, unloadTimeoutMs);
+    if (!dryRun) waitForUnloaded(spec.label, run, unloadTimeoutMs);
     // 基线心跳：之后只认「比它新」的心跳，杜绝陈旧心跳造成的 started 假阳性。
     const baselineHbTs = readHeartbeat(descriptor.heartbeatDir)?.ts ?? 0;
     const boot = bootstrapWithRetry(unitPath, run, bootstrapAttempts, bootstrapBackoffMs);
@@ -521,10 +524,14 @@ export function installService(
         // RunAtLoad=false：显式拉起一次，确保 install 后即在跑
         run('launchctl', ['kickstart', `gui/${uid()}/${spec.label}`]);
       }
-      // 终态校验：装载成功 ≠ 进程活着。只有新的新鲜心跳才允许报 started:true。
-      const verify = verifyStartedFresh(descriptor, baselineHbTs, verifyTimeoutMs, verifyIntervalMs);
-      started = verify.ok;
-      if (!verify.ok) startError = verify.reason;
+      if (dryRun) {
+        started = true;
+      } else {
+        // 终态校验：装载成功 ≠ 进程活着。只有新的新鲜心跳才允许报 started:true。
+        const verify = verifyStartedFresh(descriptor, baselineHbTs, verifyTimeoutMs, verifyIntervalMs);
+        started = verify.ok;
+        if (!verify.ok) startError = verify.reason;
+      }
     }
   } else if (platform === 'linux') {
     run('systemctl', ['--user', 'daemon-reload']);
@@ -563,6 +570,9 @@ export function installService(
       const runResult = run('schtasks', ['/Run', '/TN', spec.kind]);
       if (runResult.code !== 0) {
         startError = `/Run 失败：${summarizeRun(runResult)}`;
+      } else if (dryRun) {
+        // 试运行替身不会真正启动进程，不能等真实心跳。
+        started = true;
       } else {
         const verify = verifyStartedFresh(descriptor, baselineHbTs, verifyTimeoutMs, verifyIntervalMs);
         started = verify.ok;

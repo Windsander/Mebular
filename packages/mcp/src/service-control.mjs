@@ -91,7 +91,7 @@ export function registeredForHome({ home, serviceHome, platform, run, now } = {}
 }
 
 /** 安装常驻：服务命令带守护自身 home；unit/manifest 落 serviceHome。 */
-export function installServiceForHome({ home, serviceHome, autostart = true, platform, run, now, label } = {}) {
+export function installServiceForHome({ home, serviceHome, autostart = true, platform, run, now, label, dryRun } = {}) {
   const opts = {
     home: resolveServiceHome(serviceHome),
     autostart,
@@ -99,6 +99,7 @@ export function installServiceForHome({ home, serviceHome, autostart = true, pla
     ...(run ? { run } : {}),
     ...(now ? { now } : {}),
     ...(label ? { label } : {}),
+    ...(dryRun === true ? { dryRun: true } : {}),
   };
   return installService(serviceDescriptor({ home }), opts);
 }

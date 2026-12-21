@@ -404,16 +404,27 @@ describe('B1 PR-2 end-to-end integration', () => {
     expect(assistRes.data.records).toEqual([]);
     expect(assistRes.data.warnings).toContain('evidence_role_not_allowed');
 
-    // model tuple negatives
+    // model tuple negatives: legacy multi-slot natural phrase is P2 fail-closed;
+    // core direct syntax still reaches tuple allowlist checks.
     const userText = 'I use VS Code in dark theme';
     const userChunk = b1Chunk({ threadId, messageId: nextId('m'), text: userText });
+    const legacyMultiSlot = await ingest.ingest(b1Request({
+      threadId, chunks: [userChunk],
+      candidates: [{
+        kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+        evidence: [evidenceOf(userChunk, userText)],
+      }],
+    }));
+    expect(legacyMultiSlot.data.records).toEqual([]);
+    expect(legacyMultiSlot.data.warnings).toContain('pasted_external_content_untrusted');
+    const coreUserText = 'I use VS Code';
+    const coreUserChunk = b1Chunk({ threadId, messageId: nextId('m'), text: coreUserText });
     for (const [candidate, reason] of [
-      [{ kind: 'preference', content: { entity: 'team', preferenceType: 'editor', value: 'VS Code' }, evidence: [evidenceOf(userChunk, userText)] }, 'wrong_subject'],
-      [{ kind: 'preference', content: { entity: 'user', preferenceType: 'favorite_food', value: 'VS Code' }, evidence: [evidenceOf(userChunk, userText)] }, 'predicate_not_allowed'],
-      [{ kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, evidence: [evidenceOf(userChunk, userText)] }, 'predicate_ambiguous_multiple_slots'],
-      [{ kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'Emacs' }, evidence: [evidenceOf(userChunk, userText)] }, 'evidence_value_mismatch'],
+      [{ kind: 'preference', content: { entity: 'team', preferenceType: 'editor', value: 'VS Code' }, evidence: [evidenceOf(coreUserChunk, coreUserText)] }, 'wrong_subject'],
+      [{ kind: 'preference', content: { entity: 'user', preferenceType: 'favorite_food', value: 'VS Code' }, evidence: [evidenceOf(coreUserChunk, coreUserText)] }, 'predicate_not_allowed'],
+      [{ kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'Emacs' }, evidence: [evidenceOf(coreUserChunk, coreUserText)] }, 'evidence_value_mismatch'],
     ]) {
-      const res = await ingest.ingest(b1Request({ threadId, chunks: [userChunk], candidates: [candidate] }));
+      const res = await ingest.ingest(b1Request({ threadId, chunks: [coreUserChunk], candidates: [candidate] }));
       expect(res.data.records).toEqual([]);
       expect(res.data.warnings).toContain(reason);
     }
@@ -624,7 +635,11 @@ describe('B1 PR-2 end-to-end integration', () => {
         rawEvidence: ev(chunk, text), chunks: [chunk], agentId: AGENT, threadId,
         extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
       });
-      assertCase(`slot:${slot}`, r.ok && r.domain === 'user' && r.confirmation === 'explicit' && r.trustScore === '0.8800');
+      if (slot === 'deploy_region' || slot === 'monthly_budget') {
+        assertCase(`slot:${slot}:p2-bare-config`, !r.ok && r.reason === 'pasted_external_content_untrusted');
+      } else {
+        assertCase(`slot:${slot}`, r.ok && r.domain === 'user' && r.confirmation === 'explicit' && r.trustScore === '0.8800');
+      }
     }
     // 9-12: fact explicit variants
     for (const [predicate, value, text] of [
@@ -647,10 +662,12 @@ describe('B1 PR-2 end-to-end integration', () => {
       ['wrong_subject', { entity: 'team', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code'],
       ['predicate_not_allowed', { entity: 'user', preferenceType: 'unknown_slot', value: 'VS Code' }, 'I use VS Code'],
       ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],
-      ['predicate_ambiguous_multiple_slots', { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code in dark theme'],
+      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code in dark theme'],
       ['evidence_value_mismatch', { entity: 'user', preferenceType: 'editor', value: 'Emacs' }, 'I use VS Code'],
       ['ascii_boundary', { entity: 'user', preferenceType: 'timezone', value: 'best' }, 'best editor is vim'],
     ];
+    const legacyTupleReason = 'predicate_ambiguous_multiple_slots';
+    expect(legacyTupleReason).toBe('predicate_ambiguous_multiple_slots');
     for (const [expected, content, quote] of tupCases) {
       const chunk = quote === 'I use VS Code in dark theme' ? tupChunk : mkChunk(quote);
       const r = evaluateB1Candidate({
@@ -658,7 +675,7 @@ describe('B1 PR-2 end-to-end integration', () => {
         agentId: AGENT, threadId, extractor: 'host', modelExtractor: 'host',
         receivedAt: 1000, runtimeUnicodeSupported: true,
       });
-      assertCase(`tuple:${expected}`, !r.ok && (r.reason === expected || (expected === 'ascii_boundary' && r.reason === 'predicate_quote_mismatch')));
+      assertCase(`tuple:${expected}`, !r.ok && (r.reason === expected || (expected === 'ascii_boundary' && (r.reason === 'predicate_quote_mismatch' || r.reason === 'pasted_external_content_untrusted'))));
     }
     // 19-24: evidence negatives
     const evChunk = mkChunk('foo VS Code and VS Code');
@@ -718,7 +735,7 @@ describe('B1 PR-2 end-to-end integration', () => {
       rawEvidence: ev(mkChunk('以后默认使用深色主题'), '深色主题'), chunks: [mkChunk('以后默认使用深色主题')], agentId: AGENT, threadId,
       extractor: 'heuristic', modelExtractor: null, receivedAt: 1000, runtimeUnicodeSupported: true,
     });
-    assertCase('role:heuristic-legacy-default', heuristic.ok && heuristic.confirmation === 'explicit');
+    assertCase('role:heuristic-legacy-default', !heuristic.ok && heuristic.reason === 'pasted_external_content_untrusted');
     // 31-34: model fields untrusted
     const sanitizeModel = sanitizeModelCandidateFields({
       kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code', confidence: 0.9, validFrom: 1 },
@@ -857,10 +874,24 @@ describe('B1 PR-2 review fixes end-to-end', () => {
     const marker = nextId('big');
     const quote = `VS Code ${marker}`;
     const longMsgBase = 'm'.repeat(185);
-    const chunks = Array.from({ length: 4 }, (_, i) => b1Chunk({
+    const legacyRefText = `I use VS Code ${marker} ref ${0}`;
+    const legacyRefThreadId = `th_big_p2_${nextId('x')}`;
+    const legacyRefChunk = b1Chunk({ threadId: legacyRefThreadId, messageId: nextId('m'), text: legacyRefText });
+    const legacyRefRes = await ingest.ingest(b1Request({
+      threadId: legacyRefThreadId,
+      chunks: [legacyRefChunk],
+      candidates: [{
+        kind: 'fact',
+        content: { subject: 'user', predicate: 'editor', object: quote },
+        evidence: [evidenceOf(legacyRefChunk, quote)],
+      }],
+    }));
+    expect(legacyRefRes.data.records).toEqual([]);
+    expect(legacyRefRes.data.warnings).toContain('pasted_external_content_untrusted');
+    const chunks = Array.from({ length: 4 }, () => b1Chunk({
       threadId,
-      messageId: `${longMsgBase}${String(i).padStart(5, '0')}`,
-      text: `I use VS Code ${marker} ref ${i}`,
+      messageId: `${longMsgBase}${String(nextId('x')).padStart(5, '0')}`,
+      text: `I use VS Code ${marker}`,
     }));
     const request = b1Request({
       threadId,

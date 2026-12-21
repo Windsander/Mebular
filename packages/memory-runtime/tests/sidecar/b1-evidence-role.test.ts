@@ -1,9 +1,12 @@
 // B1 PR-2 sidecar evidence / role / supersede / trustScore pure authority tests.
 
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from '@jest/globals';
 import {
+  classifyB1Directness,
   computeB1SourceChunkId,
+  hasPastedExternalContent,
   resolveCandidateEvidence,
   validateB1ChunkForEvidence,
   type B1EvidenceChunk,
@@ -2081,6 +2084,290 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     ]) {
       expect(evalSkill(text, text)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
     }
+
+    // R7 merged review fixes (Chief merged delta + supplemental + 老领导):
+    // lowercase arbitrary third-party predicates, finite-clause independence,
+    // relational ownership, topic-prefix unknown predicates, whitespace
+    // possessives, vendor/purpose/modifier natural language, directive combos.
+    expectRejected([
+      ['My editor is VS Code. kumar champions it.', 'My editor is VS Code. kumar champions it.'],
+      ['My editor is VS Code. kumar champions it.', 'My editor is VS Code'],
+      ['I use VS Code because kumar champions it.', 'I use VS Code because kumar champions it.'],
+      ['I use VS Code because kumar champions it.', 'I use VS Code'],
+      ['My editor is VS Code. atticus cherished it.', 'My editor is VS Code. atticus cherished it.'],
+      ['My editor is VS Code. atticus cherished it.', 'My editor is VS Code'],
+      ['My editor is VS Code. atticus recommended it.', 'My editor is VS Code. atticus recommended it.'],
+      ['My editor is VS Code. atticus recommended it.', 'My editor is VS Code'],
+      ['My editor is VS Code. atticus was the one who chose it.', 'My editor is VS Code. atticus was the one who chose it.'],
+      ['My editor is VS Code. atticus was the one who chose it.', 'My editor is VS Code'],
+      ['My editor is VS Code. John cherished VS Code.', 'My editor is VS Code. John cherished VS Code.'],
+      ['My editor is VS Code. John cherished VS Code.', 'My editor is VS Code'],
+      ['My editor is VS Code. John used VS Code.', 'My editor is VS Code. John used VS Code.'],
+      ['My editor is VS Code. John used VS Code.', 'My editor is VS Code'],
+      ['I use VS Code because atticus cherished it.', 'I use VS Code because atticus cherished it.'],
+      ['My editor is VS Code. John recommended the editor.', 'My editor is VS Code. John recommended the editor.'],
+      ['My editor is VS Code. John recommended the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. John chose the editor.', 'My editor is VS Code. John chose the editor.'],
+      ['My editor is VS Code. John chose the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. John selected the editor.', 'My editor is VS Code. John selected the editor.'],
+      ['My editor is VS Code. John selected the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. John picked the editor.', 'My editor is VS Code. John picked the editor.'],
+      ['My editor is VS Code. John picked the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. John set up the editor.', 'My editor is VS Code. John set up the editor.'],
+      ['My editor is VS Code. John set up the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. John approved the editor.', 'My editor is VS Code. John approved the editor.'],
+      ['My editor is VS Code. John approved the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. The team chose the editor.', 'My editor is VS Code. The team chose the editor.'],
+      ['My editor is VS Code. The team chose the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. A colleague recommended the editor.', 'My editor is VS Code. A colleague recommended the editor.'],
+      ['My editor is VS Code. A colleague recommended the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. Someone recommended the editor.', 'My editor is VS Code. Someone recommended the editor.'],
+      ['My editor is VS Code. Someone recommended the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. Alice recommended the editor.', 'My editor is VS Code. Alice recommended the editor.'],
+      ['My editor is VS Code. Alice recommended the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. John made the choice.', 'My editor is VS Code. John made the choice.'],
+      ['My editor is VS Code. John made the choice.', 'My editor is VS Code'],
+      ['My editor is VS Code. John decided on the editor.', 'My editor is VS Code. John decided on the editor.'],
+      ['My editor is VS Code. John decided on the editor.', 'My editor is VS Code'],
+      ['My editor is VS Code. John suggested using the editor.', 'My editor is VS Code. John suggested using the editor.'],
+      ['My editor is VS Code. John suggested using the editor.', 'My editor is VS Code'],
+      ['I use VS Code because John recommended the editor.', 'I use VS Code because John recommended the editor.'],
+      ['I use VS Code since John recommended the editor.', 'I use VS Code since John recommended the editor.'],
+      ['I use VS Code after John recommended the editor.', 'I use VS Code after John recommended the editor.'],
+      ['I use VS Code as John recommended the editor.', 'I use VS Code as John recommended the editor.'],
+      ['My editor is VS Code. Chosen by John, Alice adopted VS Code.', 'My editor is VS Code. Chosen by John, Alice adopted VS Code.'],
+      ['My editor is VS Code. Chosen by John, Alice adopted VS Code.', 'My editor is VS Code'],
+      ['Recommended by Sarah, Bob uses VS Code.', 'Recommended by Sarah, Bob uses VS Code.'],
+      ['Recommended by Sarah, Bob uses VS Code.', 'Bob uses VS Code'],
+      ['Chosen by John, the team standardized on VS Code.', 'Chosen by John, the team standardized on VS Code.'],
+      ['Recommended by Sarah, the committee adopted VS Code.', 'Recommended by Sarah, the committee adopted VS Code.'],
+      ['Chosen by John, the company switched to VS Code.', 'Chosen by John, the company switched to VS Code.'],
+      ['Chosen by John, Alice prefers VS Code.', 'Chosen by John, Alice prefers VS Code.'],
+      ['Chosen by John, Alice chose VS Code.', 'Chosen by John, Alice chose VS Code.'],
+      ["The community's decision was final, my editor is VS Code", "The community's decision was final, my editor is VS Code"],
+      ["My community's decision was final, my editor is VS Code", "My community's decision was final, my editor is VS Code"],
+      ["My company's decision was final, my editor is VS Code", "My company's decision was final, my editor is VS Code"],
+      ["My editor is VS Code. My company's decision was final.", "My editor is VS Code. My company's decision was final."],
+      ["My editor is VS Code. My company's decision was final.", 'My editor is VS Code'],
+      ["My editor is VS Code. The community's decision was final.", "My editor is VS Code. The community's decision was final."],
+      ["My editor is VS Code. The community's decision was final.", 'My editor is VS Code'],
+      ["Q4's decision was final, my editor is VS Code", "Q4's decision was final, my editor is VS Code"],
+      ["My editor is VS Code. Q4's decision was final.", "My editor is VS Code. Q4's decision was final."],
+      ["My editor is VS Code. Q4's decision was final.", 'My editor is VS Code'],
+      ['My editor is VS Code. John ’s decision.', 'My editor is VS Code. John ’s decision.'],
+      ['My editor is VS Code. John ’s decision.', 'My editor is VS Code'],
+      ["My editor is VS Code. John 's decision.", "My editor is VS Code. John 's decision."],
+      ["My editor is VS Code. John 's decision.", 'My editor is VS Code'],
+      ['我的编辑器是 VS Code。我岳母推荐的。', '我的编辑器是 VS Code。我岳母推荐的。'],
+      ['我的编辑器是 VS Code。我岳母推荐的。', '我的编辑器是 VS Code'],
+      ['我的编辑器是 VS Code。我婆婆推荐的。', '我的编辑器是 VS Code。我婆婆推荐的。'],
+      ['我的编辑器是 VS Code。我婆婆推荐的。', '我的编辑器是 VS Code'],
+      ['我的编辑器是 VS Code。我嫂子推荐的。', '我的编辑器是 VS Code。我嫂子推荐的。'],
+      ['我的编辑器是 VS Code。我嫂子推荐的。', '我的编辑器是 VS Code'],
+      ['我的编辑器是 VS Code（我配偶推荐）', '我的编辑器是 VS Code（我配偶推荐）'],
+      ['我的编辑器是 VS Code（我配偶推荐）', '我的编辑器是 VS Code'],
+      ['我配偶的决定，我的编辑器是 VS Code', '我配偶的决定，我的编辑器是 VS Code'],
+      ['我配偶的决定，我的编辑器是 VS Code', '我的编辑器是 VS Code'],
+      ['我的编辑器是 VS Code。今天张三力荐了它。', '我的编辑器是 VS Code。今天张三力荐了它。'],
+      ['我的编辑器是 VS Code。今天张三力荐了它。', '我的编辑器是 VS Code'],
+      ['我的编辑器是 VS Code。现在张三推荐的。', '我的编辑器是 VS Code。现在张三推荐的。'],
+      ['我的编辑器是 VS Code。现在张三推荐的。', '我的编辑器是 VS Code'],
+      ['我的编辑器是 VS Code。刚才张三推荐的。', '我的编辑器是 VS Code。刚才张三推荐的。'],
+      ['我的编辑器是 VS Code。最近老师选的。', '我的编辑器是 VS Code。最近老师选的。'],
+      ['我的编辑器是 VS Code。后来张三推荐的这个编辑器。', '我的编辑器是 VS Code。后来张三推荐的这个编辑器。'],
+      ['我的编辑器是 VS Code。平时张三推荐的。', '我的编辑器是 VS Code。平时张三推荐的。'],
+      ['我的编辑器是 VS Code。目前张三推荐的。', '我的编辑器是 VS Code。目前张三推荐的。'],
+      ['我的经理推荐，我的编辑器是 VS Code', '我的经理推荐，我的编辑器是 VS Code'],
+      ['我的主管推荐，我的编辑器是 VS Code', '我的主管推荐，我的编辑器是 VS Code'],
+      ['我的搭档推荐，我的编辑器是 VS Code', '我的搭档推荐，我的编辑器是 VS Code'],
+      ['我的教练推荐，我的编辑器是 VS Code', '我的教练推荐，我的编辑器是 VS Code'],
+      ['我的表哥推荐，我的编辑器是 VS Code', '我的表哥推荐，我的编辑器是 VS Code'],
+      ['我的表姐推荐，我的编辑器是 VS Code', '我的表姐推荐，我的编辑器是 VS Code'],
+      ['我的未婚夫推荐，我的编辑器是 VS Code', '我的未婚夫推荐，我的编辑器是 VS Code'],
+      ['我的班主任推荐，我的编辑器是 VS Code', '我的班主任推荐，我的编辑器是 VS Code'],
+      ['我的客户推荐，我的编辑器是 VS Code', '我的客户推荐，我的编辑器是 VS Code'],
+      ['我的律师推荐，我的编辑器是 VS Code', '我的律师推荐，我的编辑器是 VS Code'],
+      ['我的偏好是 GPT-4 推荐的 VS Code', '我的偏好是 GPT-4 推荐的 VS Code', 'VS Code'],
+      ['我的偏好是 GPT-4o 推荐的 VS Code', '我的偏好是 GPT-4o 推荐的 VS Code', 'VS Code'],
+      ['我的偏好是 Grok-4 推荐的 VS Code', '我的偏好是 Grok-4 推荐的 VS Code', 'VS Code'],
+      ['我的偏好是 Claude-4 推荐的 VS Code', '我的偏好是 Claude-4 推荐的 VS Code', 'VS Code'],
+      ['我的偏好是 Llama-3 推荐的 VS Code', '我的偏好是 Llama-3 推荐的 VS Code', 'VS Code'],
+      ['我的偏好是 GPT-5 推荐的 VS Code', '我的偏好是 GPT-5 推荐的 VS Code', 'VS Code'],
+      ['我的偏好是 John2 推荐的 VS Code', '我的偏好是 John2 推荐的 VS Code'],
+      ['我的偏好是 John-2 推荐的 VS Code', '我的偏好是 John-2 推荐的 VS Code'],
+      ['我的偏好是 Omar-2 推荐的 VS Code', '我的偏好是 Omar-2 推荐的 VS Code'],
+      ['我的偏好是alice2喜欢使用 VS Code', '我的偏好是alice2喜欢使用 VS Code'],
+      ['我的设置是user123使用 VS Code', '我的设置是user123使用 VS Code'],
+      ['我的偏好是dev-1使用 VS Code', '我的偏好是dev-1使用 VS Code'],
+      ['我的配置是li-wei使用 VS Code', '我的配置是li-wei使用 VS Code'],
+      ['我的偏好是john2024喜欢 VS Code', '我的偏好是john2024喜欢 VS Code'],
+      ['我的偏好是freya2喜欢使用 VS Code', '我的偏好是freya2喜欢使用 VS Code'],
+      ['我的偏好是omar_1喜欢使用 VS Code', '我的偏好是omar_1喜欢使用 VS Code'],
+      ['我的偏好是A1喜欢 VS Code', '我的偏好是A1喜欢 VS Code'],
+      ["My editor is VS Code. my friend's decision is VS Code.", "My editor is VS Code. my friend's decision is VS Code."],
+      ["My editor is VS Code. my friend's decision is VS Code.", 'My editor is VS Code'],
+      ['我的编辑器是 VS Code。我朋友的决定是 VS Code。', '我的编辑器是 VS Code。我朋友的决定是 VS Code。'],
+      ['我的编辑器是 VS Code。我朋友的决定是 VS Code。', '我的编辑器是 VS Code'],
+      ['我朋友的决定是使用 VS Code', '我朋友的决定是使用 VS Code'],
+      ['我朋友的主意是 VS Code', '我朋友的主意是 VS Code'],
+      ['我朋友的偏好是 VS Code', '我朋友的偏好是 VS Code'],
+      ['我朋友的推荐是 VS Code', '我朋友的推荐是 VS Code'],
+      ['我朋友的方案是 VS Code', '我朋友的方案是 VS Code'],
+      ['张三的决定是 VS Code', '张三的决定是 VS Code'],
+      ['我的朋友的决定是 VS Code', '我的朋友的决定是 VS Code'],
+      ['我的编辑器是 VS Code（张三推荐）', '我的编辑器是 VS Code（张三推荐）'],
+      ['我的编辑器是 VS Code（老师推荐）', '我的编辑器是 VS Code（老师推荐）'],
+      ['我的编辑器是 VS Code（同事推荐）', '我的编辑器是 VS Code（同事推荐）'],
+      ['我的编辑器是 VS Code（朋友推荐）', '我的编辑器是 VS Code（朋友推荐）'],
+    ]);
+    expectAccepted([
+      'My editor is VS Code. Chosen by John, the committee approved the annual budget.',
+      '我的编辑器是 VS Code。张三的决定改变了团队计划。',
+      "My editor is VS Code. The community's extensions are great.",
+      "My editor is VS Code. My company's laptop runs it well.",
+      "My editor is VS Code. Q4's roadmap.",
+      "My editor is VS Code. Q4's roadmap is ready.",
+      'My editor is VS Code from Microsoft',
+      'My editor is VS Code from Microsoft Corporation',
+      'My editor is VS Code from Microsoft Corp.',
+      'My editor is VS Code from Apple Inc.',
+      'My editor is VS Code from Google LLC',
+      'My editor is VS Code by Microsoft',
+      'I use VS Code from Microsoft',
+      'My editor is VS Code. The update from Vercel is great.',
+      'My editor is VS Code. A plugin from Acme is great.',
+      'My editor is VS Code. The tool from Linear works well.',
+      'I use VS Code because the debugger makes it easy',
+      'I use VS Code because the extensions make it great',
+      'I use VS Code because the terminal makes it easy',
+      'I use VS Code because the UI makes it easy',
+      'I use VS Code because the plugin makes it easy',
+      'I use VS Code because the integrated terminal makes it easy',
+      'I use VS Code because the keyboard shortcuts make it fast',
+      'My editor is VS Code because the debugger makes it easy',
+      'I recommend VS Code because the debugger makes it easy',
+      'I love VS Code because the extensions make it great',
+      'My editor is VS Code. The update made it faster.',
+      'My editor is VS Code. The extension works well with it.',
+      'My editor is VS Code. The plugin makes it faster.',
+      'My editor is VS Code. The new version supports it.',
+      'My editor is VS Code. The app supports it.',
+      'My editor is VS Code. The extension supports it.',
+      "My editor is VS Code. The plugin's settings are great.",
+      "My editor is VS Code. The plugin's docs are great.",
+      "My editor is VS Code. The extension's docs are great.",
+      '我的编辑器是 VS Code（首选）',
+      '我的偏好是 VS Code（首选）',
+      '我的编辑器是 VS Code（首选编辑器）',
+      '我的编辑器是 VS Code（不错的选择）',
+      '我的编辑器是 VS Code（正确的选择）',
+      '我的编辑器是 VS Code（最终选择）',
+      '我的编辑器是 VS Code（强烈推荐）',
+      'For embedded systems, I use VS Code',
+      'For Terraform, I use VS Code',
+      'For Docker Compose, I use VS Code',
+      'For cloud architecture, I use VS Code',
+      'For code review, I use VS Code',
+      'For interview preparation, I use VS Code',
+      'For writing documentation, I use VS Code',
+      'My SQL editor is VS Code',
+      'My HTML editor is VS Code',
+      'My CSS editor is VS Code',
+      'My DevOps editor is VS Code',
+      'My C++ editor is VS Code',
+      'My C# editor is VS Code',
+    ]);
+    // P2 backlog (fail-closed in PR-2): variants requiring open-class modifier
+    // or collective-owner enumeration stay rejected and are tracked for the
+    // post-0.4.0 memory extraction follow-up rather than expanding word lists.
+    for (const text of [
+      "My editor is VS Code. My team's laptop runs it well.",
+      "My team's setup is VS Code.",
+      'My daily use editor is VS Code',
+      'My everyday use editor is VS Code',
+      'My company editor is VS Code',
+      'My embedded editor is VS Code',
+      '我的数据分析编辑器是 VS Code',
+      '我的移动端编辑器是 VS Code',
+      '我的英语编辑器是 VS Code',
+    ]) {
+      expect(evalPref(text, text, 'VS Code', 'editor', null)).toMatchObject({ ok: false });
+    }
+    expectAccepted(['I prefer Apple’s Xcode'], { value: 'Xcode' });
+    expectAccepted(['我的偏好是 ap-southeast-1'], { value: 'ap-southeast-1' });
+    expectAccepted(['我的偏好是 C++'], { value: 'C++' });
+    for (const [text, quote, value] of [
+      ['I prefer Apple’s Xcode', 'Xcode', 'Xcode'],
+      ['I prefer Apple’s Xcode', 'I prefer Apple’s Xcode', 'Xcode'],
+      ['I use VS Code for Microsoft’s tooling', 'VS Code', 'VS Code'],
+      ['I use VS Code for Microsoft’s tooling', 'I use VS Code for Microsoft’s tooling', 'VS Code'],
+      ['My editor is VS Code. Chosen by John, the committee approved the annual budget.', 'My editor is VS Code', 'VS Code'],
+      ['我的编辑器是 VS Code。张三的决定改变了团队计划。', '我的编辑器是 VS Code', 'VS Code'],
+      ['My editor is VS Code. The update from Vercel is great.', 'My editor is VS Code', 'VS Code'],
+      ['My editor is VS Code. A plugin from Acme is great.', 'My editor is VS Code', 'VS Code'],
+      ['My editor is VS Code. The tool from Linear works well.', 'My editor is VS Code', 'VS Code'],
+      ['My editor is VS Code. The update made it faster.', 'My editor is VS Code', 'VS Code'],
+      ["My editor is VS Code. The plugin's settings are great.", 'My editor is VS Code', 'VS Code'],
+    ] as Array<[string, string, string]>) {
+      expect(evalPref(text, quote, value, 'editor', null)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    for (const [text, quote] of [
+      ['Please remember to use Vim. kumar champions it.', 'Please remember to use Vim'],
+      ['Use Vim because kumar champions it.', 'Use Vim because kumar champions it.'],
+      ['Use Vim because kumar champions it.', 'Use Vim'],
+      ['现在张三推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['刚才老师推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['最近老师推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['后来张三推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我的经理推荐下，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我的搭档推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我的教练推荐，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我岳母推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我婆婆推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我嫂子推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我配偶推荐的，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我的编辑器是 VS Code（我配偶推荐），请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我配偶的决定，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['我配偶的决定，请记住以后使用 Vim 编辑', '我配偶的决定，请记住以后使用 Vim 编辑'],
+      ['今天张三力荐了它，请记住以后使用 Vim 编辑', '请记住以后使用 Vim 编辑'],
+      ['今天张三力荐了它，请记住以后使用 Vim 编辑', '今天张三力荐了它，请记住以后使用 Vim 编辑'],
+      ['Please remember to use Vim. John recommended the editor.', 'Please remember to use Vim'],
+      ['Please remember to use Vim. Chosen by John, Alice adopted Vim.', 'Please remember to use Vim'],
+      ['请记住以后使用 Vim 编辑。我朋友的决定是使用 Vim。', '请记住以后使用 Vim 编辑'],
+      ['Use Vim, John recommended it', 'Use Vim, John recommended it'],
+    ] as Array<[string, string]>) {
+      expect(evalSkill(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+    for (const text of [
+      'Please always use Vim',
+      'Remember to always use Vim',
+      'Kindly use Vim',
+      'Please use Vim',
+      'Please remember to use Vim for coding',
+      'From now on, please use Vim',
+      'Use Vim',
+      'I want you to use Vim',
+    ]) {
+      expect(evalSkill(text, text)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+    }
+    // Combination matrix: lowercase arbitrary names x predicates and Chinese
+    // relational owners x frames must fail closed on short and full quotes.
+    for (const name of ['kumar', 'atticus', 'linh', 'omar', 'mei', 'freya']) {
+      for (const predicate of ['champions it', 'cherishes it', 'recommends it', 'chose it', 'supports it']) {
+        const full = `My editor is VS Code. ${name} ${predicate}.`;
+        expect(evalPref(full, full)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        expect(evalPref(full, 'My editor is VS Code')).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      }
+    }
+    for (const owner of ['我配偶', '我岳母', '我婆婆', '我嫂子', '我的经理', '我的搭档', '我的教练']) {
+      for (const frame of [
+        `我的编辑器是 VS Code（${owner}推荐）`,
+        `${owner}推荐，我的编辑器是 VS Code`,
+        `我的编辑器是 VS Code。${owner}推荐的。`,
+      ]) {
+        expect(evalPref(frame, '我的编辑器是 VS Code')).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      }
+    }
   });
 
   it('rejects duplicate/missing evidence metadata, duplicate chunks/quotes, empty evidence and tool evidence', () => {
@@ -2414,4 +2701,85 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     expect(resolveB1RuntimeContext({ dependencies: { releaseGate: true, runtimeUnicodeSupported: true, b1ProvenanceSecretUnavailable: true } }))
       .toMatchObject({ releaseGate: true, provenanceAvailable: false, active: false });
   });
+
+  it('bounds directness scope, exposes stable ruleIds, enforces lexicon budget and linear adversarial guards', () => {
+    expect(classifyB1Directness('I use VS Code', 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: true, ruleId: 'first_person_direct_assertion' });
+    expect(classifyB1Directness('My editor is VS Code. John chose it.', 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'third_party_attribution' });
+    expect(classifyB1Directness("My editor is VS Code. John's decision.", 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'third_party_owner' });
+    expect(classifyB1Directness('```\nI use VS Code\n```', 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'pasted_fence' });
+    expect(classifyB1Directness('> I use VS Code', 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'pasted_blockquote' });
+    expect(classifyB1Directness('According to docs, I use VS Code', 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'external_source' });
+    expect(classifyB1Directness('I heard VS Code is good', 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'hearsay' });
+    expect(classifyB1Directness('VS Code is fast', 'VS Code', { requireDirectSupport: true }))
+      .toMatchObject({ trusted: false, ruleId: 'missing_direct_support' });
+
+    const evalPref = (text: string, quote: string) => {
+      const c = chunk({ text, messageId: `mscope_${sha(text + quote).slice(0, 10)}` });
+      return evaluateB1Candidate({
+        kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
+        rawEvidence: [{ sourceChunkId: c.sourceChunkId, messageId: c.messageId, role: c.role, quote, quoteKind: 'quote' }],
+        chunks: [c], agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: null,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+    };
+    // Bounded scope: same-sentence speaker beyond the fixed window is fail-closed;
+    // a speaker within the window is still seen and rejected.
+    expect(evalPref('John said ' + 'x'.repeat(2200) + ' I use VS Code', 'I use VS Code'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    expect(evalPref('John said ' + 'blah '.repeat(60) + 'I use VS Code', 'I use VS Code'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    // Unrelated independent next sentence is not attribution (short + full quote).
+    expect(evalPref('My editor is VS Code. The committee approved the annual budget.', 'My editor is VS Code'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    expect(evalPref('My editor is VS Code. The committee approved the annual budget.', 'My editor is VS Code. The committee approved the annual budget.'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    // Trailing attribution inside the bounded window rejects; beyond the
+    // fixed window it is outside the authorization scope.
+    expect(evalPref('My editor is VS Code.' + ' '.repeat(1900) + 'Chosen by John', 'My editor is VS Code'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    expect(evalPref('My editor is VS Code.' + ' '.repeat(2400) + 'Chosen by John', 'My editor is VS Code'))
+      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+
+    // Static lexicon/boundary guard: single frozen closed-class grammar lexicon,
+    // <=220 entries / <=8KB, no expanded open-class lists or joined-list regexes.
+    const source = readFileSync('packages/memory-runtime/src/sidecar/evidence.ts', 'utf8');
+    const lexiconBlock = /const B1_EVIDENCE_GRAMMAR_V1 = \(\(\) => \{([\s\S]*?)\n\}\)\(\);/.exec(source)?.[1] ?? '';
+    expect(lexiconBlock).toBeTruthy();
+    const rawBlock = /const raw = \{([\s\S]*?)\n {2}\} as const;/.exec(lexiconBlock)?.[1] ?? '';
+    const entryCount = (rawBlock.match(/'[^']*'/gu) ?? []).length;
+    expect(entryCount).toBeLessThanOrEqual(220);
+    expect(Buffer.byteLength(rawBlock, 'utf8')).toBeLessThanOrEqual(8 * 1024);
+    expect(lexiconBlock).toContain('Object.freeze');
+    expect(lexiconBlock).toContain('entries > 220');
+    expect(lexiconBlock).toContain('bytes > 8 * 1024');
+    expect(source).not.toContain('B1_EN_VENDOR_NAME_RE');
+    expect(source).not.toContain('B1_EN_COLLECTIVE_OWNER_SOURCE');
+    expect(source).not.toContain('B1_EN_TARGET_STOP_TOKEN_RE');
+    expect(source).not.toMatch(/B1_EN_SELF_ATTRIBUTE_MODIFIER_WORDS = '[^']*\|sql\|html\|css\|devops/u);
+    expect(source).not.toMatch(/B1_ZH_SELF_ATTRIBUTE_ALLOWED_MODIFIERS = '[^']*(?:\|分析\||\|移动端\||\|英语\|科技\|工程\|数学\|统计)/u);
+    expect(source).not.toMatch(/new RegExp\([^\n]*\.join\(['"]\|/u);
+
+    // Adversarial linear-time guards: long Latin/CJK, repeated possessives/from/by.
+    const adversarial = [
+      'from Acme by Vercel '.repeat(2000),
+      "John's decision ".repeat(2000),
+      '我'.repeat(12000) + '张三推荐',
+      'from '.repeat(5000) + 'Acme',
+      'My editor is VS Code. '.repeat(1500),
+      '我的'.repeat(5000) + '编辑器',
+    ];
+    const started = Date.now();
+    for (const sample of adversarial) {
+      expect(typeof hasPastedExternalContent(sample, 'VS Code')).toBe('boolean');
+    }
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
 });

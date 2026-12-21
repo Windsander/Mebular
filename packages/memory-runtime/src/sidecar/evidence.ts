@@ -780,40 +780,6 @@ function b1SentenceHasAnaphor(sentence: B1SentenceView): boolean {
   return sentence.clauses.some((clause) => b1ClauseHasAnaphor(clause));
 }
 
-function isB1InnocentPriorFinitePossessive(sentence: B1SentenceView): boolean {
-  if (sentence.capped || sentence.valuePresent || sentence.clauses.length !== 1 || b1SentenceHasAnaphor(sentence)) return false;
-  const tokens = b1SentencePlainTokens(sentence);
-  if (tokens.length !== 4) return false;
-  const owner = tokens[0]!;
-  const head = tokens[1]!;
-  const copula = tokens[2]!;
-  const predicate = tokens[3]!;
-  if (owner.kind !== 'word' || !/['’]s$/u.test(owner.norm)) return false;
-  if (head.kind !== 'word' || !b1TokenInCategory(head, 'schemaEn')) return false;
-  if (copula.kind !== 'word' || !b1TokenInCategory(copula, 'enCopula')) return false;
-  if (predicate.kind !== 'word') return false;
-  if (tokens.some((token) => token.kind === 'word'
-    && (b1TokenInCategory(token, 'enConj') || b1TokenInCategory(token, 'enNeg')
-      || b1TokenInCategory(token, 'enModal') || b1TokenInCategory(token, 'enConditional')))) return false;
-  if (hasB1NegationCue(sentence) || hasB1QuestionCue(sentence) || hasB1ConditionalCue(sentence)
-    || hasB1ModalCue(sentence) || hasB1HistoryCue(sentence)) return false;
-  return true;
-}
-
-function buildB1AuthorizationScope(text: string, assertedValue: string | undefined): string {
-  if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return text;
-  const sentences = parseB1Structure(text, assertedValue);
-  if (sentences.length <= 1) return text;
-  const firstAnchor = sentences.findIndex((sentence) => sentence.valuePresent);
-  if (firstAnchor < 0) return text;
-  const kept = sentences.filter((sentence, index) => {
-    if (sentence.valuePresent) return true;
-    if (index < firstAnchor && isB1InnocentPriorFinitePossessive(sentence)) return false;
-    return true;
-  });
-  return kept.length > 0 ? kept.map((sentence) => sentence.text).join(' ') : text;
-}
-
 function b1HasUnsupportedToken(token: B1Token): boolean {
   if (token.isValue || token.kind === 'word' || token.kind === 'cjk' || token.kind === 'punct') return false;
   const stripped = token.raw.replace(/[\p{Cf}\uFE0F]/gu, '');
@@ -1109,10 +1075,9 @@ function collectFormattingBlockerHits(text: string, trimmed: string): B1BlockerH
 }
 
 function collectB1Blockers(text: string, assertedValue: string | undefined, trimmed: string): B1BlockerHit[] {
-  const scoped = buildB1AuthorizationScope(text, assertedValue);
   const hits: B1BlockerHit[] = [];
   hits.push(...collectFormattingBlockerHits(text, trimmed));
-  hits.push(...collectStructuralBlockerHits(scoped, assertedValue));
+  hits.push(...collectStructuralBlockerHits(text, assertedValue));
   return hits;
 }
 

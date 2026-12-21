@@ -781,12 +781,23 @@ function b1SentenceHasAnaphor(sentence: B1SentenceView): boolean {
 }
 
 function isB1InnocentPriorFinitePossessive(sentence: B1SentenceView): boolean {
-  if (sentence.valuePresent || b1SentenceHasAnaphor(sentence)) return false;
+  if (sentence.capped || sentence.valuePresent || sentence.clauses.length !== 1 || b1SentenceHasAnaphor(sentence)) return false;
   const tokens = b1SentencePlainTokens(sentence);
-  if (tokens.length < 4) return false;
+  if (tokens.length !== 4) return false;
   const owner = tokens[0]!;
+  const head = tokens[1]!;
+  const copula = tokens[2]!;
+  const predicate = tokens[3]!;
   if (owner.kind !== 'word' || !/['’]s$/u.test(owner.norm)) return false;
-  return b1TokenInCategory(tokens[2]!, 'enCopula');
+  if (head.kind !== 'word' || !b1TokenInCategory(head, 'schemaEn')) return false;
+  if (copula.kind !== 'word' || !b1TokenInCategory(copula, 'enCopula')) return false;
+  if (predicate.kind !== 'word') return false;
+  if (tokens.some((token) => token.kind === 'word'
+    && (b1TokenInCategory(token, 'enConj') || b1TokenInCategory(token, 'enNeg')
+      || b1TokenInCategory(token, 'enModal') || b1TokenInCategory(token, 'enConditional')))) return false;
+  if (hasB1NegationCue(sentence) || hasB1QuestionCue(sentence) || hasB1ConditionalCue(sentence)
+    || hasB1ModalCue(sentence) || hasB1HistoryCue(sentence)) return false;
+  return true;
 }
 
 function buildB1AuthorizationScope(text: string, assertedValue: string | undefined): string {

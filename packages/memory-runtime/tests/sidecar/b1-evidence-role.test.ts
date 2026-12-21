@@ -3279,18 +3279,30 @@ describe('evidence/p2: P2 backlog fails closed with paired P1 duals', () => {
 
 
 describe('evidence/compat-ledger: old positive expectations moved to fail-closed P2 backlog', () => {
-  it('retains legacy tuple reason literal in the compatibility metadata while strict core grammar rejects earlier', () => {
-    const legacyTupleReason = 'predicate_ambiguous_multiple_slots';
-    const result = evaluateB1Candidate({
-      kind: 'preference',
-      content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
-      rawEvidence: evidenceFor([chunk({ text: 'I use VS Code in dark theme' })], 'I use VS Code in dark theme'),
-      chunks: [chunk({ text: 'I use VS Code in dark theme' })],
-      agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: 'host',
-      receivedAt: 1000, runtimeUnicodeSupported: true,
-    });
-    expect(legacyTupleReason).toBe('predicate_ambiguous_multiple_slots');
-    expect(result).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+  it('records the legacy tuple reason in the P2 compatibility ledger and enforces its PR-2 fail-closed outcome', () => {
+    const compatEntry = {
+      vector: 'I use VS Code in dark theme',
+      value: 'VS Code',
+      legacyExpectedReason: 'predicate_ambiguous_multiple_slots',
+      pr2ExpectedReason: 'pasted_external_content_untrusted',
+      profiles: ['preference', 'fact'] as const,
+      pr3Owner: 'PR-3',
+    };
+    for (const profile of compatEntry.profiles) {
+      const result = evaluateB1Candidate({
+        kind: profile,
+        content: profile === 'preference'
+          ? { entity: 'user', preferenceType: 'editor', value: compatEntry.value }
+          : { subject: 'user', predicate: 'editor', object: compatEntry.value },
+        rawEvidence: evidenceFor([chunk({ text: compatEntry.vector })], compatEntry.vector),
+        chunks: [chunk({ text: compatEntry.vector })],
+        agentId: AGENT, threadId: THREAD, extractor: 'host', modelExtractor: profile === 'preference' ? 'host' : null,
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+      expect({ profile, legacy: compatEntry.legacyExpectedReason, pr2: result.ok ? 'accepted' : result.reason })
+        .toEqual({ profile, legacy: 'predicate_ambiguous_multiple_slots', pr2: compatEntry.pr2ExpectedReason });
+      expect(compatEntry.legacyExpectedReason).not.toBe(compatEntry.pr2ExpectedReason);
+    }
   });
 });
 
@@ -3495,6 +3507,77 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
         const negative = `${anchor}. ${name} recommended it.`;
         expect(pr2Evaluate(negative, anchor, 'preference', value)).toMatchObject({ ok: false });
         expect(pr2Evaluate(negative, negative, 'fact', value)).toMatchObject({ ok: false });
+      }
+    }
+  });
+
+  it('rejects passive participial/by-agent appositive and relative attribution over random filler', () => {
+    const historicalAppositive = [
+      'My editor is VS Code. Chosen by John, the team lead.',
+      'My editor is VS Code. Approved by John, the CTO.',
+    ];
+    for (const text of historicalAppositive) {
+      for (const profile of ['preference', 'fact'] as const) {
+        for (const quote of ['My editor is VS Code', text]) {
+          expect({ text, quote, profile, result: pr2Evaluate(text, quote, profile, 'VS Code') })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+      for (const directive of ['Please use Vim', '请记住以后使用 Vim 编辑']) {
+        const textWithSkill = `${directive}. ${text.split('. ')[1]}`;
+        for (const quote of [directive, textWithSkill]) {
+          expect({ textWithSkill, quote, result: pr2Evaluate(textWithSkill, quote, 'skill', 'Vim') })
+            .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
+      }
+    }
+    const random = mulberry32(0x0a11c0de);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const roles = ['team lead', 'CTO', 'engineering manager', 'staff engineer', 'director', 'founder', 'head of platform', 'board member', 'owner', 'chief architect', 'appointed CTO'];
+    for (let iteration = 0; iteration < 12; iteration += 1) {
+      const value = `${pick(valueAtoms)}-${Math.floor(random() * 1000)}`;
+      const name = pick(trafficNames);
+      const role = pick(roles);
+      const variants = [
+        `My editor is ${value}. Chosen by ${name}, the ${role}.`,
+        `My editor is ${value}. Approved by ${name}, the ${role}.`,
+        `My editor is ${value}. Recommended by ${name}, the ${role}.`,
+        `My editor is ${value}. Selected by ${name}, the ${role}.`,
+        `My editor is ${value}. Maintained by ${name}, the ${role}.`,
+        `My editor is ${value}. Developed by ${name}, the ${role}.`,
+        `My editor is ${value}. Built by ${name}, the ${role}.`,
+        `My editor is ${value}. Used by ${name}, the ${role}.`,
+        `My editor is ${value}. Chosen by ${name}, the appointed ${role}.`,
+        `My editor is ${value}, chosen by ${name}, the ${role}.`,
+        `${value} was chosen by ${name}, the ${role}.`,
+        `My editor is ${value}. ${name}, the ${role}, chose it.`,
+        `My editor is ${value}. Chosen by ${name}, who is the ${role}.`,
+        `My editor is ${value}. Approved by ${name}, who leads the team.`,
+        `My editor is ${value}. Recommended by ${name} for the team.`,
+      ];
+      for (const text of variants) {
+        const anchor = `My editor is ${value}`;
+        const shortQuote = text.includes(anchor) ? anchor : value;
+        for (const profile of ['preference', 'fact'] as const) {
+          for (const quote of [shortQuote, text]) {
+            expect({ iteration, text, quote, profile, result: pr2Evaluate(text, quote, profile, value) })
+              .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+          }
+        }
+      }
+      for (const directive of [`Please use ${value}`, `请记住以后使用 ${value} 编辑`]) {
+        for (const suffix of [
+          `Chosen by ${name}, the ${role}.`,
+          `Approved by ${name}, the ${role}.`,
+          `Recommended by ${name}, who is the ${role}.`,
+          `由${name}推荐，他是${role}。`,
+        ]) {
+          const text = `${directive}. ${suffix}`;
+          for (const quote of [directive, text]) {
+            expect({ iteration, text, quote, result: pr2Evaluate(text, quote, 'skill', value) })
+              .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+          }
+        }
       }
     }
   });

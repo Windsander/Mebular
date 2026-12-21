@@ -888,13 +888,24 @@ function b1SentenceMatchesCoreStructure(sentence: B1SentenceView, value: string 
     || matchB1S4Directive(sentence, value);
 }
 
-function b1RightAfterCommaStartsWithArticle(sentence: B1SentenceView): boolean {
+function b1RightAfterCommaIsFiniteIndependentClause(sentence: B1SentenceView): boolean {
   const text = sentence.text;
   const comma = text.indexOf(',');
   if (comma < 0) return false;
-  const right = text.slice(comma + 1).trimStart();
-  const head = b1ListedPhrase(right, 'enDet');
-  return head === 'the' || head === 'a' || head === 'an';
+  const right = text.slice(comma + 1).trim();
+  if (!right) return false;
+  const tokens = tokenizeB1Capped(right).tokens.filter((token) => token.kind !== 'punct');
+  if (tokens.length < 3) return false;
+  const first = tokens[0]!;
+  if (first.kind !== 'word' || (first.norm !== 'the' && first.norm !== 'a' && first.norm !== 'an')) return false;
+  if (tokens.slice(1).some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enConj'))) return false;
+  for (let index = 2; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (token.kind !== 'word') continue;
+    if (token.norm.length >= 5 && /^[a-z]+$/u.test(token.norm)
+      && (token.norm.endsWith('ed') || token.norm.endsWith('en'))) return true;
+  }
+  return false;
 }
 
 function sentenceHasB1PassiveByAttribution(sentence: B1SentenceView): boolean {
@@ -902,7 +913,7 @@ function sentenceHasB1PassiveByAttribution(sentence: B1SentenceView): boolean {
   for (let index = 0; index < tokens.length - 1; index += 1) {
     const token = tokens[index]!;
     if (token.kind !== 'word' || token.norm !== 'by') continue;
-    if (b1RightAfterCommaStartsWithArticle(sentence)) return false;
+    if (b1RightAfterCommaIsFiniteIndependentClause(sentence)) return false;
     const next = tokens[index + 1]!;
     if (next.isValue || !next.norm || isB1GrammarToken('enFirstPerson', next.norm)) return false;
     return true;
@@ -986,7 +997,7 @@ function sentenceHasB1PrepositionalAttribution(sentence: B1SentenceView): boolea
   for (let index = 0; index < tokens.length - 1; index += 1) {
     const token = tokens[index]!;
     if (token.kind !== 'word' || !isB1GrammarToken('enAttributionPreps', token.norm)) continue;
-    if ((token.norm === 'by' || token.norm === 'from') && b1RightAfterCommaStartsWithArticle(sentence)) continue;
+    if ((token.norm === 'by' || token.norm === 'from') && b1RightAfterCommaIsFiniteIndependentClause(sentence)) continue;
     const next = tokens[index + 1]!;
     if (next.kind !== 'word' && next.kind !== 'cjk') continue;
     if (isB1GrammarToken('enFirstPerson', next.norm)) continue;

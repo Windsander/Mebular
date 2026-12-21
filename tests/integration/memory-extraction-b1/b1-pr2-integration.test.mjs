@@ -666,8 +666,6 @@ describe('B1 PR-2 end-to-end integration', () => {
       ['evidence_value_mismatch', { entity: 'user', preferenceType: 'editor', value: 'Emacs' }, 'I use VS Code'],
       ['ascii_boundary', { entity: 'user', preferenceType: 'timezone', value: 'best' }, 'best editor is vim'],
     ];
-    const legacyTupleReason = 'predicate_ambiguous_multiple_slots';
-    expect(legacyTupleReason).toBe('predicate_ambiguous_multiple_slots');
     for (const [expected, content, quote] of tupCases) {
       const chunk = quote === 'I use VS Code in dark theme' ? tupChunk : mkChunk(quote);
       const r = evaluateB1Candidate({
@@ -676,6 +674,25 @@ describe('B1 PR-2 end-to-end integration', () => {
         receivedAt: 1000, runtimeUnicodeSupported: true,
       });
       assertCase(`tuple:${expected}`, !r.ok && (r.reason === expected || (expected === 'ascii_boundary' && (r.reason === 'predicate_quote_mismatch' || r.reason === 'pasted_external_content_untrusted'))));
+    }
+    const legacyP2TupleEntry = {
+      vector: 'I use VS Code in dark theme',
+      value: 'VS Code',
+      legacyExpectedReason: 'predicate_ambiguous_multiple_slots',
+      pr2ExpectedReason: 'pasted_external_content_untrusted',
+      pr3Owner: 'PR-3',
+    };
+    {
+      const chunk = mkChunk(legacyP2TupleEntry.vector);
+      const r = evaluateB1Candidate({
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'editor', value: legacyP2TupleEntry.value },
+        rawEvidence: ev(chunk, legacyP2TupleEntry.vector), chunks: [chunk],
+        agentId: AGENT, threadId, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+      expect(!r.ok && r.reason === legacyP2TupleEntry.pr2ExpectedReason
+        && legacyP2TupleEntry.pr2ExpectedReason !== legacyP2TupleEntry.legacyExpectedReason).toBe(true);
     }
     // 19-24: evidence negatives
     const evChunk = mkChunk('foo VS Code and VS Code');

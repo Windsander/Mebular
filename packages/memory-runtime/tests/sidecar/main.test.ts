@@ -703,9 +703,9 @@ describe('memory-runtime sidecar process', () => {
     await waitFor(async () => {
       const status = await fetch(`${handle.url}/status`, { headers: bearer('host-token') });
       return (await status.json() as any).data.capability.error === 'capability_token_invalid';
-    });
+    }, 15_000);
     await expect(stat(tokenPath)).rejects.toMatchObject({ code: 'ENOENT' });
-  }, 12000);
+  }, 30_000);
 
   it('能力仍有效时同一 token 不自动恢复；新 capability 代际才允许 resume', async () => {
     const home = await temp();

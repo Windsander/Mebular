@@ -54,15 +54,38 @@ describe('F-FIX-B 写者异步化：慢 CLI 不阻塞请求路径', () => {
       maxGap = Math.max(maxGap, now - last);
       last = now;
     }, 20);
+    // 确定性探针：慢调用开始时排一个 20ms 定时器，慢调用返回前该定时器是否已执行。
+    // 不依赖共享 runner 的绝对耗时（CI 负载下异步版单次 maxGap 也可能被拖到 600ms+，
+    // 单看阈值会和同步阻塞混淆），只看「慢调用期间事件循环有没有机会跑探针」。
+    let probeDuringRun = false;
     const connect = connectClient('hermes', {
       ...opts({ mcpUrl: url }),
       ...(runner === 'sync'
-        ? { run: (cmd) => { busyWait(700); return slowOut(cmd); } }
-        : { runAsync: async (cmd) => { await new Promise((r) => setTimeout(r, 700)); return slowOut(cmd); } }),
-    });    const res = await connect;
+        ? {
+            run: (cmd) => {
+              let fired = false;
+              const probe = setTimeout(() => { fired = true; }, 20);
+              busyWait(700);
+              clearTimeout(probe);
+              probeDuringRun = fired;
+              return slowOut(cmd);
+            },
+          }
+        : {
+            runAsync: async (cmd) => {
+              let fired = false;
+              const probe = setTimeout(() => { fired = true; }, 20);
+              await new Promise((r) => setTimeout(r, 700));
+              clearTimeout(probe);
+              probeDuringRun = fired;
+              return slowOut(cmd);
+            },
+          }),
+    });
+    const res = await connect;
     await new Promise((r) => setTimeout(r, 100)); // 让排队中的探针回调有机会执行（否则被 clearInterval 清掉）
     clearInterval(tick);
-    return { ok: res.ok, probeMs: maxGap };
+    return { ok: res.ok, probeMs: maxGap, probeDuringRun };
   }
 
   it('a) 同步 runner 阻塞事件循环（事故复现）；异步 runner 不阻塞（修复）', async () => {
@@ -70,13 +93,13 @@ describe('F-FIX-B 写者异步化：慢 CLI 不阻塞请求路径', () => {
     expect(blocked.ok).toBe(true);
     // 同步版：慢 CLI 期间探针被拖住（真机：/healthz 1200ms 超时 → 向导①瞬退）
     expect(blocked.probeMs).toBeGreaterThan(500);
+    expect(blocked.probeDuringRun).toBe(false);
 
     clearAssistantsCache();
     const free = await measure('async');
     expect(free.ok).toBe(true);
-    // 异步版：同样慢 CLI，探针几乎准时触发。CI coverage/GC 下允许 400ms
-    // （同步阻塞固定 700ms，仍能区分；250ms 在共享 runner 上会误报）。
-    expect(free.probeMs).toBeLessThan(400);
+    // 异步版：同样慢 CLI，探针在慢调用返回前已执行（不阻塞事件循环）。
+    expect(free.probeDuringRun).toBe(true);
   });
 
   it('b) 请求路径源码无 spawnSync；默认 runner 为 exec（异步）', async () => {

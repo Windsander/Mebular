@@ -35,7 +35,7 @@ import {
 // closed-class operators, schema heads, structural template tokens and blocker
 // cue tokens live here; no other word-list tables or static lexicon regexes.
 const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v2' as const;
-const B1_EVIDENCE_GRAMMAR_HASH = '0b60adbf121646d4c36d495ef1288b536237929e986dcf50b5fa33bebf0381be';
+const B1_EVIDENCE_GRAMMAR_HASH = 'bb0aaac44cc749fe8d376367164ab9f29895d4afd9d09de1c945b95fe954ae88';
 const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   const raw = {
     enFirstPerson: ['i', 'we', 'me', 'us', 'my', 'our', 'myself', 'ourselves'],
@@ -47,7 +47,6 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
     enReportVerbs: ['said', 'says', 'wrote', 'writes', 'told', 'tells', 'mentioned', 'claims', 'claimed', 'stated', 'reported', 'suggested', 'recommended', 'thinks', 'thought', 'believes', 'explained', 'outputs'],
     enExternalSources: ['webpage', 'website', 'docs', 'documentation', 'article', 'post', 'email', 'message', 'tool', 'command', 'assistant', 'model', 'bot', 'system'],
     enPerception: ['heard', 'hear', 'hears', 'read', 'reads', 'learning', 'learned', 'learnt', 'saw', 'see', 'sees', 'seen', 'noticed', 'found', 'find'],
-    enReasonBlockedSubjects: ['committee', 'board', 'team', 'company', 'government', 'university', 'school', 'vendor', 'vendors', 'policy', 'decision', 'recommendation', 'group', 'community', 'organization', 'department', 'management', 'boss', 'manager', 'friend', 'colleague', 'parent', 'partner', 'cto', 'ceo', 'author', 'developer', 'engineer', 'reviewer', 'user', 'users', 'people', 'person', 'someone', 'somebody', 'individual'],
     enExternalPhrases: ['according to', 'as stated in', 'as shown in', 'as mentioned in', 'as reported in', 'it is said', 'people say'],
     enDirectivePhrases: ['from now on'],
     zhFirstPerson: ['我', '我们', '咱们', '本人', '个人', '咱'],
@@ -80,7 +79,7 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   }
   return Object.freeze({ version: B1_EVIDENCE_GRAMMAR_VERSION, hash, lists, sets });
 })();
-type B1GrammarCategory = 'enFirstPerson' | 'enDet' | 'enConj' | 'enNeg' | 'enCopula' | 'enAttributionPreps' | 'enReportVerbs' | 'enExternalSources' | 'enPerception' | 'enReasonBlockedSubjects' | 'enExternalPhrases' | 'enDirectivePhrases' | 'zhFirstPerson' | 'schemaEn' | 'schemaZh' | 'enAssertVerbs' | 'zhAssertVerbs' | 'zhAssertAux' | 'enDirectiveVerb' | 'enHistory' | 'zhAnaphor' | 'zhQuestion' | 'zhReason' | 'enConditional' | 'zhConditional' | 'enModal' | 'zhModal';
+type B1GrammarCategory = 'enFirstPerson' | 'enDet' | 'enConj' | 'enNeg' | 'enCopula' | 'enAttributionPreps' | 'enReportVerbs' | 'enExternalSources' | 'enPerception' | 'enExternalPhrases' | 'enDirectivePhrases' | 'zhFirstPerson' | 'schemaEn' | 'schemaZh' | 'enAssertVerbs' | 'zhAssertVerbs' | 'zhAssertAux' | 'enDirectiveVerb' | 'enHistory' | 'zhAnaphor' | 'zhQuestion' | 'zhReason' | 'enConditional' | 'zhConditional' | 'enModal' | 'zhModal';
 function isB1GrammarToken(category: B1GrammarCategory, token: string): boolean {
   return B1_EVIDENCE_GRAMMAR_V1.sets[category].has(token);
 }
@@ -884,37 +883,11 @@ function b1SentenceMatchesCoreStructure(sentence: B1SentenceView, value: string 
     || matchB1S4Directive(sentence, value);
 }
 
-function b1RightAfterCommaIsFiniteIndependentClause(sentence: B1SentenceView): boolean {
-  const text = sentence.text;
-  const comma = text.indexOf(',');
-  if (comma < 0) return false;
-  const right = text.slice(comma + 1).trim();
-  if (!right) return false;
-  const tokens = tokenizeB1Capped(right).tokens.filter((token) => token.kind !== 'punct');
-  if (tokens.length < 5) return false;
-  const first = tokens[0]!;
-  if (first.kind !== 'word' || (first.norm !== 'the' && first.norm !== 'a' && first.norm !== 'an')) return false;
-  if (tokens.slice(1).some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enConj'))) return false;
-  const subject = tokens[1]!;
-  if (subject.kind !== 'word' || subject.norm.length < 2) return false;
-  if (b1TokenInCategory(subject, 'enDet') || b1TokenInCategory(subject, 'enFirstPerson')
-    || b1TokenInCategory(subject, 'enNeg')) return false;
-  const finite = tokens[2]!;
-  if (finite.kind !== 'word' || finite.norm.length < 5 || !/^[a-z]+$/u.test(finite.norm)) return false;
-  if (!finite.norm.endsWith('ed') && !finite.norm.endsWith('en')) return false;
-  const objectHead = tokens[3]!;
-  if (objectHead.kind !== 'word') return false;
-  if (!b1TokenInCategory(objectHead, 'enDet') && !b1TokenInCategory(objectHead, 'enFirstPerson')) return false;
-  if (tokens.slice(3).some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enAttributionPreps'))) return false;
-  return true;
-}
-
 function sentenceHasB1PassiveByAttribution(sentence: B1SentenceView): boolean {
   const tokens = b1SentencePlainTokens(sentence);
   for (let index = 0; index < tokens.length - 1; index += 1) {
     const token = tokens[index]!;
     if (token.kind !== 'word' || token.norm !== 'by') continue;
-    if (b1RightAfterCommaIsFiniteIndependentClause(sentence)) return false;
     const next = tokens[index + 1]!;
     if (next.isValue || !next.norm || isB1GrammarToken('enFirstPerson', next.norm)) return false;
     return true;
@@ -998,7 +971,6 @@ function sentenceHasB1PrepositionalAttribution(sentence: B1SentenceView): boolea
   for (let index = 0; index < tokens.length - 1; index += 1) {
     const token = tokens[index]!;
     if (token.kind !== 'word' || !isB1GrammarToken('enAttributionPreps', token.norm)) continue;
-    if ((token.norm === 'by' || token.norm === 'from') && b1RightAfterCommaIsFiniteIndependentClause(sentence)) continue;
     const next = tokens[index + 1]!;
     if (next.kind !== 'word' && next.kind !== 'cjk') continue;
     if (isB1GrammarToken('enFirstPerson', next.norm)) continue;
@@ -1138,36 +1110,8 @@ function matchB1S1EnglishClause(sentence: B1SentenceView, assertedValue: string 
   return b1SlotMatchesValue(slot, assertedValue, true);
 }
 
-function isB1EnglishReasonEffect(reasonText: string): boolean {
-  const sentence = parseB1Structure(trimB1EdgePunctuation(reasonText), undefined)[0];
-  if (!sentence || sentence.clauses.length !== 1) return false;
-  const plain = b1SentencePlainTokens(sentence);
-  if (plain.length !== 5) return false;
-  if (plain[0]!.norm !== 'the') return false;
-  const subject = plain[1]!;
-  if (subject.kind !== 'word') return false;
-  if (subject.raw.length < 2 || !/^[a-z][a-z0-9-]*$/u.test(subject.raw)) return false;
-  if (b1TokenInCategory(subject, 'enReasonBlockedSubjects')) return false;
-  if (b1TokenInCategory(subject, 'enDet') || b1TokenInCategory(subject, 'enFirstPerson')
-    || b1TokenInCategory(subject, 'enConj') || b1TokenInCategory(subject, 'enNeg')
-    || b1TokenInCategory(subject, 'enAttributionPreps') || b1TokenInCategory(subject, 'enReportVerbs')
-    || b1TokenInCategory(subject, 'enExternalSources') || b1TokenInCategory(subject, 'enPerception')) return false;
-  return plain[2]!.norm === 'makes'
-    && plain[3]!.norm === 'it'
-    && plain[4]!.norm === 'easy';
-}
-
 function matchB1S1English(sentence: B1SentenceView, assertedValue: string | undefined): boolean {
-  const becauseIndex = sentence.text.toLowerCase().indexOf(' because ');
-  if (becauseIndex >= 0) {
-    const mainText = sentence.text.slice(0, becauseIndex).trim();
-    const reasonText = sentence.text.slice(becauseIndex + ' because '.length).trim();
-    if (!isB1EnglishReasonEffect(reasonText)) return false;
-    const mainSentence = parseB1Structure(mainText, assertedValue)[0];
-    if (!mainSentence) return false;
-    if (!matchB1S1EnglishClause(mainSentence, assertedValue)) return false;
-    return true;
-  }
+  if (sentence.text.toLowerCase().includes(' because ')) return false;
   return matchB1S1EnglishClause(sentence, assertedValue);
 }
 
